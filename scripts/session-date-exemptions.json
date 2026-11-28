@@ -18,6 +18,12 @@
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
+    "path": "formal/hub-routing/toolchain.json",
+    "sha256": "2e933aa0b58b4de85255be953dd19936945001f37e45e8f3bb09decffad20a58",
+    "classification": "docs/provenance",
+    "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
+  },
+  {
     "path": "ratchet/burn.ts",
     "sha256": "4405ec14da8cb5284ceca16d234c2692702f05c77bd2591a8e803bd8bf315fee",
     "classification": "docs/provenance",
@@ -49,7 +55,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "801916b4264624209a76918d303f7cce09a2fac4161934b7abd4331199b5cddc",
+    "sha256": "579ae780b187b26794d593bedb6ae06696507510f34d06c11037c76620e1e39e",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
