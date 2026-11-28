@@ -47,9 +47,10 @@ describe.skipIf(!clickhouseBinary())("TTL drops whole days, never rewrites a par
   });
 
   test("one insert may span more than 100 days (Antigravity rows are kept for ever)", async () => {
+    const now = Date.now();
     const batch = Array.from({ length: 120 }, (_, i) => ({
       machine: "fixture", harness: "antigravity", path: "agy-span", generation: "g", byte_offset: i, content_hash: String(i),
-      ts: new Date(Date.UTC(2026, 0, 1) + i * 86400000).toISOString().replace("T", " ").replace("Z", ""),
+      ts: new Date(now - i * 86400000).toISOString().replace("T", " ").replace("Z", ""),
     }));
     await local.client.insert("session_events", batch);
     expect((await local.client.exec("SELECT count() FROM tokenlayer.session_events WHERE path = 'agy-span'")).trim()).toBe("120");
