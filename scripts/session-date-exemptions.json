@@ -49,7 +49,7 @@
   },
   {
     "path": "src/fable/baseline.ts",
-    "sha256": "cf60bc6345a4b655f30cfd4fea49438107e6e2aca9e3c844b316e9797a04a3d9",
+    "sha256": "4d690a6195ade3df70bbec53ea8b9b46dd84ddad82a2a9b0438b41414bffd017",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
@@ -187,7 +187,7 @@
   },
   {
     "path": "tests/fable/recovery-cli.test.ts",
-    "sha256": "faf5e2f577cfa5c9e7198dfed9134dd6998aca6c9cb6aed2eb212cb770b3fe77",
+    "sha256": "0b68918ebe903d3302346210c115e7e1fadb14f62b731ac40c52429a00d52859",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
@@ -196,6 +196,12 @@
     "sha256": "fe51562d2219d5998bbe2eac58037e0ecdd8d50f807528ab76957a0aaa947233",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
+  },
+  {
+    "path": "tests/fable/reload.test.ts",
+    "sha256": "1ce7c7ed681280db54c798462160155d99efeb4257866d48b364a2f6dec54708",
+    "classification": "TTL-exempt fixture",
+    "reason": "Backup file NAMES used as lexical fixtures for the pruning pattern; reload.ts never compares a backup stamp to a clock (its only clock use names the new backup), and nothing touches session storage."
   },
   {
     "path": "tests/fable/unknown-weekly.test.ts",
@@ -493,7 +499,7 @@
   },
   {
     "path": "tests/steer/client.test.ts",
-    "sha256": "77a618b3891cfc95b2434c33593337894e5cbb880688fcdc207771d10162d991",
+    "sha256": "f06ebbacad1fa999045840aeae16277205ee4d46d7489404650886f2a59424b9",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
@@ -505,7 +511,7 @@
   },
   {
     "path": "tests/steer/steer.test.ts",
-    "sha256": "88dd8039cdcb24bd73936c9d632122f2e715db7f3030ef3d66bebfef5f6cfac7",
+    "sha256": "3e69e2644a2f6ab71560acadc30f1670696f43fc152c4e01056e7c7002ea754c",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
