@@ -13,9 +13,12 @@ describe.skipIf(!clickhouseBinary())("per-partition FINAL is in effect → real 
   let dir: string;
   beforeAll(async () => {
     ch = await startLocalClickHouse({ prepare: applySchema });
+    const now = new Date();
+    const boundary = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+    const time = (offset: number) => new Date(boundary + offset * 60000).toISOString().replace('T', ' ').slice(0, 19);
     const row = (ts: string, ingested: string) => `('m4', 'claude', '/s/0a1b2c3d-0000-4000-8000-000000000001.jsonl', 'g1', 0, '${"a".repeat(64)}', toDateTime64('${ts}', 3, 'UTC'), toDateTime64('${ingested}', 3, 'UTC'))`;
-    await ch.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, ts, ingested_at) VALUES ${row("2026-10-31 23:59:00", "2026-11-01 00:00:00")}`);
-    await ch.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, ts, ingested_at) VALUES ${row("2026-11-01 00:01:00", "2026-11-01 00:02:00")}`);
+    await ch.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, ts, ingested_at) VALUES ${row(time(-1), time(0))}`);
+    await ch.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, ts, ingested_at) VALUES ${row(time(1), time(2))}`);
     mkdirSync(".local", { recursive: true });
     dir = realpathSync(mkdtempSync(".local/final-per-partition-"));
   }, 40000);

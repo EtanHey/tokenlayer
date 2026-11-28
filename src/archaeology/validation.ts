@@ -27,7 +27,7 @@ export async function validatedDryRun(entries: Entry[], options: Parameters<type
   try {
     const local = await pending;
     await applySchema(local.client);
-    const raw = "{}\n", parsed = parseLine(raw, newFileState("claude","claude",Date.parse("2026-01-01")));
+    const raw = "{}\n", parsed = parseLine(raw, newFileState("claude","claude",Date.now()));
     const seeds: Event[] = Array.from({length:seedRows},(_,i)=>({...parsed,raw,session_id:"validation-baseline",machine:"validation",harness:"claude",path:"validation://baseline",generation:"validation",byte_offset:i,line_bytes:raw.length,content_hash:sha256(Buffer.from(raw))}));
     await local.client.insert("session_events",seeds);
     const count = async () => (await local.client.queryJSON<{n:number}>("SELECT toUInt32(count()) AS n FROM tokenlayer.session_events FINAL"))[0].n;
