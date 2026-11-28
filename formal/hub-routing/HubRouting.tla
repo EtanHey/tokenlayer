@@ -106,7 +106,7 @@ Finish == /\ s.pc="inFlight"
  /\ LET a == s.flight IN s'=[s EXCEPT
     !.pc=IF Allowed(a,s.kind) THEN "served" ELSE IF s.tries=4 THEN "rejected" ELSE "pending",
     !.badFail=@ \/ (~Allowed(a,s.kind) /\ s.tries=4 /\ \E b \in A: Allowed(b,s.kind)),
-    !.lag=1,
+    !.lag=2,
     !.tried=IF Allowed(a,s.kind) THEN @ ELSE @ \cup {a},
     !.binding[s.kind]=IF Allowed(a,s.kind) THEN @ ELSE 0,
     !.cool[a][s.kind]=IF Allowed(a,s.kind) THEN @ ELSE TRUE,
@@ -119,7 +119,7 @@ Finish == /\ s.pc="inFlight"
 NextRequest == /\ s.pc \in {"served","rejected","killed"} /\ ~s.nextRequest
  /\ \E k \in K: s'=[s EXCEPT !.kind=k, !.pc="pending", !.tries=0,
                                !.tried={}, !.nextRequest=TRUE]
-Age(a,m) == /\ s.age[a][m]=0 /\ s'=[s EXCEPT !.age[a][m]=1]
+Age(a,m) == /\ s.age[a][m]=0 /\ s'=[s EXCEPT !.age[a][m]=1, !.lag=2]
 ResetClock == /\ s.clock<2 /\ s'=[s EXCEPT !.clock=@+1]
 Reset(a,m) == /\ ~s.resetDone /\ s.reset[a][m]<=s.clock
  /\ s'=[s EXCEPT !.resetDone=TRUE, !.quota[a][m]="allowed", !.reset[a][m]=3]
@@ -127,7 +127,7 @@ Expire == /\ ~s.expired /\ (\E k \in K: s.ttl[k]>0)
  /\ s'=[s EXCEPT !.expired=TRUE, !.ttl=[k \in K |-> 0]]
 ExternalUse(a,m) == /\ ~s.external /\ s.quota[a][m]#"rejected"
  /\ s'=[s EXCEPT !.external=TRUE, !.quota[a][m]="rejected"]
-CooldownEnds(a,k) == /\ s.cool[a][k] /\ s'=[s EXCEPT !.cool[a][k]=FALSE]
+CooldownEnds(a,k) == /\ s.cool[a][k] /\ s'=[s EXCEPT !.cool[a][k]=FALSE, !.lag=2]
 Publish == s'=[s EXCEPT
  !.shownAge=s.age,
  !.shownCurrent=[a \in A |-> [m \in M |->
@@ -135,16 +135,11 @@ Publish == s'=[s EXCEPT
  !.active=DisplayWinner,
  !.badActive=@ \/ (DisplayWinner#0 /\ ~Fresh(DisplayWinner,"Other") /\
                    \A k \in K: s.binding[k]#DisplayWinner)]
-ReleaseDisable(a,ok) == /\ Target /\ ReleaseEnabled /\ s.owner="new" /\ s.patch \in {"idle","disableFailed"}
- /\ a \in A /\ (\E k \in K: s.inferred[k]=a /\ Desired(k)#a)
- /\ (\E b \in A: b#a /\ Believed(b,"Fable") /\ Believed(b,"Other"))
- /\ s'=[s EXCEPT !.patch=IF ok THEN "enable" ELSE "disableFailed", !.releasing=a,
-   !.disabled[a]=IF ok THEN TRUE ELSE @,
-   !.binding=[k \in K |-> IF ok /\ s.binding[k]=a THEN 0 ELSE s.binding[k]],
-   !.releaseFlight=(ok /\ s.pc="inFlight" /\ s.flight=a)]
-ReleaseEnable(ok) == /\ s.patch \in {"enable","enableFailed"}
- /\ s'=[s EXCEPT !.patch=IF ok THEN "done" ELSE "enableFailed",
-                   !.disabled[s.releasing]=IF ok THEN FALSE ELSE @]
+ReloadRelease == /\ Target /\ ReleaseEnabled /\ s.ready
+ /\ (\E k \in K: s.inferred[k]#0 /\ s.inferred[k]#Soon)
+ /\ (\E a \in A: Believed(a,"Fable") /\ a=Soon)
+ /\ s'=[s EXCEPT !.binding=[k \in K |-> 0], !.inferred=[k \in K |-> 0],
+                  !.releaseFlight=(s.pc="inFlight")]
 ConfigReload == /\ ~s.reloaded
  /\ s'=[s EXCEPT !.reloaded=TRUE, !.binding=[k \in K |-> 0],
                   !.reloadFlight=(s.pc="inFlight")]
@@ -156,12 +151,11 @@ Restart == /\ ~s.restarted
 Environment == (\E a \in A,m \in M: Age(a,m)) \/ ResetClock \/
  (\E a \in A,m \in M: Reset(a,m) \/ ExternalUse(a,m)) \/ Expire \/
  (\E a \in A,k \in K: CooldownEnds(a,k))
-Release == (\E a \in A,ok \in (IF Scenario="convergence-reliable" THEN {TRUE} ELSE BOOLEAN): ReleaseDisable(a,ok)) \/
-           (\E ok \in (IF Scenario="convergence-reliable" THEN {TRUE} ELSE BOOLEAN): ReleaseEnable(ok))
+Release == ReloadRelease
 SteerRead == /\ s.steer /\ s'= [s EXCEPT !.steerSeen=TRUE]
 InferBindings == s'= [s EXCEPT !.inferred=s.binding]
-LagTick == /\ s.lag>0 /\ Replan
-Next == SteerRead \/ InferBindings \/ LagTick \/ SteerStart \/ Dispatch \/ Finish \/ Publish \/ Handover \/ Replan \/
+LagTick == /\ s.lag>0 /\ IF s.lag=1 THEN Replan ELSE s'=[s EXCEPT !.lag=@-1]
+Next == SteerRead \/ InferBindings \/ LagTick \/ SteerStart \/ Dispatch \/ Finish \/ (IF Scenario="telemetry" THEN Publish ELSE FALSE) \/ Handover \/ Replan \/
  IF Scenario \in {"convergence","convergence-reliable"} THEN Release
  ELSE IF Scenario="handover" THEN SteerWrite
  ELSE IF Scenario \in {"release","release-no-restart"} THEN Release \/ ConfigReload \/
@@ -171,13 +165,15 @@ Next == SteerRead \/ InferBindings \/ LagTick \/ SteerStart \/ Dispatch \/ Finis
    (\E a \in A,m \in M: ExternalUse(a,m)) \/
    (\E a \in A,k \in K: CooldownEnds(a,k))
  ELSE IF Scenario="release-race" THEN Release \/ (\E a \in A,m \in M: ExternalUse(a,m))
+ ELSE IF Scenario="reset-race" THEN Release \/ NextRequest \/ ResetClock \/ (\E a \in A,m \in M: Reset(a,m) \/ ExternalUse(a,m))
  ELSE IF Scenario="progress" THEN Release \/ ConfigReload \/
    (\E a \in A,m \in M: ExternalUse(a,m))
  ELSE IF Scenario="telemetry" THEN (\E a \in A,m \in M: Age(a,m))
  ELSE Release \/ Environment \/ NextRequest \/ ModeChange \/ StopAndManual \/ SteerWrite
 Spec == Init /\ [][Next]_vars /\ WF_vars(Dispatch) /\ WF_vars(Finish) /\
         WF_vars(Handover) /\ WF_vars(Replan) /\ WF_vars(Release) /\ WF_vars(InferBindings) /\
-        (\A a \in A: SF_vars(ReleaseDisable(a,TRUE))) /\ SF_vars(ReleaseEnable(TRUE))
+        WF_vars(ReloadRelease) /\ WF_vars(LagTick)
+BoundedReplanLag == s.lag \in 0..2
 NoFailOrWaitFromPreference == ~s.badFail
 NoFailWhileOtherAllowed == ~s.badFail
 NoKnownRejectedFirstTry == ~s.badKnown

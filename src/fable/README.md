@@ -1,3 +1,32 @@
+# Reload-release revision: still NOT_READY_FOR_DEPLOYMENT
+
+The lead's follow-up ruling replaces the historical disable-based draft below.
+No product path disables or enables a credential. `src/fable/reload.ts` toggles
+only the quoted TTL scalar `routing.session-affinity-ttl` between `1h` and
+`3600s`. The default path is `/opt/homebrew/etc/cliproxyapi.conf`, configurable by
+TOKENLAYER_HUB_CONFIG. It is used only after the top account changes, with a
+persisted pending reload. Five minutes between successful reloads avoids global
+binding-cache churn from noisy quota readings; failed attempts back off 1–30s
+and deferred work is reconsidered on later ticks. An observed-allowed alternative
+for every registered model is required. Session attribution remains diagnostic;
+a global selector reload does not require a complete binding inventory.
+
+The helper uses a same-directory atomic temp/rename with file and directory
+fsync, preserves mode/uid/gid and a timestamped backup, parses YAML before and
+after, and compares the entire readback against the expected one-scalar change.
+Mismatch restores the backup and reports a fixed error without config contents.
+Unsupported layouts/TTL spellings and invalid UTF-8 refuse writes. All exercised
+paths used fixture files under the worktree. No live config was opened or edited.
+
+The former disable race now passes in the reload model. A separate Target trace
+still violates the retained strict availability monitor during reset amid retry,
+with release completely absent; the no-release control reproduces it. The monitor
+currently aliases all quota-allowed failures to preference failures. No monitor
+was weakened. See the collab and `.local/receipts-reload-reset-current/run-zhptz606`.
+Implementation and formal integration remain incomplete pending the lead's next
+ruling; bounded lag, reload rate/timing correspondence, full-suite splitting and
+review are not claimed complete. Historical draft text follows for provenance.
+
 # Drain policy (C1, NOT READY FOR DEPLOYMENT)
 
 New state defaults to requested `drain`. Existing persisted OFF remains OFF.

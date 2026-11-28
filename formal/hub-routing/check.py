@@ -100,6 +100,8 @@ def main():
     cases += [("target-release-race",True,"release-race","NoFailOrWaitFromPreference",True,"pass"),
               ("target-reenable",True,"release-no-restart","NeverLeftDisabled",True,"pass")]
     cases += [("target-steer-running", True, "handover", "WitnessSteerRunning", True, "violation")]
+    cases += [("target-reset-race",True,"reset-race","NoFailWhileOtherAllowed",True,"pass"),
+              ("no-release-reset-control",True,"reset-race","NoFailWhileOtherAllowed",False,"pass")]
     if args.case:
         unknown=set(args.case)-{c[0] for c in cases}
         assert not unknown, f"UNKNOWN_CASES {unknown}"

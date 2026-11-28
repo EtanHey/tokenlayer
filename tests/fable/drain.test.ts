@@ -45,38 +45,6 @@ test('steer cannot write even with dryRun false; launchd cannot start steer', as
   expect(xml).not.toMatch(/<key>(?:RunAtLoad|KeepAlive)<\/key>\s*<true\/>/);
 });
 
-test('release retries ambiguous disable and failed enable; always enables the account left', async () => {
-  const {releaseBindings}=await import('../../src/fable/drain');
-  const {s,hub}=setup();
-  const calls: boolean[]=[]; let disabled=false;
-  const api={...hub,setDisabled:async(id:string,value:boolean)=>{
-    expect(id).toBe('b'); calls.push(value);
-    if(calls.length===1) {disabled=true;throw Error('ambiguous disable')}
-    if(calls.length===3) throw Error('failed enable');
-    disabled=value;
-  }};
-  // A has fresh allowance for every registered model.
-  await releaseBindings(s,api,'b',()=>{},async()=>{});
-  expect(calls).toEqual([true,true,false,false]);
-  expect(disabled).toBe(false); expect(s.release).toBeUndefined();
-});
-test('release refuses to disable the only allowed account', async () => {
-  const {releaseBindings}=await import('../../src/fable/drain');
-  const {s,hub}=setup(); hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='rejected';
-  const writes:boolean[]=[];
-  await releaseBindings(s,{...hub,setDisabled:async(_,v)=>{writes.push(v)}},'b',()=>{},async()=>{});
-  expect(writes).toEqual([]);
-});
-
-test('release guard rechecks after failed disable and restores an ambiguous commit', async () => {
-  const {releaseBindings}=await import('../../src/fable/drain');
-  const {s,hub}=setup(); const calls:boolean[]=[];
-  await releaseBindings(s,{...hub,setDisabled:async(_,v)=>{
-    calls.push(v);
-    if(v) {hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='rejected';throw Error('committed disable')}
-  }},'b',()=>{},async()=>{});
-  expect(calls).toEqual([true,false]); expect(s.release).toBeUndefined();
-});
 test('Fable rejection and quota_blocked demote immediately; low remaining quota does not',()=>{
   const {s,hub}=setup();
   hub.obs[0].model_quotas![models[0]].signals!['Anthropic-Ratelimit-Unified-7d_oi-Status']='rejected';
@@ -87,4 +55,24 @@ test('Fable rejection and quota_blocked demote immediately; low remaining quota 
   hub.obs[0].quota_blocked=false;
   hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Utilization']='0.99';
   expect(plan(s,hub.obs).desired.a.priority).toBe(100);
+});
+test('reload defers with no allowed alternative, then retries failure and rate-limits success', async()=>{
+ const {releaseBindings,RELOAD_INTERVAL_MS}=await import('../../src/fable/drain');
+ const {s,hub}=setup();s.reload={from:'b',to:'a',retryAt:0,failures:0};
+ let calls=0;const api={...hub,reloadBindings:async()=>{if(++calls===1)throw Error('reload failed')}};
+ hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='rejected';
+ await releaseBindings(s,api,()=>{},now);expect(calls).toBe(0);
+ hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='allowed';
+ await releaseBindings(s,api,()=>{},now);expect(calls).toBe(1);expect(s.reload).toBeDefined();
+ await releaseBindings(s,api,()=>{},now+999);expect(calls).toBe(1);
+ await releaseBindings(s,api,()=>{},now+1000);expect(calls).toBe(2);expect(s.reload).toBeUndefined();
+ s.reload={from:'b',to:'a',retryAt:0,failures:0};
+ await releaseBindings(s,api,()=>{},now+1001);expect(calls).toBe(2);
+ // Refresh passive observations to isolate rate limiting from the freshness guard.
+ for(const c of hub.obs) {c.quota!.observed_at=new Date(now+RELOAD_INTERVAL_MS+1000).toISOString();}
+ await releaseBindings(s,api,()=>{},now+RELOAD_INTERVAL_MS+1000);expect(calls).toBe(3);
+});
+test('migration honors a persisted requested OFF even if applied mode was drain',async()=>{
+ const {s,hub}=setup();s.requested.mode='off';
+ expect((await migrate(s,hub)).mode).toBe('off');
 });

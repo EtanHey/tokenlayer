@@ -74,7 +74,8 @@ export type State = Intent & {
   ops: Record<string, string>;
   recovery?: Record<string, RecoveryCheck>;
   resets?: Record<string, { left: number | null; confirmedByEtan: boolean; confirmedZero?: boolean }>;
-  release?: { id: string; phase: "disable" | "enable" };
+  reload?: { from: string; to: string; retryAt: number; failures: number };
+  lastReloadAt?: number;
   drainTop?: string;
   policy?: Pick<Plan, "desired" | "exceptions" | "reserve">;
   pending?: { op: string; plan: Plan };

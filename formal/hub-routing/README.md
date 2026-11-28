@@ -1,3 +1,35 @@
+# Reload follow-up: Target NOT_GREEN (retry/reset control also fails)
+
+`HubRouting.tla` now uses atomic ReloadRelease: clear every binding, leave the
+in-flight account/pc and disabled map unchanged. `RejectedDisable.tla` preserves
+the previous rejected design. Current remains byte-for-byte in CurrentRouting.tla.
+The dedicated release-race and convergence cases pass on the reload revision.
+
+A separate 14-state trace fails the strict availability monitor without any
+release action: after both ids reject and enter tried/cooldown, a weekly reset
+makes B quota-allowed before terminal dispatch; the request still rejects. A
+minimal reset-race projection reproduces the failure with ReloadRelease enabled
+AND with ReleaseEnabled=FALSE. This is a model finding, not installed-hub proof.
+NoFailOrWaitFromPreference currently aliases the broader NoFailWhileOtherAllowed
+monitor, so this witness establishes no causal failure from preference.
+Both retained properties remain expected-pass, with actual design findings.
+
+Classified current focused receipt: `.local/receipts-reload-reset-current/run-zhptz606`:
+2 design findings, 0 invalid runs; 179438/47751 and 136625/36006 generated/distinct.
+The prior broad failure is retained under receipts-reload-safety/run-ua00thjl.
+The broad continuation was stopped on the explicit trace-stop instruction.
+No full Target GREEN or completed runner integration is claimed.
+
+LagTick now counts at most two logical polling ticks from an observation change
+to Replan; fair tick progress is assumed, not a measured wall-clock guarantee.
+The model still owes reload rate-limit/pending-top correspondence, the mid-retry
+reload witness, and updating historical runner cases for rejected-design witnesses.
+Publication/render actions are sliced to telemetry configurations because they do
+not affect Target routing; projected passes are not a proof over an omitted union.
+
+The earlier documentation follows as historical provenance and is superseded
+where it describes disable/enable as Target's release.
+
 # C1 Target: NOT_GREEN — release gap contradicts strict availability
 
 Current is frozen byte-for-byte in `CurrentRouting.tla` (still declares module

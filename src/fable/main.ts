@@ -10,7 +10,7 @@ import { loadEnvFiles } from "../lib/env";
 import { defaults, plan, intent } from "./core";
 import { restoreOff, offReadback } from "./off";
 import { migrate, adopt } from "./baseline";
-import { releaseBindings } from "./drain";
+import { toggleAffinityTtl } from "./reload";
 import { weeklyHistory, routingActivity } from "./history";
 import { Hub, statePath, save, locked, execute, observe } from "./io";
 const args = process.argv.slice(2),
@@ -72,6 +72,7 @@ const hub = new Hub(
   env.CLIPROXY_MGMT_KEY ?? "",
   weeklyHistory(ClickHouse.fromEnv(env)),
   routingActivity(ClickHouse.fromEnv(env)),
+  async () => toggleAffinityTtl(env.TOKENLAYER_HUB_CONFIG ?? "/opt/homebrew/etc/cliproxyapi.conf"),
 );
 function applyPreferences(s: ResetState) {
   for (const [key, flag] of [
@@ -97,7 +98,6 @@ async function tick() {
       flags.has("--protect-fable-reserve")
     )
       throw Error("conflicting reserve options");
-    if (["run","off","drain"].includes(command ?? "") && s.release) await releaseBindings(s,hub,s.release.id,save);
     if (command === "run" && s.requested?.mode === "off") s.mode = "off";
     if (command === "run" || command === "reconcile") {
       await reconcile(s, hub, () => save(s));

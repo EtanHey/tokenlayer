@@ -13,37 +13,26 @@ function covers(c: Observation, models: string[], now: number) {
     return !!oi && !oi.rejected;
   })());
 }
-/** Durable two-step release. Enable is mandatory even after an ambiguous disable. */
-export async function releaseBindings(s: State, hub: ExecutorHub, id: string, persist: (s:State)=>void,
-  sleep: (ms:number)=>Promise<void> = ms=>Bun.sleep(ms)) {
-  if (!hub.setDisabled) throw Error('release API unavailable');
-  let failures=0;
-  while (true) {
-    const phase=s.release?.phase ?? 'disable';
-    if (phase==='disable') {
-      const obs=await hub.observations();
-      if (!inventory(s,obs)) throw Error('credential inventory changed');
-      if (!obs.some(c=>c.id!==id && covers(c,s.baseline[id].models,Date.now()))) {
-        // An earlier failed disable could have committed. Always restore before deferring.
-        if (!s.release) return;
-        s.release={id,phase:'enable'}; persist(s); continue;
-      }
-    }
-    s.release={id,phase}; persist(s);
-    try { await hub.setDisabled(id,phase==='disable'); }
-    catch {
-      s.applied='UNKNOWN'; s.reason='release PATCH retry pending'; persist(s);
-      await sleep(Math.min(30000,1000*2**Math.min(failures++,5)));
-      continue;
-    }
-    failures=0;
-    if (phase==='disable') { s.release={id,phase:'enable'}; persist(s); }
-    else { delete s.release; persist(s); return; }
+/** Five minutes avoids repeated global cache churn during noisy quota changes. */
+export const RELOAD_INTERVAL_MS = 5 * 60_000;
+/** Retry deferred reloads across ticks/restarts; no credential status writes exist. */
+export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:State)=>void, now=Date.now()) {
+  const pending=s.reload;
+  if(!pending || now < Math.max(pending.retryAt, (s.lastReloadAt ?? -Infinity)+RELOAD_INTERVAL_MS)) return;
+  const obs=await hub.observations();
+  if(!inventory(s,obs)) throw Error('credential inventory changed');
+  if(!obs.some(c=>c.id!==pending.from && covers(c,s.baseline[pending.from].models,now))) return;
+  if(!hub.reloadBindings) throw Error('reload API unavailable');
+  try { await hub.reloadBindings(); }
+  catch {
+    pending.failures++;
+    pending.retryAt=now+Math.min(30000,1000*2**Math.min(pending.failures-1,5));
+    s.reason='routing reload retry pending'; persist(s); return;
   }
+  s.lastReloadAt=now; delete s.reload; persist(s);
 }
 /** One writer: clear latent exclusions even when effective catalogs already look unrestricted. */
 export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State)=>void) {
-  if(s.release) await releaseBindings(s,hub,s.release.id,persist);
   if(s.mode!=='drain') return;
   let obs=await hub.observations();
   if(!inventory(s,obs)) throw Error('credential inventory changed');
@@ -61,6 +50,11 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
     if((c.priority??null)!==p.desired[c.id].priority || c.excluded_models?.length ||
        !same(await hub.catalog(c.id),s.baseline[c.id].models)) throw Error('write unconfirmed; catalog or priority mismatch');
   }
-  if(old && old!==top && (!activity || activity.bound.includes(old))) await releaseBindings(s,hub,old,persist);
+  if(old && old!==top) {
+    s.reload={from:old,to:top,retryAt:0,failures:0};
+    persist(s);
+  }
+  if(s.reload?.from===top) {delete s.reload;persist(s);}
+  await releaseBindings(s,hub,persist);
   s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=p.reason; persist(s);
 }
