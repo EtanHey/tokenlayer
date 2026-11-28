@@ -15,7 +15,6 @@ export type RecoveryCheck = {
 };
 export type Observation = Credential & {
   quota_blocked?: boolean;
-  recent_rejection_at?: number;
   email?: string;
   status_message?: string;
   catalog?: string[];
@@ -76,6 +75,7 @@ export type State = Intent & {
   resets?: Record<string, { left: number | null; confirmedByEtan: boolean; confirmedZero?: boolean }>;
   reload?: { from: string; to: string; retryAt: number; failures: number };
   lastReloadAt?: number;
+  lastReloadAttemptAt?: number;
   drainTop?: string;
   policy?: Pick<Plan, "desired" | "exceptions" | "reserve">;
   pending?: { op: string; plan: Plan };
@@ -461,12 +461,7 @@ function currentQuota(s: State, c: Observation, now: number): Observation {
 export function drainRank(s: State, c: Observation, now = Date.now()) {
   const week = quotaWindow(c.quota, "7d", now);
   const fable = c.id === s.fableAccount || c.email === s.fableAccount;
-  const oi = fable ? fableWindow(c, now) : undefined;
-  const blocked = c.disabled || c.unavailable || c.status === "error" ||
-    Date.parse(c.next_retry_after ?? "") > now ||
-    (c.cooldowns ?? []).some(x => Date.parse(x.retry_at ?? "") > now || (x.remaining_seconds ?? 0) > 0);
-  const rejected = blocked || c.quota_blocked || (c.recent_rejection_at !== undefined && now-c.recent_rejection_at<300000 && c.recent_rejection_at >= Date.parse(c.quota?.observed_at ?? "1970-01-01")) || week?.rejected || oi?.rejected;
-  return { rank: rejected ? 2 : week && (!fable || oi) ? 0 : 1,
+  return { rank: week ? (week.rejected ? 2 : 0) : 1,
     reset: week && Number.isFinite(week.reset) && week.reset > now ? week.reset : Infinity,
     fable };
 }

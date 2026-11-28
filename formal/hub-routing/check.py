@@ -5,7 +5,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SAFETY = "NoStaleAsCurrent SingleWriter"
-TEMPORAL = {"NoStrand", "ConvergesWhenFresh", "NeverLeftDisabled"}
+TEMPORAL = {"NoStrand", "ConvergesWhenFresh", "NeverLeftDisabled", "ReplansWhenStable"}
 
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -72,44 +72,40 @@ def main():
         probes.append(dict(actual=actual,expected=False))
     (run/'classifier-probes.json').write_text(json.dumps(probes,indent=2)+'\n')
     assert all(p['actual']==p['expected'] for p in probes), 'CLASSIFIER_PROBES'
-    # Target baseline failures are DESIGN_FINDING, never expected-green receipts.
+    # Current and rejected-design witnesses stay frozen. Target's green bar is split
+    # by independent state surfaces; no timeout is reclassified as a finding.
     cases = [("current-"+p, False, "routing", p, True, "violation") for p in
              ["NoFailWhileOtherAllowed", "FablePreference", "SoonestResetFirst", "SingleWriter"]]
     cases += [("current-"+p, False, "telemetry", p, True, "violation") for p in
               ["NoStaleAsCurrent", "NoFalseActive"]]
-    cases += [("current-incident", False, "incident", "WitnessIncident", True, "violation")]
+    cases += [("current-incident",False,"incident","WitnessIncident",True,"violation")]
     cases += [("current-"+p,False,"routing",p,True,"violation") for p in
               ["WitnessAutoRetains","WitnessStoppedExclusions","WitnessCapFailure"]]
-    cases += [("target-combined", True, "routing", "SoonestResetFirst", True, "pass")]
-    cases += [("target-"+p, True,
-               "handover" if p=="SingleWriter" else "known" if p=="NoKnownRejectedFirstTry" else "progress" if p=="NoStrand" else "telemetry" if p in
-               {"NoStaleAsCurrent","NoFalseActive"} else "routing", p, True, "pass")
-              for p in SAFETY.split()+["NoStrand"]]
-    cases += [("restart-assumption-witness",True,"restart","WitnessRestartInFlight",True,"violation"),
-              ("release-no-restart-NoStrand",True,"release-no-restart","NoStrand",True,"pass")]
-    cases += [("target-converges",True,"convergence","ConvergesWhenFresh",True,"pass"),
-              ("reliable-release-converges",True,"convergence-reliable","ConvergesWhenFresh",True,"pass"),
-              ("no-release-control",True,"convergence-reliable","ConvergesWhenFresh",False,"violation")]
-    cases += [("target-"+p, True, "release" if "Reset" not in p else "routing",p,True,"violation")
-              for p in ["WitnessReleaseInFlight","WitnessReleaseCompleted","WitnessReloadInFlight","WitnessRestartInFlight",
-                        "WitnessEnableFailure","WitnessDisableFailure","WitnessResetBound"]]
-    cases += [("mutant-handover", True, "handover", "SingleWriter", True, "violation"),
-              ("mutant-stale-display", True, "telemetry", "NoStaleAsCurrent", True, "violation"),
-              ("mutant-false-active", True, "telemetry", "NoFalseActive", True, "violation")]
-    cases += [("no-disable-safety-control",True,"release-race","NoFailOrWaitFromPreference",False,"pass")]
-    cases += [("target-release-race",True,"release-race","NoFailOrWaitFromPreference",True,"pass"),
-              ("target-reenable",True,"release-no-restart","NeverLeftDisabled",True,"pass")]
-    cases += [("target-steer-running", True, "handover", "WitnessSteerRunning", True, "violation")]
-    cases += [("HubRetryResetRace",True,"reset-race","NoFailWhileOtherAllowed",True,"violation"),
-              ("HubRetryResetRace-baseline",True,"reset-race","NoFailWhileOtherAllowed",False,"violation")]
-    cases += [("DispatchAllowanceInvalidated",True,"dispatch-race","NoFailOrWaitFromPreference",True,"violation")]
-    cases += [("OrderingIncomparable-drain-loss",True,"paired","PreferenceNoWorseThanBaseline",True,"violation"),
-              ("OrderingIncomparable-baseline-loss",True,"paired","BaselineNoWorseThanPreference",True,"violation"),
-              ("target-FreshChoiceCorrect",True,"release-race","FreshChoiceCorrect",True,"pass"),
-              ("target-NeverBlocks",True,"release-race","NeverBlocks",True,"pass"),
-              ("target-NeverWaits",True,"release-race","NeverWaits",True,"pass")]
+    cases += [("target-"+p,True,scenario,p,True,"pass") for p,scenario in [
+        ("NeverBlocks","cooling"),("NeverWaits","cooling"),
+        ("FreshChoiceCorrect","selection"),("FableCoolingAdmission","cooling"),
+        ("SingleWriter","handover"),("NoStaleAsCurrent","telemetry"),
+        ("NoFalseActive","telemetry"),("ReleaseSafety","midretry"),
+        ("ReloadRateLimit","midretry"),("BoundedReplanLag","known"),
+        ("ReplansWhenStable","known"),("ConvergesWhenFresh","convergence")]]
+    cases += [("target-FreshChoice-model-quota",True,"model-quota","FreshChoiceCorrect",True,"pass")]
     cases += [("BoundSessionFollowsBinding",True,"release-race","BoundSessionFollowsBinding",True,"violation"),
-              ("target-FreshChoice-model-quota",True,"model-quota","FreshChoiceCorrect",True,"pass")]
+              ("MidRetryReload",True,"midretry","WitnessMidRetryReload",True,"violation"),
+              ("ReloadFailureRetry",True,"midretry","WitnessReloadFailure",True,"violation"),
+              ("ReloadInFlight",True,"release-no-restart","WitnessReleaseInFlight",True,"violation"),
+              ("ReloadRequestCompletes",True,"release-no-restart","WitnessReleaseCompleted",True,"violation"),
+              ("restart-assumption-witness",True,"restart","WitnessRestartInFlight",True,"violation"),
+              ("no-release-control",True,"convergence","ConvergesWhenFresh",False,"violation")]
+    cases += [("HubRetryResetRace",True,"reset-race","NoFailWhileOtherAllowed",True,"violation"),
+              ("DispatchAllowanceInvalidated",True,"dispatch-race","NoFailOrWaitFromPreference",True,"violation"),
+              ("OrderingIncomparable-drain-loss",True,"paired","PreferenceNoWorseThanBaseline",True,"violation"),
+              ("OrderingIncomparable-baseline-loss",True,"paired","BaselineNoWorseThanPreference",True,"violation"),
+              ("RejectedDisableRelease",True,"rejected","NoFailOrWaitFromPreference",True,"violation")]
+    cases += [("mutant-handover",True,"handover","SingleWriter",True,"violation"),
+              ("mutant-stale-display",True,"telemetry","NoStaleAsCurrent",True,"violation"),
+              ("mutant-cooling",True,"cooling","FableCoolingAdmission",True,"violation"),
+              ("mutant-rate",True,"midretry","ReloadRateLimit",True,"violation"),
+              ("mutant-release-flight",True,"midretry","ReleaseSafety",True,"violation")]
     if args.case:
         unknown=set(args.case)-{c[0] for c in cases}
         assert not unknown, f"UNKNOWN_CASES {unknown}"
@@ -129,7 +125,12 @@ def main():
         model=(run/("HubRouting.tla" if target else "CurrentRouting.tla")).read_text()
         if scenario=="paired":
             model=(run/"PairedPreference.tla").read_text().replace("MODULE PairedPreference", "MODULE HubRouting")
+        if scenario=="rejected":
+            model=(run/"RejectedDisable.tla").read_text()
         changes={
+          "mutant-cooling": ('~s.cool[a][s.kind] /\\ a \\notin s.tried', 'TRUE /\\ a \\notin s.tried'),
+          "mutant-rate": ('/\\ s.reloadPending /\\ s.rate=0', '/\\ s.reloadPending'),
+          "mutant-release-flight": ('!.pc=@]','!.pc="rejected"]'),
           "mutant-handover": ('!.fable=FALSE, !.steer=FALSE, !.owner="new"',
                                '!.fable=TRUE, !.steer=FALSE, !.owner="new"'),
           "mutant-stale-display": ('IF Target THEN s.age[a][m]=0 ELSE TRUE', 'TRUE'),
@@ -145,8 +146,8 @@ def main():
             ('PROPERTY ' if prop in TEMPORAL else 'INVARIANT ')+prop+'\nCHECK_DEADLOCK FALSE\n')
         if scenario=="paired":
             cfg.write_text('SPECIFICATION Spec\nCONSTANT DrainEnabled='+str(release).upper()+' Mirror='+str(name=='OrderingIncomparable-baseline-loss').upper()+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
-        if name=='target-combined':
-            cfg.write_bytes((run/'Target.cfg').read_bytes())
+        if scenario=='rejected':
+            cfg.write_text(cfg.read_text().replace('Scenario=\"rejected\"','Scenario=\"release-race\"'))
         cmd = [str(java), '-Xmx512m', '-XX:ActiveProcessorCount=1', '-XX:+UseParallelGC',
                '-Djava.io.tmpdir='+str(case/'tmp'), '-cp', str(jar),
                'tlc2.TLC', '-workers', '1', '-seed', '1', '-fp', '0',

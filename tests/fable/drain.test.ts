@@ -45,13 +45,13 @@ test('steer cannot write even with dryRun false; launchd cannot start steer', as
   expect(xml).not.toMatch(/<key>(?:RunAtLoad|KeepAlive)<\/key>\s*<true\/>/);
 });
 
-test('Fable rejection and quota_blocked demote immediately; low remaining quota does not',()=>{
+test('only weekly evidence affects global order, including after a quota event',()=>{
   const {s,hub}=setup();
   hub.obs[0].model_quotas![models[0]].signals!['Anthropic-Ratelimit-Unified-7d_oi-Status']='rejected';
-  expect(plan(s,hub.obs).desired.b.priority).toBe(100);
+  expect(plan(s,hub.obs).desired.a.priority).toBe(100);
   hub.obs[0].model_quotas![models[0]].signals!['Anthropic-Ratelimit-Unified-7d_oi-Status']='allowed';
   hub.obs[0].quota_blocked=true;
-  expect(plan(s,hub.obs).desired.b.priority).toBe(100);
+  expect(plan(s,hub.obs).desired.a.priority).toBe(100);
   hub.obs[0].quota_blocked=false;
   hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Utilization']='0.99';
   expect(plan(s,hub.obs).desired.a.priority).toBe(100);
@@ -65,14 +65,23 @@ test('reload defers with no allowed alternative, then retries failure and rate-l
  hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='allowed';
  await releaseBindings(s,api,()=>{},now);expect(calls).toBe(1);expect(s.reload).toBeDefined();
  await releaseBindings(s,api,()=>{},now+999);expect(calls).toBe(1);
- await releaseBindings(s,api,()=>{},now+1000);expect(calls).toBe(2);expect(s.reload).toBeUndefined();
+ await releaseBindings(s,api,()=>{},now+1000);expect(calls).toBe(1);expect(s.reload).toBeDefined();
  s.reload={from:'b',to:'a',retryAt:0,failures:0};
- await releaseBindings(s,api,()=>{},now+1001);expect(calls).toBe(2);
+ await releaseBindings(s,api,()=>{},now+1001);expect(calls).toBe(1);
  // Refresh passive observations to isolate rate limiting from the freshness guard.
  for(const c of hub.obs) {c.quota!.observed_at=new Date(now+RELOAD_INTERVAL_MS+1000).toISOString();}
- await releaseBindings(s,api,()=>{},now+RELOAD_INTERVAL_MS+1000);expect(calls).toBe(3);
+ await releaseBindings(s,api,()=>{},now+RELOAD_INTERVAL_MS+1000);expect(calls).toBe(2);
 });
 test('migration honors a persisted requested OFF even if applied mode was drain',async()=>{
  const {s,hub}=setup();s.requested.mode='off';
  expect((await migrate(s,hub)).mode).toBe('off');
+});
+test('weekly-allowed earliest B stays on top despite Fable rejection and model cooling',()=>{
+ const {s,hub}=setup();
+ s.fableAccount='b';
+ hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset']=String(Math.floor(now/1000)+3000);
+ hub.obs[1].model_quotas![models[0]].signals!['Anthropic-Ratelimit-Unified-7d_oi-Status']='rejected';
+ hub.obs[1].cooldowns=[{scope:'model',model_key:models[0],remaining_seconds:60}];
+ expect(plan(s,hub.obs,now).desired.b.priority).toBe(100);
+ expect(plan(s,hub.obs,now).desired.a.priority).toBe(50);
 });

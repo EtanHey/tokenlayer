@@ -1,28 +1,25 @@
-import { drainOrder, inventory, plan, quotaWindow, same, isFable, type State, type Observation } from './core';
+import { drainOrder, inventory, plan, quotaWindow, same, type State, type Observation } from './core';
 import type { ExecutorHub } from './io';
 
-/** Require fresh allowance on every model before taking an alternative out of service. */
-function covers(c: Observation, models: string[], now: number) {
+/** A reload is deferred until another account has fresh weekly allowance. */
+function covers(c: Observation, now: number) {
   const week=quotaWindow(c.quota,'7d',now);
   if (!week || week.rejected || c.disabled || c.unavailable || c.status !== 'active' ||
       Date.parse(c.next_retry_after ?? '') > now ||
-      c.cooldowns?.some(x=>Date.parse(x.retry_at ?? '')>now || (x.remaining_seconds ?? 0)>0)) return false;
-  return models.every(m=> !isFable(m) || (()=>{
-    const q=c.model_quotas?.[m];
-    const oi=quotaWindow(q,'7d_oi',now);
-    return !!oi && !oi.rejected;
-  })());
+      c.cooldowns?.some(x=>x.scope==='credential' && (Date.parse(x.retry_at ?? '')>now || (x.remaining_seconds ?? 0)>0))) return false;
+  return true;
 }
 /** Five minutes avoids repeated global cache churn during noisy quota changes. */
 export const RELOAD_INTERVAL_MS = 5 * 60_000;
 /** Retry deferred reloads across ticks/restarts; no credential status writes exist. */
 export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:State)=>void, now=Date.now()) {
   const pending=s.reload;
-  if(!pending || now < Math.max(pending.retryAt, (s.lastReloadAt ?? -Infinity)+RELOAD_INTERVAL_MS)) return;
+  if(!pending || now < Math.max(pending.retryAt, (s.lastReloadAttemptAt ?? -Infinity)+RELOAD_INTERVAL_MS)) return;
   const obs=await hub.observations();
   if(!inventory(s,obs)) throw Error('credential inventory changed');
-  if(!obs.some(c=>c.id!==pending.from && covers(c,s.baseline[pending.from].models,now))) return;
+  if(!obs.some(c=>c.id!==pending.from && covers(c,now))) return;
   if(!hub.reloadBindings) throw Error('reload API unavailable');
+  s.lastReloadAttemptAt=now; persist(s);
   try { await hub.reloadBindings(); }
   catch {
     pending.failures++;
@@ -36,8 +33,7 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   if(s.mode!=='drain') return;
   let obs=await hub.observations();
   if(!inventory(s,obs)) throw Error('credential inventory changed');
-  const activity=await hub.activity?.(obs);
-  obs=obs.map(c=>({...c,recent_rejection_at:activity?.rejected[c.id]}));
+  await hub.activity?.(obs).catch(() => undefined);
   const p=plan(s,obs);
   if(p.applied!=='ON') throw Error('account not found');
   const top=drainOrder(s,obs)[0].id;
@@ -56,5 +52,5 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   }
   if(s.reload?.from===top) {delete s.reload;persist(s);}
   await releaseBindings(s,hub,persist);
-  s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=p.reason; persist(s);
+  s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=s.reload ? "drain active; affinity refresh pending" : p.reason; persist(s);
 }

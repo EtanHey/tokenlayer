@@ -10,6 +10,7 @@ import { loadEnvFiles } from "../lib/env";
 import { defaults, plan, intent } from "./core";
 import { restoreOff, offReadback } from "./off";
 import { migrate, adopt } from "./baseline";
+import { waitForPolicyChange } from "./schedule";
 import { toggleAffinityTtl } from "./reload";
 import { weeklyHistory, routingActivity } from "./history";
 import { Hub, statePath, save, locked, execute, observe } from "./io";
@@ -99,7 +100,7 @@ async function tick() {
     )
       throw Error("conflicting reserve options");
     if (command === "run" && s.requested?.mode === "off") s.mode = "off";
-    if (command === "run" || command === "reconcile") {
+    if ((command === "run" && s.mode !== "drain") || command === "reconcile") {
       await reconcile(s, hub, () => save(s));
       if (command === "reconcile") {
         writeOut(JSON.stringify({ recovery: Object.values(s.recovery ?? {}).map(r => ({ result: r.result, checkedAt: r.checkedAt, attempt: r.attempted?.outcome })) }));
@@ -276,6 +277,7 @@ async function tick() {
         ? crypto.randomUUID()
         : (s.pending?.op ?? crypto.randomUUID()),
     );
+    if (command === "run" && s.mode === "drain") await reconcile(s, hub, () => save(s));
     await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
     writeOut(
       JSON.stringify({
@@ -314,25 +316,22 @@ function report(error: unknown) {
         : "invalid state or operation; inspect controller state"),
   );
 }
+let routingKey: string | undefined;
+async function routingFingerprint() {
+ const obs=await hub.observations();
+ const activity=await hub.activity?.(obs).catch(()=>undefined);
+ return JSON.stringify([obs.map(c=>[c.id,c.quota,c.model_quotas,c.cooldowns,c.quota_blocked,c.unavailable,c.disabled,c.status]),activity?.rejected]);
+}
 do {
   try {
+    if(command === "run" && routingKey===undefined) routingKey=await routingFingerprint();
     await tick();
   } catch (error) {
     report(error);
     if (command !== "run") process.exitCode = 1;
   }
-  if (command === "run") {
-    // Poll observation changes between the regular 30s reconciliation passes.
-    let previous: string | undefined;
-    for(let elapsed=0;elapsed<30000;elapsed+=1000) {
-      await Bun.sleep(1000);
-      try {
-        const obs=await hub.observations();
-        const activity=await hub.activity?.(obs);
-        const key=JSON.stringify([obs.map(c=>[c.id,c.quota,c.model_quotas,c.cooldowns,c.quota_blocked,c.unavailable]),activity?.rejected]);
-        if(previous !== undefined && key!==previous) break;
-        previous=key;
-      } catch { break; }
-    }
+  if(command === "run") {
+    try {routingKey=await waitForPolicyChange(routingKey ?? "",routingFingerprint,ms=>Bun.sleep(ms));}
+    catch {await Bun.sleep(1000);}
   }
-} while (command === "run");
+} while(command === "run");

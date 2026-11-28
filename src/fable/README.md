@@ -1,70 +1,65 @@
-# Reload-release revision: still NOT_READY_FOR_DEPLOYMENT
+# Weekly drain policy
 
-The lead's follow-up ruling replaces the historical disable-based draft below.
-No product path disables or enables a credential. `src/fable/reload.ts` toggles
-only the quoted TTL scalar `routing.session-affinity-ttl` between `1h` and
-`3600s`. The default path is `/opt/homebrew/etc/cliproxyapi.conf`, configurable by
-TOKENLAYER_HUB_CONFIG. It is used only after the top account changes, with a
-persisted pending reload. Five minutes between successful reloads avoids global
-binding-cache churn from noisy quota readings; failed attempts back off 1–30s
-and deferred work is reconsidered on later ticks. An observed-allowed alternative
-for every registered model is required. Session attribution remains diagnostic;
-a global selector reload does not require a complete binding inventory.
+New state defaults to requested `drain`. Existing requested OFF stays OFF,
+including migration from a mismatching applied mode. Enable it explicitly:
 
-The helper uses a same-directory atomic temp/rename with file and directory
-fsync, preserves mode/uid/gid and a timestamped backup, parses YAML before and
-after, and compares the entire readback against the expected one-scalar change.
-Mismatch restores the backup and reports a fixed error without config contents.
-Unsupported layouts/TTL spellings and invalid UTF-8 refuse writes. All exercised
-paths used fixture files under the worktree. No live config was opened or edited.
+```sh
+tokenlayer fable drain --account <email>
+tokenlayer fable off
+```
 
-The former disable race now passes in the reload model. A separate Target trace
-still violates the retained strict availability monitor during reset amid retry,
-with release completely absent; the no-release control reproduces it. The monitor
-currently aliases all quota-allowed failures to preference failures. No monitor
-was weakened. See the collab and `.local/receipts-reload-reset-current/run-zhptz606`.
-Implementation and formal integration remain incomplete pending the lead's next
-ruling; bounded lag, reload rate/timing correspondence, full-suite splitting and
-review are not claimed complete. Historical draft text follows for provenance.
+Drain is the single priority/exclusion writer on the adopted two-account
+inventory. Every write sets excluded_models=null on BOTH accounts, including
+latent wildcard rules invisible in today's catalog. Ordering uses only fresh
+weekly (7d) evidence: allowed first, unknown next, rejected last; earliest weekly
+reset then configured Fable account as tie-break. Utilization thresholds, Fable
+reserve, strict partition flags, 7d_oi rejections and model cooling do not demote
+an account globally. The hub's per-model cooling and retry handle Fable spill:
+one rejected Fable attempt per account per cooldown epoch is admitted before
+cooling skips that account for Fable. Other models remain eligible.
 
-# Drain policy (C1, NOT READY FOR DEPLOYMENT)
+`set` retains the explicit legacy manual partition behavior documented below;
+`drain` selects the new soft policy. OFF restores normal routing. Replacement
+identities still require baseline adoption. Startup applies and reads back the
+policy before reporting ON. The regular tick remains 30 s; management quota,
+model cooldown and quota_blocked changes plus proxy_usage 429s are checked between
+ticks at 1 s intervals. A changed poll starts the next tick immediately. Weekly
+ordering changes only on weekly evidence, even when a model-only event wakes it.
 
-New state defaults to requested `drain`. Existing persisted OFF remains OFF.
-The lead explicitly selects `tokenlayer fable drain --account <email>` to opt an
-existing installation in. `fable off` remains the explicit restore command.
-Legacy `set` still selects manual partition mode; its rules below are not drain.
+After an observed change returns, policy precedes usage-page recovery. For
+already-adopted state, initiating the first PATCH awaits management observations
+(up to 15 s) and best-effort attribution (up to 5 s), plus local lock/scheduling.
+No confirmed-write bound is claimed during API failure. OFF recovery duties also
+run in drain after the policy write; manual reconcile is unchanged.
 
-Drain clears excluded_models to null on BOTH adopted accounts on every write,
-including latent wildcard exclusions that do not affect today's catalog. It
-orders fresh observed allowance first, unknown next, fresh rejection last;
-weekly reset breaks ties within a rank, then the configured Fable account.
-The configured Fable account also uses its 7d_oi rejection. Utilization caps,
-reserve and strict options never exclude a model in drain. Hub quota retry and
-rebind-on quota must remain enabled; preference itself never inserts a wait.
-Startup applies/readbacks before printing a confirmed ON result.
+When the top account changes, a durable pending release toggles ONLY the quoted
+`routing.session-affinity-ttl` value between `"1h"` and `"3600s"` in
+`/opt/homebrew/etc/cliproxyapi.conf` (override TOKENLAYER_HUB_CONFIG). This requires
+a normal two-space routing mapping with that scalar on its own line; unsupported
+layouts/values refuse edits. The supplied upstream 8.0.80 watcher contract says
+routing changes rebuild the selector, clearing all bindings without touching
+in-flight requests. No credential is disabled. Existing session hits can continue
+on their old account until the pending reload takes effect.
 
-The normal tick is 30 seconds; between ticks the loop checks management quota,
-cooldown and quota_blocked state plus new proxy_usage 429s every second. A changed
-observation triggers the next pass. Polls and writes have network timeouts, so
-there is NO absolute wall-clock bound during an API outage or a release retry.
-Under responsive APIs the detection bound is one polling interval plus the poll
-I/O, followed by reconciliation and write I/O. The first poll establishes a
-baseline, so an event in that initial interval can wait until the regular tick.
-OFF-mode usage-page reset reconciliation also runs in drain.
+Release requires another account with fresh weekly allowance. It retries on
+later ticks and across restarts. At most one controlled attempt per FIVE minutes
+limits global binding churn from noisy observations; an ambiguous failed attempt
+counts too. Failure backoff grows 1–30 s but cannot bypass that five-minute gate.
+Status says affinity refresh pending while a deferred/failed release remains.
+proxy_usage session attribution is only a lagged diagnostic inference, not an
+inventory or precondition for a global flush.
 
-A priority change releases the account LEFT, never the new preferred account.
-Recent proxy_usage session_id attribution (five minutes) infers bindings; no API
-exposes the actual binding map. Lag can miss a binding; the model must account
-for that rather than calling the query an authoritative inventory. Disable is
-refused unless the alternative has fresh allowance for ALL registered models.
-Both PATCHes retry with exponential backoff (1s to 30s), with durable phase saved
-before I/O. Ambiguous disable is treated as possibly committed: enable is still
-mandatory. Startup resumes an interrupted release even if OFF was requested.
+The config helper keeps a timestamped backup beside the file, writes an exclusive
+same-directory temp file, fsyncs, preserves owner/group/mode, renames and fsyncs
+the directory. It parses YAML before/after and compares the entire readback to
+an expected one-scalar change. Mismatch restores the backup and reports a fixed
+error, never config contents. Symlinks, invalid UTF-8 and unexpected values refuse.
+Only fixture configs were exercised in this lane. The lead owns actual deployment,
+legacy daemon shutdown, installed-hub acknowledgement and live acceptance.
 
-**Open safety issue:** an alternative can reject AFTER the old account is
-disabled and BEFORE enable succeeds. Eventual-success fairness guarantees eventual
-re-enable, but cannot prevent a request from failing in that finite gap. This
-implementation is a review artifact, not a live-green controller.
+Formal properties, environment-limit witnesses, exact bounds and fairness are in
+[formal/hub-routing/README.md](../../formal/hub-routing/README.md). A model/test
+pass is not installation or live proof.
 
 # Legacy manual partition policy v2
 
