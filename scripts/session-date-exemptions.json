@@ -30,16 +30,52 @@
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
+    "path": "ratchet/live.ts",
+    "sha256": "0550401832854663865a3ba0f66432a54bb04bb3ee581ee77635684fb687e11d",
+    "classification": "audited numeric/date candidate",
+    "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
+  },
+  {
+    "path": "ratchet/query-metrics.test.ts",
+    "sha256": "3e638b355537b0e9a2707f2ab1365a59aeb25e52d272670e9a364a801ebc72e0",
+    "classification": "audited numeric/date candidate",
+    "reason": "The large numeric ceiling is a budget for memory/read-row measurements on scan_probe; no session, first-ingest or heartbeat timestamps are inserted."
+  },
+  {
     "path": "ratchet/r1.ts",
     "sha256": "b5aba53aaedc232c6fbfa2a76719f580af6e09b8ae898b9abe0db9b24faa3220",
     "classification": "TTL-exempt fixture",
     "reason": "Frozen corpus and golden query dates are preserved with their pinned fixture hash. measure() owns a throwaway ClickHouse, applies production schema, then removes only that local session_events TTL before inserting; its runtime receipt test checks all 50000 rows through OPTIMIZE FINAL."
   },
   {
+    "path": "ratchet/rows.json",
+    "sha256": "801916b4264624209a76918d303f7cce09a2fac4161934b7abd4331199b5cddc",
+    "classification": "audited numeric/date candidate",
+    "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
+  },
+  {
     "path": "scripts/bench-redact.ts",
     "sha256": "a0b09e3f6fe53a951c13fa8dfa62128cd72956a270e4ab4ad16d15427db52796",
     "classification": "TTL-exempt fixture",
     "reason": "Pure parser, timestamp conversion or redaction input; no shipping, session table or retention filter."
+  },
+  {
+    "path": "scripts/history/README.md",
+    "sha256": "50464362d644c13d262314fd8c32d05d27f716bc49046b7b82a1a8d0a50f4b58",
+    "classification": "audited numeric/date candidate",
+    "reason": "The epoch-bytes capacity example is one GiB, not a timestamp or source event."
+  },
+  {
+    "path": "scripts/history/run.ts",
+    "sha256": "4c1908f5b06bf043844169dbab0eafdab4b7563d7189d3b1fe7f6e054609c71c",
+    "classification": "audited numeric/date candidate",
+    "reason": "The epoch-bytes literal is a one-GiB CLI help example; source timestamps are read from input, never manufactured by this literal."
+  },
+  {
+    "path": "scripts/session-date-audit.ts",
+    "sha256": "8398c4becbcc929337e93b8c35f27dcdc226ce551d8c4cf54c685e7f9bd8f1ed",
+    "classification": "audited numeric/date candidate",
+    "reason": "Numeric range endpoints define the audit itself (2000 through 2100 in epoch seconds and milliseconds); no fixture is inserted or shipped."
   },
   {
     "path": "src/fable/baseline.ts",
@@ -66,10 +102,22 @@
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
+    "path": "src/lib/time.ts",
+    "sha256": "18bc196d474f6798781f69998d360c39e77d427e80f1d8a91a332ea1969cf04b",
+    "classification": "audited numeric/date candidate",
+    "reason": "The numeric threshold distinguishes epoch seconds from milliseconds in the conversion function; no fixed event timestamp."
+  },
+  {
     "path": "src/ship/main.ts",
     "sha256": "076c67eaaaee7cfbef4b26fe52417aad4b9b4ea1c923f3b158e32507aeb458c7",
     "classification": "docs/provenance",
     "reason": "CLI argument, backfill cutoff or documentation example; not a source event timestamp."
+  },
+  {
+    "path": "src/usage/use.ts",
+    "sha256": "455e898a238a173c1409c9b52e08abe7afc35ded139ffc22495f5afaa00ca6c8",
+    "classification": "audited numeric/date candidate",
+    "reason": "The large numeric literal is the SQL max_memory_usage budget; query timestamps derive from the supplied clock, no fixed session rows."
   },
   {
     "path": "tests/archaeology/archive-origin.test.ts",
@@ -194,8 +242,8 @@
   {
     "path": "tests/fable/unknown-weekly.test.ts",
     "sha256": "64e892433e5950da670357f799ad17ca22b4cda24cca88686bb56c7779d8cbfe",
-    "classification": "docs/provenance",
-    "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
+    "classification": "TTL-exempt fixture",
+    "reason": "Quota reset seconds/milliseconds and observation dates are fake query results and planner inputs; no session_events, session_first_ingest or ship_heartbeat inserts or shipper replay."
   },
   {
     "path": "tests/fixtures/jev/e8-state-live.usage.jsonl",
@@ -324,6 +372,18 @@
     "reason": "Only a shape-provenance comment retains a fixed date; every event timestamp is recentDay-relative."
   },
   {
+    "path": "tests/integration/repartition.it.test.ts",
+    "sha256": "5b72184e35b48ee542296e86fe5cd80ef45f381e5121125d5951169a14de2fe9",
+    "classification": "audited numeric/date candidate",
+    "reason": "The large numeric literal is numbers() cardinality for an intentionally running orphan query, not a timestamp. Inserted session timestamps are relative to now."
+  },
+  {
+    "path": "tests/integration/retention.it.test.ts",
+    "sha256": "52b5a4f8c0388f59e0176d6e9f51a52b71df87822114fdfc62d22bb3c633c4a1",
+    "classification": "audited numeric/date candidate",
+    "reason": "The large numeric literals are one-GiB and two-GiB merge-cap byte settings. Session rows use relative now() times or January-1970 sentinel dates exempt from the session_events TTL; no fixed session_first_ingest or ship_heartbeat timestamp."
+  },
+  {
     "path": "tests/integration/sessions-daily.it.test.ts",
     "sha256": "68808573011b58d420744868d795c7353e99e11a4f5932d9fcfb488bcda7a145",
     "classification": "TTL-exempt fixture",
@@ -376,6 +436,12 @@
     "sha256": "7aa38271d86f8e2b5a66a4b94abe2afee05702708c44094fcab4e42fc3dc9d06",
     "classification": "TTL-exempt fixture",
     "reason": "Date occurs only inside a lexical repository path; event timestamps are independent and recent where shipped."
+  },
+  {
+    "path": "tests/lib/session-fixture-dates.test.ts",
+    "sha256": "874171ddc185bc676e4733408c4a307a87dbeed89dc8f5db3ffa425987e641e5",
+    "classification": "audited numeric/date candidate",
+    "reason": "Calendar strings and epoch literals are synthetic audit inputs only; never executed, shipped or inserted into any TTL table. Exact pin forces re-audit on data-flow changes."
   },
   {
     "path": "tests/lib/shipper-ready.test.ts",
@@ -490,6 +556,12 @@
     "sha256": "77a618b3891cfc95b2434c33593337894e5cbb880688fcdc207771d10162d991",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
+  },
+  {
+    "path": "tests/steer/loop.test.ts",
+    "sha256": "be4f79a5cd7b44421d484fef8ab54d3efa766ca3175764b4b144d486d0ec10b5",
+    "classification": "audited numeric/date candidate",
+    "reason": "The deliberately huge Retry-After duration in seconds proves clamping; it is not an event timestamp. HTTP-date fixtures derive from Date.now()."
   },
   {
     "path": "tests/steer/rank.test.ts",
