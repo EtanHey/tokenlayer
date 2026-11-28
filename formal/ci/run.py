@@ -20,7 +20,7 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 # Reviewed identity of formal/ci/closure.json; changing lane coverage means changing this pin.
-CLOSURE_SHA256 = '93df4b5489d98b50c5ccd17fb24fecf34732542c91e5d574edc7a3e3b15726c1'
+CLOSURE_SHA256 = '11356f1a42e999e1b99862afb41104aa6ad4622e37d4e0dabc8846e8506b334f'
 def _load(name, path):
     # Check read-decider bytes before module execution, including computed top-level loaders.
     raw = (HERE / 'closure.json').read_bytes()
