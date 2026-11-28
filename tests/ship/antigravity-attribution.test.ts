@@ -1,3 +1,4 @@
+import { recentDay } from "../support/recent-day";
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -30,7 +31,7 @@ function fixture() {
   };
   return { dir, root, path, db, bind };
 }
-const line = (model?: unknown) => JSON.stringify({ type: "PLANNER_RESPONSE", created_at: "2026-11-20T04:06:08Z", model, input_tokens: 10, output_tokens: 3, cache_read_tokens: 5 }) + "\n";
+const line = (model?: unknown) => JSON.stringify({ type: "PLANNER_RESPONSE", created_at: `${recentDay(2)}T04:06:08Z`, model, input_tokens: 10, output_tokens: 3, cache_read_tokens: 5 }) + "\n";
 
 test("native models stay record-local, including worker, Neon and Hydrogen; absent/invalid stays unknown", () => {
   const state = newFileState("t3-antigravity", "t3", 0); state.model = "selected-parent";

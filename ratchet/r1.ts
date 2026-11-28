@@ -64,6 +64,9 @@ async function measure(ingestOnly = false) {
     const ch = local.client;
     const { applySchema } = await source('lib/schema');
     await applySchema(ch, resolve('schema'));
+    // Frozen benchmark bytes outlive retention. Disable TTL only on this throwaway table,
+    // including during OPTIMIZE FINAL; production schema and replay retention stay intact.
+    await ch.exec('ALTER TABLE tokenlayer.session_events REMOVE TTL');
     const { shipOnce } = await source('ship/ship');
     const file = join(dir, 'fixture.jsonl');
     const batches: number[] = [];
