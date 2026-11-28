@@ -14,6 +14,8 @@ export type RecoveryCheck = {
   superseded?: string[];
 };
 export type Observation = Credential & {
+  quota_blocked?: boolean;
+  recent_rejection_at?: number;
   email?: string;
   status_message?: string;
   catalog?: string[];
@@ -37,7 +39,7 @@ export type Baseline = Fields & {
   models: string[];
 };
 export type Intent = {
-  mode: "off" | "manual" | "auto";
+  mode: "off" | "manual" | "auto" | "drain";
   fableAccount: string;
   strictFableAccount: boolean;
   spillover: boolean | "auto";
@@ -72,6 +74,8 @@ export type State = Intent & {
   ops: Record<string, string>;
   recovery?: Record<string, RecoveryCheck>;
   resets?: Record<string, { left: number | null; confirmedByEtan: boolean; confirmedZero?: boolean }>;
+  release?: { id: string; phase: "disable" | "enable" };
+  drainTop?: string;
   policy?: Pick<Plan, "desired" | "exceptions" | "reserve">;
   pending?: { op: string; plan: Plan };
 };
@@ -99,7 +103,7 @@ export function intent(s: Intent): Intent {
 }
 export const defaults = (): State => {
   const requested: Intent = {
-    mode: "off",
+    mode: "drain",
     fableAccount: "",
     strictFableAccount: false,
     spillover: "auto",
@@ -293,6 +297,11 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   const b = obs.find((c) => c !== a);
   if (!a || !b)
     return { ...p, applied: "UNKNOWN", reason: "account not found" };
+  if (s.mode === "drain") {
+    const ordered = drainOrder(s, obs, now);
+    for (const c of ordered) desired[c.id] = { excluded_models: null, priority: c === ordered[0] ? 100 : 50 };
+    return { ...p, applied: "ON", reason: "drain: fresh allowance, earliest weekly reset, Fable tie-break" };
+  }
   const week = weeklyWindow(s, a, now),
     fable = fableWindow(a, now);
   const n = week ? Math.max(0, week.u - 0.5 * (fable?.u ?? 0)) : 0;
@@ -445,4 +454,25 @@ function currentQuota(s: State, c: Observation, now: number): Observation {
   return { ...c, quota: fresh(c.quota), last_weekly: undefined, model_quotas: Object.fromEntries(
     Object.entries(c.model_quotas ?? {}).filter(([, q]) => fresh(q)),
   ) };
+}
+
+/** Fresh passive evidence only: estimates never certify allowance for drain or release. */
+export function drainRank(s: State, c: Observation, now = Date.now()) {
+  const week = quotaWindow(c.quota, "7d", now);
+  const fable = c.id === s.fableAccount || c.email === s.fableAccount;
+  const oi = fable ? fableWindow(c, now) : undefined;
+  const blocked = c.disabled || c.unavailable || c.status === "error" ||
+    Date.parse(c.next_retry_after ?? "") > now ||
+    (c.cooldowns ?? []).some(x => Date.parse(x.retry_at ?? "") > now || (x.remaining_seconds ?? 0) > 0);
+  const rejected = blocked || c.quota_blocked || (c.recent_rejection_at !== undefined && now-c.recent_rejection_at<300000 && c.recent_rejection_at >= Date.parse(c.quota?.observed_at ?? "1970-01-01")) || week?.rejected || oi?.rejected;
+  return { rank: rejected ? 2 : week && (!fable || oi) ? 0 : 1,
+    reset: week && Number.isFinite(week.reset) && week.reset > now ? week.reset : Infinity,
+    fable };
+}
+export function drainOrder(s: State, obs: Observation[], now = Date.now()) {
+  return [...obs].sort((a,b) => {
+    const x=drainRank(s,a,now), y=drainRank(s,b,now);
+    return x.rank-y.rank || (x.reset===y.reset ? 0 : x.reset<y.reset ? -1 : 1) ||
+      Number(y.fable)-Number(x.fable) || a.id.localeCompare(b.id);
+  });
 }

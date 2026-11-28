@@ -12,12 +12,15 @@ Fresh(a,k) == \A m \in Relevant(k): s.age[a][m]=0 /\ s.obs[a][m] # "unknown"
 Believed(a,k) == Fresh(a,k) /\ ~s.cool[a][k] /\ ~s.disabled[a] /\
                  \A m \in Relevant(k): s.obs[a][m] # "rejected"
 AllFresh == \A a \in A: Fresh(a,"Fable")
-Soon == IF {a \in A: Believed(a,"Other")}={} THEN 0 ELSE
- CHOOSE a \in {x \in A: Believed(x,"Other")}:
-  \A b \in A: Believed(b,"Other") =>
-   (s.seenReset[a]["7d"] < s.seenReset[b]["7d"] \/
-    (s.seenReset[a]["7d"]=s.seenReset[b]["7d"] /\ a<=b))
-Desired(k) == IF k="Fable" /\ Believed(1,k) THEN 1 ELSE Soon
+Rank(a) == IF (Fresh(a,"Other") /\ s.obs[a]["7d"]="rejected") \/
+  (a=1 /\ Fresh(a,"Fable") /\ s.obs[a]["7d_oi"]="rejected") \/
+  (\E k \in K: s.cool[a][k]) THEN 2
+  ELSE IF Fresh(a,"Other") /\ (a#1 \/ Fresh(a,"Fable")) THEN 0 ELSE 1
+Soon == CHOOSE a \in A: \A b \in A:
+ Rank(a)<Rank(b) \/ (Rank(a)=Rank(b) /\
+  (s.seenReset[a]["7d"]<s.seenReset[b]["7d"] \/
+   (s.seenReset[a]["7d"]=s.seenReset[b]["7d"] /\ a<=b)))
+Desired(k) == Soon
 Candidates == {a \in A: ~s.disabled[a] /\ s.kind \notin s.excluded[a] /\
                         ~s.cool[a][s.kind] /\ a \notin s.tried}
 Pick == IF s.binding[s.kind] \in Candidates /\ s.ttl[s.kind]>0
@@ -32,7 +35,7 @@ DisplayWinner == IF DisplayCandidates={} THEN 0 ELSE
   s.priority[a]>s.priority[b] \/ (s.priority[a]=s.priority[b] /\
    (s.seenReset[a]["7d"]<s.seenReset[b]["7d"] \/
     (s.seenReset[a]["7d"]=s.seenReset[b]["7d"] /\ a<=b)))
-Init == \E k \in K, b \in {0,2}:
+Init == \E k \in K, b \in {0,1,2}:
  s=[quota |-> [a \in A |-> [m \in M |-> "allowed_warning"]],
     reset |-> [a \in A |-> [m \in M |-> IF a=1 THEN 2 ELSE 1]],
     obs |-> [a \in A |-> [m \in M |-> "allowed_warning"]],
@@ -44,8 +47,8 @@ Init == \E k \in K, b \in {0,2}:
     ttl |-> [j \in K |-> IF j=k /\ b#0 THEN 1 ELSE 0],
     kind |-> k, pc |-> IF Scenario="convergence" THEN "idle" ELSE "pending",
     flight |-> 0, tries |-> 0, tried |-> {}, mode |-> "OFF", spill |-> "off",
-    confirmed |-> FALSE, fable |-> TRUE, steer |-> FALSE, owner |-> "old",
-    patch |-> "idle", releasing |-> 0, changed |-> 0,
+    confirmed |-> FALSE, fable |-> FALSE, steer |-> TRUE, owner |-> "old",
+    steerSeen |-> FALSE, ready |-> FALSE, lag |-> 0, inferred |-> [j \in K |-> 0], patch |-> "idle", releasing |-> 0, changed |-> 0,
     external |-> FALSE, resetDone |-> FALSE, expired |-> FALSE,
     restarted |-> FALSE, reloaded |-> FALSE, manual |-> FALSE,
     nextRequest |-> FALSE, clock |-> 0,
@@ -64,18 +67,17 @@ Replan ==
           (~Target /\ Fresh(1,"Fable") /\ s.obs[1]["7d_oi"]="rejected" /\
            (s.spill="off" \/ (s.spill="auto" /\ ~s.confirmed)))
     IN s'=[s EXCEPT
+      !.ready=TRUE, !.lag=0,
       !.priority=[a \in A |-> IF NewController THEN (IF a=top THEN 100 ELSE 50)
         ELSE IF ~healthy \/ s.mode="OFF" THEN 0
         ELSE IF a=2 THEN 100 ELSE 50],
       !.excluded=[a \in A |->
-        IF NewController THEN (IF a=2 /\ Believed(1,"Fable") THEN {"Fable"} ELSE {}) \cup
-          {k \in K: s.cool[a][k] \/ (Fresh(a,k) /\
-            (\E m \in Relevant(k): s.obs[a][m]="rejected"))}
+        IF NewController THEN {}
         ELSE IF ~healthy \/ s.mode="OFF" THEN {}
         ELSE IF a=2 /\ restrict THEN {"Fable"} ELSE {}]]
-SteerStart == /\ ~Target /\ ~s.steer /\ ~s.manual
+SteerStart == /\ FALSE /\ ~s.steer /\ ~s.manual
  /\ s'=[s EXCEPT !.steer=TRUE]
-SteerWrite == /\ s.steer
+SteerWrite == /\ FALSE /\ s.steer
  /\ s'=[s EXCEPT !.priority=[a \in A |-> IF a=Soon THEN 100 ELSE 50]]
 ModeChange == /\ ~Target /\ s.changed<2
  /\ \E m \in {"OFF","ON","AUTO"}, p \in {"off","on","auto"}:
@@ -83,20 +85,18 @@ ModeChange == /\ ~Target /\ s.changed<2
 StopAndManual == /\ ~Target /\ ~s.manual
  /\ s'=[s EXCEPT !.fable=FALSE, !.steer=FALSE, !.manual=TRUE,
                   !.priority=[a \in A |-> IF a=1 THEN 100 ELSE 0]]
-Dispatch == /\ s.pc="pending"
+Dispatch == /\ s.pc="pending" /\ s.ready
  /\ LET a == Pick
         rebound == s.binding[s.kind]=0 \/ s.ttl[s.kind]=0 \/ s.binding[s.kind]#a
     IN IF a=0 THEN s'=[s EXCEPT !.pc="rejected",
       !.badFail=@ \/ (\E b \in A: Allowed(b,s.kind))]
     ELSE s'=[s EXCEPT !.pc="inFlight", !.flight=a, !.tries=@+1,
       !.binding[s.kind]=a, !.ttl[s.kind]=1,
-      !.badKnown=@ \/ (s.tries=0 /\ Fresh(a,s.kind) /\
+      !.badKnown=@ \/ (s.lag=0 /\ s.tries=0 /\ Fresh(a,s.kind) /\
                         \E m \in Relevant(s.kind): s.obs[a][m]="rejected"),
-      !.badFable=@ \/ (rebound /\ s.kind="Fable" /\ AllFresh /\
-                       s.obs[1]["7d"]#"rejected" /\ s.obs[1]["7d_oi"]#"rejected" /\ a#1),
-      !.badSoon=@ \/ (rebound /\ (\A b \in A: Fresh(b,"Other")) /\ s.kind="Other" /\
-        (s.obs[a]["7d"]="rejected" \/
-         \E b \in A: s.obs[b]["7d"]#"rejected" /\ s.seenReset[b]["7d"]<s.seenReset[a]["7d"])),
+      !.badFable=@ \/ (s.lag=0 /\ rebound /\ s.kind="Fable" /\ AllFresh /\
+                       Soon=1 /\ a#1),
+      !.badSoon=@ \/ (s.lag=0 /\ rebound /\ s.kind="Other" /\ AllFresh /\ a#Soon),
       !.incident=@ \/ (~Target /\ s.kind="Other" /\ rebound /\ s.expired /\ s.binding[s.kind]#0 /\ s.ttl[s.kind]=0 /\
         s.priority[1]=s.priority[2] /\ Allowed(a,"Other") /\
         (\E b \in A: Allowed(b,"Other") /\ s.reset[b]["7d"]<s.reset[a]["7d"]) /\
@@ -106,6 +106,7 @@ Finish == /\ s.pc="inFlight"
  /\ LET a == s.flight IN s'=[s EXCEPT
     !.pc=IF Allowed(a,s.kind) THEN "served" ELSE IF s.tries=4 THEN "rejected" ELSE "pending",
     !.badFail=@ \/ (~Allowed(a,s.kind) /\ s.tries=4 /\ \E b \in A: Allowed(b,s.kind)),
+    !.lag=1,
     !.tried=IF Allowed(a,s.kind) THEN @ ELSE @ \cup {a},
     !.binding[s.kind]=IF Allowed(a,s.kind) THEN @ ELSE 0,
     !.cool[a][s.kind]=IF Allowed(a,s.kind) THEN @ ELSE TRUE,
@@ -134,13 +135,14 @@ Publish == s'=[s EXCEPT
  !.active=DisplayWinner,
  !.badActive=@ \/ (DisplayWinner#0 /\ ~Fresh(DisplayWinner,"Other") /\
                    \A k \in K: s.binding[k]#DisplayWinner)]
-ReleaseDisable(a,ok) == /\ Target /\ ReleaseEnabled /\ s.owner="new" /\ s.patch="idle"
- /\ a \in A /\ (\E k \in K: s.binding[k]=a /\ Desired(k)#a)
+ReleaseDisable(a,ok) == /\ Target /\ ReleaseEnabled /\ s.owner="new" /\ s.patch \in {"idle","disableFailed"}
+ /\ a \in A /\ (\E k \in K: s.inferred[k]=a /\ Desired(k)#a)
+ /\ (\E b \in A: b#a /\ Believed(b,"Fable") /\ Believed(b,"Other"))
  /\ s'=[s EXCEPT !.patch=IF ok THEN "enable" ELSE "disableFailed", !.releasing=a,
    !.disabled[a]=IF ok THEN TRUE ELSE @,
    !.binding=[k \in K |-> IF ok /\ s.binding[k]=a THEN 0 ELSE s.binding[k]],
    !.releaseFlight=(ok /\ s.pc="inFlight" /\ s.flight=a)]
-ReleaseEnable(ok) == /\ s.patch="enable"
+ReleaseEnable(ok) == /\ s.patch \in {"enable","enableFailed"}
  /\ s'=[s EXCEPT !.patch=IF ok THEN "done" ELSE "enableFailed",
                    !.disabled[s.releasing]=IF ok THEN FALSE ELSE @]
 ConfigReload == /\ ~s.reloaded
@@ -156,7 +158,10 @@ Environment == (\E a \in A,m \in M: Age(a,m)) \/ ResetClock \/
  (\E a \in A,k \in K: CooldownEnds(a,k))
 Release == (\E a \in A,ok \in (IF Scenario="convergence-reliable" THEN {TRUE} ELSE BOOLEAN): ReleaseDisable(a,ok)) \/
            (\E ok \in (IF Scenario="convergence-reliable" THEN {TRUE} ELSE BOOLEAN): ReleaseEnable(ok))
-Next == SteerStart \/ Dispatch \/ Finish \/ Publish \/ Handover \/ Replan \/
+SteerRead == /\ s.steer /\ s'= [s EXCEPT !.steerSeen=TRUE]
+InferBindings == s'= [s EXCEPT !.inferred=s.binding]
+LagTick == /\ s.lag>0 /\ Replan
+Next == SteerRead \/ InferBindings \/ LagTick \/ SteerStart \/ Dispatch \/ Finish \/ Publish \/ Handover \/ Replan \/
  IF Scenario \in {"convergence","convergence-reliable"} THEN Release
  ELSE IF Scenario="handover" THEN SteerWrite
  ELSE IF Scenario \in {"release","release-no-restart"} THEN Release \/ ConfigReload \/
@@ -165,12 +170,15 @@ Next == SteerStart \/ Dispatch \/ Finish \/ Publish \/ Handover \/ Replan \/
  ELSE IF Scenario="known" THEN NextRequest \/
    (\E a \in A,m \in M: ExternalUse(a,m)) \/
    (\E a \in A,k \in K: CooldownEnds(a,k))
- ELSE IF Scenario="progress" THEN Release \/ ConfigReload \/ Restart \/
+ ELSE IF Scenario="release-race" THEN Release \/ (\E a \in A,m \in M: ExternalUse(a,m))
+ ELSE IF Scenario="progress" THEN Release \/ ConfigReload \/
    (\E a \in A,m \in M: ExternalUse(a,m))
  ELSE IF Scenario="telemetry" THEN (\E a \in A,m \in M: Age(a,m))
- ELSE Release \/ Environment \/ NextRequest \/ ModeChange \/ StopAndManual \/ SteerWrite \/ Restart
+ ELSE Release \/ Environment \/ NextRequest \/ ModeChange \/ StopAndManual \/ SteerWrite
 Spec == Init /\ [][Next]_vars /\ WF_vars(Dispatch) /\ WF_vars(Finish) /\
-        WF_vars(Handover) /\ WF_vars(Replan) /\ WF_vars(Release)
+        WF_vars(Handover) /\ WF_vars(Replan) /\ WF_vars(Release) /\ WF_vars(InferBindings) /\
+        (\A a \in A: SF_vars(ReleaseDisable(a,TRUE))) /\ SF_vars(ReleaseEnable(TRUE))
+NoFailOrWaitFromPreference == ~s.badFail
 NoFailWhileOtherAllowed == ~s.badFail
 NoKnownRejectedFirstTry == ~s.badKnown
 FablePreference == ~s.badFable
@@ -187,6 +195,8 @@ NoStrand == ((s.pc \in {"pending","inFlight"}) ~> (s.pc \in {"served","rejected"
 ConvergesWhenFresh == (<>[]AllFresh) =>
  \A k \in K: (AllFresh /\ s.binding[k]#0 /\ s.binding[k]#Desired(k)) ~>
                   (s.binding[k]=0 \/ s.binding[k]=Desired(k))
+NeverLeftDisabled == \A a \in A: s.disabled[a] ~> ~s.disabled[a]
+WitnessSteerRunning == ~s.steerSeen
 WitnessIncident == ~s.incident
 WitnessReleaseInFlight == ~s.releaseFlight
 WitnessReleaseCompleted == ~(s.releaseFlight /\ s.pc="served")

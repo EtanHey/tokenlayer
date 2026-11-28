@@ -1,6 +1,46 @@
-# Fable policy v2
+# Drain policy (C1, NOT READY FOR DEPLOYMENT)
 
-The switch defaults to OFF. The Fable sidecar is the single writer of
+New state defaults to requested `drain`. Existing persisted OFF remains OFF.
+The lead explicitly selects `tokenlayer fable drain --account <email>` to opt an
+existing installation in. `fable off` remains the explicit restore command.
+Legacy `set` still selects manual partition mode; its rules below are not drain.
+
+Drain clears excluded_models to null on BOTH adopted accounts on every write,
+including latent wildcard exclusions that do not affect today's catalog. It
+orders fresh observed allowance first, unknown next, fresh rejection last;
+weekly reset breaks ties within a rank, then the configured Fable account.
+The configured Fable account also uses its 7d_oi rejection. Utilization caps,
+reserve and strict options never exclude a model in drain. Hub quota retry and
+rebind-on quota must remain enabled; preference itself never inserts a wait.
+Startup applies/readbacks before printing a confirmed ON result.
+
+The normal tick is 30 seconds; between ticks the loop checks management quota,
+cooldown and quota_blocked state plus new proxy_usage 429s every second. A changed
+observation triggers the next pass. Polls and writes have network timeouts, so
+there is NO absolute wall-clock bound during an API outage or a release retry.
+Under responsive APIs the detection bound is one polling interval plus the poll
+I/O, followed by reconciliation and write I/O. The first poll establishes a
+baseline, so an event in that initial interval can wait until the regular tick.
+OFF-mode usage-page reset reconciliation also runs in drain.
+
+A priority change releases the account LEFT, never the new preferred account.
+Recent proxy_usage session_id attribution (five minutes) infers bindings; no API
+exposes the actual binding map. Lag can miss a binding; the model must account
+for that rather than calling the query an authoritative inventory. Disable is
+refused unless the alternative has fresh allowance for ALL registered models.
+Both PATCHes retry with exponential backoff (1s to 30s), with durable phase saved
+before I/O. Ambiguous disable is treated as possibly committed: enable is still
+mandatory. Startup resumes an interrupted release even if OFF was requested.
+
+**Open safety issue:** an alternative can reject AFTER the old account is
+disabled and BEFORE enable succeeds. Eventual-success fairness guarantees eventual
+re-enable, but cannot prevent a request from failing in that finite gap. This
+implementation is a review artifact, not a live-green controller.
+
+# Legacy manual partition policy v2
+
+
+The legacy switch defaulted to OFF. The Fable sidecar is the single writer of
 `excluded_models` and `priority` on the two adopted credentials. Stop any older
 sidecar before enabling this version. Catalog equality proves registered models,
 not the absence of rules affecting future models; same-identity external rule

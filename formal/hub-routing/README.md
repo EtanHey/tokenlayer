@@ -1,3 +1,47 @@
+# C1 Target: NOT_GREEN — release gap contradicts strict availability
+
+Current is frozen byte-for-byte in `CurrentRouting.tla` (still declares module
+HubRouting, copied under that name by the runner). `Current.cfg` is unchanged.
+The working Target `HubRouting.tla` is a C1 prototype, not a green specification.
+
+The retained release-race trace has nine states: infer A binding; handover;
+first priority-only write prefers B; disable A while B is freshly observed
+allowed for all models; dispatch B; external weekly rejection on B; 429; retry
+has no candidate although A's real quota remains allowed. No exclusion exists,
+no restart happens, and no PATCH failure is needed. Strong fairness for successful
+PATCH retries permits enable after this finite trace, so it cannot repair safety.
+The named `NoFailOrWaitFromPreference` property remains required, expected pass,
+and fails. A safe non-disabling affinity release in the hub is needed to meet both
+strict availability and proactive binding migration without a stability assumption.
+No stability assumption has been added to obtain a pass.
+
+C1 changes include priority-only ordering, fresh/unknown/rejected observation
+ranks, Fable as tie-break only (F1), initialization before dispatch (F3), an
+inferred binding snapshot distinct from the actual map, retried disable/enable
+with strong fairness of successful PATCHes (F6), and a steer-running initial
+case. The lag bit marks an observed response awaiting replan; it is NOT yet a
+proved wall-clock/bounded-event replan guarantee. Binding inference is a lagged
+snapshot abstraction, not yet an executable proxy_usage conformance adapter.
+These outstanding model obligations are not green claims.
+
+FablePreference follows F1's global soft ordering (the configured account is
+preferred only when it wins the global ranking). SoonestResetFirst remains
+checked after the first write. Failed properties are not reclassified as expected
+violations. Restart is excluded from progress's green bar under F5, with a named
+restart witness kept. The unrestricted routing scenario also omits restart.
+The explicit `release` witness scenario retains restart only to demonstrate it.
+
+Runner exit codes: 0 all expectations met; 1 design findings only; 2 invalid run
+(parser, timeout, tool pin, unexpected diagnostic, source drift). Every prior
+invalid attempt is retained without proof credit. Use the existing pinned jar:
+
+```sh
+python3 formal/hub-routing/check.py --output "$PWD/.local/receipts-c1" --jar "$PWD/.local/tla2tools.jar"
+```
+
+The historical T1 description below applies to `CurrentRouting.tla` and the
+pre-C1 Target. It is retained for provenance, not as the C1 model's current contract.
+
 # Hub routing: round 2, MODEL_ONLY, Target NOT_GREEN
 
 Round 1's oracle-based Target result is withdrawn. This revision composes a

@@ -31,9 +31,9 @@ export class HubClient implements SteerHub {
     return body.files ?? [];
   }
 
-  /** Persists `priority` into the credential's auth JSON (PatchAuthFileFields → Manager.Modify → persist). */
+  /** Retained as a fail-closed boundary for old callers: steer never writes. */
   async setPriority(id: string, priority: number): Promise<void> {
-    await this.request("PATCH", "/credentials/fields", { name: id, priority });
+    throw Error("steer is read-only; use fable drain");
   }
 
   private async request(method: string, path: string, body?: unknown): Promise<unknown> {

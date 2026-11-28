@@ -21,7 +21,7 @@ for (const method of ["GET", "PATCH"]) test(`backs off repeated ${method} 503s, 
       log: () => {},
     });
     expect(starts.slice(0, 4)).toEqual(method === "GET" ? [0, 10000, 20000, 30000] : [0, 1000, 2000, 3000]);
-    if (method === "PATCH") expect(count).toBe(1);
+    if (method === "PATCH") expect(count).toBe(0);
     expect(waits.at(-1)).toBe(1000);
   } finally { server.stop(true); }
 });
@@ -51,7 +51,7 @@ for (const method of ["GET", "PATCH"]) test(`${method} errors redact echoed cred
     expect(error).not.toContain("synthetic!");
     expect(error).not.toContain("abcdef");
     expect(error).not.toContain("opaque-secret");
-    expect(error).toContain("503");
+    expect(error).toContain(method === "GET" ? "503" : "read-only");
   } finally { server.stop(true); }
 });
 

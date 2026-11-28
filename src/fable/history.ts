@@ -43,3 +43,21 @@ ORDER BY ts DESC LIMIT 1`,
     return { u, reset, status: r.status, observed_at: new Date(ms).toISOString() };
   };
 }
+
+/** Session attribution is a lagged inference, not a management binding inventory. */
+export function routingActivity(ch: Pick<ClickHouse, "queryJSON">) {
+  return async (obs: Observation[]) => {
+    const rows=await ch.queryJSON<{credential:string; bound:number; rejected:string}>(`
+SELECT credential, countIf(session_id != '') AS bound,
+ toString(maxIf(toUnixTimestamp64Milli(ts), status_code = 429)) AS rejected
+FROM tokenlayer.proxy_usage WHERE ts > now() - INTERVAL 5 MINUTE
+GROUP BY credential`, AbortSignal.timeout(5000));
+    const bound: string[]=[], rejected: Record<string,number>={};
+    for(const c of obs) {
+      const r=rows.find(r=>r.credential===labelHash(c.auth_index));
+      if(r?.bound) bound.push(c.id);
+      if(r && Number(r.rejected)>0) rejected[c.id]=Number(r.rejected);
+    }
+    return {bound,rejected};
+  };
+}

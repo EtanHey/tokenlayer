@@ -4,8 +4,8 @@ import argparse, hashlib, json, os, platform, re, signal, subprocess, tempfile, 
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SAFETY = "NoFailWhileOtherAllowed NoKnownRejectedFirstTry NoStaleAsCurrent NoFalseActive FablePreference SoonestResetFirst SingleWriter"
-TEMPORAL = {"NoStrand", "ConvergesWhenFresh"}
+SAFETY = "NoFailOrWaitFromPreference NoFailWhileOtherAllowed NoKnownRejectedFirstTry NoStaleAsCurrent NoFalseActive FablePreference SoonestResetFirst SingleWriter"
+TEMPORAL = {"NoStrand", "ConvergesWhenFresh", "NeverLeftDisabled"}
 
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -36,6 +36,7 @@ def classify(code, log, prop, temporal=False):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument('--case', action='append', help='Run only exact named cases; partial receipt, not a full green bar')
     ap.add_argument('--output', type=Path, required=True)
     ap.add_argument('--jar', type=Path, default=Path.home()/'.cache/tla/tla2tools.jar')
     args = ap.parse_args()
@@ -84,7 +85,7 @@ def main():
                "handover" if p=="SingleWriter" else "known" if p=="NoKnownRejectedFirstTry" else "progress" if p=="NoStrand" else "telemetry" if p in
                {"NoStaleAsCurrent","NoFalseActive"} else "routing", p, True, "pass")
               for p in SAFETY.split()+["NoStrand"]]
-    cases += [("target-restart-NoStrand",True,"restart","NoStrand",True,"pass"),
+    cases += [("restart-assumption-witness",True,"restart","WitnessRestartInFlight",True,"violation"),
               ("release-no-restart-NoStrand",True,"release-no-restart","NoStrand",True,"pass")]
     cases += [("target-converges",True,"convergence","ConvergesWhenFresh",True,"pass"),
               ("reliable-release-converges",True,"convergence-reliable","ConvergesWhenFresh",True,"pass"),
@@ -95,6 +96,14 @@ def main():
     cases += [("mutant-handover", True, "handover", "SingleWriter", True, "violation"),
               ("mutant-stale-display", True, "telemetry", "NoStaleAsCurrent", True, "violation"),
               ("mutant-false-active", True, "telemetry", "NoFalseActive", True, "violation")]
+    cases += [("no-disable-safety-control",True,"release-race","NoFailOrWaitFromPreference",False,"pass")]
+    cases += [("target-release-race",True,"release-race","NoFailOrWaitFromPreference",True,"pass"),
+              ("target-reenable",True,"release-no-restart","NeverLeftDisabled",True,"pass")]
+    cases += [("target-steer-running", True, "handover", "WitnessSteerRunning", True, "violation")]
+    if args.case:
+        unknown=set(args.case)-{c[0] for c in cases}
+        assert not unknown, f"UNKNOWN_CASES {unknown}"
+        cases=[c for c in cases if c[0] in args.case]
     source = [p for directory in ("fable", "steer", "usage")
               for p in (HERE.parent.parent/"src"/directory).glob("*.ts")]
     source_hashes = {str(p.relative_to(HERE.parent.parent)): sha(p) for p in source}
@@ -107,7 +116,7 @@ def main():
         case = run/name
         case.mkdir()
         (case/'tmp').mkdir()
-        model=(run/'HubRouting.tla').read_text()
+        model=(run/("HubRouting.tla" if target else "CurrentRouting.tla")).read_text()
         changes={
           "mutant-handover": ('!.fable=FALSE, !.steer=FALSE, !.owner="new"',
                                '!.fable=TRUE, !.steer=FALSE, !.owner="new"'),
@@ -161,7 +170,12 @@ def main():
                    seconds=round(time.monotonic()-started,3))
     (run/'summary.json').write_text(json.dumps(summary, indent=2)+'\n')
     print('EVIDENCE', run, flush=True)
-    return 0 if summary['matched']==summary['total'] else 1
+    return 0 if summary['matched']==summary['total'] else 2 if summary["invalid_runs"] else 1
 
 if __name__=='__main__':
-    raise SystemExit(main())
+    try:
+        result = main()
+    except Exception as error:
+        print(f'INVALID_RUN {type(error).__name__}: {error}', flush=True)
+        result = 2
+    raise SystemExit(result)

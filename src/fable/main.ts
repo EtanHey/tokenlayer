@@ -10,7 +10,8 @@ import { loadEnvFiles } from "../lib/env";
 import { defaults, plan, intent } from "./core";
 import { restoreOff, offReadback } from "./off";
 import { migrate, adopt } from "./baseline";
-import { weeklyHistory } from "./history";
+import { releaseBindings } from "./drain";
+import { weeklyHistory, routingActivity } from "./history";
 import { Hub, statePath, save, locked, execute, observe } from "./io";
 const args = process.argv.slice(2),
   command = args.shift();
@@ -70,6 +71,7 @@ const hub = new Hub(
   env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317",
   env.CLIPROXY_MGMT_KEY ?? "",
   weeklyHistory(ClickHouse.fromEnv(env)),
+  routingActivity(ClickHouse.fromEnv(env)),
 );
 function applyPreferences(s: ResetState) {
   for (const [key, flag] of [
@@ -95,6 +97,7 @@ async function tick() {
       flags.has("--protect-fable-reserve")
     )
       throw Error("conflicting reserve options");
+    if (["run","off","drain"].includes(command ?? "") && s.release) await releaseBindings(s,hub,s.release.id,save);
     if (command === "run" && s.requested?.mode === "off") s.mode = "off";
     if (command === "run" || command === "reconcile") {
       await reconcile(s, hub, () => save(s));
@@ -221,7 +224,7 @@ async function tick() {
       );
       return;
     }
-    if (!["off", "set", "plan", "run"].includes(command ?? ""))
+    if (!["off", "set", "drain", "plan", "run"].includes(command ?? ""))
       throw Error("fable status|off|set --account <email>|plan|run|reconcile");
     const before = JSON.stringify(s);
     if (
@@ -230,10 +233,11 @@ async function tick() {
     )
       throw Error("thresholds are plan-only");
     if (command === "plan" && flags.has("--account")) s.mode = "manual";
-    if (command === "set" && !flags.get("--account") && !s.fableAccount)
+    if ((command === "set" || command === "drain") && !flags.get("--account") && !s.fableAccount)
       throw Error("--account required");
     if (command === "off") s.mode = "off";
     if (command === "set") s.mode = "manual";
+    if (command === "drain") s.mode = "drain";
     if (flags.has("--account")) s.fableAccount = flags.get("--account")!;
     for (const [key, flag] of [
       ["weeklyExhaustedAt", "--weekly-exhausted-at"],
@@ -249,7 +253,7 @@ async function tick() {
     applyPreferences(s);
     s.requested = intent(s);
     s = await migrate(s, hub);
-    const obs = await observe(s, hub);
+    const obs = s.mode === "drain" ? await hub.observations() : await observe(s, hub);
     if (
       command === "set" &&
       !obs.some((c) => c.email === s.fableAccount || c.id === s.fableAccount)
@@ -317,5 +321,18 @@ do {
     report(error);
     if (command !== "run") process.exitCode = 1;
   }
-  if (command === "run") await Bun.sleep(30000);
+  if (command === "run") {
+    // Poll observation changes between the regular 30s reconciliation passes.
+    let previous: string | undefined;
+    for(let elapsed=0;elapsed<30000;elapsed+=1000) {
+      await Bun.sleep(1000);
+      try {
+        const obs=await hub.observations();
+        const activity=await hub.activity?.(obs);
+        const key=JSON.stringify([obs.map(c=>[c.id,c.quota,c.model_quotas,c.cooldowns,c.quota_blocked,c.unavailable]),activity?.rejected]);
+        if(previous !== undefined && key!==previous) break;
+        previous=key;
+      } catch { break; }
+    }
+  }
 } while (command === "run");
