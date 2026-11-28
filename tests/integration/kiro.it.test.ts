@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { recentDay } from "../support/recent-day";
 import { expect } from "bun:test";
 import { test } from "../support/clickhouse-gate";
 import { Database } from "bun:sqlite";
@@ -9,7 +11,7 @@ import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 
 // Shape from one native Auto turn and one T3 Auto turn on 2026-11-03; values are invented.
-const line = (type: string, extra = {}, timestamp = "2026-11-03T03:00:00Z") =>
+const line = (type: string, extra = {}, timestamp = `${recentDay(2)}T03:00:00Z`) =>
   JSON.stringify({ timestamp, payload: { type, ...extra } }) + "\r\n";
 const summary = (usage: number, turnId = "turn-1") => line("usage_summary", {
   executionId: "execution-1", turnId, status: "success", elapsedTime: 1000,
@@ -78,8 +80,15 @@ test("Kiro later summary in one insert wins over the earlier line's larger hash"
   try {
     const session = join(dir, "sessions/workspace/native");
     mkdirSync(session, { recursive: true });
-    // These real line hashes sort in reverse source order (609c... then 59f3...).
-    writeFileSync(join(session, "messages.jsonl"), summary(0.125) + summary(0.25));
+    // Keep the adversarial hash order as the relative timestamp changes.
+    const hash = (raw: string) => createHash('sha256').update(raw).digest('hex');
+    const first = summary(0.125);
+    let later = summary(0.25);
+    for (let salt = 0; hash(first) <= hash(later) && salt < 1000; salt++) {
+      later = summary(0.25).replace('"executionId"', `"hashProbe":${salt},"executionId"`);
+    }
+    expect(hash(first) > hash(later)).toBe(true);
+    writeFileSync(join(session, "messages.jsonl"), first + later);
     await shipOnce({ machine: "fixture", roots: [{ kind: "kiro", dir: join(dir, "sessions") }],
       statePath: join(dir, "state.json"), clickhouse: ch.client, rateBytesPerSec: 0 });
     expect(await ch.client.queryJSON("SELECT uniqExact(ingested_at) AS inserts FROM tokenlayer.session_events")).toEqual([{ inserts: 1 }]);

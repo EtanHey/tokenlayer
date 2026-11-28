@@ -1,3 +1,4 @@
+import { recentDay } from "../support/recent-day";
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import { loadState } from "../../src/ship/state";
 const scratch = join(import.meta.dir, "../../.local");
 mkdirSync(scratch, { recursive: true });
 const dir = mkdtempSync(join(scratch, "zst-"));
-const meta = Buffer.from(JSON.stringify({type:"session_meta",timestamp:"2026-10-29T00:00:00Z",payload:{id:"child",session_id:"parent",originator:"T3 Code",cwd:"/fixture/repo"}})+"\r\n");
+const meta = Buffer.from(JSON.stringify({type:"session_meta",timestamp:`${recentDay(2)}T00:00:00Z`,payload:{id:"child",session_id:"parent",originator:"T3 Code",cwd:"/fixture/repo"}})+"\r\n");
 const bytes = Buffer.concat([meta, Buffer.from([0xff, 10]), Buffer.from('\n{"type":"turn_context","payload":{"model":"fixture"}}\n')]);
 const rows: Record<string, unknown>[] = [];
 const logs: string[] = [];

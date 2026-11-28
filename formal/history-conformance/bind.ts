@@ -21,7 +21,7 @@ function fixture(name: string, count = 2) {
     mkdirSync(source, { recursive: true, mode: 0o700 });
     const path = join(source, 'fixture.jsonl');
     const text = Array.from({ length: count }, (_, i) => JSON.stringify({ type: 'user', sessionId: 'synthetic',
-        timestamp: '2026-11-06T00:00:00Z', message: { role: 'user', content: `row${i}` } }) + '\n').join('');
+        timestamp: new Date().toISOString(), message: { role: 'user', content: `row${i}` } }) + '\n').join('');
     writeFileSync(path, text, { mode: 0o600 });
     const f: any = { name, dir, source, path, state, text, events: [], stored: new Map(), dispatches: 0,
         transportFault: '', stop: false, mismatch: false, ledger: join(dir, 'ledger.ndjson') };
