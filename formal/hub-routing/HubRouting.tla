@@ -176,6 +176,16 @@ Next == SteerRead \/ InferBindings \/ LagTick \/ SteerStart \/ Dispatch \/ Finis
 Spec == Init /\ [][Next]_vars /\ WF_vars(Dispatch) /\ WF_vars(Finish) /\
         WF_vars(Handover) /\ WF_vars(Replan) /\ WF_vars(Release) /\ WF_vars(InferBindings) /\
         WF_vars(ReloadRelease) /\ WF_vars(LagTick)
+\* A strong clean-observation subcase: observations and resets equal truth.
+\* A failure here also falsifies the requested fresh/no-intervening-use property.
+CleanObservations == AllFresh /\ s.obs=s.quota /\ s.seenReset=s.reset
+FreshChoiceCorrect == (s.ready /\ s.pc="inFlight" /\ s.tries=1 /\
+  CleanObservations /\ (\E a \in A: Allowed(a,s.kind))) =>
+ (Allowed(s.flight,s.kind) /\ \A b \in A: Allowed(b,s.kind) =>
+  (s.reset[s.flight]["7d"]<s.reset[b]["7d"] \/
+   (s.reset[s.flight]["7d"]=s.reset[b]["7d"] /\ s.flight<=b)))
+NeverBlocks == \A a \in A: ~s.disabled[a] /\ s.excluded[a]={}
+NeverWaits == s.pc#"wait"
 BoundedReplanLag == s.lag \in 0..2
 NoFailOrWaitFromPreference == ~(s.pc="rejected" /\ s.dispatchAllowed)
 NoFailWhileOtherAllowed == ~s.badFail

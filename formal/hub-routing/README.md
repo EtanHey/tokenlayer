@@ -1,3 +1,48 @@
+# Revised green bar: OrderingIncomparable proved; FreshChoiceCorrect fails
+
+Latest classified receipt: `.local/receipts-revised-bar/run-eayp86d5`: five
+cases, four expectations matched, one required-property design finding, zero
+invalid runs. Every case completed below one second; no live hub was touched.
+
+**OrderingIncomparable** is the named pair:
+- `OrderingIncomparable-drain-loss`: drain rejects, OFF serves.
+- `OrderingIncomparable-baseline-loss`: OFF rejects, drain serves.
+Both have seven-state witnesses (13 generated, 10 distinct). Mirror swaps which
+account starts exhausted and which still-allowed account the shared external
+user later exhausts; the controller order remains B-first and baseline A-first.
+`PreferenceNoWorseThanBaseline` is RETIRED as a C1 requirement. Its rejected claim
+and both witnesses remain, showing neither ordering dominates the other.
+Dispatch-time allowance invalidated by concurrent outside use and the strict
+HubRetryResetRace are also documented environment/hub limits, expected violated.
+No controller can cure the latter; upstream retry-after-reset would be needed.
+
+**Required failure: FreshChoiceCorrect**, read literally for a request's FIRST
+attempt including a hit on an existing binding. The four states are:
+1. Both accounts allowed; all meters/reset observations equal the true state,
+   age zero, no outside use/reset, existing Fable binding A (weekly reset 2).
+2. Handover stops steer and starts the single drain writer.
+3. First successful priority-only write raises earlier-reset B (reset 1).
+4. First Dispatch honors the live A binding; A is allowed but is not earliest.
+TLC: exit 12, 337 generated / 166 distinct. The release-race scenario DOES enable
+ReloadRelease; its finite scheduling/inference gap permits Dispatch before reload.
+No exclusion, disable, rejection, reset, external use or stale observation appears.
+The stronger CleanObservations antecedent also requires obs=quota and matching
+reset maps, so this is a failure even within the requested fresh/undisturbed case.
+
+Eventual convergence with reload fairness can hold alongside this counterexample;
+it cannot imply immediate first-pick correctness on an existing binding. The
+five-minute reload rate limit can also extend such a gap. A selection-time hub
+change or a different scope for FreshChoiceCorrect is needed; no bound-session
+exception has been silently added to the property.
+
+NeverBlocks and NeverWaits pass the focused release-race projection (4302 states
+generated, 1218 distinct each). These projected checks do not certify the whole
+controller. SingleWriter/stale rendering, reload safety, convergence, model/rate
+correspondence, runner cleanup and a full split green run remain unfinished under
+the explicit required-property trace-stop instruction. No PR/deploy is claimed.
+
+Historical revisions below are superseded where they describe older green bars.
+
 # Latest ruling: distinct dispatch, causal and strict hub-limit monitors
 
 `NoFailOrWaitFromPreference` now reads `dispatchAllowed`, captured at the FIRST
