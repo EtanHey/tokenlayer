@@ -23,12 +23,19 @@ export function toggleAffinityTtl(path: string, readBack: (path:string)=>string 
     if(value!=='1h' && value!=='3599s') throw Error();
     const lines=before.split(/(?<=\n)/);
     let inRouting=false, matches=0;
+    let childIndent: string | undefined;
     replacement=lines.map(line=>{
       if(/^routing:\s*(?:#.*)?\r?\n?$/.test(line)) {if(inRouting) throw Error();inRouting=true;return line;}
       if(inRouting && /^\S/.test(line) && !line.startsWith('#')) inRouting=false;
-      if(!inRouting || !/^  session-affinity-ttl:/.test(line)) return line;
+      if(!inRouting || /^[ \t]*(?:#[^\r\n]*)?\r?\n?$/.test(line)) return line;
+      if(childIndent===undefined) {
+        const child=/^( +)\S/.exec(line);
+        if(!child) throw Error();
+        childIndent=child[1];
+      }
+      if(!line.startsWith(childIndent+'session-affinity-ttl:')) return line;
       matches++;
-      const pattern=/^(  session-affinity-ttl:\s*)(["'])(1h|3599s)\2([ \t]*(?:#[^\r\n]*)?\r?\n?)$/;
+      const pattern=new RegExp('^('+childIndent+'session-affinity-ttl:[ \\t]*)(["\'])(1h|3599s)\\2([ \\t]*(?:#[^\\r\\n]*)?\\r?\\n?)$');
       if(!pattern.test(line)) throw Error();
       return line.replace(pattern,(_,prefix,quote,old,suffix)=>prefix+quote+(old==='1h'?'3599s':'1h')+quote+suffix);
     }).join('');
@@ -51,7 +58,9 @@ export function toggleAffinityTtl(path: string, readBack: (path:string)=>string 
   }
   // Back up before modifying the watched file; backups live beside it, never in logs.
   atomic(backup,before,0o600);
-  const backups=readdirSync(dirname(path)).filter(n=>n.startsWith(basename(path)+'.backup-') && n!==basename(backup))
+  const backupPrefix=basename(path)+'.backup-';
+  const backupStamp=/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const backups=readdirSync(dirname(path)).filter(n=>n.startsWith(backupPrefix) && backupStamp.test(n.slice(backupPrefix.length)) && n!==basename(backup))
     .sort((a,b)=>lstatSync(join(dirname(path),a)).mtimeMs-lstatSync(join(dirname(path),b)).mtimeMs || a.localeCompare(b));
   for(const old of backups.slice(0,-2)) unlinkSync(join(dirname(path),old));
   for(const kept of backups.slice(-2)) chmodSync(join(dirname(path),kept),0o600);
