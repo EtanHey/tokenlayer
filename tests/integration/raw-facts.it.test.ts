@@ -1,3 +1,4 @@
+import { recentDay } from "../support/recent-day";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,10 +15,10 @@ const FACTS = ["raw_has_created_at", "raw_has_message", "token_total", "codex_pr
 const COMPARE = `SELECT day, provider, tokens, peak_5h_used_pct, peak_weekly_used_pct FROM tokenlayer.v_provider_usage_compare
   WHERE provider IN ('claude', 'codex', 'antigravity') ORDER BY day, provider`;
 const EXPECTED = [
-  { day: "2026-11-03", provider: "antigravity", tokens: 10, peak_5h_used_pct: null, peak_weekly_used_pct: null },
-  { day: "2026-11-03", provider: "claude", tokens: 35, peak_5h_used_pct: null, peak_weekly_used_pct: null },
+  { day: `${recentDay(3)}`, provider: "antigravity", tokens: 10, peak_5h_used_pct: null, peak_weekly_used_pct: null },
+  { day: `${recentDay(3)}`, provider: "claude", tokens: 35, peak_5h_used_pct: null, peak_weekly_used_pct: null },
   // Two token_count lines repeat the same cumulative total: only the first is credited (10 + 20 + 5).
-  { day: "2026-11-03", provider: "codex", tokens: 35, peak_5h_used_pct: 40, peak_weekly_used_pct: 30 },
+  { day: `${recentDay(3)}`, provider: "codex", tokens: 35, peak_5h_used_pct: 40, peak_weekly_used_pct: 30 },
 ];
 
 async function insertFixture(ch: LocalClickHouse) {
@@ -25,15 +26,15 @@ async function insertFixture(ch: LocalClickHouse) {
   // harness t3 everywhere, so only raw tells the provider apart (created_at → antigravity, message → claude).
   const put = (path: string, raw: unknown, extras = {}) => ch.client.insert("session_events", [{
     ...parseLine(JSON.stringify(raw)), machine: "fixture", path, harness: "t3", generation: "g1", byte_offset: offset++,
-    content_hash: `h${offset}`, line_bytes: 1, ingested_at: "2026-11-03 04:00:00.000", ...extras,
+    content_hash: `h${offset}`, line_bytes: 1, ingested_at: `${recentDay(3)} 04:00:00.000`, ...extras,
   }]);
-  await put("claude.jsonl", { timestamp: "2026-11-03T03:00:00Z", type: "assistant", sessionId: "claude", message: { id: "msg", role: "assistant", usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 20 } } });
-  const tokenCount = (pct: number) => ({ timestamp: "2026-11-03T03:00:00Z", type: "event_msg", payload: { type: "token_count",
+  await put("claude.jsonl", { timestamp: `${recentDay(3)}T03:00:00Z`, type: "assistant", sessionId: "claude", message: { id: "msg", role: "assistant", usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 20 } } });
+  const tokenCount = (pct: number) => ({ timestamp: `${recentDay(3)}T03:00:00Z`, type: "event_msg", payload: { type: "token_count",
     rate_limits: { primary: { used_percent: pct, window_minutes: 300 }, secondary: { used_percent: 30, window_minutes: 10080 } },
     info: { total_token_usage: { total_tokens: 55 }, last_token_usage: { input_tokens: 30, cached_input_tokens: 20, output_tokens: 5 } } } });
   await put("codex.jsonl", tokenCount(12));
   await put("codex.jsonl", tokenCount(40));
-  await put("agy.jsonl", { created_at: "2026-11-03T03:00:00Z" }, { ts: "2026-11-03 03:00:00.000", input_tokens: 7, output_tokens: 3 });
+  await put("agy.jsonl", { created_at: `${recentDay(3)}T03:00:00Z` }, { ts: `${recentDay(3)} 03:00:00.000`, input_tokens: 7, output_tokens: 3 });
 }
 
 describe.skipIf(!clickhouseBinary())("raw facts are insert-time columns → real local ClickHouse", () => {
