@@ -1,3 +1,42 @@
+# Latest ruling: distinct dispatch, causal and strict hub-limit monitors
+
+`NoFailOrWaitFromPreference` now reads `dispatchAllowed`, captured at the FIRST
+Dispatch of each request. It is no longer an alias of the terminal-quota monitor.
+`NoFailWhileOtherAllowed` is retained as the expected-violated **HubRetryResetRace**:
+no controller can fix that race; upstream retry-after-reset would be needed.
+That strict terminal-time property is not C1's green bar.
+
+The revised required dispatch property still fails in a 12-state no-reset trace:
+`.local/receipts-dispatch/run-vzexif3k` (one classified design finding, no invalid
+runs). At the second request's dispatch, A is truly allowed and B is exhausted.
+Drain prefers earlier-reset B using its last fresh allowed_warning response.
+B rejects; external use rejects A before its response; the request fails although
+its dispatch-time antecedent was true. There is no reload or disable in this trace.
+
+A separate **paired product**, `PairedPreference.tla`, establishes preference
+causation on the same common pre-request snapshot and external event schedule:
+OFF chooses A and serves in the first attempt round; drain chooses exhausted B
+and gets 429. The SAME external A rejection follows that round in both lanes.
+Drain then retries A and fails; OFF has already served. This snapshot is reachable
+in HubRouting after the preceding successful B/Fable response exhausts B's meters
+while recording allowed_warning. The paired proof starts at this shared snapshot;
+it does not claim identical earlier workload consumption in counterfactual runs.
+Paired lanes use lockstep attempt/finish rounds and no per-branch quota mutation
+within the request. This is a concrete permitted schedule, not a dominance proof
+across arbitrary clock-time schedules.
+
+Classified paired receipt: `.local/receipts-causal/run-86_b2v9e`. Both required
+properties fail: 13 generated / 10 distinct states, seven-state causal trace.
+With the ONLY change `DrainEnabled=FALSE`, both properties pass exhaustively:
+6 generated / 4 distinct. Same model SHA in all four cases, config hashes retained.
+Result: 2 design findings, zero invalid runs, runner exit 1. The no-wait part has
+no extra admission-wait state; general liveness still requires its own full check.
+
+The lead's explicit preference-causal trace-stop gate fired. No full split GREEN,
+PR, deployment or installed-hub theorem is claimed. Remaining bounded-lag/rate
+conformance and runner integration work was stopped rather than silently assumed.
+Historical revisions below remain superseded wherever they alias the monitors.
+
 # Reload follow-up: Target NOT_GREEN (retry/reset control also fails)
 
 `HubRouting.tla` now uses atomic ReloadRelease: clear every binding, leave the

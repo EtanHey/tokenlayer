@@ -4,7 +4,7 @@ import argparse, hashlib, json, os, platform, re, signal, subprocess, tempfile, 
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SAFETY = "NoFailOrWaitFromPreference NoFailWhileOtherAllowed NoKnownRejectedFirstTry NoStaleAsCurrent NoFalseActive FablePreference SoonestResetFirst SingleWriter"
+SAFETY = "NoFailOrWaitFromPreference NoKnownRejectedFirstTry NoStaleAsCurrent NoFalseActive FablePreference SoonestResetFirst SingleWriter"
 TEMPORAL = {"NoStrand", "ConvergesWhenFresh", "NeverLeftDisabled"}
 
 def sha(p):
@@ -100,8 +100,13 @@ def main():
     cases += [("target-release-race",True,"release-race","NoFailOrWaitFromPreference",True,"pass"),
               ("target-reenable",True,"release-no-restart","NeverLeftDisabled",True,"pass")]
     cases += [("target-steer-running", True, "handover", "WitnessSteerRunning", True, "violation")]
-    cases += [("target-reset-race",True,"reset-race","NoFailWhileOtherAllowed",True,"pass"),
-              ("no-release-reset-control",True,"reset-race","NoFailWhileOtherAllowed",False,"pass")]
+    cases += [("HubRetryResetRace",True,"reset-race","NoFailWhileOtherAllowed",True,"violation"),
+              ("HubRetryResetRace-baseline",True,"reset-race","NoFailWhileOtherAllowed",False,"violation")]
+    cases += [("target-dispatch-race",True,"dispatch-race","NoFailOrWaitFromPreference",True,"pass")]
+    cases += [("paired-PreferenceNoWorseThanBaseline",True,"paired","PreferenceNoWorseThanBaseline",True,"pass"),
+              ("paired-NoFailOrWaitFromPreference",True,"paired","NoFailOrWaitFromPreference",True,"pass"),
+              ("paired-baseline-control",True,"paired","PreferenceNoWorseThanBaseline",False,"pass"),
+              ("paired-baseline-dispatch-control",True,"paired","NoFailOrWaitFromPreference",False,"pass")]
     if args.case:
         unknown=set(args.case)-{c[0] for c in cases}
         assert not unknown, f"UNKNOWN_CASES {unknown}"
@@ -119,6 +124,8 @@ def main():
         case.mkdir()
         (case/'tmp').mkdir()
         model=(run/("HubRouting.tla" if target else "CurrentRouting.tla")).read_text()
+        if scenario=="paired":
+            model=(run/"PairedPreference.tla").read_text().replace("MODULE PairedPreference", "MODULE HubRouting")
         changes={
           "mutant-handover": ('!.fable=FALSE, !.steer=FALSE, !.owner="new"',
                                '!.fable=TRUE, !.steer=FALSE, !.owner="new"'),
@@ -133,6 +140,8 @@ def main():
         cfg.write_text('SPECIFICATION Spec\nCONSTANTS Target='+str(target).upper()+
             ' Scenario='+json.dumps(scenario)+' ReleaseEnabled='+str(release).upper()+'\n'+
             ('PROPERTY ' if prop in TEMPORAL else 'INVARIANT ')+prop+'\nCHECK_DEADLOCK FALSE\n')
+        if scenario=="paired":
+            cfg.write_text('SPECIFICATION Spec\nCONSTANT DrainEnabled='+str(release).upper()+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
         if name=='target-combined':
             cfg.write_bytes((run/'Target.cfg').read_bytes())
         cmd = [str(java), '-Xmx512m', '-XX:ActiveProcessorCount=1', '-XX:+UseParallelGC',

@@ -52,7 +52,7 @@ Init == \E k \in K, b \in {0,1,2}:
     external |-> FALSE, resetDone |-> FALSE, expired |-> FALSE,
     restarted |-> FALSE, reloaded |-> FALSE, manual |-> FALSE,
     nextRequest |-> FALSE, clock |-> 0,
-    badFail |-> FALSE, badKnown |-> FALSE, badFable |-> FALSE, badSoon |-> FALSE,
+    dispatchAllowed |-> FALSE, badFail |-> FALSE, badKnown |-> FALSE, badFable |-> FALSE, badSoon |-> FALSE,
     shownCurrent |-> [a \in A |-> [m \in M |-> FALSE]], shownAge |-> [a \in A |-> [m \in M |-> 0]],
     active |-> 0, badActive |-> FALSE, incident |-> FALSE,
     releaseFlight |-> FALSE, reloadFlight |-> FALSE, restartFlight |-> FALSE]
@@ -89,8 +89,10 @@ Dispatch == /\ s.pc="pending" /\ s.ready
  /\ LET a == Pick
         rebound == s.binding[s.kind]=0 \/ s.ttl[s.kind]=0 \/ s.binding[s.kind]#a
     IN IF a=0 THEN s'=[s EXCEPT !.pc="rejected",
+      !.dispatchAllowed=IF s.tries=0 THEN (\E b \in A: Allowed(b,s.kind)) ELSE @,
       !.badFail=@ \/ (\E b \in A: Allowed(b,s.kind))]
     ELSE s'=[s EXCEPT !.pc="inFlight", !.flight=a, !.tries=@+1,
+      !.dispatchAllowed=IF s.tries=0 THEN (\E b \in A: Allowed(b,s.kind)) ELSE @,
       !.binding[s.kind]=a, !.ttl[s.kind]=1,
       !.badKnown=@ \/ (s.lag=0 /\ s.tries=0 /\ Fresh(a,s.kind) /\
                         \E m \in Relevant(s.kind): s.obs[a][m]="rejected"),
@@ -166,6 +168,7 @@ Next == SteerRead \/ InferBindings \/ LagTick \/ SteerStart \/ Dispatch \/ Finis
    (\E a \in A,k \in K: CooldownEnds(a,k))
  ELSE IF Scenario="release-race" THEN Release \/ (\E a \in A,m \in M: ExternalUse(a,m))
  ELSE IF Scenario="reset-race" THEN Release \/ NextRequest \/ ResetClock \/ (\E a \in A,m \in M: Reset(a,m) \/ ExternalUse(a,m))
+ ELSE IF Scenario="dispatch-race" THEN Release \/ NextRequest \/ (\E a \in A,m \in M: ExternalUse(a,m))
  ELSE IF Scenario="progress" THEN Release \/ ConfigReload \/
    (\E a \in A,m \in M: ExternalUse(a,m))
  ELSE IF Scenario="telemetry" THEN (\E a \in A,m \in M: Age(a,m))
@@ -174,7 +177,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Dispatch) /\ WF_vars(Finish) /\
         WF_vars(Handover) /\ WF_vars(Replan) /\ WF_vars(Release) /\ WF_vars(InferBindings) /\
         WF_vars(ReloadRelease) /\ WF_vars(LagTick)
 BoundedReplanLag == s.lag \in 0..2
-NoFailOrWaitFromPreference == ~s.badFail
+NoFailOrWaitFromPreference == ~(s.pc="rejected" /\ s.dispatchAllowed)
 NoFailWhileOtherAllowed == ~s.badFail
 NoKnownRejectedFirstTry == ~s.badKnown
 FablePreference == ~s.badFable
@@ -187,7 +190,7 @@ NoFalseActive == ~s.badActive /\ (\A a \in A: RenderedActive(a) =>
  Fresh(a,"Other") \/ (\E k \in K: s.binding[k]=a))
 SingleWriter == (IF s.fable THEN 1 ELSE 0) + (IF s.steer THEN 1 ELSE 0) +
                 (IF s.owner="new" THEN 1 ELSE 0) <= 1
-NoStrand == ((s.pc \in {"pending","inFlight"}) ~> (s.pc \in {"served","rejected"})) /\ []NoFailWhileOtherAllowed
+NoStrand == ((s.pc \in {"pending","inFlight"}) ~> (s.pc \in {"served","rejected"})) /\ []NoFailOrWaitFromPreference
 ConvergesWhenFresh == (<>[]AllFresh) =>
  \A k \in K: (AllFresh /\ s.binding[k]#0 /\ s.binding[k]#Desired(k)) ~>
                   (s.binding[k]=0 \/ s.binding[k]=Desired(k))
