@@ -35,14 +35,14 @@ DisplayWinner == IF DisplayCandidates={} THEN 0 ELSE
   s.priority[a]>s.priority[b] \/ (s.priority[a]=s.priority[b] /\
    (s.seenReset[a]["7d"]<s.seenReset[b]["7d"] \/
     (s.seenReset[a]["7d"]=s.seenReset[b]["7d"] /\ a<=b)))
-Init == \E k \in K, b \in {0,1,2}:
- s=[quota |-> [a \in A |-> [m \in M |-> "allowed_warning"]],
-    reset |-> [a \in A |-> [m \in M |-> IF a=1 THEN 2 ELSE 1]],
-    obs |-> [a \in A |-> [m \in M |-> "allowed_warning"]],
-    seenReset |-> [a \in A |-> [m \in M |-> IF a=1 THEN 2 ELSE 1]],
+Init == \E k \in (IF Scenario="model-quota" THEN {"Other"} ELSE K), b \in (IF Scenario="model-quota" THEN {0} ELSE {0,1,2}):
+ s=[quota |-> [a \in A |-> [m \in M |-> IF Scenario="model-quota" /\ a=1 /\ m="7d_oi" THEN "rejected" ELSE "allowed_warning"]],
+    reset |-> [a \in A |-> [m \in M |-> IF Scenario="model-quota" THEN a ELSE IF a=1 THEN 2 ELSE 1]],
+    obs |-> [a \in A |-> [m \in M |-> IF Scenario="model-quota" /\ a=1 /\ m="7d_oi" THEN "rejected" ELSE "allowed_warning"]],
+    seenReset |-> [a \in A |-> [m \in M |-> IF Scenario="model-quota" THEN a ELSE IF a=1 THEN 2 ELSE 1]],
     age |-> [a \in A |-> [m \in M |-> 0]],
     priority |-> [a \in A |-> 0], excluded |-> [a \in A |-> {}],
-    disabled |-> [a \in A |-> FALSE], cool |-> [a \in A |-> [j \in K |-> FALSE]],
+    disabled |-> [a \in A |-> FALSE], cool |-> [a \in A |-> [j \in K |-> Scenario="model-quota" /\ a=1 /\ j="Fable"]],
     binding |-> [j \in K |-> IF j=k THEN b ELSE 0],
     ttl |-> [j \in K |-> IF j=k /\ b#0 THEN 1 ELSE 0],
     kind |-> k, pc |-> IF Scenario="convergence" THEN "idle" ELSE "pending",
@@ -52,7 +52,7 @@ Init == \E k \in K, b \in {0,1,2}:
     external |-> FALSE, resetDone |-> FALSE, expired |-> FALSE,
     restarted |-> FALSE, reloaded |-> FALSE, manual |-> FALSE,
     nextRequest |-> FALSE, clock |-> 0,
-    dispatchAllowed |-> FALSE, badFail |-> FALSE, badKnown |-> FALSE, badFable |-> FALSE, badSoon |-> FALSE,
+    hadLiveBindingAtDispatch |-> FALSE, dispatchAllowed |-> FALSE, badFail |-> FALSE, badKnown |-> FALSE, badFable |-> FALSE, badSoon |-> FALSE,
     shownCurrent |-> [a \in A |-> [m \in M |-> FALSE]], shownAge |-> [a \in A |-> [m \in M |-> 0]],
     active |-> 0, badActive |-> FALSE, incident |-> FALSE,
     releaseFlight |-> FALSE, reloadFlight |-> FALSE, restartFlight |-> FALSE]
@@ -89,9 +89,11 @@ Dispatch == /\ s.pc="pending" /\ s.ready
  /\ LET a == Pick
         rebound == s.binding[s.kind]=0 \/ s.ttl[s.kind]=0 \/ s.binding[s.kind]#a
     IN IF a=0 THEN s'=[s EXCEPT !.pc="rejected",
+      !.hadLiveBindingAtDispatch=IF s.tries=0 THEN (s.binding[s.kind]#0 /\ s.ttl[s.kind]>0) ELSE @,
       !.dispatchAllowed=IF s.tries=0 THEN (\E b \in A: Allowed(b,s.kind)) ELSE @,
       !.badFail=@ \/ (\E b \in A: Allowed(b,s.kind))]
     ELSE s'=[s EXCEPT !.pc="inFlight", !.flight=a, !.tries=@+1,
+      !.hadLiveBindingAtDispatch=IF s.tries=0 THEN (s.binding[s.kind]#0 /\ s.ttl[s.kind]>0) ELSE @,
       !.dispatchAllowed=IF s.tries=0 THEN (\E b \in A: Allowed(b,s.kind)) ELSE @,
       !.binding[s.kind]=a, !.ttl[s.kind]=1,
       !.badKnown=@ \/ (s.lag=0 /\ s.tries=0 /\ Fresh(a,s.kind) /\
@@ -180,10 +182,11 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Dispatch) /\ WF_vars(Finish) /\
 \* A failure here also falsifies the requested fresh/no-intervening-use property.
 CleanObservations == AllFresh /\ s.obs=s.quota /\ s.seenReset=s.reset
 FreshChoiceCorrect == (s.ready /\ s.pc="inFlight" /\ s.tries=1 /\
-  CleanObservations /\ (\E a \in A: Allowed(a,s.kind))) =>
+  CleanObservations /\ ~s.hadLiveBindingAtDispatch /\ (\E a \in A: Allowed(a,s.kind))) =>
  (Allowed(s.flight,s.kind) /\ \A b \in A: Allowed(b,s.kind) =>
   (s.reset[s.flight]["7d"]<s.reset[b]["7d"] \/
    (s.reset[s.flight]["7d"]=s.reset[b]["7d"] /\ s.flight<=b)))
+BoundSessionFollowsBinding == ~(s.pc="inFlight" /\ s.tries=1 /\ s.hadLiveBindingAtDispatch /\ s.flight#Soon)
 NeverBlocks == \A a \in A: ~s.disabled[a] /\ s.excluded[a]={}
 NeverWaits == s.pc#"wait"
 BoundedReplanLag == s.lag \in 0..2

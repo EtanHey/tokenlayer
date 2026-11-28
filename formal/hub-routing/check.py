@@ -108,6 +108,8 @@ def main():
               ("target-FreshChoiceCorrect",True,"release-race","FreshChoiceCorrect",True,"pass"),
               ("target-NeverBlocks",True,"release-race","NeverBlocks",True,"pass"),
               ("target-NeverWaits",True,"release-race","NeverWaits",True,"pass")]
+    cases += [("BoundSessionFollowsBinding",True,"release-race","BoundSessionFollowsBinding",True,"violation"),
+              ("target-FreshChoice-model-quota",True,"model-quota","FreshChoiceCorrect",True,"pass")]
     if args.case:
         unknown=set(args.case)-{c[0] for c in cases}
         assert not unknown, f"UNKNOWN_CASES {unknown}"

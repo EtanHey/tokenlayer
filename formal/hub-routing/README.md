@@ -1,3 +1,38 @@
+# Current scope: cold/rebound choice; model-quota ordering failure
+
+FreshChoiceCorrect now uses a dispatch history flag, `hadLiveBindingAtDispatch`,
+to exclude requests with a live binding BEFORE their first try. The old bound-hit
+trace is retained as the expected-reachable **BoundSessionFollowsBinding** witness,
+not a green-bar failure. The original cold-choice scenario now passes (5620
+states generated, 1600 distinct).
+
+A new REQUIRED failure is within the stated cold-session scope:
+- A and B both truly allow Other (weekly allowed_warning), all observations fresh
+  and equal truth, no outside use or reset since observation, no session binding.
+- A resets at 1, B at 2. A's Fable-only meter is rejected and A is cooling only
+  for Fable; this does not block Other in the hub selector.
+- The current global ranking demotes A on its Fable rejection/model cooldown,
+  writes A50/B100, and the NEW Other session's first try goes to B.
+Thus both are allowed for this model but the first choice is not earliest.
+
+Classified receipt `.local/receipts-cold-choice/run-q8b0et3c`: 2/3 matched, one
+required-property design finding, zero invalid runs, exit 1. The model-quota trace
+has four states (251 generated, 125 distinct). This is not the retired binding or
+concurrent-use failure. `CleanObservations` is a stronger antecedent than required,
+so failure with obs=quota and matching reset maps also falsifies the requested bar.
+
+The actual TypeScript planner reproduces it in retained scratch test
+`.local/cold-choice-repro.test.ts`: `bun test ./.local/cold-choice-repro.test.ts`
+returns 1, expected A100, received A50. Both weekly observations allow Other; only
+A's Fable status/cooldown differs. The existing policy's global Fable-rejection
+ranking conflicts with model-specific earliest-reset ordering for Other.
+
+Stopped under the REQUIRED-property gate. No policy reinterpretation or scope
+exception was added. The lead owns resolving that contract; full split TLC,
+remaining conformance/witness work and PR remain unfinished, and no deploy is
+claimed. Historical sections below are superseded wherever their binding scope
+or required green bar differs.
+
 # Revised green bar: OrderingIncomparable proved; FreshChoiceCorrect fails
 
 Latest classified receipt: `.local/receipts-revised-bar/run-eayp86d5`: five
