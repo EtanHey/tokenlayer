@@ -80,3 +80,16 @@ Do not backfill it from surviving session_events versions: earlier ingestion tim
 After initial schema installation, collect a complete 60-minute live window before treating this row as
 qualified evidence. The empty-window value remains 0; it does not establish warm-up or shipper liveness.
 Schema application and that warm-up are deployment gates, not proven by unit tests.
+
+### Fixed-date exemptions
+
+`session-date-exemption-count` measures `scripts/session-date-exemptions.json` on main and the PR.
+Its zero-growth budget makes any increase fail CI. Increasing that budget requires the `ratchet-change`
+label and the exact disclosure printed by the row guard above; editing the exemption list alone cannot waive it.
+
+The date audit rejects exemptions mentioning the TTL tables, `startLocalClickHouse`, or `shipOnce`,
+even in mock tests. Use `tests/support/recent-day.ts` for their fixtures. `ratchet/r1.ts` is the sole
+frozen benchmark exception: it removes the local session TTL, and both its exact source hash and TTL
+isolation are tested. Every exempt `*.test.ts` also runs in its own Bun process with a preload that
+sets and proves the system clock five years ahead. Failures, skipped tests and missing clock proof
+reject the exemption. Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.

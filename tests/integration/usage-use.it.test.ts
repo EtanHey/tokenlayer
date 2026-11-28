@@ -6,7 +6,7 @@ import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { parseLine } from "../../src/ship/parse";
 import { readUse, useSql } from "../../src/usage/use";
 
-// Fixture rows shaped like the live store on 2026-11-19 (paths, types, roles); values invented.
+// Fixture rows shaped like the live store during the usage audit (paths, types, roles); values invented.
 test("counted use dedupes replays and revisions, keeps the 24 h and 7 d windows apart, and ignores Claude", async () => {
   const ch = await startLocalClickHouse({ prepare: applySchema });
   try {

@@ -1,3 +1,4 @@
+import { recentDay } from "../support/recent-day";
 import { describe, expect, jest, test } from "bun:test";
 import { ClickHouse } from "../../src/lib/clickhouse";
 import { copyWatched, repartitionSessionEvents } from "../../src/lib/session-repartition";
@@ -15,7 +16,7 @@ class SwapFixture extends ClickHouse {
   constructor() { super({ url: "http://unused.invalid", database: "tokenlayer", user: "fixture", password: "" }); }
   override async exec(sql: string): Promise<string> {
     if (sql.startsWith("EXCHANGE")) { this.daily = true; this.archive = true; }
-    if (sql.startsWith("SELECT toString(now")) return "2026-11-20 00:00:00";
+    if (sql.startsWith("SELECT toString(now")) return `${recentDay(1)} 00:00:00`;
     if (sql.startsWith("INSERT INTO")) this.liveRows += this.rows;
     if (sql.includes("DROP PART '")) this.rows = 0;
     if (sql.startsWith("SELECT count()")) return String(this.rows);

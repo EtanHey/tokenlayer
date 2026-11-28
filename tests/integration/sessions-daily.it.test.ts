@@ -29,7 +29,7 @@ test('daily sessions: normalized repos, per-event models, native child ids and r
     ].map(row => JSON.stringify(row)).join('\n') + '\n');
     writeFileSync(join(claude, 'other.jsonl'), [assistant('other', 2, `${FIXTURE_HOME}/Gits/repo-b`, 'model-b')].map(row => JSON.stringify(row)).join('\n') + '\n');
     writeFileSync(join(claude, 'empty.jsonl'), JSON.stringify(assistant('empty', 2, `${FIXTURE_HOME}/Gits/repo-b`, '')) + '\n');
-    writeFileSync(join(claude, 'lab.jsonl'), JSON.stringify(assistant('lab', 1, `${FIXTURE_HOME}/Gits/VoiceLayer-Lab.noindex/2026-10-30/exploration/code`, 'model-a')) + '\n');
+    writeFileSync(join(claude, 'lab.jsonl'), JSON.stringify(assistant('lab', 1, `${FIXTURE_HOME}/Gits/VoiceLayer-Lab.noindex/${recentDay(1)}/exploration/code`, 'model-a')) + '\n');
     for (const id of ['parent', 'child']) writeFileSync(join(codex, `${id}.jsonl`), [
       { type: 'session_meta', timestamp: `${recentDay(2)}T12:00:00Z`, payload: { id, session_id: 'parent', cwd: `${FIXTURE_HOME}/Gits/repo-b` } },
       { type: 'turn_context', timestamp: `${recentDay(2)}T12:01:00Z`, payload: { model: 'model-a' } },

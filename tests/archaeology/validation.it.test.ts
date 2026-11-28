@@ -1,3 +1,4 @@
+import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { test, expect } from "bun:test";
 import { startLocalClickHouse, clickhouseBinary } from "../../src/lib/local-clickhouse";
 import { manifest, sha256, type Inventory, type Event } from "../../src/archaeology/pipeline";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 test.skipIf(!clickhouseBinary())("NIT-4 validatedDryRun preserves HOLD and isolates the real baseline", async () => {
   const { validatedDryRun } = await import("../../src/archaeology/validation");
   const bytes = Buffer.from('{"sessionId":"happy-path","type":"user"}\n');
-  const row: Inventory = { machine: "m4", source_kind: "archive_dir", container: "", member_path: "happy-path.jsonl", session_id: "happy-path", harness: "claude", bytes: String(bytes.length), lines: "1", first_ts: "2026-01-01", last_ts: "2026-01-01", cwd: "/Users/etanheyman/Gits/example", sha256: sha256(bytes), mtime: "" };
+  const row: Inventory = { machine: "m4", source_kind: "archive_dir", container: "", member_path: "happy-path.jsonl", session_id: "happy-path", harness: "claude", bytes: String(bytes.length), lines: "1", first_ts: recentDay(40), last_ts: recentDay(40), cwd: `${FIXTURE_HOME}/Gits/example`, sha256: sha256(bytes), mtime: "" };
   const listeners = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
   // Only synthetic input and an owned throwaway server; exercise this fixture on either Mac.
   const previousUser = process.env.USER;
@@ -30,7 +31,7 @@ test.skipIf(!clickhouseBinary())("NIT-4 validatedDryRun preserves HOLD and isola
 
 test.skipIf(!clickhouseBinary())("NIT-4 sample validation writes only its sample table and rejects damaged raw", async () => {
   const bytes=Buffer.from('{"sessionId":"validation-fixture","type":"user"}\n');
-  const row: Inventory={machine:"m4",source_kind:"archive_dir",container:"",member_path:"validation.jsonl",session_id:"validation-fixture",harness:"claude",bytes:String(bytes.length),lines:"1",first_ts:"2026-01-01",last_ts:"2026-01-01",cwd:"/Users/etanheyman/Gits/example",sha256:sha256(bytes),mtime:""};
+  const row: Inventory={machine:"m4",source_kind:"archive_dir",container:"",member_path:"validation.jsonl",session_id:"validation-fixture",harness:"claude",bytes:String(bytes.length),lines:"1",first_ts:recentDay(40),last_ts:recentDay(40),cwd:`${FIXTURE_HOME}/Gits/example`,sha256:sha256(bytes),mtime:""};
   const validation = await import("../../src/archaeology/validation");
   const { applySchema } = await import("../../src/lib/schema");
   await expectHeld(manifest([row],[]));
@@ -53,7 +54,7 @@ test.skipIf(!clickhouseBinary())("F-1 held archive and current shipper preserve 
   const { parseLine } = await import("../../src/ship/parse");
   const { applySchema } = await import("../../src/lib/schema");
   const bytes=Buffer.from('{"type":"session_meta","payload":{"id":"child","session_id":"parent"}}\n{"type":"event_msg","payload":{"type":"fixture"}}\n');
-  const row: Inventory={machine:"m4",source_kind:"archive_dir",container:"",member_path:"rollout-child.jsonl",session_id:"child",harness:"codex",bytes:String(bytes.length),lines:"2",first_ts:"2026-01-01",last_ts:"2026-01-01",cwd:"/Users/etanheyman/Gits/example",sha256:sha256(bytes),mtime:""};
+  const row: Inventory={machine:"m4",source_kind:"archive_dir",container:"",member_path:"rollout-child.jsonl",session_id:"child",harness:"codex",bytes:String(bytes.length),lines:"2",first_ts:recentDay(40),last_ts:recentDay(40),cwd:`${FIXTURE_HOME}/Gits/example`,sha256:sha256(bytes),mtime:""};
   await expectHeld(manifest([row],[]));
   mkdirSync(".local",{recursive:true});
   const dir=mkdtempSync(join(process.cwd(),".local/child-identity-")),path=join(dir,"rollout-child.jsonl");writeFileSync(path,bytes);
@@ -75,7 +76,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) test.skipIf(!clickhouseBina
   const dir=mkdtempSync(`${process.cwd()}/.local/validation-signal-`),script=`${dir}/child.ts`;
   writeFileSync(script,`import {validatedDryRun} from ${JSON.stringify(`${process.cwd()}/src/archaeology/validation.ts`)};
     import {manifest} from ${JSON.stringify(`${process.cwd()}/src/archaeology/pipeline.ts`)};
-    const row=${JSON.stringify({machine:"m4",source_kind:"live",container:"",member_path:join(dir,"session.jsonl"),session_id:"session",harness:"claude",bytes:"1",lines:"1",first_ts:"",last_ts:"",cwd:"/Users/etanheyman/Gits/example",sha256:"",mtime:""})};
+    const row=${JSON.stringify({machine:"m4",source_kind:"live",container:"",member_path:join(dir,"session.jsonl"),session_id:"session",harness:"claude",bytes:"1",lines:"1",first_ts:"",last_ts:"",cwd:`${FIXTURE_HOME}/Gits/example`,sha256:"",mtime:""})};
     await validatedDryRun(manifest([row],[],{m4:[${JSON.stringify(dir)}]}),{read:async()=>{process.stdout.write("READING\\n");await new Promise(()=>{});return null;}});`);
   const child=Bun.spawn([process.execPath,script],{stdout:"pipe",stderr:"pipe",env:{...process.env,USER:"fixture"}});
   let server=0;

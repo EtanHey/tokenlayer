@@ -1,3 +1,4 @@
+import { recentDay } from "../support/recent-day";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,7 +52,7 @@ describe.skipIf(!clickhouseBinary())("Jev ledgers → real local ClickHouse syst
 
   test("a late reconciliation replaces the unreconciled row", async () => {
     const id = (await ch.client.queryJSON<{ reservation_id: string }>("SELECT reservation_id FROM tokenlayer.systemone_calls FINAL WHERE accounting_quality = 'unreconciled'"))[0].reservation_id;
-    appendFileSync(join(dir, "roots/E8-state/usage.jsonl"), JSON.stringify({ ts: "2026-09-22T18:31:13.000000Z", site: "jev_e8_wake_gate", model: "jev-1.13.0", kind: "reconciliation", reservation_id: id, input_tokens: 10, cost_usd: -0.0026876 }) + "\n");
+    appendFileSync(join(dir, "roots/E8-state/usage.jsonl"), JSON.stringify({ ts: `${recentDay(1)}T18:31:13.000000Z`, site: "jev_e8_wake_gate", model: "jev-1.13.0", kind: "reconciliation", reservation_id: id, input_tokens: 10, cost_usd: -0.0026876 }) + "\n");
     expect((await drainOnce(opts())).inserted).toBe(1);
     expect(await ch.client.queryJSON(`SELECT accounting_quality, input_tokens FROM tokenlayer.systemone_calls FINAL WHERE reservation_id = '${id}'`)).toEqual([{ accounting_quality: "measured", input_tokens: 10 }]);
     expect(await scalar("SELECT count() FROM tokenlayer.systemone_calls FINAL")).toBe(163);

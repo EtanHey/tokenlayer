@@ -1,3 +1,4 @@
+import { recentDay } from "../support/recent-day";
 import { test, expect } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync, statfsSync } from 'node:fs';
@@ -17,7 +18,7 @@ test.skipIf(!capacity || !clickhouseBinary())('isolated CH raw revisions and FIN
     const raw = Buffer.from('{\n  "x": "é שלום 🌍"\n}');
     const source = { bytes: raw, originalHash: createHash('sha256').update(raw).digest('hex'), originalBytes: raw.length,
       custodyMachine: 'synthetic', sourceLocator: '/synthetic/a.json', format: 'json', formatVersion: 'UNKNOWN',
-      acquisition: { method: 'synthetic', observedAt: '2026-11-06T00:00:00.000Z', receiptHash: 'a'.repeat(64) } };
+      acquisition: { method: 'synthetic', observedAt: `${recentDay(1)}T00:00:00.000Z`, receiptHash: 'a'.repeat(64) } };
     await store.put(source); await store.put(source);
     await store.put({ ...source, sourceLocator: '/synthetic/copy.json' });
     const changed = Buffer.concat([raw, Buffer.from('\n')]);

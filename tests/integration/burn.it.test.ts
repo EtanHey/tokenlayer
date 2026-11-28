@@ -1,11 +1,13 @@
+import { israelClock } from "../../src/dashboard/israel-time";
+import { recentDay } from "../support/recent-day";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { burnSQL, burnVerdict, parsePoints } from "../../ratchet/burn";
 import { applySchema } from "../../src/lib/schema";
 import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 
 // Off the clock's 15-minute grid on purpose: the last hour must start where it starts, not on a wall-clock bucket.
-const NOW = Date.parse("2026-11-19T12:07:00Z") / 1000;
-const RESET = NOW + 37 * 3600; // Sat 03:07 IST: 45% left − 8% reserve over 37 h = 1%/h
+const NOW = Date.parse(`${recentDay(1)}T12:07:00Z`) / 1000;
+const RESET = NOW + 37 * 3600; // Relative reset: 45% left − 8% reserve over 37 h = 1%/h
 const reserve = { pct: 8, from: "file" };
 
 describe.skipIf(!clickhouseBinary())("claude_burn_2h SQL → real local ClickHouse", () => {
@@ -25,7 +27,7 @@ describe.skipIf(!clickhouseBinary())("claude_burn_2h SQL → real local ClickHou
     await insert([["a", 3000, 0.4], ["a", 150, 0.55], ["a", 100, 0.55, true], ["a", 50, 0.55], ["a", 5, 0.55], ["b", 600, 0.95]]);
     const v = await verdict();
     expect(v).toMatchObject({ value: 0, fail: true });
-    expect(v.say).toBe("under half the target: Claude ran 0%/h for the last 2 h and 0%/h for the last hour against a 1%/h target (alarm under 0.5%/h for 2 h or over 2%/h for 1 h); target = (45% of the week left − 8% reserve) / 37 h until the reset Sat 03:07 IST");
+    expect(v.say).toBe(`under half the target: Claude ran 0%/h for the last 2 h and 0%/h for the last hour against a 1%/h target (alarm under 0.5%/h for 2 h or over 2%/h for 1 h); target = (45% of the week left − 8% reserve) / 37 h until the reset ${israelClock(new Date(RESET * 1000))}`);
   });
 
   test("on target: last bucket's max wins over an out-of-order lower reading → 1%/h, passes", async () => {

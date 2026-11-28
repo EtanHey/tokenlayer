@@ -1,3 +1,4 @@
+import { recentDay } from "../support/recent-day";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync, statSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -38,7 +39,7 @@ test("generation rewrite skips old fixture lines, checkpoints skipped bytes, and
 
 test("replay retention uses UTC, keeps boundary rows and protects Antigravity", async () => {
   const { retainSessionRow, SESSION_RETENTION_DAYS } = await import("../../src/lib/session-retention");
-  const now = Date.parse("2026-11-17T00:00:00Z");
+  const now = Date.parse(`${recentDay(1)}T00:00:00Z`);
   const cutoff = now - SESSION_RETENTION_DAYS * 86400000;
   const ts = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", "");
   expect(retainSessionRow({ harness: "claude", ts: ts(cutoff) }, now)).toBe(true);

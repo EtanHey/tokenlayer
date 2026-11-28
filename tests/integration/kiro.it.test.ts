@@ -10,7 +10,7 @@ import { applySchema } from "../../src/lib/schema";
 import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 
-// Shape from one native Auto turn and one T3 Auto turn on 2026-11-03; values are invented.
+// Shape from one native Auto turn and one T3 Auto turn during the native-format audit; values are invented.
 const line = (type: string, extra = {}, timestamp = `${recentDay(2)}T03:00:00Z`) =>
   JSON.stringify({ timestamp, payload: { type, ...extra } }) + "\r\n";
 const summary = (usage: number, turnId = "turn-1") => line("usage_summary", {

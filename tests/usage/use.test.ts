@@ -1,10 +1,11 @@
+import { recentDay } from "../support/recent-day";
 import { expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readUse, useBlocks, useSql } from '../../src/usage/use';
 
-const now = Date.parse('2026-11-19T12:00:00Z');
+const now = Date.parse(`${recentDay(1)}T12:00:00Z`);
 // JSONEachRow as ClickHouse returns it: 64-bit counts quoted, an all-NULL sum as null. Values invented.
 const rows = [
   { v: 'kiro', s1: '1', s7: '1', r1: '89', r7: '89', i1: '0', i7: '0', o1: '0', o7: '0', c1: 9.25, c7: 9.25 },
