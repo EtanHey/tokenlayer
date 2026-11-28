@@ -18,6 +18,12 @@
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
+    "path": "formal/hub-routing/toolchain.json",
+    "sha256": "2e933aa0b58b4de85255be953dd19936945001f37e45e8f3bb09decffad20a58",
+    "classification": "docs/provenance",
+    "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
+  },
+  {
     "path": "ratchet/burn.ts",
     "sha256": "4405ec14da8cb5284ceca16d234c2692702f05c77bd2591a8e803bd8bf315fee",
     "classification": "docs/provenance",
