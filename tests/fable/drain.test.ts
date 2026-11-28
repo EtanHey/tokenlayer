@@ -10,7 +10,7 @@ function setup() {
   const s = state();
   s.mode = 'drain';
   const hub = fakeHub();
-  for (const [i, c] of hub.obs.entries()) c.quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset'] = String(Math.floor(now / 1000) + (i ? 2000 : 1000));
+  for (const [i, c] of hub.obs.entries()) {c.quota!.observed_at=new Date(now).toISOString(); c.quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset'] = String(Math.floor(now / 1000) + (i ? 2000 : 1000));}
   return { s, hub };
 }
 test('drain defaults, persisted OFF migration stays OFF', async () => {
@@ -18,11 +18,11 @@ test('drain defaults, persisted OFF migration stays OFF', async () => {
   const {s, hub} = setup(); s.mode = 'off'; s.requested.mode = 'off';
   expect((await migrate(s, hub)).mode).toBe('off');
 });
-test('drain orders fresh allowed, unknown, rejected; earliest reset then Fable tie', () => {
+test('drain orders reset before freshness; rejected last then Fable tie', () => {
   const {s, hub} = setup();
   expect(plan(s,hub.obs,now).desired.a.priority).toBe(100);
   hub.obs[0].quota!.observed_at = new Date(now - 300001).toISOString();
-  expect(plan(s,hub.obs,now).desired.b.priority).toBe(100);
+  expect(plan(s,hub.obs,now).desired.a.priority).toBe(100);
   hub.obs[1].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='rejected';
   expect(plan(s,hub.obs,now).desired.a.priority).toBe(100);
   hub.obs[0].quota!.observed_at = new Date(now).toISOString();
@@ -84,4 +84,49 @@ test('weekly-allowed earliest B stays on top despite Fable rejection and model c
  hub.obs[1].cooldowns=[{scope:'model',model_key:models[0],remaining_seconds:60}];
  expect(plan(s,hub.obs,now).desired.b.priority).toBe(100);
  expect(plan(s,hub.obs,now).desired.a.priority).toBe(50);
+});
+
+test('idle non-top earlier reset wins, five idle minutes do not select Fable, rollover swaps order',()=>{
+ const {s,hub}=setup();s.fableAccount='b';
+ expect(plan(s,hub.obs,now+300001).desired.a.priority).toBe(100);
+ hub.obs[0].priority=50;hub.obs[1].priority=100;
+ expect(plan(s,hub.obs,now+300001).desired.a.priority).toBe(100);
+ expect(plan(s,hub.obs,now+1001000).desired.b.priority).toBe(100);
+});
+test('fresh rejected observation past reset is reset; stale rejection never demotes',()=>{
+ const {s,hub}=setup();s.fableAccount='b';
+ hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='rejected';
+ expect(plan(s,hub.obs,now).desired.b.priority).toBe(100);
+ expect(plan(s,hub.obs,now+300001).desired.a.priority).toBe(100);
+ hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset']=String(Math.floor(now/1000)-1);
+ expect(plan(s,hub.obs,now).desired.b.priority).toBe(100);
+ hub.obs[1].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset']=String(Math.floor(now/1000)+8*86400);
+ expect(plan(s,hub.obs,now).desired.a.priority).toBe(100);
+});
+test('three unchanged drain ticks make zero PATCHes',async()=>{
+ const {s,hub}=setup();hub.obs[0].priority=100;hub.obs[1].priority=50;
+ for(let i=0;i<3;i++) await execute(s,plan(s,hub.obs),hub,'same',()=>{},()=>{});
+ expect(hub.calls).toHaveLength(0);
+});
+test('catalog throw persists DEGRADED and reason',async()=>{
+ const {s,hub}=setup();let saved='';
+ await expect(execute(s,plan(s,hub.obs),{...hub,catalog:async()=>['new-model']},'drift',()=>{saved=s.applied},()=>{})).rejects.toThrow('catalog');
+ expect(s.applied).toBe('DEGRADED');expect(saved).toBe('DEGRADED');expect(s.reason).toContain('catalog');
+});
+test('saved manual and on migrate to drain preserving account; off remains off',async()=>{
+ const {s,hub}=setup();
+ for(const mode of ['manual','on','auto']) {
+  const raw=JSON.parse(JSON.stringify(s));raw.mode=mode;raw.requested.mode=mode;raw.fableAccount='b';
+  const migrated=await migrate(raw,hub);expect(migrated.mode).toBe('drain');expect(migrated.requested.mode).toBe('drain');expect(migrated.fableAccount).toBe('b');
+ }
+});
+
+test('superseded observations cannot disagree with written top or authorize release',async()=>{
+ const {quotaKey}=await import('../../src/fable/core');
+ const {s,hub}=setup();s.fableAccount='b';
+ hub.obs[0].quota=null;hub.obs[1].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='rejected';
+ s.recovery={b:{index:'b',checkedAt:now,result:'cleared',superseded:[quotaKey(hub.obs[1].quota)]}};
+ let reloads=0;
+ await execute(s,plan(s,hub.obs),{...hub,reloadBindings:async()=>{reloads++}},'superseded',()=>{},()=>{});
+ expect(s.drainTop).toBe('b');expect(hub.obs[1].priority).toBe(100);expect(reloads).toBe(0);
 });

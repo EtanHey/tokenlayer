@@ -10,16 +10,17 @@ tokenlayer fable off
 
 Drain is the single priority/exclusion writer on the adopted two-account
 inventory. Every write sets excluded_models=null on BOTH accounts, including
-latent wildcard rules invisible in today's catalog. Ordering uses only fresh
-weekly (7d) evidence: allowed first, unknown next, rejected last; earliest weekly
-reset then configured Fable account as tie-break. Utilization thresholds, Fable
+latent wildcard rules invisible in today's catalog. Only a fresh weekly rejection whose reset is still ahead demotes an account.
+Staleness never demotes. Otherwise order by the last known weekly reset, advanced
+in seven-day steps until it is in the future; the Fable account breaks the final
+tie. Unknown utilization is neutral, including when both accounts are unknown. Utilization thresholds, Fable
 reserve, strict partition flags, 7d_oi rejections and model cooling do not demote
 an account globally. The hub's per-model cooling and retry handle Fable spill:
 one rejected Fable attempt per account per cooldown epoch is admitted before
 cooling skips that account for Fable. Other models remain eligible.
 
-`set` retains the explicit legacy manual partition behavior documented below;
-`drain` selects the new soft policy. OFF restores normal routing. Replacement
+`set` refuses with guidance to use `drain`. Saved manual/on/auto states migrate
+to drain, preserving the configured Fable tie-break account; saved OFF stays OFF. OFF restores normal routing. Replacement
 identities still require baseline adoption. Startup applies and reads back the
 policy before reporting ON. The regular tick remains 30 s; management quota,
 model cooldown and quota_blocked changes plus proxy_usage 429s are checked between
@@ -28,17 +29,31 @@ ordering changes only on weekly evidence, even when a model-only event wakes it.
 
 After an observed change returns, policy precedes usage-page recovery. For
 already-adopted state, initiating the first PATCH awaits management observations
-(up to 15 s) and best-effort attribution (up to 5 s), plus local lock/scheduling.
+(up to 15 s per observation), plus local lock/scheduling. The discarded
+attribution query has been removed from policy execution.
 No confirmed-write bound is claimed during API failure. OFF recovery duties also
-run in drain after the policy write; manual reconcile is unchanged.
+run in a separate finally after policy on every daemon tick, including catalog,
+inventory and transport failures. Drain failures persist DEGRADED and their reason.
+Manual reconcile is unchanged. PATCHes occur only when read-back priorities or
+exclusions differ. Traffic timestamps and cooldown countdowns do not wake policy;
+meter status/reset changes, cooldown presence and new 429s do.
 
 When the top account changes, a durable pending release toggles ONLY the quoted
-`routing.session-affinity-ttl` value between `"1h"` and `"3600s"` in
+`routing.session-affinity-ttl` value between `"1h"` and `"3599s"` in
 `/opt/homebrew/etc/cliproxyapi.conf` (override TOKENLAYER_HUB_CONFIG). This requires
 a normal two-space routing mapping with that scalar on its own line; unsupported
-layouts/values refuse edits. The supplied upstream 8.0.80 watcher contract says
-routing changes rebuild the selector, clearing all bindings without touching
-in-flight requests. No credential is disabled. Existing session hits can continue
+layouts/values refuse edits. Upstream CLIProxyAPI v8.0.80 source was independently read for this fix:
+[`sdk/cliproxy/service_config.go:84-90`](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.80/sdk/cliproxy/service_config.go#L84-L90)
+parses the scalar with `time.ParseDuration`; lines 58-63 store a numeric duration.
+[`service_config.go:282-285`](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.80/sdk/cliproxy/service_config.go#L282-L285)
+replaces the selector only when normalized routing state differs.
+[`service_config.go:108-134`](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.80/sdk/cliproxy/service_config.go#L108-L134)
+constructs a new affinity wrapper, and
+[`sdk/cliproxy/auth/selector.go:1584-1603`](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.80/sdk/cliproxy/auth/selector.go#L1584-L1603)
+allocates `NewSessionCache(cfg.TTL)`. Thus 3600 and 3599 seconds rebuild it;
+`1h` and `3600s` do not. The model now clears bindings on a successful changed
+numeric duration. Installed watcher delivery and in-flight behavior still require
+lead-owned live acceptance. No credential is disabled. Existing session hits can continue
 on their old account until the pending reload takes effect.
 
 Release requires another account with fresh weekly allowance. It retries on
@@ -49,11 +64,16 @@ Status says affinity refresh pending while a deferred/failed release remains.
 proxy_usage session attribution is only a lagged diagnostic inference, not an
 inventory or precondition for a global flush.
 
-The config helper keeps a timestamped backup beside the file, writes an exclusive
+The config helper keeps at most three timestamped backups beside the file (0600), writes an exclusive
 same-directory temp file, fsyncs, preserves owner/group/mode, renames and fsyncs
 the directory. It parses YAML before/after and compares the entire readback to
 an expected one-scalar change. Mismatch restores the backup and reports a fixed
-error, never config contents. Symlinks, invalid UTF-8 and unexpected values refuse.
+error, never config contents. Symlinks, hardlinks, invalid UTF-8 and unexpected values refuse.
+Failed renames remove the private temp. The entire edit holds hubupdate's `run.lock`
+(default hubupdate state directory; fixture override TOKENLAYER_HUBUPDATE_LOCK),
+so an active updater defers the release. A final mtime/inode/content-hash check
+also aborts before rename if another writer changed the file. Uncoordinated writers
+can still race an OS rename; filesystem compare-and-swap is not claimed.
 Only fixture configs were exercised in this lane. The lead owns actual deployment,
 legacy daemon shutdown, installed-hub acknowledgement and live acceptance.
 
@@ -61,7 +81,10 @@ Formal properties, environment-limit witnesses, exact bounds and fairness are in
 [formal/hub-routing/README.md](../../formal/hub-routing/README.md). A model/test
 pass is not installation or live proof.
 
-# Legacy manual partition policy v2
+# Historical manual partition policy v2 (retired CLI)
+
+The following describes retained internal planning/proof code for prior receipts.
+`set` no longer enables it, and daemon migration never resumes this mode.
 
 
 The legacy switch defaulted to OFF. The Fable sidecar is the single writer of

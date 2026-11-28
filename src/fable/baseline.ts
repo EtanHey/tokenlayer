@@ -67,7 +67,9 @@ export async function migrate(
   authority = { identities: attested, models: attestedModels },
 ): Promise<State> {
   const s = { ...defaults(), ...raw } as State;
-  if (raw.requested?.mode === "off") s.mode = "off";
+  if (raw.requested?.mode === "off" || raw.mode === "off") s.mode = "off";
+  else if (s.mode !== "drain") s.mode = "drain";
+  s.requested = intent(s);
   if (raw.schemaVersion === 2 && Object.keys(s.baseline).length) return s;
   const obs = await hub.observations();
   if (obs.length !== 2 || obs.some((c) => !authority.identities.has(digest(c))))

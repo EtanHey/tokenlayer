@@ -10,17 +10,20 @@ test('runtime intervals match the model clock abstraction',()=>{
  expect(Number(/ReplanLimit == (\d+)/.exec(model)![1])).toBe(MAX_REPLAN_POLLS);
  expect(POLICY_POLL_MS).toBe(1000);
 });
-test('weekly state ordering covers all pairs independently of Fable metadata',()=>{
- const cases:[string,string,string][]=[['allowed','unknown','a'],['unknown','allowed','b'],['allowed','rejected','a'],['rejected','allowed','b'],['unknown','rejected','a'],['rejected','unknown','b']];
- for(const [a,b,winner] of cases) {
+test('runtime ordering reads the model shared ordering cases, including both unknown',()=>{
+ const model=readFileSync(new URL('../../formal/hub-routing/HubRouting.tla',import.meta.url),'utf8');
+ const table=model.split('OrderingCases == <<')[1].split('OrderingTableCorrect')[0];
+ const rows=[...table.matchAll(/<<"([a-z_]+)",(\d+),(\d+),"([a-z_]+)",(\d+),(\d+),(\d+),(\d+)>>/g)];
+ expect(rows.length).toBeGreaterThanOrEqual(8);
+ const epoch=Date.now(), day=86400000;
+ for(const [,a,ageA,resetA,b,ageB,resetB,clock,winner] of rows) {
+  const now=epoch+Number(clock)*day;
   const s=state();s.mode='drain';const obs=[observed('a'),observed('b')];
-  for(const [i,status] of [a,b].entries()) {
-   if(status==='unknown')obs[i].quota=null;
-   else obs[i].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']=status;
-   obs[i].model_quotas={};
+  for(const [i,status,age,reset] of [[0,a,ageA,resetA],[1,b,ageB,resetB]] as const) {
+   obs[i].quota!.observed_at=new Date(now-Number(age)*300001).toISOString();
+   obs[i].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']=status;
+   obs[i].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset']=String((epoch+Number(reset)*day)/1000);
   }
-  expect(plan(s,obs).desired[winner].priority).toBe(100);
+  expect(plan(s,obs,now).desired[Number(winner)===1?'a':'b'].priority).toBe(100);
  }
- const s=state();s.mode='drain';s.fableAccount='b';const obs=[observed('a'),observed('b')];
- expect(plan(s,obs).desired.b.priority).toBe(100);
 });

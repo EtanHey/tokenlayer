@@ -1,5 +1,5 @@
 --------------------------- MODULE HubRouting ---------------------------
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, Sequences
 CONSTANTS Target, Scenario, ReleaseEnabled
 VARIABLE s
 vars == <<s>>
@@ -14,12 +14,31 @@ Believed(a,k) == Fresh(a,k) /\ ~s.cool[a][k] /\ ~s.disabled[a] /\
 AllFresh == \A a \in A: Fresh(a,"Fable")
 ReplanLimit == 2
 ReloadLimit == 5
-Rank(a) == IF Fresh(a,"Other") THEN
- (IF s.obs[a]["7d"]="rejected" THEN 2 ELSE 0) ELSE 1
-Soon == CHOOSE a \in A: \A b \in A:
- Rank(a)<Rank(b) \/ (Rank(a)=Rank(b) /\
-  (s.seenReset[a]["7d"]<s.seenReset[b]["7d"] \/
-   (s.seenReset[a]["7d"]=s.seenReset[b]["7d"] /\ a<=b)))
+RankFor(status, age, reset, clock) ==
+ IF age=0 /\ status="rejected" /\ reset>clock THEN 1 ELSE 0
+Projected(reset, clock) == IF reset>clock THEN reset ELSE reset+7
+Rank(a) == RankFor(s.obs[a]["7d"],s.age[a]["7d"],s.seenReset[a]["7d"],s.clock)
+Less(a,b) == Rank(a)<Rank(b) \/ (Rank(a)=Rank(b) /\
+ (Projected(s.seenReset[a]["7d"],s.clock)<Projected(s.seenReset[b]["7d"],s.clock) \/
+ (Projected(s.seenReset[a]["7d"],s.clock)=Projected(s.seenReset[b]["7d"],s.clock) /\ a<=b)))
+Soon == CHOOSE a \in A: \A b \in A: Less(a,b)
+\* Shared executable ordering cases: status A, age A, reset A, status B, age B, reset B, clock, winner.
+OrderingCases == <<
+ <<"allowed_warning",0,2,"unknown",1,1,0,2>>,
+ <<"unknown",1,2,"allowed_warning",0,1,0,2>>,
+ <<"rejected",0,1,"allowed_warning",0,2,0,2>>,
+ <<"rejected",1,1,"allowed_warning",0,2,0,1>>,
+ <<"unknown",1,2,"unknown",1,1,0,2>>,
+ <<"allowed_warning",1,1,"allowed_warning",1,2,1,2>>,
+ <<"rejected",0,1,"allowed_warning",0,2,1,2>>,
+ <<"unknown",1,1,"unknown",1,1,0,1>> >>
+OrderingTableCorrect == \A i \in 1..Len(OrderingCases):
+ LET r == OrderingCases[i]
+     x == RankFor(r[1],r[2],r[3],r[7])
+     y == RankFor(r[4],r[5],r[6],r[7])
+     winner == IF x<y \/ (x=y /\ Projected(r[3],r[7])<=Projected(r[6],r[7])) THEN 1 ELSE 2
+ IN winner=r[8]
+ASSUME OrderingTableCorrect
 Desired(k) == Soon
 Candidates == {a \in A: ~s.disabled[a] /\ s.kind \notin s.excluded[a] /\
                         ~s.cool[a][s.kind] /\ a \notin s.tried}
@@ -36,12 +55,12 @@ DisplayWinner == IF DisplayCandidates={} THEN 0 ELSE
    (s.seenReset[a]["7d"]<s.seenReset[b]["7d"] \/
     (s.seenReset[a]["7d"]=s.seenReset[b]["7d"] /\ a<=b)))
 Init == \E k \in K, b \in {0,1,2},
- weeks \in (IF Scenario="selection" THEN [A -> {"allowed_warning","rejected"}]
+ weeks \in (IF Scenario \in {"selection","selection-aged"} THEN [A -> {"allowed_warning","rejected","unknown"}]
               ELSE {[a \in A |-> "allowed_warning"]}),
  ois \in (IF Scenario="selection" THEN [A -> {"allowed_warning","rejected"}]
             ELSE {[a \in A |-> IF Scenario \in {"cooling","midretry"} \/ (Scenario="model-quota" /\ a=1)
                   THEN "rejected" ELSE "allowed_warning"]}),
- resets \in (IF Scenario="selection" THEN [A -> {1,2}]
+ resets \in (IF Scenario \in {"selection","selection-aged"} THEN [A -> {1,2}]
                ELSE {[a \in A |-> IF Scenario="model-quota" THEN a ELSE IF a=1 THEN 2 ELSE 1]}),
  cooling \in (IF Scenario="selection" THEN [A -> [K -> BOOLEAN]]
                 ELSE {[a \in A |-> [j \in K |-> Scenario="model-quota" /\ a=1 /\ j="Fable"]]}):
@@ -60,7 +79,7 @@ Init == \E k \in K, b \in {0,1,2},
     steerSeen |-> FALSE, ready |-> FALSE, lag |-> 0, inferred |-> [j \in K |-> 0], patch |-> "idle", releasing |-> 0, changed |-> 0,
     external |-> FALSE, resetDone |-> FALSE, expired |-> FALSE,
     restarted |-> FALSE, reloaded |-> FALSE, manual |-> FALSE,
-    nextRequest |-> FALSE, clock |-> 0,
+    nextRequest |-> FALSE, clock |-> 0, routingTtl |-> 3600,
     top |-> 1, reloadPending |-> FALSE, releaseFrom |-> 1, rate |-> 0,
     budget |-> [a \in A |-> 0], badRelease |-> FALSE, badRate |-> FALSE,
     midRetry |-> FALSE, failedReload |-> FALSE,
@@ -112,11 +131,9 @@ Dispatch == /\ s.pc="pending" /\ s.ready
     ELSE s'=[s EXCEPT !.pc="inFlight", !.flight=a, !.tries=@+1,
       !.hadLiveBindingAtDispatch=IF s.tries=0 THEN (s.binding[s.kind]#0 /\ s.ttl[s.kind]>0) ELSE @,
       !.dispatchAllowed=IF s.tries=0 THEN (\E b \in A: Allowed(b,s.kind)) ELSE @,
-      !.badChoice=@ \/ (s.tries=0 /\ s.lag=0 /\ CleanWeekly /\
-        ~(s.binding[s.kind]#0 /\ s.ttl[s.kind]>0) /\ EligibleWeekly#{} /\
-        (a \notin EligibleWeekly \/ \E b \in EligibleWeekly:
-           s.reset[b]["7d"]<s.reset[a]["7d"] \/
-           (s.reset[b]["7d"]=s.reset[a]["7d"] /\ b<a))),
+      !.badChoice=@ \/ (s.tries=0 /\ s.lag=0 /\
+        ~(s.binding[s.kind]#0 /\ s.ttl[s.kind]>0) /\ Candidates#{} /\
+        (\E b \in Candidates: ~Less(a,b))),
       !.binding[s.kind]=a, !.ttl[s.kind]=1,
       !.badKnown=@ \/ (s.lag=0 /\ s.tries=0 /\ Fresh(a,s.kind) /\
                         \E m \in Relevant(s.kind): s.obs[a][m]="rejected"),
@@ -128,7 +145,7 @@ Dispatch == /\ s.pc="pending" /\ s.ready
         (\E b \in A: Allowed(b,"Other") /\ s.reset[b]["7d"]<s.reset[a]["7d"]) /\
         s.active#0 /\ s.active#a /\ s.shownCurrent[s.active]["7d"] /\
         s.age[s.active]["7d"]>0)]
-Finish == /\ Scenario \notin {"selection","model-quota"} /\ s.pc="inFlight"
+Finish == /\ Scenario \notin {"selection","selection-aged","model-quota"} /\ s.pc="inFlight"
  /\ LET a == s.flight IN s'=[s EXCEPT
     !.pc=IF Allowed(a,s.kind) THEN "served" ELSE IF s.tries=4 THEN "rejected" ELSE "pending",
     !.badFail=@ \/ (~Allowed(a,s.kind) /\ s.tries=4 /\ \E b \in A: Allowed(b,s.kind)),
@@ -147,9 +164,9 @@ NextRequest == /\ s.pc \in {"served","rejected","killed"} /\ ~s.nextRequest
  /\ \E k \in K: s'=[s EXCEPT !.kind=k, !.pc="pending", !.tries=0,
                                !.tried={}, !.nextRequest=TRUE]
 Age(a,m) == /\ s.age[a][m]=0 /\ s'=[s EXCEPT !.age[a][m]=1, !.lag=ReplanLimit]
-ResetClock == /\ s.clock<2 /\ s'=[s EXCEPT !.clock=@+1]
+ResetClock == /\ s.clock<2 /\ s'=[s EXCEPT !.clock=@+1, !.lag=ReplanLimit]
 Reset(a,m) == /\ ~s.resetDone /\ s.reset[a][m]<=s.clock
- /\ s'=[s EXCEPT !.resetDone=TRUE, !.quota[a][m]="allowed", !.reset[a][m]=3, !.budget[a]=0]
+ /\ s'=[s EXCEPT !.resetDone=TRUE, !.quota[a][m]="allowed", !.reset[a][m]=@+7, !.budget[a]=0]
 Expire == /\ ~s.expired /\ (\E k \in K: s.ttl[k]>0)
  /\ s'=[s EXCEPT !.expired=TRUE, !.ttl=[k \in K |-> 0]]
 ExternalUse(a,m) == /\ ~s.external /\ s.quota[a][m]#"rejected"
@@ -165,7 +182,8 @@ Publish == s'=[s EXCEPT
 ReloadRelease(ok) == /\ Target /\ ReleaseEnabled /\ s.ready /\ s.reloadPending /\ s.rate=0
  /\ (\E a \in A: a#s.releaseFrom /\ Fresh(a,"Other") /\ s.obs[a]["7d"]#"rejected" /\ ~s.disabled[a])
  /\ LET next == [s EXCEPT
-      !.binding=IF ok THEN [k \in K |-> 0] ELSE @,
+      !.routingTtl=IF ok THEN (IF @=3600 THEN 3599 ELSE 3600) ELSE @,
+      !.binding=IF ok /\ (IF s.routingTtl=3600 THEN 3599 ELSE 3600)#s.routingTtl THEN [k \in K |-> 0] ELSE @,
       !.reloadPending=IF ok THEN FALSE ELSE @, !.rate=ReloadLimit,
       !.failedReload=@ \/ ~ok,
       !.releaseFlight=@ \/ (s.pc="inFlight"),
@@ -191,7 +209,7 @@ SteerRead == /\ s.steer /\ s'= [s EXCEPT !.steerSeen=TRUE]
 InferBindings == s'= [s EXCEPT !.inferred=s.binding]
 LagTick == /\ s.lag>0 /\ IF s.lag=1 THEN Replan ELSE s'=[s EXCEPT !.lag=@-1]
 Next == RateTick \/ SteerRead \/ LagTick \/ SteerStart \/ Dispatch \/ Finish \/ (IF Scenario="telemetry" THEN Publish ELSE FALSE) \/ Handover \/ Replan \/
- IF Scenario \in {"convergence","convergence-reliable","selection","model-quota"} THEN Release
+ IF Scenario \in {"convergence","convergence-reliable","selection","selection-aged","model-quota"} THEN Release \/ (IF Scenario="selection-aged" THEN (\E a \in A: Age(a,"7d")) \/ ResetClock ELSE FALSE)
  ELSE IF Scenario \in {"cooling","midretry"} THEN Release \/ NextRequest \/ (\E a \in A,k \in K: CooldownEnds(a,k))
  ELSE IF Scenario="handover" THEN SteerWrite
  ELSE IF Scenario \in {"release","release-no-restart"} THEN Release \/ ConfigReload \/

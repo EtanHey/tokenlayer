@@ -10,3 +10,21 @@ test('unchanged observations retain the 30 second fallback deadline',async()=>{
  await waitForPolicyChange('old',async()=>{calls++;now+=500;return 'old'},async(ms)=>{now+=ms},()=>now);
  expect(now).toBeLessThanOrEqual(POLICY_TICK_MS+500);expect(calls).toBeLessThanOrEqual(30);
 });
+
+test('traffic timestamps and cooldown countdowns do not wake; policy changes do',async()=>{
+ const {policyFingerprint}=await import('../../src/fable/schedule');
+ const {observed}=await import('./fixtures');const c=observed('a');
+ c.cooldowns=[{scope:'model',model_key:'claude-fable-5-2',retry_at:new Date(Date.now()+10000).toISOString(),remaining_seconds:10}];
+ const initial=policyFingerprint([c]);c.quota!.observed_at=new Date(Date.now()+1000).toISOString();c.cooldowns[0].remaining_seconds=9;
+ expect(policyFingerprint([c])).toBe(initial);
+ c.cooldowns=[];expect(policyFingerprint([c])).not.toBe(initial);
+ const without=policyFingerprint([c]);c.quota!.signals!['Anthropic-Ratelimit-Unified-7d-Status']='rejected';
+ expect(policyFingerprint([c])).not.toBe(without);
+});
+test('catalog-change throw still runs recovery and persists DEGRADED',async()=>{
+ const {policyThenReconcile}=await import('../../src/fable/schedule');
+ const {executeDrain}=await import('../../src/fable/drain');const {state,fakeHub}=await import('./fixtures');
+ const s=state();s.mode='drain';const hub=fakeHub();let recovered=0,saved='';
+ await expect(policyThenReconcile(()=>executeDrain(s,{...hub,catalog:async()=>['changed']},()=>{saved=s.applied}),async()=>{recovered++})).rejects.toThrow('catalog');
+ expect(recovered).toBe(1);expect(saved).toBe('DEGRADED');expect(s.reason).toContain('catalog');
+});

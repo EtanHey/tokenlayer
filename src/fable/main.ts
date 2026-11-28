@@ -10,8 +10,10 @@ import { loadEnvFiles } from "../lib/env";
 import { defaults, plan, intent } from "./core";
 import { restoreOff, offReadback } from "./off";
 import { migrate, adopt } from "./baseline";
-import { waitForPolicyChange } from "./schedule";
-import { toggleAffinityTtl } from "./reload";
+import { policyFingerprint, policyThenReconcile, waitForPolicyChange } from "./schedule";
+import { hubTarget } from "../hubupdate/target";
+import { join } from "node:path";
+import { reloadWithHubupdateLock } from "./reload";
 import { weeklyHistory, routingActivity } from "./history";
 import { Hub, statePath, save, locked, execute, observe } from "./io";
 const args = process.argv.slice(2),
@@ -62,6 +64,10 @@ while (args.length) {
       : (args.shift() ?? ""),
   );
 }
+if(command==='set') {
+  writeErr('fable set is retired; use tokenlayer fable drain --account <email>');
+  process.exit(1);
+}
 const env = loadEnvFiles(
   (
     process.env.TOKENLAYER_ENV_FILES ??
@@ -73,7 +79,7 @@ const hub = new Hub(
   env.CLIPROXY_MGMT_KEY ?? "",
   weeklyHistory(ClickHouse.fromEnv(env)),
   routingActivity(ClickHouse.fromEnv(env)),
-  async () => toggleAffinityTtl(env.TOKENLAYER_HUB_CONFIG ?? "/opt/homebrew/etc/cliproxyapi.conf"),
+  async () => reloadWithHubupdateLock(env.TOKENLAYER_HUB_CONFIG ?? "/opt/homebrew/etc/cliproxyapi.conf", env.TOKENLAYER_HUBUPDATE_LOCK ?? join(hubTarget().stateDir,"run.lock")),
 );
 function applyPreferences(s: ResetState) {
   for (const [key, flag] of [
@@ -94,13 +100,14 @@ async function tick() {
     let s: ResetState = existsSync(statePath())
       ? JSON.parse(readFileSync(statePath(), "utf8"))
       : defaults();
+    await policyThenReconcile(async () => {
     if (
       flags.has("--allow-non-fable-on-fable-account") &&
       flags.has("--protect-fable-reserve")
     )
       throw Error("conflicting reserve options");
     if (command === "run" && s.requested?.mode === "off") s.mode = "off";
-    if ((command === "run" && s.mode !== "drain") || command === "reconcile") {
+    if (command === "reconcile") {
       await reconcile(s, hub, () => save(s));
       if (command === "reconcile") {
         writeOut(JSON.stringify({ recovery: Object.values(s.recovery ?? {}).map(r => ({ result: r.result, checkedAt: r.checkedAt, attempt: r.attempted?.outcome })) }));
@@ -141,7 +148,7 @@ async function tick() {
         throw error;
       }
       await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
-      writeOut(
+      if(command !== "run") writeOut(
         JSON.stringify({
           requested: s.requested,
           applied: s.applied,
@@ -277,15 +284,16 @@ async function tick() {
         ? crypto.randomUUID()
         : (s.pending?.op ?? crypto.randomUUID()),
     );
-    if (command === "run" && s.mode === "drain") await reconcile(s, hub, () => save(s));
     await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
-    writeOut(
+    if(command !== "run") writeOut(
       JSON.stringify({
         requested: s.requested,
         applied: s.applied,
         reason: s.reason,
       }),
     );
+    }, async () => { if(command === "run") await reconcile(s, hub, () => save(s)); });
+    if(command === "run") writeOut(JSON.stringify({requested:s.requested,applied:s.applied,reason:s.reason}));
   });
 }
 const safeReasons = [
@@ -320,7 +328,7 @@ let routingKey: string | undefined;
 async function routingFingerprint() {
  const obs=await hub.observations();
  const activity=await hub.activity?.(obs).catch(()=>undefined);
- return JSON.stringify([obs.map(c=>[c.id,c.quota,c.model_quotas,c.cooldowns,c.quota_blocked,c.unavailable,c.disabled,c.status]),activity?.rejected]);
+ return policyFingerprint(obs,activity?.rejected);
 }
 do {
   try {

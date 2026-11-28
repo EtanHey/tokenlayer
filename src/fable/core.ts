@@ -301,7 +301,7 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   if (s.mode === "drain") {
     const ordered = drainOrder(s, obs, now);
     for (const c of ordered) desired[c.id] = { excluded_models: null, priority: c === ordered[0] ? 100 : 50 };
-    return { ...p, applied: "ON", reason: "drain: fresh allowance, earliest weekly reset, Fable tie-break" };
+    return { ...p, applied: "ON", reason: "drain: fresh rejection last, projected weekly reset, Fable tie-break" };
   }
   const week = weeklyWindow(s, a, now),
     fable = fableWindow(a, now);
@@ -446,7 +446,7 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
 }
 
 /** A local cache clear cannot certify allowance. Old passive snapshots become UNKNOWN. */
-function currentQuota(s: State, c: Observation, now: number): Observation {
+export function currentQuota(s: State, c: Observation, now: number): Observation {
   const r = s.recovery?.[c.id];
   if (r?.index !== c.auth_index || !r?.superseded) return c;
   if (c.cooldowns?.some(x => x.reason === "quota" &&
@@ -457,13 +457,20 @@ function currentQuota(s: State, c: Observation, now: number): Observation {
   ) };
 }
 
-/** Fresh passive evidence only: estimates never certify allowance for drain or release. */
+/** Staleness is neutral. Only a fresh, not-yet-reset weekly rejection demotes. */
 export function drainRank(s: State, c: Observation, now = Date.now()) {
-  const week = quotaWindow(c.quota, "7d", now);
-  const fable = c.id === s.fableAccount || c.email === s.fableAccount;
-  return { rank: week ? (week.rejected ? 2 : 0) : 1,
-    reset: week && Number.isFinite(week.reset) && week.reset > now ? week.reset : Infinity,
-    fable };
+  c = currentQuota(s, c, now);
+  const signals = Object.fromEntries(Object.entries(c.quota?.signals ?? {}).map(([k,v])=>[k.toLowerCase(),v]));
+  const prefix = 'anthropic-ratelimit-unified-7d-';
+  const age = now-Date.parse(c.quota?.observed_at ?? '');
+  const knownReset = Number(signals[prefix+'reset']) * 1000;
+  const reset = Number.isFinite(knownReset) && knownReset > 0 ? knownReset : c.last_weekly?.reset;
+  const projected = reset && Number.isFinite(reset)
+    ? reset + Math.max(0, Math.floor((now-reset)/(7*86400000))+1)*7*86400000 : Infinity;
+  const rejected = age >= -60000 && age <= 300000 && signals[prefix+'status']==='rejected' &&
+    !(reset && reset<=now);
+  return {rank: rejected ? 1 : 0, reset: projected,
+    fable: c.id===s.fableAccount || c.email===s.fableAccount};
 }
 export function drainOrder(s: State, obs: Observation[], now = Date.now()) {
   return [...obs].sort((a,b) => {

@@ -88,6 +88,7 @@ def main():
         ("NoFalseActive","telemetry"),("ReleaseSafety","midretry"),
         ("ReloadRateLimit","midretry"),("BoundedReplanLag","known"),
         ("ReplansWhenStable","known"),("ConvergesWhenFresh","convergence")]]
+    cases += [("target-FreshChoice-aged",True,"selection-aged","FreshChoiceCorrect",True,"pass")]
     cases += [("target-FreshChoice-model-quota",True,"model-quota","FreshChoiceCorrect",True,"pass")]
     cases += [("BoundSessionFollowsBinding",True,"release-race","BoundSessionFollowsBinding",True,"violation"),
               ("MidRetryReload",True,"midretry","WitnessMidRetryReload",True,"violation"),

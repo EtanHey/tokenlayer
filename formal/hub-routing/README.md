@@ -42,7 +42,7 @@ compositional projections, not an unlimited-session production theorem.
 |---|---|
 | NeverBlocks | Drain never writes an exclusion or disables an account. External credential failures and hub cooling still affect eligibility. |
 | NeverWaits | Drain has no request-admission WAIT state. |
-| FreshChoiceCorrect | First dispatch with no live binding, after the latest policy write, with fresh truthful weekly observations/reset times: choose a weekly-allowed, hub-eligible account with earliest weekly reset; configured Fable account breaks ties. |
+| FreshChoiceCorrect | First dispatch with no live binding, after the latest policy write, with stable policy observations (fresh, stale or unknown): choose the hub-eligible account by fresh non-reset rejection then projected next weekly reset; configured Fable account breaks ties. |
 | FableCoolingAdmission | A Fable-rejected account may receive one Fable try before its model cooldown is learned. At most one rejected Fable attempt per account per cooldown epoch; cooldown expiry or reset starts a new epoch. |
 | ConvergesWhenFresh | In the stable fresh/healthy convergence configuration, non-preferred bindings eventually clear or move. Poll/rate progress and eventual successful reload are fair. |
 | SingleWriter | Handover stops the old/steer writer before starting drain; steer starts running in the witness case but its new binary cannot write. |
@@ -50,8 +50,10 @@ compositional projections, not an unlimited-session production theorem.
 | ReleaseSafety | A successful or failed reload leaves request pc, flight, tried set and model cooling unchanged. |
 | ReloadRateLimit / BoundedReplanLag | At least five abstract minute ticks between attempts; observed changes replan within two logical polling ticks. |
 
-Ordering uses **weekly only**: fresh-allowed, unknown, fresh-rejected, then weekly
-reset, then Fable tie-break. A Fable-only rejection or model cooldown never lowers
+Ordering uses **weekly only**: only fresh rejection before its reset demotes;
+staleness is neutral. Last observed reset advances by seven days after rollover,
+then the Fable account breaks ties. OrderingCases is a shared executable table
+checked by TLC and read by the TypeScript conformance test. A Fable-only rejection or model cooldown never lowers
 an account globally. A 429 cools only the serving account/model. Cold-choice
 monitoring captures binding existence BEFORE dispatch; it does not recompute
 eligibility after a later cooldown change. The clean-selection property excludes
@@ -62,13 +64,15 @@ instantaneous latest-observation oracle. Runtime polling is 1 s with a 30 s
 fallback deadline; poll I/O counts toward that deadline. Once a changed poll
 returns, drain writes before usage-page reconciliation. With already-adopted
 state, before the first PATCH it awaits one management observation (15 s timeout)
-and best-effort attribution (5 s timeout): at most 20 s of awaited I/O to initiate
-the first write, plus local scheduling/lock work. There is no successful-write
+with a 15 s timeout per observation, plus local scheduling/lock work; the discarded
+attribution query is removed. There is no successful-write
 bound during transport outage. Startup reports ON only after policy readbacks.
 
 Reload is a global selector refresh: all bindings clear, in-flight requests and
 mid-retry tried/cooldown state remain intact. The model abstracts the watched
-TTL scalar mutation and 150 ms debounce, supplied by upstream 8.0.80 recon; no
+TTL scalar mutation (3600 versus 3599 seconds) and watcher debounce; independent
+v8.0.80 source citations for normalized routing state and fresh cache construction
+are in src/fable/README.md; no
 live acknowledgement is assumed. RateTick is one minute, PollTick one observer
 step. Runtime and model constants are checked by formal-conformance.test.ts.
 The runtime's maximum 30 s backoff is subsumed by the conservative five-minute
@@ -112,3 +116,11 @@ fixture-only atomic config edits/rollback, and recovery tests. Multi-account,
 multi-model concurrency beyond one representative request and one following
 request, arbitrary provider failures, crash consistency between API PATCHes,
 watcher implementation and installed-app acceptance remain outside TLC's bounds.
+
+Proof boundary: NeverBlocks/NeverWaits and release/rate monitors verify the encoded
+actions. Their mutants show sensitivity of that encoding, not behavior of the hub.
+Steer writes are disabled by construction after handover; CLI exclusion writers
+are separately refused/migrated by runtime tests, not represented as model actors.
+Selection includes explicit unknown and aged observations and reset-clock movement.
+The reset clock is bounded to two days, so adding one seven-day period implements
+projection within this model; runtime handles arbitrarily many periods.
