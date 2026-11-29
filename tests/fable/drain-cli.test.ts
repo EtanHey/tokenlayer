@@ -1,3 +1,4 @@
+import { spawnFableCli } from "../support/fable-cli";
 import {test,expect} from 'bun:test';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
@@ -26,7 +27,7 @@ test('real drain CLI applies weekly-only priorities and toggles only fixture TTL
   return Response.json({files:hub.obs.map(c=>({...c,provider:'claude',account_type:'oauth'}))});
  }});
  try {
-  const p=Bun.spawn([process.execPath,'src/fable/main.ts','drain','--account','b'],{env:{...process.env,TOKENLAYER_ENV_FILES:'',TOKENLAYER_HUB_URL:server.url.origin,CLICKHOUSE_URL:server.url.origin,CLIPROXY_MGMT_KEY:'fixture-only',TOKENLAYER_FABLE_STATE:path,TOKENLAYER_FABLE_EVENTS:join(dir,'events'),TOKENLAYER_HUB_CONFIG:config,TOKENLAYER_HUBUPDATE_LOCK:join(dir,'run.lock')},stdout:'pipe',stderr:'pipe'});
+  const p=spawnFableCli(['drain','--account','b'],dir,server.url.origin,path);
   const [code,out,err]=await Promise.all([p.exited,new Response(p.stdout).text(),new Response(p.stderr).text()]);
   expect(err).toBe('');expect(code).toBe(0);expect(JSON.parse(out).applied).toBe('ON');
   expect(hub.obs[1].priority).toBe(100);expect(hub.obs[0].priority).toBe(50);

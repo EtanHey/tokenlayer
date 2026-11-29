@@ -1,3 +1,4 @@
+import { spawnFableCli } from "../support/fable-cli";
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -66,21 +67,8 @@ for (const drift of ["added", "retired", "unreachable"]) {
         });
       },
     });
-    const env = {
-      ...process.env,
-      TOKENLAYER_ENV_FILES: "",
-      TOKENLAYER_FABLE_STATE: path,
-      TOKENLAYER_FABLE_EVENTS: dir + "/events",
-      TOKENLAYER_HUB_URL: server.url.origin,
-      CLICKHOUSE_URL: server.url.origin,
-      CLIPROXY_MGMT_KEY: "fixture-key",
-    };
     const spawn = (cmd: string, url = server.url.origin) =>
-      Bun.spawn([process.execPath, "src/fable/main.ts", cmd], {
-        env: { ...env, TOKENLAYER_HUB_URL: url },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
+      spawnFableCli([cmd], dir, url, path);
     try {
       const closed = Bun.serve({ port: 0, fetch: () => new Response("") });
       const unreachable = closed.url.origin;

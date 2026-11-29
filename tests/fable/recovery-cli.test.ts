@@ -1,3 +1,4 @@
+import { spawnFableCli } from "../support/fable-cli";
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,7 +40,7 @@ for (const mode of ["off", "manual"] as const) test(`spawned ${mode} daemon reco
     if (req.method === "PATCH") { const body = await req.json() as Fields & { name: string }; await hub.patch(body.name, body); return Response.json({ status: "ok" }); }
     return Response.json({ files: hub.obs.map(c => ({ ...c, provider: "claude", account_type: "oauth" })) });
   } });
-  const p = Bun.spawn([process.execPath, "src/fable/main.ts", "run"], { env: { ...process.env, TOKENLAYER_ENV_FILES: "", TOKENLAYER_HUB_URL: server.url.origin, CLICKHOUSE_URL: server.url.origin, CLIPROXY_MGMT_KEY: "fixture", TOKENLAYER_FABLE_STATE: dir + "/state", TOKENLAYER_FABLE_EVENTS: dir + "/events" }, stdout: "pipe", stderr: "pipe" });
+  const p = spawnFableCli(["run"], dir, server.url.origin);
   try {
     // First output marks completion of a whole daemon tick; no race-forcing sleep.
     const reader = p.stdout.getReader();
@@ -55,7 +56,7 @@ for (const mode of ["off", "manual"] as const) test(`spawned ${mode} daemon reco
     expect(stored().resets.b).toEqual({ left: 2, confirmedByEtan: true });
     expect(hub.rules.b).toEqual([]);
     const once = async (command: string) => {
-      const child = Bun.spawn([process.execPath, "src/fable/main.ts", command], { env: { ...process.env, TOKENLAYER_ENV_FILES: "", TOKENLAYER_HUB_URL: server.url.origin, CLICKHOUSE_URL: server.url.origin, CLIPROXY_MGMT_KEY: "fixture", TOKENLAYER_FABLE_STATE: dir + "/state", TOKENLAYER_FABLE_EVENTS: dir + "/events" }, stdout: "pipe", stderr: "pipe" });
+      const child = spawnFableCli([command], dir, server.url.origin);
       const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
       expect(code).toBe(0); expect(err).toBe(""); return JSON.parse(out);
     };
@@ -103,7 +104,7 @@ test("G1 spawned daemon clears a directly recovered Fable cap below 90% shared u
     if (req.method === "PATCH") { const body = await req.json() as Fields & { name: string }; await hub.patch(body.name, body); return Response.json({ status: "ok" }); }
     return Response.json({ files: hub.obs.map(c => ({ ...c, provider: "claude", account_type: "oauth" })) });
   } });
-  const p = Bun.spawn([process.execPath, "src/fable/main.ts", "reconcile"], { env: { ...process.env, TOKENLAYER_ENV_FILES: "", TOKENLAYER_HUB_URL: server.url.origin, CLICKHOUSE_URL: server.url.origin, CLIPROXY_MGMT_KEY: "fixture", TOKENLAYER_FABLE_STATE: dir + "/state", TOKENLAYER_FABLE_EVENTS: dir + "/events" }, stdout: "pipe", stderr: "pipe" });
+  const p = spawnFableCli(["reconcile"], dir, server.url.origin);
   try {
     const [code, , err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
     expect(code).toBe(0); expect(err).toBe("");
