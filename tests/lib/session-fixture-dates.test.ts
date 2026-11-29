@@ -55,6 +55,7 @@ const ttlSignals = [
   'scripts/history/run.ts', 'scripts/history/stream.ts',
   "['session','events'].join('_')", "'session' + '_events'",
   "L['start' + 'LocalClickHouse']()",
+  "'SELECT day FROM tokenlayer.v_sessions' + '_daily WHERE day = x'",
 ];
 for (const signal of ttlSignals) {
   test(`TTL reach refuses a pinned scratch exemption: ${signal}`, () => {

@@ -73,6 +73,10 @@ function ttlReach(text: string): boolean {
     folded = folded.replace(/(['"])([\w/.-]*)\1\s*\+\s*(['"])([\w/.-]*)\3/g,
       (_match, quote: string, left: string, _rightQuote: string, right: string) => `${quote}${left}${right}${quote}`);
   } while (folded !== previous);
+  // Also join adjacent concatenated literals whatever they contain (SQL text split across '+').
+  // Over-joining only makes the check stricter.
+  const joined = text.replace(/(['"`])\s*\+\s*\1/g, '');
+  if (ttlNames.test(joined) || ttlEntryPoints.test(joined)) return true;
   return ttlNames.test(text) || ttlEntryPoints.test(text) || ttlNames.test(folded) || ttlEntryPoints.test(folded);
 }
 const frozenBenchmark = 'ratchet/r1.ts';
