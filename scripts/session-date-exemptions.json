@@ -55,7 +55,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "801916b4264624209a76918d303f7cce09a2fac4161934b7abd4331199b5cddc",
+    "sha256": "579ae780b187b26794d593bedb6ae06696507510f34d06c11037c76620e1e39e",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -583,13 +583,13 @@
   },
   {
     "path": "tests/usage/projection.test.ts",
-    "sha256": "ac2b4266def3db583603d97c256ba8e4de0543a93247e7092fe8d5c49fa6f097",
+    "sha256": "1bf2975d8c01aa3ee1088d3bb008da21550fbc55047b232cfe2bed87d078215e",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
   {
     "path": "tests/usage/snapshot.test.ts",
-    "sha256": "702024db61e4fc83c661bed96ec629f6aded64eded28888c42ebadf00fb68375",
+    "sha256": "de7ca25d02c1f2c57e66206b7dc960d0e965471fe8ab622982b34576c7e5eef5",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
@@ -607,7 +607,7 @@
   },
   {
     "path": "tests/usage/writer.test.ts",
-    "sha256": "91de44ead434ac378b1d6e806177ed2d8b98f82192ffe75d936b262b6d2da215",
+    "sha256": "a52c1392d16cffb3189edf07e7feabda0e1e1628fe772466b825bf0ccb1c1063",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   }
