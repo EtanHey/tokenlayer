@@ -59,7 +59,7 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   obs=await hub.observations();
   if(!inventory(s,obs)) throw Error('credential inventory changed');
   for(const c of obs) {
-    if((c.priority??null)!==p.desired[c.id].priority || 
+    if((c.priority??null)!==p.desired[c.id].priority ||
        !same(await hub.catalog(c.id),allowed(s.baseline[c.id].models,p.desired[c.id]))) throw Error('write unconfirmed; catalog or priority mismatch');
   }
   if(s.mode==='drain' && old && old!==top) {
