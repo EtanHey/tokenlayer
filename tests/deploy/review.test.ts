@@ -1,3 +1,4 @@
+import { recentDay } from "../support/recent-day";
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
@@ -56,7 +57,7 @@ test('inventory counts decoded Codex archives, excludes Claude archives and plai
   expect(inventoryBytes([{ kind: 'codex', dir }], 0)).toBe(5 + packed.length * 6);
 });
 test('inventory applies the inclusive shipper mtime cutoff to plain and compressed files', () => {
-  const dir = root(), sinceMs = Date.parse('2026-10-01T00:00:00Z');
+  const dir = root(), sinceMs = Date.parse(`${recentDay(10)}T00:00:00Z`);
   for (const name of ['old.jsonl', 'edge.jsonl', 'new.jsonl', 'old.jsonl.zst', 'edge.jsonl.zst', 'new.jsonl.zst']) {
     const path = join(dir, name), time = sinceMs + (name.startsWith('old') ? -1000 : name.startsWith('edge') ? 0 : 1000);
     writeFileSync(path, name.endsWith('.zst') ? Bun.zstdCompressSync(Buffer.from('12345')) : '12345');
@@ -235,8 +236,8 @@ test('every required hub binary is checked before config, logs or launchd change
 
 test('backfill CLI rejects missing or non-finite arguments before initialization', () => {
   const cases: [string[], string][] = [[[], '--since'], [['--since'], '--since'], [['--since', 'NaN'], '--since'],
-    [['--since', '2026-01-01'], '--rate-mb'], [['--since', '2026-01-01', '--rate-mb'], '--rate-mb'],
-    ...['NaN', 'Infinity', '0', '-1'].map(v => [['--since', '2026-01-01', '--rate-mb', v], '--rate-mb'] satisfies [string[], string])];
+    [['--since', recentDay(40)], '--rate-mb'], [['--since', recentDay(40), '--rate-mb'], '--rate-mb'],
+    ...['NaN', 'Infinity', '0', '-1'].map(v => [['--since', recentDay(40), '--rate-mb', v], '--rate-mb'] satisfies [string[], string])];
   for (const [args, flag] of cases) {
     const result = spawnSync(process.execPath, ['scripts/deploy/backfill.ts', ...args], {
       env: { PATH: process.env.PATH, TOKENLAYER_ENV_FILES: '/dev/null' }, encoding: 'utf8' });

@@ -1,10 +1,11 @@
+import { recentDay } from "../support/recent-day";
 import { expect, test } from 'bun:test';
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { snapshot, staleSnapshot } from '../../src/usage/snapshot';
 
-const previous = () => snapshot({ files: [{ id: 'synthetic', provider: 'claude', account_type: 'oauth' }] }, Date.parse('2026-10-28T09:00:00Z'));
+const previous = () => snapshot({ files: [{ id: 'synthetic', provider: 'claude', account_type: 'oauth' }] }, Date.parse(`${recentDay(1)}T09:00:00Z`));
 
 test('real writer rejects corrupted private prior state during SSH outage', async () => {
   const home = await mkdtemp(join(tmpdir(), 'tokenlayer-writer-'));

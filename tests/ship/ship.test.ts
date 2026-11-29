@@ -189,10 +189,10 @@ describe("shipOnce", () => {
 
   test("files untouched since --since and without a checkpoint are skipped", async () => {
     writeFileSync(claudeFile(), `${claudeLine(1)}\n`);
-    const old = new Date("2026-01-01T00:00:00Z");
+    const old = new Date(`${recentDay(40)}T00:00:00Z`);
     utimesSync(claudeFile(), old, old);
     writeFileSync(codexFile(), `${codexMeta("codex_exec")}\n`);
-    const r = await shipOnce({ ...opts, sinceMs: Date.parse("2026-10-01T00:00:00Z") });
+    const r = await shipOnce({ ...opts, sinceMs: Date.parse(`${recentDay(10)}T00:00:00Z`) });
     expect(r.lines).toBe(1);
     expect(db.rows[0].harness).toBe("codex");
   });
@@ -412,12 +412,12 @@ test("legacy state upgrades once in place", async () => {
 
 test.each([1, 2])("v%i upgrade retains old tracked files across startup, failure and the daemon cutoff", async (version) => {
   writeFileSync(claudeFile(), `${claudeLine(1)}\n${claudeLine(2)}\n`);
-  const old = new Date("2026-01-01T00:00:00Z");
+  const old = new Date(`${recentDay(40)}T00:00:00Z`);
   utimesSync(claudeFile(), old, old);
   mkdirSync(join(root, "state"));
   writeFileSync(opts.statePath, JSON.stringify({ version, files: { [claudeFile()]: { offset: claudeLine(1).length + 1 } } }));
   loadState(opts.statePath); // main.ts upgrades before its first shipOnce.
-  const daemon = { ...opts, sinceMs: Date.parse("2026-10-01T00:00:00Z") };
+  const daemon = { ...opts, sinceMs: Date.parse(`${recentDay(10)}T00:00:00Z`) };
   db.setFail(true);
   await expect(shipOnce(daemon)).rejects.toThrow();
   db.setFail(false);

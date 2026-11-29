@@ -4,7 +4,7 @@ installErrorHandlers();
 // tokenlayer-ship: tail Claude Code / Codex / Antigravity / Kiro / T3 JSONL into ClickHouse session_events.
 // Usage:
 //   bun src/ship/main.ts                         # daemon: every TOKENLAYER_SHIP_INTERVAL_MS (default 10s)
-//   bun src/ship/main.ts --backfill [--since 2026-10-01] [--rate-mb 5]   # one pass over everything, then exit
+//   bun src/ship/main.ts --backfill [--since <date>] [--rate-mb 5]   # one pass over everything, then exit
 // Env (or files in TOKENLAYER_ENV_FILES, default ~/.config/tokenlayer/{ship,clickhouse}.env):
 //   TOKENLAYER_MACHINE (required: m4 | m1), CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD, CLICKHOUSE_DB,
 //   TOKENLAYER_CLAUDE_DIR (default ~/.claude/projects), TOKENLAYER_CODEX_DIR (default ~/.codex/sessions),

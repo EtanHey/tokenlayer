@@ -64,7 +64,7 @@ describe.skipIf(!clickhouseBinary())("drain → real local ClickHouse", () => {
     const [ts] = await ch.client.queryJSON<{ ts: string }>(
       "SELECT toString(ts) AS ts FROM tokenlayer.proxy_usage FINAL WHERE model = 'claude-opus-5-5'",
     );
-    expect(ts.ts).toBe("2026-10-28 07:31:07.123");
+    expect(ts.ts).toBe(new Date(fixture[0].timestamp).toISOString().replace("T", " ").replace("Z", ""));
   });
 
   test("public rate-limit headers survive queue, spool and real proxy_usage", async () => {

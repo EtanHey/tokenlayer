@@ -1,3 +1,4 @@
+import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
@@ -17,8 +18,8 @@ test.skipIf(!clickhouseBinary())(`MUST-1 ${root} cold zst: ${first} first has on
   const path = join(sessions, "rollout-child.jsonl"), packed = path + ".zst";
   const bytes = Buffer.from('{"type":"session_meta","payload":{"id":"child","originator":"T3 Code"}}\n{"type":"turn_context","payload":{"model":"fixture"}}\n');
   writeFileSync(packed, Bun.zstdCompressSync(bytes));
-  utimesSync(packed, new Date("2026-01-01"), new Date("2026-01-01"));
-  const row: Inventory = { machine: "m4", source_kind: "live", container: "", member_path: packed, session_id: "child", harness: root === "t3-codex" ? "t3" : "codex", bytes: String(bytes.length), lines: "2", first_ts: "2026-01-01", last_ts: "2026-01-01", cwd: "/Users/etanheyman/Gits/example", sha256: sha256(bytes), mtime: "" };
+  utimesSync(packed, new Date(recentDay(40)), new Date(recentDay(40)));
+  const row: Inventory = { machine: "m4", source_kind: "live", container: "", member_path: packed, session_id: "child", harness: root === "t3-codex" ? "t3" : "codex", bytes: String(bytes.length), lines: "2", first_ts: recentDay(40), last_ts: recentDay(40), cwd: `${FIXTURE_HOME}/Gits/example`, sha256: sha256(bytes), mtime: "" };
   const entries = () => manifest([row, { ...row, source_kind: "archive_dir", member_path: packed }], [], { m4: [sessions] });
   const local = await startLocalClickHouse({ prepare: applySchema });
   const opts = { machine: "m4", roots: [{ kind: "codex" as const, dir: sessions }], statePath: join(dir, "state"), clickhouse: local.client, rateBytesPerSec: 0 };

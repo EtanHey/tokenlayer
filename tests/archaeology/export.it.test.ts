@@ -1,3 +1,4 @@
+import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,7 +35,7 @@ test.skipIf(!clickhouseBinary())("SHOULD-B canonical CLI export covers empty ses
     expect(readFileSync(path, "utf8")).toContain("machine\tsession_id\tpath\tgeneration\tcontent_hash\tcount");
     expect(existing.filter(r => r[2] === agent)).toHaveLength(2);
     expect(existing.filter(r => r[2] === agent).every(r => r[1] === parent && r[4] === 2)).toBe(true);
-    const row: Inventory = { machine: "m4", source_kind: "archive_dir", container: "", member_path: `copy/${parent}/subagents/agent-a.jsonl`, session_id: parent, harness: "claude", bytes: String(marker.length * 3), lines: "3", first_ts: "2026-01-01", last_ts: "2026-01-01", cwd: "/Users/etanheyman/Gits/example", sha256: sha256(Buffer.concat([marker, marker, marker])), mtime: "" };
+    const row: Inventory = { machine: "m4", source_kind: "archive_dir", container: "", member_path: `copy/${parent}/subagents/agent-a.jsonl`, session_id: parent, harness: "claude", bytes: String(marker.length * 3), lines: "3", first_ts: recentDay(40), last_ts: recentDay(40), cwd: `${FIXTURE_HOME}/Gits/example`, sha256: sha256(Buffer.concat([marker, marker, marker])), mtime: "" };
     await expectHeld(manifest([row], []), { existing, read: async () => null });
     const current={...row,source_kind:"live",member_path:agent};
     const report=await dryRun(manifest([current],[],{m4:[sessions]}),{existing,read:async()=>(async function*(){yield Buffer.concat([marker,marker,marker]);})()});

@@ -1,8 +1,9 @@
+import { recentDay } from "../support/recent-day";
 import { expect, test } from "bun:test";
 import { StoreUnreachableError } from "../../src/lib/clickhouse-retry";
 import { errorClass, Heartbeat, HEARTBEAT_EVERY_MS, heartbeatRow } from "../../src/ship/heartbeat";
 
-const NOW = Date.parse("2026-11-19T16:00:00Z");
+const NOW = Date.parse(`${recentDay(1)}T16:00:00Z`);
 const ok = { files: 2, lines: 40, bytes: 9000, durationMs: 120 };
 
 /** A fake store that records every heartbeat insert, or refuses them while `down`. */
@@ -22,7 +23,7 @@ function store() {
 test("a pass row carries the machine, the counts and a fixed error class: never a path, a user name or a message", () => {
   const failed = new AggregateError([new Error("~/.claude/projects/private-repo/s.jsonl: EACCES")], "ship failed for some files");
   const row = heartbeatRow("m4", { ...ok, error: failed }, NOW);
-  expect(row).toEqual({ machine: "m4", ts: "2026-11-19 16:00:00.000", result: "error", error_class: "file_errors", files: 2, lines: 40, bytes: 9000, duration_ms: 120 });
+  expect(row).toEqual({ machine: "m4", ts: `${recentDay(1)} 16:00:00.000`, result: "error", error_class: "file_errors", files: 2, lines: 40, bytes: 9000, duration_ms: 120 });
   expect(JSON.stringify(row)).not.toMatch(/claude|private-repo|EACCES/);
   expect(heartbeatRow("m1", ok, NOW)).toMatchObject({ result: "ok", error_class: "" });
 });

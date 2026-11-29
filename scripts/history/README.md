@@ -3,7 +3,7 @@
 Run on the source machine, at its original current daemon paths, against the hub:
 
 ```sh
-bun scripts/history/run.ts --manifest /outside/repo/pinned-native.json --epoch-bytes 1073741824
+bun scripts/history/run.ts --manifest /outside/repo/pinned-native.json --epoch-bytes "$((1024 * 1024 * 1024))"
 ```
 
 The default run verifies the first source's pinned first 32 records, accepts its `FINAL` coverage, then continues the entire supplied queue in autonomous epochs. `--pilot-only` exits after acceptance. No mtime filter or global 32-record limit applies. This command never runs from `--backfill`; that runner retains its 35 GiB floor.

@@ -207,7 +207,7 @@ if (import.meta.main) {
             throw Error('--batch-bytes must be between 1 byte and 4 MiB');
     }
     if (args.includes('--help')) {
-        writeOut('bun scripts/history/run.ts --manifest pinned-native.json [--epoch-bytes 1073741824] [--pilot-only] [--max-record-bytes 16777216] [--batch-bytes 262144]');
+        writeOut(`bun scripts/history/run.ts --manifest pinned-native.json [--epoch-bytes ${1024 ** 3}] [--pilot-only] [--max-record-bytes 16777216] [--batch-bytes 262144]`);
         process.exit(0);
     }
     const manifest = value('--manifest');

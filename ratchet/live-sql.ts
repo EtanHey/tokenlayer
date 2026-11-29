@@ -1,17 +1,17 @@
 // SQL for the live ratchet rows (ratchet/live.ts), shared with their fixtures.
 
 // session_events is a ReplacingMergeTree partitioned by toYYYYMMDD(ts) since R12 (toYYYYMM before), and every version
-// of a key is the same line with the same ts, so versions never span partitions (0 of 8.84M keys did monthly on
-// 2026-11-19; R12's runbook re-checks it per day, since an Antigravity replay mid-file can carry a different ts). Per-partition
+// of a key is the same line with the same ts, so versions never span partitions (0 of 8.84M keys did monthly during
+// the R12 audit; R12's runbook re-checks it per day, since an Antigravity replay mid-file can carry a different ts). Per-partition
 // FINAL is then exact, and it lets ClickHouse prune parts by ts. Plain FINAL cannot push the ts filter below
-// the merge and reads every part: 4906/4906 granules (~600 ms) against 219 (~45 ms) on 2026-11-19.
+// the merge and reads every part: 4906/4906 granules (~600 ms) against 219 (~45 ms) during the R12 audit.
 export const FINAL_PER_PARTITION = 'do_not_merge_across_partitions_select_final=1';
 
 export const LIVE_QUERY_SQL = `SELECT session_id, count() FROM tokenlayer.session_events FINAL WHERE ts>now()-INTERVAL 1 DAY GROUP BY session_id SETTINGS use_query_cache=0, ${FINAL_PER_PARTITION}`;
 
 /**
- * The 24 h cache rows: numerators over total cache creation (W5m + W1h), per-partition FINAL as above. On
- * 2026-11-19 plain FINAL took p50 760 ms (cache ratio) and 17.6 s (w1h share, which parses every raw line of the
+ * The 24 h cache rows: numerators over total cache creation (W5m + W1h), per-partition FINAL as above. During
+ * the R12 audit plain FINAL took p50 760 ms (cache ratio) and 17.6 s (w1h share, which parses every raw line of the
  * table); per partition, 43 ms and 457 ms, with identical results.
  */
 const RATIO_EXPR: Record<string, string> = {
