@@ -37,15 +37,13 @@ test("lists credentials with the bearer management key", async () => {
   expect(seen.at(-1)).toMatchObject({ method: "GET", path: "/v8/management/credentials", auth: `Bearer ${KEY}` });
 });
 
-test("sets priority through PATCH /credentials/fields keyed by credential id", async () => {
-  await new HubClient(`${base()}/`, KEY).setPriority("claude-a.json", 100);
-  expect(seen.at(-1)).toMatchObject({ method: "PATCH", path: "/v8/management/credentials/fields", body: { name: "claude-a.json", priority: 100 } });
+test("steer refuses writes without contacting the hub", async () => {
+  const n=seen.length;
+  await expect(new HubClient(base(),KEY).setPriority('a',100)).rejects.toThrow('read-only');
+  expect(seen.length).toBe(n);
 });
 
 test("HTTP errors surface the status and the hub's error text, never the key", async () => {
-  const err = await new HubClient(base(), KEY).setPriority("missing", 50).catch((e: Error) => e);
-  expect(String(err)).toContain("404");
-  expect(String(err)).toContain("auth file not found");
   const denied = await new HubClient(base(), "wrong-key").list().catch((e: Error) => e);
   expect(String(denied)).toContain("401");
   expect(String(denied)).not.toContain("wrong-key");

@@ -18,10 +18,22 @@
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
+    "path": "formal/hub-routing/toolchain.json",
+    "sha256": "2e933aa0b58b4de85255be953dd19936945001f37e45e8f3bb09decffad20a58",
+    "classification": "docs/provenance",
+    "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
+  },
+  {
     "path": "ratchet/burn.ts",
     "sha256": "4405ec14da8cb5284ceca16d234c2692702f05c77bd2591a8e803bd8bf315fee",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
+  },
+  {
+    "path": "ratchet/live.ts",
+    "sha256": "0550401832854663865a3ba0f66432a54bb04bb3ee581ee77635684fb687e11d",
+    "classification": "audited numeric/date candidate",
+    "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },
   {
     "path": "ratchet/r1.ts",
@@ -30,14 +42,26 @@
     "reason": "Frozen corpus and golden query dates are preserved with their pinned fixture hash. measure() owns a throwaway ClickHouse, applies production schema, then removes only that local session_events TTL before inserting; its runtime receipt test checks all 50000 rows through OPTIMIZE FINAL."
   },
   {
+    "path": "ratchet/rows.json",
+    "sha256": "9f6a55d962fb1a0993f84e589fa6ae202dd3af64f70434dacad8ecb6830bf2f1",
+    "classification": "audited numeric/date candidate",
+    "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
+  },
+  {
     "path": "scripts/bench-redact.ts",
     "sha256": "a0b09e3f6fe53a951c13fa8dfa62128cd72956a270e4ab4ad16d15427db52796",
     "classification": "TTL-exempt fixture",
     "reason": "Pure parser, timestamp conversion or redaction input; no shipping, session table or retention filter."
   },
   {
+    "path": "scripts/history/README.md",
+    "sha256": "50464362d644c13d262314fd8c32d05d27f716bc49046b7b82a1a8d0a50f4b58",
+    "classification": "audited numeric/date candidate",
+    "reason": "The epoch-bytes capacity example is one GiB, not a timestamp or source event."
+  },
+  {
     "path": "src/fable/baseline.ts",
-    "sha256": "cf60bc6345a4b655f30cfd4fea49438107e6e2aca9e3c844b316e9797a04a3d9",
+    "sha256": "4d690a6195ade3df70bbec53ea8b9b46dd84ddad82a2a9b0438b41414bffd017",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
@@ -58,6 +82,12 @@
     "sha256": "2babf50f84353463e02af2e6a6c2d4b5cd259dc5ad4cbab14f7baf1c6d35df5a",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
+  },
+  {
+    "path": "src/lib/time.ts",
+    "sha256": "18bc196d474f6798781f69998d360c39e77d427e80f1d8a91a332ea1969cf04b",
+    "classification": "audited numeric/date candidate",
+    "reason": "The numeric threshold distinguishes epoch seconds from milliseconds in the conversion function; no fixed event timestamp."
   },
   {
     "path": "tests/archaeology/archive-origin.test.ts",
@@ -133,7 +163,7 @@
   },
   {
     "path": "tests/fable/recovery-cli.test.ts",
-    "sha256": "faf5e2f577cfa5c9e7198dfed9134dd6998aca6c9cb6aed2eb212cb770b3fe77",
+    "sha256": "0b68918ebe903d3302346210c115e7e1fadb14f62b731ac40c52429a00d52859",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
@@ -144,10 +174,16 @@
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
   {
+    "path": "tests/fable/reload.test.ts",
+    "sha256": "1ce7c7ed681280db54c798462160155d99efeb4257866d48b364a2f6dec54708",
+    "classification": "TTL-exempt fixture",
+    "reason": "Backup file NAMES used as lexical fixtures for the pruning pattern; reload.ts never compares a backup stamp to a clock (its only clock use names the new backup), and nothing touches session storage."
+  },
+  {
     "path": "tests/fable/unknown-weekly.test.ts",
     "sha256": "64e892433e5950da670357f799ad17ca22b4cda24cca88686bb56c7779d8cbfe",
-    "classification": "docs/provenance",
-    "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
+    "classification": "TTL-exempt fixture",
+    "reason": "Quota reset seconds/milliseconds and observation dates are fake query results and planner inputs; no session_events, session_first_ingest or ship_heartbeat inserts or shipper replay."
   },
   {
     "path": "tests/fixtures/jev/e8-state-live.usage.jsonl",
@@ -367,9 +403,15 @@
   },
   {
     "path": "tests/steer/client.test.ts",
-    "sha256": "77a618b3891cfc95b2434c33593337894e5cbb880688fcdc207771d10162d991",
+    "sha256": "f06ebbacad1fa999045840aeae16277205ee4d46d7489404650886f2a59424b9",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
+  },
+  {
+    "path": "tests/steer/loop.test.ts",
+    "sha256": "137aff251fc83f1e8231b696961c5ea1edaecae25d8a8dcbaaf3fac516158cc1",
+    "classification": "audited numeric/date candidate",
+    "reason": "The deliberately huge Retry-After duration in seconds proves clamping; it is not an event timestamp. HTTP-date fixtures derive from Date.now()."
   },
   {
     "path": "tests/steer/rank.test.ts",
@@ -379,19 +421,19 @@
   },
   {
     "path": "tests/steer/steer.test.ts",
-    "sha256": "88dd8039cdcb24bd73936c9d632122f2e715db7f3030ef3d66bebfef5f6cfac7",
+    "sha256": "3e69e2644a2f6ab71560acadc30f1670696f43fc152c4e01056e7c7002ea754c",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
   {
     "path": "tests/usage/projection.test.ts",
-    "sha256": "ac2b4266def3db583603d97c256ba8e4de0543a93247e7092fe8d5c49fa6f097",
+    "sha256": "1bf2975d8c01aa3ee1088d3bb008da21550fbc55047b232cfe2bed87d078215e",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
   {
     "path": "tests/usage/snapshot.test.ts",
-    "sha256": "702024db61e4fc83c661bed96ec629f6aded64eded28888c42ebadf00fb68375",
+    "sha256": "de7ca25d02c1f2c57e66206b7dc960d0e965471fe8ab622982b34576c7e5eef5",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },

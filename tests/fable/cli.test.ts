@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { state, fakeHub } from "./fixtures";
 import type { State, Fields } from "../../src/fable/core";
 
-test("real CLI set/override/protect/off/adopt/status use API-only readbacks", async () => {
+test("real CLI refuses set; drain/off/adopt/status use API-only readbacks", async () => {
   const hub = fakeHub(),
     s = state(),
     dir = mkdtempSync(tmpdir() + "/fable-cli-");
@@ -68,13 +68,15 @@ test("real CLI set/override/protect/off/adopt/status use API-only readbacks", as
   };
   const stored = (): State => JSON.parse(readFileSync(path, "utf8"));
   try {
-    expect((await run("set", "--account", "a")).applied).toBe("ON");
-    await run("set", "--allow-non-fable-on-fable-account");
+    const refused=await invoke("set", "--account", "a");
+    expect(refused.code).toBe(1);expect(refused.err).toContain('fable drain');expect(hub.calls).toHaveLength(0);
+    expect((await run("drain", "--account", "a")).applied).toBe("ON");
+    await run("drain", "--allow-non-fable-on-fable-account");
     expect(stored().requested.allowNonFableOnFableAccount).toBe(true);
-    await run("set", "--protect-fable-reserve");
+    await run("drain", "--protect-fable-reserve");
     expect(stored().requested.allowNonFableOnFableAccount).toBe(false);
     expect((await run("off")).applied).toBe("OFF");
-    await run("set", "--no-spillover");
+    await run("drain", "--no-spillover");
     await run("off", "--auto-spillover", "--strict", "--allow-non-fable-on-fable-account");
     expect(stored().spillover).toBe("auto");
     expect(stored().requested.spillover).toBe("auto");

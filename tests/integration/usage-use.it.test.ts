@@ -16,7 +16,7 @@ test("counted use dedupes replays and revisions, keeps the 24 h and 7 d windows 
       input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, reasoning_tokens: 0, credits: null, raw: "{}",
       ingested_at: `${recentDay(1)} 11:00:00.000`, ...extra });
     const agyCli = "/home/fixture/.gemini/antigravity-cli/brain/a1/steps.jsonl", agyT3 = "/home/fixture/.t3/userdata/providers/antigravity/t1.jsonl";
-    const codex = "/home/fixture/.codex/sessions/2026/11/19/rollout-c1.jsonl", kiro = "/home/fixture/.kiro/sessions/k/sess_k1";
+    const codex = `/home/fixture/.codex/sessions/${recentDay(1).replaceAll("-", "/")}/rollout-c1.jsonl`, kiro = "/home/fixture/.kiro/sessions/k/sess_k1";
     const codexInfo = (input: number, output: number) => ({ raw: JSON.stringify({ payload: { info: {
       total_token_usage: { input_tokens: input, output_tokens: output }, last_token_usage: { input_tokens: input, output_tokens: output }
     } } }) });

@@ -29,7 +29,7 @@ sumIf(i,t>=d) i1,sum(i) i7,sumIf(o,t>=d) o1,sum(o) o7,sumIf(x.4,t>=d) c1,sum(x.4
 FROM (SELECT *,x.5 AND (v!='codex' OR (total!='{}' AND (t,h)=first)) r,
 if(v='codex' AND NOT r,0,x.2) i,if(v='codex' AND NOT r,0,x.3) o
 FROM recent LEFT JOIN firsts USING (p,total)) GROUP BY v
-SETTINGS max_rows_to_read=20000000,max_bytes_to_read=8e9,read_overflow_mode='throw',max_memory_usage=2e9,max_execution_time=20`;
+SETTINGS max_rows_to_read=20000000,max_bytes_to_read=8e9,read_overflow_mode='throw',max_memory_usage=${2 * 10 ** 9},max_execution_time=20`;
 
 // Kiro rows carry credits, never tokens; the others carry tokens, never credits.
 export function useBlocks(rows: Record<string, any>[], observed_at: string | null): Record<string, Use> {

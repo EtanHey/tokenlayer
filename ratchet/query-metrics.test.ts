@@ -77,10 +77,10 @@ test('ingest sampler alternates five base/PR pairs and compares medians', () => 
     const before = await queryMetrics(ch, selected);
     const repeat = await queryMetrics(ch, selected);
     for (const key of ['read_rows', 'read_bytes', 'result_rows', 'result_bytes']) expect(repeat[key]).toBe(before[key]);
-    expect(evaluate({ direction: 'max', growth: 0.05, ceiling: 1e12 }, repeat.memory_usage, before.memory_usage)).toBe(true);
+    expect(evaluate({ direction: 'max', growth: 0.05, ceiling: 10 ** 12 }, repeat.memory_usage, before.memory_usage)).toBe(true);
     const scan = await queryMetrics(ch, 'SELECT sum(id) FROM tokenlayer.scan_probe');
     expect(scan.read_rows).toBeGreaterThan(before.read_rows * 3);
-    expect(evaluate({ direction: 'max', growth: 0.02, ceiling: 1e12 }, scan.read_rows, before.read_rows)).toBe(false);
+    expect(evaluate({ direction: 'max', growth: 0.02, ceiling: 10 ** 12 }, scan.read_rows, before.read_rows)).toBe(false);
     console.error(JSON.stringify({ full_scan_probe: { before, repeat, scan } }));
     for (const key of ['read_rows', 'read_bytes', 'result_rows', 'result_bytes', 'memory_usage']) expect(Number.isFinite(before[key])).toBe(true);
   } finally { await local.stop(); }

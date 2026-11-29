@@ -93,6 +93,7 @@ export async function restoreOff(
     }
     await offReadback(s, hub);
     s.policy = { desired, exceptions: {} };
+    delete s.drainTop; delete s.reload;
     s.applied = "OFF";
     s.reason = "off";
     delete s.pending;

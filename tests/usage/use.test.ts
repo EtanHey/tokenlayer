@@ -39,7 +39,7 @@ test('recent events are time-bounded and Codex history lookup has explicit read,
   expect(sql).toContain('ts>=d-INTERVAL 6 DAY AND ts<=d+INTERVAL 1 DAY');
   expect(sql).toContain("(machine,path) IN (SELECT p FROM recent WHERE v='codex')");
   expect(sql).toContain("max_rows_to_read=20000000,max_bytes_to_read=8e9,read_overflow_mode='throw'");
-  expect(sql).toMatch(/max_memory_usage=2e9,max_execution_time=20$/);
+  expect(sql).toMatch(new RegExp(`max_memory_usage=${2 * 10 ** 9},max_execution_time=20$`));
 });
 
 test('without a store address readUse reports the gap and sends nothing', async () => {

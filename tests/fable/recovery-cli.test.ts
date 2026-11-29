@@ -44,7 +44,7 @@ for (const mode of ["off", "manual"] as const) test(`spawned ${mode} daemon reco
     // First output marks completion of a whole daemon tick; no race-forcing sleep.
     const reader = p.stdout.getReader();
     const first = await reader.read();
-    expect(new TextDecoder().decode(first.value)).toContain(`"applied":"${mode === "off" ? "OFF" : "UNKNOWN"}"`);
+    expect(new TextDecoder().decode(first.value)).toContain(`"applied":"${mode === "off" ? "OFF" : "ON"}"`);
     expect(attempts).toEqual(["b"]);
     expect(checks).toEqual(["a", "b"]);
     expect(hub.obs[0].cooldowns).toHaveLength(1);

@@ -14,6 +14,7 @@ export type RecoveryCheck = {
   superseded?: string[];
 };
 export type Observation = Credential & {
+  quota_blocked?: boolean;
   email?: string;
   status_message?: string;
   catalog?: string[];
@@ -37,7 +38,7 @@ export type Baseline = Fields & {
   models: string[];
 };
 export type Intent = {
-  mode: "off" | "manual" | "auto";
+  mode: "off" | "manual" | "auto" | "drain";
   fableAccount: string;
   strictFableAccount: boolean;
   spillover: boolean | "auto";
@@ -72,6 +73,10 @@ export type State = Intent & {
   ops: Record<string, string>;
   recovery?: Record<string, RecoveryCheck>;
   resets?: Record<string, { left: number | null; confirmedByEtan: boolean; confirmedZero?: boolean }>;
+  reload?: { from: string; to: string; retryAt: number; failures: number };
+  lastReloadAt?: number;
+  lastReloadAttemptAt?: number;
+  drainTop?: string;
   policy?: Pick<Plan, "desired" | "exceptions" | "reserve">;
   pending?: { op: string; plan: Plan };
 };
@@ -99,7 +104,7 @@ export function intent(s: Intent): Intent {
 }
 export const defaults = (): State => {
   const requested: Intent = {
-    mode: "off",
+    mode: "drain",
     fableAccount: "",
     strictFableAccount: false,
     spillover: "auto",
@@ -293,6 +298,11 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   const b = obs.find((c) => c !== a);
   if (!a || !b)
     return { ...p, applied: "UNKNOWN", reason: "account not found" };
+  if (s.mode === "drain") {
+    const ordered = drainOrder(s, obs, now);
+    for (const c of ordered) desired[c.id] = { excluded_models: null, priority: c === ordered[0] ? 100 : 50 };
+    return { ...p, applied: "ON", reason: "drain: fresh rejection last, projected weekly reset, Fable tie-break" };
+  }
   const week = weeklyWindow(s, a, now),
     fable = fableWindow(a, now);
   const n = week ? Math.max(0, week.u - 0.5 * (fable?.u ?? 0)) : 0;
@@ -436,7 +446,7 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
 }
 
 /** A local cache clear cannot certify allowance. Old passive snapshots become UNKNOWN. */
-function currentQuota(s: State, c: Observation, now: number): Observation {
+export function currentQuota(s: State, c: Observation, now: number): Observation {
   const r = s.recovery?.[c.id];
   if (r?.index !== c.auth_index || !r?.superseded) return c;
   if (c.cooldowns?.some(x => x.reason === "quota" &&
@@ -445,4 +455,27 @@ function currentQuota(s: State, c: Observation, now: number): Observation {
   return { ...c, quota: fresh(c.quota), last_weekly: undefined, model_quotas: Object.fromEntries(
     Object.entries(c.model_quotas ?? {}).filter(([, q]) => fresh(q)),
   ) };
+}
+
+/** Staleness is neutral. Only a fresh, not-yet-reset weekly rejection demotes. */
+export function drainRank(s: State, c: Observation, now = Date.now()) {
+  c = currentQuota(s, c, now);
+  const signals = Object.fromEntries(Object.entries(c.quota?.signals ?? {}).map(([k,v])=>[k.toLowerCase(),v]));
+  const prefix = 'anthropic-ratelimit-unified-7d-';
+  const age = now-Date.parse(c.quota?.observed_at ?? '');
+  const knownReset = Number(signals[prefix+'reset']) * 1000;
+  const reset = Number.isFinite(knownReset) && knownReset > 0 ? knownReset : c.last_weekly?.reset;
+  const projected = reset && Number.isFinite(reset)
+    ? reset + Math.max(0, Math.floor((now-reset)/(7*86400000))+1)*7*86400000 : Infinity;
+  const rejected = age >= -60000 && age <= 300000 && signals[prefix+'status']==='rejected' &&
+    !(reset && reset<=now);
+  return {rank: rejected ? 1 : 0, reset: projected,
+    fable: c.id===s.fableAccount || c.email===s.fableAccount};
+}
+export function drainOrder(s: State, obs: Observation[], now = Date.now()) {
+  return [...obs].sort((a,b) => {
+    const x=drainRank(s,a,now), y=drainRank(s,b,now);
+    return x.rank-y.rank || (x.reset===y.reset ? 0 : x.reset<y.reset ? -1 : 1) ||
+      Number(y.fable)-Number(x.fable) || a.id.localeCompare(b.id);
+  });
 }

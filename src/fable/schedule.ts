@@ -1,0 +1,25 @@
+export const POLICY_POLL_MS = 1000;
+export const POLICY_TICK_MS = 30000;
+export const MAX_REPLAN_POLLS = 2;
+/** Observe between regular ticks. A change returns immediately; elapsed I/O counts toward the deadline. */
+export async function waitForPolicyChange(previous: string, read:()=>Promise<string>, sleep:(ms:number)=>Promise<void>, clock=Date.now) {
+ const deadline=clock()+POLICY_TICK_MS;
+ while(clock()<deadline) {
+  await sleep(Math.min(POLICY_POLL_MS,deadline-clock()));
+  const current=await read();
+  if(current!==previous) return current;
+ }
+ return previous;
+}
+
+/** Recovery always runs after policy, including failed reads or writes. */
+export async function policyThenReconcile<T>(policy:()=>Promise<T>, recover:()=>Promise<void>): Promise<T> {
+ try { return await policy(); } finally { await recover(); }
+}
+/** Compare policy inputs, not traffic timestamps or running countdowns. */
+export function policyFingerprint(obs: import('./core').Observation[], rejected?: Record<string,number>) {
+ const meter=(q: import('./core').Observation['quota'])=>Object.entries(q?.signals??{})
+   .filter(([k])=>/-(status|reset)$/i.test(k)).sort(([a],[b])=>a.localeCompare(b));
+ return JSON.stringify([obs.map(c=>[c.id,meter(c.quota),Object.entries(c.model_quotas??{}).sort(([a],[b])=>a.localeCompare(b)).map(([k,q])=>[k,meter(q)]),
+   c.cooldowns?.map(x=>[x.scope,x.model_key,x.reason]).sort(), c.quota_blocked,c.unavailable,c.disabled,c.status]).sort(),rejected]);
+}

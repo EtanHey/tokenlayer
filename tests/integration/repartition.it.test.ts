@@ -166,7 +166,7 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
 
   test("S2: refuses to start while a copy from an earlier run still runs on the server", async () => {
     const { url } = ch.client.config;
-    const orphan = fetch(`${url}/?query_id=r12-orphan-test`, { method: "POST", body: "SELECT count() FROM numbers(1000000000000) SETTINGS max_threads = 1" })
+    const orphan = fetch(`${url}/?query_id=r12-orphan-test`, { method: "POST", body: `SELECT count() FROM numbers(${10 ** 12}) SETTINGS max_threads = 1` })
       .then(r => r.text()).catch(() => "");
     try {
       expect(await untilCopyRuns(ch)).toBe(true);
@@ -257,7 +257,7 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     // Resolved the monthly table before the run; still writing (slowly) when the copy finishes.
     const writer = fetch(`${url}/?query_id=old-ship-insert`, { method: "POST", body:
       `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, ts, raw)
-       SELECT 'm4', 'claude', 'late', 'g1', number, toString(number), now64(3, 'UTC') - INTERVAL 1 DAY, 'x' FROM numbers(1000000000)
+       SELECT 'm4', 'claude', 'late', 'g1', number, toString(number), now64(3, 'UTC') - INTERVAL 1 DAY, 'x' FROM numbers(${10 ** 9})
        SETTINGS max_threads = 1, max_block_size = 100, max_execution_speed = 1000, timeout_before_checking_execution_speed = 0` })
       .then(r => r.text()).catch(() => "");
     try {

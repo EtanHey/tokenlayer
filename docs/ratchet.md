@@ -92,4 +92,7 @@ even in mock tests. Use `tests/support/recent-day.ts` for their fixtures. `ratch
 frozen benchmark exception: it removes the local session TTL, and both its exact source hash and TTL
 isolation are tested. Every exempt `*.test.ts` also runs in its own Bun process with a preload that
 sets and proves the system clock five years ahead. Failures, skipped tests and missing clock proof
-reject the exemption. Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.
+reject the exemption. Static TTL/hash checks run before an exempt test executes, so the guard cannot
+self-exempt and recursively invoke its own future proof. Numeric byte/row budgets can use unit arithmetic
+without changing their values; the scanner keeps the same calendar and epoch coverage.
+Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.

@@ -6,7 +6,22 @@ import { spawnSync } from 'node:child_process';
 export type DateSource = { path: string; text: string };
 export type DateExemption = { path: string; sha256: string; classification: string; reason: string };
 
-export const datePattern = /20[0-9]{2}-[0-9]{2}-[0-9]{2}/;
+// Scan source text (including JSON, SQL and embedded fixtures), rather than just JS expressions.
+// Epoch-sized constants are deliberately conservative candidates: their use must be audited
+// even if their name does not say "timestamp". Non-time constants get an exact pinned reason.
+export function fixedDateIndex(text: string): number {
+  const calendar = /(?:20[0-9]{2}|2100)[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}[/-][0-9]{1,2}[/-](?:20[0-9]{2}|2100)|\bDate\s*\.\s*UTC\s*\(\s*[+-]?[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?\s*[,)]|\bnew\s+Date\s*\(\s*[+-]?[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?\s*,|\b[0-9]{1,2}\s+[A-Za-z]{3,9}\s+(?:20[0-9]{2}|2100)\b|\b[A-Za-z]{3,9}\s+[0-9]{1,2},?\s+(?:20[0-9]{2}|2100)\b/;
+  const epochStart = Date.parse(['2000', '01', '01'].join('-'));
+  const epochEnd = Date.parse(['2100', '01', '01'].join('-'));
+  const indexes = [text.search(calendar)].filter(index => index >= 0);
+  // Include separators, fractions and scientific notation, plus quoted numeric epochs.
+  for (const match of text.matchAll(/(?<![\w.])[0-9](?:[0-9_]*)(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?(?![\w.])/g)) {
+    const value = Number(match[0].replaceAll('_', ''));
+    if ((value >= epochStart / 1000 && value <= epochEnd / 1000) ||
+        (value >= epochStart && value <= epochEnd)) indexes.push(match.index);
+  }
+  return indexes.length ? Math.min(...indexes) : -1;
+}
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
 // Exact source pins require a new audit if a previously exempt file changes its data flow.
@@ -23,9 +38,10 @@ export function dateViolations(files: DateSource[], exemptions: DateExemption[])
       && /ALTER TABLE tokenlayer\.session_events REMOVE TTL/.test(file.text))) {
       return [`${file.path}: cannot exempt a TTL table, local ClickHouse or ship pipeline source; use relative fixtures`];
     }
-    if (!datePattern.test(file.text)) return [];
+    const index = fixedDateIndex(file.text);
+    if (index < 0) return [];
     if (!entry || !entry.reason || entry.sha256 !== digest(file.text)) {
-      return [`${file.path}:${file.text.split('\n').findIndex(line => datePattern.test(line)) + 1}: unaudited fixed date; use a relative fixture or document and pin its TTL exemption`];
+      return [`${file.path}:${file.text.slice(0, index).split('\n').length}: unaudited fixed date; use a relative fixture or document and pin its TTL exemption`];
     }
     return [];
   });
@@ -43,6 +59,9 @@ export function futureExemptionViolations(exemptions: DateExemption[], root = pr
   future.setUTCFullYear(future.getUTCFullYear() + 5);
   const errors: string[] = [];
   for (const entry of exemptions.filter(entry => entry.path.endsWith('.test.ts'))) {
+    const text = readFileSync(resolve(root, entry.path), 'utf8');
+    const staticErrors = dateViolations([{ path: entry.path, text }], [entry]);
+    if (staticErrors.length) { errors.push(...staticErrors); continue; }
     const run = spawnSync(process.execPath, ['test', '--preload', resolve(root, 'tests/support/future-clock.ts'),
       `./${entry.path}`], {
       cwd: root, env: { ...process.env, TOKENLAYER_AUDIT_FUTURE_MS: String(future.getTime()), TOKENLAYER_AUDIT_CLOCK_PROBE: '1',

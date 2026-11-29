@@ -63,6 +63,44 @@ test('future proof rejects an expiring test and proves the clock reaches CLI chi
         expect(Number(child.stdout.trim())).toBe(Date.now());
         expect(Date.now()).toBeGreaterThan(${cutoff});
       });`);
-    expect(futureExemptionViolations([entry])).toEqual([]);
+    expect(futureExemptionViolations([{ ...entry, sha256: digest(readFileSync(path, 'utf8')) }])).toEqual([]);
+    writeFileSync(path, `throw Error('must never execute a rejected exemption'); // session_events`);
+    expect(futureExemptionViolations([{ ...entry, sha256: digest(readFileSync(path, 'utf8')) }])).toEqual([
+      `${path}: cannot exempt a TTL table, local ClickHouse or ship pipeline source; use relative fixtures`,
+    ]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 10_000);
+
+test('non-ISO calendar and epoch literals require an exact audit, including across lines', () => {
+  // Build the scanner's fixed-date inputs without exempting this executable guard.
+  const literals = [
+    ['Date.UTC(', '2026', ')'], ['Date.UTC(', '2026', ', 0, 1)'],
+    ['Date.UTC(', '1999', ', 0, 1)'], ['new Date(', '2_026', ', 0, 1)'],
+    ['Date.UTC(\n', '  2026', ', 0, 1)'], ['new Date(', '2026', ', 0, 1)'],
+    ['new Date(\n', '  2026', ', 0, 1)'], ['new Date(', '179', '5312800000', ')'],
+    ['timestamp: ', '179', '5312800'], ['ts: "', '179', '5312800', '"'],
+    ['reset: ', '1_795', '_312_800_000'], ['timestamp: ', '1.795', '3128e12'],
+    ['ts: ', '946', '684800'], ['ts: ', '410', '244', '4800000'],
+    ['"16/01/', '2026', ', 21:00:00 IST"'], ['"2026', '/01/16"'],
+    ['"Fri, 16 Jan ', '2026', ' 19:00:00 GMT"'], ['"January 16, ', '2026', '"'],
+  ].map(parts => parts.join(''));
+
+  for (const text of literals) {
+    const file = { path: 'tests/synthetic.ts', text: `// fixture\n${text}` };
+    expect(dateViolations([file], []), text).toHaveLength(1);
+    expect(dateViolations([file], [
+      { path: file.path, sha256: digest(file.text), classification: 'TTL-exempt fixture', reason: 'Guard input only' },
+    ]), text).toEqual([]);
+    expect(dateViolations([file], [
+      { path: file.path, sha256: digest(file.text + 'changed'), classification: 'TTL-exempt fixture', reason: 'Guard input only' },
+    ]), text).toHaveLength(1);
+  }
+});
+
+test('relative clocks, durations, sentinel epochs and out-of-range numbers stay unflagged', () => {
+  const text = `Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+    new Date(Date.now() - 30 * 86400000); new Date(0);
+    const ms = 60000, large = 9007199254740991;
+    const hash = 'a${['179', '5312800000'].join('')}b';`;
+  expect(dateViolations([{ path: 'tests/relative.ts', text }], [])).toEqual([]);
+});

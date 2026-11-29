@@ -21,7 +21,7 @@ describe.skipIf(!clickhouseBinary())("thirty-day retention → real local ClickH
   test("fresh and migrated tables retain the one-GiB merge cap and hourly TTL cadence", async () => {
     for (const table of ["session_events", "proxy_usage"]) {
       const ddl = await local.client.exec(`SHOW CREATE TABLE tokenlayer.${table}`);
-      expect(ddl).toContain("max_bytes_to_merge_at_max_space_in_pool = 1073741824");
+      expect(ddl).toContain(`max_bytes_to_merge_at_max_space_in_pool = ${1024 ** 3}`);
       if (table === "session_events") expect(ddl).toContain("merge_with_ttl_timeout = 3600");
     }
   });
@@ -57,11 +57,11 @@ describe.skipIf(!clickhouseBinary())("retention metadata migration → real loca
     // Repair actual metadata drift rather than trusting that the file ran before.
     await exec("ALTER TABLE tokenlayer.session_events MODIFY TTL toDateTime(ts) + INTERVAL 90 DAY SETTINGS materialize_ttl_after_modify = 0");
     await exec("ALTER TABLE tokenlayer.session_events MODIFY SETTING merge_with_ttl_timeout = 7200");
-    await exec("ALTER TABLE tokenlayer.proxy_usage MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 2147483648");
+    await exec(`ALTER TABLE tokenlayer.proxy_usage MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = ${2 * 1024 ** 3}`);
     await applySchema(local.client);
     expect(await local.client.exec("SHOW CREATE TABLE tokenlayer.session_events")).toBe(ddl);
     expect(await local.client.exec("SHOW CREATE TABLE tokenlayer.proxy_usage"))
-      .toContain("max_bytes_to_merge_at_max_space_in_pool = 1073741824");
+      .toContain(`max_bytes_to_merge_at_max_space_in_pool = ${1024 ** 3}`);
     expect(await mutations()).toEqual(before);
   }, 40_000);
 });
