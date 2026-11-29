@@ -124,3 +124,22 @@ are separately refused/migrated by runtime tests, not represented as model actor
 Selection includes explicit unknown and aged observations and reset-clock movement.
 The reset clock is bounded to two days, so adding one seven-day period implements
 projection within this model; runtime handles arbitrarily many periods.
+
+
+## Partition policy (MODEL_ONLY)
+
+`Partition.tla` checks Fable retry eligibility (`NoFailWhileOtherAllowed`),
+non-Fable admission on A only at B's cap with spill enabled
+(`NonFableOnlyAtCap`), and binding cleanup after the release phase
+(`RecoveredAfterRelease`). The no-spill control passes; disabling release must
+violate RecoveredAfterRelease. Run the five `partition-*` cases through check.py
+with the existing pinned Java/JAR. TLC runs locally; no CI tool acquisition is
+introduced.
+
+Allowance is stable during a representative request/retry epoch. Bindings
+survive epochs; policy precedes release. Release is an abstract successful,
+possibly deferred phase; it does not prove watcher delivery or a wall-clock
+bound. The existing retry/reset race remains an adverse environment witness.
+The runtime conformance test covers the B-cap/spill truth table. This is model
+and local-fixture evidence; installed hub routing and restart are lead-owned
+acceptance after merge.

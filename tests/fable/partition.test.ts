@@ -81,11 +81,12 @@ test('dashboard preference validates, locks, persists and round-trips without ch
   const {createHandler}=await import('../../src/dashboard/server');
   const {mkdtempSync,writeFileSync,readFileSync,rmSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
-  const {locked}=await import('../../src/fable/io');
+  const {locked,Hub}=await import('../../src/fable/io');
   const {s,hub}=setup(); const dir=mkdtempSync(tmpdir()+'/partition-dash-');
   const path=dir+'/state';writeFileSync(path,JSON.stringify(s));
   const handler=createHandler({origin:'https://dash.test',logins:['owner'],secret:'fixture',path,events:dir+'/events',
-    hub:{...hub,reloadBindings:async()=>{}},ch:{queryJSON:async()=>[]} as any});
+    hub:Object.assign(new Hub('https://hub.invalid','fixture'),hub,{reloadBindings:async()=>{},
+      request:async()=>{throw Error('unexpected network request')}}),ch:{queryJSON:async()=>[]}});
   const headers={'Tailscale-User-Login':'owner'};
   try {
     const page=await (await handler(new Request('https://dash.test/',{headers}))).text();

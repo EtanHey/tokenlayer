@@ -237,7 +237,7 @@ async function tick() {
       return;
     }
     if (!["off", "set", "drain", "partition", "plan", "run"].includes(command ?? ""))
-      throw Error("fable status|off|set --account <email>|plan|run|reconcile");
+      throw Error("fable status|off|partition --account <email> [--[no-]non-fable-spill]|drain|plan|run|reconcile");
     const before = JSON.stringify(s);
     if (
       command !== "plan" &&
