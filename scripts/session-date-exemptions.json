@@ -157,7 +157,7 @@
   },
   {
     "path": "tests/fable/recovery-cli.test.ts",
-    "sha256": "0b68918ebe903d3302346210c115e7e1fadb14f62b731ac40c52429a00d52859",
+    "sha256": "7ec264383b9310746ba37baa5a8d2500a9bea5d159806d9508af4b1726a62358",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },

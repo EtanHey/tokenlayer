@@ -1,3 +1,4 @@
+import { spawnFableCli } from "../support/fable-cli";
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,19 +42,7 @@ test("real CLI refuses set; drain/off/adopt/status use API-only readbacks", asyn
     },
   });
   const invoke = async (...args: string[]) => {
-    const p = Bun.spawn([process.execPath, "src/fable/main.ts", ...args], {
-      env: {
-        ...process.env,
-        TOKENLAYER_ENV_FILES: "",
-        TOKENLAYER_FABLE_STATE: path,
-        TOKENLAYER_FABLE_EVENTS: dir + "/events",
-        TOKENLAYER_HUB_URL: server.url.origin,
-        CLICKHOUSE_URL: server.url.origin,
-        CLIPROXY_MGMT_KEY: "fixture-key",
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const p = spawnFableCli(args, dir, server.url.origin, path);
     const [code, out, err] = await Promise.all([
       p.exited,
       new Response(p.stdout).text(),
