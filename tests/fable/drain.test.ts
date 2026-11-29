@@ -130,3 +130,17 @@ test('superseded observations cannot disagree with written top or authorize rele
  await execute(s,plan(s,hub.obs),{...hub,reloadBindings:async()=>{reloads++}},'superseded',()=>{},()=>{});
  expect(s.drainTop).toBe('b');expect(hub.obs[1].priority).toBe(100);expect(reloads).toBe(0);
 });
+
+
+test('drain catalog growth still writes both priorities before DEGRADED readback', async () => {
+  const {s,hub}=setup();
+  hub.obs[0].priority=50;hub.obs[1].priority=100;
+  const api={...hub,catalog:async(id:string)=>[...await hub.catalog(id),'new-upstream-model']};
+  await expect(execute(s,plan(s,hub.obs),api,'drift',()=>{},()=>{})).rejects.toThrow();
+  expect(hub.calls).toEqual([
+    {id:'a',fields:{priority:100,excluded_models:null}},
+    {id:'b',fields:{priority:50,excluded_models:null}},
+  ]);
+  expect(s.applied).toBe('DEGRADED');
+  expect(s.reason).toContain('write unconfirmed');
+});

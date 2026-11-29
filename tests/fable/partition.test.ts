@@ -110,3 +110,58 @@ test('dashboard preference validates, locks, persists and round-trips without ch
     }
   } finally {rmSync(dir,{recursive:true,force:true})}
 });
+
+
+test('A recovery journals Fable binding release before writes and releases once', async () => {
+  const {s,hub}=setup();let reloads=0;
+  hub.rules.a=models.slice(1);
+  hub.obs[0].priority=100;hub.obs[1].priority=50;
+  const api={...hub,reloadBindings:async()=>{reloads++}};
+  hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d_oi-Utilization']='1';
+  await execute(s,plan(s,hub.obs),api,'cap',()=>{},()=>{});
+  const before=reloads;let journaled=false;
+  hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d_oi-Utilization']='0.2';
+  await execute(s,plan(s,hub.obs),{...api,patch:async(id,fields)=>{
+    expect(s.reload?.from).toBe('b');expect(s.reload?.to).toBe('a');
+    journaled=true;await hub.patch(id,fields);
+  }},'recover',()=>{},()=>{});
+  expect(journaled).toBe(true);expect(reloads).toBe(before+1);
+  await execute(s,plan(s,hub.obs),api,'again',()=>{},()=>{});
+  expect(reloads).toBe(before+1);expect(s.reload).toBeUndefined();
+});
+
+test('partition recovery pending release uses partition reason and survives restart', async () => {
+  const {s,hub}=setup();hub.rules.a=models.slice(1);
+  hub.obs[0].priority=50;hub.obs[1].priority=100;s.drainTop='b';
+  s.lastReloadAttemptAt=Date.now();
+  let reloads=0;const api={...hub,reloadBindings:async()=>{reloads++}};
+  await execute(s,plan(s,hub.obs),api,'recover',()=>{},()=>{});
+  expect(s.reload?.from).toBe('b');
+  expect(s.reason).toBe('partition active; affinity refresh pending');
+  const restarted=await migrate(JSON.parse(JSON.stringify(s)),hub);
+  await execute(restarted,plan(restarted,hub.obs),api,'restart',()=>{},()=>{});
+  expect(reloads).toBe(0);expect(restarted.reload?.from).toBe('b');
+});
+
+test('partition catalog growth refuses all writes', async () => {
+  const {s,hub}=setup();
+  await expect(execute(s,plan(s,hub.obs),{...hub,catalog:async(id:string)=>[
+    ...await hub.catalog(id),'new-upstream-model']},'drift',()=>{},()=>{})).rejects.toThrow('catalog changed');
+  expect(hub.calls).toHaveLength(0);expect(s.applied).toBe('DEGRADED');
+});
+
+test('A recovery readback failure keeps durable release across restart', async () => {
+  const {s,hub}=setup();hub.rules.a=models.slice(1);
+  hub.obs[0].priority=50;hub.obs[1].priority=100;s.drainTop='b';
+  let fail=false,reloads=0;let saved=structuredClone(s);
+  await expect(execute(s,plan(s,hub.obs),{...hub,
+    patch:async(id,fields)=>{await hub.patch(id,fields);fail=true},
+    catalog:async(id:string)=>{if(fail)throw Error('readback failed');return hub.catalog(id)},
+    reloadBindings:async()=>{reloads++}},'recover',()=>{saved=structuredClone(s)},()=>{})).rejects.toThrow('readback failed');
+  expect(saved.reload?.from).toBe('b');expect(saved.applied).toBe('DEGRADED');
+  const restarted=await migrate(saved,hub);
+  const api={...hub,reloadBindings:async()=>{reloads++}};
+  await execute(restarted,plan(restarted,hub.obs),api,'restart',()=>{},()=>{});
+  await execute(restarted,plan(restarted,hub.obs),api,'again',()=>{},()=>{});
+  expect(reloads).toBe(1);expect(restarted.reload).toBeUndefined();
+});

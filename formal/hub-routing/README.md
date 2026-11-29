@@ -132,7 +132,12 @@ projection within this model; runtime handles arbitrarily many periods.
 non-Fable admission on A only at B's cap with spill enabled
 (`NonFableOnlyAtCap`), and binding cleanup after the release phase
 (`RecoveredAfterRelease`). The no-spill control passes; disabling release must
-violate RecoveredAfterRelease. Run the five `partition-*` cases through check.py
+violate RecoveredAfterRelease. Fable exclusions are per account, applied by policy and removed from retry
+candidates as hard blocks. The oracle remains quota-only: injecting an exclusion
+on either A or B must violate NoFailWhileOtherAllowed. The reviewer's mutant-a
+(disable non-Fable exclusions and try B first) must violate NonFableOnlyAtCap;
+it does not itself exclude Fable, so Fable availability should still pass.
+Run the eight `partition-*` cases through check.py
 with the existing pinned Java/JAR. TLC runs locally; no CI tool acquisition is
 introduced.
 

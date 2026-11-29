@@ -111,7 +111,10 @@ def main():
     cases += [("partition-"+p,True,"partition",p,True,"pass") for p in
               ["NoFailWhileOtherAllowed", "NonFableOnlyAtCap", "RecoveredAfterRelease"]]
     cases += [("partition-no-spill",True,"partition","NonFableOnlyAtCap",False,"pass"),
-              ("partition-broken-release",True,"partition","RecoveredAfterRelease",True,"violation")]
+              ("partition-broken-release",True,"partition","RecoveredAfterRelease",True,"violation"),
+              ("partition-fable-excluded-a",True,"partition","NoFailWhileOtherAllowed",True,"violation"),
+              ("partition-fable-excluded-b",True,"partition","NoFailWhileOtherAllowed",True,"violation"),
+              ("partition-mutant-a",True,"partition","NonFableOnlyAtCap",True,"violation")]
     if args.case:
         unknown=set(args.case)-{c[0] for c in cases}
         assert not unknown, f"UNKNOWN_CASES {unknown}"
@@ -147,13 +150,21 @@ def main():
             old,new=changes[name]
             assert model.count(old)==1, 'MUTANT_DRIFT'
             model=model.replace(old,new)
+        if name=="partition-mutant-a":
+            # Exact semantic mutations in R-228 mutant-a.diff (line numbers moved).
+            for old,new in [
+                (r'Exclusion == ~(Spill /\ s.bCap)', 'Exclusion == FALSE'),
+                (r'Pick == IF Candidates={} THEN 0 ELSE IF 1 \in Candidates /\ ~s.aCap THEN 1',
+                 r'Pick == IF Candidates={} THEN 0 ELSE IF 2 \in Candidates THEN 2')]:
+                assert model.count(old)==1, 'MUTANT_DRIFT'
+                model=model.replace(old,new)
         (case/'HubRouting.tla').write_text(model)
         cfg = case/'Case.cfg'
         cfg.write_text('SPECIFICATION Spec\nCONSTANTS Target='+str(target).upper()+
             ' Scenario='+json.dumps(scenario)+' ReleaseEnabled='+str(release).upper()+'\n'+
             ('PROPERTY ' if prop in TEMPORAL else 'INVARIANT ')+prop+'\nCHECK_DEADLOCK FALSE\n')
         if scenario=="partition":
-            cfg.write_text('SPECIFICATION Spec\nCONSTANTS Spill='+str(release).upper()+' Broken='+str(name=='partition-broken-release').upper()+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
+            cfg.write_text('SPECIFICATION Spec\nCONSTANTS Spill='+str(release).upper()+' Broken='+str(name=='partition-broken-release').upper()+' ExcludedFable='+str(1 if name=='partition-fable-excluded-a' else 2 if name=='partition-fable-excluded-b' else 0)+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
         if scenario=="paired":
             cfg.write_text('SPECIFICATION Spec\nCONSTANT DrainEnabled='+str(release).upper()+' Mirror='+str(name=='OrderingIncomparable-baseline-loss').upper()+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
         if scenario=='rejected':

@@ -43,11 +43,17 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   const catalogs: Record<string,string[]> = Object.fromEntries(await Promise.all(obs.map(async c => [c.id, await hub.catalog(c.id)])));
   for (const c of obs) {
     const expected = allowed(s.baseline[c.id].models, p.desired[c.id]);
-    if (catalogs[c.id].some(m => !s.baseline[c.id].models.includes(m))) throw Error('catalog changed');
+    if (s.mode==='partition' && catalogs[c.id].some(m => !s.baseline[c.id].models.includes(m))) throw Error('catalog changed');
     if (catalogs[c.id].some(m => !expected.includes(m))) {
       s.reload = {from:c.id,to:obs.find(x=>x.id!==c.id)!.id,retryAt:0,failures:0};
       persist(s);
     }
+  }
+  // F2 recovery restores A's priority, but B remains eligible for Fable.
+  // Journal before PATCH so restart/readback failure cannot strand B bindings.
+  if(s.mode==='partition' && old && old!==top &&
+     obs.some(c=>c.id===top && (c.id===s.fableAccount || c.email===s.fableAccount)) && !s.reload) {
+    s.reload={from:old,to:top,retryAt:0,failures:0}; persist(s);
   }
   s.applied='APPLYING'; persist(s);
   for(const c of [...obs].sort((a,b)=>(p.desired[b.id].priority??0)-(p.desired[a.id].priority??0))) {
@@ -68,7 +74,7 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   }
   if(s.mode==='drain' && s.reload?.from===top) {delete s.reload;persist(s);}
   await releaseBindings(s,hub,persist);
-  s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=s.reload ? "drain active; affinity refresh pending" : p.reason; persist(s);
+  s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=s.reload ? `${s.mode} active; affinity refresh pending` : p.reason; persist(s);
   } catch(error) {
     s.applied='DEGRADED';
     s.reason=error instanceof Error ? error.message : 'drain failed';
