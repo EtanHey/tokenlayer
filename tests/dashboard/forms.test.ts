@@ -7,7 +7,7 @@ async function forms() {
   const calls: any[] = [];
   const forms: any = {};
   for (const id of ['switch', 'counts', 'pressed']) forms['#' + id] = {
-    account: { value: 'etanface@gmail.com' }, strict: { checked: false }, spillover: { value: "false" },
+    account: { value: 'owner@example.com' }, strict: { checked: false }, spillover: { value: "false" },
     allowNonFableOnFableAccount: { checked: false },
     left: { value: '2' }, confirmed: { checked: true }, opId: { value: '' },
   };
@@ -36,7 +36,7 @@ async function forms() {
   }
   await submit('switch');
   expect(calls.at(-1)).toEqual({ path: '/api/switch', body: {
-    account: 'etanface@gmail.com', on: true, strict: false, spillover: false, allowNonFableOnFableAccount: false,
+    account: 'owner@example.com', on: true, mode: 'partition', nonFableSpill: true, strict: false, spillover: false, allowNonFableOnFableAccount: false,
   } });
   runInContext('latestState = { state: { requested: { mode: "manual" } } };', context);
   await submit('switch');
@@ -45,7 +45,7 @@ async function forms() {
   const account = forms['#switch'].account.value;
   expect(asked.slice(0, 2)).toEqual(['Turn Fable split ON for ' + account + '?', 'Turn Fable split OFF?']);
   await submit('counts');
-  expect(calls.at(-1).body).toEqual({ account: 'etanface@gmail.com', left: 2, confirmed: true });
+  expect(calls.at(-1).body).toEqual({ account: 'owner@example.com', left: 2, confirmed: true });
   await submit('pressed');
   const first = calls.at(-1).body.opId;
   fail = true;

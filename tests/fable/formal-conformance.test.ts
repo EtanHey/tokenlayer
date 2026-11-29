@@ -27,3 +27,14 @@ test('runtime ordering reads the model shared ordering cases, including both unk
   expect(plan(s,obs,now).desired[Number(winner)===1?'a':'b'].priority).toBe(100);
  }
 });
+test('partition model policy and runtime agree for every B-cap/spill combination',()=>{
+ const model=readFileSync(new URL('../../formal/hub-routing/Partition.tla',import.meta.url),'utf8');
+ expect(model).toContain('Exclusion == ~(Spill /\\ s.bCap)');
+ for(const spill of [false,true]) for(const capped of [false,true]) {
+  const s=state();s.mode='partition';s.nonFableSpill=spill;
+  const obs=[observed('a'),observed('b',capped?1:0.2)];
+  const p=plan(s,obs);
+  expect(!!p.desired.a.excluded_models?.includes('claude-opus-5-5')).toBe(!(spill&&capped));
+  expect(p.desired.b.excluded_models).toBeNull();
+ }
+});

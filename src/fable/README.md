@@ -1,3 +1,36 @@
+# Fable partition mode
+
+```sh
+tokenlayer fable partition --account <email>
+tokenlayer fable partition --no-non-fable-spill
+tokenlayer fable partition --non-fable-spill
+tokenlayer fable status --json
+tokenlayer fable off
+```
+
+Partition persists across daemon restarts. Fable prefers account A (the configured
+Fable account), with both accounts always eligible for Fable retry. Non-Fable
+uses B. When B is known capped for a model, `nonFableSpill` (default true) lifts
+that model's exclusion on A; false keeps non-Fable waiting at B's cap. The
+checkbox beside Cap policy on the dashboard saves this preference under the
+same writer lock without turning partition off. Turning the dashboard split on
+now selects partition mode. Historical reserve/strict/spillover flags belong to
+the retired manual policy and do not control partition.
+
+A is priority 100 and B 50 normally. When A is known capped for every Fable
+model, B is promoted to 100 and A becomes 50. Fable is never excluded on either
+account. Non-Fable exclusions are exact ids derived from A's baseline catalog.
+Unknown/stale quota is neutral like drain: it does not establish exhaustion,
+so it neither promotes B speculatively nor lifts A's non-Fable exclusions.
+
+The shared executor confirms priorities and effective catalogs. Before shrinking
+a catalog, it persists the binding-release obligation so failed readback or a
+restart cannot lose it. When B recovers, A's non-Fable exclusions return and the
+existing rate-limited release clears old bindings. Release can remain pending
+until fresh weekly allowance and the five-minute gate permit it. Existing
+bindings may survive until that release. No native/live acceptance is claimed
+by local fixtures or the MODEL_ONLY partition checks.
+
 # Weekly drain policy
 
 New state defaults to requested `drain`. Existing requested OFF stays OFF,

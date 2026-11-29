@@ -1,4 +1,4 @@
-import { currentQuota, inventory, plan, quotaWindow, same, type State, type Observation } from './core';
+import { allowed, currentQuota, inventory, plan, quotaWindow, same, type State, type Observation } from './core';
 import type { ExecutorHub } from './io';
 
 /** A reload is deferred until another account has fresh weekly allowance. */
@@ -30,7 +30,7 @@ export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:St
 }
 /** One writer: clear latent exclusions even when effective catalogs already look unrestricted. */
 export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State)=>void) {
-  if(s.mode!=='drain') return;
+  if(s.mode!=='drain' && s.mode!=='partition') return;
   try {
   let obs=await hub.observations();
   if(!inventory(s,obs)) throw Error('credential inventory changed');
@@ -38,24 +38,43 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   if(p.applied!=='ON') throw Error('account not found');
   const top=Object.keys(p.desired).reduce((a,b)=>(p.desired[a].priority??0)>=(p.desired[b].priority??0)?a:b);
   const old=s.drainTop ?? [...obs].sort((a,b)=>(b.priority??0)-(a.priority??0))[0]?.id;
+  // Journal every shrink BEFORE its write. A crash or failed readback must not lose
+  // the release obligation; repeated ticks preserve a pending, rate-limited release.
+  const catalogs: Record<string,string[]> = Object.fromEntries(await Promise.all(obs.map(async c => [c.id, await hub.catalog(c.id)])));
+  for (const c of obs) {
+    const expected = allowed(s.baseline[c.id].models, p.desired[c.id]);
+    if (s.mode==='partition' && catalogs[c.id].some(m => !s.baseline[c.id].models.includes(m))) throw Error('catalog changed');
+    if (catalogs[c.id].some(m => !expected.includes(m))) {
+      s.reload = {from:c.id,to:obs.find(x=>x.id!==c.id)!.id,retryAt:0,failures:0};
+      persist(s);
+    }
+  }
+  // F2 recovery restores A's priority, but B remains eligible for Fable.
+  // Journal before PATCH so restart/readback failure cannot strand B bindings.
+  if(s.mode==='partition' && old && old!==top &&
+     obs.some(c=>c.id===top && (c.id===s.fableAccount || c.email===s.fableAccount)) && !s.reload) {
+    s.reload={from:old,to:top,retryAt:0,failures:0}; persist(s);
+  }
   s.applied='APPLYING'; persist(s);
   for(const c of [...obs].sort((a,b)=>(p.desired[b.id].priority??0)-(p.desired[a.id].priority??0))) {
-    if((c.priority??null)!==p.desired[c.id].priority || c.excluded_models?.length)
-      await hub.patch(c.id,{excluded_models:null,priority:p.desired[c.id].priority});
+    const expected = allowed(s.baseline[c.id].models, p.desired[c.id]);
+    if((c.priority??null)!==p.desired[c.id].priority || !same(catalogs[c.id],expected) ||
+       (s.mode==='drain' && c.excluded_models?.length))
+      await hub.patch(c.id,p.desired[c.id]);
   }
   obs=await hub.observations();
   if(!inventory(s,obs)) throw Error('credential inventory changed');
   for(const c of obs) {
-    if((c.priority??null)!==p.desired[c.id].priority || c.excluded_models?.length ||
-       !same(await hub.catalog(c.id),s.baseline[c.id].models)) throw Error('write unconfirmed; catalog or priority mismatch');
+    if((c.priority??null)!==p.desired[c.id].priority ||
+       !same(await hub.catalog(c.id),allowed(s.baseline[c.id].models,p.desired[c.id]))) throw Error('write unconfirmed; catalog or priority mismatch');
   }
-  if(old && old!==top) {
+  if(s.mode==='drain' && old && old!==top) {
     s.reload={from:old,to:top,retryAt:0,failures:0};
     persist(s);
   }
-  if(s.reload?.from===top) {delete s.reload;persist(s);}
+  if(s.mode==='drain' && s.reload?.from===top) {delete s.reload;persist(s);}
   await releaseBindings(s,hub,persist);
-  s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=s.reload ? "drain active; affinity refresh pending" : p.reason; persist(s);
+  s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=s.reload ? `${s.mode} active; affinity refresh pending` : p.reason; persist(s);
   } catch(error) {
     s.applied='DEGRADED';
     s.reason=error instanceof Error ? error.message : 'drain failed';

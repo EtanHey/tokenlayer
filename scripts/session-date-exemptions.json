@@ -55,7 +55,7 @@
   },
   {
     "path": "src/fable/baseline.ts",
-    "sha256": "4d690a6195ade3df70bbec53ea8b9b46dd84ddad82a2a9b0438b41414bffd017",
+    "sha256": "aa0ef16a3218277c13a6b2ae85ed587c59acb6ac50e16110a669becf5cbab80c",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },

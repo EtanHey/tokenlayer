@@ -39,13 +39,14 @@ def main():
     ap.add_argument('--case', action='append', help='Run only exact named cases; partial receipt, not a full green bar')
     ap.add_argument('--output', type=Path, required=True)
     ap.add_argument('--jar', type=Path, default=Path.home()/'.cache/tla/tla2tools.jar')
+    ap.add_argument('--java', type=Path, default=Path('/opt/homebrew/opt/openjdk/bin/java'))
     args = ap.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix='run-', dir=root))
     started = time.monotonic()
     pins = json.loads((HERE/'toolchain.json').read_text())
-    java = Path('/opt/homebrew/opt/openjdk/bin/java').resolve(strict=True)
+    java = args.java.resolve(strict=True)
     jar = args.jar.resolve(strict=True)
     version = subprocess.run([str(java), '-version'], capture_output=True, text=True, timeout=10)
     pin = next((p for p in pins['java_pins'] if sha(java)==p['sha256'] and
@@ -107,6 +108,13 @@ def main():
               ("mutant-cooling",True,"cooling","FableCoolingAdmission",True,"violation"),
               ("mutant-rate",True,"midretry","ReloadRateLimit",True,"violation"),
               ("mutant-release-flight",True,"midretry","ReleaseSafety",True,"violation")]
+    cases += [("partition-"+p,True,"partition",p,True,"pass") for p in
+              ["NoFailWhileOtherAllowed", "NonFableOnlyAtCap", "RecoveredAfterRelease"]]
+    cases += [("partition-no-spill",True,"partition","NonFableOnlyAtCap",False,"pass"),
+              ("partition-broken-release",True,"partition","RecoveredAfterRelease",True,"violation"),
+              ("partition-fable-excluded-a",True,"partition","NoFailWhileOtherAllowed",True,"violation"),
+              ("partition-fable-excluded-b",True,"partition","NoFailWhileOtherAllowed",True,"violation"),
+              ("partition-mutant-a",True,"partition","NonFableOnlyAtCap",True,"violation")]
     if args.case:
         unknown=set(args.case)-{c[0] for c in cases}
         assert not unknown, f"UNKNOWN_CASES {unknown}"
@@ -124,6 +132,8 @@ def main():
         case.mkdir()
         (case/'tmp').mkdir()
         model=(run/("HubRouting.tla" if target else "CurrentRouting.tla")).read_text()
+        if scenario=="partition":
+            model=(run/"Partition.tla").read_text().replace("MODULE Partition", "MODULE HubRouting")
         if scenario=="paired":
             model=(run/"PairedPreference.tla").read_text().replace("MODULE PairedPreference", "MODULE HubRouting")
         if scenario=="rejected":
@@ -140,11 +150,21 @@ def main():
             old,new=changes[name]
             assert model.count(old)==1, 'MUTANT_DRIFT'
             model=model.replace(old,new)
+        if name=="partition-mutant-a":
+            # Exact semantic mutations in R-228 mutant-a.diff (line numbers moved).
+            for old,new in [
+                (r'Exclusion == ~(Spill /\ s.bCap)', 'Exclusion == FALSE'),
+                (r'Pick == IF Candidates={} THEN 0 ELSE IF 1 \in Candidates /\ ~s.aCap THEN 1',
+                 r'Pick == IF Candidates={} THEN 0 ELSE IF 2 \in Candidates THEN 2')]:
+                assert model.count(old)==1, 'MUTANT_DRIFT'
+                model=model.replace(old,new)
         (case/'HubRouting.tla').write_text(model)
         cfg = case/'Case.cfg'
         cfg.write_text('SPECIFICATION Spec\nCONSTANTS Target='+str(target).upper()+
             ' Scenario='+json.dumps(scenario)+' ReleaseEnabled='+str(release).upper()+'\n'+
             ('PROPERTY ' if prop in TEMPORAL else 'INVARIANT ')+prop+'\nCHECK_DEADLOCK FALSE\n')
+        if scenario=="partition":
+            cfg.write_text('SPECIFICATION Spec\nCONSTANTS Spill='+str(release).upper()+' Broken='+str(name=='partition-broken-release').upper()+' ExcludedFable='+str(1 if name=='partition-fable-excluded-a' else 2 if name=='partition-fable-excluded-b' else 0)+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
         if scenario=="paired":
             cfg.write_text('SPECIFICATION Spec\nCONSTANT DrainEnabled='+str(release).upper()+' Mirror='+str(name=='OrderingIncomparable-baseline-loss').upper()+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
         if scenario=='rejected':

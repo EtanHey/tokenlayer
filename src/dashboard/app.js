@@ -173,6 +173,7 @@ async function refresh() {
           a?.[0]?.email;
         f.strict.checked = s.state.strictFableAccount;
         f.spillover.value = String(s.state.spillover);
+        if (f.nonFableSpill) f.nonFableSpill.checked = s.state.nonFableSpill !== false;
         f.allowNonFableOnFableAccount.checked = s.state.allowNonFableOnFableAccount;
         ready = true;
       }
@@ -335,6 +336,8 @@ for (const [id, path] of [
     if (id === "switch")
       Object.assign(body, {
         on: turningOn(),
+        mode: "partition",
+        nonFableSpill: f.nonFableSpill?.checked ?? true,
         strict: f.strict.checked,
         spillover: f.spillover.value === "auto" ? "auto" : f.spillover.value === "true",
         allowNonFableOnFableAccount: f.allowNonFableOnFableAccount.checked,
@@ -358,13 +361,22 @@ for (const [id, path] of [
       if (id === "pressed") $("#retry").hidden = false;
     }
   };
+if ($("#non-fable-spill")) $("#non-fable-spill").onchange = async function () {
+  try {
+    await api("non-fable-spill", {nonFableSpill: this.checked});
+    await refresh();
+  } catch (e) {
+    this.checked = latestState?.state.nonFableSpill !== false;
+    $("#notice").textContent = e.message;
+  }
+};
 function turningOn() {
-  return latestState?.state.requested?.mode !== "manual";
+  return !["manual", "partition"].includes(latestState?.state.requested?.mode);
 }
 function updateToggle() {
   const applied = latestState?.applied ?? "UNKNOWN";
-  const on = latestState?.requested?.mode === "manual";
-  $("#applied").textContent = "Fable split: " + applied;
+  const on = ["manual", "partition"].includes(latestState?.requested?.mode);
+  $("#applied").textContent = "Fable split (" + (latestState?.state.mode ?? "unknown") + "): " + applied;
   $("#applied-reason").textContent = applied === "ON_WAIT_AT_CAP"
     ? "Fable paused at its cap on " + latestState.state.fableAccount +
       ": press a reset in Claude when you want more"

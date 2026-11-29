@@ -42,6 +42,8 @@ Times are Israel time, zone shown (IST/IDT).</small>
 <label>
 Cap policy <select name="spillover"><option value="auto">Automatic: wait while resets remain</option>
 <option value="false">Always wait</option><option value="true">Always spill</option></select></label>
+<label><input type="checkbox" id="non-fable-spill" name="nonFableSpill" checked>
+Non-Fable spills to the Fable account when the other account is capped</label>
 <label><input type="checkbox" name="allowNonFableOnFableAccount">
 Allow non-Fable on the Fable account (override its reserve)</label>
 </details>
