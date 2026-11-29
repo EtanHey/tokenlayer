@@ -22,10 +22,12 @@
     <key>TOKENLAYER_ENV</key>
     <string>__HOME__/.config/tokenlayer/hub.env</string>
   </dict>
+  <key>Disabled</key>
+  <true/>
   <key>RunAtLoad</key>
-  <true/>
+  <false/>
   <key>KeepAlive</key>
-  <true/>
+  <false/>
   <key>ThrottleInterval</key>
   <integer>30</integer>
   <key>ProcessType</key>

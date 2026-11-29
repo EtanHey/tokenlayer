@@ -10,7 +10,11 @@ import { loadEnvFiles } from "../lib/env";
 import { defaults, plan, intent } from "./core";
 import { restoreOff, offReadback } from "./off";
 import { migrate, adopt } from "./baseline";
-import { weeklyHistory } from "./history";
+import { policyFingerprint, policyThenReconcile, waitForPolicyChange } from "./schedule";
+import { hubTarget } from "../hubupdate/target";
+import { join } from "node:path";
+import { reloadWithHubupdateLock } from "./reload";
+import { weeklyHistory, routingActivity } from "./history";
 import { Hub, statePath, save, locked, execute, observe } from "./io";
 const args = process.argv.slice(2),
   command = args.shift();
@@ -60,6 +64,10 @@ while (args.length) {
       : (args.shift() ?? ""),
   );
 }
+if(command==='set') {
+  writeErr('fable set is retired; use tokenlayer fable drain --account <email>');
+  process.exit(1);
+}
 const env = loadEnvFiles(
   (
     process.env.TOKENLAYER_ENV_FILES ??
@@ -70,6 +78,8 @@ const hub = new Hub(
   env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317",
   env.CLIPROXY_MGMT_KEY ?? "",
   weeklyHistory(ClickHouse.fromEnv(env)),
+  routingActivity(ClickHouse.fromEnv(env)),
+  async () => reloadWithHubupdateLock(env.TOKENLAYER_HUB_CONFIG ?? "/opt/homebrew/etc/cliproxyapi.conf", env.TOKENLAYER_HUBUPDATE_LOCK ?? join(hubTarget().stateDir,"run.lock")),
 );
 function applyPreferences(s: ResetState) {
   for (const [key, flag] of [
@@ -90,13 +100,14 @@ async function tick() {
     let s: ResetState = existsSync(statePath())
       ? JSON.parse(readFileSync(statePath(), "utf8"))
       : defaults();
+    await policyThenReconcile(async () => {
     if (
       flags.has("--allow-non-fable-on-fable-account") &&
       flags.has("--protect-fable-reserve")
     )
       throw Error("conflicting reserve options");
     if (command === "run" && s.requested?.mode === "off") s.mode = "off";
-    if (command === "run" || command === "reconcile") {
+    if (command === "reconcile") {
       await reconcile(s, hub, () => save(s));
       if (command === "reconcile") {
         writeOut(JSON.stringify({ recovery: Object.values(s.recovery ?? {}).map(r => ({ result: r.result, checkedAt: r.checkedAt, attempt: r.attempted?.outcome })) }));
@@ -137,7 +148,7 @@ async function tick() {
         throw error;
       }
       await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
-      writeOut(
+      if(command !== "run") writeOut(
         JSON.stringify({
           requested: s.requested,
           applied: s.applied,
@@ -221,7 +232,7 @@ async function tick() {
       );
       return;
     }
-    if (!["off", "set", "plan", "run"].includes(command ?? ""))
+    if (!["off", "set", "drain", "plan", "run"].includes(command ?? ""))
       throw Error("fable status|off|set --account <email>|plan|run|reconcile");
     const before = JSON.stringify(s);
     if (
@@ -230,10 +241,11 @@ async function tick() {
     )
       throw Error("thresholds are plan-only");
     if (command === "plan" && flags.has("--account")) s.mode = "manual";
-    if (command === "set" && !flags.get("--account") && !s.fableAccount)
+    if ((command === "set" || command === "drain") && !flags.get("--account") && !s.fableAccount)
       throw Error("--account required");
     if (command === "off") s.mode = "off";
     if (command === "set") s.mode = "manual";
+    if (command === "drain") s.mode = "drain";
     if (flags.has("--account")) s.fableAccount = flags.get("--account")!;
     for (const [key, flag] of [
       ["weeklyExhaustedAt", "--weekly-exhausted-at"],
@@ -249,7 +261,7 @@ async function tick() {
     applyPreferences(s);
     s.requested = intent(s);
     s = await migrate(s, hub);
-    const obs = await observe(s, hub);
+    const obs = s.mode === "drain" ? await hub.observations() : await observe(s, hub);
     if (
       command === "set" &&
       !obs.some((c) => c.email === s.fableAccount || c.id === s.fableAccount)
@@ -273,13 +285,15 @@ async function tick() {
         : (s.pending?.op ?? crypto.randomUUID()),
     );
     await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
-    writeOut(
+    if(command !== "run") writeOut(
       JSON.stringify({
         requested: s.requested,
         applied: s.applied,
         reason: s.reason,
       }),
     );
+    }, async () => { if(command === "run") await reconcile(s, hub, () => save(s)); });
+    if(command === "run") writeOut(JSON.stringify({requested:s.requested,applied:s.applied,reason:s.reason}));
   });
 }
 const safeReasons = [
@@ -310,12 +324,22 @@ function report(error: unknown) {
         : "invalid state or operation; inspect controller state"),
   );
 }
+let routingKey: string | undefined;
+async function routingFingerprint() {
+ const obs=await hub.observations();
+ const activity=await hub.activity?.(obs).catch(()=>undefined);
+ return policyFingerprint(obs,activity?.rejected);
+}
 do {
   try {
+    if(command === "run" && routingKey===undefined) routingKey=await routingFingerprint();
     await tick();
   } catch (error) {
     report(error);
     if (command !== "run") process.exitCode = 1;
   }
-  if (command === "run") await Bun.sleep(30000);
-} while (command === "run");
+  if(command === "run") {
+    try {routingKey=await waitForPolicyChange(routingKey ?? "",routingFingerprint,ms=>Bun.sleep(ms));}
+    catch {await Bun.sleep(1000);}
+  }
+} while(command === "run");

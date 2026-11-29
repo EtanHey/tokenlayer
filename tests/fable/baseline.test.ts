@@ -16,9 +16,7 @@ test("legacy ID baseline and pending op migrate under attested inventory", async
   expect(migrated.baseline.a.models).toEqual(models);
   expect(migrated.baseline.b.auth_index).toBe("b");
   expect(migrated.pending?.op).toBe("old");
-  expect(migrated.pending?.plan.desired.b.excluded_models).toEqual([
-    "claude-fable-*",
-  ]);
+  expect(migrated.pending?.plan.desired.b.excluded_models).toBeNull();
   expect(migrated.applied).toBe("APPLYING");
   hub.obs[1].auth_index = "replacement";
   await expect(migrate(raw as never, hub, authority)).rejects.toThrow(

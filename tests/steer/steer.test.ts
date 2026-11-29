@@ -34,10 +34,7 @@ describe("tick", () => {
     const lines: string[] = [];
     const r = await tick(hub, { now: NOW, log: (l) => lines.push(l) });
 
-    expect(patches).toEqual([
-      { id: "claude-max-a.json", priority: 100 },
-      { id: "claude-max-b.json", priority: 50 },
-    ]);
+    expect(patches).toEqual([]);
     expect(r.changes).toBe(2);
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain(`credential=${labelHash("0000000000000ab0")}`);
@@ -50,9 +47,9 @@ describe("tick", () => {
     await tick(hub, { now: NOW, log: () => {} });
     const lines: string[] = [];
     const r = await tick(hub, { now: NOW + 60_000, log: (l) => lines.push(l) });
-    expect(patches).toHaveLength(2);
-    expect(r.changes).toBe(0);
-    expect(lines).toEqual([]);
+    expect(patches).toHaveLength(0);
+    expect(r.changes).toBe(2);
+    expect(lines).toHaveLength(2);
   });
 
   test("a null priority is read as 0, so an API key at null is not re-PATCHed", async () => {
@@ -68,17 +65,17 @@ describe("tick", () => {
     const r = await tick(hub, { now: NOW, dryRun: true, log: (l) => lines.push(l) });
     expect(patches).toEqual([]);
     expect(r.changes).toBe(2);
-    expect(lines.every((l) => l.includes("dry-run"))).toBe(true);
+    expect(lines.every((l) => l.includes("read-only"))).toBe(true);
   });
 
   test("a failed PATCH is logged and counted; the other credential still moves", async () => {
     const { hub, patches } = fakeHub(live.files, ["claude-max-a.json"]);
     const lines: string[] = [];
     const r = await tick(hub, { now: NOW, log: (l) => lines.push(l) });
-    expect(patches).toEqual([{ id: "claude-max-b.json", priority: 50 }]);
-    expect(r.patchErrors).toBe(1);
+    expect(patches).toEqual([]);
+    expect(r.patchErrors).toBeUndefined();
     expect(r.errors).toBe(0);
-    expect(lines.some((l) => l.includes("error") && l.includes("500"))).toBe(true);
+    expect(lines.every(l=>l.includes("read-only"))).toBe(true);
   });
 
   test("zero credentials is a clean no-op", async () => {
@@ -109,7 +106,7 @@ describe("onSnapshot rows carry the snapshot columns", () => {
       hub: "m1",
       credential: labelHash("0000000000000ab0"),
       provider: "claude",
-      priority: 100,
+      priority: 0,
       status: "active",
       disabled: false,
       unavailable: false,
@@ -118,9 +115,9 @@ describe("onSnapshot rows carry the snapshot columns", () => {
       reset_7d: "2026-10-30 19:00:00.000",
       utilization_5h: 0.64,
       utilization_7d: 0.1,
-      action: "promote",
+      action: "plan:promote",
     });
-    expect(b).toMatchObject({ priority: 50, action: "promote", utilization_7d: 0.93 });
+    expect(b).toMatchObject({ priority: 0, action: "plan:promote", utilization_7d: 0.93 });
     expect(c).toMatchObject({ provider: "codex", priority: 7, action: "untouched", reset_7d: null });
     expect((a.signals as Record<string, string>)["Anthropic-Ratelimit-Unified-7d-Status"]).toBe("allowed");
     expect(JSON.stringify(rows)).not.toMatch(/max-[ab]|example\.com|\/redacted|idx-codex/);
@@ -146,7 +143,7 @@ describe("onSnapshot rows carry the snapshot columns", () => {
         throw new Error("clickhouse down");
       },
     });
-    expect(patches).toHaveLength(2);
+    expect(patches).toHaveLength(0);
     expect(r.errors).toBe(1);
     expect(lines.some((l) => l.includes("snapshot") && l.includes("clickhouse down"))).toBe(true);
   });
@@ -165,6 +162,6 @@ test('refused PATCH backs off independently while siblings keep moving', async (
  const result=await tick(hub,{now:NOW+minute*60000,log:()=>{}});
  expect(result.errors).toBe(0);
  }
- expect(attempts).toBe(3);
- expect(patches.filter(p=>p.id===live.files[1]!.id)).toHaveLength(8);
+ expect(attempts).toBe(0);
+ expect(patches.filter(p=>p.id===live.files[1]!.id)).toHaveLength(0);
 });

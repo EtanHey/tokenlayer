@@ -12,6 +12,7 @@ import {
   type Plan,
   type Fields,
 } from "./core";
+import { executeDrain } from "./drain";
 import { expansionOrder } from "./transitions";
 import { restoreOff } from "./off";
 import { save, event } from "./storage";
@@ -21,6 +22,8 @@ export class Hub {
     readonly url: string,
     private key: string,
     private history?: (c: Observation) => Promise<LastWeekly | undefined>,
+    readonly activity?: (obs: Observation[]) => Promise<{ bound: string[]; rejected: Record<string, number> }>,
+    readonly reloadBindings?: () => Promise<void>,
   ) {}
   async lastWeekly(c: Observation) {
     return this.history?.(c);
@@ -87,6 +90,8 @@ export class Hub {
   }
 }
 export interface ExecutorHub {
+  activity?: (obs: Observation[]) => Promise<{ bound: string[]; rejected: Record<string, number> }>;
+  reloadBindings?(): Promise<void>;
   observations(): Promise<Observation[]>;
   catalog(id: string): Promise<string[]>;
   registry(): Promise<string[]>;
@@ -132,6 +137,7 @@ export async function execute(
   emit = event,
   proof?: { target: string; fields: Fields },
 ) {
+  if (!proof && s.mode === "drain") return executeDrain(s, hub, persist);
   if (!proof && s.mode === "off") return restoreOff(s, hub, op, persist, emit);
   s.requested = intent(s);
   const ids = Object.keys(s.baseline);
