@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "9f6a55d962fb1a0993f84e589fa6ae202dd3af64f70434dacad8ecb6830bf2f1",
+    "sha256": "855b9e37249d91525af7f31674e075b5b407125c4dd7fcce4af8d0ec91fac46d",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -52,12 +52,6 @@
     "sha256": "a0b09e3f6fe53a951c13fa8dfa62128cd72956a270e4ab4ad16d15427db52796",
     "classification": "TTL-exempt fixture",
     "reason": "Pure parser, timestamp conversion or redaction input; no shipping, session table or retention filter."
-  },
-  {
-    "path": "scripts/history/README.md",
-    "sha256": "50464362d644c13d262314fd8c32d05d27f716bc49046b7b82a1a8d0a50f4b58",
-    "classification": "audited numeric/date candidate",
-    "reason": "The epoch-bytes capacity example is one GiB, not a timestamp or source event."
   },
   {
     "path": "src/fable/baseline.ts",

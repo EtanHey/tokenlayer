@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -26,15 +26,61 @@ export const digest = (text: string) => createHash('sha256').update(text).digest
 
 // Exact source pins require a new audit if a previously exempt file changes its data flow.
 // An exemption is never a directory glob or a timestamp-based grace period.
-// Conservative text signals: even mock SQL or an imported helper disqualifies a file.
-// shipOnce is the ship pipeline entry point; parser-only helpers remain exemptible.
-const ttlReach = /\b(?:session_events|session_first_ingest|ship_heartbeat|startLocalClickHouse|shipOnce)\b|\bship\/(?:ship|main)\b/;
+// Derive TTL roots and their read/copy dependents from the repository's SQL DDL.
+// This recognizes our schema's unquoted tokenlayer identifiers, not arbitrary SQL.
+export function schemaTTLNames(sqlFiles: string[]): string[] {
+  const statements = sqlFiles.flatMap(sql => sql.replace(/--[^\n]*/g, '').split(';'));
+  const names = new Set<string>();
+  const dependencies = new Map<string, Set<string>>();
+  for (const sql of statements) {
+    const object = sql.match(/\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+)?(?:TABLE|VIEW)|ALTER\s+TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?tokenlayer\.(\w+)/i)?.[1];
+    if (!object) continue;
+    if (/\bTTL\b/i.test(sql)) names.add(object);
+    const refs = dependencies.get(object) ?? new Set<string>();
+    for (const match of sql.matchAll(/\btokenlayer\.(\w+)/g)) {
+      if (match[1] !== object) refs.add(match[1]);
+    }
+    dependencies.set(object, refs);
+  }
+  let previousSize: number;
+  do {
+    previousSize = names.size;
+    for (const [object, refs] of dependencies) {
+      if ([...refs].some(ref => names.has(ref))) names.add(object);
+    }
+  } while (names.size !== previousSize);
+  return [...names].sort();
+}
+const schemaDir = resolve(import.meta.dir, '../schema');
+export const ttlSchemaNames = schemaTTLNames(readdirSync(schemaDir).filter(path => path.endsWith('.sql'))
+  .map(path => readFileSync(resolve(schemaDir, path), 'utf8')));
+// Runtime copies are outside schema/*.sql: validation copies the TTL; repartition
+// copies 004 + 011 and renames the live table. Include the rollback name too.
+const runtimeCopies = ['archaeology_sample', 'session_events_daily_next', 'session_events_monthly', 'session_events_daily_backed_out'];
+const ttlNames = new RegExp(`\\b(?:${[...ttlSchemaNames, ...runtimeCopies].join('|')})\\b`);
+// Conservative signals, even in comments/mocks. This is not an import-closure proof.
+const ttlEntryPoints = /\b(?:startLocalClickHouse|shipOnce|validatedDryRun|registerRewriteTests)\b|\b(?:ship\/(?:ship|main|heartbeat)|support\/ship-rewrites|archaeology\/validation|lib\/local-clickhouse|scripts\/history\/(?:run|stream))\b/;
+
+function ttlReach(text: string): boolean {
+  // Fold literal concatenation and literal-array join without executing source.
+  // Variable-built/computed names and arbitrary helper aliases still require review.
+  let folded = text.replace(/\[((?:\s*(['"])[\w/.-]*\2\s*,?)+)\]\s*\.\s*join\(\s*(['"])([\w/.-]*)\3\s*\)/g,
+    (_match, parts: string, _quote: string, _joinQuote: string, separator: string) =>
+      [...parts.matchAll(/(['"])([\w/.-]*)\1/g)].map(match => match[2]).join(separator));
+  let previous: string;
+  do {
+    previous = folded;
+    folded = folded.replace(/(['"])([\w/.-]*)\1\s*\+\s*(['"])([\w/.-]*)\3/g,
+      (_match, quote: string, left: string, _rightQuote: string, right: string) => `${quote}${left}${right}${quote}`);
+  } while (folded !== previous);
+  return ttlNames.test(text) || ttlEntryPoints.test(text) || ttlNames.test(folded) || ttlEntryPoints.test(folded);
+}
 const frozenBenchmark = 'ratchet/r1.ts';
 
 export function dateViolations(files: DateSource[], exemptions: DateExemption[]) {
   return files.flatMap(file => {
     const entry = exemptions.find(entry => entry.path === file.path);
-    if (entry && ttlReach.test(file.text) && !(file.path === frozenBenchmark
+    if (entry && ttlReach(file.text) && !(file.path === frozenBenchmark
       && /ALTER TABLE tokenlayer\.session_events REMOVE TTL/.test(file.text))) {
       return [`${file.path}: cannot exempt a TTL table, local ClickHouse or ship pipeline source; use relative fixtures`];
     }

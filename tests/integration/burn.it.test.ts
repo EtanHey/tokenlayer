@@ -27,6 +27,8 @@ describe.skipIf(!clickhouseBinary())("claude_burn_2h SQL → real local ClickHou
     await insert([["a", 3000, 0.4], ["a", 150, 0.55], ["a", 100, 0.55, true], ["a", 50, 0.55], ["a", 5, 0.55], ["b", 600, 0.95]]);
     const v = await verdict();
     expect(v).toMatchObject({ value: 0, fail: true });
+    // The relative reset is 01:07 UTC; pin the displayed format independently of israelClock.
+    expect(v.say).toMatch(/until the reset (Mon|Tue|Wed|Thu|Fri|Sat|Sun) (03|04):07 I[SD]T$/);
     expect(v.say).toBe(`under half the target: Claude ran 0%/h for the last 2 h and 0%/h for the last hour against a 1%/h target (alarm under 0.5%/h for 2 h or over 2%/h for 1 h); target = (45% of the week left − 8% reserve) / 37 h until the reset ${israelClock(new Date(RESET * 1000))}`);
   });
 

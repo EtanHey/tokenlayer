@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { dateViolations, digest, sourceFiles, futureExemptionViolations, type DateExemption } from '../../scripts/session-date-audit';
+import { dateViolations, digest, sourceFiles, schemaTTLNames, ttlSchemaNames, futureExemptionViolations, type DateExemption } from '../../scripts/session-date-audit';
 
 const exemptions: DateExemption[] = JSON.parse(readFileSync('scripts/session-date-exemptions.json', 'utf8'));
 
@@ -28,14 +28,49 @@ test('frozen benchmark exemption is invalid if its local TTL isolation changes',
 });
 
 
-test('TTL tables, local ClickHouse and ship execution cannot be self-exempted', () => {
-  for (const signal of ['session_events', 'session_first_ingest', 'ship_heartbeat', 'startLocalClickHouse', 'shipOnce', 'src/ship/main.ts', 'src/ship/ship.ts']) {
-    const text = `const stamp = '${['2026', '01', '01'].join('-')}'; ${signal}(stamp);`;
-    const file = { path: '.local/unsafe.test.ts', text };
-    const entry = { path: file.path, sha256: digest(text), classification: 'TTL-exempt fixture', reason: 'self-approved' };
-    expect(dateViolations([file], [entry]).join('\n')).toContain(file.path);
-  }
+test('schema TTL closure includes every current reader and follows transitive copies', () => {
+  expect(ttlSchemaNames).toEqual([
+    'mv_session_first_ingest', 'session_events', 'session_first_ingest', 'ship_heartbeat',
+    'v_provider_usage_compare', 'v_session_events_context', 'v_session_events_meta', 'v_sessions_daily',
+  ]);
+  expect(schemaTTLNames([
+    'CREATE VIEW tokenlayer.third AS SELECT * FROM tokenlayer.second;',
+    'CREATE TABLE tokenlayer.second AS tokenlayer.first;',
+    'CREATE TABLE tokenlayer.first (ts DateTime) ENGINE=MergeTree ORDER BY ts TTL ts + INTERVAL 1 DAY;',
+    'CREATE VIEW tokenlayer.unrelated AS SELECT * FROM tokenlayer.proxy_usage;',
+  ])).toEqual(['first', 'second', 'third']);
 });
+
+// Schema inventory: 005/006/007/009 views, 010a first-ingest MV/table, 011/012 TTLs.
+// Runtime copies: archaeology/validation and lib/session-repartition.
+const ttlSignals = [
+  'session_events', 'session_first_ingest', 'ship_heartbeat',
+  'v_session_events_meta', 'v_session_events_context', 'v_sessions_daily',
+  'v_provider_usage_compare', 'mv_session_first_ingest',
+  'session_events_daily_next', 'session_events_monthly', 'session_events_daily_backed_out',
+  'archaeology_sample', 'startLocalClickHouse', 'shipOnce',
+  'validatedDryRun', 'registerRewriteTests', 'tests/support/ship-rewrites',
+  'src/archaeology/validation', 'src/lib/local-clickhouse',
+  'src/ship/main.ts', 'src/ship/ship.ts', 'src/ship/heartbeat',
+  'scripts/history/run.ts', 'scripts/history/stream.ts',
+  "['session','events'].join('_')", "'session' + '_events'",
+  "L['start' + 'LocalClickHouse']()",
+];
+for (const signal of ttlSignals) {
+  test(`TTL reach refuses a pinned scratch exemption: ${signal}`, () => {
+    mkdirSync('.local', { recursive: true });
+    const dir = mkdtempSync('.local/date-reach-');
+    const path = join(dir, 'unsafe.test.ts');
+    const text = `const stamp = '${['2026', '01', '01'].join('-')}'; ${signal}(stamp);`;
+    try {
+      writeFileSync(path, text);
+      const entry = { path, sha256: digest(text), classification: 'TTL-exempt fixture', reason: 'negative control' };
+      expect(dateViolations([{ path, text: readFileSync(path, 'utf8') }], [entry]), signal).toEqual([
+        `${path}: cannot exempt a TTL table, local ClickHouse or ship pipeline source; use relative fixtures`,
+      ]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+}
 
 
 test('every exempt test passes with a proven system clock five years ahead', () => {

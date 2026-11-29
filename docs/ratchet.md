@@ -87,12 +87,26 @@ Schema application and that warm-up are deployment gates, not proven by unit tes
 Its zero-growth budget makes any increase fail CI. Increasing that budget requires the `ratchet-change`
 label and the exact disclosure printed by the row guard above; editing the exemption list alone cannot waive it.
 
-The date audit rejects exemptions mentioning the TTL tables, `startLocalClickHouse`, or `shipOnce`,
-even in mock tests. Use `tests/support/recent-day.ts` for their fixtures. `ratchet/r1.ts` is the sole
+The date audit conservatively rejects exemptions whose text names a TTL table or a known route to one,
+even in comments or mocks. It derives TTL roots from `CREATE`/`ALTER ... TTL` in `schema/*.sql`, then
+follows references between the schema's unquoted `tokenlayer` objects to include their dependent views
+and tables. Today that includes the session metadata/context/daily/provider views and first-ingest MV.
+Runtime copies outside the schema are listed explicitly: `archaeology_sample` and the repartition
+`session_events_daily_next`, `session_events_monthly`, and `session_events_daily_backed_out` tables.
+Known entry points include `startLocalClickHouse`, `shipOnce`, `validatedDryRun`, `registerRewriteTests`,
+the local ClickHouse/validation/ship-rewrites modules, ship main/ship/heartbeat modules, and history
+run/stream CLIs. Literal string concatenations and literal-array `.join()` names are checked too.
+This is a bounded text check, not general data-flow or import-closure analysis: variable-built names,
+arbitrary helper aliases, new runtime copies and other SQL identifier syntax still need code review.
+
+Use `tests/support/recent-day.ts` for fixtures reaching those paths. `ratchet/r1.ts` is the sole
 frozen benchmark exception: it removes the local session TTL, and both its exact source hash and TTL
 isolation are tested. Every exempt `*.test.ts` also runs in its own Bun process with a preload that
-sets and proves the system clock five years ahead. Failures, skipped tests and missing clock proof
-reject the exemption. Static TTL/hash checks run before an exempt test executes, so the guard cannot
+sets and proves the Bun clock five years ahead and propagates to Bun children. It does **not** advance
+a non-Bun child process or ClickHouse's own server clock; it cannot prove server-side TTL survival.
+Failures, skipped tests and missing clock proof reject the exemption. A passing run does not prove
+that every assertion executed: early returns, todo tests or tests resetting their own clock still
+need review. Static TTL/hash checks run before an exempt test executes, so the guard cannot
 self-exempt and recursively invoke its own future proof. Numeric byte/row budgets can use unit arithmetic
 without changing their values; the scanner keeps the same calendar and epoch coverage.
 Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.
