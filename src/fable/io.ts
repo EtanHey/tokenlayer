@@ -137,7 +137,7 @@ export async function execute(
   emit = event,
   proof?: { target: string; fields: Fields },
 ) {
-  if (!proof && s.mode === "drain") return executeDrain(s, hub, persist);
+  if (!proof && (s.mode === "drain" || s.mode === "partition")) return executeDrain(s, hub, persist);
   if (!proof && s.mode === "off") return restoreOff(s, hub, op, persist, emit);
   s.requested = intent(s);
   const ids = Object.keys(s.baseline);

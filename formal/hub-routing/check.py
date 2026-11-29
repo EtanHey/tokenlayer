@@ -39,13 +39,14 @@ def main():
     ap.add_argument('--case', action='append', help='Run only exact named cases; partial receipt, not a full green bar')
     ap.add_argument('--output', type=Path, required=True)
     ap.add_argument('--jar', type=Path, default=Path.home()/'.cache/tla/tla2tools.jar')
+    ap.add_argument('--java', type=Path, default=Path('/opt/homebrew/opt/openjdk/bin/java'))
     args = ap.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix='run-', dir=root))
     started = time.monotonic()
     pins = json.loads((HERE/'toolchain.json').read_text())
-    java = Path('/opt/homebrew/opt/openjdk/bin/java').resolve(strict=True)
+    java = args.java.resolve(strict=True)
     jar = args.jar.resolve(strict=True)
     version = subprocess.run([str(java), '-version'], capture_output=True, text=True, timeout=10)
     pin = next((p for p in pins['java_pins'] if sha(java)==p['sha256'] and
@@ -107,6 +108,10 @@ def main():
               ("mutant-cooling",True,"cooling","FableCoolingAdmission",True,"violation"),
               ("mutant-rate",True,"midretry","ReloadRateLimit",True,"violation"),
               ("mutant-release-flight",True,"midretry","ReleaseSafety",True,"violation")]
+    cases += [("partition-"+p,True,"partition",p,True,"pass") for p in
+              ["NoFailWhileOtherAllowed", "NonFableOnlyAtCap", "RecoveredAfterRelease"]]
+    cases += [("partition-no-spill",True,"partition","NonFableOnlyAtCap",False,"pass"),
+              ("partition-broken-release",True,"partition","RecoveredAfterRelease",True,"violation")]
     if args.case:
         unknown=set(args.case)-{c[0] for c in cases}
         assert not unknown, f"UNKNOWN_CASES {unknown}"
@@ -124,6 +129,8 @@ def main():
         case.mkdir()
         (case/'tmp').mkdir()
         model=(run/("HubRouting.tla" if target else "CurrentRouting.tla")).read_text()
+        if scenario=="partition":
+            model=(run/"Partition.tla").read_text().replace("MODULE Partition", "MODULE HubRouting")
         if scenario=="paired":
             model=(run/"PairedPreference.tla").read_text().replace("MODULE PairedPreference", "MODULE HubRouting")
         if scenario=="rejected":
@@ -145,6 +152,8 @@ def main():
         cfg.write_text('SPECIFICATION Spec\nCONSTANTS Target='+str(target).upper()+
             ' Scenario='+json.dumps(scenario)+' ReleaseEnabled='+str(release).upper()+'\n'+
             ('PROPERTY ' if prop in TEMPORAL else 'INVARIANT ')+prop+'\nCHECK_DEADLOCK FALSE\n')
+        if scenario=="partition":
+            cfg.write_text('SPECIFICATION Spec\nCONSTANTS Spill='+str(release).upper()+' Broken='+str(name=='partition-broken-release').upper()+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
         if scenario=="paired":
             cfg.write_text('SPECIFICATION Spec\nCONSTANT DrainEnabled='+str(release).upper()+' Mirror='+str(name=='OrderingIncomparable-baseline-loss').upper()+'\nINVARIANT '+prop+'\nCHECK_DEADLOCK FALSE\n')
         if scenario=='rejected':

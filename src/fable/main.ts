@@ -26,6 +26,8 @@ while (args.length) {
   const k = args.shift()!;
   if (
     ![
+      "--non-fable-spill",
+      "--no-non-fable-spill",
       "--json",
       "--credential",
       "--allow-non-fable-on-fable-account",
@@ -50,6 +52,7 @@ while (args.length) {
     k,
     k.startsWith("--no-") ||
       [
+        "--non-fable-spill",
         "--json",
         "--allow-non-fable-on-fable-account",
         "--protect-fable-reserve",
@@ -85,6 +88,7 @@ function applyPreferences(s: ResetState) {
   for (const [key, flag] of [
     ["strictFableAccount", "strict"],
     ["spillover", "spillover"],
+    ["nonFableSpill", "non-fable-spill"],
   ] as const) {
     if (flags.has("--" + flag)) s[key] = true;
     if (flags.has("--no-" + flag)) s[key] = false;
@@ -232,7 +236,7 @@ async function tick() {
       );
       return;
     }
-    if (!["off", "set", "drain", "plan", "run"].includes(command ?? ""))
+    if (!["off", "set", "drain", "partition", "plan", "run"].includes(command ?? ""))
       throw Error("fable status|off|set --account <email>|plan|run|reconcile");
     const before = JSON.stringify(s);
     if (
@@ -241,11 +245,12 @@ async function tick() {
     )
       throw Error("thresholds are plan-only");
     if (command === "plan" && flags.has("--account")) s.mode = "manual";
-    if ((command === "set" || command === "drain") && !flags.get("--account") && !s.fableAccount)
+    if ((command === "set" || command === "drain" || command === "partition") && !flags.get("--account") && !s.fableAccount)
       throw Error("--account required");
     if (command === "off") s.mode = "off";
     if (command === "set") s.mode = "manual";
     if (command === "drain") s.mode = "drain";
+    if (command === "partition") s.mode = "partition";
     if (flags.has("--account")) s.fableAccount = flags.get("--account")!;
     for (const [key, flag] of [
       ["weeklyExhaustedAt", "--weekly-exhausted-at"],
@@ -261,7 +266,7 @@ async function tick() {
     applyPreferences(s);
     s.requested = intent(s);
     s = await migrate(s, hub);
-    const obs = s.mode === "drain" ? await hub.observations() : await observe(s, hub);
+    const obs = (s.mode === "drain" || s.mode === "partition") ? await hub.observations() : await observe(s, hub);
     if (
       command === "set" &&
       !obs.some((c) => c.email === s.fableAccount || c.id === s.fableAccount)

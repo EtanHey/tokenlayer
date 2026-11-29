@@ -208,7 +208,7 @@ export function createHandler(o: {
       }
       if (
         r.method === "POST" &&
-        ["/api/switch", "/api/resets", "/api/reset-pressed"].includes(u.pathname)
+        ["/api/non-fable-spill", "/api/switch", "/api/resets", "/api/reset-pressed"].includes(u.pathname)
       ) {
         if (!r.headers.get("Content-Type")?.startsWith("application/json"))
           return json({ error: "JSON required" }, 415);
@@ -237,11 +237,21 @@ export function createHandler(o: {
               mode: 0o600,
             });
           }
-          if (u.pathname === "/api/switch") {
+          if (u.pathname === "/api/non-fable-spill") {
+            if (typeof body.nonFableSpill !== "boolean")
+              return json({error: "Invalid non-Fable spill"}, 400);
+            s = await migrate(s, o.hub);
+            s.nonFableSpill = body.nonFableSpill;
+            s.requested = intent(s);
+            save(s, path);
+            await execute(s, plan(s, await o.hub.observations()), o.hub, op, (s) => save(s, path), emit);
+          } else if (u.pathname === "/api/switch") {
             if (typeof body.on !== "boolean" || typeof body.account !== "string" ||
-                [body.strict, body.allowNonFableOnFableAccount]
+                [body.strict, body.allowNonFableOnFableAccount, body.nonFableSpill]
                   .some((v) => v !== undefined && typeof v !== "boolean"))
               return json({ error: "Invalid switch" }, 400);
+            if (body.mode !== undefined && !["manual", "partition"].includes(body.mode))
+              return json({ error: "Invalid mode" }, 400);
             if (body.spillover !== undefined && body.spillover !== "auto" && typeof body.spillover !== "boolean")
               return json({ error: "Invalid spillover" }, 400);
             if (!body.on) {
@@ -259,8 +269,9 @@ export function createHandler(o: {
               const obs = await observe(s, o.hub);
               if (!obs.some((c) => c.email === body.account))
                 return json({ error: "Unknown account" }, 400);
-              s.mode = "manual";
+              s.mode = body.mode ?? "manual";
               s.fableAccount = body.account;
+              s.nonFableSpill = body.nonFableSpill ?? s.nonFableSpill;
               s.strictFableAccount = body.strict ?? false;
               s.spillover = body.spillover ?? "auto";
               s.allowNonFableOnFableAccount = body.allowNonFableOnFableAccount ?? false;

@@ -68,7 +68,7 @@ export async function migrate(
 ): Promise<State> {
   const s = { ...defaults(), ...raw } as State;
   if (raw.requested?.mode === "off" || raw.mode === "off") s.mode = "off";
-  else if (s.mode !== "drain") s.mode = "drain";
+  else if (s.mode !== "drain" && s.mode !== "partition") s.mode = "drain";
   s.requested = intent(s);
   if (raw.schemaVersion === 2 && Object.keys(s.baseline).length) return s;
   const obs = await hub.observations();

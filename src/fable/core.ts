@@ -38,7 +38,8 @@ export type Baseline = Fields & {
   models: string[];
 };
 export type Intent = {
-  mode: "off" | "manual" | "auto" | "drain";
+  mode: "off" | "manual" | "auto" | "drain" | "partition";
+  nonFableSpill: boolean;
   fableAccount: string;
   strictFableAccount: boolean;
   spillover: boolean | "auto";
@@ -83,6 +84,7 @@ export type State = Intent & {
 export function intent(s: Intent): Intent {
   const {
     mode,
+    nonFableSpill,
     fableAccount,
     strictFableAccount,
     spillover,
@@ -93,6 +95,7 @@ export function intent(s: Intent): Intent {
   } = s;
   return {
     mode,
+    nonFableSpill,
     fableAccount,
     strictFableAccount,
     spillover,
@@ -105,6 +108,7 @@ export function intent(s: Intent): Intent {
 export const defaults = (): State => {
   const requested: Intent = {
     mode: "drain",
+    nonFableSpill: true,
     fableAccount: "",
     strictFableAccount: false,
     spillover: "auto",
@@ -302,6 +306,26 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
     const ordered = drainOrder(s, obs, now);
     for (const c of ordered) desired[c.id] = { excluded_models: null, priority: c === ordered[0] ? 100 : 50 };
     return { ...p, applied: "ON", reason: "drain: fresh rejection last, projected weekly reset, Fable tie-break" };
+  }
+  if (s.mode === "partition") {
+    // As in drain, unknown/stale quota is neutral, never evidence of exhaustion.
+    // Baseline catalogs describe potential routes; current exclusions must not feed back.
+    const capped = (c: Observation, model: string) => {
+      const week = weeklyWindow(s, c, now);
+      const fable = isFable(model) ? fableWindow(c, now) : null;
+      return c.disabled || c.unavailable || c.status !== "active" ||
+        Date.parse(c.next_retry_after ?? "") > now || cooldown(c, model, now) ||
+        !!week && (week.rejected || week.u >= s.thresholds.weeklyExhaustedAt) ||
+        !!fable && (fable.rejected || fable.u >= s.thresholds.fableCapAt);
+    };
+    const nonFable = s.baseline[a.id].models.filter(m => !isFable(m));
+    const exclusions = nonFable.filter(m => !(s.nonFableSpill && capped(b, m)));
+    // Optional F2: when A is known capped, B is first for Fable without exclusions.
+    const fables = s.baseline[a.id].models.filter(isFable);
+    const aCapped = fables.length > 0 && fables.every(m => capped(a, m));
+    desired[a.id] = {priority: aCapped ? 50 : 100, excluded_models: exclusions.length ? exclusions : null};
+    desired[b.id] = {priority: aCapped ? 100 : 50, excluded_models: null};
+    return {...p, applied: "ON", reason: "partition: Fable prefers A; non-Fable prefers B; unknown quota neutral"};
   }
   const week = weeklyWindow(s, a, now),
     fable = fableWindow(a, now);

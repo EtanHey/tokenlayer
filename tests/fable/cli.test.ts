@@ -95,6 +95,12 @@ test("real CLI refuses set; drain/off/adopt/status use API-only readbacks", asyn
       expect((await invoke("resets", "set", ...args)).code).toBe(1);
       expect(readFileSync(path, "utf8")).toBe(before);
     }
+    await run("partition", "--account", "a", "--no-non-fable-spill");
+    expect(stored().mode).toBe("partition");expect(stored().nonFableSpill).toBe(false);
+    await run("partition", "--non-fable-spill");
+    expect(stored().requested.nonFableSpill).toBe(true);
+    expect((await run("status", "--json")).requested.mode).toBe("partition");
+    await run("off");
     const n = hub.calls.length;
     const status = await run("status", "--json");
     expect(status.requested.mode).toBe("off");
