@@ -1,3 +1,7 @@
+import { readVendorSnapshot } from "./vendors";
+import { LIMITS, PACE_WINDOW, agents, agentsNowSQL, agentsHourlySQL, heartbeatSQL, clockSQL,
+  paceSQL, historySQL, history as quotaHistory, spendSQL, spend, meter, pace, outlook, resetGain,
+  samplesFrom, labeller } from "./overview";
 import { arrangement, cappedUntil, outsideDelta, sessionsSQL, weeklyCapped } from "./advice";
 import { israelClock } from "./israel-time";
 import { spillEnabled } from "../fable/core";
@@ -70,6 +74,7 @@ export function createHandler(o: {
   page?: (token: string) => string;
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
+  vendors?: typeof readVendorSnapshot;
 }) {
   const m4 = o.m4 ?? m4Usage();
   const path = o.path ?? statePath();
@@ -198,6 +203,17 @@ export function createHandler(o: {
               obs.find(c => labelHash(c.auth_index) === hash)?.email ?? "Unmapped credential")
           })) });
         }
+        if (u.pathname === "/api/overview") {
+          const window = u.searchParams.get("window") ?? "3h";
+          if (!["1h", "3h", "6h"].includes(window)) return json({ error: "Invalid window" }, 400);
+          return json(await overview(Number(window[0])));
+        }
+        if (u.pathname === "/api/agents") {
+          const data = await macs(false);
+          return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
+            running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
+        }
+        if (u.pathname === "/api/vendors") return json(await (o.vendors ?? readVendorSnapshot)());
         if (u.pathname === "/api/burn") return json(await burn());
         if (u.pathname === "/api/tools") return json(await tools());
         if (u.pathname === "/api/recommendation") {
@@ -401,6 +417,59 @@ export function createHandler(o: {
       m4: { state: snap.state, generated_at: snap.usage?.generated_at ?? null,
         fetched_at: snap.fetched_at === null ? null : new Date(snap.fetched_at).toISOString() },
     };
+  }
+  async function macs(withHours: boolean) {
+    const [current, beats, clock, hourly] = await Promise.all([
+      o.ch.queryJSON<any>(agentsNowSQL), o.ch.queryJSON<any>(heartbeatSQL),
+      o.ch.queryJSON<any>(clockSQL), withHours ? o.ch.queryJSON<any>(agentsHourlySQL) : Promise.resolve([]),
+    ]);
+    const now = Number(clock[0]?.now ?? Date.now());
+    return { as_of: new Date(now).toISOString(), limits: LIMITS,
+      macs: agents({ now, current, beats, hourly }) };
+  }
+  async function overview(windowHours: number) {
+    // Unlike the legacy /api/accounts path, this read never persists outside-use samples.
+    // A source failure is explicit in its section, never a fabricated successful empty aggregate.
+    // Do not return dependency exception text: it can contain private paths, addresses or query details.
+    const state = load();
+    const accountData = async () => {
+      const obs = await o.hub.observations();
+      const label = labeller(obs.map(c => c.email));
+      return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: await o.hub.catalog(c.id) })));
+    };
+    const [accountReads, rows, recorded, agentData, spent] = await Promise.all([
+      accountData().catch(() => null), o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null),
+      o.ch.queryJSON<any>(historySQL).catch(() => null), macs(true).catch(() => null),
+      o.ch.queryJSON<any>(spendSQL).catch(() => null),
+    ]);
+    const now = agentData ? Date.parse(agentData.as_of) : Date.now();
+    const current = accountReads?.map(({c, label, models}) => {
+      const weekly = meter(quota(c.quota, "7d"), now);
+      const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now);
+      return { label, credential: labelHash(c.auth_index), status: c.status,
+        role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
+          : "all models (by priority)",
+        models, priority: c.priority ?? null, weekly, fable,
+        read_at: weekly.observed_at, stale: weekly.state !== "fresh" };
+    }) ?? null;
+    const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
+    return { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW
+        : `straight line through the last ${windowHours * 60} min of hub readings`, limits: LIMITS,
+      routing: { mode: state.mode, spill: state.nonFableSpill, applied: state.applied },
+      accounts: current ?? { error: "Account source unavailable" },
+      burn: current === null || rows === null ? { error: "Burn source unavailable" } : current.map(c => ({ label: c.label, credential: c.credential,
+        ...Object.fromEntries((["weekly", "fable"] as const).map(window => {
+          const m = c[window];
+          const p = pace(samplesFrom(rows, c.credential, window), m, now, windowHours);
+          const view = outlook(m, p, now);
+          return [window, { ...p, outlook: view,
+            run_out: view.kind === "lasts" ? "not before reset" : p.empty_at,
+            next_reset: resetGain(m, p, now) }];
+        })) })),
+      history: recorded === null ? { error: "History source unavailable" }
+        : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unmapped credential" })),
+      agents: agentData ?? { error: "Agent source unavailable" },
+      spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) };
   }
   async function burn() {
     const rawRows = await o.ch.queryJSON<{
