@@ -7,12 +7,14 @@
   const OLD = { "#controls": "/routing", "#agents": "/agents", "#spend": "/spend" };
   /** Where an old anchor link now lives, or null. */
   const moved = (path, hash) => (path === "/" && Object.hasOwn(OLD, hash) ? OLD[hash] : null);
-  root.TLShell = { moved };
+  /** The old "#limits" anchor is cleaned from the address only on "/", where Usage limits lives. */
+  const cleansLimits = (path, hash) => path === "/" && hash === "#limits";
+  root.TLShell = { moved, cleansLimits };
   if (typeof document === "undefined" || !document.documentElement) return;
 
   const to = moved(location.pathname, location.hash);
   if (to) { location.replace(to); return; }
-  if (location.hash === "#limits") history.replaceState(null, "", "/");
+  if (cleansLimits(location.pathname, location.hash)) history.replaceState(null, "", "/");
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   // A page restored from the back/forward cache keeps its old scroll; open it at the top like any other page.
   addEventListener("pageshow", (e) => { if (e.persisted) scrollTo(0, 0); });

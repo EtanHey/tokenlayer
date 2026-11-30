@@ -79,6 +79,10 @@ test("old one-page anchors move to their pages; any other address is left alone"
   expect(moved("/", "#agents")).toBe("/agents");
   expect(moved("/", "#spend")).toBe("/spend");
   expect(moved("/", "#limits")).toBeNull();
+  // R-246-codex #1: the #limits cleanup is for "/" only; another page keeps its URL.
+  const { cleansLimits } = context.TLShell;
+  expect(cleansLimits("/", "#limits")).toBe(true);
+  for (const path of ["/agents", "/spend", "/routing", "/nowhere"]) expect(cleansLimits(path, "#limits")).toBe(false);
   expect(moved("/", "")).toBeNull();
   expect(moved("/", "#toString")).toBeNull();
   expect(moved("/agents", "#controls")).toBeNull();
