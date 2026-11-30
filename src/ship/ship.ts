@@ -182,7 +182,10 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         }
         if (opts.files && !opts.files.includes(physical)) continue;
         const path = logicalSessionPath(physical);
-        if (opts.fileFailureBackoff && state.failures?.[path] && now() < state.failures[path].nextRetryAt) {
+        const retryAt = state.failures?.[path]?.nextRetryAt;
+        const admissionNow = now();
+        // A future clock jump or foreign writer must not defer a file beyond the cap.
+        if (opts.fileFailureBackoff && retryAt !== undefined && admissionNow < retryAt && retryAt <= admissionNow + 30 * 60_000) {
           result.deferred = (result.deferred ?? 0) + 1;
           continue;
         }
@@ -214,6 +217,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           continue;
         }
         // Restore only unacknowledged mutations if processing this file fails.
+        let inserting = false;
         let goodCheckpoint = state.files[path] ? structuredClone(state.files[path]) : undefined;
         try {
           let st: Stats;
@@ -404,7 +408,18 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               generations.files[path] = { ...cp, offset: nextOffset, fingerprint, parser };
             }
             writeState(generationPath, generations);
-            if (rows.length) await opts.clickhouse.insert("session_events", rows, token);
+            if (rows.length) {
+              inserting = true;
+              await opts.clickhouse.insert("session_events", rows, token);
+              inserting = false;
+              // A real INSERT acknowledgement proves the store recovered. Release only
+              // insert-stage failures; bad source files keep their own retry deadlines.
+              if (opts.fileFailureBackoff) {
+                for (const [failedPath, failure] of Object.entries(state.failures ?? {})) {
+                  if (failure.source === "store") { delete state.failures![failedPath]; dirty = true; }
+                }
+              }
+            }
 
             const shippedBytes = nextOffset - cp.offset;
             cp.parser = parser;
@@ -447,7 +462,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const count = (state.failures?.[path]?.failures ?? 0) + 1;
           const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
           (state.failures ??= {})[path] = {
-            failures: count, nextRetryAt,
+            failures: count, nextRetryAt, source: inserting ? "store" : "file",
             lastErrorClass: err instanceof Error ? sanitizeOutput(err.name) : "NonError",
           };
           dirty = true;

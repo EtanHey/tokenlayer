@@ -28,7 +28,7 @@ export type FileCheckpoint = {
 };
 
 /** Retry admission is independent of the last acknowledged checkpoint and generation. */
-export type FileFailure = { failures: number; nextRetryAt: number; lastErrorClass: string };
+export type FileFailure = { failures: number; nextRetryAt: number; lastErrorClass: string; source?: "store" | "file" };
 
 export type ShipState = {
   version: 3;
@@ -47,6 +47,22 @@ export function loadState(path: string): ShipState {
     return upgraded;
   }
   if (parsed.version !== 3 || typeof parsed.files !== "object") throw new Error(`unrecognised ship state in ${path}`);
+  // Retry metadata is optional and must never wedge otherwise usable checkpoints.
+  if (parsed.failures !== undefined) {
+    if (!parsed.failures || typeof parsed.failures !== "object" || Array.isArray(parsed.failures)) {
+      delete parsed.failures;
+    } else {
+      for (const [path, record] of Object.entries(parsed.failures)) {
+        if (!record || !Number.isSafeInteger(record.failures) || record.failures < 1 ||
+            !Number.isFinite(record.nextRetryAt) || typeof record.lastErrorClass !== "string") {
+          delete parsed.failures[path];
+        } else if (record.source !== "store" && record.source !== "file") {
+          // Older records have no stage. Keep their backoff conservatively.
+          delete record.source;
+        }
+      }
+    }
+  }
   return parsed;
 }
 

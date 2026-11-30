@@ -70,6 +70,7 @@ const codexFile = () => join(root, "codex", "2026", "10", "28", "rollout-a.jsonl
 
 // Prove admission defers the retry, then exercise the original recovery contract.
 async function afterFileBackoff(options: ShipOptions, path: string) {
+  if (!options.fileFailureBackoff) return;
   const nextRetryAt = loadState(options.statePath).failures![path].nextRetryAt;
   options.now = () => nextRetryAt - 1;
   const insert = spyOn(options.clickhouse, "insert");
@@ -209,8 +210,8 @@ describe("shipOnce", () => {
     expect(db.rows[0].harness).toBe("codex");
   });
 
-  test("an insert failure does not advance the checkpoint; the retry reuses the dedup token", async () => {
-    opts.fileFailureBackoff = true;
+  test.each([false, true])("an insert failure does not advance the checkpoint; the retry reuses the dedup token; backoff=%s", async (fileFailureBackoff) => {
+    opts.fileFailureBackoff = fileFailureBackoff;
     writeFileSync(claudeFile(), `${claudeLine(1)}\n`);
     db.setFail(true);
     await expect(shipOnce(opts)).rejects.toThrow();
@@ -225,8 +226,8 @@ describe("shipOnce", () => {
     expect(db.tokens[1]).toBe(token);
   });
 
-  test("an insert failure on an append resumes from the acknowledged checkpoint, not from offset 0", async () => {
-    opts.fileFailureBackoff = true;
+  test.each([false, true])("an insert failure on an append resumes from the acknowledged checkpoint, not from offset 0; backoff=%s", async (fileFailureBackoff) => {
+    opts.fileFailureBackoff = fileFailureBackoff;
     // R8: the write-ahead journal runs ahead of the checkpoint on every failed insert. Replaying the whole
     // file from 0 re-inserted ~2.5M rows (22% of session_events) after M4 DNS blips.
     const head = `${claudeLine(1)}\n${claudeLine(2)}\n`;
@@ -247,8 +248,8 @@ describe("shipOnce", () => {
     expect(db.rows.slice(before).map(r => JSON.parse(String(r.raw)).message.content)).toEqual(["m3", "m4"]);
   });
 
-  test("a journal ahead of an acknowledged checkpoint whose prefix no longer verifies still replays from 0", async () => {
-    opts.fileFailureBackoff = true;
+  test.each([false, true])("a journal ahead of an acknowledged checkpoint whose prefix no longer verifies still replays from 0; backoff=%s", async (fileFailureBackoff) => {
+    opts.fileFailureBackoff = fileFailureBackoff;
     writeFileSync(claudeFile(), `${claudeLine(1)}\n${claudeLine(2)}\n`);
     await shipOnce(opts);
     appendFileSync(claudeFile(), `${claudeLine(3)}\n`);
@@ -428,14 +429,14 @@ test("legacy state upgrades once in place", async () => {
   expect(JSON.parse(await Bun.file(opts.statePath).text()).version).toBe(3);
 });
 
-test.each([1, 2])("v%i upgrade retains old tracked files across startup, failure and the daemon cutoff", async (version) => {
+test.each([[1, false], [1, true], [2, false], [2, true]] as const)("v%i upgrade retains old tracked files across startup, failure and the daemon cutoff; backoff=%s", async (version, fileFailureBackoff) => {
   writeFileSync(claudeFile(), `${claudeLine(1)}\n${claudeLine(2)}\n`);
   const old = new Date(`${recentDay(40)}T00:00:00Z`);
   utimesSync(claudeFile(), old, old);
   mkdirSync(join(root, "state"));
   writeFileSync(opts.statePath, JSON.stringify({ version, files: { [claudeFile()]: { offset: claudeLine(1).length + 1 } } }));
   loadState(opts.statePath); // main.ts upgrades before its first shipOnce.
-  const daemon = { ...opts, fileFailureBackoff: true, sinceMs: Date.parse(`${recentDay(10)}T00:00:00Z`) };
+  const daemon = { ...opts, fileFailureBackoff, sinceMs: Date.parse(`${recentDay(10)}T00:00:00Z`) };
   db.setFail(true);
   await expect(shipOnce(daemon)).rejects.toThrow();
   db.setFail(false);
