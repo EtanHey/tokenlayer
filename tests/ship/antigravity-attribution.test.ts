@@ -1,7 +1,7 @@
 import { recentDay } from "../support/recent-day";
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { antigravityCwd, parseAntigravity } from "../../src/ship/antigravity";
@@ -13,7 +13,7 @@ const home = join("/", "Users", "u");
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), "agy-attribution-")); dirs.push(dir);
+  const dir = mkdtempSync(join(tmpdir(), "agy-attribution-#?-")); dirs.push(dir);
   const root = join(dir, "userdata/providers/antigravity");
   const path = join(root, "hash/antigravity-acp/brain/native/.system_generated/logs/transcript.jsonl");
   mkdirSync(dirname(path), { recursive: true });
@@ -87,4 +87,34 @@ test("existing blank checkpoint attributes only appended lines without replay", 
     ]);
     expect((await shipOnce(opts)).lines).toBe(0);
   } finally { f.db.close(); }
+});
+function closeWal(db: Database, path: string) {
+  db.run("PRAGMA wal_checkpoint(TRUNCATE)"); db.close();
+  // Bun can retain sidecars after close; remove only this checkpointed temp fixture's sidecars.
+  for (const suffix of ["-wal", "-shm"]) { rmSync(path + suffix, { force: true }); expect(existsSync(path + suffix)).toBe(false); }
+  expect([...readFileSync(path).subarray(18, 20)]).toEqual([2, 2]);
+}
+
+test("CLI workspace metadata survives a closed WAL database without sidecars", () => {
+  const f = fixture(); f.db.close();
+  const path = join(dirname(f.root), "conversation_summaries.db"), db = new Database(path);
+  db.run("PRAGMA journal_mode=WAL"); db.run("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)");
+  db.run("INSERT INTO conversation_summaries VALUES ('native', ?)", [JSON.stringify(["file:///workspace/project"])]);
+  expect(antigravityCwd(f.root, f.path, "native", "antigravity-cli")).toBe("/workspace/project");
+  closeWal(db, path);
+  expect(antigravityCwd(f.root, f.path, "native", "antigravity-cli")).toBe("/workspace/project");
+});
+test("T3 workspace metadata survives a closed WAL registry without sidecars", () => {
+  const f = fixture(); f.db.run("PRAGMA journal_mode=WAL"); f.bind();
+  closeWal(f.db, join(f.dir, "userdata/statev2.sqlite"));
+  expect(antigravityCwd(f.root, f.path, "native", "t3-antigravity")).toBe(`${home}/Gits/audio-dashboard`);
+});
+test("CLI missing, corrupt and unqueryable workspace metadata stays unknown", () => {
+  const f = fixture(); f.db.close();
+  const path = join(dirname(f.root), "conversation_summaries.db");
+  expect(antigravityCwd(f.root, f.path, "native", "antigravity-cli")).toBe("");
+  writeFileSync(path, "corrupt sqlite");
+  expect(antigravityCwd(f.root, f.path, "native", "antigravity-cli")).toBe("");
+  rmSync(path); const db = new Database(path); db.close();
+  expect(antigravityCwd(f.root, f.path, "native", "antigravity-cli")).toBe("");
 });
