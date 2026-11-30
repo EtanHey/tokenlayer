@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
-const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite });
+const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
 runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
 const TL = context.TL;
 const H = 3_600_000, D = 24 * H;
@@ -16,7 +16,7 @@ function account(label: string, credential: string, used: number, resetIn: numbe
   return { label, credential, role, priority: 50, weekly: m, fable: { ...m, pct: null, state: "none" }, read_at: iso(now), stale: false };
 }
 const burnOf = (per: number | null, nextPct: number | null) => ({ weekly: { per_hour: per, run_out: null, next_reset: { pct: nextPct, projected: per !== null },
-  outlook: { kind: "unknown" }, pace_24h: { per_hour: per === null ? null : per / 2 } } });
+  outlook: { kind: per === null ? "unknown" : "runs-out" }, pace_24h: { per_hour: per === null ? null : per / 2 } } });
 
 test("the pool adds both accounts out of 200%, and is empty only when both are", () => {
   const T1 = now + 7 * D;
@@ -24,7 +24,8 @@ test("the pool adds both accounts out of 200%, and is empty only when both are",
   const models = [TL.accountModel(a, burnOf(1, 100), [], T1), TL.accountModel(b, burnOf(2, 100), [], T1)];
   const pool = TL.poolModel(models, now, T1);
   expect(pool.cap).toBe(200);
-  expect(pool.used).toBe(94); // 106% of 200% left
+  expect(TL.poolHeadline([a, b], now).used).toBe(94); // 106% of 200% left
+  expect(pool.rec.at(-1).v).toBe(94); // the chart's recorded line ends at the headline
   // heyman.net is full after 20 h, etanface after 43 h; the pool is empty when the second one is.
   expect(pool.poolEmpty).toBe(now + 43 * H);
   const st = TL.poolStats(models, pool, now, T1, "at the last 3 h pace");
@@ -42,7 +43,8 @@ test("an account whose pace is unknown is held flat in the pool, and the card sa
   expect(pool.notes).toEqual(["etanface's pace unknown, held flat"]);
   expect(pool.poolEmpty).toBeNull();
   const st = TL.poolStats(models, pool, now, T1, "at the last 3 h pace");
-  expect(st.poolEmpty.value).toStartWith("Not by ");
+  // An unknown pace leaves the pool's empty time unknown (R-236 #3), never "Not by <date>".
+  expect(st.poolEmpty).toEqual({ value: "Unknown", sub: "etanface's pace unknown" });
   expect(st.burn.sub).toBe("etanface's pace unknown");
 });
 
@@ -88,4 +90,93 @@ test("other labs from /api/tools: stale is said in words, a fresh reading is not
   expect(v.vendors.cursor.stale_reason).toBe("Reading 3 h old");
   expect(v.vendors.kiro).toMatchObject({ stale: true, stale_reason: "Not in the M4's usage file" });
   expect(Object.keys(v.vendors)).toEqual(["codex", "cursor", "antigravity", "kiro"]); // /api/vendors' documented keys
+});
+
+// ---------- R-236 (round 2): the reviewer's offline fixtures ----------
+const MIN = 60_000;
+const rng = { now, T0: now - 8 * D, T1: now + 7 * D };
+const WIN = "at the last 3 h pace";
+function acctAt(label: string, used: number | null, readAgo: number, state = "fresh", resetIn = 100 * H) {
+  const m = { state, pct: used, status: "allowed", reset_at: iso(now + resetIn), observed_at: iso(now - readAgo), age_s: readAgo / 1000, words: "" };
+  return { label, credential: label, role: "other", priority: 50, weekly: m, fable: { pct: null, state: "none" }, read_at: iso(now - readAgo), stale: state !== "fresh" };
+}
+const paceOf = (label: string, per: number | null, kind: string, o: any = {}) => ({ label, credential: label,
+  weekly: { per_hour: per, span_min: o.span ?? 120, outlook: { kind }, run_out: o.runOut ?? null, next_reset: { pct: null, projected: false },
+    pace_24h: o.p24 === undefined ? { per_hour: per } : o.p24 } });
+const overview = (accounts: any[], burn: any, history: any = []) => ({ as_of: iso(now), accounts, burn, history, limits: { paceMinSpanMin: 15 } });
+
+test("R-236 #1: the headline is the sum of the current meters, whatever their read times", () => {
+  const a = acctAt("a", 80, 9 * MIN), b = acctAt("b", 14, 0);
+  expect(TL.poolHeadline([a, b], now)).toMatchObject({ used: 94, cap: 200 });
+  const burn = [paceOf("a", 1, "runs-out", { runOut: iso(now + 20 * H) }), paceOf("b", 2, "runs-out", { runOut: iso(now + 43 * H) })];
+  const rows = [{ credential: "a", hour: iso(now - H), read_at: iso(now - 30 * MIN), pct: 70, reset_at: a.weekly.reset_at },
+    { credential: "b", hour: iso(now - H), read_at: iso(now - 30 * MIN), pct: 0, reset_at: b.weekly.reset_at }];
+  const lab = TL.claudeLab(overview([a, b], burn, rows), rng, WIN);
+  expect(lab.cap - lab.used).toBe(106);
+  // The chart is reconciled to the same figure: its recorded line ends at the headline.
+  expect(lab.chart.remaining.rec.at(-1).v).toBe(106);
+  // History unavailable: the headline still stands.
+  const bare = TL.claudeLab(overview([a, b], burn, { error: "History source unavailable" }), rng, WIN);
+  expect(bare.cap - bare.used).toBe(106);
+});
+
+test("R-236 #2: a stale account is named on the pool card with its read age", () => {
+  const lab = TL.claudeLab(overview([acctAt("heyman.net", 80, MIN), acctAt("etanface", 14, 2 * H, "stale")],
+    [paceOf("heyman.net", 1, "runs-out", { runOut: iso(now + 20 * H) }), paceOf("etanface", null, "unknown")]), rng, WIN);
+  expect(lab.freshness).toEqual({ fresh: false, words: "Not a fresh total: etanface last read 2 h ago" });
+  expect(lab.cap - lab.used).toBe(106);
+});
+
+test("R-236 #3: unknown stays unknown; only the API's outlook earns 'Not by' and 'None before reset'", () => {
+  const one = (m: any, b: any) => TL.claudeLab(overview([m], [b]), rng, WIN).st;
+  const unknown = one(acctAt("a", 50, 0), paceOf("a", null, "unknown"));
+  expect(unknown.poolEmpty.value).toBe("Unknown");
+  expect(unknown.firstEmpty.value).toBe("Unknown");
+  expect(unknown.burn.value).toBe("Unknown");
+  const short = one(acctAt("a", 50, 0), paceOf("a", null, "unknown", { span: 4 }));
+  expect(short.burn.sub).toBe("a: only 4 min of readings (needs 15)");
+  const failed = TL.claudeLab(overview([acctAt("a", 50, 0)], { error: "Burn source unavailable" }), rng, WIN).st;
+  for (const k of ["poolEmpty", "firstEmpty", "burn"]) expect([k, failed[k].value, failed[k].sub]).toEqual([k, "Unknown", "pace readings did not load"]);
+  const empty = one(acctAt("a", 100, 0), paceOf("a", null, "out"));
+  expect(empty.firstEmpty.value).toBe("Now");
+  expect(empty.firstEmpty.sub).toStartWith("a is used up; back ");
+  const lasts = one(acctAt("a", 10, 0), paceOf("a", 0.1, "lasts", { runOut: "not before reset" }));
+  expect(lasts.poolEmpty.value).toStartWith("Not by ");
+  expect(lasts.firstEmpty.value).toBe("None before reset");
+  // Partial knowledge: one account has never been read. The figure covers only what was read, and says so.
+  const part = TL.claudeLab(overview([acctAt("heyman.net", 40, 0), acctAt("etanface", null, 0, "none")],
+    [paceOf("heyman.net", 1, "runs-out", { runOut: iso(now + 60 * H) }), paceOf("etanface", null, "unknown")]), rng, WIN);
+  expect([part.used, part.cap]).toEqual([40, 100]);
+  expect(part.st.poolEmpty.value).toBe("Unknown");
+  expect(part.st.poolEmpty.sub).toBe("etanface: no reading yet");
+  expect(part.caveats).toContain("etanface has no reading yet, so it is not in this total");
+});
+
+test("R-236 #4: no invented 24 h pace", () => {
+  const lab = TL.claudeLab(overview([acctAt("a", 50, 0)], [paceOf("a", 2, "runs-out", { runOut: iso(now + 25 * H), p24: null })]), rng, WIN);
+  expect(lab.chart.remaining.proj24).toBeNull();
+  expect(TL.tipText(now + H, 48, false, false, null)).toBe(`${TL.dayHm(now + H)} · 48% left · projected · 24 h pace unavailable`);
+  expect(TL.tipText(now + H, 48, false, false, 49)).toEndWith("· 49% at the 24 h pace");
+});
+
+test("R-236 #5: a hung request hits its deadline; a failed refresh says when the last good read was", async () => {
+  const never = () => new Promise(() => {});
+  const t0 = Date.now();
+  await expect(TL.timedJSON(never, "/api/overview", 50)).rejects.toThrow("deadline");
+  expect(Date.now() - t0).toBeLessThan(1000);
+  expect(TL.refreshWords(now - 5 * MIN, now, ["Claude, agents and spend"]))
+    .toBe(`Last successful read ${TL.hm(now - 5 * MIN)}; refresh failed at ${TL.hm(now)} (Claude, agents and spend)`);
+  expect(TL.refreshWords(null, now, ["Claude, agents and spend"])).toBe(`The data did not load; refresh failed at ${TL.hm(now)}. Refresh to try again.`);
+});
+
+test("orc #8: a lab with too little history gets the compact card and one plain line; 2 h brings the chart back", () => {
+  const a = acctAt("a", 50, 0);
+  const burn = [paceOf("a", 1, "runs-out", { runOut: iso(now + 50 * H) })];
+  const row = (h: number) => ({ credential: "a", hour: iso(now - h * H), read_at: iso(now - h * H + 30 * MIN), pct: 48, reset_at: a.weekly.reset_at });
+  const thin = TL.claudeLab(overview([a], burn, [row(1)]), rng, WIN);
+  expect(thin.compact).toBe("No chart yet: 1 h of history; the chart needs 2 h and appears on its own then.");
+  expect(TL.claudeLab(overview([a], burn, [row(2), row(1)]), rng, WIN).compact).toBeNull();
+  expect(TL.claudeLab(overview([a], burn, { error: "x" }), rng, WIN).compact).toBe("No chart: the usage history did not load. It comes back with the next good refresh.");
+  const codex = TL.vendorLab("codex", "Codex", { vendors: { codex: { name: "Codex", pct: 62, window: "7d", resets_at: iso(now + D), observed_at: iso(now), stale: false } } }, rng);
+  expect(codex.compact).toBe("No chart: tokenlayer keeps no Codex history yet, only this reading.");
 });

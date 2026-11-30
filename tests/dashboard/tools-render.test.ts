@@ -227,6 +227,8 @@ function serveOverview() {
   });
   return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
     if (r.method !== "GET") return new Response("render test is read-only", { status: 405 });
+    // R-236 #5: the 6 h window fails, so the page must keep its 3 h label and say the refresh failed.
+    if (r.url.includes("/api/overview?window=6h")) return new Response("{}", { status: 500 });
     const h = new Headers(r.headers);
     h.set("Tailscale-User-Login", "render");
     return handler(new Request(r.url, { headers: h }));
@@ -270,7 +272,8 @@ for (const width of [390, 1440])
       expect(m.groups[0]).toContain("Serves Fable only");
       expect(m.groups[0]).toContain("Not reported"); // no 5-hour signal from the hub
       expect(m.agents).toContain("M1 Mac");
-      expect(m.agents).toContain("No ship heartbeat available for the M1");
+      expect(m.agents).toContain("The M1's sender hasn't reported in the last day; these counts may be low");
+      expect(m.agents + m.labs.map((l: any) => l.text).join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
       expect(m.spend).toContain("No folder recorded");
       expect(m.inner).toBe(width);
       expect(m.scroll).toBeLessThanOrEqual(width);
@@ -283,6 +286,22 @@ for (const width of [390, 1440])
       const tip = await b.evaluate(`document.querySelector('#limits article.lab[data-lab=claude] .tip').textContent`);
       expect(tip).toMatch(/^\w{3} \d\d:\d\d · \d+% left · projected · \d+% at the 24 h pace$/);
       }
+      // orc #8: a lab without history is a compact card with one plain line and no chart.
+      expect(m.labs[1].text).toContain("No chart: tokenlayer keeps no Codex history yet, only this reading.");
+      expect(await b.evaluate(`document.querySelectorAll('#limits article.lab[data-lab=codex] svg.chart').length`)).toBe(0);
+      // R-236 #5: pick 6 h; its request fails. The card keeps "Burn, last 3 h", the 3h button stays pressed, the banner says so.
+      await b.evaluate(`document.querySelector('#burn-window button[data-window="6h"]').click()`);
+      let failed: any = {};
+      for (let i = 0; i < 50 && !failed.banner; i++) {
+        failed = JSON.parse(await b.evaluate(`JSON.stringify({ banner: document.querySelector('#load-status').hidden ? '' : document.querySelector('#load-status').innerText,
+          card: document.querySelector('#limits article.lab[data-lab=claude]').innerText,
+          pressed: document.querySelector('#burn-window [aria-pressed=true]').dataset.window })`));
+        if (!failed.banner) await Bun.sleep(100);
+      }
+      expect(failed.banner).toMatch(/^Last successful read \d\d:\d\d; refresh failed at \d\d:\d\d \(the 6 h burn window; still showing 3 h\)$/);
+      expect(failed.card).toContain("Burn, last 3 h");
+      expect(failed.card).not.toContain("Burn, last 6 h");
+      expect(failed.pressed).toBe("3h");
       // A lab tab shows only that lab's card and group.
       await b.evaluate(`document.querySelector('.tab[data-lab=kiro]').click()`);
       const shown = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#limits article.lab, #acct-groups article.group')].filter(a => !a.hidden).map(a => a.dataset.lab))`));

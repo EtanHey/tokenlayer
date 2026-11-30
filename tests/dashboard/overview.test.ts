@@ -31,7 +31,7 @@ describe("meter: every reading says when it was read", () => {
   });
   test("no reading at all", () => {
     const m = meter({ utilization: null, status: "unknown", reset: null, observed_at: null }, now);
-    expect([m.state, m.pct, m.words]).toEqual(["none", null, "No reading from the hub yet"]);
+    expect([m.state, m.pct, m.words]).toEqual(["none", null, "No reading yet"]);
   });
 });
 
@@ -98,18 +98,23 @@ describe("agents per Mac", () => {
         { machine: "m1", hour: Math.floor(now / HOUR) * 3600 - 200 * 3600, agents: "9" }] });
     const [m1, m4] = view;
     expect([m1!.running_now, m1!.last_hour, m1!.heartbeat_age_s, m1!.stale]).toEqual([3, 5, 30, false]);
-    expect(m1!.words).toBe("Data from the M1 arrived just now");
+    expect(m1!.words).toBe("The M1's sender reported just now");
     expect(m1!.hours).toHaveLength(168);
     expect(m1!.hours.at(-2)).toBe(4);
     expect(m1!.peak).toBe(4); // the 200 h old row is outside the week
     expect([m4!.running_now, m4!.heartbeat_age_s, m4!.stale]).toEqual([0, null, true]);
-    expect(m4!.words).toBe("No ship heartbeat available for the M4; its counts may be incomplete");
+    expect(m4!.words).toBe("The M4's sender hasn't reported in the last day; these counts may be low");
   });
   test("a failing shipper is called out", () => {
     const [m1] = agents({ now, current: [], hourly: [],
       beats: [{ machine: "m1", last_beat: now - 30_000, result: "error", error_class: "clickhouse_unreachable" }] });
     expect(m1!.stale).toBe(true);
-    expect(m1!.words).toBe("The M1's shipper is running but its last pass failed (clickhouse_unreachable)");
+    expect(m1!.words).toBe("The M1's sender is running but its last report failed (clickhouse_unreachable); these counts may be low");
+  });
+  test("a sender that stopped says since when, in plain words (orc #9)", () => {
+    const [m1] = agents({ now, current: [], hourly: [], beats: [{ machine: "m1", last_beat: now - 40 * MIN, result: "ok", error_class: "" }] });
+    expect(m1!.words).toMatch(/^The M1's sender hasn't reported since .+ \(asleep, offline or stopped\); these counts may be low$/);
+    for (const w of [m1!.words]) expect(w).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
   });
 });
 
@@ -122,10 +127,10 @@ describe("small words", () => {
   test("durations", () => {
     expect([duration(3 * MIN), duration(5 * HOUR + 10 * MIN), duration(67 * HOUR)]).toEqual(["3 min", "5 h 10 min", "2 d 19 h"]);
   });
-  test("spend says how fresh the hub's log is", () => {
+  test("spend says how fresh the request records are", () => {
     const s = spend([{ project: "golems", requests: "2", tokens: "300", fable_tokens: "200", newest: now - 20 * MIN }], now);
-    expect([s.total, s.stale, s.words]).toEqual([300, true, "Newest request 20 min ago: the hub's log may have stopped arriving"]);
-    expect(spend([], now).words).toBe("No hub requests this week");
+    expect([s.total, s.stale, s.words]).toEqual([300, true, "Newest request 20 min ago: request records may have stopped arriving"]);
+    expect(spend([], now).words).toBe("No requests recorded this week");
   });
 });
 

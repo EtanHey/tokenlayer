@@ -471,7 +471,7 @@ export function createHandler(o: {
               next_reset: resetGain(m, p24, now) } }];
         })) })),
       history: recorded === null ? { error: "History source unavailable" }
-        : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unmapped credential" })),
+        : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
       agents: agentData ?? { error: "Agent source unavailable" },
       spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) };
   }

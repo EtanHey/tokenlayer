@@ -88,7 +88,7 @@ export function meter(q: Quota, now: number): Meter {
   const base = { status: q.status, reset_at: iso(reset), observed_at: iso(observed),
     age_s: age === null ? null : Math.round(age / 1000) };
   if (q.utilization === null || !Number.isFinite(q.utilization) || q.utilization < 0 || q.utilization > 1 || age === null || observed > now)
-    return { ...base, state: "none", pct: null, words: "No reading from the hub yet" };
+    return { ...base, state: "none", pct: null, words: "No reading yet" };
   // The 29 Nov board showed a capped reading as 100% after the reset had already refilled the account.
   if (Number.isFinite(reset) && reset <= now)
     return { ...base, state: "reset-since", pct: null,
@@ -262,14 +262,15 @@ export function agents(o: {
         const i = Math.round((Number(r.hour) * 1000 - start) / HOUR);
         if (i >= 0 && i < 168) hours[i] = Number(r.agents);
       }
+    // Plain words: the "sender" is the program on each Mac that reports its sessions. Beats are looked up over
+    // LIMITS.heartbeatLookbackDays, so "no beat" means none in that span, not provably never.
     const words = age === null
-      ? `No ship heartbeat available for the ${name}; its counts may be incomplete`
+      ? `The ${name}'s sender hasn't reported in the last ${LIMITS.heartbeatLookbackDays === 1 ? "day" : LIMITS.heartbeatLookbackDays + " days"}; these counts may be low`
       : stale
-        ? `No data from the ${name} for ${duration(age)} (asleep, offline, or its shipper stopped). ` +
-          "Its counts may be too low"
+        ? `The ${name}'s sender hasn't reported since ${clock(beatAt)} (asleep, offline or stopped); these counts may be low`
         : failing
-          ? `The ${name}'s shipper is running but its last pass failed (${String(beat?.error_class || "unknown error")})`
-          : `Data from the ${name} arrived ${ago(age)}`;
+          ? `The ${name}'s sender is running but its last report failed (${String(beat?.error_class || "unknown error")}); these counts may be low`
+          : `The ${name}'s sender reported ${ago(age)}`;
     return {
       mac, name,
       running_now: Number(c?.running_now ?? 0), last_hour: Number(c?.last_hour ?? 0), last_day: Number(c?.last_day ?? 0),
@@ -327,8 +328,8 @@ export function spend(rows: { project: string; requests: unknown; tokens: unknow
     rows: list,
     newest_request_at: iso(newest),
     stale: age === null || age > LIMITS.spendStaleMin * MIN,
-    words: age === null ? "No hub requests this week"
-      : age > LIMITS.spendStaleMin * MIN ? `Newest request ${ago(age)}: the hub's log may have stopped arriving`
+    words: age === null ? "No requests recorded this week"
+      : age > LIMITS.spendStaleMin * MIN ? `Newest request ${ago(age)}: request records may have stopped arriving`
         : `Newest request ${ago(age)}`,
   };
 }

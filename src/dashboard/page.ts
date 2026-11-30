@@ -28,6 +28,7 @@ export function page(token: string) {
 <span class="meta" id="top-meta">Reading…</span>
 <div class="actions"><button class="btn primary" type="button" id="refresh-now"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4"/><path d="M12.5 1.8v2.6H9.9"/></svg>Refresh all</button></div>
 </header>
+<p class="load-status" id="load-status" role="status" hidden></p>
 <div class="tabs" role="tablist" aria-label="Labs" id="provider-tabs"></div>
 <div class="controls">
 <div class="seg" role="group" aria-label="Chart shows" id="show-mode"><button type="button" data-mode="remaining" aria-pressed="true">Remaining</button><button type="button" data-mode="drain" aria-pressed="false">Drain rate</button></div>

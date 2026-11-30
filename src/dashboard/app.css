@@ -142,6 +142,20 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .stats dd .gain { font-weight: 700; }
 .stats dd.sub { font-size: 13.5px; font-weight: 400; color: var(--ink-2); margin-top: 1px; }
 .lab-note { margin: 10px 0 0; color: var(--ink-2); font-size: 13.5px; }
+/* A total that includes an old reading names it right under the number (R-236 #2). */
+.figure-col { flex: none; display: flex; flex-direction: column; gap: 6px; max-width: 360px; }
+.fig-note { margin: 0; display: flex; align-items: flex-start; gap: 6px; color: var(--ink); font-size: 13.5px; line-height: 1.4; }
+.fig-note svg { width: 13px; height: 13px; margin-top: 2px; color: var(--warning); flex: none; }
+/* Compact card: a lab without enough history shows its headline, what is known, and one line why there is no chart. */
+.lab.compact .stats { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: max-content; }
+.no-chart { margin: 14px 0 2px; padding-top: 12px; box-shadow: inset 0 1px 0 var(--hair); color: var(--ink-2); font-size: 13.5px; }
+/* After a failed refresh: when the numbers on screen were last read (R-236 #5). Opacity only; it is a state change. */
+.load-status { display: flex; align-items: flex-start; gap: 8px; margin: -6px 0 16px; padding: 10px 14px; border-radius: 10px;
+  background: var(--raise); box-shadow: inset 0 0 0 1px var(--hair-strong); color: var(--ink); font-size: 14px;
+  transition: opacity 180ms var(--ease-out); }
+@starting-style { .load-status { opacity: 0; } }
+.load-status[hidden] { display: none; }
+.load-status svg { width: 14px; height: 14px; margin-top: 3px; color: var(--warning); flex: none; }
 .problem { margin: 14px 0 4px; color: var(--ink-2); }
 
 .chart-wrap { position: relative; margin-top: 10px; }
@@ -257,6 +271,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .range { margin-left: 0; }
   .big { font-size: 40px; }
   .stats dd { white-space: normal; }
+  .lab.compact .stats { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
   .thead { display: none; }
   .trow .cell::before { content: attr(data-label); display: block; color: var(--ink-3); font-size: 12.5px; margin-bottom: 2px; }
   .trow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
