@@ -113,9 +113,13 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
   if (m.pct !== null && observed <= now && observed >= from && !s.some(x => x.at === observed))
     s.push({ at: observed, pct: m.pct, reset });
   s.sort((a, b) => a.at - b.at);
-  let start = 0;
-  for (let i = 1; i < s.length; i++)
-    if (s[i]!.reset !== s[i - 1]!.reset || s[i]!.pct < s[i - 1]!.pct) start = i;
+  // Overlapping requests interleave readings either side of a 1% tick (13, 14, 13, 14), so a one-point dip is
+  // header noise. Restart only on a reset change or a drop of two points or more below this line's high.
+  let start = 0, high = s[0]?.pct ?? 0;
+  for (let i = 1; i < s.length; i++) {
+    if (s[i]!.reset !== s[i - 1]!.reset || s[i]!.pct <= high - 2) { start = i; high = s[i]!.pct; }
+    else high = Math.max(high, s[i]!.pct);
+  }
   const first = s[start], last = s.at(-1);
   const span = first && last ? last.at - first.at : 0;
   const base = { window: `straight line through the last ${windowMin} min of hub readings`, readings: s.length - start, span_min: Math.round(span / MIN) };

@@ -157,3 +157,21 @@ test("reset gain and at-reset percentage agree for a one-hour-old reading", () =
   expect(resetGain(m, p, now).pct).toBe(80);
   expect(outlook(m, p, now).at_reset_pct).toBe(80);
 });
+
+// W1 (R-231 N3): overlapping requests interleave 13% and 14% at each 1% tick. A one-point dip is header noise,
+// not a reset, so it must not restart the line; a real reset or a drop of two points or more still does.
+test("pace survives one-point interleaving at a tick and still restarts on a real drop", () => {
+  const m = meter(q(0.14, 0, 100), now);
+  const reset = now + 100 * HOUR;
+  const s: {at: number; pct: number; reset: number}[] = [];
+  for (let i = 0; i <= 90; i += 5) {
+    const base = 8 + Math.floor(i / 15); // +1 point every 15 min: 4% an hour
+    s.push({at: now - (90 - i) * MIN, pct: base, reset});
+    if (i % 15 === 0 && i > 0) s.push({at: now - (90 - i) * MIN + 30_000, pct: base - 1, reset}); // the dip
+  }
+  const p = pace(s, m, now);
+  expect(p.per_hour).toBe(4);
+  const dropped = pace([...s.filter(x => x.at < now - 30 * MIN), {at: now - 29 * MIN, pct: 5, reset}, {at: now - 10 * MIN, pct: 6, reset}],
+    meter(q(0.06, 10, 100), now), now);
+  expect(dropped.span_min).toBeLessThan(30); // a 6-point drop restarts the line
+});
