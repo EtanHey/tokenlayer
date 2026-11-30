@@ -7,6 +7,7 @@ import { enrich, parseHistory } from './projection';
 import { serialize, staleSnapshot } from './snapshot';
 import { readVendors } from './vendors';
 import { readUse } from './use';
+import { publish, hubSSH } from './vendor-transfer';
 
 const remote = '. ~/.config/tokenlayer/hub.env; printf \'Authorization: Bearer %s\\n\' "$CLIPROXY_MGMT_KEY" | curl -fsS -m 10 -H @- http://127.0.0.1:8317/v8/management/credentials';
 const dir = join(homedir(), '.config/tokenlayer');
@@ -14,7 +15,7 @@ const target = join(dir, 'usage.json');
 await mkdir(dir, { recursive: true });
 let value;
 try {
-  const proc = Bun.spawn(['/usr/bin/ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'm1', remote], { stdout: 'pipe', stderr: 'ignore' });
+  const proc = Bun.spawn(hubSSH(remote), { stdout: 'pipe', stderr: 'ignore' });
   const timer = setTimeout(() => proc.kill(), 25000);
   try {
     const body = await new Response(proc.stdout).text();
@@ -44,9 +45,11 @@ try {
 const [vendors, use] = await Promise.all([readVendors(join(homedir(), '.t3/caches')), readUse()]);
 for (const v in use) vendors[v] = { ...vendors[v], use: use[v] };
 value = { ...value, vendors };
-const tmp = `${target}.${process.pid}.tmp`;
-try {
-  await writeFile(tmp, serialize(value), { mode: 0o644, flag: 'wx' });
-  await chmod(tmp, 0o644);
-  await rename(tmp, target);
-} finally { await rm(tmp, { force: true }); }
+await publish(value, async () => {
+  const tmp = `${target}.${process.pid}.tmp`;
+  try {
+    await writeFile(tmp, serialize(value), { mode: 0o644, flag: 'wx' });
+    await chmod(tmp, 0o644);
+    await rename(tmp, target);
+  } finally { await rm(tmp, { force: true }); }
+});
