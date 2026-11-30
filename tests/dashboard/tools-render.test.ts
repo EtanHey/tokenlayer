@@ -131,6 +131,7 @@ const MEASURE = `JSON.stringify({
     .map(e => e.tagName + '.' + e.className),
   source: document.querySelector('#tools-source').textContent,
   top: document.querySelector('#all-tools').getBoundingClientRect().top,
+  path: location.pathname,
 })`;
 
 for (const [name, snap] of Object.entries(STATES))
@@ -140,7 +141,8 @@ for (const [name, snap] of Object.entries(STATES))
       const b = shared;
       try {
         await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600 });
-        await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/#controls` });
+        // Routing has its own URL; the fresh run opens the old one-page anchor, which must land on the same page.
+        await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}${name === "fresh" ? "/#controls" : "/routing"}` });
         let m: any;
         for (let i = 0; i < 100; i++) {
           m = JSON.parse((await b.evaluate(`document.querySelectorAll('#tools li').length ? ${MEASURE} : "{}"`)) ?? "{}");
@@ -152,7 +154,8 @@ for (const [name, snap] of Object.entries(STATES))
         expect(m.scroll).toBeLessThanOrEqual(width); // no sideways scroll on a phone
         expect(m.wide).toEqual([]);
         expect(m.columns).toBe(width < 760 ? 1 : 4);
-        expect(m.top).toBeLessThan(900); // first panel of the Routing view (#controls), on screen without scrolling
+        expect(m.top).toBeLessThan(900); // first panel of the Routing page, on screen without scrolling
+        expect(m.path).toBe("/routing");
         const by = Object.fromEntries(m.rows.map((r: any) => [r.text.split("\n")[0], r]));
         expect(by.Kiro.mark).toBe("UNKNOWN");
         expect(by.Kiro.text).toContain("UNKNOWN");
@@ -241,8 +244,9 @@ const OVERVIEW = `JSON.stringify({
   tabs: [...document.querySelectorAll('#provider-tabs .tab')].map(t => t.innerText.replace(/\\s+/g, ' ').trim()),
   labs: [...document.querySelectorAll('#limits article.lab')].map(a => ({ lab: a.dataset.lab, text: a.innerText, hidden: a.hidden })),
   groups: [...document.querySelectorAll('#acct-groups article.group')].map(g => g.innerText + [...g.querySelectorAll('[data-label]')].map(c => ' ' + c.dataset.label).join('')),
-  agents: document.querySelector('#macs').innerText, spend: document.querySelector('#spend-rows').innerText,
-  controlsHidden: document.querySelector('#controls').hidden,
+  marks: [...document.querySelectorAll('#provider-tabs .tab')].map(t => { const m = t.querySelector('svg.lab-mark, svg.mark'), cs = m && getComputedStyle(m);
+    return m ? [m.getBoundingClientRect().height, cs.backgroundColor, cs.paddingLeft, cs.color] : null; }),
+  pageOnly: !document.querySelector('#macs') && !document.querySelector('#spend-rows') && !document.querySelector('#controls'),
   font: getComputedStyle(document.querySelector('#limits .big')).fontFamily,
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg'))
     .map(e => e.tagName + '.' + e.className).slice(0, 12),
@@ -277,7 +281,12 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       }
       expect(m.title).toBe("Tokenlayer");
       if (font === "wide") expect(m.font).toContain("DejaVu Sans"); // the wide face really applied, or this run proves nothing
-      expect(m.controlsHidden).toBe(true);
+      expect(m.pageOnly).toBe(true); // agents, spend and routing live on their own pages now
+      // Every lab tab carries its mark at the label's size, in its lab colour, with nothing behind it (a clash with the
+      // Routing badge's .mark class once drew a padded amber square instead).
+      const clear = "rgba(0, 0, 0, 0)";
+      expect(m.marks.map((x: any) => x.slice(0, 3))).toEqual([[13, clear, "0px"], ...Array(5).fill([14, clear, "0px"])]);
+      expect(m.marks.slice(1).map((x: any) => x[3])).toEqual(["rgb(232, 121, 79)", "rgb(51, 140, 237)", "rgb(196, 196, 196)", "rgb(152, 135, 239)", "rgb(10, 172, 35)"]);
       expect(m.tabs).toEqual(["All 6", "Claude 2", "Codex 1", "Cursor 1", "Gemini 1", "Kiro 1"]);
       expect(m.labs.map((l: any) => l.lab)).toEqual(["claude", "codex", "cursor", "antigravity", "kiro"]);
       const claude = m.labs[0].text;
@@ -292,10 +301,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(m.groups[0]).toContain("7-day Fable");
       expect(m.groups[0]).toContain("Serves Fable only");
       expect(m.groups[0]).toContain("Not reported"); // no 5-hour signal from the hub
-      expect(m.agents).toContain("M1 Mac");
-      expect(m.agents).toContain("The M1's sender sent no status check in the last day, but its sessions are arriving (newest just now)");
-      expect(m.agents + m.labs.map((l: any) => l.text).join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
-      expect(m.spend).toContain("No folder recorded");
+      expect(m.labs.map((l: any) => l.text).join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
       if (process.env.D2_SHOTS) { // the Claude card as rendered, before any tab or hover changes it
         const r = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#limits article.lab[data-lab=claude]').getBoundingClientRect())`));
         const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
@@ -325,7 +331,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
           pressed: document.querySelector('#burn-window [aria-pressed=true]').dataset.window })`));
         if (!failed.banner) await Bun.sleep(100);
       }
-      expect(failed.banner).toMatch(/^Last successful read \d\d:\d\d; refresh failed at \d\d:\d\d \(the 6 h burn window; still showing 3 h\)$/);
+      expect(failed.banner).toMatch(/^Last successful read \d\d:\d\d; refresh failed at \d\d:\d\d \(the 6 h pace; still showing 3 h\)$/);
       expect(failed.card).toContain("Burn, last 3 h");
       expect(failed.card).not.toContain("Burn, last 6 h");
       expect(failed.pressed).toBe("3h");
@@ -342,3 +348,90 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       server.stop(true);
     }
   }, 30_000);
+
+// V2-NAV: Agents per Mac and Spend by project are their own pages, from the same fixtures. GETs only.
+const AGENTS = `JSON.stringify({ inner: innerWidth, scroll: document.documentElement.scrollWidth, path: location.pathname,
+  macs: [...document.querySelectorAll('#macs article.mac')].map(a => a.innerText),
+  bars: document.querySelectorAll('#macs svg.bars rect[fill]').length,
+  current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
+  wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg')).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
+const SPEND = `JSON.stringify({ inner: innerWidth, scroll: document.documentElement.scrollWidth, rows: document.querySelector('#spend-rows').innerText,
+  current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
+  wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
+async function until(b: typeof shared, expression: string, ok: (m: any) => boolean) {
+  let m: any = {};
+  for (let i = 0; i < 100; i++) {
+    // A click that navigates tears the old document down mid-evaluate; that read just counts as "not yet".
+    try { m = JSON.parse((await b.evaluate(expression)) ?? "{}"); } catch { m = {}; }
+    if (ok(m)) return m;
+    await Bun.sleep(100);
+  }
+  return m;
+}
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`renders Agents per Mac and Spend by project as their own pages at ${width} px`, async () => {
+    const server = serveOverview();
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/agents` });
+      const a = await until(b, `document.querySelector('#macs article.mac svg.bars rect') ? ${AGENTS} : "{}"`, (m) => m.macs?.length === 2);
+      expect(a.current).toBe("/agents");
+      expect(a.macs[0]).toStartWith("M1 Mac\n");
+      expect(a.macs[0]).toContain("3\nworking now"); // the headline: agents working now
+      expect(a.macs[0]).toContain("9 in the last hour");
+      expect(a.macs[0]).toContain("The M1's sender sent no status check in the last day, but its sessions are arriving (newest just now)");
+      expect(a.macs[1]).toContain("5\nworking now");
+      expect(a.macs[1]).toContain("11 in the last hour");
+      expect(a.macs.join(" ")).not.toContain("last 24 h"); // less text: now, the last hour and the week, nothing else
+      expect(a.macs.join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
+      expect(a.bars).toBeGreaterThan(0);
+      expect({ scroll: a.scroll, wide: a.wide }).toEqual({ scroll: Math.min(a.scroll, width), wide: [] });
+      await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/spend` });
+      const s = await until(b, `document.querySelector('#spend-rows .row') ? ${SPEND} : "{}"`, (m) => !!m.rows);
+      expect(s.current).toBe("/spend");
+      expect(s.rows).toContain("brainlayer");
+      expect(s.rows).toContain("No folder recorded");
+      expect({ scroll: s.scroll, wide: s.wide }).toEqual({ scroll: Math.min(s.scroll, width), wide: [] });
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+// Screenshots 04/05: Usage limits → Agents per Mac → Usage limits landed part-way down, the lab row cut off.
+// Each sidebar click and back/forward must open its page at the top; the name and mark go home from any page.
+test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a page at its top", async () => {
+  const server = serveOverview();
+  const b = shared;
+  const at = `JSON.stringify({ path: location.pathname, y: scrollY, ready: !!(document.querySelector('#limits article.lab svg.chart path') || document.querySelector('#macs article.mac') || document.querySelector('#tools li')),
+    tabs: document.querySelector('#provider-tabs') ? document.querySelector('#provider-tabs').getBoundingClientRect().top : null })`;
+  const click = (selector: string) => b.evaluate(`document.querySelector('${selector}').click()`);
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 700, deviceScaleFactor: 1, mobile: false });
+    await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/` });
+    await until(b, at, (m) => m.path === "/" && m.ready);
+    await b.evaluate("scrollTo(0, 900)");
+    expect(await b.evaluate("scrollY")).toBeGreaterThan(400); // the usage page really was scrolled down
+    await click('.nav a[href="/agents"]');
+    const agents = await until(b, at, (m) => m.path === "/agents" && m.ready);
+    expect(agents.y).toBe(0);
+    await click('.nav a[href="/"]');
+    const home = await until(b, at, (m) => m.path === "/" && m.ready);
+    expect(home.y).toBe(0);
+    expect(home.tabs).toBeGreaterThan(0); // the lab row is on screen, not cut off above the fold
+    expect(home.tabs).toBeLessThan(200);
+    await b.evaluate("scrollTo(0, 900)");
+    await b.evaluate("history.back()");
+    expect((await until(b, at, (m) => m.path === "/agents" && m.ready)).y).toBe(0);
+    await b.evaluate("history.forward()");
+    expect((await until(b, at, (m) => m.path === "/" && m.ready)).y).toBe(0);
+    await click('.nav a[href="/routing"]');
+    await until(b, at, (m) => m.path === "/routing" && m.ready);
+    await click("a.brand");
+    expect((await until(b, at, (m) => m.path === "/" && m.ready)).y).toBe(0);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);

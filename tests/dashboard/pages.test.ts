@@ -1,0 +1,97 @@
+// V2-NAV: every sidebar item is a real page with its own URL, the Tokenlayer name goes home from every page, the
+// old one-page anchors land on their pages, the pace control says it is a past window, and "Future usage" is gone.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { createContext, runInContext } from "node:vm";
+import { createHandler } from "../../src/dashboard/server";
+import { page, PAGES, viewFor } from "../../src/dashboard/page";
+
+const handler = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "fixture",
+  hub: { observations: async () => [] } as any, ch: { queryJSON: async () => [] } as any, page });
+const get = (path: string, login = "owner") =>
+  handler(new Request("https://dash.test" + path, { headers: login ? { "Tailscale-User-Login": login } : {} }));
+const current = (html: string) => [...html.matchAll(/<a href="([^"]+)"[^>]*aria-current="page"/g)].map((m) => m[1]);
+
+test("each URL renders its own page, with its sidebar item marked", async () => {
+  const want = { "/": ["usage", "Usage limits", "usage-view"], "/agents": ["agents", "Agents per Mac", "agents-view"],
+    "/spend": ["spend", "Spend by project", "spend-view"], "/routing": ["routing", "Routing", "all-tools"] } as const;
+  for (const [path, [view, heading, marker]] of Object.entries(want)) {
+    const r = await get(path);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("Content-Type")).toBe("text/html");
+    expect(r.headers.get("Content-Security-Policy")).toContain("script-src 'self'");
+    const html = await r.text();
+    expect(html).toContain(`<body data-page="${view}">`);
+    expect(html).toContain(`<h1>${heading}</h1>`);
+    expect(html).toContain(`id="${marker}"`);
+    expect(current(html)).toEqual([path]);
+    // The page carries only its own sections: one page never hides another inside it.
+    for (const other of Object.values(want).filter(([v]) => v !== view)) expect(html).not.toContain(`id="${other[2]}"`);
+  }
+  // A trailing slash is forgiven; a deep link straight to a page needs no script to pick the view.
+  expect(await (await get("/agents/")).text()).toContain('<body data-page="agents">');
+});
+
+test("the sidebar links are real URLs, and the Tokenlayer name and mark go home from every page", async () => {
+  expect(PAGES.map((p) => p.path)).toEqual(["/", "/agents", "/spend", "/routing"]);
+  for (const path of ["/", "/agents", "/spend", "/routing", "/nowhere"]) {
+    const html = await (await get(path)).text();
+    expect(html).toMatch(/<a class="brand" href="\/"[^>]*>.*<svg[^]*?<span class="label">Tokenlayer<\/span><\/a>/);
+    const nav = html.slice(html.indexOf('<nav class="nav"'), html.indexOf("</nav>"));
+    expect([...nav.matchAll(/href="([^"]+)"/g)].map((m) => m[1])).toEqual(["/", "/agents", "/spend", "/routing"]);
+    expect(nav).not.toContain('href="#');
+    expect(html).toContain('<script src="/shell.js"></script>'); // in <head>, not deferred: it runs before the first paint
+  }
+});
+
+test("an unknown path is a 404 page that leads home; unknown API paths stay JSON; the login gate covers pages", async () => {
+  const r = await get("/nowhere");
+  expect(r.status).toBe(404);
+  const html = await r.text();
+  expect(html).toContain("Page not found");
+  expect(html).toContain('<a href="/">Go to Usage limits</a>');
+  expect(current(html)).toEqual([]);
+  const api = await get("/api/nowhere");
+  expect(api.status).toBe(404);
+  expect(await api.json()).toEqual({ error: "Not found" });
+  for (const path of ["/", "/agents", "/spend", "/routing", "/nowhere"]) expect((await get(path, "")).status).toBe(403);
+  expect(viewFor("/agents")).toBe("agents");
+  expect(viewFor("/agentsx")).toBeNull();
+  expect((await get("/shell.js")).headers.get("Content-Type")).toBe("text/javascript");
+});
+
+test("the pace control says it is the past window, and Future usage is gone", () => {
+  const html = page("t");
+  expect(html).not.toContain("Future usage");
+  expect(html).not.toContain('id="future"');
+  expect(html).not.toContain("Same as now");
+  expect(html).toContain('<span class="ctl-label" id="burn-label">Pace from the last</span>');
+  expect(html).toMatch(/<div class="seg" role="group" aria-labelledby="burn-label" id="burn-window">.*>1 h<.*>3 h<.*>6 h</);
+  // The assumption the old control stood for is in the projected line's own label.
+  expect(readFileSync("src/dashboard/overview.js", "utf8")).toContain("Projected at the last ${esc(wlabel())} pace");
+});
+
+test("old one-page anchors move to their pages; any other address is left alone", () => {
+  const context: any = createContext({});
+  runInContext(readFileSync("src/dashboard/shell.js", "utf8"), context);
+  const { moved } = context.TLShell;
+  expect(moved("/", "#controls")).toBe("/routing");
+  expect(moved("/", "#agents")).toBe("/agents");
+  expect(moved("/", "#spend")).toBe("/spend");
+  expect(moved("/", "#limits")).toBeNull();
+  expect(moved("/", "")).toBeNull();
+  expect(moved("/", "#toString")).toBeNull();
+  expect(moved("/agents", "#controls")).toBeNull();
+});
+
+test("every lab has a one-colour mark at text size; no external fetch", () => {
+  const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite });
+  runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+  for (const id of ["claude", "codex", "cursor", "antigravity", "kiro"]) {
+    const svg = context.TL.markSvg(id);
+    expect(svg).toStartWith('<svg class="lab-mark" viewBox="0 0 24 24" fill="currentColor"');
+    expect(svg).toContain('aria-hidden="true"');
+    expect(svg).not.toMatch(/https?:|href=/);
+  }
+  expect(context.TL.markSvg("unknown-lab")).toContain("<rect"); // a neutral glyph, never an invented brand mark
+});

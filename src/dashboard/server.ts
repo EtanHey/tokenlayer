@@ -5,6 +5,7 @@ import { LIMITS, PACE_WINDOW, agents, agentsNowSQL, agentsHourlySQL, heartbeatSQ
   samplesFrom, labeller } from "./overview";
 import { arrangement, cappedUntil, outsideDelta, sessionsSQL, weeklyCapped } from "./advice";
 import { israelClock } from "./israel-time";
+import { viewFor, type View } from "./page";
 import { spillEnabled } from "../fable/core";
 import { status } from "../fable/status";
 import { migrate } from "../fable/baseline";
@@ -72,7 +73,7 @@ export function createHandler(o: {
   ch: Pick<ClickHouse, "queryJSON">;
   path?: string;
   events?: string;
-  page?: (token: string) => string;
+  page?: (token: string, view: View) => string;
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
@@ -155,17 +156,20 @@ export function createHandler(o: {
     }
     try {
       if (r.method === "GET") {
-        if (["/app.css", "/app.js", "/overview.js"].includes(u.pathname))
+        if (["/app.css", "/app.js", "/overview.js", "/shell.js"].includes(u.pathname))
           return new Response(Bun.file(new URL("." + u.pathname, import.meta.url)), {
             headers: {
               "Content-Type": u.pathname.endsWith(".css") ? "text/css" : "text/javascript",
             },
           });
-        if (u.pathname === "/")
+        // Each page has its own URL (/, /agents, /spend, /routing); any other non-API path is a 404 page with the sidebar.
+        const view = u.pathname.startsWith("/api/") ? null : viewFor(u.pathname) ?? "missing";
+        if (view)
           return new Response(
-            o.page?.(token(login)) ??
+            o.page?.(token(login), view) ??
               `<meta name="csrf-token" content="${token(login)}"><h1>Fable dashboard API</h1>`,
             {
+              status: view === "missing" ? 404 : 200,
               headers: {
                 "Content-Type": "text/html",
                 "Cache-Control": "no-store",
@@ -523,7 +527,7 @@ export function createHandler(o: {
     };
   }
 }
-export function start(page?: (token: string) => string) {
+export function start(page?: (token: string, view: View) => string) {
   const env = loadEnvFiles(["~/.config/tokenlayer/hub.env", "~/.config/tokenlayer/clickhouse.env"]);
   if (!env.TOKENLAYER_DASHBOARD_LOGINS?.trim() || !env.TOKENLAYER_DASHBOARD_ORIGIN) {
     writeErr("Dashboard requires allowlist and origin; local processes can forge identity headers");

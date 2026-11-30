@@ -1,5 +1,6 @@
-// Tokenlayer's Usage limits view: one merged card per lab (the Claude pool first), the account list, agents per Mac and
-// spend by project. Reads GET /api/overview and GET /api/vendors only; it never calls a write endpoint.
+// Tokenlayer's read-only pages. Usage limits (/): one merged card per lab (the Claude pool first) and the account list.
+// Agents per Mac (/agents) and Spend by project (/spend) each have their own page. Reads GET /api/overview and
+// GET /api/vendors only; it never calls a write endpoint.
 // The model functions (no DOM) are on globalThis.TL so tests/dashboard/overview-ui.test.ts can run them in a vm.
 (function tokenlayerOverview(root) {
   "use strict";
@@ -280,6 +281,22 @@
     return { poolEmpty, firstEmpty, nextReset, burn };
   }
 
+  // Each lab's mark, one colour, drawn at the text size beside its name. Paths: Simple Icons (CC0; OpenAI from v13,
+  // removed in later versions) and LobeHub Icons (MIT) for Kiro. Codex wears OpenAI's mark; Gemini (Antigravity) wears Gemini's.
+  const MARK_PATHS = {
+    claude: ["nonzero", "m4.7144 15.9555 4.7174-2.6471 .079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042 .0546-.3522 .4797-.3218 .686 .0608 1.5179 .1032 2.2767 .1578 1.6514 .0972 2.4468 .255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078 .6557-.7225 .8803 .0607 .2246 .0607 .8925 .686 1.9064 1.4754 2.4893 1.8336 .3643 .3035 .1457-.1032 .0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287 .1335 6.6997 0l.9957 .1336 .419 .3642 .6192 1.4147 1.0018 2.2282 1.5543 3.0296 .4553 .8985 .2429 .8318 .091 .255h.1579v-.1457l.1275-1.706 .2368-2.0947 .2307-2.6957 .0789-.7589 .3764-.9107 .7468-.4918 .5828 .2793 .4797 .686-.0668 .4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429 .9835-1.3053 1.6514-2.0643 .7286-.8196 .85-.9046 .5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36 .0729 .1093 .1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157 .8318 .3886 .091 .3946-.3278 .8075-1.967 .4857-2.3072 .4614-3.4364 .8136-.0425 .0304 .0486 .0607 1.5482 .1457 .6618 .0364h1.621l3.0175 .2247 .7892 .522 .4736 .6376-.079 .4857-1.2142 .6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314 .1275 .5768-.3218 .4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432 .6496 2.3436 3.5214 .1214 1.0807-.17 .3521-.6071 .2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397 .079-.674 7.2552-.3156 .3703-.7286 .2793-.6071-.4614-.3218-.7468 .3218-1.4753 .3886-1.9246 .3157-1.53 .2853-1.9004 .17-.6314-.0121-.0425-.1397 .0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128 .164-.7164-.3704 .0667-.6618 .4008-.5889 2.386-3.0357 1.4389-1.882 .929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293 .1457-.4857-.4554 .0608-.7467 .2307-.2429 1.9064-1.3114Z"],
+    codex: ["nonzero", "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948 .7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071 .071 0 0 1 .038 .052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142 .0852 4.783 2.7582a.7712 .7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804 .0804 0 0 1-.0332 .0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664 .7664 0 0 0 .3879 .6765l5.8144 3.3543-2.0201 1.1685a.0757 .0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757 .0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79 .79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759 .7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662 .0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804 .0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142 .0805L8.704 5.459a.7948 .7948 0 0 0-.3927 .6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"],
+    cursor: ["nonzero", "M11.503 .131 1.891 5.678a.84 .84 0 0 0-.42 .726v11.188c0 .3 .162 .575 .42 .724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84 .84 0 0 0 .42-.724V6.404a.84 .84 0 0 0-.42-.726L12.497 .131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43 .287 .297 .515L12.23 22.918c-.062 .107-.229 .064-.229-.06V12.335a.59 .59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23 .061-.23"],
+    antigravity: ["nonzero", "M11.04 19.32Q12 21.51 12 24q0-2.49 .93-4.68 .96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68 .96 2.19 .93 3.81 2.55t2.55 3.81"],
+    kiro: ["evenodd", "M4.594 6.677C6.67-2.226 18.746-2.211 21.16 6.632c.353 1.297 1.725 7.582-1.673 13.747-1.545 2.797-5.841 5.49-6.99 1.883C8.6 25.477 3.315 24.1 5.789 18.609l-.318 .143c-3.57 1.305-3.863-1.208-3.173-2.513 .45-.84 .727-1.335 .937-1.897 .353-.975 .458-1.568 .593-2.498 .27-1.837 .277-3.607 .765-5.167zm8.37 .01a.92 .92 0 00-.81 .428c-.217 .323-.33 .825-.33 1.462 0 .705 .15 1.89 1.14 1.89h.008c.757 0 1.214-.705 1.214-1.89 0-.622-.127-1.125-.367-1.455a1.014 1.014 0 00-.855-.435zm4.08 0a.92 .92 0 00-.81 .428c-.217 .323-.33 .825-.33 1.462 0 .705 .15 1.89 1.14 1.89h.008c.757 0 1.215-.705 1.215-1.89 0-.622-.128-1.125-.368-1.455a1.014 1.014 0 00-.855-.435z"],
+  };
+  /** A lab's mark as inline SVG in currentColor, or a neutral rounded square for a lab without one. */
+  function markSvg(id) {
+    const m = MARK_PATHS[id];
+    if (!m) return '<svg class="lab-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="5" fill="currentColor"/></svg>';
+    return `<svg class="lab-mark" viewBox="0 0 24 24" fill="currentColor" fill-rule="${m[0]}" aria-hidden="true"><path d="${m[1]}"/></svg>`;
+  }
+
   // ---------- other providers ----------
   const VENDOR_IDS = [["codex", "Codex", "--codex"], ["cursor", "Cursor", "--cursor"],
     ["antigravity", "Gemini", "--gemini"], ["kiro", "Kiro", "--kiro"]];
@@ -436,9 +453,10 @@
 
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, drain, runway, tipText, timedJSON,
-    refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS };
+    refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARK_PATHS };
 
-  if (typeof document === "undefined" || !document.getElementById || !document.getElementById("usage-view")) return;
+  const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
+  if (!["usage", "agents", "spend"].includes(PAGE) || !document.getElementById) return;
 
   // =====================================================================================================
   // DOM
@@ -573,7 +591,7 @@
     card.className = "card lab" + (lab.stale && lab.used === null ? " stale" : "") + (lab.compact ? " compact" : "");
     card.dataset.lab = lab.id;
     card.style.setProperty("--accent", `var(--${lab.id === "antigravity" ? "gemini" : lab.id})`);
-    const head = `<div class="lab-head"><span class="dot"></span><h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
+    const head = `<div class="lab-head">${markSvg(lab.id)}<h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
       ${lab.error ? "" : readNote(lab)}</div>`;
     if (lab.error) { card.innerHTML = head + `<p class="problem">${esc(lab.error)}</p>`; return card; }
     const left = lab.used === null ? null : lab.cap - lab.used;
@@ -598,7 +616,7 @@
       ${lab.compact ? `<p class="no-chart">${esc(lab.compact)}</p>` : `<div class="chart-wrap"><svg class="chart" role="img" aria-label="${esc(lab.name)}: pool percent left, recorded and projected"></svg><div class="tip" role="status"></div></div>
       <div class="legend"><span class="name">Pool</span>
         <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
-        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected</span></div>`}`;
+        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`}`;
     if (!lab.compact) ui.charts.push({ wrap: card.querySelector(".chart-wrap"), cfg: { id: lab.id, color: `--${lab.id === "antigravity" ? "gemini" : lab.id}`,
       T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap, steps: lab.steps, remaining: lab.chart.remaining, drain: lab.chart.drain,
       drainCap: lab.chart.drainCap, note: lab.note } });
@@ -660,7 +678,7 @@
       const left = lab.used === null || lab.used === undefined ? null : lab.cap - lab.used;
       const nr = lab.st && lab.st.nextReset;
       const collapsed = !!ui.collapsed[lab.id];
-      g.innerHTML = `<div class="group-head"><span class="dot"></span><h3>${esc(lab.name)}</h3><span class="count">${lab.count}</span>
+      g.innerHTML = `<div class="group-head">${markSvg(lab.id)}<h3>${esc(lab.name)}</h3><span class="count">${lab.count}</span>
         <span class="pool-line">${left === null ? "No reading" : `<b>${r0(left)}%</b> of ${lab.cap}% pool`}</span>
         ${nr && nr.gain ? `<span class="pool-line">Next reset <b>${esc(nr.gain)}</b> · ${esc(nr.value)}</span>` : ""}
         <button class="collapse" type="button" aria-expanded="${!collapsed}">${collapsed ? "Expand" : "Collapse"}${ICON.up}</button></div>
@@ -678,14 +696,14 @@
   // ---------- render: tabs and filter ----------
   function renderTabs(labs) {
     const total = labs.reduce((n, l) => n + l.count, 0);
-    const tabs = [["all", "All", total, null], ...labs.map((l) => [l.id, l.name, l.count, `--${l.id === "antigravity" ? "gemini" : l.id}`])];
+    const tabs = [["all", "All", total, null], ...labs.map((l) => [l.id, l.name, l.count, `var(--${l.id === "antigravity" ? "gemini" : l.id})`])];
     $("provider-tabs").replaceChildren(...tabs.map(([id, label, n, color]) => {
       const b = document.createElement("button");
       b.className = "tab"; b.type = "button"; b.setAttribute("role", "tab"); b.dataset.lab = id;
       b.setAttribute("aria-selected", String(ui.lab === id));
-      b.innerHTML = (color ? `<span class="dot"></span>` : `<svg viewBox="0 0 16 16" aria-hidden="true" class="all"><rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg>`) +
+      b.innerHTML = (color ? markSvg(id) : `<svg viewBox="0 0 16 16" aria-hidden="true" class="lab-mark all"><rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg>`) +
         `${esc(label)} <span class="n">${n}</span>`;
-      if (color) b.querySelector(".dot").style.background = `var(${color})`;
+      if (color) b.style.setProperty("--accent", color);
       b.addEventListener("click", () => { ui.lab = id; renderTabs(labs); applyFilter(); });
       return b;
     }));
@@ -702,73 +720,85 @@
     }
   }
 
-  // ---------- designed section: agents per Mac ----------
+  // ---------- page: agents per Mac ----------
+  // Question: how many agents is each Mac running right now, and is that a busy hour for it?
+  // The one number: agents working now, per Mac. Form: that number as the headline, the last hour beside it, then the
+  // 7-day hourly columns (one per hour, the current hour in full ink) on one y scale shared by both Macs.
   function renderAgents(agents) {
     const host = $("macs");
     host.replaceChildren();
     if (!agents || agents.error) {
-      $("agents-read").textContent = "";
+      $("top-meta").textContent = "";
       host.innerHTML = `<p class="empty">Agent counts did not load. Refresh to try again.</p>`;
       return;
     }
-    $("agents-read").textContent = "read " + hm(ms(agents.as_of));
+    $("top-meta").textContent = "read " + hm(ms(agents.as_of));
     const max = Math.max(1, ...agents.macs.map((m) => m.peak));
     for (const mac of agents.macs) {
-      const row = document.createElement("div");
-      row.className = "mac";
-      row.innerHTML = `
-        <div>
-          <h3>${esc(mac.name)} Mac</h3>
-          <div class="nums">
-            <div><b>${mac.running_now}</b><span>now</span></div>
-            <div><b>${mac.last_hour}</b><span>last hour</span></div>
-            <div><b>${mac.last_day}</b><span>last 24 h</span></div>
+      const card = document.createElement("article");
+      card.className = "card mac";
+      card.innerHTML = `
+        <div class="mac-body">
+          <div class="mac-now">
+            <h2>${esc(mac.name)} Mac</h2>
+            <div class="figure"><span class="big">${mac.running_now}</span><span class="of">working now</span></div>
+            <p class="mac-hour"><b>${mac.last_hour}</b> in the last hour</p>
           </div>
+          <div class="bars-wrap"><svg class="bars" role="img" aria-label="${esc(mac.name)} Mac: agents per hour over the last 7 days, most ${mac.peak}"></svg><div class="tip" role="status"></div></div>
         </div>
-        <div class="bars-wrap"><svg class="bars" role="img" aria-label="${esc(mac.name)} Mac: agents per hour, last 7 days"></svg><div class="tip"></div></div>
         ${mac.stale ? `<p class="warn">${ICON.warn}${esc(mac.words)}</p>` : ""}`;
-      host.appendChild(row);
-      const svg = row.querySelector("svg"), tip = row.querySelector(".tip");
+      host.appendChild(card);
+      const svg = card.querySelector("svg"), tip = card.querySelector(".tip");
       const start = ms(mac.hours_start);
       const draw = () => {
-        const W = svg.clientWidth, Hh = svg.clientHeight, top = 14, base = Hh - 18;
+        const W = svg.clientWidth, Hh = svg.clientHeight, top = 10, base = Hh - 24, right = 34;
         if (!W) return;
         svg.setAttribute("viewBox", `0 0 ${W} ${Hh}`);
         svg.replaceChildren();
-        const n = mac.hours.length, plot = W - 30, slot = plot / n;
-        svgEl("line", { x1: 0, x2: plot, y1: base + 0.5, y2: base + 0.5, stroke: css("--grid") }, svg);
-        svgEl("line", { x1: 0, x2: plot, y1: top + 0.5, y2: top + 0.5, stroke: css("--grid"), opacity: 0.6 }, svg);
-        svgEl("text", { x: W - 26, y: top + 4 }, svg).textContent = max;
-        svgEl("text", { x: W - 26, y: base + 4 }, svg).textContent = "0";
+        const n = mac.hours.length, plot = W - right, slot = plot / n;
+        const y = (v) => base - (v / max) * (base - top);
+        // Midnight lines first, under everything: they split the week into days.
+        for (let t = midnight(start + D); t < start + n * H; t = midnight(t + D + 2 * H)) {
+          const cx = ((t - start) / H) * slot;
+          if (cx > 1 && cx < plot - 1) svgEl("line", { x1: cx, x2: cx, y1: top, y2: base, stroke: css("--grid"), "shape-rendering": "crispEdges" }, svg);
+        }
+        svgEl("line", { x1: 0, x2: plot, y1: top, y2: top, stroke: css("--grid"), "shape-rendering": "crispEdges" }, svg);
+        svgEl("line", { x1: 0, x2: plot, y1: base, y2: base, stroke: css("--hair-strong"), "shape-rendering": "crispEdges" }, svg);
+        svgEl("text", { x: plot + 8, y: top + 4 }, svg).textContent = max;
+        svgEl("text", { x: plot + 8, y: base + 4 }, svg).textContent = "0";
+        const band = svgEl("rect", { y: top, width: slot, height: base - top, fill: "rgba(255,255,255,0.06)", opacity: 0 }, svg);
         let peakI = 0;
         mac.hours.forEach((a, i) => {
           if (a > mac.hours[peakI]) peakI = i;
           if (!a) return;
-          const h = Math.max(1, (a / max) * (base - top));
-          svgEl("rect", { x: i * slot + 0.5, y: base - h, width: Math.max(1, slot - 1), height: h, rx: Math.min(1, slot / 3),
+          const h = Math.max(1.5, base - y(a));
+          svgEl("rect", { x: i * slot + 0.5, y: base - h, width: Math.max(1, slot - 1), height: h, rx: Math.min(1.5, slot / 3),
             fill: i === n - 1 ? css("--ink") : "#6a6a6a" }, svg);
         });
         const peak = mac.hours[peakI];
         if (peak > max * 0.6) {
-          const px = peakI * slot, right = px + slot + 5 + 110 < plot;
-          svgEl("text", { x: right ? px + slot + 5 : px - 5, y: base - (peak / max) * (base - top) + 9, "text-anchor": right ? "start" : "end" }, svg)
+          const px = peakI * slot, roomRight = px + slot + 5 + 110 < plot;
+          svgEl("text", { x: roomRight ? px + slot + 5 : px - 5, y: y(peak) + 9, "text-anchor": roomRight ? "start" : "end" }, svg)
             .textContent = `${peak} at ${dayHm(start + peakI * H)}`;
         }
+        const narrow = plot < 460;
         for (let t = midnight(start + D); t < start + n * H; t = midnight(t + D + 2 * H)) {
           const cx = ((t + 12 * H - start) / H) * slot;
-          if (cx < 12 || cx > plot - 12) continue;
-          svgEl("text", { x: cx, y: Hh - 2, "text-anchor": "middle" }, svg).textContent = il(t + 12 * H).wd;
+          if (cx < 14 || cx > plot - 14) continue;
+          const p = il(t + 12 * H);
+          svgEl("text", { x: cx, y: Hh - 4, "text-anchor": "middle", class: "tick" }, svg).textContent = narrow ? p.wd : `${p.wd} ${p.d}`;
         }
         const hit = svgEl("rect", { x: 0, y: 0, width: plot, height: base, fill: "transparent" }, svg);
         hit.addEventListener("pointermove", (e) => {
           const r = svg.getBoundingClientRect(), px = e.clientX - r.left;
           const i = Math.max(0, Math.min(n - 1, Math.floor(px / slot)));
-          tip.textContent = `${dayHm(start + i * H)} · ${plural(mac.hours[i], "agent")}`;
+          tip.textContent = `${i === n - 1 ? "This hour so far" : dayHm(start + i * H)} · ${plural(mac.hours[i], "agent")}`;
+          band.setAttribute("x", i * slot); band.setAttribute("opacity", 1);
           tip.style.left = (px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12) + "px";
           tip.style.top = "0px";
           tip.classList.add("on");
         });
-        hit.addEventListener("pointerleave", () => tip.classList.remove("on"));
+        hit.addEventListener("pointerleave", () => { tip.classList.remove("on"); band.setAttribute("opacity", 0); });
       };
       ui.charts.push({ redraw: draw });
     }
@@ -829,24 +859,31 @@
     return [ui.data ? claudeLab(ui.data, rng, paceWords()) : { id: "claude", name: "Claude", count: 0, error: ui.failure ? "Claude's readings did not load. Refresh to try again." : "Reading…" },
       ...LABS.slice(1).map(([id, name]) => vendorLab(id, name, ui.vendors, rng))];
   }
-  function renderAll() {
-    const data = ui.data, now = data ? ms(data.as_of) : Date.now();
+  function renderUsage(data, now) {
     const rng = range(now);
-    ui.charts = [];
     const labs = labsFor(rng);
     const loaded = (data && Array.isArray(data.accounts) ? data.accounts.filter((a) => a.weekly.pct !== null).length : 0) +
       LABS.slice(1).filter(([id]) => ui.vendors && !ui.vendors.error && ui.vendors.vendors[id] && ui.vendors.vendors[id].pct !== null).length;
     $("top-meta").textContent = `${plural(labs.reduce((n, l) => n + l.count, 0), "account")} · ${loaded} loaded`;
-    const banner = $("load-status");
-    banner.hidden = !ui.failure;
-    banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
     $("range").textContent = `${dayDate(rng.T0).slice(4)} to ${dayDate(rng.T1 - H).slice(4)}`;
     renderTabs(labs);
     $("limits").replaceChildren(...labs.map((l) => labCard(l, rng)));
     renderAccountList(labs, data || {}, ui.vendors, now);
-    if (data) { renderAgents(data.agents); renderSpend(data.spend, now); }
+  }
+  function renderAll() {
+    const data = ui.data, now = data ? ms(data.as_of) : Date.now();
+    ui.charts = [];
+    const banner = $("load-status");
+    banner.hidden = !ui.failure;
+    banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
+    if (PAGE === "usage") renderUsage(data, now);
+    // Before the first answer there is nothing to draw; a first read that failed says so in its section.
+    else if (PAGE === "agents" && (data || ui.failure)) renderAgents(data ? data.agents : null);
+    else if (PAGE === "spend" && (data || ui.failure)) renderSpend(data ? data.spend : null, now);
     applyFilter();
   }
+  /** What a failed read leaves out of date, in this page's words. */
+  const missed = () => PAGE === "agents" ? "agent counts" : PAGE === "spend" ? "spend" : "Claude";
   /** The window buttons show the window of the numbers on screen, not the one being asked for. */
   const syncWindow = () => { for (const x of document.querySelectorAll("#burn-window button")) x.setAttribute("aria-pressed", String(x.dataset.window === ui.window)); };
   async function load() {
@@ -856,13 +893,17 @@
     $("refresh-now").setAttribute("aria-busy", "true");
     let failedNow = false;
     try {
-      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want).catch(() => null), loadVendors()]);
+      // Only Usage limits shows the other labs, so only it reads their numbers.
+      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want).catch(() => null),
+        PAGE === "usage" ? loadVendors() : null]);
       const what = [];
       if (o && o.ok) { ui.data = o.body; ui.window = want; ui.lastOk = Number.isFinite(ms(o.body.as_of)) ? ms(o.body.as_of) : Date.now(); }
-      else what.push(want === ui.window ? "Claude, agents and spend" : `the ${want.replace("h", " h")} burn window; still showing ${wlabel()}`);
-      // Keep the last good vendor readings on a failed refresh; the banner says they are older.
-      if (v && !v.error) ui.vendors = v;
-      else { what.push("Codex, Cursor, Gemini and Kiro"); if (!ui.vendors) ui.vendors = v; }
+      else what.push(want === ui.window ? missed() : `the ${want.replace("h", " h")} pace; still showing ${wlabel()}`);
+      if (PAGE === "usage") {
+        // Keep the last good vendor readings on a failed refresh; the banner says they are older.
+        if (v && !v.error) ui.vendors = v;
+        else { what.push("Codex, Cursor, Gemini and Kiro"); if (!ui.vendors) ui.vendors = v; }
+      }
       failedNow = what.length > 0;
       ui.failure = failedNow ? { at: Date.now(), what } : null;
       if (failedNow) ui.want = ui.window;
@@ -878,44 +919,23 @@
 
   // ---------- controls ----------
   $("refresh-now").addEventListener("click", load);
-  const pressOnly = (group, b) => { for (const x of document.querySelectorAll(group + " button")) x.setAttribute("aria-pressed", String(x === b)); };
-  for (const b of document.querySelectorAll("#show-mode button")) b.addEventListener("click", () => { ui.mode = b.dataset.mode; pressOnly("#show-mode", b); redraw(); });
-  for (const b of document.querySelectorAll("#burn-window button")) b.addEventListener("click", () => {
-    if (ui.want === b.dataset.window) return;
-    ui.want = b.dataset.window;
-    load();
-  });
-  $("range-prev").addEventListener("click", () => { ui.offset -= 7; renderAll(); });
-  $("range-next").addEventListener("click", () => { ui.offset += 7; renderAll(); });
-  $("range-today").addEventListener("click", () => { if (ui.offset) { ui.offset = 0; renderAll(); } });
-  $("jump-accounts").addEventListener("click", () => $("accounts-list").scrollIntoView({ block: "start" }));
-  $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; if (ui.data) renderAccountList(labsFor(range(ms(ui.data.as_of))), ui.data, ui.vendors, ms(ui.data.as_of)); applyFilter(); });
-  $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
-  // The sidebar collapses to an icon rail, as the reference's handle does; remembered per browser.
-  const app = $("app"), rail = $("rail-toggle");
-  const setRail = (on) => {
-    app.classList.toggle("rail", on);
-    rail.setAttribute("aria-expanded", String(!on));
-    rail.setAttribute("aria-label", on ? "Expand the sidebar" : "Collapse the sidebar");
-    try { localStorage.setItem("tokenlayer.rail", on ? "1" : "0"); } catch {}
-  };
-  try { if (localStorage.getItem("tokenlayer.rail") === "1") setRail(true); } catch {}
-  rail.addEventListener("click", () => setRail(!app.classList.contains("rail")));
-
-  function route() {
-    const controls = location.hash === "#controls";
-    $("usage-view").hidden = controls;
-    $("controls").hidden = !controls;
-    for (const a of document.querySelectorAll(".nav a")) {
-      const on = controls ? a.dataset.view === "controls" : a.getAttribute("href") === (location.hash || "#limits");
-      if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
-    }
-    if (!controls) redraw();
+  if (PAGE === "usage") {
+    const pressOnly = (group, b) => { for (const x of document.querySelectorAll(group + " button")) x.setAttribute("aria-pressed", String(x === b)); };
+    for (const b of document.querySelectorAll("#show-mode button")) b.addEventListener("click", () => { ui.mode = b.dataset.mode; pressOnly("#show-mode", b); redraw(); });
+    for (const b of document.querySelectorAll("#burn-window button")) b.addEventListener("click", () => {
+      if (ui.want === b.dataset.window) return;
+      ui.want = b.dataset.window;
+      load();
+    });
+    $("range-prev").addEventListener("click", () => { ui.offset -= 7; renderAll(); });
+    $("range-next").addEventListener("click", () => { ui.offset += 7; renderAll(); });
+    $("range-today").addEventListener("click", () => { if (ui.offset) { ui.offset = 0; renderAll(); } });
+    $("jump-accounts").addEventListener("click", () => $("accounts-list").scrollIntoView({ block: "start" }));
+    $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; if (ui.data) renderAccountList(labsFor(range(ms(ui.data.as_of))), ui.data, ui.vendors, ms(ui.data.as_of)); applyFilter(); });
+    $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
   }
-  window.addEventListener("hashchange", route);
-  route();
   let resizeTimer;
-  new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redraw, 60); }).observe($("usage-view"));
+  new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redraw, 60); }).observe(document.querySelector("main"));
   load();
   setInterval(() => { if (!document.hidden) load(); }, 60000);
 })(globalThis);
