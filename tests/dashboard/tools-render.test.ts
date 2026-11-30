@@ -492,6 +492,11 @@ const OVERVIEW = `JSON.stringify({
   groups: [...document.querySelectorAll('#acct-groups article.group')].map(g => g.innerText + [...g.querySelectorAll('[data-label]')].map(c => ' ' + c.dataset.label).join('')),
   marks: [...document.querySelectorAll('#provider-tabs .tab')].map(t => { const m = t.querySelector('svg.lab-mark, svg.mark'), cs = m && getComputedStyle(m);
     return m ? [m.getBoundingClientRect().height, cs.backgroundColor, cs.paddingLeft, cs.color] : null; }),
+  // What each tab's mark actually paints: every shape's resolved fill, and for a gradient, its stops' resolved colours.
+  paint: [...document.querySelectorAll('#provider-tabs .tab svg.lab-mark:not(.all)')].map(m => [...m.querySelectorAll('rect, path')]
+    .filter(e => !e.closest('clipPath')).map(e => { const f = getComputedStyle(e).fill, g = f.startsWith('url(') && f.split('#')[1].replace(/[")]/g, '');
+      return g ? [...document.getElementById(g).querySelectorAll('stop')].map(st => { const c = getComputedStyle(st);
+        return c.stopOpacity === '1' ? c.stopColor : c.stopColor + ' at ' + c.stopOpacity; }).join(' > ') : f; })),
   pageOnly: !document.querySelector('#macs') && !document.querySelector('#spend-rows') && !document.querySelector('#controls'),
   font: getComputedStyle(document.querySelector('#limits .big')).fontFamily,
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg'))
@@ -532,8 +537,13 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       // Routing badge's .mark class once drew a padded amber square instead).
       const clear = "rgba(0, 0, 0, 0)";
       expect(m.marks.map((x: any) => x.slice(0, 3))).toEqual([[13, clear, "0px"], ...Array(5).fill([14, clear, "0px"])]);
-      expect(m.marks.slice(1).map((x: any) => x[3])).toEqual(["rgb(232, 121, 79)", "rgb(51, 140, 237)", "rgb(196, 196, 196)", "rgb(152, 135, 239)", "rgb(10, 172, 35)"]);
-      expect(m.tabs).toEqual(["All 6", "Claude 2", "Codex 1", "Cursor 1", "Gemini 1", "Kiro 1"]);
+      // Round 3: BrainBar's marks and colours. Claude, Codex and Cursor in BrainBar's dark harness colours; Antigravity in its
+      // logo colours (blue base, green, red and yellow lobes fading out); Kiro's white ghost with black eyes on its purple tile.
+      expect(m.marks.slice(1).map((x: any) => x[3])).toEqual(["rgb(232, 135, 106)", "rgb(124, 141, 255)", "rgb(213, 138, 230)", "rgb(79, 195, 232)", "rgb(144, 70, 255)"]);
+      expect(m.paint).toEqual([["rgb(232, 135, 106)"], ["rgb(124, 141, 255)"], ["rgb(213, 138, 230)"],
+        ["rgb(90, 155, 255) > rgb(49, 134, 255)", "rgb(0, 185, 92) > rgb(0, 185, 92) at 0", "rgb(252, 65, 61) > rgb(252, 65, 61) at 0", "rgb(251, 188, 4) > rgb(251, 188, 4) at 0"],
+        ["rgb(144, 70, 255)", "rgb(255, 255, 255)", "rgb(0, 0, 0)", "rgb(0, 0, 0)"]]);
+      expect(m.tabs).toEqual(["All 6", "Claude 2", "Codex 1", "Cursor 1", "Antigravity 1", "Kiro 1"]);
       expect(m.labs.map((l: any) => l.lab)).toEqual(["claude", "codex", "cursor", "antigravity", "kiro"]);
       const claude = m.labs[0].text;
       expect(claude).toContain("2 accounts");

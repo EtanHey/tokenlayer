@@ -11,12 +11,13 @@
   --ink-2: #ababab;   /* labels and secondary lines: 8.4:1 on the card */
   --ink-3: #868686;   /* axis ticks and the quietest notes: 5.3:1 on the card */
   --grid: #232323;
-  /* one colour per lab, used on its dot and its chart only (as the reference); each passes 3:1 on #111 */
-  --claude: #e8794f;
-  --codex: #338ced;
-  --cursor: #c4c4c4;
-  --gemini: #9887ef;
-  --kiro: #0aac23;
+  /* one colour per lab, on its mark, its card and its chart only; each passes 3:1 on #111. BrainBar's dark harness colours
+     (BrainLayer brain-bar NDColor.harness*), so both show a lab the same way; Kiro has no BrainBar colour and wears its logo's purple. */
+  --claude: #e8876a;
+  --codex: #7c8dff;
+  --cursor: #d58ae6;
+  --antigravity: #4fc3e8;
+  --kiro: #9046ff;
   --fable: #9887ef;
   --warning: #fbb315;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
