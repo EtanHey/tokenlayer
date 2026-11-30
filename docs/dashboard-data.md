@@ -1,7 +1,8 @@
 # Dashboard data API
 
 Both endpoints require the existing Tailscale login allowlist and return `Cache-Control: no-store`.
-They perform reads only. No page, CSS or rendering changes are included.
+They perform reads only. The page that reads them (`src/dashboard/page.ts`, `overview.js`, `app.css`) is
+described in its PR; it calls only these GETs plus `/api/vendors` (or `/api/tools` until that exists).
 
 `GET /api/overview?window=3h` accepts `1h`, `3h` and `6h` (default `3h`); other windows return 400.
 Its response contains:
@@ -17,9 +18,11 @@ Its response contains:
   Reset gain is percentage points restored when the meter resets to zero. With no measured pace,
   gain uses the recorded utilization and `projected: false`; unknown utilization gives null.
   Both reset gain and `outlook.at_reset_pct` use the reading time as their linear projection anchor.
+  Each window also carries `pace_24h` (`window`, `per_hour`, `empty_at`, `run_out`, `next_reset`, `words`): the same
+  method over the last 24 hours, for the page's chart tooltip. A failed 24 h read leaves it null; the chosen window stays.
 - `history[]`: hour-end weekly readings over eight days, grouped by quota reset so changes within
-  an hour survive. Rows carry credential, label, hour, read time, percentage, reset time and
-  `reset_point`. Gaps remain gaps; no readings are invented.
+  an hour survive. Rows carry credential, label, hour, read time, percentage, `fable_pct` (the Fable meter
+  in that hour, null when the hour has none), reset time and `reset_point`. Gaps remain gaps; no readings are invented.
 - `agents`: per-Mac current, hourly and daily distinct session counts, 168 hourly buckets,
   heartbeat age and freshness. A session is running if it emitted an event in the last five minutes.
 - `spend`: current ISO week, Monday midnight in Asia/Jerusalem through now (DST aware),
@@ -36,7 +39,8 @@ Its response contains:
 Quota readings become stale after ten minutes; heartbeat data after three minutes; spend after
 fifteen minutes without a request. Each threshold is returned in `limits`. A passed reset without
 new quota metadata gives null utilization and an explicit `reset-since` state. Burn restarts on
-reset changes or utilization decreases, requires a 15-minute span, and uses the first-to-last
+reset changes or a drop of two points or more below the line's high (overlapping requests interleave
+readings either side of a 1% tick, so a one-point dip is noise), requires a 15-minute span, and uses the first-to-last
 linear method from `src/usage/projection.ts`. These are estimates of hub-visible traffic.
 A failed dependency replaces its affected overview section with `{error: "... source unavailable"}`;
 other sections still return normally with HTTP 200. Account failures also make burn unavailable.

@@ -88,7 +88,7 @@ export function meter(q: Quota, now: number): Meter {
   const base = { status: q.status, reset_at: iso(reset), observed_at: iso(observed),
     age_s: age === null ? null : Math.round(age / 1000) };
   if (q.utilization === null || !Number.isFinite(q.utilization) || q.utilization < 0 || q.utilization > 1 || age === null || observed > now)
-    return { ...base, state: "none", pct: null, words: "No reading from the hub yet" };
+    return { ...base, state: "none", pct: null, words: "No reading yet" };
   // The 29 Nov board showed a capped reading as 100% after the reset had already refilled the account.
   if (Number.isFinite(reset) && reset <= now)
     return { ...base, state: "reset-since", pct: null,
@@ -113,9 +113,13 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
   if (m.pct !== null && observed <= now && observed >= from && !s.some(x => x.at === observed))
     s.push({ at: observed, pct: m.pct, reset });
   s.sort((a, b) => a.at - b.at);
-  let start = 0;
-  for (let i = 1; i < s.length; i++)
-    if (s[i]!.reset !== s[i - 1]!.reset || s[i]!.pct < s[i - 1]!.pct) start = i;
+  // Overlapping requests interleave readings either side of a 1% tick (13, 14, 13, 14), so a one-point dip is
+  // header noise. Restart only on a reset change or a drop of two points or more below this line's high.
+  let start = 0, high = s[0]?.pct ?? 0;
+  for (let i = 1; i < s.length; i++) {
+    if (s[i]!.reset !== s[i - 1]!.reset || s[i]!.pct <= high - 2) { start = i; high = s[i]!.pct; }
+    else high = Math.max(high, s[i]!.pct);
+  }
   const first = s[start], last = s.at(-1);
   const span = first && last ? last.at - first.at : 0;
   const base = { window: `straight line through the last ${windowMin} min of hub readings`, readings: s.length - start, span_min: Math.round(span / MIN) };
@@ -159,7 +163,8 @@ export function outlook(m: Meter, p: Pace, now: number): Outlook {
 
 /** Keep the last observation at each timestamp, including resets within a minute. */
 export function paceSQL(hours = 3) {
-  if (![1, 3, 6].includes(hours)) throw Error("Invalid burn window");
+  // 24 h is never a page window; it backs the chart tooltip's second pace.
+  if (![1, 3, 6, 24].includes(hours)) throw Error("Invalid burn window");
   return `SELECT credential, w.1 AS window, toUnixTimestamp64Milli(ts) AS at,
  argMax(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS u,
  argMax(ratelimit[w.3], ingested_at) AS reset
@@ -172,24 +177,28 @@ export function paceSQL(hours = 3) {
  SETTINGS max_execution_time=5`;
 }
 
-/** Hour-end readings, grouped by reset so a reset within an hour is retained. */
+/** Hour-end readings, grouped by reset so a reset within an hour is retained. `fu` is the Fable meter, null in an hour without one. */
 export const historySQL = `SELECT credential, toUnixTimestamp(toStartOfHour(ts)) * 1000 AS hour,
  ratelimit['anthropic-ratelimit-unified-7d-reset'] AS reset,
  argMax(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d-utilization']), tuple(ts, ingested_at)) AS u,
+ argMaxIf(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d_oi-utilization']), tuple(ts, ingested_at),
+ mapContains(ratelimit, 'anthropic-ratelimit-unified-7d_oi-utilization')) AS fu,
  toUnixTimestamp64Milli(max(ts)) AS read_at
  FROM tokenlayer.proxy_usage
  WHERE ts >= now64(3) - INTERVAL 8 DAY AND ts <= now64(3) AND provider = 'claude'
  AND mapContains(ratelimit, 'anthropic-ratelimit-unified-7d-utilization')
  GROUP BY credential, hour, reset ORDER BY credential, hour, read_at
  SETTINGS max_execution_time=5`;
-export function history(rows: {credential: string; hour: unknown; reset: unknown; u: unknown; read_at: unknown}[]) {
+export function history(rows: {credential: string; hour: unknown; reset: unknown; u: unknown; fu?: unknown; read_at: unknown}[]) {
   const previous = new Map<string, string | null>();
   return rows.map(r => {
     const reset = iso(toMs(r.reset));
     const changed = previous.has(r.credential) && previous.get(r.credential) !== reset;
     previous.set(r.credential, reset);
     return { credential: r.credential, hour: iso(Number(r.hour)), read_at: iso(Number(r.read_at)),
-      pct: r.u === null ? null : round1(Number(r.u) * 100), reset_at: reset, reset_point: changed };
+      pct: r.u === null ? null : round1(Number(r.u) * 100),
+      fable_pct: r.fu === null || r.fu === undefined || r.fu === "" ? null : round1(Number(r.fu) * 100),
+      reset_at: reset, reset_point: changed };
   });
 }
 export function resetGain(m: Meter, p: Pace, now: number) {
@@ -253,14 +262,21 @@ export function agents(o: {
         const i = Math.round((Number(r.hour) * 1000 - start) / HOUR);
         if (i >= 0 && i < 168) hours[i] = Number(r.agents);
       }
+    // Plain words: the "sender" is the program on each Mac that reports its sessions. Beats are looked up over
+    // LIMITS.heartbeatLookbackDays, so "no beat" means none in that span, not provably never.
+    // Sessions can keep arriving from a Mac whose sender sends no status beat (the M1 on 30 Nov): say that, not "may be low".
+    const lastEvent = toMs(c?.last_event);
+    const eventAge = Number.isFinite(lastEvent) ? Math.max(0, o.now - lastEvent) : null;
+    const span = LIMITS.heartbeatLookbackDays === 1 ? "day" : LIMITS.heartbeatLookbackDays + " days";
     const words = age === null
-      ? `No ship heartbeat available for the ${name}; its counts may be incomplete`
+      ? eventAge !== null && eventAge <= LIMITS.heartbeatStaleMin * MIN
+        ? `The ${name}'s sender sent no status check in the last ${span}, but its sessions are arriving (newest ${ago(eventAge)})`
+        : `The ${name}'s sender hasn't reported in the last ${span}; these counts may be low`
       : stale
-        ? `No data from the ${name} for ${duration(age)} (asleep, offline, or its shipper stopped). ` +
-          "Its counts may be too low"
+        ? `The ${name}'s sender hasn't reported since ${clock(beatAt)} (asleep, offline or stopped); these counts may be low`
         : failing
-          ? `The ${name}'s shipper is running but its last pass failed (${String(beat?.error_class || "unknown error")})`
-          : `Data from the ${name} arrived ${ago(age)}`;
+          ? `The ${name}'s sender is running but its last report failed (${String(beat?.error_class || "unknown error")}); these counts may be low`
+          : `The ${name}'s sender reported ${ago(age)}`;
     return {
       mac, name,
       running_now: Number(c?.running_now ?? 0), last_hour: Number(c?.last_hour ?? 0), last_day: Number(c?.last_day ?? 0),
@@ -318,8 +334,8 @@ export function spend(rows: { project: string; requests: unknown; tokens: unknow
     rows: list,
     newest_request_at: iso(newest),
     stale: age === null || age > LIMITS.spendStaleMin * MIN,
-    words: age === null ? "No hub requests this week"
-      : age > LIMITS.spendStaleMin * MIN ? `Newest request ${ago(age)}: the hub's log may have stopped arriving`
+    words: age === null ? "No requests recorded this week"
+      : age > LIMITS.spendStaleMin * MIN ? `Newest request ${ago(age)}: request records may have stopped arriving`
         : `Newest request ${ago(age)}`,
   };
 }

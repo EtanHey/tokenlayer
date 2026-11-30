@@ -153,7 +153,7 @@ export function createHandler(o: {
     }
     try {
       if (r.method === "GET") {
-        if (["/app.css", "/app.js"].includes(u.pathname))
+        if (["/app.css", "/app.js", "/overview.js"].includes(u.pathname))
           return new Response(Bun.file(new URL("." + u.pathname, import.meta.url)), {
             headers: {
               "Content-Type": u.pathname.endsWith(".css") ? "text/css" : "text/javascript",
@@ -437,8 +437,9 @@ export function createHandler(o: {
       const label = labeller(obs.map(c => c.email));
       return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: await o.hub.catalog(c.id) })));
     };
-    const [accountReads, rows, recorded, agentData, spent] = await Promise.all([
+    const [accountReads, rows, rows24, recorded, agentData, spent] = await Promise.all([
       accountData().catch(() => null), o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null),
+      o.ch.queryJSON<any>(paceSQL(24)).catch(() => null),
       o.ch.queryJSON<any>(historySQL).catch(() => null), macs(true).catch(() => null),
       o.ch.queryJSON<any>(spendSQL).catch(() => null),
     ]);
@@ -462,12 +463,18 @@ export function createHandler(o: {
           const m = c[window];
           const p = pace(samplesFrom(rows, c.credential, window), m, now, windowHours);
           const view = outlook(m, p, now);
+          // The tooltip's second pace. A failed 24 h read leaves it null and the chosen window intact.
+          const p24 = rows24 === null ? null : pace(samplesFrom(rows24, c.credential, window), m, now, 24);
+          const view24 = p24 && outlook(m, p24, now);
           return [window, { ...p, outlook: view,
             run_out: view.kind === "lasts" ? "not before reset" : p.empty_at,
-            next_reset: resetGain(m, p, now) }];
+            next_reset: resetGain(m, p, now),
+            pace_24h: p24 && { window: p24.window, per_hour: p24.per_hour, empty_at: p24.empty_at, words: p24.words,
+              run_out: view24!.kind === "lasts" ? "not before reset" : p24.empty_at,
+              next_reset: resetGain(m, p24, now) } }];
         })) })),
       history: recorded === null ? { error: "History source unavailable" }
-        : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unmapped credential" })),
+        : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
       agents: agentData ?? { error: "Agent source unavailable" },
       spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) };
   }

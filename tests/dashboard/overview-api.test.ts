@@ -152,3 +152,17 @@ for (const source of ["running_now", "ship_heartbeat", "SELECT toUnixTimestamp64
     expect((await get(handler(fakeHub(), {failSQL: source}), "/api/agents")).status).toBe(503);
   });
 }
+
+// W1: the chart tooltip repeats each projection at the 24 h pace; the stat keeps the chosen window.
+test("overview burn carries a 24 h pace beside the chosen window, and a failed 24 h read leaves burn intact", async () => {
+  const body = await (await get(handler(), "/api/overview?window=3h")).json();
+  expect(queries.some(q => q.includes("INTERVAL 24 HOUR") && q.includes("ARRAY JOIN"))).toBe(true);
+  for (const b of body.burn) for (const w of ["weekly", "fable"]) {
+    expect(b[w].pace_24h).toHaveProperty("per_hour");
+    expect(b[w].pace_24h).toHaveProperty("run_out");
+    expect(b[w].pace_24h.window).toBe("straight line through the last 1440 min of hub readings");
+  }
+  const partial = await (await get(handler(fakeHub(), {failSQL: "INTERVAL 24 HOUR"}), "/api/overview")).json();
+  expect(partial.burn).toHaveLength(2);
+  expect(partial.burn[0].weekly.pace_24h).toBeNull();
+});
