@@ -156,7 +156,7 @@ for (const failure of ['deadline', 'permission'] as const) {
       let rejected = false;
       try { stopPrewarmedLocalClickHouse(); }
       catch (error) {
-        rejected = error.message === (${JSON.stringify(failure)} === 'permission' ? 'denied' : 'pre-warm child exit could not be confirmed');
+        rejected = ${JSON.stringify(failure)} === 'permission' ? error.message === 'denied' : error.message.startsWith('pre-warm child exit could not be confirmed: pid=');
       }
       if (!rejected) throw Error('unconfirmed child accepted');
       if (![children[1], children[2]].every(p => p.killed && fs.existsSync(p.dir))) throw Error('cleanup guarantee lost');
@@ -298,6 +298,8 @@ for (const shutdown of ['stop', 'drain'] as const) {
       catch (e) { error = e; }
       const cause = error instanceof AggregateError ? error.errors[0] : error;
       if (!cause?.message.includes('exit unconfirmed: pid=')) throw Error('missing exit diagnosis');
+      if (!cause.message.includes('cachedExit=null, cachedSignal=undefined, killed=undefined')) throw Error('missing cached child status');
+      if (process.platform === 'linux' && (!cause.message.includes('State:') || !cause.message.includes('wchan=') || !cause.message.includes('stat='))) throw Error('missing kernel child status');
       if (children.some(p => !fs.existsSync(p.dir))) throw Error('unconfirmed directory removed');
       for (const p of children) p.exitCode = 137;
       if (second) await drainPrewarmedLocalClickHouse();

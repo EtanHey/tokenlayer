@@ -106,6 +106,23 @@ function childExited(proc: ReturnType<typeof Bun.spawn>): boolean {
   return (exitObserver ??= createExitObserver())(proc.pid);
 }
 
+/** Process metadata only: never dump argv, environment or ClickHouse log contents. */
+function exitDiagnosis(proc: ReturnType<typeof Bun.spawn>): string {
+  const fields = [`cachedExit=${proc.exitCode}`, `cachedSignal=${proc.signalCode}`, `killed=${proc.killed}`];
+  if (process.platform === "linux") {
+    for (const file of ["status", "wchan", "stat", `task/${proc.pid}/children`] as const) {
+      try {
+        const raw = readFileSync(`/proc/${proc.pid}/${file}`, "utf8");
+        const value = file === "status"
+          ? raw.split("\n").filter(line => /^(Name|State|PPid|Threads|SigPnd|ShdPnd):/.test(line)).join("; ")
+          : file === "stat" ? raw.slice(raw.lastIndexOf(")") + 2) : raw.trim();
+        fields.push(`${file}=${value}`);
+      } catch (error) { fields.push(`${file}=${(error as NodeJS.ErrnoException).code ?? "unavailable"}`); }
+    }
+  }
+  return fields.join(", ");
+}
+
 /** A stalled Bun reaper promise must not hold teardown (or a beforeAll) forever.
  * Confirm OS exit independently; keep the directory if neither source confirms it.
  */
@@ -114,7 +131,7 @@ async function waitForChildExit(proc: ReturnType<typeof Bun.spawn>, dir: string,
   void proc.exited.then(() => { reaped = true; }, () => {});
   const deadline = Date.now() + 2000;
   while (!reaped && !childExited(proc)) {
-    if (Date.now() >= deadline) throw Error(`local clickhouse exit unconfirmed: pid=${proc.pid}, phase=${phase}, logs in ${dir}`);
+    if (Date.now() >= deadline) throw Error(`local clickhouse exit unconfirmed: pid=${proc.pid}, phase=${phase}, ${exitDiagnosis(proc)}, logs in ${dir}`);
     await Bun.sleep(10);
   }
 }
@@ -134,7 +151,7 @@ export function stopPrewarmedLocalClickHouse(key?: string): number {
     // Wait for an inert child before unlinking: a starting server could recreate files.
     const deadline = Date.now() + 2000;
     while (!childExited(spare.proc)) {
-      if (Date.now() >= deadline) throw Error("pre-warm child exit could not be confirmed");
+      if (Date.now() >= deadline) throw Error(`pre-warm child exit could not be confirmed: pid=${spare.proc.pid}, phase=exit, ${exitDiagnosis(spare.proc)}, logs in ${spare.dir}`);
       Bun.sleepSync(1);
     }
     rmSync(spare.dir, { recursive: true, force: true });
