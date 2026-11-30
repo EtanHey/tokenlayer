@@ -416,7 +416,8 @@
           sub: reset > rng.now ? `in ${span(reset - rng.now)}${reading ? ", at today's level" : ""}` : "passed" }
           : { gain: null, value: "Unknown", sub: "no reset time" } },
       steps: [], chart: null,
-      compact: reading ? `No chart: tokenlayer keeps no ${name} history yet, only this reading.` : why };
+      // The header already says why there is no reading; the line says only why there is no chart.
+      compact: reading ? `No chart: tokenlayer keeps no ${name} history yet, only this reading.` : `No chart: there is no ${name} reading to draw.` };
   }
 
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
@@ -572,7 +573,7 @@
     // Compact: the headline and what is actually known. A stat that can only say "Unknown" is left out.
     const stats = lab.compact
       ? [["Pool empty", st.poolEmpty], ["First empty", st.firstEmpty]].filter(([, x]) => x.value !== "Unknown")
-        .map(([k, x]) => stat(k, esc(x.value), x.sub)).join("") + resetStat +
+        .map(([k, x]) => stat(k, esc(x.value), x.sub)).join("") + (st.nextReset.value !== "Unknown" ? resetStat : "") +
         (st.burn.value !== "Unknown" ? stat(`Burn, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "")
       : stat("Pool empty", esc(st.poolEmpty.value), st.poolEmpty.sub) + stat("First empty", esc(st.firstEmpty.value), st.firstEmpty.sub) +
         resetStat + stat(`Burn, last ${wlabel()}`, esc(st.burn.value), st.burn.sub);

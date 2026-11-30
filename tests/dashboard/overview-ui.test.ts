@@ -179,4 +179,7 @@ test("orc #8: a lab with too little history gets the compact card and one plain 
   expect(TL.claudeLab(overview([a], burn, { error: "x" }), rng, WIN).compact).toBe("No chart: the usage history did not load. It comes back with the next good refresh.");
   const codex = TL.vendorLab("codex", "Codex", { vendors: { codex: { name: "Codex", pct: 62, window: "7d", resets_at: iso(now + D), observed_at: iso(now), stale: false } } }, rng);
   expect(codex.compact).toBe("No chart: tokenlayer keeps no Codex history yet, only this reading.");
+  // No reading: the header carries the reason; the line doesn't repeat it.
+  const kiro = TL.vendorLab("kiro", "Kiro", { vendors: { kiro: { name: "Kiro", pct: null, stale: true, stale_reason: "No usage reading available" } } }, rng);
+  expect([kiro.why, kiro.compact]).toEqual(["No usage reading available", "No chart: there is no Kiro reading to draw."]);
 });
