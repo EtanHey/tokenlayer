@@ -347,18 +347,21 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
     const dir = mkdtempSync(join(root, "ch-it-"));
     mkdirSync(join(dir, "data"), { recursive: true });
     const { http, tcp } = allocatePorts();
-    if (options.queryLog) writeFileSync(join(dir, 'config.xml'), `<clickhouse>
+    // Always use our minimal config: embedded defaults enable compatibility
+    // listeners, and port 0 requests a random port rather than disabling one.
+    // Omitting these keys in an explicit config disables them (ClickHouse 26.10).
+    writeFileSync(join(dir, 'config.xml'), `<clickhouse>
       <profiles><default/></profiles>
       <users><default><password/><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota></default></users>
       <quotas><default/></quotas>
-      <query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>
+      ${options.queryLog ? '<query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>' : ''}
     </clickhouse>`);
     const spawned = performance.now();
     const proc = Bun.spawn(
       [
         bin,
         "server",
-        ...(options.queryLog ? [`--config-file=${join(dir, 'config.xml')}`] : []),
+        `--config-file=${join(dir, 'config.xml')}`,
         "--",
         `--http_port=${http}`,
         `--tcp_port=${tcp}`,
@@ -369,9 +372,6 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
         `--logger.errorlog=${join(dir, "server.err.log")}`,
         "--logger.console=0",
         "--logger.async=0",
-        "--mysql_port=0",
-        "--postgresql_port=0",
-        "--interserver_http_port=0",
       ],
       { cwd: dir, stdout: "ignore", stderr: "ignore", env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" } },
     );
