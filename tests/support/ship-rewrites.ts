@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { applySchema } from "../../src/lib/schema";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { loadState } from "../../src/ship/state";
-import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
+import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse, waitForChildExit } from "../../src/lib/local-clickhouse";
 
 export function propertyCount(env: Record<string, string | undefined> = process.env): number {
   const value = env.TOKENLAYER_PROPERTY_N ?? "40";
@@ -17,19 +17,50 @@ export function propertyCount(env: Record<string, string | undefined> = process.
 }
 
 /** Independent synthetic trials get reproducible PRNG streams and bounded server/process load. */
-async function trials(count: number, seed: number, run: (index: number, random: () => number) => Promise<void>) {
+export async function trials(count: number, seed: number, run: (index: number, random: () => number) => Promise<void>, cleanup?: (index: number) => void) {
   let next = 0;
   const results = await Promise.allSettled(Array.from({ length: 4 }, async () => {
     while (next < count) {
       const index = next++;
       let state = seed ^ Math.imul(index + 1, 0x9e3779b1);
       const random = () => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return state >>> 0; };
-      await run(index, random);
+      try { await run(index, random); }
+      finally { cleanup?.(index); }
     }
   }));
   // Drain every lane before test cleanup stops the shared synthetic server.
   for (const result of results) if (result.status === "rejected") throw result.reason;
 }
+
+export const killAt = async (o: ShipOptions, phase: string, batch: number, dir: string) => {
+  const { clickhouse, ...options } = o;
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../support/ship-crash-child.ts"),
+    JSON.stringify({ config: clickhouse.config, options, phase, batch })], { stdout: "pipe", stderr: "pipe" });
+  const reader = child.stdout.getReader();
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(Error(`ship crash boundary timed out: pid=${child.pid}, phase=${phase}`)), 15_000);
+  });
+  try {
+    await Promise.race([(async () => {
+      let output = "";
+      while (!output.includes("CRASH_BOUNDARY")) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error(`crash boundary not reached: ${await new Response(child.stderr).text()}`);
+        output += new TextDecoder().decode(chunk.value);
+      }
+    })(), timeout]);
+    child.kill("SIGKILL");
+    await waitForChildExit(child, dir, "ship crash cleanup");
+    // Bun's cached signal may still be null after OS-confirmed zombie exit.
+    if (child.signalCode != null) expect(child.signalCode).toBe("SIGKILL");
+  } finally {
+    clearTimeout(timer!);
+    child.kill("SIGKILL");
+    try { await waitForChildExit(child, dir, "ship crash cleanup"); }
+    finally { reader.releaseLock(); }
+  }
+};
 
 export function registerRewriteTests(mode: "normal" | "property"): void {
   const count = propertyCount();
@@ -43,9 +74,13 @@ export function registerRewriteTests(mode: "normal" | "property"): void {
       dir = mkdtempSync(join(tmpdir(), "tokenlayer-ship-it2-"));
     }, 40_000);
     afterAll(async () => {
+      const started = performance.now();
+      console.error(`[ship rewrites ${mode}] cleanup BEGIN`);
       await ch?.stop();
+      console.error(`[ship rewrites ${mode}] server stopped ${(performance.now() - started).toFixed(0)}ms`);
       if (dir) rmSync(dir, { recursive: true, force: true });
-    });
+      console.error(`[ship rewrites ${mode}] fixtures removed ${(performance.now() - started).toFixed(0)}ms`);
+    }, 60_000); // Measured on CI (run 46379337302): stopping the server after 300 trials took 17.6 s (deleting its data dir).
 
     /** Each test gets its own machine name and root, so assertions never see another test's rows. */
     const setup = (machine: string, batchBytes?: number) => {
@@ -55,12 +90,15 @@ export function registerRewriteTests(mode: "normal" | "property"): void {
         machine,
         roots: [{ kind: "claude", dir: root }],
         clickhouse: ch.client,
-        statePath: join(dir, `${machine}.state.json`),
+        statePath: join(root, "state.json"),
         rateBytesPerSec: 0,
         batchBytes,
       };
       return { file: join(root, "p", "s.jsonl"), o };
     };
+    // Property runs have hundreds of machines. Retire files when their trial ends,
+    // rather than leaving thousands of files for the default five-second hook.
+    const cleanupMachine = (machine: string) => rmSync(join(dir, machine), { recursive: true, force: true });
     const line = (text: string, extra: Record<string, unknown> = {}) =>
       JSON.stringify({ type: "user", sessionId: "s", timestamp: new Date().toISOString(), message: { role: "user", content: text }, ...extra });
     const finalRows = (machine: string) =>
@@ -68,30 +106,6 @@ export function registerRewriteTests(mode: "normal" | "property"): void {
         `SELECT generation, byte_offset, harness, JSONExtractString(raw, 'message', 'content') AS content
          FROM tokenlayer.session_events FINAL WHERE machine = '${machine}' ORDER BY ingested_at, byte_offset`,
       );
-
-    const killAt = async (o: ShipOptions, phase: string, batch: number) => {
-      const { clickhouse, ...options } = o;
-      const child = Bun.spawn([process.execPath, join(import.meta.dir, "../support/ship-crash-child.ts"),
-        JSON.stringify({ config: clickhouse.config, options, phase, batch })], { stdout: "pipe", stderr: "pipe" });
-      const reader = child.stdout.getReader();
-      const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
-      try {
-        let output = "";
-        while (!output.includes("CRASH_BOUNDARY")) {
-          const chunk = await reader.read();
-          if (chunk.done) throw new Error(`crash boundary not reached: ${await new Response(child.stderr).text()}`);
-          output += new TextDecoder().decode(chunk.value);
-        }
-        child.kill("SIGKILL");
-        await child.exited;
-        expect(child.signalCode).toBe("SIGKILL");
-      } finally {
-        clearTimeout(timer);
-        child.kill("SIGKILL");
-        await child.exited;
-        reader.releaseLock();
-      }
-    };
 
     const crashTrial = async (name: string, lost: boolean, phases: string[], rewriteAt = 1, width = 8, killBatch = 1) => {
       const { file, o } = setup(name, 1);
@@ -110,13 +124,13 @@ export function registerRewriteTests(mode: "normal" | "property"): void {
         rmSync(o.statePath);
       } else {
         // Last insert acknowledged, checkpoint still belongs to the previous generation.
-        await killAt({ ...o, batchBytes: 1024 * 1024 }, "after", 1);
+        await killAt({ ...o, batchBytes: 1024 * 1024 }, "after", 1, dir);
       }
       const protectedPrefix = loadState(`${o.statePath}.generations`).files[file];
       const archived = await snapshot();
       expect(archived).toHaveLength(5);
       for (const phase of phases) {
-        await killAt(o, phase, killBatch);
+        await killAt(o, phase, killBatch, dir);
         const current = await snapshot();
         for (const row of archived) expect(current).toContainEqual(row);
         const journal = loadState(`${o.statePath}.generations`).files[file];
@@ -149,7 +163,7 @@ export function registerRewriteTests(mode: "normal" | "property"): void {
       await trials(count, 0x56914481, async (i, random) => {
         const phases = Array.from({ length: 2 + random() % 2 }, () => random() % 2 ? "before" : "after");
         await crashTrial(`it-property-${i}`, Boolean(random() % 2), phases, 1 + random() % 2, 8 + random() % 200, 1 + random() % 2);
-      });
+      }, i => cleanupMachine(`it-property-${i}`));
     }, 600_000);
 
     test(`${count} random operation sequences keep every acknowledged row unchanged in FINAL`, async () => {
@@ -192,7 +206,7 @@ export function registerRewriteTests(mode: "normal" | "property"): void {
             if (random() % 2) rmSync(`${o.statePath}.generations`, { force: true });
           } else if (boundaries.includes(op)) {
             appendFileSync(file, line(`crash-${revision}`, { entrypoint: "cli", timestamp: `${recentDay(3)}T08:00:00Z` }) + "\n");
-            await killAt(o, op, 1);
+            await killAt(o, op, 1, dir);
             kills++;
             await check();
           } else {
@@ -204,7 +218,7 @@ export function registerRewriteTests(mode: "normal" | "property"): void {
           await ship();
         }
         if (++completed % 25 === 0) console.log(`immutable property: ${completed}/${count} sequences, ${kills} SIGKILLs, ${comparisons} row comparisons`);
-      });
+      }, i => cleanupMachine(`it-immutable-${i}`));
       expect(completed).toBe(count);
       expect(kills).toBe(4 * count);
     }, 1_800_000);

@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ClickHouse } from "./clickhouse";
+import { writeErr } from "./egress";
 import { dlopen, ptr } from "bun:ffi";
 
 /** Path to a local clickhouse binary, or null (integration tests then skip). Never the M1. */
@@ -96,14 +97,72 @@ function createExitObserver() {
   };
 }
 
-function childExited(proc: ReturnType<typeof Bun.spawn>): boolean {
+const reportedZombies = new WeakSet<object>();
+function childExited(proc: ReturnType<typeof Bun.spawn>, phase: string): boolean {
   if (proc.exitCode !== null || proc.signalCode != null) return true;
   try { process.kill(proc.pid, 0); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
     throw error; // permission or probe failures are not exit evidence
   }
-  return (exitObserver ??= createExitObserver())(proc.pid);
+  if ((exitObserver ??= createExitObserver())(proc.pid)) return true;
+  const { zombie, threads } = readZombieLeader(proc.pid);
+  if (zombie && !reportedZombies.has(proc)) {
+    reportedZombies.add(proc);
+    writeErr(`local clickhouse zombie leader: pid=${proc.pid}, threads=${threads}, phase=${phase}`);
+  }
+  return zombie;
+}
+
+/** Shared OS evidence for teardown and tests: Z leaders are inert even if final threads remain.
+ * Sleeping/D-state leaders and unavailable state never count as zombie exit evidence.
+ */
+export function readZombieLeader(pid: number): { zombie: boolean; threads: string } {
+  let zombie = false;
+  let threads = "unknown";
+  try {
+    if (process.platform === "linux") {
+      const status = readFileSync(`/proc/${pid}/status`, "utf8");
+      zombie = /^State:\s+Z(?:\s|$)/m.test(status);
+      threads = /^Threads:\s+(\d+)/m.exec(status)?.[1] ?? "unknown";
+    } else if (process.platform === "darwin") {
+      const result = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], {
+        stdout: "pipe", stderr: "ignore", timeout: 200,
+      });
+      zombie = result.exitCode === 0 && /^Z/.test(result.stdout.toString().trim());
+    }
+  } catch {} // unavailable state is not exit evidence; retain the bounded wait
+  return { zombie, threads };
+}
+
+/** Process metadata only: never dump argv, environment or ClickHouse log contents. */
+function exitDiagnosis(proc: ReturnType<typeof Bun.spawn>): string {
+  const fields = [`cachedExit=${proc.exitCode}`, `cachedSignal=${proc.signalCode}`, `killed=${proc.killed}`];
+  if (process.platform === "linux") {
+    for (const file of ["status", "wchan", "stat", `task/${proc.pid}/children`] as const) {
+      try {
+        const raw = readFileSync(`/proc/${proc.pid}/${file}`, "utf8");
+        const value = file === "status"
+          ? raw.split("\n").filter(line => /^(Name|State|PPid|Threads|SigPnd|ShdPnd):/.test(line)).join("; ")
+          : file === "stat" ? raw.slice(raw.lastIndexOf(")") + 2) : raw.trim();
+        fields.push(`${file}=${value}`);
+      } catch (error) { fields.push(`${file}=${(error as NodeJS.ErrnoException).code ?? "unavailable"}`); }
+    }
+  }
+  return fields.join(", ");
+}
+
+/** A stalled Bun reaper promise must not hold teardown (or a beforeAll) forever.
+ * Confirm OS exit independently; keep the directory if neither source confirms it.
+ */
+export async function waitForChildExit(proc: ReturnType<typeof Bun.spawn>, dir: string, phase: string): Promise<void> {
+  let reaped = false;
+  void proc.exited.then(() => { reaped = true; }, () => {});
+  const deadline = Date.now() + 2000;
+  while (!reaped && !childExited(proc, phase)) {
+    if (Date.now() >= deadline) throw Error(`local clickhouse exit unconfirmed: pid=${proc.pid}, phase=${phase}, ${exitDiagnosis(proc)}, logs in ${dir}`);
+    await Bun.sleep(10);
+  }
 }
 
 /**
@@ -120,11 +179,11 @@ export function stopPrewarmedLocalClickHouse(key?: string): number {
   for (const spare of spares) {
     // Wait for an inert child before unlinking: a starting server could recreate files.
     const deadline = Date.now() + 2000;
-    while (!childExited(spare.proc)) {
-      if (Date.now() >= deadline) throw Error("pre-warm child exit could not be confirmed");
+    while (!childExited(spare.proc, "exit")) {
+      if (Date.now() >= deadline) throw Error(`pre-warm child exit could not be confirmed: pid=${spare.proc.pid}, phase=exit, ${exitDiagnosis(spare.proc)}, logs in ${spare.dir}`);
       Bun.sleepSync(1);
     }
-    rmSync(spare.dir, { recursive: true, force: true });
+    rmSync(spare.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
     prewarm.starting.delete(spare);
   }
   return spares.length;
@@ -140,9 +199,9 @@ export async function drainPrewarmedLocalClickHouse(key?: string): Promise<numbe
   const results = await Promise.allSettled(spares.map(async spare => {
     spare.cancelled = true; // prevent a cancelled startup from spawning a replacement
     spare.proc.kill("SIGKILL");
-    await spare.proc.exited;
+    await waitForChildExit(spare.proc, spare.dir, "prewarm drain");
     prewarm.starting.delete(spare);
-    rmSync(spare.dir, { recursive: true, force: true });
+    rmSync(spare.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
   }));
   const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
   if (failures.length) throw new AggregateError(failures.map(r => r.reason), "pre-warm shutdown failed");
@@ -175,7 +234,7 @@ export async function startLocalClickHouse(options: LocalClickHouseOptions = {},
     const taken = spareOf.get(local)!;
     prewarm.starting.delete(taken);
     if (taken.proc.exitCode === null) return local;
-    rmSync(taken.dir, { recursive: true, force: true });
+    rmSync(taken.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
     return cold();
   }, cold);
 }
@@ -241,7 +300,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
       if (proc.exitCode !== null || Date.now() > deadline) {
         const exitedEarly = proc.exitCode !== null;
         proc.kill("SIGKILL");
-        await proc.exited;
+        await waitForChildExit(proc, dir, "startup cleanup");
         if (spare && (spare.cancelled || !prewarm.starting.delete(spare))) throw new Error("pre-warmed local clickhouse was stopped before use");
         if (exitedEarly && attempt < 3) break;
         let tail = "server.err.log unavailable";
@@ -261,8 +320,8 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
             client: new ClickHouse({ url, user: "default", password: "", database: "tokenlayer" }),
             stop: async () => {
               proc.kill("SIGKILL");
-              await proc.exited;
-              rmSync(dir, { recursive: true, force: true });
+              await waitForChildExit(proc, dir, "stop");
+              rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
             },
           };
           if (spare) spareOf.set(local, spare);
