@@ -1,6 +1,7 @@
 // V2-NAV: every sidebar item is a real page with its own URL, the Tokenlayer name goes home from every page, the
 // old one-page anchors land on their pages, the pace control says it is a past window, and "Future usage" is gone.
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { createHandler } from "../../src/dashboard/server";
@@ -88,14 +89,48 @@ test("old one-page anchors move to their pages; any other address is left alone"
   expect(moved("/agents", "#controls")).toBeNull();
 });
 
-test("every lab has a one-colour mark at text size; no external fetch", () => {
+// Round 3 (orc, 1 Dec): the dashboard shows BrainBar's marks and colours. The path hashes pin the exact strings of
+// NDProvider in BrainLayer brain-bar/Sources/BrainBar/NewDesign/NDProviderIcons.swift (origin/main 7de5f4e8), and Kiro's
+// ghost from landing/logos/kiro.svg (byte-identical to kiro.dev/icon.svg), so a retyped or swapped path fails here.
+test("every lab wears BrainBar's mark: exact paths, viewBoxes, fill rules and logo colours; no external fetch", () => {
   const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite });
   runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
-  for (const id of ["claude", "codex", "cursor", "antigravity", "kiro"]) {
-    const svg = context.TL.markSvg(id);
-    expect(svg).toStartWith('<svg class="lab-mark" viewBox="0 0 24 24" fill="currentColor"');
-    expect(svg).toContain('aria-hidden="true"');
-    expect(svg).not.toMatch(/https?:|href=/);
+  const { markSvg, MARKS } = context.TL;
+  const sha = (d: string) => createHash("sha256").update(d).digest("hex").slice(0, 16);
+  const want: Record<string, [string, string, string]> = { // viewBox, fill rule, path hash
+    claude: ["0 0 256 257", "nonzero", "e30df8236d015012"], codex: ["100 100 411 411", "evenodd", "78046aa9c64d9f1c"],
+    cursor: ["0 0 466.73 532.09", "nonzero", "92b082080d9ddcca"], antigravity: ["0 0 24 24", "nonzero", "0b6d0ca9ffe55bec"],
+  };
+  for (const [id, [box, rule, hash]] of Object.entries(want)) {
+    expect(sha(MARKS[id].d)).toBe(hash);
+    const svg = markSvg(id);
+    expect(svg).toContain(`viewBox="${box}"`);
+    expect(svg).toContain(`d="${MARKS[id].d}"`);
+    if (id !== "antigravity") expect(svg).toStartWith(`<svg class="lab-mark" viewBox="${box}" fill="currentColor" fill-rule="${rule}" aria-hidden="true">`);
   }
-  expect(context.TL.markSvg("unknown-lab")).toContain("<rect"); // a neutral glyph, never an invented brand mark
+  // Antigravity: a blue linear base and three radial lobes fading to transparent, clipped to the arch, as BrainBar ab9b7c44d.
+  const agy = markSvg("antigravity");
+  expect(agy).not.toContain("currentColor");
+  expect(agy).toMatch(/<linearGradient id="(agy\d+)-base" gradientUnits="userSpaceOnUse" x1="12" y1="8" x2="12" y2="23"><stop offset="0" stop-color="#5A9BFF"\/><stop offset="1" stop-color="#3186FF"\/>/);
+  for (const [c, x, y, r] of [["#00B95C", 3.5, 11, 8.5], ["#FC413D", 20.5, 9, 8.5], ["#FBBC04", 11, 1.5, 7.5]])
+    expect(agy).toContain(`cx="${x}" cy="${y}" r="${r}"><stop offset="0" stop-color="${c}"/><stop offset="1" stop-color="${c}" stop-opacity="0"/>`);
+  const k = agy.match(/id="(agy\d+)-arch"/)![1];
+  expect(agy).toContain(`<g clip-path="url(#${k}-arch)">`);
+  expect(markSvg("antigravity").match(/id="(agy\d+)-arch"/)![1]).not.toBe(k); // each copy owns its gradients
+  // Kiro: the white ghost (black eyes) on the purple tile, from its logo.
+  const kiro = markSvg("kiro");
+  expect(sha(MARKS.kiro.ghost)).toBe("c4868a6c8152584b");
+  expect(kiro).toStartWith('<svg class="lab-mark" viewBox="0 0 1200 1200" aria-hidden="true"><rect width="1200" height="1200" rx="260" fill="#9046FF"/>');
+  expect(kiro).toContain(`<path d="${MARKS.kiro.ghost}" fill="#FFFFFF"/>`);
+  expect(kiro.match(/fill="#000000"/g)).toHaveLength(2);
+  for (const id of [...Object.keys(want), "kiro"]) {
+    expect(markSvg(id)).toContain('aria-hidden="true"');
+    expect(markSvg(id)).not.toMatch(/https?:|href=/);
+  }
+  expect(markSvg("unknown-lab")).toContain("<rect"); // a neutral glyph, never an invented brand mark
+});
+
+test("the Antigravity lab is named Antigravity everywhere a person reads it, never Gemini", () => {
+  for (const file of ["src/dashboard/overview.js", "src/dashboard/vendors.ts", "src/dashboard/page.ts", "src/dashboard/app.css"])
+    expect(readFileSync(file, "utf8")).not.toMatch(/gemini/i);
 });
