@@ -106,28 +106,33 @@ function childExited(proc: ReturnType<typeof Bun.spawn>, phase: string): boolean
     throw error; // permission or probe failures are not exit evidence
   }
   if ((exitObserver ??= createExitObserver())(proc.pid)) return true;
-  // A Linux thread-group leader can be Z while another thread is still exiting.
-  // waitid/Bun only settle once the whole group exits; the zombie leader is already
-  // inert for teardown. Do not extend that evidence to sleeping or D-state leaders.
-  let zombie = false;
-  let threads = "unknown";
-  try {
-    if (process.platform === "linux") {
-      const status = readFileSync(`/proc/${proc.pid}/status`, "utf8");
-      zombie = /^State:\s+Z(?:\s|$)/m.test(status);
-      threads = /^Threads:\s+(\d+)/m.exec(status)?.[1] ?? "unknown";
-    } else if (process.platform === "darwin") {
-      const result = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(proc.pid)], {
-        stdout: "pipe", stderr: "ignore", timeout: 200,
-      });
-      zombie = result.exitCode === 0 && /^Z/.test(result.stdout.toString().trim());
-    }
-  } catch {} // unavailable state is not exit evidence; retain the bounded wait
+  const { zombie, threads } = readZombieLeader(proc.pid);
   if (zombie && !reportedZombies.has(proc)) {
     reportedZombies.add(proc);
     writeErr(`local clickhouse zombie leader: pid=${proc.pid}, threads=${threads}, phase=${phase}`);
   }
   return zombie;
+}
+
+/** Shared OS evidence for teardown and tests: Z leaders are inert even if final threads remain.
+ * Sleeping/D-state leaders and unavailable state never count as zombie exit evidence.
+ */
+export function readZombieLeader(pid: number): { zombie: boolean; threads: string } {
+  let zombie = false;
+  let threads = "unknown";
+  try {
+    if (process.platform === "linux") {
+      const status = readFileSync(`/proc/${pid}/status`, "utf8");
+      zombie = /^State:\s+Z(?:\s|$)/m.test(status);
+      threads = /^Threads:\s+(\d+)/m.exec(status)?.[1] ?? "unknown";
+    } else if (process.platform === "darwin") {
+      const result = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], {
+        stdout: "pipe", stderr: "ignore", timeout: 200,
+      });
+      zombie = result.exitCode === 0 && /^Z/.test(result.stdout.toString().trim());
+    }
+  } catch {} // unavailable state is not exit evidence; retain the bounded wait
+  return { zombie, threads };
 }
 
 /** Process metadata only: never dump argv, environment or ClickHouse log contents. */

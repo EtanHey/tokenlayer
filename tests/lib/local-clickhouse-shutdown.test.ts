@@ -1,6 +1,7 @@
+import { processGone } from "../support/process-gone";
 import { expect, test } from 'bun:test';
 import { join } from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 
 // Exercise actual pool ownership and OS termination in a separate runner, with lightweight
 // stand-ins for ClickHouse processes. No ClickHouse binary, ports or live store required.
@@ -214,17 +215,7 @@ test(`${shutdown} removes real child processes and their owned directories`, asy
     let inert = false;
     const deadline = Date.now() + 2000;
     do {
-      try {
-        process.kill(pid, 0);
-        if (process.platform === 'linux') {
-          const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-          inert = stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ESRCH' ||
-            (error as NodeJS.ErrnoException).code === 'ENOENT') inert = true;
-        else throw error;
-      }
+      inert = processGone(pid);
       if (!inert) await Bun.sleep(1);
     } while (!inert && Date.now() < deadline);
     expect(inert).toBe(true);

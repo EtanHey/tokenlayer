@@ -1,3 +1,4 @@
+import { processGone } from "../support/process-gone";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { test, expect } from "bun:test";
 import { startLocalClickHouse, clickhouseBinary } from "../../src/lib/local-clickhouse";
@@ -87,7 +88,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) test.skipIf(!clickhouseBina
     const pids=Bun.spawnSync(["pgrep","-P",String(child.pid)]).stdout.toString().trim().split(/\s+/).map(Number);
     expect(pids).toHaveLength(1); server=pids[0]; expect(server).toBeGreaterThan(0);
     child.kill(signal); await child.exited;
-    expect(()=>process.kill(server,0)).toThrow();
+    expect(processGone(server)).toBe(true);
     expect(child.exitCode).toBe(signal==="SIGINT"?130:143);
   } finally {
     child.kill("SIGKILL"); await child.exited;

@@ -1,3 +1,4 @@
+import { processGone } from "../support/process-gone";
 import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
 import { traceFileTiming } from "../support/file-timing";
 import { afterEach, expect } from 'bun:test';
@@ -176,7 +177,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready
       child.kill(signal);
       expect(await child.exited).toBe(signal === 'SIGINT' ? 130 : 143);
       for (const pid of pids) {
-        expect(() => process.kill(pid, 0)).toThrow();
+        expect(processGone(pid)).toBe(true);
       }
       expect(serverDirs()).toEqual(before);
     } finally { child.kill('SIGKILL'); await child.exited; }
