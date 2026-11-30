@@ -96,14 +96,37 @@ function createExitObserver() {
   };
 }
 
-function childExited(proc: ReturnType<typeof Bun.spawn>): boolean {
+const reportedZombies = new WeakSet<object>();
+function childExited(proc: ReturnType<typeof Bun.spawn>, phase: string): boolean {
   if (proc.exitCode !== null || proc.signalCode != null) return true;
   try { process.kill(proc.pid, 0); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
     throw error; // permission or probe failures are not exit evidence
   }
-  return (exitObserver ??= createExitObserver())(proc.pid);
+  if ((exitObserver ??= createExitObserver())(proc.pid)) return true;
+  // A Linux thread-group leader can be Z while another thread is still exiting.
+  // waitid/Bun only settle once the whole group exits; the zombie leader is already
+  // inert for teardown. Do not extend that evidence to sleeping or D-state leaders.
+  let zombie = false;
+  let threads = "unknown";
+  try {
+    if (process.platform === "linux") {
+      const status = readFileSync(`/proc/${proc.pid}/status`, "utf8");
+      zombie = /^State:\s+Z(?:\s|$)/m.test(status);
+      threads = /^Threads:\s+(\d+)/m.exec(status)?.[1] ?? "unknown";
+    } else if (process.platform === "darwin") {
+      const result = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(proc.pid)], {
+        stdout: "pipe", stderr: "ignore", timeout: 200,
+      });
+      zombie = result.exitCode === 0 && /^Z/.test(result.stdout.toString().trim());
+    }
+  } catch {} // unavailable state is not exit evidence; retain the bounded wait
+  if (zombie && !reportedZombies.has(proc)) {
+    reportedZombies.add(proc);
+    console.error(`local clickhouse zombie leader: pid=${proc.pid}, threads=${threads}, phase=${phase}`);
+  }
+  return zombie;
 }
 
 /** Process metadata only: never dump argv, environment or ClickHouse log contents. */
@@ -130,7 +153,7 @@ async function waitForChildExit(proc: ReturnType<typeof Bun.spawn>, dir: string,
   let reaped = false;
   void proc.exited.then(() => { reaped = true; }, () => {});
   const deadline = Date.now() + 2000;
-  while (!reaped && !childExited(proc)) {
+  while (!reaped && !childExited(proc, phase)) {
     if (Date.now() >= deadline) throw Error(`local clickhouse exit unconfirmed: pid=${proc.pid}, phase=${phase}, ${exitDiagnosis(proc)}, logs in ${dir}`);
     await Bun.sleep(10);
   }
@@ -150,11 +173,11 @@ export function stopPrewarmedLocalClickHouse(key?: string): number {
   for (const spare of spares) {
     // Wait for an inert child before unlinking: a starting server could recreate files.
     const deadline = Date.now() + 2000;
-    while (!childExited(spare.proc)) {
+    while (!childExited(spare.proc, "exit")) {
       if (Date.now() >= deadline) throw Error(`pre-warm child exit could not be confirmed: pid=${spare.proc.pid}, phase=exit, ${exitDiagnosis(spare.proc)}, logs in ${spare.dir}`);
       Bun.sleepSync(1);
     }
-    rmSync(spare.dir, { recursive: true, force: true });
+    rmSync(spare.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
     prewarm.starting.delete(spare);
   }
   return spares.length;
@@ -172,7 +195,7 @@ export async function drainPrewarmedLocalClickHouse(key?: string): Promise<numbe
     spare.proc.kill("SIGKILL");
     await waitForChildExit(spare.proc, spare.dir, "prewarm drain");
     prewarm.starting.delete(spare);
-    rmSync(spare.dir, { recursive: true, force: true });
+    rmSync(spare.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
   }));
   const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
   if (failures.length) throw new AggregateError(failures.map(r => r.reason), "pre-warm shutdown failed");
@@ -205,7 +228,7 @@ export async function startLocalClickHouse(options: LocalClickHouseOptions = {},
     const taken = spareOf.get(local)!;
     prewarm.starting.delete(taken);
     if (taken.proc.exitCode === null) return local;
-    rmSync(taken.dir, { recursive: true, force: true });
+    rmSync(taken.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
     return cold();
   }, cold);
 }
@@ -292,7 +315,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
             stop: async () => {
               proc.kill("SIGKILL");
               await waitForChildExit(proc, dir, "stop");
-              rmSync(dir, { recursive: true, force: true });
+              rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
             },
           };
           if (spare) spareOf.set(local, spare);

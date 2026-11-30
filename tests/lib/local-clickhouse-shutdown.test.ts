@@ -4,6 +4,12 @@ import { existsSync, readFileSync } from 'node:fs';
 
 // Exercise actual pool ownership and OS termination in a separate runner, with lightweight
 // stand-ins for ClickHouse processes. No ClickHouse binary, ports or live store required.
+function expectOnlyZombieDiagnostics(stderr: string) {
+  for (const line of stderr.trim().split('\n').filter(Boolean)) {
+    expect(line).toMatch(/^local clickhouse zombie leader: pid=\d+, threads=(\d+|unknown), phase=(stop|prewarm drain|exit)$/);
+  }
+}
+
 const module = join(import.meta.dir, '../../src/lib/local-clickhouse.ts');
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   test(`pool kills ready and starting children on ${signal} and preserves termination`, async () => {
@@ -200,7 +206,7 @@ test(`${shutdown} removes real child processes and their owned directories`, asy
   `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
   const owned: { pid: number; dir: string }[] = (await new Response(child.stdout).text()).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   expect(await child.exited).toBe(0);
-  expect(await new Response(child.stderr).text()).toBe('');
+  expectOnlyZombieDiagnostics(await new Response(child.stderr).text());
   expect(owned).toHaveLength(2);
   for (const { pid, dir } of owned) {
     // Linux can retain an orphan zombie until its subreaper runs. It cannot execute
@@ -266,7 +272,7 @@ for (const shutdown of ['stop', 'drain'] as const) {
     `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
     try {
       const stderr = await new Response(child.stderr).text();
-      expect(stderr).toBe('');
+      expectOnlyZombieDiagnostics(stderr);
       expect(await child.exited).toBe(0);
     } finally { child.kill('SIGKILL'); await child.exited; }
   });
@@ -312,4 +318,75 @@ for (const shutdown of ['stop', 'drain'] as const) {
       expect(await child.exited).toBe(0);
     } finally { child.kill('SIGKILL'); await child.exited; }
   });
+}
+
+// Faithful replay of the hosted receipt: leader Z, two threads, SIGKILL pending,
+// while waitid and Bun's cached fields/promise still report no completed group exit.
+for (const platform of ['linux', 'darwin'] as const) {
+  for (const shutdown of ['stop', 'drain', 'exit'] as const) {
+    for (const state of platform === 'linux' && shutdown === 'stop' ? ['Z', 'S', 'D', 'unavailable'] : ['Z']) {
+      test(`${shutdown} handles ${platform} leader state ${state} before the last thread exits`, async () => {
+        const child = Bun.spawn([process.execPath, '-e', String.raw`
+          const { mock, spyOn } = await import('bun:test');
+          const fs = await import('node:fs');
+          const read = fs.readFileSync;
+          const children = [];
+          Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
+          mock.module('node:fs', () => ({ ...fs, readFileSync(path, ...args) {
+            if (String(path).startsWith('/proc/9') && String(path).endsWith('/status')) {
+              if (${JSON.stringify(state)} === 'unavailable') throw Object.assign(Error('unavailable'), { code: 'EACCES' });
+              return 'Name:\tclickhouse\nState:\t' + ${JSON.stringify(state)} + ' (fixture)\nPPid:\t' + process.pid + '\nThreads:\t2\nShdPnd:\t0000000000000100\n';
+            }
+            return read(path, ...args);
+          } }));
+          spyOn(await import('bun:ffi'), 'dlopen').mockImplementation(() => ({ symbols: { waitid: () => 0 } }));
+          delete process.env.TOKENLAYER_SKIP_IT;
+          Bun.which = () => 'synthetic-clickhouse';
+          Bun.spawnSync = args => {
+            if (JSON.stringify(args) !== JSON.stringify(['ps', '-o', 'stat=', '-p', String(children.find(p => p.pid === Number(args[4]))?.pid)])) throw Error('unexpected ps arguments');
+            return { exitCode: 0, stdout: Buffer.from('Z+\n') };
+          };
+          process.kill = (pid, signal) => {
+            if (signal !== 0 || !children.some(p => p.pid === pid)) throw Error('unexpected probe');
+            return true;
+          };
+          Bun.spawn = args => {
+            const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
+            fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
+            const proc = { pid: 900001 + children.length, dir, exitCode: null, signalCode: null,
+              killed: false, exited: new Promise(() => {}), kill() {} };
+            children.push(proc);
+            return proc;
+          };
+          globalThis.fetch = async () => ({ ok: true });
+          const api = await import(${JSON.stringify(module)});
+          if (${JSON.stringify(shutdown)} !== 'stop') api.prewarmLocalClickHouse(1);
+          const first = await api.startLocalClickHouse();
+          const second = ${JSON.stringify(shutdown)} !== 'stop' ? await api.startLocalClickHouse() : null;
+          let now = Date.now();
+          Date.now = () => now += 1000;
+          if (${JSON.stringify(shutdown)} === 'drain') await api.drainPrewarmedLocalClickHouse();
+          if (${JSON.stringify(shutdown)} === 'exit') api.stopPrewarmedLocalClickHouse();
+          if (${JSON.stringify(state)} === 'Z') {
+            await first.stop();
+            if (second) await second.stop();
+          } else {
+            let rejected = false;
+            try { await first.stop(); } catch (e) { rejected = e.message.includes('exit unconfirmed: pid='); }
+            if (!rejected || !fs.existsSync(children[0].dir)) throw Error('unconfirmed leader accepted');
+            children[0].exitCode = 137;
+            await first.stop();
+          }
+          if (children.some(p => fs.existsSync(p.dir))) throw Error('zombie directory retained');
+        `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
+        const stderr = await new Response(child.stderr).text();
+        expect({ code: await child.exited, stderr }).toEqual({ code: 0, stderr: expect.any(String) });
+        const diagnostics = stderr.trim().split('\n').filter(Boolean);
+        expect(diagnostics).toHaveLength(state !== 'Z' ? 0 : shutdown === 'stop' ? 1 : 3);
+        for (const line of diagnostics) {
+          expect(line).toMatch(/local clickhouse zombie leader: pid=90000[1-3], threads=(2|unknown), phase=(stop|prewarm drain|exit)$/);
+        }
+      });
+    }
+  }
 }
