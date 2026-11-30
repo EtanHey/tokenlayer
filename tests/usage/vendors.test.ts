@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test';
+import { recentDay } from '../support/recent-day';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readVendors, VENDOR_STALE_MS, vendorReading } from '../../src/usage/vendors';
 
-const now = 1_800_000_000_000;
+const now = Date.parse(`${recentDay(0)}T10:00:00Z`);
 const isoAt = (offset: number, clock = now) => new Date(clock + offset).toISOString();
 // Synthetic T3 provider caches (~/.t3/caches/<instance>.json); shapes copied from T3 Code nightly, values invented.
 const auth = { status: 'authenticated', type: 'chatgpt', label: 'ChatGPT Pro', email: 'person@example.invalid', workspaceId: 'ws-synthetic-secret' };
@@ -99,20 +100,34 @@ test('writer publishes vendors next to unchanged Claude keys, even during a hub 
     await writeFile(join(home, '.t3/caches/codex.json'), JSON.stringify(liveCodex));
     await writeFile(join(home, '.t3/caches/cursor.json'), JSON.stringify(cursor(fresh, isoAt(86_400_000, clock))));
     const preload = join(home, 'offline.ts');
-    await writeFile(preload, "Bun.spawn = (() => ({ stdout: new Blob(['']).stream(), exited: Promise.resolve(1), kill() {} })) as typeof Bun.spawn;\n");
+    await writeFile(preload, `import {readFileSync,writeFileSync} from 'node:fs';
+Bun.spawn = ((argv, options) => {
+  const transfer = String(argv.at(-1)).includes('vendors-m4.json');
+  const exited = transfer ? options.stdin.text().then(bytes => {
+    JSON.parse(readFileSync(process.env.HOME + '/.config/tokenlayer/usage.json','utf8'));
+    writeFileSync(process.env.HOME + '/sent.json', bytes);
+    return 1;
+  }) : Promise.resolve(1);
+  return {stdout:new Blob(['']).stream(),exited,kill(){}};
+}) as typeof Bun.spawn;`);
     const proc = Bun.spawn([process.execPath, '--preload', preload, resolve('src/usage/main.ts')], { env: { ...process.env, HOME: home }, stdout: 'pipe', stderr: 'pipe' });
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    expect(code).toBe(0); expect(out + err).toBe('');
+    expect(code).toBe(0); expect(out).toBe(''); expect(err).toBe('Vendor transfer unavailable\n');
     const text = await readFile(join(home, '.config/tokenlayer/usage.json'), 'utf8');
     const value = JSON.parse(text);
     expect(value).toMatchObject({ generated_at: null, source: 'cliproxy-hub', stale: true, accounts: [], last_error: 'hub unavailable' });
     expect(value.vendors.codex).toMatchObject({ pct: 100, window: '7d', observed_at: fresh, source: 't3-cache:codex', stale: false });
     expect(value.vendors.cursor).toMatchObject({ pct: 63.25, source: 't3-cache:cursor', stale: false });
     expect(text).not.toMatch(/@|sk-|secret|workspace/i);
+    const sentText = await readFile(join(home,'sent.json'),'utf8');
+    const sent = JSON.parse(sentText);
+    expect(Object.keys(sent).sort()).toEqual(['observed_at','vendors']);
+    expect(sent.vendors.codex).toEqual({pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false});
+    expect(sentText).not.toMatch(/@|sk-|secret|workspace|accounts|source|windows|use/i);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
-// Shapes copied from the M4's T3 caches on 2026-11-19 (keys only); values invented.
+// Shapes copied from the M4's T3 caches (keys only); values invented.
 const antigravity = (checkedAt = isoAt(-20_000)) => ({ driver: 'antigravity', instanceId: 'antigravity', enabled: true,
   auth: { status: 'authenticated', type: 'google', label: 'Google AI Pro' },
   usageLimits: { checkedAt, credentialFingerprint: 'f'.repeat(64), windows: [
