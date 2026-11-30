@@ -27,7 +27,15 @@ export type FileCheckpoint = {
   parser: FileState;
 };
 
-export type ShipState = { version: 3; files: Record<string, FileCheckpoint>; legacyReplay?: string[] };
+/** Retry admission is independent of the last acknowledged checkpoint and generation. */
+export type FileFailure = { failures: number; nextRetryAt: number; lastErrorClass: string };
+
+export type ShipState = {
+  version: 3;
+  files: Record<string, FileCheckpoint>;
+  failures?: Record<string, FileFailure>;
+  legacyReplay?: string[];
+};
 
 export function loadState(path: string): ShipState {
   if (!existsSync(path)) return { version: 3, files: {} };
