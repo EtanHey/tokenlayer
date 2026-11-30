@@ -1,3 +1,4 @@
+import { readVendorSnapshot } from "./vendors";
 import { LIMITS, PACE_WINDOW, agents, agentsNowSQL, agentsHourlySQL, heartbeatSQL, clockSQL,
   paceSQL, historySQL, history as quotaHistory, spendSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller } from "./overview";
@@ -73,6 +74,7 @@ export function createHandler(o: {
   page?: (token: string) => string;
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
+  vendors?: typeof readVendorSnapshot;
 }) {
   const m4 = o.m4 ?? m4Usage();
   const path = o.path ?? statePath();
@@ -211,6 +213,7 @@ export function createHandler(o: {
           return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
             running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
         }
+        if (u.pathname === "/api/vendors") return json(await (o.vendors ?? readVendorSnapshot)());
         if (u.pathname === "/api/burn") return json(await burn());
         if (u.pathname === "/api/tools") return json(await tools());
         if (u.pathname === "/api/recommendation") {
