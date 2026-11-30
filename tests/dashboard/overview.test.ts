@@ -158,6 +158,13 @@ test("reset gain and at-reset percentage agree for a one-hour-old reading", () =
   expect(outlook(m, p, now).at_reset_pct).toBe(80);
 });
 
+// W1: the heyman.net chart draws a recorded Fable line, so history carries the Fable meter beside the weekly one.
+test("history carries the Fable meter when the hour has one, and null when it does not", () => {
+  const rows = history([{credential: "a", hour: now - HOUR, read_at: now - HOUR, reset: (now + HOUR) / 1000, u: 0.5, fu: 0.25},
+    {credential: "a", hour: now, read_at: now, reset: (now + HOUR) / 1000, u: 0.6, fu: null}]);
+  expect(rows.map(r => [r.pct, r.fable_pct])).toEqual([[50, 25], [60, null]]);
+});
+
 // W1 (R-231 N3): overlapping requests interleave 13% and 14% at each 1% tick. A one-point dip is header noise,
 // not a reset, so it must not restart the line; a real reset or a drop of two points or more still does.
 test("pace survives one-point interleaving at a tick and still restarts on a real drop", () => {

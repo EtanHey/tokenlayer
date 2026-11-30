@@ -24,7 +24,7 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
       stdout: 'pipe', stderr: 'pipe', timeout: 120000,
     });
     expect(child.exitCode, child.stderr.toString()).toBe(0);
-    expect(child.stderr.toString()).toMatch(/6 pass\b/);
+    expect(child.stderr.toString()).toMatch(/8 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

@@ -163,7 +163,8 @@ export function outlook(m: Meter, p: Pace, now: number): Outlook {
 
 /** Keep the last observation at each timestamp, including resets within a minute. */
 export function paceSQL(hours = 3) {
-  if (![1, 3, 6].includes(hours)) throw Error("Invalid burn window");
+  // 24 h is never a page window; it backs the chart tooltip's second pace.
+  if (![1, 3, 6, 24].includes(hours)) throw Error("Invalid burn window");
   return `SELECT credential, w.1 AS window, toUnixTimestamp64Milli(ts) AS at,
  argMax(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS u,
  argMax(ratelimit[w.3], ingested_at) AS reset
@@ -176,24 +177,28 @@ export function paceSQL(hours = 3) {
  SETTINGS max_execution_time=5`;
 }
 
-/** Hour-end readings, grouped by reset so a reset within an hour is retained. */
+/** Hour-end readings, grouped by reset so a reset within an hour is retained. `fu` is the Fable meter, null in an hour without one. */
 export const historySQL = `SELECT credential, toUnixTimestamp(toStartOfHour(ts)) * 1000 AS hour,
  ratelimit['anthropic-ratelimit-unified-7d-reset'] AS reset,
  argMax(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d-utilization']), tuple(ts, ingested_at)) AS u,
+ argMaxIf(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d_oi-utilization']), tuple(ts, ingested_at),
+ mapContains(ratelimit, 'anthropic-ratelimit-unified-7d_oi-utilization')) AS fu,
  toUnixTimestamp64Milli(max(ts)) AS read_at
  FROM tokenlayer.proxy_usage
  WHERE ts >= now64(3) - INTERVAL 8 DAY AND ts <= now64(3) AND provider = 'claude'
  AND mapContains(ratelimit, 'anthropic-ratelimit-unified-7d-utilization')
  GROUP BY credential, hour, reset ORDER BY credential, hour, read_at
  SETTINGS max_execution_time=5`;
-export function history(rows: {credential: string; hour: unknown; reset: unknown; u: unknown; read_at: unknown}[]) {
+export function history(rows: {credential: string; hour: unknown; reset: unknown; u: unknown; fu?: unknown; read_at: unknown}[]) {
   const previous = new Map<string, string | null>();
   return rows.map(r => {
     const reset = iso(toMs(r.reset));
     const changed = previous.has(r.credential) && previous.get(r.credential) !== reset;
     previous.set(r.credential, reset);
     return { credential: r.credential, hour: iso(Number(r.hour)), read_at: iso(Number(r.read_at)),
-      pct: r.u === null ? null : round1(Number(r.u) * 100), reset_at: reset, reset_point: changed };
+      pct: r.u === null ? null : round1(Number(r.u) * 100),
+      fable_pct: r.fu === null || r.fu === undefined || r.fu === "" ? null : round1(Number(r.fu) * 100),
+      reset_at: reset, reset_point: changed };
   });
 }
 export function resetGain(m: Meter, p: Pace, now: number) {

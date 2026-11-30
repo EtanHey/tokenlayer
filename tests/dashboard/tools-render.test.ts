@@ -2,13 +2,14 @@
 // emulation. Read-only: GETs only, nothing is clicked. Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
 import { test, expect, beforeAll, afterAll } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fakeHub } from "../fable/fixtures";
+import { fakeHub, state } from "../fable/fixtures";
 import { createHandler } from "../../src/dashboard/server";
 import { page } from "../../src/dashboard/page";
 import type { M4Snapshot } from "../../src/dashboard/tools";
+import { labelHash } from "../../src/lib/hash";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -138,7 +139,7 @@ for (const [name, snap] of Object.entries(STATES))
       const b = shared;
       try {
         await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600 });
-        await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/` });
+        await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/#controls` });
         let m: any;
         for (let i = 0; i < 100; i++) {
           m = JSON.parse((await b.evaluate(`document.querySelectorAll('#tools li').length ? ${MEASURE} : "{}"`)) ?? "{}");
@@ -150,7 +151,7 @@ for (const [name, snap] of Object.entries(STATES))
         expect(m.scroll).toBeLessThanOrEqual(width); // no sideways scroll on a phone
         expect(m.wide).toEqual([]);
         expect(m.columns).toBe(width < 760 ? 1 : 4);
-        expect(m.top).toBeLessThan(900); // first thing under the header, on screen without scrolling
+        expect(m.top).toBeLessThan(900); // first panel of the Routing view (#controls), on screen without scrolling
         const by = Object.fromEntries(m.rows.map((r: any) => [r.text.split("\n")[0], r]));
         expect(by.Kiro.mark).toBe("UNKNOWN");
         expect(by.Kiro.text).toContain("UNKNOWN");
@@ -186,3 +187,112 @@ for (const [name, snap] of Object.entries(STATES))
         server.stop(true);
       }
     }, 30_000);
+
+// W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
+// stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
+// except tabs and the chart hover, which never write.
+function serveOverview() {
+  const dir = mkdtempSync(tmpdir() + "/dash-ov-");
+  dirs.push(dir);
+  writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
+  const hub = fakeHub();
+  const reset = (h: number) => String(Math.floor((now + h * 3600_000) / 1000));
+  for (const c of hub.obs) c.quota!.observed_at = new Date(now - 60_000).toISOString(); // read a minute before the fixture clock
+  Object.assign(hub.obs[0]!.quota!.signals!, { "Anthropic-Ratelimit-Unified-7d-Utilization": "0.8",
+    "Anthropic-Ratelimit-Unified-7d-Reset": reset(100), "Anthropic-Ratelimit-Unified-7d_oi-Reset": reset(100) });
+  Object.assign(hub.obs[1]!.quota!.signals!, { "Anthropic-Ratelimit-Unified-7d-Utilization": "0.14",
+    "Anthropic-Ratelimit-Unified-7d-Reset": reset(130) });
+  const pace = (id: string, u0: number) => Array.from({ length: 12 }, (_, i) => ({ credential: labelHash(id), window: "weekly",
+    at: now - (110 - i * 10) * 60_000, u: u0 + i * 0.002, reset: reset(id === "a" ? 100 : 130) }));
+  const hist = ["a", "b"].flatMap((c) => Array.from({ length: 48 }, (_, i) => {
+    const hour = Math.floor(now / 3600_000) * 3600_000 - (47 - i) * 3600_000;
+    return { credential: labelHash(c), hour, reset: reset(c === "a" ? 100 : 130), u: (c === "a" ? 0.5 : 0.02) + i * 0.003,
+      fu: c === "a" ? 0.3 + i * 0.002 : null, read_at: Math.min(now - 60_000, hour + 1800_000) };
+  }));
+  const handler = createHandler({
+    logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
+    ch: { queryJSON: async (sql: string) => {
+      if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
+      if (sql.includes("AS read_at")) return hist as any;
+      if (sql.includes("ship_heartbeat")) return [{ machine: "m4", last_beat: now - 20_000, result: "ok", error_class: "", now }] as any;
+      if (sql.includes("running_now")) return [{ machine: "m1", running_now: 3, last_hour: 9, last_day: 40, last_event: now },
+        { machine: "m4", running_now: 5, last_hour: 11, last_day: 60, last_event: now }] as any;
+      if (sql.includes("AS agents")) return [{ machine: "m4", hour: Math.floor(now / 3600_000) * 3600, agents: 7 }] as any;
+      if (sql.includes("AS now")) return [{ now }] as any;
+      if (sql.includes("AS folder")) return [{ project: "brainlayer", requests: 10, tokens: 9e8, fable_tokens: 0, newest: now - 60_000 },
+        { project: "orchestrator", requests: 5, tokens: 4e8, fable_tokens: 3e8, newest: now - 60_000 },
+        { project: "(no folder recorded)", requests: 1, tokens: 1e6, fable_tokens: 0, newest: now - 60_000 }] as any;
+      return [];
+    } }, path: dir + "/state.json", events: dir + "/events.jsonl", page, m4: async () => STATES.fresh!,
+  });
+  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
+    if (r.method !== "GET") return new Response("render test is read-only", { status: 405 });
+    const h = new Headers(r.headers);
+    h.set("Tailscale-User-Login", "render");
+    return handler(new Request(r.url, { headers: h }));
+  } });
+}
+const OVERVIEW = `JSON.stringify({
+  inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
+  tabs: [...document.querySelectorAll('#provider-tabs .tab')].map(t => t.innerText.replace(/\\s+/g, ' ').trim()),
+  labs: [...document.querySelectorAll('#limits article.lab')].map(a => ({ lab: a.dataset.lab, text: a.innerText, hidden: a.hidden })),
+  groups: [...document.querySelectorAll('#acct-groups article.group')].map(g => g.innerText + [...g.querySelectorAll('[data-label]')].map(c => ' ' + c.dataset.label).join('')),
+  agents: document.querySelector('#macs').innerText, spend: document.querySelector('#spend-rows').innerText,
+  controlsHidden: document.querySelector('#controls').hidden,
+})`;
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`renders the Usage limits view from fixtures at ${width} px`, async () => {
+    const server = serveOverview();
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/` });
+      let m: any;
+      for (let i = 0; i < 100; i++) {
+        m = JSON.parse((await b.evaluate(`document.querySelector('#acct-groups article.group') && document.querySelector('#limits article.lab[data-lab=claude] svg.chart path') ? ${OVERVIEW} : "{}"`)) ?? "{}");
+        if (m.labs?.length && m.groups?.length) break;
+        await Bun.sleep(100);
+      }
+      expect(m.title).toBe("Tokenlayer");
+      expect(m.controlsHidden).toBe(true);
+      expect(m.tabs).toEqual(["All 6", "Claude 2", "Codex 1", "Cursor 1", "Gemini 1", "Kiro 1"]);
+      expect(m.labs.map((l: any) => l.lab)).toEqual(["claude", "codex", "cursor", "antigravity", "kiro"]);
+      const claude = m.labs[0].text;
+      expect(claude).toContain("2 accounts");
+      expect(claude).toContain("106%"); // 80% and 14% used: 20 + 86 left
+      expect(claude).toContain("of 200%");
+      for (const label of ["Pool empty", "First empty", "Next reset", "Burn, last 3 h"]) expect(claude).toContain(label);
+      expect(m.labs[1].text).toContain("1 account");
+      expect(m.labs[1].text).toContain("0%"); // Codex fixture: 100% used
+      expect(m.labs[4].text).toContain("No reading");
+      expect(m.labs[4].text).toContain("No usage reading available"); // Kiro: stale said in words
+      expect(m.groups[0]).toContain("7-day Fable");
+      expect(m.groups[0]).toContain("Serves Fable only");
+      expect(m.groups[0]).toContain("Not reported"); // no 5-hour signal from the hub
+      expect(m.agents).toContain("M1 Mac");
+      expect(m.agents).toContain("No ship heartbeat available for the M1");
+      expect(m.spend).toContain("No folder recorded");
+      expect(m.inner).toBe(width);
+      expect(m.scroll).toBeLessThanOrEqual(width);
+      // Hover a projected point (desktop: the phone emulation has no mouse): one line of text, "· projected",
+      // plus the same number at the 24 h pace.
+      if (width >= 600) {
+      const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#limits article.lab[data-lab=claude] svg.chart').getBoundingClientRect())`));
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.8, y: box.y + box.height / 2 });
+      await Bun.sleep(150);
+      const tip = await b.evaluate(`document.querySelector('#limits article.lab[data-lab=claude] .tip').textContent`);
+      expect(tip).toMatch(/^\w{3} \d\d:\d\d · \d+% left · projected · \d+% at the 24 h pace$/);
+      }
+      // A lab tab shows only that lab's card and group.
+      await b.evaluate(`document.querySelector('.tab[data-lab=kiro]').click()`);
+      const shown = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#limits article.lab, #acct-groups article.group')].filter(a => !a.hidden).map(a => a.dataset.lab))`));
+      expect(shown).toEqual(["kiro", "kiro"]);
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png" });
+        await Bun.write(join(process.env.D2_SHOTS, `overview-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
