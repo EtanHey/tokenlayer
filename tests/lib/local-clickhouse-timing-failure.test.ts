@@ -13,7 +13,7 @@ for (const timing of ['off', 'broken', 'valid']) {
       delete process.env.TOKENLAYER_SKIP_IT;
       Bun.which = () => process.execPath;
       const dirs = [], procs = [];
-      const events = ["Configuration parameter 'interserver_http_host'", 'Updating DNS cache', 'Updated DNS cache', 'Loading metadata', 'Loaded metadata.', 'Listening for replica communication (interserver)', 'Listening for http://', 'Listening for native protocol (tcp)', 'Ready for connections.'];
+      const events = ['starting up', 'Available RAM', 'Writing pid', 'Set max number of threads', 'Generating new RSA key pair.', 'Requested any available port', "Configuration parameter 'interserver_http_host'", 'Updating DNS cache', 'Updated DNS cache', 'Loading metadata', 'Loaded metadata.', 'Listening for replica communication (interserver)', 'Listening for http://', 'Listening for native protocol (tcp)', 'Ready for connections.'];
       Bun.spawn = args => {
         const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
         dirs.push(dir);

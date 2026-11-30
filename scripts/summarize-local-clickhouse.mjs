@@ -7,7 +7,7 @@ const phases = ['spawn', 'startup cancelled', 'startup failed', 'ready', 'reload
 const suites = ['default', 'base', 'candidate', 'property'];
 // Keep aligned with recordPhase; legacy names remain valid for trusted-base records.
 const events = [
-  'Starting ClickHouse', 'Loading configuration', 'Initializing DateLUT.', 'Initialized DateLUT',
+  'Starting ClickHouse', 'starting up', 'Available RAM', 'Writing pid', 'Set max number of threads', 'Generating new RSA key pair.', 'Requested any available port', 'Loading configuration', 'Initializing DateLUT.', 'Initialized DateLUT',
   "Configuration parameter 'interserver_http_host'", 'Initializing interserver credentials.',
   'DNS cache', 'Updating DNS cache', 'Updated DNS cache', 'DNS caching disabled', 'Update period',
   'Loading config', 'Loaded config', 'Loading metadata', 'Loaded metadata.',
