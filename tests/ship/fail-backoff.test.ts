@@ -230,11 +230,16 @@ test("one successful insert after a 70-minute outage releases store failures but
   // A new file provides the first successful INSERT while all old files are deferred.
   const recovered = join(f.opts.roots[0].dir, "recovered.jsonl");
   writeFileSync(recovered, f.line("recovered")); f.recover();
-  expect(await shipOnce(f.opts)).toMatchObject({ lines: 1 });
+  // Directory order is platform-dependent: released store-side files listed after the recovering
+  // file ship in the same pass, the rest on the next. Assert the order-independent totals.
+  const first = await shipOnce(f.opts);
+  expect(first.lines).toBeGreaterThanOrEqual(1);
   expect(f.state().failures?.[f.path]).toBeUndefined();
   expect(f.state().failures?.[other]).toBeUndefined();
   expect(f.state().failures?.[bad]).toEqual(fileFailure);
-  expect(await shipOnce(f.opts)).toMatchObject({ lines: 2, deferred: 1, resets: 0 });
+  const second = await shipOnce(f.opts);
+  expect(second).toMatchObject({ deferred: 1, resets: 0 });
+  expect(first.lines + second.lines).toBe(3);
   expect(f.rows).toHaveLength(3);
   expect(f.state().failures?.[bad]).toEqual(fileFailure);
   expect(failed[f.path]).toMatchObject({ source: "store" });
