@@ -1,7 +1,9 @@
 # M4 hub watchdog (lead-installed)
 
-Status: uninstalled. Real M4 recovery proof is NOT RUN and belongs to the lead,
-after merge in an orc-approved window (restarting VPN interrupts all M4 Claude sessions).
+Status: installation stays OFF until the lead completes live acceptance below.
+This fix has injected-command policy proof only; real M4 recovery is NOT RUN.
+The lead owns installation and live proof after merge in an orc-approved window
+(restarting VPN interrupts all M4 Claude sessions).
 No credentials, keychain, hub or Claude configuration are accessed.
 Runtime requires macOS, an explicit deployment home matching the current user,
 and the hub URL and peer from the private deployment brief. Policy tests default
@@ -9,13 +11,33 @@ to a reserved synthetic target; the runtime requires explicit target configurati
 
 The serial loop checks about every 30 seconds (plus bounded command time).
 Either an HTTP response, including 401, or TSMP success means recovered.
-Both must fail continuously for 60 seconds before deciding to restart.
+Both must fail continuously for 60 eligible seconds before deciding to restart.
+A default route, primary interface address and successful HTTPS HEAD to a public
+host are required when both hub probes fail. Healthy samples still track wake
+and network changes, but send no public HEAD and log no offline/grace rows.
+Offline samples log `offline` and clear the eligible outage clock. The public probe uses a three-second curl timeout and five-second process
+limit; route, address and wake reads have three-second limits.
+
+A change to `kern.waketime`, the primary interface or its address starts a
+three-minute grace. Startup also starts this grace, even with persisted outage
+state. The outage clock starts on the first failing sample after grace ends.
+Missing route/address or invalid wake information fails closed. Dark wake is
+not classified using display/user-activity heuristics (those are not reliable
+sleep indicators): wake grace and the internet gate provide the fallback.
+The environment is refreshed after VPN service lookup before reserving a restart.
+
 Before restarting, match the configured peer against DNSName or HostName in
-Tailscale status (case-insensitive, ignoring a trailing DNS dot). An offline
-peer, or a nonzero LastSeen older than five minutes, logs `hub_peer_offline`
+Tailscale status (case-insensitive, ignoring a trailing DNS dot). It must be
+Online, with BackendState Running and Self Online, for at least 60 seconds of
+failing probes. Status is checked on every eligible failure sample. LastSeen is
+ignored when Online is true: zero, missing or old values are normal for online
+peers. An offline peer (or stale LastSeen while not Online) logs `hub_peer_offline`
 and sends one informational alert per outage, without BLOCKED or VPN actions.
-An absent or incomplete peer logs `hub_peer_unknown` without restarting.
-Peer diagnosis precedes backoff/give-up decisions; probe recovery resets alerts.
+An absent or incomplete peer logs
+`hub_peer_unknown`. Either diagnosis or unavailable status resets qualification;
+a single online sample afterwards cannot restart. Qualification is process-local,
+so daemon restarts cannot inherit it. Probe recovery resets alerts and give-up.
+Peer diagnosis precedes backoff/give-up decisions.
 Tailscale is resolved at its app executable, never through PATH.
 NeedsLogin, expired keys, invalid status and missing/ambiguous VPN service IDs
 produce BLOCKED alerts instead. No login command is launched automatically.
@@ -48,6 +70,17 @@ The launchd stdout/stderr file is only for startup/fatal diagnostics; routine
 telemetry goes to the bounded JSONL file. Only launchd should run this daemon;
 do not start a second manual copy alongside it.
 
+## Limitations
+
+An exit node can make a wedged tunnel look like no internet: the public HEAD
+also traverses Tailscale and fails, so the watchdog suppresses recovery. The
+current M4 deployment uses no exit node.
+
+Opening the lid during a dark wake does not update `kern.waketime`. Interface
+and address changes plus the internet gate cover network transitions; a lid-open
+promotion on the same network has no separate full-wake grace signal. This is
+not reliable sleep classification and remains part of lead-owned live acceptance.
+
 ## Prepare locally; install on M4 only as the lead
 
 ```sh
@@ -73,10 +106,13 @@ To disable, the lead boots out this agent from that GUI domain, preserving logs/
 
 ## Lead-owned live acceptance
 
-In the coordinated window, record preflight transport success and current state,
-manually stop the dynamically discovered Tailscale VPN service, then observe
-60 seconds of joint probe failure and the watchdog's stop/wait/start sequence.
-Verify transport recovery and the JSONL outage/restart timings; inspect the
-persisted last restart and confirm no extra attempts within five minutes.
-Record exact installed commit, commands and timings in the incident collab.
-Fake-runner tests establish policy only; they do not prove macOS recovery.
+Keep the install OFF until the lead runs both checks with Etan in a coordinated
+window: a real lid-close → move → open cycle (or Wi-Fi off/on) must cause zero
+watchdog restarts while VPN On Demand reconnects by itself. Then a firewall block
+of both hub probes (Etan's sudo required) must show the eligible wedged-tunnel
+case still restarting and recovering. A simple VPN stop is insufficient: On
+Demand reconnects before the watchdog's threshold.
+
+Record the installed commit, commands, timings, logs/state and the observed
+five-minute backoff in the private incident collab. Fake-runner tests establish
+policy only; they do not prove sleep detection or macOS recovery.
