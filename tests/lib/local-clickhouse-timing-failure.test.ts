@@ -13,10 +13,11 @@ for (const timing of ['off', 'broken', 'valid']) {
       delete process.env.TOKENLAYER_SKIP_IT;
       Bun.which = () => process.execPath;
       const dirs = [], procs = [];
+      const events = ["Configuration parameter 'interserver_http_host'", 'Updating DNS cache', 'Updated DNS cache', 'Loading metadata', 'Loaded metadata.', 'Listening for replica communication (interserver)', 'Listening for http://', 'Listening for native protocol (tcp)', 'Ready for connections.'];
       Bun.spawn = args => {
         const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
         dirs.push(dir);
-        fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
+        fs.writeFileSync(dir + '/server.log', events.map((event, i) => '2026.11.30 12:00:00.' + String(i * 10).padStart(3, '0') + '000 [ 1 ] {} <Information> Application: ' + event + ' PRIVATE_MARKER').join('\\n'));
         const proc = { pid: 900001 + procs.length, exitCode: null, exited: new Promise(() => {}), kill() { this.exitCode = 137; } };
         procs.push(proc);
         return proc;
@@ -46,6 +47,10 @@ for (const timing of ['off', 'broken', 'valid']) {
             if (!rows.some(r => r.phase === phase && Number.isFinite(r.ms))) throw Error('missing phase ' + phase);
           }
           const phases = rows.map(r => r.phase);
+          const milestones = rows.find(r => r.phase === 'ready').milestones;
+          if (JSON.stringify(milestones.map(m => m.event)) !== JSON.stringify(events)) throw Error('boot event names lost');
+          if (milestones.some((m, i) => m.ms !== i * 10)) throw Error('boot event timestamps lost');
+          if (JSON.stringify(rows).includes('PRIVATE_MARKER')) throw Error('boot log values leaked');
           for (let i = 0; i < phases.length; i++) {
             if (['stop', 'prewarm drain', 'exit'].includes(phases[i]) &&
                 (phases[i - 2] !== 'wait for exit' || phases[i - 1] !== 'directory removal')) throw Error('teardown phases out of order');
