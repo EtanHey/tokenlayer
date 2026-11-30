@@ -268,7 +268,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
     // (notably 512 scheduler threads per server) make startup/teardown expensive.
     // Keep this in the throwaway server config, never the deployed configuration.
     writeFileSync(join(dir, 'config.xml'), `<clickhouse>
-      <max_server_memory_usage>2147483648</max_server_memory_usage>
+      <max_server_memory_usage>${2 * 1024 ** 3}</max_server_memory_usage>
       <mark_cache_size>1048576</mark_cache_size>
       <uncompressed_cache_size>0</uncompressed_cache_size>
       <index_mark_cache_size>0</index_mark_cache_size>

@@ -10,7 +10,7 @@ for (const queryLog of [false, true]) {
         "SELECT name, value FROM system.server_settings WHERE name IN ('max_server_memory_usage', 'mark_cache_size', 'uncompressed_cache_size', 'index_mark_cache_size', 'background_pool_size', 'background_schedule_pool_size')",
       );
       expect(Object.fromEntries(settings.map(s => [s.name, Number(s.value)]))).toEqual({
-        max_server_memory_usage: 2147483648,
+        max_server_memory_usage: 2 * 1024 ** 3,
         mark_cache_size: 1048576,
         uncompressed_cache_size: 0,
         index_mark_cache_size: 0,
