@@ -1,3 +1,4 @@
+import { traceFileTiming } from "../support/file-timing";
 import { recentDay } from "../support/recent-day";
 import { expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, statSync, rmSync } from "node:fs";
@@ -183,3 +184,5 @@ for (const escaped of [false, true]) test.skipIf(!clickhouseBinary())(`review: r
     expect(stderr.trim().split('\n')).toHaveLength(2);
   } finally { await ch.stop(); rmSync(dir, { recursive: true, force: true }); }
 }, 40_000);
+
+traceFileTiming(import.meta.path);

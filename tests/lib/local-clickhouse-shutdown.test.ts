@@ -55,8 +55,8 @@ test('normal drain waits for every exit before deleting directories', async () =
       const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
       fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
       let finish;
-      const proc = { dir, exitCode: null, exited: new Promise(r => finish = r),
-        kill() { if (children.indexOf(proc) === 0 || children.indexOf(proc) === 3) finish(137); },
+      const proc = { pid: process.pid, dir, exitCode: null, exited: new Promise(r => finish = r),
+        kill() { if (children.indexOf(proc) === 0 || children.indexOf(proc) === 3) { proc.exitCode = 137; finish(137); } },
         finish() { proc.exitCode = 137; finish(137); } };
       children.push(proc);
       return proc;
@@ -226,4 +226,88 @@ test(`${shutdown} removes real child processes and their owned directories`, asy
   }
 });
 
+}
+
+for (const shutdown of ['stop', 'drain'] as const) {
+  test(`${shutdown} accepts confirmed OS exit even when Bun's exit promise stalls`, async () => {
+    const child = Bun.spawn([process.execPath, '-e', `
+      delete process.env.TOKENLAYER_SKIP_IT;
+      Bun.which = () => 'synthetic-clickhouse';
+      const fs = await import('node:fs');
+      const dirs = [];
+      const spawn = Bun.spawn;
+      const children = [];
+      process.on('exit', () => { for (const proc of children) proc.kill('SIGKILL'); });
+      Bun.spawn = args => {
+        const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
+        dirs.push(dir);
+        fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
+        const proc = spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { stdout: 'ignore', stderr: 'ignore' });
+        children.push(proc);
+        // Force the independent OS probe, rather than Bun's cached exit fields.
+        return { pid: proc.pid, exitCode: null, signalCode: null,
+          exited: new Promise(() => {}), kill(signal) { proc.kill(signal); } };
+      };
+      globalThis.fetch = async () => ({ ok: true });
+      const { prewarmLocalClickHouse, startLocalClickHouse, drainPrewarmedLocalClickHouse } = await import(${JSON.stringify(module)});
+      prewarmLocalClickHouse(1);
+      const first = await startLocalClickHouse();
+      const deadline = setTimeout(() => { console.error('stalled exit promise'); process.exit(86); }, 500);
+      if (${JSON.stringify(shutdown)} === 'stop') await first.stop();
+      else {
+        // The second ask starts one spare; keep cold callers independently owned.
+        const second = await startLocalClickHouse();
+        if (await drainPrewarmedLocalClickHouse() !== 1) throw Error('wrong spare count');
+        await first.stop();
+        await second.stop();
+      }
+      clearTimeout(deadline);
+      if (dirs.some(dir => fs.existsSync(dir))) throw Error('owned directory leaked');
+    `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
+    try {
+      const stderr = await new Response(child.stderr).text();
+      expect(stderr).toBe('');
+      expect(await child.exited).toBe(0);
+    } finally { child.kill('SIGKILL'); await child.exited; }
+  });
+}
+
+for (const shutdown of ['stop', 'drain'] as const) {
+  test(`${shutdown} refuses unconfirmed exit and preserves the owned directory`, async () => {
+    const child = Bun.spawn([process.execPath, '-e', `
+      delete process.env.TOKENLAYER_SKIP_IT;
+      Bun.which = () => 'synthetic-clickhouse';
+      const fs = await import('node:fs');
+      const children = [];
+      Bun.spawn = args => {
+        const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
+        fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
+        const proc = { pid: process.pid, dir, exitCode: null, exited: new Promise(() => {}), kill() {} };
+        children.push(proc);
+        return proc;
+      };
+      globalThis.fetch = async () => ({ ok: true });
+      const { prewarmLocalClickHouse, startLocalClickHouse, drainPrewarmedLocalClickHouse } = await import(${JSON.stringify(module)});
+      if (${JSON.stringify(shutdown)} === 'drain') prewarmLocalClickHouse(1);
+      const first = await startLocalClickHouse();
+      const second = ${JSON.stringify(shutdown)} === 'drain' ? await startLocalClickHouse() : null;
+      let now = Date.now();
+      Date.now = () => now += 1000; // deterministic deadline; no two-second sleep
+      let error;
+      try { if (second) await drainPrewarmedLocalClickHouse(); else await first.stop(); }
+      catch (e) { error = e; }
+      const cause = error instanceof AggregateError ? error.errors[0] : error;
+      if (!cause?.message.includes('exit unconfirmed: pid=')) throw Error('missing exit diagnosis');
+      if (children.some(p => !fs.existsSync(p.dir))) throw Error('unconfirmed directory removed');
+      for (const p of children) p.exitCode = 137;
+      if (second) await drainPrewarmedLocalClickHouse();
+      await first.stop();
+      if (second) await second.stop();
+      if (children.some(p => fs.existsSync(p.dir))) throw Error('confirmed directory leaked');
+    `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
+    try {
+      expect(await new Response(child.stderr).text()).toBe('');
+      expect(await child.exited).toBe(0);
+    } finally { child.kill('SIGKILL'); await child.exited; }
+  });
 }

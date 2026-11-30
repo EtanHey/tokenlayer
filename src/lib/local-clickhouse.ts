@@ -106,6 +106,19 @@ function childExited(proc: ReturnType<typeof Bun.spawn>): boolean {
   return (exitObserver ??= createExitObserver())(proc.pid);
 }
 
+/** A stalled Bun reaper promise must not hold teardown (or a beforeAll) forever.
+ * Confirm OS exit independently; keep the directory if neither source confirms it.
+ */
+async function waitForChildExit(proc: ReturnType<typeof Bun.spawn>, dir: string, phase: string): Promise<void> {
+  let reaped = false;
+  void proc.exited.then(() => { reaped = true; }, () => {});
+  const deadline = Date.now() + 2000;
+  while (!reaped && !childExited(proc)) {
+    if (Date.now() >= deadline) throw Error(`local clickhouse exit unconfirmed: pid=${proc.pid}, phase=${phase}, logs in ${dir}`);
+    await Bun.sleep(10);
+  }
+}
+
 /**
  * Stop pre-warmed servers nobody took: one option set's, or all of them (which also forgets what was asked).
  * Synchronous, so it also runs on `exit`.
@@ -140,7 +153,7 @@ export async function drainPrewarmedLocalClickHouse(key?: string): Promise<numbe
   const results = await Promise.allSettled(spares.map(async spare => {
     spare.cancelled = true; // prevent a cancelled startup from spawning a replacement
     spare.proc.kill("SIGKILL");
-    await spare.proc.exited;
+    await waitForChildExit(spare.proc, spare.dir, "prewarm drain");
     prewarm.starting.delete(spare);
     rmSync(spare.dir, { recursive: true, force: true });
   }));
@@ -241,7 +254,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
       if (proc.exitCode !== null || Date.now() > deadline) {
         const exitedEarly = proc.exitCode !== null;
         proc.kill("SIGKILL");
-        await proc.exited;
+        await waitForChildExit(proc, dir, "startup cleanup");
         if (spare && (spare.cancelled || !prewarm.starting.delete(spare))) throw new Error("pre-warmed local clickhouse was stopped before use");
         if (exitedEarly && attempt < 3) break;
         let tail = "server.err.log unavailable";
@@ -261,7 +274,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
             client: new ClickHouse({ url, user: "default", password: "", database: "tokenlayer" }),
             stop: async () => {
               proc.kill("SIGKILL");
-              await proc.exited;
+              await waitForChildExit(proc, dir, "stop");
               rmSync(dir, { recursive: true, force: true });
             },
           };
