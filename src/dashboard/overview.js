@@ -484,9 +484,12 @@
       svgEl("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: css("--grid"), "stroke-width": 1, "shape-rendering": "crispEdges" }, axis);
       svgEl("text", { x: m.l - 10, y: y(v) + 4, "text-anchor": "end" }, axis).textContent = r1(v) + unit;
     }
+    // One label per day while a day is wide enough for "Mon 23"; on a phone, every 2nd or 3rd day.
+    const every = Math.max(1, Math.ceil(48 / ((W - m.l - m.r) / ((cfg.T1 - cfg.T0) / D))));
+    let nth = 0;
     for (let t = midnight(cfg.T0 + 2 * H); t < cfg.T1 - 6 * H; t = midnight(t + D + 2 * H)) {
       const p = il(t + 12 * H), cx = x(t + 12 * H);
-      if (cx < m.l + 14) continue;
+      if (cx < m.l + 14 || nth++ % every) continue;
       svgEl("text", { x: cx, y: Hh - m.b + 20, "text-anchor": "middle", class: "tick" }, axis).textContent = `${p.wd} ${p.d}`;
     }
     const plot = svgEl("g", { "clip-path": `url(#clip-${cfg.id})` }, svg);
@@ -503,12 +506,13 @@
     }
     // Every account reset is a step, labelled with what it gives back.
     if (!drainMode) {
-      const placed = [];
+      // Each label is a span of x; "Now" counts as placed, so a reset label that would overprint it steps down a line.
+      const placed = cfg.now >= cfg.T0 && cfg.now <= cfg.T1 ? [[x(cfg.now) - 17, x(cfg.now) + 17]] : [];
       for (const st of cfg.steps) {
-        const px = x(st.t);
+        const px = x(st.t), box = [px + 3, px + 49];
         if (px < m.l || px > W - m.r - 20 || st.gain < 0.5) continue;
-        const crowd = placed.filter((q) => Math.abs(q - px) < 40).length;
-        placed.push(px);
+        const crowd = placed.filter(([a, b]) => box[0] < b && a < box[1]).length;
+        placed.push(box);
         svgEl("text", { x: px + 5, y: y(cap) - 7 + crowd * 14 }, svg).textContent = "+" + r0(st.gain) + "%";
       }
     }
