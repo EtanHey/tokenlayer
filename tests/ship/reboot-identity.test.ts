@@ -46,6 +46,25 @@ function fixture() {
   };
 }
 
+for (const kind of ["claude", "codex"] as const) {
+  test(`${kind}: fresh plain checkpoint keeps baseline row generation and insert token`, async () => {
+    const f = fixture();
+    f.opts.roots[0].kind = kind;
+    const st = statSync(f.path);
+    const generation = sha256Hex(`${st.dev}:${st.ino}:${st.birthtimeMs}`).slice(0, 16);
+    const insert = f.opts.clickhouse.insert.bind(f.opts.clickhouse);
+    f.opts.clickhouse.insert = async (table, rows, token) => {
+      expect(rows.map(row => (row as { generation: string }).generation)).toEqual([generation]);
+      const end = Buffer.byteLength(await Bun.file(f.path).text());
+      expect(token).toBe(sha256Hex(`synthetic\0${f.path}\0${generation}\0${0}\0${end}\0${sha256Hex(JSON.stringify(rows))}`));
+      await insert(table, rows, token);
+    };
+    expect((await shipOnce(f.opts)).lines).toBe(1);
+    expect(f.checkpoint().generation).toBe(generation);
+    expect(f.checkpoint().identity).toBe(sha256Hex(`${st.ino}:${st.birthtimeMs}`).slice(0, 16));
+  });
+}
+
 for (const mode of ["legacy exact", "legacy reboot fallback", "new format reboot"] as const) {
   test(`${mode}: unchanged real file sends zero rows, preserves generation and upgrades checkpoint/journal`, async () => {
     const f = fixture();
