@@ -241,9 +241,27 @@ const OVERVIEW = `JSON.stringify({
   groups: [...document.querySelectorAll('#acct-groups article.group')].map(g => g.innerText + [...g.querySelectorAll('[data-label]')].map(c => ' ' + c.dataset.label).join('')),
   agents: document.querySelector('#macs').innerText, spend: document.querySelector('#spend-rows').innerText,
   controlsHidden: document.querySelector('#controls').hidden,
+  font: getComputedStyle(document.querySelector('#limits .big')).fontFamily,
+  wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg'))
+    .map(e => e.tagName + '.' + e.className).slice(0, 12),
+  // Nothing may cross its card's content edge either: inside the page width is not enough if it runs into the padding.
+  spill: [...document.querySelectorAll('main .card')].filter(c => c.offsetParent).flatMap(c => {
+    const edge = c.getBoundingClientRect().right - parseFloat(getComputedStyle(c).paddingRight) + 1;
+    return [...c.querySelectorAll('*')].filter(e => !e.closest('svg') && !e.closest('.tip') && e.getBoundingClientRect().right > edge)
+      .map(e => (c.dataset.lab || c.id || c.className) + ' ' + e.tagName + '.' + e.className);
+  }).slice(0, 12),
 })`;
-for (const width of [390, 1440])
-  test.skipIf(!chrome)(`renders the Usage limits view from fixtures at ${width} px`, async () => {
+// Round 3: CI's Linux Chrome falls back to a wider font than macOS's SF Pro and overflowed 1440 px by 24 px. The "wide"
+// run forces a wide face with extra tracking on every element, so the layout must hold whatever font the machine has.
+// A constructed sheet, adopted after load: the page keeps its real CSP (style-src 'self'), which refuses an inline <style>.
+const WIDE_FONT = `(() => { if (!document.querySelector('#limits .big')) return false;
+  if (!window.__wide) { window.__wide = new CSSStyleSheet();
+    window.__wide.replaceSync('* { font-family: "DejaVu Sans", "Verdana", sans-serif !important; letter-spacing: .02em !important; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, window.__wide]; }
+  return true; })()`;
+for (const font of ["system", "wide"] as const)
+for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, where the spend rows once overflowed
+  test.skipIf(!chrome)(`renders the Usage limits view from fixtures at ${width} px${font === "wide" ? " (wide fallback font)" : ""}`, async () => {
     const server = serveOverview();
     const b = shared;
     try {
@@ -251,11 +269,12 @@ for (const width of [390, 1440])
       await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/` });
       let m: any;
       for (let i = 0; i < 100; i++) {
-        m = JSON.parse((await b.evaluate(`document.querySelector('#acct-groups article.group') && document.querySelector('#limits article.lab[data-lab=claude] svg.chart path') ? ${OVERVIEW} : "{}"`)) ?? "{}");
+        m = JSON.parse((await b.evaluate(`document.querySelector('#acct-groups article.group') && document.querySelector('#limits article.lab[data-lab=claude] svg.chart path') && ${font === "wide" ? WIDE_FONT : "true"} ? ${OVERVIEW} : "{}"`)) ?? "{}");
         if (m.labs?.length && m.groups?.length) break;
         await Bun.sleep(100);
       }
       expect(m.title).toBe("Tokenlayer");
+      if (font === "wide") expect(m.font).toContain("DejaVu Sans"); // the wide face really applied, or this run proves nothing
       expect(m.controlsHidden).toBe(true);
       expect(m.tabs).toEqual(["All 6", "Claude 2", "Codex 1", "Cursor 1", "Gemini 1", "Kiro 1"]);
       expect(m.labs.map((l: any) => l.lab)).toEqual(["claude", "codex", "cursor", "antigravity", "kiro"]);
@@ -275,8 +294,14 @@ for (const width of [390, 1440])
       expect(m.agents).toContain("The M1's sender sent no status check in the last day, but its sessions are arriving (newest just now)");
       expect(m.agents + m.labs.map((l: any) => l.text).join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
       expect(m.spend).toContain("No folder recorded");
+      if (process.env.D2_SHOTS) { // the Claude card as rendered, before any tab or hover changes it
+        const r = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#limits article.lab[data-lab=claude]').getBoundingClientRect())`));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: r.y, width, height: r.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}-claude.png`), Buffer.from(shot.data, "base64"));
+      }
       expect(m.inner).toBe(width);
-      expect(m.scroll).toBeLessThanOrEqual(width);
+      expect({ scroll: m.scroll, wide: m.wide, spill: m.spill }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
       // Hover a projected point (desktop: the phone emulation has no mouse): one line of text, "· projected",
       // plus the same number at the 24 h pace.
       if (width >= 600) {
@@ -308,7 +333,7 @@ for (const width of [390, 1440])
       expect(shown).toEqual(["kiro", "kiro"]);
       if (process.env.D2_SHOTS) {
         const shot = await b.send("Page.captureScreenshot", { format: "png" });
-        await Bun.write(join(process.env.D2_SHOTS, `overview-${width}.png`), Buffer.from(shot.data, "base64"));
+        await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}.png`), Buffer.from(shot.data, "base64"));
       }
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });

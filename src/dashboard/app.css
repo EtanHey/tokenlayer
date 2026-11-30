@@ -135,10 +135,12 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .big { font-size: 46px; line-height: 1.05; font-weight: 600; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
 .big.none { font-size: 28px; letter-spacing: -0.02em; color: var(--ink-2); }
 .of { color: var(--ink-2); font-size: 15px; }
-.stats { display: grid; grid-template-columns: repeat(4, max-content); column-gap: 48px; margin: 0 0 4px auto; }
-.stats div { min-width: 0; }
+/* Each stat takes its natural width when there is room (minmax(0, max-content)), and shrinks and wraps when there is not:
+   a wider fallback font (Linux Chrome) or a long sub line must never push the row past the card. */
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, max-content)); column-gap: 48px; margin: 0 0 4px auto; min-width: 0; }
+.stats div { min-width: 0; overflow-wrap: break-word; text-wrap: balance; }
 .stats dt { color: var(--ink-2); font-size: 13.5px; margin-bottom: 2px; }
-.stats dd { margin: 0; font-size: 15px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stats dd { margin: 0; font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .stats dd .gain { font-weight: 700; }
 .stats dd.sub { font-size: 13.5px; font-weight: 400; color: var(--ink-2); margin-top: 1px; }
 .lab-note { margin: 10px 0 0; color: var(--ink-2); font-size: 13.5px; }
@@ -148,7 +150,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .fig-note { margin: 0; display: flex; align-items: flex-start; gap: 6px; color: var(--ink); font-size: 13.5px; line-height: 1.4; }
 .fig-note svg { width: 13px; height: 13px; margin-top: 2px; color: var(--warning); flex: none; }
 /* Compact card: a lab without enough history shows its headline, what is known, and one line why there is no chart. */
-.lab.compact .stats { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: max-content; }
+.lab.compact .stats { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, max-content); }
 .no-chart { margin: 14px 0 2px; padding-top: 12px; box-shadow: inset 0 1px 0 var(--hair); color: var(--ink-2); font-size: 13.5px; }
 /* After a failed refresh: when the numbers on screen were last read (R-236 #5). Opacity only; it is a state change. */
 .load-status { display: flex; align-items: flex-start; gap: 8px; margin: -6px 0 16px; padding: 10px 14px; border-radius: 10px;
@@ -199,17 +201,17 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .collapse svg { width: 14px; height: 14px; transition: transform 200ms var(--ease-out); }
 .collapse[aria-expanded="false"] svg { transform: rotate(180deg); }
 .collapse:active { transform: scale(0.97); }
-.thead, .trow { display: grid; grid-template-columns: minmax(200px, 1.5fr) repeat(3, minmax(130px, 1fr)) minmax(140px, 1fr); gap: 20px; }
+.thead, .trow { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)) minmax(0, 1fr); gap: 20px; }
 .thead { color: var(--ink-2); font-size: 13px; padding: 4px 0 8px; }
 .trow { padding: 14px 0; box-shadow: inset 0 1px 0 var(--hair); align-items: start; }
 .cred { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.cred b { font-weight: 600; }
-.cred span { color: var(--ink-2); font-size: 13px; display: inline-flex; align-items: center; gap: 6px; }
+.cred b { font-weight: 600; overflow-wrap: anywhere; }
+.cred span { color: var(--ink-2); font-size: 13px; display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
 .cred .mini { width: 8px; height: 8px; border-radius: 2.5px; background: var(--accent); display: inline-block; }
 .cred .serves { color: var(--ink-2); }
 .cred .warn { color: var(--ink); }
 .cell { min-width: 0; }
-.cell-top { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+.cell-top { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; white-space: nowrap; }
 .cell-top b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .cell-top span { color: var(--ink-2); font-size: 13px; }
 .cell-top .quiet, .quiet { color: var(--ink-2); font-weight: 400; }
@@ -242,9 +244,10 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .spend-legend i { width: 10px; height: 10px; border-radius: 3px; }
 .spend-legend .lg-other, .row .track .other { background: #bdbdbd; }
 .spend-legend .lg-fable, .row .track .fable { background: var(--fable); }
-.spend-head { display: grid; grid-template-columns: 160px minmax(0, 1fr) 76px 70px; gap: 14px; color: var(--ink-3); font-size: 12.5px; padding-bottom: 6px; }
+/* The project column gives way first (it ellipsizes), the bar keeps 48 px: the row fits a narrow two-column band. */
+.spend-head { display: grid; grid-template-columns: minmax(0, 160px) minmax(48px, 1fr) 76px 70px; gap: 14px; color: var(--ink-3); font-size: 12.5px; padding-bottom: 6px; }
 .spend-head span:nth-child(3), .spend-head span:nth-child(4) { text-align: right; }
-.row { display: grid; grid-template-columns: 160px minmax(0, 1fr) 76px 70px; gap: 14px; align-items: center; height: 29px; }
+.row { display: grid; grid-template-columns: minmax(0, 160px) minmax(48px, 1fr) 76px 70px; gap: 14px; align-items: center; height: 29px; }
 .row .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .p.other { color: var(--ink-2); }
 .row .track { display: flex; gap: 2px; height: 6px; }
@@ -257,8 +260,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 @media (max-width: 1180px) {
   .lower { grid-template-columns: minmax(0, 1fr); }
   .lab-top { flex-wrap: wrap; }
-  .stats { margin-left: 0; grid-template-columns: repeat(2, minmax(140px, 1fr)); row-gap: 12px; }
-  .thead, .trow { grid-template-columns: minmax(160px, 1.3fr) repeat(3, minmax(110px, 1fr)) minmax(110px, 1fr); gap: 14px; }
+  .stats { margin-left: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .thead, .trow { grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr)) minmax(0, 1fr); gap: 14px; }
 }
 @media (max-width: 760px) {
   .app, .app.rail { grid-template-columns: minmax(0, 1fr); }
@@ -278,7 +281,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .trow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .cred { grid-column: 1 / -1; }
   .mac { grid-template-columns: minmax(0, 1fr); }
-  .spend-head, .row { grid-template-columns: 110px minmax(0, 1fr) 64px; }
+  .spend-head, .row { grid-template-columns: minmax(0, 110px) minmax(48px, 1fr) 64px; }
   .spend-head span:nth-child(4), .row .q { display: none; }
   .list-filter { flex-wrap: wrap; }
   .list-filter .pick { min-width: 0; flex: 1; }
