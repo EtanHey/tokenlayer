@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, constants } from "bun:sqlite";
 import { pathToFileURL } from "node:url";
 
 /**
@@ -13,6 +13,8 @@ export function openWorkspaceDb(path: string): Database {
     db.query("PRAGMA schema_version").get(); return db;
   } catch {
     db?.close();
-    return new Database(`${pathToFileURL(path).href}?immutable=1`, { readonly: true });
+    // SQLITE_OPEN_URI explicitly: Bun's bundled SQLite (Linux) treats a "file:" name literally without it; macOS's system
+    // SQLite parses URIs by default, which is why the options form only ever worked there.
+    return new Database(`${pathToFileURL(path).href}?immutable=1`, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
   }
 }
