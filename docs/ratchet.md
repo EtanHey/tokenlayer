@@ -111,22 +111,24 @@ self-exempt and recursively invoke its own future proof. Numeric byte/row budget
 without changing their values; the scanner keeps the same calendar and epoch coverage.
 Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.
 
-### Throwaway ClickHouse resource budget
+### Local ClickHouse phase evidence
 
-`ratchet/table.mjs` already measures the baseline and candidate sequentially: both
-`runRows` calls block until their commands finish. Several servers can nevertheless
-coexist inside one suite because of prewarming and concurrent integration cases.
+The baseline and candidate suites run sequentially. The CI job sets
+`TOKENLAYER_CH_TIMING_FILE` to a runner-temporary JSONL file and always renders it
+with `scripts/summarize-local-clickhouse.mjs`, including after a suite timeout.
+Each owned server records spawn-to-ready and teardown milliseconds. Reloads issued
+through its client record a separate duration. Startup records include allowlisted
+server-log milestones relative to the first log timestamp; log text, queries,
+credentials and paths are never copied. The summary reports sample count, p50,
+p95, maximum and count above two seconds for each observed phase. Missing samples
+are explicitly unknown. Helpers outside `startLocalClickHouse` are not measured.
 
-Every `startLocalClickHouse` server uses an owned temporary config with a 2 GiB
-server memory budget, a 1 MiB mark cache, disabled uncompressed/index-mark caches,
-two query threads, two merge/scheduler threads, and one thread in the other configured
-background pools. MergeTree free-slot thresholds fit the smaller merge pool; merges,
-mutations and optional query logging still run. This also applies to archaeology's
-isolated validation server. The deployed ClickHouse configuration is separate.
+Round 6 resource budgets were removed: their local wall-time measurement was
+unchanged, and hosted slow runs still hit the cap. The 360-second per-suite limit,
+prewarming and test concurrency remain unchanged. Slow hosted timing evidence is
+still required before attributing or fixing a startup/DNS delay.
 
-`tests/lib/local-clickhouse-resources.test.ts` checks effective settings through the
-real server and performs inserts, a FINAL merge, a synchronous mutation, and an
-optional query-log flush. Without a local binary these tests skip explicitly; that
-is not resource or runtime proof. The 360-second suite limit and prewarm depth are
-unchanged. Hosted acceptance must include the trusted baseline, which still uses
-its own helper until this change reaches main.
+Both synchronous exit cleanup and async teardown verify directory removal and
+retry an incomplete removal four times; persistent leftovers fail with the owned
+path retained for diagnosis. This handles an inert zombie leader whose final
+threads leave directory entries after the first removal attempt.

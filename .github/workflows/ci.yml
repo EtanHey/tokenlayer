@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs: { median: '${{ steps.ratchet.outputs.median }}' }
     timeout-minutes: 20
+    env:
+      TOKENLAYER_CH_TIMING_FILE: ${{ runner.temp }}/local-clickhouse-phases.jsonl
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -79,6 +81,9 @@ jobs:
           JS
             node ratchet/table.mjs ratchet/rows.json
           fi
+      - name: Summarize local ClickHouse phases (including timed-out suites)
+        if: always()
+        run: node scripts/summarize-local-clickhouse.mjs "$TOKENLAYER_CH_TIMING_FILE"
   raise-floor:
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

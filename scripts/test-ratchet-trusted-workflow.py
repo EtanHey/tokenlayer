@@ -10,7 +10,7 @@ workflow = Path('.github/workflows/ci.yml').read_text()
 # third full-suite execution before the two ratchet measurements.
 assert '      - run: bun test\n' not in workflow
 step = textwrap.dedent(workflow.split('      - name: Ratchet (trusted base versus this PR)\n', 1)[1]
-                       .split('        run: |\n', 1)[1].split('  raise-floor:', 1)[0])
+                       .split('        run: |\n', 1)[1].split('      - name: Summarize local ClickHouse', 1)[0].split('  raise-floor:', 1)[0])
 
 with TemporaryDirectory(prefix='trusted-workflow-') as tmp:
     root = Path(tmp)
