@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ClickHouse } from "./clickhouse";
+import { writeErr } from "./egress";
 import { dlopen, ptr } from "bun:ffi";
 
 /** Path to a local clickhouse binary, or null (integration tests then skip). Never the M1. */
@@ -124,7 +125,7 @@ function childExited(proc: ReturnType<typeof Bun.spawn>, phase: string): boolean
   } catch {} // unavailable state is not exit evidence; retain the bounded wait
   if (zombie && !reportedZombies.has(proc)) {
     reportedZombies.add(proc);
-    console.error(`local clickhouse zombie leader: pid=${proc.pid}, threads=${threads}, phase=${phase}`);
+    writeErr(`local clickhouse zombie leader: pid=${proc.pid}, threads=${threads}, phase=${phase}`);
   }
   return zombie;
 }
@@ -149,7 +150,7 @@ function exitDiagnosis(proc: ReturnType<typeof Bun.spawn>): string {
 /** A stalled Bun reaper promise must not hold teardown (or a beforeAll) forever.
  * Confirm OS exit independently; keep the directory if neither source confirms it.
  */
-async function waitForChildExit(proc: ReturnType<typeof Bun.spawn>, dir: string, phase: string): Promise<void> {
+export async function waitForChildExit(proc: ReturnType<typeof Bun.spawn>, dir: string, phase: string): Promise<void> {
   let reaped = false;
   void proc.exited.then(() => { reaped = true; }, () => {});
   const deadline = Date.now() + 2000;
