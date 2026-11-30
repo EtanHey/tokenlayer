@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,7 +124,7 @@ test("broken optional Cursor registry does not stop any ship source", async () =
 });
 
 
-test("Cursor append failure, checkpoint loss and registry correction preserve acknowledged identity", async () => {
+test.each([false, true])("Cursor append failure, checkpoint loss and registry correction preserve acknowledged identity; backoff=%s", async (fileFailureBackoff) => {
   const dir = mkdtempSync(join(tmpdir(), "cursor-recovery-")); dirs.push(dir);
   const root = join(dir, "projects"), cwd = `/Users/${USER}/Gits/demo-app`;
   const folder = join(root, cursorEncode(cwd), "agent-transcripts/id");
@@ -139,7 +139,7 @@ test("Cursor append failure, checkpoint loss and registry correction preserve ac
     rows.push(...(await req.text()).trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
     return new Response("");
   } });
-  const opts: ShipOptions = { machine: "synthetic", roots: [{ kind: "cursor", dir: root }], statePath,
+  const opts: ShipOptions = { fileFailureBackoff, machine: "synthetic", roots: [{ kind: "cursor", dir: root }], statePath,
     cursorT3StatePath: registry, rateBytesPerSec: 0,
     clickhouse: new ClickHouse({ url: server.url.toString(), user: "default", password: "", database: "tokenlayer" }) };
   try {
@@ -150,6 +150,16 @@ test("Cursor append failure, checkpoint loss and registry correction preserve ac
     expect(loadState(statePath).files[path].offset).toBe(Buffer.byteLength(head));
     expect(loadState(`${statePath}.generations`).files[path].offset).toBeGreaterThan(Buffer.byteLength(head));
     fail = false;
+    if (fileFailureBackoff) {
+      const nextRetryAt = loadState(statePath).failures![path].nextRetryAt;
+      opts.now = () => nextRetryAt - 1;
+      const insert = spyOn(opts.clickhouse, "insert");
+      try {
+        expect(await shipOnce(opts)).toMatchObject({ lines: 0, resets: 0, deferred: 1 });
+        expect(insert).not.toHaveBeenCalled();
+      } finally { insert.mockRestore(); }
+      opts.now = () => nextRetryAt + 1;
+    }
     expect(await shipOnce(opts)).toMatchObject({ lines: 1, resets: 0 });
     expect(rows[1].byte_offset).toBe(Buffer.byteLength(head));
     expect(rows[1].generation).toBe(generation);

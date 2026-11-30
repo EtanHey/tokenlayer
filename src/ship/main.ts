@@ -46,6 +46,7 @@ if (since && Number.isNaN(sinceMs)) {
 const rateMb = Number(flag("--rate-mb") ?? env.TOKENLAYER_SHIP_RATE_MB ?? 5);
 
 const opts: ShipOptions = {
+  fileFailureBackoff: !backfill,
   machine,
   cursorT3StatePath: expandHome(env.TOKENLAYER_CURSOR_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
   kiroT3StatePath: expandHome(env.TOKENLAYER_KIRO_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
@@ -61,7 +62,7 @@ const opts: ShipOptions = {
   statePath: expandHome(env.TOKENLAYER_SHIP_STATE ?? "~/.config/tokenlayer/ship-state.json"),
   sinceMs,
   rateBytesPerSec: Math.round(rateMb * 1024 * 1024),
-  log: (m) => writeOut(`${new Date().toISOString()} ${m}`),
+  log: (m) => (m.startsWith("file failure;") ? writeErr : writeOut)(`${new Date().toISOString()} ${m}`),
 };
 const intervalMs = Number(env.TOKENLAYER_SHIP_INTERVAL_MS ?? 10_000);
 
@@ -83,12 +84,16 @@ do {
     const r = await shipOnce({ ...opts, shouldStop: () => stopping });
     pass = { files: r.files, lines: r.lines, bytes: r.bytes, durationMs: Date.now() - started };
     if (r.lines || r.resets) {
-      writeOut(`${new Date().toISOString()} files=${r.files} lines=${r.lines} bytes=${r.bytes} resets=${r.resets}`);
+      writeOut(`${new Date().toISOString()} files=${r.files} lines=${r.lines} bytes=${r.bytes} resets=${r.resets} deferred=${r.deferred ?? 0}`);
     }
   } catch (err) {
     pass = { ...pass, durationMs: Date.now() - started, error: err };
     writeErr(`${new Date().toISOString()} tokenlayer-ship: ${(err as Error).message}`);
-    if (err instanceof AggregateError) for (const cause of err.errors) writeErr(cause instanceof Error ? cause.message : cause);
+    // Daemon file failures already logged their retry deadline through opts.log.
+    // One-shot runs and store outages keep their existing aggregate cause diagnostics.
+    if (err instanceof AggregateError) for (const cause of err.errors) {
+      if (cause instanceof Error && (!opts.fileFailureBackoff || cause.name === "StoreUnreachableError")) writeErr(cause.message);
+    }
     if (backfill) process.exit(1);
   }
   await heartbeat?.beat(pass);

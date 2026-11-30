@@ -1,0 +1,248 @@
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ClickHouse } from "../../src/lib/clickhouse";
+import { StoreUnreachableError } from "../../src/lib/clickhouse-retry";
+import { shipOnce, type ShipOptions } from "../../src/ship/ship";
+import { loadState, saveState } from "../../src/ship/state";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const fn of cleanup.splice(0)) fn(); });
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), "ship-backoff-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "session.jsonl"), statePath = join(dir, "state.json");
+  const line = (content: string) => JSON.stringify({ type: "user", sessionId: "synthetic", timestamp: new Date().toISOString(), message: { role: "user", content } }) + "\n";
+  writeFileSync(path, line("before"));
+  const rows: Record<string, unknown>[] = [], logs: string[] = [], tokens: (string | undefined)[] = [];
+  const clickhouse = new ClickHouse({ url: "http://unused.invalid", user: "synthetic", password: "synthetic", database: "tokenlayer" });
+  let failure: Error | undefined, attempts = 0, stats = 0, now = Date.now();
+  clickhouse.insert = async (_table, batch, token) => {
+    attempts++; tokens.push(token);
+    if (failure) throw failure;
+    rows.push(...batch as Record<string, unknown>[]);
+  };
+  const opts: ShipOptions = { fileFailureBackoff: true, machine: "synthetic", roots: [{ kind: "claude", dir }], statePath, clickhouse,
+    rateBytesPerSec: 0, now: () => now, stat: p => { stats++; return statSync(p); }, log: m => logs.push(m) };
+  const state = () => loadState(statePath);
+  return { opts, path, rows, logs, tokens, state, line, attempts: () => attempts, stats: () => stats,
+    fail: (e: Error | undefined = new TypeError("synthetic per-file failure")) => { failure = e; },
+    recover: () => { failure = undefined; }, advance: (ms: number) => { now += ms; }, now: () => now };
+}
+
+for (const changed of [false, true]) test(`failed append defers reads and preserves checkpoint/generation; changed=${changed}`, async () => {
+  const f = fixture();
+  await shipOnce(f.opts);
+  const good = f.state().files[f.path];
+  appendFileSync(f.path, f.line("after"));
+  f.fail();
+  await expect(shipOnce(f.opts)).rejects.toThrow("ship failed for some files");
+  expect(f.state().files[f.path]).toEqual(good);
+  expect(f.state()).toMatchObject({ failures: { [f.path]: { failures: 1, nextRetryAt: f.now() + 30_000, lastErrorClass: "TypeError" } } });
+  const stats = f.stats(), attempts = f.attempts(), logs = [...f.logs];
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toContain(new Date(f.now() + 30_000).toISOString());
+  if (changed) appendFileSync(f.path, f.line("later"));
+  for (let tick = 0; tick < 2; tick++) {
+    f.advance(10_000);
+    expect(await shipOnce(f.opts)).toMatchObject({ lines: 0, resets: 0, deferred: 1 });
+    expect(f.stats()).toBe(stats);
+    expect(f.attempts()).toBe(attempts);
+    expect(f.logs).toEqual(logs);
+  }
+  f.advance(10_000); f.recover();
+  expect(await shipOnce(f.opts)).toMatchObject({ lines: changed ? 2 : 1, resets: 0 });
+  expect(f.state()).toMatchObject({ failures: {} });
+  expect(f.rows.every(row => row.generation === good.generation)).toBe(true);
+  expect(new Set(f.rows.map(row => `${row.generation}:${row.byte_offset}`)).size).toBe(f.rows.length);
+  expect(f.state().files[f.path].generation).toBe(good.generation);
+});
+
+test("failure backoff doubles to 30 minutes, survives reload and clears after recovery", async () => {
+  const f = fixture(); f.fail();
+  for (let i = 0; i < 9; i++) {
+    await expect(shipOnce(f.opts)).rejects.toThrow();
+    const delay = Math.min(30_000 * 2 ** i, 30 * 60_000);
+    expect(f.state()).toMatchObject({ failures: { [f.path]: { failures: i + 1, nextRetryAt: f.now() + delay } } });
+    f.advance(delay);
+  }
+  f.recover();
+  expect(await shipOnce(f.opts)).toMatchObject({ lines: 1, resets: 0 });
+  expect(f.state()).toMatchObject({ failures: {} });
+  expect(f.tokens.every(token => token === f.tokens[0])).toBe(true);
+});
+
+test("rotation while deferred waits until deadline, then genuinely resets", async () => {
+  const f = fixture(); await shipOnce(f.opts);
+  appendFileSync(f.path, f.line("pending")); f.fail();
+  await expect(shipOnce(f.opts)).rejects.toThrow();
+  renameSync(f.path, f.path + ".old"); writeFileSync(f.path, f.line("replacement"));
+  expect(await shipOnce(f.opts)).toMatchObject({ deferred: 1, resets: 0 });
+  f.advance(30_000); f.recover();
+  expect(await shipOnce(f.opts)).toMatchObject({ resets: 1, lines: 1 });
+  expect(f.rows[1].generation).not.toBe(f.rows[0].generation);
+});
+
+test("store unreachable aborts the pass without recording per-file backoff", async () => {
+  const f = fixture();
+  writeFileSync(join(f.opts.roots[0].dir, "second.jsonl"), f.line("second"));
+  f.fail(new StoreUnreachableError("ENOTFOUND", "synthetic unreachable", 3));
+  const err = await shipOnce(f.opts).catch(e => e);
+  expect(err).toBeInstanceOf(AggregateError);
+  expect(err.errors.map((e: Error) => e.name)).toEqual(["StoreUnreachableError"]);
+  expect(f.attempts()).toBe(1);
+  expect((f.state() as unknown as { failures?: unknown }).failures).toBeUndefined();
+  expect(f.logs).toEqual([]);
+  f.recover();
+  expect((await shipOnce(f.opts)).lines).toBe(2);
+});
+
+
+test("acknowledged chunks survive a later per-file failure without duplicate row keys", async () => {
+  const f = fixture();
+  appendFileSync(f.path, f.line("second"));
+  f.opts.batchLines = 1;
+  const insert = f.opts.clickhouse.insert.bind(f.opts.clickhouse);
+  let calls = 0;
+  f.opts.clickhouse.insert = async (...args) => {
+    if (++calls === 2) throw Error("synthetic second chunk failure");
+    return insert(...args);
+  };
+  await expect(shipOnce(f.opts)).rejects.toThrow();
+  const good = f.state().files[f.path];
+  expect(good.offset).toBe(Buffer.byteLength(f.line("before")));
+  expect(f.rows).toHaveLength(1);
+  f.advance(30_000);
+  expect(await shipOnce(f.opts)).toMatchObject({ lines: 1, resets: 0 });
+  expect(f.rows.map(row => [row.generation, row.byte_offset])).toEqual([[good.generation, 0], [good.generation, good.offset]]);
+  expect(f.state()).toMatchObject({ failures: {} });
+});
+
+test("failure retry stays eligible after the daemon pickup cutoff moves", async () => {
+  const f = fixture(); f.fail();
+  await expect(shipOnce(f.opts)).rejects.toThrow();
+  f.advance(30_000); f.recover();
+  expect(await shipOnce({ ...f.opts, sinceMs: f.now() + 1 })).toMatchObject({ lines: 1, resets: 0 });
+  expect(f.state()).toMatchObject({ failures: {} });
+});
+
+test("failure log redacts source paths and leaves legacy state unchanged on load", async () => {
+  const f = fixture();
+  writeFileSync(f.opts.statePath, JSON.stringify({ version: 3, files: {} }));
+  expect(f.state()).toEqual({ version: 3, files: {} });
+  const secret = ["sk", "ant", "api03", "SYNTHETIC" + "fake".repeat(8)].join("-");
+  const path = join(f.opts.roots[0].dir, secret + ".jsonl");
+  renameSync(f.path, path); f.fail();
+  await expect(shipOnce(f.opts)).rejects.toThrow();
+  expect(f.logs).toHaveLength(1);
+  expect(f.logs[0]).not.toContain(secret);
+  expect(f.logs[0]).toContain(new Date(f.now() + 30_000).toISOString());
+});
+
+test("one-shot defaults retry immediately and ignore persisted daemon deadlines", async () => {
+  const f = fixture();
+  const oneShot = { ...f.opts, fileFailureBackoff: undefined };
+  f.fail();
+  await expect(shipOnce(oneShot)).rejects.toThrow("ship failed for some files");
+  expect(f.state().failures).toBeUndefined();
+  expect(f.logs).toEqual([]);
+  f.recover();
+  expect((await shipOnce(oneShot)).lines).toBe(1);
+  appendFileSync(f.path, f.line("after"));
+  f.fail();
+  await expect(shipOnce({ ...f.opts, fileFailureBackoff: true })).rejects.toThrow();
+  expect(f.state().failures![f.path].nextRetryAt).toBeGreaterThan(f.now());
+  f.recover();
+  expect(await shipOnce(oneShot)).toMatchObject({ lines: 1, resets: 0 });
+  expect(f.state().failures?.[f.path]).toBeUndefined();
+});
+
+
+test("malformed failure counts with a logger never block later files", async () => {
+  const f = fixture();
+  const others = [1, 2, 3].map(n => join(f.opts.roots[0].dir, `z-other-${n}.jsonl`));
+  for (const other of others) writeFileSync(other, f.line("other"));
+  writeFileSync(f.opts.statePath, JSON.stringify({ version: 3, files: {}, failures: {
+    [f.path]: { failures: "x", nextRetryAt: f.now(), lastErrorClass: "Error" },
+  } }));
+  const insert = f.opts.clickhouse.insert.bind(f.opts.clickhouse);
+  f.opts.clickhouse.insert = async (table, rows, token) => {
+    if ((rows[0] as { path: string }).path === f.path) throw new TypeError("synthetic first-file failure");
+    return insert(table, rows, token);
+  };
+  const err = await shipOnce(f.opts).catch(e => e);
+  expect(err).toBeInstanceOf(AggregateError);
+  expect(err.errors).toHaveLength(1);
+  expect(f.rows.map(row => row.path).sort()).toEqual(others.sort());
+  expect(f.logs).toHaveLength(1);
+  f.opts.clickhouse.insert = insert; f.advance(30_000);
+  expect((await shipOnce(f.opts)).lines).toBe(1);
+  expect(f.rows).toHaveLength(4);
+  expect(f.state().failures).toEqual({});
+});
+
+test("state loading drops malformed failures and preserves checkpoints and valid entries", async () => {
+  const f = fixture(); await shipOnce(f.opts);
+  const good = f.state();
+  const valid = { failures: 1, nextRetryAt: f.now(), lastErrorClass: "Error" };
+  const bad = [null, [], "x", { ...valid, failures: 0 }, { ...valid, failures: 1.5 },
+    { ...valid, failures: Number.MAX_SAFE_INTEGER + 1 }, { ...valid, nextRetryAt: "soon" },
+    { ...valid, nextRetryAt: null }, { ...valid, lastErrorClass: 3 }];
+  for (const record of bad) {
+    writeFileSync(f.opts.statePath, JSON.stringify({ ...good, failures: { bad: record, valid } }));
+    expect(f.state()).toEqual({ ...good, failures: { valid } });
+  }
+  for (const failures of [null, [], "x", 1]) {
+    writeFileSync(f.opts.statePath, JSON.stringify({ ...good, failures }));
+    expect(f.state()).toEqual(good);
+  }
+});
+
+test("deadline a year ahead is due on the next tick even after a source change", async () => {
+  const f = fixture(); f.fail();
+  await expect(shipOnce(f.opts)).rejects.toThrow();
+  const state = f.state();
+  state.failures![f.path].nextRetryAt = f.now() + 365 * 24 * 60 * 60_000;
+  saveState(f.opts.statePath, state);
+  appendFileSync(f.path, f.line("changed")); f.recover();
+  expect(await shipOnce(f.opts)).toMatchObject({ lines: 2, resets: 0 });
+  expect(f.state().failures).toEqual({});
+});
+
+test("one successful insert after a 70-minute outage releases store failures but keeps file backoff", async () => {
+  const f = fixture();
+  const other = join(f.opts.roots[0].dir, "other.jsonl");
+  const bad = join(f.opts.roots[0].dir, "bad.jsonl");
+  writeFileSync(other, f.line("other"));
+  writeFileSync(bad, "x".repeat(2048) + "\n");
+  f.opts.maxRecordBytes = 1024;
+  f.fail(new Error("synthetic HTTP 500"));
+  // Exercise the full capped delay schedule during a 70-minute store outage.
+  const start = f.now();
+  while (f.now() - start < 70 * 60_000) {
+    await shipOnce(f.opts).catch(error => { expect(error).toBeInstanceOf(AggregateError); });
+    f.advance(30_000);
+  }
+  const failed = f.state().failures!;
+  expect(failed[f.path].nextRetryAt).toBeGreaterThan(f.now());
+  const fileFailure = structuredClone(failed[bad]);
+  // A new file provides the first successful INSERT while all old files are deferred.
+  const recovered = join(f.opts.roots[0].dir, "recovered.jsonl");
+  writeFileSync(recovered, f.line("recovered")); f.recover();
+  // Directory order is platform-dependent: released store-side files listed after the recovering
+  // file ship in the same pass, the rest on the next. Assert the order-independent totals.
+  const first = await shipOnce(f.opts);
+  expect(first.lines).toBeGreaterThanOrEqual(1);
+  expect(f.state().failures?.[f.path]).toBeUndefined();
+  expect(f.state().failures?.[other]).toBeUndefined();
+  expect(f.state().failures?.[bad]).toEqual(fileFailure);
+  const second = await shipOnce(f.opts);
+  expect(second).toMatchObject({ deferred: 1, resets: 0 });
+  expect(first.lines + second.lines).toBe(3);
+  expect(f.rows).toHaveLength(3);
+  expect(f.state().failures?.[bad]).toEqual(fileFailure);
+  expect(failed[f.path]).toMatchObject({ source: "store" });
+  expect(failed[other]).toMatchObject({ source: "store" });
+  expect(failed[bad]).toMatchObject({ source: "file" });
+});

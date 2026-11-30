@@ -85,6 +85,17 @@ the hub. Each Mac runs a session uploader that sends logs to that database.
 The hub and database are reachable only through the tailnet, a private Tailscale
 network shared by these Macs.
 
+If one session file fails to upload in the long-running daemon, its retry deadline
+is saved alongside the last acknowledged checkpoint. Retries wait 30 seconds, then double up to 30 minutes;
+changes to the file do not bypass that wait. A successful pass clears its failure
+record. After any successful insert, other insert-stage failures are released for retry;
+file read, parse and metadata failures keep their deadlines. Invalid retry records
+are discarded on load, and deadlines more than 30 minutes ahead are treated as due.
+Failure logs include the next retry time, and active tick summaries include
+`deferred=N`. An unreachable database still stops the pass and retries on the next tick.
+One-shot history imports retry immediately; `shipOnce` only enables file backoff
+when `ShipOptions.fileFailureBackoff` is explicitly true.
+
 The LaunchAgent executables use these names for macOS Login Items:
 
 - `tokenlayer session uploader` on each Mac.

@@ -21,6 +21,10 @@ import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "./kiro";
 export type ShipRoot = { kind: SourceKind; dir: string };
 
 export type ShipOptions = {
+  /** Persist per-file retry deadlines for the daemon; one-shot callers default to immediate retry. */
+  fileFailureBackoff?: boolean;
+  /** Wall clock seam for persisted per-file retry deadlines. */
+  now?: () => number;
   /** File metadata seam for reboot/rotation verification; defaults to statSync. */
   stat?: (path: string) => Stats;
   zstd?: { spawn?: ZstdSpawner; fingerprint?: typeof compressedHash };
@@ -55,7 +59,7 @@ export type ShipOptions = {
   log?: (msg: string) => void;
 };
 
-export type ShipResult = { files: number; lines: number; bytes: number; resets: number };
+export type ShipResult = { files: number; lines: number; bytes: number; resets: number; deferred?: number };
 
 const HEAD_LINES_BYTES = 64 * 1024;
 let warnedMissingZstd = false;
@@ -147,6 +151,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   if (maxRecordBytes !== undefined) recordLimit(maxRecordBytes);
   if (opts.maxBatchJsonBytes !== undefined && (!Number.isSafeInteger(opts.maxBatchJsonBytes) || opts.maxBatchJsonBytes < 1 || opts.maxBatchJsonBytes > MAX_SERIALIZED_BATCH_BYTES)) throw Error("invalid maxBatchJsonBytes");
   const writeState = opts.writeState ?? saveState;
+  const now = opts.now ?? Date.now;
   const state: ShipState = loadState(opts.statePath);
   let cursorPaths: Map<string, string> | undefined;
   let t3Kiro: Set<string> | undefined;
@@ -176,6 +181,17 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           return result;
         }
         if (opts.files && !opts.files.includes(physical)) continue;
+        const path = logicalSessionPath(physical);
+        const retryAt = state.failures?.[path]?.nextRetryAt;
+        const admissionNow = now();
+        // A future clock jump or foreign writer must not defer a file beyond the cap.
+        if (opts.fileFailureBackoff && retryAt !== undefined && admissionNow < retryAt && retryAt <= admissionNow + 30 * 60_000) {
+          result.deferred = (result.deferred ?? 0) + 1;
+          continue;
+        }
+        const clearFailure = () => {
+          if (state.failures?.[path]) { delete state.failures[path]; dirty = true; }
+        };
         const agy = isAntigravity(root.kind);
         const cursor = root.kind === "cursor";
         if (cursor && !cursorPaths) {
@@ -200,7 +216,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           }
           continue;
         }
-        const path = logicalSessionPath(physical);
+        // Restore only unacknowledged mutations if processing this file fails.
+        let inserting = false;
+        let goodCheckpoint = state.files[path] ? structuredClone(state.files[path]) : undefined;
         try {
           let st: Stats;
           try {
@@ -213,8 +231,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const replay = !cp || (recorded && (recorded.generation !== cp.generation || recorded.offset > cp.offset));
           if (replay && recorded) cp = structuredClone(recorded);
           const kiroHarness = kiro && ((t3Kiro ??= kiroT3Sessions(opts.kiroT3StatePath)).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
-          if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
-          if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) continue;
+          if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !(opts.fileFailureBackoff && state.failures?.[path]) && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
+          if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) { clearFailure(); continue; }
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
           const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, opts.zstd?.spawn, maxRecordBytes) : undefined;
           const size = decoded?.size ?? st.size;
@@ -246,8 +264,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             result.resets++;
           }
           if (!cp) {
-            if (st.size === 0) continue;
+            if (st.size === 0) { clearFailure(); continue; }
           } else if (!compressed && !replay && !cp.compressed && st.size === cp.offset && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
+            clearFailure();
             continue;
           }
 
@@ -389,13 +408,25 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               generations.files[path] = { ...cp, offset: nextOffset, fingerprint, parser };
             }
             writeState(generationPath, generations);
-            if (rows.length) await opts.clickhouse.insert("session_events", rows, token);
+            if (rows.length) {
+              inserting = true;
+              await opts.clickhouse.insert("session_events", rows, token);
+              inserting = false;
+              // A real INSERT acknowledgement proves the store recovered. Release only
+              // insert-stage failures; bad source files keep their own retry deadlines.
+              if (opts.fileFailureBackoff) {
+                for (const [failedPath, failure] of Object.entries(state.failures ?? {})) {
+                  if (failure.source === "store") { delete state.failures![failedPath]; dirty = true; }
+                }
+              }
+            }
 
             const shippedBytes = nextOffset - cp.offset;
             cp.parser = parser;
             hash = nextHash;
             cp.offset = nextOffset;
             cp.fingerprint = fingerprint;
+            goodCheckpoint = structuredClone(cp);
             state.legacyReplay = state.legacyReplay?.filter((p) => p !== path);
             dirty = true;
             shippedFromFile = true;
@@ -416,6 +447,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             dirty = true;
           }
           if (shippedFromFile) result.files++;
+          clearFailure();
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
           const message = compressed ? `${sanitizeOutput(physical)}: ${sanitizeOutput(reason)}` : redactText(reason);
@@ -424,6 +456,17 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           // The store is unreachable (DNS or connect, after the client's retries): every later file would
           // also write its journal ahead and fail. Stop the pass; acknowledged progress is saved below.
           if (err instanceof StoreUnreachableError) throw new AggregateError(failures, "ship failed for some files");
+          if (goodCheckpoint) state.files[path] = goodCheckpoint;
+          else delete state.files[path];
+          if (!opts.fileFailureBackoff) continue;
+          const count = (state.failures?.[path]?.failures ?? 0) + 1;
+          const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
+          (state.failures ??= {})[path] = {
+            failures: count, nextRetryAt, source: inserting ? "store" : "file",
+            lastErrorClass: err instanceof Error ? sanitizeOutput(err.name) : "NonError",
+          };
+          dirty = true;
+          opts.log?.(`file failure; next retry at ${new Date(nextRetryAt).toISOString()}: ${redactText(path)}; ${message}`);
         }
       }
     }
