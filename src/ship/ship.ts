@@ -21,6 +21,8 @@ import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "./kiro";
 export type ShipRoot = { kind: SourceKind; dir: string };
 
 export type ShipOptions = {
+  /** File metadata seam for reboot/rotation verification; defaults to statSync. */
+  stat?: (path: string) => Stats;
   zstd?: { spawn?: ZstdSpawner; fingerprint?: typeof compressedHash };
   kiroT3StatePath?: string;
   cursorT3StatePath?: string;
@@ -110,7 +112,11 @@ function prefixHash(path: string, end: number, start = 0, hash = createHash("sha
   } finally { closeSync(fd); }
 }
 
-const identity = (st: Stats) => sha256Hex(`${st.dev}:${st.ino}:${st.birthtimeMs}`).slice(0, 16);
+const legacyIdentity = (st: Stats) => sha256Hex(`${st.dev}:${st.ino}:${st.birthtimeMs}`).slice(0, 16);
+const identity = (st: Stats) => sha256Hex(`${st.ino}:${st.birthtimeMs}`).slice(0, 16);
+const matchesIdentity = (cp: FileCheckpoint, st: Stats) => cp.birthtimeMs !== undefined
+  ? cp.inode === st.ino && cp.birthtimeMs === st.birthtimeMs && cp.identity === identity(st)
+  : cp.identity === legacyIdentity(st) || cp.inode === st.ino;
 
 const defaultHarness = (kind: SourceKind): Harness => (kind === "claude" ? "claude" : "codex");
 
@@ -118,12 +124,15 @@ function freshCheckpoint(path: string, kind: SourceKind, st: Stats, head = headL
   const decided = detectHarness(kind, head);
   return {
     inode: st.ino,
+    birthtimeMs: st.birthtimeMs,
     identity: identity(st),
     mtimeMs: st.mtimeMs,
     ctimeMs: st.ctimeMs,
     offset: 0,
     fingerprint: "",
-    generation: identity(st),
+    // Row keys and insert tokens retain their baseline formula; only checkpoint
+    // matching uses the dev-free identity. Accepted checkpoints keep this generation.
+    generation: legacyIdentity(st),
     harnessDecided: decided !== null,
     // Claude/Codex keep line-local columns; Antigravity seeds its context in fresh().
     parser: newFileState(kind, decided ?? defaultHarness(kind), Math.trunc(st.birthtimeMs || st.mtimeMs)),
@@ -195,7 +204,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         try {
           let st: Stats;
           try {
-            st = statSync(physical);
+            st = (opts.stat ?? statSync)(physical);
           } catch {
             continue;
           }
@@ -205,7 +214,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           if (replay && recorded) cp = structuredClone(recorded);
           const kiroHarness = kiro && ((t3Kiro ??= kiroT3Sessions(opts.kiroT3StatePath)).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
           if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
-          if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && identity(st) === cp.identity && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) continue;
+          if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) continue;
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
           const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, opts.zstd?.spawn, maxRecordBytes) : undefined;
           const size = decoded?.size ?? st.size;
@@ -238,17 +247,34 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           }
           if (!cp) {
             if (st.size === 0) continue;
-          } else if (!compressed && !replay && !cp.compressed && st.size === cp.offset && identity(st) === cp.identity && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
+          } else if (!compressed && !replay && !cp.compressed && st.size === cp.offset && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
             continue;
           }
 
           // Touched since the last pass: verify identity before trusting the offset, even when the size is unchanged.
           let hash = createHash("sha256");
-          const sameFile = cp && size >= cp.offset && (identity(st) === cp.identity || root.kind === "codex");
+          const sameFile = cp && size >= cp.offset && (matchesIdentity(cp, st) || root.kind === "codex");
           if (sameFile) hash = decoded?.prefix ?? prefixHash(path, cp.offset);
-          if (cp && (!sameFile || (cp.offset > 0 && hash.copy().digest("hex") !== cp.fingerprint))) {
+          const prefixMatches = !cp || cp.offset === 0 || hash.copy().digest("hex") === cp.fingerprint;
+          // Legacy identities cannot use the metadata-only shortcut: verify the entire
+          // acknowledged prefix before upgrading, including the authorized reboot fallback.
+          if (cp && sameFile && prefixMatches && cp.birthtimeMs === undefined) {
+            if (cp.identity !== legacyIdentity(st) && cp.inode === st.ino) {
+              cp.migratedBy = "inode+prefix";
+              opts.log?.(redactText(`migrate inode+prefix (legacy birth time UNKNOWN) file ${path}`));
+            }
+            cp.identity = identity(st);
+            cp.inode = st.ino;
+            cp.birthtimeMs = st.birthtimeMs;
+            // Preserve the journal's verified offset and generation, even when ahead
+            // of acknowledged progress. A later checkpoint loss must not migrate again.
+            generations.files[path] = structuredClone(cp);
+            writeState(generationPath, generations);
+          }
+          const migratedBy = cp?.migratedBy;
+          if (cp && (!sameFile || !prefixMatches)) {
             opts.log?.(redactText(`reset ${path}: rotated or truncated`));
-            const revision = identity(st) === cp.identity
+            const revision = matchesIdentity(cp, st)
               ? sha256Hex(`${cp.generation}:${(decoded?.digest ?? prefixHash(path, st.size).digest("hex"))}`).slice(0, 16)
               : fresh().generation;
             cp = fresh();
@@ -292,8 +318,10 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           // Fill legacy blank attribution for new lines only; retain the acknowledged offset.
           if (agy && !cp.parser.cwd) cp.parser.cwd = antigravityCwd(root.dir, path, session, root.kind);
           if (kiro) Object.assign(cp.parser, kiroMetadata(path, cp.parser));
+          if (sameFile && prefixMatches) cp.migratedBy ??= migratedBy;
           cp.identity = identity(st);
           cp.inode = st.ino;
+          cp.birthtimeMs = st.birthtimeMs;
           cp.compressed = packedHash ? { size: st.size, fingerprint: packedHash, complete: false } : undefined;
           cp.mtimeMs = st.mtimeMs;
           cp.ctimeMs = st.ctimeMs;
@@ -379,7 +407,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               if (ahead > 0) await Bun.sleep(ahead * 1000);
             }
             if (performance.now() - lastSave > saveEveryMs) save();
-            const after = statSync(physical);
+            const after = (opts.stat ?? statSync)(physical);
             // Re-enter identity verification next pass if the source changed while insertion was pending.
             if (identity(after) !== identity(st) || after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs) break;
           }

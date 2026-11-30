@@ -32,6 +32,7 @@ test('schema TTL closure includes every current reader and follows transitive co
   expect(ttlSchemaNames).toEqual([
     'mv_session_first_ingest', 'session_events', 'session_first_ingest', 'ship_heartbeat',
     'v_provider_usage_compare', 'v_session_events_context', 'v_session_events_meta', 'v_sessions_daily',
+    'vendor_usage',
   ]);
   expect(schemaTTLNames([
     'CREATE VIEW tokenlayer.third AS SELECT * FROM tokenlayer.second;',
@@ -41,10 +42,12 @@ test('schema TTL closure includes every current reader and follows transitive co
   ])).toEqual(['first', 'second', 'third']);
 });
 
-// Schema inventory: 005/006/007/009 views, 010a first-ingest MV/table, 011/012 TTLs.
+// Schema inventory: 005/006/007/009 views, 010a first-ingest MV/table, 011/012/013 TTLs.
 // Runtime copies: archaeology/validation and lib/session-repartition.
 const ttlSignals = [
-  'session_events', 'session_first_ingest', 'ship_heartbeat',
+  'session_events', 'session_first_ingest', 'ship_heartbeat', 'vendor_usage',
+  'vendorHistory', 'vendorCollector', 'readVendorsWithHistory', 'startVendorCollection',
+  'src/dashboard/vendor-history',
   'v_session_events_meta', 'v_session_events_context', 'v_sessions_daily',
   'v_provider_usage_compare', 'mv_session_first_ingest',
   'session_events_daily_next', 'session_events_monthly', 'session_events_daily_backed_out',
