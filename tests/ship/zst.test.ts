@@ -108,7 +108,7 @@ test("backfill since uses compressed mtime and cap counts decoded bytes",async()
 });
 
 test("changed corrupt container preserves the last good checkpoint and recovers",async()=>{
- const o=options("recover"),p=join(o.roots[0].dir,"r.jsonl.zst"); compressed(p);await shipOnce(o);
+ const o={...options("recover"),fileFailureBackoff:true},p=join(o.roots[0].dir,"r.jsonl.zst"); compressed(p);await shipOnce(o);
  const logical=p.slice(0,-4), before=loadState(o.statePath).files[logical];
  const journal=readFileSync(o.statePath+".generations","utf8");
  writeFileSync(p,Bun.zstdCompressSync(bytes).subarray(0,15));
@@ -181,7 +181,7 @@ test("second decode cannot insert swapped unvalidated bytes", async () => {
 });
 
 test("ClickHouse failures are labelled correctly and have one reporting path", async () => {
- const o=options("insert-error");
+ const o={...options("insert-error"),fileFailureBackoff:true};
  const secret=["sk","ant","api03","SYNTHETIC"+"fake".repeat(8)].join("-");
  const p=join(o.roots[0].dir,secret+".jsonl.zst"); compressed(p);
  const messages:string[]=[];

@@ -139,7 +139,7 @@ test("Cursor append failure, checkpoint loss and registry correction preserve ac
     rows.push(...(await req.text()).trim().split("\n").filter(Boolean).map(line => JSON.parse(line)));
     return new Response("");
   } });
-  const opts: ShipOptions = { machine: "synthetic", roots: [{ kind: "cursor", dir: root }], statePath,
+  const opts: ShipOptions = { fileFailureBackoff: true, machine: "synthetic", roots: [{ kind: "cursor", dir: root }], statePath,
     cursorT3StatePath: registry, rateBytesPerSec: 0,
     clickhouse: new ClickHouse({ url: server.url.toString(), user: "default", password: "", database: "tokenlayer" }) };
   try {

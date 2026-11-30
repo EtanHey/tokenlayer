@@ -46,6 +46,7 @@ if (since && Number.isNaN(sinceMs)) {
 const rateMb = Number(flag("--rate-mb") ?? env.TOKENLAYER_SHIP_RATE_MB ?? 5);
 
 const opts: ShipOptions = {
+  fileFailureBackoff: !backfill,
   machine,
   cursorT3StatePath: expandHome(env.TOKENLAYER_CURSOR_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
   kiroT3StatePath: expandHome(env.TOKENLAYER_KIRO_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
@@ -88,10 +89,10 @@ do {
   } catch (err) {
     pass = { ...pass, durationMs: Date.now() - started, error: err };
     writeErr(`${new Date().toISOString()} tokenlayer-ship: ${(err as Error).message}`);
-    // Per-file failures already logged their retry deadline through opts.log.
-    // Store outages keep their existing aggregate diagnostic and immediate next-pass retry.
+    // Daemon file failures already logged their retry deadline through opts.log.
+    // One-shot runs and store outages keep their existing aggregate cause diagnostics.
     if (err instanceof AggregateError) for (const cause of err.errors) {
-      if (cause instanceof Error && cause.name === "StoreUnreachableError") writeErr(cause.message);
+      if (cause instanceof Error && (!opts.fileFailureBackoff || cause.name === "StoreUnreachableError")) writeErr(cause.message);
     }
     if (backfill) process.exit(1);
   }

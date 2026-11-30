@@ -21,6 +21,8 @@ import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "./kiro";
 export type ShipRoot = { kind: SourceKind; dir: string };
 
 export type ShipOptions = {
+  /** Persist per-file retry deadlines for the daemon; one-shot callers default to immediate retry. */
+  fileFailureBackoff?: boolean;
   /** Wall clock seam for persisted per-file retry deadlines. */
   now?: () => number;
   /** File metadata seam for reboot/rotation verification; defaults to statSync. */
@@ -180,7 +182,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         }
         if (opts.files && !opts.files.includes(physical)) continue;
         const path = logicalSessionPath(physical);
-        if (state.failures?.[path] && now() < state.failures[path].nextRetryAt) {
+        if (opts.fileFailureBackoff && state.failures?.[path] && now() < state.failures[path].nextRetryAt) {
           result.deferred = (result.deferred ?? 0) + 1;
           continue;
         }
@@ -225,7 +227,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const replay = !cp || (recorded && (recorded.generation !== cp.generation || recorded.offset > cp.offset));
           if (replay && recorded) cp = structuredClone(recorded);
           const kiroHarness = kiro && ((t3Kiro ??= kiroT3Sessions(opts.kiroT3StatePath)).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
-          if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !state.failures?.[path] && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
+          if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !(opts.fileFailureBackoff && state.failures?.[path]) && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
           if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) { clearFailure(); continue; }
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
           const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, opts.zstd?.spawn, maxRecordBytes) : undefined;
@@ -441,6 +443,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           if (err instanceof StoreUnreachableError) throw new AggregateError(failures, "ship failed for some files");
           if (goodCheckpoint) state.files[path] = goodCheckpoint;
           else delete state.files[path];
+          if (!opts.fileFailureBackoff) continue;
           const count = (state.failures?.[path]?.failures ?? 0) + 1;
           const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
           (state.failures ??= {})[path] = {

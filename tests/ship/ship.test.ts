@@ -210,6 +210,7 @@ describe("shipOnce", () => {
   });
 
   test("an insert failure does not advance the checkpoint; the retry reuses the dedup token", async () => {
+    opts.fileFailureBackoff = true;
     writeFileSync(claudeFile(), `${claudeLine(1)}\n`);
     db.setFail(true);
     await expect(shipOnce(opts)).rejects.toThrow();
@@ -225,6 +226,7 @@ describe("shipOnce", () => {
   });
 
   test("an insert failure on an append resumes from the acknowledged checkpoint, not from offset 0", async () => {
+    opts.fileFailureBackoff = true;
     // R8: the write-ahead journal runs ahead of the checkpoint on every failed insert. Replaying the whole
     // file from 0 re-inserted ~2.5M rows (22% of session_events) after M4 DNS blips.
     const head = `${claudeLine(1)}\n${claudeLine(2)}\n`;
@@ -246,6 +248,7 @@ describe("shipOnce", () => {
   });
 
   test("a journal ahead of an acknowledged checkpoint whose prefix no longer verifies still replays from 0", async () => {
+    opts.fileFailureBackoff = true;
     writeFileSync(claudeFile(), `${claudeLine(1)}\n${claudeLine(2)}\n`);
     await shipOnce(opts);
     appendFileSync(claudeFile(), `${claudeLine(3)}\n`);
@@ -432,7 +435,7 @@ test.each([1, 2])("v%i upgrade retains old tracked files across startup, failure
   mkdirSync(join(root, "state"));
   writeFileSync(opts.statePath, JSON.stringify({ version, files: { [claudeFile()]: { offset: claudeLine(1).length + 1 } } }));
   loadState(opts.statePath); // main.ts upgrades before its first shipOnce.
-  const daemon = { ...opts, sinceMs: Date.parse(`${recentDay(10)}T00:00:00Z`) };
+  const daemon = { ...opts, fileFailureBackoff: true, sinceMs: Date.parse(`${recentDay(10)}T00:00:00Z`) };
   db.setFail(true);
   await expect(shipOnce(daemon)).rejects.toThrow();
   db.setFail(false);

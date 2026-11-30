@@ -23,7 +23,7 @@ function fixture() {
     if (failure) throw failure;
     rows.push(...batch as Record<string, unknown>[]);
   };
-  const opts: ShipOptions = { machine: "synthetic", roots: [{ kind: "claude", dir }], statePath, clickhouse,
+  const opts: ShipOptions = { fileFailureBackoff: true, machine: "synthetic", roots: [{ kind: "claude", dir }], statePath, clickhouse,
     rateBytesPerSec: 0, now: () => now, stat: p => { stats++; return statSync(p); }, log: m => logs.push(m) };
   const state = () => loadState(statePath);
   return { opts, path, rows, logs, tokens, state, line, attempts: () => attempts, stats: () => stats,
@@ -138,4 +138,22 @@ test("failure log redacts source paths and leaves legacy state unchanged on load
   expect(f.logs).toHaveLength(1);
   expect(f.logs[0]).not.toContain(secret);
   expect(f.logs[0]).toContain(new Date(f.now() + 30_000).toISOString());
+});
+
+test("one-shot defaults retry immediately and ignore persisted daemon deadlines", async () => {
+  const f = fixture();
+  const oneShot = { ...f.opts, fileFailureBackoff: undefined };
+  f.fail();
+  await expect(shipOnce(oneShot)).rejects.toThrow("ship failed for some files");
+  expect(f.state().failures).toBeUndefined();
+  expect(f.logs).toEqual([]);
+  f.recover();
+  expect((await shipOnce(oneShot)).lines).toBe(1);
+  appendFileSync(f.path, f.line("after"));
+  f.fail();
+  await expect(shipOnce({ ...f.opts, fileFailureBackoff: true })).rejects.toThrow();
+  expect(f.state().failures![f.path].nextRetryAt).toBeGreaterThan(f.now());
+  f.recover();
+  expect(await shipOnce(oneShot)).toMatchObject({ lines: 1, resets: 0 });
+  expect(f.state().failures?.[f.path]).toBeUndefined();
 });
