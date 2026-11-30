@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 export function runRows(rows, cwd) {
   const runId = randomUUID();
@@ -22,7 +22,7 @@ export function runRows(rows, cwd) {
       const started = Date.now();
       const suite = row.command === 'bun test';
       const run = spawnSync('bash', ['-c', suite ? `bun test --reporter=junit --reporter-outfile='${unitJunit}'` : row.command.replace(/^bun ratchet\/r1\.ts /, `bun '${fileURLToPath(new URL('./r1.ts', import.meta.url))}' `).replace(/^node ratchet\/measure\.mjs /, `node '${fileURLToPath(new URL('./measure.mjs', import.meta.url))}' `)], {
-        cwd, env: { ...process.env, RATCHET_RUN_ID: runId, RATCHET_UNIT_OUTPUT: unitOutput, RATCHET_UNIT_JUNIT: unitJunit, REDACT_MODULE: `${cwd}/src/lib/redact.ts` }, encoding: 'utf8', timeout: row.timeout_s * 1000, maxBuffer: 16 * 1024 * 1024,
+        cwd, env: { ...process.env, RATCHET_RUN_ID: runId, TOKENLAYER_CH_TIMING_LABEL: resolve(cwd) === process.cwd() ? 'candidate' : 'base', RATCHET_UNIT_OUTPUT: unitOutput, RATCHET_UNIT_JUNIT: unitJunit, REDACT_MODULE: `${cwd}/src/lib/redact.ts` }, encoding: 'utf8', timeout: row.timeout_s * 1000, maxBuffer: 16 * 1024 * 1024,
       });
       if (suite) suiteFailed = run.status !== 0;
       if (suite && run.status === 0) writeFileSync(unitOutput, (run.stdout ?? '') + (run.stderr ?? ''));

@@ -110,3 +110,40 @@ need review. Static TTL/hash checks run before an exempt test executes, so the g
 self-exempt and recursively invoke its own future proof. Numeric byte/row budgets can use unit arithmetic
 without changing their values; the scanner keeps the same calendar and epoch coverage.
 Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.
+
+### Local ClickHouse phase evidence
+
+The baseline and candidate suites run sequentially. The CI job sets
+`TOKENLAYER_CH_TIMING_FILE` to a runner-temporary JSONL file and always renders it
+with `scripts/summarize-local-clickhouse.mjs`, including after a suite timeout.
+Each owned server records spawn-to-ready and teardown milliseconds. Teardown also
+records wait-for-exit and directory removal separately. Records and percentiles
+are grouped by an allowlisted suite label (`base`, `candidate`, `property`, or
+`default`), supplied through `TOKENLAYER_CH_TIMING_LABEL`. The property step uses
+`property`; the ratchet assigns `candidate` to its current working tree and `base`
+to the extracted tree (effective once the trusted harness includes this change).
+Reloads issued
+through its client record a separate duration. Startup records include allowlisted
+server-log milestones relative to the first log timestamp; log text, queries,
+credentials and paths are never copied. The summary reports sample count, p50,
+p95, maximum and count above two seconds for each observed phase. Missing samples
+are explicitly unknown. Helpers outside `startLocalClickHouse` are not measured.
+Timing failures emit at most one fixed stderr note per process and never change
+server lifecycle or reload results. The summary skips and counts invalid records
+without printing their content; unreadable files also leave CI results unchanged.
+
+The 360-second per-suite limit,
+prewarming and test concurrency remain unchanged. Slow hosted timing evidence is
+still required before attributing or fixing a startup/DNS delay.
+
+Both synchronous exit cleanup and async teardown verify directory removal and
+make up to four removal attempts; persistent leftovers fail with the owned
+path retained for diagnosis. This handles an inert zombie leader whose final
+threads leave directory entries after the first removal attempt. Synchronous exit
+cleanup attempts every spare before reporting collected failures; failed spares
+remain registered for diagnosis or retry.
+
+A cancelled spare stops readiness polling on its next loop check, even when Bun's
+cached exit fields remain null. Cancellation has its own timing phase; it is not
+reported as a failed startup after the full ready deadline. Shutdown retains
+ownership of process termination and directory removal.

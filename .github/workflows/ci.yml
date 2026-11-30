@@ -12,6 +12,9 @@ jobs:
     outputs: { median: '${{ steps.ratchet.outputs.median }}' }
     timeout-minutes: 20
     steps:
+      # The runner context is not available in job-level env; export the path from a step instead.
+      - name: Local ClickHouse phase timing file
+        run: echo "TOKENLAYER_CH_TIMING_FILE=$RUNNER_TEMP/local-clickhouse-phases.jsonl" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
@@ -44,6 +47,8 @@ jobs:
       # The trusted ratchet runs and checks the full suite on both main and this PR.
       # A separate candidate run repeats the same coverage (~200-240 s on Linux).
       - name: Full shipper property suite (300 trials)
+        env:
+          TOKENLAYER_CH_TIMING_LABEL: property
         timeout-minutes: 10
         run: bun run test:property
       - name: Bootstrap judge content guard regression
@@ -79,6 +84,9 @@ jobs:
           JS
             node ratchet/table.mjs ratchet/rows.json
           fi
+      - name: Summarize local ClickHouse phases (including timed-out suites)
+        if: always()
+        run: node scripts/summarize-local-clickhouse.mjs "$TOKENLAYER_CH_TIMING_FILE"
   raise-floor:
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

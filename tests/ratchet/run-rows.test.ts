@@ -140,3 +140,15 @@ const values = runRows(${JSON.stringify(rows)}, ${JSON.stringify(dir)}); console
   expect(out.filter((l) => l.startsWith("::warning"))).toHaveLength(1);
   expect(out.find((l) => l.startsWith("::warning"))).toMatch(/^::warning title=Ratchet timeout headroom::unit-tests-pass took \d+\.\ds of its 3s timeout_s/);
 });
+
+test('ratchet labels phase records by candidate versus extracted base tree', () => {
+  const dir = realpathSync(mkdtempSync('.local/run-rows-label-'));
+  const command = `node -e 'console.log(Number(process.env.TOKENLAYER_CH_TIMING_LABEL === process.env.EXPECTED_SUITE))'`;
+  const rows = [{ id: 'label', runner: 'ci', direction: 'min', command, timeout_s: 30 }];
+  for (const [cwd, label] of [[process.cwd(), 'candidate'], [dir, 'base']]) {
+    const script = `import { runRows } from ${JSON.stringify(resolve('ratchet/run-rows.mjs'))}; console.log(JSON.stringify(runRows(${JSON.stringify(rows)}, ${JSON.stringify(cwd)})));`;
+    const run = Bun.spawnSync(['node', '--input-type=module', '-e', script], { env: { ...process.env, TOKENLAYER_CH_TIMING_LABEL: 'property', EXPECTED_SUITE: label } });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    expect(JSON.parse(run.stdout.toString().trim())).toEqual({ label: 1 });
+  }
+});
