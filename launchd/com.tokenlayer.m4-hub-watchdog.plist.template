@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.tokenlayer.m4-hub-watchdog</string>
+<key>ProgramArguments</key><array>
+<string>__BUN__</string>
+<string>__HOME__/.config/tokenlayer/bin/m4-hub-watchdog.js</string>
+</array>
+<key>EnvironmentVariables</key><dict>
+<key>TOKENLAYER_WATCHDOG_HOME</key><string>__HOME__</string>
+<key>TOKENLAYER_WATCHDOG_HUB_URL</key><string>__HUB_URL__</string>
+<key>TOKENLAYER_WATCHDOG_PEER</key><string>__TAILSCALE_PEER__</string>
+<key>TOKENLAYER_WATCHDOG_OUTBOX</key><string>__ORC_OUTBOX__</string>
+</dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>60</integer>
+<key>StandardOutPath</key><string>__HOME__/Library/Logs/tokenlayer/m4-hub-watchdog-launchd.log</string>
+<key>StandardErrorPath</key><string>__HOME__/Library/Logs/tokenlayer/m4-hub-watchdog-launchd.log</string>
+</dict></plist>
