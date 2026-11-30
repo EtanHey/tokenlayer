@@ -1,9 +1,16 @@
+import { processGone } from "../support/process-gone";
 import { expect, test } from 'bun:test';
 import { join } from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 
 // Exercise actual pool ownership and OS termination in a separate runner, with lightweight
 // stand-ins for ClickHouse processes. No ClickHouse binary, ports or live store required.
+function expectOnlyZombieDiagnostics(stderr: string) {
+  for (const line of stderr.trim().split('\n').filter(Boolean)) {
+    expect(line).toMatch(/^local clickhouse zombie leader: pid=\d+, threads=(\d+|unknown), phase=(stop|prewarm drain|exit)$/);
+  }
+}
+
 const module = join(import.meta.dir, '../../src/lib/local-clickhouse.ts');
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   test(`pool kills ready and starting children on ${signal} and preserves termination`, async () => {
@@ -55,8 +62,8 @@ test('normal drain waits for every exit before deleting directories', async () =
       const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
       fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
       let finish;
-      const proc = { dir, exitCode: null, exited: new Promise(r => finish = r),
-        kill() { if (children.indexOf(proc) === 0 || children.indexOf(proc) === 3) finish(137); },
+      const proc = { pid: process.pid, dir, exitCode: null, exited: new Promise(r => finish = r),
+        kill() { if (children.indexOf(proc) === 0 || children.indexOf(proc) === 3) { proc.exitCode = 137; finish(137); } },
         finish() { proc.exitCode = 137; finish(137); } };
       children.push(proc);
       return proc;
@@ -156,7 +163,7 @@ for (const failure of ['deadline', 'permission'] as const) {
       let rejected = false;
       try { stopPrewarmedLocalClickHouse(); }
       catch (error) {
-        rejected = error.message === (${JSON.stringify(failure)} === 'permission' ? 'denied' : 'pre-warm child exit could not be confirmed');
+        rejected = ${JSON.stringify(failure)} === 'permission' ? error.message === 'denied' : error.message.startsWith('pre-warm child exit could not be confirmed: pid=');
       }
       if (!rejected) throw Error('unconfirmed child accepted');
       if (![children[1], children[2]].every(p => p.killed && fs.existsSync(p.dir))) throw Error('cleanup guarantee lost');
@@ -200,7 +207,7 @@ test(`${shutdown} removes real child processes and their owned directories`, asy
   `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
   const owned: { pid: number; dir: string }[] = (await new Response(child.stdout).text()).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   expect(await child.exited).toBe(0);
-  expect(await new Response(child.stderr).text()).toBe('');
+  expectOnlyZombieDiagnostics(await new Response(child.stderr).text());
   expect(owned).toHaveLength(2);
   for (const { pid, dir } of owned) {
     // Linux can retain an orphan zombie until its subreaper runs. It cannot execute
@@ -208,17 +215,7 @@ test(`${shutdown} removes real child processes and their owned directories`, asy
     let inert = false;
     const deadline = Date.now() + 2000;
     do {
-      try {
-        process.kill(pid, 0);
-        if (process.platform === 'linux') {
-          const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-          inert = stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ESRCH' ||
-            (error as NodeJS.ErrnoException).code === 'ENOENT') inert = true;
-        else throw error;
-      }
+      inert = processGone(pid);
       if (!inert) await Bun.sleep(1);
     } while (!inert && Date.now() < deadline);
     expect(inert).toBe(true);
@@ -226,4 +223,161 @@ test(`${shutdown} removes real child processes and their owned directories`, asy
   }
 });
 
+}
+
+for (const shutdown of ['stop', 'drain'] as const) {
+  test(`${shutdown} accepts confirmed OS exit even when Bun's exit promise stalls`, async () => {
+    const child = Bun.spawn([process.execPath, '-e', `
+      delete process.env.TOKENLAYER_SKIP_IT;
+      Bun.which = () => 'synthetic-clickhouse';
+      const fs = await import('node:fs');
+      const dirs = [];
+      const spawn = Bun.spawn;
+      const children = [];
+      process.on('exit', () => { for (const proc of children) proc.kill('SIGKILL'); });
+      Bun.spawn = args => {
+        const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
+        dirs.push(dir);
+        fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
+        const proc = spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { stdout: 'ignore', stderr: 'ignore' });
+        children.push(proc);
+        // Force the independent OS probe, rather than Bun's cached exit fields.
+        return { pid: proc.pid, exitCode: null, signalCode: null,
+          exited: new Promise(() => {}), kill(signal) { proc.kill(signal); } };
+      };
+      globalThis.fetch = async () => ({ ok: true });
+      const { prewarmLocalClickHouse, startLocalClickHouse, drainPrewarmedLocalClickHouse } = await import(${JSON.stringify(module)});
+      prewarmLocalClickHouse(1);
+      const first = await startLocalClickHouse();
+      const deadline = setTimeout(() => { console.error('stalled exit promise'); process.exit(86); }, 500);
+      if (${JSON.stringify(shutdown)} === 'stop') await first.stop();
+      else {
+        // The second ask starts one spare; keep cold callers independently owned.
+        const second = await startLocalClickHouse();
+        if (await drainPrewarmedLocalClickHouse() !== 1) throw Error('wrong spare count');
+        await first.stop();
+        await second.stop();
+      }
+      clearTimeout(deadline);
+      if (dirs.some(dir => fs.existsSync(dir))) throw Error('owned directory leaked');
+    `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
+    try {
+      const stderr = await new Response(child.stderr).text();
+      expectOnlyZombieDiagnostics(stderr);
+      expect(await child.exited).toBe(0);
+    } finally { child.kill('SIGKILL'); await child.exited; }
+  });
+}
+
+for (const shutdown of ['stop', 'drain'] as const) {
+  test(`${shutdown} refuses unconfirmed exit and preserves the owned directory`, async () => {
+    const child = Bun.spawn([process.execPath, '-e', `
+      delete process.env.TOKENLAYER_SKIP_IT;
+      Bun.which = () => 'synthetic-clickhouse';
+      const fs = await import('node:fs');
+      const children = [];
+      Bun.spawn = args => {
+        const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
+        fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
+        const proc = { pid: process.pid, dir, exitCode: null, exited: new Promise(() => {}), kill() {} };
+        children.push(proc);
+        return proc;
+      };
+      globalThis.fetch = async () => ({ ok: true });
+      const { prewarmLocalClickHouse, startLocalClickHouse, drainPrewarmedLocalClickHouse } = await import(${JSON.stringify(module)});
+      if (${JSON.stringify(shutdown)} === 'drain') prewarmLocalClickHouse(1);
+      const first = await startLocalClickHouse();
+      const second = ${JSON.stringify(shutdown)} === 'drain' ? await startLocalClickHouse() : null;
+      let now = Date.now();
+      Date.now = () => now += 1000; // deterministic deadline; no two-second sleep
+      let error;
+      try { if (second) await drainPrewarmedLocalClickHouse(); else await first.stop(); }
+      catch (e) { error = e; }
+      const cause = error instanceof AggregateError ? error.errors[0] : error;
+      if (!cause?.message.includes('exit unconfirmed: pid=')) throw Error('missing exit diagnosis');
+      if (!cause.message.includes('cachedExit=null, cachedSignal=undefined, killed=undefined')) throw Error('missing cached child status');
+      if (process.platform === 'linux' && (!cause.message.includes('State:') || !cause.message.includes('wchan=') || !cause.message.includes('stat='))) throw Error('missing kernel child status');
+      if (children.some(p => !fs.existsSync(p.dir))) throw Error('unconfirmed directory removed');
+      for (const p of children) p.exitCode = 137;
+      if (second) await drainPrewarmedLocalClickHouse();
+      await first.stop();
+      if (second) await second.stop();
+      if (children.some(p => fs.existsSync(p.dir))) throw Error('confirmed directory leaked');
+    `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
+    try {
+      expect(await new Response(child.stderr).text()).toBe('');
+      expect(await child.exited).toBe(0);
+    } finally { child.kill('SIGKILL'); await child.exited; }
+  });
+}
+
+// Faithful replay of the hosted receipt: leader Z, two threads, SIGKILL pending,
+// while waitid and Bun's cached fields/promise still report no completed group exit.
+for (const platform of ['linux', 'darwin'] as const) {
+  for (const shutdown of ['stop', 'drain', 'exit'] as const) {
+    for (const state of platform === 'linux' && shutdown === 'stop' ? ['Z', 'S', 'D', 'unavailable'] : ['Z']) {
+      test(`${shutdown} handles ${platform} leader state ${state} before the last thread exits`, async () => {
+        const child = Bun.spawn([process.execPath, '-e', String.raw`
+          const { mock, spyOn } = await import('bun:test');
+          const fs = await import('node:fs');
+          const read = fs.readFileSync;
+          const children = [];
+          Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
+          mock.module('node:fs', () => ({ ...fs, readFileSync(path, ...args) {
+            if (String(path).startsWith('/proc/9') && String(path).endsWith('/status')) {
+              if (${JSON.stringify(state)} === 'unavailable') throw Object.assign(Error('unavailable'), { code: 'EACCES' });
+              return 'Name:\tclickhouse\nState:\t' + ${JSON.stringify(state)} + ' (fixture)\nPPid:\t' + process.pid + '\nThreads:\t2\nShdPnd:\t0000000000000100\n';
+            }
+            return read(path, ...args);
+          } }));
+          spyOn(await import('bun:ffi'), 'dlopen').mockImplementation(() => ({ symbols: { waitid: () => 0 } }));
+          delete process.env.TOKENLAYER_SKIP_IT;
+          Bun.which = () => 'synthetic-clickhouse';
+          Bun.spawnSync = args => {
+            if (JSON.stringify(args) !== JSON.stringify(['ps', '-o', 'stat=', '-p', String(children.find(p => p.pid === Number(args[4]))?.pid)])) throw Error('unexpected ps arguments');
+            return { exitCode: 0, stdout: Buffer.from('Z+\n') };
+          };
+          process.kill = (pid, signal) => {
+            if (signal !== 0 || !children.some(p => p.pid === pid)) throw Error('unexpected probe');
+            return true;
+          };
+          Bun.spawn = args => {
+            const dir = args.find(a => a.startsWith('--path=')).slice(7, -6);
+            fs.writeFileSync(dir + '/server.log', 'Application: Ready for connections.');
+            const proc = { pid: 900001 + children.length, dir, exitCode: null, signalCode: null,
+              killed: false, exited: new Promise(() => {}), kill() {} };
+            children.push(proc);
+            return proc;
+          };
+          globalThis.fetch = async () => ({ ok: true });
+          const api = await import(${JSON.stringify(module)});
+          if (${JSON.stringify(shutdown)} !== 'stop') api.prewarmLocalClickHouse(1);
+          const first = await api.startLocalClickHouse();
+          const second = ${JSON.stringify(shutdown)} !== 'stop' ? await api.startLocalClickHouse() : null;
+          let now = Date.now();
+          Date.now = () => now += 1000;
+          if (${JSON.stringify(shutdown)} === 'drain') await api.drainPrewarmedLocalClickHouse();
+          if (${JSON.stringify(shutdown)} === 'exit') api.stopPrewarmedLocalClickHouse();
+          if (${JSON.stringify(state)} === 'Z') {
+            await first.stop();
+            if (second) await second.stop();
+          } else {
+            let rejected = false;
+            try { await first.stop(); } catch (e) { rejected = e.message.includes('exit unconfirmed: pid='); }
+            if (!rejected || !fs.existsSync(children[0].dir)) throw Error('unconfirmed leader accepted');
+            children[0].exitCode = 137;
+            await first.stop();
+          }
+          if (children.some(p => fs.existsSync(p.dir))) throw Error('zombie directory retained');
+        `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
+        const stderr = await new Response(child.stderr).text();
+        expect({ code: await child.exited, stderr }).toEqual({ code: 0, stderr: expect.any(String) });
+        const diagnostics = stderr.trim().split('\n').filter(Boolean);
+        expect(diagnostics).toHaveLength(state !== 'Z' ? 0 : shutdown === 'stop' ? 1 : 3);
+        for (const line of diagnostics) {
+          expect(line).toMatch(/local clickhouse zombie leader: pid=90000[1-3], threads=(2|unknown), phase=(stop|prewarm drain|exit)$/);
+        }
+      });
+    }
+  }
 }

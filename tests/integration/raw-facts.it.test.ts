@@ -1,3 +1,4 @@
+import { traceFileTiming } from "../support/file-timing";
 import { recentDay } from "../support/recent-day";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -87,3 +88,5 @@ describe.skipIf(!clickhouseBinary())("raw facts are insert-time columns → real
     } finally { await ch.stop(); }
   }, 60000);
 });
+
+traceFileTiming(import.meta.path);
