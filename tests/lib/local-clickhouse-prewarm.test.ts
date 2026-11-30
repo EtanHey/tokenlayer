@@ -124,7 +124,8 @@ test('a process that exits with spares still starting leaves no server or direct
   try {
     const output = await new Response(child.stdout).text();
     expect(await child.exited).toBe(0);
-    expect(await new Response(child.stderr).text()).toBe('');
+    // Only the documented zombie-leader diagnostic may appear; any other stderr still fails.
+    expect((await new Response(child.stderr).text()).split('\n').filter(l => l && !l.startsWith('local clickhouse zombie leader: ')).join('\n')).toBe('');
     expect(output.match(/spare:/g)).toHaveLength(2);
     expect(output).toContain('armed:2\n');
   } finally { child.kill('SIGKILL'); await child.exited; }

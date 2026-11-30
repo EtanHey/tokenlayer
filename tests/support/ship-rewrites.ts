@@ -80,7 +80,7 @@ export function registerRewriteTests(mode: "normal" | "property"): void {
       console.error(`[ship rewrites ${mode}] server stopped ${(performance.now() - started).toFixed(0)}ms`);
       if (dir) rmSync(dir, { recursive: true, force: true });
       console.error(`[ship rewrites ${mode}] fixtures removed ${(performance.now() - started).toFixed(0)}ms`);
-    });
+    }, 60_000); // Measured on CI (run 46379337302): stopping the server after 300 trials took 17.6 s (deleting its data dir).
 
     /** Each test gets its own machine name and root, so assertions never see another test's rows. */
     const setup = (machine: string, batchBytes?: number) => {
