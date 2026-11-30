@@ -1,0 +1,193 @@
+import { israelClock } from "../../src/dashboard/israel-time";
+import { recentDay } from "../support/recent-day";
+import { describe, expect, test } from "bun:test";
+import { agents, duration, labeller, meter, outlook, pace, shortLabel, spend, resetGain, history, type Quota }
+  from "../../src/dashboard/overview";
+
+const MIN = 60_000, HOUR = 3_600_000;
+const now = Date.parse(recentDay() + "T08:00:00Z"); // Mon 10:00 IST
+const q = (u: number | null, observedAgoMin: number, resetInH: number, status = "allowed"): Quota => ({
+  utilization: u, status, reset: String(Math.floor((now + resetInH * HOUR) / 1000)),
+  observed_at: new Date(now - observedAgoMin * MIN).toISOString(),
+});
+
+describe("meter: every reading says when it was read", () => {
+  test("fresh reading", () => {
+    const m = meter(q(0.62, 2, 30), now);
+    expect([m.state, m.pct, m.words]).toEqual(["fresh", 62, "Read 2 min ago"]);
+  });
+  test("a reading older than 10 min is out of date, in words", () => {
+    const m = meter(q(0.62, 125, 30), now);
+    expect(m.state).toBe("stale");
+    expect(m.pct).toBe(62);
+    expect(m.words).toBe("Last read 2 h 5 min ago. Nothing has gone through it since, so it may be out of date");
+  });
+  // 29 Nov: the board showed a capped account at 100% after its reset had already refilled it.
+  test("no reading since its reset: never a stale 100%", () => {
+    const m = meter(q(1, 300, -2, "rejected"), now);
+    expect(m.state).toBe("reset-since");
+    expect(m.pct).toBeNull();
+    expect(m.words).toBe(`No reading since its reset at ${israelClock(new Date(now - 2 * HOUR))}; the next request through it will show the new level`);
+  });
+  test("no reading at all", () => {
+    const m = meter({ utilization: null, status: "unknown", reset: null, observed_at: null }, now);
+    expect([m.state, m.pct, m.words]).toEqual(["none", null, "No reading yet"]);
+  });
+});
+
+describe("pace and outlook: linear over the last hour of hub readings", () => {
+  const reset = Math.floor((now + 50 * HOUR) / 1000) * 1000;
+  const s = (agoMin: number, pct: number, r = reset) => ({ at: now - agoMin * MIN, pct, reset: r });
+
+  test("runs out before its reset: says when, and how long before the reset", () => {
+    const m = meter(q(0.6, 0, 50), now);
+    const p = pace([s(60, 50), s(30, 55)], m, now, 1); // 50 → 60 over 60 min = 10 points an hour
+    expect(p.per_hour).toBe(10);
+    expect(p.readings).toBe(3);
+    expect(p.empty_at).toBe(new Date(now + 4 * HOUR).toISOString()); // 40% left at 10% an hour
+    expect(p.words).toBe("Using 10% an hour over the last 60 min (3 readings)");
+    const o = outlook(m, p, now);
+    expect(o.kind).toBe("runs-out");
+    expect(o.words).toBe(`Runs out ${israelClock(new Date(now + 4 * HOUR))} at this pace, 46 h before its reset (${israelClock(new Date(now + 50 * HOUR))})`);
+  });
+  test("lasts until its reset: says how full it will be then", () => {
+    const m = meter(q(0.2, 0, 50), now);
+    const p = pace([s(60, 19)], m, now, 1);
+    const o = outlook(m, p, now);
+    expect(o.kind).toBe("lasts");
+    expect(o.at_reset_pct).toBe(70);
+    expect(o.words).toBe(`Lasts until its reset (${israelClock(new Date(now + 50 * HOUR))}) at this pace, about 70% used by then`);
+  });
+  test("without enough readings there is no pace, and the page says why", () => {
+    const m = meter(q(0.2, 0, 50), now);
+    const p = pace([s(5, 19)], m, now, 1);
+    expect(p.per_hour).toBeNull();
+    expect(p.words).toBe("Not enough readings in the last 60 min to tell the pace (needs 15 min, has 5 min)");
+    expect(outlook(m, p, now).kind).toBe("unknown");
+  });
+  test("without a reading since its reset there is no pace and no projection", () => {
+    const m = meter(q(1, 300, -2, "rejected"), now);
+    const p = pace([s(50, 90, now - 2 * HOUR), s(20, 99, now - 2 * HOUR)], m, now, 1);
+    expect([p.per_hour, p.empty_at]).toEqual([null, null]);
+    expect(outlook(m, p, now)).toEqual({ kind: "reset-since", at_reset_pct: null, words: m.words });
+  });
+  test("a reset inside the hour restarts the line; readings before it never count", () => {
+    const m = meter(q(0.04, 0, 168), now);
+    const fresh = Math.floor((now + 168 * HOUR) / 1000) * 1000;
+    const p = pace([s(55, 97, now - MIN), s(40, 99, now - MIN), s(30, 1, fresh), s(15, 2, fresh)], m, now, 1);
+    expect(p.readings).toBe(3);
+    expect(p.per_hour).toBe(6); // 1 → 4 over the 30 min since the reset
+  });
+  test("flat use is not a projection", () => {
+    const m = meter(q(0.3, 0, 50), now);
+    const p = pace([s(40, 30)], m, now, 1);
+    expect([p.per_hour, p.empty_at]).toEqual([0, null]);
+    expect(outlook(m, p, now).kind).toBe("lasts");
+  });
+  test("a used-up account comes back at its reset", () => {
+    const m = meter(q(1, 1, 5, "rejected"), now);
+    expect(outlook(m, pace([], m, now, 1), now).words).toBe(`Used up. It comes back at its reset, ${israelClock(new Date(now + 5 * HOUR))}`);
+  });
+});
+
+describe("agents per Mac", () => {
+  test("a Mac with no heartbeat is never shown as a quiet 0", () => {
+    const view = agents({ now, current: [{ machine: "m1", running_now: "3", last_hour: "5", last_event: now - MIN }],
+      beats: [{ machine: "m1", last_beat: now - 30_000, result: "ok", error_class: "" }],
+      hourly: [{ machine: "m1", hour: Math.floor(now / HOUR) * 3600 - 3600, agents: "4" },
+        { machine: "m1", hour: Math.floor(now / HOUR) * 3600 - 200 * 3600, agents: "9" }] });
+    const [m1, m4] = view;
+    expect([m1!.running_now, m1!.last_hour, m1!.heartbeat_age_s, m1!.stale]).toEqual([3, 5, 30, false]);
+    expect(m1!.words).toBe("The M1's sender reported just now");
+    expect(m1!.hours).toHaveLength(168);
+    expect(m1!.hours.at(-2)).toBe(4);
+    expect(m1!.peak).toBe(4); // the 200 h old row is outside the week
+    expect([m4!.running_now, m4!.heartbeat_age_s, m4!.stale]).toEqual([0, null, true]);
+    expect(m4!.words).toBe("The M4's sender hasn't reported in the last day; these counts may be low");
+  });
+  test("a failing shipper is called out", () => {
+    const [m1] = agents({ now, current: [], hourly: [],
+      beats: [{ machine: "m1", last_beat: now - 30_000, result: "error", error_class: "clickhouse_unreachable" }] });
+    expect(m1!.stale).toBe(true);
+    expect(m1!.words).toBe("The M1's sender is running but its last report failed (clickhouse_unreachable); these counts may be low");
+  });
+  test("no status beat but sessions arriving: said as such, not 'may be low'", () => {
+    const [m1] = agents({ now, current: [{ machine: "m1", running_now: "11", last_hour: "25", last_event: now - MIN }], hourly: [], beats: [] });
+    expect(m1!.words).toBe("The M1's sender sent no status check in the last day, but its sessions are arriving (newest 1 min ago)");
+  });
+  test("a sender that stopped says since when, in plain words (orc #9)", () => {
+    const [m1] = agents({ now, current: [], hourly: [], beats: [{ machine: "m1", last_beat: now - 40 * MIN, result: "ok", error_class: "" }] });
+    expect(m1!.words).toMatch(/^The M1's sender hasn't reported since .+ \(asleep, offline or stopped\); these counts may be low$/);
+    for (const w of [m1!.words]) expect(w).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
+  });
+});
+
+describe("small words", () => {
+  test("short labels hide the mailbox on a custom domain and the domain on webmail", () => {
+    expect(shortLabel("someone@example.net")).toBe("example.net");
+    expect(shortLabel("person@example.org")).toBe("example.org");
+    expect(labeller(["a@example.com", "a@example.com"])("a@example.com")).toBe("example.com (1)");
+  });
+  test("durations", () => {
+    expect([duration(3 * MIN), duration(5 * HOUR + 10 * MIN), duration(67 * HOUR)]).toEqual(["3 min", "5 h 10 min", "2 d 19 h"]);
+  });
+  test("spend says how fresh the request records are", () => {
+    const s = spend([{ project: "golems", requests: "2", tokens: "300", fable_tokens: "200", newest: now - 20 * MIN }], now);
+    expect([s.total, s.stale, s.words]).toEqual([300, true, "Newest request 20 min ago: request records may have stopped arriving"]);
+    expect(spend([], now).words).toBe("No requests recorded this week");
+  });
+});
+
+
+test("burn supports 1h, 3h and 6h and reset gain uses the same line", () => {
+  const m = meter(q(0.6, 0, 2), now);
+  const samples = [6, 3, 1, 0].map(h => ({at: now - h * HOUR, pct: 60 - h * 5, reset: now + 2 * HOUR}));
+  for (const window of [1, 3, 6]) {
+    const p = pace(samples, m, now, window);
+    expect(p.span_min).toBe(window * 60);
+    expect(p.per_hour).toBe(5);
+    expect(resetGain(m, p, now)).toEqual({at: m.reset_at, pct: 70, projected: true});
+    expect(outlook(m, p, now).kind).toBe("lasts");
+  }
+  const missing = meter(q(1, 300, -2), now);
+  expect(resetGain(missing, pace([], missing, now), now).pct).toBeNull();
+});
+test("history retains readings on both sides of a reset in the same hour", () => {
+  const rows = history([{credential: "a", hour: now - HOUR, read_at: now - HOUR, reset: (now + HOUR) / 1000, u: 1},
+    {credential: "a", hour: now, read_at: now, reset: (now + 168 * HOUR) / 1000, u: 0.1}]);
+  expect(rows.map(r => [r.pct, r.reset_point])).toEqual([[100, false], [10, true]]);
+});
+
+// C-231: aged readings must use one projection clock in both reset fields.
+test("reset gain and at-reset percentage agree for a one-hour-old reading", () => {
+  const m = meter(q(0.5, 60, 2), now);
+  const p = pace([{at: now - 2 * HOUR, pct: 40, reset: now + 2 * HOUR}], m, now);
+  expect(p.per_hour).toBe(10);
+  expect(resetGain(m, p, now).pct).toBe(80);
+  expect(outlook(m, p, now).at_reset_pct).toBe(80);
+});
+
+// W1: the heyman.net chart draws a recorded Fable line, so history carries the Fable meter beside the weekly one.
+test("history carries the Fable meter when the hour has one, and null when it does not", () => {
+  const rows = history([{credential: "a", hour: now - HOUR, read_at: now - HOUR, reset: (now + HOUR) / 1000, u: 0.5, fu: 0.25},
+    {credential: "a", hour: now, read_at: now, reset: (now + HOUR) / 1000, u: 0.6, fu: null}]);
+  expect(rows.map(r => [r.pct, r.fable_pct])).toEqual([[50, 25], [60, null]]);
+});
+
+// W1 (R-231 N3): overlapping requests interleave 13% and 14% at each 1% tick. A one-point dip is header noise,
+// not a reset, so it must not restart the line; a real reset or a drop of two points or more still does.
+test("pace survives one-point interleaving at a tick and still restarts on a real drop", () => {
+  const m = meter(q(0.14, 0, 100), now);
+  const reset = now + 100 * HOUR;
+  const s: {at: number; pct: number; reset: number}[] = [];
+  for (let i = 0; i <= 90; i += 5) {
+    const base = 8 + Math.floor(i / 15); // +1 point every 15 min: 4% an hour
+    s.push({at: now - (90 - i) * MIN, pct: base, reset});
+    if (i % 15 === 0 && i > 0) s.push({at: now - (90 - i) * MIN + 30_000, pct: base - 1, reset}); // the dip
+  }
+  const p = pace(s, m, now);
+  expect(p.per_hour).toBe(4);
+  const dropped = pace([...s.filter(x => x.at < now - 30 * MIN), {at: now - 29 * MIN, pct: 5, reset}, {at: now - 10 * MIN, pct: 6, reset}],
+    meter(q(0.06, 10, 100), now), now);
+  expect(dropped.span_min).toBeLessThan(30); // a 6-point drop restarts the line
+});

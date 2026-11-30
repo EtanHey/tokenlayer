@@ -1,3 +1,4 @@
+import { traceFileTiming } from "../support/file-timing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -138,3 +139,5 @@ describe.skipIf(!clickhouseBinary())("ship heartbeat â†’ real local ClickHouse â
     expect(failing("m4", { TOKENLAYER_M4_HOST: "h2-unreachable.invalid" })).toBe("skip");
   });
 });
+
+traceFileTiming(import.meta.path);

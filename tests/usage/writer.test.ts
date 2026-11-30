@@ -22,7 +22,8 @@ test('real writer rejects corrupted private prior state during SSH outage', asyn
     const proc = Bun.spawn([process.execPath, '--preload', preload, resolve('src/usage/main.ts')], { env: { ...process.env, HOME: home }, stdout: 'pipe', stderr: 'pipe' });
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     expect(code).toBe(0);
-    expect(stdout + stderr).toBe('');
+    expect(stdout).toBe('');
+    expect(stderr).toBe('Vendor transfer unavailable\n');
     // No ship.env under this HOME: counted use says so instead of reaching for a default store.
     const off = { observed_at: null, source: 'clickhouse:session_events', last_error: 'store unavailable' };
     const none = { pct: null, window: null, resets_at: null, observed_at: null, source: 't3-cache', stale: true, windows: [], last_error: 'no T3 usage cache' };
