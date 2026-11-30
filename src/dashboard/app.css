@@ -218,6 +218,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .bar { height: 4px; border-radius: 2px; background: #262626; margin: 6px 0 5px; max-width: 120px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
 .cell-sub { color: var(--ink-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell-sub.held { white-space: normal; overflow: visible; }
 .cell-sub.stale { color: var(--ink); display: flex; align-items: center; gap: 5px; }
 .cell-sub.stale svg { width: 12px; height: 12px; color: var(--warning); flex: none; }
 .runway b { font-weight: 600; }
