@@ -68,6 +68,18 @@ afterEach(() => {
 const claudeFile = () => join(root, "claude", "-Users-u-Gits-golems", "s-1.jsonl");
 const codexFile = () => join(root, "codex", "2026", "10", "28", "rollout-a.jsonl");
 
+// Prove admission defers the retry, then exercise the original recovery contract.
+async function afterFileBackoff(options: ShipOptions, path: string) {
+  const nextRetryAt = loadState(options.statePath).failures![path].nextRetryAt;
+  options.now = () => nextRetryAt - 1;
+  const insert = spyOn(options.clickhouse, "insert");
+  try {
+    expect(await shipOnce(options)).toMatchObject({ lines: 0, resets: 0, deferred: 1 });
+    expect(insert).not.toHaveBeenCalled();
+  } finally { insert.mockRestore(); }
+  options.now = () => nextRetryAt + 1;
+}
+
 describe("shipOnce", () => {
   const cloudLine = JSON.stringify({ type: "user", client_platform: "synthetic-cloud-platform", sessionId: "cse_synthetic", session_id: "cse_other", message: { role: "user", content: [] } });
   test("cloud fresh shipping, appends, checkpoint loss and full state loss retain harness and identity", async () => {
@@ -202,6 +214,7 @@ describe("shipOnce", () => {
     db.setFail(true);
     await expect(shipOnce(opts)).rejects.toThrow();
     db.setFail(false);
+    await afterFileBackoff(opts, claudeFile());
     const r = await shipOnce(opts);
     expect(r.lines).toBe(1);
     expect(db.rows).toHaveLength(1);
@@ -222,6 +235,7 @@ describe("shipOnce", () => {
     db.setFail(true);
     await expect(shipOnce(opts)).rejects.toThrow();
     db.setFail(false);
+    await afterFileBackoff(opts, claudeFile());
     expect(loadState(`${opts.statePath}.generations`).files[claudeFile()].offset).toBeGreaterThan(loadState(opts.statePath).files[claudeFile()].offset);
     const before = db.rows.length;
     expect(await shipOnce(opts)).toMatchObject({ lines: 1, resets: 0 });
@@ -238,6 +252,7 @@ describe("shipOnce", () => {
     db.setFail(true);
     await expect(shipOnce(opts)).rejects.toThrow();
     db.setFail(false);
+    await afterFileBackoff(opts, claudeFile());
     const state = loadState(opts.statePath);
     state.files[claudeFile()].fingerprint = "0".repeat(64);
     saveState(opts.statePath, state);
@@ -421,6 +436,7 @@ test.each([1, 2])("v%i upgrade retains old tracked files across startup, failure
   db.setFail(true);
   await expect(shipOnce(daemon)).rejects.toThrow();
   db.setFail(false);
+  await afterFileBackoff(daemon, claudeFile());
   expect((await shipOnce(daemon)).lines).toBe(2);
   expect(db.rows.map((r) => JSON.parse(String(r.raw)).message.content)).toEqual(["m1", "m2"]);
   expect((await shipOnce(daemon)).lines).toBe(0);

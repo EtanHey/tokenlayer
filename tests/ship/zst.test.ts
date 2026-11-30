@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ClickHouse } from "../../src/lib/clickhouse";
 import { listJsonl, shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { compressedHash, spawnZstd, readZstd } from "../../src/ship/zst";
+import { redactText } from "../../src/lib/redact";
 import { loadState } from "../../src/ship/state";
 
 const scratch = join(import.meta.dir, "../../.local");
@@ -108,10 +109,25 @@ test("backfill since uses compressed mtime and cap counts decoded bytes",async()
 
 test("changed corrupt container preserves the last good checkpoint and recovers",async()=>{
  const o=options("recover"),p=join(o.roots[0].dir,"r.jsonl.zst"); compressed(p);await shipOnce(o);
- const before=JSON.stringify(loadState(o.statePath));
+ const logical=p.slice(0,-4), before=loadState(o.statePath).files[logical];
+ const journal=readFileSync(o.statePath+".generations","utf8");
  writeFileSync(p,Bun.zstdCompressSync(bytes).subarray(0,15));
- await expect(shipOnce(o)).rejects.toThrow();expect(JSON.stringify(loadState(o.statePath))).toBe(before);
- compressed(p);expect((await shipOnce(o)).lines).toBe(0);
+ await expect(shipOnce(o)).rejects.toThrow();
+ const failed=loadState(o.statePath);
+ expect(failed.files[logical]).toEqual(before);
+ expect(readFileSync(o.statePath+".generations","utf8")).toBe(journal);
+ expect(Object.keys(failed.failures!)).toEqual([logical]);
+ expect(failed.failures![logical].failures).toBe(1);
+ compressed(p);
+ const nextRetryAt=failed.failures![logical].nextRetryAt;
+ o.now=()=>nextRetryAt-1;
+ const insert=spyOn(o.clickhouse,"insert");
+ try {
+  expect(await shipOnce(o)).toMatchObject({lines:0,resets:0,deferred:1});
+  expect(insert).not.toHaveBeenCalled();
+ } finally { insert.mockRestore(); }
+ o.now=()=>nextRetryAt+1;
+ expect((await shipOnce(o)).lines).toBe(0);
 });
 test("large decoded file yields bounded batches, skips decoded prefix and leaves unterminated tail",async()=>{
  const o=options("bounded"),p=join(o.roots[0].dir,"r.jsonl.zst");
@@ -165,7 +181,9 @@ test("second decode cannot insert swapped unvalidated bytes", async () => {
 });
 
 test("ClickHouse failures are labelled correctly and have one reporting path", async () => {
- const o=options("insert-error"), p=join(o.roots[0].dir,"r.jsonl.zst"); compressed(p);
+ const o=options("insert-error");
+ const secret=["sk","ant","api03","SYNTHETIC"+"fake".repeat(8)].join("-");
+ const p=join(o.roots[0].dir,secret+".jsonl.zst"); compressed(p);
  const messages:string[]=[];
  const unavailable=Bun.serve({port:0,fetch:()=>new Response("fixture database unavailable",{status:503})});
  try {
@@ -175,7 +193,14 @@ test("ClickHouse failures are labelled correctly and have one reporting path", a
   expect(error.errors).toHaveLength(1);
   expect(error.errors[0].message).toContain("clickhouse insert");
   expect(error.errors[0].message).not.toContain("zstd source failed");
-  expect(messages).toHaveLength(0);
+  expect(messages).toHaveLength(1);
+  const nextRetryAt=loadState(o.statePath).failures![p.slice(0,-4)].nextRetryAt;
+  expect(messages[0]).toStartWith(`file failure; next retry at ${new Date(nextRetryAt).toISOString()}: ${redactText(p.slice(0,-4))}; `);
+  expect(messages[0]).toContain("clickhouse insert");
+  expect(messages[0]).not.toContain(secret);
+  expect(messages[0]).not.toContain("reset ");
+  expect(messages[0]).not.toContain("zstd source failed");
+  expect(messages[0].split("\n")).toHaveLength(1);
  } finally { unavailable.stop(true); }
 });
 

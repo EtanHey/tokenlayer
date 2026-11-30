@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -150,6 +150,14 @@ test("Cursor append failure, checkpoint loss and registry correction preserve ac
     expect(loadState(statePath).files[path].offset).toBe(Buffer.byteLength(head));
     expect(loadState(`${statePath}.generations`).files[path].offset).toBeGreaterThan(Buffer.byteLength(head));
     fail = false;
+    const nextRetryAt = loadState(statePath).failures![path].nextRetryAt;
+    opts.now = () => nextRetryAt - 1;
+    const insert = spyOn(opts.clickhouse, "insert");
+    try {
+      expect(await shipOnce(opts)).toMatchObject({ lines: 0, resets: 0, deferred: 1 });
+      expect(insert).not.toHaveBeenCalled();
+    } finally { insert.mockRestore(); }
+    opts.now = () => nextRetryAt + 1;
     expect(await shipOnce(opts)).toMatchObject({ lines: 1, resets: 0 });
     expect(rows[1].byte_offset).toBe(Buffer.byteLength(head));
     expect(rows[1].generation).toBe(generation);
