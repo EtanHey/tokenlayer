@@ -10,6 +10,10 @@ export type FileCheckpoint = {
   retentionReplay?: boolean;
   inode: number;
   identity: string;
+  /** Absent only on legacy dev-dependent identities; exact value, never rounded. */
+  birthtimeMs?: number;
+  /** One-time legacy fallback: the previous birth time was unknown. */
+  migratedBy?: "inode+prefix";
   /** mtime when last checked; an unchanged size, inode and mtime skips the file without reading it. */
   mtimeMs: number;
   ctimeMs: number;
