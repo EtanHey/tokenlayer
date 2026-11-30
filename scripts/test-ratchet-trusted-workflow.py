@@ -38,6 +38,7 @@ process.exit(23);
         'src/lib/local-clickhouse.ts': '// archive closure fixture\n',
         'src/lib/clickhouse.ts': '// archive closure fixture\n',
         'src/lib/redact.ts': '// archive closure fixture\n',
+        'src/lib/egress.ts': '// archive closure fixture\n',
         'tests/fixtures/control': 'archive fixture\n',
     }
     for path, value in files.items():
