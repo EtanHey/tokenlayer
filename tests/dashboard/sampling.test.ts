@@ -70,7 +70,7 @@ test('sampling persists, dedupes concurrent GETs, caps history and ignores proxi
 });
 
 test('page includes both complete plain-language explanations and unknown-count policy', () => {
-  const text = page('fixture').replace(/\s+/g, ' ');
+  const text = page('fixture', 'routing').replace(/\s+/g, ' ');
   expect(text).toContain("Before today, when one account used up its Fable allowance, the proxy wrongly paused " +
     "that whole account, and with your other account already used up, every Claude request on both Macs would " +
     "have failed. Now only Fable pauses on that account; Opus, Sonnet and Haiku keep working.");
