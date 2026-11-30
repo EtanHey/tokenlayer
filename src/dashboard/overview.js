@@ -416,14 +416,22 @@
     const obs = ms(r && r.observed_at), reset = ms(r && r.resets_at);
     const why = !r ? "No reading: the M4's numbers did not arrive" : r.stale ? (r.stale_reason || "Reading may be out of date") : null;
     const unknown = { value: "Unknown", sub: null };
+    const failed = r && r.history && r.history.error;
+    const rows = r && Array.isArray(r.history) ? r.history.filter((h) => h.window === r.window) : [];
+    const hours = new Set(rows.map((h) => h.hour)).size;
+    const rec = recorded(rows, "pct", reading ? { pct: r.pct, observed_at: r.observed_at } : null);
+    const d = drain(rec.pts, rng.T0, obs);
     return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r && r.window, read: obs, stale: !!why, why,
       st: { poolEmpty: unknown, firstEmpty: unknown, burn: unknown,
         nextReset: Number.isFinite(reset) ? { gain: reading ? "+" + r0(r.pct) + "%" : null, value: dayHm(reset),
           sub: reset > rng.now ? `in ${span(reset - rng.now)}${reading ? ", at today's level" : ""}` : "passed" }
           : { gain: null, value: "Unknown", sub: "no reset time" } },
-      steps: [], chart: null,
-      // The header already says why there is no reading; the line says only why there is no chart.
-      compact: reading ? `No chart: tokenlayer keeps no ${name} history yet, only this reading.` : `No chart: there is no ${name} reading to draw.` };
+      steps: rec.steps, chart: { remaining: { rec: toLeft(rec.pts, 100), proj: [], proj24: null },
+        drain: { rec: d, proj: [], proj24: null }, drainCap: Math.max(2, Math.ceil(Math.max(0, ...d.map((p) => p.v)) / 2) * 2) },
+      compact: failed ? "No chart: the usage history did not load. It comes back with the next good refresh."
+        : !reading ? `No chart: there is no ${name} reading to draw.`
+        : hours < MIN_HISTORY_HOURS ? (r.history ? `No chart yet: ${hours} h of history; the chart needs ${MIN_HISTORY_HOURS} h and appears on its own then.`
+          : `No chart: tokenlayer keeps no ${name} history yet, only this reading.`) : null };
   }
 
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
