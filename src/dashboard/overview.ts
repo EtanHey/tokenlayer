@@ -73,8 +73,8 @@ export function labeller(emails: (string | undefined)[]) {
 
 export type Quota = { utilization: number | null; status: string; reset: unknown; observed_at: string | null };
 export type Meter = {
-  /** fresh: read within LIMITS.quotaStaleMin; stale: older; reset-since: its reset passed after the reading; none. */
-  state: "fresh" | "stale" | "reset-since" | "none";
+  /** fresh: recent; held: no relevant hub requests since an older reading; stale: unproven; reset-since: its reset passed after the reading; none. */
+  state: "fresh" | "held" | "stale" | "reset-since" | "none";
   pct: number | null;
   status: string;
   reset_at: string | null;
@@ -82,7 +82,7 @@ export type Meter = {
   age_s: number | null;
   words: string;
 };
-export function meter(q: Quota, now: number): Meter {
+export function meter(q: Quota, now: number, proof?: { requests: number | null; model: "Fable" | "Claude" }): Meter {
   const reset = toMs(q.reset), observed = toMs(q.observed_at);
   const age = Number.isFinite(observed) ? Math.max(0, now - observed) : null;
   const base = { status: q.status, reset_at: iso(reset), observed_at: iso(observed),
@@ -94,9 +94,30 @@ export function meter(q: Quota, now: number): Meter {
     return { ...base, state: "reset-since", pct: null,
       words: `No reading since its reset at ${clock(reset)}; the next request through it will show the new level` };
   const stale = age > LIMITS.quotaStaleMin * MIN;
+  if (stale && proof?.requests === 0 && reset > now)
+    return { ...base, state: "held", pct: round1(q.utilization * 100),
+      words: `Unchanged since ${clock(observed)}: no ${proof.model} request has gone through tokenlayer to this account since then` };
   return { ...base, state: stale ? "stale" : "fresh", pct: round1(q.utilization * 100),
-    words: stale ? `Last read ${ago(age)}. Nothing has gone through it since, so it may be out of date`
+    words: stale ? `Last read ${ago(age)}. It may be out of date`
       : `Read ${ago(age)}` };
+}
+
+/** One bounded aggregate for all stale meters. The caller only trusts covered readings; failed queries are unknown. */
+export const REQUEST_LOOKBACK_MS = 8 * 24 * HOUR;
+export type MeterRequestCutoff = { credential: string; weekly: number; fable: number };
+export function meterRequestsSQL(cutoffs: MeterRequestCutoff[], now: number): string | null {
+  if (!cutoffs.length) return null;
+  if (!Number.isSafeInteger(now) || cutoffs.some(c => !/^[a-f0-9]{16}$/.test(c.credential) ||
+    !Number.isSafeInteger(c.weekly) || !Number.isSafeInteger(c.fable))) throw Error("Invalid meter cutoff");
+  const tuples = cutoffs.map(c => `('${c.credential}', ${c.weekly}, ${c.fable})`).join(",");
+  return `SELECT credential,
+ countIf(toUnixTimestamp64Milli(ts) > cutoff.2) AS weekly_requests,
+ countIf(toUnixTimestamp64Milli(ts) > cutoff.3 AND startsWith(model, 'claude-fable-')) AS fable_requests
+ FROM tokenlayer.proxy_usage
+ INNER JOIN (SELECT arrayJoin([${tuples}]) AS cutoff, cutoff.1 AS credential) AS readings USING credential
+ WHERE ts >= fromUnixTimestamp64Milli(${now - REQUEST_LOOKBACK_MS})
+ AND ts <= fromUnixTimestamp64Milli(${now}) AND provider = 'claude'
+ GROUP BY credential SETTINGS max_execution_time=5`;
 }
 
 export type Sample = { at: number; pct: number; reset: number };

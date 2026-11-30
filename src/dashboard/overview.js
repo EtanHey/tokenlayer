@@ -334,6 +334,9 @@
       : { value: `Over ${horizonDays} days`, sub, at: Infinity };
   }
 
+  /** Secondary line for a meter whose unchanged value is proved by the overview request count. */
+  function heldWords(m) { return m && m.state === "held" ? m.words : null; }
+
   // ---------- the chart's one-line tooltip ----------
   /** "Wed 18:19 · 48% left · projected · 49% at the 24 h pace". `v24` null on a projected point: that pace is unavailable. */
   function tipText(t, v, past, drainMode, v24) {
@@ -435,7 +438,7 @@
   }
 
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
-    accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, drain, runway, tipText, timedJSON,
+    accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, drain, runway, heldWords, tipText, timedJSON,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS };
 
   if (typeof document === "undefined" || !document.getElementById || !document.getElementById("usage-view")) return;
@@ -611,6 +614,7 @@
     const left = 100 - m.pct, z = ms(reset ?? m.reset_at);
     const until = Number.isFinite(z) && z > now ? "in " + span(z - now) : "";
     const foot = m.state === "stale" ? `<div class="cell-sub stale">${ICON.clock}read ${esc(span((m.age_s || 0) * 1000))} ago</div>`
+      : heldWords(m) ? `<div class="cell-sub held">${esc(heldWords(m))}</div>`
       : `<div class="cell-sub">${Number.isFinite(z) ? esc(fullDay(z)) : "reset time unknown"}</div>`;
     return `<div class="cell"><div class="cell-top"><b>${r0(left)}%</b><span>${esc(until)}</span></div><div class="bar"><i data-w="${Math.max(0, Math.min(100, left))}"></i></div>${foot}</div>`;
   }

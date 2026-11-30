@@ -189,3 +189,12 @@ test("orc #8: a lab with too little history gets the compact card and one plain 
   const kiro = TL.vendorLab("kiro", "Kiro", { vendors: { kiro: { name: "Kiro", pct: null, stale: true, stale_reason: "No usage reading available" } } }, rng);
   expect([kiro.why, kiro.compact]).toEqual(["No usage reading available", "No chart: there is no Kiro reading to draw."]);
 });
+
+ test("held meter uses the unchanged line and stays current in the pool", () => {
+  const a = account("account-a", "a", 4, 5 * D);
+  const words = "Unchanged since 15:11: no Fable request has gone through tokenlayer to this account since then";
+  a.weekly = {...a.weekly, state: "held", words};
+  expect(TL.heldWords(a.weekly)).toBe(words);
+  expect(TL.heldWords({...a.weekly, state: "stale"})).toBeNull();
+  expect(TL.poolHeadline([a], now).stale).toEqual([]);
+});
