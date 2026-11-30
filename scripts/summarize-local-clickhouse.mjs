@@ -5,7 +5,7 @@ if (!file || !existsSync(file)) {
   console.log('local clickhouse phases: NO_SAMPLES (not proof of fast startup)');
 } else {
   const groups = new Map();
-  const phases = ['spawn', 'startup failed', 'ready', 'reload', 'stop', 'exit', 'prewarm drain'];
+  const phases = ['spawn', 'startup cancelled', 'startup failed', 'ready', 'reload', 'stop', 'exit', 'prewarm drain'];
   const events = ['Starting ClickHouse', 'Loading configuration', 'DNS cache', 'Listening for', 'Ready for connections.'];
   for (const line of readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
     const row = JSON.parse(line);

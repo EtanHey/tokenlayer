@@ -132,3 +132,8 @@ Both synchronous exit cleanup and async teardown verify directory removal and
 retry an incomplete removal four times; persistent leftovers fail with the owned
 path retained for diagnosis. This handles an inert zombie leader whose final
 threads leave directory entries after the first removal attempt.
+
+A cancelled spare stops readiness polling on its next loop check, even when Bun's
+cached exit fields remain null. Cancellation has its own timing phase; it is not
+reported as a failed startup after the full ready deadline. Shutdown retains
+ownership of process termination and directory removal.

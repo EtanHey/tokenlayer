@@ -180,7 +180,7 @@ function removeLocalClickHouseDirectory(dir: string): void {
 
 // Opt-in, numeric/allowlisted metadata only. A file survives a suite timeout and
 // avoids changing stderr contracts in subprocess tests. CI renders every line.
-function recordPhase(pid: number, phase: "spawn" | "startup failed" | "ready" | "reload" | "stop" | "exit" | "prewarm drain", started: number, dir?: string): void {
+function recordPhase(pid: number, phase: "spawn" | "startup cancelled" | "startup failed" | "ready" | "reload" | "stop" | "exit" | "prewarm drain", started: number, dir?: string): void {
   const file = process.env.TOKENLAYER_CH_TIMING_FILE;
   if (!file) return;
   const milestones: { event: string; ms: number }[] = [];
@@ -353,6 +353,12 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
     const url = `http://127.0.0.1:${http}`;
     const deadline = Date.now() + 30_000;
     for (;;) {
+      // Shutdown owns killing/removal. A zombie can leave Bun's fields null, so
+      // cancellation must not wait for cached exit or the 30-second ready deadline.
+      if (spare?.cancelled) {
+        if (timing) recordPhase(proc.pid, "startup cancelled", spawned);
+        throw new Error("pre-warmed local clickhouse was stopped before use");
+      }
       // A different server can answer on a port claimed between allocation and spawn.
       if (proc.exitCode !== null || Date.now() > deadline) {
         if (timing) recordPhase(proc.pid, "startup failed", spawned, dir);
