@@ -110,3 +110,23 @@ need review. Static TTL/hash checks run before an exempt test executes, so the g
 self-exempt and recursively invoke its own future proof. Numeric byte/row budgets can use unit arithmetic
 without changing their values; the scanner keeps the same calendar and epoch coverage.
 Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.
+
+### Throwaway ClickHouse resource budget
+
+`ratchet/table.mjs` already measures the baseline and candidate sequentially: both
+`runRows` calls block until their commands finish. Several servers can nevertheless
+coexist inside one suite because of prewarming and concurrent integration cases.
+
+Every `startLocalClickHouse` server uses an owned temporary config with a 2 GiB
+server memory budget, a 1 MiB mark cache, disabled uncompressed/index-mark caches,
+two query threads, two merge/scheduler threads, and one thread in the other configured
+background pools. MergeTree free-slot thresholds fit the smaller merge pool; merges,
+mutations and optional query logging still run. This also applies to archaeology's
+isolated validation server. The deployed ClickHouse configuration is separate.
+
+`tests/lib/local-clickhouse-resources.test.ts` checks effective settings through the
+real server and performs inserts, a FINAL merge, a synchronous mutation, and an
+optional query-log flush. Without a local binary these tests skip explicitly; that
+is not resource or runtime proof. The 360-second suite limit and prewarm depth are
+unchanged. Hosted acceptance must include the trusted baseline, which still uses
+its own helper until this change reaches main.

@@ -264,17 +264,39 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
     const dir = mkdtempSync(join(root, "ch-it-"));
     mkdirSync(join(dir, "data"), { recursive: true });
     const { http, tcp } = allocatePorts();
-    if (options.queryLog) writeFileSync(join(dir, 'config.xml'), `<clickhouse>
-      <profiles><default/></profiles>
+    // Each suite can own several cold/pre-warmed servers. Host-sized defaults
+    // (notably 512 scheduler threads per server) make startup/teardown expensive.
+    // Keep this in the throwaway server config, never the deployed configuration.
+    writeFileSync(join(dir, 'config.xml'), `<clickhouse>
+      <max_server_memory_usage>2147483648</max_server_memory_usage>
+      <mark_cache_size>1048576</mark_cache_size>
+      <uncompressed_cache_size>0</uncompressed_cache_size>
+      <index_mark_cache_size>0</index_mark_cache_size>
+      <background_pool_size>2</background_pool_size>
+      <background_merges_mutations_concurrency_ratio>2</background_merges_mutations_concurrency_ratio>
+      <background_schedule_pool_size>2</background_schedule_pool_size>
+      <background_buffer_flush_schedule_pool_size>1</background_buffer_flush_schedule_pool_size>
+      <background_message_broker_schedule_pool_size>1</background_message_broker_schedule_pool_size>
+      <background_distributed_schedule_pool_size>1</background_distributed_schedule_pool_size>
+      <background_move_pool_size>1</background_move_pool_size>
+      <background_fetches_pool_size>1</background_fetches_pool_size>
+      <background_common_pool_size>1</background_common_pool_size>
+      <merge_tree>
+        <!-- These must fit background_pool_size * concurrency_ratio (2 * 2). -->
+        <number_of_free_entries_in_pool_to_lower_max_size_of_merge>1</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
+        <number_of_free_entries_in_pool_to_execute_mutation>1</number_of_free_entries_in_pool_to_execute_mutation>
+        <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>1</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+      </merge_tree>
+      <profiles><default><max_threads>2</max_threads><max_insert_threads>1</max_insert_threads></default></profiles>
       <users><default><password/><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota></default></users>
       <quotas><default/></quotas>
-      <query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>
+      ${options.queryLog ? '<query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>' : ''}
     </clickhouse>`);
     const proc = Bun.spawn(
       [
         bin,
         "server",
-        ...(options.queryLog ? [`--config-file=${join(dir, 'config.xml')}`] : []),
+        `--config-file=${join(dir, 'config.xml')}`,
         "--",
         `--http_port=${http}`,
         `--tcp_port=${tcp}`,
