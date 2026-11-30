@@ -10,12 +10,20 @@ to a reserved synthetic target; the runtime requires explicit target configurati
 The serial loop checks about every 30 seconds (plus bounded command time).
 Either an HTTP response, including 401, or TSMP success means recovered.
 Both must fail continuously for 60 seconds before deciding to restart.
+Before restarting, match the configured peer against DNSName or HostName in
+Tailscale status (case-insensitive, ignoring a trailing DNS dot). An offline
+peer, or a nonzero LastSeen older than five minutes, logs `hub_peer_offline`
+and sends one informational alert per outage, without BLOCKED or VPN actions.
+An absent or incomplete peer logs `hub_peer_unknown` without restarting.
+Peer diagnosis precedes backoff/give-up decisions; probe recovery resets alerts.
 Tailscale is resolved at its app executable, never through PATH.
 NeedsLogin, expired keys, invalid status and missing/ambiguous VPN service IDs
 produce BLOCKED alerts instead. No login command is launched automatically.
 
 Each restart finds the current macsys VPN ID, reserves its attempt in an atomic
-state file, stops it, waits for Disconnected for up to 10 seconds, then starts it.
+state file, stops it, waits for Disconnected for up to 10 seconds, then starts it
+even if stop failed or the disconnect wait throws.
+A failed stop or start alerts after the start attempt.
 Every subprocess has a 12-second hard timeout. Attempts, including failed stops
 and starts, are at least five minutes apart, even across process restarts and
 recoveries. Three attempts in 30 minutes without recovery latch a BLOCKED state;
@@ -29,7 +37,8 @@ Files on the M4:
 - `~/Library/Application Support/tokenlayer/m4-hub-watchdog-state.json`:
   atomic state, including `lastRestart` epoch milliseconds for a future dashboard.
 - Existing orc outbox (absolute path supplied at installation):
-  dated BLOCKED lines, plus macOS notifications. Missing outbox is an error;
+  dated diagnostic lines, plus macOS notifications (BLOCKED only when action is
+  needed). Missing outbox is an error;
   the watchdog never creates a substitute outbox. Launchd stderr reports fatal failures.
 
 Recovery records include outage duration and time since the most recent attempt

@@ -24,6 +24,7 @@ export async function loadState(path: string): Promise<State> {
   const timestamp = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
   if (s.version !== 1 || !timestamp(s.downSince) || !timestamp(s.lastRestart) || !Array.isArray(s.restarts)
     || !s.restarts.every((v: unknown) => v !== null && timestamp(v)) || typeof s.gaveUp !== 'boolean'
+    || !(s.hubOfflineAlerted === undefined || typeof s.hubOfflineAlerted === 'boolean')
     || !(s.alerted === null || typeof s.alerted === 'string') || !(s.probes === null || typeof s.probes === 'string')) {
     throw new Error('invalid watchdog state; preserve file and investigate');
   }

@@ -2,7 +2,7 @@
 export interface Result { code: number; stdout: string }
 export interface State {
   version: 1; downSince: number | null; restarts: number[]; lastRestart: number | null;
-  gaveUp: boolean; alerted: string | null; probes: string | null;
+  hubOfflineAlerted?: boolean; gaveUp: boolean; alerted: string | null; probes: string | null;
 }
 export const initialState = (): State => ({ version: 1, downSince: null, restarts: [], lastRestart: null,
   gaveUp: false, alerted: null, probes: null });
@@ -46,23 +46,13 @@ export class Watchdog {
       if (this.state.downSince !== null) {
         await this.record('recovered', { outageMs: now - this.state.downSince,
           restartRecoveryMs: this.state.lastRestart === null || this.state.lastRestart < this.state.downSince ? null : now - this.state.lastRestart });
-        this.state.downSince = null; this.state.gaveUp = false; this.state.alerted = null; this.state.restarts = [];
+        this.state.hubOfflineAlerted = false; this.state.downSince = null; this.state.gaveUp = false; this.state.alerted = null; this.state.restarts = [];
       }
       await this.fx.save(this.state); return;
     }
     if (this.state.downSince === null) { this.state.downSince = now; await this.record('outage_started'); }
     await this.fx.save(this.state);
     if (now - this.state.downSince < 60_000) return;
-    if (this.state.gaveUp) { await this.blocked('three restarts in 30 minutes without recovery; restarting suspended until recovery'); return; }
-    this.state.restarts = this.state.restarts.filter(t => now - t <= 30 * 60_000);
-    if (this.state.restarts.length >= 3) {
-      this.state.gaveUp = true; await this.fx.save(this.state);
-      await this.blocked('three restarts in 30 minutes without recovery; restarting suspended until recovery'); return;
-    }
-    // Keep the last attempt across recoveries too: at most one restart per five minutes.
-    if (this.state.lastRestart !== null && now - this.state.lastRestart < 300_000) {
-      await this.record('backoff', { lastRestart: this.state.lastRestart }); return;
-    }
     const status = await this.run([this.tailscale, 'status', '--json']);
     try {
       if (status.code !== 0) throw new Error();
@@ -75,7 +65,38 @@ export class Watchdog {
       if (parsed.Self.Expired === true || (expiry != null && Date.parse(expiry) <= now)) {
         await this.blocked('Tailscale key expired; re-login requires Etan'); return;
       }
+      const normalize = (name: unknown) => typeof name === 'string' ? name.toLowerCase().replace(/\.$/, '') : '';
+      const peer = Object.values(parsed.Peer ?? {}).find((entry: any) => entry &&
+        [entry.DNSName, entry.HostName].some(name => normalize(name) === normalize(this.target.peer))) as
+        { Online?: boolean; LastSeen?: string } | undefined;
+      // Missing/zero LastSeen is normal for a connected peer; a real timestamp older than five minutes is stale.
+      const lastSeen = typeof peer?.LastSeen === 'string' && !peer.LastSeen.startsWith('0001-01-01')
+        ? Date.parse(peer.LastSeen) : NaN;
+      const offline = peer?.Online === false || (Number.isFinite(lastSeen) && now - lastSeen > 300_000);
+      if (offline || peer?.Online !== true) {
+        const reason = offline ? 'hub_peer_offline' : 'hub_peer_unknown';
+        if (this.state.alerted !== reason) {
+          await this.record(reason);
+          if (offline && !this.state.hubOfflineAlerted) {
+            await this.fx.alert('hub host offline per Tailscale; not restarting the M4 VPN');
+            this.state.hubOfflineAlerted = true;
+          }
+          this.state.alerted = reason; await this.fx.save(this.state);
+        }
+        return;
+      }
     } catch { await this.blocked('Tailscale status unavailable or invalid; no restart attempted'); return; }
+    if (this.state.gaveUp) { await this.blocked('three restarts in 30 minutes without recovery; restarting suspended until recovery'); return; }
+    this.state.restarts = this.state.restarts.filter(t => now - t <= 30 * 60_000);
+    if (this.state.restarts.length >= 3) {
+      this.state.gaveUp = true; await this.fx.save(this.state);
+      await this.blocked('three restarts in 30 minutes without recovery; restarting suspended until recovery'); return;
+    }
+    // Keep the last attempt across recoveries too: at most one restart per five minutes.
+    if (this.state.lastRestart !== null && now - this.state.lastRestart < 300_000) {
+      await this.record('backoff', { lastRestart: this.state.lastRestart }); return;
+    }
+
     const list = await this.run([SCUTIL, '--nc', 'list']);
     const ids = list.stdout.split('\n').filter(line => line.includes('io.tailscale.ipn.macsys'))
       .map(line => line.match(/^\s*\*?\s*\([^)]*\)\s+([A-Za-z0-9-]+)\s/ )?.[1]).filter((id): id is string => !!id);
@@ -85,16 +106,22 @@ export class Watchdog {
     this.state.lastRestart = this.fx.now(); this.state.restarts.push(this.state.lastRestart);
     await this.fx.save(this.state); await this.record('restart', { serviceId: id });
     const stop = await this.run([SCUTIL, '--nc', 'stop', id]);
-    if (stop.code !== 0) { await this.blocked('VPN stop failed'); return; }
-    const deadline = this.fx.now() + 10_000;
-    while (true) {
-      const result = await this.run([SCUTIL, '--nc', 'status', id], Math.max(1, deadline - this.fx.now()));
-      if (result.code === 0 && result.stdout.split('\n')[0]?.trim() === 'Disconnected') break;
-      if (this.fx.now() >= deadline) { await this.record('disconnect_timeout'); break; }
-      await this.fx.sleep(Math.min(1000, deadline - this.fx.now()));
+    try {
+      const deadline = this.fx.now() + 10_000;
+      while (true) {
+        const result = await this.run([SCUTIL, '--nc', 'status', id], Math.max(1, deadline - this.fx.now()));
+        if (result.code === 0 && result.stdout.split('\n')[0]?.trim() === 'Disconnected') break;
+        if (this.fx.now() >= deadline) { await this.record('disconnect_timeout'); break; }
+        await this.fx.sleep(Math.min(1000, deadline - this.fx.now()));
+      }
+    } finally {
+      // Even a failed stop or disconnect wait must not leave the VPN switched off.
+      const start = await this.run([SCUTIL, '--nc', 'start', id]);
+      await this.record('start', { ok: start.code === 0, stopOk: stop.code === 0 });
+      if (stop.code !== 0 || start.code !== 0) {
+        await this.blocked([stop.code !== 0 ? 'VPN stop failed' : '', start.code !== 0 ? 'VPN start failed' : '']
+          .filter(Boolean).join('; '));
+      }
     }
-    const start = await this.run([SCUTIL, '--nc', 'start', id]);
-    await this.record('start', { ok: start.code === 0 });
-    if (start.code !== 0) await this.blocked('VPN start failed');
   }
 }
