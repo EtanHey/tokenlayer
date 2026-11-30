@@ -1,5 +1,6 @@
-// Tokenlayer's Usage limits view: one merged card per lab (the Claude pool first), the account list, agents per Mac and
-// spend by project. Reads GET /api/overview and GET /api/vendors only; it never calls a write endpoint.
+// Tokenlayer's read-only pages. Usage limits (/): one merged card per lab (the Claude pool first) and the account list.
+// Agents per Mac (/agents) and Spend by project (/spend) each have their own page. Reads GET /api/overview and
+// GET /api/vendors only; it never calls a write endpoint.
 // The model functions (no DOM) are on globalThis.TL so tests/dashboard/overview-ui.test.ts can run them in a vm.
 (function tokenlayerOverview(root) {
   "use strict";
@@ -280,10 +281,45 @@
     return { poolEmpty, firstEmpty, nextReset, burn };
   }
 
+  // Each lab's mark, drawn at the text size beside its name, the SAME marks and colours as BrainBar (BrainLayer repo):
+  // Claude, Codex (OpenAI) and Cursor are NDProvider's path strings from brain-bar/Sources/BrainBar/NewDesign/NDProviderIcons.swift
+  // (T3 Code's harness icons, MIT), with their own viewBoxes and fill rules, in the lab colour (BrainBar's dark harness colours).
+  // Antigravity is NDProvider.antigravity in its real logo colours, as BrainBar draws a running Antigravity (commit ab9b7c44d):
+  // a blue linear base under three soft radial lobes (green, red, yellow), clipped to the arch, in 24-unit viewBox coordinates.
+  // Kiro is its own logo (BrainLayer landing/logos/kiro.svg, byte-identical to kiro.dev/icon.svg): a white ghost on the purple tile.
+  const MARKS = {
+    claude: { box: "0 0 256 257", evenOdd: false, d: "m 50.228 170.321 50.357 -28.257 .843 -2.463 -.843 -1.361 h -2.462 l -8.426 -.518 -28.775 -.778 -24.952 -1.037 -24.175 -1.296 -6.092 -1.297 L 0 125.796 l .583 -3.759 5.12 -3.434 7.324 .648 16.202 1.101 24.304 1.685 17.629 1.037 26.118 2.722 h 4.148 l .583 -1.685 -1.426 -1.037 -1.101 -1.037 -25.147 -17.045 -27.22 -18.017 -14.258 -10.37 -7.713 -5.25 -3.888 -4.925 -1.685 -10.758 7 -7.713 9.397 .649 2.398 .648 9.527 7.323 20.35 15.75 L 94.817 91.9 l 3.889 3.24 1.555 -1.102 .195 -.777 -1.75 -2.917 -14.453 -26.118 -15.425 -26.572 -6.87 -11.018 -1.814 -6.61 c -.648 -2.723 -1.102 -4.991 -1.102 -7.778 l 7.972 -10.823 L 71.42 0 82.05 1.426 l 4.472 3.888 6.61 15.101 10.694 23.786 16.591 32.34 4.861 9.592 2.592 8.879 .973 2.722 h 1.685 v -1.556 l 1.36 -18.211 2.528 -22.36 2.463 -28.776 .843 -8.1 4.018 -9.722 7.971 -5.25 6.222 2.981 5.12 7.324 -.713 4.73 -3.046 19.768 -5.962 30.98 -3.889 20.739 h 2.268 l 2.593 -2.593 10.499 -13.934 17.628 -22.036 7.778 -8.749 9.073 -9.657 5.833 -4.601 h 11.018 l 8.1 12.055 -3.628 12.443 -11.342 14.388 -9.398 12.184 -13.48 18.147 -8.426 14.518 .778 1.166 2.01 -.194 30.46 -6.481 16.462 -2.982 19.637 -3.37 8.88 4.148 .971 4.213 -3.5 8.62 -20.998 5.184 -24.628 4.926 -36.682 8.685 -.454 .324 .519 .648 16.526 1.555 7.065 .389 h 17.304 l 32.21 2.398 8.426 5.574 5.055 6.805 -.843 5.184 -12.962 6.611 -17.498 -4.148 -40.83 -9.721 -14 -3.5 h -1.944 v 1.167 l 11.666 11.406 21.387 19.314 26.767 24.887 1.36 6.157 -3.434 4.86 -3.63 -.518 -23.526 -17.693 -9.073 -7.972 -20.545 -17.304 h -1.36 v 1.814 l 4.73 6.935 25.017 37.59 1.296 11.536 -1.814 3.76 -6.481 2.268 -7.13 -1.297 -14.647 -20.544 -15.1 -23.138 -12.185 -20.739 -1.49 .843 -7.194 77.448 -3.37 3.953 -7.778 2.981 -6.48 -4.925 -3.436 -7.972 3.435 -15.749 4.148 -20.544 3.37 -16.333 3.046 -20.285 1.815 -6.74 -.13 -.454 -1.49 .194 -15.295 20.999 -23.267 31.433 -18.406 19.702 -4.407 1.75 -7.648 -3.954 .713 -7.064 4.277 -6.286 25.47 -32.405 15.36 -20.092 9.917 -11.6 -.065 -1.686 h -.583 L 44.07 198.125 l -12.055 1.555 -5.185 -4.86 .648 -7.972 2.463 -2.593 20.35 -13.999 -.064 .065 Z" },
+    codex: { box: "100 100 411 411", evenOdd: true, d: "M 252.794 108.802 C 289.191 99.0484 326.265 110.305 351.148 135.135 C 385.113 126.072 422.85 134.862 449.492 161.505 C 476.136 188.149 484.925 225.888 475.862 259.85 V 259.854 C 500.696 284.735 511.95 321.81 502.198 358.207 C 492.447 394.602 464.161 421.084 430.215 430.217 C 421.083 464.162 394.603 492.448 358.206 502.199 C 321.812 511.951 284.734 500.693 259.852 475.864 C 225.887 484.927 188.15 476.137 161.507 449.495 C 134.864 422.851 126.073 385.111 135.136 351.149 C 110.304 326.266 99.0496 289.192 108.801 252.795 C 118.552 216.4 146.84 189.918 180.784 180.785 C 189.917 146.841 216.396 118.553 252.794 108.802 Z M 374.292 407.145 C 374.292 411.271 372.092 415.086 368.517 417.148 L 283.723 466.102 C 302.487 480.585 327.555 486.459 352.217 479.852 C 386.997 470.532 410.068 439.312 410.555 405.006 V 317.717 C 410.555 315.08 409.125 312.621 406.843 311.303 L 374.292 292.509 V 407.145 Z M 251.868 415.897 C 248.296 417.959 243.893 417.959 240.317 415.897 L 155.526 366.942 C 152.366 390.436 159.811 415.08 177.866 433.136 H 177.863 C 203.325 458.594 241.896 462.962 271.85 446.232 L 347.449 402.586 C 349.735 401.268 351.148 398.8 351.148 396.163 V 358.579 L 251.868 415.897 Z M 368.602 220.628 C 366.319 219.309 363.474 219.318 361.191 220.637 L 328.641 239.431 L 427.921 296.749 C 431.496 298.811 433.697 302.627 433.697 306.752 V 404.661 C 455.622 395.654 473.244 376.881 479.851 352.218 C 489.169 317.442 473.668 281.85 444.201 264.274 L 368.602 220.628 Z M 177.303 206.34 C 155.377 215.348 137.756 234.122 131.148 258.783 C 121.832 293.561 137.331 329.153 166.799 346.727 L 242.398 390.373 C 244.68 391.692 247.525 391.684 249.807 390.366 L 282.357 371.572 L 183.078 314.253 C 179.504 312.189 177.303 308.375 177.303 304.251 V 206.34 Z M 259.849 279.145 V 331.858 L 305.5 358.213 L 351.15 331.858 V 279.145 L 305.5 252.789 L 259.849 279.145 Z M 327.276 144.9 C 308.512 130.418 283.445 124.543 258.782 131.15 C 224.002 140.471 200.931 171.691 200.445 205.995 V 293.286 C 200.445 295.923 201.875 298.381 204.158 299.7 L 236.707 318.493 V 203.856 C 236.707 199.731 238.909 195.916 242.483 193.853 L 327.276 144.9 Z M 433.137 177.867 C 407.675 152.407 369.103 148.038 339.149 164.769 L 263.55 208.415 C 261.265 209.734 259.852 212.202 259.852 214.838 V 252.423 L 359.132 195.105 C 362.703 193.041 367.108 193.041 370.682 195.105 L 455.473 244.06 C 458.635 220.567 451.189 195.922 433.135 177.867 H 433.137 Z" },
+    cursor: { box: "0 0 466.73 532.09", evenOdd: false, d: "M 457.43 125.94 L 244.42 2.96 c -6.84 -3.95 -15.28 -3.95 -22.12 0 L 9.3 125.94 c -5.75 3.32 -9.3 9.46 -9.3 16.11 v 247.99 c 0 6.65 3.55 12.79 9.3 16.11 l 213.01 122.98 c 6.84 3.95 15.28 3.95 22.12 0 l 213.01 -122.98 c 5.75 -3.32 9.3 -9.46 9.3 -16.11 v -247.99 c 0 -6.65 -3.55 -12.79 -9.3 -16.11 h -.01 Z M 444.05 151.99 l -205.63 356.16 c -1.39 2.4 -5.06 1.42 -5.06 -1.36 v -233.21 c 0 -4.66 -2.49 -8.97 -6.53 -11.31 L 24.87 145.67 c -2.4 -1.39 -1.42 -5.06 1.36 -5.06 h 411.26 c 5.84 0 9.49 6.33 6.57 11.39 h -.01 Z" },
+    antigravity: { box: "0 0 24 24", evenOdd: false, d: "M 21.751 22.607 c 1.34 1.005 3.35 .335 1.508 -1.508 C 17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74 .815 21.1 c -2.01 2.009 .167 2.511 1.507 1.506 5.192 -3.517 4.857 -9.714 9.715 -9.714 4.857 0 4.522 6.197 9.714 9.715 z" },
+    kiro: { box: "0 0 1200 1200", tile: "#9046FF", ghost: "M398.554 818.914C316.315 1001.03 491.477 1046.74 620.672 940.156C658.687 1059.66 801.052 970.473 852.234 877.795C964.787 673.567 919.318 465.357 907.64 422.374C827.637 129.443 427.623 128.946 358.8 423.865C342.651 475.544 342.402 534.18 333.458 595.051C328.986 625.86 325.507 645.488 313.83 677.785C306.873 696.424 297.68 712.819 282.773 740.645C259.915 783.881 269.604 867.113 387.87 823.883L399.051 818.914H398.554Z",
+      eyes: ["M636.123 549.353C603.328 549.353 598.359 510.097 598.359 486.742C598.359 465.623 602.086 448.977 609.293 438.293C615.504 428.852 624.697 424.131 636.123 424.131C647.555 424.131 657.492 428.852 664.447 438.541C672.398 449.474 676.623 466.12 676.623 486.742C676.623 525.998 661.471 549.353 636.375 549.353H636.123Z",
+        "M771.24 549.353C738.445 549.353 733.477 510.097 733.477 486.742C733.477 465.623 737.203 448.977 744.41 438.293C750.621 428.852 759.814 424.131 771.24 424.131C782.672 424.131 792.609 428.852 799.564 438.541C807.516 449.474 811.74 466.12 811.74 486.742C811.74 525.998 796.588 549.353 771.492 549.353H771.24Z"] },
+  };
+  /** Antigravity's logo colours (BrainBar ab9b7c44d): the blue base and the three lobes as [colour, cx, cy, r]. */
+  const ANTIGRAVITY_BASE = ["#5A9BFF", "#3186FF"];
+  const ANTIGRAVITY_LOBES = [["#00B95C", 3.5, 11, 8.5], ["#FC413D", 20.5, 9, 8.5], ["#FBBC04", 11, 1.5, 7.5]];
+  let markSeq = 0; // each Antigravity mark gets its own gradient ids: a card hidden by the lab filter must not own a shared one
+  /** A lab's mark as inline SVG, or a neutral rounded square for a lab without one (never an invented brand mark). */
+  function markSvg(id) {
+    const m = MARKS[id];
+    if (!m) return '<svg class="lab-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="5" fill="currentColor"/></svg>';
+    if (m.tile) return `<svg class="lab-mark" viewBox="${m.box}" aria-hidden="true"><rect width="1200" height="1200" rx="260" fill="${m.tile}"/>` +
+      `<path d="${m.ghost}" fill="#FFFFFF"/>${m.eyes.map((d) => `<path d="${d}" fill="#000000"/>`).join("")}</svg>`;
+    const rule = m.evenOdd ? "evenodd" : "nonzero";
+    if (id !== "antigravity") return `<svg class="lab-mark" viewBox="${m.box}" fill="currentColor" fill-rule="${rule}" aria-hidden="true"><path d="${m.d}"/></svg>`;
+    const k = `agy${++markSeq}`, stop = (c, o) => `<stop offset="${o}" stop-color="${c}"${o ? ' stop-opacity="0"' : ""}/>`;
+    return `<svg class="lab-mark" viewBox="${m.box}" aria-hidden="true"><defs><clipPath id="${k}-arch"><path d="${m.d}" clip-rule="${rule}"/></clipPath>` +
+      `<linearGradient id="${k}-base" gradientUnits="userSpaceOnUse" x1="12" y1="8" x2="12" y2="23"><stop offset="0" stop-color="${ANTIGRAVITY_BASE[0]}"/><stop offset="1" stop-color="${ANTIGRAVITY_BASE[1]}"/></linearGradient>` +
+      ANTIGRAVITY_LOBES.map(([c, x, y, r], i) => `<radialGradient id="${k}-l${i}" gradientUnits="userSpaceOnUse" cx="${x}" cy="${y}" r="${r}">${stop(c, 0)}${stop(c, 1)}</radialGradient>`).join("") +
+      `</defs><g clip-path="url(#${k}-arch)"><rect width="24" height="24" fill="url(#${k}-base)"/>` +
+      ANTIGRAVITY_LOBES.map((_, i) => `<rect width="24" height="24" fill="url(#${k}-l${i})"/>`).join("") + `</g></svg>`;
+  }
+
   // ---------- other providers ----------
   const VENDOR_IDS = [["codex", "Codex", "--codex"], ["cursor", "Cursor", "--cursor"],
-    ["antigravity", "Gemini", "--gemini"], ["kiro", "Kiro", "--kiro"]];
-  const VENDOR_NAMES = { codex: "Codex", cursor: "Cursor", antigravity: "Gemini (Antigravity)", kiro: "Kiro" };
+    ["antigravity", "Antigravity", "--antigravity"], ["kiro", "Kiro", "--kiro"]];
+  const VENDOR_NAMES = { codex: "Codex", cursor: "Cursor", antigravity: "Antigravity", kiro: "Kiro" };
   /** GET /api/tools rows (today's live source, read over ssh from the M4) in /api/vendors' documented shape. */
   function vendorsFromTools(data, now) {
     const vendors = {};
@@ -439,9 +475,10 @@
 
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, drain, runway, heldWords, tipText, timedJSON,
-    refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS };
+    refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS };
 
-  if (typeof document === "undefined" || !document.getElementById || !document.getElementById("usage-view")) return;
+  const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
+  if (!["usage", "agents", "spend"].includes(PAGE) || !document.getElementById) return;
 
   // =====================================================================================================
   // DOM
@@ -461,7 +498,7 @@
     up: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>',
   };
   const LABS = [["claude", "Claude", "--claude"], ["codex", "Codex", "--codex"], ["cursor", "Cursor", "--cursor"],
-    ["antigravity", "Gemini", "--gemini"], ["kiro", "Kiro", "--kiro"]];
+    ["antigravity", "Antigravity", "--antigravity"], ["kiro", "Kiro", "--kiro"]];
   // window: the burn window of the numbers on screen; want: the one asked for (it becomes `window` only with its response).
   const ui = { data: null, vendors: null, mode: "remaining", window: "3h", want: "3h", lab: "all", offset: 0, charts: [], loading: false,
     collapsed: {}, search: "", sort: "default", failure: null, lastOk: NaN };
@@ -575,8 +612,8 @@
     const card = document.createElement("article");
     card.className = "card lab" + (lab.stale && lab.used === null ? " stale" : "") + (lab.compact ? " compact" : "");
     card.dataset.lab = lab.id;
-    card.style.setProperty("--accent", `var(--${lab.id === "antigravity" ? "gemini" : lab.id})`);
-    const head = `<div class="lab-head"><span class="dot"></span><h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
+    card.style.setProperty("--accent", `var(--${lab.id})`);
+    const head = `<div class="lab-head">${markSvg(lab.id)}<h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
       ${lab.error ? "" : readNote(lab)}</div>`;
     if (lab.error) { card.innerHTML = head + `<p class="problem">${esc(lab.error)}</p>`; return card; }
     const left = lab.used === null ? null : lab.cap - lab.used;
@@ -591,9 +628,9 @@
     const stats = lab.compact
       ? [["Pool empty", st.poolEmpty], ["First empty", st.firstEmpty]].filter(([, x]) => x.value !== "Unknown")
         .map(([k, x]) => stat(k, esc(x.value), x.sub)).join("") + (st.nextReset.value !== "Unknown" ? resetStat : "") +
-        (st.burn.value !== "Unknown" ? stat(`Burn, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "")
+        (st.burn.value !== "Unknown" ? stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "")
       : stat("Pool empty", esc(st.poolEmpty.value), st.poolEmpty.sub) + stat("First empty", esc(st.firstEmpty.value), st.firstEmpty.sub) +
-        resetStat + stat(`Burn, last ${wlabel()}`, esc(st.burn.value), st.burn.sub);
+        resetStat + stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub);
     const notes = [...(lab.caveats || []), ...(lab.notes || [])];
     card.innerHTML = head + `
       <div class="lab-top">${figure}<dl class="stats">${stats}</dl></div>
@@ -601,8 +638,8 @@
       ${lab.compact ? `<p class="no-chart">${esc(lab.compact)}</p>` : `<div class="chart-wrap"><svg class="chart" role="img" aria-label="${esc(lab.name)}: pool percent left, recorded and projected"></svg><div class="tip" role="status"></div></div>
       <div class="legend"><span class="name">Pool</span>
         <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
-        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected</span></div>`}`;
-    if (!lab.compact) ui.charts.push({ wrap: card.querySelector(".chart-wrap"), cfg: { id: lab.id, color: `--${lab.id === "antigravity" ? "gemini" : lab.id}`,
+        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`}`;
+    if (!lab.compact) ui.charts.push({ wrap: card.querySelector(".chart-wrap"), cfg: { id: lab.id, color: `--${lab.id}`,
       T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap, steps: lab.steps, remaining: lab.chart.remaining, drain: lab.chart.drain,
       drainCap: lab.chart.drainCap, note: lab.note } });
     return card;
@@ -660,11 +697,11 @@
       const g = document.createElement("article");
       g.className = "card group";
       g.dataset.lab = lab.id;
-      g.style.setProperty("--accent", `var(--${lab.id === "antigravity" ? "gemini" : lab.id})`);
+      g.style.setProperty("--accent", `var(--${lab.id})`);
       const left = lab.used === null || lab.used === undefined ? null : lab.cap - lab.used;
       const nr = lab.st && lab.st.nextReset;
       const collapsed = !!ui.collapsed[lab.id];
-      g.innerHTML = `<div class="group-head"><span class="dot"></span><h3>${esc(lab.name)}</h3><span class="count">${lab.count}</span>
+      g.innerHTML = `<div class="group-head">${markSvg(lab.id)}<h3>${esc(lab.name)}</h3><span class="count">${lab.count}</span>
         <span class="pool-line">${left === null ? "No reading" : `<b>${r0(left)}%</b> of ${lab.cap}% pool`}</span>
         ${nr && nr.gain ? `<span class="pool-line">Next reset <b>${esc(nr.gain)}</b> · ${esc(nr.value)}</span>` : ""}
         <button class="collapse" type="button" aria-expanded="${!collapsed}">${collapsed ? "Expand" : "Collapse"}${ICON.up}</button></div>
@@ -682,14 +719,14 @@
   // ---------- render: tabs and filter ----------
   function renderTabs(labs) {
     const total = labs.reduce((n, l) => n + l.count, 0);
-    const tabs = [["all", "All", total, null], ...labs.map((l) => [l.id, l.name, l.count, `--${l.id === "antigravity" ? "gemini" : l.id}`])];
+    const tabs = [["all", "All", total, null], ...labs.map((l) => [l.id, l.name, l.count, `var(--${l.id})`])];
     $("provider-tabs").replaceChildren(...tabs.map(([id, label, n, color]) => {
       const b = document.createElement("button");
       b.className = "tab"; b.type = "button"; b.setAttribute("role", "tab"); b.dataset.lab = id;
       b.setAttribute("aria-selected", String(ui.lab === id));
-      b.innerHTML = (color ? `<span class="dot"></span>` : `<svg viewBox="0 0 16 16" aria-hidden="true" class="all"><rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg>`) +
+      b.innerHTML = (color ? markSvg(id) : `<svg viewBox="0 0 16 16" aria-hidden="true" class="lab-mark all"><rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg>`) +
         `${esc(label)} <span class="n">${n}</span>`;
-      if (color) b.querySelector(".dot").style.background = `var(${color})`;
+      if (color) b.style.setProperty("--accent", color);
       b.addEventListener("click", () => { ui.lab = id; renderTabs(labs); applyFilter(); });
       return b;
     }));
@@ -706,73 +743,85 @@
     }
   }
 
-  // ---------- designed section: agents per Mac ----------
+  // ---------- page: agents per Mac ----------
+  // Question: how many agents is each Mac running right now, and is that a busy hour for it?
+  // The one number: agents working now, per Mac. Form: that number as the headline, the last hour beside it, then the
+  // 7-day hourly columns (one per hour, the current hour in full ink) on one y scale shared by both Macs.
   function renderAgents(agents) {
     const host = $("macs");
     host.replaceChildren();
     if (!agents || agents.error) {
-      $("agents-read").textContent = "";
+      $("top-meta").textContent = "";
       host.innerHTML = `<p class="empty">Agent counts did not load. Refresh to try again.</p>`;
       return;
     }
-    $("agents-read").textContent = "read " + hm(ms(agents.as_of));
+    $("top-meta").textContent = "read " + hm(ms(agents.as_of));
     const max = Math.max(1, ...agents.macs.map((m) => m.peak));
     for (const mac of agents.macs) {
-      const row = document.createElement("div");
-      row.className = "mac";
-      row.innerHTML = `
-        <div>
-          <h3>${esc(mac.name)} Mac</h3>
-          <div class="nums">
-            <div><b>${mac.running_now}</b><span>now</span></div>
-            <div><b>${mac.last_hour}</b><span>last hour</span></div>
-            <div><b>${mac.last_day}</b><span>last 24 h</span></div>
+      const card = document.createElement("article");
+      card.className = "card mac";
+      card.innerHTML = `
+        <div class="mac-body">
+          <div class="mac-now">
+            <h2>${esc(mac.name)} Mac</h2>
+            <div class="figure"><span class="big">${mac.running_now}</span><span class="of">working now</span></div>
+            <p class="mac-hour"><b>${mac.last_hour}</b> in the last hour</p>
           </div>
+          <div class="bars-wrap"><svg class="bars" role="img" aria-label="${esc(mac.name)} Mac: conversations active in each hour over the last 7 days, most ${mac.peak}"></svg><div class="tip" role="status"></div><p class="bars-cap">Each bar: conversations active in that hour, last 7 days</p></div>
         </div>
-        <div class="bars-wrap"><svg class="bars" role="img" aria-label="${esc(mac.name)} Mac: agents per hour, last 7 days"></svg><div class="tip"></div></div>
         ${mac.stale ? `<p class="warn">${ICON.warn}${esc(mac.words)}</p>` : ""}`;
-      host.appendChild(row);
-      const svg = row.querySelector("svg"), tip = row.querySelector(".tip");
+      host.appendChild(card);
+      const svg = card.querySelector("svg"), tip = card.querySelector(".tip");
       const start = ms(mac.hours_start);
       const draw = () => {
-        const W = svg.clientWidth, Hh = svg.clientHeight, top = 14, base = Hh - 18;
+        const W = svg.clientWidth, Hh = svg.clientHeight, top = 10, base = Hh - 24, right = 34;
         if (!W) return;
         svg.setAttribute("viewBox", `0 0 ${W} ${Hh}`);
         svg.replaceChildren();
-        const n = mac.hours.length, plot = W - 30, slot = plot / n;
-        svgEl("line", { x1: 0, x2: plot, y1: base + 0.5, y2: base + 0.5, stroke: css("--grid") }, svg);
-        svgEl("line", { x1: 0, x2: plot, y1: top + 0.5, y2: top + 0.5, stroke: css("--grid"), opacity: 0.6 }, svg);
-        svgEl("text", { x: W - 26, y: top + 4 }, svg).textContent = max;
-        svgEl("text", { x: W - 26, y: base + 4 }, svg).textContent = "0";
+        const n = mac.hours.length, plot = W - right, slot = plot / n;
+        const y = (v) => base - (v / max) * (base - top);
+        // Midnight lines first, under everything: they split the week into days.
+        for (let t = midnight(start + D); t < start + n * H; t = midnight(t + D + 2 * H)) {
+          const cx = ((t - start) / H) * slot;
+          if (cx > 1 && cx < plot - 1) svgEl("line", { x1: cx, x2: cx, y1: top, y2: base, stroke: css("--grid"), "shape-rendering": "crispEdges" }, svg);
+        }
+        svgEl("line", { x1: 0, x2: plot, y1: top, y2: top, stroke: css("--grid"), "shape-rendering": "crispEdges" }, svg);
+        svgEl("line", { x1: 0, x2: plot, y1: base, y2: base, stroke: css("--hair-strong"), "shape-rendering": "crispEdges" }, svg);
+        svgEl("text", { x: plot + 8, y: top + 4 }, svg).textContent = max;
+        svgEl("text", { x: plot + 8, y: base + 4 }, svg).textContent = "0";
+        const band = svgEl("rect", { y: top, width: slot, height: base - top, fill: "rgba(255,255,255,0.06)", opacity: 0 }, svg);
         let peakI = 0;
         mac.hours.forEach((a, i) => {
           if (a > mac.hours[peakI]) peakI = i;
           if (!a) return;
-          const h = Math.max(1, (a / max) * (base - top));
-          svgEl("rect", { x: i * slot + 0.5, y: base - h, width: Math.max(1, slot - 1), height: h, rx: Math.min(1, slot / 3),
+          const h = Math.max(1.5, base - y(a));
+          svgEl("rect", { x: i * slot + 0.5, y: base - h, width: Math.max(1, slot - 1), height: h, rx: Math.min(1.5, slot / 3),
             fill: i === n - 1 ? css("--ink") : "#6a6a6a" }, svg);
         });
         const peak = mac.hours[peakI];
         if (peak > max * 0.6) {
-          const px = peakI * slot, right = px + slot + 5 + 110 < plot;
-          svgEl("text", { x: right ? px + slot + 5 : px - 5, y: base - (peak / max) * (base - top) + 9, "text-anchor": right ? "start" : "end" }, svg)
+          const px = peakI * slot, roomRight = px + slot + 5 + 110 < plot;
+          svgEl("text", { x: roomRight ? px + slot + 5 : px - 5, y: y(peak) + 9, "text-anchor": roomRight ? "start" : "end" }, svg)
             .textContent = `${peak} at ${dayHm(start + peakI * H)}`;
         }
+        const narrow = plot < 460;
         for (let t = midnight(start + D); t < start + n * H; t = midnight(t + D + 2 * H)) {
           const cx = ((t + 12 * H - start) / H) * slot;
-          if (cx < 12 || cx > plot - 12) continue;
-          svgEl("text", { x: cx, y: Hh - 2, "text-anchor": "middle" }, svg).textContent = il(t + 12 * H).wd;
+          if (cx < 14 || cx > plot - 14) continue;
+          const p = il(t + 12 * H);
+          svgEl("text", { x: cx, y: Hh - 4, "text-anchor": "middle", class: "tick" }, svg).textContent = narrow ? p.wd : `${p.wd} ${p.d}`;
         }
         const hit = svgEl("rect", { x: 0, y: 0, width: plot, height: base, fill: "transparent" }, svg);
         hit.addEventListener("pointermove", (e) => {
           const r = svg.getBoundingClientRect(), px = e.clientX - r.left;
           const i = Math.max(0, Math.min(n - 1, Math.floor(px / slot)));
-          tip.textContent = `${dayHm(start + i * H)} · ${plural(mac.hours[i], "agent")}`;
+          tip.textContent = `${i === n - 1 ? "This hour so far" : dayHm(start + i * H)} · ${plural(mac.hours[i], "agent")}`;
+          band.setAttribute("x", i * slot); band.setAttribute("opacity", 1);
           tip.style.left = (px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12) + "px";
           tip.style.top = "0px";
           tip.classList.add("on");
         });
-        hit.addEventListener("pointerleave", () => tip.classList.remove("on"));
+        hit.addEventListener("pointerleave", () => { tip.classList.remove("on"); band.setAttribute("opacity", 0); });
       };
       ui.charts.push({ redraw: draw });
     }
@@ -833,24 +882,31 @@
     return [ui.data ? claudeLab(ui.data, rng, paceWords()) : { id: "claude", name: "Claude", count: 0, error: ui.failure ? "Claude's readings did not load. Refresh to try again." : "Reading…" },
       ...LABS.slice(1).map(([id, name]) => vendorLab(id, name, ui.vendors, rng))];
   }
-  function renderAll() {
-    const data = ui.data, now = data ? ms(data.as_of) : Date.now();
+  function renderUsage(data, now) {
     const rng = range(now);
-    ui.charts = [];
     const labs = labsFor(rng);
     const loaded = (data && Array.isArray(data.accounts) ? data.accounts.filter((a) => a.weekly.pct !== null).length : 0) +
       LABS.slice(1).filter(([id]) => ui.vendors && !ui.vendors.error && ui.vendors.vendors[id] && ui.vendors.vendors[id].pct !== null).length;
     $("top-meta").textContent = `${plural(labs.reduce((n, l) => n + l.count, 0), "account")} · ${loaded} loaded`;
-    const banner = $("load-status");
-    banner.hidden = !ui.failure;
-    banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
     $("range").textContent = `${dayDate(rng.T0).slice(4)} to ${dayDate(rng.T1 - H).slice(4)}`;
     renderTabs(labs);
     $("limits").replaceChildren(...labs.map((l) => labCard(l, rng)));
     renderAccountList(labs, data || {}, ui.vendors, now);
-    if (data) { renderAgents(data.agents); renderSpend(data.spend, now); }
+  }
+  function renderAll() {
+    const data = ui.data, now = data ? ms(data.as_of) : Date.now();
+    ui.charts = [];
+    const banner = $("load-status");
+    banner.hidden = !ui.failure;
+    banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
+    if (PAGE === "usage") renderUsage(data, now);
+    // Before the first answer there is nothing to draw; a first read that failed says so in its section.
+    else if (PAGE === "agents" && (data || ui.failure)) renderAgents(data ? data.agents : null);
+    else if (PAGE === "spend" && (data || ui.failure)) renderSpend(data ? data.spend : null, now);
     applyFilter();
   }
+  /** What a failed read leaves out of date, in this page's words. */
+  const missed = () => PAGE === "agents" ? "agent counts" : PAGE === "spend" ? "spend" : "Claude";
   /** The window buttons show the window of the numbers on screen, not the one being asked for. */
   const syncWindow = () => { for (const x of document.querySelectorAll("#burn-window button")) x.setAttribute("aria-pressed", String(x.dataset.window === ui.window)); };
   async function load() {
@@ -860,13 +916,17 @@
     $("refresh-now").setAttribute("aria-busy", "true");
     let failedNow = false;
     try {
-      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want).catch(() => null), loadVendors()]);
+      // Only Usage limits shows the other labs, so only it reads their numbers.
+      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want).catch(() => null),
+        PAGE === "usage" ? loadVendors() : null]);
       const what = [];
       if (o && o.ok) { ui.data = o.body; ui.window = want; ui.lastOk = Number.isFinite(ms(o.body.as_of)) ? ms(o.body.as_of) : Date.now(); }
-      else what.push(want === ui.window ? "Claude, agents and spend" : `the ${want.replace("h", " h")} burn window; still showing ${wlabel()}`);
-      // Keep the last good vendor readings on a failed refresh; the banner says they are older.
-      if (v && !v.error) ui.vendors = v;
-      else { what.push("Codex, Cursor, Gemini and Kiro"); if (!ui.vendors) ui.vendors = v; }
+      else what.push(want === ui.window ? missed() : `the ${want.replace("h", " h")} pace; still showing ${wlabel()}`);
+      if (PAGE === "usage") {
+        // Keep the last good vendor readings on a failed refresh; the banner says they are older.
+        if (v && !v.error) ui.vendors = v;
+        else { what.push("Codex, Cursor, Antigravity and Kiro"); if (!ui.vendors) ui.vendors = v; }
+      }
       failedNow = what.length > 0;
       ui.failure = failedNow ? { at: Date.now(), what } : null;
       if (failedNow) ui.want = ui.window;
@@ -882,44 +942,23 @@
 
   // ---------- controls ----------
   $("refresh-now").addEventListener("click", load);
-  const pressOnly = (group, b) => { for (const x of document.querySelectorAll(group + " button")) x.setAttribute("aria-pressed", String(x === b)); };
-  for (const b of document.querySelectorAll("#show-mode button")) b.addEventListener("click", () => { ui.mode = b.dataset.mode; pressOnly("#show-mode", b); redraw(); });
-  for (const b of document.querySelectorAll("#burn-window button")) b.addEventListener("click", () => {
-    if (ui.want === b.dataset.window) return;
-    ui.want = b.dataset.window;
-    load();
-  });
-  $("range-prev").addEventListener("click", () => { ui.offset -= 7; renderAll(); });
-  $("range-next").addEventListener("click", () => { ui.offset += 7; renderAll(); });
-  $("range-today").addEventListener("click", () => { if (ui.offset) { ui.offset = 0; renderAll(); } });
-  $("jump-accounts").addEventListener("click", () => $("accounts-list").scrollIntoView({ block: "start" }));
-  $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; if (ui.data) renderAccountList(labsFor(range(ms(ui.data.as_of))), ui.data, ui.vendors, ms(ui.data.as_of)); applyFilter(); });
-  $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
-  // The sidebar collapses to an icon rail, as the reference's handle does; remembered per browser.
-  const app = $("app"), rail = $("rail-toggle");
-  const setRail = (on) => {
-    app.classList.toggle("rail", on);
-    rail.setAttribute("aria-expanded", String(!on));
-    rail.setAttribute("aria-label", on ? "Expand the sidebar" : "Collapse the sidebar");
-    try { localStorage.setItem("tokenlayer.rail", on ? "1" : "0"); } catch {}
-  };
-  try { if (localStorage.getItem("tokenlayer.rail") === "1") setRail(true); } catch {}
-  rail.addEventListener("click", () => setRail(!app.classList.contains("rail")));
-
-  function route() {
-    const controls = location.hash === "#controls";
-    $("usage-view").hidden = controls;
-    $("controls").hidden = !controls;
-    for (const a of document.querySelectorAll(".nav a")) {
-      const on = controls ? a.dataset.view === "controls" : a.getAttribute("href") === (location.hash || "#limits");
-      if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
-    }
-    if (!controls) redraw();
+  if (PAGE === "usage") {
+    const pressOnly = (group, b) => { for (const x of document.querySelectorAll(group + " button")) x.setAttribute("aria-pressed", String(x === b)); };
+    for (const b of document.querySelectorAll("#show-mode button")) b.addEventListener("click", () => { ui.mode = b.dataset.mode; pressOnly("#show-mode", b); redraw(); });
+    for (const b of document.querySelectorAll("#burn-window button")) b.addEventListener("click", () => {
+      if (ui.want === b.dataset.window) return;
+      ui.want = b.dataset.window;
+      load();
+    });
+    $("range-prev").addEventListener("click", () => { ui.offset -= 7; renderAll(); });
+    $("range-next").addEventListener("click", () => { ui.offset += 7; renderAll(); });
+    $("range-today").addEventListener("click", () => { if (ui.offset) { ui.offset = 0; renderAll(); } });
+    $("jump-accounts").addEventListener("click", () => $("accounts-list").scrollIntoView({ block: "start" }));
+    $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; if (ui.data) renderAccountList(labsFor(range(ms(ui.data.as_of))), ui.data, ui.vendors, ms(ui.data.as_of)); applyFilter(); });
+    $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
   }
-  window.addEventListener("hashchange", route);
-  route();
   let resizeTimer;
-  new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redraw, 60); }).observe($("usage-view"));
+  new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redraw, 60); }).observe(document.querySelector("main"));
   load();
   setInterval(() => { if (!document.hidden) load(); }, 60000);
 })(globalThis);

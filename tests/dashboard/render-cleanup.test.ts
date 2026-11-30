@@ -24,7 +24,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
       stdout: 'pipe', stderr: 'pipe', timeout: 120000,
     });
     expect(child.exitCode, child.stderr.toString()).toBe(0);
-    expect(child.stderr.toString()).toMatch(/\b12 pass\b/); // 6 All tools renders + Usage limits at 3 widths x 2 fonts
+    // 6 All tools renders + the harness's old-anchor check + Usage limits at 3 widths x 2 fonts + Agents/Spend pages at 2 widths + the navigation run
+    expect(child.stderr.toString()).toMatch(/\b16 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
