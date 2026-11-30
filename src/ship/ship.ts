@@ -128,7 +128,9 @@ function freshCheckpoint(path: string, kind: SourceKind, st: Stats, head = headL
     ctimeMs: st.ctimeMs,
     offset: 0,
     fingerprint: "",
-    generation: identity(st),
+    // Row keys and insert tokens retain their baseline formula; only checkpoint
+    // matching uses the dev-free identity. Accepted checkpoints keep this generation.
+    generation: legacyIdentity(st),
     harnessDecided: decided !== null,
     // Claude/Codex keep line-local columns; Antigravity seeds its context in fresh().
     parser: newFileState(kind, decided ?? defaultHarness(kind), Math.trunc(st.birthtimeMs || st.mtimeMs)),
