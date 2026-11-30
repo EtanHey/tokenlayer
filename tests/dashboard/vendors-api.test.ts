@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { createHandler } from '../../src/dashboard/server';
 import { readVendorSnapshot } from '../../src/dashboard/vendors';
-import { vendorEnvelope } from '../../src/usage/vendor-transfer';
+import { envelope } from '../../src/usage/vendor-transfer';
 import { fakeHub } from '../fable/fixtures';
 
 test('vendors route uses the login, stays read-only and returns sanitized file errors', async () => {
@@ -10,7 +10,7 @@ test('vendors route uses the login, stays read-only and returns sanitized file e
   const h = createHandler({logins:['owner'], origin:'https://dash.test', secret:'fixture', hub:fakeHub() as never,
     path:'/nonexistent-vendor-test/state.json', ch:{queryJSON:async () => {throw Error('must not query');}},
     vendors:async () => {reads++; return readVendorSnapshot(async () => ({
-      text:JSON.stringify(vendorEnvelope({codex:{pct:25,window:'7d',observed_at:new Date(now).toISOString(),stale:false}},now)), mtimeMs:now}),now);}});
+      text:JSON.stringify(envelope({codex:{pct:25,window:'7d',observed_at:new Date(now).toISOString(),stale:false}},now)), mtimeMs:now}),now);}});
   const get = (login?:string, method='GET') => h(new Request('https://dash.test/api/vendors',
     {method, headers:login ? {'Tailscale-User-Login':login} : {}}));
   expect((await get()).status).toBe(403);

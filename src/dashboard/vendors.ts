@@ -2,7 +2,8 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { VENDOR_STALE_MS } from '../usage/vendors';
-import { vendorEnvelope, VENDOR_NAMES } from '../usage/vendor-transfer';
+import { envelope } from '../usage/vendor-transfer';
+const VENDOR_NAMES = {codex:'Codex', cursor:'Cursor', antigravity:'Gemini (Antigravity)', kiro:'Kiro'} as const;
 
 export const VENDOR_LIMITS = {reading_stale_s:VENDOR_STALE_MS/1000, file_stale_s:600, future_tolerance_s:60};
 type Loader = () => Promise<{text:string; mtimeMs:number}>;
@@ -25,7 +26,7 @@ export async function readVendorSnapshot(read:Loader = load, now = Date.now()) {
       || Array.isArray(raw.vendors) || typeof raw.observed_at !== 'string'
       || !Number.isFinite(Date.parse(raw.observed_at)) || !Number.isFinite(file.mtimeMs)) throw Error('invalid snapshot');
     const observed = Date.parse(raw.observed_at);
-    const {vendors} = vendorEnvelope(raw.vendors, now);
+    const {vendors} = envelope(raw.vendors, now);
     const transferAge = Math.max(0,(now-observed)/1000), fileAge = Math.max(0,(now-file.mtimeMs)/1000);
     const rows = Object.fromEntries(Object.entries(vendors).map(([id, r]) => {
       const age = r.observed_at ? (now-Date.parse(r.observed_at))/1000 : null;

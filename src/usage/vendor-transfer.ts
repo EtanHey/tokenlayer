@@ -1,38 +1,39 @@
 import { writeErr } from '../lib/egress';
 
-export const VENDOR_NAMES = {codex:'Codex', cursor:'Cursor', antigravity:'Gemini (Antigravity)', kiro:'Kiro'} as const;
-const object = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
-const timestamp = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(v) && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null;
-const windowName = (v: unknown) => typeof v === 'string' && /^(?:\d{1,5}[mhd]|weekly|monthly|daily|session|primary|secondary)$/.test(v) ? v : null;
-function reading(raw: unknown) {
-  const r = object(raw);
-  return {pct:typeof r.pct === 'number' && Number.isFinite(r.pct) && r.pct >= 0 && r.pct <= 100 ? r.pct : null,
-    window:windowName(r.window), resets_at:timestamp(r.resets_at), observed_at:timestamp(r.observed_at), stale:r.stale !== false};
+const ids = ['codex', 'cursor', 'antigravity', 'kiro'] as const;
+const obj = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+const iso = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(v) && !isNaN(Date.parse(v)) ? new Date(v).toISOString() : null;
+const win = (v: unknown) => typeof v === 'string' && /^(?:\d{1,5}[mhd]|weekly|monthly|daily|session|primary|secondary)$/.test(v) ? v : null;
+function row(v: unknown) {
+  const r = obj(v);
+  return {pct:typeof r.pct === 'number' && r.pct >= 0 && r.pct <= 100 ? r.pct : null,
+    window:win(r.window), resets_at:iso(r.resets_at), observed_at:iso(r.observed_at), stale:r.stale !== false};
 }
 /** No arbitrary strings, cache identifiers, usage events or extra keys cross this boundary. */
-export function vendorEnvelope(raw: unknown, now = Date.now()) {
-  const vendors = object(raw);
-  return {observed_at:new Date(now).toISOString(), vendors:Object.fromEntries(
-    Object.keys(VENDOR_NAMES).map(id => [id, reading(vendors[id])])) as Record<keyof typeof VENDOR_NAMES, ReturnType<typeof reading>>};
+export function envelope(raw: unknown, at = Date.now()) {
+  const v = obj(raw);
+  return {observed_at:new Date(at).toISOString(), vendors:Object.fromEntries(
+    ids.map(id => [id, row(v[id])])) as Record<typeof ids[number], ReturnType<typeof row>>};
 }
 
 // All shell text is constant. Snapshot bytes go only over stdin. mktemp and mv share a directory.
-export const VENDOR_RECEIVER = 'set -eu; umask 077; d="$HOME/.config/tokenlayer"; mkdir -p "$d"; t=$(mktemp "$d/.vendors-m4.XXXXXX"); trap \'rm -f "$t"\' EXIT HUP INT TERM; cat > "$t"; chmod 600 "$t"; mv -f "$t" "$d/vendors-m4.json"';
+const recv = 'set -eu;umask 077;d="$HOME/.config/tokenlayer";mkdir -p "$d";t=$(mktemp "$d/.vendors-m4.XXXXXX");trap \'rm -f "$t"\' EXIT HUP INT TERM;cat >"$t";chmod 600 "$t";mv -f "$t" "$d/vendors-m4.json"';
+export const hubSSH = (command: string) => [...'/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 m1'.split(' '), command];
 type SSH = (argv: string[], stdin: string) => Promise<void>;
 const ssh: SSH = async (argv, stdin) => {
-  const proc = Bun.spawn(argv, {stdin:new Blob([stdin]), stdout:'ignore', stderr:'ignore'});
-  const timer = setTimeout(() => proc.kill(), 25000);
-  try { if (await proc.exited !== 0) throw Error('transfer failed'); }
-  finally { clearTimeout(timer); }
+  const p = Bun.spawn(argv, {stdin:new Blob([stdin]), stdout:'ignore', stderr:'ignore'});
+  const t = setTimeout(() => p.kill(), 25000);
+  try { if (await p.exited !== 0) throw Error('transfer failed'); }
+  finally { clearTimeout(t); }
 };
 /** BatchMode transfer; injected executor keeps tests entirely offline. */
-export async function sendVendors(raw: unknown, now = Date.now(), run: SSH = ssh) {
-  await run(['/usr/bin/ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'm1', VENDOR_RECEIVER],
-    JSON.stringify(vendorEnvelope(raw, now)) + '\n');
+export async function send(v: unknown, at = Date.now(), run: SSH = ssh) {
+  await run(hubSSH(recv),
+    JSON.stringify(envelope(v, at)) + '\n');
 }
 /** A transfer failure cannot undo or fail the completed local usage publication. */
-export async function publishUsage(value: {vendors:unknown}, save: () => Promise<void>,
-  send: typeof sendVendors = sendVendors, log: (message:string) => void = writeErr, now = Date.now()) {
+export async function publish(v: {vendors:unknown}, save: () => Promise<void>,
+  emit: typeof send = send, log: (message:string) => void = writeErr, at = Date.now()) {
   await save();
-  try { await send(value.vendors, now); } catch { log('Vendor transfer unavailable'); }
+  try { await emit(v.vendors, at); } catch { log('Vendor transfer unavailable'); }
 }
