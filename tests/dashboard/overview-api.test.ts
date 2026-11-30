@@ -10,11 +10,15 @@ const dir = mkdtempSync(tmpdir() + "/dash-top-api-");
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(dir + "/state.json", JSON.stringify(state()));
 const queries: string[] = [];
-function handler(hub = fakeHub()) {
+let handlerSerial = 0;
+function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state> } = {}) {
+  const statePath = dir + `/state-${++handlerSerial}.json`;
+  writeFileSync(statePath, JSON.stringify(options.saved ?? state()));
   return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: hub as any,
-    path: dir + "/state.json", events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
+    path: statePath, events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
     ch: { queryJSON: async (sql: string) => {
       queries.push(sql);
+      if (options.failSQL && sql.includes(options.failSQL)) throw Error("private dependency detail");
       if (sql.includes("ship_heartbeat"))
         return [{ machine: "m1", last_beat: now - 20_000, result: "ok", error_class: "", now },
           { machine: "m4", last_beat: now - 47 * 60_000, result: "ok", error_class: "", now }] as any;
@@ -95,3 +99,56 @@ test("overview window validation, aggregate shape and effective catalogs", async
   expect((await get(h, "/api/overview", "")).status).toBe(403);
   expect(hub.calls).toEqual([]);
 });
+
+for (const [mode, spill] of [["partition", false], ["partition", true], ["drain", false], ["off", false]] as const) {
+  test(`routing roles and effective catalogs: ${mode}, spill=${spill}`, async () => {
+    const hub = fakeHub();
+    const saved = {...state(), mode, nonFableSpill: spill};
+    if (mode === "partition") {
+      hub.rules.a = spill ? [] : ["claude-opus-*", "claude-sonnet-*"];
+      hub.rules.b = ["claude-fable-*"];
+    }
+    const body = await (await get(handler(hub, {saved}), "/api/overview")).json();
+    expect(body.accounts.map((c: any) => c.role)).toEqual(mode === "partition"
+      ? ["fable", "other"] : ["all models (by priority)", "all models (by priority)"]);
+    for (const [i, id] of ["a", "b"].entries()) expect(body.accounts[i].models).toEqual(await hub.catalog(id));
+    expect(body.routing.mode).toBe(mode);
+    expect(body.routing.spill).toBe(spill);
+  });
+}
+for (const [source, section] of [["AS folder", "spend"], ["ARRAY JOIN", "burn"], ["AS read_at", "history"],
+  ["running_now", "agents"], ["ship_heartbeat", "agents"], ["AS agents", "agents"], ["SELECT toUnixTimestamp64Milli(now64(3)) AS now", "agents"]]) {
+  test(`overview isolates ${section} failure (${source})`, async () => {
+    const response = await get(handler(fakeHub(), {failSQL: source}), "/api/overview");
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body[section!].error).toBeString();
+    expect(JSON.stringify(body)).not.toContain("private dependency detail");
+    expect(body.accounts).toHaveLength(2);
+    if (section !== "spend") expect(body.spend.rows).toEqual([]);
+    if (section !== "agents") expect(body.agents.macs).toHaveLength(2);
+    if (section !== "burn") expect(body.burn).toHaveLength(2);
+    if (section !== "history") expect(body.history).toEqual([]);
+  });
+}
+for (const source of ["observations", "catalog"] as const) {
+  test(`overview isolates hub ${source} failure`, async () => {
+    const hub = fakeHub();
+    hub[source] = async () => { throw Error("private hub detail"); };
+    const response = await get(handler(hub), "/api/overview");
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.accounts.error).toBeString();
+    expect(body.burn.error).toBeString();
+    expect(body.agents.macs).toHaveLength(2);
+    expect(body.history).toEqual([]);
+    expect(body.spend.rows).toEqual([]);
+    expect(JSON.stringify(body)).not.toContain("private hub detail");
+    expect((await get(handler(hub), "/api/agents")).status).toBe(200);
+  });
+}
+for (const source of ["running_now", "ship_heartbeat", "SELECT toUnixTimestamp64Milli(now64(3)) AS now"]) {
+  test(`agents returns 503 for its own failed query (${source})`, async () => {
+    expect((await get(handler(fakeHub(), {failSQL: source}), "/api/agents")).status).toBe(503);
+  });
+}

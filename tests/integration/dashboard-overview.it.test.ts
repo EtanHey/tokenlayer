@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { applySchema } from "../../src/lib/schema";
 import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 import { createHandler } from "../../src/dashboard/server";
-import { agents, agentsHourlySQL, agentsNowSQL, heartbeatSQL, paceSQL, historySQL, clockSQL, spendSQL }
+import { agents, agentsHourlySQL, agentsNowSQL, heartbeatSQL, paceSQL, historySQL, clockSQL, spendSQL, spendContextBound }
   from "../../src/dashboard/overview";
 import { fakeHub, state } from "../fable/fixtures";
 import { beforeAll, test } from "../support/clickhouse-gate";
@@ -34,24 +34,55 @@ test("ASOF: X → Y → X within a minute preserves earlier attribution", async 
   await ch.client.insert("session_events", [event("m1", "moves", t, "X"), event("m1", "moves", t + 10_000, "Y")]);
   await ch.client.insert("proxy_usage", [request("moves", t + 1000, 100), request("moves", t + 11_000, 200)]);
   const before = await spendNow();
-  expect(before["/workspace/X"]).toBe(100);
-  expect(before["/workspace/Y"]).toBe(200);
+  expect(before["X"]).toBe(100);
+  expect(before["Y"]).toBe(200);
   await ch.client.insert("session_events", [event("m1", "moves", t + 20_000, "X")]);
   await ch.client.insert("proxy_usage", [request("moves", t + 21_000, 9)]);
   const after = await spendNow();
-  expect(after["/workspace/X"]).toBe(109);
-  expect(after["/workspace/Y"]).toBe(200);
+  expect(after["X"]).toBe(109);
+  expect(after["Y"]).toBe(200);
 });
 
-test("ASOF never assigns a future folder, and includes context older than the week", async () => {
+test("early requests use earliest bounded folder; absent context stays explicit", async () => {
+  const [w] = await ch.client.queryJSON<any>(`SELECT toUnixTimestamp64Milli(
+    toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem')) AS start`);
   const t = Date.now() - 1000;
-  await ch.client.insert("session_events", [event("m1", "old-context", t - 9 * 86_400_000, "old"),
-    event("m1", "future-context", t + 500, "future")]);
-  await ch.client.insert("proxy_usage", [request("old-context", t, 7), request("future-context", t, 3)]);
+  await ch.client.insert("session_events", [event("m1", "old-context", Number(w.start) - 60_000, "old"),
+    event("m1", "future-context", t + 750, "later"), event("m1", "future-context", t + 500, "earliest")]);
+  await ch.client.insert("proxy_usage", [request("old-context", t, 7), request("future-context", t, 3),
+    request("missing-context", t, 5)]);
   const result = await spendNow();
-  expect(result["/workspace/old"]).toBe(7);
-  expect(result["/workspace/future"]).toBeUndefined();
-  expect(result["(session not shipped)"]).toBe(3);
+  expect(result.old).toBe(7);
+  expect(result.earliest).toBe(3);
+  expect(result["(no folder recorded)"]).toBe(5);
+});
+
+test("out-of-order X → Y → X inserts preserve exact request-time attribution", async () => {
+  const t = Date.now() - 30_000;
+  await ch.client.insert("session_events", [event("m1", "unordered", t + 20_000, "unordered-X"),
+    event("m1", "unordered", t, "unordered-X"), event("m1", "unordered", t + 10_000, "unordered-Y")]);
+  await ch.client.insert("proxy_usage", [request("unordered", t + 1000, 13),
+    request("unordered", t + 11_000, 17), request("unordered", t + 21_000, 19)]);
+  const rows = await ch.client.queryJSON<any>(spendSQL);
+  expect(Object.fromEntries(rows.map(r => [r.project, Number(r.tokens)]))).toMatchObject({"unordered-X": 32, "unordered-Y": 17});
+});
+
+test("spend rolls root and worktree cwd into one project without exposing paths", async () => {
+  const t = Date.now() - 1000;
+  await ch.client.insert("session_events", [
+    {...event("m1", "repo-root", t, "tokenlayer"), cwd: "/workspace/repos/tokenlayer"},
+    {...event("m1", "repo-tree", t, "tokenlayer"), cwd: "/workspace/.t3/worktrees/tokenlayer/worker"},
+    event("m1", "empty-project", t, ""),
+  ]);
+  await ch.client.insert("proxy_usage", [request("repo-root", t + 100, 23), request("repo-tree", t + 100, 29),
+    request("empty-project", t + 100, 31)]);
+  const result = await spendNow();
+  expect(result.tokenlayer).toBe(52);
+  expect(result["(other)"]).toBe(31);
+  const output = JSON.stringify(result);
+  expect(output).not.toContain("/" + "Users/");
+  expect(output).not.toContain("/.t3/");
+  for (const project of Object.keys(result)) expect(project).not.toContain("/");
 });
 
 test("agents count distinct sessions per Mac across 5 min, hour, day and heartbeat age", async () => {
@@ -74,24 +105,30 @@ test("current week is bounded by Monday midnight in Asia/Jerusalem", async () =>
   const start = Number(w.start);
   await ch.client.insert("session_events", [event("m1", "week-boundary", start - 60_000, "boundary")]);
   await ch.client.insert("proxy_usage", [request("week-boundary", start - 1, 9999), request("week-boundary", start, 11)]);
-  expect((await spendNow())["/workspace/boundary"]).toBe(11);
+  expect((await spendNow())["boundary"]).toBe(11);
 });
 
-test("query costs and real endpoint latency on 100k requests / 1m session events", async () => {
+test("bounded query costs and endpoint latency on 100k requests / 3m events / 300k beats", async () => {
   await ch.client.exec(`INSERT INTO tokenlayer.session_events
     (machine, harness, path, generation, byte_offset, content_hash, ts, session_id, project, cwd, raw)
-    SELECT if(number % 2 = 0, 'm1', 'm4'), 'claude', concat('/scale/', toString(number % 1000)), 'g',
-      number, toString(number), now64(3) - toIntervalSecond(number % 604800),
-      concat('scale-', toString(number % 1000)), 'scale', '/workspace/scale', '{}'
-    FROM numbers(1000000)`);
+    SELECT if(number % 2 = 0, 'm1', 'm4'), 'claude', concat('/scale/', toString(number % 6000)), 'g',
+      number, toString(number), now64(3) - toIntervalSecond(number % 2592000),
+      concat('scale-', toString(number % 6000)), 'scale', '/workspace/scale', '{}'
+    FROM numbers(3000000)`);
   await ch.client.exec(`INSERT INTO tokenlayer.proxy_usage
     (ts, execution_id, credential, provider, model, session_id, total_tokens, ratelimit)
-    SELECT now64(3) - toIntervalSecond(number % 604800), toString(number), 'scale', 'claude', 'claude-opus-5-5',
-      concat('scale-', toString(number % 1000)), 100,
+    SELECT now64(3) - toIntervalSecond(number % 3600), toString(number), 'scale', 'claude', 'claude-opus-5-5',
+      concat('scale-', toString(number % 200)), 100,
       map('anthropic-ratelimit-unified-7d-utilization', '0.5',
       'anthropic-ratelimit-unified-7d-reset', toString(toUnixTimestamp(now()) + 86400))
     FROM numbers(100000)`);
-  const queries = { pace: paceSQL(), history: historySQL, agents_now: agentsNowSQL,
+  await ch.client.exec(`INSERT INTO tokenlayer.ship_heartbeat (machine, ts, ingested_at, result)
+    SELECT if(number % 2 = 0, 'm1', 'm4'), now64(3) - toIntervalSecond(number * 9),
+      now64(3) - toIntervalSecond(number * 9), 'ok' FROM numbers(300000)`);
+  // Same synthetic dataset and attribution logic, with only the bounds removed for the before measurement.
+  const heartbeatBound = `ingested_at >= now64(3) - INTERVAL 1 DAY AND `;
+  const queries = { spend_unbounded: spendSQL.replace(spendContextBound + " AND ", ""),
+    heartbeat_unbounded: heartbeatSQL.replace(heartbeatBound, ""), pace: paceSQL(), history: historySQL, agents_now: agentsNowSQL,
     agents_hourly: agentsHourlySQL, heartbeat: heartbeatSQL, clock: clockSQL, spend: spendSQL };
   for (const [name, sql] of Object.entries(queries)) {
     await ch.client.exec(sql + (sql.includes("SETTINGS") ? "," : " SETTINGS") + ` log_comment='dashboard-data-${name}'`);
@@ -101,7 +138,10 @@ test("query costs and real endpoint latency on 100k requests / 1m session events
     FROM system.query_log WHERE type = 'QueryFinish' AND startsWith(log_comment, 'dashboard-data-')
     ORDER BY log_comment`);
   console.log("DASHBOARD_QUERY_COST " + JSON.stringify(metrics));
-  expect(metrics).toHaveLength(7);
+  expect(metrics).toHaveLength(9);
+  const reads = Object.fromEntries(metrics.map(r => [r.log_comment.replace("dashboard-data-", ""), Number(r.read_rows)]));
+  expect(reads.spend).toBeLessThan(reads.spend_unbounded * 0.5);
+  expect(reads.heartbeat).toBeLessThan(reads.heartbeat_unbounded * 0.5);
   writeFileSync(dir + "/state", JSON.stringify(state()));
   const h = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "test",
     path: dir + "/state", hub: fakeHub() as any, ch: ch.client });

@@ -426,27 +426,35 @@ export function createHandler(o: {
   }
   async function overview(windowHours: number) {
     // Unlike the legacy /api/accounts path, this read never persists outside-use samples.
-    const [obs, rows, recorded, agentData, spent] = await Promise.all([
-      o.hub.observations(), o.ch.queryJSON<any>(paceSQL(windowHours)),
-      o.ch.queryJSON<any>(historySQL), macs(true), o.ch.queryJSON<any>(spendSQL),
-    ]);
-    const now = Date.parse(agentData.as_of);
+    // A source failure is explicit in its section, never a fabricated successful empty aggregate.
+    // Do not return dependency exception text: it can contain private paths, addresses or query details.
     const state = load();
-    const label = labeller(obs.map(c => c.email));
-    const current = await Promise.all(obs.map(async c => {
+    const accountData = async () => {
+      const obs = await o.hub.observations();
+      const label = labeller(obs.map(c => c.email));
+      return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: await o.hub.catalog(c.id) })));
+    };
+    const [accountReads, rows, recorded, agentData, spent] = await Promise.all([
+      accountData().catch(() => null), o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null),
+      o.ch.queryJSON<any>(historySQL).catch(() => null), macs(true).catch(() => null),
+      o.ch.queryJSON<any>(spendSQL).catch(() => null),
+    ]);
+    const now = agentData ? Date.parse(agentData.as_of) : Date.now();
+    const current = accountReads?.map(({c, label, models}) => {
       const weekly = meter(quota(c.quota, "7d"), now);
       const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now);
-      return { label: label(c.email), credential: labelHash(c.auth_index), status: c.status,
-        role: (c.email ?? c.id) === state.fableAccount ? "fable" : "other",
-        models: await o.hub.catalog(c.id), priority: c.priority ?? null, weekly, fable,
+      return { label, credential: labelHash(c.auth_index), status: c.status,
+        role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
+          : "all models (by priority)",
+        models, priority: c.priority ?? null, weekly, fable,
         read_at: weekly.observed_at, stale: weekly.state !== "fresh" };
-    }));
-    const labels = new Map(current.map(c => [c.credential, c.label]));
-    return { as_of: agentData.as_of, window: windowHours === 3 ? PACE_WINDOW
+    }) ?? null;
+    const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
+    return { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW
         : `straight line through the last ${windowHours * 60} min of hub readings`, limits: LIMITS,
       routing: { mode: state.mode, spill: state.nonFableSpill, applied: state.applied },
-      accounts: current,
-      burn: current.map(c => ({ label: c.label, credential: c.credential,
+      accounts: current ?? { error: "Account source unavailable" },
+      burn: current === null || rows === null ? { error: "Burn source unavailable" } : current.map(c => ({ label: c.label, credential: c.credential,
         ...Object.fromEntries((["weekly", "fable"] as const).map(window => {
           const m = c[window];
           const p = pace(samplesFrom(rows, c.credential, window), m, now, windowHours);
@@ -455,8 +463,10 @@ export function createHandler(o: {
             run_out: view.kind === "lasts" ? "not before reset" : p.empty_at,
             next_reset: resetGain(m, p, now) }];
         })) })),
-      history: quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unmapped credential" })),
-      agents: agentData, spend: spend(spent, now) };
+      history: recorded === null ? { error: "History source unavailable" }
+        : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unmapped credential" })),
+      agents: agentData ?? { error: "Agent source unavailable" },
+      spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) };
   }
   async function burn() {
     const rawRows = await o.ch.queryJSON<{

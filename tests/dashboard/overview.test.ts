@@ -148,3 +148,12 @@ test("history retains readings on both sides of a reset in the same hour", () =>
     {credential: "a", hour: now, read_at: now, reset: (now + 168 * HOUR) / 1000, u: 0.1}]);
   expect(rows.map(r => [r.pct, r.reset_point])).toEqual([[100, false], [10, true]]);
 });
+
+// C-231: aged readings must use one projection clock in both reset fields.
+test("reset gain and at-reset percentage agree for a one-hour-old reading", () => {
+  const m = meter(q(0.5, 60, 2), now);
+  const p = pace([{at: now - 2 * HOUR, pct: 40, reset: now + 2 * HOUR}], m, now);
+  expect(p.per_hour).toBe(10);
+  expect(resetGain(m, p, now).pct).toBe(80);
+  expect(outlook(m, p, now).at_reset_pct).toBe(80);
+});

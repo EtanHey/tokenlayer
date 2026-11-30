@@ -10,20 +10,26 @@ Its response contains:
 - `accounts[]`: short label, hashed credential, status, routing role, effective model catalog,
   `read_at`, `stale`, and `weekly`/`fable` meters (`pct`, `reset_at`, `observed_at`, `state`, `words`).
 - `routing`: saved mode, spill setting and applied state. Effective catalogs in each account are the
-  models actually available; a saved role alone does not establish successful routing.
+  models actually available; a saved role alone does not establish successful routing. Roles are
+  `fable`/`other` only in partition mode; drain/off report `all models (by priority)`.
 - `burn[]`: each account's weekly/Fable `per_hour` in percentage points, `empty_at`, `outlook`,
   `run_out` (timestamp, `"not before reset"`, or null), and `next_reset` (`at`, `pct`, `projected`).
   Reset gain is percentage points restored when the meter resets to zero. With no measured pace,
   gain uses the recorded utilization and `projected: false`; unknown utilization gives null.
+  Both reset gain and `outlook.at_reset_pct` use the reading time as their linear projection anchor.
 - `history[]`: hour-end weekly readings over eight days, grouped by quota reset so changes within
   an hour survive. Rows carry credential, label, hour, read time, percentage, reset time and
   `reset_point`. Gaps remain gaps; no readings are invented.
 - `agents`: per-Mac current, hourly and daily distinct session counts, 168 hourly buckets,
   heartbeat age and freshness. A session is running if it emitted an event in the last five minutes.
 - `spend`: current ISO week, Monday midnight in Asia/Jerusalem through now (DST aware),
-  token totals and project rows. A project is the full request-time cwd, falling back to the
-  event's project field. ASOF uses session ID and exact event time across retained context.
-  Missing context remains `(session not shipped)`; no session ID remains `(no session id)`.
+  token totals and project rows. A project is the shipper's normalized `project`, so repo roots and
+  worktrees roll up together; raw cwd paths never become project labels. An empty project on a
+  folder event is `(other)`. ASOF uses session ID and exact event time, with its right side ordered
+  by session and event time. Context is bounded to IST week start minus two days through now.
+  A request before the first folder event falls back to that session's earliest folder in this
+  bounded context. No folder in that window is `(no folder recorded)`; this does not establish
+  that the session never shipped before the lookback. No session ID remains `(no session id)`.
   Later folder changes never move earlier requests. Simultaneous context events use ingestion
   time, byte offset and content hash as a deterministic tie break.
 
@@ -32,7 +38,12 @@ fifteen minutes without a request. Each threshold is returned in `limits`. A pas
 new quota metadata gives null utilization and an explicit `reset-since` state. Burn restarts on
 reset changes or utilization decreases, requires a 15-minute span, and uses the first-to-last
 linear method from `src/usage/projection.ts`. These are estimates of hub-visible traffic.
-A missing or failed dependency returns 503, never a successful empty aggregate.
+A failed dependency replaces its affected overview section with `{error: "... source unavailable"}`;
+other sections still return normally with HTTP 200. Account failures also make burn unavailable.
+Raw dependency errors are suppressed to keep private paths and query details out of responses.
+`/api/agents` returns 503 if any of its own queries fail; hub or overview-only failures do not affect it.
+Heartbeat reads look back one day; older/missing heartbeats have null age and stale status.
+Both query lookbacks are stated in `limits`.
 
 `GET /api/agents` returns `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s}]}` for m1
 and m4. Missing heartbeats have null age. This poll omits the seven-day hourly query and hub reads.
@@ -44,21 +55,30 @@ and m4. Missing heartbeats have null age. This poll omits the seven-day hourly q
 response contracts, request-time attribution and a real throwaway ClickHouse when available.
 CI supplies ClickHouse and runs the integration suite. The integration test prints QueryFinish
 `read_rows` and latency for every query plus complete endpoint latency, and enforces under one second
-against 100k requests and one million session events. This synthetic scale is not installed/live proof.
+against 100k requests, three million session events across about 30 days and 300k heartbeats.
+Only 200 of 6000 synthetic sessions have requests. The cost guard compares bounded and unbounded
+versions on this same dataset and requires at least a 50% read reduction for spend and heartbeat.
+This synthetic scale is not installed/live proof.
 
-Local arm64 throwaway ClickHouse verification (26.12 development build): all five integration tests
-passed; complete endpoint 157.7 ms. QueryFinish receipts on the synthetic dataset:
+Round 2 local arm64 throwaway ClickHouse verification (26.12 development build): seven integration
+tests passed; complete endpoint 59.6 ms. Same-dataset QueryFinish receipts:
 
 | Query | read_rows | duration_ms |
 | --- | ---: | ---: |
-| agents hourly | 1000009 | 21 |
-| agents now/hour/day | 220711 | 16 |
-| clock | 1 | 1 |
-| heartbeat | 1 | 8 |
-| quota history | 100007 | 21 |
-| quota pace (3h) | 18085 | 19 |
-| request-time spend | 1068952 | 162 |
+| agents hourly | 1037593 | 19 |
+| agents now/hour/day | 222369 | 7 |
+| clock | 1 | 0 |
+| heartbeat, bounded | 27203 | 3 |
+| heartbeat, unbounded | 288001 | 6 |
+| quota history | 100014 | 17 |
+| quota pace (3h) | 100014 | 21 |
+| request-time spend, bounded | 1435980 | 44 |
+| request-time spend, unbounded | 6300076 | 107 |
 
-The same X → Y → X test was run with last-folder `argMax` attribution: RED (X expected 100,
-received undefined). Restoring ASOF: GREEN (X=109, Y=200 after the return to X). CI reruns with
-its pinned ClickHouse version. M1 hardware latency and installed-dashboard acceptance remain unverified.
+Spend's earliest-folder fallback reads bounded moves again; this is included in its read_rows.
+The X → Y → X test originally failed with last-folder attribution. Round 2 additionally fails
+on the old raw-cwd implementation, then passes with normalized projects (X=109, Y=200 after the
+return). Out-of-order inserts are tested separately. The aged-reading unit case is RED at 70%
+in the old outlook and GREEN at 80% in both reset fields. Drain/off roles and isolated dependency
+failures also fail first on the old implementation. CI reruns with its pinned ClickHouse version.
+M1 hardware latency and installed-dashboard acceptance remain NOT_RUN.

@@ -18,6 +18,10 @@ export const LIMITS = {
   runningMin: 5,
   /** The newest hub request older than this marks the spend table out of date. */
   spendStaleMin: 15,
+  /** Spend context begins this many days before the IST week; older context is unavailable. */
+  spendContextLookbackDays: 2,
+  /** Heartbeats outside this lookback are treated as missing, with unknown age. */
+  heartbeatLookbackDays: 1,
 } as const;
 export const PACE_WINDOW = `straight line through the last ${LIMITS.paceWindowMin} min of hub readings`;
 export const MACS = [{ mac: "m1", name: "M1" }, { mac: "m4", name: "M4" }] as const;
@@ -148,8 +152,7 @@ export function outlook(m: Meter, p: Pace, now: number): Outlook {
       (Number.isFinite(reset) ? `, ${duration(reset - empty)} before its reset (${clock(reset)})` : "") };
   if (!Number.isFinite(reset) || (p.per_hour > 0 && !Number.isFinite(empty)))
     return { kind: "unknown", words: "Reset or matching latest reading unavailable", at_reset_pct: null };
-  const left = Number.isFinite(reset) ? Math.max(0, reset - now) / HOUR : 0;
-  const atReset = Math.min(100, Math.round(m.pct! + p.per_hour * left));
+  const atReset = resetGain(m, p, now).pct;
   return { kind: "lasts", at_reset_pct: atReset,
     words: `Lasts until its reset (${clock(reset)}) at this pace, about ${atReset}% used by then` };
 }
@@ -221,7 +224,7 @@ export const heartbeatSQL = `SELECT machine, toUnixTimestamp64Milli(max(ingested
  argMax(result, ingested_at) AS result, argMax(error_class, ingested_at) AS error_class,
  toUnixTimestamp64Milli(now64(3)) AS now
  FROM tokenlayer.ship_heartbeat
- WHERE ingested_at <= now64(3)
+ WHERE ingested_at >= now64(3) - INTERVAL ${LIMITS.heartbeatLookbackDays} DAY AND ingested_at <= now64(3)
  GROUP BY machine
  SETTINGS max_execution_time=5`;
 export const clockSQL = `SELECT toUnixTimestamp64Milli(now64(3)) AS now`;
@@ -271,29 +274,33 @@ export function agents(o: {
 }
 
 /**
- * Tokens per project folder in the current IST week. Each request belongs to the folder its session was in at the
+ * Tokens per shipper-normalized project in the current IST week. Each request belongs to the folder its session was in at the
  * time of that request.
  */
 // ISO week begins Monday at midnight in Asia/Jerusalem, including DST transitions.
+export const spendContextBound = `ts >= toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem') - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`;
 export const spendSQL = `WITH req AS (
  SELECT session_id, ts, total_tokens, model FROM tokenlayer.proxy_usage FINAL
  WHERE ts >= toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem') AND ts <= now64(3)
  ), moves AS (
  -- Do not bucket by minute: X → Y → X can happen within the same minute.
- -- All retained context is eligible, including the last event before this week.
+ -- Bounded context includes the two days before this week. Shipper project rolls worktrees into their repo.
  SELECT session_id, ts AS at,
- argMax(if(cwd != '', cwd, project), tuple(ingested_at, byte_offset, content_hash)) AS folder
+ argMax(if(project != '', project, '(other)'), tuple(ingested_at, byte_offset, content_hash)) AS folder
  FROM tokenlayer.session_events
- WHERE ts <= now64(3) AND session_id != '' AND (cwd != '' OR project != '')
+ WHERE ${spendContextBound} AND ts <= now64(3) AND session_id != '' AND (cwd != '' OR project != '')
  AND session_id IN (SELECT session_id FROM req WHERE session_id != '')
- GROUP BY session_id, ts
+ GROUP BY session_id, ts ORDER BY session_id, at
+ ), earliest AS (
+ SELECT session_id, argMin(folder, at) AS folder FROM moves GROUP BY session_id
  ) SELECT multiIf(r.session_id = '', '(no session id)', m.folder != '', m.folder,
- '(session not shipped)') AS project,
+ e.folder != '', e.folder, '(no folder recorded)') AS project,
  count() AS requests, sum(r.total_tokens) AS tokens,
  sumIf(r.total_tokens, startsWith(r.model, 'claude-fable-')) AS fable_tokens,
  toUnixTimestamp64Milli(max(r.ts)) AS newest
  FROM req r
- ASOF LEFT JOIN moves m ON r.session_id = m.session_id AND r.ts >= m.at
+ ASOF LEFT JOIN (SELECT * FROM moves ORDER BY session_id, at) m ON r.session_id = m.session_id AND r.ts >= m.at
+ LEFT JOIN earliest e ON r.session_id = e.session_id
  GROUP BY project ORDER BY tokens DESC
  SETTINGS max_execution_time=5`;
 
