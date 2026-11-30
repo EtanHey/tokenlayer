@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { VENDOR_STALE_MS } from '../usage/vendors';
 import { envelope } from '../usage/vendor-transfer';
-const VENDOR_NAMES = {codex:'Codex', cursor:'Cursor', antigravity:'Antigravity', kiro:'Kiro'} as const;
+const VENDOR_NAMES = {codex:'Codex', cursor:'Cursor', antigravity:'Gemini (Antigravity)', kiro:'Kiro'} as const;
 
 export const VENDOR_LIMITS = {reading_stale_s:VENDOR_STALE_MS/1000, file_stale_s:600, future_tolerance_s:60};
 type Loader = () => Promise<{text:string; mtimeMs:number}>;

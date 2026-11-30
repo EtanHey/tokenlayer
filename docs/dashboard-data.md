@@ -61,6 +61,33 @@ Both query lookbacks are stated in `limits`.
 `GET /api/agents` returns `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s}]}` for m1
 and m4. Missing heartbeats have null age. This poll omits the seven-day hourly query and hub reads.
 
+## Routing page (`/routing`, `src/dashboard/routing.js`)
+
+The page reads `GET /api/state`, `/api/accounts`, `/api/recommendation`, `/api/metrics?window=48h` and
+`/api/sessions?window=3h|24h`, and writes only through the existing `POST /api/switch`, `/api/non-fable-spill`,
+`/api/reset-pressed` and `/api/resets` with the same CSRF header and request bodies as before (the login gate, CSRF,
+lock and every write endpoint are unchanged). Additive response fields:
+
+- `/api/accounts[].label`: the short account name (domain, or the local part for webmail) also used on Usage limits.
+- `/api/state.events[].actor`: who acted, in words: "you, from this page" for a dashboard login, "the controller" for
+  an event with no `who` (the fable controller's schedule or the `fable` command), "a proof run" for `proof`, else
+  the value as written.
+- `/api/sessions.rows[]`: `accountLabels` beside `accounts`, and `name` (`title`, `where`, `t3`, `threadId`, `copy`).
+  A session's title is its T3 thread title when this Mac's T3 state knows it: `~/.t3/userdata/statev2.sqlite`,
+  opened read-only (normal, then `?immutable=1` when the WAL sidecars are unavailable, as `openWorkspaceDb`),
+  `orchestration_v2_projection_provider_threads` (driver `claudeAgent`, `payload_json → $.nativeThreadRef.nativeId`
+  is the Claude session id) joined to `orchestration_v2_projection_threads.title`; deleted threads are skipped and
+  only ids and titles are read. The read is cached for 60 s; a missing or unreadable file means no titles, never an
+  error. The dashboard runs on the M1, so only M1 threads get titles; M4 T3 threads carry "M4 · <project>" until
+  the M4's usage writer adds a title map (phase B). `copy` is the T3 thread id for a titled T3 row, else the session id.
+
+The chart folds `/api/metrics` rows into Fable (`claude-fable*`) and other models per Claude account and hour.
+Its "split off" band comes from the event log: a confirmed `off` readback starts it, a confirmed `restrict` readback
+ends it; with no change in the log the current applied state holds for the whole window, and nothing is claimed before
+the first change the log shows. The event log groups events by `op` (one line per operation; `resets-set` has no op and
+stands alone): every intent with a matching readback is "Confirmed", none yet within two minutes is "Waiting for the
+hub", older is "Not confirmed".
+
 ## Verification
 
 `bun test tests/dashboard/overview.test.ts tests/dashboard/overview-api.test.ts

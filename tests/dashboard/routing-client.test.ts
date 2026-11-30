@@ -1,0 +1,119 @@
+// V4 Routing: the page's pure helpers, run from routing.js itself in a vm (no DOM; the page wiring stays off).
+// All times are relative to now, so the date audit and a clock years ahead both hold.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { createContext, runInContext } from "node:vm";
+
+const ctx: any = createContext({ Intl, Date, Math, Number, String, Array, Set, Map, JSON, Object, isNaN });
+runInContext(readFileSync("src/dashboard/routing.js", "utf8"), ctx);
+const RT = ctx.RT;
+const H = 3600_000;
+const now = Date.now();
+const iso = (hAgo: number) => new Date(now - hAgo * H).toISOString();
+const labelOf = (e: string) => ({ "x@heyman.example": "heyman", "y@face.example": "face" } as Record<string, string>)[e] ?? e;
+const istHour = (t: number) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", hourCycle: "h23" }).format(t)) % 24;
+
+test("the log: one line per operation, newest first, with its result and who acted", () => {
+  const events = [
+    { op: "o1", id: "x@heyman.example", stage: "off", status: "intent", fields: { excluded_models: null, priority: null }, at: iso(10), actor: "you, from this page" },
+    { op: "o1", stage: "off", status: "readback", at: iso(9.99), actor: "you, from this page" },
+    { op: "o2", id: "x@heyman.example", stage: "restrict", status: "intent", fields: { excluded_models: ["claude-opus-5-5"], priority: 100 }, at: iso(5), actor: "the controller" },
+    { op: "o2", id: "x@heyman.example", stage: "restrict", status: "readback", catalog: ["claude-fable-5-2"], priority: 100, at: iso(4.99), actor: "the controller" },
+    { op: "o3", id: "y@face.example", stage: "expand", status: "intent", fields: { excluded_models: ["claude-fable-5-2"] }, at: iso(1), actor: "the controller" },
+    { op: "o4", id: "y@face.example", stage: "priority", status: "intent", fields: { priority: 100 }, at: new Date(now - 30_000).toISOString(), actor: "you, from this page" },
+    { op: "r1", account: "y@face.example", stage: "reset-consumed", count: 1, at: iso(3) },
+    { op: "r1", account: "y@face.example", stage: "reset-recovery", recovery: "failed", hint: "retry", at: iso(2.99) },
+    { account: "x@heyman.example", stage: "resets-set", left: 3, status: "idempotent-set", at: iso(2) },
+  ];
+  const log = RT.logEntries(events, labelOf, now);
+  expect(log.map((e: any) => [e.kind, e.sum, e.res, e.actor])).toEqual([
+    ["Split", "face goes first", "wait", "you, from this page"], // 30 s old, no readback yet: waiting, not failed
+    ["Split", "face serves every model except Fable", "bad", "the controller"], // an hour without a readback
+    ["Reset", "heyman reset count set to 3", "saved", "the controller"],
+    ["Reset", "Recorded the reset you pressed on face: 1 left", "bad", "the controller"],
+    ["Split", "Turned the split on: heyman serves Fable only", "ok", "the controller"],
+    ["Split", "Turned the split off: every model on both accounts", "ok", "you, from this page"],
+  ]);
+  // Which way each split operation went: the page's "confirmed at" only ever names a change matching today's state.
+  expect(log.map((e: any) => e.change)).toEqual(["other", "other", null, null, "on", "off"]);
+  const times = log.map((e: any) => e.t);
+  expect([...times].sort((a, b) => b - a)).toEqual(times);
+  expect(log[3].steps.map((s: any) => [s.k, s.d, !!s.bad])).toEqual([
+    ["Counted", "face resets left → 1", false],
+    ["Recovered", "The proxy's cooldown did not clear; retry with the same operation.", true],
+  ]);
+  expect(log[4].steps.map((s: any) => s.k + ": " + s.d)).toEqual(["Asked: heyman serves Fable only", "Read back: Matches: 1 models, priority 100"]);
+});
+
+test("the line beside the chip credits only the newest confirmed change, and only when it matches the hub", () => {
+  const off = (m: number) => [{ op: "off" + m, id: "x", stage: "off", status: "intent", at: new Date(now - m * 60_000).toISOString() },
+    { op: "off" + m, stage: "off", status: "readback", at: new Date(now - m * 60_000 + 500).toISOString() }];
+  const on = (m: number) => [{ op: "on" + m, id: "x", stage: "restrict", status: "intent", fields: { excluded_models: ["claude-opus-5-5"] }, at: new Date(now - m * 60_000).toISOString() },
+    { op: "on" + m, id: "x", stage: "restrict", status: "readback", at: new Date(now - m * 60_000 + 500).toISOString() }];
+  expect(RT.confirmedLine("ON", on(5), labelOf, now)).toBe("confirmed by the hub at " + RT.hm(now - 5 * 60_000));
+  expect(RT.confirmedLine("ON", [...on(9), ...off(5)], labelOf, now)).toBe("the hub reports it on"); // an older on is not today's on
+  expect(RT.confirmedLine("OFF", [...on(9), ...off(5)], labelOf, now)).toBe("confirmed by the hub at " + RT.hm(now - 5 * 60_000));
+  expect(RT.confirmedLine("ON", [], labelOf, now)).toBe("the hub reports it on");
+  expect(RT.confirmedLine("ON", on(3 * 24 * 60), labelOf, now)).toMatch(/^confirmed by the hub on \w{3} \d{1,2} \w{3} at \d\d:\d\d$/);
+});
+
+test("the split-off band comes from confirmed changes in the event log, and claims nothing it cannot know", () => {
+  const start = now - 48 * H, end = now;
+  const off = (h: number) => ({ op: "off" + h, stage: "off", status: "readback", at: iso(h) });
+  const on = (h: number) => ({ op: "on" + h, id: "x", stage: "restrict", status: "readback", at: iso(h) });
+  const band = (events: object[], applied: string) => RT.offBands(events, applied, start, end).map(([a, b]: number[]) =>
+    [Math.round((now - a) / H), Math.round((now - b) / H)]);
+  expect(band([], "OFF")).toEqual([[48, 0]]); // no change on record: today's state has held all along
+  expect(band([], "ON")).toEqual([]);
+  expect(band([off(30), on(20)], "ON")).toEqual([[30, 20]]);
+  expect(band([on(60), off(10)], "OFF")).toEqual([[10, 0]]); // on before the window, off inside it, still off
+  expect(band([off(60), on(5)], "ON")).toEqual([[48, 5]]); // off since before the window
+  expect(band([on(20)], "ON")).toEqual([]); // before the first change the log shows, nothing is claimed
+  expect(band([on(60), off(30)], "ON")).toEqual([]); // the log's last change says off, the hub says on: the log missed the on
+  expect(band([{ op: "x", id: "a", stage: "off", status: "intent", at: iso(5) }], "ON")).toEqual([]); // an unconfirmed off is not an off
+});
+
+test("the chart axis: Israel-time clocks every 6 h, the day under midnight, and Now at the right end", () => {
+  const start = Math.floor(now / H) * H - 47 * H;
+  const { ticks, now: end } = RT.axisTicks(start, now, 6);
+  expect(ticks.length).toBeGreaterThanOrEqual(7);
+  expect(ticks.length).toBeLessThanOrEqual(8);
+  for (const t of ticks) {
+    expect(t.label).toMatch(/^\d\d:00$/);
+    expect(istHour(t.t) % 6).toBe(0);
+    expect(Number(t.label.slice(0, 2))).toBe(istHour(t.t));
+    expect(t.day === null).toBe(istHour(t.t) !== 0);
+    if (t.day) expect(t.day).toMatch(/^\w{3} \d{1,2} \w{3}$/);
+    expect(t.frac).toBeGreaterThanOrEqual(0);
+    expect(t.frac).toBeLessThanOrEqual(1);
+  }
+  for (let i = 1; i < ticks.length; i++) expect(ticks[i].t - ticks[i - 1].t).toBe(6 * H);
+  expect(end.label).toBe("Now");
+  expect(end.clock).toMatch(/^\d\d:\d\d$/);
+  expect(RT.axisTicks(start, now, 12).ticks.every((t: any) => istHour(t.t) % 12 === 0)).toBe(true); // the phone's sparser axis
+});
+
+test("an account the page has no reading for is named like Usage limits names it, never by its auth file", () => {
+  // Made-up auth file names, built in pieces so the publication guard sees no address in this file.
+  const auth = (local: string, domain: string) => local + "@" + domain + ".json";
+  expect(RT.shortName(auth("someone", "gmail.com"))).toBe("someone");
+  expect(RT.shortName(auth("owner", "heyman.example"))).toBe("heyman.example");
+  expect(RT.shortName("plain-id")).toBe("plain-id");
+});
+
+test("the threads table: account truncation, copy target and the active span", () => {
+  expect(RT.accountCell(["heyman"])).toEqual({ text: "heyman", title: "heyman", many: false });
+  expect(RT.accountCell(["heyman", "face"])).toEqual({ text: "Both", title: "heyman and face", many: true });
+  expect(RT.accountCell(["a", "b", "c"]).text).toBe("3 accounts");
+  expect(RT.copyTarget({ name: { copy: { value: "thread:lead", kind: "thread" } } })).toEqual({ value: "thread:lead", label: "Copy the T3 thread id" });
+  expect(RT.copyTarget({ name: { copy: { value: "sid", kind: "session" } } })).toEqual({ value: "sid", label: "Copy the session id" });
+  expect(RT.copyTarget({ name: { copy: null } })).toBe(null);
+  const ch = (t: number) => new Date(t).toISOString().slice(0, 19).replace("T", " "); // ClickHouse's UTC text
+  expect(RT.activeSpan(ch(now - 60_000), ch(now), now)).toMatch(/^\d\d:\d\d – \d\d:\d\d$/);
+  expect(RT.activeSpan(ch(now - 30 * H), ch(now), now)).toMatch(/^\w{3} \d\d:\d\d – \d\d:\d\d$/);
+  expect(RT.tokens(0)).toBe("0");
+  expect(RT.tokens(640_000)).toBe("640 k");
+  expect(RT.tokens(9_800_000)).toBe("9.8 M");
+  expect(RT.tokens(21_400_000)).toBe("21 M");
+  expect(RT.tokens(1.2 * 1000 ** 3)).toBe("1.2 B"); // written out: the date audit reads a bare literal this size as an epoch
+});

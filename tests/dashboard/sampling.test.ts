@@ -69,16 +69,14 @@ test('sampling persists, dedupes concurrent GETs, caps history and ignores proxi
   } finally { fake.stop(true); rmSync(dir, { recursive: true }); }
 });
 
-test('page includes both complete plain-language explanations and unknown-count policy', () => {
+test('the Routing page drops the stale changelog and All tools, and keeps one plain coverage line', () => {
   const text = page('fixture', 'routing').replace(/\s+/g, ' ');
-  expect(text).toContain("Before today, when one account used up its Fable allowance, the proxy wrongly paused " +
-    "that whole account, and with your other account already used up, every Claude request on both Macs would " +
-    "have failed. Now only Fable pauses on that account; Opus, Sonnet and Haiku keep working.");
-  expect(text).toContain("The old proxy key had been printed into an agent's log, so anyone who could read " +
-    "that log could have used your Claude accounts through the proxy; it has now been switched off. " +
-    "It had to wait only until every running app had moved to the new key, and the logs showed they all " +
-    "moved within seconds, so there was no need to wait for Thursday.");
-  expect(text).toContain('count unknown: waiting; confirm your reset count to allow spill');
+  // "What changed" was a dated paragraph, not live state; All tools now lives in the lab cards on Usage limits.
+  expect(text).not.toContain('What changed');
+  expect(text).not.toContain('Before today, when one account used up its Fable allowance');
+  expect(text).not.toContain('id="all-tools"');
+  expect(text).toContain('Not seen by the hub, so not counted here: M4 direct mode, Claude apps and claude.ai, and paid API-key traffic.');
+  expect(text).toContain('<script src="/routing.js" defer></script>');
 });
 
 test('a corrupt outside-use.json never stops the dashboard from starting', () => {

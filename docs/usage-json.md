@@ -149,7 +149,8 @@ successor rather than treating these feature measurements as its proof.
   `src/usage/snapshot.ts`; that validator accepts the added fields and stale status,
   allowlists the raw status, and recomputes freshness rather than freezing ages.
 - `src/dashboard/tools.ts` reads only `generated_at` and `vendors`, called by
-  `src/dashboard/server.ts` and rendered by `src/dashboard/app.js` / `page.ts`.
+  `src/dashboard/server.ts` as `GET /api/tools` (the Routing page no longer shows it; the lab cards on Usage limits
+  read `/api/vendors` and fall back to `/api/tools`).
   Claude dashboard readings come directly from the hub, with their own five-minute
   check; these surfaces do not consume `accounts` from usage.json.
 - `ratchet/usage-age.ts`, dispatched by `ratchet/live.ts` for `usage_json_age_s`

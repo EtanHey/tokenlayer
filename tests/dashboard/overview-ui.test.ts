@@ -86,7 +86,7 @@ test("other labs from /api/tools: stale is said in words, a fresh reading is not
     { tool: "cursor", pct: 57, window: "7d", resets_at: iso(now + D), observed_at: iso(now - 3 * H), mark: "STALE", why: "reading 3 h old" },
   ] }, now);
   expect(v.vendors.codex).toMatchObject({ name: "Codex", pct: 62, stale: false, stale_reason: null });
-  expect(v.vendors.antigravity).toMatchObject({ name: "Antigravity", stale: true, stale_reason: "No usage reading available" });
+  expect(v.vendors.antigravity).toMatchObject({ name: "Gemini (Antigravity)", stale: true, stale_reason: "No usage reading available" });
   expect(v.vendors.cursor.stale_reason).toBe("Reading 3 h old");
   expect(v.vendors.kiro).toMatchObject({ stale: true, stale_reason: "Not in the M4's usage file" });
   expect(Object.keys(v.vendors)).toEqual(["codex", "cursor", "antigravity", "kiro"]); // /api/vendors' documented keys
