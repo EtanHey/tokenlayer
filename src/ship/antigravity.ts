@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseTimestampMs, toClickHouseTime } from "../lib/time";
 import { parseLine, projectFromCwd, type FileState, type SourceKind } from "./parse";
 
@@ -10,6 +10,18 @@ export function antigravitySession(dir: string, path: string, kind: SourceKind):
   const pattern = kind === "antigravity-cli" ? /^([^/]+)\/\.system_generated\/logs\/transcript\.jsonl$/
     : /^[^/]+\/antigravity-acp\/brain\/([^/]+)\/\.system_generated\/logs\/transcript\.jsonl$/;
   return pattern.exec(relative(dir, path))?.[1] ?? "";
+}
+
+/** Validate lazy SQLite opens before falling back; immutable is only for unavailable normal reads (#241, ported). */
+function openWorkspaceDb(path: string): Database {
+  let db: Database | undefined;
+  try {
+    db = new Database(path, { readonly: true });
+    db.query("PRAGMA schema_version").get(); return db;
+  } catch {
+    db?.close();
+    return new Database(`${pathToFileURL(path).href}?immutable=1`, { readonly: true });
+  }
 }
 
 /** Only query workspace metadata, never payloads, prompts, auth files or opaque summary blobs. */
@@ -22,13 +34,15 @@ export function antigravityCwd(dir: string, path: string, session: string, kind:
   }
   const dbPath = join(dirname(dir), "conversation_summaries.db");
   if (!existsSync(dbPath)) return "";
-  const db = new Database(dbPath, { readonly: true });
+  let db: Database | undefined;
   try {
+    db = openWorkspaceDb(dbPath);
     const row = db.query("SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?").get(session) as { workspace_uris: string } | null;
     const uris: unknown = row?.workspace_uris ? JSON.parse(row.workspace_uris) : [];
     const uri = Array.isArray(uris) ? uris.find(u => typeof u === "string" && u.startsWith("file://")) : undefined;
     return uri ? fileURLToPath(uri) : "";
-  } finally { db.close(); }
+  } catch { return ""; }
+  finally { db?.close(); }
 }
 
 /** Timestamp carry-forward is persisted only after insertion; a missing initial time fails closed. */
