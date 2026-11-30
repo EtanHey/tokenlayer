@@ -20,7 +20,20 @@ describe("meter: every reading says when it was read", () => {
     const m = meter(q(0.62, 125, 30), now);
     expect(m.state).toBe("stale");
     expect(m.pct).toBe(62);
-    expect(m.words).toBe("Last read 2 h 5 min ago. Nothing has gone through it since, so it may be out of date");
+    expect(m.words).toBe("Last read 2 h 5 min ago. It may be out of date");
+  });
+  test("an old meter is held only with zero relevant hub requests and a future reset", () => {
+    const old = q(.04, 480, 30);
+    const held = meter(old, now, { requests: 0, model: "Fable" });
+    expect(held.state).toBe("held");
+    expect(held.pct).toBe(4);
+    expect(held.words).toBe(`Unchanged since ${israelClock(new Date(now - 8 * HOUR))}: no Fable request has reached this account since then`);
+    expect(meter(old, now, { requests: 3, model: "Fable" }).state).toBe("stale");
+    expect(meter(old, now, { requests: null, model: "Fable" }).state).toBe("stale");
+    expect(meter(q(.04, 480, -1), now, { requests: 0, model: "Fable" }).state).toBe("reset-since");
+    expect(meter(q(.04, 2, 30), now, { requests: 0, model: "Fable" }).state).toBe("fresh");
+    expect(meter({...old, reset: null}, now, { requests: 0, model: "Fable" }).state).toBe("stale");
+    expect(meter(old, now, { requests: 0, model: "Claude" }).words).toContain("no Claude request");
   });
   // 29 Nov: the board showed a capped account at 100% after its reset had already refilled it.
   test("no reading since its reset: never a stale 100%", () => {

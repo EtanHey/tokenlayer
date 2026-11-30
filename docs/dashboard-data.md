@@ -36,7 +36,16 @@ Its response contains:
   Later folder changes never move earlier requests. Simultaneous context events use ingestion
   time, byte offset and content hash as a deterministic tie break.
 
-Quota readings become stale after ten minutes; heartbeat data after three minutes; spend after
+Quota readings older than ten minutes can be `held`: their value is unchanged by hub-visible traffic.
+One bounded `proxy_usage` aggregate groups by credential and counts requests strictly after each
+meter's `observed_at`, through the overview clock. Fable counts only `startsWith(model, 'claude-fable-')`;
+the weekly meter counts all Claude requests. Zero relevant requests plus a future reset gives `held`,
+with the last percentage and an Israel-time "Unchanged since …" line, without a warning icon.
+This proves absence of recorded hub traffic only, not usage outside the hub or requests not drained yet.
+The scan is bounded to eight days with `max_execution_time=5`; older observations, failed queries,
+unknown resets or positive counts stay `stale`. A fresh reading stays `fresh`.
+The existing `reset-since` state and null percentage are retained when the reset has passed.
+Other quota readings become stale after ten minutes; heartbeat data after three minutes; spend after
 fifteen minutes without a request. Each threshold is returned in `limits`. A passed reset without
 new quota metadata gives null utilization and an explicit `reset-since` state. Burn restarts on
 reset changes or a drop of two points or more below the line's high (overlapping requests interleave
