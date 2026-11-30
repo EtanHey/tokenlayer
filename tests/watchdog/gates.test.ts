@@ -5,7 +5,7 @@ const epoch = 1_000_000;
 async function world() {
   let time = -180_000, hub = true, internet = true, route = true, wake = -600_000;
   let beforeRestart: (() => void) | undefined;
-  let address = '192.0.2.10', iface = 'en0', status = 'online', seen: string | undefined | null = null;
+  let address = '192.0.2.10', iface = 'en0', status = 'online', seen: string | undefined = '0001-01-01T00:00:00Z', backend = 'Running', selfOnline = true;
   const calls: { argv: string[]; timeout?: number }[] = [], logs: Record<string, unknown>[] = [];
   const state = initialState();
   const effects = {
@@ -20,9 +20,9 @@ async function world() {
       if (argv[0] === '/usr/bin/curl') return { code: hub ? 0 : 6, stdout: hub ? '401' : '000' };
       if (argv.includes('ping')) return { code: hub ? 0 : 1, stdout: '' };
       if (argv.includes('--json')) return { code: status === 'unavailable' ? 1 : 0,
-        stdout: JSON.stringify({ BackendState: 'Running', Self: {}, Peer: status === 'unknown' ? {} : {
+        stdout: JSON.stringify({ BackendState: backend, Self: { Online: selfOnline }, Peer: status === 'unknown' ? {} : {
           hub: { HostName: 'hub.example.invalid', Online: status !== 'offline',
-            LastSeen: seen === null ? new Date(epoch + time).toISOString() : seen },
+            LastSeen: seen, LastHandshake: new Date(epoch + time).toISOString().replace('Z', '+00:00') },
         } }) };
       if (argv.includes('list')) { beforeRestart?.(); return { code: 0, stdout: '* (Connected) TEST-ID "Tailscale" [VPN:io.tailscale.ipn.macsys]' }; }
       if (argv.includes('status')) return { code: 0, stdout: 'Disconnected' };
@@ -35,7 +35,7 @@ async function world() {
   return { state, calls, logs, reboot: () => { watchdog = new Watchdog(state, effects); }, hubUp: () => { hub = true; }, beforeRestart: (fn: () => void) => { beforeRestart = fn; }, check: async (t: number) => { time = t; await watchdog.check(); },
     internet: (v: boolean) => { internet = v; }, route: (v: boolean) => { route = v; },
     wake: (t: number) => { wake = t; }, network: (ip: string, dev = iface) => { address = ip; iface = dev; },
-    status: (v: string) => { status = v; }, seen: (v: string | undefined) => { seen = v; },
+    backend: (v: string) => { backend = v; }, selfOnline: (v: boolean) => { selfOnline = v; }, status: (v: string) => { status = v; }, seen: (v: string | undefined) => { seen = v; },
     restarts: () => calls.filter(c => c.argv.includes('start')).length };
 }
 
@@ -66,21 +66,47 @@ for (const status of ['unavailable', 'unknown', 'offline']) test(`gate 3: ${stat
   w.status('online'); await w.check(90_000); await w.check(149_999);
   expect(w.restarts()).toBe(0); await w.check(150_000); expect(w.restarts()).toBe(1);
 });
-test('gate 3: missing, zero, invalid, future and stale LastSeen never qualify', async () => {
+test('gate 3: Online wins over missing, zero, invalid, future and old LastSeen', async () => {
   for (const seen of [undefined, '', '0001-01-01T00:00:00Z', 'invalid', new Date(epoch + 600_000).toISOString(), new Date(epoch - 300_001).toISOString()]) {
     const w = await world(); w.seen(seen);
-    for (const t of [0, 60_000, 90_000]) await w.check(t);
-    expect(w.restarts()).toBe(0);
+    await w.check(0); await w.check(60_000);
+    expect(w.restarts()).toBe(1);
   }
 });
-test('incident replay: sleep, offline dark wake, unknown peer, lid open on a new network gives zero restarts', async () => {
+for (const mode of ['backend', 'selfOnline'] as const) test(`gate 3: ${mode} must qualify for 60 seconds`, async () => {
+  const w = await world(); await w.check(0);
+  if (mode === 'backend') w.backend('Starting'); else w.selfOnline(false);
+  await w.check(60_000);
+  w.backend('Running'); w.selfOnline(true);
+  await w.check(90_000); await w.check(149_999); expect(w.restarts()).toBe(0);
+  await w.check(150_000); expect(w.restarts()).toBe(1);
+});
+test('healthy ticks track network changes with no public probes or offline/grace logs', async () => {
+  const w = await world(); w.hubUp(); w.internet(false);
+  for (let t = 0; t < 300_000; t += 30_000) {
+    w.route(t !== 270_000); w.wake(t); w.network(`192.0.2.${10 + t / 30_000}`); await w.check(t);
+  }
+  expect(w.calls.filter(c => c.argv.includes('--head'))).toHaveLength(0);
+  expect(w.logs.filter(row => ['offline', 'wake_network_grace'].includes(String(row.event)))).toHaveLength(0);
+  expect(w.calls.filter(c => c.argv[0] === '/sbin/route')).toHaveLength(10);
+});
+test('gate 2 alone: home-network dark wake with working internet stays in grace', async () => {
+  const w = await world(); w.wake(0);
+  for (const t of [0, 30_000, 60_000, 120_000, 170_000]) await w.check(t);
+  expect(w.restarts()).toBe(0);
+  expect(w.logs.some(row => row.event === 'wake_network_grace')).toBe(true);
+  expect(w.logs.some(row => row.event === 'offline')).toBe(false);
+});
+test('incident replay: sleep, offline dark wake, unknown peer, lid open on a new network gives zero restarts through arrival then one for a persistent wedge', async () => {
   const w = await world(); w.internet(false); w.route(false); w.wake(0);
   for (const t of [0, 180_000, 600_000, 1_200_000]) await w.check(t);
   w.internet(true); w.route(true); w.wake(1_650_000); w.network('198.51.100.10'); w.status('unknown');
   await w.check(1_662_000); w.status('online'); await w.check(1_692_000);
   expect(w.restarts()).toBe(0);
+  await w.check(1_842_000); await w.check(1_901_999); expect(w.restarts()).toBe(0);
+  await w.check(1_902_000); await w.check(1_932_000); expect(w.restarts()).toBe(1);
 });
-test('gate 4: established network, internet and fresh online peer still restart a wedged tunnel once', async () => {
+test('gate 4: established network, internet and real zero-LastSeen online peer still restart a wedged tunnel once', async () => {
   const w = await world(); await w.check(0); await w.check(59_999); expect(w.restarts()).toBe(0);
   await w.check(60_000); expect(w.restarts()).toBe(1);
 });

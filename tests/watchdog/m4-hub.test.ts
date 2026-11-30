@@ -9,10 +9,14 @@ function environment(argv: string[]): Result | undefined {
   if (argv[0] === '/usr/sbin/sysctl') return { code: 0, stdout: '{ sec = 0, usec = 0 }' };
   if (argv.includes('--head')) return { code: 0, stdout: '200' };
 }
-function freshStatus(result: Result, now: number): Result {
+function realStatus(result: Result): Result {
   try {
     const parsed = JSON.parse(result.stdout);
-    for (const peer of Object.values(parsed.Peer ?? {}) as { LastSeen?: string }[]) peer.LastSeen ??= new Date(now).toISOString();
+    parsed.Self.Online ??= true;
+    for (const peer of Object.values(parsed.Peer ?? {}) as { LastSeen?: string; LastHandshake?: string }[]) {
+      peer.LastSeen ??= '0001-01-01T00:00:00Z';
+      peer.LastHandshake ??= new Date(epoch).toISOString().replace('Z', '+00:00');
+    }
     return { ...result, stdout: JSON.stringify(parsed) };
   } catch { return result; }
 }
@@ -23,7 +27,7 @@ async function prepared(state: State, fx: Effects) {
     const env = environment(argv); if (env) return env;
     if (preparing && time === epoch + fx.now() - 240_000) return { code: 0, stdout: '200' };
     const result = await fx.run(argv, timeout);
-    return argv.includes('--json') ? freshStatus(result, preparing ? time : epoch + fx.now()) : result;
+    return argv.includes('--json') ? realStatus(result) : result;
   } });
   await watchdog.check(); time = epoch + fx.now() - 60_000; await watchdog.check();
   preparing = false; state.downSince = originalDownSince;
@@ -41,7 +45,7 @@ async function world() {
     const env = environment(argv); if (env) return env;
     if (argv[0] === '/usr/bin/curl') return { code: http ? 0 : 6, stdout: http ? '401' : '000' };
     if (argv.includes('ping')) return { code: ping ? 0 : 1, stdout: '' };
-    if (argv.includes('--json')) return { code: 0, stdout: JSON.stringify({ BackendState: backend, Self: { KeyExpiry: expiry }, Peer: Object.fromEntries(Object.entries(peers).map(([id, peer]) => [id, { LastSeen: new Date(epoch + time).toISOString(), ...(peer as object) }])) }) };
+    if (argv.includes('--json')) return { code: 0, stdout: JSON.stringify({ BackendState: backend, Self: { Online: true, KeyExpiry: expiry }, Peer: Object.fromEntries(Object.entries(peers).map(([id, peer]) => [id, { LastSeen: '0001-01-01T00:00:00Z', LastHandshake: new Date(epoch + time).toISOString().replace('Z', '+00:00'), ...(peer as object) }])) }) };
     if (argv.includes('list')) return { code: 0, stdout: service ? '* (Connected) ABC-123 "Tailscale" [VPN:io.tailscale.ipn.macsys]' : '' };
     if (argv.includes('status')) return { code: 0, stdout: disconnected ? 'Disconnected\n' : 'Connected\n' };
     return { code: argv.includes(fail) ? 1 : 0, stdout: '' };
@@ -77,7 +81,7 @@ describe('M4 watchdog (all commands injected)', () => {
   });
   for (const peer of [
     { DNSName: 'hub.example.invalid.', Online: false },
-    { HostName: 'hub.example.invalid', Online: true, LastSeen: new Date(-300_001).toISOString() },
+    { HostName: 'hub.example.invalid', Online: false, LastSeen: new Date(-300_001).toISOString() },
   ]) test(`offline/stale hub suppresses restarts and alerts once: ${JSON.stringify(peer)}`, async () => {
     const w = await world(); w.peers({ hub: peer }); await down(w);
     for (const t of [60_000, 90_000, 360_000]) { w.at(t); await w.watchdog.check(); }
@@ -105,8 +109,8 @@ describe('M4 watchdog (all commands injected)', () => {
     w.at(90_000); await w.watchdog.check(); expect(w.alerts.at(-1)).not.toContain('BLOCKED');
     expect(w.logs.at(-1)?.event).toBe('hub_peer_offline');
   });
-  test('fresh LastSeen qualifies for 60 seconds after an unknown peer', async () => {
-    for (const lastSeen of [new Date(epoch + 60_000).toISOString()]) {
+  test('real online status qualifies for 60 seconds after an unknown peer', async () => {
+    for (const lastSeen of ['0001-01-01T00:00:00Z']) {
       const w = await world(); w.peers({}); await down(w); w.at(60_000); await w.watchdog.check();
       w.peers({ hub: { DNSName: 'HUB.EXAMPLE.INVALID.', Online: true, LastSeen: lastSeen } });
       await w.watchdog.check(); expect(starts(w)).toHaveLength(0);

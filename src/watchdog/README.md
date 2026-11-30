@@ -13,8 +13,9 @@ The serial loop checks about every 30 seconds (plus bounded command time).
 Either an HTTP response, including 401, or TSMP success means recovered.
 Both must fail continuously for 60 eligible seconds before deciding to restart.
 A default route, primary interface address and successful HTTPS HEAD to a public
-host are required. Offline samples log `offline` and clear the eligible outage
-clock. The public probe uses a three-second curl timeout and five-second process
+host are required when both hub probes fail. Healthy samples still track wake
+and network changes, but send no public HEAD and log no offline/grace rows.
+Offline samples log `offline` and clear the eligible outage clock. The public probe uses a three-second curl timeout and five-second process
 limit; route, address and wake reads have three-second limits.
 
 A change to `kern.waketime`, the primary interface or its address starts a
@@ -27,11 +28,12 @@ The environment is refreshed after VPN service lookup before reserving a restart
 
 Before restarting, match the configured peer against DNSName or HostName in
 Tailscale status (case-insensitive, ignoring a trailing DNS dot). It must be
-Online with a real LastSeen no more than five minutes old and not in the future
-for at least 60 seconds of failing probes. Status is checked on every eligible
-failure sample. Missing, zero or invalid LastSeen cannot qualify. An offline
-peer or stale LastSeen logs `hub_peer_offline` and sends one informational alert
-per outage, without BLOCKED or VPN actions. An absent or incomplete peer logs
+Online, with BackendState Running and Self Online, for at least 60 seconds of
+failing probes. Status is checked on every eligible failure sample. LastSeen is
+ignored when Online is true: zero, missing or old values are normal for online
+peers. An offline peer (or stale LastSeen while not Online) logs `hub_peer_offline`
+and sends one informational alert per outage, without BLOCKED or VPN actions.
+An absent or incomplete peer logs
 `hub_peer_unknown`. Either diagnosis or unavailable status resets qualification;
 a single online sample afterwards cannot restart. Qualification is process-local,
 so daemon restarts cannot inherit it. Probe recovery resets alerts and give-up.
@@ -67,6 +69,17 @@ to a loop interval; they are not server-side availability measurements.
 The launchd stdout/stderr file is only for startup/fatal diagnostics; routine
 telemetry goes to the bounded JSONL file. Only launchd should run this daemon;
 do not start a second manual copy alongside it.
+
+## Limitations
+
+An exit node can make a wedged tunnel look like no internet: the public HEAD
+also traverses Tailscale and fails, so the watchdog suppresses recovery. The
+current M4 deployment uses no exit node.
+
+Opening the lid during a dark wake does not update `kern.waketime`. Interface
+and address changes plus the internet gate cover network transitions; a lid-open
+promotion on the same network has no separate full-wake grace signal. This is
+not reliable sleep classification and remains part of lead-owned live acceptance.
 
 ## Prepare locally; install on M4 only as the lead
 

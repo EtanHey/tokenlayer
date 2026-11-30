@@ -19,7 +19,7 @@ export class Watchdog {
   private wake: number | null = null;
   private graceUntil = 0;
   private onlineSince: number | null = null;
-  private async environmentReady(): Promise<boolean> {
+  private async environmentReady(probesFailed = true): Promise<boolean> {
     const [route, wake] = await Promise.all([
       this.run(['/sbin/route', '-n', 'get', 'default'], 3000),
       this.run(['/usr/sbin/sysctl', '-n', 'kern.waketime'], 3000),
@@ -32,13 +32,14 @@ export class Watchdog {
     const now = this.fx.now();
     if (!iface || !ip || !Number.isFinite(wakeAt) || wakeAt > now) {
       this.network = null; this.onlineSince = null;
-      await this.record('offline', { reason: 'route_address_or_wake_unavailable' }); return false;
+      if (probesFailed) await this.record('offline', { reason: 'route_address_or_wake_unavailable' }); return false;
     }
     const network = `${iface}/${ip}`;
     if (network !== this.network || wakeAt !== this.wake) {
       this.graceUntil = Math.max(now + 180_000, wakeAt + 180_000);
       this.network = network; this.wake = wakeAt; this.onlineSince = null;
     }
+    if (!probesFailed) return true;
     const internet = await this.run(['/usr/bin/curl', '--head', '--max-time', '3', '--silent',
       '--output', '/dev/null', '--write-out', '%{http_code}', 'https://www.apple.com/'], 5000);
     if (internet.code !== 0 || !/^[1-9]\d\d$/.test(internet.stdout.trim())) {
@@ -74,7 +75,7 @@ export class Watchdog {
     ]);
     const httpUp = http.code === 0 && /^[1-9]\d\d$/.test(http.stdout.trim());
     const pingUp = ping.code === 0;
-    const environmentReady = await this.environmentReady();
+    const environmentReady = await this.environmentReady(!httpUp && !pingUp);
     let now = this.fx.now();
     const probes = `${httpUp}/${pingUp}`;
     if (this.state.probes !== probes) {
@@ -95,7 +96,6 @@ export class Watchdog {
     }
     if (this.state.downSince === null) { this.state.downSince = now; await this.record('outage_started'); }
     await this.fx.save(this.state);
-    let qualifiedLastSeen = NaN;
     const status = await this.run([this.tailscale, 'status', '--json']);
     now = this.fx.now();
     try {
@@ -113,11 +113,11 @@ export class Watchdog {
       const peer = Object.values(parsed.Peer ?? {}).find((entry: any) => entry &&
         [entry.DNSName, entry.HostName].some(name => normalize(name) === normalize(this.target.peer))) as
         { Online?: boolean; LastSeen?: string } | undefined;
-      // Require an actual recent timestamp; missing/zero/invalid/future LastSeen cannot qualify.
+      // LastSeen is only meaningful while offline; Online peers normally report zero.
       const lastSeen = typeof peer?.LastSeen === 'string' && !peer.LastSeen.startsWith('0001-01-01')
         ? Date.parse(peer.LastSeen) : NaN;
-      const offline = peer?.Online === false || (Number.isFinite(lastSeen) && now - lastSeen > 300_000);
-      if (offline || peer?.Online !== true || !Number.isFinite(lastSeen) || lastSeen > now) {
+      const offline = peer?.Online !== true && (peer?.Online === false || (Number.isFinite(lastSeen) && now - lastSeen > 300_000));
+      if (offline || peer?.Online !== true || parsed.BackendState !== 'Running' || parsed.Self.Online !== true) {
         this.onlineSince = null;
         const reason = offline ? 'hub_peer_offline' : 'hub_peer_unknown';
         if (this.state.alerted !== reason) {
@@ -130,7 +130,6 @@ export class Watchdog {
         }
         return;
       }
-      qualifiedLastSeen = lastSeen;
     } catch { this.onlineSince = null; await this.blocked('Tailscale status unavailable or invalid; no restart attempted'); return; }
     this.onlineSince ??= now;
     if (now - this.state.downSince < 60_000 || now - this.onlineSince < 60_000) return;
@@ -152,9 +151,6 @@ export class Watchdog {
     // Refresh the environment after status/service lookup, which can cross a network change.
     if (!await this.environmentReady()) {
       this.state.downSince = null; this.onlineSince = null; await this.fx.save(this.state); return;
-    }
-    if (this.fx.now() - qualifiedLastSeen > 300_000 || qualifiedLastSeen > this.fx.now()) {
-      this.onlineSince = null; return;
     }
     const id = ids[0]!;
     // Durable reservation precedes stop: a crash cannot silently reset the restart budget.
