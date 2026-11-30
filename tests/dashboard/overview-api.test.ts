@@ -184,7 +184,7 @@ for (const count of [0, 3, null]) test(`held API proof: Fable requests ${count}`
   }), "/api/overview")).json();
   expect(body.accounts[0].weekly.state).toBe("stale");
   expect(body.accounts[0].fable.state).toBe(count === 0 ? "held" : "stale");
-  if (count === 0) expect(body.accounts[0].fable.words).toContain("no Fable request has reached this account since then");
+  if (count === 0) expect(body.accounts[0].fable.words).toContain("no Fable request has gone through tokenlayer to this account since then");
   expect(queries.filter(q => q.includes("AS weekly_requests"))).toHaveLength(1);
   expect(hub.calls).toEqual([]);
 });

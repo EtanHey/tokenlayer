@@ -192,7 +192,7 @@ test("orc #8: a lab with too little history gets the compact card and one plain 
 
  test("held meter uses the unchanged line and stays current in the pool", () => {
   const a = account("account-a", "a", 4, 5 * D);
-  const words = "Unchanged since 15:11: no Fable request has reached this account since then";
+  const words = "Unchanged since 15:11: no Fable request has gone through tokenlayer to this account since then";
   a.weekly = {...a.weekly, state: "held", words};
   expect(TL.heldWords(a.weekly)).toBe(words);
   expect(TL.heldWords({...a.weekly, state: "stale"})).toBeNull();

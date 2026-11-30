@@ -27,7 +27,7 @@ describe("meter: every reading says when it was read", () => {
     const held = meter(old, now, { requests: 0, model: "Fable" });
     expect(held.state).toBe("held");
     expect(held.pct).toBe(4);
-    expect(held.words).toBe(`Unchanged since ${israelClock(new Date(now - 8 * HOUR))}: no Fable request has reached this account since then`);
+    expect(held.words).toBe(`Unchanged since ${israelClock(new Date(now - 8 * HOUR))}: no Fable request has gone through tokenlayer to this account since then`);
     expect(meter(old, now, { requests: 3, model: "Fable" }).state).toBe("stale");
     expect(meter(old, now, { requests: null, model: "Fable" }).state).toBe("stale");
     expect(meter(q(.04, 480, -1), now, { requests: 0, model: "Fable" }).state).toBe("reset-since");

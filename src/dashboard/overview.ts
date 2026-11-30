@@ -96,7 +96,7 @@ export function meter(q: Quota, now: number, proof?: { requests: number | null; 
   const stale = age > LIMITS.quotaStaleMin * MIN;
   if (stale && proof?.requests === 0 && reset > now)
     return { ...base, state: "held", pct: round1(q.utilization * 100),
-      words: `Unchanged since ${clock(observed)}: no ${proof.model} request has reached this account since then` };
+      words: `Unchanged since ${clock(observed)}: no ${proof.model} request has gone through tokenlayer to this account since then` };
   return { ...base, state: stale ? "stale" : "fresh", pct: round1(q.utilization * 100),
     words: stale ? `Last read ${ago(age)}. It may be out of date`
       : `Read ${ago(age)}` };
