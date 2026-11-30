@@ -609,9 +609,9 @@
     const stats = lab.compact
       ? [["Pool empty", st.poolEmpty], ["First empty", st.firstEmpty]].filter(([, x]) => x.value !== "Unknown")
         .map(([k, x]) => stat(k, esc(x.value), x.sub)).join("") + (st.nextReset.value !== "Unknown" ? resetStat : "") +
-        (st.burn.value !== "Unknown" ? stat(`Burn, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "")
+        (st.burn.value !== "Unknown" ? stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "")
       : stat("Pool empty", esc(st.poolEmpty.value), st.poolEmpty.sub) + stat("First empty", esc(st.firstEmpty.value), st.firstEmpty.sub) +
-        resetStat + stat(`Burn, last ${wlabel()}`, esc(st.burn.value), st.burn.sub);
+        resetStat + stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub);
     const notes = [...(lab.caveats || []), ...(lab.notes || [])];
     card.innerHTML = head + `
       <div class="lab-top">${figure}<dl class="stats">${stats}</dl></div>
@@ -748,7 +748,7 @@
             <div class="figure"><span class="big">${mac.running_now}</span><span class="of">working now</span></div>
             <p class="mac-hour"><b>${mac.last_hour}</b> in the last hour</p>
           </div>
-          <div class="bars-wrap"><svg class="bars" role="img" aria-label="${esc(mac.name)} Mac: agents per hour over the last 7 days, most ${mac.peak}"></svg><div class="tip" role="status"></div></div>
+          <div class="bars-wrap"><svg class="bars" role="img" aria-label="${esc(mac.name)} Mac: conversations active in each hour over the last 7 days, most ${mac.peak}"></svg><div class="tip" role="status"></div><p class="bars-cap">Each bar: conversations active in that hour, last 7 days</p></div>
         </div>
         ${mac.stale ? `<p class="warn">${ICON.warn}${esc(mac.words)}</p>` : ""}`;
       host.appendChild(card);

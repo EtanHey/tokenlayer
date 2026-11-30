@@ -368,3 +368,4 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
     align-items: start; column-gap: 16px;
   }
 }
+.bars-cap { color: var(--ink-2); font-size: 13px; margin: 6px 0 0; }

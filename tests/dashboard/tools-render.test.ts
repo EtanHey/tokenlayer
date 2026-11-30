@@ -354,7 +354,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(claude).toContain("2 accounts");
       expect(claude).toContain("106%"); // 80% and 14% used: 20 + 86 left
       expect(claude).toContain("of 200%");
-      for (const label of ["Pool empty", "First empty", "Next reset", "Burn, last 3 h"]) expect(claude).toContain(label);
+      for (const label of ["Pool empty", "First empty", "Next reset", "Pace, last 3 h"]) expect(claude).toContain(label);
       expect(m.labs[1].text).toContain("1 account");
       expect(m.labs[1].text).toContain("0%"); // Codex fixture: 100% used
       expect(m.labs[4].text).toContain("No reading");
@@ -383,7 +383,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       // orc #8: a lab without history is a compact card with one plain line and no chart.
       expect(m.labs[1].text).toContain("No chart: tokenlayer keeps no Codex history yet, only this reading.");
       expect(await b.evaluate(`document.querySelectorAll('#limits article.lab[data-lab=codex] svg.chart').length`)).toBe(0);
-      // R-236 #5: pick 6 h; its request fails. The card keeps "Burn, last 3 h", the 3h button stays pressed, the banner says so.
+      // R-236 #5: pick 6 h; its request fails. The card keeps "Pace, last 3 h", the 3h button stays pressed, the banner says so.
       await b.evaluate(`document.querySelector('#burn-window button[data-window="6h"]').click()`);
       let failed: any = {};
       for (let i = 0; i < 50 && !failed.banner; i++) {
@@ -393,8 +393,8 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
         if (!failed.banner) await Bun.sleep(100);
       }
       expect(failed.banner).toMatch(/^Last successful read \d\d:\d\d; refresh failed at \d\d:\d\d \(the 6 h pace; still showing 3 h\)$/);
-      expect(failed.card).toContain("Burn, last 3 h");
-      expect(failed.card).not.toContain("Burn, last 6 h");
+      expect(failed.card).toContain("Pace, last 3 h");
+      expect(failed.card).not.toContain("Pace, last 6 h");
       expect(failed.pressed).toBe("3h");
       // A lab tab shows only that lab's card and group.
       await b.evaluate(`document.querySelector('.tab[data-lab=kiro]').click()`);
