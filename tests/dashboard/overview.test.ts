@@ -111,6 +111,10 @@ describe("agents per Mac", () => {
     expect(m1!.stale).toBe(true);
     expect(m1!.words).toBe("The M1's sender is running but its last report failed (clickhouse_unreachable); these counts may be low");
   });
+  test("no status beat but sessions arriving: said as such, not 'may be low'", () => {
+    const [m1] = agents({ now, current: [{ machine: "m1", running_now: "11", last_hour: "25", last_event: now - MIN }], hourly: [], beats: [] });
+    expect(m1!.words).toBe("The M1's sender sent no status check in the last day, but its sessions are arriving (newest 1 min ago)");
+  });
   test("a sender that stopped says since when, in plain words (orc #9)", () => {
     const [m1] = agents({ now, current: [], hourly: [], beats: [{ machine: "m1", last_beat: now - 40 * MIN, result: "ok", error_class: "" }] });
     expect(m1!.words).toMatch(/^The M1's sender hasn't reported since .+ \(asleep, offline or stopped\); these counts may be low$/);

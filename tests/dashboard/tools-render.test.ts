@@ -272,7 +272,7 @@ for (const width of [390, 1440])
       expect(m.groups[0]).toContain("Serves Fable only");
       expect(m.groups[0]).toContain("Not reported"); // no 5-hour signal from the hub
       expect(m.agents).toContain("M1 Mac");
-      expect(m.agents).toContain("The M1's sender hasn't reported in the last day; these counts may be low");
+      expect(m.agents).toContain("The M1's sender sent no status check in the last day, but its sessions are arriving (newest just now)");
       expect(m.agents + m.labs.map((l: any) => l.text).join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
       expect(m.spend).toContain("No folder recorded");
       expect(m.inner).toBe(width);

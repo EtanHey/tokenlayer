@@ -264,8 +264,14 @@ export function agents(o: {
       }
     // Plain words: the "sender" is the program on each Mac that reports its sessions. Beats are looked up over
     // LIMITS.heartbeatLookbackDays, so "no beat" means none in that span, not provably never.
+    // Sessions can keep arriving from a Mac whose sender sends no status beat (the M1 on 30 Nov): say that, not "may be low".
+    const lastEvent = toMs(c?.last_event);
+    const eventAge = Number.isFinite(lastEvent) ? Math.max(0, o.now - lastEvent) : null;
+    const span = LIMITS.heartbeatLookbackDays === 1 ? "day" : LIMITS.heartbeatLookbackDays + " days";
     const words = age === null
-      ? `The ${name}'s sender hasn't reported in the last ${LIMITS.heartbeatLookbackDays === 1 ? "day" : LIMITS.heartbeatLookbackDays + " days"}; these counts may be low`
+      ? eventAge !== null && eventAge <= LIMITS.heartbeatStaleMin * MIN
+        ? `The ${name}'s sender sent no status check in the last ${span}, but its sessions are arriving (newest ${ago(eventAge)})`
+        : `The ${name}'s sender hasn't reported in the last ${span}; these counts may be low`
       : stale
         ? `The ${name}'s sender hasn't reported since ${clock(beatAt)} (asleep, offline or stopped); these counts may be low`
         : failing
