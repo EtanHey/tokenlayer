@@ -180,26 +180,40 @@ function removeLocalClickHouseDirectory(dir: string): void {
 
 // Opt-in, numeric/allowlisted metadata only. A file survives a suite timeout and
 // avoids changing stderr contracts in subprocess tests. CI renders every line.
-function recordPhase(pid: number, phase: "spawn" | "startup cancelled" | "startup failed" | "ready" | "reload" | "stop" | "exit" | "prewarm drain", started: number, dir?: string): void {
-  const file = process.env.TOKENLAYER_CH_TIMING_FILE;
-  if (!file) return;
-  const milestones: { event: string; ms: number }[] = [];
-  if (dir) {
-    try {
-      let first: number | undefined;
-      for (const line of readFileSync(join(dir, "server.log"), "utf8").split("\n")) {
-        const stamp = /^(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}\.\d{3})/.exec(line)?.[1];
-        if (!stamp) continue;
-        const time = Date.parse(stamp.replace(/^(\d{4})\.(\d{2})\.(\d{2}) /, "$1-$2-$3T"));
-        if (!Number.isFinite(time)) continue;
-        first ??= time;
-        for (const event of ["Starting ClickHouse", "Loading configuration", "DNS cache", "Listening for", "Ready for connections."]) {
-          if (line.includes(event)) milestones.push({ event, ms: time - first });
+// Labels are a closed vocabulary: never copy arbitrary environment text to CI logs.
+function timingLabel(): string {
+  const label = process.env.TOKENLAYER_CH_TIMING_LABEL;
+  return label && ["base", "candidate", "property"].includes(label) ? label : "default";
+}
+
+let timingFailureReported = false;
+function recordPhase(pid: number, phase: "spawn" | "startup cancelled" | "startup failed" | "ready" | "reload" | "stop" | "exit" | "prewarm drain" | "wait for exit" | "directory removal", started: number, dir?: string): void {
+  try {
+    const file = process.env.TOKENLAYER_CH_TIMING_FILE;
+    if (!file) return;
+    const milestones: { event: string; ms: number }[] = [];
+    if (dir) {
+      try {
+        let first: number | undefined;
+        for (const line of readFileSync(join(dir, "server.log"), "utf8").split("\n")) {
+          const stamp = /^(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}\.\d{3})/.exec(line)?.[1];
+          if (!stamp) continue;
+          const time = Date.parse(stamp.replace(/^(\d{4})\.(\d{2})\.(\d{2}) /, "$1-$2-$3T"));
+          if (!Number.isFinite(time)) continue;
+          first ??= time;
+          for (const event of ["Starting ClickHouse", "Loading configuration", "DNS cache", "Listening for", "Ready for connections."]) {
+            if (line.includes(event)) milestones.push({ event, ms: time - first });
+          }
         }
-      }
-    } catch {} // missing log is represented by no milestones, never fabricated timings
+      } catch {} // missing log is represented by no milestones, never fabricated timings
+    }
+    appendFileSync(file, JSON.stringify({ pid, suite: timingLabel(), phase, ms: Math.round(performance.now() - started), ...(dir ? { milestones } : {}) }) + "\n");
+  } catch {
+    if (!timingFailureReported) {
+      timingFailureReported = true;
+      try { writeErr("local clickhouse timing unavailable"); } catch {}
+    }
   }
-  appendFileSync(file, JSON.stringify({ pid, phase, ms: Math.round(performance.now() - started), ...(dir ? { milestones } : {}) }) + "\n");
 }
 
 // Resolve super.exec at call time so existing client instrumentation and failure
@@ -225,17 +239,28 @@ export function stopPrewarmedLocalClickHouse(key?: string): number {
     spare.cancelled = true;
     try { spare.proc.kill("SIGKILL"); } catch {} // still signal every spare, then require exit evidence
   }
+  const errors: unknown[] = [];
   for (const spare of spares) {
-    const started = performance.now();
-    // Wait for an inert child before unlinking: a starting server could recreate files.
-    const deadline = Date.now() + 2000;
-    while (!childExited(spare.proc, "exit")) {
-      if (Date.now() >= deadline) throw Error(`pre-warm child exit could not be confirmed: pid=${spare.proc.pid}, phase=exit, ${exitDiagnosis(spare.proc)}, logs in ${spare.dir}`);
-      Bun.sleepSync(1);
-    }
-    removeLocalClickHouseDirectory(spare.dir);
-    prewarm.starting.delete(spare);
-    if (spare.timing) recordPhase(spare.proc.pid, "exit", started);
+    try {
+      const started = performance.now();
+      // Wait for an inert child before unlinking: a starting server could recreate files.
+      const deadline = Date.now() + 2000;
+      while (!childExited(spare.proc, "exit")) {
+        if (Date.now() >= deadline) throw Error(`pre-warm child exit could not be confirmed: pid=${spare.proc.pid}, phase=exit, ${exitDiagnosis(spare.proc)}, logs in ${spare.dir}`);
+        Bun.sleepSync(1);
+      }
+      if (spare.timing) recordPhase(spare.proc.pid, "wait for exit", started);
+      const removing = performance.now();
+      removeLocalClickHouseDirectory(spare.dir);
+      if (spare.timing) recordPhase(spare.proc.pid, "directory removal", removing);
+      prewarm.starting.delete(spare);
+      if (spare.timing) recordPhase(spare.proc.pid, "exit", started);
+    } catch (error) { errors.push(error); }
+  }
+  if (errors.length) {
+    // Preserve the first failure's diagnostic contract while retaining every cause.
+    const first = errors[0];
+    throw new AggregateError(errors, first instanceof Error ? first.message : String(first));
   }
   return spares.length;
 }
@@ -252,7 +277,10 @@ export async function drainPrewarmedLocalClickHouse(key?: string): Promise<numbe
     spare.cancelled = true; // prevent a cancelled startup from spawning a replacement
     spare.proc.kill("SIGKILL");
     await waitForChildExit(spare.proc, spare.dir, "prewarm drain");
+    if (spare.timing) recordPhase(spare.proc.pid, "wait for exit", started);
+    const removing = performance.now();
     removeLocalClickHouseDirectory(spare.dir);
+    if (spare.timing) recordPhase(spare.proc.pid, "directory removal", removing);
     prewarm.starting.delete(spare);
     if (spare.timing) recordPhase(spare.proc.pid, "prewarm drain", started);
   }));
@@ -389,7 +417,10 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
               const started = performance.now();
               proc.kill("SIGKILL");
               await waitForChildExit(proc, dir, "stop");
+              if (timing) recordPhase(proc.pid, "wait for exit", started);
+              const removing = performance.now();
               removeLocalClickHouseDirectory(dir);
+              if (timing) recordPhase(proc.pid, "directory removal", removing);
               if (timing) recordPhase(proc.pid, "stop", started);
             },
           };
