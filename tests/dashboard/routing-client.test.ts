@@ -40,7 +40,7 @@ test("the log: one line per operation, newest first, with its result and who act
   expect([...times].sort((a, b) => b - a)).toEqual(times);
   expect(log[3].steps.map((s: any) => [s.k, s.d, !!s.bad])).toEqual([
     ["Counted", "face resets left → 1", false],
-    ["Recovered", "The proxy's cooldown did not clear; retry with the same operation.", true],
+    ["Recovered", "The hub's cooldown did not clear; retry with the same operation.", true],
   ]);
   expect(log[4].steps.map((s: any) => s.k + ": " + s.d)).toEqual(["Asked: heyman serves Fable only", "Read back: Matches: 1 models, priority 100"]);
 });
@@ -50,11 +50,53 @@ test("the line beside the chip credits only the newest confirmed change, and onl
     { op: "off" + m, stage: "off", status: "readback", at: new Date(now - m * 60_000 + 500).toISOString() }];
   const on = (m: number) => [{ op: "on" + m, id: "x", stage: "restrict", status: "intent", fields: { excluded_models: ["claude-opus-5-5"] }, at: new Date(now - m * 60_000).toISOString() },
     { op: "on" + m, id: "x", stage: "restrict", status: "readback", at: new Date(now - m * 60_000 + 500).toISOString() }];
-  expect(RT.confirmedLine("ON", on(5), labelOf, now)).toBe("confirmed by the hub at " + RT.hm(now - 5 * 60_000));
+  expect(RT.confirmedLine("ON", on(5), labelOf, now)).toBe("confirmed by the hub at " + RT.hm(now - 5 * 60_000 + 500));
   expect(RT.confirmedLine("ON", [...on(9), ...off(5)], labelOf, now)).toBe("the hub reports it on"); // an older on is not today's on
-  expect(RT.confirmedLine("OFF", [...on(9), ...off(5)], labelOf, now)).toBe("confirmed by the hub at " + RT.hm(now - 5 * 60_000));
+  expect(RT.confirmedLine("OFF", [...on(9), ...off(5)], labelOf, now)).toBe("confirmed by the hub at " + RT.hm(now - 5 * 60_000 + 500));
   expect(RT.confirmedLine("ON", [], labelOf, now)).toBe("the hub reports it on");
   expect(RT.confirmedLine("ON", on(3 * 24 * 60), labelOf, now)).toMatch(/^confirmed by the hub on \w{3} \d{1,2} \w{3} at \d\d:\d\d$/);
+});
+
+test("'confirmed by the hub at' is the hub's readback time, not the time the change was asked for", () => {
+  // R-247-codex #1: asked at 01:07, read back at 01:09 → "at 01:09" (the intent's minute is never the confirmation).
+  const op = (stage: string, asked: number, back: number, id: string | null = "x") => [
+    { op: "o-" + stage, id: "x", stage, status: "intent", fields: { excluded_models: ["claude-opus-5-5"] }, at: new Date(asked).toISOString() },
+    { op: "o-" + stage, id, stage, status: "readback", at: new Date(back).toISOString() }];
+  const asked = now - 10 * 60_000, back = now - 8 * 60_000;
+  expect(RT.confirmedLine("ON", op("restrict", asked, back), labelOf, now)).toBe("confirmed by the hub at " + RT.hm(back));
+  expect(RT.confirmedLine("OFF", op("off", asked, back, null), labelOf, now)).toBe("confirmed by the hub at " + RT.hm(back));
+  // An operation with two accounts is confirmed when the LAST of its readbacks came back.
+  const two = [...op("restrict", asked, back), { op: "o-restrict", id: "y", stage: "restrict", status: "intent", at: new Date(asked).toISOString() },
+    { op: "o-restrict", id: "y", stage: "restrict", status: "readback", at: new Date(back + 60_000).toISOString() }];
+  expect(RT.confirmedLine("ON", two, labelOf, now)).toBe("confirmed by the hub at " + RT.hm(back + 60_000));
+  // Across midnight (Israel time): asked 23:59, read back 00:01, viewed 00:05 → today, at 00:01; the day before is not named.
+  let midnight = Math.floor(now / 60_000) * 60_000;
+  while (RT.hm(midnight) !== "00:00") midnight -= 60_000;
+  const view = midnight + 5 * 60_000;
+  expect(RT.confirmedLine("ON", op("restrict", midnight - 60_000, midnight + 60_000), labelOf, view)).toBe("confirmed by the hub at 00:01");
+  // And read back before midnight, viewed after it: the readback's own day is named.
+  expect(RT.confirmedLine("ON", op("restrict", midnight - 3 * 60_000, midnight - 60_000), labelOf, view))
+    .toBe("confirmed by the hub on " + RT.dayLong(midnight - 60_000) + " at 23:59");
+});
+
+test("R-247-taste #2: when the hub and the log disagree, one plain line says so; when they agree, nothing", () => {
+  const change = (stage: "off" | "restrict", hAgo: number) => [
+    { op: stage + hAgo, id: "x", stage, status: "intent", fields: { excluded_models: ["claude-opus-5-5"] }, at: iso(hAgo) },
+    { op: stage + hAgo, id: stage === "off" ? undefined : "x", stage, status: "readback", at: iso(hAgo - 0.01) }];
+  // The live case: the log on disk stops at an old "off", and the hub reports the split on.
+  const offLast = [...change("restrict", 20 * 24), ...change("off", 18 * 24)];
+  expect(RT.logGap("ON", offLast, labelOf, now)).toBe("Turned on outside this page; the log's last change (" +
+    RT.readWhen(now - (18 * 24 - 0.01) * H) + ") turned it off.");
+  expect(RT.confirmedLine("ON", offLast, labelOf, now)).toBe("the hub reports it on"); // and the chip line credits nothing
+  expect(RT.logGap("DEGRADED", offLast, labelOf, now)).toMatch(/^Turned on outside this page; /);
+  expect(RT.logGap("OFF", change("restrict", 3), labelOf, now)).toMatch(/^Turned off outside this page; the log's last change \(.+\) turned it on\.$/);
+  // Agreement, an empty log, an unconfirmed change, or a state the hub has not settled: no line.
+  expect(RT.logGap("OFF", offLast, labelOf, now)).toBe(null);
+  expect(RT.logGap("ON", [...offLast, ...change("restrict", 2)], labelOf, now)).toBe(null);
+  expect(RT.logGap("ON", [], labelOf, now)).toBe(null);
+  expect(RT.logGap("ON", [change("off", 2)[0]], labelOf, now)).toBe(null);
+  expect(RT.logGap("UNKNOWN", offLast, labelOf, now)).toBe(null);
+  expect(RT.logGap("APPLYING", offLast, labelOf, now)).toBe(null);
 });
 
 test("the split-off band comes from confirmed changes in the event log, and claims nothing it cannot know", () => {
@@ -82,7 +124,7 @@ test("the chart axis: Israel-time clocks every 6 h, the day under midnight, and 
     expect(t.label).toMatch(/^\d\d:00$/);
     expect(istHour(t.t) % 6).toBe(0);
     expect(Number(t.label.slice(0, 2))).toBe(istHour(t.t));
-    expect(t.day === null).toBe(istHour(t.t) !== 0);
+    expect(t.day === null).toBe(istHour(t.t) !== 0 && t !== ticks[0]); // the first tick names the chart's first day
     if (t.day) expect(t.day).toMatch(/^\w{3} \d{1,2} \w{3}$/);
     expect(t.frac).toBeGreaterThanOrEqual(0);
     expect(t.frac).toBeLessThanOrEqual(1);

@@ -195,7 +195,7 @@ export function createHandler(o: {
           return json({ state: publicState(s), requested: s.requested, applied: s.applied,
             reason: s.reason, events: history(), coverage, routing: s.policy });
         }
-        if (u.pathname === "/api/accounts") return json(await accounts());
+        if (u.pathname === "/api/accounts") return json(await accounts(true));
         if (u.pathname === "/api/metrics") {
           if (!["48h", "7d"].includes(u.searchParams.get("window") ?? "48h"))
             return json({ error: "Invalid window" }, 400);
@@ -238,7 +238,7 @@ export function createHandler(o: {
         if (u.pathname === "/api/burn") return json(await burn());
         if (u.pathname === "/api/tools") return json(await tools());
         if (u.pathname === "/api/recommendation") {
-          const current = await accounts();
+          const current = await accounts(true);
           return json({ arrangement: arrangement(current),
             recommendations: current.map(c => recommend(c, load().thresholds)) });
         }
@@ -384,10 +384,38 @@ export function createHandler(o: {
       return { ...r, account: emails.get(r.credential) ?? "Unmapped credential" };
     });
   }
-  async function accounts() {
+  /** #245's rule for the Routing page: the hub refreshes an account's reading only when that account serves a request, so
+   * a reading older than STALE_MS is HELD, not stale, when no relevant request (any Claude request for the weekly
+   * reading, a Fable request for the Fable one) has gone through the hub to it since. A held reading is true until its
+   * reset; it must not make the page suggest undoing the split. A failed count proves nothing: the reading stays stale. */
+  async function holdIdle<T extends { weekly: ReturnType<typeof quota>; fable: ReturnType<typeof quota> }>(
+    list: T[], all: Observation[]): Promise<(T & { weekly: { held?: boolean }; fable: { held?: boolean } })[]> {
+    const now = Date.now();
+    const cut = all.map(c => ({ credential: labelHash(c.auth_index), weekly: toMs(c.quota?.observed_at),
+      fable: toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at) }));
+    const old = (at: number) => Number.isFinite(at) && at <= now - STALE_MS && at >= now - REQUEST_LOOKBACK_MS;
+    const eligible = cut.filter(c => c.credential && (old(c.weekly) || old(c.fable)))
+      .map(c => ({ ...c, weekly: Number.isFinite(c.weekly) ? c.weekly : now, fable: Number.isFinite(c.fable) ? c.fable : now }));
+    let rows: { credential: string; weekly_requests: number; fable_requests: number }[] | null = null;
+    try {
+      const sql = meterRequestsSQL(eligible, now);
+      if (sql) rows = await o.ch.queryJSON<{ credential: string; weekly_requests: number; fable_requests: number }>(sql);
+    } catch { rows = null; }
+    if (!rows) return list;
+    return list.map((a, i) => {
+      const c = cut[i]!;
+      if (!eligible.some(e => e.credential === c.credential)) return a;
+      const row = rows!.find(r => r.credential === c.credential);
+      const hold = (q: ReturnType<typeof quota>, at: number, n: number) =>
+        q.stale && q.utilization !== null && old(at) && n === 0 && toMs(q.reset) > now ? { ...q, stale: false, held: true } : q;
+      return { ...a, weekly: hold(a.weekly, c.weekly, Number(row?.weekly_requests ?? 0)),
+        fable: hold(a.fable, c.fable, Number(row?.fable_requests ?? 0)) };
+    });
+  }
+  async function accounts(held = false) {
     const all = await o.hub.observations();
     const label = labeller(all.map(c => c.email));
-    return Promise.all(all.map(async function accountReadback(c) {
+    const list = await Promise.all(all.map(async function accountReadback(c) {
       const weekly = quota(c.quota, "7d"), fable = quota(c.model_quotas?.[FABLE_MODEL], "7d_oi");
       const at = Math.max(Date.parse(weekly.observed_at ?? ""), Date.parse(fable.observed_at ?? ""));
       const hash = labelHash(c.auth_index);
@@ -431,6 +459,7 @@ export function createHandler(o: {
         exclusionsSource: "management API exact catalog and priority",
       };
     }));
+    return held ? holdIdle(list, all) : list;
   }
   async function tools() {
     // A hub failure becomes one Claude UNKNOWN row; it must not hide the vendor rows.

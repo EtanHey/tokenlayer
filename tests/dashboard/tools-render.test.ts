@@ -11,6 +11,7 @@ import { createHandler } from "../../src/dashboard/server";
 import { page } from "../../src/dashboard/page";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
+import { LEGACY_APP, LEGACY_BLOB, blobId, legacyPresses, normalizeOps } from "./legacy-writes";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -151,12 +152,13 @@ async function launch() {
 const HOUR_MS = 3600_000;
 const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
-function serveRouting() {
+function serveRouting(opts: { on?: boolean } = {}) {
+  const on = opts.on ?? true;
   const dir = mkdtempSync(tmpdir() + "/dash-rt-");
   dirs.push(dir);
   const base = state();
-  writeFileSync(dir + "/state.json", JSON.stringify({ ...base, mode: "partition", fableAccount: "a",
-    requested: { ...base.requested, mode: "partition", fableAccount: "a" },
+  writeFileSync(dir + "/state.json", JSON.stringify({ ...base, mode: on ? "partition" : "off", fableAccount: "a",
+    requested: { ...base.requested, mode: on ? "partition" : "off", fableAccount: "a" },
     resets: { a: { left: 2, confirmedByEtan: true }, b: { left: 1, confirmedByEtan: true } } }));
   const at = (h: number) => new Date(now - h * HOUR_MS).toISOString();
   const events = [
@@ -174,7 +176,7 @@ function serveRouting() {
   ];
   writeFileSync(dir + "/events.jsonl", events.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const hub = fakeHub();
-  hub.rules.a = [OPUS, SONNET];
+  if (on) hub.rules.a = [OPUS, SONNET];
   const ch = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
   const top = Math.floor(now / HOUR_MS) * HOUR_MS;
   const metrics = Array.from({ length: 48 }, (_, i) => top - (47 - i) * HOUR_MS).flatMap((h, i) => [
@@ -386,21 +388,34 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and ev
     await posts(2);
     expect(posted.at(-1)).toEqual({ path: "/api/non-fable-spill", csrf, body: { nonFableSpill: false } });
     await click("#pop-options [data-close]");
-    // Resets: record a press; a failed record keeps its operation id for the retry.
-    control.failPress = 1;
-    await click('#lanes [data-reset="a"]');
-    expect(await q(`document.querySelector('#pop-reset .r-left').textContent`)).toBe("2 left");
-    await click('#pop-reset [data-go="press"]');
-    expect(await q(`document.querySelector('#press-body').textContent`)).toContain("changes the count from 2 to 1");
-    await click("#press-go");
-    await until(b, `JSON.stringify({ retry: !document.querySelector('#press-retry').hidden })`, (x) => x.retry);
+    // Resets: a recorded press closes the popover; a second, separate press has its own operation id.
+    const popState = () => q(`document.querySelector('#pop-reset').dataset.state`);
+    const pressOnce = async (n: number) => {
+      await click('#lanes [data-reset="a"]');
+      expect(await q(`document.querySelector('#pop-reset .r-left').textContent`)).toBe("2 left");
+      await click('#pop-reset [data-go="press"]');
+      expect(await q(`document.querySelector('#press-body').textContent`)).toContain("changes the count from 2 to 1");
+      await click("#press-go");
+      await posts(n);
+    };
+    await pressOnce(3);
     const first = posted.at(-1)!;
     expect(first.path).toBe("/api/reset-pressed");
     expect(first.body.account).toBe("a");
     expect(first.body.opId).toMatch(/^[0-9a-f-]{36}$/);
+    await until(b, `JSON.stringify({ s: document.querySelector('#pop-reset').dataset.state })`, (x) => x.s === "closed");
+    // A failed record keeps its operation id for the retry; a successful retry dismisses the popover.
+    control.failPress = 1;
+    await pressOnce(4);
+    await until(b, `JSON.stringify({ retry: !document.querySelector('#press-retry').hidden })`, (x) => x.retry);
+    const second = posted.at(-1)!;
+    expect(second.body.opId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second.body.opId).not.toBe(first.body.opId); // two separate presses, two distinct ids
+    expect(await popState()).toBe("open");
     await click("#press-retry");
-    await posts(4);
-    expect(posted.at(-1)).toEqual({ ...first });
+    await posts(5);
+    expect(posted.at(-1)).toEqual({ ...second });
+    await until(b, `JSON.stringify({ s: document.querySelector('#pop-reset').dataset.state })`, (x) => x.s === "closed");
     // Correct the count: Save stays off until the count is checked in Claude.
     await click('#lanes [data-reset="b"]');
     await click('#pop-reset [data-go="count"]');
@@ -408,13 +423,58 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and ev
     await click('#pop-reset [data-step="1"]');
     await click("#count-ok");
     await click("#count-go");
-    await posts(5);
+    await posts(6);
     expect(posted.at(-1)).toEqual({ path: "/api/resets", csrf, body: { account: "b", left: 2, confirmed: true } });
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
   }
-}, 40_000);
+  // Turn ON (the split is off here): the confirm names the action and the account; the body carries spillover as the
+  // boolean false the Options popover chose ("Always wait for a reset"), exactly as the old switch form sent it.
+  const off = serveRouting({ on: false });
+  try {
+    await b.goto(`http://127.0.0.1:${off.server.port}/routing`);
+    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+    expect(await q(`document.querySelector('#power-btn').textContent`)).toBe("Turn on");
+    await click("#options-btn");
+    await q(`(() => { const s = document.querySelector('#opt-spillover'); s.value = 'false'; s.dispatchEvent(new Event('change')); })()`);
+    expect(await q(`document.querySelector('#opt-apply').textContent`)).toBe("Save");
+    await click("#opt-apply");
+    expect(off.posted).toEqual([]); // saving options while off sends nothing; they go with the next switch
+    await click("#power-btn");
+    const onPop = JSON.parse(await q(`JSON.stringify({ h: document.querySelector('#power-h').textContent,
+      body: document.querySelector('#power-body').textContent, go: document.querySelector('#power-go').textContent })`));
+    expect(onPop).toEqual({ h: "Turn on the Fable split?", go: "Turn on",
+      body: "Fable will go to a first, and every other model to b. The hub reads the change back before this page says it's on." });
+    await click("#power-go");
+    await until(b, `"{}"`, () => off.posted.length >= 1);
+    const offCsrf = await q(`document.querySelector('meta[name="csrf-token"]').content`);
+    expect(off.posted.at(-1)).toEqual({ path: "/api/switch", csrf: offCsrf, body: { account: "a", on: true, mode: "partition",
+      nonFableSpill: true, strict: false, spillover: false, allowNonFableOnFableAccount: false } });
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    off.server.stop(true);
+  }
+  // R-247-codex #3: main's own handlers (pinned base 587c9b6, run for real), pressed the same way, send equal bodies.
+  const legacy = await legacyPresses([
+    { switch: { on: false, account: "a", strict: false, spillover: "auto", allow: false, nonFableSpill: true } },
+    { spill: false },
+    { press: { account: "a" } },
+    { press: { account: "a", fail: true } },
+    { retry: true },
+    { count: { account: "b", left: 2, confirmed: true } },
+    { switch: { on: true, account: "a", strict: false, spillover: "false", allow: false, nonFableSpill: true } },
+  ]);
+  const ours = [...posted, ...off.posted].map(({ path, body }) => ({ path, body }));
+  expect(normalizeOps(ours)).toEqual(normalizeOps(legacy.calls));
+  expect(legacy.asked[0]).toBe("Turn Fable split OFF?");
+  expect(legacy.asked.at(-1)).toBe("Turn Fable split ON for a?"); // the old confirm named the account too
+  expect(legacy.retryHidden).toBe(true);
+}, 60_000);
+
+test("the comparison's main handlers are main's app.js at 587c9b6, byte for byte", () => {
+  expect(blobId(readFileSync(LEGACY_APP))).toBe(LEGACY_BLOB);
+});
 
 // CI #246: the fresh run above opens the old /#controls link, shell.js replaces it with /routing, and a read sent while
 // that happened came back as a CDP error that the harness turned into a TypeError. The harness now waits for the page a
@@ -658,6 +718,90 @@ for (const width of [390, 1440])
       server.stop(true);
     }
   }, 30_000);
+
+// R-246-taste carry-overs (R-247 round 2, G): the title row stays still across pages at 1920; at 390 "Pace from the
+// last" keeps its buttons and Refresh shares the title's row; the sidebar has a pressed state; both hourly charts are
+// reachable from the keyboard, with the same tooltip as the pointer.
+test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts (R-246-taste carry-overs)", async () => {
+  const server = serveOverview();
+  const rt = serveRouting();
+  const b = shared;
+  const rect = (sel: string) => `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, mid: (r.top + r.bottom) / 2 }; })()`;
+  const key = async (k: string, code: number) => {
+    await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
+    await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
+  };
+  try {
+    // 1920: the page's one title-row button ends at the same x on every page (it moved ~300 px on Agents and Spend).
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false });
+    const edges: Record<string, number> = {};
+    for (const [path, sel] of [["/", "#refresh-now"], ["/agents", "#refresh-now"], ["/spend", "#refresh-now"]] as const) {
+      await b.goto(`http://127.0.0.1:${server.port}${path}`);
+      edges[path] = Math.round((await until(b, `JSON.stringify(${rect(sel)})`, (m) => m.right > 0)).right);
+    }
+    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
+    edges["/routing"] = Math.round((await until(b, `JSON.stringify(${rect("#read-now")})`, (m) => m.right > 0)).right);
+    expect(new Set(Object.values(edges)).size).toBe(1);
+    // The Agents and Spend content stays at its readable width inside the full-width wrap.
+    await b.goto(`http://127.0.0.1:${server.port}/agents`);
+    expect((await until(b, `JSON.stringify(${rect("#agents")})`, (m) => m.right > 0)).right - (await b.evaluate(`${rect("#agents")}.left`))).toBeLessThanOrEqual(1180);
+    // 390: "Pace from the last" sits on the row of its 1 h / 3 h / 6 h; Refresh sits on its title's row.
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b, `JSON.stringify({ ok: document.readyState === 'complete' && !!document.querySelector('#limits article.lab') })`, (m) => m.ok);
+    const label = await until(b, `JSON.stringify(${rect("#burn-label")})`, (m) => m.bottom > 0);
+    const seg = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#burn-window")})`));
+    expect(Math.abs(label.mid - seg.mid)).toBeLessThan(4);
+    for (const path of ["/", "/agents", "/spend"]) {
+      await b.goto(`http://127.0.0.1:${server.port}${path}`);
+      await until(b, `JSON.stringify({ ok: document.readyState === 'complete' && !!document.querySelector('#limits article.lab, #macs article.mac, #spend-rows .row') })`, (m) => m.ok);
+      const h1 = await until(b, `JSON.stringify(${rect(".top h1")})`, (m) => m.bottom > 0);
+      const btn = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#refresh-now")})`));
+      expect([path, Math.abs(h1.mid - btn.mid) < 12]).toEqual([path, true]);
+      expect(btn.right).toBeLessThanOrEqual(390);
+    }
+    // The sidebar links and the logo have a pressed state (a background; no transform before a page change).
+    const pressed = await b.evaluate(`JSON.stringify([...document.styleSheets].flatMap(s => [...s.cssRules])
+      .filter(r => r.selectorText && /\.nav a:active/.test(r.selectorText) && /\.brand:active/.test(r.selectorText))
+      .map(r => [r.style.background || r.style.backgroundColor, r.style.transform]))`);
+    expect(JSON.parse(pressed)).toEqual([["var(--raise)", ""]]);
+    // Agents: Tab from Refresh reaches the first Mac's chart; it shows the current hour; ← moves one hour back.
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/agents`);
+    await until(b, `JSON.stringify({ ok: !!document.querySelector('#macs svg.bars rect') })`, (m) => m.ok);
+    await b.evaluate(`document.querySelector('#refresh-now').focus()`);
+    await key("Tab", 9);
+    const tip = (root: string) => `JSON.stringify({ focus: document.activeElement.matches(${JSON.stringify(root)}),
+      on: !!document.querySelector('.tip.on'), text: document.querySelector('.tip.on')?.textContent ?? '' })`;
+    const first = await until(b, tip("svg.bars"), (m) => m.on);
+    expect(first).toMatchObject({ focus: true, on: true });
+    expect(first.text).toStartWith("This hour so far · ");
+    await key("ArrowLeft", 37);
+    const back = await until(b, tip("svg.bars"), (m) => m.text !== first.text);
+    expect(back.text).toMatch(/^\w{3} \d\d:00 · \d+ agents?$/);
+    // Routing: each account's chart takes focus and reads its hours with the same tooltip as the pointer.
+    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
+    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+    expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
+    // Tab from the last lane's Resets button goes into the charts (it used to skip to Top threads), one per account.
+    await b.evaluate(`[...document.querySelectorAll('#lanes [data-reset]')].at(-1).focus()`);
+    await key("Tab", 9);
+    await key("Tab", 9);
+    expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
+    const rtTip = `JSON.stringify({ on: document.querySelector('#traffic-tip').classList.contains('on'), text: document.querySelector('#traffic-tip').innerText })`;
+    const now1 = await until(b, rtTip, (m) => m.on && !!m.text);
+    expect(now1.text).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\n/);
+    for (let i = 0; i < 7; i++) await key("ArrowLeft", 37); // hour 40 of 48: the rate-limited hour
+    const limited = await until(b, rtTip, (m) => m.text.includes("Rate-limited"));
+    expect(limited.text).toMatch(/Requests\s*90\nRate-limited\s*7$/);
+    await key("Home", 36);
+    expect((await until(b, rtTip, (m) => m.text !== limited.text)).on).toBe(true);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+    rt.server.stop(true);
+  }
+}, 60_000);
 
 // Screenshots 04/05: Usage limits → Agents per Mac → Usage limits landed part-way down, the lab row cut off.
 // Each sidebar click and back/forward must open its page at the top; the name and mark go home from any page.

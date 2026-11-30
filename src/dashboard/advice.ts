@@ -34,8 +34,10 @@ export function arrangement(accounts: Account[], now = Date.now()) {
   const stale = next && cappedUntil(next.weekly, undefined, now) === null &&
     (next.status !== "active" || next.weekly.stale || next.fable.stale ||
     next.weekly.utilization === null || next.fable.utilization === null);
-  if (stale) return { keepOff: true, account, reason: `Keep OFF: ${account} data stale; recheck Usage.` };
-  return { keepOff, account, reason: keepOff
+  // `why` is what the page words from: "stale" (no current reading), "inactive" (not active on the hub), "room".
+  if (stale) return { keepOff: true, account, why: next.status !== "active" ? "inactive" as const : "stale" as const,
+    reason: `Keep OFF: ${account} data stale; recheck Usage.` };
+  return { keepOff, account, why: keepOff ? "room" as const : null, reason: keepOff
     ? `Keep OFF until ${account ?? "the other account"} resets ${time}, ` +
       `then Fable → ${account ?? "recheck Usage"}. ` +
       "Both accounts need usable weekly and Fable room before splitting."
@@ -56,7 +58,7 @@ export function sessionsSQL(hours: number) {
  GROUP BY session_id ORDER BY tokens DESC LIMIT 10
  ), s AS (
  SELECT session_id, any(machine) AS machine, any(harness) AS harness,
- any(project) AS project, any(cwd) AS cwd
+ anyIf(project, project != '') AS project, anyIf(cwd, cwd != '') AS cwd
  FROM tokenlayer.session_events
  WHERE ts > now() - INTERVAL 1 DAY AND session_id IN (SELECT session_id FROM u)
  GROUP BY session_id

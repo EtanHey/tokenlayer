@@ -68,8 +68,8 @@ ${header("Usage limits", "Reading…")}
 <div class="tabs" role="tablist" aria-label="Labs" id="provider-tabs"></div>
 <div class="controls">
 <div class="seg" role="group" aria-label="Chart shows" id="show-mode"><button type="button" data-mode="remaining" aria-pressed="true">Remaining</button><button type="button" data-mode="drain" aria-pressed="false">Drain rate</button></div>
-<span class="ctl-label" id="burn-label">Pace from the last</span>
-<div class="seg" role="group" aria-labelledby="burn-label" id="burn-window"><button type="button" data-window="1h" aria-pressed="false">1 h</button><button type="button" data-window="3h" aria-pressed="true">3 h</button><button type="button" data-window="6h" aria-pressed="false">6 h</button></div>
+<span class="ctl-group"><span class="ctl-label" id="burn-label">Pace from the last</span>
+<div class="seg" role="group" aria-labelledby="burn-label" id="burn-window"><button type="button" data-window="1h" aria-pressed="false">1 h</button><button type="button" data-window="3h" aria-pressed="true">3 h</button><button type="button" data-window="6h" aria-pressed="false">6 h</button></div></span>
 <button class="btn ghost" type="button" id="jump-accounts">Accounts</button>
 <div class="range"><span id="range"></span><button class="icon-btn" type="button" id="range-prev" aria-label="One week earlier">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="btn" type="button" id="range-today">Today</button><button class="icon-btn" type="button" id="range-next" aria-label="One week later">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button></div>
 </div>
@@ -80,13 +80,13 @@ ${header("Usage limits", "Reading…")}
 </section>
 </div>`;
 
-const AGENTS = `<div id="agents-view" class="wrap narrow">
+const AGENTS = `<div id="agents-view" class="wrap">
 ${header("Agents per Mac", "", "Refresh")}
 <p class="page-sub">An agent is one Claude, Codex or T3 conversation.</p>
 <section id="agents" aria-label="Agents per Mac"><div id="macs"></div></section>
 </div>`;
 
-const SPEND = `<div id="spend-view" class="wrap narrow">
+const SPEND = `<div id="spend-view" class="wrap">
 ${header("Spend by project", "", "Refresh")}
 <section id="spend" class="card panel" aria-labelledby="spend-sub">
 <div class="panel-head"><p class="panel-sub" id="spend-sub">Tokens per project this week.</p><span class="read" id="spend-read"></span></div>
@@ -129,6 +129,7 @@ const ROUTING = `${ROUTING_ICONS}
 <button class="btn ghost" type="button" id="power-btn" aria-expanded="false" aria-controls="pop-power" disabled>Turn on</button>
 </div>
 </div>
+<p class="warn gap" id="split-gap" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><span></span></p>
 <p class="suggest" id="suggest"></p>
 <p class="notice" id="notice" role="alert" hidden></p>
 <div class="lanes" id="lanes" role="table" aria-label="Where each model goes"></div>
@@ -189,7 +190,7 @@ const ROUTING = `${ROUTING_ICONS}
 <h3 id="reset-h">Resets on <span class="r-acct"></span></h3>
 <p><span class="r-left"></span>. A reset refunds Fable use only.</p>
 <div class="menu">
-<button type="button" data-go="press">I pressed a reset in Claude<small>Clears the proxy's cooldown and counts one down.</small></button>
+<button type="button" data-go="press">I pressed a reset in Claude<small>Clears the hub's cooldown and counts one down.</small></button>
 <button type="button" data-go="count">Correct the count<small>Set it to what Claude shows.</small></button>
 <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">${icon('<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9.5V13c0 .3-.2.5-.5.5h-8a.5.5 0 0 1-.5-.5V5c0-.3.2-.5.5-.5H7"/>')}Open Claude usage settings</a>
 </div>

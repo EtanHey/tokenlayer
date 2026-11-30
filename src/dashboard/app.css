@@ -50,7 +50,10 @@ button, input, select { font: inherit; color: inherit; }
 }
 .nav a svg { width: 16px; height: 16px; flex: none; }
 .nav a[aria-current="page"] { background: var(--raise); color: var(--ink); }
-@media (hover: hover) and (pointer: fine) { .nav a:hover { color: var(--ink); } }
+/* Pressed: a background, no transform (a whole-page navigation follows). */
+.brand { transition: background-color 120ms ease; }
+.nav a:active, .brand:active { background: var(--raise); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) { .nav a:hover, .brand:hover { color: var(--ink); } .brand:hover { background: rgba(255, 255, 255, 0.04); } }
 .rail .side .label { display: none; }
 .rail-toggle {
   position: absolute; right: -12px; top: 50%; width: 24px; height: 40px; border: 0; border-radius: 8px; padding: 0;
@@ -66,6 +69,9 @@ button, input, select { font: inherit; color: inherit; }
 main { padding: 40px 48px 64px 32px; min-width: 0; }
 .wrap { max-width: 1480px; }
 .wrap.narrow { max-width: 1180px; }
+/* Every page's wrap is one width, so the title row and its button sit still from page to page at any width;
+   Agents and Spend narrow their content, not their title row. */
+#agents, #spend, #agents-view .page-sub { max-width: 1180px; }
 .page-sub { margin: -10px 0 22px; color: var(--ink-2); }
 .missing h1 { margin: 0 0 10px; font-size: 26px; font-weight: 600; letter-spacing: -0.025em; }
 .missing p { color: var(--ink-2); }
@@ -111,6 +117,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 /* ---------- control row ---------- */
 .controls { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; flex-wrap: wrap; }
 .ctl-label { color: var(--ink-2); margin-left: 6px; line-height: 34px; }
+/* "Pace from the last" and its 1 h / 3 h / 6 h wrap together, never as a dangling half-sentence. */
+.ctl-group { display: inline-flex; align-items: center; gap: 12px; white-space: nowrap; }
 .seg { display: inline-flex; align-items: center; height: 34px; padding: 2px; border-radius: 9px; background: #131313; }
 .seg button {
   height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-2);
@@ -289,6 +297,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .nav a svg, .rail-toggle, .side-foot { display: none; }
   .rail .side .label { display: inline; }
   main { padding: 16px 16px 48px; }
+  .wrap:not(.rt) > .top { row-gap: 2px; }
+  .wrap:not(.rt) > .top .meta { order: 3; flex-basis: 100%; }
   .lab, .panel, .group { padding: 18px 16px; }
   .range { margin-left: 0; }
   .big { font-size: 40px; }
@@ -339,10 +349,13 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .confirmed { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .split-ctl { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .split-ctl .ctl-label { margin: 0 2px 0 0; }
+.warn.gap { margin: 10px 0 0; display: flex; gap: 6px; align-items: flex-start; color: var(--ink-2); font-size: 13.5px; }
+.warn.gap svg { margin-top: 3px; }
 .suggest { margin: 6px 0 18px; color: var(--ink-2); }
 .suggest b { color: var(--ink); font-weight: 500; }
 .notice { margin: -8px 0 16px; padding: 9px 12px; border-radius: 9px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--hair-strong); color: var(--ink); }
-.lanes { display: grid; grid-template-columns: minmax(150px, 210px) minmax(48px, 1fr) minmax(110px, 150px) repeat(2, minmax(104px, 140px)) minmax(132px, 170px) minmax(86px, 130px); column-gap: 20px; }
+/* The model → account arrow is capped, so the account stays near its model on a wide screen; the slack goes to the end. */
+.lanes { display: grid; grid-template-columns: minmax(150px, 210px) minmax(48px, 120px) minmax(110px, 150px) repeat(2, minmax(104px, 140px)) minmax(132px, 170px) minmax(86px, 1fr); column-gap: 20px; }
 .lane-head, .lane { display: contents; }
 .lane-head > span { color: var(--ink-2); font-size: 13px; padding-bottom: 8px; }
 .lane > div { padding: 14px 0; box-shadow: inset 0 1px 0 var(--hair); min-width: 0; display: flex; align-items: center; }

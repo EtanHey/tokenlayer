@@ -749,6 +749,9 @@
   // 7-day hourly columns (one per hour, the current hour in full ink) on one y scale shared by both Macs.
   function renderAgents(agents) {
     const host = $("macs");
+    // A keyboard reader's place survives the minute's re-read: the same Mac's chart keeps focus at the same hour.
+    const had = host.contains(document.activeElement) && document.activeElement.dataset.mac
+      ? { mac: document.activeElement.dataset.mac, key: document.activeElement.dataset.key } : null;
     host.replaceChildren();
     if (!agents || agents.error) {
       $("top-meta").textContent = "";
@@ -767,12 +770,25 @@
             <div class="figure"><span class="big">${mac.running_now}</span><span class="of">working now</span></div>
             <p class="mac-hour"><b>${mac.last_hour}</b> in the last hour</p>
           </div>
-          <div class="bars-wrap"><svg class="bars" role="img" aria-label="${esc(mac.name)} Mac: conversations active in each hour over the last 7 days, most ${mac.peak}"></svg><div class="tip" role="status"></div><p class="bars-cap">Each bar: conversations active in that hour, last 7 days</p></div>
+          <div class="bars-wrap"><svg class="bars" role="img" tabindex="0" data-mac="${esc(mac.name)}" aria-label="${esc(mac.name)} Mac: conversations active in each hour over the last 7 days, most ${mac.peak}. Use the arrow keys to read each hour."></svg><div class="tip" role="status"></div><p class="bars-cap">Each bar: conversations active in that hour, last 7 days</p></div>
         </div>
         ${mac.stale ? `<p class="warn">${ICON.warn}${esc(mac.words)}</p>` : ""}`;
       host.appendChild(card);
       const svg = card.querySelector("svg"), tip = card.querySelector(".tip");
       const start = ms(mac.hours_start);
+      // The keyboard cursor: ←/→ (Home/End) move the same band and tooltip as the pointer. `show` is set by each draw.
+      let key = had?.mac === mac.name && had.key ? Number(had.key) : null, show = () => {}, hide = () => {};
+      svg.addEventListener("focus", () => { key ??= mac.hours.length - 1; svg.dataset.key = key; show(key); });
+      svg.addEventListener("blur", () => hide());
+      svg.addEventListener("keydown", (e) => {
+        const n = mac.hours.length, i = key ?? n - 1;
+        const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        key = Math.max(0, Math.min(n - 1, to));
+        svg.dataset.key = key;
+        show(key);
+      });
       const draw = () => {
         const W = svg.clientWidth, Hh = svg.clientHeight, top = 10, base = Hh - 24, right = 34;
         if (!W) return;
@@ -812,18 +828,23 @@
           svgEl("text", { x: cx, y: Hh - 4, "text-anchor": "middle", class: "tick" }, svg).textContent = narrow ? p.wd : `${p.wd} ${p.d}`;
         }
         const hit = svgEl("rect", { x: 0, y: 0, width: plot, height: base, fill: "transparent" }, svg);
-        hit.addEventListener("pointermove", (e) => {
-          const r = svg.getBoundingClientRect(), px = e.clientX - r.left;
-          const i = Math.max(0, Math.min(n - 1, Math.floor(px / slot)));
+        show = (i, px = (i + 0.5) * slot) => {
           tip.textContent = `${i === n - 1 ? "This hour so far" : dayHm(start + i * H)} · ${plural(mac.hours[i], "agent")}`;
           band.setAttribute("x", i * slot); band.setAttribute("opacity", 1);
           tip.style.left = (px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12) + "px";
           tip.style.top = "0px";
           tip.classList.add("on");
+        };
+        hide = () => { tip.classList.remove("on"); band.setAttribute("opacity", 0); };
+        hit.addEventListener("pointermove", (e) => {
+          const px = e.clientX - svg.getBoundingClientRect().left;
+          show(Math.max(0, Math.min(n - 1, Math.floor(px / slot))), px);
         });
-        hit.addEventListener("pointerleave", () => { tip.classList.remove("on"); band.setAttribute("opacity", 0); });
+        hit.addEventListener("pointerleave", () => { if (document.activeElement === svg && key !== null) show(key); else hide(); });
+        if (document.activeElement === svg && key !== null) show(key);
       };
       ui.charts.push({ redraw: draw });
+      if (had?.mac === mac.name) svg.focus({ preventScroll: true }); // the redraw that follows shows the kept hour
     }
   }
 

@@ -10,7 +10,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { openWorkspaceDb } from "../lib/sqlite-readonly";
 
-export type T3Thread = { threadId: string; title: string };
+/** One Claude session's T3 binding. Membership is the binding itself: a thread with no title yet, or one deleted in T3
+ * while the session still sends requests, is still a T3 thread with an id to copy. */
+export type T3Thread = { threadId: string; title: string | null; deleted?: boolean };
 export const T3_STATE = join(homedir(), ".t3/userdata/statev2.sqlite");
 
 /** Claude session id → its T3 thread, from one T3 state file. Throws when the file cannot be read. */
@@ -19,16 +21,22 @@ export function readT3Threads(path: string): Map<string, T3Thread> {
   let db: Database | undefined;
   try {
     db = openWorkspaceDb(path);
-    const rows = db.query<{ session: unknown; thread_id: unknown; title: unknown }, []>(`SELECT
-      json_extract(b.payload_json, '$.nativeThreadRef.nativeId') AS session, t.thread_id, t.title
+    const rows = db.query<{ session: unknown; thread_id: unknown; title: unknown; deleted: unknown }, []>(`SELECT
+      json_extract(b.payload_json, '$.nativeThreadRef.nativeId') AS session, t.thread_id, t.title,
+      t.deleted_at IS NOT NULL AS deleted
       FROM orchestration_v2_projection_provider_threads b
       JOIN orchestration_v2_projection_threads t ON t.thread_id = b.thread_id
-      WHERE b.driver = 'claudeAgent' AND t.deleted_at IS NULL`).all();
+      WHERE b.driver = 'claudeAgent'`).all();
     const out = new Map<string, T3Thread>();
-    for (const r of rows)
-      if (typeof r.session === "string" && r.session && typeof r.thread_id === "string" &&
-          typeof r.title === "string" && r.title.trim())
-        out.set(r.session, { threadId: r.thread_id, title: r.title.trim() });
+    // A session bound twice keeps its best binding: a live thread over a deleted one, a titled one over a blank one.
+    const rank = (x: T3Thread) => (x.deleted ? 0 : 2) + (x.title ? 1 : 0);
+    for (const r of rows) {
+      if (typeof r.session !== "string" || !r.session || typeof r.thread_id !== "string" || !r.thread_id) continue;
+      const title = typeof r.title === "string" && r.title.trim() ? r.title.trim() : null;
+      const next: T3Thread = r.deleted ? { threadId: r.thread_id, title, deleted: true } : { threadId: r.thread_id, title };
+      const prior = out.get(r.session);
+      if (!prior || rank(next) > rank(prior)) out.set(r.session, next);
+    }
     return out;
   } finally { db?.close(); }
 }
@@ -66,17 +74,24 @@ export function threadName(row: SessionRow, threads: Map<string, T3Thread> | nul
   const mac = macName(row.machine), project = row.project?.trim() || null;
   if (!sid) return { title: "Requests with no session id", where: "the hub could not tell which session sent them",
     t3: false, threadId: null, copy: null };
+  // Without a folder the session's own short id keeps rows apart ("M4 session 3f2a9c1e", not six "M4 · no folder").
+  const label = (m: string) => project ? `${m} · ${project}` : `${m} session ${sid.slice(0, 8)}`;
   const t3 = threads?.get(sid);
-  if (t3) return { title: t3.title, where: [project, `on the ${mac ?? macName(local)}`].filter(Boolean).join(", "),
-    t3: true, threadId: t3.threadId, copy: { value: t3.threadId, kind: "thread" } };
+  if (t3) {
+    const here = mac ?? macName(local)!;
+    const gone = t3.deleted ? ", deleted in T3" : "";
+    return t3.title
+      ? { title: t3.title, where: [project, `on the ${here}`].filter(Boolean).join(", ") + gone,
+        t3: true, threadId: t3.threadId, copy: { value: t3.threadId, kind: "thread" } }
+      : { title: label(here), where: `T3 thread on the ${here}, ` + (t3.deleted ? "deleted in T3" : "no title yet"),
+        t3: true, threadId: t3.threadId, copy: { value: t3.threadId, kind: "thread" } };
+  }
   const session = { value: sid, kind: "session" as const };
   if (!mac) return { title: `Claude session ${sid.slice(0, 8)}`, where: "no Mac or folder recorded",
     t3: false, threadId: null, copy: session };
-  // Without a folder the session's own short id keeps rows apart ("M4 session 3f2a9c1e", not six "M4 · no folder").
-  const label = project ? `${mac} · ${project}` : `${mac} session ${sid.slice(0, 8)}`;
   if (row.machine === local) return threads
     ? { title: project ? `Claude Code in ${project}` : "Claude Code", where: `on the ${mac}, not a T3 thread`, t3: false, threadId: null, copy: session }
-    : { title: label, where: `on the ${mac}, T3 titles unavailable`, t3: false, threadId: null, copy: session };
-  return { title: label, where: row.harness === "t3" ? `T3 thread on the ${mac}` : `on the ${mac}, no title yet`,
+    : { title: label(mac), where: `on the ${mac}, T3 titles unavailable`, t3: false, threadId: null, copy: session };
+  return { title: label(mac), where: row.harness === "t3" ? `T3 thread on the ${mac}` : `on the ${mac}, no title yet`,
     t3: row.harness === "t3", threadId: null, copy: session };
 }

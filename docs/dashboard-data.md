@@ -69,6 +69,15 @@ The page reads `GET /api/state`, `/api/accounts`, `/api/recommendation`, `/api/m
 lock and every write endpoint are unchanged). Additive response fields:
 
 - `/api/accounts[].label`: the short account name (domain, or the local part for webmail) also used on Usage limits.
+- `/api/accounts[].weekly|fable.held` (and the same accounts behind `/api/recommendation`): a reading older than 5 min
+  is `held` (`stale: false`) when no relevant request went through the hub to that account since it (any Claude request
+  for the weekly reading, a Fable request for the Fable one) and its reset is still ahead, the same rule as #245's
+  `meter(…, proof)`. The hub refreshes a reading only when its account serves a request, so an idle Fable account's
+  reading is held, not stale, and the page does not suggest turning the split off for it. One bounded count
+  (`meterRequestsSQL`) is asked only for old readings; a failed count leaves them stale.
+- `/api/recommendation.arrangement.why`: `"stale"` (no current reading), `"inactive"` (not active on the hub), `"room"`
+  (not enough weekly and Fable room on both), or null. For `"stale"` the page states the reading's age, with no
+  instruction.
 - `/api/state.events[].actor`: who acted, in words: "you, from this page" for a dashboard login, "the controller" for
   an event with no `who` (the fable controller's schedule or the `fable` command), "a proof run" for `proof`, else
   the value as written.
@@ -76,17 +85,24 @@ lock and every write endpoint are unchanged). Additive response fields:
   A session's title is its T3 thread title when this Mac's T3 state knows it: `~/.t3/userdata/statev2.sqlite`,
   opened read-only (normal, then `?immutable=1` when the WAL sidecars are unavailable, as `openWorkspaceDb`),
   `orchestration_v2_projection_provider_threads` (driver `claudeAgent`, `payload_json → $.nativeThreadRef.nativeId`
-  is the Claude session id) joined to `orchestration_v2_projection_threads.title`; deleted threads are skipped and
-  only ids and titles are read. The read is cached for 60 s; a missing or unreadable file means no titles, never an
-  error. The dashboard runs on the M1, so only M1 threads get titles; M4 T3 threads carry "M4 · <project>" until
-  the M4's usage writer adds a title map (phase B). `copy` is the T3 thread id for a titled T3 row, else the session id.
+  is the Claude session id) joined to `orchestration_v2_projection_threads` (`title`, `deleted_at`); only ids, titles
+  and the deleted flag are read. Membership is the binding, not the title: a T3 thread with a blank title, or one
+  deleted in T3 while the session still sends requests, keeps its thread id as `copy` and shows a session label
+  ("M1 · <project>"); "not a T3 thread" is said only when this Mac's readable T3 state has no binding for the session.
+  The read is cached for 60 s; a missing or unreadable file means no titles and no claim either way, never an error.
+  The dashboard runs on the M1, so only M1 threads get titles; M4 T3 threads carry "M4 · <project>" (the project from
+  any of the session's rows that names one) until the M4's usage writer adds a title map (phase B). `copy` is the T3
+  thread id for a known T3 binding, else the session id.
 
 The chart folds `/api/metrics` rows into Fable (`claude-fable*`) and other models per Claude account and hour.
 Its "split off" band comes from the event log: a confirmed `off` readback starts it, a confirmed `restrict` readback
 ends it; with no change in the log the current applied state holds for the whole window, and nothing is claimed before
 the first change the log shows. The event log groups events by `op` (one line per operation; `resets-set` has no op and
 stands alone): every intent with a matching readback is "Confirmed", none yet within two minutes is "Waiting for the
-hub", older is "Not confirmed".
+hub", older is "Not confirmed". "Confirmed by the hub at" beside the On/Off chip is the time of the operation's last
+matching readback, and only for the newest confirmed change that matches the hub's state. When the hub's state and
+the log's newest confirmed change disagree (the log on disk can miss a change made elsewhere), one line under the chip
+says so: "Turned on outside this page; the log's last change (<day time>) turned it off."
 
 ## Verification
 

@@ -137,7 +137,8 @@ function axisTicks(start, end, step) {
   for (let t = Math.ceil(start / HOUR) * HOUR; t <= end; t += HOUR) {
     const h = istHour(t);
     if (h % step) continue;
-    ticks.push({ t, frac: (t - start) / span, label: hm(t), day: h === 0 ? dayLong(t) : null });
+    // The day goes under each midnight, and under the first tick too, so the chart's first day is named.
+    ticks.push({ t, frac: (t - start) / span, label: hm(t), day: h === 0 || !ticks.length ? dayLong(t) : null });
   }
   return { ticks, now: { frac: 1, label: "Now", clock: hm(end) } };
 }
@@ -172,7 +173,7 @@ function logEntries(events, labelOf, now) {
     const kind = [...stages].some((s) => RESET_STAGES.includes(s)) ? "Reset" : [...stages].some((s) => SPLIT_STAGES.includes(s)) ? "Split" : "Other";
     const acct = (e) => labelOf(e.id ?? e.account ?? "") || "an account";
     const steps = [];
-    let res = "ok", sum;
+    let res = "ok", sum, confirmedAt = null;
     if (kind === "Split") {
       const intents = list.filter((e) => e.status === "intent");
       const readbacks = list.filter((e) => e.status === "readback");
@@ -184,8 +185,11 @@ function logEntries(events, labelOf, now) {
         else steps.push({ t: e.t, k: "Read back", d: e.stage === "off" && !e.id ? "Both accounts serve every model"
           : "Matches" + (Array.isArray(e.catalog) ? ": " + e.catalog.length + " models" + (e.priority !== undefined && e.priority !== null ? ", priority " + e.priority : "") : "") });
       }
-      const done = stages.has("off") ? readbacks.some((e) => e.stage === "off" && !e.id)
-        : intents.every((i) => readbacks.some((r) => r.stage === i.stage && r.id === i.id && r.t >= i.t));
+      // The readbacks that confirm this operation; it is confirmed when the last of them came back, not when it was asked.
+      const proof = stages.has("off") ? readbacks.filter((e) => e.stage === "off" && !e.id)
+        : intents.map((i) => readbacks.find((r) => r.stage === i.stage && r.id === i.id && r.t >= i.t));
+      const done = stages.has("off") ? proof.length > 0 : proof.every(Boolean);
+      if (done) confirmedAt = proof.length ? (stages.has("off") ? proof[0].t : Math.max(...proof.map((r) => r.t))) : last.t;
       res = done ? "ok" : now - last.t < 120000 ? "wait" : "bad";
       if (!done && res === "bad") steps.push({ t: last.t, k: "Read back", d: "No matching readback; the hub may still have the old routes.", bad: true });
       const restricted = intents.filter((e) => e.stage === "restrict");
@@ -219,8 +223,8 @@ function logEntries(events, labelOf, now) {
         if (used) steps.push({ t: used.t, k: "Counted", d: count !== null ? who + " resets left → " + count : "Count not changed (" + String(used.count ?? "unknown") + ")" });
         if (rec) {
           const ok = rec.recovery === "recovered" || rec.recovery === "not_needed";
-          steps.push({ t: rec.t, k: "Recovered", d: rec.recovery === "recovered" ? "Proxy cooldown cleared"
-            : rec.recovery === "not_needed" ? "No proxy cooldown to clear" : "The proxy's cooldown did not clear; retry with the same operation.", bad: !ok });
+          steps.push({ t: rec.t, k: "Recovered", d: rec.recovery === "recovered" ? "Hub cooldown cleared"
+            : rec.recovery === "not_needed" ? "No hub cooldown to clear" : "The hub's cooldown did not clear; retry with the same operation.", bad: !ok });
           res = ok ? "ok" : "bad";
         } else res = now - last.t < 120000 ? "wait" : "bad";
       }
@@ -229,17 +233,18 @@ function logEntries(events, labelOf, now) {
       steps.push({ t: first.t, k: String(first.status ?? "Logged"), d: String(first.stage) });
     }
     const change = kind !== "Split" ? null : stages.has("off") ? "off" : stages.has("restrict") ? "on" : "other";
-    out.push({ key, op: first.op ?? null, t: first.t, kind, change, sum, res, actor: first.actor ?? "the controller", steps });
+    out.push({ key, op: first.op ?? null, t: first.t, confirmedAt, kind, change, sum, res, actor: first.actor ?? "the controller", steps });
   }
   return out.sort((a, b) => b.t - a.t);
 }
 
 /** The words beside the On/Off chip. "Confirmed at" names the newest confirmed on/off change only when it matches
- * today's state; an older change, or a log that missed the change, never stands in for it. */
+ * today's state, at the time the hub read it back; an older change, or a log that missed the change, never stands in. */
 function confirmedLine(applied, events, labelOf, now) {
   const newest = logEntries(events, labelOf, now).find((e) => (e.change === "on" || e.change === "off") && e.res === "ok");
   if (!newest || newest.change !== (applied === "OFF" ? "off" : "on")) return "the hub reports it " + (applied === "OFF" ? "off" : "on");
-  return "confirmed by the hub " + (dayLong(newest.t) === dayLong(now) ? "at " : "on " + dayLong(newest.t) + " at ") + hm(newest.t);
+  const t = newest.confirmedAt;
+  return "confirmed by the hub " + (dayLong(t) === dayLong(now) ? "at " : "on " + dayLong(t) + " at ") + hm(t);
 }
 /** "20:44 – 23:40", with the weekday on an end that is not today (Israel time). */
 function activeSpan(first, last, now) {
@@ -253,6 +258,37 @@ function accountCell(labels) {
   return { text: list.length === 0 ? "None" : list.length === 1 ? list[0] : list.length === 2 ? "Both" : list.length + " accounts",
     title: list.join(" and "), many: list.length > 1 };
 }
+/** "Tue 1 Dec 01:12": a reading's time with its day, never a numeric day/month that reads both ways. */
+const readWhen = (t) => dayLong(t) + " " + hm(t);
+/** The suggestion line, as { lead, strong, tail } (strong is the account, set in bold), or null. A reading that is only
+ * old is said as a fact, never as an instruction: the hub refreshes an account's reading only when it serves a request,
+ * so an idle Fable account's reading ages while nothing is wrong (a HELD reading, #245, is not stale at all). */
+function suggestion(arr, accounts, on, fableAccount, labelOf) {
+  if (!arr || !accounts.length) return null;
+  const name = labelOf(arr.account);
+  const why = arr.why ?? (/stale/.test(arr.reason ?? "") ? "stale" : arr.keepOff ? "room" : null);
+  if (arr.keepOff && why === "stale") {
+    const a = accounts.find((x) => x.email === arr.account);
+    const meters = [a?.weekly, a?.fable].filter((m) => m && m.stale);
+    if (!a || meters.some((m) => m.utilization === null || !Number.isFinite(toMs(m.observed_at))))
+      return { lead: "No reading for ", strong: name, tail: " yet; it appears when the account next serves a request." };
+    const at = Math.min(...meters.map((m) => toMs(m.observed_at)));
+    return { lead: "", strong: name, tail: "'s reading may be out of date: read " + readWhen(at) + ", and it has served requests since." };
+  }
+  if (arr.keepOff) return { lead: on ? "Suggested: turn it off. " : "Suggested: keep it off. ", strong: "",
+    tail: why === "inactive" ? name + " isn't active on the hub." : "Both accounts need weekly and Fable room to split." };
+  return { lead: !on ? "Suggested: turn it on with Fable on " : arr.account === fableAccount ? "Suggested: keep Fable on " : "Suggested: move Fable to ",
+    strong: name, tail: ". It has the most Fable and weekly room of the two." };
+}
+/** The line under the chip when the hub and the log disagree: the hub says on (or off) but the log's newest confirmed
+ * change says the opposite, because the change that got it there was made somewhere that does not write the log. */
+function logGap(applied, events, labelOf, now) {
+  if (applied !== "ON" && applied !== "OFF" && applied !== "ON_WAIT_AT_CAP" && applied !== "DEGRADED") return null;
+  const hub = applied === "OFF" ? "off" : "on";
+  const newest = logEntries(events, labelOf, now).find((e) => (e.change === "on" || e.change === "off") && e.res === "ok");
+  if (!newest || newest.change === hub) return null;
+  return "Turned " + hub + " outside this page; the log's last change (" + readWhen(newest.confirmedAt) + ") turned it " + newest.change + ".";
+}
 /** What the copy button copies and says, from the server's thread name. */
 function copyTarget(row) {
   const c = row.name?.copy;
@@ -261,7 +297,7 @@ function copyTarget(row) {
 }
 
 globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, foldTraffic, transitions, offBands, axisTicks,
-  serves, logEntries, confirmedLine, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
+  serves, logEntries, confirmedLine, logGap, suggestion, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
 
@@ -274,7 +310,7 @@ function routingPage() {
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   let state = null, accounts = [], advice = null, metrics = null, threads = null;
   let ready = false, inflight = false, busy = false, lastRead = null;
-  let threadWindow = "3h", logKind = "All";
+  let threadWindow = "3h", logKind = "All", keyHour = null;
   const open = new Set();
   // The split options the next switch sends; filled once from the saved state, then only by the Options popover.
   const opts = { strict: false, spillover: "auto", nonFableSpill: true, allow: false };
@@ -328,10 +364,12 @@ function routingPage() {
     }
   }
   async function refreshThreads() {
-    const sub = $("#threads-sub");
-    sub.textContent = "The 10 threads that used the most Claude tokens in the last " + (threadWindow === "3h" ? "3 hours." : "24 hours.");
     try { threads = await api("sessions?window=" + threadWindow); drawThreads(); }
-    catch (e) { $("#threads-rows").innerHTML = `<p class="empty">Could not read the threads: ${esc(e.message)}</p>`; }
+    catch (e) {
+      threads = null;
+      drawThreads();
+      $("#threads-rows").innerHTML = `<p class="empty">Could not read the threads: ${esc(e.message)}</p>`;
+    }
   }
 
   /* ---------------- Fable split ---------------- */
@@ -346,15 +384,16 @@ function routingPage() {
   }
   function laneRow(models, color, a, fableHere) {
     const w = left(a.weekly?.utilization), f = left(a.fable?.utilization);
-    const read = (m) => (m && Number.isFinite(toMs(m.observed_at)) ? "Read " + time(m.observed_at) : "No reading yet");
+    const read = (m) => (m && Number.isFinite(toMs(m.observed_at)) ? "Read " + readWhen(toMs(m.observed_at)) +
+      (m.held ? "; unchanged since, as nothing has gone through this account since" : m.stale ? "; may be out of date" : "") : "No reading yet");
     const count = state?.state?.resets?.[a.email]?.left;
     const cool = cooldownWords(a.cooldowns);
     return `<div class="lane" role="row">
 <div class="models" role="cell"><i class="sw ${color}"></i>${esc(models)}</div>
 <div class="wire" role="cell" aria-hidden="true"><i class="${color}"></i></div>
 <div class="acct" role="cell" title="${esc(a.label)}"><span>${esc(a.label)}</span></div>
-${meterCell("Weekly left", w, w === null ? "No reading" : a.weekly?.stale, read(a.weekly) + (a.weekly?.stale ? "; may be out of date" : ""))}
-${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.stale, read(a.fable) + (a.fable?.stale ? "; may be out of date" : "")) : meterCell("Fable left", null, "Not used here")}
+${meterCell("Weekly left", w, w === null ? "No reading" : a.weekly?.stale, read(a.weekly))}
+${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.stale, read(a.fable)) : meterCell("Fable left", null, "Not used here")}
 <div class="resets" role="cell" data-label="Resets left"><b>${count === null || count === undefined ? "Unknown" : count + " left"}</b><button class="btn ghost small" type="button" data-reset="${esc(a.email)}" aria-expanded="false" aria-controls="pop-reset">Resets</button></div>
 <div class="cool" role="cell" data-label="Hub cooldown"${cool.title ? ` title="${esc(cool.title)}"` : ""}>${esc(cool.text)}</div>
 </div>`;
@@ -389,19 +428,14 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const problem = state && !busy && ["UNKNOWN", "DEGRADED"].includes(applied) ? state.reason : "";
     if (problem) { notice.hidden = false; notice.textContent = "The hub says: " + problem; }
     else if (!notice.dataset.sticky) notice.hidden = true;
-    // Suggested: one plain sentence from the recommendation.
-    const arr = advice?.arrangement, sugg = $("#suggest");
-    if (!arr || !accounts.length) sugg.textContent = "";
-    else if (arr.keepOff) {
-      const why = /stale/.test(arr.reason) ? labelOf(arr.account) + "'s reading is out of date." : "Both accounts need weekly and Fable room to split.";
-      sugg.innerHTML = (isOn() ? "Suggested: turn it off. " : "Suggested: keep it off. ") + esc(why);
-      sugg.title = arr.reason;
-    } else {
-      const to = `<b>${esc(labelOf(arr.account))}</b>`;
-      sugg.innerHTML = (!isOn() ? "Suggested: turn it on with Fable on " + to : arr.account === st?.fableAccount ? "Suggested: keep Fable on " + to
-        : "Suggested: move Fable to " + to) + ". It has the most Fable and weekly room of the two.";
-      sugg.title = arr.reason;
-    }
+    // Suggested: one plain sentence from the recommendation (or, for an old reading, a fact and no instruction).
+    const sg = suggestion(advice?.arrangement, accounts, isOn(), st?.fableAccount, labelOf), sugg = $("#suggest");
+    sugg.innerHTML = sg ? esc(sg.lead) + (sg.strong ? `<b>${esc(sg.strong)}</b>` : "") + esc(sg.tail) : "";
+    sugg.title = sg ? advice.arrangement.reason : "";
+    // The hub and the log disagree (the log on disk can miss a change made elsewhere): say so once, plainly.
+    const gap = $("#split-gap"), gapText = state && !busy ? logGap(applied, state.events, labelOf, Date.now()) : null;
+    gap.hidden = !gapText;
+    gap.lastElementChild.textContent = gapText ?? "";
     // The lanes: model → account. While the split is on, Fable has its own lane; when off, every model goes to both.
     const head = `<div class="lane-head" role="row"><span role="columnheader">Models</span><span></span><span role="columnheader">Account</span><span role="columnheader">Weekly left</span><span role="columnheader">Fable left</span><span role="columnheader">Resets left</span><span role="columnheader">Hub cooldown</span></div>`;
     const lanes = $("#lanes"), spill = $("#spill");
@@ -449,6 +483,8 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const now = Date.now(), start = Math.floor(now / HOUR) * HOUR - 47 * HOUR, end = now;
     const data = foldTraffic(metrics.rows || [], accounts, start);
     const bands = offBands(state?.events, state?.applied, start, end);
+    // A keyboard reader's place survives the 30 s re-read: the same row keeps focus and the same hour stays shown.
+    const kept = box.contains(document.activeElement) ? { row: Number(document.activeElement.dataset.row), i: keyHour } : null;
     box.replaceChildren();
     const narrow = innerWidth <= 760;
     const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map((h) => h.fable + h.other))));
@@ -461,8 +497,10 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       box.append(r);
       const wrap = $(".t-chart", r);
       const W = Math.max(200, wrap.clientWidth), Hh = narrow ? 96 : 118;
-      const svg = svgEl("svg", { class: "rt-chart", width: W, height: Hh, viewBox: `0 0 ${W} ${Hh}`, role: "img",
-        "aria-label": `${d.label}: tokens per hour over the last 48 hours, ${tokens(d.total)} in total, ${pctF}% Fable` }, wrap);
+      // Focusable: ←/→ (Home/End) move the same hover column and tooltip as the pointer, for keyboard readers.
+      const svg = svgEl("svg", { class: "rt-chart", width: W, height: Hh, viewBox: `0 0 ${W} ${Hh}`, role: "img", tabindex: 0,
+        "data-row": row, "aria-label": `${d.label}: tokens per hour over the last 48 hours, ${tokens(d.total)} in total, ${pctF}% Fable. ` +
+        "Use the arrow keys to read each hour." }, wrap);
       const plotW = W - padL, plotH = Hh - padT - padB, base = padT + plotH;
       const x = (t) => padL + ((t - start) / (48 * HOUR)) * plotW;
       const y = (v) => base - (v / max) * plotH;
@@ -493,14 +531,32 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const hl = svgEl("rect", { y: padT - 2, width: slot, height: plotH + 2, class: "hover-col", rx: 3, opacity: 0 }, null);
       svg.insertBefore(hl, svg.firstChild);
       const hit = svgEl("rect", { x: padL, y: 0, width: plotW, height: Hh, fill: "transparent" }, svg);
-      hit.addEventListener("pointermove", (ev) => {
-        const rect = svg.getBoundingClientRect();
-        const i = Math.max(0, Math.min(47, Math.floor((ev.clientX - rect.left - padL) / slot)));
+      const show = (i, ev) => {
         hl.setAttribute("x", padL + i * slot);
         hl.setAttribute("opacity", 1);
         showTip(d, d.hours[i], bands, ev, end);
+      };
+      const hide = () => { hl.setAttribute("opacity", 0); $("#traffic-tip").classList.remove("on"); };
+      hit.addEventListener("pointermove", (ev) => {
+        const rect = svg.getBoundingClientRect();
+        show(Math.max(0, Math.min(47, Math.floor((ev.clientX - rect.left - padL) / slot))), ev);
       });
-      hit.addEventListener("pointerleave", () => { hl.setAttribute("opacity", 0); $("#traffic-tip").classList.remove("on"); });
+      hit.addEventListener("pointerleave", hide);
+      const atKey = (i) => {
+        keyHour = i;
+        const rect = svg.getBoundingClientRect();
+        show(i, { clientX: rect.left + padL + (i + 0.5) * slot, clientY: rect.top + padT });
+      };
+      svg.addEventListener("focus", () => atKey(keyHour ?? 47));
+      svg.addEventListener("blur", hide);
+      svg.addEventListener("keydown", (ev) => {
+        const i = keyHour ?? 47;
+        const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: 47 }[ev.key];
+        if (to === undefined) return;
+        ev.preventDefault();
+        atKey(Math.max(0, Math.min(47, to)));
+      });
+      if (kept && kept.row === row) queueMicrotask(() => svg.focus({ preventScroll: true }));
     });
     // One shared Israel-time axis under both rows.
     const ax = document.createElement("div");
@@ -543,6 +599,10 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
   function drawThreads() {
     const rows = threads?.rows ?? [];
     const box = $("#threads-rows");
+    // One plain line; it says how to read Active only when a row names a day.
+    const dated = rows.some((r) => /^[A-Z]/.test(activeSpan(r.first_at, r.last_at, Date.now())));
+    $("#threads-sub").textContent = "The 10 threads that used the most Claude tokens in the last " +
+      (threadWindow === "3h" ? "3 hours" : "24 hours") + (dated ? ". Active times are today's unless a day is shown." : ".");
     if (!rows.length) { box.innerHTML = `<p class="empty">No Claude requests through the hub in the last ${threadWindow === "3h" ? "3 hours" : "24 hours"}.</p>`; return; }
     const max = Math.max(1, ...rows.map((r) => Number(r.tokens) || 0));
     const now = Date.now();
@@ -715,7 +775,7 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     const known = count !== null && count !== undefined;
     $("#pop-reset").querySelectorAll(".r-acct").forEach((x) => { x.textContent = labelOf(resetAccount); });
     $("#pop-reset").querySelector(".r-left").textContent = known ? count + " left" : "Count unknown";
-    $("#press-body").textContent = `This clears the proxy's cooldown on ${labelOf(resetAccount)} and ` +
+    $("#press-body").textContent = `This clears the hub's cooldown on ${labelOf(resetAccount)} and ` +
       (known ? `changes the count from ${count} to ${Math.max(0, count - 1)}.` : "counts one down once the count is known.") +
       " It does not reset Anthropic's limit; only the button in Claude does.";
     $("#reset-policy").textContent = a?.capPolicy ?? "";
