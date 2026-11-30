@@ -1,4 +1,5 @@
 import { readVendorSnapshot } from "./vendors";
+import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
 import { LIMITS, PACE_WINDOW, agents, agentsNowSQL, agentsHourlySQL, heartbeatSQL, clockSQL,
   paceSQL, historySQL, history as quotaHistory, spendSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller } from "./overview";
@@ -75,6 +76,7 @@ export function createHandler(o: {
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
+  vendorSnapshot?: () => ReturnType<typeof readVendorSnapshot>;
 }) {
   const m4 = o.m4 ?? m4Usage();
   const path = o.path ?? statePath();
@@ -213,7 +215,7 @@ export function createHandler(o: {
           return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
             running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
         }
-        if (u.pathname === "/api/vendors") return json(await (o.vendors ?? readVendorSnapshot)());
+        if (u.pathname === "/api/vendors") return json(await (o.vendors ?? (() => readVendorsWithHistory(o.ch, o.vendorSnapshot)))());
         if (u.pathname === "/api/burn") return json(await burn());
         if (u.pathname === "/api/tools") return json(await tools());
         if (u.pathname === "/api/recommendation") {
@@ -527,7 +529,8 @@ export function start(page?: (token: string) => string) {
     writeErr("Dashboard requires allowlist and origin; local processes can forge identity headers");
     throw Error("Dashboard identity configuration required");
   }
-  return Bun.serve({
+  const ch = ClickHouse.fromEnv(env);
+  const server = Bun.serve({
     hostname: "127.0.0.1",
     maxRequestBodySize: 8192,
     port: Number(env.TOKENLAYER_DASHBOARD_PORT ?? 8448),
@@ -542,10 +545,14 @@ export function start(page?: (token: string) => string) {
         env.TOKENLAYER_DASHBOARD_ORIGIN ?? "https://locals-macbook-pro.tail5ef6be.ts.net:8448",
       secret: crypto.randomUUID(),
       hub: new Hub(env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317", env.CLIPROXY_MGMT_KEY ?? ""),
-      ch: ClickHouse.fromEnv(env),
+      ch,
       page,
     }),
   });
+  const stopCollection = startVendorCollection(ch, readVendorSnapshot, writeErr);
+  const stop = server.stop.bind(server);
+  server.stop = ((...args: Parameters<typeof stop>) => { stopCollection(); return stop(...args); }) as typeof server.stop;
+  return server;
 }
 if (import.meta.main) start();
 export function parseTime(value: unknown): number {

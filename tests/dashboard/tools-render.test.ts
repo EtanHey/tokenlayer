@@ -57,6 +57,7 @@ function serve(snap: M4Snapshot) {
   const dir = mkdtempSync(tmpdir() + "/dash-render-");
   dirs.push(dir);
   const handler = createHandler({
+    vendors: async () => ({error:"Vendor snapshot unavailable"}),
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: fakeHub() as any,
     ch: { queryJSON: async () => [] as any }, path: dir + "/state.json", events: dir + "/events.jsonl",
     page, m4: async () => snap,
@@ -210,6 +211,7 @@ function serveOverview() {
       fu: c === "a" ? 0.3 + i * 0.002 : null, read_at: Math.min(now - 60_000, hour + 1800_000) };
   }));
   const handler = createHandler({
+    vendors: async () => ({error:"Vendor snapshot unavailable"}),
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;

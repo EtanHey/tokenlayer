@@ -59,7 +59,7 @@ export const ttlSchemaNames = schemaTTLNames(readdirSync(schemaDir).filter(path 
 const runtimeCopies = ['archaeology_sample', 'session_events_daily_next', 'session_events_monthly', 'session_events_daily_backed_out'];
 const ttlNames = new RegExp(`\\b(?:${[...ttlSchemaNames, ...runtimeCopies].join('|')})\\b`);
 // Conservative signals, even in comments/mocks. This is not an import-closure proof.
-const ttlEntryPoints = /\b(?:startLocalClickHouse|shipOnce|validatedDryRun|registerRewriteTests)\b|\b(?:ship\/(?:ship|main|heartbeat)|support\/ship-rewrites|archaeology\/validation|lib\/local-clickhouse|scripts\/history\/(?:run|stream))\b/;
+const ttlEntryPoints = /\b(?:startLocalClickHouse|shipOnce|validatedDryRun|registerRewriteTests|vendorHistory|vendorCollector|readVendorsWithHistory|startVendorCollection)\b|\b(?:ship\/(?:ship|main|heartbeat)|support\/ship-rewrites|dashboard\/vendor-history|archaeology\/validation|lib\/local-clickhouse|scripts\/history\/(?:run|stream))\b/;
 
 function ttlReach(text: string): boolean {
   // Fold literal concatenation and literal-array join without executing source.
