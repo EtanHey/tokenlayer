@@ -810,9 +810,9 @@
   async function loadVendors() {
     try {
       const v = await getJSON("/api/vendors");
-      if (v.ok) return v.body;
-      if (v.status !== 404) return { error: "Vendor snapshot unavailable" };
-      // /api/vendors is not deployed yet: the same numbers from /api/tools (the M4's usage.json).
+      if (v.ok && !(v.body && v.body.error)) return v.body;
+      if (!v.ok && v.status !== 404) return { error: "Vendor snapshot unavailable" };
+      // /api/vendors is not deployed yet (404), or has no snapshot from the M4 yet ({error}): the same numbers from /api/tools.
       const t = await getJSON("/api/tools");
       return t.ok ? vendorsFromTools(t.body, Date.now()) : { error: "Vendor readings unavailable" };
     } catch { return { error: "Vendor readings unavailable" }; }
