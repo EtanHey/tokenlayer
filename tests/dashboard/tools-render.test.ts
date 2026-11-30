@@ -116,11 +116,50 @@ async function launch() {
     ws.onclose = () => { clearTimeout(timer); reject(new Error("Chrome CDP closed during startup")); };
   });
   let id = 0;
-  const pending = new Map<number, (v: any) => void>();
-  ws.onmessage = (e) => { const m = JSON.parse(String(e.data)); pending.get(m.id)?.(m.result); };
-  const send = (method: string, params = {}) => new Promise<any>((r) => { pending.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
-  const evaluate = async (expression: string) => (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
-  return { send, evaluate };
+  const pending = new Map<number, { method: string; resolve: (v: any) => void; reject: (e: Error) => void }>();
+  const listeners = new Set<(method: string, params: any) => void>();
+  ws.onmessage = (e) => {
+    const m = JSON.parse(String(e.data));
+    if (m.id === undefined) { for (const l of listeners) l(m.method, m.params); return; }
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    // CDP answers a failed command with { error } and no result (e.g. "Execution context was destroyed" when the page
+    // navigates mid-read). Say that, instead of letting the caller hit a TypeError on a missing result.
+    if (m.error) p.reject(new Error(`CDP ${p.method} failed: ${m.error.message} (${m.error.code})`));
+    else p.resolve(m.result);
+  };
+  const send = (method: string, params = {}) => new Promise<any>((resolve, reject) => {
+    pending.set(++id, { method, resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression: string) => {
+    const r = await send("Runtime.evaluate", { expression, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(`page threw: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+    return r.result.value;
+  };
+  /** Open url and wait until the main frame has committed a document at finalPath and that document has loaded.
+   * Page.navigate returns when the FIRST document commits; a page that moves on by itself (an old /#anchor link that
+   * shell.js replaces with its own page) would otherwise be read while it is being torn down. */
+  const goto = async (url: string, finalPath = new URL(url).pathname) => {
+    let committed = "", loaded = () => {};
+    const settled = new Promise<void>((resolve) => { loaded = resolve; });
+    // Listen before navigating: the events of a fast page can arrive before Page.navigate's own answer.
+    const on = (method: string, params: any) => {
+      if (method === "Page.frameNavigated" && !params.frame.parentId) committed = new URL(params.frame.url).pathname;
+      else if (method === "Page.loadEventFired" && committed === finalPath) loaded();
+    };
+    listeners.add(on);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const nav = await send("Page.navigate", { url });
+      if (nav.errorText) throw new Error(`Page.navigate ${url}: ${nav.errorText}`);
+      await Promise.race([settled, new Promise<never>((_, reject) => { timer = setTimeout(() =>
+        reject(new Error(`${url} did not settle on ${finalPath} within 15 s (last committed: ${committed || "none"})`)), 15_000); })]);
+    } finally { clearTimeout(timer); listeners.delete(on); }
+  };
+  await send("Page.enable");
+  return { send, evaluate, goto };
 }
 
 const MEASURE = `JSON.stringify({
@@ -142,7 +181,7 @@ for (const [name, snap] of Object.entries(STATES))
       try {
         await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600 });
         // Routing has its own URL; the fresh run opens the old one-page anchor, which must land on the same page.
-        await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}${name === "fresh" ? "/#controls" : "/routing"}` });
+        await b.goto(`http://127.0.0.1:${server.port}${name === "fresh" ? "/#controls" : "/routing"}`, "/routing");
         let m: any;
         for (let i = 0; i < 100; i++) {
           m = JSON.parse((await b.evaluate(`document.querySelectorAll('#tools li').length ? ${MEASURE} : "{}"`)) ?? "{}");
@@ -191,6 +230,28 @@ for (const [name, snap] of Object.entries(STATES))
         server.stop(true);
       }
     }, 30_000);
+
+// CI #246: the fresh run above opens the old /#controls link, shell.js replaces it with /routing, and a read sent while
+// that happened came back as a CDP error that the harness turned into a TypeError. The harness now waits for the page a
+// navigation ends on, and a refused command or a throwing page says so by name.
+test.skipIf(!chrome)("the harness reads an old anchor link only once its own page has loaded, and names CDP errors", async () => {
+  const server = serve(STATES.fresh!);
+  const b = shared;
+  try {
+    // A slow renderer (like CI's 2-core runner) keeps the redirect in flight after Page.navigate has answered.
+    await b.send("Emulation.setCPUThrottlingRate", { rate: 20 });
+    await b.goto(`http://127.0.0.1:${server.port}/#controls`, "/routing");
+    // No polling: the first read already sees the final page, fully loaded.
+    expect(await b.evaluate("location.pathname + ' ' + document.readyState")).toBe("/routing complete");
+    await expect(b.send("Runtime.evaluate", { expression: "1", contextId: 987654 }))
+      .rejects.toThrow(/^CDP Runtime\.evaluate failed: Cannot find context with specified id/);
+    await expect(b.evaluate("null.x")).rejects.toThrow(/^page threw: TypeError/);
+  } finally {
+    await b.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
 
 // W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
@@ -272,7 +333,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
     const b = shared;
     try {
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
-      await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/` });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
       let m: any;
       for (let i = 0; i < 100; i++) {
         m = JSON.parse((await b.evaluate(`document.querySelector('#acct-groups article.group') && document.querySelector('#limits article.lab[data-lab=claude] svg.chart path') && ${font === "wide" ? WIDE_FONT : "true"} ? ${OVERVIEW} : "{}"`)) ?? "{}");
@@ -358,11 +419,15 @@ const AGENTS = `JSON.stringify({ inner: innerWidth, scroll: document.documentEle
 const SPEND = `JSON.stringify({ inner: innerWidth, scroll: document.documentElement.scrollWidth, rows: document.querySelector('#spend-rows').innerText,
   current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
+// The CDP errors a read gets while its document is being replaced, and nothing else.
+const NAVIGATING = /CDP Runtime\.evaluate failed: (Execution context was destroyed|Cannot find default execution context|Inspected target navigated or closed|Cannot find context with specified id)/;
 async function until(b: typeof shared, expression: string, ok: (m: any) => boolean) {
   let m: any = {};
   for (let i = 0; i < 100; i++) {
     // A click that navigates tears the old document down mid-evaluate; that read just counts as "not yet".
-    try { m = JSON.parse((await b.evaluate(expression)) ?? "{}"); } catch { m = {}; }
+    // Any other failure (a CDP error of another kind, the page throwing) is a real fault and fails the test.
+    try { m = JSON.parse((await b.evaluate(expression)) ?? "{}"); }
+    catch (error) { if (!NAVIGATING.test(String(error))) throw error; m = {}; }
     if (ok(m)) return m;
     await Bun.sleep(100);
   }
@@ -374,7 +439,7 @@ for (const width of [390, 1440])
     const b = shared;
     try {
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
-      await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/agents` });
+      await b.goto(`http://127.0.0.1:${server.port}/agents`);
       const a = await until(b, `document.querySelector('#macs article.mac svg.bars rect') ? ${AGENTS} : "{}"`, (m) => m.macs?.length === 2);
       expect(a.current).toBe("/agents");
       expect(a.macs[0]).toStartWith("M1 Mac\n");
@@ -387,7 +452,7 @@ for (const width of [390, 1440])
       expect(a.macs.join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
       expect(a.bars).toBeGreaterThan(0);
       expect({ scroll: a.scroll, wide: a.wide }).toEqual({ scroll: Math.min(a.scroll, width), wide: [] });
-      await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/spend` });
+      await b.goto(`http://127.0.0.1:${server.port}/spend`);
       const s = await until(b, `document.querySelector('#spend-rows .row') ? ${SPEND} : "{}"`, (m) => !!m.rows);
       expect(s.current).toBe("/spend");
       expect(s.rows).toContain("brainlayer");
@@ -409,7 +474,7 @@ test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a 
   const click = (selector: string) => b.evaluate(`document.querySelector('${selector}').click()`);
   try {
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 700, deviceScaleFactor: 1, mobile: false });
-    await b.send("Page.navigate", { url: `http://127.0.0.1:${server.port}/` });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
     await until(b, at, (m) => m.path === "/" && m.ready);
     await b.evaluate("scrollTo(0, 900)");
     expect(await b.evaluate("scrollY")).toBeGreaterThan(400); // the usage page really was scrolled down
