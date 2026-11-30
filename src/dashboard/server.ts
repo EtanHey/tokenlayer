@@ -2,7 +2,7 @@ import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
 import { LIMITS, PACE_WINDOW, agents, agentsNowSQL, agentsHourlySQL, heartbeatSQL, clockSQL,
   paceSQL, historySQL, history as quotaHistory, spendSQL, spend, meter, pace, outlook, resetGain,
-  samplesFrom, labeller } from "./overview";
+  samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS } from "./overview";
 import { arrangement, cappedUntil, outsideDelta, sessionsSQL, weeklyCapped } from "./advice";
 import { israelClock } from "./israel-time";
 import { viewFor, type View } from "./page";
@@ -450,14 +450,28 @@ export function createHandler(o: {
       o.ch.queryJSON<any>(spendSQL).catch(() => null),
     ]);
     const now = agentData ? Date.parse(agentData.as_of) : Date.now();
+    // Freeze the observation/clock cutoffs before the aggregate so requests after each reading are counted.
+    const cutoffs = accountReads?.map(({c}) => ({ credential: labelHash(c.auth_index),
+      weekly: toMs(c.quota?.observed_at), fable: toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at) })) ?? [];
+    const eligible = cutoffs.filter(c => c.credential && [c.weekly, c.fable].some(at =>
+      Number.isFinite(at) && at <= now - LIMITS.quotaStaleMin * 60_000 && at >= now - REQUEST_LOOKBACK_MS))
+      .map(c => ({...c, weekly: Number.isFinite(c.weekly) ? c.weekly : now,
+        fable: Number.isFinite(c.fable) ? c.fable : now}));
+    const requestSQL = meterRequestsSQL(eligible, now);
+    const requests = requestSQL ? await o.ch.queryJSON<{credential: string; weekly_requests: number; fable_requests: number}>(requestSQL).catch(() => null) : null;
+    const proof = (credential: string, at: number, window: "weekly" | "fable") => {
+      if (!eligible.some(c => c.credential === credential) || requests === null || at < now - REQUEST_LOOKBACK_MS || !Number.isFinite(at)) return null;
+      const row = requests.find(r => r.credential === credential);
+      return row ? Number(row[window === "weekly" ? "weekly_requests" : "fable_requests"]) : 0;
+    };
     const current = accountReads?.map(({c, label, models}) => {
-      const weekly = meter(quota(c.quota, "7d"), now);
-      const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now);
+      const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" });
+      const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" });
       return { label, credential: labelHash(c.auth_index), status: c.status,
         role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
           : "all models (by priority)",
         models, priority: c.priority ?? null, weekly, fable,
-        read_at: weekly.observed_at, stale: weekly.state !== "fresh" };
+        read_at: weekly.observed_at, stale: weekly.state !== "fresh" && weekly.state !== "held" };
     }) ?? null;
     const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
     return { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW

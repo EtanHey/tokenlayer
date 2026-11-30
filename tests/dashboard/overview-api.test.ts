@@ -11,7 +11,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(dir + "/state.json", JSON.stringify(state()));
 const queries: string[] = [];
 let handlerSerial = 0;
-function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state> } = {}) {
+function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state>; requestRows?: {credential: string; weekly_requests: number; fable_requests: number}[] } = {}) {
   const statePath = dir + `/state-${++handlerSerial}.json`;
   writeFileSync(statePath, JSON.stringify(options.saved ?? state()));
   return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: hub as any,
@@ -19,6 +19,7 @@ function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnTyp
     ch: { queryJSON: async (sql: string) => {
       queries.push(sql);
       if (options.failSQL && sql.includes(options.failSQL)) throw Error("private dependency detail");
+      if (sql.includes("AS weekly_requests")) return (options.requestRows ?? []) as any;
       if (sql.includes("ship_heartbeat"))
         return [{ machine: "m1", last_beat: now - 20_000, result: "ok", error_class: "", now },
           { machine: "m4", last_beat: now - 47 * 60_000, result: "ok", error_class: "", now }] as any;
@@ -165,4 +166,25 @@ test("overview burn carries a 24 h pace beside the chosen window, and a failed 2
   const partial = await (await get(handler(fakeHub(), {failSQL: "INTERVAL 24 HOUR"}), "/api/overview")).json();
   expect(partial.burn).toHaveLength(2);
   expect(partial.burn[0].weekly.pace_24h).toBeNull();
+});
+
+// Separate model observations: other Claude traffic must not make a quiet Fable meter stale.
+for (const count of [0, 3, null]) test(`held API proof: Fable requests ${count}`, async () => {
+  const hub = fakeHub();
+  const old = new Date(now - 8 * 3_600_000).toISOString();
+  for (const c of hub.obs) {
+    c.quota!.observed_at = old;
+    c.quota!.signals!["Anthropic-Ratelimit-Unified-7d-Reset"] = String(Math.floor((now + 3_600_000) / 1000));
+    c.quota!.signals!["Anthropic-Ratelimit-Unified-7d_oi-Reset"] = String(Math.floor((now + 3_600_000) / 1000));
+  }
+  const { labelHash } = await import("../../src/lib/hash");
+  queries.length = 0;
+  const body = await (await get(handler(hub, {failSQL: count === null ? "AS weekly_requests" : undefined,
+    requestRows: hub.obs.map(c => ({credential: labelHash(c.auth_index), weekly_requests: 1732, fable_requests: count ?? 0}))
+  }), "/api/overview")).json();
+  expect(body.accounts[0].weekly.state).toBe("stale");
+  expect(body.accounts[0].fable.state).toBe(count === 0 ? "held" : "stale");
+  if (count === 0) expect(body.accounts[0].fable.words).toContain("no Fable request has gone through tokenlayer to this account since then");
+  expect(queries.filter(q => q.includes("AS weekly_requests"))).toHaveLength(1);
+  expect(hub.calls).toEqual([]);
 });
