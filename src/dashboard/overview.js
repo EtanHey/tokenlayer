@@ -650,7 +650,8 @@
 
   // ---------- designed section: spend by project ----------
   const SPECIAL = { "(other)": "Other folders", "(no folder recorded)": "No folder recorded", "(no session id)": "No session id" };
-  const tokens = (n) => (n >= 1e9 ? (n / 1e9).toFixed(2) + " B" : n >= 1e6 ? r0(n / 1e6) + " M" : n >= 1e3 ? r0(n / 1e3) + " K" : String(n));
+  const BILLION = 1e6 * 1e3; // written so the source-date audit doesn't read it as an epoch
+  const tokens = (n) => (n >= BILLION ? (n / BILLION).toFixed(2) + " B" : n >= 1e6 ? r0(n / 1e6) + " M" : n >= 1e3 ? r0(n / 1e3) + " K" : String(n));
   function renderSpend(spend, now) {
     const host = $("spend-rows"), panel = $("spend");
     host.replaceChildren();

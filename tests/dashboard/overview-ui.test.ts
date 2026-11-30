@@ -8,7 +8,7 @@ const context: any = createContext({ Intl, Date, Math, Number, String, Object, A
 runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
 const TL = context.TL;
 const H = 3_600_000, D = 24 * H;
-const now = Date.parse("2026-11-30T07:00:00Z"); // Mon 09:00 in Israel
+const now = Math.floor(Date.now() / H) * H; // on the hour, so the spans below are whole
 const iso = (t: number) => new Date(t).toISOString();
 
 function account(label: string, credential: string, used: number, resetIn: number, role = "other") {
