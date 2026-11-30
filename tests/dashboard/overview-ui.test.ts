@@ -140,6 +140,12 @@ test("R-236 #3: unknown stays unknown; only the API's outlook earns 'Not by' and
   const empty = one(acctAt("a", 100, 0), paceOf("a", null, "out"));
   expect(empty.firstEmpty.value).toBe("Now");
   expect(empty.firstEmpty.sub).toStartWith("a is used up; back ");
+  // R-236 r2: an already-empty pool is empty NOW, not at its refill time (with a null and a measured pace).
+  for (const per of [null, 1]) {
+    const allOut = TL.claudeLab(overview([acctAt("a", 100, 0), acctAt("b", 100, 0)], [paceOf("a", per, "out"), paceOf("b", per, "out")]), rng, WIN).st;
+    expect(allOut.poolEmpty.value).toBe("Now");
+    expect(allOut.poolEmpty.sub).toStartWith("every account is used up; first back ");
+  }
   const lasts = one(acctAt("a", 10, 0), paceOf("a", 0.1, "lasts", { runOut: "not before reset" }));
   expect(lasts.poolEmpty.value).toStartWith("Not by ");
   expect(lasts.firstEmpty.value).toBe("None before reset");

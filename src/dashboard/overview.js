@@ -247,7 +247,13 @@
       nextReset, burn: { value: "Unknown", sub: failed } };
 
     let poolEmpty;
+    const allOut = view.length > 0 && view.every((x) => x.kind === "out");
     if (o.partial || !pool) poolEmpty = { value: "Unknown", sub: o.partial || "the pool needs every account's reading" };
+    else if (allOut) {
+      // Every account is used up, so the pool is empty now; its next point at the cap is the refill, not the empty time.
+      const back = view.map((x) => ms(x.acct.weekly.reset_at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
+      poolEmpty = { value: "Now", sub: `every account is used up; first back ${Number.isFinite(back) ? dayHm(back) : "at its reset"}` };
+    }
     else if (unknown.length) poolEmpty = { value: "Unknown", sub: whys(unknown) };
     else if (pool.poolEmpty) poolEmpty = { value: dayHm(pool.poolEmpty), sub: `in ${span(pool.poolEmpty - now)}, ${windowLabel}` };
     else poolEmpty = { value: "Not by " + dayDate(T1), sub: windowLabel };
