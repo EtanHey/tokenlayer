@@ -373,7 +373,14 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .lane .models { flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px; }
 .grp { display: flex; align-items: flex-start; gap: 9px; font-weight: 500; max-width: 100%; }
 .grp > span { min-width: 0; }
-.grp .sw { margin-top: 5px; }
+/* V13: each family is named beside its own swatch in the chart's colour ("● Opus, ● Sonnet"); grey is only an unknown model */
+/* A name wraps inside its mark, its swatch level with the first line, so a long unknown id never widens the column. */
+.grp .fam { display: inline-flex; align-items: flex-start; gap: 7px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.grp .fam > span { min-width: 0; }
+.grp .fam .sw { margin-top: 5px; }
+.grp .names { display: flex; flex-wrap: wrap; column-gap: 12px; row-gap: 4px; min-width: 0; }
+.grp .fam ~ small, .grp .names ~ small { padding-left: 17px; } /* under the first name, past its swatch */
+.grp .fam .sw + .sw { margin-left: -4px; } /* "Every model": its families' swatches, side by side, before the text */
 /* One line (cut if it must be), so the dashed arrow beside it stays level with its label. */
 .grp small { display: block; color: var(--ink-2); font-size: 12.5px; line-height: 18px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grp.idle { color: var(--ink-3); font-weight: 400; }
@@ -383,12 +390,16 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .wire .w { display: flex; align-items: center; height: 20px; }
 .wire .w.moved { margin-bottom: 18px; } /* the "spilled from" line under its label (its 18px line) */
 .wire .w i { flex: 1; }
-.wire i { position: relative; display: block; width: 100%; height: 2px; border-radius: 1px; background: #bdbdbd; }
-.wire i.fable { background: var(--fable); }
-.wire i::after { content: ""; position: absolute; right: -1px; top: -4px; border: 5px solid transparent; border-right: 0; border-left: 7px solid #bdbdbd; }
-.wire i.fable::after { border-left-color: var(--fable); }
-.wire i.moved { background: repeating-linear-gradient(90deg, #bdbdbd 0 5px, transparent 5px 9px); }
-.wire i.fable.moved { background: repeating-linear-gradient(90deg, var(--fable) 0 5px, transparent 5px 9px); }
+/* An arrow wears its group's family colour when the group is one family; a mixed group's arrow is the neutral ink, never
+   the unknown-model grey (V13). Spilled: dashed in the same colour. */
+.wire i { position: relative; display: block; width: 100%; height: 2px; border-radius: 1px; color: var(--ink-3); background: currentColor; }
+.wire i.fable { color: var(--fable); }
+.wire i.opus { color: var(--opus); }
+.wire i.sonnet { color: var(--sonnet); }
+.wire i.haiku { color: var(--haiku); }
+.wire i.other { color: var(--other-model); }
+.wire i::after { content: ""; position: absolute; right: -1px; top: -4px; border: 5px solid transparent; border-right: 0; border-left: 7px solid currentColor; }
+.wire i.moved { background: repeating-linear-gradient(90deg, currentColor 0 5px, transparent 5px 9px); }
 /* Lanes kept from the last full read (this refresh missed state or accounts): the route marks go grey, so nothing looks
    like a current route; the text stays at full contrast and the now line above says when they were read. */
 .lanes[data-stale] .wire, .lanes[data-stale] .sw { filter: grayscale(1); opacity: .45; }

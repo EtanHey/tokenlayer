@@ -154,7 +154,9 @@ const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
 // `mixed`: account a also serves Opus and Haiku every hour and Sonnet in hour 45; b serves an unknown model in hour 44.
 // `ghost`: b also logs an unknown model in hour 43 with no tokens, one request and one 429.
-function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean } = {}) {
+// `unknown`: the hub also lists these unknown model ids (V13: the lane family drawn grey), served only by b, or by both
+// accounts with `both`.
+function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean; unknown?: { ids: readonly string[]; both?: boolean } } = {}) {
   const now = opts.now ?? Date.now();
   // "off-pending": OFF was asked for (state mode off) but the hub still reads back the split, so status() is UNKNOWN.
   const on = opts.scene === "off-pending" ? false : opts.on ?? true;
@@ -211,6 +213,11 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
     // R-255 #2: an Opus-only cooldown on b. The real planner lifts only Opus from a's exclusions; Sonnet stays on b.
     (hub.obs[1]! as any).cooldowns = [{ scope: "model", model_key: OPUS, retry_at: new Date(Math.floor((now + 2 * HOUR_MS) / 1000) * 1000).toISOString() }];
     hub.rules.a = [SONNET];
+  }
+  if (opts.unknown) {
+    const { registry, catalog } = hub, { ids, both } = opts.unknown;
+    hub.registry = async () => [...(await registry()), ...ids];
+    hub.catalog = async (id: string) => [...(await catalog(id)), ...(id === "b" || both ? ids : [])];
   }
   const ch = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
   const top = Math.floor(now / HOUR_MS) * HOUR_MS;
@@ -325,7 +332,7 @@ for (const width of [390, 1440])
       expect(m.now).toBe("Now: normal. Fable is on a, everything else on b.");
       // The two lanes: Fable → its account; the other models → the other account, with the readings beside them.
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
-      expect(m.wires).toEqual([["fable"], ["other"]]);
+      expect(m.wires).toEqual([["fable"], ["mixed"]]); // V13: a mixed group's arrow is neutral, not the unknown-model grey
       expect(m.lanes[0].join(" ")).toContain("80%"); // 20% used → 80% left
       // Resets as facts: today's shape (no kind, never checked) and V9's (kind, expiry, checked 2 min ago).
       expect(m.lanes[0][5]).toBe("2 resets (kind unknown) Watched automatically · not checked yet");
@@ -553,7 +560,7 @@ for (const width of [390, 1440])
       expect(m.controls).toEqual([]);
       expect(m.now).toMatch(/^Now: b is out until (\w{3} \d\d:\d\d|\d\d:\d\d today), so everything is on a\.$/);
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus, Sonnet spilled from b", "a"], ["Nothing first right now", "b"]]);
-      expect(m.wires).toEqual([["fable", "other moved"], ["idle"]]);
+      expect(m.wires).toEqual([["fable", "mixed moved"], ["idle"]]);
       expect(m.lanes[1][3]).toBe("0%"); // b's weekly meter shows why
       expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
       if (width >= 1440) {
@@ -574,6 +581,97 @@ for (const width of [390, 1440])
     }
   }, 30_000);
 
+// V13: the card's lanes wear the chart's family colours. Every lane swatch paints exactly the chart legend's swatch for
+// its family (Opus green, Sonnet pink, Fable purple), so "Opus, Sonnet" reads green + pink; grey is only the unknown
+// model, the chart's "Other models". A one-family arrow takes its family's colour; a mixed group's arrow is a neutral
+// ink, never the unknown-model grey. A spill keeps its dashed arrow and "spilled from" line.
+// R-258: `long` is a 75-character hyphenated unknown id, which must wrap inside its mark at both widths; `lookalike` ids
+// are unknown models however they read (the chart's prefix keys, not a substring); `two-off` puts two unknown ids on both
+// accounts with the hub off, where each "Every model" row shows one grey swatch for both.
+const LONG_ID = "mystery-model-with-several-long-words-and-many-hyphen-separated-segments-1";
+const VARIANTS = { unknown: { ids: ["mystery-model-1"] }, long: { ids: [LONG_ID] }, lookalike: { ids: ["vendor-opus-preview", "vendor-fable-preview"] },
+  "two-off": { ids: ["mystery-model-1", "mystery-model-2"], both: true } } as const;
+for (const [scene, variant, width] of [["normal", null, 1440], ["normal", null, 390], ["normal", "unknown", 1440], ["other-out", null, 1440], ["other-out", null, 390], ["off", null, 1440],
+  ["normal", "long", 1440], ["normal", "long", 390], ["normal", "lookalike", 1440], ["off", "two-off", 1440]] as const)
+  test.skipIf(!chrome)(`Routing: the lanes use the chart's family colours (${scene}${variant ? ", " + variant : ""}, ${width} px)`, async () => {
+    const unknown = variant ? VARIANTS[variant] : undefined;
+    const { server, posted } = serveRouting(scene === "off" ? { on: false, unknown } : { scene, unknown });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      // The card's still, taken before the checks so the same run on the base gives the "before" still.
+      if (process.env.D2_SHOTS) {
+        const r = JSON.parse(await b.evaluate(`JSON.stringify((() => { const e = document.querySelector('#split'); e.scrollIntoView(); const r = e.getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height }; })())`));
+        await Bun.sleep(200);
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 2 } });
+        await Bun.write(join(process.env.D2_SHOTS, `v13-lanes-${scene}${variant ? "-" + variant : ""}-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      const c = JSON.parse(await b.evaluate(`JSON.stringify((() => {
+        const bg = (e) => getComputedStyle(e).backgroundColor;
+        const legend = Object.fromEntries([...document.querySelectorAll('.legend .sw')].map((s) => [s.classList[1], bg(s)]));
+        return { legend,
+          lanes: [...document.querySelectorAll('#lanes .lane')].map((l) => [...l.querySelectorAll('.grp:not(.idle)')].map((g) => ({
+            fams: [...g.querySelectorAll('.fam')].map((f) => [f.dataset.family, f.textContent.trim().replace(/,$/, ''), bg(f.querySelector('.sw'))]),
+            small: g.querySelector('small')?.textContent ?? null })),
+          ),
+          wires: [...document.querySelectorAll('#lanes .lane .wire i:not(.idle)')].map((i) => [i.className, getComputedStyle(i).color]),
+          rgb: (() => { const p = document.createElement('i'); p.style.color = getComputedStyle(document.body).getPropertyValue('--ink-3'); document.body.append(p);
+            const v = getComputedStyle(p).color; p.remove(); return v; })() };
+      })())`));
+      // The legend itself: the chart's family colours (the other-models swatch is hidden but still painted grey).
+      expect(c.legend).toEqual({ fable: "rgb(152, 135, 239)", haiku: "rgb(125, 177, 56)", sonnet: "rgb(244, 77, 171)", opus: "rgb(12, 123, 96)", other: "rgb(189, 189, 189)" });
+      const flat = c.lanes.flat().flatMap((g: any) => g.fams).filter(([key]: string[]) => key); // "Every model": checked swatch by swatch below
+      for (const [key, , colour] of flat) expect([key, colour]).toEqual([key, c.legend[key]]);
+      const keys = (l: any[]) => l.map((g) => g.fams.map((f: string[]) => f[0] + ":" + f[1]));
+      if (variant === "lookalike") {
+        // R-258b: like the controller (only `claude-fable-…` is Fable), "vendor-fable-preview" is a non-Fable model, so b
+        // serving it is its normal place: no "spilled from", no dashed arrow. Both lookalikes are grey and named as written.
+        expect(c.lanes.map(keys)).toEqual([[["fable:Fable"]],
+          [["opus:Opus", "sonnet:Sonnet", "other:vendor-opus-preview", "other:vendor-fable-preview"]]]);
+        expect(c.lanes.flat().map((g: any) => g.small).filter(Boolean)).toEqual([]);
+        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed", c.rgb]]);
+      } else if (scene === "normal") {
+        expect(c.lanes.map(keys)).toEqual([[["fable:Fable"]], [["opus:Opus", "sonnet:Sonnet", ...(unknown ? ["other:" + unknown.ids[0]] : [])]]]);
+        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed", c.rgb]]);
+      } else if (scene === "off") {
+        // The hub off: "Every model" on both accounts, with its families' swatches before the text and a neutral arrow.
+        expect(c.lanes.map((l: any[]) => l.map((g) => g.fams.map((f: string[]) => f[1])))).toEqual([[["Every model"]], [["Every model"]]]);
+        expect(JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#lanes .grp .fam')].map((f) =>
+          [...f.querySelectorAll('.sw')].map((s) => s.classList[1] + " " + (getComputedStyle(s).backgroundColor === ${JSON.stringify(c.legend)}[s.classList[1]]))))`)))
+          .toEqual(Array(2).fill(["opus true", "sonnet true", ...(unknown ? ["other true"] : []), "fable true"]));
+        expect(c.wires).toEqual([["mixed", c.rgb], ["mixed", c.rgb]]);
+      } else {
+        // b is out: Opus and Sonnet spill to a, green + pink, under a dashed neutral arrow that still says where from.
+        expect(c.lanes.map((l: any[]) => l.map((g) => [g.fams.map((f: string[]) => f[0]), g.small]))).toEqual([
+          [[["fable"], null], [["opus", "sonnet"], "spilled from b"]], []]);
+        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed moved", c.rgb]]);
+      }
+      // Only a group of unknown models alone wears the grey arrow.
+      expect(c.wires.every(([cls, colour]: string[]) => colour !== c.legend.other || cls.split(" ")[0] === "other")).toBe(true);
+      // No lane label overflows its column, and the page stays the viewport's width, at either width (R-258 #1: a long id
+      // once widened the 390 px page to 605 px). A long id wraps within its own mark and is shown whole.
+      const fit = JSON.parse(await b.evaluate(`JSON.stringify({
+        over: [...document.querySelectorAll('#lanes .models, #lanes .fam')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className),
+        doc: document.documentElement.scrollWidth, view: document.documentElement.clientWidth,
+        long: [...document.querySelectorAll('#lanes .fam')].filter((f) => f.textContent.includes(${JSON.stringify(LONG_ID)})).map((f) => {
+          const m = f.closest('.models').getBoundingClientRect(), r = f.getBoundingClientRect();
+          return { whole: f.textContent.trim() === ${JSON.stringify(LONG_ID)}, inside: r.left >= m.left - 1 && r.right <= m.right + 1, lines: Math.round(r.height / 20) };
+        }) })`));
+      expect(fit.over).toEqual([]);
+      expect(fit.doc).toBeLessThanOrEqual(fit.view);
+      if (variant === "long") {
+        expect(fit.long.map((x: any) => [x.whole, x.inside])).toEqual([[true, true]]);
+        expect(fit.long[0].lines).toBeGreaterThan(1); // it wrapped, rather than being cut
+      }
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
 // V10: Fable spills to b when a is out of Fable. The spilled group is the FIRST of two on b's row, and each arrow still
 // meets its own label (a two-line "spilled from" once pushed the second arrow off its label).
 test.skipIf(!chrome)("Routing: Fable spills over to b when a is out of Fable, and both arrows meet their labels", async () => {
@@ -585,7 +683,7 @@ test.skipIf(!chrome)("Routing: Fable spills over to b when a is out of Fable, an
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
     expect(m.now).toMatch(/^Now: a is out of Fable until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Fable is on b\.$/);
     expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Nothing first right now", "a"], ["Fable spilled from a Opus, Sonnet", "b"]]);
-    expect(m.wires).toEqual([["idle"], ["fable moved", "other"]]);
+    expect(m.wires).toEqual([["idle"], ["fable moved", "mixed"]]);
     expect(m.lanes[0][4]).toBe("0%"); // a's Fable meter shows why
     const gap = JSON.parse(await b.evaluate(`JSON.stringify((() => {
       const lane = document.querySelectorAll('#lanes .lane')[1], mid = (r) => r.top + r.height / 2;
@@ -614,7 +712,7 @@ for (const width of [390, 1440])
       expect(m.chip).toBe("On");
       expect(m.now).toMatch(/^Now: b is out for Opus until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Opus is on a; Sonnet stays on b\.$/);
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus spilled from b", "a"], ["Sonnet", "b"]]);
-      expect(m.wires).toEqual([["fable", "other moved"], ["other"]]);
+      expect(m.wires).toEqual([["fable", "opus moved"], ["sonnet"]]); // V13: one family, its own colour
       expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
       if (process.env.D2_SHOTS) {
         const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
