@@ -132,6 +132,19 @@ Timing failures emit at most one fixed stderr note per process and never change
 server lifecycle or reload results. The summary skips and counts invalid records
 without printing their content; unreadable files also leave CI results unchanged.
 
+Throwaway servers use a generated minimal config with only HTTP and native TCP
+ports. MySQL, PostgreSQL and interserver HTTP port keys are omitted: in ClickHouse
+26.10 an explicit config without these keys opens no such listeners, whereas
+setting them to zero requests random ports and triggers MySQL RSA key generation.
+The real-binary listener regression checks both normal and query-log modes using
+owned-process sockets (`/proc` on Linux, `lsof` on macOS). This config is generated
+under `.local/ch-it-*`; the deployed `config/clickhouse.xml` is unaffected.
+The minimal config replaces ClickHouse's built-in default in normal mode too, so
+throwaway servers also run without binary memory locking (`mlock_executable`), the
+local access storage behind `CREATE USER`/roles, and the open user network setting.
+No current test relies on these; part of the faster startup may come from skipping
+memory locking, not only from the removed listeners.
+
 The 360-second per-suite limit,
 prewarming and test concurrency remain unchanged. Slow hosted timing evidence is
 still required before attributing or fixing a startup/DNS delay.
