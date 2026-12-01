@@ -1,6 +1,5 @@
 import type { State, Observation } from "./core";
 export type ResetState = State & {
-  resets?: Record<string, { left: number | null; confirmedByEtan: boolean; confirmedZero?: boolean }>;
   resetOps?: Record<
     string,
     {
@@ -40,6 +39,8 @@ export async function resetPressed(
       // An unconfirmed press cannot establish zero: auto waits until the count is confirmed.
       const prior = s.resets[account];
       s.resets[account] = {
+        ...prior,
+        kind: prior?.kind ?? "unknown",
         left:
           confirmed && prior?.confirmedByEtan && prior.left !== null
             ? Math.max(0, prior.left - 1)
@@ -54,6 +55,7 @@ export async function resetPressed(
     );
     if (!before || !Array.isArray(before.cooldowns))
       throw Error("cooldown observation unavailable");
+    if (!skipCount && s.recovery?.[before.id]) delete s.recovery[before.id].meters;
     s.resetOps[op] = {
       account,
       index,

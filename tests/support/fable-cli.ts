@@ -11,6 +11,7 @@ export function fableCliEnv(dir: string, hubUrl: string, statePath = join(dir, "
     ...process.env,
     TOKENLAYER_ENV_FILES: "",
     TOKENLAYER_FABLE_STATE: statePath,
+    TOKENLAYER_FABLE_ACCOUNT: "a",
     TOKENLAYER_FABLE_EVENTS: join(dir, "events"),
     TOKENLAYER_HUB_URL: hubUrl,
     CLICKHOUSE_URL: hubUrl,

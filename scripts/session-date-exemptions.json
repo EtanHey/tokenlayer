@@ -61,7 +61,7 @@
   },
   {
     "path": "src/fable/recovery.ts",
-    "sha256": "18c77bab5b89770796afb3f096459de4ec26ebf538389b10ad3a7a04e4e07494",
+    "sha256": "29ccf83c2466b65cd607341f983b47214f3058e685a43349dac3ec4b4771c9d8",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
@@ -157,13 +157,13 @@
   },
   {
     "path": "tests/fable/recovery-cli.test.ts",
-    "sha256": "7ec264383b9310746ba37baa5a8d2500a9bea5d159806d9508af4b1726a62358",
+    "sha256": "888d457ce40f3689721b34797dc819473a62e0fab631c460edaeceb73aa9a183",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
   {
     "path": "tests/fable/recovery.test.ts",
-    "sha256": "fe51562d2219d5998bbe2eac58037e0ecdd8d50f807528ab76957a0aaa947233",
+    "sha256": "747a3b4c5e7b614adc430b657c45a7b7d6e36b87fcc37d148b7d6be9911b40b3",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },

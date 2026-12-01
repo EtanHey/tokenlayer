@@ -7,6 +7,7 @@ import { arrangement, cappedUntil, outsideDelta, sessionsSQL, weeklyCapped } fro
 import { israelClock } from "./israel-time";
 import { viewFor, type View } from "./page";
 import { spillEnabled } from "../fable/core";
+import { readResets } from "../fable/reset-ledger";
 import { status } from "../fable/status";
 import { migrate } from "../fable/baseline";
 import { restoreOff } from "../fable/off";
@@ -119,7 +120,7 @@ export function createHandler(o: {
   }
   function publicState(s: ResetState) {
     return { ...intent(s), requested: intent(s.requested), applied: s.applied, reason: s.reason,
-      resets: s.resets, resetOps: s.resetOps && Object.fromEntries(
+      resets: readResets(s.resets), resetOps: s.resetOps && Object.fromEntries(
         Object.entries(s.resetOps).map(([op, r]) => [op, { account: r.account, recovery: r.recovery, hint: r.hint }])) };
   }
   function token(login: string) {

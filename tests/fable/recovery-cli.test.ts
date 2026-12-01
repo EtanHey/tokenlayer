@@ -53,7 +53,7 @@ for (const mode of ["off", "manual"] as const) test(`spawned ${mode} daemon reco
     reader.releaseLock();
     p.kill(); await p.exited;
     const stored = () => JSON.parse(readFileSync(dir + "/state", "utf8"));
-    expect(stored().resets.b).toEqual({ left: 2, confirmedByEtan: true });
+    expect(stored().resets.b).toEqual({ left: 2, kind: "unknown", confirmedByEtan: true, checkedAt: expect.any(String) });
     expect(hub.rules.b).toEqual([]);
     const once = async (command: string) => {
       const child = spawnFableCli([command], dir, server.url.origin);
@@ -68,7 +68,7 @@ for (const mode of ["off", "manual"] as const) test(`spawned ${mode} daemon reco
     await once("reconcile"); // Restart retains metadata cadence.
     expect(checks).toEqual(["a", "b"]); expect(attempts).toEqual(["b"]);
     const aged = stored();
-    for (const r of Object.values(aged.recovery) as { checkedAt: number }[]) r.checkedAt -= 180000;
+    for (const r of Object.values(aged.recovery) as { checkedAt: number }[]) r.checkedAt -= 300000;
     writeFileSync(dir + "/state", JSON.stringify(aged));
     await once("reconcile"); // New metadata, same allowance: never clear a new real error again.
     expect(checks).toEqual(["a", "b", "a", "b"]); expect(attempts).toEqual(["b"]);

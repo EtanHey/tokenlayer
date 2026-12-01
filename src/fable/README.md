@@ -1,75 +1,40 @@
-# Fable partition mode
+# Automatic Fable routing
 
 ```sh
-tokenlayer fable partition --account <email>
-tokenlayer fable partition --no-non-fable-spill
-tokenlayer fable partition --non-fable-spill
+tokenlayer fable partition
+tokenlayer fable plan
 tokenlayer fable status --json
 tokenlayer fable off
 ```
 
-Partition persists across daemon restarts. Fable prefers account A (the configured
-Fable account), with both accounts always eligible for Fable retry. Non-Fable
-uses B. When B is known capped for a model, `nonFableSpill` (default true) lifts
-that model's exclusion on A; false keeps non-Fable waiting at B's cap. The
-checkbox beside Cap policy on the dashboard saves this preference under the
-same writer lock without turning partition off. Turning the dashboard split on
-now selects partition mode. Historical reserve/strict/spillover flags belong to
-the retired manual policy and do not control partition.
+The controller uses partition whenever it is ON. Fable prefers the adopted
+`heyman.net` credential (A), and every other model prefers the other
+credential (B, etanface). Set `TOKENLAYER_FABLE_ACCOUNT` in controller config
+only if an exact adopted identity is needed. Otherwise exactly one adopted
+credential must match the default domain.
 
-A is priority 100 and B 50 normally. When A is known capped for every Fable
-model, B is promoted to 100 and A becomes 50. Fable is never excluded on either
-account. Non-Fable exclusions are exact ids derived from A's baseline catalog.
-Unknown/stale quota is neutral like drain: it does not establish exhaustion,
-so it neither promotes B speculatively nor lifts A's non-Fable exclusions.
+A starts at priority 100 and B at 50. When A is known capped for every Fable
+model, B goes first. Per-model hub cooldowns also skip the cooled route.
+Fable remains available for retry on both catalogs. For non-Fable, the
+controller lifts only the exact model exclusions on A for which B is known
+capped, cooled or unavailable. With both accounts out, both are available
+for the hub's cooldown/retry checks and B (the Fable fallback) is first
+when A is capped for all Fable. No allowance is inferred from that order.
+Unknown or stale meters are neutral and leave the usual preference in place.
 
-The shared executor confirms priorities and effective catalogs. Before shrinking
-a catalog, it persists the binding-release obligation so failed readback or a
-restart cannot lose it. When B recovers, A's non-Fable exclusions return and the
-existing rate-limited release clears old bindings. Release can remain pending
-until fresh weekly allowance and the five-minute gate permit it. Existing
-bindings may survive until that release. No native/live acceptance is claimed
-by local fixtures or the MODEL_ONLY partition checks.
+Requested OFF survives restart and restores both credentials to normal. The
+old `drain` CLI name is an alias for enabling the fixed policy. Saved manual
+and drain preferences are replaced at the next ON tick. Account choice,
+non-Fable spill, strict, reserve and spillover flags no longer alter the
+controller's routing. The old planners remain for historical proof and legacy
+dashboard write routes, which have their own removal follow-up.
 
-# Weekly drain policy
-
-New state defaults to requested `drain`. Existing requested OFF stays OFF,
-including migration from a mismatching applied mode. Enable it explicitly:
-
-```sh
-tokenlayer fable drain --account <email>
-tokenlayer fable off
-```
-
-Drain is the single priority/exclusion writer on the adopted two-account
-inventory. Every write sets excluded_models=null on BOTH accounts, including
-latent wildcard rules invisible in today's catalog. Only a fresh weekly rejection whose reset is still ahead demotes an account.
-Staleness never demotes. Otherwise order by the last known weekly reset, advanced
-in seven-day steps until it is in the future; the Fable account breaks the final
-tie. Unknown utilization is neutral, including when both accounts are unknown. Utilization thresholds, Fable
-reserve, strict partition flags, 7d_oi rejections and model cooling do not demote
-an account globally. The hub's per-model cooling and retry handle Fable spill:
-one rejected Fable attempt per account per cooldown epoch is admitted before
-cooling skips that account for Fable. Other models remain eligible.
-
-`set` refuses with guidance to use `drain`. Saved manual/on/auto states migrate
-to drain, preserving the configured Fable tie-break account; saved OFF stays OFF. OFF restores normal routing. Replacement
-identities still require baseline adoption. Startup applies and reads back the
-policy before reporting ON. The regular tick remains 30 s; management quota,
-model cooldown and quota_blocked changes plus proxy_usage 429s are checked between
-ticks at 1 s intervals. A changed poll starts the next tick immediately. Weekly
-ordering changes only on weekly evidence, even when a model-only event wakes it.
-
-After an observed change returns, policy precedes usage-page recovery. For
-already-adopted state, initiating the first PATCH awaits management observations
-(up to 15 s per observation), plus local lock/scheduling. The discarded
-attribution query has been removed from policy execution.
-No confirmed-write bound is claimed during API failure. OFF recovery duties also
-run in a separate finally after policy on every daemon tick, including catalog,
-inventory and transport failures. Drain failures persist DEGRADED and their reason.
-Manual reconcile is unchanged. PATCHes occur only when read-back priorities or
-exclusions differ. Traffic timestamps and cooldown countdowns do not wake policy;
-meter status/reset changes, cooldown presence and new 429s do.
+Policy runs before usage recovery. The controller ticks every 30 seconds and
+can wake early from one-second management polls for quota status/reset,
+cooldown or newly observed rejection changes. The writer confirms priorities
+and catalogs through the management API. It journals an affinity release
+before shrinking a catalog or promoting a recovered Fable route, and retries
+across restarts. Existing bindings can survive until that release.
 
 When the top account changes, a durable pending release toggles ONLY the quoted
 `routing.session-affinity-ttl` value between `"1h"` and `"3599s"` in
@@ -198,18 +163,44 @@ always reports UNKNOWN. It is for bounded operational receipts, not a CLI mode.
 
 An unconfirmed reset press makes the count UNKNOWN: auto waits until the count is confirmed.
 
-`fable run` reconciles external Claude usage-page resets even while policy is OFF.
-For adopted Claude OAuth credentials (active or explicitly quota-errored) with only long quota cooldowns
-(at least one hour remaining), it checks usage metadata through the hub API-call
-endpoint at most once per three minutes when a cooled model has no other active,
-neither disabled nor unavailable Claude OAuth credential free of a covering cooldown.
-Any policy exclusion keeps the three-minute rate.
-Otherwise it checks every 30 minutes: a reset on an account whose models another
-account still serves is noticed within 30 minutes instead of three. Unknown route
-observations keep the three-minute cadence. The last check records its urgency.
-The check time is saved
-before I/O, including failures, so restarts retain the cadence. It never reads
-OAuth secrets or logs upstream bodies/headers.
+## Reset accounting and cooldown recovery
+
+The controller checks adopted, active or quota-errored Claude OAuth accounts
+about every five minutes, including while routing is OFF. Polls are sequential
+under the existing writer lock and reuse the hub's existing usage API call and
+15-second HTTP timeout. A failed check retains the previous successful meters
+and public balance. Attempt timing survives restarts, including failures.
+`reconcile` runs one pass with the same cadence. `status` and `plan` do not poll.
+
+The controller compares consecutive fresh, same-source samples with the same
+reset time. It reads `weekly_all` (or legacy `seven_day`) and only the
+`weekly_scoped` entry whose model display name is Fable. Fresh hub `7d` and
+`7d_oi` signals are fallbacks for missing meters. A drop of at least 40
+percentage points to 5% or less can signal a reset. A weekly reset also
+requires 15 points of drop beyond the Fable contribution, estimated as half
+the scoped drop (up to 50 points when the comparison is unavailable). This
+margin absorbs rounding and lag. A qualifying weekly reset takes precedence
+over a concurrent scoped drop. Window rollovers, small changes and source
+changes establish a new baseline without charging a reset.
+
+`resets[account]` stores `left` (a number or null), `kind` (`fable`, `weekly`,
+or `unknown`), `confirmedByEtan` and optional `confirmedZero`, `expiresAt`,
+`checkedAt`, `lastUsedAt` and `source` (`etan` or `detected`). Old entries
+without kind read as `unknown`. The usage endpoint supplies no grant count.
+The CLI seeds a confirmed balance and emits a `resets-set` event:
+
+```sh
+tokenlayer fable resets set --account <email> --left <count> --confirmed --kind fable --expires <ISO>
+```
+
+A detected reset stamps `lastUsedAt` and emits `reset-used` with source
+`detected`. Only a matching known balance is debited, with a floor of zero.
+A successful evaluation stamps `checkedAt`. At expiry status and the
+dashboard read zero while the stored balance preserves its history.
+Expiry comes from the seed.
+
+Cooldown recovery still requires an adopted identity and only long quota
+cooldowns (at least one hour remaining).
 
 When the provider returns a usable `limits[]` list, recovery uses the snapshot
 that latched each cooldown: `model_quotas[model_key]` for model scope, `quota` for
@@ -244,14 +235,12 @@ Readback records `cleared` or
 `unconfirmed`; neither proves a successful inference. Superseded passive quota
 snapshots become UNKNOWN for policy decisions until new upstream observations
 arrive, restoring normal routing instead of reapplying a stale rejection.
-Reset inventory is never decremented or confirmed by reconciliation.
 An unconfirmed clear retains cap policy while its quota cooldown remains active.
 On the fallback path, natural weekly advancement permits one attempt without
 proving that a separate Fable meter recovered; an early window move requires
 the manual fallback. Direct-meter evidence does not depend on the window moving.
 
-`tokenlayer fable reconcile` performs one pass with the same cadence and safety
-checks. `status` and dry-run `plan` never trigger reconciliation. If conservative
+If conservative
 evidence rules prevent automatic recovery after a known human reset, use
 `tokenlayer fable reset-pressed --account <email> --op-id <unique-id>` to report
 that press and attempt local recovery; reuse its operation id on retry. This

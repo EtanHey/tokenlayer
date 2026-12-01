@@ -7,7 +7,8 @@ import { event } from "./io";
 import { writeOut, writeErr } from "../lib/egress";
 import { existsSync, readFileSync } from "node:fs";
 import { loadEnvFiles } from "../lib/env";
-import { defaults, plan, intent } from "./core";
+import { controllerIntent, defaults, plan } from "./core";
+import { readResets, validResetDate } from "./reset-ledger";
 import { restoreOff, offReadback } from "./off";
 import { migrate, adopt } from "./baseline";
 import { policyFingerprint, policyThenReconcile, waitForPolicyChange } from "./schedule";
@@ -15,7 +16,7 @@ import { hubTarget } from "../hubupdate/target";
 import { join } from "node:path";
 import { reloadWithHubupdateLock } from "./reload";
 import { weeklyHistory, routingActivity } from "./history";
-import { Hub, statePath, save, locked, execute, observe } from "./io";
+import { Hub, statePath, save, locked, execute } from "./io";
 const args = process.argv.slice(2),
   command = args.shift();
 const resetAction = ["resets", "baseline"].includes(command ?? "")
@@ -36,6 +37,8 @@ while (args.length) {
       "--unconfirmed",
       "--skip-count",
       "--left",
+      "--kind",
+      "--expires",
       "--confirmed",
       "--account",
       "--strict",
@@ -68,7 +71,7 @@ while (args.length) {
   );
 }
 if(command==='set') {
-  writeErr('fable set is retired; use tokenlayer fable drain --account <email>');
+  writeErr('fable set is retired; use tokenlayer fable partition');
   process.exit(1);
 }
 const env = loadEnvFiles(
@@ -84,47 +87,24 @@ const hub = new Hub(
   routingActivity(ClickHouse.fromEnv(env)),
   async () => reloadWithHubupdateLock(env.TOKENLAYER_HUB_CONFIG ?? "/opt/homebrew/etc/cliproxyapi.conf", env.TOKENLAYER_HUBUPDATE_LOCK ?? join(hubTarget().stateDir,"run.lock")),
 );
-function applyPreferences(s: ResetState) {
-  for (const [key, flag] of [
-    ["strictFableAccount", "strict"],
-    ["spillover", "spillover"],
-    ["nonFableSpill", "non-fable-spill"],
-  ] as const) {
-    if (flags.has("--" + flag)) s[key] = true;
-    if (flags.has("--no-" + flag)) s[key] = false;
-  }
-  if (flags.has("--auto-spillover")) s.spillover = "auto";
-  if (flags.has("--allow-non-fable-on-fable-account"))
-    s.allowNonFableOnFableAccount = true;
-  if (flags.has("--protect-fable-reserve"))
-    s.allowNonFableOnFableAccount = false;
-}
 async function tick() {
   return locked(async () => {
     let s: ResetState = existsSync(statePath())
       ? JSON.parse(readFileSync(statePath(), "utf8"))
       : defaults();
     await policyThenReconcile(async () => {
-    if (
-      flags.has("--allow-non-fable-on-fable-account") &&
-      flags.has("--protect-fable-reserve")
-    )
-      throw Error("conflicting reserve options");
-    if (command === "run" && s.requested?.mode === "off") s.mode = "off";
+    const before = JSON.stringify(s);
+    const enable = command === "partition" || command === "drain";
+    const fixedIntent = () => controllerIntent(s, env.TOKENLAYER_FABLE_ACCOUNT, enable);
+    if (command === "run" || command === "status" || command === "plan" || enable) fixedIntent();
     if (command === "reconcile") {
-      await reconcile(s, hub, () => save(s));
-      if (command === "reconcile") {
-        writeOut(JSON.stringify({ recovery: Object.values(s.recovery ?? {}).map(r => ({ result: r.result, checkedAt: r.checkedAt, attempt: r.attempted?.outcome })) }));
-        return;
-      }
-    }
-    if (command === "off") {
-      if (flags.has("--weekly-exhausted-at") || flags.has("--fable-cap-at"))
-        throw Error("thresholds are plan-only");
-      applyPreferences(s);
-      s.requested = intent(s);
+      await reconcile(s, hub, () => save(s), Date.now, event);
+      writeOut(JSON.stringify({ recovery: Object.values(s.recovery ?? {}).map(r => ({ result: r.result, checkedAt: r.checkedAt, attempt: r.attempted?.outcome })) }));
+      return;
     }
     if (command === "off" || (command === "run" && s.mode === "off")) {
+      if (flags.has("--weekly-exhausted-at") || flags.has("--fable-cap-at"))
+        throw Error("thresholds are plan-only");
       try {
         let confirmed = false;
         if (command === "run" && s.applied === "OFF" && !s.pending) {
@@ -169,24 +149,41 @@ async function tick() {
       return;
     }
     if (command === "resets") {
-      const account = flags.get("--account"),
-        left = Number(flags.get("--left"));
+      const account = flags.get("--account");
+      const rawLeft = flags.get("--left");
+      const left = Number(rawLeft);
+      const kind = flags.get("--kind") ?? "unknown";
+      const expiresAt = flags.get("--expires");
       if (
         resetAction !== "set" ||
         !account ||
-        !flags.has("--left") ||
-        !Number.isInteger(left) ||
+        !rawLeft?.trim() ||
+        !Number.isSafeInteger(left) ||
         left < 0 ||
         !flags.has("--confirmed")
       )
         throw Error(
           "resets set requires account, nonnegative left and confirmed",
         );
-      if (!(await hub.observations()).some((c) => c.email === account))
-        throw Error("account not found");
+      if (flags.has("--kind") && kind !== "fable" && kind !== "weekly")
+        throw Error("reset kind must be fable or weekly");
+      if (expiresAt !== undefined && !validResetDate(expiresAt))
+        throw Error("reset expiry must be ISO format");
+      const matching = (await hub.observations()).filter(c => c.email === account);
+      if (matching.length !== 1) throw Error("account not found");
       s.resets ??= {};
-      s.resets[account] = { left, confirmedByEtan: true };
+      const prior = s.resets[account];
+      s.resets[account] = {
+        left, kind: kind as "fable" | "weekly" | "unknown", expiresAt,
+        confirmedByEtan: true, confirmedZero: left === 0,
+        checkedAt: prior?.checkedAt, lastUsedAt: prior?.lastUsedAt, source: "etan",
+      };
+      // A new authoritative count already accounts for events before this seed.
+      const check = s.recovery?.[matching[0].id];
+      if (check) delete check.meters;
       save(s);
+      event({ op: crypto.randomUUID(), at: new Date().toISOString(), account,
+        stage: "resets-set", status: "idempotent-set", left, kind, expiresAt, source: "etan" });
       return;
     }
     if (command === "reset-pressed") {
@@ -228,6 +225,7 @@ async function tick() {
           applied: s.applied,
           reason: s.reason,
           policy: desired(s.policy),
+          resets: readResets(s.resets),
           pending: s.pending && {
             op: s.pending.op,
             plan: { ...s.pending.plan, ...desired(s.pending.plan) },
@@ -236,22 +234,15 @@ async function tick() {
       );
       return;
     }
-    if (!["off", "set", "drain", "partition", "plan", "run"].includes(command ?? ""))
-      throw Error("fable status|off|partition --account <email> [--[no-]non-fable-spill]|drain|plan|run|reconcile");
-    const before = JSON.stringify(s);
+    if (!enable && command !== "plan" && command !== "run")
+      throw Error("fable status|off|partition|plan|run|reconcile");
     if (
       command !== "plan" &&
       (flags.has("--weekly-exhausted-at") || flags.has("--fable-cap-at"))
     )
       throw Error("thresholds are plan-only");
-    if (command === "plan" && flags.has("--account")) s.mode = "manual";
-    if ((command === "set" || command === "drain" || command === "partition") && !flags.get("--account") && !s.fableAccount)
-      throw Error("--account required");
-    if (command === "off") s.mode = "off";
-    if (command === "set") s.mode = "manual";
-    if (command === "drain") s.mode = "drain";
-    if (command === "partition") s.mode = "partition";
-    if (flags.has("--account")) s.fableAccount = flags.get("--account")!;
+    s = await migrate(s, hub);
+    fixedIntent();
     for (const [key, flag] of [
       ["weeklyExhaustedAt", "--weekly-exhausted-at"],
       ["fableCapAt", "--fable-cap-at"],
@@ -263,15 +254,7 @@ async function tick() {
         s.thresholds[key] = n;
       }
     }
-    applyPreferences(s);
-    s.requested = intent(s);
-    s = await migrate(s, hub);
-    const obs = (s.mode === "drain" || s.mode === "partition") ? await hub.observations() : await observe(s, hub);
-    if (
-      command === "set" &&
-      !obs.some((c) => c.email === s.fableAccount || c.id === s.fableAccount)
-    )
-      throw Error("account not found");
+    const obs = await hub.observations();
     const p = plan(s, obs);
     if (command === "plan") {
       writeOut(JSON.stringify(p));
@@ -285,9 +268,7 @@ async function tick() {
       s,
       p,
       hub,
-      command === "off"
-        ? crypto.randomUUID()
-        : (s.pending?.op ?? crypto.randomUUID()),
+      s.pending?.op ?? crypto.randomUUID(),
     );
     await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
     if(command !== "run") writeOut(
@@ -297,18 +278,19 @@ async function tick() {
         reason: s.reason,
       }),
     );
-    }, async () => { if(command === "run") await reconcile(s, hub, () => save(s)); });
+    }, async () => { if(command === "run") await reconcile(s, hub, () => save(s), Date.now, event); });
     if(command === "run") writeOut(JSON.stringify({requested:s.requested,applied:s.applied,reason:s.reason}));
   });
 }
 const safeReasons = [
   "hub transport failure",
   "OFF readback unconfirmed",
-  "conflicting reserve options",
   "third credential adoption refused",
   "controller busy",
   "account not found",
   "thresholds are plan-only",
+  "reset kind must be fable or weekly",
+  "reset expiry must be ISO format",
   "credential inventory changed",
   "credential inventory changed; adopt baseline",
   "catalog unreadable or empty",

@@ -97,12 +97,33 @@ lock and every write endpoint are unchanged). Additive response fields:
 The chart folds `/api/metrics` rows into Fable (`claude-fable*`) and other models per Claude account and hour.
 Its "split off" band comes from the event log: a confirmed `off` readback starts it, a confirmed `restrict` readback
 ends it; with no change in the log the current applied state holds for the whole window, and nothing is claimed before
-the first change the log shows. The event log groups events by `op` (one line per operation; `resets-set` has no op and
-stands alone): every intent with a matching readback is "Confirmed", none yet within two minutes is "Waiting for the
+the first change the log shows. The event log groups events by `op` (one line per operation): every intent with a matching readback is "Confirmed", none yet within two minutes is "Waiting for the
 hub", older is "Not confirmed". "Confirmed by the hub at" beside the On/Off chip is the time of the operation's last
 matching readback, and only for the newest confirmed change that matches the hub's state. When the hub's state and
 the log's newest confirmed change disagree (the log on disk can miss a change made elsewhere), one line under the chip
 says so: "Turned on outside this page; the log's last change (<day time>) turned it off."
+
+## Automatic routing and reset inventory
+
+The controller prefers heyman.net for Fable and etanface for other models.
+An exhausted or unavailable preferred lane spills to the other account. When
+both routes are capped, hub cooldown and retry decide whether a request can
+run. Unknown or stale readings leave the configured preference in place.
+
+`GET /api/state` exposes `state.resets[account]` with `left` (number or null),
+`kind` (`fable`, `weekly`, or `unknown`), `confirmedByEtan` and optional
+`confirmedZero`, `expiresAt`, `checkedAt`, `lastUsedAt` and `source`
+(`etan` or `detected`). The timestamp fields are ISO. Legacy entries without
+a kind read as `unknown`. At expiry the response reports zero without
+changing the stored balance. Null means the count is unknown.
+
+About every five minutes a successful usage evaluation stamps `checkedAt`.
+A large same-window meter drop to near zero can identify use of a Fable or
+weekly reset. The event log records it as `reset-used` with its kind and
+`source: "detected"`. A matching known balance decreases and `lastUsedAt`
+records the observation time. The same `resets-set` event stage covers CLI
+seeds and historical dashboard writes. The controller doc lists the exact
+meter thresholds and recovery checks.
 
 ## Verification
 
