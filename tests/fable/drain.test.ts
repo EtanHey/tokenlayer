@@ -13,8 +13,8 @@ function setup() {
   for (const [i, c] of hub.obs.entries()) {c.quota!.observed_at=new Date(now).toISOString(); c.quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset'] = String(Math.floor(now / 1000) + (i ? 2000 : 1000));}
   return { s, hub };
 }
-test('drain defaults, persisted OFF migration stays OFF', async () => {
-  expect(defaults().requested.mode).toBe('drain');
+test('partition defaults, persisted OFF migration stays OFF', async () => {
+  expect(defaults().requested.mode).toBe('partition');
   const {s, hub} = setup(); s.mode = 'off'; s.requested.mode = 'off';
   expect((await migrate(s, hub)).mode).toBe('off');
 });

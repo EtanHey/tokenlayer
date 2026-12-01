@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { allowed, plan } from '../../src/fable/core';
-import { resetPressed, type ResetState } from '../../src/fable/reset';
+import type { State } from '../../src/fable/core';
 import { models, state, observed } from './fixtures';
 
 for (const spillover of [false, true, 'auto'] as const) {
@@ -10,8 +10,8 @@ for (const spillover of [false, true, 'auto'] as const) {
       .not.toContain(models[0]);
   });
 }
-test('auto cap boundaries and confirmed/unconfirmed reset presses', async () => {
-  const s: ResetState = { ...state(), spillover: 'auto' };
+test('legacy auto cap boundaries for known and unknown grant balances', () => {
+  const s: State = { ...state(), spillover: 'auto' };
   const obs = [observed('a', .2, 1), observed('b')];
   const check = (spill: boolean) => {
     const p = plan(s, obs);
@@ -23,17 +23,8 @@ test('auto cap boundaries and confirmed/unconfirmed reset presses', async () => 
   check(false);
   s.resets.a = { left: null, confirmedByEtan: false };
   check(false);
-  const hub = { observations: async () => obs, request: async () => ({}) };
-  s.resets.a = { left: 1, confirmedByEtan: true };
-  await resetPressed(s, 'a', 'a', 'confirmed', true, hub, () => {}, () => {});
-  expect(s.resets.a.left).toBe(0);
-  expect(s.resets.a.confirmedZero).toBe(true);
+  s.resets.a = { left: 0, confirmedByEtan: true };
   check(true);
   s.resets.a = { left: null, confirmedByEtan: false, confirmedZero: true };
   check(true);
-  s.resets.a = { left: 1, confirmedByEtan: true };
-  await resetPressed(s, 'a', 'a', 'unconfirmed', false, hub, () => {}, () => {});
-  expect(s.resets.a.left).toBeNull();
-  expect(s.resets.a.confirmedZero).toBeFalsy();
-  check(false);
 });

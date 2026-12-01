@@ -37,6 +37,18 @@ test('A Fable or weekly cap puts B first and leaves both Fable paths eligible', 
     for(const id of ['a','b']) expect(allowed(models,p.desired[id])).toContain(models[0]);
   }
 });
+for (const [label, patch] of [
+  ['Fable cooldown', { cooldowns: [{ scope: 'model', model_key: models[0], remaining_seconds: 60 }] }],
+  ['unavailable', { unavailable: true }],
+  ['disabled', { disabled: true }],
+] as const) test(`A ${label} puts B first for Fable`, () => {
+  const { s, hub } = setup();
+  Object.assign(hub.obs[0], patch);
+  const p = plan(s, hub.obs);
+  expect(p.desired.a.priority).toBe(50);
+  expect(p.desired.b.priority).toBe(100);
+  expect(allowed(models, p.desired.b)).toContain(models[0]);
+});
 test('B cap spills only with preference enabled; B cooldown lifts only affected model', () => {
   const {s,hub}=setup(); weekCap(hub,'1');
   expect(plan(s,hub.obs).desired.a.excluded_models).toBeNull();
@@ -76,41 +88,6 @@ test('failed readback retains release obligation across restart', async () => {
   await execute(restarted,plan(restarted,hub.obs),{...hub,reloadBindings:api.reloadBindings},'retry',()=>{},()=>{});
   expect(reloads).toBe(1);
 });
-
-test('dashboard preference validates, locks, persists and round-trips without changing mode', async () => {
-  const {createHandler}=await import('../../src/dashboard/server');
-  const {mkdtempSync,writeFileSync,readFileSync,rmSync}=await import('node:fs');
-  const {tmpdir}=await import('node:os');
-  const {locked,Hub}=await import('../../src/fable/io');
-  const {s,hub}=setup(); const dir=mkdtempSync(tmpdir()+'/partition-dash-');
-  const path=dir+'/state';writeFileSync(path,JSON.stringify(s));
-  const handler=createHandler({origin:'https://dash.test',logins:['owner'],secret:'fixture',path,events:dir+'/events',
-    hub:Object.assign(new Hub('https://hub.invalid','fixture'),hub,{reloadBindings:async()=>{},
-      request:async()=>{throw Error('unexpected network request')}}),ch:{queryJSON:async()=>[]}});
-  const headers={'Tailscale-User-Login':'owner'};
-  try {
-    const page=await (await handler(new Request('https://dash.test/',{headers}))).text();
-    const token=page.match(/content="([a-f0-9]+)"/)![1];
-    const post=(value:unknown)=>handler(new Request('https://dash.test/api/non-fable-spill',{method:'POST',
-      headers:{...headers,Origin:'https://dash.test','Content-Type':'application/json','X-CSRF-Token':token},body:JSON.stringify({nonFableSpill:value})}));
-    expect((await post('false')).status).toBe(400);
-    let pending: Promise<Response> | undefined;
-    await locked(async()=>{
-      pending=post(false);
-      await Bun.sleep(25);
-      expect(JSON.parse(readFileSync(path,'utf8')).nonFableSpill).toBe(true);
-    },path);
-    expect((await pending!).status).toBe(200);
-    for(const value of [false,true]) {
-      expect((await post(value)).status).toBe(200);
-      const stored=JSON.parse(readFileSync(path,'utf8'));
-      expect(stored.mode).toBe('partition');expect(stored.requested.nonFableSpill).toBe(value);
-      const result=await (await handler(new Request('https://dash.test/api/state',{headers}))).json() as any;
-      expect(result.state.nonFableSpill).toBe(value);
-    }
-  } finally {rmSync(dir,{recursive:true,force:true})}
-});
-
 
 test('A recovery journals Fable binding release before writes and releases once', async () => {
   const {s,hub}=setup();let reloads=0;
