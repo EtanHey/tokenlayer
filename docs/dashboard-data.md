@@ -26,7 +26,7 @@ Its response contains:
 - `agents`: per-Mac current, hourly and daily distinct session counts, 168 hourly buckets,
   heartbeat age and freshness. A session is running if it emitted an event in the last five minutes.
 - `spend`: current ISO week, Monday midnight in Asia/Jerusalem through now (DST aware),
-  token totals and project rows. A project is the shipper's normalized `project`, so repo roots and
+  token totals and project rows. Spend rows use the same model-family token fields as `/api/sessions`. A project is the shipper's normalized `project`, so repo roots and
   worktrees roll up together; raw cwd paths never become project labels. An empty project on a
   folder event is `(other)`. ASOF uses session ID and exact event time, with its right side ordered
   by session and event time. Context is bounded to IST week start minus two days through now.
@@ -101,9 +101,9 @@ The page only reads: `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h
 It has no controls (V10). The hub moves traffic between the two accounts by itself: Fable goes to the Fable account
 first and everything else to the other account first, and when one runs out the other takes over. The controller
 watches resets by itself; `tokenlayer fable off` on the command line is the only off switch. The retired `POST`
-routes (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`) answer HTTP 410 with
-`{"error":"Routing is automatic; this control was removed"}` after the login and CSRF checks (#254); the CLI owns the
-emergency stop and confirmed count seeding.
+paths (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`) return the standard JSON 404
+(`{"error":"Not found"}`) after the login and CSRF checks. Requests that fail either check return 403.
+The CLI owns the emergency stop and confirmed count seeding.
 
 The Fable split card has one plain line for the rule and one for what is happening now. It states only what the hub has
 confirmed, from reads of the same refresh:
@@ -154,6 +154,9 @@ Additive response fields:
   an event with no `who` (the fable controller's schedule or the `fable` command), "a proof run" for `proof`, else
   the value as written.
 - `/api/sessions.rows[]`: `accountLabels` beside `accounts`, and `name` (`title`, `where`, `t3`, `threadId`, `copy`).
+  The stacked bars use `family_fable_tokens`, `opus_tokens`, `sonnet_tokens`, `haiku_tokens` and `other_tokens`.
+  The family rules match the hourly chart, including older Claude model IDs. The existing `fable_tokens`
+  field retains its original calculation.
   A session's title is its T3 thread title when this Mac's T3 state knows it: `~/.t3/userdata/statev2.sqlite`,
   opened read-only (normal, then `?immutable=1` when the WAL sidecars are unavailable, as `openWorkspaceDb`),
   `orchestration_v2_projection_provider_threads` (driver `claudeAgent`, `payload_json → $.nativeThreadRef.nativeId`

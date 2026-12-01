@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const ctx: any = createContext({ Intl, Date, Math, Number, String, Array, Set, Map, JSON, Object, isNaN });
+runInContext(readFileSync("src/dashboard/model-families.js", "utf8"), ctx);
 runInContext(readFileSync("src/dashboard/routing.js", "utf8"), ctx);
 const RT = ctx.RT;
 const H = 3600_000;

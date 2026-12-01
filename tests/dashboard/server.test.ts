@@ -69,7 +69,7 @@ test("GET contracts with fake hub and ClickHouse; retired POST still checks orig
     );
   expect((await post("https://evil.test", {})).status).toBe(403);
   expect((await post("https://dash.test", { mode: "auto", strict: true, spillover: false })).status).toBe(
-    410,
+    404,
   );
 });
 

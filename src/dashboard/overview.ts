@@ -2,6 +2,7 @@
 // pace, what its reset changes, how many agents each Mac is running, and where the week's tokens went.
 // Pure derivations and SQL only; server.ts does the I/O. Every number carries the time it was read.
 import { israelClock } from "./israel-time";
+import { modelTokenNumbers, modelTokenSums, type ModelTokenFields } from "./model-tokens";
 
 const MIN = 60_000, HOUR = 3_600_000;
 /** Freshness thresholds, stated on the page beside each band. */
@@ -334,6 +335,7 @@ export const spendSQL = `WITH req AS (
  e.folder != '', e.folder, '(no folder recorded)') AS project,
  count() AS requests, sum(r.total_tokens) AS tokens,
  sumIf(r.total_tokens, startsWith(r.model, 'claude-fable-')) AS fable_tokens,
+ ${modelTokenSums("r.model", "r.total_tokens")},
  toUnixTimestamp64Milli(max(r.ts)) AS newest
  FROM req r
  ASOF LEFT JOIN (SELECT * FROM moves ORDER BY session_id, at) m ON r.session_id = m.session_id AND r.ts >= m.at
@@ -341,11 +343,11 @@ export const spendSQL = `WITH req AS (
  GROUP BY project ORDER BY tokens DESC
  SETTINGS max_execution_time=5`;
 
-export type SpendRow = { project: string; requests: number; tokens: number; fable_tokens: number };
-export function spend(rows: { project: string; requests: unknown; tokens: unknown; fable_tokens: unknown; newest: unknown }[],
-  now: number) {
+export type SpendRow = { project: string; requests: number; tokens: number; fable_tokens: number } & ModelTokenFields<number>;
+type SpendQueryRow = { project: string; requests: unknown; tokens: unknown; fable_tokens: unknown; newest: unknown } & ModelTokenFields<unknown>;
+export function spend(rows: SpendQueryRow[], now: number) {
   const list: SpendRow[] = rows.map(r => ({ project: r.project, requests: Number(r.requests),
-    tokens: Number(r.tokens), fable_tokens: Number(r.fable_tokens) }));
+    tokens: Number(r.tokens), fable_tokens: Number(r.fable_tokens), ...modelTokenNumbers(r) }));
   const newest = Math.max(...rows.map(r => Number(r.newest)).filter(Number.isFinite), -Infinity);
   const age = Number.isFinite(newest) ? Math.max(0, now - newest) : null;
   const total = list.reduce((n, r) => n + r.tokens, 0);

@@ -25,7 +25,7 @@ export function viewFor(pathname: string): View | null {
 const REFRESH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4"/><path d="M12.5 1.8v2.6H9.9"/></svg>';
 const chevron = (d: string) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 
-function shell(token: string, view: View, title: string, body: string, scripts: ("/routing.js" | "/overview.js")[]) {
+function shell(token: string, view: View, title: string, body: string, scripts: ("/routing.js" | "/overview.js" | "/model-families.js")[]) {
   const nav = PAGES.map((p) => `<a href="${p.path}" title="${p.title}"${p.view === view ? ' aria-current="page"' : ""}>` +
     `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">${p.icon}</svg>` +
     `<span class="label">${p.title}</span></a>`).join("\n");
@@ -172,7 +172,8 @@ const MISSING = `<div class="wrap narrow missing">
 export function page(token: string, view: View = "usage") {
   const name = PAGES.find((p) => p.view === view)?.title;
   const title = view === "usage" ? "Tokenlayer" : `${name ?? "Page not found"} – Tokenlayer`;
-  if (view === "routing") return shell(token, view, title, ROUTING, ["/routing.js"]);
+  if (view === "routing") return shell(token, view, title, ROUTING, ["/model-families.js", "/routing.js"]);
   if (view === "missing") return shell(token, view, title, MISSING, []);
-  return shell(token, view, title, view === "agents" ? AGENTS : view === "spend" ? SPEND : USAGE, ["/overview.js"]);
+  if (view === "spend") return shell(token, view, title, SPEND, ["/model-families.js", "/overview.js"]);
+  return shell(token, view, title, view === "agents" ? AGENTS : USAGE, ["/overview.js"]);
 }

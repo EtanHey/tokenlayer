@@ -283,12 +283,6 @@ export function createHandler(o: {
             recommendations: current.map(c => recommend(c, load().thresholds)) });
         }
       }
-      if (
-        r.method === "POST" &&
-        ["/api/non-fable-spill", "/api/switch", "/api/resets", "/api/reset-pressed"].includes(u.pathname)
-      ) {
-        return json({ error: "Routing is automatic; this control was removed" }, 410);
-      }
       if (!["GET", "POST"].includes(r.method))
         return new Response(JSON.stringify({ error: "Method not allowed" }),
           { status: 405, headers: { Allow: "GET, POST" } });

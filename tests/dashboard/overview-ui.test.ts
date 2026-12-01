@@ -288,6 +288,18 @@ test("Antigravity hand quotas expire at the window length without an entered res
   expect(gemini(read + 7 * D)).toMatchObject({ used: null, why: "Reset since the last hand reading" });
 });
 
+test("Antigravity shows the five-hour reset note only when that window was more limiting", () => {
+  const read = now - 6 * H;
+  const pools = {
+    gemini: { weekly_left: 100, five_hour_left: 100 },
+    other: { weekly_left: 50, five_hour_left: 100 },
+  };
+  const model = () => TL.vendorLab("antigravity", "Antigravity", { hand_reading: { read_at: iso(read), pools } }, rng);
+  expect(model().pools.map((p: any) => p.expiredWindow)).toEqual([undefined, undefined]);
+  pools.other.five_hour_left = 30;
+  expect(model().pools[1]).toMatchObject({ used: 50, window: "7d", expiredWindow: "5h" });
+});
+
 test("Antigravity keeps the other hand quota window when an entered reset passes", () => {
   const read = now - 2 * H;
   const reset = read + 2 * H;
