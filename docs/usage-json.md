@@ -90,9 +90,25 @@ Codex sessions). Similar words elsewhere in a path do not select a vendor. A rep
 at its latest value. Cursor sessions are not shipped, so `vendors.cursor` has no `use`. On any
 failure, `use` is `{observed_at: null, source, last_error: "store unavailable"}`.
 
+## Private M4 thread titles
+
+After saving usage, the writer loads the adjacent `threads-m4.js` publisher. It reads the M4 T3 SQLite
+state read-only with the same immutable fallback as the dashboard. It sends up to 2,000 distinct Claude
+session bindings updated in the last seven days, newest first. The snapshot contains only `observed_at`
+and the session-id map of `{threadId, title, deleted?}`. It strips control characters and caps titles
+at 200 UTF-16 code units. An empty local marker delays the next attempt until ten minutes after a
+successful transfer. Read and SSH failures leave usage publication intact and can retry on the next run.
+
+The publisher sends bytes over BatchMode SSH stdin to an atomic, mode-600
+`~/.config/tokenlayer/threads-m4.json` on the M1. This is private title data for the authenticated
+dashboard. It does not enter ClickHouse, logs, public artifacts, `usage.json`, or the vendor envelope.
+
 ## M4 installation
 
-Build with `bun build --target=bun src/usage/main.ts --outfile ~/.config/tokenlayer/bin/usage.js`.
+The after-merge installer builds and stages both bundles on the M4 before restarting the writer and
+restarts the M1 dashboard on the pinned release. For a manual M4 install, build
+`src/usage/main.ts` as `usage.js` and `src/usage/m4-main.ts` as `threads-m4.js` with `bun build --target=bun`.
+Install both into `~/.config/tokenlayer/bin/` atomically, placing the title publisher first.
 Create the bin directory first. Render `__HOME__` and `__BUN__` (absolute Bun path)
 in `launchd/com.tokenlayer.usage.plist.template` into
 `~/Library/LaunchAgents/com.tokenlayer.usage.plist`. Create `~/Library/Logs/tokenlayer/`.
