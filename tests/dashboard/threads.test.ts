@@ -7,6 +7,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readT3Threads, t3ThreadSource, threadName, type T3Thread } from "../../src/dashboard/threads";
+import { m4ThreadSource } from "../../src/dashboard/m4-threads";
+import { recentDay } from "../support/recent-day";
 import { sessionsSQL } from "../../src/dashboard/advice";
 import { createHandler, whoWords } from "../../src/dashboard/server";
 import { fakeHub } from "../fable/fixtures";
@@ -150,11 +152,11 @@ test("names: an M1 title where T3 has one; a session label for the M4; only the 
     title: "M1 · tokenlayer", where: "on the M1, T3 titles unavailable", t3: false, threadId: null,
     copy: { value: "s-m1", kind: "session" } }); // state unreadable: a label, and no claim either way
   expect(threadName({ session_id: "s-m4", machine: "m4", harness: "t3", project: "orchestrator" }, threads)).toEqual({
-    title: "M4 · orchestrator", where: "T3 thread on the M4", t3: true, threadId: null, copy: { value: "s-m4", kind: "session" } });
+    title: "M4 · orchestrator", where: "T3 thread on the M4, M4 titles unavailable", t3: true, threadId: null, copy: { value: "s-m4", kind: "session" } });
   expect(threadName({ session_id: "s-cc", machine: "m4", harness: "claude", project: "voicelayer" }, threads)).toMatchObject({
-    title: "M4 · voicelayer", where: "on the M4, no title yet", t3: false, copy: { value: "s-cc", kind: "session" } });
+    title: "M4 · voicelayer", where: "on the M4, M4 titles unavailable", t3: false, copy: { value: "s-cc", kind: "session" } });
   expect(threadName({ session_id: "3f2a9c1e-0000", machine: "m4", harness: "claude", project: "" }, threads)).toMatchObject({
-    title: "M4 session 3f2a9c1e", where: "on the M4, no title yet" }); // no folder: the short id keeps rows apart
+    title: "M4 session 3f2a9c1e", where: "on the M4, M4 titles unavailable" }); // no folder: the short id keeps rows apart
   expect(threadName({ session_id: "abcdef12-0000", machine: null }, threads)).toMatchObject({
     title: "Claude session abcdef12", where: "no Mac or folder recorded", copy: { value: "abcdef12-0000", kind: "session" } });
   expect(threadName({ session_id: "" }, threads)).toMatchObject({ title: "Requests with no session id", copy: null });
@@ -164,7 +166,7 @@ test("/api/sessions names each row; an unreadable T3 state gives session labels,
   const row = (session_id: string, machine: string) => ({ session_id, machine, harness: "t3", project: "tokenlayer",
     credentials: [labelHash("a")], requests: 1, tokens: 10, output_tokens: 1, fable_tokens: 0, fable_pct: 0 });
   const make = (t3Threads: () => Map<string, T3Thread> | null) => createHandler({ logins: ["owner"], origin: "https://dash.test",
-    secret: "s", hub: fakeHub() as any, ch: { queryJSON: async () => [row(SID, "m1"), row("other", "m4")] as any }, t3Threads });
+    secret: "s", hub: fakeHub() as any, ch: { queryJSON: async () => [row(SID, "m1"), row("other", "m4")] as any }, t3Threads, m4Threads: () => ({ threads: null }) });
   const get = async (h: ReturnType<typeof make>) =>
     (await h(new Request("https://dash.test/api/sessions?window=3h", { headers: { "Tailscale-User-Login": "owner" } }))).json();
   const named = await get(make(() => threads));
@@ -174,7 +176,50 @@ test("/api/sessions names each row; an unreadable T3 state gives session labels,
   dirs.push(dir);
   const unread = await get(make(t3ThreadSource(join(dir, "statev2.sqlite"))));
   expect(unread.rows.map((r: any) => [r.name.title, r.name.where])).toEqual([["M1 · tokenlayer", "on the M1, T3 titles unavailable"],
-    ["M4 · tokenlayer", "T3 thread on the M4"]]);
+    ["M4 · tokenlayer", "T3 thread on the M4, M4 titles unavailable"]]);
+});
+
+test("/api/sessions joins private M4 titles by session and falls back when the snapshot is unusable", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m4-thread-titles-"));
+  dirs.push(dir);
+  const path = join(dir, "threads-m4.json");
+  let now = Date.parse(`${recentDay(0)}T12:00:00Z`);
+  const when = new Date(now).toISOString();
+  const row = (session_id: string, machine: string) => ({ session_id, machine, harness: "claude", project: "fixture",
+    credentials: [], requests: 1, tokens: 10 });
+  const handler = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s",
+    hub: fakeHub() as any, ch: { queryJSON: async () => [row(SID, "m4"), row("second", "m4"), row(SID, "m1")] as any },
+    t3Threads: () => threads, m4Threads: m4ThreadSource(path, () => now) });
+  const get = async () => {
+    // A forced read skips #252's response cache, so this exercises the M4 title source's own cache and clock.
+    const res = await handler(new Request("https://dash.test/api/sessions",
+      { headers: { "Tailscale-User-Login": "owner", "X-Tokenlayer-Refresh": "1" } }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    return (await res.json()).rows.map((r: any) => r.name);
+  };
+  expect((await get())[0]).toMatchObject({ title: "M4 · fixture", where: "on the M4, M4 titles unavailable" });
+  writeFileSync(path, JSON.stringify({ observed_at: when, sessions: {
+    [SID]: { threadId: "thread:sky", title: "Sky sample" },
+    second: { threadId: "thread:lake", title: "Lake\u0000 sample", deleted: true },
+  } }), { mode: 0o600 });
+  expect((await get())[0].title).toBe("M4 · fixture"); // Missing-file result is cached as well.
+  now += 60_000;
+  const named = await get();
+  expect(named[0]).toMatchObject({ title: "Sky sample", where: "fixture, on the M4",
+    copy: { value: "thread:sky", kind: "thread" } });
+  expect(named[1]).toMatchObject({ title: "Lake sample", where: "fixture, on the M4, deleted in T3",
+    copy: { value: "thread:lake", kind: "thread" } });
+  expect(named[2]).toMatchObject({ threadId: "thread:lead" });
+  now += 86400_000;
+  expect((await get())[0]).toMatchObject({ title: "M4 · fixture", where: `on the M4, M4 titles last sent ${when}`,
+    copy: { value: SID, kind: "session" } });
+  for (const invalid of ["{broken", JSON.stringify({ observed_at: new Date(now).toISOString(),
+    sessions: { [SID]: { threadId: "thread:sky", title: { private: "sample" } } } })]) {
+    writeFileSync(path, invalid);
+    now += 60_000;
+    expect((await get())[0]).toMatchObject({ title: "M4 · fixture", where: "on the M4, M4 titles unavailable" });
+  }
 });
 
 test("the log's who: the viewer from this page, the controller, and anything else named plainly", () => {

@@ -198,7 +198,11 @@ function serveRouting(opts: { on?: boolean; now?: number } = {}) {
     ["11111111-aaaa-4aaa-8aaa-111111111111", { threadId: "thread:fixture-lead", title: "Tokenlayer lead: dashboard v2" }],
     ["22222222-bbbb-4bbb-8bbb-222222222222", { threadId: "thread:fixture-long", title: "A very long thread title that keeps going well past the width of its column so it has to be cut short" }],
   ]);
+  const m4Titles = new Map([
+    ["33333333-cccc-4ccc-8ccc-333333333333", { threadId: "thread:fixture-m4", title: "Mountain sample" }],
+  ]);
   const handler = createHandler({
+    m4Threads: () => ({ threads: m4Titles }),
     vendors: async () => ({ error: "Vendor snapshot unavailable" }),
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
@@ -287,10 +291,10 @@ for (const width of [390, 1440])
       expect(m.axis.at(-1)).toMatch(/^\d\d:\d\d$/);
       expect(m.axis.filter((t: string) => /^\d\d:00$/.test(t)).length).toBeGreaterThanOrEqual(width < 600 ? 2 : 6);
       expect(m.axis.some((t: string) => /^\w{3} \d{1,2} \w{3}$/.test(t))).toBe(true); // the day under midnight
-      // Top threads: T3 titles where the M1 knows them; a session label for the M4; non-T3 sessions said as such.
+      // Top threads show titles and copy targets from both Macs and explain unmatched sessions.
       expect(m.threads.map((t: any) => t.title)).toEqual(["Tokenlayer lead: dashboard v2",
         "A very long thread title that keeps going well past the width of its column so it has to be cut short",
-        "M4 · orchestrator", "M4 · voicelayer", "Claude session 55555555"]);
+        "Mountain sample", "M4 · voicelayer", "Claude session 55555555"]);
       expect(m.threads[0].where).toBe("tokenlayer, on the M1");
       expect(m.threads[0].copy).toEqual(["thread:fixture-lead", "Copy the T3 thread id"]);
       expect(m.threads[0].hover).toBe("T3 thread thread:fixture-lead\nSession 11111111-aaaa-4aaa-8aaa-111111111111");
@@ -302,9 +306,9 @@ for (const width of [390, 1440])
       expect(m.tracks[3]).toBeGreaterThan(m.tracks[4]);
       expect(m.copyCaption).toEqual([]); // icon-only copy buttons, no caption text on a phone
       expect(m.threads[1].cut).toBe(true); // the long title is cut with an ellipsis, not wrapped or spilled
-      expect(m.threads[2].where).toBe("T3 thread on the M4");
-      expect(m.threads[2].copy).toEqual(["33333333-cccc-4ccc-8ccc-333333333333", "Copy the session id"]);
-      expect(m.threads[3].where).toBe("on the M4, no title yet");
+      expect(m.threads[2].where).toBe("orchestrator, on the M4");
+      expect(m.threads[2].copy).toEqual(["thread:fixture-m4", "Copy the T3 thread id"]);
+      expect(m.threads[3].where).toBe("on the M4, no recent title in the M4 snapshot");
       expect(m.threads[3].copy).toEqual(["44444444-dddd-4ddd-8ddd-444444444444", "Copy the session id"]);
       // Event log: newest first, one line per operation, plain words for who acted.
       expect(m.tabs).toEqual(["All 6", "Split 4", "Resets 2"]);
