@@ -63,13 +63,13 @@ and m4. Missing heartbeats have null age. This poll omits the seven-day hourly q
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
 
-<<<<<<< HEAD
 The page only reads: `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h` and `/api/sessions?window=3h|24h`.
 It has no controls (V10). The hub moves traffic between the two accounts by itself: Fable goes to the Fable account
 first and everything else to the other account first, and when one runs out the other takes over. The controller
-watches resets by itself; `tokenlayer fable off` on the command line is the only off switch. The `POST` routes the
-page used to call (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`) remain in
-`server.ts` for now, with nothing on the page calling them; a follow-up removes them.
+watches resets by itself; `tokenlayer fable off` on the command line is the only off switch. The retired `POST`
+routes (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`) answer HTTP 410 with
+`{"error":"Routing is automatic; this control was removed"}` after the login and CSRF checks (#254); the CLI owns the
+emergency stop and confirmed count seeding.
 
 The Fable split card has one plain line for the rule and one for what is happening now. It states only what the hub has
 confirmed, from reads of the same refresh:
@@ -105,15 +105,6 @@ The Resets cell reads `state.resets[account]` under V9's contract (`left`, `kind
 - `lastUsedAt` goes in the cell's hover text.
 
 Additive response fields:
-=======
-The page reads `GET /api/state`, `/api/accounts`, `/api/recommendation`, `/api/metrics?window=48h` and
-`/api/sessions?window=3h|24h`. The retired `POST /api/switch`, `/api/non-fable-spill`,
-`/api/reset-pressed` and `/api/resets` routes return HTTP 410 with
-`{"error":"Routing is automatic; this control was removed"}` after login and CSRF checks.
-The CLI owns the emergency stop and confirmed count seeding.
-
-The read responses include the following fields.
->>>>>>> origin/main
 
 - `/api/accounts[].label`: the short account name (domain, or the local part for webmail) also used on Usage limits.
 - `/api/accounts[].weekly|fable.held` (and the same accounts behind `/api/recommendation`): a reading older than 5 min
@@ -149,20 +140,12 @@ The read responses include the following fields.
 The chart folds `/api/metrics` rows into Fable (`claude-fable*`) and other models per Claude account and hour.
 Its "split off" band comes from the event log: a confirmed `off` readback starts it, a confirmed `restrict` readback
 ends it; with no change in the log the current applied state holds for the whole window, and nothing is claimed before
-<<<<<<< HEAD
 the first change the log shows. The event log groups events by `op` (one line per operation; `resets-set` has no op and
 stands alone): every intent with a matching readback is "Confirmed", none yet within two minutes is "Waiting for the
 hub", older is "Not confirmed". The controller's `reset-used` event (V9, `source: "detected"`) appears under Resets as
 "A Fable reset was used on <account>; detected from the meters", marked "Detected", with the count it left. "Confirmed
 by the hub at" beside the On/Off chip is the time of the operation's last matching readback, and only for the newest
 confirmed change that matches the hub's state.
-=======
-the first change the log shows. The event log groups events by `op` (one line per operation): every intent with a matching readback is "Confirmed", none yet within two minutes is "Waiting for the
-hub", older is "Not confirmed". "Confirmed by the hub at" beside the On/Off chip is the time of the operation's last
-matching readback, and only for the newest confirmed change that matches the hub's state. When the hub's state and
-the log's newest confirmed change disagree (the log on disk can miss a change made elsewhere), one line under the chip
-says so: "Turned on outside this page; the log's last change (<day time>) turned it off."
->>>>>>> origin/main
 
 ## Automatic routing and reset inventory
 
