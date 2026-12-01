@@ -1,9 +1,16 @@
 import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { bindingAntigravityWindow, VENDOR_STALE_MS } from '../usage/vendors';
-import { envelope } from '../usage/vendor-transfer';
+import { VENDOR_STALE_MS } from '../usage/vendors';
+import { envelope, type antigravityWindows } from '../usage/vendor-transfer';
 const VENDOR_NAMES = {codex:'Codex', cursor:'Cursor', antigravity:'Antigravity', kiro:'Kiro'} as const;
+
+/** Re-evaluate the binding meter when one pool resets between transfers. */
+export function bindingAntigravityWindow(windows: ReturnType<typeof antigravityWindows>, now: number) {
+  const reset = (w: typeof windows[number]) => Date.parse(w.resets_at);
+  return [...windows].sort((a,b) => Number(reset(a) <= now) - Number(reset(b) <= now)
+    || b.pct - a.pct || reset(b) - reset(a))[0];
+}
 
 export const VENDOR_LIMITS = {reading_stale_s:VENDOR_STALE_MS/1000, file_stale_s:600, future_tolerance_s:60};
 type Loader = () => Promise<{text:string; mtimeMs:number}>;

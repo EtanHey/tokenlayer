@@ -8,8 +8,9 @@
 import type { Observation } from "../fable/core";
 import { labelHash } from "../lib/hash";
 import { unreachable, USAGE_HOST, type Probe } from "../../ratchet/usage-age";
-import { bindingAntigravityWindow, VENDOR_STALE_MS } from "../usage/vendors";
+import { VENDOR_STALE_MS } from "../usage/vendors";
 import { antigravityWindows } from "../usage/vendor-transfer";
+import { bindingAntigravityWindow } from "./vendors";
 export type { Probe };
 
 /** A Claude hub reading older than this is STALE (the dashboard's account cards use the same 5 min). */

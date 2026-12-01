@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ClickHouse } from '../lib/clickhouse';
-import { ANTIGRAVITY_POOLS } from '../usage/vendors';
+import { ANTIGRAVITY_POOLS } from '../usage/vendor-transfer';
 import { readVendorSnapshot } from './vendors';
 
 export const VENDOR_RETENTION_DAYS = 30;
