@@ -1021,7 +1021,8 @@
     const { FAMILIES, tokenSegments, tokenDetails, tokenBar } = root.ModelFamilies;
     const rows = list.map(row => ({ row, segments: tokenSegments(row) }));
     const present = new Map(rows.flatMap(({ segments }) => segments.map(({ key, name }) => [key, name])));
-    const legend = [...FAMILIES].reverse().filter(({ key }) => present.has(key))
+    // The bars read left to right from Opus, so the legend names the blocks in that order (dataviz: legend = block order).
+    const legend = [...FAMILIES].filter(({ key }) => present.has(key))
       .map(({ key }) => `<span><i class="sw ${key}"></i>${present.get(key)}</span>`).join("");
     host.innerHTML = (legend ? `<div class="spend-legend">${legend}</div>` : "") +
       `<div class="spend-head"><span>Project</span><span></span><span>Tokens</span><span>Requests</span></div>` +

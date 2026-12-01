@@ -349,7 +349,7 @@ for (const width of [390, 1440])
       expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus 100%$/);
       expect(m.bars).toBe(96);
       expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
-      // The legend names each family top of the stack first; "Other models" only when an unknown model served traffic.
+      // The legend names each family top of the stack first; "Unknown models" only when an unknown model served traffic.
       expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Rate-limited", "Split off"]);
       expect(m.bands).toBe(2); // one band per account row, from the off at -30 h to the on at -20 h
       expect(m.marks).toBe(1);
@@ -417,9 +417,9 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
     // a: Fable and Opus and Haiku every hour, Sonnet once; b: Opus every hour, the unknown model once.
     expect(m.segs).toEqual([{ fable: 48, haiku: 48, opus: 48, sonnet: 1 }, { opus: 48, other: 1 }]);
-    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Split off"]);
     expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable \d+%, Opus \d+%, Haiku \d+%, Sonnet <1%$/);
-    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Other models <1%$/); // shares sum to 100%: never "100%" beside a sliver
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Unknown models <1%$/); // shares sum to 100%: never "100%" beside a sliver
     // Baseline up in one bar: Opus, then Sonnet, Haiku, Fable, each segment above the one before it.
     const order = JSON.parse(await b.evaluate(`JSON.stringify((() => {
       const svg = document.querySelectorAll('#traffic-rows .traffic-row svg')[0];
@@ -465,7 +465,7 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     await b.evaluate(`document.querySelectorAll('#traffic-rows .traffic-row svg')[0].focus()`);
     for (let i = 0; i < 2; i++) await key("ArrowLeft", 37);
     const t45 = await until(b, rtTip, (x) => x.on && x.text.includes("Sonnet\n500 k"));
-    expect(t45.text).toMatch(/^a, \w{3} \d\d:00 to \d\d:\d\d\nFable\n\d+ M\nOther models\n0\nHaiku\n2 M\nSonnet\n500 k\nOpus\n6 M\nRequests\n95$/);
+    expect(t45.text).toMatch(/^a, \w{3} \d\d:00 to \d\d:\d\d\nFable\n\d+ M\nUnknown models\n0\nHaiku\n2 M\nSonnet\n500 k\nOpus\n6 M\nRequests\n95$/);
     expect(t45.zero).toEqual(["other"]);
     await key("ArrowRight", 39);
     const t46 = await until(b, rtTip, (x) => x.text !== t45.text);
@@ -475,8 +475,8 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 44.5, y: box.y + box.height / 2 });
-    const t44 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models\n1 M"));
-    expect(t44.text).toMatch(/\nFable\n0\nOther models\n1 M\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n93$/);
+    const t44 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Unknown models\n1 M"));
+    expect(t44.text).toMatch(/\nFable\n0\nUnknown models\n1 M\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n93$/);
     expect(t44.zero).toEqual(["fable", "haiku", "sonnet"]);
     if (process.env.D2_SHOTS) {
       await Bun.sleep(150);
@@ -487,21 +487,21 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
   }
-  // R-256-codex: an unknown model logged with no tokens (one request, one 429) still earns "Other models" in the legend and
+  // R-256-codex: an unknown model logged with no tokens (one request, one 429) still earns "Unknown models" in the legend and
   // a tooltip line naming its request, while its hour draws only the rate-limited mark above b's Opus.
   const ghost = serveRouting({ ghost: true });
   try {
     await b.goto(`http://127.0.0.1:${ghost.server.port}/routing`);
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Split off"]);
     expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
     expect(m.marks).toBe(2);
     expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 8 rate-limited Opus 100%$/);
     const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 43.5, y: box.y + box.height / 2 });
-    const t43 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models"));
-    expect(t43.text).toMatch(/\nFable\n0\nOther models\n1 request\n0\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n91\nRate-limited\n1$/);
+    const t43 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Unknown models"));
+    expect(t43.text).toMatch(/\nFable\n0\nUnknown models\n1 request\n0\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n91\nRate-limited\n1$/);
     expect(t43.zero).toEqual(["fable", "haiku", "sonnet"]);
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
@@ -589,7 +589,7 @@ for (const width of [390, 1440])
 
 // V13: the card's lanes wear the chart's family colours. Every lane swatch paints exactly the chart legend's swatch for
 // its family (Opus green, Sonnet pink, Fable purple), so "Opus, Sonnet" reads green + pink; grey is only the unknown
-// model, the chart's "Other models". A one-family arrow takes its family's colour; a mixed group's arrow is a neutral
+// model, the chart's "Unknown models". A one-family arrow takes its family's colour; a mixed group's arrow is a neutral
 // ink, never the unknown-model grey. A spill keeps its dashed arrow and "spilled from" line.
 // R-258: `long` is a 75-character hyphenated unknown id, which must wrap inside its mark at both widths; `lookalike` ids
 // are unknown models however they read (the chart's prefix keys, not a substring); `two-off` puts two unknown ids on both
@@ -1072,6 +1072,11 @@ for (const width of [390, 1440])
       expect(s.families).toEqual(["opus", "sonnet", "haiku"]);
       expect(s.legend).toContain("Sonnet");
       expect(s.legend).not.toContain("Other models");
+      // R-262: the legend names the blocks in the bars' left-to-right order (Opus first, Fable last).
+      const at = (name: string) => s.legend.indexOf(name);
+      const shown = ["Opus", "Sonnet", "Haiku", "Unknown models", "Fable"].filter(n => at(n) >= 0);
+      expect(shown.length).toBeGreaterThan(1);
+      expect(shown.map(at)).toEqual(shown.map(at).slice().sort((a, b) => a - b));
       expect(s.familyTitle).toContain("Sonnet");
       expect(s.rows).toContain("brainlayer");
       expect(s.rows).toContain("No folder recorded");

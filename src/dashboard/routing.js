@@ -118,7 +118,7 @@ function familyShares(d) {
   return list.map((f) => ({ key: f.key, name: f.name,
     pct: f.pct === 0 ? "<1%" : f.pct === 100 && list.length > 1 ? ">99%" : f.pct + "%" }));
 }
-/** Whether any account had an unknown model in the window, tokens or not: "Other models" then earns its legend entry. */
+/** Whether any account had an unknown model in the window, tokens or not: "Unknown models" then earns its legend entry. */
 const withOther = (data) => data.some((d) => d.hours.some((h) => h.other > 0 || "other" in h.reqBy));
 /** The tooltip's family lines, top of the stack first. A family with no row this hour is `zero` (listed, dimmed, so the
  * lines hold still across hours); one seen with requests but no tokens is not, and carries its request count. */
@@ -354,7 +354,7 @@ function families(models, and = false) {
   const order = ["Opus", "Sonnet", "Haiku"];
   const rank = (n) => (order.indexOf(n) + 1) || 9;
   const names = [...new Set(models.map(family))].sort((x, y) => rank(x) - rank(y));
-  if (!names.length) return "Other models";
+  if (!names.length) return "Unknown models";
   return and && names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names.join(", ");
 }
 /** A lane group's model families, in the order its name lists them, keyed exactly like the hourly chart (modelFamily's
@@ -645,7 +645,7 @@ function routingPage() {
     const cool = cooldownWords(a.cooldowns);
     // A name wraps inside its own mark (a long unknown id breaks at its hyphens, or anywhere), never past the column.
     const fam = (f, comma) => `<span class="fam" data-family="${f.key}"><i class="sw ${f.key}"></i><span>${esc(f.name)}${comma ? "," : ""}</span></span>`;
-    // "Every model": one swatch per chart family key (two unknown ids are one grey swatch, as the chart's one "Other models").
+    // "Every model": one swatch per chart family key (two unknown ids are one grey swatch, as the chart's one "Unknown models").
     const label = (g) => g.named === false
       ? `<span class="fam" title="${esc(g.fams.map((f) => f.name).join(", "))}">${[...new Set(g.fams.map((f) => f.key))].map((k) => `<i class="sw ${k}"></i>`).join("")}<span>${esc(g.name)}</span></span>`
       : `<span class="names">${g.fams.map((f, i) => fam(f, i < g.fams.length - 1)).join(" ")}</span>`;
@@ -741,7 +741,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const narrow = innerWidth <= 760;
     const hourTotal = (h) => FAMILIES.reduce((s, f) => s + h[f.key], 0);
     const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map(hourTotal))));
-    // "Other models" earns a legend entry and a tooltip line only while an unknown model appeared in the window (tokens or not).
+    // "Unknown models" earns a legend entry and a tooltip line only while an unknown model appeared in the window (tokens or not).
     const other = withOther(data);
     $("#lg-other").hidden = !other;
     const padL = 40, padT = 18, padB = 4;

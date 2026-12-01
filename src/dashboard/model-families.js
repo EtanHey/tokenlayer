@@ -3,10 +3,10 @@
   "use strict";
   /** The hourly chart's model families in stacking order, baseline up. Opus, usually most of the tokens, sits on the
    * baseline, where its height reads straight off the axis; Fable, the family the split is about, sits on top, where its
-   * own top edge is free; an unknown model ("Other models") sits just under Fable. The tooltip and legend list them top first. */
+   * own top edge is free; an unknown model ("Unknown models") sits just under Fable. The tooltip and legend list them top first. */
   const FAMILIES = [
     { key: "opus", name: "Opus" }, { key: "sonnet", name: "Sonnet" }, { key: "haiku", name: "Haiku" },
-    { key: "other", name: "Other models" }, { key: "fable", name: "Fable" },
+    { key: "other", name: "Unknown models" }, { key: "fable", name: "Fable" },
   ];
   /** "claude-opus-5-5" → "opus" by its model id prefix (older "claude-3-5-haiku-…" ids too); anything else → "other". */
   function modelFamily(model) {
@@ -19,7 +19,6 @@
       ...f, count: Number(f.key === "fable" ? row.family_fable_tokens ?? row.fable_tokens : row[f.key + "_tokens"]) || 0,
     }));
     const unknown = segments.find(f => f.key === "other");
-    unknown.name = "Unknown models";
     if (row.other_tokens == null) {
       unknown.count = Number(row.tokens) - segments.reduce((sum, f) => sum + f.count, 0);
     }

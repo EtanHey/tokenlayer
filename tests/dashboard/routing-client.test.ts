@@ -155,7 +155,7 @@ test("R-255 #2: a single-model spill moves only that model; the lanes group the 
 
 // V13: the card's lanes wear the chart's family colours. Each group lists its families (the chart's keys, in the name's
 // order); its arrow takes the family's colour when the group is one family, and a neutral ink ("mixed") when it is more.
-// Grey ("other") is only ever an unknown model, as in the chart's "Other models".
+// Grey ("other") is only ever an unknown model, as in the chart's "Unknown models".
 test("V13: lane groups carry the chart's family keys; grey only for an unknown model", () => {
   const fams = (lanes: any[]) => lanes.map((l: any) => l.groups.map((g: any) => [g.name, g.color, g.fams.map((f: any) => f.key + ":" + f.name)]));
   expect(fams(RT.lanesNow(scene.normal, HEY, labelOf))).toEqual([
@@ -398,7 +398,7 @@ test("modelFamily: each Claude family by its model id prefix; anything else is O
   expect(RT.modelFamily(null)).toBe("other");
   // Stacking order, baseline up: Opus (usually the largest) on the baseline, Fable on top; Other sits just under Fable.
   expect(RT.FAMILIES.map((f: any) => f.key)).toEqual(["opus", "sonnet", "haiku", "other", "fable"]);
-  expect(RT.FAMILIES.map((f: any) => f.name)).toEqual(["Opus", "Sonnet", "Haiku", "Other models", "Fable"]);
+  expect(RT.FAMILIES.map((f: any) => f.name)).toEqual(["Opus", "Sonnet", "Haiku", "Unknown models", "Fable"]);
 });
 
 test("foldTraffic keeps every family apart per hour, and totals each account", () => {
