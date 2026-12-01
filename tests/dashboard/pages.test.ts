@@ -41,7 +41,7 @@ test("the sidebar links are real URLs, and the Tokenlayer name and mark go home 
     const nav = html.slice(html.indexOf('<nav class="nav"'), html.indexOf("</nav>"));
     expect([...nav.matchAll(/href="([^"]+)"/g)].map((m) => m[1])).toEqual(["/", "/agents", "/spend", "/routing"]);
     expect(nav).not.toContain('href="#');
-    expect(html).toContain('<script src="/shell.js"></script>'); // in <head>, not deferred: it runs before the first paint
+    expect(html).toMatch(/<script src="\/shell\.js\?v=[a-f0-9]{64}"><\/script>/); // in <head>, not deferred: it runs before the first paint
   }
 });
 
