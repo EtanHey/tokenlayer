@@ -1,6 +1,6 @@
 // Render tests: the real pages and their scripts in headless Chrome at phone and desktop widths, through CDP device
-// emulation. Usage, Agents and Spend are read-only (GETs only); the Routing test clicks its write controls against a
-// fixture server that records each POST body and never forwards it. Skips (and says so) when no Chrome/Chromium is installed;
+// emulation. Every page is read-only (GETs only); Routing has no controls (V10), and its fixture server records any POST
+// so the tests can prove none is sent. Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,6 @@ import { createHandler } from "../../src/dashboard/server";
 import { page } from "../../src/dashboard/page";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
-import { LEGACY_APP, LEGACY_BLOB, blobId, legacyPresses, normalizeOps } from "./legacy-writes";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -147,20 +146,28 @@ async function launch() {
   return { send, evaluate, goto };
 }
 
-// V4: the Routing page from fixtures. The server is the real handler for every GET; each POST is recorded here and
-// answered by the fixture (never forwarded), so real clicks prove the request bodies the page sends.
+// V4/V10: the Routing page from fixtures. The server is the real handler for every GET; any POST is recorded here and
+// answered by the fixture (never forwarded), so the tests can prove the page sends none. `scene` "other-out" puts b at its
+// weekly cap with a's exclusions lifted, as the hub reads back while the other models spill over to a.
 const HOUR_MS = 3600_000;
 const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
-function serveRouting(opts: { on?: boolean; now?: number } = {}) {
+// `mixed`: account a also serves Opus and Haiku every hour and Sonnet in hour 45; b serves an unknown model in hour 44.
+// `ghost`: b also logs an unknown model in hour 43 with no tokens, one request and one 429.
+// `unknown`: the hub also lists these unknown model ids (V13: the lane family drawn grey), served only by b, or by both
+// accounts with `both`.
+function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean; unknown?: { ids: readonly string[]; both?: boolean } } = {}) {
   const now = opts.now ?? Date.now();
-  const on = opts.on ?? true;
+  // "off-pending": OFF was asked for (state mode off) but the hub still reads back the split, so status() is UNKNOWN.
+  const on = opts.scene === "off-pending" ? false : opts.on ?? true;
   const dir = mkdtempSync(tmpdir() + "/dash-rt-");
   dirs.push(dir);
   const base = state();
   writeFileSync(dir + "/state.json", JSON.stringify({ ...base, mode: on ? "partition" : "off", fableAccount: "a",
     requested: { ...base.requested, mode: on ? "partition" : "off", fableAccount: "a" },
-    resets: { a: { left: 2, confirmedByEtan: true }, b: { left: 1, confirmedByEtan: true } } }));
+    // a: today's shape (no kind, no check time yet); b: V9's state contract (kind, expiry, the automatic check time).
+    resets: { a: { left: 2, confirmedByEtan: true }, b: { left: 1, kind: "fable", expiresAt: new Date(now + 90 * 24 * HOUR_MS).toISOString(),
+      confirmedByEtan: true, checkedAt: new Date(now - 2 * 60_000).toISOString(), source: "etan" } } }));
   const at = (h: number) => new Date(now - h * HOUR_MS).toISOString();
   const events = [
     { op: "op-off", id: "a", stage: "off", status: "intent", fields: { excluded_models: null, priority: null }, at: at(30), who: "render" },
@@ -174,15 +181,56 @@ function serveRouting(opts: { on?: boolean; now?: number } = {}) {
     { op: "op-reset", account: "a", stage: "reset-consumed", count: 2, at: at(3), who: "render" },
     { op: "op-reset", account: "a", stage: "reset-recovery", recovery: "recovered", hint: "", at: at(2.99), who: "render" },
     { account: "b", stage: "resets-set", left: 1, status: "idempotent-set", at: at(1), who: "render" },
+    { op: "op-used", account: "a", stage: "reset-used", kind: "fable", left: 1, source: "detected", at: at(0.5) },
   ];
   writeFileSync(dir + "/events.jsonl", events.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const hub = fakeHub();
-  if (on) hub.rules.a = [OPUS, SONNET];
+  if (on || opts.scene === "off-pending") {
+    hub.rules.a = [OPUS, SONNET];
+    hub.obs[0]!.priority = 100;
+    hub.obs[1]!.priority = 50;
+  }
+  if (opts.scene === "other-out") {
+    const b = hub.obs[1]! as any;
+    b.quota = structuredClone(b.quota);
+    b.quota.signals["Anthropic-Ratelimit-Unified-7d-Utilization"] = "1";
+    b.quota.signals["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
+    b.quota.signals["Anthropic-Ratelimit-Unified-7d-Reset"] = String(Math.floor((now + 30 * HOUR_MS) / 1000));
+    hub.rules.a = [];
+  }
+  if (opts.scene === "fable-out") {
+    // a used up its Fable: b is first for Fable (the hub reads back a at priority 50, b at 100).
+    const a = hub.obs[0]! as any;
+    a.quota = structuredClone(a.quota);
+    a.quota.signals["Anthropic-Ratelimit-Unified-7d_oi-Utilization"] = "1";
+    a.quota.signals["Anthropic-Ratelimit-Unified-7d_oi-Status"] = "rejected";
+    a.quota.signals["Anthropic-Ratelimit-Unified-7d_oi-Reset"] = String(Math.floor((now + 50 * HOUR_MS) / 1000));
+    a.model_quotas = { "claude-fable-5-2": a.quota };
+    hub.obs[0]!.priority = 50;
+    hub.obs[1]!.priority = 100;
+  }
+  if (opts.scene === "opus-cool") {
+    // R-255 #2: an Opus-only cooldown on b. The real planner lifts only Opus from a's exclusions; Sonnet stays on b.
+    (hub.obs[1]! as any).cooldowns = [{ scope: "model", model_key: OPUS, retry_at: new Date(Math.floor((now + 2 * HOUR_MS) / 1000) * 1000).toISOString() }];
+    hub.rules.a = [SONNET];
+  }
+  if (opts.unknown) {
+    const { registry, catalog } = hub, { ids, both } = opts.unknown;
+    hub.registry = async () => [...(await registry()), ...ids];
+    hub.catalog = async (id: string) => [...(await catalog(id)), ...(id === "b" || both ? ids : [])];
+  }
   const ch = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
   const top = Math.floor(now / HOUR_MS) * HOUR_MS;
   const metrics = Array.from({ length: 48 }, (_, i) => top - (47 - i) * HOUR_MS).flatMap((h, i) => [
     { credential: labelHash("a"), model: "claude-fable-5-2", hour: ch(h), requests: 40, tokens: 4e6 + (i % 7) * 1e6, errors429: 0 },
     { credential: labelHash("b"), model: OPUS, hour: ch(h), requests: 90, tokens: 12e6 + (i % 5) * 3e6, errors429: i === 40 ? 7 : 0 },
+    ...(opts.mixed ? [
+      { credential: labelHash("a"), model: OPUS, hour: ch(h), requests: 30, tokens: 6e6, errors429: 0 },
+      { credential: labelHash("a"), model: "claude-haiku-5-5", hour: ch(h), requests: 20, tokens: 2e6, errors429: 0 },
+      ...(i === 45 ? [{ credential: labelHash("a"), model: SONNET, hour: ch(h), requests: 5, tokens: 5e5, errors429: 0 }] : []),
+      ...(i === 44 ? [{ credential: labelHash("b"), model: "mystery-model-1", hour: ch(h), requests: 3, tokens: 1e6, errors429: 0 }] : []),
+    ] : []),
+    ...(opts.ghost && i === 43 ? [{ credential: labelHash("b"), model: "mystery-model-2", hour: ch(h), requests: 1, tokens: 0, errors429: 1 }] : []),
   ]);
   const session = (id: string, tokens: number, fable: number, creds: string[], extra: object) => ({ session_id: id, requests: 120,
     tokens, output_tokens: tokens / 10, fable_tokens: fable, credentials: creds.map(labelHash), first_at: ch(now - 2.5 * HOUR_MS),
@@ -213,13 +261,13 @@ function serveRouting(opts: { on?: boolean; now?: number } = {}) {
     } }, path: dir + "/state.json", events: dir + "/events.jsonl", page, m4: async () => STATES.fresh!, t3Threads: () => t3,
   });
   const posted: Posted[] = [];
-  const control = { failPress: 0, switchDelayMs: 0 };
+  // R-255 #4: a test can make one read path fail (503) from the next refresh on.
+  const fail = new Set<string>();
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     const path = new URL(r.url).pathname;
+    if (fail.has(path)) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
     if (r.method === "POST") {
       posted.push({ path, body: await r.json(), csrf: r.headers.get("X-CSRF-Token") });
-      if (path === "/api/switch" && control.switchDelayMs) await Bun.sleep(control.switchDelayMs);
-      if (path === "/api/reset-pressed" && control.failPress-- > 0) return Response.json({ error: "fixture unavailable" }, { status: 503 });
       return Response.json({ ok: true });
     }
     if (r.method !== "GET") return new Response("render test", { status: 405 });
@@ -227,17 +275,22 @@ function serveRouting(opts: { on?: boolean; now?: number } = {}) {
     h.set("Tailscale-User-Login", "render");
     return handler(new Request(r.url, { headers: h }));
   } });
-  return { server, posted, control };
+  return { server, posted, hub, fail };
 }
 const ROUTING = `JSON.stringify({
   inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
   current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
-  chip: document.querySelector('#split-state').innerText.trim(), power: document.querySelector('#power-btn').textContent,
-  powerH: getComputedStyle(document.querySelector('#power-btn')).height,
+  chip: document.querySelector('#split-state').innerText.trim(),
+  // V10: no control anywhere in the card, and none of the old popovers on the page.
+  controls: [...document.querySelectorAll('#split button, #split select, #split input, #split [role=button], .pop')].map(e => e.outerHTML.slice(0, 60)),
+  rule: document.querySelector('#rule').textContent, now: document.querySelector('#now').textContent,
   lanes: [...document.querySelectorAll('#lanes .lane')].map(l => [...l.children].map(c => c.innerText.replace(/\\s+/g, ' ').trim())),
-  spill: document.querySelector('#spill').hidden ? '' : document.querySelector('#spill').innerText,
+  wires: [...document.querySelectorAll('#lanes .lane .wire')].map(w => [...w.querySelectorAll('i')].map(i => i.className)),
   traffic: [...document.querySelectorAll('#traffic-rows .traffic-row .t-label')].map(t => t.innerText.replace(/\\s+/g, ' ')),
-  bars: document.querySelectorAll('#traffic-rows .m-fable, #traffic-rows .m-other').length,
+  bars: document.querySelectorAll('#traffic-rows .fam-seg').length,
+  segs: [...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => [...s.querySelectorAll('.fam-seg')].map(e => e.getAttribute('class')).sort()
+    .reduce((n, c) => (n[c.replace('fam-seg m-', '')] = (n[c.replace('fam-seg m-', '')] ?? 0) + 1, n), {})),
+  legend: [...document.querySelectorAll('#traffic .legend > span')].filter(e => !e.hidden).map(e => e.textContent.trim()),
   bands: document.querySelectorAll('#traffic-rows .off-band').length, marks: document.querySelectorAll('#traffic-rows .m-429').length,
   axis: [...document.querySelectorAll('#traffic-rows .axis text')].map(t => t.textContent),
   threads: [...document.querySelectorAll('#threads-rows .th-row')].map(r => ({ title: r.querySelector('.tx b').textContent,
@@ -273,18 +326,25 @@ for (const width of [390, 1440])
       const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
       expect(m.title).toBe("Routing – Tokenlayer");
       expect(m.current).toBe("/routing");
-      expect(parseFloat(m.powerH)).toBeLessThanOrEqual(34); // a normal-sized control, not a huge button
-      expect(m.power).toBe("Turn off");
+      // V10: no controls; the rule and what the hub is doing now, one plain line each.
+      expect(m.controls).toEqual([]);
+      expect(m.rule).toBe("Automatic: Fable goes to a first, everything else to b first. When one runs out, the other takes over.");
+      expect(m.now).toBe("Now: normal. Fable is on a, everything else on b.");
       // The two lanes: Fable → its account; the other models → the other account, with the readings beside them.
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+      expect(m.wires).toEqual([["fable"], ["mixed"]]); // V13: a mixed group's arrow is neutral, not the unknown-model grey
       expect(m.lanes[0].join(" ")).toContain("80%"); // 20% used → 80% left
-      expect(m.lanes[0].join(" ")).toContain("2 left");
+      // Resets as facts: today's shape (no kind, never checked) and V9's (kind, expiry, checked 2 min ago).
+      expect(m.lanes[0][5]).toBe("2 resets (kind unknown) Watched automatically · not checked yet");
+      expect(m.lanes[1][5]).toMatch(/^1 Fable reset · until \d{1,2} \w{3} Watched automatically · checked 2 min ago$/); // the probe folds no-break spaces
       expect(m.lanes[1].join(" ")).toContain("Not used here");
-      expect(m.spill).toBe("If b runs out, other models spill to a.");
       // Tokens per hour: one row per account, stacked columns, the split-off band and the rate-limited mark.
-      expect(m.traffic[0]).toMatch(/^a \d+ M tokens, 100% Fable$/);
-      expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 0% Fable, 7 rate-limited$/);
+      expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable 100%$/);
+      expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus 100%$/);
       expect(m.bars).toBe(96);
+      expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
+      // The legend names each family top of the stack first; "Other models" only when an unknown model served traffic.
+      expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Rate-limited", "Split off"]);
       expect(m.bands).toBe(2); // one band per account row, from the off at -30 h to the on at -20 h
       expect(m.marks).toBe(1);
       expect(m.axis.at(-2)).toBe("Now");
@@ -311,14 +371,15 @@ for (const width of [390, 1440])
       expect(m.threads[3].where).toBe("on the M4, no recent title in the M4 snapshot");
       expect(m.threads[3].copy).toEqual(["44444444-dddd-4ddd-8ddd-444444444444", "Copy the session id"]);
       // Event log: newest first, one line per operation, plain words for who acted.
-      expect(m.tabs).toEqual(["All 6", "Split 4", "Resets 2"]);
-      expect(m.log.map((e: any) => e.sum)).toEqual(["b reset count set to 1", "Recorded the reset you pressed on a: 2 left",
+      expect(m.tabs).toEqual(["All 7", "Split 4", "Resets 3"]);
+      expect(m.log.map((e: any) => e.sum)).toEqual(["A Fable reset was used on a; detected from the meters",
+        "b reset count set to 1", "Recorded the reset you pressed on a: 2 left",
         "b goes first", "Turned the split on: a serves Fable only",
         "Turning the split on did not stick: a serves Fable only", "Turned the split off: every model on both accounts"]);
-      expect(m.log.map((e: any) => e.result)).toEqual(["Saved", "Confirmed", "Confirmed", "Confirmed", "Not confirmed", "Confirmed"]);
+      expect(m.log.map((e: any) => e.result)).toEqual(["Detected", "Saved", "Confirmed", "Confirmed", "Confirmed", "Not confirmed", "Confirmed"]);
       const times = m.log.map((e: any) => e.time);
       expect(times.every((t: string) => /^\d\d:\d\d:\d\d$/.test(t))).toBe(true); // to the second
-      if (width >= 1440) expect(m.log.map((e: any) => e.who)).toEqual(["you, from this page", "you, from this page", "the controller",
+      if (width >= 1440) expect(m.log.map((e: any) => e.who)).toEqual(["the controller", "you, from this page", "you, from this page", "the controller",
         "you, from this page", "you, from this page", "you, from this page"]);
       expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
       if (process.env.D2_SHOTS) {
@@ -334,12 +395,119 @@ for (const width of [390, 1440])
     }
   }, 30_000);
 
-test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and every write control's request body", async () => {
-  const { server, posted, control } = serveRouting();
+// V11: every model family gets its own segment, tooltip line and legend entry; the keyboard reads the same tooltip.
+test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable and Other apart, by pointer and keyboard", async () => {
+  const { server } = serveRouting({ mixed: true });
+  const b = shared;
+  const key = async (k: string, code: number) => {
+    await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
+    await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
+  };
+  const rtTip = `JSON.stringify({ on: document.querySelector('#traffic-tip').classList.contains('on'), text: document.querySelector('#traffic-tip').innerText,
+    zero: [...document.querySelectorAll('#traffic-tip .r.zero')].map(r => r.dataset.family) })`;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    // a: Fable and Opus and Haiku every hour, Sonnet once; b: Opus every hour, the unknown model once.
+    expect(m.segs).toEqual([{ fable: 48, haiku: 48, opus: 48, sonnet: 1 }, { opus: 48, other: 1 }]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable \d+%, Opus \d+%, Haiku \d+%, Sonnet <1%$/);
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Other models <1%$/); // shares sum to 100%: never "100%" beside a sliver
+    // Baseline up in one bar: Opus, then Sonnet, Haiku, Fable, each segment above the one before it.
+    const order = JSON.parse(await b.evaluate(`JSON.stringify((() => {
+      const svg = document.querySelectorAll('#traffic-rows .traffic-row svg')[0];
+      const segs = [...svg.querySelectorAll('.fam-seg')].map(e => ({ c: e.getAttribute('class').replace('fam-seg m-', ''), r: e.getBoundingClientRect() }));
+      const x = segs.find(s => s.c === 'sonnet').r.x;
+      return segs.filter(s => Math.abs(s.r.x - x) < 0.5).sort((p, q) => q.r.bottom - p.r.bottom).map(s => s.c);
+    })())`));
+    expect(order).toEqual(["opus", "sonnet", "haiku", "fable"]);
+    // Geometry, as drawn (page CSS included): no segment hangs below its row's baseline, and in a's hours Opus (6 M) is
+    // three times Haiku (2 M) tall, whatever else the stylesheet says about the class names.
+    const geom = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(svg => {
+      const base = svg.querySelector('line.base').getBoundingClientRect().bottom;
+      const segs = [...svg.querySelectorAll('.fam-seg')];
+      const h = (c) => segs.filter(e => e.classList.contains('m-' + c)).map(e => e.getBoundingClientRect().height);
+      return { below: segs.filter(e => e.getBoundingClientRect().bottom > base + 1).length, opus: h('opus')[0], haiku: h('haiku')[0] };
+    }))`));
+    expect(geom.map((g: any) => g.below)).toEqual([0, 0]);
+    expect(geom[0].opus / geom[0].haiku).toBeCloseTo(3, 0);
+    // R-256-codex: each whole bar, gaps included, stands in proportion to its hour's total, so a taller bar always means
+    // more tokens; and a's 500 k Sonnet hour keeps a visible Sonnet sliver.
+    const spans = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(svg => {
+      const base = svg.querySelector('line.base').getBoundingClientRect().bottom, left = svg.getBoundingClientRect().x;
+      const slot = (svg.getBoundingClientRect().width - 40) / 48, out = {};
+      for (const e of svg.querySelectorAll('.fam-seg')) {
+        const r = e.getBoundingClientRect(), i = Math.floor((r.x + r.width / 2 - left - 40) / slot);
+        out[i] = Math.max(out[i] ?? 0, base - r.top);
+      }
+      return { out, sonnet: svg.querySelector('.m-sonnet')?.getBoundingClientRect().height ?? null };
+    }))`));
+    const totals = [(i: number) => 4e6 + (i % 7) * 1e6 + 8e6 + (i === 45 ? 5e5 : 0), (i: number) => 12e6 + (i % 5) * 3e6 + (i === 44 ? 1e6 : 0)];
+    spans.forEach((sp: any, row: number) => {
+      expect(Object.keys(sp.out).length).toBe(48);
+      const k = sp.out[47] / totals[row](47);
+      for (let i = 0; i < 48; i++) expect(Math.abs(sp.out[i] - k * totals[row](i))).toBeLessThan(0.3);
+    });
+    expect(spans[0].sonnet).toBeGreaterThanOrEqual(1);
+    // The colours are the families', one each, none a lab's.
+    const fills = JSON.parse(await b.evaluate(`JSON.stringify(Object.fromEntries(['opus','sonnet','haiku','fable','other'].map(k =>
+      [k, getComputedStyle(document.querySelector('#traffic-rows .m-' + k)).fill])))`));
+    expect(fills).toEqual({ opus: "rgb(12, 123, 96)", sonnet: "rgb(244, 77, 171)", haiku: "rgb(125, 177, 56)", fable: "rgb(152, 135, 239)", other: "rgb(189, 189, 189)" });
+    // Keyboard: focus a's chart, step back to hour 45 (Sonnet's hour). Every family is listed, top of the stack first;
+    // a family with nothing that hour stays listed but dimmed, so the rows never jump while reading across hours.
+    await b.evaluate(`document.querySelectorAll('#traffic-rows .traffic-row svg')[0].focus()`);
+    for (let i = 0; i < 2; i++) await key("ArrowLeft", 37);
+    const t45 = await until(b, rtTip, (x) => x.on && x.text.includes("Sonnet\n500 k"));
+    expect(t45.text).toMatch(/^a, \w{3} \d\d:00 to \d\d:\d\d\nFable\n\d+ M\nOther models\n0\nHaiku\n2 M\nSonnet\n500 k\nOpus\n6 M\nRequests\n95$/);
+    expect(t45.zero).toEqual(["other"]);
+    await key("ArrowRight", 39);
+    const t46 = await until(b, rtTip, (x) => x.text !== t45.text);
+    expect(t46.zero).toEqual(["other", "sonnet"]);
+    // Pointer on b's hour 44: the unknown model shows on its own line.
+    await b.evaluate(`document.activeElement.blur()`);
+    const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
+    const slot = (box.width - 40) / 48;
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 44.5, y: box.y + box.height / 2 });
+    const t44 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models\n1 M"));
+    expect(t44.text).toMatch(/\nFable\n0\nOther models\n1 M\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n93$/);
+    expect(t44.zero).toEqual(["fable", "haiku", "sonnet"]);
+    if (process.env.D2_SHOTS) {
+      await Bun.sleep(150);
+      const shot = await b.send("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(process.env.D2_SHOTS, `routing-hover-1440.png`), Buffer.from(shot.data, "base64"));
+    }
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+  // R-256-codex: an unknown model logged with no tokens (one request, one 429) still earns "Other models" in the legend and
+  // a tooltip line naming its request, while its hour draws only the rate-limited mark above b's Opus.
+  const ghost = serveRouting({ ghost: true });
+  try {
+    await b.goto(`http://127.0.0.1:${ghost.server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
+    expect(m.marks).toBe(2);
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 8 rate-limited Opus 100%$/);
+    const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
+    const slot = (box.width - 40) / 48;
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 43.5, y: box.y + box.height / 2 });
+    const t43 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models"));
+    expect(t43.text).toMatch(/\nFable\n0\nOther models\n1 request\n0\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n91\nRate-limited\n1$/);
+    expect(t43.zero).toEqual(["fable", "haiku", "sonnet"]);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    ghost.server.stop(true);
+  }
+}, 30_000);
+
+test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and nothing on the page writes", async () => {
+  const { server, posted } = serveRouting();
   const b = shared;
   const click = (sel: string) => b.evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
   const q = (expr: string) => b.evaluate(expr);
-  const posts = (n: number) => until(b, `"{}"`, () => posted.length >= n);
   try {
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/routing`);
@@ -351,135 +519,284 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and ev
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 40.5, y: box.y + box.height / 2 });
     const { tip } = await until(b, `JSON.stringify({ tip: document.querySelector('#traffic-tip').classList.contains('on') && document.querySelector('#traffic-tip').innerText })`, (x) => !!x.tip);
-    expect(tip).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\nFable\s*0\nOther models\s*\d+ M\nRequests\s*90\nRate-limited\s*7$/);
-    // Open a log line: its steps show, with the operation id to copy. The Resets tab keeps only resets.
-    await q(`document.querySelectorAll('#log-list .entry')[4].querySelector('button').click()`);
-    const opened = JSON.parse(await q(`JSON.stringify({ open: document.querySelectorAll('#log-list .entry')[4].dataset.open,
-      steps: document.querySelectorAll('#log-list .entry')[4].querySelector('.steps').innerText })`));
+    expect(tip).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\nFable\s*0\nHaiku\s*0\nSonnet\s*0\nOpus\s*\d+ M\nRequests\s*90\nRate-limited\s*7$/);
+    // Open a log line (the unconfirmed one, sixth): its steps show, with the operation id to copy. The Resets tab keeps only resets.
+    await q(`document.querySelectorAll('#log-list .entry')[5].querySelector('button').click()`);
+    const opened = JSON.parse(await q(`JSON.stringify({ open: document.querySelectorAll('#log-list .entry')[5].dataset.open,
+      steps: document.querySelectorAll('#log-list .entry')[5].querySelector('.steps').innerText })`));
     expect(opened.open).toBe("true");
     expect(opened.steps).toContain("Asked");
     expect(opened.steps).toContain("a serves Fable only");
     expect(opened.steps).toContain("No matching readback");
     expect(opened.steps).toContain("Operation op-fail");
     await click('#log-tabs .tab[data-kind="Reset"]');
-    expect(await q(`[...document.querySelectorAll('#log-list .kind')].map(k => k.textContent).join(',')`)).toBe("Reset,Reset");
+    expect(await q(`[...document.querySelectorAll('#log-list .kind')].map(k => k.textContent).join(',')`)).toBe("Reset,Reset,Reset");
+    // The controller's detected reset, opened: its one step in plain words.
+    await q(`document.querySelector('#log-list .entry').querySelector('button').click()`);
+    expect(await q(`document.querySelector('#log-list .entry .steps').innerText`)).toContain("a resets left → 1");
     // The copy button swaps to a check for a moment.
     await click("#threads-rows [data-copy]");
     expect(await q(`document.querySelector('#threads-rows [data-copy] use').getAttribute('href')`)).toBe("#i-check");
-    expect(posted).toEqual([]); // nothing above writes
-    // Turn off: the confirm opens from its button and says what happens; Cancel sends nothing.
-    await click("#power-btn");
-    const pop = JSON.parse(await q(`JSON.stringify({ state: document.querySelector('#pop-power').dataset.state, h: document.querySelector('#power-h').textContent,
-      body: document.querySelector('#power-body').textContent, go: document.querySelector('#power-go').textContent })`));
-    expect(pop).toEqual({ state: "open", h: "Turn off the Fable split?", go: "Turn off",
-      body: "Both accounts will serve every model. Fable can use up b's weekly room too. You can turn it back on here." });
-    await click("#pop-power [data-close]");
-    expect(await q(`document.querySelector('#pop-power').dataset.state`)).toBe("closed");
+    // Read now only re-reads; a full minute of the page's own timers sends no write either.
+    await click("#read-now");
+    await until(b, `JSON.stringify({ idle: !document.querySelector('#read-now').hasAttribute('aria-busy') })`, (x) => x.idle);
     expect(posted).toEqual([]);
-    // Confirm: "Applying" until the hub's readback returns; the body is exactly the old switch body.
-    control.switchDelayMs = 2000; // the hub's readback is slow here, so the page must hold "Applying" meanwhile
-    await click("#power-btn");
-    await click("#power-go");
-    const busy = await until(b, `JSON.stringify({ chip: document.querySelector('#split-state').innerText.trim(),
-      line: document.querySelector('#split-confirmed').textContent })`, (x) => x.chip === "Applying");
-    expect(busy).toEqual({ chip: "Applying", line: "waiting for the hub to read it back" });
-    expect(posted.length).toBe(1); // still in flight: the answer has not come back
-    expect(posted.at(-1)).toEqual({ path: "/api/switch", csrf, body: { account: "a", on: false, mode: "partition",
-      nonFableSpill: true, strict: false, spillover: "auto", allowNonFableOnFableAccount: false } });
-    await until(b, `JSON.stringify({ chip: document.querySelector('#split-state').innerText.trim() })`, (x) => x.chip && x.chip !== "Applying");
-    // Options: the spill box saves at once through its own endpoint, as before.
-    await click("#options-btn");
-    await click("#opt-spill");
-    await posts(2);
-    expect(posted.at(-1)).toEqual({ path: "/api/non-fable-spill", csrf, body: { nonFableSpill: false } });
-    await click("#pop-options [data-close]");
-    // Resets: a recorded press closes the popover; a second, separate press has its own operation id.
-    const popState = () => q(`document.querySelector('#pop-reset').dataset.state`);
-    const pressOnce = async (n: number) => {
-      await click('#lanes [data-reset="a"]');
-      expect(await q(`document.querySelector('#pop-reset .r-left').textContent`)).toBe("2 left");
-      await click('#pop-reset [data-go="press"]');
-      expect(await q(`document.querySelector('#press-body').textContent`)).toContain("changes the count from 2 to 1");
-      await click("#press-go");
-      await posts(n);
-    };
-    await pressOnce(3);
-    const first = posted.at(-1)!;
-    expect(first.path).toBe("/api/reset-pressed");
-    expect(first.body.account).toBe("a");
-    expect(first.body.opId).toMatch(/^[0-9a-f-]{36}$/);
-    await until(b, `JSON.stringify({ s: document.querySelector('#pop-reset').dataset.state })`, (x) => x.s === "closed");
-    // A failed record keeps its operation id for the retry; a successful retry dismisses the popover.
-    control.failPress = 1;
-    await pressOnce(4);
-    await until(b, `JSON.stringify({ retry: !document.querySelector('#press-retry').hidden })`, (x) => x.retry);
-    const second = posted.at(-1)!;
-    expect(second.body.opId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(second.body.opId).not.toBe(first.body.opId); // two separate presses, two distinct ids
-    expect(await popState()).toBe("open");
-    await click("#press-retry");
-    await posts(5);
-    expect(posted.at(-1)).toEqual({ ...second });
-    await until(b, `JSON.stringify({ s: document.querySelector('#pop-reset').dataset.state })`, (x) => x.s === "closed");
-    // Correct the count: Save stays off until the count is checked in Claude.
-    await click('#lanes [data-reset="b"]');
-    await click('#pop-reset [data-go="count"]');
-    expect(await q(`document.querySelector('#count-go').disabled`)).toBe(true);
-    await click('#pop-reset [data-step="1"]');
-    await click("#count-ok");
-    await click("#count-go");
-    await posts(6);
-    expect(posted.at(-1)).toEqual({ path: "/api/resets", csrf, body: { account: "b", left: 2, confirmed: true } });
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
   }
-  // Turn ON (the split is off here): the confirm names the action and the account; the body carries spillover as the
-  // boolean false the Options popover chose ("Always wait for a reset"), exactly as the old switch form sent it.
-  const off = serveRouting({ on: false });
+}, 30_000);
+
+// V10: a spill is drawn where traffic goes now. b is at its weekly cap, so the other models' group moves to a's row with a
+// dashed arrow and says where it came from; b's row serves nothing first, and the "now" line says why and until when.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: the other models spill over to a when b is out, at ${width} px`, async () => {
+    const { server, posted } = serveRouting({ scene: "other-out" });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(m.controls).toEqual([]);
+      expect(m.now).toMatch(/^Now: b is out until (\w{3} \d\d:\d\d|\d\d:\d\d today), so everything is on a\.$/);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus, Sonnet spilled from b", "a"], ["Nothing first right now", "b"]]);
+      expect(m.wires).toEqual([["fable", "mixed moved"], ["idle"]]);
+      expect(m.lanes[1][3]).toBe("0%"); // b's weekly meter shows why
+      expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
+      if (width >= 1440) {
+        // Each arrow meets its own group's label line (the spilled arrow is not centred between the two groups).
+        const gap = JSON.parse(await b.evaluate(`JSON.stringify((() => {
+          const lane = document.querySelector('#lanes .lane'), mid = (r) => r.top + r.height / 2;
+          // The label's own line: a range over its first text node, not the block that also holds "spilled from".
+          const labels = [...lane.querySelectorAll('.models .grp > span')].map((s) => { const g = document.createRange(); g.selectNodeContents(s.firstChild); return mid(g.getBoundingClientRect()); });
+          return [...lane.querySelectorAll('.wire i')].map((i, k) => Math.abs(mid(i.getBoundingClientRect()) - labels[k]));
+        })())`));
+        expect(gap.length).toBe(2);
+        expect(gap.every((d: number) => d <= 3)).toBe(true);
+      }
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+// V13: the card's lanes wear the chart's family colours. Every lane swatch paints exactly the chart legend's swatch for
+// its family (Opus green, Sonnet pink, Fable purple), so "Opus, Sonnet" reads green + pink; grey is only the unknown
+// model, the chart's "Other models". A one-family arrow takes its family's colour; a mixed group's arrow is a neutral
+// ink, never the unknown-model grey. A spill keeps its dashed arrow and "spilled from" line.
+// R-258: `long` is a 75-character hyphenated unknown id, which must wrap inside its mark at both widths; `lookalike` ids
+// are unknown models however they read (the chart's prefix keys, not a substring); `two-off` puts two unknown ids on both
+// accounts with the hub off, where each "Every model" row shows one grey swatch for both.
+const LONG_ID = "mystery-model-with-several-long-words-and-many-hyphen-separated-segments-1";
+const VARIANTS = { unknown: { ids: ["mystery-model-1"] }, long: { ids: [LONG_ID] }, lookalike: { ids: ["vendor-opus-preview", "vendor-fable-preview"] },
+  "two-off": { ids: ["mystery-model-1", "mystery-model-2"], both: true } } as const;
+for (const [scene, variant, width] of [["normal", null, 1440], ["normal", null, 390], ["normal", "unknown", 1440], ["other-out", null, 1440], ["other-out", null, 390], ["off", null, 1440],
+  ["normal", "long", 1440], ["normal", "long", 390], ["normal", "lookalike", 1440], ["off", "two-off", 1440]] as const)
+  test.skipIf(!chrome)(`Routing: the lanes use the chart's family colours (${scene}${variant ? ", " + variant : ""}, ${width} px)`, async () => {
+    const unknown = variant ? VARIANTS[variant] : undefined;
+    const { server, posted } = serveRouting(scene === "off" ? { on: false, unknown } : { scene, unknown });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      // The card's still, taken before the checks so the same run on the base gives the "before" still.
+      if (process.env.D2_SHOTS) {
+        const r = JSON.parse(await b.evaluate(`JSON.stringify((() => { const e = document.querySelector('#split'); e.scrollIntoView(); const r = e.getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height }; })())`));
+        await Bun.sleep(200);
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 2 } });
+        await Bun.write(join(process.env.D2_SHOTS, `v13-lanes-${scene}${variant ? "-" + variant : ""}-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      const c = JSON.parse(await b.evaluate(`JSON.stringify((() => {
+        const bg = (e) => getComputedStyle(e).backgroundColor;
+        const legend = Object.fromEntries([...document.querySelectorAll('.legend .sw')].map((s) => [s.classList[1], bg(s)]));
+        return { legend,
+          lanes: [...document.querySelectorAll('#lanes .lane')].map((l) => [...l.querySelectorAll('.grp:not(.idle)')].map((g) => ({
+            fams: [...g.querySelectorAll('.fam')].map((f) => [f.dataset.family, f.textContent.trim().replace(/,$/, ''), bg(f.querySelector('.sw'))]),
+            small: g.querySelector('small')?.textContent ?? null })),
+          ),
+          wires: [...document.querySelectorAll('#lanes .lane .wire i:not(.idle)')].map((i) => [i.className, getComputedStyle(i).color]),
+          rgb: (() => { const p = document.createElement('i'); p.style.color = getComputedStyle(document.body).getPropertyValue('--ink-3'); document.body.append(p);
+            const v = getComputedStyle(p).color; p.remove(); return v; })() };
+      })())`));
+      // The legend itself: the chart's family colours (the other-models swatch is hidden but still painted grey).
+      expect(c.legend).toEqual({ fable: "rgb(152, 135, 239)", haiku: "rgb(125, 177, 56)", sonnet: "rgb(244, 77, 171)", opus: "rgb(12, 123, 96)", other: "rgb(189, 189, 189)" });
+      const flat = c.lanes.flat().flatMap((g: any) => g.fams).filter(([key]: string[]) => key); // "Every model": checked swatch by swatch below
+      for (const [key, , colour] of flat) expect([key, colour]).toEqual([key, c.legend[key]]);
+      const keys = (l: any[]) => l.map((g) => g.fams.map((f: string[]) => f[0] + ":" + f[1]));
+      if (variant === "lookalike") {
+        // R-258b: like the controller (only `claude-fable-…` is Fable), "vendor-fable-preview" is a non-Fable model, so b
+        // serving it is its normal place: no "spilled from", no dashed arrow. Both lookalikes are grey and named as written.
+        expect(c.lanes.map(keys)).toEqual([[["fable:Fable"]],
+          [["opus:Opus", "sonnet:Sonnet", "other:vendor-opus-preview", "other:vendor-fable-preview"]]]);
+        expect(c.lanes.flat().map((g: any) => g.small).filter(Boolean)).toEqual([]);
+        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed", c.rgb]]);
+      } else if (scene === "normal") {
+        expect(c.lanes.map(keys)).toEqual([[["fable:Fable"]], [["opus:Opus", "sonnet:Sonnet", ...(unknown ? ["other:" + unknown.ids[0]] : [])]]]);
+        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed", c.rgb]]);
+      } else if (scene === "off") {
+        // The hub off: "Every model" on both accounts, with its families' swatches before the text and a neutral arrow.
+        expect(c.lanes.map((l: any[]) => l.map((g) => g.fams.map((f: string[]) => f[1])))).toEqual([[["Every model"]], [["Every model"]]]);
+        expect(JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#lanes .grp .fam')].map((f) =>
+          [...f.querySelectorAll('.sw')].map((s) => s.classList[1] + " " + (getComputedStyle(s).backgroundColor === ${JSON.stringify(c.legend)}[s.classList[1]]))))`)))
+          .toEqual(Array(2).fill(["opus true", "sonnet true", ...(unknown ? ["other true"] : []), "fable true"]));
+        expect(c.wires).toEqual([["mixed", c.rgb], ["mixed", c.rgb]]);
+      } else {
+        // b is out: Opus and Sonnet spill to a, green + pink, under a dashed neutral arrow that still says where from.
+        expect(c.lanes.map((l: any[]) => l.map((g) => [g.fams.map((f: string[]) => f[0]), g.small]))).toEqual([
+          [[["fable"], null], [["opus", "sonnet"], "spilled from b"]], []]);
+        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed moved", c.rgb]]);
+      }
+      // Only a group of unknown models alone wears the grey arrow.
+      expect(c.wires.every(([cls, colour]: string[]) => colour !== c.legend.other || cls.split(" ")[0] === "other")).toBe(true);
+      // No lane label overflows its column, and the page stays the viewport's width, at either width (R-258 #1: a long id
+      // once widened the 390 px page to 605 px). A long id wraps within its own mark and is shown whole.
+      const fit = JSON.parse(await b.evaluate(`JSON.stringify({
+        over: [...document.querySelectorAll('#lanes .models, #lanes .fam')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className),
+        doc: document.documentElement.scrollWidth, view: document.documentElement.clientWidth,
+        long: [...document.querySelectorAll('#lanes .fam')].filter((f) => f.textContent.includes(${JSON.stringify(LONG_ID)})).map((f) => {
+          const m = f.closest('.models').getBoundingClientRect(), r = f.getBoundingClientRect();
+          return { whole: f.textContent.trim() === ${JSON.stringify(LONG_ID)}, inside: r.left >= m.left - 1 && r.right <= m.right + 1, lines: Math.round(r.height / 20) };
+        }) })`));
+      expect(fit.over).toEqual([]);
+      expect(fit.doc).toBeLessThanOrEqual(fit.view);
+      if (variant === "long") {
+        expect(fit.long.map((x: any) => [x.whole, x.inside])).toEqual([[true, true]]);
+        expect(fit.long[0].lines).toBeGreaterThan(1); // it wrapped, rather than being cut
+      }
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+// V10: Fable spills to b when a is out of Fable. The spilled group is the FIRST of two on b's row, and each arrow still
+// meets its own label (a two-line "spilled from" once pushed the second arrow off its label).
+test.skipIf(!chrome)("Routing: Fable spills over to b when a is out of Fable, and both arrows meet their labels", async () => {
+  const { server, posted } = serveRouting({ scene: "fable-out" });
+  const b = shared;
   try {
-    await b.goto(`http://127.0.0.1:${off.server.port}/routing`);
-    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
-    expect(await q(`document.querySelector('#power-btn').textContent`)).toBe("Turn on");
-    await click("#options-btn");
-    await q(`(() => { const s = document.querySelector('#opt-spillover'); s.value = 'false'; s.dispatchEvent(new Event('change')); })()`);
-    expect(await q(`document.querySelector('#opt-apply').textContent`)).toBe("Save");
-    await click("#opt-apply");
-    expect(off.posted).toEqual([]); // saving options while off sends nothing; they go with the next switch
-    await click("#power-btn");
-    const onPop = JSON.parse(await q(`JSON.stringify({ h: document.querySelector('#power-h').textContent,
-      body: document.querySelector('#power-body').textContent, go: document.querySelector('#power-go').textContent })`));
-    expect(onPop).toEqual({ h: "Turn on the Fable split?", go: "Turn on",
-      body: "Fable will go to a first, and every other model to b. The hub reads the change back before this page says it's on." });
-    await click("#power-go");
-    await until(b, `"{}"`, () => off.posted.length >= 1);
-    const offCsrf = await q(`document.querySelector('meta[name="csrf-token"]').content`);
-    expect(off.posted.at(-1)).toEqual({ path: "/api/switch", csrf: offCsrf, body: { account: "a", on: true, mode: "partition",
-      nonFableSpill: true, strict: false, spillover: false, allowNonFableOnFableAccount: false } });
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    expect(m.now).toMatch(/^Now: a is out of Fable until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Fable is on b\.$/);
+    expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Nothing first right now", "a"], ["Fable spilled from a Opus, Sonnet", "b"]]);
+    expect(m.wires).toEqual([["idle"], ["fable moved", "mixed"]]);
+    expect(m.lanes[0][4]).toBe("0%"); // a's Fable meter shows why
+    const gap = JSON.parse(await b.evaluate(`JSON.stringify((() => {
+      const lane = document.querySelectorAll('#lanes .lane')[1], mid = (r) => r.top + r.height / 2;
+      const labels = [...lane.querySelectorAll('.models .grp > span')].map((s) => { const g = document.createRange(); g.selectNodeContents(s.firstChild); return mid(g.getBoundingClientRect()); });
+      return [...lane.querySelectorAll('.wire i')].map((i, k) => Math.abs(mid(i.getBoundingClientRect()) - labels[k]));
+    })())`));
+    expect(gap.length).toBe(2);
+    expect(gap.every((d: number) => d <= 3)).toBe(true);
+    expect(posted).toEqual([]);
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
-    off.server.stop(true);
+    server.stop(true);
   }
-  // R-247-codex #3: main's own handlers (pinned base 587c9b6, run for real), pressed the same way, send equal bodies.
-  const legacy = await legacyPresses([
-    { switch: { on: false, account: "a", strict: false, spillover: "auto", allow: false, nonFableSpill: true } },
-    { spill: false },
-    { press: { account: "a" } },
-    { press: { account: "a", fail: true } },
-    { retry: true },
-    { count: { account: "b", left: 2, confirmed: true } },
-    { switch: { on: true, account: "a", strict: false, spillover: "false", allow: false, nonFableSpill: true } },
-  ]);
-  const ours = [...posted, ...off.posted].map(({ path, body }) => ({ path, body }));
-  expect(normalizeOps(ours)).toEqual(normalizeOps(legacy.calls));
-  expect(legacy.asked[0]).toBe("Turn Fable split OFF?");
-  expect(legacy.asked.at(-1)).toBe("Turn Fable split ON for a?"); // the old confirm named the account too
-  expect(legacy.retryHidden).toBe(true);
-}, 60_000);
+}, 30_000);
 
-test("the comparison's main handlers are main's app.js at 587c9b6, byte for byte", () => {
-  expect(blobId(readFileSync(LEGACY_APP))).toBe(LEGACY_BLOB);
-});
+// R-255 #2: an Opus-only cooldown on b sends Opus to a while Sonnet stays on b (the real planner and status(), confirmed
+// ON). The lanes show the mix, model by model, and the now line names only Opus.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: an Opus-only spill moves only Opus, at ${width} px`, async () => {
+    const { server, posted } = serveRouting({ scene: "opus-cool" });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(m.chip).toBe("On");
+      expect(m.now).toMatch(/^Now: b is out for Opus until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Opus is on a; Sonnet stays on b\.$/);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus spilled from b", "a"], ["Sonnet", "b"]]);
+      expect(m.wires).toEqual([["fable", "opus moved"], ["sonnet"]]); // V13: one family, its own colour
+      expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+        await Bun.write(join(process.env.D2_SHOTS, `routing-opus-cool-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+// R-255 #1: OFF asked for, but the hub still reads back the split (status() is UNKNOWN). The page never says the hub is
+// off: it says it is turning off, unconfirmed, and draws the catalogs it actually reads (Fable on a, the rest on b).
+test.skipIf(!chrome)("Routing: a requested OFF the hub has not confirmed is said as unconfirmed, with the lanes it reads", async () => {
+  const { server, posted } = serveRouting({ scene: "off-pending" });
+  const b = shared;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    expect(m.chip).toBe("Not confirmed");
+    expect(m.now).toBe("Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.");
+    expect(m.now).not.toContain("the hub is off");
+    expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+    if (process.env.D2_SHOTS) {
+      const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      await Bun.write(join(process.env.D2_SHOTS, "routing-off-pending-1440.png"), Buffer.from(shot.data, "base64"));
+    }
+    expect(posted).toEqual([]);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
+// R-255 #4: after a normal read, the controller spills (b at its weekly cap, a's exclusions lifted) and the next
+// /api/accounts fails while /api/state answers ON for the new plan. The page keeps the old lanes, greyed and labelled as
+// last read, and never says "Now: normal" or claims the new route from old catalogs.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: a failed accounts read keeps the lanes as last read and claims no route, at ${width} px`, async () => {
+    const { server, posted, hub, fail } = serveRouting();
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const first = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(first.now).toBe("Now: normal. Fable is on a, everything else on b.");
+      const before = JSON.parse(await b.evaluate(`JSON.stringify({ stale: document.querySelector('#lanes').hasAttribute('data-stale'), read: document.querySelector('#read-at').textContent })`));
+      expect(before.stale).toBe(false);
+      const bq = hub.obs[1]! as any;
+      bq.quota = structuredClone(bq.quota);
+      bq.quota.signals["Anthropic-Ratelimit-Unified-7d-Utilization"] = "1";
+      bq.quota.signals["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
+      hub.rules.a = [];
+      fail.add("/api/accounts");
+      await b.evaluate(`document.querySelector('#read-now').click()`);
+      const m = await until(b, `JSON.stringify((() => { const r = ${ROUTING.replace(/^JSON\.stringify\(/, "(").replace(/\)$/, ")")};
+        return { ...r, stale: document.querySelector('#lanes').hasAttribute('data-stale'), label: document.querySelector('#lanes').getAttribute('aria-label'),
+          status: document.querySelector('#load-status').textContent, read: document.querySelector('#read-at').textContent }; })())`,
+        (x) => /^Now: not confirmed/.test(x.now ?? ""));
+      expect(m.now).toMatch(/^Now: not confirmed\. Could not read the accounts at \d\d:\d\d; the lanes below are as last read at \d\d:\d\d\.$/);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+      expect(m.stale).toBe(true);
+      expect(m.label).toMatch(/^Where each model went, as last read at \d\d:\d\d$/);
+      expect(m.status).toMatch(/^Last full read \d\d:\d\d; could not read accounts at \d\d:\d\d$/);
+      expect(m.read).toBe(before.read); // the read clock did not move on a partial read
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+        await Bun.write(join(process.env.D2_SHOTS, `routing-read-failed-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      // The next full read confirms the new route.
+      fail.clear();
+      await b.evaluate(`document.querySelector('#read-now').click()`);
+      const after = await until(b, `JSON.stringify({ now: document.querySelector('#now').textContent, stale: document.querySelector('#lanes').hasAttribute('data-stale') })`,
+        (x) => !/^Now: not confirmed/.test(x.now ?? ""));
+      expect(after.now).toMatch(/^Now: b is out( until .+)?, so everything is on a\.$/);
+      expect(after.stale).toBe(false);
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
 
 // CI #246: the fresh run above opens the old /#controls link, shell.js replaces it with /routing, and a read sent while
 // that happened came back as a CDP error that the harness turned into a TypeError. The harness now waits for the page a
@@ -506,7 +823,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
-function serveOverview(withVendorHistory = false) {
+function serveOverview(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -532,8 +849,13 @@ function serveOverview(withVendorHistory = false) {
       return {hour:at,read_at:at,pct:i%100,window:"7d",reset_at:null};
     }) : []
   }]))};
+  if (antigravity) Object.assign(vendorFixture.vendors.antigravity!, antigravity);
   const handler = createHandler({
-    vendors: async () => withVendorHistory ? vendorFixture as any : ({error:"Vendor snapshot unavailable"}),
+    vendors: async () => {
+      const failure = vendorFailure();
+      if (failure === "throw") throw Error("fixture vendor refresh failure");
+      return withVendorHistory && !failure ? vendorFixture as any : {error:"Vendor snapshot unavailable"};
+    },
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
@@ -547,7 +869,8 @@ function serveOverview(withVendorHistory = false) {
         { project: "orchestrator", requests: 5, tokens: 4e8, fable_tokens: 3e8, newest: now - 60_000 },
         { project: "(no folder recorded)", requests: 1, tokens: 1e6, fable_tokens: 0, newest: now - 60_000 }] as any;
       return [];
-    } }, path: dir + "/state.json", events: dir + "/events.jsonl", page, m4: async () => STATES.fresh!,
+    } }, path: dir + "/state.json", events: dir + "/events.jsonl", page,
+    m4: async () => vendorFailure() === "snapshot" ? STATES.asleep! : STATES.fresh!,
   });
   return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
     if (r.method !== "GET") return new Response("render test is read-only", { status: 405 });
@@ -635,7 +958,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(m.labs[1].text).toContain("1 account");
       expect(m.labs[1].text).toContain("0%"); // Codex fixture: 100% used
       expect(m.labs[4].text).toContain("No reading");
-      expect(m.labs[4].text).toContain("No usage reading available"); // Kiro: stale said in words
+      expect(m.labs[4].text.match(/No reading/g)).toHaveLength(1);
       expect(m.groups[0]).toContain("7-day Fable");
       expect(m.groups[0]).toContain("Serves Fable only");
       expect(m.groups[0]).toContain("Not reported"); // no 5-hour signal from the hub
@@ -840,8 +1163,9 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
     await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
     expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
-    // Tab from the last lane's Resets button goes into the charts (it used to skip to Top threads), one per account.
-    await b.evaluate(`[...document.querySelectorAll('#lanes [data-reset]')].at(-1).focus()`);
+    // Tab from the last stop before them goes into the charts (it used to skip to Top threads), one per account. The card
+    // has no controls since V10, so that stop is Read now in the title row.
+    await b.evaluate(`document.querySelector('#read-now').focus()`);
     await key("Tab", 9);
     await key("Tab", 9);
     expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
@@ -913,7 +1237,7 @@ test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinn
       const hm = (t: number) => fmt(t, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
       expect({ clock: new Date(clock).toISOString(), tip }).toEqual({
         clock: new Date(clock).toISOString(),
-        tip: `b, ${fmt(start, { weekday: "short" })} ${hm(start)} to ${hm(start + HOUR_MS)}\nFable\n0\nOther models\n12 M\nRequests\n90\nRate-limited\n7`,
+        tip: `b, ${fmt(start, { weekday: "short" })} ${hm(start)} to ${hm(start + HOUR_MS)}\nFable\n0\nHaiku\n0\nSonnet\n0\nOpus\n12 M\nRequests\n90\nRate-limited\n7`,
       });
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
@@ -994,3 +1318,82 @@ test.skipIf(!chrome)("backfilled vendor cards render recorded and projected hist
     }
   } finally {await b.send("Page.navigate",{url:"about:blank"});server.stop(true);}
 },30000);
+
+for (const variant of ["fresh", "stale", "partial", "legacy"] as const) {
+  test.skipIf(!chrome)(`Antigravity ${variant} quota at desktop and phone widths`, async () => {
+    const iso = (hours: number) => new Date(now + hours * HOUR_MS).toISOString();
+    const windows = [{id:"gemini",pct:0,window:"5h",resets_at:null},
+      {id:"other",pct:38,window:"7d",resets_at:iso(50)}];
+    const fresh = {pct:38,window:"7d",observed_at:iso(0),resets_at:iso(50),windows};
+    const stale = {pct:100,window:"7d",observed_at:iso(-6),resets_at:iso(50),
+      stale:true, stale_reason:"Source marked this reading stale"};
+    const partial = {...fresh, windows:[windows[0],{...windows[1],resets_at:iso(-1)}]};
+    const legacy = {...fresh, windows:[]};
+    let failure: "throw" | "snapshot" | null = null;
+    const server = serveOverview(true, {fresh,stale,partial,legacy}[variant], () => failure), b = shared;
+    const results = [];
+    try {
+      for (const width of [1440,390]) {
+        await b.send("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
+        await b.goto(`http://127.0.0.1:${server.port}/`);
+        const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
+        for (let i=0;i<50;i++) {
+          const word = {fresh:"62%",stale:"his reading stale",partial:"100%",legacy:"62%"}[variant];
+          if (await b.evaluate(`${card}?.innerText.includes('${word}')`)) break;
+          await Bun.sleep(50);
+        }
+        await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
+        const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
+          group:document.querySelector('#acct-groups .group[data-lab=antigravity]').innerText,
+          left:[...${card}.querySelectorAll('.vendor-pool .big')].map(x=>x.innerText),
+          resets:[...${card}.querySelectorAll('.vendor-pool .stats dt')].filter(x=>x.innerText==='Resets').map(x=>x.nextElementSibling.innerText),
+          rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
+        if (process.env.D2_SHOTS) {
+          const shot = await b.send("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,
+            clip:{x:0,y:view.rect.y,width,height:view.rect.height,scale:1}});
+          await Bun.write(join(process.env.D2_SHOTS,`antigravity-${variant}-${width}.png`),Buffer.from(shot.data,"base64"));
+        }
+        results.push(view);
+      }
+      if (variant === "fresh" || variant === "legacy") {
+        failure = variant === "fresh" ? "throw" : "snapshot";
+        await b.evaluate("document.querySelector('#refresh-now').click()");
+        for (let i=0;i<50;i++) {
+          if (await b.evaluate("document.querySelector('#refresh-now').getAttribute('aria-busy') !== 'true'")) break;
+          await Bun.sleep(50);
+        }
+        const failed = await b.evaluate("document.querySelector('#limits .lab[data-lab=antigravity]').innerText");
+        expect(failed).toMatch(/Last read \d\d:\d\d/);
+        expect(failed).toContain("62%");
+      }
+      for (const view of results) {
+        expect(view.scroll).toBeLessThanOrEqual(view.width);
+        if (variant === "fresh") {
+          expect(view.text).toContain("Gemini models");
+          expect(view.text).toContain("Claude and GPT models");
+          expect(view.text).toMatch(/100%\s+left/);
+          expect(view.left).toEqual(["100%","62%"]);
+          expect(view.resets).toHaveLength(2);
+          expect(view.resets[0]).toBe("Unknown");
+          expect(view.resets[0]).not.toEqual(view.resets[1]);
+        } else if (variant === "partial") {
+          expect(view.text).toMatch(/100%\s+left/);
+          expect(view.group).toMatch(/Claude and GPT models.+reset has passed/i);
+        } else if (variant === "legacy") {
+          expect(view.left).toEqual([]);
+          expect(view.text).toContain("62%");
+          expect(view.text).not.toContain("No reading");
+        } else {
+          expect(view.text).toMatch(/No reading since .+; source marked this reading stale/);
+          expect(view.text.match(/No reading/g)).toHaveLength(1);
+          expect(view.text).not.toContain("0%");
+          expect(view.text).not.toContain("Resets");
+          expect(view.group).not.toContain("0%");
+        }
+      }
+    } finally {
+      await b.send("Page.navigate",{url:"about:blank"});
+      server.stop(true);
+    }
+  },30_000);
+}

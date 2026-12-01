@@ -1,7 +1,7 @@
-// Routing page. Reads the existing GETs (/api/state, /api/accounts, /api/recommendation, /api/metrics?window=48h,
-// /api/sessions) and writes only through the existing endpoints (switch, non-fable-spill, reset-pressed, resets), with
-// the same CSRF header and the same request bodies as the old page. The pure helpers come first and are exported on
-// globalThis.RT for tests; the page wiring runs only when the Routing markup is present.
+// Routing page. Reads only (/api/state, /api/accounts, /api/metrics?window=48h, /api/sessions) and has no controls: the
+// hub routes by itself (Fable prefers the Fable account, everything else the other; when one runs out the other takes
+// over) and the controller watches resets by itself. The pure helpers come first and are exported on globalThis.RT for
+// tests; the page wiring runs only when the Routing markup is present.
 "use strict";
 const HOUR = 3600000;
 const TZ = "Asia/Jerusalem";
@@ -35,6 +35,7 @@ const F_HM = fmt({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const F_HMS = fmt({ hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const F_WD = fmt({ weekday: "short" });
 const F_DAY = fmt({ weekday: "short", day: "numeric", month: "short" });
+const F_DM = fmt({ day: "numeric", month: "short" });
 const F_HOUR = fmt({ hour: "2-digit", hourCycle: "h23" });
 const hm = (t) => F_HM.format(t);
 const hms = (t) => F_HMS.format(t);
@@ -59,7 +60,8 @@ function tokens(n) {
   if (n >= 1e3) return Math.round(n / 1e3) + " k";
   return String(Math.round(n));
 }
-const isFable = (model) => /fable/i.test(String(model ?? ""));
+// Exactly the controller's rule (src/fable/core.ts isFable): only `claude-fable-…` ids are Fable (R-258b).
+const isFable = (model) => String(model ?? "").startsWith("claude-fable-");
 /** "claude-opus-4-8" → "Opus"; unknown names stay as written. */
 function family(model) {
   const m = /(fable|opus|sonnet|haiku)/i.exec(String(model ?? ""));
@@ -79,22 +81,88 @@ function shortName(key) {
 const left = (u) => (u === null || u === undefined || !Number.isFinite(Number(u)) ? null
   : Math.max(0, Math.min(100, Math.round((1 - Number(u)) * 100))));
 
-/** Hourly Fable/other tokens, requests and 429s per Claude account over the 48 slots from `start`. */
+/** The hourly chart's model families in stacking order, baseline up. Opus, usually most of the tokens, sits on the
+ * baseline, where its height reads straight off the axis; Fable, the family the split is about, sits on top, where its
+ * own top edge is free; an unknown model ("Other models") sits just under Fable. The tooltip and legend list them top first. */
+const FAMILIES = [
+  { key: "opus", name: "Opus" }, { key: "sonnet", name: "Sonnet" }, { key: "haiku", name: "Haiku" },
+  { key: "other", name: "Other models" }, { key: "fable", name: "Fable" },
+];
+/** "claude-opus-5-5" → "opus" by its model id prefix (older "claude-3-5-haiku-…" ids too); anything else → "other". */
+function modelFamily(model) {
+  const m = /^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(String(model ?? ""));
+  return m ? m[1].toLowerCase() : "other";
+}
+/** Hourly tokens by model family, requests and 429s per Claude account over the 48 slots from `start`. */
 function foldTraffic(rows, accounts, start) {
   return accounts.map((a) => {
-    const hours = Array.from({ length: 48 }, (_, i) => ({ t: start + i * HOUR, fable: 0, other: 0, req: 0, e429: 0 }));
+    // `reqBy`: requests per family that had a row this hour, so a model seen with no tokens still shows (as Other, say).
+    const hours = Array.from({ length: 48 }, (_, i) => ({ t: start + i * HOUR, opus: 0, sonnet: 0, haiku: 0, other: 0, fable: 0, req: 0, e429: 0, reqBy: {} }));
     for (const r of rows) {
       if (r.account !== a.email) continue;
       const i = Math.floor((toMs(r.hour) - start) / HOUR);
       if (!(i >= 0 && i < 48)) continue;
-      const h = hours[i], n = Number(r.tokens) || 0;
-      if (isFable(r.model)) h.fable += n; else h.other += n;
-      h.req += Number(r.requests) || 0;
+      const h = hours[i], fam = modelFamily(r.model), req = Number(r.requests) || 0;
+      h[fam] += Number(r.tokens) || 0;
+      h.reqBy[fam] = (h.reqBy[fam] ?? 0) + req;
+      h.req += req;
       h.e429 += Number(r.errors429) || 0;
     }
     const sum = (k) => hours.reduce((s, h) => s + h[k], 0);
-    return { email: a.email, label: a.label, hours, total: sum("fable") + sum("other"), fable: sum("fable"), e429: sum("e429") };
+    const families = Object.fromEntries(FAMILIES.map((f) => [f.key, sum(f.key)]));
+    const total = FAMILIES.reduce((s, f) => s + families[f.key], 0);
+    return { email: a.email, label: a.label, hours, total, families, fable: families.fable, e429: sum("e429") };
   });
+}
+/** An account's families by share of its 48 hours, largest first; families with no tokens are left out. Whole percents by
+ * largest remainder, so the shown shares add up to 100%; a family that rounds to nothing says "<1%", and the one beside it
+ * then says ">99%" rather than "100%". */
+function familyShares(d) {
+  if (!d.total) return [];
+  const list = FAMILIES.filter((f) => d.families[f.key] > 0)
+    .map((f) => ({ key: f.key, name: f.name, n: d.families[f.key], exact: (100 * d.families[f.key]) / d.total }))
+    .sort((a, b) => b.n - a.n);
+  list.forEach((f) => { f.pct = Math.floor(f.exact); });
+  let left = 100 - list.reduce((s, f) => s + f.pct, 0);
+  // Ties go to the larger family (the list's order); the sort is stable.
+  for (const f of [...list].sort((a, b) => (b.exact - b.pct) - (a.exact - a.pct))) { if (left <= 0) break; f.pct++; left--; }
+  return list.map((f) => ({ key: f.key, name: f.name,
+    pct: f.pct === 0 ? "<1%" : f.pct === 100 && list.length > 1 ? ">99%" : f.pct + "%" }));
+}
+/** Whether any account had an unknown model in the window, tokens or not: "Other models" then earns its legend entry. */
+const withOther = (data) => data.some((d) => d.hours.some((h) => h.other > 0 || "other" in h.reqBy));
+/** The tooltip's family lines, top of the stack first. A family with no row this hour is `zero` (listed, dimmed, so the
+ * lines hold still across hours); one seen with requests but no tokens is not, and carries its request count. */
+function tipLines(h, other) {
+  return FAMILIES.filter((f) => f.key !== "other" || other).reverse()
+    .map((f) => ({ key: f.key, name: f.name, tokens: h[f.key], req: h.reqBy[f.key] ?? 0, zero: !h[f.key] && !(f.key in h.reqBy) }));
+}
+/** One hourly bar's segments, baseline up in FAMILIES order: `y` is each segment's bottom above the baseline, `hh` its height.
+ * The bar's whole height is the hour's total on the axis scale (at least 1 px when it has any tokens), so taller always
+ * means more. The 2 px gaps between segments come out of that height, shrinking to 1 or 0 px when the bar is too short;
+ * every family with tokens keeps a sliver of at least 1 px (shared out when even that does not fit), taken from the
+ * larger segments, which otherwise keep their ratios. */
+function stackBar(h, max, plotH) {
+  const MIN = 1;
+  const parts = FAMILIES.filter((f) => h[f.key] > 0).map((f) => ({ key: f.key, v: h[f.key] }));
+  if (!parts.length || !(max > 0)) return [];
+  const n = parts.length;
+  const H = Math.max(MIN, (parts.reduce((s, p) => s + p.v, 0) / max) * plotH);
+  const gap = [2, 1, 0].find((g) => n * MIN + (n - 1) * g <= H) ?? 0;
+  const room = H - (n - 1) * gap, floor = Math.min(MIN, room / n);
+  // Water-fill: a segment whose share falls under the floor is pinned at it; the rest share what is left by value.
+  const pinned = new Set();
+  for (;;) {
+    const free = parts.filter((p) => !pinned.has(p.key));
+    const rest = room - pinned.size * floor, vsum = free.reduce((s, p) => s + p.v, 0);
+    free.forEach((p) => { p.hh = (p.v / vsum) * rest; });
+    const low = free.filter((p) => p.hh < floor);
+    if (!low.length) break;
+    low.forEach((p) => { pinned.add(p.key); p.hh = floor; });
+    if (pinned.size === n) break;
+  }
+  let y = 0;
+  return parts.map((p, k) => { if (k) y += gap; const seg = { key: p.key, y, hh: p.hh }; y += p.hh; return seg; });
 }
 
 /** Split on/off changes from the event log: a confirmed "off" readback turns it off; a confirmed restriction turns it on. */
@@ -153,7 +221,7 @@ function serves(excluded) {
 /** The excluded-models list an intent asks for (older log lines call it `target`). */
 const excluded = (e) => (e.fields ? e.fields.excluded_models : e.target ?? null);
 const SPLIT_STAGES = ["expand", "priority", "restrict", "off"];
-const RESET_STAGES = ["reset-consumed", "reset-recovery", "resets-set"];
+const RESET_STAGES = ["reset-consumed", "reset-recovery", "resets-set", "reset-used"];
 
 /** One log line per operation (its intent and readback folded together), newest first. `labelOf` names an account. */
 function logEntries(events, labelOf, now) {
@@ -210,13 +278,23 @@ function logEntries(events, labelOf, now) {
       }
     } else if (kind === "Reset") {
       const set = list.find((e) => e.stage === "resets-set");
+      const seen = list.find((e) => e.stage === "reset-used");
       const used = list.find((e) => e.stage === "reset-consumed");
       const rec = list.find((e) => e.stage === "reset-recovery");
-      const who = acct(set ?? used ?? rec ?? first);
+      const who = acct(set ?? seen ?? used ?? rec ?? first);
+      const kindWord = (k) => (k === "fable" ? "Fable" : k === "weekly" ? "weekly" : "");
       if (set) {
-        sum = who + " reset count set to " + (set.left ?? "unknown");
+        const k = kindWord(set.kind);
+        sum = who + " reset count set to " + (set.left ?? "unknown") + (k ? " (" + k[0].toUpperCase() + k.slice(1) + ")" : "");
         steps.push({ t: set.t, k: "Saved", d: who + " resets left: " + (set.left ?? "unknown") });
         res = "saved";
+      } else if (seen) {
+        // The controller saw a meter fall to near 0 inside the same window (V9): a reset was used, and it counted it down.
+        const k = kindWord(seen.kind);
+        sum = (k ? "A " + k + " reset" : "A reset") + " was used on " + who + (seen.source === "detected" ? "; detected from the meters" : "");
+        const n = typeof seen.left === "number" ? seen.left : null;
+        steps.push({ t: seen.t, k: "Detected", d: n !== null ? who + " resets left → " + n : who + " count unknown, so it stays unknown" });
+        res = "detected";
       } else {
         const count = used && typeof used.count === "number" ? used.count : null;
         sum = "Recorded the reset you pressed on " + who + (count !== null ? ": " + count + " left" : "");
@@ -260,34 +338,218 @@ function accountCell(labels) {
 }
 /** "Tue 1 Dec 01:12": a reading's time with its day, never a numeric day/month that reads both ways. */
 const readWhen = (t) => dayLong(t) + " " + hm(t);
-/** The suggestion line, as { lead, strong, tail } (strong is the account, set in bold), or null. A reading that is only
- * old is said as a fact, never as an instruction: the hub refreshes an account's reading only when it serves a request,
- * so an idle Fable account's reading ages while nothing is wrong (a HELD reading, #245, is not stale at all). */
-function suggestion(arr, accounts, on, fableAccount, labelOf) {
-  if (!arr || !accounts.length) return null;
-  const name = labelOf(arr.account);
-  const why = arr.why ?? (/stale/.test(arr.reason ?? "") ? "stale" : arr.keepOff ? "room" : null);
-  if (arr.keepOff && why === "stale") {
-    const a = accounts.find((x) => x.email === arr.account);
-    const meters = [a?.weekly, a?.fable].filter((m) => m && m.stale);
-    if (!a || meters.some((m) => m.utilization === null || !Number.isFinite(toMs(m.observed_at))))
-      return { lead: "No reading for ", strong: name, tail: " yet; it appears when the account next serves a request." };
-    const at = Math.min(...meters.map((m) => toMs(m.observed_at)));
-    return { lead: "", strong: name, tail: "'s reading may be out of date: read " + readWhen(at) + ", and it has served requests since." };
-  }
-  if (arr.keepOff) return { lead: on ? "Suggested: turn it off. " : "Suggested: keep it off. ", strong: "",
-    tail: why === "inactive" ? name + " isn't active on the hub." : "Both accounts need weekly and Fable room to split." };
-  return { lead: !on ? "Suggested: turn it on with Fable on " : arr.account === fableAccount ? "Suggested: keep Fable on " : "Suggested: move Fable to ",
-    strong: name, tail: ". It has the most Fable and weekly room of the two." };
+/* ---------------- V10: the automatic rule, what the hub does now, and resets as facts (no controls) ---------------- */
+// The controller's own limits (src/fable/core.ts defaults().thresholds): weekly at 95% and Fable at 99% count as out.
+const WEEKLY_OUT = 0.95, FABLE_OUT = 0.99;
+/** The rule, one line: the controller runs it by itself (BRIEF-V9 § fixed rule). */
+function ruleLine(fableLabel, otherLabel) {
+  return "Automatic: Fable goes to " + fableLabel + " first, everything else to " + otherLabel + " first. When one runs out, the other takes over.";
 }
-/** The line under the chip when the hub and the log disagree: the hub says on (or off) but the log's newest confirmed
- * change says the opposite, because the change that got it there was made somewhere that does not write the log. */
-function logGap(applied, events, labelOf, now) {
-  if (applied !== "ON" && applied !== "OFF" && applied !== "ON_WAIT_AT_CAP" && applied !== "DEGRADED") return null;
-  const hub = applied === "OFF" ? "off" : "on";
-  const newest = logEntries(events, labelOf, now).find((e) => (e.change === "on" || e.change === "off") && e.res === "ok");
-  if (!newest || newest.change === hub) return null;
-  return "Turned " + hub + " outside this page; the log's last change (" + readWhen(newest.confirmedAt) + ") turned it " + newest.change + ".";
+/** Where each model goes first now, resolved per model from the hub's read-back catalogs and priorities (the applied
+ * plan): the one highest-priority account whose catalog has it, or null when two tie (no account is first). `home` is
+ * where the rule sends Fable and the other models when nothing is out. */
+function routesNow(accounts, fableAccount) {
+  const models = [...new Set(accounts.flatMap((a) => a.catalog ?? []))];
+  const to = {};
+  for (const m of models) {
+    const serving = accounts.filter((a) => (a.catalog ?? []).includes(m));
+    const top = Math.max(...serving.map((a) => a.priority ?? 0));
+    const first = serving.filter((a) => (a.priority ?? 0) === top);
+    to[m] = first.length === 1 ? first[0].email : null;
+  }
+  const home = accounts.find((a) => a.email === fableAccount || a.id === fableAccount);
+  return { home: { fable: home?.email ?? null, other: accounts.find((a) => a !== home)?.email ?? null }, to };
+}
+/** "Opus, Sonnet" (or "Opus and Sonnet" in a sentence): model families in a fixed order; unknown names stay as written. */
+function families(models, and = false) {
+  const order = ["Opus", "Sonnet", "Haiku"];
+  const rank = (n) => (order.indexOf(n) + 1) || 9;
+  const names = [...new Set(models.map(family))].sort((x, y) => rank(x) - rank(y));
+  if (!names.length) return "Other models";
+  return and && names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names.join(", ");
+}
+/** A lane group's model families, in the order its name lists them, keyed exactly like the hourly chart (modelFamily's
+ * id prefixes, never a substring): the lanes paint each with the chart's colour, so grey ("other") means an unknown model
+ * on the whole page. An unknown model keeps its literal id as its name ("vendor-opus-preview" is not Opus). */
+function laneFamilies(models) {
+  const order = ["opus", "sonnet", "haiku", "other", "fable"];
+  const seen = new Map();
+  for (const m of models) {
+    const key = modelFamily(m), name = key === "other" ? String(m ?? "") : FAMILIES.find((f) => f.key === key).name;
+    if (!seen.has(key + ":" + name)) seen.set(key + ":" + name, { key, name });
+  }
+  return [...seen.values()].sort((x, y) => order.indexOf(x.key) - order.indexOf(y.key));
+}
+/** A group's arrow colour: its one family's, or a neutral ink ("mixed") for more than one. */
+const laneColor = (fams) => (new Set(fams.map((f) => f.key)).size === 1 ? fams[0].key : "mixed");
+/** One row per account (the Fable account, the other, then any more): what it serves first now, grouped. A group that
+ * left its home account carries `from`, that account's label. Resolved per model, so a single-model spill moves only it.
+ * `kind` is the routing group ("fable" or "other", by the hub's own Fable test, which decides routing and spill
+ * ownership); `fams`, `name` and `color` describe its models the chart's way (laneFamilies, laneColor), so a lookalike id
+ * the hub routes with Fable is still drawn and named as an unknown model. */
+function lanesNow(accounts, fableAccount, labelOf) {
+  const r = routesNow(accounts, fableAccount);
+  const A = accounts.find((a) => a.email === r.home.fable), B = accounts.find((a) => a.email === r.home.other);
+  const ordered = [A, B, ...accounts.filter((a) => a !== A && a !== B)].filter(Boolean);
+  const models = Object.keys(r.to);
+  return ordered.map((a) => {
+    const here = models.filter((m) => r.to[m] === a.email);
+    const fable = here.filter(isFable), other = here.filter((m) => !isFable(m));
+    const groups = [];
+    const group = (kind, models, home) => {
+      const fams = laneFamilies(models);
+      return { kind, name: fams.map((f) => f.name).join(", "), color: laneColor(fams), fams, from: a === home || !home ? null : labelOf(home.email), models };
+    };
+    if (fable.length) groups.push(group("fable", fable, A));
+    if (other.length) groups.push(group("other", other, B));
+    return { email: a.email, groups };
+  });
+}
+/** A meter the planner would act on: present and current. A stale reading is neutral (#254's planner ignores it); a held
+ * one (the account was idle, so the reading is true until its reset) counts. */
+const current = (m) => !!m && m.utilization !== null && m.utilization !== undefined && !(m.stale === true && !m.held);
+const atCap = (m, cap) => current(m) && (m.status === "rejected" || Number(m.utilization) >= cap);
+/** What blocks account `a` for one model now, from current evidence only: [{ wide, cause, until }]. `wide` is true when
+ * it blocks the whole lane (status, a credential cooldown, the weekly cap, or for Fable its own meter), false for a
+ * cooldown on that one model. `until` is NaN when nothing says. */
+function blockers(a, model, now) {
+  const out = [];
+  if (a.status && a.status !== "active") out.push({ wide: true, cause: "account", until: NaN });
+  for (const c of a.cooldowns ?? []) {
+    const t = toMs(c.retry_at);
+    if (!(t > now) && !(Number(c.remaining_seconds) > 0)) continue;
+    const wide = c.scope === "credential" || (!c.scope && !c.model_key);
+    if (!wide && c.model_key !== model) continue;
+    out.push({ wide, cause: wide ? "account" : "model", until: t > now ? t : NaN });
+  }
+  if (atCap(a.weekly, WEEKLY_OUT)) out.push({ wide: true, cause: "account", until: toMs(a.weekly.reset) });
+  if (isFable(model) && atCap(a.fable, FABLE_OUT)) out.push({ wide: true, cause: "fable", until: toMs(a.fable.reset) });
+  return out;
+}
+/** The time every one of these blocks clears, or NaN when one has no time (or it is not ahead). */
+const clears = (list, now) => list.some((b) => !(b.until > now)) ? NaN : Math.max(...list.map((b) => b.until));
+/** Whether account `a` is out for these models now, why, and until when (ms, or NaN when it can't be attributed). Every
+ * model needs current evidence, or it is not called out. Lane-wide blocks give the time; a narrower cooldown never
+ * replaces it. Without a lane-wide block, the models' own cooldowns give one time only when they agree. */
+function laneOut(a, models, now) {
+  const none = { out: false, cause: null, until: NaN };
+  if (!a || !models.length) return none;
+  const each = models.map((m) => blockers(a, m, now));
+  if (each.some((b) => !b.length)) return none;
+  const wide = each[0].filter((b) => b.wide);
+  if (wide.length) return { out: true, cause: wide.every((b) => b.cause === "fable") ? "fable" : "account", until: clears(wide, now) };
+  const times = each.map((b) => clears(b, now));
+  return { out: true, cause: "model", until: times.every((t) => t === times[0]) ? times[0] : NaN };
+}
+/** " until Thu 09:00", " until 09:00 today", " until 9 Dec 09:00" a week or more out; "" when unknown. */
+function untilWords(t, now) {
+  if (!Number.isFinite(t)) return "";
+  return " until " + (dayLong(t) === dayLong(now) ? hm(t) + " today" : t - now < 6 * 24 * HOUR ? F_WD.format(t) + " " + hm(t)
+    : F_DM.format(t) + " " + hm(t));
+}
+/** The pair the lanes and the now line are drawn from: state and accounts from the SAME refresh. When either read
+ * fails, or comes back marked stale by the server's read cache (#252), the last full pair is kept (as last read,
+ * `current` false); a new state never meets old catalogs. */
+function routingRead(prev, s, a, at) {
+  const kept = { state: prev?.state ?? null, accounts: prev?.accounts ?? [], at: prev?.at ?? null, current: false };
+  if (!(s && a && !s.stale && !a.stale)) return kept;
+  // The two reads are separate requests: if the controller changed the routing between them, the state's plan and the
+  // accounts' catalogs disagree (R-255b #2). Then no route is claimed until a read finds them in agreement.
+  if (!planMatches(s.routing?.desired, a)) return { ...kept, changing: true };
+  return { state: s, accounts: a, at, current: true };
+}
+/** Whether the controller's desired plan (per credential id: priority, excluded models) is what the accounts read back.
+ * No plan (OFF, an older state) cannot disagree. A null exclusion list means the account serves every model any account
+ * serves (both Claude accounts share one catalog). */
+function planMatches(desired, accounts) {
+  if (!desired || typeof desired !== "object") return true;
+  const every = new Set(accounts.flatMap((x) => x.catalog ?? []));
+  return accounts.every((x) => {
+    const d = desired[x.id];
+    if (!d) return true;
+    const cat = new Set(x.catalog ?? []);
+    if (d.priority !== null && d.priority !== undefined && x.priority !== d.priority) return false;
+    if (Array.isArray(d.excluded_models)) return d.excluded_models.every((m) => !cat.has(m));
+    return [...every].every((m) => cat.has(m));
+  });
+}
+/** The "now" line: what the hub is doing, in plain words, from its read-back routing (resolved per model); the meters
+ * only say why and until when, and only from current readings. `read` says whether this refresh read both routing
+ * sources; without that, no route is claimed. */
+function nowLine({ applied, mode, accounts, fableAccount, labelOf, now, read }) {
+  if (read && !read.current && read.changing)
+    return "Now: the routing changed while it was being read at " + hm(read.at ?? now) + "; reading again.";
+  if (read && !read.current) {
+    const what = (read.failed ?? []).map((p) => "the " + p).join(" and ") || "the hub";
+    return "Now: not confirmed. Could not read " + what + " at " + hm(read.at ?? now) +
+      (Number.isFinite(read.last) ? "; the lanes below are as last read at " + hm(read.last) + "." : ".");
+  }
+  if (applied === "OFF")
+    return "Now: the hub is off, so both accounts serve every model. It is stopped and started from the command line.";
+  if (mode === "off")
+    return "Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.";
+  const unconfirmed = "Now: not confirmed. The hub has not read back where traffic goes.";
+  if (!accounts?.length || !["ON", "ON_WAIT_AT_CAP", "DEGRADED"].includes(applied)) return unconfirmed;
+  const r = routesNow(accounts, fableAccount);
+  const models = Object.keys(r.to);
+  if (mode !== "partition") {
+    const firsts = [...new Set(models.map((m) => r.to[m]))];
+    return firsts.length === 1 && firsts[0] ? "Now: every model goes to " + labelOf(firsts[0]) + " first." : unconfirmed;
+  }
+  const A = accounts.find((x) => x.email === r.home.fable), B = accounts.find((x) => x.email === r.home.other);
+  const fm = models.filter(isFable), om = models.filter((m) => !isFable(m));
+  if (!A || !B || !fm.length || fm.some((m) => !r.to[m])) return unconfirmed;
+  const a = labelOf(A.email), b = labelOf(B.email);
+  const fableMoved = fm.filter((m) => r.to[m] !== A.email);
+  const otherMoved = om.filter((m) => r.to[m] && r.to[m] !== B.email), otherStay = om.filter((m) => r.to[m] === B.email);
+  if (!fableMoved.length && !otherMoved.length) return "Now: normal. Fable is on " + a + ", everything else on " + b + ".";
+  const aOut = laneOut(A, fm, now), bOut = laneOut(B, om, now);
+  if (aOut.out && bOut.out) {
+    const firsts = [...new Set(models.map((m) => r.to[m]))];
+    const tries = firsts.length === 1 && firsts[0] ? "Everything tries " + labelOf(firsts[0]) + " first."
+      : "Fable tries " + labelOf(r.to[fm[0]]) + " first, everything else " + (otherStay.length ? b : a) + ".";
+    return "Now: both accounts are out (" + a + untilWords(aOut.until, now) + ", " + b + untilWords(bOut.until, now) + "). " + tries;
+  }
+  const said = [];
+  if (fableMoved.length) {
+    const why = laneOut(A, fableMoved, now);
+    said.push(why.out ? a + " is out" + (why.cause === "fable" ? " of Fable" : "") + untilWords(why.until, now) + ", so Fable is on " + b + "."
+      : "Fable is on " + b + ". The hub moved it off " + a + "; its current readings don't say why.");
+  }
+  if (otherMoved.length) {
+    const why = laneOut(B, otherMoved, now);
+    const what = otherStay.length ? families(otherMoved, true) : "everything";
+    const stays = otherStay.length ? "; " + families(otherStay, true) + " stays on " + b : "";
+    said.push(why.out ? b + " is out" + (otherStay.length || why.cause === "model" ? " for " + families(otherMoved, true) : "") +
+        untilWords(why.until, now) + ", so " + what + " is on " + a + stays + "."
+      : (said.length ? what[0].toUpperCase() + what.slice(1) : what) + " is on " + a + stays + ". The hub moved it off " + b + "; its current readings don't say why.");
+  }
+  return "Now: " + said.join(" ");
+}
+/** "just now", "2 min ago", "3 h ago", "4 d ago". */
+function ago(t, now) {
+  const m = (now - t) / 60000;
+  return m < 1 ? "just now" : m < 60 ? Math.round(m) + " min ago" : m < 48 * 60 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago";
+}
+/** One account's resets as a fact (BRIEF-V9 § State contract): { text, sub, title }. A count nobody confirmed is Unknown,
+ * never a bare guess; after its expiry the count is 0 (computed); old entries without a kind read as kind unknown. */
+function resetFact(r, now) {
+  const checked = toMs(r?.checkedAt);
+  const sub = "Watched automatically · " + (Number.isFinite(checked) ? "checked " + ago(checked, now) : "not checked yet");
+  const used = toMs(r?.lastUsedAt);
+  const usedLine = Number.isFinite(used) ? "Last used " + readWhen(used) + (r.source === "detected" ? ", detected from the meters." : ".") : "";
+  let n = null;
+  if (r && r.confirmedByEtan === true && typeof r.left === "number" && Number.isFinite(r.left)) n = Math.max(0, Math.floor(r.left));
+  else if (r && r.left === null && r.confirmedZero === true) n = 0;
+  if (n === null) return { text: "Unknown", sub, title: "No count has been confirmed yet." };
+  const exp = toMs(r.expiresAt);
+  const expired = Number.isFinite(exp) && exp <= now;
+  if (expired || n === 0)
+    return { text: "None", sub, title: [expired ? "Expired " + readWhen(exp) + " " + israelZone(new Date(exp)) + "." : "", usedLine].filter(Boolean).join(" ") };
+  const kind = r.kind === "fable" ? "Fable " : r.kind === "weekly" ? "weekly " : "";
+  const noun = n === 1 ? "reset" : "resets";
+  const text = (kind ? n + " " + kind + noun : n + " " + noun + " (kind unknown)") + (Number.isFinite(exp) ? " ·\u00a0until\u00a0" + F_DM.format(exp).replace(" ", "\u00a0") : "");
+  return { text, sub, title: [Number.isFinite(exp) ? "Expires " + readWhen(exp) + " " + israelZone(new Date(exp)) + "." : "", usedLine].filter(Boolean).join(" ") };
 }
 /** What the copy button copies and says, from the server's thread name. */
 function copyTarget(row) {
@@ -296,38 +558,34 @@ function copyTarget(row) {
   return { value: c.value, label: c.kind === "thread" ? "Copy the T3 thread id" : "Copy the session id" };
 }
 
-globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, foldTraffic, transitions, offBands, axisTicks,
-  serves, logEntries, confirmedLine, logGap, suggestion, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
+globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
+  serves, logEntries, confirmedLine, ruleLine, routesNow, lanesNow, laneOut, routingRead, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
 
 function routingPage() {
   const $ = (s, r = document) => r.querySelector(s);
-  const csrf = $('meta[name="csrf-token"]').content;
   const NS = "http://www.w3.org/2000/svg";
   // The page's CSP (style-src 'self') refuses inline style attributes, so bar widths go through the CSSOM.
   const widths = (root) => { for (const i of root.querySelectorAll("[data-w]")) i.style.width = i.dataset.w + "%"; };
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  let state = null, accounts = [], advice = null, metrics = null, threads = null;
-  let ready = false, inflight = false, busy = false, lastRead = null;
+  let state = null, accounts = [], metrics = null, threads = null;
+  // `route`: the state and accounts read together by one refresh (R-255 #4); the lanes and the now line come from it.
+  let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null, changing: false }, changeRetry = null;
+  let inflight = false, lastRead = null;
   let threadWindow = "3h", logKind = "All", keyHour = null;
   const open = new Set();
-  // The split options the next switch sends; filled once from the saved state, then only by the Options popover.
-  const opts = { strict: false, spillover: "auto", nonFableSpill: true, allow: false };
-  let retryBody = null;
 
-  async function api(path, body, refresh = false) {
-    const r = await fetch("/api/" + path, body ? { method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) } : { headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
+  // Reads only: the page has no controls (V10). The hub routes by itself; the CLI is the only off switch.
+  // `refresh` (Read now) asks the server to skip its short read cache (#252).
+  async function api(path, refresh = false) {
+    const r = await fetch("/api/" + path, { headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
     const data = await r.json();
     if (!r.ok) throw Error(data.error || "Request failed (" + r.status + ")");
     const stale = r.headers.get("X-Tokenlayer-Data-Stale");
     return stale ? { ...data, stale } : data;
   }
   const labelOf = (key) => accounts.find((a) => a.email === key || a.id === key)?.label ?? shortName(key);
-  const isOn = () => ["manual", "partition"].includes(state?.state?.requested?.mode);
-  const fableEmail = () => $("#fable-account").value || state?.state?.fableAccount || accounts[0]?.email || "";
-  const otherEmail = (email) => accounts.find((a) => a.email !== email)?.email ?? "";
 
   /* ---------------- reading ---------------- */
   async function refresh(revalidate = false) {
@@ -335,33 +593,32 @@ function routingPage() {
     inflight = true;
     const btn = $("#read-now");
     btn.setAttribute("aria-busy", "true");
-    const paths = ["state", "accounts", "recommendation", "metrics?window=48h"];
+    const paths = ["state", "accounts", "metrics?window=48h"];
     try {
-      const got = await Promise.allSettled(paths.map((p) => api(p, undefined, revalidate)));
-      const [s, a, r, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
+      const got = await Promise.allSettled(paths.map((p) => api(p, revalidate)));
+      const [s, a, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
+      const at = Date.now();
       if (a) accounts = a;
       if (s) state = s;
-      if (r) advice = r;
       if (m) metrics = m;
-      if (s && !ready) {
-        const st = s.state;
-        Object.assign(opts, { strict: !!st.strictFableAccount, spillover: String(st.spillover ?? "auto"),
-          nonFableSpill: st.nonFableSpill !== false, allow: !!st.allowNonFableOnFableAccount });
-        ready = !!a;
-      }
+      route = routingRead(route, s, a, at);
+      routeMiss = { failed: [s ? null : "state", a ? null : "accounts"].filter(Boolean), at, changing: !!route.changing };
+      // Caught mid-change (R-255b #2): read once more shortly, rather than waiting for the next poll.
+      if (route.changing && !changeRetry) changeRetry = setTimeout(() => { changeRetry = null; refresh(true); }, 3000);
       const failed = got.map((x, i) => (x.status === "rejected" ? paths[i].split("?")[0] : null)).filter(Boolean);
-      if (failed.length < paths.length) lastRead = Date.now();
+      // The read clock is the last time the routing (state and accounts together) was read, never a metrics-only read.
+      if (route.current) lastRead = at;
       const status = $("#load-status");
       const notices = [];
-      if (failed.length) notices.push((lastRead ? "Last successful read " + hm(lastRead) + "; " : "") +
-        "could not read " + failed.join(", ") + " at " + hm(Date.now()));
+      if (failed.length) notices.push((lastRead ? "Last full read " + hm(lastRead) + "; " : "") +
+        "could not read " + failed.join(", ") + " at " + hm(at));
       if (metrics?.stale) notices.push("Showing the last traffic read. " +
         (metrics.stale === "refresh-failed" ? "The refresh failed." : "Refreshing traffic."));
       status.hidden = !notices.length;
       status.textContent = notices.join(" ");
       $("#read-at").textContent = lastRead ? "read " + hm(lastRead) : "";
       drawSplit(got[0].status === "rejected" ? got[0].reason.message : null);
-      drawTraffic(got[3].status === "rejected" ? got[3].reason.message : null);
+      drawTraffic(got[2].status === "rejected" ? got[2].reason.message : null);
       drawLog();
     } finally {
       inflight = false;
@@ -369,7 +626,7 @@ function routingPage() {
     }
   }
   async function refreshThreads(revalidate = false) {
-    try { threads = await api("sessions?window=" + threadWindow, undefined, revalidate); drawThreads(); }
+    try { threads = await api("sessions?window=" + threadWindow, revalidate); drawThreads(); }
     catch (e) {
       threads = null;
       drawThreads();
@@ -387,84 +644,85 @@ function routingPage() {
     const one = (x) => (x.model_key ? family(x.model_key) : "All models") + (Number.isFinite(toMs(x.retry_at)) ? " until " + hm(toMs(x.retry_at)) : "");
     return { text: one(list[0]) + (list.length > 1 ? " +" + (list.length - 1) : ""), title: list.map(one).join("; ") };
   }
-  function laneRow(models, color, a, fableHere) {
+  /** One account's row. `groups` is what it serves first now: [{ name, color, fams, from }] (`from` names the account a
+   * spilled group left). Each family is named beside its own swatch in the chart's colour ("● Opus, ● Sonnet"); a group
+   * with no names ("Every model") shows its families' swatches before its text. An empty list draws an idle dashed wire
+   * and "Nothing first right now". */
+  function laneRow(groups, a, fableHere) {
     const w = left(a.weekly?.utilization), f = left(a.fable?.utilization);
     const read = (m) => (m && Number.isFinite(toMs(m.observed_at)) ? "Read " + readWhen(toMs(m.observed_at)) +
       (m.held ? "; unchanged since, as nothing has gone through this account since" : m.stale ? "; may be out of date" : "") : "No reading yet");
-    const count = state?.state?.resets?.[a.email]?.left;
+    const rs = resetFact(state?.state?.resets?.[a.email] ?? a.resets, Date.now());
     const cool = cooldownWords(a.cooldowns);
-    return `<div class="lane" role="row">
-<div class="models" role="cell"><i class="sw ${color}"></i>${esc(models)}</div>
-<div class="wire" role="cell" aria-hidden="true"><i class="${color}"></i></div>
+    // A name wraps inside its own mark (a long unknown id breaks at its hyphens, or anywhere), never past the column.
+    const fam = (f, comma) => `<span class="fam" data-family="${f.key}"><i class="sw ${f.key}"></i><span>${esc(f.name)}${comma ? "," : ""}</span></span>`;
+    // "Every model": one swatch per chart family key (two unknown ids are one grey swatch, as the chart's one "Other models").
+    const label = (g) => g.named === false
+      ? `<span class="fam" title="${esc(g.fams.map((f) => f.name).join(", "))}">${[...new Set(g.fams.map((f) => f.key))].map((k) => `<i class="sw ${k}"></i>`).join("")}<span>${esc(g.name)}</span></span>`
+      : `<span class="names">${g.fams.map((f, i) => fam(f, i < g.fams.length - 1)).join(" ")}</span>`;
+    const models = groups.length ? groups.map((g) => `<span class="grp${g.from ? " moved" : ""}"><span>${label(g)}` +
+      (g.from ? `<small>spilled from ${esc(g.from)}</small>` : "") + "</span></span>").join("")
+      : `<span class="grp idle">Nothing first right now</span>`;
+    // Each arrow sits in a box shaped like its group (one line, plus the "spilled from" line), so it meets its label.
+    const wires = (groups.length ? groups : [{ color: "idle" }]).map((g) =>
+      `<span class="w${g.from ? " moved" : ""}"><i class="${g.color}${g.from ? " moved" : ""}"></i></span>`).join("");
+    return `<div class="lane${groups.length ? "" : " is-idle"}" role="row">
+<div class="models" role="cell">${models}</div>
+<div class="wire" role="cell" aria-hidden="true">${wires}</div>
 <div class="acct" role="cell" title="${esc(a.label)}"><span>${esc(a.label)}</span></div>
 ${meterCell("Weekly left", w, w === null ? "No reading" : a.weekly?.stale, read(a.weekly))}
 ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.stale, read(a.fable)) : meterCell("Fable left", null, "Not used here")}
-<div class="resets" role="cell" data-label="Resets left"><b>${count === null || count === undefined ? "Unknown" : count + " left"}</b><button class="btn ghost small" type="button" data-reset="${esc(a.email)}" aria-expanded="false" aria-controls="pop-reset">Resets</button></div>
+<div class="resets" role="cell" data-label="Resets"${rs.title ? ` title="${esc(rs.title)}"` : ""}><b>${esc(rs.text)}</b><small>${esc(rs.sub)}</small></div>
 <div class="cool" role="cell" data-label="Hub cooldown"${cool.title ? ` title="${esc(cool.title)}"` : ""}>${esc(cool.text)}</div>
 </div>`;
   }
-  function familiesOf(a) {
-    const names = [...new Set((a?.catalog ?? []).filter((m) => !isFable(m)).map(family))]
-      .filter((n) => ["Opus", "Sonnet", "Haiku"].includes(n));
-    return names.length ? ["Opus", "Sonnet", "Haiku"].filter((n) => names.includes(n)).join(", ") : "Other models";
-  }
   function drawSplit(error) {
-    const st = state?.state, applied = state?.applied ?? "UNKNOWN";
-    // The Fable-account picker: labels shown, emails as values. Keep the person's pick across reads.
-    const pick = $("#fable-account"), prior = pick.value;
-    pick.replaceChildren(...accounts.map((a) => Object.assign(document.createElement("option"), { value: a.email, textContent: a.label })));
-    pick.value = accounts.some((a) => a.email === prior) ? prior
-      : (isOn() ? st?.fableAccount : advice?.arrangement?.account) || st?.fableAccount || accounts[0]?.email || "";
-    const power = $("#power-btn");
-    power.disabled = !state || !accounts.length;
-    power.textContent = isOn() ? "Turn off" : "Turn on";
+    const st = state?.state, applied = state?.applied ?? "UNKNOWN", now = Date.now();
     // The state chip and its line.
     const chip = $("#split-state"), conf = $("#split-confirmed");
     const chips = { ON: ["On", ""], ON_WAIT_AT_CAP: ["On", ""], DEGRADED: ["On, partly", " warn"], OFF: ["Off", " off"],
       APPLYING: ["Applying", " busy"], UNKNOWN: ["Not confirmed", " warn"] };
-    const [word, cls] = busy ? ["Applying", " busy"] : chips[applied] ?? ["Not confirmed", " warn"];
+    const [word, cls] = chips[applied] ?? ["Not confirmed", " warn"];
     chip.className = "state" + cls;
     chip.lastElementChild.textContent = state ? word : error ? "Unknown" : "Reading…";
-    conf.textContent = busy || applied === "APPLYING" ? "waiting for the hub to read it back"
-      : applied === "ON_WAIT_AT_CAP" ? "Fable is paused at its cap on " + labelOf(st?.fableAccount) + "; press a reset in Claude when you want more"
-      : applied === "ON" || applied === "OFF" ? confirmedLine(applied, state.events, labelOf, Date.now())
+    conf.textContent = applied === "APPLYING" ? "waiting for the hub to read it back"
+      : applied === "ON" || applied === "OFF" ? confirmedLine(applied, state.events, labelOf, now)
       : state ? "" : error ? "Could not read the split: " + error : "";
     const notice = $("#notice");
-    const problem = state && !busy && ["UNKNOWN", "DEGRADED"].includes(applied) ? state.reason : "";
-    if (problem) { notice.hidden = false; notice.textContent = "The hub says: " + problem; }
-    else if (!notice.dataset.sticky) notice.hidden = true;
-    // Suggested: one plain sentence from the recommendation (or, for an old reading, a fact and no instruction).
-    const sg = suggestion(advice?.arrangement, accounts, isOn(), st?.fableAccount, labelOf), sugg = $("#suggest");
-    sugg.innerHTML = sg ? esc(sg.lead) + (sg.strong ? `<b>${esc(sg.strong)}</b>` : "") + esc(sg.tail) : "";
-    sugg.title = sg ? advice.arrangement.reason : "";
-    // The hub and the log disagree (the log on disk can miss a change made elsewhere): say so once, plainly.
-    const gap = $("#split-gap"), gapText = state && !busy ? logGap(applied, state.events, labelOf, Date.now()) : null;
-    gap.hidden = !gapText;
-    gap.lastElementChild.textContent = gapText ?? "";
-    // The lanes: model → account. While the split is on, Fable has its own lane; when off, every model goes to both.
-    const head = `<div class="lane-head" role="row"><span role="columnheader">Models</span><span></span><span role="columnheader">Account</span><span role="columnheader">Weekly left</span><span role="columnheader">Fable left</span><span role="columnheader">Resets left</span><span role="columnheader">Hub cooldown</span></div>`;
-    const lanes = $("#lanes"), spill = $("#spill");
-    if (!accounts.length) { lanes.innerHTML = `<p class="empty">${error ? "Could not read the accounts." : "Reading…"}</p>`; spill.hidden = true; return; }
-    const shownOn = applied === "OFF" ? false : ["ON", "ON_WAIT_AT_CAP", "DEGRADED"].includes(applied) ? true : isOn();
-    if (shownOn && st?.fableAccount) {
-      const fa = accounts.find((a) => a.email === st.fableAccount) ?? accounts[0];
-      const others = accounts.filter((a) => a !== fa);
-      lanes.innerHTML = head + laneRow("Fable", "fable", fa, true) + others.map((o) => laneRow(familiesOf(o), "other", o, false)).join("");
-      widths(lanes);
-      spill.hidden = false;
-      const o = others[0]?.label ?? "the other account";
-      spill.lastElementChild.textContent = st.nonFableSpill !== false
-        ? "If " + o + " runs out, other models spill to " + fa.label + "."
-        : "If " + o + " runs out, other models wait for it.";
+    const problem = state && ["UNKNOWN", "DEGRADED"].includes(applied) ? state.reason : "";
+    notice.hidden = !problem;
+    notice.textContent = problem ? "The hub says: " + problem : "";
+    // The rule and what is happening now: one plain line each. Both come from the routing pair one refresh read together;
+    // when this refresh missed either half, the lanes stay as last read and the now line says so (R-255 #4).
+    const ra = route.accounts, rst = route.state?.state, rApplied = route.state?.applied ?? "UNKNOWN";
+    const r = routesNow(ra, rst?.fableAccount);
+    const fa = ra.find((a) => a.email === r.home.fable), ob = ra.find((a) => a.email === r.home.other);
+    $("#rule").textContent = fa && ob ? ruleLine(fa.label, ob.label) : st ? ruleLine("the Fable account", "the other account") : "";
+    const read = { current: route.current, changing: routeMiss.changing, failed: routeMiss.failed, at: routeMiss.at, last: route.at };
+    $("#now").textContent = route.current ? nowLine({ applied: rApplied, mode: rst?.mode, accounts: ra, fableAccount: rst?.fableAccount, labelOf, now, read })
+      : routeMiss.at ? nowLine({ now, read }) : "";
+    // The lanes, one row per account: what it serves first now, resolved per model (R-255 #2), so a spill moves exactly
+    // the models that moved. OFF is drawn only when the hub confirms OFF (R-255 #1); a requested OFF the hub has not
+    // confirmed draws the catalogs it still reads back.
+    const head = `<div class="lane-head" role="row"><span role="columnheader">Models</span><span></span><span role="columnheader">Account</span><span role="columnheader">Weekly left</span><span role="columnheader">Fable left</span><span role="columnheader">Resets</span><span role="columnheader">Hub cooldown</span></div>`;
+    const lanes = $("#lanes");
+    lanes.toggleAttribute("data-stale", !route.current && ra.length > 0);
+    lanes.setAttribute("aria-label", route.current || !route.at ? "Where each model goes" : "Where each model went, as last read at " + hm(route.at));
+    if (!ra.length) { lanes.innerHTML = `<p class="empty">${error || routeMiss.failed.length ? "Could not read the accounts." : "Reading…"}</p>`; return; }
+    if (rApplied !== "OFF" && (rst?.mode === "partition" || rst?.mode === "off") && fa && ob) {
+      const byEmail = new Map(ra.map((a) => [a.email, a]));
+      lanes.innerHTML = head + lanesNow(ra, rst.fableAccount, labelOf).map((l) =>
+        laneRow(l.groups, byEmail.get(l.email), l.email === fa.email || l.groups.some((g) => g.kind === "fable"))).join("");
     } else {
-      const ordered = [...accounts].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
-      const ranked = new Set(accounts.map((a) => a.priority ?? 0)).size > 1;
-      lanes.innerHTML = head + ordered.map((a, i) => laneRow(ranked ? (i === 0 ? "Every model, first" : "Every model, then") : "Every model", "other", a, true)).join("");
-      widths(lanes);
-      spill.hidden = true;
+      const ordered = [...ra].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+      const ranked = rApplied !== "OFF" && new Set(ra.map((a) => a.priority ?? 0)).size > 1;
+      lanes.innerHTML = head + ordered.map((a, i) => {
+        const fams = laneFamilies(a.catalog ?? []);
+        return laneRow([{ name: ranked ? (i === 0 ? "Every model, first" : "Every model, then") : "Every model", named: false, fams, color: laneColor(fams) }], a, true);
+      }).join("");
     }
+    widths(lanes);
   }
-
   /* ---------------- tokens per hour ---------------- */
   const svgEl = (tag, attrs, parent) => {
     const e = document.createElementNS(NS, tag);
@@ -492,19 +750,26 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const kept = box.contains(document.activeElement) ? { row: Number(document.activeElement.dataset.row), i: keyHour } : null;
     box.replaceChildren();
     const narrow = innerWidth <= 760;
-    const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map((h) => h.fable + h.other))));
+    const hourTotal = (h) => FAMILIES.reduce((s, f) => s + h[f.key], 0);
+    const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map(hourTotal))));
+    // "Other models" earns a legend entry and a tooltip line only while an unknown model appeared in the window (tokens or not).
+    const other = withOther(data);
+    $("#lg-other").hidden = !other;
     const padL = 40, padT = 18, padB = 4;
     data.forEach((d, row) => {
       const r = document.createElement("div");
       r.className = "traffic-row";
-      const pctF = d.total ? Math.round((100 * d.fable) / d.total) : 0;
-      r.innerHTML = `<div class="t-label"><h3>${esc(d.label)}</h3><div class="n">${tokens(d.total)}</div><div class="s">tokens, ${pctF}% Fable${d.e429 ? ", " + d.e429 + " rate-limited" : ""}</div></div><div class="t-chart"></div>`;
+      const shares = familyShares(d);
+      const said = shares.map((f) => f.name + " " + f.pct).join(", ");
+      r.innerHTML = `<div class="t-label"><h3>${esc(d.label)}</h3><div class="n">${tokens(d.total)}</div><div class="s">tokens${d.e429 ? ", " + d.e429 + " rate-limited" : ""}</div>` +
+        (shares.length ? `<div class="fam">${shares.map((f, i) => `<span><i class="sw ${f.key}"></i>${f.name} ${f.pct}${i < shares.length - 1 ? "," : ""}</span>`).join(" ")}</div>` : "") +
+        `</div><div class="t-chart"></div>`;
       box.append(r);
       const wrap = $(".t-chart", r);
       const W = Math.max(200, wrap.clientWidth), Hh = narrow ? 96 : 118;
       // Focusable: ←/→ (Home/End) move the same hover column and tooltip as the pointer, for keyboard readers.
       const svg = svgEl("svg", { class: "rt-chart", width: W, height: Hh, viewBox: `0 0 ${W} ${Hh}`, role: "img", tabindex: 0,
-        "data-row": row, "aria-label": `${d.label}: tokens per hour over the last 48 hours, ${tokens(d.total)} in total, ${pctF}% Fable. ` +
+        "data-row": row, "aria-label": `${d.label}: tokens per hour over the last 48 hours, ${tokens(d.total)} in total${said ? ": " + said.replace(/<1%/g, "under 1%") : ""}. ` +
         "Use the arrow keys to read each hour." }, wrap);
       const plotW = W - padL, plotH = Hh - padT - padB, base = padT + plotH;
       const x = (t) => padL + ((t - start) / (48 * HOUR)) * plotW;
@@ -521,15 +786,17 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const slot = plotW / 48, bw2 = Math.max(2, slot - (narrow ? 1.5 : 3));
       d.hours.forEach((h, i) => {
         const bx0 = padL + i * slot + (slot - bw2) / 2;
-        const ho = (h.other / max) * plotH, hf = (h.fable / max) * plotH;
-        const gap = ho > 0.5 && hf > 0.5 ? 2 : 0;
-        if (ho > 0.5) {
-          if (hf > 0.5) svgEl("rect", { x: bx0, y: base - ho, width: bw2, height: ho, class: "m-other" }, svg);
-          else svgEl("path", { d: topPath(bx0, base - ho, bw2, ho, 2), class: "m-other" }, svg);
-        }
-        if (hf > 0.5) svgEl("path", { d: topPath(bx0, base - ho - gap - hf, bw2, hf, 2), class: "m-fable" }, svg);
+        // Baseline up (see stackBar); only the top segment gets the rounded end.
+        const segs = stackBar(h, max, plotH);
+        let top = base;
+        segs.forEach((g, k) => {
+          top = base - g.y - g.hh;
+          const cls = "fam-seg m-" + g.key;
+          if (k === segs.length - 1) svgEl("path", { d: topPath(bx0, top, bw2, g.hh, 2), class: cls }, svg);
+          else svgEl("rect", { x: bx0, y: top, width: bw2, height: g.hh, class: cls }, svg);
+        });
         if (h.e429) {
-          const ty = base - Math.max(ho + gap + hf, 0) - 9, cx = bx0 + bw2 / 2;
+          const ty = top - 9, cx = bx0 + bw2 / 2;
           svgEl("path", { d: `M${cx},${ty} l4,7 h-8z`, class: "m-429" }, svg);
         }
       });
@@ -542,7 +809,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const show = (i, ev) => {
         hl.setAttribute("x", padL + i * slot);
         hl.setAttribute("opacity", 1);
-        showTip(d, d.hours[i], bands, ev, end);
+        showTip(d, d.hours[i], bands, ev, end, other);
       };
       const hide = () => { hl.setAttribute("opacity", 0); $("#traffic-tip").classList.remove("on"); };
       hit.addEventListener("pointermove", (ev) => {
@@ -585,12 +852,13 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     svgEl("text", { x: W, y: 19, "text-anchor": "end", class: "tick-time" }, svg).textContent = nowTick.label;
     svgEl("text", { x: W, y: 34, "text-anchor": "end" }, svg).textContent = nowTick.clock;
   }
-  function showTip(d, h, bands, ev, end) {
+  function showTip(d, h, bands, ev, end, other) {
     const tip = $("#traffic-tip");
     const off = bands.some(([a, b]) => Math.min(b, h.t + HOUR) - Math.max(a, h.t) > HOUR / 2);
+    // Every family, top of the stack first (see tipLines); one seen with no tokens names its requests.
     tip.innerHTML = `<div class="t">${esc(d.label)}, ${F_WD.format(h.t)} ${hm(h.t)} to ${hm(Math.min(h.t + HOUR, end))}${off ? ", split off" : ""}</div>
-<div class="r"><i class="sw fable"></i>Fable<b>${tokens(h.fable)}</b></div>
-<div class="r"><i class="sw other"></i>Other models<b>${tokens(h.other)}</b></div>
+${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-family="${f.key}"><i class="sw ${f.key}"></i>${f.name}` +
+  (!f.tokens && f.req ? `<span class="rq">${f.req.toLocaleString("en")} request${f.req === 1 ? "" : "s"}</span>` : "") + `<b>${tokens(f.tokens)}</b></div>`).join("\n")}
 <div class="r q">Requests<b>${h.req.toLocaleString("en")}</b></div>` +
       (h.e429 ? `<div class="r q"><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited<b>${h.e429}</b></div>` : "");
     const host = $("#traffic").getBoundingClientRect();
@@ -639,7 +907,7 @@ ${copy ? `<button class="icon-btn copy" type="button" data-copy="${esc(copy.valu
   }
 
   /* ---------------- event log ---------------- */
-  const RES = { ok: ["Confirmed", "i-check", ""], saved: ["Saved", "i-check", ""], bad: ["Not confirmed", "i-warn", "bad"],
+  const RES = { ok: ["Confirmed", "i-check", ""], saved: ["Saved", "i-check", ""], detected: ["Detected", "i-check", ""], bad: ["Not confirmed", "i-warn", "bad"],
     wait: ["Waiting for the hub", "i-clock", "wait"] };
   function drawLog() {
     const all = logEntries(state?.events, labelOf, Date.now());
@@ -673,167 +941,8 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     box.innerHTML = html;
   }
 
-  /* ---------------- popovers (scale from their trigger) ---------------- */
-  let openPop = null, openBtn = null;
-  function place(pop, btn) {
-    const r = btn.getBoundingClientRect(), pw = pop.offsetWidth;
-    let l = r.right + scrollX - pw;
-    l = Math.max(16, Math.min(l, scrollX + innerWidth - pw - 16));
-    pop.style.left = l + "px";
-    pop.style.top = r.bottom + scrollY + 8 + "px";
-    pop.style.transformOrigin = `${r.right + scrollX - l - r.width / 2}px top`;
-  }
-  function closePop(revert = true) {
-    if (!openPop) return;
-    if (revert && openPop.id === "pop-power" && openPop.dataset.mode === "move") $("#fable-account").value = state?.state?.fableAccount ?? "";
-    openPop.dataset.state = "closed";
-    openBtn?.setAttribute("aria-expanded", "false");
-    openBtn?.focus({ preventScroll: true });
-    openPop = openBtn = null;
-  }
-  function showPop(pop, btn) {
-    if (openPop === pop && openBtn === btn) return closePop();
-    closePop();
-    place(pop, btn);
-    pop.dataset.state = "open";
-    btn.setAttribute("aria-expanded", "true");
-    openPop = pop; openBtn = btn;
-    pop.querySelector("button:not([hidden]):not([disabled]), select, input")?.focus({ preventScroll: true });
-  }
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
-  document.addEventListener("click", (ev) => {
-    if (openPop && !openPop.contains(ev.target) && !openBtn?.contains(ev.target) && ev.target.id !== "fable-account") closePop();
-  });
-  addEventListener("resize", () => { closePop(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => drawTraffic(null), 80); });
   let resizeTimer;
-
-  /* ---------------- writes: same endpoints and bodies as before ---------------- */
-  function switchBody(on, account) {
-    return { account, on, mode: "partition", nonFableSpill: opts.nonFableSpill, strict: opts.strict,
-      spillover: opts.spillover === "auto" ? "auto" : opts.spillover === "true", allowNonFableOnFableAccount: opts.allow };
-  }
-  async function applySwitch(body) {
-    busy = true;
-    $("#notice").hidden = true;
-    delete $("#notice").dataset.sticky;
-    drawSplit(null);
-    try { await api("switch", body); }
-    catch (e) { const n = $("#notice"); n.hidden = false; n.dataset.sticky = "1"; n.textContent = "Not applied: " + e.message; }
-    finally { busy = false; await refresh(); }
-  }
-  function powerPop(mode, anchor) {
-    const pop = $("#pop-power"), fa = fableEmail(), other = labelOf(otherEmail(fa)), fl = labelOf(fa);
-    pop.dataset.mode = mode;
-    const text = {
-      off: ["Turn off the Fable split?", `Both accounts will serve every model. Fable can use up ${other}'s weekly room too. You can turn it back on here.`, "Turn off"],
-      on: ["Turn on the Fable split?", `Fable will go to ${fl} first, and every other model to ${other}. The hub reads the change back before this page says it's on.`, "Turn on"],
-      move: [`Move Fable to ${fl}?`, `Fable will go to ${fl} first, and every other model to ${other}. The hub reads the change back before this page says it's done.`, "Move Fable"],
-    }[mode];
-    $("#power-h").textContent = text[0];
-    $("#power-body").textContent = text[1];
-    $("#power-go").textContent = text[2];
-    showPop(pop, anchor);
-  }
-  $("#power-btn").addEventListener("click", (e) => powerPop(isOn() ? "off" : "on", e.currentTarget));
-  $("#fable-account").addEventListener("change", (e) => {
-    if (isOn() && e.target.value !== state?.state?.fableAccount) powerPop("move", e.target);
-    drawOptionWords();
-  });
-  $("#power-go").addEventListener("click", () => {
-    const mode = $("#pop-power").dataset.mode;
-    closePop(false);
-    applySwitch(switchBody(mode !== "off", fableEmail()));
-  });
-  // Options: the cap rule and both reserve choices go with the next switch (now, if the split is on); the spill box saves at once.
-  function drawOptionWords() {
-    const fa = labelOf(fableEmail()), other = labelOf(otherEmail(fableEmail()));
-    $("#opt-strict-t").textContent = `Keep ${fa} for Fable only`;
-    $("#opt-strict-s").textContent = `Other models use ${other}.`;
-    $("#opt-spill-t").textContent = `Spill other models to ${fa} when ${other} is capped`;
-    $("#opt-allow-t").textContent = `Allow other models on ${fa} anyway`;
-    $("#opt-note").textContent = isOn() ? "The cap rule and both reserve options apply when you press Apply; the hub reads them back."
-      : "These apply when you turn the split on.";
-    $("#opt-apply").textContent = isOn() ? "Apply" : "Save";
-  }
-  $("#options-btn").addEventListener("click", (e) => {
-    $("#opt-spillover").value = opts.spillover;
-    $("#opt-strict").checked = opts.strict;
-    $("#opt-spill").checked = state?.state ? state.state.nonFableSpill !== false : opts.nonFableSpill;
-    $("#opt-allow").checked = opts.allow;
-    drawOptionWords();
-    showPop($("#pop-options"), e.currentTarget);
-  });
-  $("#opt-spill").addEventListener("change", async (e) => {
-    const box = e.target;
-    try { await api("non-fable-spill", { nonFableSpill: box.checked }); opts.nonFableSpill = box.checked; await refresh(); }
-    catch (err) {
-      box.checked = state?.state?.nonFableSpill !== false;
-      const n = $("#notice"); n.hidden = false; n.dataset.sticky = "1"; n.textContent = "Not saved: " + err.message;
-    }
-  });
-  $("#opt-apply").addEventListener("click", () => {
-    Object.assign(opts, { spillover: $("#opt-spillover").value, strict: $("#opt-strict").checked, allow: $("#opt-allow").checked });
-    closePop(false);
-    if (isOn()) applySwitch(switchBody(true, fableEmail()));
-  });
-  // Resets: a row action that opens the same two actions the old forms did.
-  let resetAccount = null;
-  function resetView(v) { $("#pop-reset").querySelectorAll("[data-view]").forEach((x) => { x.hidden = x.dataset.view !== v; }); }
-  function fillReset() {
-    const a = accounts.find((x) => x.email === resetAccount);
-    const count = state?.state?.resets?.[resetAccount]?.left;
-    const known = count !== null && count !== undefined;
-    $("#pop-reset").querySelectorAll(".r-acct").forEach((x) => { x.textContent = labelOf(resetAccount); });
-    $("#pop-reset").querySelector(".r-left").textContent = known ? count + " left" : "Count unknown";
-    $("#press-body").textContent = `This clears the hub's cooldown on ${labelOf(resetAccount)} and ` +
-      (known ? `changes the count from ${count} to ${Math.max(0, count - 1)}.` : "counts one down once the count is known.") +
-      " It does not reset Anthropic's limit; only the button in Claude does.";
-    $("#reset-policy").textContent = a?.capPolicy ?? "";
-    $("#count-n").textContent = String(known ? count : 0);
-  }
-  document.addEventListener("click", (ev) => {
-    const rb = ev.target.closest("[data-reset]");
-    if (rb) {
-      resetAccount = rb.dataset.reset;
-      retryBody = null;
-      $("#press-go").hidden = false; $("#press-retry").hidden = true; $("#press-error").hidden = true;
-      $("#count-ok").checked = false; $("#count-go").disabled = true; $("#count-error").hidden = true;
-      fillReset(); resetView("menu");
-      return showPop($("#pop-reset"), rb);
-    }
-    if (ev.target.closest("[data-close]")) return closePop();
-    const go = ev.target.closest("[data-go]");
-    if (go) { resetView(go.dataset.go); $("#pop-reset").querySelector(`[data-view="${go.dataset.go}"] button:not([hidden])`)?.focus({ preventScroll: true }); return; }
-    const st = ev.target.closest("[data-step]");
-    if (st) { const n = $("#count-n"); n.textContent = String(Math.max(0, Math.min(3, Number(n.textContent) + Number(st.dataset.step)))); }
-  });
-  $("#count-ok").addEventListener("change", (e) => { $("#count-go").disabled = !e.target.checked; });
-  async function press(body) {
-    const go = $("#press-go"), retry = $("#press-retry");
-    go.disabled = retry.disabled = true;
-    try {
-      await api("reset-pressed", body);
-      retryBody = null;
-      closePop(false);
-      await refresh();
-    } catch (e) {
-      retryBody = body;
-      const err = $("#press-error"); err.hidden = false; err.textContent = "Not recorded: " + e.message;
-      go.hidden = true; retry.hidden = false;
-    } finally { go.disabled = retry.disabled = false; }
-  }
-  $("#press-go").addEventListener("click", () => press({ account: resetAccount, opId: crypto.randomUUID() }));
-  $("#press-retry").addEventListener("click", () => { if (retryBody) press(retryBody); });
-  $("#count-go").addEventListener("click", async () => {
-    const btn = $("#count-go");
-    btn.disabled = true;
-    try {
-      await api("resets", { account: resetAccount, left: Number($("#count-n").textContent), confirmed: $("#count-ok").checked });
-      closePop(false);
-      await refresh();
-    } catch (e) { const err = $("#count-error"); err.hidden = false; err.textContent = "Not saved: " + e.message; }
-    finally { btn.disabled = !$("#count-ok").checked; }
-  });
+  addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => drawTraffic(null), 80); });
 
   /* ---------------- copy, tabs, window, log lines ---------------- */
   document.addEventListener("click", async (ev) => {

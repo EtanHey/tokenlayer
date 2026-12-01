@@ -25,9 +25,14 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     });
     expect(child.exitCode, child.stderr.toString()).toBe(0);
     // Usage limits at 3 widths x 2 fonts + Agents/Spend pages at 2 widths + the navigation run + the harness's old-anchor
-    // check + Routing at 2 widths + the Routing interaction run + the pinned-main check + the R-246 carry-overs run
-    // + the 24-hour pinned-clock Routing sweep
-    expect(child.stderr.toString()).toMatch(/\b17 pass\b/);
+    // check + Routing at 2 widths + the Routing read-only run + the other-models spill at 2 widths + the Fable spill
+    // + the R-246 carry-overs run + the 24-hour pinned-clock Routing sweep (V10 dropped the pinned-main write check)
+    // + R-255: the Opus-only spill at 2 widths, the unconfirmed OFF, and the failed accounts read at 2 widths
+    // + the model-family stack run (V11) + V13's lane family colours: normal and the other-models spill at 2 widths, an unknown model, and OFF
+    // + R-258: a long unknown id at 2 widths, the lookalike ids, and two unknown ids with the hub off
+    // + V14's fresh two-pool and stale Antigravity cards at desktop and phone widths
+    // + R-259's legacy and partially stale Antigravity cards
+    expect(child.stderr.toString()).toMatch(/\b39 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

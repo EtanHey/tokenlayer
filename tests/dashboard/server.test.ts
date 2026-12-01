@@ -32,7 +32,7 @@ test("identity, CSRF and safe failures", async () => {
     ).status,
   ).toBe(403);
 });
-test("GET contracts with fake hub and ClickHouse; invalid writes cannot mutate", async () => {
+test("GET contracts with fake hub and ClickHouse; retired POST still checks origin", async () => {
   const { tmpdir } = await import("node:os");
   const dir = ownedTemp(tmpdir() + "/dashboard-");
   const handler = createHandler({
@@ -69,7 +69,7 @@ test("GET contracts with fake hub and ClickHouse; invalid writes cannot mutate",
     );
   expect((await post("https://evil.test", {})).status).toBe(403);
   expect((await post("https://dash.test", { mode: "auto", strict: true, spillover: false })).status).toBe(
-    400,
+    410,
   );
 });
 

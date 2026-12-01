@@ -13,8 +13,8 @@ export function parseHistory(body: string): Sample[] {
     try {
       const s = JSON.parse(line);
       if (!/^[a-f0-9]{16}$/.test(s.label) || !['weekly','fable'].includes(s.window)
-        || !iso(s.observed_at) || typeof s.pct !== 'number' || !Number.isFinite(s.pct)
-        || s.pct < 0 || s.pct > 100 || (s.resets_at !== null && !iso(s.resets_at))) return [];
+        || !iso(s.observed_at) || typeof s.pct !== 'number'
+        || !(s.pct >= 0 && s.pct <= 100) || (s.resets_at !== null && !iso(s.resets_at))) return [];
       return [{ label:s.label, window:s.window, observed_at:iso(s.observed_at)!, pct:s.pct, resets_at:iso(s.resets_at) }];
     } catch { return []; }
   });
@@ -25,11 +25,11 @@ function reading(quota: any, name: string) {
   const raw = signals[prefix+'utilization'];
   const fraction = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
   const seconds = Number(signals[prefix+'reset']);
-  const status = signals[prefix+'status'];
+  const status = String(signals[prefix+'status']);
   return {
-    pct: Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? round(fraction*100) : null,
-    status: ['allowed','allowed_warning','rejected'].includes(String(status)) ? String(status) : null,
-    resets_at: Number.isFinite(seconds) && seconds > 0 && seconds < 8640000000000
+    pct: fraction >= 0 && fraction <= 1 ? round(fraction*100) : null,
+    status: ['allowed','allowed_warning','rejected'].includes(status) ? status : null,
+    resets_at: seconds > 0 && seconds < 8640000000000
       ? new Date(seconds*1000).toISOString() : null,
     observed_at: iso(quota?.observed_at),
   };

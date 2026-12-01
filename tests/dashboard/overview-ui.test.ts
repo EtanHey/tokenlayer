@@ -187,7 +187,7 @@ test("orc #8: a lab with too little history gets the compact card and one plain 
   expect(codex.compact).toBe("No chart: tokenlayer keeps no Codex history yet, only this reading.");
   // No reading: the header carries the reason; the line doesn't repeat it.
   const kiro = TL.vendorLab("kiro", "Kiro", { vendors: { kiro: { name: "Kiro", pct: null, stale: true, stale_reason: "No usage reading available" } } }, rng);
-  expect([kiro.why, kiro.compact]).toEqual(["No usage reading available", "No chart: there is no Kiro reading to draw."]);
+  expect([kiro.why, kiro.compact]).toEqual(["No reading", "No chart: there is no Kiro reading to draw."]);
 });
 
  test("held meter uses the unchanged line and stays current in the pool", () => {
@@ -197,4 +197,56 @@ test("orc #8: a lab with too little history gets the compact card and one plain 
   expect(TL.heldWords(a.weekly)).toBe(words);
   expect(TL.heldWords({...a.weekly, state: "stale"})).toBeNull();
   expect(TL.poolHeadline([a], now).stale).toEqual([]);
+});
+
+test("each vendor suppresses stale or expired quota and explains the last observation", () => {
+  for (const id of ["codex", "cursor", "antigravity", "kiro"]) {
+    const r = {pct:100, window:"7d", observed_at:iso(now - MIN), resets_at:iso(now + D), stale:true, stale_reason:"Source marked this reading stale"};
+    const model = (reading: object, response = {}) => TL.vendorLab(id,id,{...response,vendors:{[id]:reading}},rng);
+    for (const lab of [model(r),model({...r, stale:false, resets_at:iso(now)})]) {
+      expect(lab.used).toBeNull();
+      expect(lab.st.nextReset.value).toBe("Unknown");
+      expect(lab.why).toMatch(/^No reading since .+; [a-z]/);
+    }
+  }
+});
+
+test("Antigravity computes pace and reset separately for both named pools", () => {
+  const since = (h: number) => iso(now - h * H);
+  const rows = (pct: number) => [1,2].map(h => ({hour:since(h),read_at:since(h),window:"7d",pct: pct - h}));
+  const r = { pct:80, window:"7d", observed_at:iso(now), resets_at:iso(now + D), stale:false,
+    windows:[{id:"gemini",pct:20,window:"7d",resets_at:iso(now + 2 * D)},
+      {id:"other",pct:80,window:"7d",resets_at:iso(now + D)}],
+    history:rows(100), pool_history:{gemini:rows(20),other:rows(80)} };
+  const model = () => TL.vendorLab("antigravity","Antigravity",{vendors:{antigravity:r}},rng);
+  expect(model().pools.map((p: any) => [p.name,p.used,p.st.burn.value,p.st.nextReset.value])).toEqual([
+    ["Gemini models",20,"1%/h",TL.dayHm(now + 2 * D)],
+    ["Claude and GPT models",80,"1%/h",TL.dayHm(now + D)],
+  ]);
+  r.windows[0]!.resets_at = iso(now);
+  expect(model().pools.map((p: any) => p.used)).toEqual([null,80]);
+});
+
+test("fresh legacy Antigravity snapshots or tools rows give one combined meter", () => {
+  const r = {pct:30,window:"7d",observed_at:iso(now - MIN),resets_at:iso(now + D),stale:false};
+  const fromTools = TL.vendorsFromTools({rows:[{...r,tool:"antigravity",mark:"OK"}]},now);
+  for (const payload of [{vendors:{antigravity:r}},fromTools]) {
+    const lab = TL.vendorLab("antigravity","Antigravity",payload,rng);
+    expect(lab.used).toBe(30);
+    expect(lab.reset).toBe(now + D);
+    expect(lab.pools).toBeUndefined();
+    expect(lab.why).toBeNull();
+  }
+});
+
+test("vendor cards retain the last reading on failed refresh until its stale limit or reset", () => {
+  for (const id of ["codex", "cursor", "antigravity", "kiro"]) {
+    const r = {pct:38,window:"7d",observed_at:iso(now - MIN),resets_at:iso(now + D),stale:false};
+    const model = (reading?: object) => TL.vendorLab(id,id,{refresh_failed:true,vendors:{[id]:reading}},rng);
+    expect(model(r)).toMatchObject({used:38,stale:false,why:`Last read ${TL.hm(now - MIN)}`});
+    expect(model({...r,observed_at:iso(now - 10 * MIN)}).used).toBe(38);
+    expect(model({...r,observed_at:iso(now - 10 * MIN - 1)}).used).toBeNull();
+    expect(model({...r,resets_at:iso(now)}).used).toBeNull();
+    expect(model().used).toBeNull();
+  }
 });

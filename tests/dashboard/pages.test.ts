@@ -130,7 +130,11 @@ test("every lab wears BrainBar's mark: exact paths, viewBoxes, fill rules and lo
   expect(markSvg("unknown-lab")).toContain("<rect"); // a neutral glyph, never an invented brand mark
 });
 
-test("the Antigravity lab is named Antigravity everywhere a person reads it, never Gemini", () => {
-  for (const file of ["src/dashboard/overview.js", "src/dashboard/vendors.ts", "src/dashboard/page.ts", "src/dashboard/app.css"])
+test("Antigravity is the lab name and Gemini names only its model pool", () => {
+  const overview = readFileSync("src/dashboard/overview.js", "utf8");
+  const pool = '"gemini", "Gemini models"';
+  expect(overview).toContain(pool);
+  expect(overview.replace(pool, "")).not.toMatch(/gemini/i);
+  for (const file of ["src/dashboard/vendors.ts", "src/dashboard/page.ts", "src/dashboard/app.css"])
     expect(readFileSync(file, "utf8")).not.toMatch(/gemini/i);
 });

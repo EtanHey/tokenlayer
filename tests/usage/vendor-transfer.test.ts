@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { recentDay } from '../support/recent-day';
 import { publish, send, envelope } from '../../src/usage/vendor-transfer';
 import { readVendorSnapshot } from '../../src/dashboard/vendors';
+import { toolRows } from '../../src/dashboard/tools';
 const now = Date.parse(`${recentDay(0)}T10:00:00Z`);
 const at = (delta = 0) => new Date(now + delta).toISOString();
 const reading = { pct: 42, window: '7d', resets_at: at(3600000), observed_at: at(), stale: false };
@@ -76,4 +77,56 @@ for (const [label, vendor, envelopeAt, mtime, reason] of [
   if ('error' in result) throw Error(result.error);
   expect(result.vendors.codex.stale).toBe(true);
   expect(result.vendors.codex.stale_reason).toBe(reason);
+});
+
+test('only two fixed Antigravity pool IDs and normalized quota fields cross the transfer', async () => {
+  const reset = at(3600000);
+  const windows = [
+    {id:'gemini', pct:0, resets_at:null, window:'5h', note:'SYNTHETIC_PRIVATE'},
+    {id:'other', pct:46, resets_at:reset, window:'7d'},
+    {id:'gemini', pct:70, resets_at:reset},
+    {id:'SYNTHETIC_PRIVATE', pct:50, resets_at:reset},
+  ];
+  const value = envelope({antigravity:{...reading,windows}, codex:{...reading,windows}},now);
+  const expected = [{id:'gemini',pct:0,resets_at:null,window:'5h'}, {id:'other',pct:46,resets_at:reset,window:'7d'}];
+  expect(value.vendors.antigravity).toMatchObject({windows:expected});
+  expect(value.vendors.codex).not.toHaveProperty('windows');
+  expect(JSON.stringify(value)).not.toContain('SYNTHETIC_PRIVATE');
+  const decoded = await readVendorSnapshot(load(value),now);
+  expect(decoded).toMatchObject({vendors:{antigravity:{windows:expected}}});
+  expect(envelope({antigravity:{windows:[
+    {id:'gemini',pct:101,resets_at:reset},
+    {id:'other',pct:50,resets_at:'SYNTHETIC_PRIVATE'},
+  ]}},now).vendors.antigravity).not.toHaveProperty('windows');
+});
+
+test('snapshot and tools fallback keep the surviving Antigravity pool current after its sibling resets', async () => {
+  const windows = [
+    {id:'gemini',pct:100,resets_at:at(-1),window:'5h'},
+    {id:'other',pct:20,resets_at:at(3600000),window:'7d'},
+  ];
+  const antigravity = {...reading,pct:100,resets_at:at(-1),window:'5h',windows};
+  const value = envelope({antigravity},now);
+  const decoded = await readVendorSnapshot(load(value),now);
+  expect(decoded).toMatchObject({vendors:{antigravity:{pct:20,stale:false,resets_at:at(3600000),windows}}});
+  const rows = toolRows({m4:{state:'fresh',fetched_at:now,usage:{generated_at:at(),vendors:{antigravity}}},
+    claude:[],claudeUse:null,now});
+  expect(rows.find(r => r.tool === 'antigravity')).toMatchObject({pct:20,mark:'OK',resets_at:at(3600000),windows});
+});
+
+test('current unused Antigravity pool survives an expired sibling and retains a null reset through the tools fallback', async () => {
+  const windows = [
+    {id:'gemini',pct:0,resets_at:null,window:'5h'},
+    {id:'other',pct:100,resets_at:at(-1),window:'7d'},
+  ];
+  const antigravity = {...reading,pct:100,resets_at:at(-1),window:'7d',windows};
+  const value = envelope({antigravity},now);
+  // Legacy receivers can still read the unchanged top-level fields when the new M4 publishes a binding.
+  const current = envelope({antigravity:{...antigravity,pct:0,resets_at:null,window:'5h'}},now);
+  expect(current.vendors.antigravity).toMatchObject({pct:0,resets_at:null,window:'5h',stale:false});
+  const decoded = await readVendorSnapshot(load(value),now);
+  expect(decoded).toMatchObject({vendors:{antigravity:{pct:0,stale:false,resets_at:null,windows}}});
+  const rows = toolRows({m4:{state:'fresh',fetched_at:now,usage:{generated_at:at(),vendors:{antigravity}}},
+    claude:[],claudeUse:null,now});
+  expect(rows.find(r => r.tool === 'antigravity')).toMatchObject({pct:0,mark:'OK',resets_at:null,windows});
 });

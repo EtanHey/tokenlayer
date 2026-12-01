@@ -1,6 +1,6 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
@@ -146,7 +146,8 @@ test("overview keeps meters and burn current during a prolonged spend failure", 
   }
 });
 
-test("routing writes invalidate every cached overview and retire its in-flight refresh", async () => {
+test("a controller write to the state file invalidates every cached overview and retires its in-flight refresh", async () => {
+  // Routing is automatic (#254): the controller, not the page, writes the state file, so the cache keys off the file.
   const dir = mkdtempSync(join(tmpdir(), "overview-write-"));
   const pending = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
@@ -174,20 +175,13 @@ test("routing writes invalidate every cached overview and retire its in-flight r
     const oldRefresh = overview("owner", "3h", true);
     await started.promise;
     pauseSpend = false;
-    const write = await handle(new Request("https://dash.test/api/switch", {
-      method: "POST",
-      headers: { "Tailscale-User-Login": "owner", Origin: "https://dash.test", "Content-Type": "application/json",
-        "X-CSRF-Token": createHmac("sha256", "fixture").update("owner").digest("hex") },
-      body: JSON.stringify({ on: true, account: "a", mode: "partition", opId: "test-switch" }),
-    }));
-    expect(write.status).toBe(200);
+    // The controller's write: a new file (a different size and mtime), as save() does with a rename.
+    writeFileSync(join(dir, "state.next"), JSON.stringify({ ...state(), mode: "partition", schemaVersion: 2,
+      fableAccount: "a", requested: { mode: "partition" } }));
+    renameSync(join(dir, "state.next"), join(dir, "state"));
     pending.resolve();
     expect((await oldRefresh).routing.mode).toBe("drain");
-    for (const [login, window] of reads) {
-      const body = await overview(login, window);
-      expect(body.routing.mode).toBe("partition");
-      expect(body.accounts.map((account: { role: string }) => account.role)).toEqual(["fable", "other"]);
-    }
+    for (const [login, window] of reads) expect((await overview(login, window)).routing.mode).toBe("partition");
   } finally {
     pending.resolve();
     rmSync(dir, { recursive: true, force: true });
