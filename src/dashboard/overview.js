@@ -473,12 +473,31 @@
         : "no intervals of at most 2 h without a reset") : null;
     return { per: reason ? null : used/(elapsed/H), reason };
   }
+  const ANTIGRAVITY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]];
   function vendorLab(id, name, v, rng, paceHours = 3) {
+    const live = liveVendorLab(id, name, v, rng, paceHours);
+    const reading = v?.hand_reading;
+    if (id !== "antigravity" || live.used !== null || !reading) return live;
+    const read = ms(reading.read_at);
+    const age = rng.now - read;
+    const why = `Read by hand, ${dayDate(read)} ${hm(read)}` + (age >= 7 * D ? ` · ${span(age)} ago` : "");
+    const pools = ANTIGRAVITY_POOLS.map(([poolId, name]) => {
+      const p = reading.pools[poolId];
+      const weekly = ms(p.weekly_resets_at), fiveHour = ms(p.five_hour_resets_at);
+      const expired = weekly <= rng.now || fiveHour <= rng.now;
+      const useWeekly = p.weekly_left <= p.five_hour_left;
+      return { poolId, name, cap: 100, used: expired ? null : 100 - Math.min(p.weekly_left, p.five_hour_left),
+        window: useWeekly ? "7d" : "5h", reset: useWeekly ? weekly : fiveHour,
+        why: expired ? "Reset since the last hand reading" : null };
+    });
+    return { id, name, count: live.count, read, why, hand: true, used: null, pools };
+  }
+  function liveVendorLab(id, name, v, rng, paceHours) {
     const r = v && !v.error ? v.vendors?.[id] : null;
     const refreshFailed = v?.refresh_failed;
     const windows = id === "antigravity" && Array.isArray(r?.windows) ? r.windows : [];
     if (!windows.length) return vendorMeter(id, name, r, rng, paceHours, refreshFailed);
-    const pools = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]].map(([pool, label]) => {
+    const pools = ANTIGRAVITY_POOLS.map(([pool, label]) => {
       const meter = windows.find(w => w.id === pool);
       return { ...vendorMeter(id, label, { ...r, ...meter, pct: meter?.pct ?? null, resets_at: meter?.resets_at ?? null,
         history: r?.pool_history?.[pool] }, rng, paceHours, refreshFailed), poolId:pool };
@@ -688,6 +707,7 @@
   // ---------- render: lab cards ----------
   const stat = (label, value, sub) => `<div><dt>${esc(label)}</dt><dd>${value}</dd>${sub ? `<dd class="sub">${esc(sub)}</dd>` : ""}</div>`;
   function readNote(lab) {
+    if (lab.hand) return `<span class="read">${esc(lab.why)}</span>`;
     if (lab.id === "claude" && lab.freshness && !lab.freshness.fresh)
       return `<span class="read stale">${ICON.clock}oldest read ${Number.isFinite(lab.oldest) ? esc(hm(lab.oldest)) : "time unknown"}</span>`;
     if (lab.id !== "claude" && lab.why) return `<span class="read stale">${ICON.clock}${esc(lab.why)}</span>`;
@@ -695,7 +715,7 @@
   }
   function labCard(lab, rng) {
     const card = document.createElement("article");
-    card.className = "card lab" + (lab.stale && lab.used === null ? " stale" : "") + (lab.compact ? " compact" : "");
+    card.className = "card lab" + (lab.stale && lab.used === null ? " stale" : "") + (lab.compact ? " compact" : "") + (lab.hand ? " hand-reading" : "");
     card.dataset.lab = lab.id;
     card.style.setProperty("--accent", `var(--${lab.id})`);
     card.innerHTML = `<div class="lab-head">${markSvg(lab.id)}<h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
@@ -709,13 +729,26 @@
         const section = document.createElement("section");
         section.className = "vendor-pool" + (pool.compact ? " compact" : "");
         section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3>${pool.stale ? readNote(pool) : ""}</div>`;
-        if (!pool.stale) appendLabMeter(section, pool, rng);
+        if (lab.hand) appendHandMeter(section, pool);
+        else if (!pool.stale) appendLabMeter(section, pool, rng);
         card.appendChild(section);
       }
     } else {
       appendLabMeter(card, lab, rng);
     }
     return card;
+  }
+  function appendHandMeter(section, pool) {
+    if (pool.why) {
+      section.insertAdjacentHTML("beforeend", `<p class="lab-note">${esc(pool.why)}</p>`);
+      return;
+    }
+    const reset = Number.isFinite(pool.reset) ? fullDay(pool.reset) : "Time unknown";
+    section.insertAdjacentHTML("beforeend", `
+      <div class="lab-top">
+        <div class="figure"><span class="big">${r0(pool.cap - pool.used)}%</span><span class="of">left</span></div>
+        <dl class="stats">${stat(pool.window === "7d" ? "Weekly reset" : "5-hour reset", esc(reset))}</dl>
+      </div>`);
   }
   function appendLabMeter(container, lab, rng) {
     const left = lab.used === null ? null : lab.cap - lab.used;
@@ -776,6 +809,10 @@
             `<div class="cell runway"><b>${esc(rw.value)}</b><div class="cell-sub">${esc(rw.sub)}</div></div>` };
       });
     }
+    if (lab.hand) return [{ name: lab.name, left: Infinity, reset: NaN, runway: Infinity,
+      html: `<div class="cred"><b>${esc(lab.name)}</b><span>${esc(lab.why)}</span></div>` +
+        notReported("In the card above") + notReported("In the card above") + notReported("Claude only") +
+        notReported("Pace unknown") }];
     const r = v?.vendors?.[lab.id];
     const read = lab.read;
     const resetAt = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
@@ -805,7 +842,7 @@
       const nr = lab.st && lab.st.nextReset;
       const collapsed = !!ui.collapsed[lab.id];
       g.innerHTML = `<div class="group-head">${markSvg(lab.id)}<h3>${esc(lab.name)}</h3><span class="count">${lab.count}</span>
-        <span class="pool-line">${left === null ? "No reading" : `<b>${r0(left)}%</b> of ${lab.cap}% pool`}</span>
+        <span class="pool-line">${lab.hand ? "Hand reading" : left === null ? "No reading" : `<b>${r0(left)}%</b> of ${lab.cap}% pool`}</span>
         ${nr && nr.gain ? `<span class="pool-line">Next reset <b>${esc(nr.gain)}</b> · ${esc(nr.value)}</span>` : ""}
         <button class="collapse" type="button" aria-expanded="${!collapsed}">${collapsed ? "Expand" : "Collapse"}${ICON.up}</button></div>
         <div class="table"${collapsed ? " hidden" : ""}><div class="thead"><span>Account</span><span>7-day limit</span><span>5-hour limit</span><span>7-day Fable</span><span>Runway</span></div>
@@ -995,13 +1032,15 @@
   async function loadVendors(refresh) {
     try {
       const v = await getJSON("/api/vendors", refresh);
-      if (v.ok && !(v.body && v.body.error)) return v;
+      if (v.ok && !v.body?.error) return { ...v, body: { hand_reading: null, ...v.body } };
       if (!v.ok && v.status !== 404) return null;
-      // /api/vendors is not deployed yet (404), or has no snapshot from the M4 yet ({error}): the same numbers from /api/tools.
-      const t = await getJSON("/api/tools", refresh);
-      if (!t.ok) return null;
+      // A missing transfer can still have a local hand reading. Try the legacy live source first.
+      const hand_reading = v.body?.hand_reading ?? null;
+      const t = await getJSON("/api/tools", refresh).catch(() => null);
+      if (!t?.ok) return v.ok ? { ...v, body: { ...v.body, hand_reading } } : null;
       const failed = ["asleep", "error", "missing"].includes(t.body?.m4?.state);
-      return { ...t, stale: failed ? "refresh-failed" : t.stale, body: vendorsFromTools(t.body, Date.now()) };
+      return { ...t, stale: failed ? "refresh-failed" : t.stale,
+        body: { ...vendorsFromTools(t.body, Date.now()), hand_reading } };
     } catch { return null; }
   }
   function labsFor(rng) {
@@ -1012,7 +1051,7 @@
     const rng = range(now);
     const labs = labsFor(rng);
     const loaded = (data && Array.isArray(data.accounts) ? data.accounts.filter((a) => a.weekly.pct !== null).length : 0) +
-      labs.slice(1).filter(lab => lab.used !== null).length;
+      labs.slice(1).filter(lab => lab.used !== null || lab.hand && lab.pools.some(p => p.used !== null)).length;
     $("top-meta").textContent = `${plural(labs.reduce((n, l) => n + l.count, 0), "account")} · ${loaded} loaded`;
     $("range").textContent = `${dayDate(rng.T0).slice(4)} to ${dayDate(rng.T1 - H).slice(4)}`;
     renderTabs(labs);
@@ -1054,7 +1093,8 @@
         const usable = v?.body?.vendors && !v.body.error;
         const refresh_failed = !usable || v.stale === "refresh-failed";
         const snapshot = usable && (!refresh_failed || !ui.vendors?.vendors) ? v.body : ui.vendors;
-        ui.vendors = { ...snapshot, refresh_failed };
+        const hand = v?.body ?? {};
+        ui.vendors = { ...snapshot, ...("hand_reading" in hand ? { hand_reading: hand.hand_reading } : {}), refresh_failed };
         if (refresh_failed) what.push("Codex, Cursor, Antigravity and Kiro");
       }
       failedNow = what.length > 0;

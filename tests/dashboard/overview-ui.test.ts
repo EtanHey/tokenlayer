@@ -250,3 +250,25 @@ test("vendor cards retain the last reading on failed refresh until its stale lim
     expect(model().used).toBeNull();
   }
 });
+
+test("Antigravity hand quotas expire per pool and yield to live data", () => {
+  const read = now - 2 * H + 27 * 60_000;
+  const reset = read + 3 * D + 13 * H;
+  const hand_reading = { read_at: iso(read), pools: {
+    gemini: { weekly_left: 100, five_hour_left: 80 },
+    other: { weekly_left: 50, five_hour_left: 100, weekly_resets_at: iso(reset) },
+  } };
+  const lab = (now: number, live?: object) => TL.vendorLab("antigravity", "Antigravity",
+    { hand_reading, vendors: { antigravity: live } }, { now, T0: now - D, T1: now + D });
+
+  const hand = lab(read);
+  expect(hand.why).toBe(`Read by hand, ${TL.dayDate(read)} ${TL.hm(read)}`);
+  expect(hand.pools.map((p: any) => [p.poolId, p.cap - p.used])).toEqual([["gemini", 80], ["other", 50]]);
+  expect(hand.pools[0].window).toBe("5h");
+  expect(lab(reset).pools[1]).toMatchObject({ used: null, why: "Reset since the last hand reading" });
+  expect(lab(read + 8 * D).why).toContain("8 d ago");
+
+  const live = { pct: 25, observed_at: iso(read), resets_at: iso(read + D), stale: false, window: "7d" };
+  expect(lab(read, live)).toMatchObject({ used: 25, why: null });
+  expect(lab(read, { ...live, stale: true }).hand).toBe(true);
+});

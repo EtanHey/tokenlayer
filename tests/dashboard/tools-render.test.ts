@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fakeHub, state } from "../fable/fixtures";
 import { createHandler } from "../../src/dashboard/server";
 import { page } from "../../src/dashboard/page";
+import { readHandReading } from "../../src/dashboard/hand-reading";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
 
@@ -823,7 +824,8 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
-function serveOverview(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null) {
+function serveOverview(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
+  handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -850,7 +852,10 @@ function serveOverview(withVendorHistory = false, antigravity?: object, vendorFa
     }) : []
   }]))};
   if (antigravity) Object.assign(vendorFixture.vendors.antigravity!, antigravity);
+  const file = join(dir, "hand-readings.json");
+  if (handReading) writeFileSync(file, JSON.stringify({ antigravity: handReading }), { mode: 0o600 });
   const handler = createHandler({
+    handReading: () => readHandReading(file),
     vendors: async () => {
       const failure = vendorFailure();
       if (failure === "throw") throw Error("fixture vendor refresh failure");
@@ -1319,7 +1324,7 @@ test.skipIf(!chrome)("backfilled vendor cards render recorded and projected hist
   } finally {await b.send("Page.navigate",{url:"about:blank"});server.stop(true);}
 },30000);
 
-for (const variant of ["fresh", "stale", "partial", "legacy"] as const) {
+for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged"] as const) {
   test.skipIf(!chrome)(`Antigravity ${variant} quota at desktop and phone widths`, async () => {
     const iso = (hours: number) => new Date(now + hours * HOUR_MS).toISOString();
     const windows = [{id:"gemini",pct:0,window:"5h",resets_at:null},
@@ -1329,8 +1334,14 @@ for (const variant of ["fresh", "stale", "partial", "legacy"] as const) {
       stale:true, stale_reason:"Source marked this reading stale"};
     const partial = {...fresh, windows:[windows[0],{...windows[1],resets_at:iso(-1)}]};
     const legacy = {...fresh, windows:[]};
-    let failure: "throw" | "snapshot" | null = null;
-    const server = serveOverview(true, {fresh,stale,partial,legacy}[variant], () => failure), b = shared;
+    const handReading = { read_at: iso(variant === "hand-aged" ? -8 * 24 : -2), pools: {
+      gemini: { weekly_left: 100, five_hour_left: 100 },
+      other: { weekly_left: 50, five_hour_left: 100, weekly_resets_at: iso(variant === "hand-aged" ? -1 : 85) },
+    } };
+    let failure: "throw" | "snapshot" | null = variant === "hand" ? "snapshot" : null;
+    const snapshot = {fresh,stale,partial,legacy,hand:stale,"hand-aged":stale}[variant];
+    const manual = variant === "hand" || variant === "hand-aged";
+    const server = serveOverview(true, snapshot, () => failure, manual || variant === "fresh" ? handReading : undefined), b = shared;
     const results = [];
     try {
       for (const width of [1440,390]) {
@@ -1338,12 +1349,14 @@ for (const variant of ["fresh", "stale", "partial", "legacy"] as const) {
         await b.goto(`http://127.0.0.1:${server.port}/`);
         const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
         for (let i=0;i<50;i++) {
-          const word = {fresh:"62%",stale:"his reading stale",partial:"100%",legacy:"62%"}[variant];
+          const word = {fresh:"62%",stale:"his reading stale",partial:"100%",legacy:"62%",
+            hand:"Read by hand","hand-aged":"Reset since the last hand reading"}[variant];
           if (await b.evaluate(`${card}?.innerText.includes('${word}')`)) break;
           await Bun.sleep(50);
         }
         await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
         const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
+          hand:${card}.classList.contains('hand-reading'),
           group:document.querySelector('#acct-groups .group[data-lab=antigravity]').innerText,
           left:[...${card}.querySelectorAll('.vendor-pool .big')].map(x=>x.innerText),
           resets:[...${card}.querySelectorAll('.vendor-pool .stats dt')].filter(x=>x.innerText==='Resets').map(x=>x.nextElementSibling.innerText),
@@ -1368,7 +1381,18 @@ for (const variant of ["fresh", "stale", "partial", "legacy"] as const) {
       }
       for (const view of results) {
         expect(view.scroll).toBeLessThanOrEqual(view.width);
-        if (variant === "fresh") {
+        if (manual) {
+          expect(view.hand).toBe(true);
+          expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d/);
+          expect(view.text).toContain("Gemini models");
+          expect(view.text).toContain("Claude and GPT models");
+          expect(view.left).toEqual(variant === "hand" ? ["100%","50%"] : ["100%"]);
+          if (variant === "hand-aged") {
+            expect(view.text).toContain("8 d ago");
+            expect(view.text).toContain("Reset since the last hand reading");
+          }
+        } else if (variant === "fresh") {
+          expect(view.text).not.toContain("Read by hand");
           expect(view.text).toContain("Gemini models");
           expect(view.text).toContain("Claude and GPT models");
           expect(view.text).toMatch(/100%\s+left/);
