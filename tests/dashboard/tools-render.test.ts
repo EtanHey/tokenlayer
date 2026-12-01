@@ -626,12 +626,12 @@ for (const [scene, variant, width] of [["normal", null, 1440], ["normal", null, 
       for (const [key, , colour] of flat) expect([key, colour]).toEqual([key, c.legend[key]]);
       const keys = (l: any[]) => l.map((g) => g.fams.map((f: string[]) => f[0] + ":" + f[1]));
       if (variant === "lookalike") {
-        // The hub routes "vendor-fable-preview" with Fable (so it spills from a, as only b serves it); the lane names it as
-        // written, grey, under a grey dashed arrow. "vendor-opus-preview" is grey and named as written beside Opus.
+        // R-258b: like the controller (only `claude-fable-…` is Fable), "vendor-fable-preview" is a non-Fable model, so b
+        // serving it is its normal place: no "spilled from", no dashed arrow. Both lookalikes are grey and named as written.
         expect(c.lanes.map(keys)).toEqual([[["fable:Fable"]],
-          [["other:vendor-fable-preview"], ["opus:Opus", "sonnet:Sonnet", "other:vendor-opus-preview"]]]);
-        expect(c.lanes[1][0].small).toBe("spilled from a");
-        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["other moved", c.legend.other], ["mixed", c.rgb]]);
+          [["opus:Opus", "sonnet:Sonnet", "other:vendor-opus-preview", "other:vendor-fable-preview"]]]);
+        expect(c.lanes.flat().map((g: any) => g.small).filter(Boolean)).toEqual([]);
+        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed", c.rgb]]);
       } else if (scene === "normal") {
         expect(c.lanes.map(keys)).toEqual([[["fable:Fable"]], [["opus:Opus", "sonnet:Sonnet", ...(unknown ? ["other:" + unknown.ids[0]] : [])]]]);
         expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed", c.rgb]]);

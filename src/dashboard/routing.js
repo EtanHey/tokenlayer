@@ -60,7 +60,8 @@ function tokens(n) {
   if (n >= 1e3) return Math.round(n / 1e3) + " k";
   return String(Math.round(n));
 }
-const isFable = (model) => /fable/i.test(String(model ?? ""));
+// Exactly the controller's rule (src/fable/core.ts isFable): only `claude-fable-…` ids are Fable (R-258b).
+const isFable = (model) => String(model ?? "").startsWith("claude-fable-");
 /** "claude-opus-4-8" → "Opus"; unknown names stay as written. */
 function family(model) {
   const m = /(fable|opus|sonnet|haiku)/i.exec(String(model ?? ""));

@@ -168,14 +168,13 @@ test("V13: lane groups carry the chart's family keys; grey only for an unknown m
   // A group of only unknown models is the one grey arrow.
   expect(fams(RT.lanesNow([acct(HEY, 100, [FABLE]), acct(FACE, 50, [FABLE, ODD])], HEY, labelOf))[1]).toEqual([["mystery-model-1", "other", ["other:mystery-model-1"]]]);
   // R-258 #2: the lanes classify like the chart, by id prefix. A lookalike id is an unknown model: grey, its literal id as
-  // its name, never "Opus" or "Fable" and never a purple arrow. Routing and spill ownership stay the hub's own Fable test:
-  // "vendor-fable-preview" still rides the Fable group (spilled from heyman, as only face serves it) and face still shows
-  // its Fable meter (kind "fable").
+  // its name, never "Opus" or "Fable" and never a purple arrow. R-258b: Fable is exactly the controller's `claude-fable-…`
+  // prefix, so "vendor-fable-preview" is a non-Fable model and sits in face's ordinary group: no spill.
   const VOPUS = "vendor-opus-preview", VFABLE = "vendor-fable-preview";
   const look = RT.lanesNow([acct(HEY, 100, [FABLE]), acct(FACE, 50, [FABLE, OPUS, VOPUS, VFABLE])], HEY, labelOf);
   expect(look.map((l: any) => l.groups.map((g: any) => [g.kind, g.name, g.color, g.from, g.fams.map((f: any) => f.key + ":" + f.name)]))).toEqual([
     [["fable", "Fable", "fable", null, ["fable:Fable"]]],
-    [["fable", VFABLE, "other", "heyman", ["other:" + VFABLE]], ["other", "Opus, " + VOPUS, "mixed", null, ["opus:Opus", "other:" + VOPUS]]],
+    [["other", "Opus, " + VOPUS + ", " + VFABLE, "mixed", null, ["opus:Opus", "other:" + VOPUS, "other:" + VFABLE]]],
   ]);
   expect(RT.routesNow([acct(HEY, 100, [FABLE]), acct(FACE, 50, [FABLE, OPUS, VOPUS, VFABLE])], HEY).to).toEqual({ [FABLE]: HEY, [OPUS]: FACE, [VOPUS]: FACE, [VFABLE]: FACE });
   expect(RT.laneFamilies([VOPUS])).toEqual([{ key: "other", name: VOPUS }]);
@@ -488,4 +487,13 @@ test("a model seen with no tokens still counts: Other shows in the legend and to
   expect(RT.tipLines(a.hours[40], false).map((l: any) => [l.key, l.tokens, l.req, l.zero])).toEqual([
     ["fable", 0, 0, true], ["haiku", 0, 0, true], ["sonnet", 0, 0, true], ["opus", 5e6, 9, false]]);
   expect([b.hours[43].req, b.hours[43].e429, b.total]).toEqual([1, 1, 0]);
+});
+
+test("R-258b: a lookalike id outside the controller's Fable prefix is not Fable, so serving it on the other account is no spill", () => {
+  // The controller's planner (src/fable/core.ts isFable) treats only `claude-fable-…` as Fable; the page must agree.
+  const LOOK = "vendor-fable-preview";
+  const accts = [acct(HEY, 100, [FABLE]), acct(FACE, 50, [...ALL.filter((m) => m !== FABLE), LOOK])];
+  const lanes = RT.lanesNow(accts, HEY, labelOf).map((l: any) => [l.email, l.groups.map((g: any) => g.from)]);
+  expect(lanes.flatMap(([, froms]: any) => froms).filter(Boolean)).toEqual([]);
+  expect(RT.routesNow(accts, HEY).to[LOOK]).toBe(FACE);
 });
