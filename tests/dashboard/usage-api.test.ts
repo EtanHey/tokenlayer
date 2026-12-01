@@ -8,18 +8,19 @@ import { usageSummary, type UsageInput } from "../../src/dashboard/usage-api";
 const now = Date.now();
 const H = 3_600_000;
 const at = (ms: number) => new Date(ms).toISOString();
-const base = (over: Partial<UsageInput> = {}): UsageInput => ({ now, accounts: null, burn: null, resets: new Map(),
+const base = (over: Partial<UsageInput> = {}): UsageInput => ({ now, accounts: null, burn: null, resets: () => undefined,
   routing: null, vendors: null, hand: null, ...over });
 
 test("claude rows: used percentages, roles, run-out and only current meters", () => {
   const u = usageSummary(base({
     accounts: [
-      { label: "alpha.test", role: "fable", weekly: { pct: 90, reset_at: at(now + 80 * H), observed_at: at(now - 60_000), state: "fresh" },
+      { label: "alpha.test", key: "x@alpha.test", credential: "c1", role: "fable", weekly: { pct: 90, reset_at: at(now + 80 * H), observed_at: at(now - 60_000), state: "fresh" },
         fable: { pct: 77, reset_at: at(now + 80 * H), observed_at: at(now - 60_000), state: "held" } },
-      { label: "beta.test", role: "other", weekly: { pct: 65, reset_at: at(now + 100 * H), observed_at: at(now - 9 * H), state: "stale" },
+      { label: "beta.test", key: "y@beta.test", credential: "c2", role: "other", weekly: { pct: 65, reset_at: at(now + 100 * H), observed_at: at(now - 9 * H), state: "stale" },
         fable: undefined },
     ],
-    burn: [{ label: "alpha.test", weekly: { pace_24h: { empty_at: at(now + 26 * H) } } }],
+    burn: [{ credential: "c1", weekly: { pace_24h: { run_out: at(now + 26 * H) } } },
+      { credential: "c2", weekly: { pace_24h: { run_out: "not before reset" } } }],
     routing: { mode: "partition", applied: "ON" },
   }));
   expect(u.schema).toBe(1);
@@ -39,15 +40,15 @@ test("claude rows: used percentages, roles, run-out and only current meters", ()
 });
 
 test("resets: a confirmed count is a fact; unconfirmed is null, never a guess; expired is 0", () => {
-  const acc = (label: string) => ({ label, role: "fable", weekly: undefined, fable: undefined });
+  const acc = (key: string) => ({ label: "same.test", key, role: "fable", weekly: undefined, fable: undefined });
   const u = usageSummary(base({
     accounts: [acc("a"), acc("b"), acc("c"), acc("d")],
-    resets: new Map([
-      ["a", { left: 1, kind: "fable", expiresAt: at(now + 90 * 24 * H), confirmedByEtan: true, checkedAt: at(now - 120_000) }],
-      ["b", { left: 2, confirmedByEtan: false }],
-      ["c", { left: 1, kind: "weekly", expiresAt: at(now - H), confirmedByEtan: true }],
-      ["d", { left: null, confirmedByEtan: false, confirmedZero: true, kind: "fable" }],
-    ] as any),
+    resets: (key: string) => (({
+      a: { left: 1, kind: "fable", expiresAt: at(now + 90 * 24 * H), confirmedByEtan: true, checkedAt: at(now - 120_000) },
+      b: { left: 2, confirmedByEtan: false },
+      c: { left: 1, kind: "weekly", expiresAt: at(now - H), confirmedByEtan: true },
+      d: { left: null, confirmedByEtan: false, confirmedZero: true, kind: "fable" },
+    }) as any)[key],
   }));
   expect(u.claude!.map(c => c.resets)).toEqual([
     { left: 1, kind: "fable", expires_at: at(now + 90 * 24 * H), checked_at: at(now - 120_000) },
@@ -92,6 +93,43 @@ test("antigravity from the hand reading: used = 100 − left, each window lastin
     .toMatchObject({ used_pct: 10, source: "live" });
 });
 
+// R-261 #1: two accounts on one domain share a display label; rows join by identity, never by label.
+test("accounts with the same label keep their own resets and run-out", () => {
+  const u = usageSummary(base({
+    accounts: [{ label: "example.test", key: "bob@example.test", credential: "cb" },
+      { label: "example.test", key: "alice@example.test", credential: "ca" }],
+    burn: [{ credential: "ca", weekly: { pace_24h: { run_out: at(now + 5 * H) } } },
+      { credential: "cb", weekly: { pace_24h: { run_out: at(now + 9 * H) } } }],
+    resets: (key: string) => (({ "alice@example.test": { left: 1, kind: "fable", confirmedByEtan: true },
+      "bob@example.test": { left: 2, kind: "fable", confirmedByEtan: true } }) as any)[key],
+  }));
+  expect(u.claude!.map(c => [c.resets?.left, c.run_out_at])).toEqual([[2, at(now + 9 * H)], [1, at(now + 5 * H)]]);
+  // An account with no identity gets no reset count rather than a neighbour's.
+  expect(usageSummary(base({ accounts: [{ label: "x" }], resets: () => ({ left: 1, confirmedByEtan: true }) as any })).claude![0].resets).toBeNull();
+});
+
+// R-261 #2: a live pool past its own reset has not been read since.
+test("a live pool past its reset reports no percentage", () => {
+  const u = usageSummary(base({ vendors: { antigravity: { pct: 37, resets_at: at(now + 20 * H), observed_at: at(now - 120_000), stale: false,
+    windows: [{ id: "gemini", pct: 91, resets_at: at(now - 60_000) }, { id: "other", pct: 37, resets_at: at(now + 20 * H) }] } } }));
+  expect(u.labs[2].pools).toEqual([{ id: "gemini", used_pct: null, resets_at: at(now - 60_000) },
+    { id: "other", used_pct: 37, resets_at: at(now + 20 * H) }]);
+});
+
+// R-261 #3: an expired hand reading is unknown, never a current 0%.
+test("a hand reading whose windows have all run out is null and stale", () => {
+  const read = now - H;
+  const pool = { weekly_left: 40, five_hour_left: 90, weekly_resets_at: at(now - 60_000), five_hour_resets_at: at(now - 60_000) };
+  const gone = usageSummary(base({ hand: { read_at: at(read), pools: { gemini: pool, other: pool } } })).labs[2];
+  expect(gone).toMatchObject({ used_pct: null, resets_at: null, stale: true, source: "hand",
+    pools: [{ id: "gemini", used_pct: null, resets_at: null }, { id: "other", used_pct: null, resets_at: null }] });
+  // One pool still current: the aggregate is that pool, not a synthetic zero.
+  const half = usageSummary(base({ hand: { read_at: at(read), pools: { gemini: pool,
+    other: { weekly_left: 70, five_hour_left: 100, weekly_resets_at: at(now + 50 * H) } } } })).labs[2];
+  expect(half).toMatchObject({ used_pct: 30, resets_at: at(now + 50 * H), stale: false });
+  expect(half.pools[0].used_pct).toBeNull();
+});
+
 const dir = mkdtempSync(tmpdir() + "/dash-usage-api-");
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -99,11 +137,16 @@ test("GET /api/usage: behind the login, read-only, no-store, the documented keys
   const live = Date.now();
   const saved = { ...state(), mode: "partition", resets: { a: { left: 1, kind: "fable", expiresAt: at(live + 90 * 24 * H), confirmedByEtan: true } } };
   writeFileSync(dir + "/state.json", JSON.stringify(saved));
-  const h = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: fakeHub() as any,
+  const hub = fakeHub() as any;
+  let catalogs = 0, failVendors = false;
+  const catalog = hub.catalog;
+  hub.catalog = async (id: string) => { catalogs++; return catalog(id); };
+  const queries: string[] = [];
+  const h = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub,
     path: dir + "/state.json", events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
-    ch: { queryJSON: async (sql: string) => sql.includes("AS now") ? [{ now: live }] as any : [] },
-    vendors: async () => ({ observed_at: at(live), file_age_s: 1, limits: {} as any,
-      vendors: { codex: { pct: 25, window: "7d", resets_at: at(live + 9 * H), observed_at: at(live - 60_000), stale: false } } } as any),
+    ch: { queryJSON: async (sql: string) => { queries.push(sql); return sql.includes("AS now") ? [{ now: live }] as any : []; } },
+    vendors: async () => { if (failVendors) throw Error("private dependency detail"); return ({ observed_at: at(live), file_age_s: 1, limits: {} as any,
+      vendors: { codex: { pct: 25, window: "7d", resets_at: at(live + 9 * H), observed_at: at(live - 60_000), stale: false } } } as any); },
     handReading: async () => null });
   const get = (login: string, method = "GET") => h(new Request("https://dash.test/api/usage",
     { method, headers: login ? { "Tailscale-User-Login": login } : {} }));
@@ -119,4 +162,13 @@ test("GET /api/usage: behind the login, read-only, no-store, the documented keys
   expect(body.claude.find((c: any) => c.account === "a").resets).toMatchObject({ left: 1, kind: "fable" });
   expect(body.routing.mode).toBe("partition");
   expect(body.labs[0]).toMatchObject({ id: "codex", used_pct: 25, source: "live" });
+  // R-261 nit: a poll reads only the meters, the 24 h pace and the clock: no catalogs, history, agents or spend.
+  expect(catalogs).toBe(0);
+  expect(queries.length).toBeLessThanOrEqual(3);
+  expect(queries.filter(q => /AS hour|spend|session_events/i.test(q))).toEqual([]);
+  // R-261 #4: a failed read is a 503 with no dependency text, never the last body replayed as current.
+  failVendors = true;
+  const failed = await h(new Request("https://dash.test/api/usage", { headers: { "Tailscale-User-Login": "owner", "X-Tokenlayer-Refresh": "1" } }));
+  expect(failed.status).toBe(503);
+  expect(await failed.text()).toBe(JSON.stringify({ error: "Usage source unavailable" }));
 });

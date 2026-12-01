@@ -100,6 +100,8 @@ export function createHandler(o: {
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
+  let usageLast: { at: number; body: string } | null = null;
+  let usageRead: Promise<{ at: number; body: string }> | null = null;
   let overviewState = "";
   /** The state file's identity: a rename-on-save changes the inode and mtime; a missing file reads as "none". */
   const stateSignature = () => { try { const st = statSync(path); return `${st.ino}:${st.mtimeMs}:${st.size}`; } catch { return "none"; } };
@@ -246,19 +248,23 @@ export function createHandler(o: {
             running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
         }
         if (u.pathname === "/api/usage") {
-          // BrainBar's read: the same readings as the pages, summarised (src/dashboard/usage-api.ts, docs/dashboard-data.md).
-          return await cached("", 20_000, async () => {
-            const saved = load();
-            const [ov, snap, hand, obs] = await Promise.all([overview(3),
-              (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)(),
-              o.hub.observations().catch(() => null)]);
-            const label = labeller((obs ?? []).map(c => c.email));
-            const ledger = readResets(saved.resets);
-            return usageSummary({ now: Date.parse(ov.as_of),
-              accounts: Array.isArray(ov.accounts) ? ov.accounts : null, burn: Array.isArray(ov.burn) ? ov.burn : null,
-              resets: new Map((obs ?? []).map(c => [label(c.email), ledger?.[c.email ?? c.id]])),
-              routing: ov.routing, vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand });
-          });
+          // BrainBar's read (src/dashboard/usage-api.ts, docs/dashboard-data.md). Its own short cache never replays an
+          // old body after a failed read: a failure is a 503, so no consumer is handed yesterday's numbers as current.
+          const force = r.headers.get("X-Tokenlayer-Refresh") === "1";
+          if (!usageLast || force || Date.now() - usageLast.at >= 20_000) {
+            usageRead ??= (async () => {
+              const [ov, snap, hand] = await Promise.all([overview(24, true),
+                (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)()]);
+              const ledger = readResets(load().resets, Date.parse(ov.as_of));
+              return { at: Date.now(), body: JSON.stringify(usageSummary({ now: Date.parse(ov.as_of),
+                accounts: Array.isArray(ov.accounts) ? ov.accounts : null, burn: Array.isArray(ov.burn) ? ov.burn : null,
+                resets: (key: string) => ledger?.[key], routing: ov.routing,
+                vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand })) };
+            })().finally(() => { usageRead = null; });
+            try { usageLast = await usageRead; }
+            catch { return json({ error: "Usage source unavailable" }, 503); }
+          }
+          return textBody(usageLast.body)(r, jsonHeaders());
         }
         if (u.pathname === "/api/vendors") {
           return await cached("", 25_000, async () => {
@@ -405,7 +411,9 @@ export function createHandler(o: {
     return { as_of: new Date(now).toISOString(), limits: LIMITS,
       macs: agents({ now, current, beats, hourly }) };
   }
-  async function overview(windowHours: number) {
+  /** `lean` (GET /api/usage): only the meters and the 24 h pace; no catalogs, history, agents or spend, and each
+   * account carries its ledger key so callers join by identity, never by display label. */
+  async function overview(windowHours: number, lean = false) {
     // Unlike the legacy /api/accounts path, this read never persists outside-use samples.
     // A source failure is explicit in its section, never a fabricated successful empty aggregate.
     // Do not return dependency exception text: it can contain private paths, addresses or query details.
@@ -413,15 +421,18 @@ export function createHandler(o: {
     const accountData = async () => {
       const obs = await o.hub.observations();
       const label = labeller(obs.map(c => c.email));
-      return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: await o.hub.catalog(c.id) })));
+      return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: lean ? [] : await o.hub.catalog(c.id) })));
     };
-    const [accountReads, rows, rows24, recorded, agentData, spent] = await Promise.all([
-      accountData().catch(() => null), o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null),
-      o.ch.queryJSON<any>(paceSQL(24)).catch(() => null),
-      o.ch.queryJSON<any>(historySQL).catch(() => null), macs(true).catch(() => null),
-      o.ch.queryJSON<any>(spendSQL).catch(() => null),
+    const pace24 = o.ch.queryJSON<any>(paceSQL(24)).catch(() => null);
+    const [accountReads, rows, rows24, recorded, agentData, spent, clock] = await Promise.all([
+      accountData().catch(() => null),
+      windowHours === 24 ? pace24 : o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null), pace24,
+      lean ? null : o.ch.queryJSON<any>(historySQL).catch(() => null), lean ? null : macs(true).catch(() => null),
+      lean ? null : o.ch.queryJSON<any>(spendSQL).catch(() => null),
+      lean ? o.ch.queryJSON<any>(clockSQL).catch(() => null) : null,
     ]);
-    const now = agentData ? Date.parse(agentData.as_of) : Date.now();
+    const clockNow = Number(clock?.[0]?.now);
+    const now = agentData ? Date.parse(agentData.as_of) : Number.isFinite(clockNow) ? clockNow : Date.now();
     // Freeze the observation/clock cutoffs before the aggregate so requests after each reading are counted.
     const cutoffs = accountReads?.map(({c}) => ({ credential: labelHash(c.auth_index),
       weekly: toMs(c.quota?.observed_at), fable: toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at) })) ?? [];
@@ -443,7 +454,8 @@ export function createHandler(o: {
         role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
           : "all models (by priority)",
         models, priority: c.priority ?? null, weekly, fable,
-        read_at: weekly.observed_at, stale: weekly.state !== "fresh" && weekly.state !== "held" };
+        read_at: weekly.observed_at, stale: weekly.state !== "fresh" && weekly.state !== "held",
+        ...(lean ? { key: c.email ?? c.id } : {}) };
     }) ?? null;
     const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
     return { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW

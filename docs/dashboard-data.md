@@ -65,8 +65,10 @@ and m4. Missing heartbeats have null age. This poll omits the seven-day hourly q
 
 One small read for BrainBar (and anything else on the tailnet), behind the same login as every route; read-only,
 `Cache-Control: no-store`, cached about 20 s on the server (`X-Tokenlayer-Refresh: 1` forces a read). It summarises the
-readings the pages already use (the 3 h overview, the M4 vendor snapshot, the reset ledger, the hand reading); it adds
-no query of its own.
+readings the pages already use (the account meters with the 24 h pace, the M4 vendor snapshot, the reset ledger, the
+hand reading): one hub credential read and at most three ClickHouse queries (24 h pace, clock, the held-meter proof); no
+catalogs, history, agents or spend. A failed read is a 503 `{"error":"Usage source unavailable"}`: an old body is never
+replayed as current.
 
 ```
 { schema: 1, as_of,
@@ -82,8 +84,12 @@ no query of its own.
 - Percentages are USED, 0–100, as in the M4's `usage.json`. A value never read is null, never 0.
 - A stale meter keeps its `read_at` but its `used_pct` is null: an old percentage is never offered as current.
 - `resets.left` is a fact only when confirmed (the Routing page's rule); otherwise null. After `expires_at` it is 0.
+  Resets and run-out join each account by its identity from the same hub read, never by display label.
+- A live pool past its own `resets_at` has not been read since: its `used_pct` is null.
 - Antigravity falls back to the hand reading (`source: "hand"`): used = 100 − left; each window counts for its own
-  length (5 h, 7 d) or until its entered reset; a pool whose windows have all run out reads 0. A live reading wins.
+  length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
+  since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live
+  reading wins.
 - `claude` is null when the hub can't be read; the labs list always has its four fixed ids.
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)

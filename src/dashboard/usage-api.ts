@@ -8,8 +8,10 @@ const POOLS = ["gemini", "other"] as const;
 const FIVE_HOURS = 5 * 3_600_000, WEEK = 7 * 86_400_000;
 
 type Meter = { pct?: number | null; reset_at?: string | null; observed_at?: string | null; state?: string } | undefined;
-type Account = { label: string; role?: string; weekly?: Meter; fable?: Meter };
-type Burn = { label: string; weekly?: { pace_24h?: { empty_at?: string | null } | null } };
+/** `key` is the reset ledger's key (email or credential id) and `credential` the hashed id, both from ONE hub read:
+ * rows are joined by identity, never by display label (two accounts on one domain share a label). */
+type Account = { label: string; key?: string; credential?: string; role?: string; weekly?: Meter; fable?: Meter };
+type Burn = { credential?: string; weekly?: { pace_24h?: { run_out?: string | null } | null } };
 type Vendor = { pct?: number | null; resets_at?: string | null; observed_at?: string | null; stale?: boolean;
   windows?: { id: string; pct: number; resets_at: string | null }[] | null };
 type HandPool = { weekly_left: number; five_hour_left: number; weekly_resets_at?: string; five_hour_resets_at?: string };
@@ -17,8 +19,8 @@ export type UsageInput = {
   now: number;
   accounts: Account[] | null;
   burn: Burn[] | null;
-  /** Label → the account's reset ledger entry (already read through readResets). */
-  resets: Map<string, ResetEntry | undefined>;
+  /** Ledger key → the account's reset entry (already read through readResets). */
+  resets: (key: string) => ResetEntry | undefined;
   routing: { mode?: string; applied?: string } | null;
   vendors: Record<string, Vendor> | null;
   hand: { read_at: string; pools: Record<typeof POOLS[number], HandPool> } | null;
@@ -52,23 +54,33 @@ function handPool(id: typeof POOLS[number], p: HandPool, readAt: number, now: nu
   };
   const live = [window(p.five_hour_left, FIVE_HOURS, p.five_hour_resets_at), window(p.weekly_left, WEEK, p.weekly_resets_at)]
     .filter(w => w.ends > now);
-  if (!live.length) return { id, used_pct: 0, resets_at: null };
+  // Every window has run out: it has reset since, but nobody has read it since, so the value is unknown.
+  if (!live.length) return { id, used_pct: null, resets_at: null };
   const tight = live.reduce((a, b) => b.left < a.left ? b : a);
   return { id, used_pct: 100 - tight.left, resets_at: tight.reset === null ? null : new Date(tight.reset).toISOString() };
+}
+
+/** The tightest pool that still holds a current value; null when none does. */
+function tightest<P extends { used_pct: number | null; resets_at: string | null }>(pools: P[]) {
+  return pools.filter(p => p.used_pct !== null).reduce<P | null>((a, b) => a === null || b.used_pct! > a.used_pct! ? b : a, null);
 }
 
 function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["hand"], now: number) {
   const live = v && v.stale === false && num(v.pct) !== null;
   if (live) return { id, used_pct: num(v.pct), resets_at: iso(v.resets_at), read_at: iso(v.observed_at), stale: false,
     source: "live" as const, pools: (v.windows ?? []).filter(w => (POOLS as readonly string[]).includes(w.id))
-      .map(w => ({ id: w.id, used_pct: num(w.pct), resets_at: iso(w.resets_at) })) };
+      .map(w => {
+        // A pool past its own reset has not been read since: its old percentage is not current (overview.js does the same).
+        const reset = iso(w.resets_at), past = reset !== null && Date.parse(reset) <= now;
+        return { id: w.id, used_pct: past ? null : num(w.pct), resets_at: reset };
+      }) };
   const readAt = hand ? Date.parse(hand.read_at) : NaN;
   if (id === "antigravity" && hand && Number.isFinite(readAt)) {
     const pools = POOLS.map(p => handPool(p, hand.pools[p], readAt, now));
-    const tight = pools.reduce((a, b) => b.used_pct > a.used_pct ? b : a);
-    return { id, used_pct: tight.used_pct, resets_at: tight.resets_at, read_at: new Date(readAt).toISOString(),
-      // A hand reading is stale once every window in it has run its length.
-      stale: now >= readAt + WEEK, source: "hand" as const, pools };
+    const tight = tightest(pools);
+    // Stale once no window in the reading is current any more.
+    return { id, used_pct: tight?.used_pct ?? null, resets_at: tight?.resets_at ?? null, read_at: new Date(readAt).toISOString(),
+      stale: tight === null, source: "hand" as const, pools };
   }
   return { id, used_pct: null, resets_at: null, read_at: v ? iso(v.observed_at) : null, stale: true, source: null, pools: [] };
 }
@@ -82,8 +94,9 @@ export function usageSummary(i: UsageInput) {
       role: a.role === "fable" ? "fable-first" : a.role === "other" ? "other-first" : null,
       weekly: meter(a.weekly),
       fable: meter(a.fable),
-      run_out_at: iso(i.burn?.find(b => b.label === a.label)?.weekly?.pace_24h?.empty_at),
-      resets: resets(i.resets.get(a.label), i.now),
+      // "not before reset" (or no pace) is not a date, so it reads as null.
+      run_out_at: a.credential ? iso(i.burn?.find(b => b.credential === a.credential)?.weekly?.pace_24h?.run_out) : null,
+      resets: a.key === undefined ? null : resets(i.resets(a.key), i.now),
     })) ?? null,
     routing: i.routing ? { mode: i.routing.mode ?? null, applied: i.routing.applied ?? null } : null,
     labs: LABS.map(id => lab(id, i.vendors?.[id], i.hand, i.now)),
