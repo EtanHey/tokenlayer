@@ -1,3 +1,5 @@
+import { assetResponse, textBody } from "./http-text";
+import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
 import { LIMITS, PACE_WINDOW, agents, agentsNowSQL, agentsHourlySQL, heartbeatSQL, clockSQL,
@@ -90,6 +92,7 @@ export function createHandler(o: {
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   t3Threads?: () => Map<string, T3Thread> | null;
 }) {
+  const cache = readCache();
   const t3Threads = o.t3Threads ?? t3ThreadSource();
   const m4 = o.m4 ?? m4Usage();
   const path = o.path ?? statePath();
@@ -144,15 +147,12 @@ export function createHandler(o: {
   }
   return async function handle(r: Request): Promise<Response> {
     const login = r.headers.get("Tailscale-User-Login") ?? "";
+    function jsonHeaders() {
+      return new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff" });
+    }
     function json(data: unknown, status = 200) {
-      return new Response(JSON.stringify(data), {
-        status,
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-        },
-      });
+      return textBody(JSON.stringify(data))(r, jsonHeaders(), status);
     }
     if (!login || !o.logins.includes(login)) return json({ error: "Forbidden" }, 403);
     const u = new URL(r.url);
@@ -168,28 +168,26 @@ export function createHandler(o: {
     }
     try {
       if (r.method === "GET") {
-        if (["/app.css", "/routing.js", "/overview.js", "/shell.js"].includes(u.pathname))
-          return new Response(Bun.file(new URL("." + u.pathname, import.meta.url)), {
-            headers: {
-              "Content-Type": u.pathname.endsWith(".css") ? "text/css" : "text/javascript",
-            },
-          });
-        // Each page has its own URL (/, /agents, /spend, /routing); any other non-API path is a 404 page with the sidebar.
+        const asset = assetResponse(r, u);
+        if (asset) return asset;
+        // Each view has its own document and login-bound CSRF token.
         const view = u.pathname.startsWith("/api/") ? null : viewFor(u.pathname) ?? "missing";
-        if (view)
-          return new Response(
-            o.page?.(token(login), view) ??
-              `<meta name="csrf-token" content="${token(login)}"><h1>Fable dashboard API</h1>`,
-            {
-              status: view === "missing" ? 404 : 200,
-              headers: {
-                "Content-Type": "text/html",
-                "Cache-Control": "no-store",
-                "Content-Security-Policy":
-                  "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-              },
-            },
-          );
+        if (view) {
+          const html = o.page?.(token(login), view) ??
+            `<meta name="csrf-token" content="${token(login)}"><h1>Fable dashboard API</h1>`;
+          const headers = new Headers({ "Content-Type": "text/html", "Cache-Control": "no-store",
+            "Content-Security-Policy":
+              "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'" });
+          return textBody(html)(r, headers, view === "missing" ? 404 : 200);
+        }
+        async function cached(window: string, ttl: number,
+          read: () => Promise<{ data: unknown; complete?: boolean }>) {
+          const key = JSON.stringify([login, u.pathname, window]);
+          const { body, stale } = await cache(key, ttl, r.headers.get("X-Tokenlayer-Refresh") === "1", read);
+          const headers = jsonHeaders();
+          if (stale) headers.set("X-Tokenlayer-Data-Stale", stale);
+          return body(r, headers);
+        }
         if (u.pathname === "/api/state") {
           const s = await status(load(), o.hub);
           return json({ state: publicState(s), requested: s.requested, applied: s.applied,
@@ -197,46 +195,53 @@ export function createHandler(o: {
         }
         if (u.pathname === "/api/accounts") return json(await accounts(true));
         if (u.pathname === "/api/metrics") {
-          if (!["48h", "7d"].includes(u.searchParams.get("window") ?? "48h"))
-            return json({ error: "Invalid window" }, 400);
-          return json({
-            rows: await joinAccounts(
-              await o.ch.queryJSON<{
-                credential: string;
-              }>(metricsSQL(u.searchParams.get("window") === "7d" ? 168 : 48)),
-            ),
-            freshness: await o.ch.queryJSON(
-              "SELECT max(ts) AS last_at FROM tokenlayer.proxy_usage",
-            ),
+          const window = u.searchParams.get("window") ?? "48h";
+          if (!["48h", "7d"].includes(window)) return json({ error: "Invalid window" }, 400);
+          return await cached(window, 15_000, async () => {
+            const [rows, freshness] = await Promise.all([
+              o.ch.queryJSON<{ credential: string }>(metricsSQL(window === "7d" ? 168 : 48)).then(joinAccounts),
+              o.ch.queryJSON("SELECT max(ts) AS last_at FROM tokenlayer.proxy_usage"),
+            ]);
+            return { data: { rows, freshness } };
           });
         }
         if (u.pathname === "/api/sessions") {
           const window = u.searchParams.get("window") ?? "3h";
           if (!["3h", "24h"].includes(window)) return json({ error: "Invalid window" }, 400);
-          const rows = await o.ch.queryJSON<any>(sessionsSQL(window === "24h" ? 24 : 3));
-          const obs = await o.hub.observations();
-          const label = labeller(obs.map(c => c.email));
-          const threads = t3Threads();
-          return json({ rows: rows.map(row => {
-            const accounts: string[] = row.credentials.map((hash: string) =>
-              obs.find(c => labelHash(c.auth_index) === hash)?.email ?? "Unmapped credential");
-            return { ...row, sessionFile: resolveSession(row.session_id), accounts,
-              accountLabels: accounts.map(a => a === "Unmapped credential" ? a : label(a)), name: threadName(row, threads) };
-          }) });
+          return await cached(window, 15_000, async () => {
+            const [rows, obs] = await Promise.all([
+              o.ch.queryJSON<any>(sessionsSQL(window === "24h" ? 24 : 3)), o.hub.observations(),
+            ]);
+            const label = labeller(obs.map(c => c.email));
+            const threads = t3Threads();
+            return { data: { rows: rows.map(row => {
+              const accounts: string[] = row.credentials.map((hash: string) =>
+                obs.find(c => labelHash(c.auth_index) === hash)?.email ?? "Unmapped credential");
+              return { ...row, sessionFile: resolveSession(row.session_id), accounts,
+                accountLabels: accounts.map(a => a === "Unmapped credential" ? a : label(a)), name: threadName(row, threads) };
+            }) } };
+          });
         }
         if (u.pathname === "/api/overview") {
           const window = u.searchParams.get("window") ?? "3h";
           if (!["1h", "3h", "6h"].includes(window)) return json({ error: "Invalid window" }, 400);
-          return json(await overview(Number(window[0])));
+          return await cached(window, 20_000, () => overview(Number(window[0])));
         }
         if (u.pathname === "/api/agents") {
           const data = await macs(false);
           return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
             running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
         }
-        if (u.pathname === "/api/vendors") return json(await (o.vendors ?? (() => readVendorsWithHistory(o.ch, o.vendorSnapshot)))());
+        if (u.pathname === "/api/vendors") {
+          return await cached("", 25_000, async () => {
+            const data = await (o.vendors ?? (() => readVendorsWithHistory(o.ch, o.vendorSnapshot)))();
+            const complete = !("error" in data) && Object.values(data.vendors).every(vendor =>
+              !("history" in vendor) || Array.isArray(vendor.history));
+            return { data, complete };
+          });
+        }
         if (u.pathname === "/api/burn") return json(await burn());
-        if (u.pathname === "/api/tools") return json(await tools());
+        if (u.pathname === "/api/tools") return await cached("", 25_000, tools);
         if (u.pathname === "/api/recommendation") {
           const current = await accounts(true);
           return json({ arrangement: arrangement(current),
@@ -465,11 +470,11 @@ export function createHandler(o: {
     // A hub failure becomes one Claude UNKNOWN row; it must not hide the vendor rows.
     const [snap, obs, use] = await Promise.all([m4(), o.hub.observations().catch(() => null),
       o.ch.queryJSON<any>(claudeUseSQL).catch(() => null)]);
-    return {
+    return { complete: obs !== null && use !== null && snap.state === "fresh", data: {
       rows: toolRows({ m4: snap, claude: obs, claudeUse: use }),
       m4: { state: snap.state, generated_at: snap.usage?.generated_at ?? null,
         fetched_at: snap.fetched_at === null ? null : new Date(snap.fetched_at).toISOString() },
-    };
+    } };
   }
   async function macs(withHours: boolean) {
     const [current, beats, clock, hourly] = await Promise.all([
@@ -521,7 +526,9 @@ export function createHandler(o: {
         read_at: weekly.observed_at, stale: weekly.state !== "fresh" && weekly.state !== "held" };
     }) ?? null;
     const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
-    return { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW
+    const complete = [accountReads, rows, rows24, recorded, agentData, spent].every(part => part !== null)
+      && (!requestSQL || requests !== null);
+    return { complete, data: { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW
         : `straight line through the last ${windowHours * 60} min of hub readings`, limits: LIMITS,
       routing: { mode: state.mode, spill: state.nonFableSpill, applied: state.applied },
       accounts: current ?? { error: "Account source unavailable" },
@@ -543,7 +550,7 @@ export function createHandler(o: {
       history: recorded === null ? { error: "History source unavailable" }
         : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
       agents: agentData ?? { error: "Agent source unavailable" },
-      spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) };
+      spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) } };
   }
   async function burn() {
     const rawRows = await o.ch.queryJSON<{
