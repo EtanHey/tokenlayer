@@ -72,8 +72,10 @@ The page uses the recorded line for that vendor's current window type and
 expands the existing compact card at two distinct hourly buckets. For a fresh
 reading it averages positive observed deltas over the selected pace window
 (and separately 24 hours), with at least 15 minutes of usable coverage. Gaps over
-two hours and intervals straddling a reset are excluded. A lower usage reading
-marks an observed reset/drop; without a reset timestamp its exact time is unknown.
+two hours and intervals straddling a reset are excluded. A drop greater than
+0.5 percentage points marks an observed reset/drop; smaller drops and rebounds
+to the prior high count as zero burn. Without a reset timestamp, the exact time
+of an observed reset is unknown.
 The existing projection and run-out display use that pace. Stale or failed history
 keeps pace/projection unknown. A window-type change starts a new series; source
 account changes are not identifiable in the snapshot. No styling changes or
@@ -109,15 +111,18 @@ numbers follow the cache's `usedPercent` contract. Gemini is the Antigravity lab
 bare Gemini with agy context follows agy remaining-percent convention, while an
 unqualified Gemini number is ambiguous and skipped. Codex/Cursor triage readings
 without a window use the logs' documented 7d convention; explicit windows override.
-Unknown Antigravity windows stay null, and different simultaneous window values
-are skipped rather than collapsed into a single vendor/time key.
+Unknown Antigravity windows stay null and are not drawn on a named-window card:
+the importer cannot prove that they belong to its current window. Different
+simultaneous window values are skipped rather than collapsed into one vendor/time key.
 
 The plan checks existing rows in the complete source time range with FINAL;
 existing vendor/five-minute buckets win, and the first source reading in each
-remaining bucket wins. Replays insert zero; stable bucket insert tokens also cover
-lost acknowledgements. Apply is a single lead operation, not concurrent with
-another backfill. The table's replacement key still handles exact-key retries;
+remaining bucket wins. Apply sends one batch per UTC day; stable payload-based
+batch tokens cover lost acknowledgements, and durable bucket checks make replays
+insert zero. Apply is a single lead operation, not concurrent with another backfill. The table's replacement key still handles exact-key retries;
 it does not provide a lock against concurrent sampler/backfill bucket races.
 The CLI excludes future readings and readings outside the existing 30-day TTL.
 Keep the manifest private and review its skips before applying. Hashes/tokens are
 dedupe evidence, not authentication or installed-dashboard proof.
+
+Backfilled rows expire on the normal 30-day TTL (about 21–30 Dec for this import); by then the live sampler supplies its own history.

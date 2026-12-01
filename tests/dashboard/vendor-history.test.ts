@@ -144,3 +144,46 @@ test('vendor projections handle empty-now, gaps, resets and selected pace window
   expect(lab().st.burn.value).toBe('10%/h');
   expect(lab().steps.filter((s:{observed?:boolean})=>s.observed)).toHaveLength(0); // logged reset has its own step
 });
+
+const vendorModel = (history:unknown[], extra:Record<string,unknown>={}) => {
+  const ctx=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
+  runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+  return ctx.TL.vendorLab('cursor','Cursor',{vendors:{cursor:{pct:39,window:'7d',observed_at:iso(now),
+    resets_at:iso(now+48*H),stale:false,history,...extra}}},{now,T0:now-14*24*H,T1:now+7*24*H},24);
+};
+const historyPoint = (h:number,pct:number) => ({hour:iso(now-h*H),read_at:iso(now-h*H),pct,window:'7d',reset_at:null});
+
+test('rounding drops up to half a point and their rebounds add neither resets nor burn', () => {
+  // Cursor-shaped series: six rounding drops and two real resets.
+  const values=[39,38.9,39,31,30.7,31,58.4,58,58.4,22.2,22,22.2,39,38.5,39,39,38.9,39];
+  const lab=vendorModel(values.map((v,i)=>historyPoint(values.length-i,v)));
+  expect(lab.steps.filter((s:{observed?:boolean})=>s.observed)).toHaveLength(2);
+  expect(lab.st.burn.value).toBe('2.8%/h'); // (27.4 + 16.8) / 16 usable hours
+  const flat=vendorModel([historyPoint(2,39),historyPoint(1,38.9)]);
+  expect(flat.st.burn.value).toBe('0%/h');
+});
+
+test('unknown vendor stats explain absent, short, sparse, failed and stale readings', () => {
+  const cases:[unknown[],Record<string,unknown>,string][]=[
+    [[],{},'no readings in the last 24 h'],
+    [[historyPoint(0.1,38)],{},'only 6 min of readings (needs 15)'],
+    [[historyPoint(4,38)],{},'no intervals of at most 2 h without a reset'],
+    [[],{history:{error:'unavailable'}},'pace readings did not load'],
+    [[],{stale:true,stale_reason:'Reading is stale'},'Reading is stale'],
+    [[],{pct:null},'no current percentage reading'],
+  ];
+  for(const [rows,extra,reason] of cases) {
+    const lab=vendorModel(rows,extra);
+    expect(lab.st.burn).toEqual({value:'Unknown',sub:reason});
+    expect(lab.st.poolEmpty).toEqual({value:'Unknown',sub:reason});
+  }
+});
+
+test('run-out beyond the next reset says None before reset', () => {
+  const rows=[historyPoint(2,37),historyPoint(1,38)];
+  const after=vendorModel(rows);
+  expect(after.st.poolEmpty.value).toBe('None before reset');
+  expect(after.st.poolEmpty.sub).toContain('after the next reset');
+  expect(vendorModel(rows,{resets_at:iso(now+100*H)}).st.poolEmpty.value).not.toBe('None before reset');
+  expect(vendorModel(rows,{pct:100}).st.poolEmpty.value).toBe('Empty now');
+});

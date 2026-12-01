@@ -16,7 +16,11 @@ test('real throwaway ClickHouse: five-minute overlap, source marker and idempote
   const rows=parseVendorLogs([{file:`${day}-TRIAGE-LOG.md`,text:'10:01 IST Codex 20%; Cursor 30%\n10:06 IST Codex 22%'}]).accepted;
   await local.client.insert('vendor_usage',[{vendor:'codex',observed_at:rows[0]!.observed_at.replace('T',' ').replace('Z',''),pct:19,window:'7d',reset_at:null}]);
   expect((await planVendorBackfill(local.client,rows)).accepted).toHaveLength(2);
-  expect(await insertVendorBackfill(local.client,rows)).toBe(2);
+  const sizes:number[]=[];
+  const batched={queryJSON:local.client.queryJSON.bind(local.client),
+    insert:async (table:string,batch:readonly unknown[],token?:string)=>{sizes.push(batch.length);await local.client.insert(table,batch,token);}};
+  expect(await insertVendorBackfill(batched,rows)).toBe(2);
+  expect(sizes).toEqual([2]);
   expect(await insertVendorBackfill(local.client,rows)).toBe(0);
   const saved=await local.client.queryJSON<{source:string}>("SELECT source FROM tokenlayer.vendor_usage FINAL ORDER BY vendor, observed_at");
   expect(saved).toHaveLength(3);

@@ -58,3 +58,21 @@ test('apply checks provenance schema, uses stable tokens, and a fresh replay ins
   expect(tokens[0]).toMatch(/^[a-f0-9]{64}$/);
   expect(stored[0]!.source).toStartWith('triage-v1:');
 });
+
+test('apply batches a full day, keeps payload-stable retry tokens and refuses before schema 014', async () => {
+  const rows=parse(Array.from({length:220},(_,i)=>`${String(Math.floor(i/12)).padStart(2,'0')}:${String(i%12*5).padStart(2,'0')} IST Codex 20%; Cursor 30%`).join('\n')).accepted;
+  const batches:unknown[][]=[],tokens:string[]=[];
+  const ch={queryJSON:async <T>(sql:string)=>(sql.includes('system.columns')?[{name:'source'}]:[]) as T[],
+    insert:async (_:string,batch:readonly unknown[],token?:string)=>{batches.push([...batch]);tokens.push(token!);}};
+  expect(await insertVendorBackfill(ch,rows)).toBe(440);
+  expect(batches.length).toBeLessThanOrEqual(2); // Israel midnight crosses two UTC days
+  const first=[...tokens];
+  await insertVendorBackfill(ch,rows);
+  expect(tokens.slice(first.length)).toEqual(first);
+  await insertVendorBackfill(ch,rows.slice(1));
+  expect(tokens.at(-1)).toBe(first.at(-1)); // unaffected day has identical payload
+  expect(tokens.at(-2)).not.toBe(first[0]); // changed batch must never reuse a token
+  const before=batches.length;
+  await expect(insertVendorBackfill({...ch,queryJSON:async()=>[]},rows)).rejects.toThrow('schema 014');
+  expect(batches).toHaveLength(before);
+});
