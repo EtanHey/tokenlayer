@@ -20,9 +20,10 @@
   --antigravity: #4fc3e8;
   --kiro: #9046ff;
   --fable: #9887ef;
-  /* The other Claude model families, on Routing's hourly chart only. Picked with the dataviz palette validator against
-     the card (#111): all four families with Fable pass every pair, including protan/deutan simulation (worst 11.5),
-     and each sits at least 15 (OKLab ×100) from every lab colour above and the warning amber, so a family never reads as a lab. */
+  /* Opus, Sonnet and Haiku, on Routing's hourly chart only, beside the existing Fable purple above (kept as asked; it sits
+     near Codex's blue, 4.4 OKLab ×100). Picked with the dataviz palette validator against the card (#111): with Fable, all
+     four families pass every pair, including protan/deutan simulation (worst 11.5). These three new colours each sit at
+     least 15 (OKLab ×100) from every lab colour above and the warning amber, so none of them reads as a lab. */
   --opus: #0c7b60;
   --sonnet: #f44dab;
   --haiku: #7db138;
@@ -431,6 +432,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .rt-tip .r.zero { color: var(--ink-3); }
 .rt-tip .r.zero .sw { opacity: 0.35; }
 .rt-tip .r.zero b { font-weight: 400; }
+.rt-tip .r .rq { color: var(--ink-3); }
 .rt-tip .r.q { color: var(--ink-2); }
 .rt-tip .r.q b { color: var(--ink); }
 

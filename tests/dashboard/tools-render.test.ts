@@ -153,7 +153,8 @@ const HOUR_MS = 3600_000;
 const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
 // `mixed`: account a also serves Opus and Haiku every hour and Sonnet in hour 45; b serves an unknown model in hour 44.
-function serveRouting(opts: { on?: boolean; now?: number; mixed?: boolean } = {}) {
+// `ghost`: b also logs an unknown model in hour 43 with no tokens, one request and one 429.
+function serveRouting(opts: { on?: boolean; now?: number; mixed?: boolean; ghost?: boolean } = {}) {
   const now = opts.now ?? Date.now();
   const on = opts.on ?? true;
   const dir = mkdtempSync(tmpdir() + "/dash-rt-");
@@ -190,6 +191,7 @@ function serveRouting(opts: { on?: boolean; now?: number; mixed?: boolean } = {}
       ...(i === 45 ? [{ credential: labelHash("a"), model: SONNET, hour: ch(h), requests: 5, tokens: 5e5, errors429: 0 }] : []),
       ...(i === 44 ? [{ credential: labelHash("b"), model: "mystery-model-1", hour: ch(h), requests: 3, tokens: 1e6, errors429: 0 }] : []),
     ] : []),
+    ...(opts.ghost && i === 43 ? [{ credential: labelHash("b"), model: "mystery-model-2", hour: ch(h), requests: 1, tokens: 0, errors429: 1 }] : []),
   ]);
   const session = (id: string, tokens: number, fable: number, creds: string[], extra: object) => ({ session_id: id, requests: 120,
     tokens, output_tokens: tokens / 10, fable_tokens: fable, credentials: creds.map(labelHash), first_at: ch(now - 2.5 * HOUR_MS),
@@ -365,7 +367,7 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     expect(m.segs).toEqual([{ fable: 48, haiku: 48, opus: 48, sonnet: 1 }, { opus: 48, other: 1 }]);
     expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
     expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable \d+%, Opus \d+%, Haiku \d+%, Sonnet <1%$/);
-    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus \d+%, Other models <1%$/);
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Other models <1%$/); // shares sum to 100%: never "100%" beside a sliver
     // Baseline up in one bar: Opus, then Sonnet, Haiku, Fable, each segment above the one before it.
     const order = JSON.parse(await b.evaluate(`JSON.stringify((() => {
       const svg = document.querySelectorAll('#traffic-rows .traffic-row svg')[0];
@@ -384,6 +386,24 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     }))`));
     expect(geom.map((g: any) => g.below)).toEqual([0, 0]);
     expect(geom[0].opus / geom[0].haiku).toBeCloseTo(3, 0);
+    // R-256-codex: each whole bar, gaps included, stands in proportion to its hour's total, so a taller bar always means
+    // more tokens; and a's 500 k Sonnet hour keeps a visible Sonnet sliver.
+    const spans = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(svg => {
+      const base = svg.querySelector('line.base').getBoundingClientRect().bottom, left = svg.getBoundingClientRect().x;
+      const slot = (svg.getBoundingClientRect().width - 40) / 48, out = {};
+      for (const e of svg.querySelectorAll('.fam-seg')) {
+        const r = e.getBoundingClientRect(), i = Math.floor((r.x + r.width / 2 - left - 40) / slot);
+        out[i] = Math.max(out[i] ?? 0, base - r.top);
+      }
+      return { out, sonnet: svg.querySelector('.m-sonnet')?.getBoundingClientRect().height ?? null };
+    }))`));
+    const totals = [(i: number) => 4e6 + (i % 7) * 1e6 + 8e6 + (i === 45 ? 5e5 : 0), (i: number) => 12e6 + (i % 5) * 3e6 + (i === 44 ? 1e6 : 0)];
+    spans.forEach((sp: any, row: number) => {
+      expect(Object.keys(sp.out).length).toBe(48);
+      const k = sp.out[47] / totals[row](47);
+      for (let i = 0; i < 48; i++) expect(Math.abs(sp.out[i] - k * totals[row](i))).toBeLessThan(0.3);
+    });
+    expect(spans[0].sonnet).toBeGreaterThanOrEqual(1);
     // The colours are the families', one each, none a lab's.
     const fills = JSON.parse(await b.evaluate(`JSON.stringify(Object.fromEntries(['opus','sonnet','haiku','fable','other'].map(k =>
       [k, getComputedStyle(document.querySelector('#traffic-rows .m-' + k)).fill])))`));
@@ -414,6 +434,26 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
+  }
+  // R-256-codex: an unknown model logged with no tokens (one request, one 429) still earns "Other models" in the legend and
+  // a tooltip line naming its request, while its hour draws only the rate-limited mark above b's Opus.
+  const ghost = serveRouting({ ghost: true });
+  try {
+    await b.goto(`http://127.0.0.1:${ghost.server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
+    expect(m.marks).toBe(2);
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 8 rate-limited Opus 100%$/);
+    const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
+    const slot = (box.width - 40) / 48;
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 43.5, y: box.y + box.height / 2 });
+    const t43 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models"));
+    expect(t43.text).toMatch(/\nFable\n0\nOther models\n1 request\n0\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n91\nRate-limited\n1$/);
+    expect(t43.zero).toEqual(["fable", "haiku", "sonnet"]);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    ghost.server.stop(true);
   }
 }, 30_000);
 

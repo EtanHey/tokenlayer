@@ -94,14 +94,16 @@ function modelFamily(model) {
 /** Hourly tokens by model family, requests and 429s per Claude account over the 48 slots from `start`. */
 function foldTraffic(rows, accounts, start) {
   return accounts.map((a) => {
-    const hours = Array.from({ length: 48 }, (_, i) => ({ t: start + i * HOUR, opus: 0, sonnet: 0, haiku: 0, other: 0, fable: 0, req: 0, e429: 0 }));
+    // `reqBy`: requests per family that had a row this hour, so a model seen with no tokens still shows (as Other, say).
+    const hours = Array.from({ length: 48 }, (_, i) => ({ t: start + i * HOUR, opus: 0, sonnet: 0, haiku: 0, other: 0, fable: 0, req: 0, e429: 0, reqBy: {} }));
     for (const r of rows) {
       if (r.account !== a.email) continue;
       const i = Math.floor((toMs(r.hour) - start) / HOUR);
       if (!(i >= 0 && i < 48)) continue;
-      const h = hours[i];
-      h[modelFamily(r.model)] += Number(r.tokens) || 0;
-      h.req += Number(r.requests) || 0;
+      const h = hours[i], fam = modelFamily(r.model), req = Number(r.requests) || 0;
+      h[fam] += Number(r.tokens) || 0;
+      h.reqBy[fam] = (h.reqBy[fam] ?? 0) + req;
+      h.req += req;
       h.e429 += Number(r.errors429) || 0;
     }
     const sum = (k) => hours.reduce((s, h) => s + h[k], 0);
@@ -110,13 +112,55 @@ function foldTraffic(rows, accounts, start) {
     return { email: a.email, label: a.label, hours, total, families, fable: families.fable, e429: sum("e429") };
   });
 }
-/** An account's families by share of its 48 hours, largest first; families with no tokens are left out. */
+/** An account's families by share of its 48 hours, largest first; families with no tokens are left out. Whole percents by
+ * largest remainder, so the shown shares add up to 100%; a family that rounds to nothing says "<1%", and the one beside it
+ * then says ">99%" rather than "100%". */
 function familyShares(d) {
   if (!d.total) return [];
-  return FAMILIES.filter((f) => d.families[f.key] > 0)
-    .map((f) => ({ ...f, n: d.families[f.key], share: d.families[f.key] / d.total }))
-    .sort((a, b) => b.n - a.n)
-    .map(({ key, name, share }) => ({ key, name, pct: share < 0.005 ? "<1%" : Math.round(share * 100) + "%" }));
+  const list = FAMILIES.filter((f) => d.families[f.key] > 0)
+    .map((f) => ({ key: f.key, name: f.name, n: d.families[f.key], exact: (100 * d.families[f.key]) / d.total }))
+    .sort((a, b) => b.n - a.n);
+  list.forEach((f) => { f.pct = Math.floor(f.exact); });
+  let left = 100 - list.reduce((s, f) => s + f.pct, 0);
+  // Ties go to the larger family (the list's order); the sort is stable.
+  for (const f of [...list].sort((a, b) => (b.exact - b.pct) - (a.exact - a.pct))) { if (left <= 0) break; f.pct++; left--; }
+  return list.map((f) => ({ key: f.key, name: f.name,
+    pct: f.pct === 0 ? "<1%" : f.pct === 100 && list.length > 1 ? ">99%" : f.pct + "%" }));
+}
+/** Whether any account had an unknown model in the window, tokens or not: "Other models" then earns its legend entry. */
+const withOther = (data) => data.some((d) => d.hours.some((h) => h.other > 0 || "other" in h.reqBy));
+/** The tooltip's family lines, top of the stack first. A family with no row this hour is `zero` (listed, dimmed, so the
+ * lines hold still across hours); one seen with requests but no tokens is not, and carries its request count. */
+function tipLines(h, other) {
+  return FAMILIES.filter((f) => f.key !== "other" || other).reverse()
+    .map((f) => ({ key: f.key, name: f.name, tokens: h[f.key], req: h.reqBy[f.key] ?? 0, zero: !h[f.key] && !(f.key in h.reqBy) }));
+}
+/** One hourly bar's segments, baseline up in FAMILIES order: `y` is each segment's bottom above the baseline, `hh` its height.
+ * The bar's whole height is the hour's total on the axis scale (at least 1 px when it has any tokens), so taller always
+ * means more. The 2 px gaps between segments come out of that height, shrinking to 1 or 0 px when the bar is too short;
+ * every family with tokens keeps a sliver of at least 1 px (shared out when even that does not fit), taken from the
+ * larger segments, which otherwise keep their ratios. */
+function stackBar(h, max, plotH) {
+  const MIN = 1;
+  const parts = FAMILIES.filter((f) => h[f.key] > 0).map((f) => ({ key: f.key, v: h[f.key] }));
+  if (!parts.length || !(max > 0)) return [];
+  const n = parts.length;
+  const H = Math.max(MIN, (parts.reduce((s, p) => s + p.v, 0) / max) * plotH);
+  const gap = [2, 1, 0].find((g) => n * MIN + (n - 1) * g <= H) ?? 0;
+  const room = H - (n - 1) * gap, floor = Math.min(MIN, room / n);
+  // Water-fill: a segment whose share falls under the floor is pinned at it; the rest share what is left by value.
+  const pinned = new Set();
+  for (;;) {
+    const free = parts.filter((p) => !pinned.has(p.key));
+    const rest = room - pinned.size * floor, vsum = free.reduce((s, p) => s + p.v, 0);
+    free.forEach((p) => { p.hh = (p.v / vsum) * rest; });
+    const low = free.filter((p) => p.hh < floor);
+    if (!low.length) break;
+    low.forEach((p) => { pinned.add(p.key); p.hh = floor; });
+    if (pinned.size === n) break;
+  }
+  let y = 0;
+  return parts.map((p, k) => { if (k) y += gap; const seg = { key: p.key, y, hh: p.hh }; y += p.hh; return seg; });
 }
 
 /** Split on/off changes from the event log: a confirmed "off" readback turns it off; a confirmed restriction turns it on. */
@@ -318,7 +362,7 @@ function copyTarget(row) {
   return { value: c.value, label: c.kind === "thread" ? "Copy the T3 thread id" : "Copy the session id" };
 }
 
-globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, foldTraffic, familyShares, transitions, offBands, axisTicks,
+globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
   serves, logEntries, confirmedLine, logGap, suggestion, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
@@ -516,10 +560,9 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const narrow = innerWidth <= 760;
     const hourTotal = (h) => FAMILIES.reduce((s, f) => s + h[f.key], 0);
     const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map(hourTotal))));
-    // "Other models" earns a legend entry and a tooltip line only while an unknown model served traffic in the window.
-    const withOther = data.some((d) => d.families.other > 0);
-    $("#lg-other").hidden = !withOther;
-    const tipFamilies = FAMILIES.filter((f) => f.key !== "other" || withOther).reverse();
+    // "Other models" earns a legend entry and a tooltip line only while an unknown model appeared in the window (tokens or not).
+    const other = withOther(data);
+    $("#lg-other").hidden = !other;
     const padL = 40, padT = 18, padB = 4;
     data.forEach((d, row) => {
       const r = document.createElement("div");
@@ -551,12 +594,11 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const slot = plotW / 48, bw2 = Math.max(2, slot - (narrow ? 1.5 : 3));
       d.hours.forEach((h, i) => {
         const bx0 = padL + i * slot + (slot - bw2) / 2;
-        // Baseline up in FAMILIES order, a 2 px gap between drawn segments; only the top segment gets the rounded end.
-        const segs = FAMILIES.map((f) => ({ key: f.key, hh: (h[f.key] / max) * plotH })).filter((g) => g.hh > 0.5);
+        // Baseline up (see stackBar); only the top segment gets the rounded end.
+        const segs = stackBar(h, max, plotH);
         let top = base;
         segs.forEach((g, k) => {
-          if (k) top -= 2;
-          top -= g.hh;
+          top = base - g.y - g.hh;
           const cls = "fam-seg m-" + g.key;
           if (k === segs.length - 1) svgEl("path", { d: topPath(bx0, top, bw2, g.hh, 2), class: cls }, svg);
           else svgEl("rect", { x: bx0, y: top, width: bw2, height: g.hh, class: cls }, svg);
@@ -575,7 +617,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const show = (i, ev) => {
         hl.setAttribute("x", padL + i * slot);
         hl.setAttribute("opacity", 1);
-        showTip(d, d.hours[i], bands, ev, end, tipFamilies);
+        showTip(d, d.hours[i], bands, ev, end, other);
       };
       const hide = () => { hl.setAttribute("opacity", 0); $("#traffic-tip").classList.remove("on"); };
       hit.addEventListener("pointermove", (ev) => {
@@ -618,12 +660,13 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     svgEl("text", { x: W, y: 19, "text-anchor": "end", class: "tick-time" }, svg).textContent = nowTick.label;
     svgEl("text", { x: W, y: 34, "text-anchor": "end" }, svg).textContent = nowTick.clock;
   }
-  function showTip(d, h, bands, ev, end, families) {
+  function showTip(d, h, bands, ev, end, other) {
     const tip = $("#traffic-tip");
     const off = bands.some(([a, b]) => Math.min(b, h.t + HOUR) - Math.max(a, h.t) > HOUR / 2);
-    // Every family, top of the stack first; one with nothing this hour stays listed but dimmed, so rows hold still.
+    // Every family, top of the stack first (see tipLines); one seen with no tokens names its requests.
     tip.innerHTML = `<div class="t">${esc(d.label)}, ${F_WD.format(h.t)} ${hm(h.t)} to ${hm(Math.min(h.t + HOUR, end))}${off ? ", split off" : ""}</div>
-${families.map((f) => `<div class="r${h[f.key] ? "" : " zero"}" data-family="${f.key}"><i class="sw ${f.key}"></i>${f.name}<b>${tokens(h[f.key])}</b></div>`).join("\n")}
+${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-family="${f.key}"><i class="sw ${f.key}"></i>${f.name}` +
+  (!f.tokens && f.req ? `<span class="rq">${f.req.toLocaleString("en")} request${f.req === 1 ? "" : "s"}</span>` : "") + `<b>${tokens(f.tokens)}</b></div>`).join("\n")}
 <div class="r q">Requests<b>${h.req.toLocaleString("en")}</b></div>` +
       (h.e429 ? `<div class="r q"><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited<b>${h.e429}</b></div>` : "");
     const host = $("#traffic").getBoundingClientRect();
