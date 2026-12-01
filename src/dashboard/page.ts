@@ -141,7 +141,7 @@ const ROUTING = `${ROUTING_ICONS}
 <div class="panel-head">
 <h2 id="traffic-h">Tokens per hour, last 48 hours</h2>
 <div class="end legend" aria-label="Legend">
-<span><i class="sw fable"></i>Fable</span><span><i class="sw other"></i>Other models</span>
+<span><i class="sw fable"></i>Fable</span><span><i class="sw haiku"></i>Haiku</span><span><i class="sw sonnet"></i>Sonnet</span><span><i class="sw opus"></i>Opus</span><span id="lg-other" hidden><i class="sw other"></i>Other models</span>
 <span><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited</span><span><i class="band"></i>Split off</span>
 </div>
 </div>
