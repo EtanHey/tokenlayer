@@ -4,7 +4,7 @@
 // messages. Any failure means "no title", never a page error.
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { THREAD_CAP, THREAD_ID, TITLE_CAP, TITLE_CONTROLS } from "../lib/thread-titles";
+import { capTitle, THREAD_CAP, THREAD_ID } from "../lib/thread-titles";
 import { openWorkspaceDb } from "../lib/sqlite-readonly";
 import type { M4ThreadTitles } from "./m4-threads";
 
@@ -30,7 +30,7 @@ export function readT3Threads(path: string, range?: { since: string; until: stri
     if (typeof session !== "string" || !session || typeof thread_id !== "string" || !thread_id) continue;
     if (range && (!THREAD_ID.test(session) || !THREAD_ID.test(thread_id))) continue;
     let clean = typeof title === "string" ? title.trim() : "";
-    if (range) clean = clean.replace(TITLE_CONTROLS, "").slice(0, TITLE_CAP).trim();
+    if (range) clean = capTitle(clean);
     const next: T3Thread = { threadId: thread_id, title: clean || null };
     if (deleted) next.deleted = true;
     const prior = out.get(session);

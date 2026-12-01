@@ -91,6 +91,8 @@ export function prelude(mac: Mac, o: Options) {
     // The newest ship heartbeat of Mac $1 in the last 2 min is ok.
     "beat_ok() { [[ $(chq \"SELECT argMax(result, ingested_at) FROM tokenlayer.ship_heartbeat WHERE machine = '$1' AND ingested_at > now() - 120\") == ok ]]; }",
     'ping_ok() { curl -fsS -m 5 http://127.0.0.1:8123/ping >/dev/null; }',
+    // The M4's private thread-title file landed on this Mac: non-empty, mode 600, written in the last 11 min (it sends at most every 10).
+    'm4_titles_ok() { local f="$HOME/.config/tokenlayer/threads-m4.json"; [[ -s $f && $(stat -f %Lp "$f") == 600 ]] && (( $(date +%s) - $(stat -f %m "$f") < 660 )); }',
   ].join('\n');
 }
 
@@ -293,6 +295,10 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       checks: 'the usage and M4 titles bundles are installed, and a run after install writes fresh usage.json with vendors',
     },
     {
+      id: 'm1-m4-titles', mac: 'm1', title: 'the M4 thread titles arrive on the M1 (private file, mode 600, fresh)', from: 'V8, R-253 #1', after: ['m4-usage-bundle'],
+      apply: [], verify: 'within 180 m4_titles_ok', checks: 'threads-m4.json is non-empty, mode 600 and under 11 min old within 3 min of the M4 install', rollback: '',
+    },
+    {
       id: 'm4-usage-plist', mac: 'm4', title: 'usage plist back to its template: /opt/homebrew/bin/bun, not the vite-plus shim', from: 'R9 (after merge), R11 §4.3', after: ['m4-usage-bundle'],
       done: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]]',
       capture: 'echo $(lf com.tokenlayer.usage runs)',
@@ -332,7 +338,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     ...(['m1', 'm4'] as const).map((mac): Step => ({
       id: `${mac}-drift`, mac, title: 'setup.sh drift reads 0', from: 'R10 §4, R11 §3–4',
       after: mac === 'm1'
-        ? ['m1-ship', 'm1-drain', 'm1-fable', 'm1-dashboard', 'm1-hubupdate', 'm1-jev-bundle', 'm1-ratchet-live', 'm1-drift-ignore', ...(o.clickhouseWindow ? ['m1-clickhouse'] : [])]
+        ? ['m1-ship', 'm1-drain', 'm1-fable', 'm1-dashboard', 'm1-hubupdate', 'm1-jev-bundle', 'm1-ratchet-live', 'm1-drift-ignore', 'm1-m4-titles', ...(o.clickhouseWindow ? ['m1-clickhouse'] : [])]
         : ['m4-ship', 'm4-jev-bundle', 'm4-usage-plist'],
       apply: [],
       verify: drift(mac, !o.clickhouseWindow && mac === 'm1'),

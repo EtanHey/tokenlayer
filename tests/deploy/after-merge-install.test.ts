@@ -64,6 +64,15 @@ describe('order', () => {
     expect(usage.verify).toContain('[[ -s $TL/bin/threads-m4.js ]]');
   });
 
+  test('the M1 proves the M4 titles arrived: private, mode 600 and fresh, after the M4 usage bundle (R-253 #1)', () => {
+    const titles = plan(o).find(s => s.id === 'm1-m4-titles')!;
+    expect(titles.mac).toBe('m1');
+    expect(at('m4-usage-bundle')).toBeLessThan(at('m1-m4-titles'));
+    expect(titles.apply).toEqual([]);
+    expect(titles.verify).toContain('m4_titles_ok');
+    expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain('m1-m4-titles');
+  });
+
   test('the ClickHouse job is repointed only in an approved window, and only after the writers moved', () => {
     expect(ids()).not.toContain('m1-clickhouse');
     const w = { ...o, clickhouseWindow: true };
