@@ -725,7 +725,8 @@ for (const width of [390, 1440])
 // reachable from the keyboard, with the same tooltip as the pointer.
 test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts (R-246-taste carry-overs)", async () => {
   const server = serveOverview();
-  const clock = Date.parse("2026-12-01T00:03:00Z");
+  // Pinned 3 min past the current hour (relative, per the fixed-date audit): fixture and browser share this instant.
+  const clock = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3 * 60_000;
   const rt = serveRouting({ now: clock });
   const b = shared;
   const { identifier: clockScript } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
@@ -814,7 +815,8 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
 test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinned clock hours", async () => {
   const b = shared;
   await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  const ci = Date.parse("2026-12-01T00:03:00Z");
+  // Relative (fixed-date audit): 3 min past the current hour, like the CI run that exposed the crossed-hour clock.
+  const ci = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3 * 60_000;
   for (let hour = 0; hour < 24; hour++) {
     const clock = ci + hour * HOUR_MS;
     const rt = serveRouting({ now: clock });
