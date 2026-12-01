@@ -201,9 +201,22 @@ function recordPhase(pid: number, phase: "spawn" | "startup cancelled" | "startu
           const time = Date.parse(stamp.replace(/^(\d{4})\.(\d{2})\.(\d{2}) /, "$1-$2-$3T"));
           if (!Number.isFinite(time)) continue;
           first ??= time;
-          for (const event of ["Starting ClickHouse", "Loading configuration", "DNS cache", "Listening for", "Ready for connections."]) {
-            if (line.includes(event)) milestones.push({ event, ms: time - first });
-          }
+          // Match only fixed message prefixes. Never retain host names, paths,
+          // addresses, configuration values or the rest of a log message.
+          // Specific listener names precede the legacy generic fallback.
+          const message = /> [^:]+: (.*)$/.exec(line)?.[1] ?? "";
+          const event = [
+            "Starting ClickHouse", "starting up", "Available RAM", "Writing pid", "Set max number of threads",
+            "Generating new RSA key pair.", "Requested any available port", "Loading configuration", "Initializing DateLUT.", "Initialized DateLUT",
+            "Configuration parameter 'interserver_http_host'", "Initializing interserver credentials.",
+            "DNS cache", "Updating DNS cache", "Updated DNS cache", "DNS caching disabled", "Update period",
+            "Loading config", "Loaded config", "Loading metadata", "Loaded metadata.",
+            "Parsed metadata", "Start asynchronous loading of databases",
+            "Listening for replica communication (interserver)", "Listening for http://",
+            "Listening for native protocol (tcp)", "Listening for MySQL compatibility protocol",
+            "Listening for PostgreSQL compatibility protocol", "Listening for", "Ready for connections.",
+          ].find(prefix => message.startsWith(prefix));
+          if (event) milestones.push({ event, ms: time - first });
         }
       } catch {} // missing log is represented by no milestones, never fabricated timings
     }

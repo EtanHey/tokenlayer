@@ -5,7 +5,17 @@ const groups = new Map();
 let invalid = 0;
 const phases = ['spawn', 'startup cancelled', 'startup failed', 'ready', 'reload', 'stop', 'exit', 'prewarm drain', 'wait for exit', 'directory removal'];
 const suites = ['default', 'base', 'candidate', 'property'];
-const events = ['Starting ClickHouse', 'Loading configuration', 'DNS cache', 'Listening for', 'Ready for connections.'];
+// Keep aligned with recordPhase; legacy names remain valid for trusted-base records.
+const events = [
+  'Starting ClickHouse', 'starting up', 'Available RAM', 'Writing pid', 'Set max number of threads', 'Generating new RSA key pair.', 'Requested any available port', 'Loading configuration', 'Initializing DateLUT.', 'Initialized DateLUT',
+  "Configuration parameter 'interserver_http_host'", 'Initializing interserver credentials.',
+  'DNS cache', 'Updating DNS cache', 'Updated DNS cache', 'DNS caching disabled', 'Update period',
+  'Loading config', 'Loaded config', 'Loading metadata', 'Loaded metadata.',
+  'Parsed metadata', 'Start asynchronous loading of databases',
+  'Listening for replica communication (interserver)', 'Listening for http://',
+  'Listening for native protocol (tcp)', 'Listening for MySQL compatibility protocol',
+  'Listening for PostgreSQL compatibility protocol', 'Listening for', 'Ready for connections.',
+];
 let lines = [];
 try { if (file && existsSync(file)) lines = readFileSync(file, 'utf8').split('\n').filter(Boolean); }
 catch { invalid++; } // Diagnostics must not fail an otherwise passing CI job.
