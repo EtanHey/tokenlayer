@@ -44,6 +44,19 @@ jobs:
           echo "$HOME/.cache/tokenlayer-ci" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      - name: Resolve the runner host locally before ClickHouse tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner_host=$(hostname)
+          [[ "$runner_host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          TIMEFORMAT='runner hostname lookup before: %3R seconds'
+          time timeout 10s getent hosts "$runner_host" || true
+          # Prepend so an existing mapping cannot win. Cover both families:
+          # getent hosts tries IPv6 first, even when IPv4 is already in hosts.
+          sudo sed -i "1i127.0.0.1 $runner_host\n::1 $runner_host" /etc/hosts
+          TIMEFORMAT='runner hostname lookup after: %3R seconds'
+          time timeout 10s getent hosts "$runner_host"
       # The trusted ratchet runs and checks the full suite on both main and this PR.
       # A separate candidate run repeats the same coverage (~200-240 s on Linux).
       - name: Full shipper property suite (300 trials)
