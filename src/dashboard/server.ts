@@ -55,7 +55,8 @@ export function quota(q: Observation["quota"], window: string) {
     status: String(signals[prefix + "status"] ?? "UNKNOWN").toLowerCase(),
     reset: signals[prefix + "reset"] ?? null,
     observed_at: q?.observed_at ?? null,
-    stale: !q?.observed_at || Date.now() - Date.parse(q.observed_at) > STALE_MS,
+    // Like the controller's planner (#254), a reading more than 60 s in the future is not current either.
+    stale: !q?.observed_at || Date.now() - Date.parse(q.observed_at) > STALE_MS || Date.parse(q.observed_at) - Date.now() > 60_000,
   };
 }
 // Quota readings land in proxy_usage.ratelimit (the drain stores every response's headers).

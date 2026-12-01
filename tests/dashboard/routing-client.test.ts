@@ -333,3 +333,21 @@ test("the threads table: account truncation, copy target and the active span", (
   expect(RT.tokens(21_400_000)).toBe("21 M");
   expect(RT.tokens(1.2 * 1000 ** 3)).toBe("1.2 B"); // written out: the date audit reads a bare literal this size as an epoch
 });
+
+test("R-255b #2: a state and an accounts read that describe different routing (a change between the two reads) are not a current pair", () => {
+  // /api/accounts read the normal split; then the controller lifted heyman's exclusions (face hit its cap) and /api/state
+  // confirmed ON for the new plan. Same refresh, both 200, but they disagree: no route is claimed, and the line says why.
+  const spillPlan = { applied: "ON", routing: { desired: { [HEY]: { excluded_models: null, priority: 100 }, [FACE]: { excluded_models: null, priority: 50 } } } };
+  const pair = RT.routingRead(null, spillPlan, scene.normal, now);
+  expect(pair.current).toBe(false);
+  expect(pair.changing).toBe(true);
+  // A plan that matches the catalogs read is a current pair, including a priority flip with the matching catalogs.
+  const normalPlan = { applied: "ON", routing: { desired: { [HEY]: { excluded_models: [OPUS, SONNET], priority: 100 }, [FACE]: { excluded_models: null, priority: 50 } } } };
+  expect(RT.routingRead(null, normalPlan, scene.normal, now).current).toBe(true);
+  expect(RT.routingRead(null, spillPlan, scene.faceOut, now).current).toBe(true);
+  expect(RT.routingRead(null, { applied: "ON", routing: { desired: { [HEY]: { excluded_models: [OPUS, SONNET], priority: 50 } } } }, scene.normal, now).current).toBe(false);
+  // No plan to compare against (OFF, or an older state): the pair stands as before.
+  expect(RT.routingRead(null, { applied: "ON" }, scene.normal, now).current).toBe(true);
+  const read = { current: false, changing: true, failed: [], at: now, last: null };
+  expect(RT.nowLine({ now, read })).toBe(`Now: the routing changed while it was being read at ${RT.hm(now)}; reading again.`);
+});

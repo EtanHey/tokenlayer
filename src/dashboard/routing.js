@@ -363,13 +363,34 @@ function untilWords(t, now) {
  * fails, or comes back marked stale by the server's read cache (#252), the last full pair is kept (as last read,
  * `current` false); a new state never meets old catalogs. */
 function routingRead(prev, s, a, at) {
-  if (s && a && !s.stale && !a.stale) return { state: s, accounts: a, at, current: true };
-  return { state: prev?.state ?? null, accounts: prev?.accounts ?? [], at: prev?.at ?? null, current: false };
+  const kept = { state: prev?.state ?? null, accounts: prev?.accounts ?? [], at: prev?.at ?? null, current: false };
+  if (!(s && a && !s.stale && !a.stale)) return kept;
+  // The two reads are separate requests: if the controller changed the routing between them, the state's plan and the
+  // accounts' catalogs disagree (R-255b #2). Then no route is claimed until a read finds them in agreement.
+  if (!planMatches(s.routing?.desired, a)) return { ...kept, changing: true };
+  return { state: s, accounts: a, at, current: true };
+}
+/** Whether the controller's desired plan (per credential id: priority, excluded models) is what the accounts read back.
+ * No plan (OFF, an older state) cannot disagree. A null exclusion list means the account serves every model any account
+ * serves (both Claude accounts share one catalog). */
+function planMatches(desired, accounts) {
+  if (!desired || typeof desired !== "object") return true;
+  const every = new Set(accounts.flatMap((x) => x.catalog ?? []));
+  return accounts.every((x) => {
+    const d = desired[x.id];
+    if (!d) return true;
+    const cat = new Set(x.catalog ?? []);
+    if (d.priority !== null && d.priority !== undefined && x.priority !== d.priority) return false;
+    if (Array.isArray(d.excluded_models)) return d.excluded_models.every((m) => !cat.has(m));
+    return [...every].every((m) => cat.has(m));
+  });
 }
 /** The "now" line: what the hub is doing, in plain words, from its read-back routing (resolved per model); the meters
  * only say why and until when, and only from current readings. `read` says whether this refresh read both routing
  * sources; without that, no route is claimed. */
 function nowLine({ applied, mode, accounts, fableAccount, labelOf, now, read }) {
+  if (read && !read.current && read.changing)
+    return "Now: the routing changed while it was being read at " + hm(read.at ?? now) + "; reading again.";
   if (read && !read.current) {
     const what = (read.failed ?? []).map((p) => "the " + p).join(" and ") || "the hub";
     return "Now: not confirmed. Could not read " + what + " at " + hm(read.at ?? now) +
@@ -462,7 +483,7 @@ function routingPage() {
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   let state = null, accounts = [], metrics = null, threads = null;
   // `route`: the state and accounts read together by one refresh (R-255 #4); the lanes and the now line come from it.
-  let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null };
+  let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null, changing: false }, changeRetry = null;
   let inflight = false, lastRead = null;
   let threadWindow = "3h", logKind = "All", keyHour = null;
   const open = new Set();
@@ -493,7 +514,9 @@ function routingPage() {
       if (s) state = s;
       if (m) metrics = m;
       route = routingRead(route, s, a, at);
-      routeMiss = { failed: [s ? null : "state", a ? null : "accounts"].filter(Boolean), at };
+      routeMiss = { failed: [s ? null : "state", a ? null : "accounts"].filter(Boolean), at, changing: !!route.changing };
+      // Caught mid-change (R-255b #2): read once more shortly, rather than waiting for the next poll.
+      if (route.changing && !changeRetry) changeRetry = setTimeout(() => { changeRetry = null; refresh(true); }, 3000);
       const failed = got.map((x, i) => (x.status === "rejected" ? paths[i].split("?")[0] : null)).filter(Boolean);
       // The read clock is the last time the routing (state and accounts together) was read, never a metrics-only read.
       if (route.current) lastRead = at;
@@ -579,7 +602,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const r = routesNow(ra, rst?.fableAccount);
     const fa = ra.find((a) => a.email === r.home.fable), ob = ra.find((a) => a.email === r.home.other);
     $("#rule").textContent = fa && ob ? ruleLine(fa.label, ob.label) : st ? ruleLine("the Fable account", "the other account") : "";
-    const read = { current: route.current, failed: routeMiss.failed, at: routeMiss.at, last: route.at };
+    const read = { current: route.current, changing: routeMiss.changing, failed: routeMiss.failed, at: routeMiss.at, last: route.at };
     $("#now").textContent = route.current ? nowLine({ applied: rApplied, mode: rst?.mode, accounts: ra, fableAccount: rst?.fableAccount, labelOf, now, read })
       : routeMiss.at ? nowLine({ now, read }) : "";
     // The lanes, one row per account: what it serves first now, resolved per model (R-255 #2), so a spill moves exactly
