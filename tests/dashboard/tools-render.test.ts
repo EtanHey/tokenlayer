@@ -152,9 +152,10 @@ async function launch() {
 const HOUR_MS = 3600_000;
 const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
-function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" } = {}) {
+function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending" } = {}) {
   const now = opts.now ?? Date.now();
-  const on = opts.on ?? true;
+  // "off-pending": OFF was asked for (state mode off) but the hub still reads back the split, so status() is UNKNOWN.
+  const on = opts.scene === "off-pending" ? false : opts.on ?? true;
   const dir = mkdtempSync(tmpdir() + "/dash-rt-");
   dirs.push(dir);
   const base = state();
@@ -180,7 +181,7 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
   ];
   writeFileSync(dir + "/events.jsonl", events.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const hub = fakeHub();
-  if (on) {
+  if (on || opts.scene === "off-pending") {
     hub.rules.a = [OPUS, SONNET];
     hub.obs[0]!.priority = 100;
     hub.obs[1]!.priority = 50;
@@ -203,6 +204,11 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
     a.model_quotas = { "claude-fable-5-2": a.quota };
     hub.obs[0]!.priority = 50;
     hub.obs[1]!.priority = 100;
+  }
+  if (opts.scene === "opus-cool") {
+    // R-255 #2: an Opus-only cooldown on b. The real planner lifts only Opus from a's exclusions; Sonnet stays on b.
+    (hub.obs[1]! as any).cooldowns = [{ scope: "model", model_key: OPUS, retry_at: new Date(Math.floor((now + 2 * HOUR_MS) / 1000) * 1000).toISOString() }];
+    hub.rules.a = [SONNET];
   }
   const ch = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
   const top = Math.floor(now / HOUR_MS) * HOUR_MS;
@@ -235,8 +241,11 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
     } }, path: dir + "/state.json", events: dir + "/events.jsonl", page, m4: async () => STATES.fresh!, t3Threads: () => t3,
   });
   const posted: Posted[] = [];
+  // R-255 #4: a test can make one read path fail (503) from the next refresh on.
+  const fail = new Set<string>();
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     const path = new URL(r.url).pathname;
+    if (fail.has(path)) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
     if (r.method === "POST") {
       posted.push({ path, body: await r.json(), csrf: r.headers.get("X-CSRF-Token") });
       return Response.json({ ok: true });
@@ -246,7 +255,7 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
     h.set("Tailscale-User-Login", "render");
     return handler(new Request(r.url, { headers: h }));
   } });
-  return { server, posted };
+  return { server, posted, hub, fail };
 }
 const ROUTING = `JSON.stringify({
   inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
@@ -464,6 +473,105 @@ test.skipIf(!chrome)("Routing: Fable spills over to b when a is out of Fable, an
     server.stop(true);
   }
 }, 30_000);
+
+// R-255 #2: an Opus-only cooldown on b sends Opus to a while Sonnet stays on b (the real planner and status(), confirmed
+// ON). The lanes show the mix, model by model, and the now line names only Opus.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: an Opus-only spill moves only Opus, at ${width} px`, async () => {
+    const { server, posted } = serveRouting({ scene: "opus-cool" });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(m.chip).toBe("On");
+      expect(m.now).toMatch(/^Now: b is out for Opus until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Opus is on a; Sonnet stays on b\.$/);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus spilled from b", "a"], ["Sonnet", "b"]]);
+      expect(m.wires).toEqual([["fable", "other moved"], ["other"]]);
+      expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+        await Bun.write(join(process.env.D2_SHOTS, `routing-opus-cool-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+// R-255 #1: OFF asked for, but the hub still reads back the split (status() is UNKNOWN). The page never says the hub is
+// off: it says it is turning off, unconfirmed, and draws the catalogs it actually reads (Fable on a, the rest on b).
+test.skipIf(!chrome)("Routing: a requested OFF the hub has not confirmed is said as unconfirmed, with the lanes it reads", async () => {
+  const { server, posted } = serveRouting({ scene: "off-pending" });
+  const b = shared;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    expect(m.chip).toBe("Not confirmed");
+    expect(m.now).toBe("Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.");
+    expect(m.now).not.toContain("the hub is off");
+    expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+    if (process.env.D2_SHOTS) {
+      const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      await Bun.write(join(process.env.D2_SHOTS, "routing-off-pending-1440.png"), Buffer.from(shot.data, "base64"));
+    }
+    expect(posted).toEqual([]);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
+// R-255 #4: after a normal read, the controller spills (b at its weekly cap, a's exclusions lifted) and the next
+// /api/accounts fails while /api/state answers ON for the new plan. The page keeps the old lanes, greyed and labelled as
+// last read, and never says "Now: normal" or claims the new route from old catalogs.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: a failed accounts read keeps the lanes as last read and claims no route, at ${width} px`, async () => {
+    const { server, posted, hub, fail } = serveRouting();
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const first = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(first.now).toBe("Now: normal. Fable is on a, everything else on b.");
+      const before = JSON.parse(await b.evaluate(`JSON.stringify({ stale: document.querySelector('#lanes').hasAttribute('data-stale'), read: document.querySelector('#read-at').textContent })`));
+      expect(before.stale).toBe(false);
+      const bq = hub.obs[1]! as any;
+      bq.quota = structuredClone(bq.quota);
+      bq.quota.signals["Anthropic-Ratelimit-Unified-7d-Utilization"] = "1";
+      bq.quota.signals["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
+      hub.rules.a = [];
+      fail.add("/api/accounts");
+      await b.evaluate(`document.querySelector('#read-now').click()`);
+      const m = await until(b, `JSON.stringify((() => { const r = ${ROUTING.replace(/^JSON\.stringify\(/, "(").replace(/\)$/, ")")};
+        return { ...r, stale: document.querySelector('#lanes').hasAttribute('data-stale'), label: document.querySelector('#lanes').getAttribute('aria-label'),
+          status: document.querySelector('#load-status').textContent, read: document.querySelector('#read-at').textContent }; })())`,
+        (x) => /^Now: not confirmed/.test(x.now ?? ""));
+      expect(m.now).toMatch(/^Now: not confirmed\. Could not read the accounts at \d\d:\d\d; the lanes below are as last read at \d\d:\d\d\.$/);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+      expect(m.stale).toBe(true);
+      expect(m.label).toMatch(/^Where each model went, as last read at \d\d:\d\d$/);
+      expect(m.status).toMatch(/^Last full read \d\d:\d\d; could not read accounts at \d\d:\d\d$/);
+      expect(m.read).toBe(before.read); // the read clock did not move on a partial read
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+        await Bun.write(join(process.env.D2_SHOTS, `routing-read-failed-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      // The next full read confirms the new route.
+      fail.clear();
+      await b.evaluate(`document.querySelector('#read-now').click()`);
+      const after = await until(b, `JSON.stringify({ now: document.querySelector('#now').textContent, stale: document.querySelector('#lanes').hasAttribute('data-stale') })`,
+        (x) => !/^Now: not confirmed/.test(x.now ?? ""));
+      expect(after.now).toMatch(/^Now: b is out( until .+)?, so everything is on a\.$/);
+      expect(after.stale).toBe(false);
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
 
 // CI #246: the fresh run above opens the old /#controls link, shell.js replaces it with /routing, and a read sent while
 // that happened came back as a CDP error that the harness turned into a TypeError. The harness now waits for the page a

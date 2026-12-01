@@ -378,6 +378,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .wire i.fable::after { border-left-color: var(--fable); }
 .wire i.moved { background: repeating-linear-gradient(90deg, #bdbdbd 0 5px, transparent 5px 9px); }
 .wire i.fable.moved { background: repeating-linear-gradient(90deg, var(--fable) 0 5px, transparent 5px 9px); }
+/* Lanes kept from the last full read (this refresh missed state or accounts): the route marks go grey, so nothing looks
+   like a current route; the text stays at full contrast and the now line above says when they were read. */
+.lanes[data-stale] .wire, .lanes[data-stale] .sw { filter: grayscale(1); opacity: .45; }
 .wire i.idle { background: repeating-linear-gradient(90deg, var(--hair-strong) 0 4px, transparent 4px 8px); }
 .wire i.idle::after { content: none; }
 .lane .acct { font-weight: 600; }

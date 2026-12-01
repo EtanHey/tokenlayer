@@ -278,31 +278,80 @@ const WEEKLY_OUT = 0.95, FABLE_OUT = 0.99;
 function ruleLine(fableLabel, otherLabel) {
   return "Automatic: Fable goes to " + fableLabel + " first, everything else to " + otherLabel + " first. When one runs out, the other takes over.";
 }
-const servesFable = (a) => (a?.catalog ?? []).some(isFable);
-const servesOther = (a) => (a?.catalog ?? []).some((m) => !isFable(m));
-/** Where Fable and the other models go first now, from the hub's read-back catalogs and priorities (the applied plan):
- * the highest-priority account that serves them. `home` is where the rule sends each when nothing is out. */
+/** Where each model goes first now, resolved per model from the hub's read-back catalogs and priorities (the applied
+ * plan): the one highest-priority account whose catalog has it, or null when two tie (no account is first). `home` is
+ * where the rule sends Fable and the other models when nothing is out. */
 function routesNow(accounts, fableAccount) {
-  const first = (ok) => [...accounts].filter(ok).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))[0]?.email ?? null;
+  const models = [...new Set(accounts.flatMap((a) => a.catalog ?? []))];
+  const to = {};
+  for (const m of models) {
+    const serving = accounts.filter((a) => (a.catalog ?? []).includes(m));
+    const top = Math.max(...serving.map((a) => a.priority ?? 0));
+    const first = serving.filter((a) => (a.priority ?? 0) === top);
+    to[m] = first.length === 1 ? first[0].email : null;
+  }
   const home = accounts.find((a) => a.email === fableAccount || a.id === fableAccount);
-  return { fable: first(servesFable), other: first(servesOther),
-    home: { fable: home?.email ?? null, other: accounts.find((a) => a !== home)?.email ?? null } };
+  return { home: { fable: home?.email ?? null, other: accounts.find((a) => a !== home)?.email ?? null }, to };
 }
-/** Whether an account is out for Fable (`fable`) or for the other models, and until when (ms, or NaN when no meter says). */
-function outUntil(a, fable, now) {
-  if (!a) return { out: false, cause: null, until: NaN };
-  const times = [];
-  let out = !!a.status && a.status !== "active", cause = out ? "status" : null;
+/** "Opus, Sonnet" (or "Opus and Sonnet" in a sentence): model families in a fixed order; unknown names stay as written. */
+function families(models, and = false) {
+  const order = ["Opus", "Sonnet", "Haiku"];
+  const rank = (n) => (order.indexOf(n) + 1) || 9;
+  const names = [...new Set(models.map(family))].sort((x, y) => rank(x) - rank(y));
+  if (!names.length) return "Other models";
+  return and && names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names.join(", ");
+}
+/** One row per account (the Fable account, the other, then any more): what it serves first now, grouped. A group that
+ * left its home account carries `from`, that account's label. Resolved per model, so a single-model spill moves only it. */
+function lanesNow(accounts, fableAccount, labelOf) {
+  const r = routesNow(accounts, fableAccount);
+  const A = accounts.find((a) => a.email === r.home.fable), B = accounts.find((a) => a.email === r.home.other);
+  const ordered = [A, B, ...accounts.filter((a) => a !== A && a !== B)].filter(Boolean);
+  const models = Object.keys(r.to);
+  return ordered.map((a) => {
+    const here = models.filter((m) => r.to[m] === a.email);
+    const fable = here.filter(isFable), other = here.filter((m) => !isFable(m));
+    const groups = [];
+    if (fable.length) groups.push({ name: "Fable", color: "fable", from: a === A || !A ? null : labelOf(A.email), models: fable });
+    if (other.length) groups.push({ name: families(other), color: "other", from: a === B || !B ? null : labelOf(B.email), models: other });
+    return { email: a.email, groups };
+  });
+}
+/** A meter the planner would act on: present and current. A stale reading is neutral (#254's planner ignores it); a held
+ * one (the account was idle, so the reading is true until its reset) counts. */
+const current = (m) => !!m && m.utilization !== null && m.utilization !== undefined && !(m.stale === true && !m.held);
+const atCap = (m, cap) => current(m) && (m.status === "rejected" || Number(m.utilization) >= cap);
+/** What blocks account `a` for one model now, from current evidence only: [{ wide, cause, until }]. `wide` is true when
+ * it blocks the whole lane (status, a credential cooldown, the weekly cap, or for Fable its own meter), false for a
+ * cooldown on that one model. `until` is NaN when nothing says. */
+function blockers(a, model, now) {
+  const out = [];
+  if (a.status && a.status !== "active") out.push({ wide: true, cause: "account", until: NaN });
   for (const c of a.cooldowns ?? []) {
     const t = toMs(c.retry_at);
-    if (!(t > now) || (c.model_key && isFable(c.model_key) !== fable)) continue;
-    out = true; cause = cause ?? "cooldown"; times.push(t);
+    if (!(t > now) && !(Number(c.remaining_seconds) > 0)) continue;
+    const wide = c.scope === "credential" || (!c.scope && !c.model_key);
+    if (!wide && c.model_key !== model) continue;
+    out.push({ wide, cause: wide ? "account" : "model", until: t > now ? t : NaN });
   }
-  const w = a.weekly, f = a.fable;
-  if (w && (w.status === "rejected" || Number(w.utilization) >= WEEKLY_OUT)) { out = true; cause = "weekly"; times.push(toMs(w.reset)); }
-  if (fable && f && (f.status === "rejected" || Number(f.utilization) >= FABLE_OUT)) { out = true; cause = cause === "weekly" ? cause : "fable"; times.push(toMs(f.reset)); }
-  const ahead = times.filter((t) => t > now);
-  return { out, cause, until: ahead.length ? Math.max(...ahead) : NaN };
+  if (atCap(a.weekly, WEEKLY_OUT)) out.push({ wide: true, cause: "account", until: toMs(a.weekly.reset) });
+  if (isFable(model) && atCap(a.fable, FABLE_OUT)) out.push({ wide: true, cause: "fable", until: toMs(a.fable.reset) });
+  return out;
+}
+/** The time every one of these blocks clears, or NaN when one has no time (or it is not ahead). */
+const clears = (list, now) => list.some((b) => !(b.until > now)) ? NaN : Math.max(...list.map((b) => b.until));
+/** Whether account `a` is out for these models now, why, and until when (ms, or NaN when it can't be attributed). Every
+ * model needs current evidence, or it is not called out. Lane-wide blocks give the time; a narrower cooldown never
+ * replaces it. Without a lane-wide block, the models' own cooldowns give one time only when they agree. */
+function laneOut(a, models, now) {
+  const none = { out: false, cause: null, until: NaN };
+  if (!a || !models.length) return none;
+  const each = models.map((m) => blockers(a, m, now));
+  if (each.some((b) => !b.length)) return none;
+  const wide = each[0].filter((b) => b.wide);
+  if (wide.length) return { out: true, cause: wide.every((b) => b.cause === "fable") ? "fable" : "account", until: clears(wide, now) };
+  const times = each.map((b) => clears(b, now));
+  return { out: true, cause: "model", until: times.every((t) => t === times[0]) ? times[0] : NaN };
 }
 /** " until Thu 09:00", " until 09:00 today", " until 9 Dec 09:00" a week or more out; "" when unknown. */
 function untilWords(t, now) {
@@ -310,27 +359,62 @@ function untilWords(t, now) {
   return " until " + (dayLong(t) === dayLong(now) ? hm(t) + " today" : t - now < 6 * 24 * HOUR ? F_WD.format(t) + " " + hm(t)
     : F_DM.format(t) + " " + hm(t));
 }
-/** The "now" line: what the hub is doing, in plain words, from its read-back routing; the meters only say until when. */
-function nowLine({ applied, mode, accounts, fableAccount, labelOf, now }) {
-  if (applied === "OFF" || mode === "off")
+/** The pair the lanes and the now line are drawn from: state and accounts from the SAME refresh. When either read
+ * fails, the last full pair is kept (as last read, `current` false); a new state never meets old catalogs. */
+function routingRead(prev, s, a, at) {
+  if (s && a) return { state: s, accounts: a, at, current: true };
+  return { state: prev?.state ?? null, accounts: prev?.accounts ?? [], at: prev?.at ?? null, current: false };
+}
+/** The "now" line: what the hub is doing, in plain words, from its read-back routing (resolved per model); the meters
+ * only say why and until when, and only from current readings. `read` says whether this refresh read both routing
+ * sources; without that, no route is claimed. */
+function nowLine({ applied, mode, accounts, fableAccount, labelOf, now, read }) {
+  if (read && !read.current) {
+    const what = (read.failed ?? []).map((p) => "the " + p).join(" and ") || "the hub";
+    return "Now: not confirmed. Could not read " + what + " at " + hm(read.at ?? now) +
+      (Number.isFinite(read.last) ? "; the lanes below are as last read at " + hm(read.last) + "." : ".");
+  }
+  if (applied === "OFF")
     return "Now: the hub is off, so both accounts serve every model. It is stopped and started from the command line.";
+  if (mode === "off")
+    return "Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.";
   const unconfirmed = "Now: not confirmed. The hub has not read back where traffic goes.";
   if (!accounts?.length || !["ON", "ON_WAIT_AT_CAP", "DEGRADED"].includes(applied)) return unconfirmed;
   const r = routesNow(accounts, fableAccount);
-  if (mode !== "partition") return r.fable ? "Now: every model goes to " + labelOf(r.fable) + " first." : unconfirmed;
-  const A = accounts.find((a) => a.email === r.home.fable), B = accounts.find((a) => a.email === r.home.other);
-  if (!A || !B || !r.fable || !r.other) return unconfirmed;
+  const models = Object.keys(r.to);
+  if (mode !== "partition") {
+    const firsts = [...new Set(models.map((m) => r.to[m]))];
+    return firsts.length === 1 && firsts[0] ? "Now: every model goes to " + labelOf(firsts[0]) + " first." : unconfirmed;
+  }
+  const A = accounts.find((x) => x.email === r.home.fable), B = accounts.find((x) => x.email === r.home.other);
+  const fm = models.filter(isFable), om = models.filter((m) => !isFable(m));
+  if (!A || !B || !fm.length || fm.some((m) => !r.to[m])) return unconfirmed;
   const a = labelOf(A.email), b = labelOf(B.email);
-  const aOut = outUntil(A, true, now), bOut = outUntil(B, false, now);
-  const fableMoved = r.fable !== A.email, otherMoved = r.other !== B.email;
-  if ((fableMoved && otherMoved) || (aOut.out && bOut.out)) {
-    const tries = r.fable === r.other ? "Everything tries " + labelOf(r.fable) + " first."
-      : "Fable tries " + labelOf(r.fable) + " first, everything else " + labelOf(r.other) + ".";
+  const fableMoved = fm.filter((m) => r.to[m] !== A.email);
+  const otherMoved = om.filter((m) => r.to[m] && r.to[m] !== B.email), otherStay = om.filter((m) => r.to[m] === B.email);
+  if (!fableMoved.length && !otherMoved.length) return "Now: normal. Fable is on " + a + ", everything else on " + b + ".";
+  const aOut = laneOut(A, fm, now), bOut = laneOut(B, om, now);
+  if (aOut.out && bOut.out) {
+    const firsts = [...new Set(models.map((m) => r.to[m]))];
+    const tries = firsts.length === 1 && firsts[0] ? "Everything tries " + labelOf(firsts[0]) + " first."
+      : "Fable tries " + labelOf(r.to[fm[0]]) + " first, everything else " + (otherStay.length ? b : a) + ".";
     return "Now: both accounts are out (" + a + untilWords(aOut.until, now) + ", " + b + untilWords(bOut.until, now) + "). " + tries;
   }
-  if (otherMoved) return "Now: " + b + " is out" + untilWords(bOut.until, now) + ", so everything is on " + a + ".";
-  if (fableMoved) return "Now: " + a + " is out" + (aOut.cause === "fable" ? " of Fable" : "") + untilWords(aOut.until, now) + ", so Fable is on " + b + ".";
-  return "Now: normal. Fable is on " + a + ", everything else on " + b + ".";
+  const said = [];
+  if (fableMoved.length) {
+    const why = laneOut(A, fableMoved, now);
+    said.push(why.out ? a + " is out" + (why.cause === "fable" ? " of Fable" : "") + untilWords(why.until, now) + ", so Fable is on " + b + "."
+      : "Fable is on " + b + ". The hub moved it off " + a + "; its current readings don't say why.");
+  }
+  if (otherMoved.length) {
+    const why = laneOut(B, otherMoved, now);
+    const what = otherStay.length ? families(otherMoved, true) : "everything";
+    const stays = otherStay.length ? "; " + families(otherStay, true) + " stays on " + b : "";
+    said.push(why.out ? b + " is out" + (otherStay.length || why.cause === "model" ? " for " + families(otherMoved, true) : "") +
+        untilWords(why.until, now) + ", so " + what + " is on " + a + stays + "."
+      : (said.length ? what[0].toUpperCase() + what.slice(1) : what) + " is on " + a + stays + ". The hub moved it off " + b + "; its current readings don't say why.");
+  }
+  return "Now: " + said.join(" ");
 }
 /** "just now", "2 min ago", "3 h ago", "4 d ago". */
 function ago(t, now) {
@@ -365,7 +449,7 @@ function copyTarget(row) {
 }
 
 globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, foldTraffic, transitions, offBands, axisTicks,
-  serves, logEntries, confirmedLine, ruleLine, routesNow, outUntil, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
+  serves, logEntries, confirmedLine, ruleLine, routesNow, lanesNow, laneOut, routingRead, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
 
@@ -376,6 +460,8 @@ function routingPage() {
   const widths = (root) => { for (const i of root.querySelectorAll("[data-w]")) i.style.width = i.dataset.w + "%"; };
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   let state = null, accounts = [], metrics = null, threads = null;
+  // `route`: the state and accounts read together by one refresh (R-255 #4); the lanes and the now line come from it.
+  let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null };
   let inflight = false, lastRead = null;
   let threadWindow = "3h", logKind = "All", keyHour = null;
   const open = new Set();
@@ -399,15 +485,19 @@ function routingPage() {
     try {
       const got = await Promise.allSettled(paths.map((p) => api(p)));
       const [s, a, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
+      const at = Date.now();
       if (a) accounts = a;
       if (s) state = s;
       if (m) metrics = m;
+      route = routingRead(route, s, a, at);
+      routeMiss = { failed: [s ? null : "state", a ? null : "accounts"].filter(Boolean), at };
       const failed = got.map((x, i) => (x.status === "rejected" ? paths[i].split("?")[0] : null)).filter(Boolean);
-      if (failed.length < paths.length) lastRead = Date.now();
+      // The read clock is the last time the routing (state and accounts together) was read, never a metrics-only read.
+      if (route.current) lastRead = at;
       const status = $("#load-status");
       status.hidden = !failed.length;
-      status.textContent = failed.length ? (lastRead ? "Last successful read " + hm(lastRead) + "; " : "") +
-        "could not read " + failed.join(", ") + " at " + hm(Date.now()) : "";
+      status.textContent = failed.length ? (lastRead ? "Last full read " + hm(lastRead) + "; " : "") +
+        "could not read " + failed.join(", ") + " at " + hm(at) : "";
       $("#read-at").textContent = lastRead ? "read " + hm(lastRead) : "";
       drawSplit(got[0].status === "rejected" ? got[0].reason.message : null);
       drawTraffic(got[2].status === "rejected" ? got[2].reason.message : null);
@@ -460,11 +550,6 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
 <div class="cool" role="cell" data-label="Hub cooldown"${cool.title ? ` title="${esc(cool.title)}"` : ""}>${esc(cool.text)}</div>
 </div>`;
   }
-  function familiesOf(a) {
-    const names = [...new Set((a?.catalog ?? []).filter((m) => !isFable(m)).map(family))]
-      .filter((n) => ["Opus", "Sonnet", "Haiku"].includes(n));
-    return names.length ? ["Opus", "Sonnet", "Haiku"].filter((n) => names.includes(n)).join(", ") : "Other models";
-  }
   function drawSplit(error) {
     const st = state?.state, applied = state?.applied ?? "UNKNOWN", now = Date.now();
     // The state chip and its line.
@@ -481,26 +566,30 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const problem = state && ["UNKNOWN", "DEGRADED"].includes(applied) ? state.reason : "";
     notice.hidden = !problem;
     notice.textContent = problem ? "The hub says: " + problem : "";
-    // The rule and what is happening now: one plain line each.
-    const r = routesNow(accounts, st?.fableAccount);
-    const fa = accounts.find((a) => a.email === r.home.fable), ob = accounts.find((a) => a.email === r.home.other);
+    // The rule and what is happening now: one plain line each. Both come from the routing pair one refresh read together;
+    // when this refresh missed either half, the lanes stay as last read and the now line says so (R-255 #4).
+    const ra = route.accounts, rst = route.state?.state, rApplied = route.state?.applied ?? "UNKNOWN";
+    const r = routesNow(ra, rst?.fableAccount);
+    const fa = ra.find((a) => a.email === r.home.fable), ob = ra.find((a) => a.email === r.home.other);
     $("#rule").textContent = fa && ob ? ruleLine(fa.label, ob.label) : st ? ruleLine("the Fable account", "the other account") : "";
-    $("#now").textContent = state && accounts.length ? nowLine({ applied, mode: st?.mode, accounts, fableAccount: st?.fableAccount, labelOf, now }) : "";
-    // The lanes, one row per account: what it serves first now. A spill moves its group to the other account's row.
+    const read = { current: route.current, failed: routeMiss.failed, at: routeMiss.at, last: route.at };
+    $("#now").textContent = route.current ? nowLine({ applied: rApplied, mode: rst?.mode, accounts: ra, fableAccount: rst?.fableAccount, labelOf, now, read })
+      : routeMiss.at ? nowLine({ now, read }) : "";
+    // The lanes, one row per account: what it serves first now, resolved per model (R-255 #2), so a spill moves exactly
+    // the models that moved. OFF is drawn only when the hub confirms OFF (R-255 #1); a requested OFF the hub has not
+    // confirmed draws the catalogs it still reads back.
     const head = `<div class="lane-head" role="row"><span role="columnheader">Models</span><span></span><span role="columnheader">Account</span><span role="columnheader">Weekly left</span><span role="columnheader">Fable left</span><span role="columnheader">Resets</span><span role="columnheader">Hub cooldown</span></div>`;
     const lanes = $("#lanes");
-    if (!accounts.length) { lanes.innerHTML = `<p class="empty">${error ? "Could not read the accounts." : "Reading…"}</p>`; return; }
-    if (applied !== "OFF" && st?.mode === "partition" && fa && ob) {
-      const rows = [fa, ob, ...accounts.filter((a) => a !== fa && a !== ob)].map((a) => {
-        const groups = [];
-        if (r.fable === a.email) groups.push({ name: "Fable", color: "fable", from: a === fa ? null : fa.label });
-        if (r.other === a.email) groups.push({ name: familiesOf(a), color: "other", from: a === ob ? null : ob.label });
-        return laneRow(groups, a, a === fa || r.fable === a.email);
-      });
-      lanes.innerHTML = head + rows.join("");
+    lanes.toggleAttribute("data-stale", !route.current && ra.length > 0);
+    lanes.setAttribute("aria-label", route.current || !route.at ? "Where each model goes" : "Where each model went, as last read at " + hm(route.at));
+    if (!ra.length) { lanes.innerHTML = `<p class="empty">${error || routeMiss.failed.length ? "Could not read the accounts." : "Reading…"}</p>`; return; }
+    if (rApplied !== "OFF" && (rst?.mode === "partition" || rst?.mode === "off") && fa && ob) {
+      const byEmail = new Map(ra.map((a) => [a.email, a]));
+      lanes.innerHTML = head + lanesNow(ra, rst.fableAccount, labelOf).map((l) =>
+        laneRow(l.groups, byEmail.get(l.email), l.email === fa.email || l.groups.some((g) => g.color === "fable"))).join("");
     } else {
-      const ordered = [...accounts].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
-      const ranked = applied !== "OFF" && new Set(accounts.map((a) => a.priority ?? 0)).size > 1;
+      const ordered = [...ra].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+      const ranked = rApplied !== "OFF" && new Set(ra.map((a) => a.priority ?? 0)).size > 1;
       lanes.innerHTML = head + ordered.map((a, i) => laneRow([{ name: ranked ? (i === 0 ? "Every model, first" : "Every model, then") : "Every model", color: "other" }], a, true)).join("");
     }
     widths(lanes);

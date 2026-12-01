@@ -27,7 +27,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // Usage limits at 3 widths x 2 fonts + Agents/Spend pages at 2 widths + the navigation run + the harness's old-anchor
     // check + Routing at 2 widths + the Routing read-only run + the other-models spill at 2 widths + the Fable spill
     // + the R-246 carry-overs run + the 24-hour pinned-clock Routing sweep (V10 dropped the pinned-main write check)
-    expect(child.stderr.toString()).toMatch(/\b19 pass\b/);
+    // + R-255: the Opus-only spill at 2 widths, the unconfirmed OFF, and the failed accounts read at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b24 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

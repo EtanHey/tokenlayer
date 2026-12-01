@@ -70,13 +70,25 @@ watches resets by itself; `tokenlayer fable off` on the command line is the only
 page used to call (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`) remain in
 `server.ts` for now, with nothing on the page calling them; a follow-up removes them.
 
-The Fable split card has one plain line for the rule and one for what is happening now. The "now" line comes from the
-hub's read-back routing in `/api/accounts` (each account's `catalog` and `priority`). Fable goes to the
-highest-priority account whose catalog has a Fable model, and the other models go to the highest-priority account that
-serves them. If either group is not on its usual account, the line names the account that is out. The time it says
-("until Thu 09:00") is the latest reset or cooldown end among the meters that put that account out, using the
-controller's own limits (weekly at 95%, Fable at 99%). With no such time, no time is shown. The hub being off
-(`applied: "OFF"` or mode `off`) is said plainly. An applied state the hub has not confirmed is "not confirmed".
+The Fable split card has one plain line for the rule and one for what is happening now. It states only what the hub has
+confirmed, from reads of the same refresh:
+- **Where traffic goes** comes from the hub's read-back routing in `/api/accounts` (each account's `catalog` and
+  `priority`), resolved per model: each model goes to the one highest-priority account whose catalog has it (two at the
+  same priority: no account is first). The lanes then group those models by account, so a single-model spill (an
+  Opus-only cooldown on the other account moves Opus to the Fable account while Sonnet stays) shows exactly that mix.
+- **Why, and until when**, comes from current evidence only, with the controller's own limits (weekly at 95%, Fable at
+  99%): the account's status, a live cooldown that applies to that model (credential-wide, or on that model), a current
+  weekly reading at its cap, and for Fable a current Fable reading at its cap. A stale reading is neutral, as in the
+  planner; a held one (idle account, true until its reset) counts. The time is when the lane-wide block clears (a
+  narrower model cooldown never replaces it); separate model cooldowns give a time only when they agree. With no such
+  time, none is shown. When the hub moved traffic but no current reading says why, the line says it moved and does not
+  guess the reason.
+- **Off** is said only when the hub confirms it (`applied: "OFF"`). A requested OFF the hub has not confirmed (status
+  `UNKNOWN` or `APPLYING` with mode `off`) reads "turning off, but the hub hasn't confirmed it yet", and the lanes show
+  the catalogs it still reads back. Any other unconfirmed applied state is "not confirmed".
+- **A failed read** (`/api/state` or `/api/accounts` in this refresh) never claims a route: the line names what could
+  not be read, and the lanes stay as last read, with their route marks greyed and their label saying when. The read
+  clock moves only on a full routing read.
 The lanes table has one row per account, showing what each one serves first right now. A group that spilled moves to
 the other account's row with a dashed arrow and "spilled from <account>". An account serving nothing first gets a
 faint dashed line.

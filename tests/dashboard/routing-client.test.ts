@@ -124,10 +124,96 @@ test("V10: the 'now' line says what the hub is doing, from its read-back routing
   expect(nowLine(noTime)).toBe("Now: face is out, so everything is on heyman.");
 });
 
-test("V10: where each model group goes now, per account; a spill moves the group to the other account's row", () => {
-  expect(RT.routesNow(scene.normal, HEY)).toEqual({ fable: HEY, other: FACE, home: { fable: HEY, other: FACE } });
-  expect(RT.routesNow(scene.faceOut, HEY)).toEqual({ fable: HEY, other: HEY, home: { fable: HEY, other: FACE } });
-  expect(RT.routesNow(scene.heyFableOut, HEY)).toEqual({ fable: FACE, other: FACE, home: { fable: HEY, other: FACE } });
+test("V10: where each model goes now is resolved per model, from the hub's read-back catalogs and priorities", () => {
+  const home = { fable: HEY, other: FACE };
+  expect(RT.routesNow(scene.normal, HEY)).toEqual({ home, to: { [FABLE]: HEY, [OPUS]: FACE, [SONNET]: FACE } });
+  expect(RT.routesNow(scene.faceOut, HEY)).toEqual({ home, to: { [FABLE]: HEY, [OPUS]: HEY, [SONNET]: HEY } });
+  expect(RT.routesNow(scene.heyFableOut, HEY)).toEqual({ home, to: { [FABLE]: FACE, [OPUS]: FACE, [SONNET]: FACE } });
+  // Equal priorities (the hub off): no account is first for that model.
+  expect(RT.routesNow([acct(HEY, 0, ALL), acct(FACE, 0, ALL)], HEY).to).toEqual({ [FABLE]: null, [OPUS]: null, [SONNET]: null });
+});
+
+// R-255 #2: an Opus-only cooldown on face. #254's planner lifts only Opus from heyman's exclusions (heyman serves Fable
+// and Opus at priority 100) while Sonnet stays exclusive to face at 50: a mixed destination, never "everything moved".
+const cool = (model: string | null, hAhead: number) => ({ scope: model ? "model" : "credential", model_key: model ?? "",
+  retry_at: new Date(Math.floor((now + hAhead * H) / 1000) * 1000).toISOString() });
+const mixed = () => [acct(HEY, 100, [FABLE, OPUS]), { ...acct(FACE, 50, ALL), cooldowns: [cool(OPUS, 2)] }];
+
+test("R-255 #2: a single-model spill moves only that model; the lanes group the mix by account", () => {
+  expect(RT.routesNow(mixed(), HEY).to).toEqual({ [FABLE]: HEY, [OPUS]: HEY, [SONNET]: FACE });
+  expect(RT.lanesNow(mixed(), HEY, labelOf).map((l: any) => [l.email, l.groups.map((g: any) => [g.name, g.color, g.from])])).toEqual([
+    [HEY, [["Fable", "fable", null], ["Opus", "other", "face"]]],
+    [FACE, [["Sonnet", "other", null]]],
+  ]);
+  // The normal split and a full spill still group as before.
+  expect(RT.lanesNow(scene.normal, HEY, labelOf).map((l: any) => l.groups.map((g: any) => g.name + (g.from ? " from " + g.from : ""))))
+    .toEqual([["Fable"], ["Opus, Sonnet"]]);
+  expect(RT.lanesNow(scene.faceOut, HEY, labelOf).map((l: any) => l.groups.map((g: any) => g.name + (g.from ? " from " + g.from : ""))))
+    .toEqual([["Fable", "Opus, Sonnet from face"], []]);
+});
+
+test("R-255 #2: the now line says the mix, never 'everything is on heyman'", () => {
+  expect(nowLine(mixed())).toBe(`Now: face is out for Opus until ${until(2)}, so Opus is on heyman; Sonnet stays on face.`);
+  // Both other models out by their own cooldowns, at different times: no single time is claimed.
+  const two = [acct(HEY, 100, ALL), { ...acct(FACE, 50, ALL), cooldowns: [cool(OPUS, 2), cool(SONNET, 3)] }];
+  expect(nowLine(two)).toBe("Now: face is out for Opus and Sonnet, so everything is on heyman.");
+});
+
+test("R-255 #3: stale meters are neutral: they never make an account out", () => {
+  const stale = (a: any) => ({ ...a, weekly: { ...a.weekly, stale: true }, fable: { ...a.fable, stale: true } });
+  // Two 30-minute-old rejected weekly readings with resets ahead: the planner keeps the normal split, and so does the page.
+  const normalStale = [stale(acct(HEY, 100, [FABLE], { weekly: 1, weeklyReset: 5 })), stale(acct(FACE, 50, ALL, { weekly: 1, weeklyReset: 6 }))];
+  expect(nowLine(normalStale)).toBe("Now: normal. Fable is on heyman, everything else on face.");
+  expect(RT.laneOut(normalStale[1], [OPUS, SONNET], now)).toEqual({ out: false, cause: null, until: NaN });
+  // The hub moved traffic, but the only reading that would say why is stale: the move is said, the reason is not made up.
+  const movedStale = [acct(HEY, 100, ALL), stale(acct(FACE, 50, ALL, { weekly: 1, weeklyReset: 30 }))];
+  expect(nowLine(movedStale)).toBe("Now: everything is on heyman. The hub moved it off face; its current readings don't say why.");
+  // A held reading (idle account, true until its reset) is current evidence.
+  const held = [acct(HEY, 100, ALL), { ...acct(FACE, 50, ALL, { weekly: 1, weeklyReset: 30 }), weekly: { ...meter(1, 30), stale: false, held: true } }];
+  expect(nowLine(held)).toBe(`Now: face is out until ${until(30)}, so everything is on heyman.`);
+});
+
+test("R-255 #3: the out-until time is the reset of what blocks that lane, not a later, narrower cooldown", () => {
+  // face's weekly cap resets in 1 h; a separate Opus cooldown ends in 2 h. The account is out until the weekly reset.
+  const capped = [acct(HEY, 100, ALL), { ...acct(FACE, 50, ALL, { weekly: 1, weeklyReset: 1 }), cooldowns: [cool(OPUS, 2)] }];
+  expect(nowLine(capped)).toBe(`Now: face is out until ${until(1)}, so everything is on heyman.`);
+  expect(RT.laneOut(capped[1], [OPUS, SONNET], now).until).toBe(Math.floor((now + H) / 1000) * 1000);
+  // A Fable cooldown does not block the other models, and an other-model cooldown does not block Fable.
+  expect(RT.laneOut({ ...acct(FACE, 50, ALL), cooldowns: [cool(FABLE, 2)] }, [OPUS], now).out).toBe(false);
+  expect(RT.laneOut({ ...acct(HEY, 100, ALL), cooldowns: [cool(OPUS, 2)] }, [FABLE], now).out).toBe(false);
+  // A credential-wide cooldown blocks every model; an expired one blocks nothing.
+  expect(RT.laneOut({ ...acct(FACE, 50, ALL), cooldowns: [cool(null, 2)] }, [OPUS, SONNET], now))
+    .toEqual({ out: true, cause: "account", until: Math.floor((now + 2 * H) / 1000) * 1000 });
+  expect(RT.laneOut({ ...acct(FACE, 50, ALL), cooldowns: [cool(null, -1)] }, [OPUS], now).out).toBe(false);
+  // The Fable meter blocks only the Fable lane, and says so.
+  expect(RT.laneOut(acct(HEY, 50, ALL, { fable: 1, fableReset: 50 }), [FABLE], now).cause).toBe("fable");
+  expect(RT.laneOut(acct(HEY, 50, ALL, { fable: 1, fableReset: 50 }), [OPUS], now).out).toBe(false);
+});
+
+test("R-255 #1: OFF is said only when the hub confirms OFF; a requested OFF with the split still installed says so", () => {
+  expect(nowLine(scene.normal, "OFF", "off")).toBe("Now: the hub is off, so both accounts serve every model. It is stopped and started from the command line.");
+  // The controller's status() returns UNKNOWN when OFF readback still finds the restricted catalogs and priorities.
+  expect(nowLine(scene.normal, "UNKNOWN", "off")).toBe("Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.");
+  expect(nowLine(scene.normal, "APPLYING", "off")).toBe("Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.");
+  // The lanes for that state are the catalogs actually read: Fable on heyman, the rest on face, not "every model on both".
+  expect(RT.lanesNow(scene.normal, HEY, labelOf).map((l: any) => l.groups.map((g: any) => g.name))).toEqual([["Fable"], ["Opus, Sonnet"]]);
+});
+
+test("R-255 #4: a refresh confirms a route only when state and accounts both came back from that same refresh", () => {
+  const first = RT.routingRead(null, { applied: "ON" }, scene.normal, now - 4 * 60_000);
+  expect(first).toEqual({ state: { applied: "ON" }, accounts: scene.normal, at: now - 4 * 60_000, current: true });
+  // The controller spills, /api/state says ON for the new plan, and /api/accounts fails: the old pair is kept, as last read.
+  const failed = RT.routingRead(first, { applied: "ON", next: true }, null, now);
+  expect(failed).toEqual({ state: { applied: "ON" }, accounts: scene.normal, at: now - 4 * 60_000, current: false });
+  expect(RT.routingRead(first, null, scene.faceOut, now).current).toBe(false);
+  expect(RT.routingRead(null, null, null, now)).toEqual({ state: null, accounts: [], at: null, current: false });
+  // And the now line names the failed read and when the lanes were last read, never "Now: normal".
+  const read = { current: false, failed: ["accounts"], at: now, last: now - 4 * 60_000 };
+  expect(RT.nowLine({ applied: "ON", mode: "partition", accounts: scene.normal, fableAccount: HEY, labelOf, now, read }))
+    .toBe(`Now: not confirmed. Could not read the accounts at ${RT.hm(now)}; the lanes below are as last read at ${RT.hm(now - 4 * 60_000)}.`);
+  expect(RT.nowLine({ applied: "ON", mode: "partition", accounts: [], fableAccount: HEY, labelOf, now,
+    read: { current: false, failed: ["state", "accounts"], at: now, last: null } }))
+    .toBe(`Now: not confirmed. Could not read the state and the accounts at ${RT.hm(now)}.`);
 });
 
 test("V10: the resets cell is a fact: kind, count and expiry, or Unknown when no count was ever confirmed", () => {
