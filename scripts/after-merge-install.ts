@@ -128,6 +128,8 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
 /** Build one bundle from the pinned tree; replace the installed one only when it differs, keeping the old in backups. */
 function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from: string; title: string; after: string[] }): Step {
   const live = `$TL/bin/${name}.js`;
+  const titles = '$TL/bin/threads-m4.js';
+  const withTitles = name === 'usage';
   const label = job(name);
   return {
     id: `${mac}-${name}-bundle`,
@@ -136,6 +138,11 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
     apply: [
       'mkdir -m 700 -p "$B"',
       `(cd "$APP" && bun build ${entry} --target=bun --outfile "$TL/bin/.${name}.js.new")`,
+      ...(withTitles ? [
+        '(cd "$APP" && bun build src/usage/m4-main.ts --target=bun --outfile "$TL/bin/.threads-m4.js.new")',
+        `if [[ -f "${titles}" ]]; then cp -p "${titles}" "$B/threads-m4.js"; fi`,
+        `mv -f "$TL/bin/.threads-m4.js.new" "${titles}"`,
+      ] : []),
       `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; ` +
         `else cp -p "${live}" "$B/${name}.js" 2>/dev/null || true; mv "$TL/bin/.${name}.js.new" "${live}"; launchctl kickstart -k "$D/${label}"; fi`,
       `shasum -a 256 "${live}" | cut -c1-16`,
@@ -143,7 +150,8 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
     // StartInterval 60: a run after the install must exit 0 within 90 s, whether or not the bundle changed.
     verify: `[[ $APPLIED == 0 ]] || within 90 fresh_runs ${label} "$BEFORE"`,
     checks: 'bundle built from the pinned tree is the installed one; a launchd run after it exits 0',
-    rollback: `[[ -f "$B/${name}.js" ]] && cp -p "$B/${name}.js" "${live}" && launchctl kickstart -k "$D/${label}"`,
+    rollback: (withTitles ? `if [[ -f "$B/threads-m4.js" ]]; then cp -p "$B/threads-m4.js" "${titles}"; fi; ` : '') +
+      `[[ -f "$B/${name}.js" ]] && cp -p "$B/${name}.js" "${live}" && launchctl kickstart -k "$D/${label}"`,
     ...extra,
   };
 }
@@ -281,8 +289,8 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     bundle(o, 'm4', 'jev', 'src/jev/main.ts', { title: 'jev drain bundle (M4)', from: 'J2, Sol §5', after: ['m4-pin', 'm1-schema'] }),
     {
       ...bundle(o, 'm4', 'usage', 'src/usage/main.ts', { title: 'usage bundle (U2–U4 vendors and counted use)', from: 'U2, U3, U4, Sol §5', after: ['m4-pin'] }),
-      verify: '{ [[ $APPLIED == 0 ]] || within 90 fresh_runs com.tokenlayer.usage "$BEFORE"; } && bun -e "import { readFileSync } from \'node:fs\'; const u = JSON.parse(readFileSync(process.env.HOME + \'/.config/tokenlayer/usage.json\', \'utf8\')); const age = (Date.now() - Date.parse(u.generated_at)) / 1000; console.log(\'usage.json age\', age); process.exit(age < 120 && !u.stale && u.vendors ? 0 : 1)"',
-      checks: 'a run after the install exits 0; usage.json under 120 s old, not stale, with vendors',
+      verify: '[[ -s $TL/bin/threads-m4.js ]] && { [[ $APPLIED == 0 ]] || within 90 fresh_runs com.tokenlayer.usage "$BEFORE"; } && bun -e "import { readFileSync } from \'node:fs\'; const u = JSON.parse(readFileSync(process.env.HOME + \'/.config/tokenlayer/usage.json\', \'utf8\')); const age = (Date.now() - Date.parse(u.generated_at)) / 1000; console.log(\'usage.json age\', age); process.exit(age < 120 && !u.stale && u.vendors ? 0 : 1)"',
+      checks: 'the usage and M4 titles bundles are installed, and a run after install writes fresh usage.json with vendors',
     },
     {
       id: 'm4-usage-plist', mac: 'm4', title: 'usage plist back to its template: /opt/homebrew/bin/bun, not the vite-plus shim', from: 'R9 (after merge), R11 §4.3', after: ['m4-usage-bundle'],

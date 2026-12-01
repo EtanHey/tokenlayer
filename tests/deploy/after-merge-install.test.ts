@@ -54,6 +54,16 @@ describe('order', () => {
         expect(own.indexOf(`${mac}-pin`)).toBeLessThan(own.indexOf(id));
     }
   });
+  test('installs the private title publisher beside usage before the writer is restarted', () => {
+    const usage = plan(o).find(s => s.id === 'm4-usage-bundle')!;
+    const publisher = usage.apply.findIndex(command => command.includes('mv -f "$TL/bin/.threads-m4.js.new"'));
+    const restart = usage.apply.findIndex(command => command.includes('launchctl kickstart'));
+    expect(usage.mac).toBe('m4');
+    expect(publisher).toBeGreaterThanOrEqual(0);
+    expect(publisher).toBeLessThan(restart);
+    expect(usage.verify).toContain('[[ -s $TL/bin/threads-m4.js ]]');
+  });
+
   test('the ClickHouse job is repointed only in an approved window, and only after the writers moved', () => {
     expect(ids()).not.toContain('m1-clickhouse');
     const w = { ...o, clickhouseWindow: true };
