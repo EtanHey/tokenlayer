@@ -1,3 +1,4 @@
+import { resetLeft, type ResetEntry, type ResetMeters, type ResetUsedEvent } from "./reset-ledger";
 import type { Credential } from "../steer/types";
 import { createHash } from "node:crypto";
 export const quotaKey = (q: Observation["quota"]) =>
@@ -7,7 +8,8 @@ export const quotaKey = (q: Observation["quota"]) =>
 export type RecoveryCheck = {
   index: string;
   checkedAt: number;
-  urgent?: boolean;
+  urgent?: boolean; // Legacy diagnostic from the former variable cadence.
+  meters?: ResetMeters;
   result: "checked" | "unknown" | "unchanged" | "stale" | "attempted" | "cleared" | "unconfirmed";
   attempted?: { reset: number; utilization: number; outcome: "attempted" | "cleared" | "unconfirmed" };
   directAttempts?: { reset: number; count: number };
@@ -73,7 +75,8 @@ export type State = Intent & {
   thresholds: { fableCapAt: number; weeklyExhaustedAt: number };
   ops: Record<string, string>;
   recovery?: Record<string, RecoveryCheck>;
-  resets?: Record<string, { left: number | null; confirmedByEtan: boolean; confirmedZero?: boolean }>;
+  resets?: Record<string, ResetEntry>;
+  pendingResetEvent?: ResetUsedEvent;
   reload?: { from: string; to: string; retryAt: number; failures: number };
   lastReloadAt?: number;
   lastReloadAttemptAt?: number;
@@ -107,7 +110,7 @@ export function intent(s: Intent): Intent {
 }
 export const defaults = (): State => {
   const requested: Intent = {
-    mode: "drain",
+    mode: "partition",
     nonFableSpill: true,
     fableAccount: "",
     strictFableAccount: false,
@@ -128,6 +131,18 @@ export const defaults = (): State => {
     ops: {},
   };
 };
+const defaultFableAccounts = (s: State) => Object.values(s.baseline ?? {}).filter(b =>
+  b.email.toLowerCase().endsWith("@heyman.net"));
+/** Apply the runtime policy to persisted state. Legacy planner branches remain available to proof callers. */
+export function controllerIntent(s: State, account?: string, enable = false) {
+  const defaultsForIntent = defaults().requested;
+  const preferred = defaultFableAccounts(s);
+  Object.assign(s, defaultsForIntent, {
+    mode: !enable && (s.requested?.mode === "off" || s.mode === "off") ? "off" : "partition",
+    fableAccount: account || s.fableAccount || (preferred.length === 1 ? preferred[0].email : ""),
+  });
+  s.requested = intent(s);
+}
 export const same = (a: string[], b: string[]) =>
   JSON.stringify([...new Set(a)].sort()) ===
   JSON.stringify([...new Set(b)].sort());
@@ -280,8 +295,10 @@ export function usable(
 export function spillEnabled(s: State, account: string) {
   if (s.spillover !== "auto") return s.spillover;
   const reset = s.resets?.[account];
-  return reset?.left === 0 && reset.confirmedByEtan ||
-    reset?.left === null && reset.confirmedZero === true;
+  if (!reset) return false;
+  const left = resetLeft(reset, Date.now());
+  return left === 0 && (reset.confirmedByEtan || left !== reset.left) ||
+    left === null && reset.confirmedZero === true;
 }
 export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   obs = obs.map((c) => currentQuota(s, c, now));
@@ -296,6 +313,8 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   if (!inventory(s, obs))
     return { ...p, applied: "UNKNOWN", reason: "credential inventory changed" };
   if (s.mode === "off") return p;
+  if (s.mode === "partition" && !s.fableAccount)
+    return { ...p, applied: "UNKNOWN", reason: `Fable account unset: expected one @heyman.net baseline credential, found ${defaultFableAccounts(s).length}` };
   const a = obs.find(
     (c) => c.email === s.fableAccount || c.id === s.fableAccount,
   );

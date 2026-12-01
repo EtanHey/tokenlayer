@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { state, fakeHub } from "./fixtures";
 import type { State, Fields } from "../../src/fable/core";
 
-test("real CLI refuses set; drain/off/adopt/status use API-only readbacks", async () => {
+test("real CLI refuses set; partition/off/adopt/status use API-only readbacks", async () => {
   const hub = fakeHub(),
     s = state(),
     dir = mkdtempSync(tmpdir() + "/fable-cli-");
@@ -58,34 +58,33 @@ test("real CLI refuses set; drain/off/adopt/status use API-only readbacks", asyn
   const stored = (): State => JSON.parse(readFileSync(path, "utf8"));
   try {
     const refused=await invoke("set", "--account", "a");
-    expect(refused.code).toBe(1);expect(refused.err).toContain('fable drain');expect(hub.calls).toHaveLength(0);
-    expect((await run("drain", "--account", "a")).applied).toBe("ON");
-    await run("drain", "--allow-non-fable-on-fable-account");
-    expect(stored().requested.allowNonFableOnFableAccount).toBe(true);
-    await run("drain", "--protect-fable-reserve");
+    expect(refused.code).toBe(1);expect(refused.err).toContain('fable partition');expect(hub.calls).toHaveLength(0);
+    expect((await run("partition", "--account", "b")).applied).toBe("ON");
+    expect(stored().requested.fableAccount).toBe("a");
+    expect(stored().requested.mode).toBe("partition");
+    await run("partition", "--strict", "--no-spillover", "--allow-non-fable-on-fable-account");
+    expect(stored().requested.strictFableAccount).toBe(false);
+    expect(stored().requested.spillover).toBe("auto");
     expect(stored().requested.allowNonFableOnFableAccount).toBe(false);
     expect((await run("off")).applied).toBe("OFF");
-    await run("drain", "--no-spillover");
-    await run("off", "--auto-spillover", "--strict", "--allow-non-fable-on-fable-account");
-    expect(stored().spillover).toBe("auto");
-    expect(stored().requested.spillover).toBe("auto");
-    expect(stored().strictFableAccount).toBe(true);
-    expect(stored().requested.allowNonFableOnFableAccount).toBe(true);
     expect(stored().mode).toBe("off"); expect(stored().applied).toBe("OFF");
     await run("resets", "set", "--account", "a", "--left", "2", "--confirmed");
-    expect(stored().resets).toEqual({ a: { left: 2, confirmedByEtan: true } });
+    expect(stored().resets).toEqual({ a: { left: 2, kind: "unknown", confirmedByEtan: true, confirmedZero: false, source: "etan" } });
     for (const args of [
       ["--account", "missing", "--left", "2", "--confirmed"],
       ["--account", "a", "--left", "-1", "--confirmed"],
       ["--account", "a", "--left", "1.5", "--confirmed"],
       ["--account", "a", "--left", "2"],
+      ["--account", "a", "--left", "", "--confirmed"],
+      ["--account", "a", "--left", "2", "--confirmed", "--kind", "other"],
+      ["--account", "a", "--left", "2", "--confirmed", "--expires", "garbage"],
     ]) {
       const before = readFileSync(path, "utf8");
       expect((await invoke("resets", "set", ...args)).code).toBe(1);
       expect(readFileSync(path, "utf8")).toBe(before);
     }
     await run("partition", "--account", "a", "--no-non-fable-spill");
-    expect(stored().mode).toBe("partition");expect(stored().nonFableSpill).toBe(false);
+    expect(stored().mode).toBe("partition");expect(stored().nonFableSpill).toBe(true);
     await run("partition", "--non-fable-spill");
     expect(stored().requested.nonFableSpill).toBe(true);
     expect((await run("status", "--json")).requested.mode).toBe("partition");
