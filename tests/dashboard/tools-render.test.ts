@@ -502,7 +502,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
-function serveOverview() {
+function serveOverview(withVendorHistory = false) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -520,8 +520,16 @@ function serveOverview() {
     return { credential: labelHash(c), hour, reset: reset(c === "a" ? 100 : 130), u: (c === "a" ? 0.5 : 0.02) + i * 0.003,
       fu: c === "a" ? 0.3 + i * 0.002 : null, read_at: Math.min(now - 60_000, hour + 1800_000) };
   }));
+  const vendorFixture = {observed_at:new Date(now).toISOString(), vendors:Object.fromEntries(["codex","cursor","antigravity","kiro"].map(id => [id, {
+    name:id, pct:id==="codex"||id==="cursor" ? 36 : null, observed_at:new Date(now).toISOString(),
+    resets_at:new Date(now+48*3600000).toISOString(),window:"7d",stale:false,
+    history:id==="codex"||id==="cursor" ? Array.from({length:14*24},(_,i)=>{
+      const at=new Date(now-(14*24-i)*3600000).toISOString();
+      return {hour:at,read_at:at,pct:i%100,window:"7d",reset_at:null};
+    }) : []
+  }]))};
   const handler = createHandler({
-    vendors: async () => ({error:"Vendor snapshot unavailable"}),
+    vendors: async () => withVendorHistory ? vendorFixture as any : ({error:"Vendor snapshot unavailable"}),
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
@@ -947,3 +955,38 @@ test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a 
     server.stop(true);
   }
 }, 30_000);
+
+
+test.skipIf(!chrome)("backfilled vendor cards render recorded and projected history at desktop and phone widths", async () => {
+  const b = shared, server = serveOverview(true), metrics:any[] = [];
+  try {
+    for (const width of [1440,390]) {
+      await b.send("Emulation.setDeviceMetricsOverride",{width,height:1000,deviceScaleFactor:1,mobile:false});
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      for (let i=0;i<50;i++) {
+        if (await b.evaluate(`!!document.querySelector('#limits article.lab[data-lab=codex] svg.chart')`)) break;
+        await Bun.sleep(50);
+      }
+      for (const id of ["codex","cursor"]) {
+        await b.evaluate(`document.querySelector('.tab[data-lab=${id}]').click()`);
+        const card = `document.querySelector('#limits article.lab[data-lab=${id}]')`;
+        if (process.env.D2_SHOTS) {
+          const r=JSON.parse(await b.evaluate(`JSON.stringify(${card}.getBoundingClientRect())`));
+          const shot=await b.send("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,
+            clip:{x:0,y:r.y,width,height:r.height,scale:1}});
+          await Bun.write(join(process.env.D2_SHOTS,`vendor-${id}-${width}.png`),Buffer.from(shot.data,"base64"));
+        }
+        const m=JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
+          projected:${card}.querySelectorAll('path[stroke-dasharray]').length,
+          scroll:document.documentElement.scrollWidth,width:innerWidth})`));
+        metrics.push(m);
+      }
+    }
+    for (const m of metrics) {
+      expect(m.text).toContain("1%/h");
+      expect(m.text).not.toContain("Pool empty\nUnknown");
+      expect(m.projected).toBeGreaterThan(0);
+      expect(m.scroll).toBeLessThanOrEqual(m.width);
+    }
+  } finally {await b.send("Page.navigate",{url:"about:blank"});server.stop(true);}
+},30000);

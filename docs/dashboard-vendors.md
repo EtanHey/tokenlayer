@@ -58,8 +58,7 @@ Stable per-key insert tokens handle acknowledgement retries; ReplacingMergeTree
 and FINAL reads preserve logical uniqueness after token expiry or overlapping
 processes. TTL deletion is asynchronous; reads also enforce the 30-day cutoff.
 Collection failure logs only `Vendor history collection unavailable` and retries
-on the next minute. No backfill exists before the first collected snapshot, and
-readings overwritten while the dashboard is stopped cannot be recovered.
+on the next minute. Readings overwritten while the dashboard is stopped can only be recovered from a separately audited source.
 
 `GET /api/vendors` remains read-only: it never inserts or starts collection.
 Each vendor now also includes `history`, an ascending hourly array of
@@ -70,7 +69,60 @@ A history read failure produces `history: {error: "Vendor history unavailable"}`
 without hiding the latest percentage or its stale warning.
 
 The page uses the recorded line for that vendor's current window type and
-expands the existing compact card at two distinct hourly buckets. It draws no
-projected line and leaves pace/exhaustion unknown. A window-type change starts
-a new series; source account changes are not identifiable in the snapshot.
-No styling changes or browser-side write endpoint are introduced.
+expands the existing compact card at two distinct hourly buckets. For a fresh
+reading it averages positive observed deltas over the selected pace window
+(and separately 24 hours), with at least 15 minutes of usable coverage. Gaps over
+two hours and intervals straddling a reset are excluded. A drop greater than
+0.5 percentage points marks an observed reset/drop; smaller drops and rebounds
+to the prior high count as zero burn. Without a reset timestamp, the exact time
+of an observed reset is unknown.
+The existing projection and run-out display use that pace. Stale or failed history
+keeps pace/projection unknown. A window-type change starts a new series; source
+account changes are not identifiable in the snapshot. No styling changes or
+browser-side write endpoint are introduced.
+
+## Audited triage backfill (lead runs apply)
+
+Apply schema 014 before backfilling. Its idempotent `ADD COLUMN` gives existing
+and sampled rows `source = 'snapshot'`; imported rows use
+`triage-v1:<date>-TRIAGE-LOG.md:<line>`. There is no private free text in storage.
+
+```sh
+PATH="$PWD/.local/bin:$PATH" bun scripts/backfill-vendor-history.ts --local \
+  --input /path/to/private/triage-logs --manifest /private/path/manifest.json
+```
+
+Dry-run is the default. `--local` owns a throwaway ClickHouse and stops it in a
+finally block. It creates only the vendor table and provenance migration there.
+To use an existing endpoint the lead must specify `--url` explicitly; the script
+never loads config files or an ambient endpoint. The lead may add `--apply` after
+review/merge, with CLICKHOUSE_USER/PASSWORD supplied per command outside the repo.
+The worker must use only `--local` dry-run, never the live endpoint.
+
+Each manifest includes every accepted candidate, planned insert, source reference,
+and skipped candidate/reason. It contains no original log bodies. Counts use UTC
+days; timestamps combine the file date and strict leading Israel wall clock.
+Malformed, absent, ambiguous DST and nonexistent clocks are rejected. A malformed
+clock is never repaired or inherited from another line. Stale mentions, conflicting
+same-run readings, non-percent counters and out-of-range values are skipped.
+
+Direction rules: explicit used/left/remaining wins. Bare Codex/Cursor/Antigravity
+numbers follow the cache's `usedPercent` contract. Gemini is the Antigravity lab;
+bare Gemini with agy context follows agy remaining-percent convention, while an
+unqualified Gemini number is ambiguous and skipped. Codex/Cursor triage readings
+without a window use the logs' documented 7d convention; explicit windows override.
+Unknown Antigravity windows stay null and are not drawn on a named-window card:
+the importer cannot prove that they belong to its current window. Different
+simultaneous window values are skipped rather than collapsed into one vendor/time key.
+
+The plan checks existing rows in the complete source time range with FINAL;
+existing vendor/five-minute buckets win, and the first source reading in each
+remaining bucket wins. Apply sends one batch per UTC day; stable payload-based
+batch tokens cover lost acknowledgements, and durable bucket checks make replays
+insert zero. Apply is a single lead operation, not concurrent with another backfill. The table's replacement key still handles exact-key retries;
+it does not provide a lock against concurrent sampler/backfill bucket races.
+The CLI excludes future readings and readings outside the existing 30-day TTL.
+Keep the manifest private and review its skips before applying. Hashes/tokens are
+dedupe evidence, not authentication or installed-dashboard proof.
+
+Backfilled rows expire on the normal 30-day TTL (about 21–30 Dec for this import); by then the live sampler supplies its own history.

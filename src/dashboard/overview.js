@@ -73,7 +73,7 @@
   }
 
   /** The dashed line: a straight line at `perHour` from `start`, full at 100% used, back to 0 at each reset. */
-  function projection(start, perHour, resetAt, T1) {
+  function projection(start, perHour, resetAt, T1, resetPeriod = 7 * D) {
     if (!start || perHour === null || perHour === undefined || !Number.isFinite(perHour)) return null;
     const pts = [{ t: start.t, v: start.v }], resets = [];
     let t = start.t, v = start.v, z = resetAt, empty = null;
@@ -91,7 +91,7 @@
       if (end === z && z < T1) {
         resets.push({ t: z, gain: vEnd });
         pts.push({ t: z, v: 0 });
-        t = z; v = 0; z = z + 7 * D;
+        t = z; v = 0; z = z + resetPeriod;
       } else break;
     }
     return { pts, resets, empty };
@@ -449,24 +449,67 @@
         drain: { rec: dRec, proj: dProj, proj24: pool.proj24 ? drain(pool.proj24, pool.split, rng.T1) : null },
         drainCap: Math.max(2, Math.ceil(Math.max(0, ...dRec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
   }
-  function vendorLab(id, name, v, rng) {
+  // Drops of at most 0.5 percentage points are source rounding, not resets.
+  const VENDOR_ROUNDING = 0.5;
+  /** Count growth above a running high-water mark so rounding rebounds add no burn.
+   * Gaps over two hours and reset-straddling intervals provide no usable coverage. */
+  function vendorPace(rows, obs, hours) {
+    const points = rows.filter(r => ms(r.read_at) >= obs - hours * H && ms(r.read_at) <= obs)
+      .sort((a,b) => ms(a.read_at)-ms(b.read_at));
+    let used = 0, elapsed = 0, high = points[0]?.pct;
+    for (let i=1; i<points.length; i++) {
+      const a=points[i-1], b=points[i], dt=ms(b.read_at)-ms(a.read_at), z=ms(a.reset_at);
+      if (dt<=0) continue;
+      if (dt>2*H || high-b.pct>VENDOR_ROUNDING || (Number.isFinite(z) && z>ms(a.read_at) && z<=ms(b.read_at))) {
+        high=b.pct; continue;
+      }
+      used += Math.max(0,b.pct-high); high=Math.max(high,b.pct); elapsed += dt;
+    }
+    const reason = points.length < 2 ? `no readings in the last ${hours} h`
+      : elapsed < 15*MIN ? (elapsed > 0 ? `only ${Math.round(elapsed/MIN)} min of readings (needs 15)`
+        : "no intervals of at most 2 h without a reset") : null;
+    return { per: reason ? null : used/(elapsed/H), reason };
+  }
+  function vendorLab(id, name, v, rng, paceHours = 3) {
     const r = v && !v.error ? v.vendors[id] : null;
     const reading = r && r.pct !== null && r.pct !== undefined;
     const obs = ms(r && r.observed_at), reset = ms(r && r.resets_at);
     const why = !r ? "No reading: the M4's numbers did not arrive" : r.stale ? (r.stale_reason || "Reading may be out of date") : null;
-    const unknown = { value: "Unknown", sub: null };
     const failed = r && r.history && r.history.error;
-    const rows = r && Array.isArray(r.history) ? r.history.filter((h) => h.window === r.window) : [];
+    const rows = r && Array.isArray(r.history) ? r.history.filter((h) => h.window === r.window &&
+      Number.isFinite(h.pct) && h.pct >= 0 && h.pct <= 100 && ms(h.read_at) <= obs).sort((a,b)=>ms(a.read_at)-ms(b.read_at)) : [];
     const hours = new Set(rows.map((h) => h.hour)).size;
     const rec = recorded(rows, "pct", reading ? { pct: r.pct, observed_at: r.observed_at } : null);
-    const d = drain(rec.pts, rng.T0, obs);
+    // Without a logged reset clock, only the drop's observation time is known.
+    for (let i=1; i<rec.pts.length; i++) if (rec.pts[i-1].v - rec.pts[i].v > VENDOR_ROUNDING && !rec.steps.some(s=>s.t===rec.pts[i].t)) {
+      rec.steps.push({t:rec.pts[i].t,gain:rec.pts[i-1].v-rec.pts[i].v,observed:true});
+      rec.pts.splice(i,0,{t:rec.pts[i].t,v:rec.pts[i-1].v}); i++;
+    }
+    const samples = reading ? [...rows,{read_at:r.observed_at,pct:r.pct,reset_at:r.resets_at}] : rows;
+    const pace = vendorPace(samples,obs,paceHours);
+    const reason = why || (!reading ? "no current percentage reading" : failed ? "pace readings did not load" : pace.reason);
+    const unknown = { value: "Unknown", sub: reason };
+    const per = reason ? null : pace.per;
+    const per24 = !why && !failed && reading ? vendorPace(samples,obs,24).per : null;
+    const period = r && /^(\d+)d$/.exec(r.window || "");
+    const repeat = period ? Number(period[1])*D : NaN;
+    const start = reading ? {t:obs,v:r.pct} : null;
+    const p = start && per !== null ? projection(start,per,reset,rng.T1,repeat) : null;
+    const p24 = start && per24 !== null ? projection(start,per24,reset,rng.T1,repeat) : null;
+    const run = start && per !== null ? projection(start,per,reset,rng.now+14*D,repeat) : null;
+    const empty = run && run.pts.find(q=>q.v>=100);
+    const exhaustion = reading && !why && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:Number.isFinite(reset) && reset>rng.now && (!empty || empty.t>=reset) ? "None before reset"
+      : empty ? (empty.t<=rng.now ? "Empty now" : span(empty.t-rng.now)) : "Over 14 days",
+      sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${paceHours} h pace` : `at the last ${paceHours} h pace`} : unknown;
+    const d = drain(rec.pts, rng.T0, obs), dp = p ? drain(p.pts,obs,rng.T1) : [];
     return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r && r.window, read: obs, stale: !!why, why,
-      st: { poolEmpty: unknown, firstEmpty: unknown, burn: unknown,
+      st: { poolEmpty: exhaustion, firstEmpty: exhaustion,
+        burn: per === null ? unknown : {value:r1(per)+"%/h",sub:`observed over the last ${paceHours} h`},
         nextReset: Number.isFinite(reset) ? { gain: reading ? "+" + r0(r.pct) + "%" : null, value: dayHm(reset),
           sub: reset > rng.now ? `in ${span(reset - rng.now)}${reading ? ", at today's level" : ""}` : "passed" }
           : { gain: null, value: "Unknown", sub: "no reset time" } },
-      steps: rec.steps, chart: { remaining: { rec: toLeft(rec.pts, 100), proj: [], proj24: null },
-        drain: { rec: d, proj: [], proj24: null }, drainCap: Math.max(2, Math.ceil(Math.max(0, ...d.map((p) => p.v)) / 2) * 2) },
+      steps: [...rec.steps,...(p ? p.resets : [])], chart: { remaining: { rec: toLeft(rec.pts, 100), proj: p ? toLeft(p.pts,100) : [], proj24: p24 ? toLeft(p24.pts,100) : null },
+        drain: { rec: d, proj: dp, proj24: p24 ? drain(p24.pts,obs,rng.T1) : null }, drainCap: Math.max(2, Math.ceil(Math.max(0, ...d.map((p) => p.v),...dp.map(p=>p.v)) / 2) * 2) },
       compact: failed ? "No chart: the usage history did not load. It comes back with the next good refresh."
         : !reading ? `No chart: there is no ${name} reading to draw.`
         : hours < MIN_HISTORY_HOURS ? (r.history ? `No chart yet: ${hours} h of history; the chart needs ${MIN_HISTORY_HOURS} h and appears on its own then.`
@@ -568,7 +611,9 @@
         if (px < m.l || px > W - m.r - 20 || st.gain < 0.5) continue;
         const crowd = placed.filter(([a, b]) => box[0] < b && a < box[1]).length;
         placed.push(box);
-        svgEl("text", { x: px + 5, y: y(cap) - 7 + crowd * 14 }, svg).textContent = "+" + r0(st.gain) + "%";
+        const label = svgEl("text", { x: px + 5, y: y(cap) - 7 + crowd * 14 }, svg);
+        label.textContent = "+" + r0(st.gain) + "%";
+        if (st.observed) svgEl("title", {}, label).textContent = "Observed usage drop; exact reset time unknown";
       }
     }
     const last = series.rec[series.rec.length - 1];
@@ -683,7 +728,7 @@
     return [{ name: lab.name, left: m.pct === null ? Infinity : 100 - m.pct, reset: ms(r && r.resets_at), runway: Infinity,
       html: `<div class="cred"><b>${esc(r ? r.name : lab.name)}</b><span><i class="mini"></i>${esc(lab.name)} · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span>${lab.why ? `<span class="serves warn">${ICON.warn}${esc(lab.why)}</span>` : ""}</div>` +
         (seven ? limitCell(m, now) : notReported("No 7-day limit")) + (seven ? notReported("Not reported") : limitCell(m, now)) + notReported("Claude only") +
-        `<div class="cell runway"><b class="quiet">Pace unknown</b><div class="cell-sub">${Number.isFinite(ms(r && r.resets_at)) ? "Resets " + esc(dayHm(ms(r.resets_at))) : "Reset time unknown"}</div></div>` }];
+        `<div class="cell runway"><b class="quiet">${esc(lab.st.poolEmpty.value === "Unknown" ? "Pace unknown" : lab.st.poolEmpty.value)}</b><div class="cell-sub">${esc(lab.st.poolEmpty.sub || (Number.isFinite(ms(r && r.resets_at)) ? "Resets " + dayHm(ms(r.resets_at)) : "Reset time unknown"))}</div></div>` }];
   }
   function renderAccountList(labs, data, v, now) {
     const host = $("acct-groups");
@@ -901,7 +946,7 @@
   }
   function labsFor(rng) {
     return [ui.data ? claudeLab(ui.data, rng, paceWords()) : { id: "claude", name: "Claude", count: 0, error: ui.failure ? "Claude's readings did not load. Refresh to try again." : "Reading…" },
-      ...LABS.slice(1).map(([id, name]) => vendorLab(id, name, ui.vendors, rng))];
+      ...LABS.slice(1).map(([id, name]) => vendorLab(id, name, ui.vendors, rng, Number(ui.window.replace("h",""))))];
   }
   function renderUsage(data, now) {
     const rng = range(now);

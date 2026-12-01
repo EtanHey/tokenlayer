@@ -1,0 +1,58 @@
+[
+  {
+    "vendor": "codex",
+    "width": 1440,
+    "before": [
+      1440,
+      296
+    ],
+    "after": [
+      1440,
+      296
+    ],
+    "changed_pixels": 23384,
+    "note": "Fixture-only screenshots; base and candidate clocks differ by about one minute. Pixel counts include the clock text."
+  },
+  {
+    "vendor": "codex",
+    "width": 390,
+    "before": [
+      390,
+      464
+    ],
+    "after": [
+      390,
+      504
+    ],
+    "changed_pixels": 42367,
+    "note": "Fixture-only screenshots; base and candidate clocks differ by about one minute. Pixel counts include the clock text."
+  },
+  {
+    "vendor": "cursor",
+    "width": 1440,
+    "before": [
+      1440,
+      296
+    ],
+    "after": [
+      1440,
+      296
+    ],
+    "changed_pixels": 23178,
+    "note": "Fixture-only screenshots; base and candidate clocks differ by about one minute. Pixel counts include the clock text."
+  },
+  {
+    "vendor": "cursor",
+    "width": 390,
+    "before": [
+      390,
+      464
+    ],
+    "after": [
+      390,
+      504
+    ],
+    "changed_pixels": 42348,
+    "note": "Fixture-only screenshots; base and candidate clocks differ by about one minute. Pixel counts include the clock text."
+  }
+]
