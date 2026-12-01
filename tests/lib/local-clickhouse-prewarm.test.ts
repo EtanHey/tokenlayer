@@ -82,9 +82,12 @@ test('a caller with its own port allocator gets a cold start and leaves no spare
 test('options asked for once get no spare, and only the 3 latest option sets keep spares', async () => {
   stopPrewarmedLocalClickHouse();
   prewarmLocalClickHouse(1);
-  // The bookkeeping runs synchronously in each call, so these asks land in this order: 1, then 2 to 5 twice each.
-  const all = await Promise.all([1, 2, 2, 3, 3, 4, 4, 5, 5].map(keepFreeSpaceBytes => startLocalClickHouse({ keepFreeSpaceBytes })));
-  await Promise.all(all.map(local => local.stop()));
+  // Exercise the same LRU sequence without launching a dozen real servers
+  // together. Each ask can still start a cold server and a speculative spare.
+  for (const keepFreeSpaceBytes of [1, 2, 2, 3, 3, 4, 4, 5, 5]) {
+    const local = await startLocalClickHouse({ keepFreeSpaceBytes });
+    await local.stop();
+  }
   expect(stopPrewarmedLocalClickHouse('false|1|0')).toBe(0); // asked once
   expect(stopPrewarmedLocalClickHouse('false|2|0')).toBe(0); // evicted when the 4th set was asked twice
   expect(stopPrewarmedLocalClickHouse()).toBe(3);
@@ -143,12 +146,19 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready
     const module = join(import.meta.dir, '../../src/lib/local-clickhouse.ts');
     const child = Bun.spawn([process.execPath, '-e', `
       const spawn = Bun.spawn;
-      let spawned = 0, prepared = 0;
+      let spawned = 0, preparedSpares = 0;
       const spareURLs = new Set();
-      Bun.spawn = (...args) => {
-        const proc = spawn(...args);
-        if (++spawned === 2 || spawned === 3) {
-          spareURLs.add('http://127.0.0.1:' + args[0].find(a => a.startsWith('--http_port=')).slice(12));
+      const sparesPrepared = Promise.withResolvers();
+      Bun.spawn = (argv, options) => {
+        ++spawned;
+        // Reproduce the hosted early exit of the second cold start while both
+        // spares are preparing. Keep the real binary and retry path.
+        const failColdStart = ${state === 'preparing' && signal === 'SIGINT'} && spawned === 4;
+        const proc = spawn(failColdStart
+          ? argv.map(arg => arg.startsWith('--http_port=') ? '--http_port=invalid' : arg)
+          : argv, options);
+        if (spawned === 2 || spawned === 3) {
+          spareURLs.add('http://127.0.0.1:' + argv.find(a => a.startsWith('--http_port=')).slice(12));
           console.log('spare:' + proc.pid);
         }
         return proc;
@@ -156,12 +166,15 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready
       const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(module)});
       prewarmLocalClickHouse(2);
       const prepare = async client => {
-        ++prepared;
-        if (${JSON.stringify(state)} === 'preparing' && spareURLs.has(client.config.url)) await new Promise(() => {});
+        if (!spareURLs.has(client.config.url)) return;
+        if (++preparedSpares === 2) sparesPrepared.resolve();
+        if (${JSON.stringify(state)} === 'preparing') await new Promise(() => {});
       };
       await (await startLocalClickHouse({ prepare })).stop();
       await (await startLocalClickHouse({ prepare })).stop();
-      while (prepared < 4) await Bun.sleep(10);
+      await sparesPrepared.promise;
+      // Let the ready-mode prepare promises settle before the parent signals.
+      await new Promise(resolve => setImmediate(resolve));
       console.log('armed');
       setInterval(() => {}, 1000);
     `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });

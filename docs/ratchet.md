@@ -145,9 +145,23 @@ local access storage behind `CREATE USER`/roles, and the open user network setti
 No current test relies on these; part of the faster startup may come from skipping
 memory locking, not only from the removed listeners.
 
-The 360-second per-suite limit,
-prewarming and test concurrency remain unchanged. Slow hosted timing evidence is
-still required before attributing or fixing a startup/DNS delay.
+The hosted ratchet disables speculative ClickHouse prewarming for both source
+trees. In the timed-out run 46568213420, readiness p95 reached 10.0 s on main
+and 13.2 s on the candidate, while stop p95 was 12 ms on both. Each integration
+still gets a fresh server, and the prewarm tests still enable and exercise the
+pool explicitly. Local runs retain their default prewarm depth. The ratchet
+still uses the 360-second per-suite limit and counts the entire Bun test run.
+When a server exits early and startup retries, the harness removes the failed
+attempt's directory after confirming process exit. The SIGINT cleanup test
+forces that early exit while the two spares are starting and checks that the
+runner leaves no new server directory.
+
+Repartition reuses one throwaway server for each listener configuration, and
+history-failure reuses one server with the original disk reserve. Both reset
+the database synchronously before each case. The prewarm LRU test keeps the
+same option sequence and assertions while limiting the number of simultaneous
+starts. Hosted CI prints file wall times for these three suites after grading,
+including completed file timings from a timed-out suite.
 
 The `ci` workflow prepends the runner's own hostname to `/etc/hosts` on IPv4 and IPv6 loopback
 before the property and ratchet suites. It logs bounded `getent hosts` timings

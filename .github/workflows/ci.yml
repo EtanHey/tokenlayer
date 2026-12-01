@@ -13,8 +13,10 @@ jobs:
     timeout-minutes: 20
     steps:
       # The runner context is not available in job-level env; export the path from a step instead.
-      - name: Local ClickHouse phase timing file
-        run: echo "TOKENLAYER_CH_TIMING_FILE=$RUNNER_TEMP/local-clickhouse-phases.jsonl" >> "$GITHUB_ENV"
+      - name: Test timing files
+        run: |
+          echo "TOKENLAYER_CH_TIMING_FILE=$RUNNER_TEMP/local-clickhouse-phases.jsonl" >> "$GITHUB_ENV"
+          echo "TOKENLAYER_TEST_TIMING_FILE=$RUNNER_TEMP/test-file-timings.txt" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
@@ -73,6 +75,9 @@ jobs:
       - name: Ratchet (trusted base versus this PR)
         id: ratchet
         env:
+          # Avoid extra concurrent ClickHouse starts on hosted runners.
+          # Both trees still run the real integrations and the explicit prewarm tests.
+          TOKENLAYER_CH_PREWARM: '0'
           RATCHET_MEASURE_REF: origin/main
           RATCHET_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
         run: |
@@ -100,6 +105,12 @@ jobs:
       - name: Summarize local ClickHouse phases (including timed-out suites)
         if: always()
         run: node scripts/summarize-local-clickhouse.mjs "$TOKENLAYER_CH_TIMING_FILE"
+      - name: Report timed integration and prewarm files
+        if: always()
+        run: |
+          if test -f "$TOKENLAYER_TEST_TIMING_FILE"; then
+            awk '/^(base|candidate) tests\/(integration\/(repartition|history-failure)\.it|lib\/local-clickhouse-prewarm)\.test\.ts [0-9]+ms$/ { print "test file timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+          fi
   raise-floor:
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

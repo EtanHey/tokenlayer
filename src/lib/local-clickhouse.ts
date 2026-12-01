@@ -406,8 +406,13 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
         const exitedEarly = proc.exitCode !== null;
         proc.kill("SIGKILL");
         await waitForChildExit(proc, dir, "startup cleanup");
-        if (spare && (spare.cancelled || !prewarm.starting.delete(spare))) throw new Error("pre-warmed local clickhouse was stopped before use");
-        if (exitedEarly && attempt < 3) break;
+        if (spare && (spare.cancelled || !prewarm.starting.has(spare))) throw new Error("pre-warmed local clickhouse was stopped before use");
+        const retry = exitedEarly && attempt < 3;
+        // A retried process has exited, so clean up its directory before handing
+        // off ownership. Keep terminal failure logs for the error below.
+        if (retry) removeLocalClickHouseDirectory(dir);
+        if (spare) prewarm.starting.delete(spare);
+        if (retry) break;
         let tail = "server.err.log unavailable";
         try {
           const lines = readFileSync(join(dir, "server.err.log"), "utf8").trimEnd().split("\n");
