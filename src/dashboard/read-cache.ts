@@ -2,13 +2,12 @@ import { textBody } from "./http-text";
 
 type Body = ReturnType<typeof textBody>;
 type Result = { body: Body; stale?: "refreshing" | "refresh-failed" };
-type Source = { data: unknown; complete?: boolean };
 type Entry = { value?: { body: Body; at: number }; inFlight?: Promise<Result>; retryAt?: number };
 
 const RETRY_MS = 5_000;
 export function readCache() {
   const entries = new Map<string, Entry>();
-  return async (key: string, ttl: number, force: boolean, read: () => Promise<Source>): Promise<Result> => {
+  async function get(key: string, ttl: number, force: boolean, read: () => Promise<unknown>): Promise<Result> {
     let entry = entries.get(key);
     if (!entry) {
       entry = {};
@@ -23,14 +22,10 @@ export function readCache() {
 
     const hadFailure = slot.retryAt !== undefined;
     slot.inFlight ??= Promise.resolve().then(async () => {
-      const result = await read();
-      if (result.complete === false && last) throw Error("Dashboard source unavailable");
-      const body = textBody(JSON.stringify(result.data));
-      if (result.complete !== false) {
-        slot.value = { body, at: Date.now() };
-        slot.retryAt = undefined;
-      }
-      // Preserve the endpoint's degraded section responses if no complete value has been read yet.
+      // A returned response can carry section errors alongside current readings.
+      const body = textBody(JSON.stringify(await read()));
+      slot.value = { body, at: Date.now() };
+      slot.retryAt = undefined;
       return { body };
     }).catch((error: unknown): Result => {
       if (!last) throw error;
@@ -42,5 +37,7 @@ export function readCache() {
     if (last && !force && age < 2 * ttl)
       return { body: last.body, stale: hadFailure ? "refresh-failed" : "refreshing" };
     return slot.inFlight;
-  };
+  }
+  // Pending refreshes can finish for their callers, but no longer populate the cache.
+  return { get, clear: () => entries.clear() };
 }

@@ -93,6 +93,7 @@ export function createHandler(o: {
   t3Threads?: () => Map<string, T3Thread> | null;
 }) {
   const cache = readCache();
+  const overviewCache = readCache();
   const t3Threads = o.t3Threads ?? t3ThreadSource();
   const m4 = o.m4 ?? m4Usage();
   const path = o.path ?? statePath();
@@ -180,10 +181,9 @@ export function createHandler(o: {
               "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'" });
           return textBody(html)(r, headers, view === "missing" ? 404 : 200);
         }
-        async function cached(window: string, ttl: number,
-          read: () => Promise<{ data: unknown; complete?: boolean }>) {
+        async function cached(window: string, ttl: number, read: () => Promise<unknown>, store = cache) {
           const key = JSON.stringify([login, u.pathname, window]);
-          const { body, stale } = await cache(key, ttl, r.headers.get("X-Tokenlayer-Refresh") === "1", read);
+          const { body, stale } = await store.get(key, ttl, r.headers.get("X-Tokenlayer-Refresh") === "1", read);
           const headers = jsonHeaders();
           if (stale) headers.set("X-Tokenlayer-Data-Stale", stale);
           return body(r, headers);
@@ -202,7 +202,7 @@ export function createHandler(o: {
               o.ch.queryJSON<{ credential: string }>(metricsSQL(window === "7d" ? 168 : 48)).then(joinAccounts),
               o.ch.queryJSON("SELECT max(ts) AS last_at FROM tokenlayer.proxy_usage"),
             ]);
-            return { data: { rows, freshness } };
+            return { rows, freshness };
           });
         }
         if (u.pathname === "/api/sessions") {
@@ -214,18 +214,18 @@ export function createHandler(o: {
             ]);
             const label = labeller(obs.map(c => c.email));
             const threads = t3Threads();
-            return { data: { rows: rows.map(row => {
+            return { rows: rows.map(row => {
               const accounts: string[] = row.credentials.map((hash: string) =>
                 obs.find(c => labelHash(c.auth_index) === hash)?.email ?? "Unmapped credential");
               return { ...row, sessionFile: resolveSession(row.session_id), accounts,
                 accountLabels: accounts.map(a => a === "Unmapped credential" ? a : label(a)), name: threadName(row, threads) };
-            }) } };
+            }) };
           });
         }
         if (u.pathname === "/api/overview") {
           const window = u.searchParams.get("window") ?? "3h";
           if (!["1h", "3h", "6h"].includes(window)) return json({ error: "Invalid window" }, 400);
-          return await cached(window, 20_000, () => overview(Number(window[0])));
+          return await cached(window, 20_000, () => overview(Number(window[0])), overviewCache);
         }
         if (u.pathname === "/api/agents") {
           const data = await macs(false);
@@ -233,12 +233,7 @@ export function createHandler(o: {
             running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
         }
         if (u.pathname === "/api/vendors") {
-          return await cached("", 25_000, async () => {
-            const data = await (o.vendors ?? (() => readVendorsWithHistory(o.ch, o.vendorSnapshot)))();
-            const complete = !("error" in data) && Object.values(data.vendors).every(vendor =>
-              !("history" in vendor) || Array.isArray(vendor.history));
-            return { data, complete };
-          });
+          return await cached("", 25_000, o.vendors ?? (() => readVendorsWithHistory(o.ch, o.vendorSnapshot)));
         }
         if (u.pathname === "/api/burn") return json(await burn());
         if (u.pathname === "/api/tools") return await cached("", 25_000, tools);
@@ -266,6 +261,10 @@ export function createHandler(o: {
           return json({ error: "Object required" }, 400);
         return await locked(async function writeOperation() {
           let s = load();
+          function persist(state: ResetState) {
+            save(state, path);
+            overviewCache.clear();
+          }
           const op = body.opId ?? crypto.randomUUID();
           if (typeof op !== "string" || !op || op.length > 160)
             return json({ error: "Invalid operation" }, 400);
@@ -285,8 +284,8 @@ export function createHandler(o: {
             s = await migrate(s, o.hub);
             s.nonFableSpill = body.nonFableSpill;
             s.requested = intent(s);
-            save(s, path);
-            await execute(s, plan(s, await o.hub.observations()), o.hub, op, (s) => save(s, path), emit);
+            persist(s);
+            await execute(s, plan(s, await o.hub.observations()), o.hub, op, persist, emit);
           } else if (u.pathname === "/api/switch") {
             if (typeof body.on !== "boolean" || typeof body.account !== "string" ||
                 [body.strict, body.allowNonFableOnFableAccount, body.nonFableSpill]
@@ -298,7 +297,7 @@ export function createHandler(o: {
               return json({ error: "Invalid spillover" }, 400);
             if (!body.on) {
               try {
-                await restoreOff(s, o.hub, op, (s) => save(s, path), emit);
+                await restoreOff(s, o.hub, op, persist, emit);
               } catch (error) {
                 const reason = error instanceof Error ? error.message : "OFF readback unconfirmed";
                 const transport = reason === "hub transport failure";
@@ -318,8 +317,8 @@ export function createHandler(o: {
               s.spillover = body.spillover ?? "auto";
               s.allowNonFableOnFableAccount = body.allowNonFableOnFableAccount ?? false;
               s.requested = intent(s);
-              save(s, path);
-              await execute(s, plan(s, obs), o.hub, op, (s) => save(s, path), emit);
+              persist(s);
+              await execute(s, plan(s, obs), o.hub, op, persist, emit);
             }
           } else {
             const c = (await o.hub.observations()).find((c) => c.email === body.account);
@@ -336,7 +335,7 @@ export function createHandler(o: {
               s.resets ??= {};
               s.resets[body.account] = { left: body.left, confirmedByEtan: body.confirmed,
                 confirmedZero: body.left === 0 && body.confirmed };
-              save(s, path);
+              persist(s);
               emit({
                 at: new Date().toISOString(),
                 account: body.account,
@@ -353,9 +352,7 @@ export function createHandler(o: {
                 op,
                 true,
                 o.hub,
-                function callback6() {
-                  return save(s, path);
-                },
+                () => persist(s),
                 emit,
               );
             }
@@ -470,11 +467,11 @@ export function createHandler(o: {
     // A hub failure becomes one Claude UNKNOWN row; it must not hide the vendor rows.
     const [snap, obs, use] = await Promise.all([m4(), o.hub.observations().catch(() => null),
       o.ch.queryJSON<any>(claudeUseSQL).catch(() => null)]);
-    return { complete: obs !== null && use !== null && snap.state === "fresh", data: {
+    return {
       rows: toolRows({ m4: snap, claude: obs, claudeUse: use }),
       m4: { state: snap.state, generated_at: snap.usage?.generated_at ?? null,
         fetched_at: snap.fetched_at === null ? null : new Date(snap.fetched_at).toISOString() },
-    } };
+    };
   }
   async function macs(withHours: boolean) {
     const [current, beats, clock, hourly] = await Promise.all([
@@ -526,9 +523,7 @@ export function createHandler(o: {
         read_at: weekly.observed_at, stale: weekly.state !== "fresh" && weekly.state !== "held" };
     }) ?? null;
     const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
-    const complete = [accountReads, rows, rows24, recorded, agentData, spent].every(part => part !== null)
-      && (!requestSQL || requests !== null);
-    return { complete, data: { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW
+    return { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW
         : `straight line through the last ${windowHours * 60} min of hub readings`, limits: LIMITS,
       routing: { mode: state.mode, spill: state.nonFableSpill, applied: state.applied },
       accounts: current ?? { error: "Account source unavailable" },
@@ -550,7 +545,7 @@ export function createHandler(o: {
       history: recorded === null ? { error: "History source unavailable" }
         : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
       agents: agentData ?? { error: "Agent source unavailable" },
-      spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) } };
+      spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) };
   }
   async function burn() {
     const rawRows = await o.ch.queryJSON<{

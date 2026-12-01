@@ -1,13 +1,17 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { fakeHub } from "../fable/fixtures";
+import { createHash, createHmac } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createContext, runInContext } from "node:vm";
+import { fakeHub, observed, state } from "../fable/fixtures";
+import { spendSQL } from "../../src/dashboard/overview";
 import { page } from "../../src/dashboard/page";
 import { createHandler } from "../../src/dashboard/server";
 
-function dashboard(query = async <T>(_sql: string): Promise<T[]> => []) {
+function dashboard(query = async <T>(_sql: string): Promise<T[]> => [], fixture = fakeHub()) {
   const handle = createHandler({ logins: ["owner", "other"], origin: "https://dash.test", secret: "fixture",
-    hub: fakeHub() as unknown as Parameters<typeof createHandler>[0]["hub"], ch: { queryJSON: query },
+    hub: fixture as unknown as Parameters<typeof createHandler>[0]["hub"], ch: { queryJSON: query },
     page, path: "/dev/null/dashboard-state", events: "/dev/null/dashboard-events", t3Threads: () => null });
   return (path: string, headers: Record<string, string> = {}, login = "owner") =>
     handle(new Request("https://dash.test" + path, { headers: { "Tailscale-User-Login": login, ...headers } }));
@@ -111,22 +115,110 @@ test("coalesces cold and expired API reads, serves last good on failure, then re
   expect(reads).toBe(5);
 });
 
-test("a partial overview refresh keeps the last complete result and its source clock", async () => {
+test("overview keeps meters and burn current during a prolonged spend failure", async () => {
   const now = Date.now();
   setSystemTime(now);
   let broken = false;
+  const hub = fakeHub();
+  hub.obs[0] = observed("a", 0.2);
   const get = dashboard(async <T>(sql: string) => {
-    if (sql.includes("AS folder") && broken) throw Error("private fixture failure");
+    if (sql === spendSQL && broken) throw Error("private fixture failure");
     if (sql.includes("AS now")) return [{ now: Date.now() }] as T[];
     return [];
-  });
+  }, hub);
   const path = "/api/overview";
   const first = await (await get(path)).json();
+  expect(first.accounts[0].weekly.pct).toBe(20);
+  expect(first.spend.error).toBeUndefined();
   broken = true;
-  setSystemTime(now + 21_000);
-  const stale = await get(path, { "X-Tokenlayer-Refresh": "1" });
-  expect(stale.headers.get("X-Tokenlayer-Data-Stale")).toBe("refresh-failed");
-  expect(await stale.json()).toEqual(first);
-  const plain = await get(path);
-  expect(plain.headers.get("X-Tokenlayer-Data-Stale")).toBe("refresh-failed");
+  for (const [seconds, pct] of [[61, 40], [600, 70]] as const) {
+    setSystemTime(now + seconds * 1000);
+    hub.obs[0] = observed("a", pct / 100);
+    const response = await get(path);
+    const body = await response.json();
+    expect(body.accounts[0].weekly.pct).toBe(pct);
+    expect(body.as_of).toBe(new Date(Date.now()).toISOString());
+    expect(body.agents.as_of).toBe(body.as_of);
+    expect(Array.isArray(body.burn)).toBe(true);
+    expect(body.spend).toEqual({ error: "Spend source unavailable" });
+    expect(response.headers.get("X-Tokenlayer-Data-Stale")).toBeNull();
+    expect(await (await get(path)).json()).toEqual(body);
+  }
+});
+
+test("routing writes invalidate every cached overview and retire its in-flight refresh", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "overview-write-"));
+  const pending = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let pauseSpend = false;
+  const hub = { ...fakeHub(), reloadBindings: async () => {} };
+  const handle = createHandler({ logins: ["owner", "other"], origin: "https://dash.test", secret: "fixture",
+    hub: hub as unknown as Parameters<typeof createHandler>[0]["hub"],
+    path: join(dir, "state"), events: join(dir, "events"), t3Threads: () => null,
+    ch: { queryJSON: async <T>(sql: string): Promise<T[]> => {
+      if (sql === spendSQL && pauseSpend) {
+        started.resolve();
+        await pending.promise;
+      }
+      return [];
+    } } });
+  const reads = [["owner", "3h"], ["other", "6h"]] as const;
+  const overview = (login: string, window: string, refresh = false) =>
+    handle(new Request("https://dash.test/api/overview?window=" + window, {
+      headers: { "Tailscale-User-Login": login, ...(refresh ? { "X-Tokenlayer-Refresh": "1" } : {}) },
+    })).then(r => r.json());
+  try {
+    writeFileSync(join(dir, "state"), JSON.stringify({ ...state(), mode: "drain", schemaVersion: 2 }));
+    for (const [login, window] of reads) expect((await overview(login, window)).routing.mode).toBe("drain");
+    pauseSpend = true;
+    const oldRefresh = overview("owner", "3h", true);
+    await started.promise;
+    pauseSpend = false;
+    const write = await handle(new Request("https://dash.test/api/switch", {
+      method: "POST",
+      headers: { "Tailscale-User-Login": "owner", Origin: "https://dash.test", "Content-Type": "application/json",
+        "X-CSRF-Token": createHmac("sha256", "fixture").update("owner").digest("hex") },
+      body: JSON.stringify({ on: true, account: "a", mode: "partition", opId: "test-switch" }),
+    }));
+    expect(write.status).toBe(200);
+    pending.resolve();
+    expect((await oldRefresh).routing.mode).toBe("drain");
+    for (const [login, window] of reads) {
+      const body = await overview(login, window);
+      expect(body.routing.mode).toBe("partition");
+      expect(body.accounts.map((account: { role: string }) => account.role)).toEqual(["fable", "other"]);
+    }
+  } finally {
+    pending.resolve();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("background refresh leaves the notice hidden while a failed refresh is still announced", async () => {
+  const rendered = Promise.withResolvers<void>();
+  const banner = { hidden: true, innerHTML: "" };
+  let stale = "refreshing";
+  let refresh!: () => Promise<void>;
+  const ctx = createContext({
+    document: {
+      body: { dataset: { page: "spend" } },
+      getElementById: (id: string) => id === "load-status" ? banner : {
+        setAttribute() {}, addEventListener(_event: string, handler: typeof refresh) { refresh = handler; },
+        removeAttribute() { rendered.resolve(); },
+        replaceChildren() {}, classList: { toggle() {} },
+      },
+      querySelectorAll: () => [], querySelector: () => ({}),
+    },
+    fetch: async () => Response.json({ as_of: new Date().toISOString(), spend: { rows: [], total: 0 } },
+      { headers: { "X-Tokenlayer-Data-Stale": stale } }),
+    ResizeObserver: class { observe() {} },
+    setTimeout, clearTimeout, setInterval() {},
+  });
+  runInContext(readFileSync("src/dashboard/overview.js", "utf8"), ctx);
+  await rendered.promise;
+  expect(banner.hidden).toBe(true);
+  stale = "refresh-failed";
+  await refresh();
+  expect(banner.hidden).toBe(false);
+  expect(banner.innerHTML).toContain("refresh failed");
 });

@@ -965,9 +965,8 @@
     const data = ui.data, now = data ? ms(data.as_of) : Date.now();
     ui.charts = [];
     const banner = $("load-status");
-    banner.hidden = !ui.failure && !ui.refreshing;
-    banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what))
-      : ui.refreshing ? ICON.clock + "Showing the last read while newer data loads." : "";
+    banner.hidden = !ui.failure;
+    banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
     if (PAGE === "usage") renderUsage(data, now);
     // Before the first answer there is nothing to draw; a first read that failed says so in its section.
     else if (PAGE === "agents" && (data || ui.failure)) renderAgents(data ? data.agents : null);
@@ -998,7 +997,6 @@
         else if (!ui.vendors) ui.vendors = { error: "Vendor readings unavailable" };
         if (!v?.body || v.body.error || v.stale === "refresh-failed") what.push("Codex, Cursor, Antigravity and Kiro");
       }
-      ui.refreshing = o?.stale === "refreshing" || v?.stale === "refreshing";
       failedNow = what.length > 0;
       ui.failure = failedNow ? { at: Date.now(), what } : null;
       if (failedNow) ui.want = ui.window;

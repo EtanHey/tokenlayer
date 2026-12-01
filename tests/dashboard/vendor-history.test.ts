@@ -67,9 +67,9 @@ test('vendor cards grow a recorded chart and project only with enough recent obs
 
 
 test('GET vendors serves history without inserting; a failed history read preserves the latest number', async () => {
-  let fail = false;
+  let fail = false, pct = 25;
   const handler = () => createHandler({logins:['owner'], origin:'https://dash.test', secret:'test', hub:fakeHub() as never,
-    path:'/nonexistent-vendor-test/state.json', vendorSnapshot:() => snapshot(),
+    path:'/nonexistent-vendor-test/state.json', vendorSnapshot:() => snapshot(now, pct),
     ch:{queryJSON:async <T>() => {if (fail) throw Error('private detail'); return [] as T[];}}});
   const h = handler();
   const get = (read = h, refresh = false) => read(new Request('https://dash.test/api/vendors', {
@@ -79,11 +79,12 @@ test('GET vendors serves history without inserting; a failed history read preser
   expect(ok.headers.get('Cache-Control')).toBe('no-store');
   expect((await ok.json()).vendors.codex).toMatchObject({pct:25,history:[]});
   fail = true;
-  const stale = await get(h, true);
-  expect(stale.headers.get('X-Tokenlayer-Data-Stale')).toBe('refresh-failed');
-  expect((await stale.json()).vendors.codex).toMatchObject({pct:25,history:[]});
-  const body = await (await get(handler())).json();
-  expect(body.vendors.codex).toMatchObject({pct:25,history:{error:'Vendor history unavailable'}});
+  pct = 41;
+  const latest = await get(h, true);
+  const body = await latest.json();
+  expect(body.vendors.codex).toMatchObject({pct:41,history:{error:'Vendor history unavailable'}});
+  expect(latest.headers.get('X-Tokenlayer-Data-Stale')).toBeNull();
+  expect(await (await get()).json()).toEqual(body);
   expect(JSON.stringify(body)).not.toContain('private detail');
 });
 

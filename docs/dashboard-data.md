@@ -153,8 +153,9 @@ seconds (Usage, Agents and Spend poll every minute), and vendors and the tools f
 (the vendor collector and M4 reader run at minute-scale). This shares work across nearby navigations
 and overlapping requests. Each key has one refresh in flight. Between one and two TTLs, the server
 can serve the prior response with `X-Tokenlayer-Data-Stale: refreshing`. At two TTLs, or when the
-page's refresh button sends `X-Tokenlayer-Refresh: 1`, the request waits for that refresh. On refresh
-failure, the last complete response retains its original source timestamps and is marked
-`X-Tokenlayer-Data-Stale: refresh-failed`. The server waits five seconds before retrying a failed
-refresh when it has a fallback. A first read can still return the documented partial result when
-a source is unavailable. Routing state, account readback, recommendation and writes stay uncached.
+page's refresh button sends `X-Tokenlayer-Refresh: 1`, the request waits for that refresh. Returned
+section errors are cached alongside the current readings. If a whole read throws, the last returned
+response retains its original source timestamps and is marked `X-Tokenlayer-Data-Stale: refresh-failed`.
+The server waits five seconds before retrying a failed refresh when it has a fallback. Dashboard
+routing writes clear the overview cache for every login and window when they persist state.
+Routing state, account readback, recommendation and writes stay uncached.
