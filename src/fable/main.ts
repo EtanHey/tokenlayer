@@ -96,7 +96,7 @@ async function tick() {
     const before = JSON.stringify(s);
     const enable = command === "partition" || command === "drain";
     const fixedIntent = () => controllerIntent(s, env.TOKENLAYER_FABLE_ACCOUNT, enable);
-    if (command === "run" || command === "status" || command === "plan" || enable) fixedIntent();
+    if (command === "run" || command === "plan" || enable) fixedIntent();
     if (command === "reconcile") {
       await reconcile(s, hub, () => save(s), Date.now, event);
       writeOut(JSON.stringify({ recovery: Object.values(s.recovery ?? {}).map(r => ({ result: r.result, checkedAt: r.checkedAt, attempt: r.attempted?.outcome })) }));
@@ -198,18 +198,16 @@ async function tick() {
         account,
         c.auth_index,
         op,
-        !flags.has("--unconfirmed"),
         hub,
         () => save(s),
         event,
-        flags.has("--skip-count"),
       );
       await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
       writeOut(JSON.stringify(s.resetOps![op]));
       return;
     }
     if (command === "status") {
-      s = await status(s, hub);
+      s = await status(s, hub, state => controllerIntent(state, env.TOKENLAYER_FABLE_ACCOUNT));
       const desired = (p: typeof s.policy) =>
         p && {
           ...p,
@@ -306,7 +304,8 @@ function report(error: unknown) {
   const message = error instanceof Error ? error.message : "";
   writeErr(
     "fable: " +
-      (safeReasons.includes(message) || /^hub HTTP [0-9]{3}$/.test(message)
+      (safeReasons.includes(message) || /^hub HTTP [0-9]{3}$/.test(message) ||
+        /^Fable account unset: expected one @heyman\.net baseline credential, found \d+$/.test(message)
         ? message
         : "invalid state or operation; inspect controller state"),
   );

@@ -40,6 +40,17 @@ function limits(v: unknown, now: number): Meter[] | null {
   }
   return meters;
 }
+function fableShare(shares: unknown, index: number, utilization: number) {
+  if (!Array.isArray(shares)) return;
+  const matches = (shares as unknown[]).filter(entry => object(entry) && entry.limit_index === index);
+  const match = matches[0];
+  if (matches.length !== 1 || !object(match)) return;
+  const fraction = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100 ? v / 100 : undefined;
+  const used = fraction(match.used_percent_of_weekly);
+  const allowance = fraction(match.allowance_percent_of_weekly);
+  return used ?? (allowance === undefined ? undefined : utilization * allowance);
+}
 function recovered(c: Observation, meters: Meter[], superseded: string[]) {
   if (meters.some(m => m.utilization >= 0.95)) return false;
   return c.cooldowns!.every(cooldown => {
@@ -87,10 +98,14 @@ function usageMeters(body: Record<string, unknown>, now: number) {
   const shared = meters?.filter(m => m.kind === "weekly_all") ?? [];
   const scoped = meters?.filter(m => m.fable) ?? [];
   const week = shared.length === 1 ? shared[0] : shared.length === 0 ? window(body.seven_day) : null;
+  const fable = scoped.length === 1 ? scoped[0] : null;
   return {
     meters,
     week: week && week.reset > now ? week : null,
-    fable: scoped.length === 1 ? scoped[0] : null,
+    fable: fable && {
+      ...fable,
+      weeklyShareUsed: fableShare(body.weekly_scoped_shares, meters!.indexOf(fable), fable.utilization),
+    },
     hasScoped: scoped.length > 0,
     five: window(body.five_hour),
   };
@@ -106,7 +121,8 @@ function resetMeters(c: Observation, usage: ReturnType<typeof usageMeters>, now:
     ({ utilization, reset, observedAt: now, source: "usage" });
   return {
     weekly: usage.week ? sample(usage.week) : fresh(weeklySignal) ? weeklySignal : undefined,
-    fable: usage.fable ? sample(usage.fable) : !usage.hasScoped ? fableSignal : undefined,
+    fable: usage.fable ? { ...sample(usage.fable), weeklyShareUsed: usage.fable.weeklyShareUsed } :
+      !usage.hasScoped ? fableSignal : undefined,
   };
 }
 function flushResetEvent(s: State, persist: () => void, emit: (event: unknown) => void) {
@@ -156,7 +172,7 @@ export async function reconcile(
     const current = resetMeters(currentQuota(s, c, checkedAt), usage, checkedAt);
     const entry: ResetEntry = { left: null, confirmedByEtan: false, ...s.resets?.[account] };
     entry.kind ??= "unknown";
-    const kind = detectedReset(r.meters ?? {}, current);
+    const kind = detectedReset(r.meters ?? {}, current, entry.kind);
     if (kind) {
       // Bind a debit to the same adopted identity after the network await.
       const refreshed = await hub.observations().catch(() => []);

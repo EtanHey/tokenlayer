@@ -61,7 +61,7 @@
   },
   {
     "path": "src/fable/recovery.ts",
-    "sha256": "29ccf83c2466b65cd607341f983b47214f3058e685a43349dac3ec4b4771c9d8",
+    "sha256": "5076de22b3b3994d5ad79fb8058db9b8d331d581920840b93649049b53b5ab5c",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
@@ -121,7 +121,7 @@
   },
   {
     "path": "tests/dashboard/fixtures.test.ts",
-    "sha256": "9f8efd9f7d01a783b88a3d1965033993d5cdd971b5d82e0d0b74a78e8554e8c5",
+    "sha256": "96a1a813437786851ecec4c60064547f54f5fe49a48ee8cdfeae997a51ed1b35",
     "classification": "TTL-exempt fixture",
     "reason": "Dashboard, quota and timezone rendering fixtures; mock ClickHouse responses, no session table inserts."
   },

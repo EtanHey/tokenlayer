@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { test, expect } from "bun:test";
 import { createHandler, recommend } from "../../src/dashboard/server";
 import { arrangement } from "../../src/dashboard/advice";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 const now = Date.now();
@@ -70,15 +70,14 @@ test("the arrangement waits for a capped account's reset instead of calling it s
   expect(plan.reason).not.toContain("stale");
   expect(plan.reason).toContain("Keep OFF until capped resets");
 });
-test("HTTP writes, replay, validation, isolated history and environment key canaries", async () => {
+test("dashboard read failures do not expose environment key canaries", async () => {
   const dir = mkdtempSync(tmpdir() + "/dash-regression-");
   const canaries = ["fake-management-123", "fake-clickhouse-456", "fake-access-789"];
   const names = ["CLIPROXY_MGMT_KEY", "CLICKHOUSE_PASSWORD", "OPENAI_API_KEY"];
   const prior = names.map((n) => process.env[n]);
   names.forEach((n, i) => (process.env[n] = canaries[i]));
-  let calls = 0;
   const fixture = fakeHub();
-  const hub: any = { ...fixture, request: async () => { calls++; } };
+  const hub = { ...fixture, request: async () => {} } as any;
   const initial = state();
   writeFileSync(dir + "/state", JSON.stringify(initial));
   const handler = createHandler({
@@ -96,14 +95,8 @@ test("HTTP writes, replay, validation, isolated history and environment key cana
     "X-CSRF-Token": createHmac("sha256", "secret").update("owner").digest("hex"),
     "Content-Type": "application/json",
   };
-  async function request(path: string, body?: any, extra = {}) {
-    const r = await handler(
-      new Request("https://dash.test/" + path, {
-        method: body === undefined ? "GET" : "POST",
-        headers: { ...headers, ...extra },
-        body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
-      }),
-    );
+  async function request(path: string) {
+    const r = await handler(new Request("https://dash.test/" + path, { headers }));
     const text = await r.text();
     for (const key of canaries) expect(text).not.toContain(key);
     return { status: r.status, data: JSON.parse(text.startsWith("<") ? "{}" : text) };
@@ -119,36 +112,6 @@ test("HTTP writes, replay, validation, isolated history and environment key cana
       "missing",
     ])
       await request(path);
-    expect((await request("api/resets", "{")).status).toBe(400);
-    expect((await request("api/resets", " ".repeat(8200))).status).toBe(413);
-    expect((await request("api/resets", {}, { "Content-Type": "text/plain" })).status).toBe(415);
-    for (const mode of ["off", "manual"])
-      expect(
-        (await request("api/switch", { account: {}, mode, strict: true, spillover: false })).status,
-      ).toBe(400);
-    expect(
-      (
-        await request("api/switch", {
-          account: "a",
-          on: false,
-          strict: true,
-          spillover: false,
-          opId: "off",
-        })
-      ).status,
-    ).toBe(200);
-    expect((await request("api/resets", { account: "a", left: 2, confirmed: true })).status).toBe(200);
-    const press = { account: "a", opId: "press" };
-    expect((await request("api/reset-pressed", press)).status).toBe(200);
-    expect((await request("api/reset-pressed", press)).data.state.resets.a.left).toBe(1);
-    expect(calls).toBe(1);
-    expect((await request("api/reset-pressed", { account: "b", opId: "press" })).status).toBe(503);
-    const events = readFileSync(dir + "/events", "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(events).toHaveLength(6);
-    expect(events.every((e) => e.who === "owner")).toBe(true);
     const empty = createHandler({ logins: [], origin: "x", secret: "x", hub, ch: {} as any });
     expect((await empty(new Request("https://dash.test/", { headers }))).status).toBe(403);
     for (const path of ["/", "/api/state"])
@@ -162,4 +125,50 @@ test("HTTP writes, replay, validation, isolated history and environment key cana
     names.forEach((n, i) => (prior[i] === undefined ? delete process.env[n] : (process.env[n] = prior[i])));
     rmSync(dir, { recursive: true });
   }
+});
+
+test.each([
+  ["switch", { account: "a", on: false, opId: "off" }],
+  ["non-fable-spill", { nonFableSpill: false }],
+  ["resets", { account: "a", left: 2, confirmed: true }],
+  ["reset-pressed", { account: "a", opId: "press" }],
+] as const)("retired %s POST requires authorization and leaves the ledger untouched", async (route, body) => {
+  const dir = mkdtempSync(tmpdir() + "/dash-retired-write-");
+  const fixture = fakeHub();
+  const calls: string[] = [];
+  const hub = {
+    ...fixture,
+    observations: async () => { calls.push("observations"); return fixture.observations(); },
+    request: async () => { calls.push("request"); },
+  } as any;
+  const initial = {
+    ...state(),
+    resets: { a: { left: 2, kind: "fable", expiresAt: new Date(now + 3600000).toISOString(),
+      confirmedByEtan: true, lastUsedAt: new Date(now).toISOString(), source: "detected" } },
+  };
+  const path = dir + "/state", events = dir + "/events", original = JSON.stringify(initial);
+  writeFileSync(path, original);
+  const handler = createHandler({ path, events, hub, logins: ["owner"], origin: "https://dash.test",
+    secret: "secret", ch: { queryJSON: async () => [] } });
+  const headers = {
+    "Tailscale-User-Login": "owner",
+    Origin: "https://dash.test",
+    "X-CSRF-Token": createHmac("sha256", "secret").update("owner").digest("hex"),
+    "Content-Type": "application/json",
+  };
+  const post = (overrides: Record<string, string> = {}) => handler(new Request("https://dash.test/api/" + route, {
+    method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(body),
+  }));
+  try {
+    expect((await post({ "Tailscale-User-Login": "" })).status).toBe(403);
+    expect((await post({ "X-CSRF-Token": "" })).status).toBe(403);
+    expect((await post({ Origin: "https://wrong.test" })).status).toBe(403);
+    const response = await post();
+    expect(response.status).toBe(410);
+    expect(await response.json()).toEqual({ error: "Routing is automatic; this control was removed" });
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(existsSync(events)).toBe(false);
+    expect(calls).toEqual([]);
+    expect(fixture.calls).toEqual([]);
+  } finally { rmSync(dir, { recursive: true }); }
 });

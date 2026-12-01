@@ -17,7 +17,7 @@ const limits = (weekly: number, fable: number, end = window) => ({
   ],
 });
 
-function monitor(kind: "fable" | "weekly", left: number | null = 2) {
+function monitor(kind: "fable" | "weekly" | "unknown", left: number | null = 2) {
   let s = state(), saved = "", time = now;
   Object.assign(s, { resets: { a: { left, kind, confirmedByEtan: left !== null, source: "etan" } } });
   const events: unknown[] = [], calls: string[] = [], hub = fakeHub();
@@ -52,6 +52,47 @@ test("a weekly drop beyond the Fable share debits only the weekly grant", async 
   f.body = limits(2, 2); await f.run();
   expect(f.resets!.a).toMatchObject({ left: 1, kind: "weekly", source: "detected" });
   expect(f.events).toEqual([expect.objectContaining({ stage: "reset-used", kind: "weekly" })]);
+});
+
+const share = (limit_index: number, used: number | undefined, allowance: number) => ({
+  limit_index, used_percent_of_weekly: used, allowance_percent_of_weekly: allowance,
+});
+const withShares = (weekly: number, scoped: number, ...shares: ReturnType<typeof share>[]) => ({
+  ...limits(weekly, scoped), weekly_scoped_shares: shares,
+});
+
+for (const [name, weekly, nextWeekly, used, allowance] of [
+  ["reported Fable share on a Fable-heavy account", 96, 2, 94, 100],
+  ["reviewer's 0.66 ratio, allowance fallback", 96 * 0.66, 2 * 0.66, undefined, 66],
+] as const) test(`a same-window scoped collapse uses the ${name} and debits Fable`, async () => {
+  const f = monitor("fable");
+  f.body = withShares(weekly, 96, share(1, 20, 20), share(2, used, allowance));
+  await f.run(); f.restart(); f.advance();
+  f.body = withShares(nextWeekly, 2, share(2, 1, 50), share(1, 20, 20));
+  await f.run();
+  expect(f.resets!.a?.left).toBe(1);
+  expect(f.events).toEqual([expect.objectContaining({ stage: "reset-used", kind: "fable", left: 1 })]);
+});
+
+for (const [used, allowance] of [[65, 80], [undefined, 66]] as const)
+  test(`a mixed-account weekly reset uses the Fable limit's ${used === undefined ? "allowance" : "reported share"}`, async () => {
+    const f = monitor("fable");
+    f.body = withShares(81, 96, share(1, 79, 80), share(2, used, allowance));
+    await f.run(); f.advance();
+    f.body = withShares(0, 2, share(2, 0, 80));
+    await f.run();
+    expect(f.resets!.a?.left).toBe(2);
+    expect(f.events).toEqual([expect.objectContaining({ stage: "reset-used", kind: "weekly", left: 2 })]);
+  });
+
+for (const kind of ["fable", "weekly", "unknown"] as const) test(`ambiguous reset uses the ${kind} ledger kind when available`, async () => {
+  const f = monitor(kind);
+  f.body = withShares(96, 96, share(2, 96, 100));
+  await f.run(); f.advance();
+  f.body = withShares(2, 2, share(2, 2, 100));
+  await f.run();
+  expect(f.resets!.a?.left).toBe(kind === "unknown" ? 2 : 1);
+  expect(f.events).toEqual([expect.objectContaining({ stage: "reset-used", kind: kind === "unknown" ? "fable" : kind })]);
 });
 
 for (const [name, next] of [["rollover", limits(2, 1, window + 24 * 60 * minute)], ["rounding", limits(50, 93)]] as const) {
@@ -157,5 +198,46 @@ test("CLI plan uses fixed preferences for healthy, Fable out, non-Fable out, bot
     hub.obs[0].quota = null;
     hub.obs[0].model_quotas = {};
     expect(await planned()).toEqual({ a: { priority: 100, excluded_models: models.slice(1) }, b: { priority: 50, excluded_models: null } });
+  } finally { server.stop(true); rmSync(dir, { recursive: true }); }
+});
+
+test("CLI without a Fable account env uses saved identity, then a unique domain match", async () => {
+  const hub = fakeHub(), dir = mkdtempSync(tmpdir() + "/fable-default-account-");
+  const s = state();
+  const server = Bun.serve({
+    port: 0,
+    fetch: request => {
+      if (new URL(request.url).pathname.endsWith("/credentials/models"))
+        return Response.json({ models: models.map(id => ({ id })) });
+      return Response.json({ files: hub.obs.map(c => ({ ...c, provider: "claude", account_type: "oauth" })) });
+    },
+  });
+  const writeState = (account: string, a: string, b: string) => {
+    s.fableAccount = account;
+    s.baseline.a.email = hub.obs[0].email = a;
+    s.baseline.b.email = hub.obs[1].email = b;
+    writeFileSync(dir + "/state", JSON.stringify(s));
+  };
+  async function invoke(command: string) {
+    const p = spawnFableCli([command], dir, server.url.origin, undefined, { withoutFableAccount: true });
+    const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    return { code, out: out ? JSON.parse(out) : undefined, err };
+  }
+  const preferredFixtureEmail = () => `fixture-${crypto.randomUUID()}` + "@heyman.net";
+  try {
+    writeState("saved@example.test", "saved@example.test", preferredFixtureEmail());
+    expect((await invoke("plan")).out.desired.a.priority).toBe(100);
+    writeState("", "other@example.test", preferredFixtureEmail());
+    expect((await invoke("plan")).out.desired.b.priority).toBe(100);
+    for (const [a, b, count] of [
+      ["a@example.test", "b@example.test", 0],
+      [preferredFixtureEmail(), preferredFixtureEmail(), 2],
+    ] as const) {
+      writeState("", a, b);
+      const reason = `Fable account unset: expected one @heyman.net baseline credential, found ${count}`;
+      expect((await invoke("plan")).out).toMatchObject({ applied: "UNKNOWN", reason });
+      expect(await invoke("partition")).toMatchObject({ code: 1, err: expect.stringContaining(reason) });
+      expect((await invoke("status")).out).toMatchObject({ applied: "UNKNOWN", reason });
+    }
   } finally { server.stop(true); rmSync(dir, { recursive: true }); }
 });

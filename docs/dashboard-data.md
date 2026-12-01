@@ -64,9 +64,12 @@ and m4. Missing heartbeats have null age. This poll omits the seven-day hourly q
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
 
 The page reads `GET /api/state`, `/api/accounts`, `/api/recommendation`, `/api/metrics?window=48h` and
-`/api/sessions?window=3h|24h`, and writes only through the existing `POST /api/switch`, `/api/non-fable-spill`,
-`/api/reset-pressed` and `/api/resets` with the same CSRF header and request bodies as before (the login gate, CSRF,
-lock and every write endpoint are unchanged). Additive response fields:
+`/api/sessions?window=3h|24h`. The retired `POST /api/switch`, `/api/non-fable-spill`,
+`/api/reset-pressed` and `/api/resets` routes return HTTP 410 with
+`{"error":"Routing is automatic; this control was removed"}` after login and CSRF checks.
+The CLI owns the emergency stop and confirmed count seeding.
+
+The read responses include the following fields.
 
 - `/api/accounts[].label`: the short account name (domain, or the local part for webmail) also used on Usage limits.
 - `/api/accounts[].weekly|fable.held` (and the same accounts behind `/api/recommendation`): a reading older than 5 min
@@ -119,11 +122,14 @@ changing the stored balance. Null means the count is unknown.
 
 About every five minutes a successful usage evaluation stamps `checkedAt`.
 A large same-window meter drop to near zero can identify use of a Fable or
-weekly reset. The event log records it as `reset-used` with its kind and
-`source: "detected"`. A matching known balance decreases and `lastUsedAt`
-records the observation time. The same `resets-set` event stage covers CLI
-seeds and historical dashboard writes. The controller doc lists the exact
-meter thresholds and recovery checks.
+weekly reset. The controller uses the prior Fable share of weekly usage
+reported by the provider and the ledger's known kind to resolve ambiguous
+collapses. Detection of a grant that changes `resets_at` remains unverified
+until a real reset is observed. The event log records detection as
+`reset-used` with its kind and `source: "detected"`. A matching known balance
+decreases and `lastUsedAt` records the observation time. The same `resets-set`
+event stage covers CLI seeds and historical dashboard writes. The controller
+doc lists the exact meter thresholds and recovery checks.
 
 ## Verification
 

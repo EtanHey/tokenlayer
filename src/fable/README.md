@@ -9,9 +9,10 @@ tokenlayer fable off
 
 The controller uses partition whenever it is ON. Fable prefers the adopted
 `heyman.net` credential (A), and every other model prefers the other
-credential (B, etanface). Set `TOKENLAYER_FABLE_ACCOUNT` in controller config
-only if an exact adopted identity is needed. Otherwise exactly one adopted
-credential must match the default domain.
+credential (B, etanface). The controller checks `TOKENLAYER_FABLE_ACCOUNT`
+first, then the saved `fableAccount`. Without either, it requires exactly one
+baseline credential with an `@heyman.net` email. Zero or multiple matches
+produce an explicit configuration error before any policy writes.
 
 A starts at priority 100 and B at 50. When A is known capped for every Fable
 model, B goes first. Per-model hub cooldowns also skip the cooled route.
@@ -23,11 +24,11 @@ when A is capped for all Fable. No allowance is inferred from that order.
 Unknown or stale meters are neutral and leave the usual preference in place.
 
 Requested OFF survives restart and restores both credentials to normal. The
-old `drain` CLI name is an alias for enabling the fixed policy. Saved manual
-and drain preferences are replaced at the next ON tick. Account choice,
-non-Fable spill, strict, reserve and spillover flags no longer alter the
-controller's routing. The old planners remain for historical proof and legacy
-dashboard write routes, which have their own removal follow-up.
+old `drain` CLI name is an alias for enabling the fixed policy. The next ON
+tick replaces saved manual and drain preferences. The CLI accepts legacy
+account choice, non-Fable spill, strict, reserve and spillover flags for
+compatibility. The old planners remain for historical proof. The
+dashboard's former write routes return HTTP 410 after login and CSRF checks.
 
 Policy runs before usage recovery. The controller ticks every 30 seconds and
 can wake early from one-second management polls for quota status/reset,
@@ -110,8 +111,9 @@ switch reads the hub's last served weekly reading from ClickHouse `proxy_usage`
 reset has passed, the credential is in a new window the hub has served nothing in:
 usable, estimated at zero use. If its reset is still ahead, the reading is a
 lower bound: rejected or at `weeklyExhaustedAt` means exhausted; below that the
-level is unknown and the plan stays UNKNOWN. A present hub reading always wins,
-and an unconfirmed reset press drops history too. `plan` marks these credentials
+level is unknown and the plan stays UNKNOWN. A present hub reading always wins.
+The controller discards history when its automatic cooldown recovery
+supersedes the corresponding quota snapshot. `plan` marks these credentials
 in `weeklyEstimated` and the reason. Usable fresh capacity ranks above estimates
 when reserve and strict partition policy permit; exhausted estimates exclude
 non-Fable models in the routing catalog.
@@ -161,8 +163,6 @@ checks remaining usable routes and records permitted policy exceptions.
 The executor's optional proof hook fixes writes to one non-Fable credential and
 always reports UNKNOWN. It is for bounded operational receipts, not a CLI mode.
 
-An unconfirmed reset press makes the count UNKNOWN: auto waits until the count is confirmed.
-
 ## Reset accounting and cooldown recovery
 
 The controller checks adopted, active or quota-errored Claude OAuth accounts
@@ -176,12 +176,22 @@ The controller compares consecutive fresh, same-source samples with the same
 reset time. It reads `weekly_all` (or legacy `seven_day`) and only the
 `weekly_scoped` entry whose model display name is Fable. Fresh hub `7d` and
 `7d_oi` signals are fallbacks for missing meters. A drop of at least 40
-percentage points to 5% or less can signal a reset. A weekly reset also
-requires 15 points of drop beyond the Fable contribution, estimated as half
-the scoped drop (up to 50 points when the comparison is unavailable). This
-margin absorbs rounding and lag. A qualifying weekly reset takes precedence
-over a concurrent scoped drop. Window rollovers, small changes and source
-changes establish a new baseline without charging a reset.
+percentage points to 5% or less can signal a reset. To explain a shared weekly
+drop, the controller matches the Fable limit's index in `weekly_scoped_shares`
+and uses `used_percent_of_weekly` from the sample before the drop. When that
+value is missing, it multiplies the prior Fable meter by the reported
+`allowance_percent_of_weekly`. Without either share value, the comparable
+Fable drop bounds its weekly contribution at 100% allowance. Without a
+comparable Fable drop, there is no evidence to bound its contribution.
+
+A weekly collapse at least 15 percentage points larger than the Fable
+contribution classifies as weekly. That margin allows for rounding and lag.
+When both meters collapse and this residual falls short, the controller uses the
+ledger's known grant kind. An unknown kind, including accounts whose grant
+types cannot be distinguished, defaults to Fable and leaves the balance alone.
+Window rollovers, small changes and source changes establish a new baseline
+without charging a reset. Detection of a grant that changes `resets_at`
+remains unverified until a real reset is observed.
 
 `resets[account]` stores `left` (a number or null), `kind` (`fable`, `weekly`,
 or `unknown`), `confirmedByEtan` and optional `confirmedZero`, `expiresAt`,
@@ -243,9 +253,9 @@ the manual fallback. Direct-meter evidence does not depend on the window moving.
 If conservative
 evidence rules prevent automatic recovery after a known human reset, use
 `tokenlayer fable reset-pressed --account <email> --op-id <unique-id>` to report
-that press and attempt local recovery; reuse its operation id on retry. This
-manual command updates reset bookkeeping, unless `--skip-count` is supplied for
-recovery of an already-accounted press. No command presses Anthropic's reset.
+the reset and attempt local cooldown recovery. Reuse its operation id on
+retry. The CLI records the recovery outcome and leaves the balance and meter
+baseline intact. Use `resets set` to reconcile a confirmed balance.
 
 Expiry requires the Fable observation to precede its reset, and a fresh weekly observation strictly after that boundary with a still-future reset. Post-reset rejections and contradictory timing keep their cap policy.
 

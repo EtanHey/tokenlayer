@@ -131,14 +131,15 @@ export const defaults = (): State => {
     ops: {},
   };
 };
+const defaultFableAccounts = (s: State) => Object.values(s.baseline ?? {}).filter(b =>
+  b.email.toLowerCase().endsWith("@heyman.net"));
 /** Apply the runtime policy to persisted state. Legacy planner branches remain available to proof callers. */
 export function controllerIntent(s: State, account?: string, enable = false) {
   const defaultsForIntent = defaults().requested;
-  const preferred = Object.values(s.baseline ?? {}).filter(b =>
-    b.email.toLowerCase().endsWith("@heyman.net"));
+  const preferred = defaultFableAccounts(s);
   Object.assign(s, defaultsForIntent, {
     mode: !enable && (s.requested?.mode === "off" || s.mode === "off") ? "off" : "partition",
-    fableAccount: account || (preferred.length === 1 ? preferred[0].email : ""),
+    fableAccount: account || s.fableAccount || (preferred.length === 1 ? preferred[0].email : ""),
   });
   s.requested = intent(s);
 }
@@ -312,6 +313,8 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   if (!inventory(s, obs))
     return { ...p, applied: "UNKNOWN", reason: "credential inventory changed" };
   if (s.mode === "off") return p;
+  if (s.mode === "partition" && !s.fableAccount)
+    return { ...p, applied: "UNKNOWN", reason: `Fable account unset: expected one @heyman.net baseline credential, found ${defaultFableAccounts(s).length}` };
   const a = obs.find(
     (c) => c.email === s.fableAccount || c.id === s.fableAccount,
   );

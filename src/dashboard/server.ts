@@ -9,17 +9,15 @@ import { viewFor, type View } from "./page";
 import { spillEnabled } from "../fable/core";
 import { readResets } from "../fable/reset-ledger";
 import { status } from "../fable/status";
-import { migrate } from "../fable/baseline";
-import { restoreOff } from "../fable/off";
 import {
-  existsSync, readFileSync, mkdirSync, appendFileSync, readdirSync, writeFileSync, renameSync, chmodSync,
+  existsSync, readFileSync, mkdirSync, readdirSync, writeFileSync, renameSync, chmodSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { defaults, plan, intent, type Observation } from "../fable/core";
-import { Hub, locked, execute, save, event, statePath, observe } from "../fable/io";
-import { resetPressed, type ResetState } from "../fable/reset";
+import { defaults, intent, type Observation } from "../fable/core";
+import { Hub, statePath } from "../fable/io";
+import type { ResetState } from "../fable/reset";
 import { loadEnvFiles } from "../lib/env";
 import { labelHash } from "../lib/hash";
 import { writeErr } from "../lib/egress";
@@ -248,116 +246,7 @@ export function createHandler(o: {
         r.method === "POST" &&
         ["/api/non-fable-spill", "/api/switch", "/api/resets", "/api/reset-pressed"].includes(u.pathname)
       ) {
-        if (!r.headers.get("Content-Type")?.startsWith("application/json"))
-          return json({ error: "JSON required" }, 415);
-        const raw = await r.text();
-        if (Buffer.byteLength(raw) > 8192) return json({ error: "Body too large" }, 413);
-        let body: any;
-        try {
-          body = JSON.parse(raw);
-        } catch {
-          return json({ error: "Malformed JSON" }, 400);
-        }
-        if (!body || typeof body !== "object" || Array.isArray(body))
-          return json({ error: "Object required" }, 400);
-        return await locked(async function writeOperation() {
-          let s = load();
-          const op = body.opId ?? crypto.randomUUID();
-          if (typeof op !== "string" || !op || op.length > 160)
-            return json({ error: "Invalid operation" }, 400);
-          function emit(e: unknown) {
-            const target =
-              o.events ??
-              process.env.TOKENLAYER_FABLE_EVENTS ??
-              join(homedir(), ".local/state/tokenlayer/fable/events.jsonl");
-            mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-            appendFileSync(target, JSON.stringify({ ...(e as object), who: login }) + "\n", {
-              mode: 0o600,
-            });
-          }
-          if (u.pathname === "/api/non-fable-spill") {
-            if (typeof body.nonFableSpill !== "boolean")
-              return json({error: "Invalid non-Fable spill"}, 400);
-            s = await migrate(s, o.hub);
-            s.nonFableSpill = body.nonFableSpill;
-            s.requested = intent(s);
-            save(s, path);
-            await execute(s, plan(s, await o.hub.observations()), o.hub, op, (s) => save(s, path), emit);
-          } else if (u.pathname === "/api/switch") {
-            if (typeof body.on !== "boolean" || typeof body.account !== "string" ||
-                [body.strict, body.allowNonFableOnFableAccount, body.nonFableSpill]
-                  .some((v) => v !== undefined && typeof v !== "boolean"))
-              return json({ error: "Invalid switch" }, 400);
-            if (body.mode !== undefined && !["manual", "partition"].includes(body.mode))
-              return json({ error: "Invalid mode" }, 400);
-            if (body.spillover !== undefined && body.spillover !== "auto" && typeof body.spillover !== "boolean")
-              return json({ error: "Invalid spillover" }, 400);
-            if (!body.on) {
-              try {
-                await restoreOff(s, o.hub, op, (s) => save(s, path), emit);
-              } catch (error) {
-                const reason = error instanceof Error ? error.message : "OFF readback unconfirmed";
-                const transport = reason === "hub transport failure";
-                return json({ state: publicState(s), requested: s.requested, applied: s.applied,
-                  reason: transport ? "OFF saved; applies when the hub is reachable" : s.reason,
-                  error: transport ? undefined : s.reason }, transport ? 202 : 503);
-              }
-            } else {
-              s = await migrate(s, o.hub);
-              const obs = await observe(s, o.hub);
-              if (!obs.some((c) => c.email === body.account))
-                return json({ error: "Unknown account" }, 400);
-              s.mode = body.mode ?? "manual";
-              s.fableAccount = body.account;
-              s.nonFableSpill = body.nonFableSpill ?? s.nonFableSpill;
-              s.strictFableAccount = body.strict ?? false;
-              s.spillover = body.spillover ?? "auto";
-              s.allowNonFableOnFableAccount = body.allowNonFableOnFableAccount ?? false;
-              s.requested = intent(s);
-              save(s, path);
-              await execute(s, plan(s, obs), o.hub, op, (s) => save(s, path), emit);
-            }
-          } else {
-            const c = (await o.hub.observations()).find((c) => c.email === body.account);
-            if (!c) return json({ error: "Unknown account" }, 400);
-            if (u.pathname === "/api/resets") {
-              if (
-                !(
-                  body.left === null ||
-                  (Number.isInteger(body.left) && body.left >= 0 && body.left <= 3)
-                ) ||
-                typeof body.confirmed !== "boolean"
-              )
-                return json({ error: "Invalid count" }, 400);
-              s.resets ??= {};
-              s.resets[body.account] = { left: body.left, confirmedByEtan: body.confirmed,
-                confirmedZero: body.left === 0 && body.confirmed };
-              save(s, path);
-              emit({
-                at: new Date().toISOString(),
-                account: body.account,
-                stage: "resets-set",
-                left: body.left,
-                status: "idempotent-set",
-              });
-            } else {
-              if (!c.auth_index || !body.opId) return json({ error: "Operation id required" }, 400);
-              await resetPressed(
-                s,
-                body.account,
-                c.auth_index,
-                op,
-                true,
-                o.hub,
-                function callback6() {
-                  return save(s, path);
-                },
-                emit,
-              );
-            }
-          }
-          return json({ state: publicState(s), opId: op, readback: await accounts() });
-        }, path);
+        return json({ error: "Routing is automatic; this control was removed" }, 410);
       }
       if (!["GET", "POST"].includes(r.method))
         return new Response(JSON.stringify({ error: "Method not allowed" }),

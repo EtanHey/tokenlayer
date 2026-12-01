@@ -21,9 +21,14 @@ export function fableCliEnv(dir: string, hubUrl: string, statePath = join(dir, "
   };
 }
 
-export function spawnFableCli(args: string[], dir: string, hubUrl: string, statePath?: string) {
+export function spawnFableCli(
+  args: string[], dir: string, hubUrl: string, statePath?: string,
+  options?: { withoutFableAccount: boolean },
+) {
+  const env: NodeJS.ProcessEnv = fableCliEnv(dir, hubUrl, statePath);
+  if (options?.withoutFableAccount) delete env.TOKENLAYER_FABLE_ACCOUNT;
   return Bun.spawn([process.execPath, "src/fable/main.ts", ...args], {
-    env: fableCliEnv(dir, hubUrl, statePath),
+    env,
     stdout: "pipe",
     stderr: "pipe",
   });

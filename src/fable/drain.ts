@@ -35,7 +35,7 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   let obs=await hub.observations();
   if(!inventory(s,obs)) throw Error('credential inventory changed');
   const p=plan(s,obs);
-  if(p.applied!=='ON') throw Error('account not found');
+  if(p.applied!=='ON') throw Error(p.reason);
   const top=Object.keys(p.desired).reduce((a,b)=>(p.desired[a].priority??0)>=(p.desired[b].priority??0)?a:b);
   const old=s.drainTop ?? [...obs].sort((a,b)=>(b.priority??0)-(a.priority??0))[0]?.id;
   // Journal every shrink BEFORE its write. A crash or failed readback must not lose
