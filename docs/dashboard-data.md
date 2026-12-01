@@ -127,9 +127,14 @@ Additive response fields:
   deleted in T3 while the session still sends requests, keeps its thread id as `copy` and shows a session label
   ("M1 · <project>"); "not a T3 thread" is said only when this Mac's readable T3 state has no binding for the session.
   The read is cached for 60 s; a missing or unreadable file means no titles and no claim either way, never an error.
-  The dashboard runs on the M1, so only M1 threads get titles; M4 T3 threads carry "M4 · <project>" (the project from
-  any of the session's rows that names one) until the M4's usage writer adds a title map (phase B). `copy` is the T3
-  thread id for a known T3 binding, else the session id.
+  On the M1 the dashboard also reads `~/.config/tokenlayer/threads-m4.json`, a separate mode-600 snapshot from the M4
+  usage writer. It contains `observed_at` and a session-id map of `{threadId, title, deleted?}` for up to 2,000 Claude
+  bindings updated in the last seven days. Titles are capped at 200 UTF-16 code units and stripped of control characters.
+  The dashboard validates and caches the file for 60 seconds and uses titles for M4 sessions only. If a snapshot is
+  missing or unusable, the M4 project label says titles are unavailable. After 24 hours it shows the last observation
+  time. An unmatched session in a fresh, bounded snapshot keeps its project label. `copy` uses the T3 thread id for a
+  known binding and the session id otherwise. Titles stay in the private M1 snapshot and the authenticated, no-store
+  dashboard response. They never enter ClickHouse, logs, or public artifacts.
 
 The chart folds `/api/metrics` rows into Fable (`claude-fable*`) and other models per Claude account and hour.
 Its "split off" band comes from the event log: a confirmed `off` readback starts it, a confirmed `restrict` readback

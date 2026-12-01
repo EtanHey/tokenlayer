@@ -53,3 +53,5 @@ await publish(value, async () => {
     await rename(tmp, target);
   } finally { await rm(tmp, { force: true }); }
 });
+// The installer places the optional publisher beside this bundle.
+try { await import(new URL('./threads-m4.js', import.meta.url).href); } catch {}

@@ -54,6 +54,25 @@ describe('order', () => {
         expect(own.indexOf(`${mac}-pin`)).toBeLessThan(own.indexOf(id));
     }
   });
+  test('installs the private title publisher beside usage before the writer is restarted', () => {
+    const usage = plan(o).find(s => s.id === 'm4-usage-bundle')!;
+    const publisher = usage.apply.findIndex(command => command.includes('mv -f "$TL/bin/.threads-m4.js.new"'));
+    const restart = usage.apply.findIndex(command => command.includes('launchctl kickstart'));
+    expect(usage.mac).toBe('m4');
+    expect(publisher).toBeGreaterThanOrEqual(0);
+    expect(publisher).toBeLessThan(restart);
+    expect(usage.verify).toContain('[[ -s $TL/bin/threads-m4.js ]]');
+  });
+
+  test('the M1 proves the M4 titles arrived: private, mode 600 and fresh, after the M4 usage bundle (R-253 #1)', () => {
+    const titles = plan(o).find(s => s.id === 'm1-m4-titles')!;
+    expect(titles.mac).toBe('m1');
+    expect(at('m4-usage-bundle')).toBeLessThan(at('m1-m4-titles'));
+    expect(titles.apply).toEqual([]);
+    expect(titles.verify).toContain('m4_titles_ok');
+    expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain('m1-m4-titles');
+  });
+
   test('the ClickHouse job is repointed only in an approved window, and only after the writers moved', () => {
     expect(ids()).not.toContain('m1-clickhouse');
     const w = { ...o, clickhouseWindow: true };

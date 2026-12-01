@@ -26,6 +26,7 @@ import { labelHash } from "../lib/hash";
 import { writeErr } from "../lib/egress";
 import { ClickHouse } from "../lib/clickhouse";
 import { m4Usage, toolRows, claudeUseSQL, type M4Snapshot } from "./tools";
+import { m4ThreadSource } from "./m4-threads";
 import { t3ThreadSource, threadName, type T3Thread } from "./threads";
 const STALE_MS = 300000;
 const FABLE_MODEL = "claude-fable-5-2";
@@ -91,8 +92,10 @@ export function createHandler(o: {
   vendors?: typeof readVendorSnapshot;
   vendorSnapshot?: () => ReturnType<typeof readVendorSnapshot>;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
+  m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
 }) {
+  const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
   const t3Threads = o.t3Threads ?? t3ThreadSource();
@@ -215,11 +218,12 @@ export function createHandler(o: {
             ]);
             const label = labeller(obs.map(c => c.email));
             const threads = t3Threads();
+            const m4 = rows.some((row: any) => row.machine === "m4") ? m4Threads() : undefined;
             return { rows: rows.map(row => {
               const accounts: string[] = row.credentials.map((hash: string) =>
                 obs.find(c => labelHash(c.auth_index) === hash)?.email ?? "Unmapped credential");
               return { ...row, sessionFile: resolveSession(row.session_id), accounts,
-                accountLabels: accounts.map(a => a === "Unmapped credential" ? a : label(a)), name: threadName(row, threads) };
+                accountLabels: accounts.map(a => a === "Unmapped credential" ? a : label(a)), name: threadName(row, threads, "m1", m4) };
             }) };
           });
         }
