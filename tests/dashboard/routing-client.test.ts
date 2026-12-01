@@ -159,3 +159,45 @@ test("the threads table: account truncation, copy target and the active span", (
   expect(RT.tokens(21_400_000)).toBe("21 M");
   expect(RT.tokens(1.2 * 1000 ** 3)).toBe("1.2 B"); // written out: the date audit reads a bare literal this size as an epoch
 });
+
+// V11: the hourly charts split each account's tokens by model family, not just Fable against everything else.
+test("modelFamily: each Claude family by its model id prefix; anything else is Other", () => {
+  expect(RT.modelFamily("claude-fable-5-2")).toBe("fable");
+  expect(RT.modelFamily("claude-opus-5-5")).toBe("opus");
+  expect(RT.modelFamily("claude-sonnet-5-5")).toBe("sonnet");
+  expect(RT.modelFamily("claude-haiku-5-5")).toBe("haiku");
+  expect(RT.modelFamily("CLAUDE-OPUS-4-8")).toBe("opus");
+  expect(RT.modelFamily("claude-3-5-haiku-20241022")).toBe("haiku"); // the older "claude-<version>-<family>" ids
+  expect(RT.modelFamily("gpt-5-codex")).toBe("other");
+  expect(RT.modelFamily("my-opus-finetune")).toBe("other"); // a family word without the Claude prefix is not that family
+  expect(RT.modelFamily("")).toBe("other");
+  expect(RT.modelFamily(null)).toBe("other");
+  // Stacking order, baseline up: Opus (usually the largest) on the baseline, Fable on top; Other sits just under Fable.
+  expect(RT.FAMILIES.map((f: any) => f.key)).toEqual(["opus", "sonnet", "haiku", "other", "fable"]);
+  expect(RT.FAMILIES.map((f: any) => f.name)).toEqual(["Opus", "Sonnet", "Haiku", "Other models", "Fable"]);
+});
+
+test("foldTraffic keeps every family apart per hour, and totals each account", () => {
+  const start = Math.floor(now / H) * H - 47 * H;
+  const at = (i: number) => new Date(start + i * H).toISOString().slice(0, 19).replace("T", " ");
+  const row = (account: string, model: string, i: number, tokens: number, extra: object = {}) =>
+    ({ account, model, hour: at(i), tokens, requests: 2, errors429: 0, ...extra });
+  const [a, b] = RT.foldTraffic([
+    row("a", "claude-fable-5-2", 47, 4e6), row("a", "claude-opus-5-5", 47, 10e6), row("a", "claude-sonnet-5-5", 47, 1e6),
+    row("a", "claude-haiku-5-5", 47, 2e6, { errors429: 3 }), row("a", "claude-opus-5-5", 46, 5e6), row("a", "mystery-model", 46, 1e6),
+    row("b", "claude-opus-5-5", 47, 7e6), row("a", "claude-opus-5-5", 48, 9e9), // hour 48 is outside the window
+  ], [{ email: "a", label: "alpha" }, { email: "b", label: "beta" }], start);
+  const pick = (h: any) => ({ fable: h.fable, opus: h.opus, sonnet: h.sonnet, haiku: h.haiku, other: h.other, req: h.req, e429: h.e429 });
+  expect(pick(a.hours[47])).toEqual({ fable: 4e6, opus: 10e6, sonnet: 1e6, haiku: 2e6, other: 0, req: 8, e429: 3 });
+  expect(pick(a.hours[46])).toEqual({ fable: 0, opus: 5e6, sonnet: 0, haiku: 0, other: 1e6, req: 4, e429: 0 });
+  expect([a.total, a.fable, a.e429, a.label]).toEqual([23e6, 4e6, 3, "alpha"]);
+  expect({ ...a.families }).toEqual({ opus: 15e6, sonnet: 1e6, haiku: 2e6, other: 1e6, fable: 4e6 });
+  expect([b.total, b.families.opus, b.families.fable]).toEqual([7e6, 7e6, 0]);
+});
+
+test("familyShares: largest first, zero families left out, a sliver says under 1%", () => {
+  const d = { total: 1000, families: { opus: 700, sonnet: 1, haiku: 59, other: 0, fable: 240 } };
+  expect(RT.familyShares(d).map((s: any) => [s.key, s.name, s.pct])).toEqual([
+    ["opus", "Opus", "70%"], ["fable", "Fable", "24%"], ["haiku", "Haiku", "6%"], ["sonnet", "Sonnet", "<1%"]]);
+  expect(RT.familyShares({ total: 0, families: { opus: 0, sonnet: 0, haiku: 0, other: 0, fable: 0 } })).toEqual([]);
+});

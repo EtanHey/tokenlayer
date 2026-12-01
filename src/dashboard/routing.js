@@ -79,22 +79,44 @@ function shortName(key) {
 const left = (u) => (u === null || u === undefined || !Number.isFinite(Number(u)) ? null
   : Math.max(0, Math.min(100, Math.round((1 - Number(u)) * 100))));
 
-/** Hourly Fable/other tokens, requests and 429s per Claude account over the 48 slots from `start`. */
+/** The hourly chart's model families in stacking order, baseline up. Opus, usually most of the tokens, sits on the
+ * baseline, where its height reads straight off the axis; Fable, the family the split is about, sits on top, where its
+ * own top edge is free; an unknown model ("Other models") sits just under Fable. The tooltip and legend list them top first. */
+const FAMILIES = [
+  { key: "opus", name: "Opus" }, { key: "sonnet", name: "Sonnet" }, { key: "haiku", name: "Haiku" },
+  { key: "other", name: "Other models" }, { key: "fable", name: "Fable" },
+];
+/** "claude-opus-5-5" → "opus" by its model id prefix (older "claude-3-5-haiku-…" ids too); anything else → "other". */
+function modelFamily(model) {
+  const m = /^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(String(model ?? ""));
+  return m ? m[1].toLowerCase() : "other";
+}
+/** Hourly tokens by model family, requests and 429s per Claude account over the 48 slots from `start`. */
 function foldTraffic(rows, accounts, start) {
   return accounts.map((a) => {
-    const hours = Array.from({ length: 48 }, (_, i) => ({ t: start + i * HOUR, fable: 0, other: 0, req: 0, e429: 0 }));
+    const hours = Array.from({ length: 48 }, (_, i) => ({ t: start + i * HOUR, opus: 0, sonnet: 0, haiku: 0, other: 0, fable: 0, req: 0, e429: 0 }));
     for (const r of rows) {
       if (r.account !== a.email) continue;
       const i = Math.floor((toMs(r.hour) - start) / HOUR);
       if (!(i >= 0 && i < 48)) continue;
-      const h = hours[i], n = Number(r.tokens) || 0;
-      if (isFable(r.model)) h.fable += n; else h.other += n;
+      const h = hours[i];
+      h[modelFamily(r.model)] += Number(r.tokens) || 0;
       h.req += Number(r.requests) || 0;
       h.e429 += Number(r.errors429) || 0;
     }
     const sum = (k) => hours.reduce((s, h) => s + h[k], 0);
-    return { email: a.email, label: a.label, hours, total: sum("fable") + sum("other"), fable: sum("fable"), e429: sum("e429") };
+    const families = Object.fromEntries(FAMILIES.map((f) => [f.key, sum(f.key)]));
+    const total = FAMILIES.reduce((s, f) => s + families[f.key], 0);
+    return { email: a.email, label: a.label, hours, total, families, fable: families.fable, e429: sum("e429") };
   });
+}
+/** An account's families by share of its 48 hours, largest first; families with no tokens are left out. */
+function familyShares(d) {
+  if (!d.total) return [];
+  return FAMILIES.filter((f) => d.families[f.key] > 0)
+    .map((f) => ({ ...f, n: d.families[f.key], share: d.families[f.key] / d.total }))
+    .sort((a, b) => b.n - a.n)
+    .map(({ key, name, share }) => ({ key, name, pct: share < 0.005 ? "<1%" : Math.round(share * 100) + "%" }));
 }
 
 /** Split on/off changes from the event log: a confirmed "off" readback turns it off; a confirmed restriction turns it on. */
@@ -296,7 +318,7 @@ function copyTarget(row) {
   return { value: c.value, label: c.kind === "thread" ? "Copy the T3 thread id" : "Copy the session id" };
 }
 
-globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, foldTraffic, transitions, offBands, axisTicks,
+globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, foldTraffic, familyShares, transitions, offBands, axisTicks,
   serves, logEntries, confirmedLine, logGap, suggestion, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
@@ -492,19 +514,27 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const kept = box.contains(document.activeElement) ? { row: Number(document.activeElement.dataset.row), i: keyHour } : null;
     box.replaceChildren();
     const narrow = innerWidth <= 760;
-    const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map((h) => h.fable + h.other))));
+    const hourTotal = (h) => FAMILIES.reduce((s, f) => s + h[f.key], 0);
+    const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map(hourTotal))));
+    // "Other models" earns a legend entry and a tooltip line only while an unknown model served traffic in the window.
+    const withOther = data.some((d) => d.families.other > 0);
+    $("#lg-other").hidden = !withOther;
+    const tipFamilies = FAMILIES.filter((f) => f.key !== "other" || withOther).reverse();
     const padL = 40, padT = 18, padB = 4;
     data.forEach((d, row) => {
       const r = document.createElement("div");
       r.className = "traffic-row";
-      const pctF = d.total ? Math.round((100 * d.fable) / d.total) : 0;
-      r.innerHTML = `<div class="t-label"><h3>${esc(d.label)}</h3><div class="n">${tokens(d.total)}</div><div class="s">tokens, ${pctF}% Fable${d.e429 ? ", " + d.e429 + " rate-limited" : ""}</div></div><div class="t-chart"></div>`;
+      const shares = familyShares(d);
+      const said = shares.map((f) => f.name + " " + f.pct).join(", ");
+      r.innerHTML = `<div class="t-label"><h3>${esc(d.label)}</h3><div class="n">${tokens(d.total)}</div><div class="s">tokens${d.e429 ? ", " + d.e429 + " rate-limited" : ""}</div>` +
+        (shares.length ? `<div class="fam">${shares.map((f, i) => `<span><i class="sw ${f.key}"></i>${f.name} ${f.pct}${i < shares.length - 1 ? "," : ""}</span>`).join(" ")}</div>` : "") +
+        `</div><div class="t-chart"></div>`;
       box.append(r);
       const wrap = $(".t-chart", r);
       const W = Math.max(200, wrap.clientWidth), Hh = narrow ? 96 : 118;
       // Focusable: ←/→ (Home/End) move the same hover column and tooltip as the pointer, for keyboard readers.
       const svg = svgEl("svg", { class: "rt-chart", width: W, height: Hh, viewBox: `0 0 ${W} ${Hh}`, role: "img", tabindex: 0,
-        "data-row": row, "aria-label": `${d.label}: tokens per hour over the last 48 hours, ${tokens(d.total)} in total, ${pctF}% Fable. ` +
+        "data-row": row, "aria-label": `${d.label}: tokens per hour over the last 48 hours, ${tokens(d.total)} in total${said ? ": " + said.replace(/<1%/g, "under 1%") : ""}. ` +
         "Use the arrow keys to read each hour." }, wrap);
       const plotW = W - padL, plotH = Hh - padT - padB, base = padT + plotH;
       const x = (t) => padL + ((t - start) / (48 * HOUR)) * plotW;
@@ -521,15 +551,18 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const slot = plotW / 48, bw2 = Math.max(2, slot - (narrow ? 1.5 : 3));
       d.hours.forEach((h, i) => {
         const bx0 = padL + i * slot + (slot - bw2) / 2;
-        const ho = (h.other / max) * plotH, hf = (h.fable / max) * plotH;
-        const gap = ho > 0.5 && hf > 0.5 ? 2 : 0;
-        if (ho > 0.5) {
-          if (hf > 0.5) svgEl("rect", { x: bx0, y: base - ho, width: bw2, height: ho, class: "m-other" }, svg);
-          else svgEl("path", { d: topPath(bx0, base - ho, bw2, ho, 2), class: "m-other" }, svg);
-        }
-        if (hf > 0.5) svgEl("path", { d: topPath(bx0, base - ho - gap - hf, bw2, hf, 2), class: "m-fable" }, svg);
+        // Baseline up in FAMILIES order, a 2 px gap between drawn segments; only the top segment gets the rounded end.
+        const segs = FAMILIES.map((f) => ({ key: f.key, hh: (h[f.key] / max) * plotH })).filter((g) => g.hh > 0.5);
+        let top = base;
+        segs.forEach((g, k) => {
+          if (k) top -= 2;
+          top -= g.hh;
+          const cls = "fam-seg m-" + g.key;
+          if (k === segs.length - 1) svgEl("path", { d: topPath(bx0, top, bw2, g.hh, 2), class: cls }, svg);
+          else svgEl("rect", { x: bx0, y: top, width: bw2, height: g.hh, class: cls }, svg);
+        });
         if (h.e429) {
-          const ty = base - Math.max(ho + gap + hf, 0) - 9, cx = bx0 + bw2 / 2;
+          const ty = top - 9, cx = bx0 + bw2 / 2;
           svgEl("path", { d: `M${cx},${ty} l4,7 h-8z`, class: "m-429" }, svg);
         }
       });
@@ -542,7 +575,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const show = (i, ev) => {
         hl.setAttribute("x", padL + i * slot);
         hl.setAttribute("opacity", 1);
-        showTip(d, d.hours[i], bands, ev, end);
+        showTip(d, d.hours[i], bands, ev, end, tipFamilies);
       };
       const hide = () => { hl.setAttribute("opacity", 0); $("#traffic-tip").classList.remove("on"); };
       hit.addEventListener("pointermove", (ev) => {
@@ -585,12 +618,12 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     svgEl("text", { x: W, y: 19, "text-anchor": "end", class: "tick-time" }, svg).textContent = nowTick.label;
     svgEl("text", { x: W, y: 34, "text-anchor": "end" }, svg).textContent = nowTick.clock;
   }
-  function showTip(d, h, bands, ev, end) {
+  function showTip(d, h, bands, ev, end, families) {
     const tip = $("#traffic-tip");
     const off = bands.some(([a, b]) => Math.min(b, h.t + HOUR) - Math.max(a, h.t) > HOUR / 2);
+    // Every family, top of the stack first; one with nothing this hour stays listed but dimmed, so rows hold still.
     tip.innerHTML = `<div class="t">${esc(d.label)}, ${F_WD.format(h.t)} ${hm(h.t)} to ${hm(Math.min(h.t + HOUR, end))}${off ? ", split off" : ""}</div>
-<div class="r"><i class="sw fable"></i>Fable<b>${tokens(h.fable)}</b></div>
-<div class="r"><i class="sw other"></i>Other models<b>${tokens(h.other)}</b></div>
+${families.map((f) => `<div class="r${h[f.key] ? "" : " zero"}" data-family="${f.key}"><i class="sw ${f.key}"></i>${f.name}<b>${tokens(h[f.key])}</b></div>`).join("\n")}
 <div class="r q">Requests<b>${h.req.toLocaleString("en")}</b></div>` +
       (h.e429 ? `<div class="r q"><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited<b>${h.e429}</b></div>` : "");
     const host = $("#traffic").getBoundingClientRect();
