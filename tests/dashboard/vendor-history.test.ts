@@ -46,7 +46,7 @@ test('history exposes UTC hour/read timestamps in the page series shape', async 
   expect(result.kiro).toEqual([]);
 });
 
-test('vendor cards grow a recorded chart at two distinct hourly buckets without projecting a pace', async () => {
+test('vendor cards grow a recorded chart and project only with enough recent observations', async () => {
   const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
   runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
   const s = await snapshot();
@@ -60,8 +60,8 @@ test('vendor cards grow a recorded chart at two distinct hourly buckets without 
   const full = lab([row(2,10),row(1,15)]);
   expect(full.compact).toBeNull();
   expect(full.chart.remaining.rec.at(-1)).toEqual({t:now,v:75});
-  expect(full.chart.remaining.proj).toEqual([]);
-  expect(full.st.burn.value).toBe('Unknown');
+  expect(full.chart.remaining.proj.length).toBeGreaterThan(1);
+  expect(full.st.burn.value).not.toBe('Unknown');
   expect(lab({error:'History unavailable'}).compact).toContain('did not load');
 });
 
@@ -105,4 +105,42 @@ test('dashboard sampler starts without a page request, sanitizes errors and can 
     () => snapshot(), message => {messages.push(message); finish();});
   try {await logged;} finally {stop();}
   expect(messages).toEqual(['Vendor history collection unavailable']);
+});
+
+test('two weeks of backfilled-shape history supplies vendor pace, projection, observed resets and run-out', () => {
+  const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
+  runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+  for (const id of ['codex','cursor']) {
+    const history = Array.from({length:14*24},(_,i)=>({hour:iso(now-(14*24-i)*H),read_at:iso(now-(14*24-i)*H),
+      pct:i%100,window:'7d',reset_at:null}));
+    const v = {vendors:{[id]:{pct:36,observed_at:iso(now),resets_at:iso(now+48*H),window:'7d',stale:false,history}}};
+    const lab = ctx.TL.vendorLab(id,id,v,{now,T0:now-14*24*H,T1:now+7*24*H},3);
+    expect(lab.compact).toBeNull();
+    expect(lab.chart.remaining.rec.length).toBeGreaterThan(300);
+    expect(lab.chart.remaining.proj.length).toBeGreaterThan(1);
+    expect(lab.chart.remaining.proj24.length).toBeGreaterThan(1);
+    expect(lab.steps.length).toBeGreaterThan(3);
+    expect(lab.st.burn.value).toBe('1%/h');
+    expect(lab.st.poolEmpty.value).not.toBe('Unknown');
+    expect(lab.st.nextReset.value).not.toBe('Unknown');
+    v.vendors[id]!.stale = true;
+    expect(ctx.TL.vendorLab(id,id,v,{now,T0:now-14*24*H,T1:now+7*24*H},3).chart.remaining.proj).toEqual([]);
+  }
+});
+
+test('vendor projections handle empty-now, gaps, resets and selected pace windows conservatively', () => {
+  const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
+  runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+  const row = (h:number,pct:number,reset_at:string|null=null)=>({hour:iso(now-h*H),read_at:iso(now-h*H),pct,window:'7d',reset_at});
+  const r = {pct:50,observed_at:iso(now),resets_at:null,window:'7d',stale:false,history:[row(3,10),row(2,20),row(1,40)]};
+  const lab = (hours=3)=>ctx.TL.vendorLab('codex','Codex',{vendors:{codex:r}},{now,T0:now-14*24*H,T1:now+7*24*H},hours);
+  expect(lab(1).st.burn.value).toBe('10%/h');
+  expect(lab(3).st.burn.value).toBe('13.3%/h');
+  r.pct=100;r.observed_at=iso(now-60000);
+  expect(lab().st.poolEmpty.value).toBe('Empty now');
+  r.pct=50;r.observed_at=iso(now);r.history=[row(4,10)];
+  expect(lab(6).st.burn.value).toBe('Unknown');
+  r.history=[row(2,99,iso(now-H)),row(1,40)];
+  expect(lab().st.burn.value).toBe('10%/h');
+  expect(lab().steps.filter((s:{observed?:boolean})=>s.observed)).toHaveLength(0); // logged reset has its own step
 });
