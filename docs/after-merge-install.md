@@ -32,7 +32,7 @@ bun scripts/after-merge-install.ts --commit <full sha on origin/main> --apply   
 | 10–11 | both | ship | before the ratchet snapshot (H1); the M4 after #192/#195 (R10) | off the checkout; new PID; ok heartbeat in 120 s |
 | 12–15 | M1 | drain, fable, dashboard, hubupdate | R10 §4 B; F3/F4; D1 | new PID; fable OFF; `/api/burn` rows |
 | 16–17 | both | jev bundle | J2 | built = installed; a run exits 0 |
-| 18–19 | M4 | usage bundle, plist → template | U2–U4; R9 (Homebrew bun); R11 §4.3 | fresh `usage.json`; no vite-plus lines |
+| 18–19 | M4 | usage and thread-title bundles, plist → template | U2–U4; R9 (Homebrew bun); R11 §4.3 | fresh `usage.json`; no vite-plus lines |
 | 20 | M1 | ratchet-live snapshot | last, once both ships beat (H1/H2) | tree = pin; the run at load exits 0; both heartbeat rows ≤ 900 s |
 | 21–23 | both | drift-ignore spendtable, `setup.sh drift` | R11 §4 | exit 0 (M1: ClickHouse only, until its window) |
 

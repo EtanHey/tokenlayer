@@ -17,7 +17,7 @@ export function envelope(raw: unknown, at = Date.now()) {
 }
 
 // All shell text is constant. Snapshot bytes go only over stdin. mktemp and mv share a directory.
-const recv = 'set -eu;umask 077;d="$HOME/.config/tokenlayer";mkdir -p "$d";t=$(mktemp "$d/.vendors-m4.XXXXXX");trap \'rm -f "$t"\' EXIT HUP INT TERM;cat >"$t";chmod 600 "$t";mv -f "$t" "$d/vendors-m4.json"';
+const receiver = (name: string) => `set -eu;umask 077;d="$HOME/.config/tokenlayer";mkdir -p "$d";t=$(mktemp "$d/.${name}-m4.XXXXXX");trap 'rm -f "$t"' EXIT HUP INT TERM;cat >"$t";chmod 600 "$t";mv -f "$t" "$d/${name}-m4.json"`;
 export const hubSSH = (command: string) => [...'/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 m1'.split(' '), command];
 type SSH = (argv: string[], stdin: string) => Promise<void>;
 const ssh: SSH = async (argv, stdin) => {
@@ -26,10 +26,12 @@ const ssh: SSH = async (argv, stdin) => {
   try { if (await p.exited !== 0) throw Error('transfer failed'); }
   finally { clearTimeout(t); }
 };
+export async function sendSnapshot(name: 'vendors' | 'threads', bytes: string, run: SSH = ssh) {
+  await run(hubSSH(receiver(name === 'threads' ? 'threads' : 'vendors')), bytes);
+}
 /** BatchMode transfer; injected executor keeps tests entirely offline. */
 export async function send(v: unknown, at = Date.now(), run: SSH = ssh) {
-  await run(hubSSH(recv),
-    JSON.stringify(envelope(v, at)) + '\n');
+  await sendSnapshot('vendors', JSON.stringify(envelope(v, at)) + '\n', run);
 }
 /** A transfer failure cannot undo or fail the completed local usage publication. */
 export async function publish(v: {vendors:unknown}, save: () => Promise<void>,
