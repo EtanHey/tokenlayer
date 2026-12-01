@@ -801,8 +801,12 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
       await Bun.sleep(250); // past the 120 ms background transition
       return b.evaluate(`getComputedStyle(document.querySelector('a.brand')).backgroundColor`);
     };
-    expect(await logoBg(["hover"])).toBe("rgba(255, 255, 255, 0.04)"); // the hover tint applies here, so the next line can fail
-    expect(await logoBg(["hover", "active"])).toBe("rgb(26, 26, 26)");
+    // The hover tint sits in @media (hover: hover) and (pointer: fine); headless Linux Chrome has no such pointer, so only
+    // where it matches can "press beats hover" be tested; elsewhere the press alone must still show its colour.
+    if (await b.evaluate(`matchMedia('(hover: hover) and (pointer: fine)').matches`)) {
+      expect(await logoBg(["hover"])).toBe("rgba(255, 255, 255, 0.04)"); // the hover tint applies here, so the next line can fail
+      expect(await logoBg(["hover", "active"])).toBe("rgb(26, 26, 26)");
+    } else expect(await logoBg(["active"])).toBe("rgb(26, 26, 26)");
     await b.send("CSS.forcePseudoState", { nodeId: logo, forcedPseudoClasses: [] });
     await b.send("CSS.disable");
     await b.send("DOM.disable");
