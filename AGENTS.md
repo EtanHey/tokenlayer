@@ -13,3 +13,4 @@ Rules:
 - Claude subscriptions are used only by Claude Code. Never enable CLIProxyAPI cloak/fingerprint modes.
 - The hub is tailnet-only (`tailscale serve`), never `tailscale funnel`.
 - Failing test first. Bun + TypeScript, `bun test`. Small PRs (XS/S), `/pr-loop`.
+- UI work (`src/dashboard/`): invoke BOTH design skills, `frontend-design:frontend-design` and `emil-design-eng`, at session start, say so in your first message, and give the PR a `## Design skills` section saying where each shaped a choice. golems `scripts/ci/ui-skills-check.mjs`, run by `merge-preflight`, refuses a UI PR without it.
