@@ -167,6 +167,19 @@ test("V13: lane groups carry the chart's family keys; grey only for an unknown m
     [["Opus, Sonnet, Haiku, mystery-model-1", "mixed", ["opus:Opus", "sonnet:Sonnet", "haiku:Haiku", "other:mystery-model-1"]]]);
   // A group of only unknown models is the one grey arrow.
   expect(fams(RT.lanesNow([acct(HEY, 100, [FABLE]), acct(FACE, 50, [FABLE, ODD])], HEY, labelOf))[1]).toEqual([["mystery-model-1", "other", ["other:mystery-model-1"]]]);
+  // R-258 #2: the lanes classify like the chart, by id prefix. A lookalike id is an unknown model: grey, its literal id as
+  // its name, never "Opus" or "Fable" and never a purple arrow. Routing and spill ownership stay the hub's own Fable test:
+  // "vendor-fable-preview" still rides the Fable group (spilled from heyman, as only face serves it) and face still shows
+  // its Fable meter (kind "fable").
+  const VOPUS = "vendor-opus-preview", VFABLE = "vendor-fable-preview";
+  const look = RT.lanesNow([acct(HEY, 100, [FABLE]), acct(FACE, 50, [FABLE, OPUS, VOPUS, VFABLE])], HEY, labelOf);
+  expect(look.map((l: any) => l.groups.map((g: any) => [g.kind, g.name, g.color, g.from, g.fams.map((f: any) => f.key + ":" + f.name)]))).toEqual([
+    [["fable", "Fable", "fable", null, ["fable:Fable"]]],
+    [["fable", VFABLE, "other", "heyman", ["other:" + VFABLE]], ["other", "Opus, " + VOPUS, "mixed", null, ["opus:Opus", "other:" + VOPUS]]],
+  ]);
+  expect(RT.routesNow([acct(HEY, 100, [FABLE]), acct(FACE, 50, [FABLE, OPUS, VOPUS, VFABLE])], HEY).to).toEqual({ [FABLE]: HEY, [OPUS]: FACE, [VOPUS]: FACE, [VFABLE]: FACE });
+  expect(RT.laneFamilies([VOPUS])).toEqual([{ key: "other", name: VOPUS }]);
+  expect(RT.laneFamilies([FABLE, VFABLE]).map((f: any) => f.key + ":" + f.name)).toEqual(["other:" + VFABLE, "fable:Fable"]);
   // Every chart family key the lanes use is one the chart draws.
   expect(RT.laneFamilies([FABLE, OPUS, SONNET, HAIKU, ODD]).map((f: any) => f.key).every((k: string) => RT.FAMILIES.some((f: any) => f.key === k))).toBe(true);
 });

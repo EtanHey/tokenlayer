@@ -154,8 +154,9 @@ const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
 // `mixed`: account a also serves Opus and Haiku every hour and Sonnet in hour 45; b serves an unknown model in hour 44.
 // `ghost`: b also logs an unknown model in hour 43 with no tokens, one request and one 429.
-// `unknown`: the hub also lists an unknown model, which only b serves (V13: the one lane family drawn grey).
-function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean; unknown?: boolean } = {}) {
+// `unknown`: the hub also lists these unknown model ids (V13: the lane family drawn grey), served only by b, or by both
+// accounts with `both`.
+function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean; unknown?: { ids: readonly string[]; both?: boolean } } = {}) {
   const now = opts.now ?? Date.now();
   // "off-pending": OFF was asked for (state mode off) but the hub still reads back the split, so status() is UNKNOWN.
   const on = opts.scene === "off-pending" ? false : opts.on ?? true;
@@ -214,9 +215,9 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
     hub.rules.a = [SONNET];
   }
   if (opts.unknown) {
-    const { registry, catalog } = hub;
-    hub.registry = async () => [...(await registry()), "mystery-model-1"];
-    hub.catalog = async (id: string) => [...(await catalog(id)), ...(id === "b" ? ["mystery-model-1"] : [])];
+    const { registry, catalog } = hub, { ids, both } = opts.unknown;
+    hub.registry = async () => [...(await registry()), ...ids];
+    hub.catalog = async (id: string) => [...(await catalog(id)), ...(id === "b" || both ? ids : [])];
   }
   const ch = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
   const top = Math.floor(now / HOUR_MS) * HOUR_MS;
@@ -584,9 +585,17 @@ for (const width of [390, 1440])
 // its family (Opus green, Sonnet pink, Fable purple), so "Opus, Sonnet" reads green + pink; grey is only the unknown
 // model, the chart's "Other models". A one-family arrow takes its family's colour; a mixed group's arrow is a neutral
 // ink, never the unknown-model grey. A spill keeps its dashed arrow and "spilled from" line.
-for (const [scene, unknown, width] of [["normal", false, 1440], ["normal", false, 390], ["normal", true, 1440], ["other-out", false, 1440], ["other-out", false, 390], ["off", false, 1440]] as const)
-  test.skipIf(!chrome)(`Routing: the lanes use the chart's family colours (${scene}${unknown ? ", one unknown model" : ""}, ${width} px)`, async () => {
-    const { server, posted } = serveRouting(scene === "off" ? { on: false } : { scene, unknown });
+// R-258: `long` is a 75-character hyphenated unknown id, which must wrap inside its mark at both widths; `lookalike` ids
+// are unknown models however they read (the chart's prefix keys, not a substring); `two-off` puts two unknown ids on both
+// accounts with the hub off, where each "Every model" row shows one grey swatch for both.
+const LONG_ID = "mystery-model-with-several-long-words-and-many-hyphen-separated-segments-1";
+const VARIANTS = { unknown: { ids: ["mystery-model-1"] }, long: { ids: [LONG_ID] }, lookalike: { ids: ["vendor-opus-preview", "vendor-fable-preview"] },
+  "two-off": { ids: ["mystery-model-1", "mystery-model-2"], both: true } } as const;
+for (const [scene, variant, width] of [["normal", null, 1440], ["normal", null, 390], ["normal", "unknown", 1440], ["other-out", null, 1440], ["other-out", null, 390], ["off", null, 1440],
+  ["normal", "long", 1440], ["normal", "long", 390], ["normal", "lookalike", 1440], ["off", "two-off", 1440]] as const)
+  test.skipIf(!chrome)(`Routing: the lanes use the chart's family colours (${scene}${variant ? ", " + variant : ""}, ${width} px)`, async () => {
+    const unknown = variant ? VARIANTS[variant] : undefined;
+    const { server, posted } = serveRouting(scene === "off" ? { on: false, unknown } : { scene, unknown });
     const b = shared;
     try {
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
@@ -597,7 +606,7 @@ for (const [scene, unknown, width] of [["normal", false, 1440], ["normal", false
         const r = JSON.parse(await b.evaluate(`JSON.stringify((() => { const e = document.querySelector('#split'); e.scrollIntoView(); const r = e.getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height }; })())`));
         await Bun.sleep(200);
         const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 2 } });
-        await Bun.write(join(process.env.D2_SHOTS, `v13-lanes-${scene}${unknown ? "-unknown" : ""}-${width}.png`), Buffer.from(shot.data, "base64"));
+        await Bun.write(join(process.env.D2_SHOTS, `v13-lanes-${scene}${variant ? "-" + variant : ""}-${width}.png`), Buffer.from(shot.data, "base64"));
       }
       const c = JSON.parse(await b.evaluate(`JSON.stringify((() => {
         const bg = (e) => getComputedStyle(e).backgroundColor;
@@ -615,16 +624,23 @@ for (const [scene, unknown, width] of [["normal", false, 1440], ["normal", false
       expect(c.legend).toEqual({ fable: "rgb(152, 135, 239)", haiku: "rgb(125, 177, 56)", sonnet: "rgb(244, 77, 171)", opus: "rgb(12, 123, 96)", other: "rgb(189, 189, 189)" });
       const flat = c.lanes.flat().flatMap((g: any) => g.fams).filter(([key]: string[]) => key); // "Every model": checked swatch by swatch below
       for (const [key, , colour] of flat) expect([key, colour]).toEqual([key, c.legend[key]]);
-      if (scene === "normal") {
-        expect(c.lanes.map((l: any[]) => l.map((g) => g.fams.map((f: string[]) => f[0] + ":" + f[1])))).toEqual([
-          [["fable:Fable"]], [["opus:Opus", "sonnet:Sonnet", ...(unknown ? ["other:mystery-model-1"] : [])]]]);
+      const keys = (l: any[]) => l.map((g) => g.fams.map((f: string[]) => f[0] + ":" + f[1]));
+      if (variant === "lookalike") {
+        // The hub routes "vendor-fable-preview" with Fable (so it spills from a, as only b serves it); the lane names it as
+        // written, grey, under a grey dashed arrow. "vendor-opus-preview" is grey and named as written beside Opus.
+        expect(c.lanes.map(keys)).toEqual([[["fable:Fable"]],
+          [["other:vendor-fable-preview"], ["opus:Opus", "sonnet:Sonnet", "other:vendor-opus-preview"]]]);
+        expect(c.lanes[1][0].small).toBe("spilled from a");
+        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["other moved", c.legend.other], ["mixed", c.rgb]]);
+      } else if (scene === "normal") {
+        expect(c.lanes.map(keys)).toEqual([[["fable:Fable"]], [["opus:Opus", "sonnet:Sonnet", ...(unknown ? ["other:" + unknown.ids[0]] : [])]]]);
         expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed", c.rgb]]);
       } else if (scene === "off") {
         // The hub off: "Every model" on both accounts, with its families' swatches before the text and a neutral arrow.
         expect(c.lanes.map((l: any[]) => l.map((g) => g.fams.map((f: string[]) => f[1])))).toEqual([[["Every model"]], [["Every model"]]]);
         expect(JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#lanes .grp .fam')].map((f) =>
           [...f.querySelectorAll('.sw')].map((s) => s.classList[1] + " " + (getComputedStyle(s).backgroundColor === ${JSON.stringify(c.legend)}[s.classList[1]]))))`)))
-          .toEqual([["opus true", "sonnet true", "fable true"], ["opus true", "sonnet true", "fable true"]]);
+          .toEqual(Array(2).fill(["opus true", "sonnet true", ...(unknown ? ["other true"] : []), "fable true"]));
         expect(c.wires).toEqual([["mixed", c.rgb], ["mixed", c.rgb]]);
       } else {
         // b is out: Opus and Sonnet spill to a, green + pink, under a dashed neutral arrow that still says where from.
@@ -632,9 +648,23 @@ for (const [scene, unknown, width] of [["normal", false, 1440], ["normal", false
           [[["fable"], null], [["opus", "sonnet"], "spilled from b"]], []]);
         expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed moved", c.rgb]]);
       }
-      expect(c.wires.every(([, colour]: string[]) => colour !== c.legend.other)).toBe(true);
-      // No lane label overflows its column at either width.
-      expect(JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#lanes .models')].filter((e) => e.scrollWidth > e.clientWidth + 1).length)`))).toBe(0);
+      // Only a group of unknown models alone wears the grey arrow.
+      expect(c.wires.every(([cls, colour]: string[]) => colour !== c.legend.other || cls.split(" ")[0] === "other")).toBe(true);
+      // No lane label overflows its column, and the page stays the viewport's width, at either width (R-258 #1: a long id
+      // once widened the 390 px page to 605 px). A long id wraps within its own mark and is shown whole.
+      const fit = JSON.parse(await b.evaluate(`JSON.stringify({
+        over: [...document.querySelectorAll('#lanes .models, #lanes .fam')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className),
+        doc: document.documentElement.scrollWidth, view: document.documentElement.clientWidth,
+        long: [...document.querySelectorAll('#lanes .fam')].filter((f) => f.textContent.includes(${JSON.stringify(LONG_ID)})).map((f) => {
+          const m = f.closest('.models').getBoundingClientRect(), r = f.getBoundingClientRect();
+          return { whole: f.textContent.trim() === ${JSON.stringify(LONG_ID)}, inside: r.left >= m.left - 1 && r.right <= m.right + 1, lines: Math.round(r.height / 20) };
+        }) })`));
+      expect(fit.over).toEqual([]);
+      expect(fit.doc).toBeLessThanOrEqual(fit.view);
+      if (variant === "long") {
+        expect(fit.long.map((x: any) => [x.whole, x.inside])).toEqual([[true, true]]);
+        expect(fit.long[0].lines).toBeGreaterThan(1); // it wrapped, rather than being cut
+      }
       expect(posted).toEqual([]);
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });

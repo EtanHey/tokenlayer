@@ -374,8 +374,11 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .grp { display: flex; align-items: flex-start; gap: 9px; font-weight: 500; max-width: 100%; }
 .grp > span { min-width: 0; }
 /* V13: each family is named beside its own swatch in the chart's colour ("● Opus, ● Sonnet"); grey is only an unknown model */
-.grp .fam { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
-.grp .names { display: flex; flex-wrap: wrap; column-gap: 12px; row-gap: 4px; }
+/* A name wraps inside its mark, its swatch level with the first line, so a long unknown id never widens the column. */
+.grp .fam { display: inline-flex; align-items: flex-start; gap: 7px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.grp .fam > span { min-width: 0; }
+.grp .fam .sw { margin-top: 5px; }
+.grp .names { display: flex; flex-wrap: wrap; column-gap: 12px; row-gap: 4px; min-width: 0; }
 .grp .fam ~ small, .grp .names ~ small { padding-left: 17px; } /* under the first name, past its swatch */
 .grp .fam .sw + .sw { margin-left: -4px; } /* "Every model": its families' swatches, side by side, before the text */
 /* One line (cut if it must be), so the dashed arrow beside it stays level with its label. */

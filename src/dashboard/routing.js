@@ -367,14 +367,14 @@ function families(models, and = false) {
   if (!names.length) return "Other models";
   return and && names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names.join(", ");
 }
-/** A lane group's model families, in the order its name lists them, keyed like the hourly chart (FAMILIES): the lanes
- * paint each with the chart's colour, so grey ("other") means an unknown model on the whole page. An unknown model keeps
- * its name as written. */
+/** A lane group's model families, in the order its name lists them, keyed exactly like the hourly chart (modelFamily's
+ * id prefixes, never a substring): the lanes paint each with the chart's colour, so grey ("other") means an unknown model
+ * on the whole page. An unknown model keeps its literal id as its name ("vendor-opus-preview" is not Opus). */
 function laneFamilies(models) {
   const order = ["opus", "sonnet", "haiku", "other", "fable"];
   const seen = new Map();
   for (const m of models) {
-    const key = modelFamily(m), name = key === "other" ? family(m) : FAMILIES.find((f) => f.key === key).name;
+    const key = modelFamily(m), name = key === "other" ? String(m ?? "") : FAMILIES.find((f) => f.key === key).name;
     if (!seen.has(key + ":" + name)) seen.set(key + ":" + name, { key, name });
   }
   return [...seen.values()].sort((x, y) => order.indexOf(x.key) - order.indexOf(y.key));
@@ -383,7 +383,9 @@ function laneFamilies(models) {
 const laneColor = (fams) => (new Set(fams.map((f) => f.key)).size === 1 ? fams[0].key : "mixed");
 /** One row per account (the Fable account, the other, then any more): what it serves first now, grouped. A group that
  * left its home account carries `from`, that account's label. Resolved per model, so a single-model spill moves only it.
- * `fams` are the group's families (laneFamilies) and `color` its arrow's (laneColor). */
+ * `kind` is the routing group ("fable" or "other", by the hub's own Fable test, which decides routing and spill
+ * ownership); `fams`, `name` and `color` describe its models the chart's way (laneFamilies, laneColor), so a lookalike id
+ * the hub routes with Fable is still drawn and named as an unknown model. */
 function lanesNow(accounts, fableAccount, labelOf) {
   const r = routesNow(accounts, fableAccount);
   const A = accounts.find((a) => a.email === r.home.fable), B = accounts.find((a) => a.email === r.home.other);
@@ -393,11 +395,12 @@ function lanesNow(accounts, fableAccount, labelOf) {
     const here = models.filter((m) => r.to[m] === a.email);
     const fable = here.filter(isFable), other = here.filter((m) => !isFable(m));
     const groups = [];
-    if (fable.length) groups.push({ name: "Fable", color: "fable", fams: laneFamilies(fable), from: a === A || !A ? null : labelOf(A.email), models: fable });
-    if (other.length) {
-      const fams = laneFamilies(other);
-      groups.push({ name: families(other), color: laneColor(fams), fams, from: a === B || !B ? null : labelOf(B.email), models: other });
-    }
+    const group = (kind, models, home) => {
+      const fams = laneFamilies(models);
+      return { kind, name: fams.map((f) => f.name).join(", "), color: laneColor(fams), fams, from: a === home || !home ? null : labelOf(home.email), models };
+    };
+    if (fable.length) groups.push(group("fable", fable, A));
+    if (other.length) groups.push(group("other", other, B));
     return { email: a.email, groups };
   });
 }
@@ -650,9 +653,11 @@ function routingPage() {
       (m.held ? "; unchanged since, as nothing has gone through this account since" : m.stale ? "; may be out of date" : "") : "No reading yet");
     const rs = resetFact(state?.state?.resets?.[a.email] ?? a.resets, Date.now());
     const cool = cooldownWords(a.cooldowns);
-    const fam = (f, comma) => `<span class="fam" data-family="${f.key}"><i class="sw ${f.key}"></i>${esc(f.name)}${comma ? "," : ""}</span>`;
+    // A name wraps inside its own mark (a long unknown id breaks at its hyphens, or anywhere), never past the column.
+    const fam = (f, comma) => `<span class="fam" data-family="${f.key}"><i class="sw ${f.key}"></i><span>${esc(f.name)}${comma ? "," : ""}</span></span>`;
+    // "Every model": one swatch per chart family key (two unknown ids are one grey swatch, as the chart's one "Other models").
     const label = (g) => g.named === false
-      ? `<span class="fam" title="${esc(g.fams.map((f) => f.name).join(", "))}">${g.fams.map((f) => `<i class="sw ${f.key}"></i>`).join("")}${esc(g.name)}</span>`
+      ? `<span class="fam" title="${esc(g.fams.map((f) => f.name).join(", "))}">${[...new Set(g.fams.map((f) => f.key))].map((k) => `<i class="sw ${k}"></i>`).join("")}<span>${esc(g.name)}</span></span>`
       : `<span class="names">${g.fams.map((f, i) => fam(f, i < g.fams.length - 1)).join(" ")}</span>`;
     const models = groups.length ? groups.map((g) => `<span class="grp${g.from ? " moved" : ""}"><span>${label(g)}` +
       (g.from ? `<small>spilled from ${esc(g.from)}</small>` : "") + "</span></span>").join("")
@@ -706,7 +711,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     if (rApplied !== "OFF" && (rst?.mode === "partition" || rst?.mode === "off") && fa && ob) {
       const byEmail = new Map(ra.map((a) => [a.email, a]));
       lanes.innerHTML = head + lanesNow(ra, rst.fableAccount, labelOf).map((l) =>
-        laneRow(l.groups, byEmail.get(l.email), l.email === fa.email || l.groups.some((g) => g.color === "fable"))).join("");
+        laneRow(l.groups, byEmail.get(l.email), l.email === fa.email || l.groups.some((g) => g.kind === "fable"))).join("");
     } else {
       const ordered = [...ra].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
       const ranked = rApplied !== "OFF" && new Set(ra.map((a) => a.priority ?? 0)).size > 1;
