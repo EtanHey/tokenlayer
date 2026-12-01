@@ -156,6 +156,13 @@ attempt's directory after confirming process exit. The SIGINT cleanup test
 forces that early exit while the two spares are starting and checks that the
 runner leaves no new server directory.
 
+Repartition reuses one throwaway server for each listener configuration, and
+history-failure reuses one server with the original disk reserve. Both reset
+the database synchronously before each case. The prewarm LRU test keeps the
+same option sequence and assertions while limiting the number of simultaneous
+starts. Hosted CI prints file wall times for these three suites after grading,
+including completed file timings from a timed-out suite.
+
 The `ci` workflow prepends the runner's own hostname to `/etc/hosts` on IPv4 and IPv6 loopback
 before the property and ratchet suites. It logs bounded `getent hosts` timings
 before and after; the before probe may fail, while the after probe must succeed.
