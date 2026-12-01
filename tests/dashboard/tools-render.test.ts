@@ -152,7 +152,9 @@ async function launch() {
 const HOUR_MS = 3600_000;
 const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
-function serveRouting(opts: { on?: boolean; now?: number } = {}) {
+// `mixed`: account a also serves Opus and Haiku every hour and Sonnet in hour 45; b serves an unknown model in hour 44.
+// `ghost`: b also logs an unknown model in hour 43 with no tokens, one request and one 429.
+function serveRouting(opts: { on?: boolean; now?: number; mixed?: boolean; ghost?: boolean } = {}) {
   const now = opts.now ?? Date.now();
   const on = opts.on ?? true;
   const dir = mkdtempSync(tmpdir() + "/dash-rt-");
@@ -183,6 +185,13 @@ function serveRouting(opts: { on?: boolean; now?: number } = {}) {
   const metrics = Array.from({ length: 48 }, (_, i) => top - (47 - i) * HOUR_MS).flatMap((h, i) => [
     { credential: labelHash("a"), model: "claude-fable-5-2", hour: ch(h), requests: 40, tokens: 4e6 + (i % 7) * 1e6, errors429: 0 },
     { credential: labelHash("b"), model: OPUS, hour: ch(h), requests: 90, tokens: 12e6 + (i % 5) * 3e6, errors429: i === 40 ? 7 : 0 },
+    ...(opts.mixed ? [
+      { credential: labelHash("a"), model: OPUS, hour: ch(h), requests: 30, tokens: 6e6, errors429: 0 },
+      { credential: labelHash("a"), model: "claude-haiku-5-5", hour: ch(h), requests: 20, tokens: 2e6, errors429: 0 },
+      ...(i === 45 ? [{ credential: labelHash("a"), model: SONNET, hour: ch(h), requests: 5, tokens: 5e5, errors429: 0 }] : []),
+      ...(i === 44 ? [{ credential: labelHash("b"), model: "mystery-model-1", hour: ch(h), requests: 3, tokens: 1e6, errors429: 0 }] : []),
+    ] : []),
+    ...(opts.ghost && i === 43 ? [{ credential: labelHash("b"), model: "mystery-model-2", hour: ch(h), requests: 1, tokens: 0, errors429: 1 }] : []),
   ]);
   const session = (id: string, tokens: number, fable: number, creds: string[], extra: object) => ({ session_id: id, requests: 120,
     tokens, output_tokens: tokens / 10, fable_tokens: fable, credentials: creds.map(labelHash), first_at: ch(now - 2.5 * HOUR_MS),
@@ -237,7 +246,10 @@ const ROUTING = `JSON.stringify({
   lanes: [...document.querySelectorAll('#lanes .lane')].map(l => [...l.children].map(c => c.innerText.replace(/\\s+/g, ' ').trim())),
   spill: document.querySelector('#spill').hidden ? '' : document.querySelector('#spill').innerText,
   traffic: [...document.querySelectorAll('#traffic-rows .traffic-row .t-label')].map(t => t.innerText.replace(/\\s+/g, ' ')),
-  bars: document.querySelectorAll('#traffic-rows .m-fable, #traffic-rows .m-other').length,
+  bars: document.querySelectorAll('#traffic-rows .fam-seg').length,
+  segs: [...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => [...s.querySelectorAll('.fam-seg')].map(e => e.getAttribute('class')).sort()
+    .reduce((n, c) => (n[c.replace('fam-seg m-', '')] = (n[c.replace('fam-seg m-', '')] ?? 0) + 1, n), {})),
+  legend: [...document.querySelectorAll('#traffic .legend > span')].filter(e => !e.hidden).map(e => e.textContent.trim()),
   bands: document.querySelectorAll('#traffic-rows .off-band').length, marks: document.querySelectorAll('#traffic-rows .m-429').length,
   axis: [...document.querySelectorAll('#traffic-rows .axis text')].map(t => t.textContent),
   threads: [...document.querySelectorAll('#threads-rows .th-row')].map(r => ({ title: r.querySelector('.tx b').textContent,
@@ -282,9 +294,12 @@ for (const width of [390, 1440])
       expect(m.lanes[1].join(" ")).toContain("Not used here");
       expect(m.spill).toBe("If b runs out, other models spill to a.");
       // Tokens per hour: one row per account, stacked columns, the split-off band and the rate-limited mark.
-      expect(m.traffic[0]).toMatch(/^a \d+ M tokens, 100% Fable$/);
-      expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 0% Fable, 7 rate-limited$/);
+      expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable 100%$/);
+      expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus 100%$/);
       expect(m.bars).toBe(96);
+      expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
+      // The legend names each family top of the stack first; "Other models" only when an unknown model served traffic.
+      expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Rate-limited", "Split off"]);
       expect(m.bands).toBe(2); // one band per account row, from the off at -30 h to the on at -20 h
       expect(m.marks).toBe(1);
       expect(m.axis.at(-2)).toBe("Now");
@@ -334,6 +349,114 @@ for (const width of [390, 1440])
     }
   }, 30_000);
 
+// V11: every model family gets its own segment, tooltip line and legend entry; the keyboard reads the same tooltip.
+test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable and Other apart, by pointer and keyboard", async () => {
+  const { server } = serveRouting({ mixed: true });
+  const b = shared;
+  const key = async (k: string, code: number) => {
+    await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
+    await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
+  };
+  const rtTip = `JSON.stringify({ on: document.querySelector('#traffic-tip').classList.contains('on'), text: document.querySelector('#traffic-tip').innerText,
+    zero: [...document.querySelectorAll('#traffic-tip .r.zero')].map(r => r.dataset.family) })`;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    // a: Fable and Opus and Haiku every hour, Sonnet once; b: Opus every hour, the unknown model once.
+    expect(m.segs).toEqual([{ fable: 48, haiku: 48, opus: 48, sonnet: 1 }, { opus: 48, other: 1 }]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable \d+%, Opus \d+%, Haiku \d+%, Sonnet <1%$/);
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Other models <1%$/); // shares sum to 100%: never "100%" beside a sliver
+    // Baseline up in one bar: Opus, then Sonnet, Haiku, Fable, each segment above the one before it.
+    const order = JSON.parse(await b.evaluate(`JSON.stringify((() => {
+      const svg = document.querySelectorAll('#traffic-rows .traffic-row svg')[0];
+      const segs = [...svg.querySelectorAll('.fam-seg')].map(e => ({ c: e.getAttribute('class').replace('fam-seg m-', ''), r: e.getBoundingClientRect() }));
+      const x = segs.find(s => s.c === 'sonnet').r.x;
+      return segs.filter(s => Math.abs(s.r.x - x) < 0.5).sort((p, q) => q.r.bottom - p.r.bottom).map(s => s.c);
+    })())`));
+    expect(order).toEqual(["opus", "sonnet", "haiku", "fable"]);
+    // Geometry, as drawn (page CSS included): no segment hangs below its row's baseline, and in a's hours Opus (6 M) is
+    // three times Haiku (2 M) tall, whatever else the stylesheet says about the class names.
+    const geom = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(svg => {
+      const base = svg.querySelector('line.base').getBoundingClientRect().bottom;
+      const segs = [...svg.querySelectorAll('.fam-seg')];
+      const h = (c) => segs.filter(e => e.classList.contains('m-' + c)).map(e => e.getBoundingClientRect().height);
+      return { below: segs.filter(e => e.getBoundingClientRect().bottom > base + 1).length, opus: h('opus')[0], haiku: h('haiku')[0] };
+    }))`));
+    expect(geom.map((g: any) => g.below)).toEqual([0, 0]);
+    expect(geom[0].opus / geom[0].haiku).toBeCloseTo(3, 0);
+    // R-256-codex: each whole bar, gaps included, stands in proportion to its hour's total, so a taller bar always means
+    // more tokens; and a's 500 k Sonnet hour keeps a visible Sonnet sliver.
+    const spans = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(svg => {
+      const base = svg.querySelector('line.base').getBoundingClientRect().bottom, left = svg.getBoundingClientRect().x;
+      const slot = (svg.getBoundingClientRect().width - 40) / 48, out = {};
+      for (const e of svg.querySelectorAll('.fam-seg')) {
+        const r = e.getBoundingClientRect(), i = Math.floor((r.x + r.width / 2 - left - 40) / slot);
+        out[i] = Math.max(out[i] ?? 0, base - r.top);
+      }
+      return { out, sonnet: svg.querySelector('.m-sonnet')?.getBoundingClientRect().height ?? null };
+    }))`));
+    const totals = [(i: number) => 4e6 + (i % 7) * 1e6 + 8e6 + (i === 45 ? 5e5 : 0), (i: number) => 12e6 + (i % 5) * 3e6 + (i === 44 ? 1e6 : 0)];
+    spans.forEach((sp: any, row: number) => {
+      expect(Object.keys(sp.out).length).toBe(48);
+      const k = sp.out[47] / totals[row](47);
+      for (let i = 0; i < 48; i++) expect(Math.abs(sp.out[i] - k * totals[row](i))).toBeLessThan(0.3);
+    });
+    expect(spans[0].sonnet).toBeGreaterThanOrEqual(1);
+    // The colours are the families', one each, none a lab's.
+    const fills = JSON.parse(await b.evaluate(`JSON.stringify(Object.fromEntries(['opus','sonnet','haiku','fable','other'].map(k =>
+      [k, getComputedStyle(document.querySelector('#traffic-rows .m-' + k)).fill])))`));
+    expect(fills).toEqual({ opus: "rgb(12, 123, 96)", sonnet: "rgb(244, 77, 171)", haiku: "rgb(125, 177, 56)", fable: "rgb(152, 135, 239)", other: "rgb(189, 189, 189)" });
+    // Keyboard: focus a's chart, step back to hour 45 (Sonnet's hour). Every family is listed, top of the stack first;
+    // a family with nothing that hour stays listed but dimmed, so the rows never jump while reading across hours.
+    await b.evaluate(`document.querySelectorAll('#traffic-rows .traffic-row svg')[0].focus()`);
+    for (let i = 0; i < 2; i++) await key("ArrowLeft", 37);
+    const t45 = await until(b, rtTip, (x) => x.on && x.text.includes("Sonnet\n500 k"));
+    expect(t45.text).toMatch(/^a, \w{3} \d\d:00 to \d\d:\d\d\nFable\n\d+ M\nOther models\n0\nHaiku\n2 M\nSonnet\n500 k\nOpus\n6 M\nRequests\n95$/);
+    expect(t45.zero).toEqual(["other"]);
+    await key("ArrowRight", 39);
+    const t46 = await until(b, rtTip, (x) => x.text !== t45.text);
+    expect(t46.zero).toEqual(["other", "sonnet"]);
+    // Pointer on b's hour 44: the unknown model shows on its own line.
+    await b.evaluate(`document.activeElement.blur()`);
+    const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
+    const slot = (box.width - 40) / 48;
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 44.5, y: box.y + box.height / 2 });
+    const t44 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models\n1 M"));
+    expect(t44.text).toMatch(/\nFable\n0\nOther models\n1 M\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n93$/);
+    expect(t44.zero).toEqual(["fable", "haiku", "sonnet"]);
+    if (process.env.D2_SHOTS) {
+      await Bun.sleep(150);
+      const shot = await b.send("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(process.env.D2_SHOTS, `routing-hover-1440.png`), Buffer.from(shot.data, "base64"));
+    }
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+  // R-256-codex: an unknown model logged with no tokens (one request, one 429) still earns "Other models" in the legend and
+  // a tooltip line naming its request, while its hour draws only the rate-limited mark above b's Opus.
+  const ghost = serveRouting({ ghost: true });
+  try {
+    await b.goto(`http://127.0.0.1:${ghost.server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
+    expect(m.marks).toBe(2);
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 8 rate-limited Opus 100%$/);
+    const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
+    const slot = (box.width - 40) / 48;
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 43.5, y: box.y + box.height / 2 });
+    const t43 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models"));
+    expect(t43.text).toMatch(/\nFable\n0\nOther models\n1 request\n0\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n91\nRate-limited\n1$/);
+    expect(t43.zero).toEqual(["fable", "haiku", "sonnet"]);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    ghost.server.stop(true);
+  }
+}, 30_000);
+
 test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and every write control's request body", async () => {
   const { server, posted, control } = serveRouting();
   const b = shared;
@@ -351,7 +474,7 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and ev
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 40.5, y: box.y + box.height / 2 });
     const { tip } = await until(b, `JSON.stringify({ tip: document.querySelector('#traffic-tip').classList.contains('on') && document.querySelector('#traffic-tip').innerText })`, (x) => !!x.tip);
-    expect(tip).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\nFable\s*0\nOther models\s*\d+ M\nRequests\s*90\nRate-limited\s*7$/);
+    expect(tip).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\nFable\s*0\nHaiku\s*0\nSonnet\s*0\nOpus\s*\d+ M\nRequests\s*90\nRate-limited\s*7$/);
     // Open a log line: its steps show, with the operation id to copy. The Resets tab keeps only resets.
     await q(`document.querySelectorAll('#log-list .entry')[4].querySelector('button').click()`);
     const opened = JSON.parse(await q(`JSON.stringify({ open: document.querySelectorAll('#log-list .entry')[4].dataset.open,
@@ -913,7 +1036,7 @@ test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinn
       const hm = (t: number) => fmt(t, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
       expect({ clock: new Date(clock).toISOString(), tip }).toEqual({
         clock: new Date(clock).toISOString(),
-        tip: `b, ${fmt(start, { weekday: "short" })} ${hm(start)} to ${hm(start + HOUR_MS)}\nFable\n0\nOther models\n12 M\nRequests\n90\nRate-limited\n7`,
+        tip: `b, ${fmt(start, { weekday: "short" })} ${hm(start)} to ${hm(start + HOUR_MS)}\nFable\n0\nHaiku\n0\nSonnet\n0\nOpus\n12 M\nRequests\n90\nRate-limited\n7`,
       });
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
