@@ -1,6 +1,6 @@
 // Render tests: the real pages and their scripts in headless Chrome at phone and desktop widths, through CDP device
-// emulation. Usage, Agents and Spend are read-only (GETs only); the Routing test clicks its write controls against a
-// fixture server that records each POST body and never forwards it. Skips (and says so) when no Chrome/Chromium is installed;
+// emulation. Every page is read-only (GETs only); Routing has no controls (V10), and its fixture server records any POST
+// so the tests can prove none is sent. Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,6 @@ import { createHandler } from "../../src/dashboard/server";
 import { page } from "../../src/dashboard/page";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
-import { LEGACY_APP, LEGACY_BLOB, blobId, legacyPresses, normalizeOps } from "./legacy-writes";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -147,22 +146,26 @@ async function launch() {
   return { send, evaluate, goto };
 }
 
-// V4: the Routing page from fixtures. The server is the real handler for every GET; each POST is recorded here and
-// answered by the fixture (never forwarded), so real clicks prove the request bodies the page sends.
+// V4/V10: the Routing page from fixtures. The server is the real handler for every GET; any POST is recorded here and
+// answered by the fixture (never forwarded), so the tests can prove the page sends none. `scene` "other-out" puts b at its
+// weekly cap with a's exclusions lifted, as the hub reads back while the other models spill over to a.
 const HOUR_MS = 3600_000;
 const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
 // `mixed`: account a also serves Opus and Haiku every hour and Sonnet in hour 45; b serves an unknown model in hour 44.
 // `ghost`: b also logs an unknown model in hour 43 with no tokens, one request and one 429.
-function serveRouting(opts: { on?: boolean; now?: number; mixed?: boolean; ghost?: boolean } = {}) {
+function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean } = {}) {
   const now = opts.now ?? Date.now();
-  const on = opts.on ?? true;
+  // "off-pending": OFF was asked for (state mode off) but the hub still reads back the split, so status() is UNKNOWN.
+  const on = opts.scene === "off-pending" ? false : opts.on ?? true;
   const dir = mkdtempSync(tmpdir() + "/dash-rt-");
   dirs.push(dir);
   const base = state();
   writeFileSync(dir + "/state.json", JSON.stringify({ ...base, mode: on ? "partition" : "off", fableAccount: "a",
     requested: { ...base.requested, mode: on ? "partition" : "off", fableAccount: "a" },
-    resets: { a: { left: 2, confirmedByEtan: true }, b: { left: 1, confirmedByEtan: true } } }));
+    // a: today's shape (no kind, no check time yet); b: V9's state contract (kind, expiry, the automatic check time).
+    resets: { a: { left: 2, confirmedByEtan: true }, b: { left: 1, kind: "fable", expiresAt: new Date(now + 90 * 24 * HOUR_MS).toISOString(),
+      confirmedByEtan: true, checkedAt: new Date(now - 2 * 60_000).toISOString(), source: "etan" } } }));
   const at = (h: number) => new Date(now - h * HOUR_MS).toISOString();
   const events = [
     { op: "op-off", id: "a", stage: "off", status: "intent", fields: { excluded_models: null, priority: null }, at: at(30), who: "render" },
@@ -176,10 +179,39 @@ function serveRouting(opts: { on?: boolean; now?: number; mixed?: boolean; ghost
     { op: "op-reset", account: "a", stage: "reset-consumed", count: 2, at: at(3), who: "render" },
     { op: "op-reset", account: "a", stage: "reset-recovery", recovery: "recovered", hint: "", at: at(2.99), who: "render" },
     { account: "b", stage: "resets-set", left: 1, status: "idempotent-set", at: at(1), who: "render" },
+    { op: "op-used", account: "a", stage: "reset-used", kind: "fable", left: 1, source: "detected", at: at(0.5) },
   ];
   writeFileSync(dir + "/events.jsonl", events.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const hub = fakeHub();
-  if (on) hub.rules.a = [OPUS, SONNET];
+  if (on || opts.scene === "off-pending") {
+    hub.rules.a = [OPUS, SONNET];
+    hub.obs[0]!.priority = 100;
+    hub.obs[1]!.priority = 50;
+  }
+  if (opts.scene === "other-out") {
+    const b = hub.obs[1]! as any;
+    b.quota = structuredClone(b.quota);
+    b.quota.signals["Anthropic-Ratelimit-Unified-7d-Utilization"] = "1";
+    b.quota.signals["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
+    b.quota.signals["Anthropic-Ratelimit-Unified-7d-Reset"] = String(Math.floor((now + 30 * HOUR_MS) / 1000));
+    hub.rules.a = [];
+  }
+  if (opts.scene === "fable-out") {
+    // a used up its Fable: b is first for Fable (the hub reads back a at priority 50, b at 100).
+    const a = hub.obs[0]! as any;
+    a.quota = structuredClone(a.quota);
+    a.quota.signals["Anthropic-Ratelimit-Unified-7d_oi-Utilization"] = "1";
+    a.quota.signals["Anthropic-Ratelimit-Unified-7d_oi-Status"] = "rejected";
+    a.quota.signals["Anthropic-Ratelimit-Unified-7d_oi-Reset"] = String(Math.floor((now + 50 * HOUR_MS) / 1000));
+    a.model_quotas = { "claude-fable-5-2": a.quota };
+    hub.obs[0]!.priority = 50;
+    hub.obs[1]!.priority = 100;
+  }
+  if (opts.scene === "opus-cool") {
+    // R-255 #2: an Opus-only cooldown on b. The real planner lifts only Opus from a's exclusions; Sonnet stays on b.
+    (hub.obs[1]! as any).cooldowns = [{ scope: "model", model_key: OPUS, retry_at: new Date(Math.floor((now + 2 * HOUR_MS) / 1000) * 1000).toISOString() }];
+    hub.rules.a = [SONNET];
+  }
   const ch = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
   const top = Math.floor(now / HOUR_MS) * HOUR_MS;
   const metrics = Array.from({ length: 48 }, (_, i) => top - (47 - i) * HOUR_MS).flatMap((h, i) => [
@@ -222,13 +254,13 @@ function serveRouting(opts: { on?: boolean; now?: number; mixed?: boolean; ghost
     } }, path: dir + "/state.json", events: dir + "/events.jsonl", page, m4: async () => STATES.fresh!, t3Threads: () => t3,
   });
   const posted: Posted[] = [];
-  const control = { failPress: 0, switchDelayMs: 0 };
+  // R-255 #4: a test can make one read path fail (503) from the next refresh on.
+  const fail = new Set<string>();
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     const path = new URL(r.url).pathname;
+    if (fail.has(path)) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
     if (r.method === "POST") {
       posted.push({ path, body: await r.json(), csrf: r.headers.get("X-CSRF-Token") });
-      if (path === "/api/switch" && control.switchDelayMs) await Bun.sleep(control.switchDelayMs);
-      if (path === "/api/reset-pressed" && control.failPress-- > 0) return Response.json({ error: "fixture unavailable" }, { status: 503 });
       return Response.json({ ok: true });
     }
     if (r.method !== "GET") return new Response("render test", { status: 405 });
@@ -236,15 +268,17 @@ function serveRouting(opts: { on?: boolean; now?: number; mixed?: boolean; ghost
     h.set("Tailscale-User-Login", "render");
     return handler(new Request(r.url, { headers: h }));
   } });
-  return { server, posted, control };
+  return { server, posted, hub, fail };
 }
 const ROUTING = `JSON.stringify({
   inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
   current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
-  chip: document.querySelector('#split-state').innerText.trim(), power: document.querySelector('#power-btn').textContent,
-  powerH: getComputedStyle(document.querySelector('#power-btn')).height,
+  chip: document.querySelector('#split-state').innerText.trim(),
+  // V10: no control anywhere in the card, and none of the old popovers on the page.
+  controls: [...document.querySelectorAll('#split button, #split select, #split input, #split [role=button], .pop')].map(e => e.outerHTML.slice(0, 60)),
+  rule: document.querySelector('#rule').textContent, now: document.querySelector('#now').textContent,
   lanes: [...document.querySelectorAll('#lanes .lane')].map(l => [...l.children].map(c => c.innerText.replace(/\\s+/g, ' ').trim())),
-  spill: document.querySelector('#spill').hidden ? '' : document.querySelector('#spill').innerText,
+  wires: [...document.querySelectorAll('#lanes .lane .wire')].map(w => [...w.querySelectorAll('i')].map(i => i.className)),
   traffic: [...document.querySelectorAll('#traffic-rows .traffic-row .t-label')].map(t => t.innerText.replace(/\\s+/g, ' ')),
   bars: document.querySelectorAll('#traffic-rows .fam-seg').length,
   segs: [...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => [...s.querySelectorAll('.fam-seg')].map(e => e.getAttribute('class')).sort()
@@ -285,14 +319,18 @@ for (const width of [390, 1440])
       const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
       expect(m.title).toBe("Routing – Tokenlayer");
       expect(m.current).toBe("/routing");
-      expect(parseFloat(m.powerH)).toBeLessThanOrEqual(34); // a normal-sized control, not a huge button
-      expect(m.power).toBe("Turn off");
+      // V10: no controls; the rule and what the hub is doing now, one plain line each.
+      expect(m.controls).toEqual([]);
+      expect(m.rule).toBe("Automatic: Fable goes to a first, everything else to b first. When one runs out, the other takes over.");
+      expect(m.now).toBe("Now: normal. Fable is on a, everything else on b.");
       // The two lanes: Fable → its account; the other models → the other account, with the readings beside them.
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+      expect(m.wires).toEqual([["fable"], ["other"]]);
       expect(m.lanes[0].join(" ")).toContain("80%"); // 20% used → 80% left
-      expect(m.lanes[0].join(" ")).toContain("2 left");
+      // Resets as facts: today's shape (no kind, never checked) and V9's (kind, expiry, checked 2 min ago).
+      expect(m.lanes[0][5]).toBe("2 resets (kind unknown) Watched automatically · not checked yet");
+      expect(m.lanes[1][5]).toMatch(/^1 Fable reset · until \d{1,2} \w{3} Watched automatically · checked 2 min ago$/); // the probe folds no-break spaces
       expect(m.lanes[1].join(" ")).toContain("Not used here");
-      expect(m.spill).toBe("If b runs out, other models spill to a.");
       // Tokens per hour: one row per account, stacked columns, the split-off band and the rate-limited mark.
       expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable 100%$/);
       expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus 100%$/);
@@ -326,14 +364,15 @@ for (const width of [390, 1440])
       expect(m.threads[3].where).toBe("on the M4, no recent title in the M4 snapshot");
       expect(m.threads[3].copy).toEqual(["44444444-dddd-4ddd-8ddd-444444444444", "Copy the session id"]);
       // Event log: newest first, one line per operation, plain words for who acted.
-      expect(m.tabs).toEqual(["All 6", "Split 4", "Resets 2"]);
-      expect(m.log.map((e: any) => e.sum)).toEqual(["b reset count set to 1", "Recorded the reset you pressed on a: 2 left",
+      expect(m.tabs).toEqual(["All 7", "Split 4", "Resets 3"]);
+      expect(m.log.map((e: any) => e.sum)).toEqual(["A Fable reset was used on a; detected from the meters",
+        "b reset count set to 1", "Recorded the reset you pressed on a: 2 left",
         "b goes first", "Turned the split on: a serves Fable only",
         "Turning the split on did not stick: a serves Fable only", "Turned the split off: every model on both accounts"]);
-      expect(m.log.map((e: any) => e.result)).toEqual(["Saved", "Confirmed", "Confirmed", "Confirmed", "Not confirmed", "Confirmed"]);
+      expect(m.log.map((e: any) => e.result)).toEqual(["Detected", "Saved", "Confirmed", "Confirmed", "Confirmed", "Not confirmed", "Confirmed"]);
       const times = m.log.map((e: any) => e.time);
       expect(times.every((t: string) => /^\d\d:\d\d:\d\d$/.test(t))).toBe(true); // to the second
-      if (width >= 1440) expect(m.log.map((e: any) => e.who)).toEqual(["you, from this page", "you, from this page", "the controller",
+      if (width >= 1440) expect(m.log.map((e: any) => e.who)).toEqual(["the controller", "you, from this page", "you, from this page", "the controller",
         "you, from this page", "you, from this page", "you, from this page"]);
       expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
       if (process.env.D2_SHOTS) {
@@ -457,12 +496,11 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
   }
 }, 30_000);
 
-test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and every write control's request body", async () => {
-  const { server, posted, control } = serveRouting();
+test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and nothing on the page writes", async () => {
+  const { server, posted } = serveRouting();
   const b = shared;
   const click = (sel: string) => b.evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
   const q = (expr: string) => b.evaluate(expr);
-  const posts = (n: number) => until(b, `"{}"`, () => posted.length >= n);
   try {
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/routing`);
@@ -475,134 +513,192 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and ev
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 40.5, y: box.y + box.height / 2 });
     const { tip } = await until(b, `JSON.stringify({ tip: document.querySelector('#traffic-tip').classList.contains('on') && document.querySelector('#traffic-tip').innerText })`, (x) => !!x.tip);
     expect(tip).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\nFable\s*0\nHaiku\s*0\nSonnet\s*0\nOpus\s*\d+ M\nRequests\s*90\nRate-limited\s*7$/);
-    // Open a log line: its steps show, with the operation id to copy. The Resets tab keeps only resets.
-    await q(`document.querySelectorAll('#log-list .entry')[4].querySelector('button').click()`);
-    const opened = JSON.parse(await q(`JSON.stringify({ open: document.querySelectorAll('#log-list .entry')[4].dataset.open,
-      steps: document.querySelectorAll('#log-list .entry')[4].querySelector('.steps').innerText })`));
+    // Open a log line (the unconfirmed one, sixth): its steps show, with the operation id to copy. The Resets tab keeps only resets.
+    await q(`document.querySelectorAll('#log-list .entry')[5].querySelector('button').click()`);
+    const opened = JSON.parse(await q(`JSON.stringify({ open: document.querySelectorAll('#log-list .entry')[5].dataset.open,
+      steps: document.querySelectorAll('#log-list .entry')[5].querySelector('.steps').innerText })`));
     expect(opened.open).toBe("true");
     expect(opened.steps).toContain("Asked");
     expect(opened.steps).toContain("a serves Fable only");
     expect(opened.steps).toContain("No matching readback");
     expect(opened.steps).toContain("Operation op-fail");
     await click('#log-tabs .tab[data-kind="Reset"]');
-    expect(await q(`[...document.querySelectorAll('#log-list .kind')].map(k => k.textContent).join(',')`)).toBe("Reset,Reset");
+    expect(await q(`[...document.querySelectorAll('#log-list .kind')].map(k => k.textContent).join(',')`)).toBe("Reset,Reset,Reset");
+    // The controller's detected reset, opened: its one step in plain words.
+    await q(`document.querySelector('#log-list .entry').querySelector('button').click()`);
+    expect(await q(`document.querySelector('#log-list .entry .steps').innerText`)).toContain("a resets left → 1");
     // The copy button swaps to a check for a moment.
     await click("#threads-rows [data-copy]");
     expect(await q(`document.querySelector('#threads-rows [data-copy] use').getAttribute('href')`)).toBe("#i-check");
-    expect(posted).toEqual([]); // nothing above writes
-    // Turn off: the confirm opens from its button and says what happens; Cancel sends nothing.
-    await click("#power-btn");
-    const pop = JSON.parse(await q(`JSON.stringify({ state: document.querySelector('#pop-power').dataset.state, h: document.querySelector('#power-h').textContent,
-      body: document.querySelector('#power-body').textContent, go: document.querySelector('#power-go').textContent })`));
-    expect(pop).toEqual({ state: "open", h: "Turn off the Fable split?", go: "Turn off",
-      body: "Both accounts will serve every model. Fable can use up b's weekly room too. You can turn it back on here." });
-    await click("#pop-power [data-close]");
-    expect(await q(`document.querySelector('#pop-power').dataset.state`)).toBe("closed");
+    // Read now only re-reads; a full minute of the page's own timers sends no write either.
+    await click("#read-now");
+    await until(b, `JSON.stringify({ idle: !document.querySelector('#read-now').hasAttribute('aria-busy') })`, (x) => x.idle);
     expect(posted).toEqual([]);
-    // Confirm: "Applying" until the hub's readback returns; the body is exactly the old switch body.
-    control.switchDelayMs = 2000; // the hub's readback is slow here, so the page must hold "Applying" meanwhile
-    await click("#power-btn");
-    await click("#power-go");
-    const busy = await until(b, `JSON.stringify({ chip: document.querySelector('#split-state').innerText.trim(),
-      line: document.querySelector('#split-confirmed').textContent })`, (x) => x.chip === "Applying");
-    expect(busy).toEqual({ chip: "Applying", line: "waiting for the hub to read it back" });
-    expect(posted.length).toBe(1); // still in flight: the answer has not come back
-    expect(posted.at(-1)).toEqual({ path: "/api/switch", csrf, body: { account: "a", on: false, mode: "partition",
-      nonFableSpill: true, strict: false, spillover: "auto", allowNonFableOnFableAccount: false } });
-    await until(b, `JSON.stringify({ chip: document.querySelector('#split-state').innerText.trim() })`, (x) => x.chip && x.chip !== "Applying");
-    // Options: the spill box saves at once through its own endpoint, as before.
-    await click("#options-btn");
-    await click("#opt-spill");
-    await posts(2);
-    expect(posted.at(-1)).toEqual({ path: "/api/non-fable-spill", csrf, body: { nonFableSpill: false } });
-    await click("#pop-options [data-close]");
-    // Resets: a recorded press closes the popover; a second, separate press has its own operation id.
-    const popState = () => q(`document.querySelector('#pop-reset').dataset.state`);
-    const pressOnce = async (n: number) => {
-      await click('#lanes [data-reset="a"]');
-      expect(await q(`document.querySelector('#pop-reset .r-left').textContent`)).toBe("2 left");
-      await click('#pop-reset [data-go="press"]');
-      expect(await q(`document.querySelector('#press-body').textContent`)).toContain("changes the count from 2 to 1");
-      await click("#press-go");
-      await posts(n);
-    };
-    await pressOnce(3);
-    const first = posted.at(-1)!;
-    expect(first.path).toBe("/api/reset-pressed");
-    expect(first.body.account).toBe("a");
-    expect(first.body.opId).toMatch(/^[0-9a-f-]{36}$/);
-    await until(b, `JSON.stringify({ s: document.querySelector('#pop-reset').dataset.state })`, (x) => x.s === "closed");
-    // A failed record keeps its operation id for the retry; a successful retry dismisses the popover.
-    control.failPress = 1;
-    await pressOnce(4);
-    await until(b, `JSON.stringify({ retry: !document.querySelector('#press-retry').hidden })`, (x) => x.retry);
-    const second = posted.at(-1)!;
-    expect(second.body.opId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(second.body.opId).not.toBe(first.body.opId); // two separate presses, two distinct ids
-    expect(await popState()).toBe("open");
-    await click("#press-retry");
-    await posts(5);
-    expect(posted.at(-1)).toEqual({ ...second });
-    await until(b, `JSON.stringify({ s: document.querySelector('#pop-reset').dataset.state })`, (x) => x.s === "closed");
-    // Correct the count: Save stays off until the count is checked in Claude.
-    await click('#lanes [data-reset="b"]');
-    await click('#pop-reset [data-go="count"]');
-    expect(await q(`document.querySelector('#count-go').disabled`)).toBe(true);
-    await click('#pop-reset [data-step="1"]');
-    await click("#count-ok");
-    await click("#count-go");
-    await posts(6);
-    expect(posted.at(-1)).toEqual({ path: "/api/resets", csrf, body: { account: "b", left: 2, confirmed: true } });
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
   }
-  // Turn ON (the split is off here): the confirm names the action and the account; the body carries spillover as the
-  // boolean false the Options popover chose ("Always wait for a reset"), exactly as the old switch form sent it.
-  const off = serveRouting({ on: false });
+}, 30_000);
+
+// V10: a spill is drawn where traffic goes now. b is at its weekly cap, so the other models' group moves to a's row with a
+// dashed arrow and says where it came from; b's row serves nothing first, and the "now" line says why and until when.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: the other models spill over to a when b is out, at ${width} px`, async () => {
+    const { server, posted } = serveRouting({ scene: "other-out" });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(m.controls).toEqual([]);
+      expect(m.now).toMatch(/^Now: b is out until (\w{3} \d\d:\d\d|\d\d:\d\d today), so everything is on a\.$/);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus, Sonnet spilled from b", "a"], ["Nothing first right now", "b"]]);
+      expect(m.wires).toEqual([["fable", "other moved"], ["idle"]]);
+      expect(m.lanes[1][3]).toBe("0%"); // b's weekly meter shows why
+      expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
+      if (width >= 1440) {
+        // Each arrow meets its own group's label line (the spilled arrow is not centred between the two groups).
+        const gap = JSON.parse(await b.evaluate(`JSON.stringify((() => {
+          const lane = document.querySelector('#lanes .lane'), mid = (r) => r.top + r.height / 2;
+          // The label's own line: a range over its first text node, not the block that also holds "spilled from".
+          const labels = [...lane.querySelectorAll('.models .grp > span')].map((s) => { const g = document.createRange(); g.selectNodeContents(s.firstChild); return mid(g.getBoundingClientRect()); });
+          return [...lane.querySelectorAll('.wire i')].map((i, k) => Math.abs(mid(i.getBoundingClientRect()) - labels[k]));
+        })())`));
+        expect(gap.length).toBe(2);
+        expect(gap.every((d: number) => d <= 3)).toBe(true);
+      }
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+// V10: Fable spills to b when a is out of Fable. The spilled group is the FIRST of two on b's row, and each arrow still
+// meets its own label (a two-line "spilled from" once pushed the second arrow off its label).
+test.skipIf(!chrome)("Routing: Fable spills over to b when a is out of Fable, and both arrows meet their labels", async () => {
+  const { server, posted } = serveRouting({ scene: "fable-out" });
+  const b = shared;
   try {
-    await b.goto(`http://127.0.0.1:${off.server.port}/routing`);
-    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
-    expect(await q(`document.querySelector('#power-btn').textContent`)).toBe("Turn on");
-    await click("#options-btn");
-    await q(`(() => { const s = document.querySelector('#opt-spillover'); s.value = 'false'; s.dispatchEvent(new Event('change')); })()`);
-    expect(await q(`document.querySelector('#opt-apply').textContent`)).toBe("Save");
-    await click("#opt-apply");
-    expect(off.posted).toEqual([]); // saving options while off sends nothing; they go with the next switch
-    await click("#power-btn");
-    const onPop = JSON.parse(await q(`JSON.stringify({ h: document.querySelector('#power-h').textContent,
-      body: document.querySelector('#power-body').textContent, go: document.querySelector('#power-go').textContent })`));
-    expect(onPop).toEqual({ h: "Turn on the Fable split?", go: "Turn on",
-      body: "Fable will go to a first, and every other model to b. The hub reads the change back before this page says it's on." });
-    await click("#power-go");
-    await until(b, `"{}"`, () => off.posted.length >= 1);
-    const offCsrf = await q(`document.querySelector('meta[name="csrf-token"]').content`);
-    expect(off.posted.at(-1)).toEqual({ path: "/api/switch", csrf: offCsrf, body: { account: "a", on: true, mode: "partition",
-      nonFableSpill: true, strict: false, spillover: false, allowNonFableOnFableAccount: false } });
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    expect(m.now).toMatch(/^Now: a is out of Fable until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Fable is on b\.$/);
+    expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Nothing first right now", "a"], ["Fable spilled from a Opus, Sonnet", "b"]]);
+    expect(m.wires).toEqual([["idle"], ["fable moved", "other"]]);
+    expect(m.lanes[0][4]).toBe("0%"); // a's Fable meter shows why
+    const gap = JSON.parse(await b.evaluate(`JSON.stringify((() => {
+      const lane = document.querySelectorAll('#lanes .lane')[1], mid = (r) => r.top + r.height / 2;
+      const labels = [...lane.querySelectorAll('.models .grp > span')].map((s) => { const g = document.createRange(); g.selectNodeContents(s.firstChild); return mid(g.getBoundingClientRect()); });
+      return [...lane.querySelectorAll('.wire i')].map((i, k) => Math.abs(mid(i.getBoundingClientRect()) - labels[k]));
+    })())`));
+    expect(gap.length).toBe(2);
+    expect(gap.every((d: number) => d <= 3)).toBe(true);
+    expect(posted).toEqual([]);
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
-    off.server.stop(true);
+    server.stop(true);
   }
-  // R-247-codex #3: main's own handlers (pinned base 587c9b6, run for real), pressed the same way, send equal bodies.
-  const legacy = await legacyPresses([
-    { switch: { on: false, account: "a", strict: false, spillover: "auto", allow: false, nonFableSpill: true } },
-    { spill: false },
-    { press: { account: "a" } },
-    { press: { account: "a", fail: true } },
-    { retry: true },
-    { count: { account: "b", left: 2, confirmed: true } },
-    { switch: { on: true, account: "a", strict: false, spillover: "false", allow: false, nonFableSpill: true } },
-  ]);
-  const ours = [...posted, ...off.posted].map(({ path, body }) => ({ path, body }));
-  expect(normalizeOps(ours)).toEqual(normalizeOps(legacy.calls));
-  expect(legacy.asked[0]).toBe("Turn Fable split OFF?");
-  expect(legacy.asked.at(-1)).toBe("Turn Fable split ON for a?"); // the old confirm named the account too
-  expect(legacy.retryHidden).toBe(true);
-}, 60_000);
+}, 30_000);
 
-test("the comparison's main handlers are main's app.js at 587c9b6, byte for byte", () => {
-  expect(blobId(readFileSync(LEGACY_APP))).toBe(LEGACY_BLOB);
-});
+// R-255 #2: an Opus-only cooldown on b sends Opus to a while Sonnet stays on b (the real planner and status(), confirmed
+// ON). The lanes show the mix, model by model, and the now line names only Opus.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: an Opus-only spill moves only Opus, at ${width} px`, async () => {
+    const { server, posted } = serveRouting({ scene: "opus-cool" });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(m.chip).toBe("On");
+      expect(m.now).toMatch(/^Now: b is out for Opus until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Opus is on a; Sonnet stays on b\.$/);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus spilled from b", "a"], ["Sonnet", "b"]]);
+      expect(m.wires).toEqual([["fable", "other moved"], ["other"]]);
+      expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+        await Bun.write(join(process.env.D2_SHOTS, `routing-opus-cool-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+// R-255 #1: OFF asked for, but the hub still reads back the split (status() is UNKNOWN). The page never says the hub is
+// off: it says it is turning off, unconfirmed, and draws the catalogs it actually reads (Fable on a, the rest on b).
+test.skipIf(!chrome)("Routing: a requested OFF the hub has not confirmed is said as unconfirmed, with the lanes it reads", async () => {
+  const { server, posted } = serveRouting({ scene: "off-pending" });
+  const b = shared;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+    expect(m.chip).toBe("Not confirmed");
+    expect(m.now).toBe("Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.");
+    expect(m.now).not.toContain("the hub is off");
+    expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+    if (process.env.D2_SHOTS) {
+      const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      await Bun.write(join(process.env.D2_SHOTS, "routing-off-pending-1440.png"), Buffer.from(shot.data, "base64"));
+    }
+    expect(posted).toEqual([]);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
+// R-255 #4: after a normal read, the controller spills (b at its weekly cap, a's exclusions lifted) and the next
+// /api/accounts fails while /api/state answers ON for the new plan. The page keeps the old lanes, greyed and labelled as
+// last read, and never says "Now: normal" or claims the new route from old catalogs.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: a failed accounts read keeps the lanes as last read and claims no route, at ${width} px`, async () => {
+    const { server, posted, hub, fail } = serveRouting();
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const first = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(first.now).toBe("Now: normal. Fable is on a, everything else on b.");
+      const before = JSON.parse(await b.evaluate(`JSON.stringify({ stale: document.querySelector('#lanes').hasAttribute('data-stale'), read: document.querySelector('#read-at').textContent })`));
+      expect(before.stale).toBe(false);
+      const bq = hub.obs[1]! as any;
+      bq.quota = structuredClone(bq.quota);
+      bq.quota.signals["Anthropic-Ratelimit-Unified-7d-Utilization"] = "1";
+      bq.quota.signals["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
+      hub.rules.a = [];
+      fail.add("/api/accounts");
+      await b.evaluate(`document.querySelector('#read-now').click()`);
+      const m = await until(b, `JSON.stringify((() => { const r = ${ROUTING.replace(/^JSON\.stringify\(/, "(").replace(/\)$/, ")")};
+        return { ...r, stale: document.querySelector('#lanes').hasAttribute('data-stale'), label: document.querySelector('#lanes').getAttribute('aria-label'),
+          status: document.querySelector('#load-status').textContent, read: document.querySelector('#read-at').textContent }; })())`,
+        (x) => /^Now: not confirmed/.test(x.now ?? ""));
+      expect(m.now).toMatch(/^Now: not confirmed\. Could not read the accounts at \d\d:\d\d; the lanes below are as last read at \d\d:\d\d\.$/);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+      expect(m.stale).toBe(true);
+      expect(m.label).toMatch(/^Where each model went, as last read at \d\d:\d\d$/);
+      expect(m.status).toMatch(/^Last full read \d\d:\d\d; could not read accounts at \d\d:\d\d$/);
+      expect(m.read).toBe(before.read); // the read clock did not move on a partial read
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+        await Bun.write(join(process.env.D2_SHOTS, `routing-read-failed-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      // The next full read confirms the new route.
+      fail.clear();
+      await b.evaluate(`document.querySelector('#read-now').click()`);
+      const after = await until(b, `JSON.stringify({ now: document.querySelector('#now').textContent, stale: document.querySelector('#lanes').hasAttribute('data-stale') })`,
+        (x) => !/^Now: not confirmed/.test(x.now ?? ""));
+      expect(after.now).toMatch(/^Now: b is out( until .+)?, so everything is on a\.$/);
+      expect(after.stale).toBe(false);
+      expect(posted).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
 
 // CI #246: the fresh run above opens the old /#controls link, shell.js replaces it with /routing, and a read sent while
 // that happened came back as a CDP error that the harness turned into a TypeError. The harness now waits for the page a
@@ -963,8 +1059,9 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
     await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
     expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
-    // Tab from the last lane's Resets button goes into the charts (it used to skip to Top threads), one per account.
-    await b.evaluate(`[...document.querySelectorAll('#lanes [data-reset]')].at(-1).focus()`);
+    // Tab from the last stop before them goes into the charts (it used to skip to Top threads), one per account. The card
+    // has no controls since V10, so that stop is Read now in the title row.
+    await b.evaluate(`document.querySelector('#read-now').focus()`);
     await key("Tab", 9);
     await key("Tab", 9);
     expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);

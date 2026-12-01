@@ -96,7 +96,6 @@ ${header("Spend by project", "", "Refresh")}
 </section>
 </div>`;
 
-const icon = (d: string, w = "1.5") => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 /** Routing's icons, one symbol each, referenced with <use> from routing.js. */
 const ROUTING_ICONS = `<svg class="sprite" width="0" height="0" aria-hidden="true">
 <symbol id="i-copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.2V3c0-.8-.6-1.5-1.5-1.5H4C3.2 1.5 2.5 2.2 2.5 3v5c0 .9.7 1.5 1.5 1.5h.2"/></symbol>
@@ -108,9 +107,9 @@ const ROUTING_ICONS = `<svg class="sprite" width="0" height="0" aria-hidden="tru
 <symbol id="i-tri" viewBox="0 0 10 9"><path d="M5 0 10 9H0z" fill="currentColor"/></symbol>
 </svg>`;
 
-// Routing: the Fable split (a two-lane route diagram that is also the chart legend), tokens per hour per account,
-// the top threads and the event log. One plain line per section at most. routing.js fills it from the existing GETs;
-// every write goes through the same endpoints, CSRF and lock as before.
+// Routing: the Fable split (the automatic rule, what the hub does now, and a route diagram per account that is also the
+// chart legend), tokens per hour per account, the top threads and the event log. One plain line per section at most.
+// routing.js fills it from GETs only: the page has no controls (V10); the hub and the controller act by themselves.
 const ROUTING = `${ROUTING_ICONS}
 <div id="routing" class="wrap rt">
 <header class="top">
@@ -124,18 +123,11 @@ const ROUTING = `${ROUTING_ICONS}
 <h2 id="split-h">Fable split</h2>
 <span class="state" id="split-state"><i></i><span>Reading…</span></span>
 <span class="confirmed" id="split-confirmed"></span>
-<div class="split-ctl">
-<label class="ctl-label" for="fable-account">Fable account</label>
-<select class="pick" id="fable-account" aria-label="Fable account"></select>
-<button class="btn ghost" type="button" id="options-btn" aria-expanded="false" aria-controls="pop-options">Options</button>
-<button class="btn ghost" type="button" id="power-btn" aria-expanded="false" aria-controls="pop-power" disabled>Turn on</button>
 </div>
-</div>
-<p class="warn gap" id="split-gap" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><span></span></p>
-<p class="suggest" id="suggest"></p>
+<p class="rule" id="rule"></p>
+<p class="now" id="now" role="status"></p>
 <p class="notice" id="notice" role="alert" hidden></p>
 <div class="lanes" id="lanes" role="table" aria-label="Where each model goes"></div>
-<p class="spill" id="spill" hidden><svg viewBox="0 0 28 10" aria-hidden="true"><path d="M1 5h22" stroke="#bdbdbd" stroke-width="2" stroke-dasharray="3 3"/><path d="M21 1l5 4-5 4" fill="none" stroke="#bdbdbd" stroke-width="1.6"/></svg><span></span></p>
 </section>
 <section class="card panel" id="traffic" aria-labelledby="traffic-h">
 <div class="panel-head">
@@ -170,47 +162,6 @@ const ROUTING = `${ROUTING_ICONS}
 <p class="log-foot">The page keeps the last 50 recorded steps.</p>
 </section>
 <p class="coverage">Not seen by the hub, so not counted here: M4 direct mode, Claude apps and claude.ai, and paid API-key traffic.</p>
-</div>
-<div class="pop" id="pop-power" data-state="closed" role="dialog" aria-modal="false" aria-labelledby="power-h">
-<h3 id="power-h"></h3>
-<p id="power-body"></p>
-<div class="row-btns"><button class="btn small" type="button" data-close>Cancel</button><button class="btn small primary" type="button" id="power-go"></button></div>
-</div>
-<div class="pop" id="pop-options" data-state="closed" role="dialog" aria-modal="false" aria-labelledby="options-h">
-<h3 id="options-h">Split options</h3>
-<label class="sel">When the Fable account hits its Fable cap
-<select class="pick" id="opt-spillover"><option value="auto">Wait while resets remain, then spill</option><option value="false">Always wait for a reset</option><option value="true">Always spill to the other account</option></select>
-</label>
-<label class="opt"><input type="checkbox" id="opt-strict"><span><span id="opt-strict-t">Keep the Fable account for Fable only</span><small id="opt-strict-s">Other models use the other account.</small></span></label>
-<label class="opt"><input type="checkbox" id="opt-spill"><span><span id="opt-spill-t">Spill other models to the Fable account when the other is capped</span><small>Saves straight away.</small></span></label>
-<label class="opt"><input type="checkbox" id="opt-allow"><span><span id="opt-allow-t">Allow other models on the Fable account anyway</span><small>Overrides the Fable-only reserve.</small></span></label>
-<p class="note" id="opt-note"></p>
-<div class="row-btns"><button class="btn small" type="button" data-close>Cancel</button><button class="btn small primary" type="button" id="opt-apply">Apply</button></div>
-</div>
-<div class="pop" id="pop-reset" data-state="closed" role="dialog" aria-modal="false" aria-labelledby="reset-h">
-<div data-view="menu">
-<h3 id="reset-h">Resets on <span class="r-acct"></span></h3>
-<p><span class="r-left"></span>. A reset refunds Fable use only.</p>
-<div class="menu">
-<button type="button" data-go="press">I pressed a reset in Claude<small>Clears the hub's cooldown and counts one down.</small></button>
-<button type="button" data-go="count">Correct the count<small>Set it to what Claude shows.</small></button>
-<a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">${icon('<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9.5V13c0 .3-.2.5-.5.5h-8a.5.5 0 0 1-.5-.5V5c0-.3.2-.5.5-.5H7"/>')}Open Claude usage settings</a>
-</div>
-<p class="note" id="reset-policy"></p>
-</div>
-<div data-view="press" hidden>
-<h3>Record the reset you pressed?</h3>
-<p id="press-body"></p>
-<p class="pop-error" id="press-error" role="alert" hidden></p>
-<div class="row-btns"><button class="btn small" type="button" data-go="menu">Back</button><button class="btn small primary" type="button" id="press-go">Record it</button><button class="btn small primary" type="button" id="press-retry" hidden>Retry the same operation</button></div>
-</div>
-<div data-view="count" hidden>
-<h3>Resets left on <span class="r-acct"></span></h3>
-<div class="stepper"><button class="icon-btn" type="button" data-step="-1" aria-label="One fewer">−</button><b id="count-n" aria-live="polite">0</b><button class="icon-btn" type="button" data-step="1" aria-label="One more">+</button></div>
-<label class="check"><input type="checkbox" id="count-ok">I checked this count in Claude</label>
-<p class="pop-error" id="count-error" role="alert" hidden></p>
-<div class="row-btns"><button class="btn small" type="button" data-go="menu">Back</button><button class="btn small primary" type="button" id="count-go" disabled>Save count</button></div>
-</div>
 </div>`;
 
 const MISSING = `<div class="wrap narrow missing">
