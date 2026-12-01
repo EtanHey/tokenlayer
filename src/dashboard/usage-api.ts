@@ -1,0 +1,113 @@
+import type { ResetEntry } from "../fable/reset-ledger";
+
+/** GET /api/usage: one small, stable read for menu-bar apps (BrainBar), from the same readings the pages use.
+ * Percentages are USED (0–100), as in the M4's usage.json. A value never read is null, never 0. Fixed ids only. */
+export const USAGE_SCHEMA = 1;
+const LABS = ["codex", "cursor", "antigravity", "kiro"] as const;
+const POOLS = ["gemini", "other"] as const;
+const FIVE_HOURS = 5 * 3_600_000, WEEK = 7 * 86_400_000;
+
+type Meter = { pct?: number | null; reset_at?: string | null; observed_at?: string | null; state?: string } | undefined;
+/** `key` is the reset ledger's key (email or credential id) and `credential` the hashed id, both from ONE hub read:
+ * rows are joined by identity, never by display label (two accounts on one domain share a label). */
+type Account = { label: string; key?: string; credential?: string; role?: string; weekly?: Meter; fable?: Meter };
+type Burn = { credential?: string; weekly?: { pace_24h?: { run_out?: string | null } | null } };
+type Vendor = { pct?: number | null; resets_at?: string | null; observed_at?: string | null; stale?: boolean;
+  windows?: { id: string; pct: number; resets_at: string | null }[] | null };
+type HandPool = { weekly_left: number; five_hour_left: number; weekly_resets_at?: string; five_hour_resets_at?: string };
+export type UsageInput = {
+  now: number;
+  accounts: Account[] | null;
+  burn: Burn[] | null;
+  /** Ledger key → the account's reset entry (already read through readResets). */
+  resets: (key: string) => ResetEntry | undefined;
+  routing: { mode?: string; applied?: string } | null;
+  vendors: Record<string, Vendor> | null;
+  hand: { read_at: string; pools: Record<typeof POOLS[number], HandPool> } | null;
+};
+
+const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : null;
+const iso = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : null;
+
+function meter(m: Meter) {
+  // "fresh" and "held" (unchanged, with no request since) are current readings; anything else is stale.
+  const stale = m?.state !== "fresh" && m?.state !== "held";
+  return { used_pct: stale ? null : num(m?.pct), resets_at: iso(m?.reset_at), read_at: iso(m?.observed_at), stale };
+}
+
+/** A count is a fact only when confirmed (as the Routing page's resetFact); after its expiry it is 0. */
+function resets(r: ResetEntry | undefined, now: number) {
+  if (!r) return null;
+  const exp = iso(r.expiresAt);
+  const expired = exp !== null && Date.parse(exp) <= now;
+  const left = r.confirmedByEtan === true && num(r.left) !== null ? (expired ? 0 : Math.max(0, Math.floor(r.left!)))
+    : r.left === null && r.confirmedZero === true ? 0 : null;
+  const kind = r.kind === "fable" || r.kind === "weekly" ? r.kind : "unknown";
+  return { left, kind, expires_at: exp, checked_at: iso(r.checkedAt) };
+}
+
+/** A hand-read window counts until its own length has passed (5 h, 7 d) or its entered reset, whichever is first. */
+function handPool(id: typeof POOLS[number], p: HandPool, readAt: number, now: number) {
+  const window = (left: number, length: number, reset?: string) => {
+    const at = reset ? Date.parse(reset) : NaN;
+    return { left, ends: Math.min(readAt + length, Number.isFinite(at) ? at : Infinity), reset: Number.isFinite(at) ? at : null };
+  };
+  const live = [window(p.five_hour_left, FIVE_HOURS, p.five_hour_resets_at), window(p.weekly_left, WEEK, p.weekly_resets_at)]
+    .filter(w => w.ends > now);
+  // Every window has run out: it has reset since, but nobody has read it since, so the value is unknown.
+  if (!live.length) return { id, used_pct: null, resets_at: null };
+  const tight = live.reduce((a, b) => b.left < a.left ? b : a);
+  return { id, used_pct: 100 - tight.left, resets_at: tight.reset === null ? null : new Date(tight.reset).toISOString() };
+}
+
+/** The tightest pool that still holds a current value; null when none does. */
+function tightest<P extends { used_pct: number | null; resets_at: string | null }>(pools: P[]) {
+  return pools.filter(p => p.used_pct !== null).reduce<P | null>((a, b) => a === null || b.used_pct! > a.used_pct! ? b : a, null);
+}
+
+function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["hand"], now: number) {
+  // Every verdict uses ONE clock, `now` (the response's as_of): the snapshot reader judged freshness a moment earlier,
+  // so a reset that fell between the two reads is re-checked here (R-261b).
+  const past = (at: string | null) => at !== null && Date.parse(at) <= now;
+  if (v && v.stale === false && num(v.pct) !== null) {
+    const read_at = iso(v.observed_at);
+    // A pool past its own reset has not been read since: its old percentage is not current (overview.js does the same).
+    const pools = (v.windows ?? []).filter(w => (POOLS as readonly string[]).includes(w.id)).map(w => {
+      const reset = iso(w.resets_at);
+      return { id: w.id, used_pct: past(reset) ? null : num(w.pct), resets_at: reset };
+    });
+    if (pools.length) {
+      const tight = tightest(pools);
+      if (tight) return { id, used_pct: tight.used_pct, resets_at: tight.resets_at, read_at, stale: false, source: "live" as const, pools };
+      // Every live pool has reset since its reading: fall through to the hand reading, else stale.
+    } else if (!past(iso(v.resets_at)))
+      return { id, used_pct: num(v.pct), resets_at: iso(v.resets_at), read_at, stale: false, source: "live" as const, pools };
+  }
+  const readAt = hand ? Date.parse(hand.read_at) : NaN;
+  if (id === "antigravity" && hand && Number.isFinite(readAt)) {
+    const pools = POOLS.map(p => handPool(p, hand.pools[p], readAt, now));
+    const tight = tightest(pools);
+    // Stale once no window in the reading is current any more.
+    return { id, used_pct: tight?.used_pct ?? null, resets_at: tight?.resets_at ?? null, read_at: new Date(readAt).toISOString(),
+      stale: tight === null, source: "hand" as const, pools };
+  }
+  return { id, used_pct: null, resets_at: null, read_at: v ? iso(v.observed_at) : null, stale: true, source: null, pools: [] };
+}
+
+export function usageSummary(i: UsageInput) {
+  return {
+    schema: USAGE_SCHEMA,
+    as_of: new Date(i.now).toISOString(),
+    claude: i.accounts?.map(a => ({
+      account: a.label,
+      role: a.role === "fable" ? "fable-first" : a.role === "other" ? "other-first" : null,
+      weekly: meter(a.weekly),
+      fable: meter(a.fable),
+      // "not before reset" (or no pace) is not a date, so it reads as null.
+      run_out_at: a.credential ? iso(i.burn?.find(b => b.credential === a.credential)?.weekly?.pace_24h?.run_out) : null,
+      resets: a.key === undefined ? null : resets(i.resets(a.key), i.now),
+    })) ?? null,
+    routing: i.routing ? { mode: i.routing.mode ?? null, applied: i.routing.applied ?? null } : null,
+    labs: LABS.map(id => lab(id, i.vendors?.[id], i.hand, i.now)),
+  };
+}

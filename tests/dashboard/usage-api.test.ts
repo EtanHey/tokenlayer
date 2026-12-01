@@ -1,0 +1,192 @@
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fakeHub, state } from "../fable/fixtures";
+import { createHandler } from "../../src/dashboard/server";
+import { usageSummary, type UsageInput } from "../../src/dashboard/usage-api";
+
+const now = Date.now();
+const H = 3_600_000;
+const at = (ms: number) => new Date(ms).toISOString();
+const base = (over: Partial<UsageInput> = {}): UsageInput => ({ now, accounts: null, burn: null, resets: () => undefined,
+  routing: null, vendors: null, hand: null, ...over });
+
+test("claude rows: used percentages, roles, run-out and only current meters", () => {
+  const u = usageSummary(base({
+    accounts: [
+      { label: "alpha.test", key: "x@alpha.test", credential: "c1", role: "fable", weekly: { pct: 90, reset_at: at(now + 80 * H), observed_at: at(now - 60_000), state: "fresh" },
+        fable: { pct: 77, reset_at: at(now + 80 * H), observed_at: at(now - 60_000), state: "held" } },
+      { label: "beta.test", key: "y@beta.test", credential: "c2", role: "other", weekly: { pct: 65, reset_at: at(now + 100 * H), observed_at: at(now - 9 * H), state: "stale" },
+        fable: undefined },
+    ],
+    burn: [{ credential: "c1", weekly: { pace_24h: { run_out: at(now + 26 * H) } } },
+      { credential: "c2", weekly: { pace_24h: { run_out: "not before reset" } } }],
+    routing: { mode: "partition", applied: "ON" },
+  }));
+  expect(u.schema).toBe(1);
+  expect(u.as_of).toBe(at(now));
+  expect(u.claude).toEqual([
+    { account: "alpha.test", role: "fable-first",
+      weekly: { used_pct: 90, resets_at: at(now + 80 * H), read_at: at(now - 60_000), stale: false },
+      fable: { used_pct: 77, resets_at: at(now + 80 * H), read_at: at(now - 60_000), stale: false },
+      run_out_at: at(now + 26 * H), resets: null },
+    // A stale reading keeps its read time but never offers its old percentage as current.
+    { account: "beta.test", role: "other-first",
+      weekly: { used_pct: null, resets_at: at(now + 100 * H), read_at: at(now - 9 * H), stale: true },
+      fable: { used_pct: null, resets_at: null, read_at: null, stale: true },
+      run_out_at: null, resets: null },
+  ]);
+  expect(u.routing).toEqual({ mode: "partition", applied: "ON" });
+});
+
+test("resets: a confirmed count is a fact; unconfirmed is null, never a guess; expired is 0", () => {
+  const acc = (key: string) => ({ label: "same.test", key, role: "fable", weekly: undefined, fable: undefined });
+  const u = usageSummary(base({
+    accounts: [acc("a"), acc("b"), acc("c"), acc("d")],
+    resets: (key: string) => (({
+      a: { left: 1, kind: "fable", expiresAt: at(now + 90 * 24 * H), confirmedByEtan: true, checkedAt: at(now - 120_000) },
+      b: { left: 2, confirmedByEtan: false },
+      c: { left: 1, kind: "weekly", expiresAt: at(now - H), confirmedByEtan: true },
+      d: { left: null, confirmedByEtan: false, confirmedZero: true, kind: "fable" },
+    }) as any)[key],
+  }));
+  expect(u.claude!.map(c => c.resets)).toEqual([
+    { left: 1, kind: "fable", expires_at: at(now + 90 * 24 * H), checked_at: at(now - 120_000) },
+    { left: null, kind: "unknown", expires_at: null, checked_at: null },
+    { left: 0, kind: "weekly", expires_at: at(now - H), checked_at: null },
+    { left: 0, kind: "fable", expires_at: null, checked_at: null },
+  ]);
+});
+
+test("labs: live readings with fixed pool ids; a missing or stale reading is null, never 0", () => {
+  const u = usageSummary(base({ vendors: {
+    codex: { pct: 97, resets_at: at(now + 60 * H), observed_at: at(now - 120_000), stale: false },
+    cursor: { pct: 59, resets_at: at(now + 30 * H), observed_at: at(now - 11 * 60_000), stale: true },
+    antigravity: { pct: 40, resets_at: null, observed_at: at(now - 60_000), stale: false,
+      windows: [{ id: "gemini", pct: 0, resets_at: null }, { id: "other", pct: 40, resets_at: at(now + 3 * H) },
+        { id: "free text", pct: 1, resets_at: null }] },
+  } }));
+  expect(u.labs.map(l => l.id)).toEqual(["codex", "cursor", "antigravity", "kiro"]);
+  expect(u.labs[0]).toEqual({ id: "codex", used_pct: 97, resets_at: at(now + 60 * H), read_at: at(now - 120_000),
+    stale: false, source: "live", pools: [] });
+  expect(u.labs[1]).toMatchObject({ id: "cursor", used_pct: null, stale: true, source: null, read_at: at(now - 11 * 60_000) });
+  expect(u.labs[2].pools).toEqual([{ id: "gemini", used_pct: 0, resets_at: null }, { id: "other", used_pct: 40, resets_at: at(now + 3 * H) }]);
+  expect(u.labs[3]).toEqual({ id: "kiro", used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [] });
+});
+
+test("antigravity from the hand reading: used = 100 − left, each window lasting its own length", () => {
+  const read = now - 2 * H;
+  const hand = { read_at: at(read), pools: {
+    gemini: { weekly_left: 100, five_hour_left: 20 },
+    other: { weekly_left: 50, five_hour_left: 30, weekly_resets_at: at(read + 80 * H) } } };
+  const fresh = usageSummary(base({ hand, vendors: { antigravity: { pct: null, stale: true } } })).labs[2];
+  expect(fresh).toEqual({ id: "antigravity", used_pct: 80, resets_at: null, read_at: at(read), stale: false, source: "hand",
+    pools: [{ id: "gemini", used_pct: 80, resets_at: null }, { id: "other", used_pct: 70, resets_at: null }] });
+  // Six hours after the reading, the five-hour windows have reset; the weekly figures still stand.
+  const later = usageSummary(base({ now: read + 6 * H, hand })).labs[2];
+  expect(later.pools).toEqual([{ id: "gemini", used_pct: 0, resets_at: null },
+    { id: "other", used_pct: 50, resets_at: at(read + 80 * H) }]);
+  expect(later).toMatchObject({ used_pct: 50, resets_at: at(read + 80 * H), stale: false });
+  // A week on, the reading is stale; a live reading always wins over it.
+  expect(usageSummary(base({ now: read + 7 * 24 * H, hand })).labs[2]).toMatchObject({ stale: true, source: "hand" });
+  expect(usageSummary(base({ hand, vendors: { antigravity: { pct: 10, observed_at: at(now), stale: false } } })).labs[2])
+    .toMatchObject({ used_pct: 10, source: "live" });
+});
+
+// R-261 #1: two accounts on one domain share a display label; rows join by identity, never by label.
+test("accounts with the same label keep their own resets and run-out", () => {
+  const u = usageSummary(base({
+    accounts: [{ label: "example.test", key: "bob@example.test", credential: "cb" },
+      { label: "example.test", key: "alice@example.test", credential: "ca" }],
+    burn: [{ credential: "ca", weekly: { pace_24h: { run_out: at(now + 5 * H) } } },
+      { credential: "cb", weekly: { pace_24h: { run_out: at(now + 9 * H) } } }],
+    resets: (key: string) => (({ "alice@example.test": { left: 1, kind: "fable", confirmedByEtan: true },
+      "bob@example.test": { left: 2, kind: "fable", confirmedByEtan: true } }) as any)[key],
+  }));
+  expect(u.claude!.map(c => [c.resets?.left, c.run_out_at])).toEqual([[2, at(now + 9 * H)], [1, at(now + 5 * H)]]);
+  // An account with no identity gets no reset count rather than a neighbour's.
+  expect(usageSummary(base({ accounts: [{ label: "x" }], resets: () => ({ left: 1, confirmedByEtan: true }) as any })).claude![0].resets).toBeNull();
+});
+
+// R-261 #2: a live pool past its own reset has not been read since.
+test("a live pool past its reset reports no percentage", () => {
+  const u = usageSummary(base({ vendors: { antigravity: { pct: 37, resets_at: at(now + 20 * H), observed_at: at(now - 120_000), stale: false,
+    windows: [{ id: "gemini", pct: 91, resets_at: at(now - 60_000) }, { id: "other", pct: 37, resets_at: at(now + 20 * H) }] } } }));
+  expect(u.labs[2].pools).toEqual([{ id: "gemini", used_pct: null, resets_at: at(now - 60_000) },
+    { id: "other", used_pct: 37, resets_at: at(now + 20 * H) }]);
+});
+
+// R-261b: one clock. The snapshot reader judged the lab fresh a moment before a reset that `now` has passed.
+test("a lab is re-judged at the response's clock: expired aggregates never read as current", () => {
+  const pools = (g: string, o: string) => ({ antigravity: { pct: 91, resets_at: g, observed_at: at(now - 120_000), stale: false,
+    windows: [{ id: "gemini", pct: 91, resets_at: g }, { id: "other", pct: 37, resets_at: o }] } });
+  const one = usageSummary(base({ vendors: pools(at(now - 1), at(now + 20 * H)) })).labs[2];
+  expect(one).toMatchObject({ used_pct: 37, resets_at: at(now + 20 * H), stale: false, source: "live" });
+  // Both pools reset: no live value; the hand reading takes over when there is one, else stale and null.
+  expect(usageSummary(base({ vendors: pools(at(now - 2), at(now - 1)) })).labs[2])
+    .toMatchObject({ used_pct: null, stale: true, source: null });
+  const hand = { read_at: at(now - H), pools: { gemini: { weekly_left: 100, five_hour_left: 100 },
+    other: { weekly_left: 60, five_hour_left: 100 } } };
+  expect(usageSummary(base({ hand, vendors: pools(at(now - 2), at(now - 1)) })).labs[2])
+    .toMatchObject({ used_pct: 40, stale: false, source: "hand" });
+  // A single meter past its reset is stale and null.
+  expect(usageSummary(base({ vendors: { codex: { pct: 24, resets_at: at(now - 1), observed_at: at(now - 60_000), stale: false } } })).labs[0])
+    .toMatchObject({ used_pct: null, stale: true, source: null, read_at: at(now - 60_000) });
+});
+
+// R-261 #3: an expired hand reading is unknown, never a current 0%.
+test("a hand reading whose windows have all run out is null and stale", () => {
+  const read = now - H;
+  const pool = { weekly_left: 40, five_hour_left: 90, weekly_resets_at: at(now - 60_000), five_hour_resets_at: at(now - 60_000) };
+  const gone = usageSummary(base({ hand: { read_at: at(read), pools: { gemini: pool, other: pool } } })).labs[2];
+  expect(gone).toMatchObject({ used_pct: null, resets_at: null, stale: true, source: "hand",
+    pools: [{ id: "gemini", used_pct: null, resets_at: null }, { id: "other", used_pct: null, resets_at: null }] });
+  // One pool still current: the aggregate is that pool, not a synthetic zero.
+  const half = usageSummary(base({ hand: { read_at: at(read), pools: { gemini: pool,
+    other: { weekly_left: 70, five_hour_left: 100, weekly_resets_at: at(now + 50 * H) } } } })).labs[2];
+  expect(half).toMatchObject({ used_pct: 30, resets_at: at(now + 50 * H), stale: false });
+  expect(half.pools[0].used_pct).toBeNull();
+});
+
+const dir = mkdtempSync(tmpdir() + "/dash-usage-api-");
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+test("GET /api/usage: behind the login, read-only, no-store, the documented keys", async () => {
+  const live = Date.now();
+  const saved = { ...state(), mode: "partition", resets: { a: { left: 1, kind: "fable", expiresAt: at(live + 90 * 24 * H), confirmedByEtan: true } } };
+  writeFileSync(dir + "/state.json", JSON.stringify(saved));
+  const hub = fakeHub() as any;
+  let catalogs = 0, failVendors = false;
+  const catalog = hub.catalog;
+  hub.catalog = async (id: string) => { catalogs++; return catalog(id); };
+  const queries: string[] = [];
+  const h = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub,
+    path: dir + "/state.json", events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
+    ch: { queryJSON: async (sql: string) => { queries.push(sql); return sql.includes("AS now") ? [{ now: live }] as any : []; } },
+    vendors: async () => { if (failVendors) throw Error("private dependency detail"); return ({ observed_at: at(live), file_age_s: 1, limits: {} as any,
+      vendors: { codex: { pct: 25, window: "7d", resets_at: at(live + 9 * H), observed_at: at(live - 60_000), stale: false } } } as any); },
+    handReading: async () => null });
+  const get = (login: string, method = "GET") => h(new Request("https://dash.test/api/usage",
+    { method, headers: login ? { "Tailscale-User-Login": login } : {} }));
+  expect((await get("")).status).toBe(403);
+  expect((await get("stranger")).status).toBe(403);
+  expect((await get("owner", "POST")).status).toBe(403);
+  const r = await get("owner");
+  expect(r.status).toBe(200);
+  expect(r.headers.get("Cache-Control")).toBe("no-store");
+  const body = await r.json();
+  expect(Object.keys(body)).toEqual(["schema", "as_of", "claude", "routing", "labs"]);
+  expect(body.claude.map((c: any) => c.account).sort()).toEqual(["a", "b"]);
+  expect(body.claude.find((c: any) => c.account === "a").resets).toMatchObject({ left: 1, kind: "fable" });
+  expect(body.routing.mode).toBe("partition");
+  expect(body.labs[0]).toMatchObject({ id: "codex", used_pct: 25, source: "live" });
+  // R-261 nit: a poll reads only the meters, the 24 h pace and the clock: no catalogs, history, agents or spend.
+  expect(catalogs).toBe(0);
+  expect(queries.length).toBeLessThanOrEqual(3);
+  expect(queries.filter(q => /AS hour|spend|session_events/i.test(q))).toEqual([]);
+  // R-261 #4: a failed read is a 503 with no dependency text, never the last body replayed as current.
+  failVendors = true;
+  const failed = await h(new Request("https://dash.test/api/usage", { headers: { "Tailscale-User-Login": "owner", "X-Tokenlayer-Refresh": "1" } }));
+  expect(failed.status).toBe(503);
+  expect(await failed.text()).toBe(JSON.stringify({ error: "Usage source unavailable" }));
+});
