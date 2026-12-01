@@ -121,7 +121,7 @@
   },
   {
     "path": "tests/dashboard/fixtures.test.ts",
-    "sha256": "96a1a813437786851ecec4c60064547f54f5fe49a48ee8cdfeae997a51ed1b35",
+    "sha256": "b2f9961d4b2400e7a393224bd9f47946660e943f644c0c44c563f5aacba50b82",
     "classification": "TTL-exempt fixture",
     "reason": "Dashboard, quota and timezone rendering fixtures; mock ClickHouse responses, no session table inserts."
   },

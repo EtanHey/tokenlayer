@@ -47,9 +47,9 @@ test('real Hub fixture: email join and planted key isolation', async function fi
   const stderr = spyOn(process.stderr, 'write').mockImplementation(function capture(chunk: any) {
     output.push(String(chunk)); return true;
   });
-  async function request(path: string) {
+  async function request(path: string, refresh = false) {
     const response = await handler(new Request('https://dash.test/' + path, {
-      headers: { 'Tailscale-User-Login': 'owner' },
+      headers: { 'Tailscale-User-Login': 'owner', ...(refresh ? { 'X-Tokenlayer-Refresh': '1' } : {}) },
     }));
     const text = await response.text();
     secrets.forEach(function noLeak(secret) { expect(text).not.toContain(secret); });
@@ -57,7 +57,8 @@ test('real Hub fixture: email join and planted key isolation', async function fi
       expect(text).not.toContain('private-index-fixture');
       expect(text).not.toContain('auth_index'); expect(text).not.toContain('baseline');
     }
-    return { status: response.status, data: text.startsWith('<') ? {} : JSON.parse(text) };
+    return { status: response.status, stale: response.headers.get('X-Tokenlayer-Data-Stale'),
+      data: text.startsWith('<') ? {} : JSON.parse(text) };
   }
   try {
     expect((await request('api/metrics')).data.rows[0].account).toBe('a');
@@ -68,9 +69,12 @@ test('real Hub fixture: email join and planted key isolation', async function fi
       expect((await request(path)).status).toBe(200);
     }
     fail = true;
-    for (const path of ['api/state', 'api/accounts', 'api/metrics', 'api/burn', 'api/recommendation']) {
+    for (const path of ['api/state', 'api/accounts', 'api/metrics?window=7d', 'api/burn', 'api/recommendation']) {
       expect((await request(path)).status).toBe(path === 'api/state' ? 200 : 503);
     }
+    const stale = await request('api/metrics', true);
+    expect(stale).toMatchObject({ status: 200, stale: 'refresh-failed' });
+    expect(stale.data.rows[0].account).toBe('a');
     for (const secret of secrets) expect(output.join('')).not.toContain(secret);
   } finally {
     stdout.mockRestore();

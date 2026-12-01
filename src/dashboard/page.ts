@@ -1,3 +1,5 @@
+import { assetURL } from "./http-text";
+
 // One HTML document per page. Each sidebar item is a real link to its own URL, rendered here on the server, so a deep
 // link, a reload and back/forward all work with no client-side router, and the CSP stays script-src 'self'.
 export type View = "usage" | "agents" | "spend" | "routing" | "missing";
@@ -23,7 +25,7 @@ export function viewFor(pathname: string): View | null {
 const REFRESH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4"/><path d="M12.5 1.8v2.6H9.9"/></svg>';
 const chevron = (d: string) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 
-function shell(token: string, view: View, title: string, body: string, scripts: string[]) {
+function shell(token: string, view: View, title: string, body: string, scripts: ("/routing.js" | "/overview.js")[]) {
   const nav = PAGES.map((p) => `<a href="${p.path}" title="${p.title}"${p.view === view ? ' aria-current="page"' : ""}>` +
     `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">${p.icon}</svg>` +
     `<span class="label">${p.title}</span></a>`).join("\n");
@@ -34,8 +36,8 @@ function shell(token: string, view: View, title: string, body: string, scripts: 
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="csrf-token" content="${token}">
 <title>${title}</title>
-<link rel="stylesheet" href="/app.css">
-<script src="/shell.js"></script>
+<link rel="stylesheet" href="${assetURL("/app.css")}">
+<script src="${assetURL("/shell.js")}"></script>
 </head>
 <body data-page="${view}">
 <div class="app" id="app">
@@ -51,7 +53,7 @@ ${nav}
 ${body}
 </main>
 </div>
-${scripts.map((s) => `<script src="${s}" defer></script>`).join("\n")}
+${scripts.map((s) => `<script src="${assetURL(s)}" defer></script>`).join("\n")}
 </body>
 </html>`;
 }

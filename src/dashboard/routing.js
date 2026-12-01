@@ -316,12 +316,13 @@ function routingPage() {
   const opts = { strict: false, spillover: "auto", nonFableSpill: true, allow: false };
   let retryBody = null;
 
-  async function api(path, body) {
+  async function api(path, body, refresh = false) {
     const r = await fetch("/api/" + path, body ? { method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) } : {});
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) } : { headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
     const data = await r.json();
     if (!r.ok) throw Error(data.error || "Request failed (" + r.status + ")");
-    return data;
+    const stale = r.headers.get("X-Tokenlayer-Data-Stale");
+    return stale ? { ...data, stale } : data;
   }
   const labelOf = (key) => accounts.find((a) => a.email === key || a.id === key)?.label ?? shortName(key);
   const isOn = () => ["manual", "partition"].includes(state?.state?.requested?.mode);
@@ -329,14 +330,14 @@ function routingPage() {
   const otherEmail = (email) => accounts.find((a) => a.email !== email)?.email ?? "";
 
   /* ---------------- reading ---------------- */
-  async function refresh() {
+  async function refresh(revalidate = false) {
     if (inflight) return;
     inflight = true;
     const btn = $("#read-now");
     btn.setAttribute("aria-busy", "true");
     const paths = ["state", "accounts", "recommendation", "metrics?window=48h"];
     try {
-      const got = await Promise.allSettled(paths.map((p) => api(p)));
+      const got = await Promise.allSettled(paths.map((p) => api(p, undefined, revalidate)));
       const [s, a, r, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
       if (a) accounts = a;
       if (s) state = s;
@@ -351,9 +352,13 @@ function routingPage() {
       const failed = got.map((x, i) => (x.status === "rejected" ? paths[i].split("?")[0] : null)).filter(Boolean);
       if (failed.length < paths.length) lastRead = Date.now();
       const status = $("#load-status");
-      status.hidden = !failed.length;
-      status.textContent = failed.length ? (lastRead ? "Last successful read " + hm(lastRead) + "; " : "") +
-        "could not read " + failed.join(", ") + " at " + hm(Date.now()) : "";
+      const notices = [];
+      if (failed.length) notices.push((lastRead ? "Last successful read " + hm(lastRead) + "; " : "") +
+        "could not read " + failed.join(", ") + " at " + hm(Date.now()));
+      if (metrics?.stale) notices.push("Showing the last traffic read. " +
+        (metrics.stale === "refresh-failed" ? "The refresh failed." : "Refreshing traffic."));
+      status.hidden = !notices.length;
+      status.textContent = notices.join(" ");
       $("#read-at").textContent = lastRead ? "read " + hm(lastRead) : "";
       drawSplit(got[0].status === "rejected" ? got[0].reason.message : null);
       drawTraffic(got[3].status === "rejected" ? got[3].reason.message : null);
@@ -363,8 +368,8 @@ function routingPage() {
       btn.removeAttribute("aria-busy");
     }
   }
-  async function refreshThreads() {
-    try { threads = await api("sessions?window=" + threadWindow); drawThreads(); }
+  async function refreshThreads(revalidate = false) {
+    try { threads = await api("sessions?window=" + threadWindow, undefined, revalidate); drawThreads(); }
     catch (e) {
       threads = null;
       drawThreads();
@@ -606,6 +611,8 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const dated = rows.some((r) => /^[A-Z]/.test(activeSpan(r.first_at, r.last_at, Date.now())));
     $("#threads-sub").textContent = "The 10 threads that used the most Claude tokens in the last " +
       (threadWindow === "3h" ? "3 hours" : "24 hours") + (dated ? ". Active times are today's unless a day is shown." : ".");
+    if (threads?.stale) $("#threads-sub").textContent += " Showing the last read. " +
+      (threads.stale === "refresh-failed" ? "The refresh failed." : "Refreshing threads.");
     if (!rows.length) { box.innerHTML = `<p class="empty">No Claude requests through the hub in the last ${threadWindow === "3h" ? "3 hours" : "24 hours"}.</p>`; return; }
     const max = Math.max(1, ...rows.map((r) => Number(r.tokens) || 0));
     const now = Date.now();
@@ -861,7 +868,7 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     b.setAttribute("aria-expanded", String(isOpen));
     if (isOpen) open.add(e.dataset.key); else open.delete(e.dataset.key);
   });
-  $("#read-now").addEventListener("click", () => { refresh(); refreshThreads(); });
+  $("#read-now").addEventListener("click", () => { refresh(true); refreshThreads(true); });
 
   refresh();
   refreshThreads();

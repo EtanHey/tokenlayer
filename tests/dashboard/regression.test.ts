@@ -119,7 +119,7 @@ test("dashboard read failures do not expose environment key canaries", async () 
     hub.observations = async () => {
       throw Error(canaries.join(" "));
     };
-    for (const path of ["api/accounts", "api/metrics", "api/burn", "api/recommendation"])
+    for (const path of ["api/accounts", "api/metrics?window=7d", "api/burn", "api/recommendation"])
       expect((await request(path)).status).toBe(503);
   } finally {
     names.forEach((n, i) => (prior[i] === undefined ? delete process.env[n] : (process.env[n] = prior[i])));

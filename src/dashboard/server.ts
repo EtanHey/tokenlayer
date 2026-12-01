@@ -1,3 +1,5 @@
+import { assetResponse, textBody } from "./http-text";
+import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
 import { LIMITS, PACE_WINDOW, agents, agentsNowSQL, agentsHourlySQL, heartbeatSQL, clockSQL,
@@ -10,7 +12,7 @@ import { spillEnabled } from "../fable/core";
 import { readResets } from "../fable/reset-ledger";
 import { status } from "../fable/status";
 import {
-  existsSync, readFileSync, mkdirSync, readdirSync, writeFileSync, renameSync, chmodSync,
+  existsSync, readFileSync, mkdirSync, readdirSync, writeFileSync, renameSync, chmodSync, statSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
@@ -89,6 +91,11 @@ export function createHandler(o: {
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   t3Threads?: () => Map<string, T3Thread> | null;
 }) {
+  const cache = readCache();
+  const overviewCache = readCache();
+  let overviewState = "";
+  /** The state file's identity: a rename-on-save changes the inode and mtime; a missing file reads as "none". */
+  const stateSignature = () => { try { const st = statSync(path); return `${st.ino}:${st.mtimeMs}:${st.size}`; } catch { return "none"; } };
   const t3Threads = o.t3Threads ?? t3ThreadSource();
   const m4 = o.m4 ?? m4Usage();
   const path = o.path ?? statePath();
@@ -143,15 +150,12 @@ export function createHandler(o: {
   }
   return async function handle(r: Request): Promise<Response> {
     const login = r.headers.get("Tailscale-User-Login") ?? "";
+    function jsonHeaders() {
+      return new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff" });
+    }
     function json(data: unknown, status = 200) {
-      return new Response(JSON.stringify(data), {
-        status,
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-        },
-      });
+      return textBody(JSON.stringify(data))(r, jsonHeaders(), status);
     }
     if (!login || !o.logins.includes(login)) return json({ error: "Forbidden" }, 403);
     const u = new URL(r.url);
@@ -167,28 +171,25 @@ export function createHandler(o: {
     }
     try {
       if (r.method === "GET") {
-        if (["/app.css", "/routing.js", "/overview.js", "/shell.js"].includes(u.pathname))
-          return new Response(Bun.file(new URL("." + u.pathname, import.meta.url)), {
-            headers: {
-              "Content-Type": u.pathname.endsWith(".css") ? "text/css" : "text/javascript",
-            },
-          });
-        // Each page has its own URL (/, /agents, /spend, /routing); any other non-API path is a 404 page with the sidebar.
+        const asset = assetResponse(r, u);
+        if (asset) return asset;
+        // Each view has its own document and login-bound CSRF token.
         const view = u.pathname.startsWith("/api/") ? null : viewFor(u.pathname) ?? "missing";
-        if (view)
-          return new Response(
-            o.page?.(token(login), view) ??
-              `<meta name="csrf-token" content="${token(login)}"><h1>Fable dashboard API</h1>`,
-            {
-              status: view === "missing" ? 404 : 200,
-              headers: {
-                "Content-Type": "text/html",
-                "Cache-Control": "no-store",
-                "Content-Security-Policy":
-                  "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-              },
-            },
-          );
+        if (view) {
+          const html = o.page?.(token(login), view) ??
+            `<meta name="csrf-token" content="${token(login)}"><h1>Fable dashboard API</h1>`;
+          const headers = new Headers({ "Content-Type": "text/html", "Cache-Control": "no-store",
+            "Content-Security-Policy":
+              "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'" });
+          return textBody(html)(r, headers, view === "missing" ? 404 : 200);
+        }
+        async function cached(window: string, ttl: number, read: () => Promise<unknown>, store = cache) {
+          const key = JSON.stringify([login, u.pathname, window]);
+          const { body, stale } = await store.get(key, ttl, r.headers.get("X-Tokenlayer-Refresh") === "1", read);
+          const headers = jsonHeaders();
+          if (stale) headers.set("X-Tokenlayer-Data-Stale", stale);
+          return body(r, headers);
+        }
         if (u.pathname === "/api/state") {
           const s = await status(load(), o.hub);
           return json({ state: publicState(s), requested: s.requested, applied: s.applied,
@@ -196,46 +197,51 @@ export function createHandler(o: {
         }
         if (u.pathname === "/api/accounts") return json(await accounts(true));
         if (u.pathname === "/api/metrics") {
-          if (!["48h", "7d"].includes(u.searchParams.get("window") ?? "48h"))
-            return json({ error: "Invalid window" }, 400);
-          return json({
-            rows: await joinAccounts(
-              await o.ch.queryJSON<{
-                credential: string;
-              }>(metricsSQL(u.searchParams.get("window") === "7d" ? 168 : 48)),
-            ),
-            freshness: await o.ch.queryJSON(
-              "SELECT max(ts) AS last_at FROM tokenlayer.proxy_usage",
-            ),
+          const window = u.searchParams.get("window") ?? "48h";
+          if (!["48h", "7d"].includes(window)) return json({ error: "Invalid window" }, 400);
+          return await cached(window, 15_000, async () => {
+            const [rows, freshness] = await Promise.all([
+              o.ch.queryJSON<{ credential: string }>(metricsSQL(window === "7d" ? 168 : 48)).then(joinAccounts),
+              o.ch.queryJSON("SELECT max(ts) AS last_at FROM tokenlayer.proxy_usage"),
+            ]);
+            return { rows, freshness };
           });
         }
         if (u.pathname === "/api/sessions") {
           const window = u.searchParams.get("window") ?? "3h";
           if (!["3h", "24h"].includes(window)) return json({ error: "Invalid window" }, 400);
-          const rows = await o.ch.queryJSON<any>(sessionsSQL(window === "24h" ? 24 : 3));
-          const obs = await o.hub.observations();
-          const label = labeller(obs.map(c => c.email));
-          const threads = t3Threads();
-          return json({ rows: rows.map(row => {
-            const accounts: string[] = row.credentials.map((hash: string) =>
-              obs.find(c => labelHash(c.auth_index) === hash)?.email ?? "Unmapped credential");
-            return { ...row, sessionFile: resolveSession(row.session_id), accounts,
-              accountLabels: accounts.map(a => a === "Unmapped credential" ? a : label(a)), name: threadName(row, threads) };
-          }) });
+          return await cached(window, 15_000, async () => {
+            const [rows, obs] = await Promise.all([
+              o.ch.queryJSON<any>(sessionsSQL(window === "24h" ? 24 : 3)), o.hub.observations(),
+            ]);
+            const label = labeller(obs.map(c => c.email));
+            const threads = t3Threads();
+            return { rows: rows.map(row => {
+              const accounts: string[] = row.credentials.map((hash: string) =>
+                obs.find(c => labelHash(c.auth_index) === hash)?.email ?? "Unmapped credential");
+              return { ...row, sessionFile: resolveSession(row.session_id), accounts,
+                accountLabels: accounts.map(a => a === "Unmapped credential" ? a : label(a)), name: threadName(row, threads) };
+            }) };
+          });
         }
         if (u.pathname === "/api/overview") {
           const window = u.searchParams.get("window") ?? "3h";
           if (!["1h", "3h", "6h"].includes(window)) return json({ error: "Invalid window" }, 400);
-          return json(await overview(Number(window[0])));
+          // The controller writes the state file outside this process; a changed file retires every cached overview.
+          const sig = stateSignature();
+          if (sig !== overviewState) { overviewCache.clear(); overviewState = sig; }
+          return await cached(window, 20_000, () => overview(Number(window[0])), overviewCache);
         }
         if (u.pathname === "/api/agents") {
           const data = await macs(false);
           return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
             running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
         }
-        if (u.pathname === "/api/vendors") return json(await (o.vendors ?? (() => readVendorsWithHistory(o.ch, o.vendorSnapshot)))());
+        if (u.pathname === "/api/vendors") {
+          return await cached("", 25_000, o.vendors ?? (() => readVendorsWithHistory(o.ch, o.vendorSnapshot)));
+        }
         if (u.pathname === "/api/burn") return json(await burn());
-        if (u.pathname === "/api/tools") return json(await tools());
+        if (u.pathname === "/api/tools") return await cached("", 25_000, tools);
         if (u.pathname === "/api/recommendation") {
           const current = await accounts(true);
           return json({ arrangement: arrangement(current),
