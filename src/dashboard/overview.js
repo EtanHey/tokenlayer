@@ -474,6 +474,7 @@
     return { per: reason ? null : used/(elapsed/H), reason };
   }
   const ANTIGRAVITY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]];
+  const handWindowLabel = (window) => window === "7d" ? "Weekly" : "5-hour";
   function vendorLab(id, name, v, rng, paceHours = 3) {
     const live = liveVendorLab(id, name, v, rng, paceHours);
     const reading = v?.hand_reading;
@@ -483,12 +484,15 @@
     const why = `Read by hand, ${dayDate(read)} ${hm(read)}` + (age >= 7 * D ? ` · ${span(age)} ago` : "");
     const pools = ANTIGRAVITY_POOLS.map(([poolId, name]) => {
       const p = reading.pools[poolId];
-      const weekly = ms(p.weekly_resets_at), fiveHour = ms(p.five_hour_resets_at);
-      const expired = weekly <= rng.now || fiveHour <= rng.now;
-      const useWeekly = p.weekly_left <= p.five_hour_left;
-      return { poolId, name, cap: 100, used: expired ? null : 100 - Math.min(p.weekly_left, p.five_hour_left),
-        window: useWeekly ? "7d" : "5h", reset: useWeekly ? weekly : fiveHour,
-        why: expired ? "Reset since the last hand reading" : null };
+      const windows = [
+        { window: "7d", left: p.weekly_left, reset: ms(p.weekly_resets_at), limit: read + 7 * D },
+        { window: "5h", left: p.five_hour_left, reset: ms(p.five_hour_resets_at), limit: read + 5 * H },
+      ];
+      const isExpired = ({ limit, reset }) => limit <= rng.now || reset <= rng.now;
+      const current = windows.filter(w => !isExpired(w)).sort((a, b) => a.left - b.left)[0];
+      if (!current) return { poolId, name, cap: 100, used: null, why: "Reset since the last hand reading" };
+      return { poolId, name, cap: 100, used: 100 - current.left, window: current.window, reset: current.reset,
+        expiredWindow: windows.find(isExpired)?.window, why: null };
     });
     return { id, name, count: live.count, read, why, hand: true, used: null, pools };
   }
@@ -743,12 +747,17 @@
       section.insertAdjacentHTML("beforeend", `<p class="lab-note">${esc(pool.why)}</p>`);
       return;
     }
-    const reset = Number.isFinite(pool.reset) ? fullDay(pool.reset) : "Time unknown";
+    const window = handWindowLabel(pool.window);
+    const knownReset = Number.isFinite(pool.reset);
+    const reset = knownReset ? fullDay(pool.reset) : "Time unknown";
+    const resetStat = knownReset || pool.used > 0 ? stat(`${window} reset`, esc(reset)) : "";
+    const expired = pool.expiredWindow ? `${handWindowLabel(pool.expiredWindow)} window reset since the last hand reading` : "";
     section.insertAdjacentHTML("beforeend", `
       <div class="lab-top">
-        <div class="figure"><span class="big">${r0(pool.cap - pool.used)}%</span><span class="of">left</span></div>
-        <dl class="stats">${stat(pool.window === "7d" ? "Weekly reset" : "5-hour reset", esc(reset))}</dl>
-      </div>`);
+        <div class="figure"><span class="big">${r0(pool.cap - pool.used)}%</span><span class="of">left (${esc(window.toLowerCase())})</span></div>
+        ${resetStat ? `<dl class="stats">${resetStat}</dl>` : ""}
+      </div>
+      ${expired ? `<p class="lab-note">${esc(expired)}</p>` : ""}`);
   }
   function appendLabMeter(container, lab, rng) {
     const left = lab.used === null ? null : lab.cap - lab.used;
@@ -1051,7 +1060,7 @@
     const rng = range(now);
     const labs = labsFor(rng);
     const loaded = (data && Array.isArray(data.accounts) ? data.accounts.filter((a) => a.weekly.pct !== null).length : 0) +
-      labs.slice(1).filter(lab => lab.used !== null || lab.hand && lab.pools.some(p => p.used !== null)).length;
+      labs.slice(1).filter(lab => lab.used !== null).length;
     $("top-meta").textContent = `${plural(labs.reduce((n, l) => n + l.count, 0), "account")} · ${loaded} loaded`;
     $("range").textContent = `${dayDate(rng.T0).slice(4)} to ${dayDate(rng.T1 - H).slice(4)}`;
     renderTabs(labs);

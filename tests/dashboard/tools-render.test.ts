@@ -1334,9 +1334,9 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
       stale:true, stale_reason:"Source marked this reading stale"};
     const partial = {...fresh, windows:[windows[0],{...windows[1],resets_at:iso(-1)}]};
     const legacy = {...fresh, windows:[]};
-    const handReading = { read_at: iso(variant === "hand-aged" ? -8 * 24 : -2), pools: {
+    const handReading = { read_at: iso(variant === "hand-aged" ? -8 * 24 : -12), pools: {
       gemini: { weekly_left: 100, five_hour_left: 100 },
-      other: { weekly_left: 50, five_hour_left: 100, weekly_resets_at: iso(variant === "hand-aged" ? -1 : 85) },
+      other: { weekly_left: 50, five_hour_left: 30, weekly_resets_at: iso(variant === "hand-aged" ? -1 : 85) },
     } };
     let failure: "throw" | "snapshot" | null = variant === "hand" ? "snapshot" : null;
     const snapshot = {fresh,stale,partial,legacy,hand:stale,"hand-aged":stale}[variant];
@@ -1357,6 +1357,9 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
         await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
         const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
           hand:${card}.classList.contains('hand-reading'),
+          meta:document.querySelector('#top-meta').innerText,
+          resetColor:${card}.querySelector('.stats dd') && getComputedStyle(${card}.querySelector('.stats dd')).color,
+          figureColor:${card}.querySelector('.big') && getComputedStyle(${card}.querySelector('.big')).color,
           group:document.querySelector('#acct-groups .group[data-lab=antigravity]').innerText,
           left:[...${card}.querySelectorAll('.vendor-pool .big')].map(x=>x.innerText),
           resets:[...${card}.querySelectorAll('.vendor-pool .stats dt')].filter(x=>x.innerText==='Resets').map(x=>x.nextElementSibling.innerText),
@@ -1386,10 +1389,16 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
           expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d/);
           expect(view.text).toContain("Gemini models");
           expect(view.text).toContain("Claude and GPT models");
-          expect(view.left).toEqual(variant === "hand" ? ["100%","50%"] : ["100%"]);
-          if (variant === "hand-aged") {
+          expect(view.left).toEqual(variant === "hand" ? ["100%","50%"] : []);
+          if (variant === "hand") {
+            expect(view.meta).toMatch(/ · 2 loaded$/);
+            expect(view.text).toMatch(/50%\s+left \(weekly\)/);
+            expect(view.text).toContain("5-hour window reset since the last hand reading");
+            expect(view.text).not.toContain("Time unknown");
+            expect(view.resetColor).toBe(view.figureColor);
+          } else {
             expect(view.text).toContain("8 d ago");
-            expect(view.text).toContain("Reset since the last hand reading");
+            expect(view.text.match(/Reset since the last hand reading/g)).toHaveLength(2);
           }
         } else if (variant === "fresh") {
           expect(view.text).not.toContain("Read by hand");

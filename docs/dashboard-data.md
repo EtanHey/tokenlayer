@@ -245,6 +245,7 @@ A write replaces `~/.config/tokenlayer/hand-readings.json` atomically with a mod
 the stored values. `--show` prints the current file's validated values and exits nonzero when no valid
 reading exists. The authenticated `GET /api/vendors` response includes the validated Antigravity
 entry as `hand_reading`, even when the M4 snapshot is missing. A current live reading takes precedence.
-The card shows the lower remaining percentage in each pool at the recorded Israel time. It withholds
-a pool's number once either of its known resets passes and adds the elapsed age after seven days.
+The card shows the lower remaining percentage among the windows that still apply in each pool, with
+the observation time in Israel time. Each window expires at its entered reset time or after its full
+length (five hours or seven days), whichever comes first. The card adds the elapsed age after seven days.
 Hand readings do not enter quota history or pace calculations.

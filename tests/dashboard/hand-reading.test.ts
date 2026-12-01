@@ -29,7 +29,9 @@ test("the hand-reading command replaces a private file and rejects invalid write
     expect(body.antigravity.pools.other.weekly_resets_at).toBe(reset.toISOString());
     const before = await stat(file);
     expect(before.mode & 0o777).toBe(0o600);
-    expect(cli(...args.map(s => s === "30.5" ? "101" : s)).exitCode).toBe(1);
+    for (const invalid of ["101", "0x32", "1e1"]) {
+      expect(cli(...args.map(s => s === "30.5" ? invalid : s)).exitCode).toBe(1);
+    }
     expect((await stat(file)).ino).toBe(before.ino);
     expect(cli(...args.map(s => s === "30.5" ? "0" : s)).exitCode).toBe(0);
     expect((await stat(file)).ino).not.toBe(before.ino);

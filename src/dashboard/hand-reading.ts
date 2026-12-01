@@ -103,7 +103,7 @@ async function run(args: string[]) {
     writeOut(JSON.stringify({ antigravity: reading }, null, 2));
     return;
   }
-  const pct = (value: string | undefined) => value?.trim() ? Number(value) : NaN;
+  const pct = (value: string | undefined) => /^\d{1,3}(\.\d+)?$/.test(value ?? "") ? Number(value) : NaN;
   const pool = (id: typeof ANTIGRAVITY_POOLS[number]) => ({
     weekly_left: pct(values[`${id}-weekly`]), five_hour_left: pct(values[`${id}-5h`]),
     weekly_resets_at: values[`${id}-weekly-resets`], five_hour_resets_at: values[`${id}-5h-resets`],
