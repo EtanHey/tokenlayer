@@ -250,3 +250,53 @@ test("vendor cards retain the last reading on failed refresh until its stale lim
     expect(model().used).toBeNull();
   }
 });
+
+test("Antigravity hand quotas show reading age and yield to live data", () => {
+  const read = now - 2 * H + 27 * 60_000;
+  const reset = read + 3 * D + 13 * H;
+  const hand_reading = { read_at: iso(read), pools: {
+    gemini: { weekly_left: 100, five_hour_left: 80 },
+    other: { weekly_left: 50, five_hour_left: 100, weekly_resets_at: iso(reset) },
+  } };
+  const lab = (now: number, live?: object) => TL.vendorLab("antigravity", "Antigravity",
+    { hand_reading, vendors: { antigravity: live } }, { now, T0: now - D, T1: now + D });
+
+  const hand = lab(read);
+  expect(hand.why).toBe(`Read by hand, ${TL.dayDate(read)} ${TL.hm(read)}`);
+  expect(hand.pools.map((p: any) => [p.poolId, p.cap - p.used])).toEqual([["gemini", 80], ["other", 50]]);
+  expect(hand.pools[0].window).toBe("5h");
+  expect(lab(reset).pools[1]).toMatchObject({ used: null, why: "Reset since the last hand reading" });
+  expect(lab(read + 8 * D).why).toContain("8 d ago");
+
+  const live = { pct: 25, observed_at: iso(read), resets_at: iso(read + D), stale: false, window: "7d" };
+  expect(lab(read, live)).toMatchObject({ used: 25, why: null });
+  expect(lab(read, { ...live, stale: true }).hand).toBe(true);
+});
+
+test("Antigravity hand quotas expire at the window length without an entered reset", () => {
+  const read = now - 12 * H;
+  const hand_reading = { read_at: iso(read), pools: {
+    gemini: { weekly_left: 90, five_hour_left: 20 },
+    other: { weekly_left: 50, five_hour_left: 100 },
+  } };
+  const gemini = (now: number) => TL.vendorLab("antigravity", "Antigravity", { hand_reading }, { ...rng, now }).pools[0];
+  expect(gemini(read + 5 * H - 1)).toMatchObject({ used: 80, window: "5h" });
+  for (const checkAt of [read + 5 * H, now]) {
+    expect(gemini(checkAt)).toMatchObject({ used: 10, window: "7d", expiredWindow: "5h" });
+  }
+  expect(gemini(read + 7 * D - 1).used).toBe(10);
+  expect(gemini(read + 7 * D)).toMatchObject({ used: null, why: "Reset since the last hand reading" });
+});
+
+test("Antigravity keeps the other hand quota window when an entered reset passes", () => {
+  const read = now - 2 * H;
+  const reset = read + 2 * H;
+  const hand_reading = { read_at: iso(read), pools: {
+    gemini: { weekly_left: 20, five_hour_left: 75, weekly_resets_at: iso(reset) },
+    other: { weekly_left: 50, five_hour_left: 30, weekly_resets_at: iso(read + 3 * D), five_hour_resets_at: iso(reset) },
+  } };
+  const model = (now: number) => TL.vendorLab("antigravity", "Antigravity", { hand_reading }, { ...rng, now });
+  expect(model(reset - 1).pools[1]).toMatchObject({ used: 70, window: "5h" });
+  expect(model(reset).pools[1]).toMatchObject({ used: 50, window: "7d", expiredWindow: "5h", why: null });
+  expect(model(reset).pools[0]).toMatchObject({ used: 25, window: "5h", expiredWindow: "7d", why: null });
+});

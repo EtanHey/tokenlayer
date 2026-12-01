@@ -227,3 +227,25 @@ response retains its original source timestamps and is marked `X-Tokenlayer-Data
 The server waits five seconds before retrying a failed refresh when it has a fallback. Dashboard
 routing writes clear the overview cache for every login and window when they persist state.
 Routing state, account readback, recommendation and writes stay uncached.
+
+## Antigravity hand readings
+
+On the M1, open **Models & Usage** in Antigravity settings and record the weekly and five-hour
+percentages **left** for both model pools. Set `--at` to the time you read the page, including an offset
+or `Z`. Pass a reset flag for any known reset (`--gemini-weekly-resets`, `--gemini-5h-resets`,
+`--other-weekly-resets`, or `--other-5h-resets`).
+
+```sh
+bin/tokenlayer hand-reading antigravity --at '<reading time with offset>' \
+  --gemini-weekly 100 --gemini-5h 100 --other-weekly 50 --other-5h 100
+bin/tokenlayer hand-reading antigravity --show
+```
+
+A write replaces `~/.config/tokenlayer/hand-readings.json` atomically with a mode-600 file and prints
+the stored values. `--show` prints the current file's validated values and exits nonzero when no valid
+reading exists. The authenticated `GET /api/vendors` response includes the validated Antigravity
+entry as `hand_reading`, even when the M4 snapshot is missing. A current live reading takes precedence.
+The card shows the lower remaining percentage among the windows that still apply in each pool, with
+the observation time in Israel time. Each window expires at its entered reset time or after its full
+length (five hours or seven days), whichever comes first. The card adds the elapsed age after seven days.
+Hand readings do not enter quota history or pace calculations.

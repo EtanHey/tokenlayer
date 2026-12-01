@@ -1,3 +1,4 @@
+import { readHandReading } from "./hand-reading";
 import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
@@ -90,6 +91,7 @@ export function createHandler(o: {
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
   vendorSnapshot?: () => ReturnType<typeof readVendorSnapshot>;
+  handReading?: () => ReturnType<typeof readHandReading>;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
@@ -243,7 +245,13 @@ export function createHandler(o: {
             running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
         }
         if (u.pathname === "/api/vendors") {
-          return await cached("", 25_000, o.vendors ?? (() => readVendorsWithHistory(o.ch, o.vendorSnapshot)));
+          return await cached("", 25_000, async () => {
+            const [snapshot, hand_reading] = await Promise.all([
+              o.vendors ? o.vendors() : readVendorsWithHistory(o.ch, o.vendorSnapshot),
+              (o.handReading ?? readHandReading)(),
+            ]);
+            return hand_reading ? { ...snapshot, hand_reading } : snapshot;
+          });
         }
         if (u.pathname === "/api/burn") return json(await burn());
         if (u.pathname === "/api/tools") return await cached("", 25_000, tools);

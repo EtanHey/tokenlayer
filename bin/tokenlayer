@@ -7,4 +7,8 @@ if [ "$1" = "fable" ]; then
   shift
   exec bun "$(dirname "$0")/../src/fable/main.ts" "$@"
 fi
+if [ "$1" = "hand-reading" ]; then
+  shift
+  exec bun "$(dirname "$0")/../src/dashboard/hand-reading.ts" "$@"
+fi
 exec bun "$(dirname "$0")/../src/session/main.ts" "$@"

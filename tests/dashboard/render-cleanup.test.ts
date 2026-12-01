@@ -32,7 +32,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + R-258: a long unknown id at 2 widths, the lookalike ids, and two unknown ids with the hub off
     // + V14's fresh two-pool and stale Antigravity cards at desktop and phone widths
     // + R-259's legacy and partially stale Antigravity cards
-    expect(child.stderr.toString()).toMatch(/\b39 pass\b/);
+    // + V15's current and reset/aged hand readings, with live precedence in the fresh fixture
+    expect(child.stderr.toString()).toMatch(/\b41 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
