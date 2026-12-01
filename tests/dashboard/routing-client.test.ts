@@ -142,14 +142,33 @@ const mixed = () => [acct(HEY, 100, [FABLE, OPUS]), { ...acct(FACE, 50, ALL), co
 test("R-255 #2: a single-model spill moves only that model; the lanes group the mix by account", () => {
   expect(RT.routesNow(mixed(), HEY).to).toEqual({ [FABLE]: HEY, [OPUS]: HEY, [SONNET]: FACE });
   expect(RT.lanesNow(mixed(), HEY, labelOf).map((l: any) => [l.email, l.groups.map((g: any) => [g.name, g.color, g.from])])).toEqual([
-    [HEY, [["Fable", "fable", null], ["Opus", "other", "face"]]],
-    [FACE, [["Sonnet", "other", null]]],
+    [HEY, [["Fable", "fable", null], ["Opus", "opus", "face"]]],
+    [FACE, [["Sonnet", "sonnet", null]]],
   ]);
   // The normal split and a full spill still group as before.
   expect(RT.lanesNow(scene.normal, HEY, labelOf).map((l: any) => l.groups.map((g: any) => g.name + (g.from ? " from " + g.from : ""))))
     .toEqual([["Fable"], ["Opus, Sonnet"]]);
   expect(RT.lanesNow(scene.faceOut, HEY, labelOf).map((l: any) => l.groups.map((g: any) => g.name + (g.from ? " from " + g.from : ""))))
     .toEqual([["Fable", "Opus, Sonnet from face"], []]);
+});
+
+// V13: the card's lanes wear the chart's family colours. Each group lists its families (the chart's keys, in the name's
+// order); its arrow takes the family's colour when the group is one family, and a neutral ink ("mixed") when it is more.
+// Grey ("other") is only ever an unknown model, as in the chart's "Other models".
+test("V13: lane groups carry the chart's family keys; grey only for an unknown model", () => {
+  const fams = (lanes: any[]) => lanes.map((l: any) => l.groups.map((g: any) => [g.name, g.color, g.fams.map((f: any) => f.key + ":" + f.name)]));
+  expect(fams(RT.lanesNow(scene.normal, HEY, labelOf))).toEqual([
+    [["Fable", "fable", ["fable:Fable"]]],
+    [["Opus, Sonnet", "mixed", ["opus:Opus", "sonnet:Sonnet"]]],
+  ]);
+  const HAIKU = "claude-3-5-haiku-20241022", ODD = "mystery-model-1";
+  const withOdd = [acct(HEY, 100, [FABLE]), acct(FACE, 50, [ODD, SONNET, FABLE, HAIKU, OPUS])];
+  expect(fams(RT.lanesNow(withOdd, HEY, labelOf))[1]).toEqual(
+    [["Opus, Sonnet, Haiku, mystery-model-1", "mixed", ["opus:Opus", "sonnet:Sonnet", "haiku:Haiku", "other:mystery-model-1"]]]);
+  // A group of only unknown models is the one grey arrow.
+  expect(fams(RT.lanesNow([acct(HEY, 100, [FABLE]), acct(FACE, 50, [FABLE, ODD])], HEY, labelOf))[1]).toEqual([["mystery-model-1", "other", ["other:mystery-model-1"]]]);
+  // Every chart family key the lanes use is one the chart draws.
+  expect(RT.laneFamilies([FABLE, OPUS, SONNET, HAIKU, ODD]).map((f: any) => f.key).every((k: string) => RT.FAMILIES.some((f: any) => f.key === k))).toBe(true);
 });
 
 test("R-255 #2: the now line says the mix, never 'everything is on heyman'", () => {
