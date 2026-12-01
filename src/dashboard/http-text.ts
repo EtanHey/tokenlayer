@@ -32,7 +32,7 @@ export function textBody(text: string | Uint8Array<ArrayBuffer>) {
   };
 }
 
-const assetPaths = ["/app.css", "/shell.js", "/overview.js", "/routing.js"] as const;
+const assetPaths = ["/app.css", "/shell.js", "/overview.js", "/routing.js", "/model-families.js"] as const;
 type AssetPath = (typeof assetPaths)[number];
 
 function asset(raw: Uint8Array<ArrayBuffer>) {

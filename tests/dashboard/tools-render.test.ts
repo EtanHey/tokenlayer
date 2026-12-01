@@ -237,7 +237,8 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
     tokens, output_tokens: tokens / 10, fable_tokens: fable, credentials: creds.map(labelHash), first_at: ch(now - 2.5 * HOUR_MS),
     last_at: ch(now - 60_000), fable_pct: Math.round((1000 * fable) / tokens) / 10, cwd: "", ...extra });
   const sessions = [
-    session("11111111-aaaa-4aaa-8aaa-111111111111", 21e6, 13e6, ["a", "b"], { machine: "m1", harness: "t3", project: "tokenlayer" }),
+    session("11111111-aaaa-4aaa-8aaa-111111111111", 21e6, 13e6, ["a", "b"], { machine: "m1", harness: "t3", project: "tokenlayer",
+      family_fable_tokens: 13e6, opus_tokens: 4e6, sonnet_tokens: 2e6, haiku_tokens: 1e6, other_tokens: 1e6 }),
     session("22222222-bbbb-4bbb-8bbb-222222222222", 15e6, 0, ["b"], { machine: "m1", harness: "t3", project: "tokenlayer" }),
     session("33333333-cccc-4ccc-8ccc-333333333333", 9e6, 9e6, ["a"], { machine: "m4", harness: "t3", project: "orchestrator" }),
     session("44444444-dddd-4ddd-8ddd-444444444444", 5e6, 0, ["b"], { machine: "m4", harness: "claude", project: "voicelayer" }),
@@ -304,6 +305,8 @@ const ROUTING = `JSON.stringify({
   tabs: [...document.querySelectorAll('#log-tabs .tab')].map(t => t.innerText.replace(/\\s+/g, ' ').trim()),
   // The CSP refuses inline style attributes: the bars must take their widths through the CSSOM, or they all look alike.
   meter: (() => { const i = document.querySelector('#lanes .bar i'); return i.getBoundingClientRect().width / i.parentElement.getBoundingClientRect().width; })(),
+  families: [...document.querySelector('#threads-rows .track').querySelectorAll('i')].map(i => i.className),
+  familyTitle: document.querySelector('#threads-rows .tok')?.title,
   tracks: [...document.querySelectorAll('#threads-rows .track')].map(t => [...t.children].reduce((n, i) => n + i.getBoundingClientRect().width, 0)),
   copyCaption: [...document.querySelectorAll('[data-copy]')].map(b => getComputedStyle(b, '::before').content).filter(c => c !== 'none'),
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg') && !e.closest('.pop'))
@@ -327,6 +330,8 @@ for (const width of [390, 1440])
       const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
       expect(m.title).toBe("Routing – Tokenlayer");
       expect(m.current).toBe("/routing");
+      expect(m.families).toEqual(["opus", "sonnet", "haiku", "other", "fable"]);
+      expect(m.familyTitle).toContain("Sonnet");
       // V10: no controls; the rule and what the hub is doing now, one plain line each.
       expect(m.controls).toEqual([]);
       expect(m.rule).toBe("Automatic: Fable goes to a first, everything else to b first. When one runs out, the other takes over.");
@@ -344,7 +349,7 @@ for (const width of [390, 1440])
       expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus 100%$/);
       expect(m.bars).toBe(96);
       expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
-      // The legend names each family top of the stack first; "Other models" only when an unknown model served traffic.
+      // The legend names each family top of the stack first; "Unknown models" only when an unknown model served traffic.
       expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Rate-limited", "Split off"]);
       expect(m.bands).toBe(2); // one band per account row, from the off at -30 h to the on at -20 h
       expect(m.marks).toBe(1);
@@ -412,9 +417,9 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
     // a: Fable and Opus and Haiku every hour, Sonnet once; b: Opus every hour, the unknown model once.
     expect(m.segs).toEqual([{ fable: 48, haiku: 48, opus: 48, sonnet: 1 }, { opus: 48, other: 1 }]);
-    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Split off"]);
     expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable \d+%, Opus \d+%, Haiku \d+%, Sonnet <1%$/);
-    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Other models <1%$/); // shares sum to 100%: never "100%" beside a sliver
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Unknown models <1%$/); // shares sum to 100%: never "100%" beside a sliver
     // Baseline up in one bar: Opus, then Sonnet, Haiku, Fable, each segment above the one before it.
     const order = JSON.parse(await b.evaluate(`JSON.stringify((() => {
       const svg = document.querySelectorAll('#traffic-rows .traffic-row svg')[0];
@@ -460,7 +465,7 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     await b.evaluate(`document.querySelectorAll('#traffic-rows .traffic-row svg')[0].focus()`);
     for (let i = 0; i < 2; i++) await key("ArrowLeft", 37);
     const t45 = await until(b, rtTip, (x) => x.on && x.text.includes("Sonnet\n500 k"));
-    expect(t45.text).toMatch(/^a, \w{3} \d\d:00 to \d\d:\d\d\nFable\n\d+ M\nOther models\n0\nHaiku\n2 M\nSonnet\n500 k\nOpus\n6 M\nRequests\n95$/);
+    expect(t45.text).toMatch(/^a, \w{3} \d\d:00 to \d\d:\d\d\nFable\n\d+ M\nUnknown models\n0\nHaiku\n2 M\nSonnet\n500 k\nOpus\n6 M\nRequests\n95$/);
     expect(t45.zero).toEqual(["other"]);
     await key("ArrowRight", 39);
     const t46 = await until(b, rtTip, (x) => x.text !== t45.text);
@@ -470,8 +475,8 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 44.5, y: box.y + box.height / 2 });
-    const t44 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models\n1 M"));
-    expect(t44.text).toMatch(/\nFable\n0\nOther models\n1 M\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n93$/);
+    const t44 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Unknown models\n1 M"));
+    expect(t44.text).toMatch(/\nFable\n0\nUnknown models\n1 M\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n93$/);
     expect(t44.zero).toEqual(["fable", "haiku", "sonnet"]);
     if (process.env.D2_SHOTS) {
       await Bun.sleep(150);
@@ -482,21 +487,21 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
   }
-  // R-256-codex: an unknown model logged with no tokens (one request, one 429) still earns "Other models" in the legend and
+  // R-256-codex: an unknown model logged with no tokens (one request, one 429) still earns "Unknown models" in the legend and
   // a tooltip line naming its request, while its hour draws only the rate-limited mark above b's Opus.
   const ghost = serveRouting({ ghost: true });
   try {
     await b.goto(`http://127.0.0.1:${ghost.server.port}/routing`);
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Other models", "Rate-limited", "Split off"]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Split off"]);
     expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
     expect(m.marks).toBe(2);
     expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 8 rate-limited Opus 100%$/);
     const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 43.5, y: box.y + box.height / 2 });
-    const t43 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Other models"));
-    expect(t43.text).toMatch(/\nFable\n0\nOther models\n1 request\n0\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n91\nRate-limited\n1$/);
+    const t43 = await until(b, rtTip, (x) => x.on && x.text.startsWith("b,") && x.text.includes("Unknown models"));
+    expect(t43.text).toMatch(/\nFable\n0\nUnknown models\n1 request\n0\nHaiku\n0\nSonnet\n0\nOpus\n\d+ M\nRequests\n91\nRate-limited\n1$/);
     expect(t43.zero).toEqual(["fable", "haiku", "sonnet"]);
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
@@ -584,7 +589,7 @@ for (const width of [390, 1440])
 
 // V13: the card's lanes wear the chart's family colours. Every lane swatch paints exactly the chart legend's swatch for
 // its family (Opus green, Sonnet pink, Fable purple), so "Opus, Sonnet" reads green + pink; grey is only the unknown
-// model, the chart's "Other models". A one-family arrow takes its family's colour; a mixed group's arrow is a neutral
+// model, the chart's "Unknown models". A one-family arrow takes its family's colour; a mixed group's arrow is a neutral
 // ink, never the unknown-model grey. A spill keeps its dashed arrow and "spilled from" line.
 // R-258: `long` is a 75-character hyphenated unknown id, which must wrap inside its mark at both widths; `lookalike` ids
 // are unknown models however they read (the chart's prefix keys, not a substring); `two-off` puts two unknown ids on both
@@ -870,7 +875,8 @@ function serveOverview(withVendorHistory = false, antigravity?: object, vendorFa
         { machine: "m4", running_now: 5, last_hour: 11, last_day: 60, last_event: now }] as any;
       if (sql.includes("AS agents")) return [{ machine: "m4", hour: Math.floor(now / 3600_000) * 3600, agents: 7 }] as any;
       if (sql.includes("AS now")) return [{ now }] as any;
-      if (sql.includes("AS folder")) return [{ project: "brainlayer", requests: 10, tokens: 9e8, fable_tokens: 0, newest: now - 60_000 },
+      if (sql.includes("AS folder")) return [{ project: "brainlayer", requests: 10, tokens: 9e8, fable_tokens: 0, newest: now - 60_000,
+          family_fable_tokens: 0, opus_tokens: 5e8, sonnet_tokens: 3e8, haiku_tokens: 1e8, other_tokens: 0 },
         { project: "orchestrator", requests: 5, tokens: 4e8, fable_tokens: 3e8, newest: now - 60_000 },
         { project: "(no folder recorded)", requests: 1, tokens: 1e6, fable_tokens: 0, newest: now - 60_000 }] as any;
       return [];
@@ -1023,6 +1029,9 @@ const AGENTS = `JSON.stringify({ inner: innerWidth, scroll: document.documentEle
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg')).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
 const SPEND = `JSON.stringify({ inner: innerWidth, scroll: document.documentElement.scrollWidth, rows: document.querySelector('#spend-rows').innerText,
   current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
+  families: [...document.querySelector('#spend-rows .row').querySelectorAll('.track i')].map(i => i.className),
+  legend: document.querySelector('.spend-legend').textContent,
+  familyTitle: document.querySelector('#spend-rows .row').title,
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
 // The CDP errors a read gets while its document is being replaced, and nothing else.
 const NAVIGATING = /CDP Runtime\.evaluate failed: (Execution context was destroyed|Cannot find default execution context|Inspected target navigated or closed|Cannot find context with specified id)/;
@@ -1060,6 +1069,15 @@ for (const width of [390, 1440])
       await b.goto(`http://127.0.0.1:${server.port}/spend`);
       const s = await until(b, `document.querySelector('#spend-rows .row') ? ${SPEND} : "{}"`, (m) => !!m.rows);
       expect(s.current).toBe("/spend");
+      expect(s.families).toEqual(["opus", "sonnet", "haiku"]);
+      expect(s.legend).toContain("Sonnet");
+      expect(s.legend).not.toContain("Other models");
+      // R-262: the legend names the blocks in the bars' left-to-right order (Opus first, Fable last).
+      const at = (name: string) => s.legend.indexOf(name);
+      const shown = ["Opus", "Sonnet", "Haiku", "Unknown models", "Fable"].filter(n => at(n) >= 0);
+      expect(shown.length).toBeGreaterThan(1);
+      expect(shown.map(at)).toEqual(shown.map(at).slice().sort((a, b) => a - b));
+      expect(s.familyTitle).toContain("Sonnet");
       expect(s.rows).toContain("brainlayer");
       expect(s.rows).toContain("No folder recorded");
       expect({ scroll: s.scroll, wide: s.wide }).toEqual({ scroll: Math.min(s.scroll, width), wide: [] });
@@ -1334,7 +1352,7 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
       stale:true, stale_reason:"Source marked this reading stale"};
     const partial = {...fresh, windows:[windows[0],{...windows[1],resets_at:iso(-1)}]};
     const legacy = {...fresh, windows:[]};
-    const handReading = { read_at: iso(variant === "hand-aged" ? -8 * 24 : -12), pools: {
+    const handReading = { read_at: iso(variant === "hand-aged" ? -8 * 24 : -6), pools: {
       gemini: { weekly_left: 100, five_hour_left: 100 },
       other: { weekly_left: 50, five_hour_left: 30, weekly_resets_at: iso(variant === "hand-aged" ? -1 : 85) },
     } };
@@ -1393,7 +1411,7 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
           if (variant === "hand") {
             expect(view.meta).toMatch(/ · 2 loaded$/);
             expect(view.text).toMatch(/50%\s+left \(weekly\)/);
-            expect(view.text).toContain("5-hour window reset since the last hand reading");
+            expect(view.text.match(/5-hour window reset since the last hand reading/g)).toHaveLength(1);
             expect(view.text).not.toContain("Time unknown");
             expect(view.resetColor).toBe(view.figureColor);
           } else {

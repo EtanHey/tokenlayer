@@ -81,18 +81,7 @@ function shortName(key) {
 const left = (u) => (u === null || u === undefined || !Number.isFinite(Number(u)) ? null
   : Math.max(0, Math.min(100, Math.round((1 - Number(u)) * 100))));
 
-/** The hourly chart's model families in stacking order, baseline up. Opus, usually most of the tokens, sits on the
- * baseline, where its height reads straight off the axis; Fable, the family the split is about, sits on top, where its
- * own top edge is free; an unknown model ("Other models") sits just under Fable. The tooltip and legend list them top first. */
-const FAMILIES = [
-  { key: "opus", name: "Opus" }, { key: "sonnet", name: "Sonnet" }, { key: "haiku", name: "Haiku" },
-  { key: "other", name: "Other models" }, { key: "fable", name: "Fable" },
-];
-/** "claude-opus-5-5" → "opus" by its model id prefix (older "claude-3-5-haiku-…" ids too); anything else → "other". */
-function modelFamily(model) {
-  const m = /^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(String(model ?? ""));
-  return m ? m[1].toLowerCase() : "other";
-}
+const { FAMILIES, modelFamily, tokenSegments, tokenDetails, tokenBar } = globalThis.ModelFamilies;
 /** Hourly tokens by model family, requests and 429s per Claude account over the 48 slots from `start`. */
 function foldTraffic(rows, accounts, start) {
   return accounts.map((a) => {
@@ -129,7 +118,7 @@ function familyShares(d) {
   return list.map((f) => ({ key: f.key, name: f.name,
     pct: f.pct === 0 ? "<1%" : f.pct === 100 && list.length > 1 ? ">99%" : f.pct + "%" }));
 }
-/** Whether any account had an unknown model in the window, tokens or not: "Other models" then earns its legend entry. */
+/** Whether any account had an unknown model in the window, tokens or not: "Unknown models" then earns its legend entry. */
 const withOther = (data) => data.some((d) => d.hours.some((h) => h.other > 0 || "other" in h.reqBy));
 /** The tooltip's family lines, top of the stack first. A family with no row this hour is `zero` (listed, dimmed, so the
  * lines hold still across hours); one seen with requests but no tokens is not, and carries its request count. */
@@ -365,7 +354,7 @@ function families(models, and = false) {
   const order = ["Opus", "Sonnet", "Haiku"];
   const rank = (n) => (order.indexOf(n) + 1) || 9;
   const names = [...new Set(models.map(family))].sort((x, y) => rank(x) - rank(y));
-  if (!names.length) return "Other models";
+  if (!names.length) return "Unknown models";
   return and && names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names.join(", ");
 }
 /** A lane group's model families, in the order its name lists them, keyed exactly like the hourly chart (modelFamily's
@@ -656,7 +645,7 @@ function routingPage() {
     const cool = cooldownWords(a.cooldowns);
     // A name wraps inside its own mark (a long unknown id breaks at its hyphens, or anywhere), never past the column.
     const fam = (f, comma) => `<span class="fam" data-family="${f.key}"><i class="sw ${f.key}"></i><span>${esc(f.name)}${comma ? "," : ""}</span></span>`;
-    // "Every model": one swatch per chart family key (two unknown ids are one grey swatch, as the chart's one "Other models").
+    // "Every model": one swatch per chart family key (two unknown ids are one grey swatch, as the chart's one "Unknown models").
     const label = (g) => g.named === false
       ? `<span class="fam" title="${esc(g.fams.map((f) => f.name).join(", "))}">${[...new Set(g.fams.map((f) => f.key))].map((k) => `<i class="sw ${k}"></i>`).join("")}<span>${esc(g.name)}</span></span>`
       : `<span class="names">${g.fams.map((f, i) => fam(f, i < g.fams.length - 1)).join(" ")}</span>`;
@@ -752,7 +741,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const narrow = innerWidth <= 760;
     const hourTotal = (h) => FAMILIES.reduce((s, f) => s + h[f.key], 0);
     const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map(hourTotal))));
-    // "Other models" earns a legend entry and a tooltip line only while an unknown model appeared in the window (tokens or not).
+    // "Unknown models" earns a legend entry and a tooltip line only while an unknown model appeared in the window (tokens or not).
     const other = withOther(data);
     $("#lg-other").hidden = !other;
     const padL = 40, padT = 18, padB = 4;
@@ -885,8 +874,10 @@ ${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-fam
     const max = Math.max(1, ...rows.map((r) => Number(r.tokens) || 0));
     const now = Date.now();
     box.innerHTML = rows.map((r) => {
-      const tok = Number(r.tokens) || 0, fab = Number(r.fable_tokens) || 0;
-      const w = (100 * tok) / max, f = tok ? (w * fab) / tok : 0, o = w - f;
+      const tok = Number(r.tokens) || 0, segments = tokenSegments(r);
+      const details = [`${tokens(tok)} tokens`, tokenDetails(segments, tokens)].filter(Boolean).join(": ");
+      const fablePercent = r.family_fable_tokens == null ? Number(r.fable_pct) || 0
+        : tok > 0 ? 100 * Number(r.family_fable_tokens) / tok : 0;
       const acc = accountCell(r.accountLabels ?? r.accounts);
       const name = r.name ?? { title: r.session_id || "No session id", where: "", t3: false };
       const copy = copyTarget(r);
@@ -896,8 +887,8 @@ ${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-fam
 <div class="tx" title="${esc(hover)}"><b>${esc(name.title)}</b><span class="where${name.t3 ? "" : " noid"}">${esc(name.where)}</span></div>
 ${copy ? `<button class="icon-btn copy" type="button" data-copy="${esc(copy.value)}" data-copy-label="${esc(copy.label)}" aria-label="${esc(copy.label)}" title="${esc(copy.label)}"><svg aria-hidden="true"><use href="#i-copy"/></svg></button>` : ""}
 </div>
-<div class="tok" role="cell" aria-label="${tokens(tok)} tokens"><span class="track">${o > 0.2 ? `<i class="other" data-w="${o.toFixed(2)}"></i>` : ""}${f > 0.2 ? `<i class="fable" data-w="${f.toFixed(2)}"></i>` : ""}</span><b>${tokens(tok)}</b></div>
-<div class="num r" role="cell" data-label="Fable">${Math.round(Number(r.fable_pct) || 0)}%</div>
+<div class="tok" role="cell" aria-label="${esc(details)}" title="${esc(details)}"><span class="track" aria-hidden="true">${tokenBar(segments, max)}</span><b>${tokens(tok)}</b></div>
+<div class="num r" role="cell" data-label="Fable">${Math.round(fablePercent)}%</div>
 <div class="num r" role="cell" data-label="Requests">${(Number(r.requests) || 0).toLocaleString("en")}</div>
 <div class="acc${acc.many ? " both" : ""}" role="cell" data-label="Account" title="${esc(acc.title)}">${esc(acc.text)}</div>
 <div class="when" role="cell" data-label="Active">${activeSpan(r.first_at, r.last_at, now)}</div>

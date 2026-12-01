@@ -1,3 +1,4 @@
+import { modelTokenSums } from "./model-tokens";
 import { israelClock } from "./israel-time";
 type Meter = { utilization: number | null; stale: boolean; reset: unknown; status?: string };
 type Account = { email?: string; status?: string; weekly: Meter; fable: Meter;
@@ -52,6 +53,7 @@ export function sessionsSQL(hours: number) {
  SELECT session_id, count() AS requests, sum(total_tokens) AS tokens,
  sum(output_tokens) AS output_tokens,
  sumIf(total_tokens, model LIKE 'claude-fable%') AS fable_tokens,
+ ${modelTokenSums("model", "total_tokens")},
  groupUniqArray(credential) AS credentials, min(ts) AS first_at, max(ts) AS last_at
  FROM tokenlayer.proxy_usage FINAL
  WHERE ts > now() - INTERVAL ${hours} HOUR AND provider = 'claude'

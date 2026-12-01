@@ -6,6 +6,7 @@ import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-
 import { createHandler } from "../../src/dashboard/server";
 import { agents, agentsHourlySQL, agentsNowSQL, heartbeatSQL, paceSQL, historySQL, clockSQL, spendSQL, spendContextBound }
   from "../../src/dashboard/overview";
+import { sessionsSQL } from "../../src/dashboard/advice";
 import { fakeHub, state } from "../fable/fixtures";
 import { beforeAll, test } from "../support/clickhouse-gate";
 
@@ -83,6 +84,28 @@ test("spend rolls root and worktree cwd into one project without exposing paths"
   expect(output).not.toContain("/" + "Users/");
   expect(output).not.toContain("/.t3/");
   for (const project of Object.keys(result)) expect(project).not.toContain("/");
+});
+
+test("Top threads and Spend count tokens by Claude family with the hourly chart's model rules", async () => {
+  const t = Date.now() - 100;
+  const id = "family-bars";
+  await ch.client.insert("session_events", [event("m1", id, t, id)]);
+  const cases = [
+    ["claude-fable-5-2", 100], ["claude-5-fable", 9], ["claude-fablelike", 6],
+    ["CLAUDE-OPUS-4-8", 60], ["claude-3.5-sonnet", 30], ["claude-3-5-haiku-20241022", 15],
+    ["my-opus-finetune", 11],
+  ] as const;
+  await ch.client.insert("proxy_usage", cases.map(([model, tokens]) => ({ ...request(id, t, tokens), model })));
+  const familyTotals = { family_fable_tokens: 109, opus_tokens: 60, sonnet_tokens: 30, haiku_tokens: 15, other_tokens: 17 };
+  for (const [sql, key, legacy] of [[sessionsSQL(3), "session_id", 106], [spendSQL, "project", 100]] as const) {
+    const rows = await ch.client.queryJSON<Record<string, unknown>>(sql);
+    const row = rows.find(r => r[key] === id);
+    expect(row).toBeDefined();
+    const totals = Object.fromEntries(Object.keys(familyTotals).map(k => [k, Number(row?.[k])]));
+    expect(totals).toEqual(familyTotals);
+    expect(Number(row?.tokens)).toBe(231);
+    expect(Number(row?.fable_tokens)).toBe(legacy);
+  }
 });
 
 test("agents count distinct sessions per Mac across 5 min, hour, day and heartbeat age", async () => {

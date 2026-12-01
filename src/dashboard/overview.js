@@ -492,7 +492,7 @@
       const current = windows.filter(w => !isExpired(w)).sort((a, b) => a.left - b.left)[0];
       if (!current) return { poolId, name, cap: 100, used: null, why: "Reset since the last hand reading" };
       return { poolId, name, cap: 100, used: 100 - current.left, window: current.window, reset: current.reset,
-        expiredWindow: windows.find(isExpired)?.window, why: null };
+        expiredWindow: windows.find(w => isExpired(w) && w.left < current.left)?.window, why: null };
     });
     return { id, name, count: live.count, read, why, hand: true, used: null, pools };
   }
@@ -1018,20 +1018,22 @@
     if (!spend.rows.length) { host.innerHTML = `<p class="empty">No requests recorded yet this week.</p>`; return; }
     const list = spend.rows.slice().sort((a, b) => (SPECIAL[a.project] ? 1 : 0) - (SPECIAL[b.project] ? 1 : 0) || b.tokens - a.tokens);
     const max = Math.max(...list.map((r) => r.tokens), 1);
-    host.innerHTML = `<div class="spend-legend"><span><i class="lg-other"></i>Other models</span><span><i class="lg-fable"></i>Fable</span></div>` +
+    const { FAMILIES, tokenSegments, tokenDetails, tokenBar } = root.ModelFamilies;
+    const rows = list.map(row => ({ row, segments: tokenSegments(row) }));
+    const present = new Map(rows.flatMap(({ segments }) => segments.map(({ key, name }) => [key, name])));
+    // The bars read left to right from Opus, so the legend names the blocks in that order (dataviz: legend = block order).
+    const legend = [...FAMILIES].filter(({ key }) => present.has(key))
+      .map(({ key }) => `<span><i class="sw ${key}"></i>${present.get(key)}</span>`).join("");
+    host.innerHTML = (legend ? `<div class="spend-legend">${legend}</div>` : "") +
       `<div class="spend-head"><span>Project</span><span></span><span>Tokens</span><span>Requests</span></div>` +
-      list.map((r) => `<div class="row" title="${esc(r.project)}: ${esc(tokens(r.tokens))} tokens, ${esc(tokens(r.fable_tokens))} on Fable, ${r.requests} requests">
-        <span class="p${SPECIAL[r.project] ? " other" : ""}">${esc(SPECIAL[r.project] || r.project)}</span>
-        <span class="track"><i class="other"></i><i class="fable"></i></span>
-        <span class="v">${esc(tokens(r.tokens))}</span><span class="q">${r.requests.toLocaleString("en")}</span></div>`).join("");
-    [...host.querySelectorAll(".row")].forEach((row, i) => {
-      const r = list[i], whole = (r.tokens / max) * 100, fable = r.tokens ? (r.fable_tokens / r.tokens) * whole : 0;
-      const [o, f] = row.querySelectorAll(".track i");
-      o.style.width = Math.max(0, whole - fable) + "%";
-      f.style.width = fable + "%";
-      if (whole - fable < 0.2) o.hidden = true;
-      if (fable < 0.2) f.hidden = true;
-    });
+      rows.map(({ row: r, segments }) => {
+        const details = [`${tokens(r.tokens)} tokens`, tokenDetails(segments, tokens), `${r.requests} requests`].filter(Boolean).join(", ");
+        return `<div class="row" title="${esc(r.project)}: ${esc(details)}">
+          <span class="p${SPECIAL[r.project] ? " other" : ""}">${esc(SPECIAL[r.project] || r.project)}</span>
+          <span class="track" aria-hidden="true">${tokenBar(segments, max)}</span>
+          <span class="v">${esc(tokens(r.tokens))}</span><span class="q">${r.requests.toLocaleString("en")}</span></div>`;
+      }).join("");
+    for (const segment of host.querySelectorAll("[data-w]")) segment.style.width = segment.dataset.w + "%";
   }
 
   // ---------- load and render ----------
