@@ -23,13 +23,17 @@ test('phase summary preserves slow phases, percentiles and safe startup mileston
     writeFileSync(file, [
       { pid: 123, phase: 'ready', ms: 10001, milestones: [{ event: 'DNS cache', ms: 9876 }], ignored: 'PRIVATE_MARKER' },
       { pid: 123, phase: 'stop', ms: 25 },
-      { pid: 124, phase: 'ready', ms: 100 },
+      { pid: 124, phase: 'ready', ms: 100, milestones: [...['starting up', 'Available RAM', 'Writing pid', 'Set max number of threads', 'Generating new RSA key pair.', 'Requested any available port'].map((event, i) => ({ event, ms: i })), { event: 'Updating DNS cache', ms: 10 }, { event: 'Loaded metadata.', ms: 20 }, { event: 'Listening for native protocol (tcp)', ms: 30 }] },
       { pid: 123, phase: 'reload', ms: 12000 },
     ].map(row => JSON.stringify(row)).join('\n'));
     const run = Bun.spawnSync(['node', 'scripts/summarize-local-clickhouse.mjs', file]);
     const output = run.stdout.toString();
     expect(run.exitCode).toBe(0);
     expect(output).toContain('DNS cache=9876ms');
+    for (const [i, event] of ['starting up', 'Available RAM', 'Writing pid', 'Set max number of threads', 'Generating new RSA key pair.', 'Requested any available port'].entries()) {
+      expect(output).toContain(`${event}=${i}ms`);
+    }
+    expect(output).toContain('Updating DNS cache=10ms, Loaded metadata.=20ms, Listening for native protocol (tcp)=30ms');
     expect(output).toContain('phase=ready n=2 p50_ms=100 p95_ms=10001 max_ms=10001 over_2s=1');
     expect(output).toContain('phase=reload n=1 p50_ms=12000');
     expect(output).not.toContain('PRIVATE_MARKER');

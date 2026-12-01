@@ -149,6 +149,18 @@ The 360-second per-suite limit,
 prewarming and test concurrency remain unchanged. Slow hosted timing evidence is
 still required before attributing or fixing a startup/DNS delay.
 
+The `ci` workflow prepends the runner's own hostname to `/etc/hosts` on IPv4 and IPv6 loopback
+before the property and ratchet suites. It logs bounded `getent hosts` timings
+before and after; the before probe may fail, while the after probe must succeed.
+The `test` workflow runs the ClickHouse tests without this hosts step.
+This tests the self-hostname DNS hypothesis on both suites without server flags.
+Revert that workflow step independently of the expanded boot diagnostics.
+Milestones distinguish DNS updates, metadata loading and listener protocols using
+fixed prefixes only. The trusted base keeps its older milestone vocabulary until
+adoption. Acceptance requires eight consecutive green hosted CI runs, recording
+each suite's wall time and ready p50/p95, with ready p95 below 2500 ms on every run.
+Local helper tests establish lifecycle compatibility, not hosted DNS performance.
+
 Both synchronous exit cleanup and async teardown verify directory removal and
 make up to four removal attempts; persistent leftovers fail with the owned
 path retained for diagnosis. This handles an inert zombie leader whose final
