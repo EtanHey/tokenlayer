@@ -152,7 +152,8 @@ async function launch() {
 const HOUR_MS = 3600_000;
 const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
-function serveRouting(opts: { on?: boolean } = {}) {
+function serveRouting(opts: { on?: boolean; now?: number } = {}) {
+  const now = opts.now ?? Date.now();
   const on = opts.on ?? true;
   const dir = mkdtempSync(tmpdir() + "/dash-rt-");
   dirs.push(dir);
@@ -724,8 +725,12 @@ for (const width of [390, 1440])
 // reachable from the keyboard, with the same tooltip as the pointer.
 test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts (R-246-taste carry-overs)", async () => {
   const server = serveOverview();
-  const rt = serveRouting();
+  const clock = Date.parse("2026-12-01T00:03:00Z");
+  const rt = serveRouting({ now: clock });
   const b = shared;
+  const { identifier: clockScript } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `if (location.pathname === "/routing") Date.now = () => ${clock};`,
+  });
   const rect = (sel: string) => `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, mid: (r.top + r.bottom) / 2 }; })()`;
   const key = async (k: string, code: number) => {
     await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
@@ -800,6 +805,46 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
     rt.server.stop(true);
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: clockScript });
+  }
+}, 60_000);
+
+// The fixture's clock and the page's clock must agree, even when a full suite crosses an hour after file load.
+// Sweep every Israel clock hour (including midnight) at CI's failing minute; check the actual rendered keyboard tip.
+test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinned clock hours", async () => {
+  const b = shared;
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  const ci = Date.parse("2026-12-01T00:03:00Z");
+  for (let hour = 0; hour < 24; hour++) {
+    const clock = ci + hour * HOUR_MS;
+    const rt = serveRouting({ now: clock });
+    const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `if (location.pathname === "/routing") Date.now = () => ${clock};`,
+    });
+    try {
+      await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
+      await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+      expect(await b.evaluate(`document.querySelectorAll('#traffic-rows .m-429').length`)).toBe(1);
+      await b.evaluate(`document.querySelectorAll('#traffic-rows .traffic-row svg')[1].focus()`);
+      for (let i = 0; i < 7; i++) {
+        await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+        await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+      }
+      const tip = await b.evaluate(`document.querySelector('#traffic-tip').innerText`);
+      const start = Math.floor(clock / HOUR_MS) * HOUR_MS - 7 * HOUR_MS;
+      const fmt = (t: number, opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Jerusalem", ...opts,
+      }).format(t);
+      const hm = (t: number) => fmt(t, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      expect({ clock: new Date(clock).toISOString(), tip }).toEqual({
+        clock: new Date(clock).toISOString(),
+        tip: `b, ${fmt(start, { weekday: "short" })} ${hm(start)} to ${hm(start + HOUR_MS)}\nFable\n0\nOther models\n12 M\nRequests\n90\nRate-limited\n7`,
+      });
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      rt.server.stop(true);
+    }
   }
 }, 60_000);
 
