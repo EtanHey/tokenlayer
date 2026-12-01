@@ -386,14 +386,16 @@
 
   // ---------- loading ----------
   /** A GET with a deadline: a request that hangs rejects after `deadline` ms instead of holding the loader forever. */
-  async function timedJSON(fetchFn, path, deadline) {
+  async function timedJSON(fetchFn, path, deadline, refresh = false) {
     const ctl = typeof AbortController === "function" ? new AbortController() : null;
     let timer;
     const late = new Promise((_, reject) => { timer = setTimeout(() => { if (ctl) ctl.abort(); reject(new Error("deadline")); }, deadline); });
     try {
-      const r = await Promise.race([fetchFn(path, { headers: { Accept: "application/json" }, signal: ctl ? ctl.signal : undefined }), late]);
+      const headers = { Accept: "application/json" };
+      if (refresh) headers["X-Tokenlayer-Refresh"] = "1";
+      const r = await Promise.race([fetchFn(path, { headers, signal: ctl ? ctl.signal : undefined }), late]);
       const body = await Promise.race([r.json().catch(() => ({})), late]);
-      return { status: r.status, ok: r.ok, body };
+      return { status: r.status, ok: r.ok, body, stale: r.headers?.get("X-Tokenlayer-Data-Stale") ?? null };
     } finally { clearTimeout(timer); }
   }
   /** The banner after a failed refresh. */
@@ -933,16 +935,16 @@
   // ---------- load and render ----------
   // A request that has not answered in this long counts as failed, so the loading gate always reopens.
   const DEADLINE_MS = 20e3;
-  const getJSON = (path) => timedJSON((u, o) => fetch(u, o), path, DEADLINE_MS);
-  async function loadVendors() {
+  const getJSON = (path, refresh) => timedJSON((u, o) => fetch(u, o), path, DEADLINE_MS, refresh);
+  async function loadVendors(refresh) {
     try {
-      const v = await getJSON("/api/vendors");
-      if (v.ok && !(v.body && v.body.error)) return v.body;
-      if (!v.ok && v.status !== 404) return { error: "Vendor snapshot unavailable" };
+      const v = await getJSON("/api/vendors", refresh);
+      if (v.ok && !(v.body && v.body.error)) return v;
+      if (!v.ok && v.status !== 404) return null;
       // /api/vendors is not deployed yet (404), or has no snapshot from the M4 yet ({error}): the same numbers from /api/tools.
-      const t = await getJSON("/api/tools");
-      return t.ok ? vendorsFromTools(t.body, Date.now()) : { error: "Vendor readings unavailable" };
-    } catch { return { error: "Vendor readings unavailable" }; }
+      const t = await getJSON("/api/tools", refresh);
+      return t.ok ? { ...t, body: vendorsFromTools(t.body, Date.now()) } : null;
+    } catch { return null; }
   }
   function labsFor(rng) {
     return [ui.data ? claudeLab(ui.data, rng, paceWords()) : { id: "claude", name: "Claude", count: 0, error: ui.failure ? "Claude's readings did not load. Refresh to try again." : "Reading…" },
@@ -975,7 +977,7 @@
   const missed = () => PAGE === "agents" ? "agent counts" : PAGE === "spend" ? "spend" : "Claude";
   /** The window buttons show the window of the numbers on screen, not the one being asked for. */
   const syncWindow = () => { for (const x of document.querySelectorAll("#burn-window button")) x.setAttribute("aria-pressed", String(x.dataset.window === ui.window)); };
-  async function load() {
+  async function load(refresh = false) {
     if (ui.loading) return;
     ui.loading = true;
     const want = ui.want;
@@ -983,15 +985,17 @@
     let failedNow = false;
     try {
       // Only Usage limits shows the other labs, so only it reads their numbers.
-      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want).catch(() => null),
-        PAGE === "usage" ? loadVendors() : null]);
+      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want, refresh).catch(() => null),
+        PAGE === "usage" ? loadVendors(refresh) : null]);
       const what = [];
       if (o && o.ok) { ui.data = o.body; ui.window = want; ui.lastOk = Number.isFinite(ms(o.body.as_of)) ? ms(o.body.as_of) : Date.now(); }
       else what.push(want === ui.window ? missed() : `the ${want.replace("h", " h")} pace; still showing ${wlabel()}`);
+      if (o?.stale === "refresh-failed") what.push(missed());
       if (PAGE === "usage") {
-        // Keep the last good vendor readings on a failed refresh; the banner says they are older.
-        if (v && !v.error) ui.vendors = v;
-        else { what.push("Codex, Cursor, Antigravity and Kiro"); if (!ui.vendors) ui.vendors = v; }
+        // Keep visible readings if the current request has no usable value.
+        if (v?.body && !v.body.error) ui.vendors = v.body;
+        else if (!ui.vendors) ui.vendors = { error: "Vendor readings unavailable" };
+        if (!v?.body || v.body.error || v.stale === "refresh-failed") what.push("Codex, Cursor, Antigravity and Kiro");
       }
       failedNow = what.length > 0;
       ui.failure = failedNow ? { at: Date.now(), what } : null;
@@ -1007,7 +1011,7 @@
   }
 
   // ---------- controls ----------
-  $("refresh-now").addEventListener("click", load);
+  $("refresh-now").addEventListener("click", () => load(true));
   if (PAGE === "usage") {
     const pressOnly = (group, b) => { for (const x of document.querySelectorAll(group + " button")) x.setAttribute("aria-pressed", String(x === b)); };
     for (const b of document.querySelectorAll("#show-mode button")) b.addEventListener("click", () => { ui.mode = b.dataset.mode; pressOnly("#show-mode", b); redraw(); });

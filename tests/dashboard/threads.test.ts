@@ -191,7 +191,9 @@ test("/api/sessions joins private M4 titles by session and falls back when the s
     hub: fakeHub() as any, ch: { queryJSON: async () => [row(SID, "m4"), row("second", "m4"), row(SID, "m1")] as any },
     t3Threads: () => threads, m4Threads: m4ThreadSource(path, () => now) });
   const get = async () => {
-    const res = await handler(new Request("https://dash.test/api/sessions", { headers: { "Tailscale-User-Login": "owner" } }));
+    // A forced read skips #252's response cache, so this exercises the M4 title source's own cache and clock.
+    const res = await handler(new Request("https://dash.test/api/sessions",
+      { headers: { "Tailscale-User-Login": "owner", "X-Tokenlayer-Refresh": "1" } }));
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     return (await res.json()).rows.map((r: any) => r.name);
