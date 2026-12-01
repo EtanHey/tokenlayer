@@ -11,13 +11,15 @@ function meter(r: Record<string, unknown>) {
   return {pct:typeof r.pct === 'number' && r.pct >= 0 && r.pct <= 100 ? r.pct : null,
     window:win(r.window), resets_at:iso(r.resets_at)};
 }
-type Pool = {id:typeof ANTIGRAVITY_POOLS[number]; pct:number; resets_at:string; window:string|null};
+type Pool = {id:typeof ANTIGRAVITY_POOLS[number]; pct:number; resets_at:string|null; window:string|null};
 export function poolWindows(windows: {id:unknown; pct:number|null; resets_at:string|null; window:string|null}[]): Pool[] {
-  const valid = windows.filter(w => w.pct !== null && w.resets_at);
-  return ANTIGRAVITY_POOLS.flatMap(id => valid.find(w => w.id === id) ?? []) as Pool[];
+  return ANTIGRAVITY_POOLS.flatMap(id => windows.find(w => w.id === id && w.pct !== null) ?? []) as Pool[];
 }
 export function antigravityWindows(raw: unknown) {
-  return Array.isArray(raw) ? poolWindows(raw.map(obj).map(v => ({id:v.id, ...meter(v)}))) : [];
+  return Array.isArray(raw) ? poolWindows(raw.map(obj).flatMap(v => {
+    const m = meter(v);
+    return v.resets_at == null || m.resets_at ? [{id:v.id, ...m}] : [];
+  })) : [];
 }
 function row(v: unknown, id: string) {
   const r = obj(v), windows = id === 'antigravity' ? antigravityWindows(r.windows) : [];

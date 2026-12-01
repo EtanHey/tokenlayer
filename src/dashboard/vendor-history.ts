@@ -22,8 +22,8 @@ export function vendorRows(snapshot:Snapshot, now = Date.now()): Row[] {
     const rows: Row[] = r.pct !== null && Number.isFinite(r.pct)
       ? [{vendor, observed_at, pct:r.pct, window:r.window, reset_at:r.resets_at ? date(r.resets_at) : null}] : [];
     if (vendor === 'antigravity') for (const w of r.windows ?? []) {
-      if (Date.parse(w.resets_at) > at) rows.push({vendor:poolKey(w.id), observed_at,
-        pct:w.pct, window:w.window, reset_at:date(w.resets_at)});
+      if (!w.resets_at || Date.parse(w.resets_at) > at) rows.push({vendor:poolKey(w.id), observed_at,
+        pct:w.pct, window:w.window, reset_at:w.resets_at ? date(w.resets_at) : null});
     }
     return rows;
   });

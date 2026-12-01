@@ -25,12 +25,12 @@ export function vendorReading(cache: unknown, now: number): VendorReading {
     const w = obj(raw), pct = w.usedPercent, resets_at = iso(w.resetsAt);
     if (typeof w.id !== 'string' || !/^[\w-]{1,40}$/.test(w.id) || typeof pct !== 'number' || !(pct >= 0 && pct <= 100)) return [];
     const pool = antigravity && /^(gemini|3p)-(5h|weekly)$/.exec(w.id)?.[1];
-    if (antigravity && (!pool || !resets_at)) return [];
+    if (antigravity && !pool) return [];
     return [{id:pool === '3p' ? 'other' : pool || w.id, window:span(w.windowDurationMins, w.kind), pct, resets_at}];
   });
   const sorted = [...windows].sort((a, b) => {
     const first = at(a.resets_at), second = at(b.resets_at);
-    return (antigravity ? +(first <= now) - +(second <= now) : 0) || b.pct - a.pct || second - first;
+    return (antigravity ? +(first && first <= now) - +(second && second <= now) : 0) || b.pct - a.pct || second - first;
   });
   const bind = sorted[0];
   // Kiro's cache carries no usage at all; name what it does carry (key names only, never values).

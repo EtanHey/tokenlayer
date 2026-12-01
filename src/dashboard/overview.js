@@ -476,39 +476,42 @@
   function vendorLab(id, name, v, rng, paceHours = 3) {
     const r = v && !v.error ? v.vendors?.[id] : null;
     const refreshFailed = v?.refresh_failed;
-    if (id !== "antigravity") return vendorMeter(id, name, r, rng, paceHours, refreshFailed);
-    const windows = Array.isArray(r?.windows) ? r.windows : [];
+    const windows = id === "antigravity" && Array.isArray(r?.windows) ? r.windows : [];
+    if (!windows.length) return vendorMeter(id, name, r, rng, paceHours, refreshFailed);
     const pools = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]].map(([pool, label]) => {
       const meter = windows.find(w => w.id === pool);
       return { ...vendorMeter(id, label, { ...r, ...meter, pct: meter?.pct ?? null, resets_at: meter?.resets_at ?? null,
         history: r?.pool_history?.[pool] }, rng, paceHours, refreshFailed), poolId:pool };
     });
-    const binding = pools.filter(p => p.used !== null).sort((a,b) => b.used - a.used || b.reset - a.reset)[0];
+    const binding = pools.filter(p => p.used !== null).sort((a,b) => b.used - a.used || (b.reset || 0) - (a.reset || 0))[0];
     if (binding) return { ...binding, name, pools };
     const summary = vendorMeter(id, name, r, rng, paceHours, refreshFailed);
-    const latestPool = pools.find(p => windows.some(w => w.id === p.poolId));
-    const why = summary.why || latestPool?.why || `No reading since ${dayHm(summary.read)}; No pool readings available`;
-    return { ...pools[0], name, why, pools };
+    const latestPool = pools.find(p => windows.some(w => w.id === p.poolId)) ?? pools[0];
+    return { ...latestPool, name, why: summary.stale ? summary.why : latestPool.why };
   }
   function vendorMeter(id, name, r, rng, paceHours, refreshFailed) {
     const hasPct = Number.isFinite(r?.pct) && r.pct >= 0 && r.pct <= 100;
     const obs = ms(r?.observed_at), reset = ms(r?.resets_at);
-    const issue = refreshFailed ? "Vendor readings could not be refreshed"
-      : !r ? "No reading: the M4's numbers did not arrive"
+    const issue = !r ? "the M4's numbers did not arrive"
       : r.stale ? (r.stale_reason || "Reading may be out of date")
       : !hasPct ? (r.stale_reason || "no current percentage reading")
       : !Number.isFinite(obs) ? "Reading time is unknown"
       : obs > rng.now + MIN ? "Reading time is in the future"
       : reset <= rng.now ? "Reset has passed"
       : rng.now - obs > 10 * MIN ? "Reading is over 10 minutes old" : null;
-    let why = issue;
+    let why = null;
     if (issue) {
       const known = hasPct && obs <= rng.now + MIN ? obs : -Infinity;
       const last = (Array.isArray(r?.history) ? r.history : []).reduce((latest, point) => {
         const t = ms(point.read_at);
         return Number.isFinite(point.pct) && t <= rng.now ? Math.max(latest, t) : latest;
       }, known);
-      if (Number.isFinite(last)) why = `No reading since ${dayHm(last)}; ${issue}`;
+      const reason = issue.replace(/^no (?:usage )?reading(?: available)?/i, "quota reading unavailable");
+      why = Number.isFinite(last) ? `No reading since ${dayHm(last)}; ${reason.charAt(0).toLowerCase() + reason.slice(1)}`
+        : reason === "quota reading unavailable" || reason === "no current percentage reading" ? "No reading"
+        : `No reading. ${reason.charAt(0).toUpperCase() + reason.slice(1)}`;
+    } else if (refreshFailed) {
+      why = `Last read ${hm(obs)}`;
     }
     const reading = !issue;
     const failed = r && r.history && r.history.error;
@@ -526,7 +529,7 @@
     const reason = issue || (failed ? "pace readings did not load" : pace.reason);
     const unknown = { value: "Unknown", sub: reason };
     const per = reason ? null : pace.per;
-    const per24 = !why && !failed && reading ? vendorPace(samples,obs,24).per : null;
+    const per24 = !failed && reading ? vendorPace(samples,obs,24).per : null;
     const period = r && /^(\d+)d$/.exec(r.window || "");
     const repeat = period ? Number(period[1])*D : NaN;
     const start = reading ? {t:obs,v:r.pct} : null;
@@ -534,7 +537,7 @@
     const p24 = start && per24 !== null ? projection(start,per24,reset,rng.T1,repeat) : null;
     const run = start && per !== null ? projection(start,per,reset,rng.now+14*D,repeat) : null;
     const empty = run && run.pts.find(q=>q.v>=100);
-    const exhaustion = reading && !why && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:Number.isFinite(reset) && reset>rng.now && (!empty || empty.t>=reset) ? "None before reset"
+    const exhaustion = reading && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:Number.isFinite(reset) && reset>rng.now && (!empty || empty.t>=reset) ? "None before reset"
       : empty ? (empty.t<=rng.now ? "Empty now" : span(empty.t-rng.now)) : "Over 14 days",
       sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${paceHours} h pace` : `at the last ${paceHours} h pace`} : unknown;
     const d = drain(rec.pts, rng.T0, obs), dp = p ? drain(p.pts,obs,rng.T1) : [];
@@ -687,7 +690,7 @@
   function readNote(lab) {
     if (lab.id === "claude" && lab.freshness && !lab.freshness.fresh)
       return `<span class="read stale">${ICON.clock}oldest read ${Number.isFinite(lab.oldest) ? esc(hm(lab.oldest)) : "time unknown"}</span>`;
-    if (lab.id !== "claude" && lab.stale) return `<span class="read stale">${ICON.clock}${esc(lab.why || "")}</span>`;
+    if (lab.id !== "claude" && lab.why) return `<span class="read stale">${ICON.clock}${esc(lab.why)}</span>`;
     return `<span class="read">read ${Number.isFinite(lab.read) ? esc(hm(lab.read)) : "time unknown"}</span>`;
   }
   function labCard(lab, rng) {
@@ -699,12 +702,14 @@
       ${lab.error ? "" : readNote(lab)}</div>`;
     if (lab.error) {
       card.insertAdjacentHTML("beforeend", `<p class="problem">${esc(lab.error)}</p>`);
+    } else if (lab.id !== "claude" && lab.stale) {
+      return card;
     } else if (lab.pools) {
       for (const pool of lab.pools) {
         const section = document.createElement("section");
         section.className = "vendor-pool" + (pool.compact ? " compact" : "");
-        section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3>${pool.stale && !lab.stale ? readNote(pool) : ""}</div>`;
-        appendLabMeter(section, pool, rng);
+        section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3>${pool.stale ? readNote(pool) : ""}</div>`;
+        if (!pool.stale) appendLabMeter(section, pool, rng);
         card.appendChild(section);
       }
     } else {
@@ -724,7 +729,7 @@
     // Compact: the headline and what is actually known. A stat that can only say "Unknown" is left out.
     const stats = lab.compact
       ? [["Pool empty", st.poolEmpty], ["First empty", st.firstEmpty]].filter(([, x]) => x.value !== "Unknown")
-        .map(([k, x]) => stat(k, esc(x.value), x.sub)).join("") + (st.nextReset.value !== "Unknown" ? resetStat : "") +
+        .map(([k, x]) => stat(k, esc(x.value), x.sub)).join("") + (st.nextReset.value !== "Unknown" || lab.poolId ? resetStat : "") +
         (st.burn.value !== "Unknown" ? stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "")
       : stat("Pool empty", esc(st.poolEmpty.value), st.poolEmpty.sub) + stat("First empty", esc(st.firstEmpty.value), st.firstEmpty.sub) +
         resetStat + stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub);
@@ -776,8 +781,10 @@
     const resetAt = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
     const m = { pct: lab.used, reset_at: resetAt, state: lab.stale ? "none" : "fresh" };
     const seven = !lab.window || lab.window === "7d" || lab.window === "weekly";
+    const stalePool = lab.pools?.find(p => p.stale);
+    const notices = [lab.why, stalePool && `${stalePool.name}. ${stalePool.why}`].filter(Boolean);
     return [{ name: lab.name, left: m.pct === null ? Infinity : 100 - m.pct, reset: lab.reset, runway: Infinity,
-      html: `<div class="cred"><b>${esc(r ? r.name : lab.name)}</b><span><i class="mini"></i>${esc(lab.name)} · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span>${lab.why ? `<span class="serves warn">${ICON.warn}${esc(lab.why)}</span>` : ""}</div>` +
+      html: `<div class="cred"><b>${esc(r ? r.name : lab.name)}</b><span><i class="mini"></i>${esc(lab.name)} · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span>${notices.map(note => `<span class="serves warn">${ICON.warn}${esc(note)}</span>`).join("")}</div>` +
         (seven ? limitCell(m, now) : notReported("No 7-day limit")) + (seven ? notReported("Not reported") : limitCell(m, now)) + notReported("Claude only") +
         `<div class="cell runway"><b class="quiet">${esc(lab.st.poolEmpty.value === "Unknown" ? "Pace unknown" : lab.st.poolEmpty.value)}</b><div class="cell-sub">${esc(lab.st.poolEmpty.sub || (resetAt ? "Resets " + dayHm(lab.reset) : "Reset time unknown"))}</div></div>` }];
   }
@@ -992,7 +999,9 @@
       if (!v.ok && v.status !== 404) return null;
       // /api/vendors is not deployed yet (404), or has no snapshot from the M4 yet ({error}): the same numbers from /api/tools.
       const t = await getJSON("/api/tools", refresh);
-      return t.ok ? { ...t, body: vendorsFromTools(t.body, Date.now()) } : null;
+      if (!t.ok) return null;
+      const failed = ["asleep", "error", "missing"].includes(t.body?.m4?.state);
+      return { ...t, stale: failed ? "refresh-failed" : t.stale, body: vendorsFromTools(t.body, Date.now()) };
     } catch { return null; }
   }
   function labsFor(rng) {
@@ -1041,10 +1050,11 @@
       else what.push(want === ui.window ? missed() : `the ${want.replace("h", " h")} pace; still showing ${wlabel()}`);
       if (o?.stale === "refresh-failed") what.push(missed());
       if (PAGE === "usage") {
-        // Keep the last observation time on a failed refresh, withhold its current quota.
-        const usable = v?.body && !v.body.error;
+        // A failed refresh keeps the last response. Each meter still checks its age and reset.
+        const usable = v?.body?.vendors && !v.body.error;
         const refresh_failed = !usable || v.stale === "refresh-failed";
-        ui.vendors = { ...(usable ? v.body : ui.vendors), refresh_failed };
+        const snapshot = usable && (!refresh_failed || !ui.vendors?.vendors) ? v.body : ui.vendors;
+        ui.vendors = { ...snapshot, refresh_failed };
         if (refresh_failed) what.push("Codex, Cursor, Antigravity and Kiro");
       }
       failedNow = what.length > 0;

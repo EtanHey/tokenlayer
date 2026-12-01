@@ -82,13 +82,13 @@ for (const [label, vendor, envelopeAt, mtime, reason] of [
 test('only two fixed Antigravity pool IDs and normalized quota fields cross the transfer', async () => {
   const reset = at(3600000);
   const windows = [
-    {id:'gemini', pct:0, resets_at:reset, window:'5h', note:'SYNTHETIC_PRIVATE'},
+    {id:'gemini', pct:0, resets_at:null, window:'5h', note:'SYNTHETIC_PRIVATE'},
     {id:'other', pct:46, resets_at:reset, window:'7d'},
     {id:'gemini', pct:70, resets_at:reset},
     {id:'SYNTHETIC_PRIVATE', pct:50, resets_at:reset},
   ];
   const value = envelope({antigravity:{...reading,windows}, codex:{...reading,windows}},now);
-  const expected = [{id:'gemini',pct:0,resets_at:reset,window:'5h'}, {id:'other',pct:46,resets_at:reset,window:'7d'}];
+  const expected = [{id:'gemini',pct:0,resets_at:null,window:'5h'}, {id:'other',pct:46,resets_at:reset,window:'7d'}];
   expect(value.vendors.antigravity).toMatchObject({windows:expected});
   expect(value.vendors.codex).not.toHaveProperty('windows');
   expect(JSON.stringify(value)).not.toContain('SYNTHETIC_PRIVATE');
@@ -112,4 +112,21 @@ test('snapshot and tools fallback keep the surviving Antigravity pool current af
   const rows = toolRows({m4:{state:'fresh',fetched_at:now,usage:{generated_at:at(),vendors:{antigravity}}},
     claude:[],claudeUse:null,now});
   expect(rows.find(r => r.tool === 'antigravity')).toMatchObject({pct:20,mark:'OK',resets_at:at(3600000),windows});
+});
+
+test('current unused Antigravity pool survives an expired sibling and retains a null reset through the tools fallback', async () => {
+  const windows = [
+    {id:'gemini',pct:0,resets_at:null,window:'5h'},
+    {id:'other',pct:100,resets_at:at(-1),window:'7d'},
+  ];
+  const antigravity = {...reading,pct:100,resets_at:at(-1),window:'7d',windows};
+  const value = envelope({antigravity},now);
+  // Legacy receivers can still read the unchanged top-level fields when the new M4 publishes a binding.
+  const current = envelope({antigravity:{...antigravity,pct:0,resets_at:null,window:'5h'}},now);
+  expect(current.vendors.antigravity).toMatchObject({pct:0,resets_at:null,window:'5h',stale:false});
+  const decoded = await readVendorSnapshot(load(value),now);
+  expect(decoded).toMatchObject({vendors:{antigravity:{pct:0,stale:false,resets_at:null,windows}}});
+  const rows = toolRows({m4:{state:'fresh',fetched_at:now,usage:{generated_at:at(),vendors:{antigravity}}},
+    claude:[],claudeUse:null,now});
+  expect(rows.find(r => r.tool === 'antigravity')).toMatchObject({pct:0,mark:'OK',resets_at:null,windows});
 });

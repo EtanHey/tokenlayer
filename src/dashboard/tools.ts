@@ -177,7 +177,7 @@ export function toolRows(i: {
     const binding = bindingAntigravityWindow(windows, now);
     const pct = binding?.pct ?? num(v.pct), observed_at = typeof v.observed_at === "string" ? v.observed_at : null;
     const old = now - ts(observed_at);
-    const resets_at = binding?.resets_at ?? resetIso(v.resets_at);
+    const resets_at = binding ? binding.resets_at : resetIso(v.resets_at);
     const expired = resets_at !== null && ts(resets_at) <= now;
     // An old file already explains an old reading; say it once.
     const own = pct === null ? (v.last_error ? String(v.last_error) : "no reading")

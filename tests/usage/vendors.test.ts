@@ -174,6 +174,18 @@ test('Antigravity cache windows select the binding interval separately for each 
   ]});
 });
 
+test('Antigravity keeps an unused pool without a reset and prefers a current weekly window', () => {
+  const cache = antigravity();
+  cache.usageLimits.windows[1] = {...cache.usageLimits.windows[1]!, usedPercent:0, resetsAt:undefined};
+  expect(vendorReading(cache,now)).toMatchObject({pct:100,stale:false,windows:[
+    {id:'gemini',pct:0,window:'5h',resets_at:null},
+    {id:'other',pct:100,window:'7d'},
+  ]});
+  cache.usageLimits.windows.push({id:'gemini-weekly',kind:'weekly',label:'Gemini models (weekly)',
+    usedPercent:45,windowDurationMins:10080,resetsAt:isoAt(3 * 86_400_000)});
+  expect(vendorReading(cache,now).windows[0]).toMatchObject({id:'gemini',pct:45,window:'7d'});
+});
+
 test('current Antigravity provider status reports the missing reading without guessing from model metadata', () => {
   const status = {driver:'antigravity', instanceId:'antigravity', checkedAt:isoAt(-5000),
     models:[{slug:'gemini-fixture'}], status:'ready'};

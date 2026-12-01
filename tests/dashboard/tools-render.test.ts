@@ -823,7 +823,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
-function serveOverview(withVendorHistory = false, antigravity?: object, failVendorRefresh = () => false) {
+function serveOverview(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -852,8 +852,9 @@ function serveOverview(withVendorHistory = false, antigravity?: object, failVend
   if (antigravity) Object.assign(vendorFixture.vendors.antigravity!, antigravity);
   const handler = createHandler({
     vendors: async () => {
-      if (failVendorRefresh()) throw Error("fixture vendor refresh failure");
-      return withVendorHistory ? vendorFixture as any : {error:"Vendor snapshot unavailable"};
+      const failure = vendorFailure();
+      if (failure === "throw") throw Error("fixture vendor refresh failure");
+      return withVendorHistory && !failure ? vendorFixture as any : {error:"Vendor snapshot unavailable"};
     },
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
@@ -868,7 +869,8 @@ function serveOverview(withVendorHistory = false, antigravity?: object, failVend
         { project: "orchestrator", requests: 5, tokens: 4e8, fable_tokens: 3e8, newest: now - 60_000 },
         { project: "(no folder recorded)", requests: 1, tokens: 1e6, fable_tokens: 0, newest: now - 60_000 }] as any;
       return [];
-    } }, path: dir + "/state.json", events: dir + "/events.jsonl", page, m4: async () => STATES.fresh!,
+    } }, path: dir + "/state.json", events: dir + "/events.jsonl", page,
+    m4: async () => vendorFailure() === "snapshot" ? STATES.asleep! : STATES.fresh!,
   });
   return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
     if (r.method !== "GET") return new Response("render test is read-only", { status: 405 });
@@ -956,7 +958,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(m.labs[1].text).toContain("1 account");
       expect(m.labs[1].text).toContain("0%"); // Codex fixture: 100% used
       expect(m.labs[4].text).toContain("No reading");
-      expect(m.labs[4].text).toContain("No usage reading available"); // Kiro: stale said in words
+      expect(m.labs[4].text.match(/No reading/g)).toHaveLength(1);
       expect(m.groups[0]).toContain("7-day Fable");
       expect(m.groups[0]).toContain("Serves Fable only");
       expect(m.groups[0]).toContain("Not reported"); // no 5-hour signal from the hub
@@ -1317,16 +1319,18 @@ test.skipIf(!chrome)("backfilled vendor cards render recorded and projected hist
   } finally {await b.send("Page.navigate",{url:"about:blank"});server.stop(true);}
 },30000);
 
-for (const variant of ["fresh", "stale"] as const) {
+for (const variant of ["fresh", "stale", "partial", "legacy"] as const) {
   test.skipIf(!chrome)(`Antigravity ${variant} quota at desktop and phone widths`, async () => {
     const iso = (hours: number) => new Date(now + hours * HOUR_MS).toISOString();
-    const windows = [{id:"gemini",pct:0,window:"5h",resets_at:iso(4)},
+    const windows = [{id:"gemini",pct:0,window:"5h",resets_at:null},
       {id:"other",pct:38,window:"7d",resets_at:iso(50)}];
     const fresh = {pct:38,window:"7d",observed_at:iso(0),resets_at:iso(50),windows};
     const stale = {pct:100,window:"7d",observed_at:iso(-6),resets_at:iso(50),
       stale:true, stale_reason:"Source marked this reading stale"};
-    let failVendorRefresh = false;
-    const server = serveOverview(true, variant === "fresh" ? fresh : stale, () => failVendorRefresh), b = shared;
+    const partial = {...fresh, windows:[windows[0],{...windows[1],resets_at:iso(-1)}]};
+    const legacy = {...fresh, windows:[]};
+    let failure: "throw" | "snapshot" | null = null;
+    const server = serveOverview(true, {fresh,stale,partial,legacy}[variant], () => failure), b = shared;
     const results = [];
     try {
       for (const width of [1440,390]) {
@@ -1334,7 +1338,8 @@ for (const variant of ["fresh", "stale"] as const) {
         await b.goto(`http://127.0.0.1:${server.port}/`);
         const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
         for (let i=0;i<50;i++) {
-          if (await b.evaluate(`${card}?.innerText.includes('${variant === "fresh" ? "62%" : "Source marked"}')`)) break;
+          const word = {fresh:"62%",stale:"his reading stale",partial:"100%",legacy:"62%"}[variant];
+          if (await b.evaluate(`${card}?.innerText.includes('${word}')`)) break;
           await Bun.sleep(50);
         }
         await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
@@ -1350,27 +1355,37 @@ for (const variant of ["fresh", "stale"] as const) {
         }
         results.push(view);
       }
-      if (variant === "fresh") {
-        failVendorRefresh = true;
+      if (variant === "fresh" || variant === "legacy") {
+        failure = variant === "fresh" ? "throw" : "snapshot";
         await b.evaluate("document.querySelector('#refresh-now').click()");
         for (let i=0;i<50;i++) {
           if (await b.evaluate("document.querySelector('#refresh-now').getAttribute('aria-busy') !== 'true'")) break;
           await Bun.sleep(50);
         }
         const failed = await b.evaluate("document.querySelector('#limits .lab[data-lab=antigravity]').innerText");
-        expect(failed).toMatch(/No reading since .+; Vendor readings could not be refreshed/);
-        expect(failed).not.toContain("62%");
+        expect(failed).toMatch(/Last read \d\d:\d\d/);
+        expect(failed).toContain("62%");
       }
       for (const view of results) {
         expect(view.scroll).toBeLessThanOrEqual(view.width);
-        expect(view.text).toContain("Gemini models");
-        expect(view.text).toContain("Claude and GPT models");
         if (variant === "fresh") {
+          expect(view.text).toContain("Gemini models");
+          expect(view.text).toContain("Claude and GPT models");
+          expect(view.text).toMatch(/100%\s+left/);
           expect(view.left).toEqual(["100%","62%"]);
           expect(view.resets).toHaveLength(2);
+          expect(view.resets[0]).toBe("Unknown");
           expect(view.resets[0]).not.toEqual(view.resets[1]);
+        } else if (variant === "partial") {
+          expect(view.text).toMatch(/100%\s+left/);
+          expect(view.group).toMatch(/Claude and GPT models.+reset has passed/i);
+        } else if (variant === "legacy") {
+          expect(view.left).toEqual([]);
+          expect(view.text).toContain("62%");
+          expect(view.text).not.toContain("No reading");
         } else {
-          expect(view.text).toMatch(/No reading since .+; Source marked this reading stale/);
+          expect(view.text).toMatch(/No reading since .+; source marked this reading stale/);
+          expect(view.text.match(/No reading/g)).toHaveLength(1);
           expect(view.text).not.toContain("0%");
           expect(view.text).not.toContain("Resets");
           expect(view.group).not.toContain("0%");

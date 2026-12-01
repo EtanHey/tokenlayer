@@ -55,7 +55,7 @@ test('real local ClickHouse keeps the two Antigravity pool histories distinct ac
   const reset = (hours: number) => new Date(now + hours * 3600000).toISOString();
   const read = () => readVendorSnapshot(async () => ({mtimeMs:now,text:JSON.stringify(envelope({
     antigravity:{pct:75,window:'7d',observed_at:reset(0),resets_at:reset(80),stale:false,windows:[
-      {id:'gemini',pct:10,window:'5h',resets_at:reset(3)},
+      {id:'gemini',pct:0,window:'5h',resets_at:null},
       {id:'other',pct:75,window:'7d',resets_at:reset(80)},
     ]}
   },now))}),now);
@@ -63,7 +63,7 @@ test('real local ClickHouse keeps the two Antigravity pool histories distinct ac
   await vendorCollector(ch,read,() => now)();
   const api = await readVendorsWithHistory(ch,read);
   expect(api).toMatchObject({vendors:{antigravity:{pool_history:{
-    gemini:[{pct:10,reset_at:reset(3),window:'5h'}],
+    gemini:[{pct:0,reset_at:null,window:'5h'}],
     other:[{pct:75,reset_at:reset(80),window:'7d'}],
   }}}});
 });

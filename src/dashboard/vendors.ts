@@ -7,8 +7,8 @@ const VENDOR_NAMES = {codex:'Codex', cursor:'Cursor', antigravity:'Antigravity',
 
 /** Re-evaluate the binding meter when one pool resets between transfers. */
 export function bindingAntigravityWindow(windows: ReturnType<typeof antigravityWindows>, now: number) {
-  const reset = (w: typeof windows[number]) => Date.parse(w.resets_at);
-  return [...windows].sort((a,b) => Number(reset(a) <= now) - Number(reset(b) <= now)
+  const reset = (w: typeof windows[number]) => Date.parse(w.resets_at ?? "") || 0;
+  return [...windows].sort((a,b) => Number(a.resets_at !== null && reset(a) <= now) - Number(b.resets_at !== null && reset(b) <= now)
     || b.pct - a.pct || reset(b) - reset(a))[0];
 }
 
