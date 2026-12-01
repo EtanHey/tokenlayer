@@ -328,6 +328,7 @@
       const why = r && r.why ? r.why : r ? null : "Not in the M4's usage file";
       vendors[id] = { name: VENDOR_NAMES[id], pct: r ? r.pct : null, window: r ? r.window : null,
         resets_at: r ? r.resets_at : null, observed_at: r ? r.observed_at : null,
+        windows: r?.windows,
         stale: !r || r.mark !== "OK", stale_reason: !r || r.mark !== "OK" ? plainWhy(why, r && r.pct) : null };
     }
     const gen = ms(data.m4 && data.m4.generated_at);
@@ -473,10 +474,43 @@
     return { per: reason ? null : used/(elapsed/H), reason };
   }
   function vendorLab(id, name, v, rng, paceHours = 3) {
-    const r = v && !v.error ? v.vendors[id] : null;
-    const reading = r && r.pct !== null && r.pct !== undefined;
-    const obs = ms(r && r.observed_at), reset = ms(r && r.resets_at);
-    const why = !r ? "No reading: the M4's numbers did not arrive" : r.stale ? (r.stale_reason || "Reading may be out of date") : null;
+    const r = v && !v.error ? v.vendors?.[id] : null;
+    const refreshFailed = v?.refresh_failed;
+    if (id !== "antigravity") return vendorMeter(id, name, r, rng, paceHours, refreshFailed);
+    const windows = Array.isArray(r?.windows) ? r.windows : [];
+    const pools = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]].map(([pool, label]) => {
+      const meter = windows.find(w => w.id === pool);
+      return { ...vendorMeter(id, label, { ...r, ...meter, pct: meter?.pct ?? null, resets_at: meter?.resets_at ?? null,
+        history: r?.pool_history?.[pool] }, rng, paceHours, refreshFailed), poolId:pool };
+    });
+    const binding = pools.filter(p => p.used !== null).sort((a,b) => b.used - a.used || b.reset - a.reset)[0];
+    if (binding) return { ...binding, name, pools };
+    const summary = vendorMeter(id, name, r, rng, paceHours, refreshFailed);
+    const latestPool = pools.find(p => windows.some(w => w.id === p.poolId));
+    const why = summary.why || latestPool?.why || `No reading since ${dayHm(summary.read)}; No pool readings available`;
+    return { ...pools[0], name, why, pools };
+  }
+  function vendorMeter(id, name, r, rng, paceHours, refreshFailed) {
+    const hasPct = Number.isFinite(r?.pct) && r.pct >= 0 && r.pct <= 100;
+    const obs = ms(r?.observed_at), reset = ms(r?.resets_at);
+    const issue = refreshFailed ? "Vendor readings could not be refreshed"
+      : !r ? "No reading: the M4's numbers did not arrive"
+      : r.stale ? (r.stale_reason || "Reading may be out of date")
+      : !hasPct ? (r.stale_reason || "no current percentage reading")
+      : !Number.isFinite(obs) ? "Reading time is unknown"
+      : obs > rng.now + MIN ? "Reading time is in the future"
+      : reset <= rng.now ? "Reset has passed"
+      : rng.now - obs > 10 * MIN ? "Reading is over 10 minutes old" : null;
+    let why = issue;
+    if (issue) {
+      const known = hasPct && obs <= rng.now + MIN ? obs : -Infinity;
+      const last = (Array.isArray(r?.history) ? r.history : []).reduce((latest, point) => {
+        const t = ms(point.read_at);
+        return Number.isFinite(point.pct) && t <= rng.now ? Math.max(latest, t) : latest;
+      }, known);
+      if (Number.isFinite(last)) why = `No reading since ${dayHm(last)}; ${issue}`;
+    }
+    const reading = !issue;
     const failed = r && r.history && r.history.error;
     const rows = r && Array.isArray(r.history) ? r.history.filter((h) => h.window === r.window &&
       Number.isFinite(h.pct) && h.pct >= 0 && h.pct <= 100 && ms(h.read_at) <= obs).sort((a,b)=>ms(a.read_at)-ms(b.read_at)) : [];
@@ -489,7 +523,7 @@
     }
     const samples = reading ? [...rows,{read_at:r.observed_at,pct:r.pct,reset_at:r.resets_at}] : rows;
     const pace = vendorPace(samples,obs,paceHours);
-    const reason = why || (!reading ? "no current percentage reading" : failed ? "pace readings did not load" : pace.reason);
+    const reason = issue || (failed ? "pace readings did not load" : pace.reason);
     const unknown = { value: "Unknown", sub: reason };
     const per = reason ? null : pace.per;
     const per24 = !why && !failed && reading ? vendorPace(samples,obs,24).per : null;
@@ -504,10 +538,11 @@
       : empty ? (empty.t<=rng.now ? "Empty now" : span(empty.t-rng.now)) : "Over 14 days",
       sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${paceHours} h pace` : `at the last ${paceHours} h pace`} : unknown;
     const d = drain(rec.pts, rng.T0, obs), dp = p ? drain(p.pts,obs,rng.T1) : [];
-    return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r && r.window, read: obs, stale: !!why, why,
+    return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r?.window, read: obs,
+      reset: reading ? reset : NaN, stale: !!issue, why,
       st: { poolEmpty: exhaustion, firstEmpty: exhaustion,
         burn: per === null ? unknown : {value:r1(per)+"%/h",sub:`observed over the last ${paceHours} h`},
-        nextReset: Number.isFinite(reset) ? { gain: reading ? "+" + r0(r.pct) + "%" : null, value: dayHm(reset),
+        nextReset: reading && Number.isFinite(reset) ? { gain: "+" + r0(r.pct) + "%", value: dayHm(reset),
           sub: reset > rng.now ? `in ${span(reset - rng.now)}${reading ? ", at today's level" : ""}` : "passed" }
           : { gain: null, value: "Unknown", sub: "no reset time" } },
       steps: [...rec.steps,...(p ? p.resets : [])], chart: { remaining: { rec: toLeft(rec.pts, 100), proj: p ? toLeft(p.pts,100) : [], proj24: p24 ? toLeft(p24.pts,100) : null },
@@ -660,14 +695,29 @@
     card.className = "card lab" + (lab.stale && lab.used === null ? " stale" : "") + (lab.compact ? " compact" : "");
     card.dataset.lab = lab.id;
     card.style.setProperty("--accent", `var(--${lab.id})`);
-    const head = `<div class="lab-head">${markSvg(lab.id)}<h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
+    card.innerHTML = `<div class="lab-head">${markSvg(lab.id)}<h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
       ${lab.error ? "" : readNote(lab)}</div>`;
-    if (lab.error) { card.innerHTML = head + `<p class="problem">${esc(lab.error)}</p>`; return card; }
+    if (lab.error) {
+      card.insertAdjacentHTML("beforeend", `<p class="problem">${esc(lab.error)}</p>`);
+    } else if (lab.pools) {
+      for (const pool of lab.pools) {
+        const section = document.createElement("section");
+        section.className = "vendor-pool" + (pool.compact ? " compact" : "");
+        section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3>${pool.stale && !lab.stale ? readNote(pool) : ""}</div>`;
+        appendLabMeter(section, pool, rng);
+        card.appendChild(section);
+      }
+    } else {
+      appendLabMeter(card, lab, rng);
+    }
+    return card;
+  }
+  function appendLabMeter(container, lab, rng) {
     const left = lab.used === null ? null : lab.cap - lab.used;
     // A total that mixes in an old reading never looks fresh: the stale account is named right under the number.
     const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
     const figure = left === null ? `<div class="figure-col"><div class="figure"><span class="big none">No reading</span></div>${figNote}</div>`
-      : `<div class="figure-col"><div class="figure"><span class="big">${r0(left)}%</span><span class="of">of ${lab.cap}%</span></div>${figNote}</div>`;
+      : `<div class="figure-col"><div class="figure"><span class="big">${r0(left)}%</span><span class="of">${lab.poolId ? "left" : `of ${lab.cap}%`}</span></div>${figNote}</div>`;
     const st = lab.st;
     const resetStat = stat(lab.compact && lab.id !== "claude" ? "Resets" : "Next reset",
       (st.nextReset.gain ? `<b class="gain">${esc(st.nextReset.gain)}</b> ` : "") + esc(st.nextReset.value), st.nextReset.sub);
@@ -679,17 +729,16 @@
       : stat("Pool empty", esc(st.poolEmpty.value), st.poolEmpty.sub) + stat("First empty", esc(st.firstEmpty.value), st.firstEmpty.sub) +
         resetStat + stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub);
     const notes = [...(lab.caveats || []), ...(lab.notes || [])];
-    card.innerHTML = head + `
+    container.insertAdjacentHTML("beforeend", `
       <div class="lab-top">${figure}<dl class="stats">${stats}</dl></div>
       ${notes.length ? `<p class="lab-note">${esc(notes.join("; "))}.</p>` : ""}
-      ${lab.compact ? `<p class="no-chart">${esc(lab.compact)}</p>` : `<div class="chart-wrap"><svg class="chart" role="img" aria-label="${esc(lab.name)}: pool percent left, recorded and projected"></svg><div class="tip" role="status"></div></div>
+      ${lab.compact ? (lab.stale && lab.id !== "claude" ? "" : `<p class="no-chart">${esc(lab.compact)}</p>`) : `<div class="chart-wrap"><svg class="chart" role="img" aria-label="${esc(lab.name)}: pool percent left, recorded and projected"></svg><div class="tip" role="status"></div></div>
       <div class="legend"><span class="name">Pool</span>
         <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
-        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`}`;
-    if (!lab.compact) ui.charts.push({ wrap: card.querySelector(".chart-wrap"), cfg: { id: lab.id, color: `--${lab.id}`,
+        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`}`);
+    if (!lab.compact) ui.charts.push({ wrap: container.querySelector(".chart-wrap"), cfg: { id: lab.poolId ? `${lab.id}-${lab.poolId}` : lab.id, color: `--${lab.id}`,
       T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap, steps: lab.steps, remaining: lab.chart.remaining, drain: lab.chart.drain,
       drainCap: lab.chart.drainCap, note: lab.note } });
-    return card;
   }
 
   // ---------- render: account list ----------
@@ -722,15 +771,15 @@
             `<div class="cell runway"><b>${esc(rw.value)}</b><div class="cell-sub">${esc(rw.sub)}</div></div>` };
       });
     }
-    const r = v && !v.error ? v.vendors[lab.id] : null;
-    const read = ms(r && r.observed_at);
-    const m = r && r.pct !== null && r.pct !== undefined ? { pct: r.pct, reset_at: r.resets_at, state: r.stale ? "stale" : "fresh",
-      age_s: Number.isFinite(read) ? (now - read) / 1000 : 0 } : { pct: null, state: "none" };
-    const seven = !r || !r.window || r.window === "7d" || r.window === "weekly";
-    return [{ name: lab.name, left: m.pct === null ? Infinity : 100 - m.pct, reset: ms(r && r.resets_at), runway: Infinity,
+    const r = v?.vendors?.[lab.id];
+    const read = lab.read;
+    const resetAt = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
+    const m = { pct: lab.used, reset_at: resetAt, state: lab.stale ? "none" : "fresh" };
+    const seven = !lab.window || lab.window === "7d" || lab.window === "weekly";
+    return [{ name: lab.name, left: m.pct === null ? Infinity : 100 - m.pct, reset: lab.reset, runway: Infinity,
       html: `<div class="cred"><b>${esc(r ? r.name : lab.name)}</b><span><i class="mini"></i>${esc(lab.name)} · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span>${lab.why ? `<span class="serves warn">${ICON.warn}${esc(lab.why)}</span>` : ""}</div>` +
         (seven ? limitCell(m, now) : notReported("No 7-day limit")) + (seven ? notReported("Not reported") : limitCell(m, now)) + notReported("Claude only") +
-        `<div class="cell runway"><b class="quiet">${esc(lab.st.poolEmpty.value === "Unknown" ? "Pace unknown" : lab.st.poolEmpty.value)}</b><div class="cell-sub">${esc(lab.st.poolEmpty.sub || (Number.isFinite(ms(r && r.resets_at)) ? "Resets " + dayHm(ms(r.resets_at)) : "Reset time unknown"))}</div></div>` }];
+        `<div class="cell runway"><b class="quiet">${esc(lab.st.poolEmpty.value === "Unknown" ? "Pace unknown" : lab.st.poolEmpty.value)}</b><div class="cell-sub">${esc(lab.st.poolEmpty.sub || (resetAt ? "Resets " + dayHm(lab.reset) : "Reset time unknown"))}</div></div>` }];
   }
   function renderAccountList(labs, data, v, now) {
     const host = $("acct-groups");
@@ -948,13 +997,13 @@
   }
   function labsFor(rng) {
     return [ui.data ? claudeLab(ui.data, rng, paceWords()) : { id: "claude", name: "Claude", count: 0, error: ui.failure ? "Claude's readings did not load. Refresh to try again." : "Reading…" },
-      ...LABS.slice(1).map(([id, name]) => vendorLab(id, name, ui.vendors, rng, Number(ui.window.replace("h",""))))];
+      ...LABS.slice(1).map(([id, name]) => vendorLab(id, name, ui.vendors, {...rng, now:Date.now()}, Number(ui.window.replace("h",""))))];
   }
   function renderUsage(data, now) {
     const rng = range(now);
     const labs = labsFor(rng);
     const loaded = (data && Array.isArray(data.accounts) ? data.accounts.filter((a) => a.weekly.pct !== null).length : 0) +
-      LABS.slice(1).filter(([id]) => ui.vendors && !ui.vendors.error && ui.vendors.vendors[id] && ui.vendors.vendors[id].pct !== null).length;
+      labs.slice(1).filter(lab => lab.used !== null).length;
     $("top-meta").textContent = `${plural(labs.reduce((n, l) => n + l.count, 0), "account")} · ${loaded} loaded`;
     $("range").textContent = `${dayDate(rng.T0).slice(4)} to ${dayDate(rng.T1 - H).slice(4)}`;
     renderTabs(labs);
@@ -992,10 +1041,11 @@
       else what.push(want === ui.window ? missed() : `the ${want.replace("h", " h")} pace; still showing ${wlabel()}`);
       if (o?.stale === "refresh-failed") what.push(missed());
       if (PAGE === "usage") {
-        // Keep visible readings if the current request has no usable value.
-        if (v?.body && !v.body.error) ui.vendors = v.body;
-        else if (!ui.vendors) ui.vendors = { error: "Vendor readings unavailable" };
-        if (!v?.body || v.body.error || v.stale === "refresh-failed") what.push("Codex, Cursor, Antigravity and Kiro");
+        // Keep the last observation time on a failed refresh, withhold its current quota.
+        const usable = v?.body && !v.body.error;
+        const refresh_failed = !usable || v.stale === "refresh-failed";
+        ui.vendors = { ...(usable ? v.body : ui.vendors), refresh_failed };
+        if (refresh_failed) what.push("Codex, Cursor, Antigravity and Kiro");
       }
       failedNow = what.length > 0;
       ui.failure = failedNow ? { at: Date.now(), what } : null;

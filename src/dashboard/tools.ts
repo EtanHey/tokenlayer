@@ -8,7 +8,8 @@
 import type { Observation } from "../fable/core";
 import { labelHash } from "../lib/hash";
 import { unreachable, USAGE_HOST, type Probe } from "../../ratchet/usage-age";
-import { VENDOR_STALE_MS } from "../usage/vendors";
+import { bindingAntigravityWindow, VENDOR_STALE_MS } from "../usage/vendors";
+import { antigravityWindows } from "../usage/vendor-transfer";
 export type { Probe };
 
 /** A Claude hub reading older than this is STALE (the dashboard's account cards use the same 5 min). */
@@ -94,6 +95,7 @@ export type ToolRow = {
   mark: "OK" | "STALE" | "UNKNOWN";
   why: string | null;
   note?: string;
+  windows?: ReturnType<typeof antigravityWindows>;
 };
 
 export function age(ms: number) {
@@ -170,19 +172,23 @@ export function toolRows(i: {
         why: m4.usage ? "not in usage.json" + (fileWhy ? "; " + fileWhy : "") : fileWhy });
       continue;
     }
-    const pct = num(v.pct), observed_at = typeof v.observed_at === "string" ? v.observed_at : null;
+    const windows = key === "antigravity" ? antigravityWindows(v.windows) : [];
+    const binding = bindingAntigravityWindow(windows, now);
+    const pct = binding?.pct ?? num(v.pct), observed_at = typeof v.observed_at === "string" ? v.observed_at : null;
     const old = now - ts(observed_at);
-    const resets_at = resetIso(v.resets_at);
+    const resets_at = binding?.resets_at ?? resetIso(v.resets_at);
+    const expired = resets_at !== null && ts(resets_at) <= now;
     // An old file already explains an old reading; say it once.
     const own = pct === null ? (v.last_error ? String(v.last_error) : "no reading")
       : fileWhy ? null
-      : resets_at !== null && ts(resets_at) <= now ? "reset has passed"
+      : expired ? "reset has passed"
       : v.stale === true || !(old <= VENDOR_STALE_MS)
         ? (Number.isFinite(old) ? `reading ${age(old)} old` : "reading time unknown") : null;
     const why = [own, fileWhy].filter(Boolean).join("; ") || null;
     rows.push({
-      name, tool: key, pct, window: pct === null ? null : (v.window ?? null),
+      name, tool: key, pct, window: binding ? binding.window : pct === null ? null : (v.window ?? null),
       resets_at: pct === null ? null : resets_at, observed_at,
+      ...(windows.length ? {windows} : {}),
       use: v.use && (v.use["24h"] || v.use["7d"]) ? { "24h": useLine(v.use["24h"]), "7d": useLine(v.use["7d"]) } : null,
       mark: pct === null ? "UNKNOWN" : why ? "STALE" : "OK",
       why,

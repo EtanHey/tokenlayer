@@ -198,3 +198,31 @@ test("orc #8: a lab with too little history gets the compact card and one plain 
   expect(TL.heldWords({...a.weekly, state: "stale"})).toBeNull();
   expect(TL.poolHeadline([a], now).stale).toEqual([]);
 });
+
+test("each vendor suppresses stale or expired quota and explains the last observation", () => {
+  for (const id of ["codex", "cursor", "antigravity", "kiro"]) {
+    const r = {pct:100, window:"7d", observed_at:iso(now - MIN), resets_at:iso(now + D), stale:true, stale_reason:"Source marked this reading stale"};
+    const model = (reading: object, response = {}) => TL.vendorLab(id,id,{...response,vendors:{[id]:reading}},rng);
+    for (const lab of [model(r),model({...r, stale:false, resets_at:iso(now)}),model({...r,stale:false},{refresh_failed:true})]) {
+      expect(lab.used).toBeNull();
+      expect(lab.st.nextReset.value).toBe("Unknown");
+      expect(lab.why).toMatch(/^No reading since .+; /);
+    }
+  }
+});
+
+test("Antigravity computes pace and reset separately for both named pools", () => {
+  const since = (h: number) => iso(now - h * H);
+  const rows = (pct: number) => [1,2].map(h => ({hour:since(h),read_at:since(h),window:"7d",pct: pct - h}));
+  const r = { pct:80, window:"7d", observed_at:iso(now), resets_at:iso(now + D), stale:false,
+    windows:[{id:"gemini",pct:20,window:"7d",resets_at:iso(now + 2 * D)},
+      {id:"other",pct:80,window:"7d",resets_at:iso(now + D)}],
+    history:rows(100), pool_history:{gemini:rows(20),other:rows(80)} };
+  const model = () => TL.vendorLab("antigravity","Antigravity",{vendors:{antigravity:r}},rng);
+  expect(model().pools.map((p: any) => [p.name,p.used,p.st.burn.value,p.st.nextReset.value])).toEqual([
+    ["Gemini models",20,"1%/h",TL.dayHm(now + 2 * D)],
+    ["Claude and GPT models",80,"1%/h",TL.dayHm(now + D)],
+  ]);
+  r.windows[0]!.resets_at = iso(now);
+  expect(model().pools.map((p: any) => p.used)).toEqual([null,80]);
+});

@@ -148,9 +148,8 @@ test('readVendors publishes Antigravity limits and a Kiro placeholder that says 
     expect(Object.keys(v)).toEqual(['codex', 'cursor', 'antigravity', 'kiro']);
     expect(v.antigravity).toEqual({ pct: 100, window: '7d', resets_at: isoAt(7 * 86_400_000), observed_at: isoAt(-20_000),
       source: 't3-cache:antigravity', stale: false, windows: [
-        { id: '3p-5h', window: '5h', pct: 0, resets_at: null },
-        { id: 'gemini-5h', window: '5h', pct: 0.3, resets_at: isoAt(4 * 3_600_000) },
-        { id: '3p-weekly', window: '7d', pct: 100, resets_at: isoAt(7 * 86_400_000) },
+        { id: 'gemini', window: '5h', pct: 0.3, resets_at: isoAt(4 * 3_600_000) },
+        { id: 'other', window: '7d', pct: 100, resets_at: isoAt(7 * 86_400_000) },
       ] });
     expect(v.kiro).toEqual({ pct: null, window: null, resets_at: null, observed_at: null, source: 't3-cache:kiro', stale: true, windows: [],
       last_error: 'usage unavailable',
@@ -162,4 +161,22 @@ test('readVendors publishes Antigravity limits and a Kiro placeholder that says 
 test('future observations tolerate at most one minute of clock skew', () => {
   expect(vendorReading(codex('codex', isoAt(60_000)), now).stale).toBe(false);
   expect(vendorReading(codex('codex', isoAt(60_001)), now)).toMatchObject({ pct: 100, stale: true });
+});
+
+test('Antigravity cache windows select the binding interval separately for each pool', () => {
+  const cache = antigravity();
+  cache.usageLimits.windows.push(
+    {id:'gemini-weekly',kind:'weekly',label:'Gemini models (weekly)',usedPercent:45,
+      windowDurationMins:10080,resetsAt:isoAt(3 * 86_400_000)});
+  expect(vendorReading(cache,now)).toMatchObject({pct:100,windows:[
+    {id:'gemini',pct:45,window:'7d',resets_at:isoAt(3 * 86_400_000)},
+    {id:'other',pct:100,window:'7d',resets_at:isoAt(7 * 86_400_000)},
+  ]});
+});
+
+test('current Antigravity provider status reports the missing reading without guessing from model metadata', () => {
+  const status = {driver:'antigravity', instanceId:'antigravity', checkedAt:isoAt(-5000),
+    models:[{slug:'gemini-fixture'}], status:'ready'};
+  expect(vendorReading(status,now)).toMatchObject({pct:null,resets_at:null,observed_at:null,
+    stale:true,windows:[],last_error:'usage unavailable'});
 });

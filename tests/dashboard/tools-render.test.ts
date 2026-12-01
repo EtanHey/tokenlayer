@@ -823,7 +823,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
-function serveOverview(withVendorHistory = false) {
+function serveOverview(withVendorHistory = false, antigravity?: object, failVendorRefresh = () => false) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -849,8 +849,12 @@ function serveOverview(withVendorHistory = false) {
       return {hour:at,read_at:at,pct:i%100,window:"7d",reset_at:null};
     }) : []
   }]))};
+  if (antigravity) Object.assign(vendorFixture.vendors.antigravity!, antigravity);
   const handler = createHandler({
-    vendors: async () => withVendorHistory ? vendorFixture as any : ({error:"Vendor snapshot unavailable"}),
+    vendors: async () => {
+      if (failVendorRefresh()) throw Error("fixture vendor refresh failure");
+      return withVendorHistory ? vendorFixture as any : {error:"Vendor snapshot unavailable"};
+    },
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
@@ -1312,3 +1316,69 @@ test.skipIf(!chrome)("backfilled vendor cards render recorded and projected hist
     }
   } finally {await b.send("Page.navigate",{url:"about:blank"});server.stop(true);}
 },30000);
+
+for (const variant of ["fresh", "stale"] as const) {
+  test.skipIf(!chrome)(`Antigravity ${variant} quota at desktop and phone widths`, async () => {
+    const iso = (hours: number) => new Date(now + hours * HOUR_MS).toISOString();
+    const windows = [{id:"gemini",pct:0,window:"5h",resets_at:iso(4)},
+      {id:"other",pct:38,window:"7d",resets_at:iso(50)}];
+    const fresh = {pct:38,window:"7d",observed_at:iso(0),resets_at:iso(50),windows};
+    const stale = {pct:100,window:"7d",observed_at:iso(-6),resets_at:iso(50),
+      stale:true, stale_reason:"Source marked this reading stale"};
+    let failVendorRefresh = false;
+    const server = serveOverview(true, variant === "fresh" ? fresh : stale, () => failVendorRefresh), b = shared;
+    const results = [];
+    try {
+      for (const width of [1440,390]) {
+        await b.send("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
+        await b.goto(`http://127.0.0.1:${server.port}/`);
+        const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
+        for (let i=0;i<50;i++) {
+          if (await b.evaluate(`${card}?.innerText.includes('${variant === "fresh" ? "62%" : "Source marked"}')`)) break;
+          await Bun.sleep(50);
+        }
+        await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
+        const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
+          group:document.querySelector('#acct-groups .group[data-lab=antigravity]').innerText,
+          left:[...${card}.querySelectorAll('.vendor-pool .big')].map(x=>x.innerText),
+          resets:[...${card}.querySelectorAll('.vendor-pool .stats dt')].filter(x=>x.innerText==='Resets').map(x=>x.nextElementSibling.innerText),
+          rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
+        if (process.env.D2_SHOTS) {
+          const shot = await b.send("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,
+            clip:{x:0,y:view.rect.y,width,height:view.rect.height,scale:1}});
+          await Bun.write(join(process.env.D2_SHOTS,`antigravity-${variant}-${width}.png`),Buffer.from(shot.data,"base64"));
+        }
+        results.push(view);
+      }
+      if (variant === "fresh") {
+        failVendorRefresh = true;
+        await b.evaluate("document.querySelector('#refresh-now').click()");
+        for (let i=0;i<50;i++) {
+          if (await b.evaluate("document.querySelector('#refresh-now').getAttribute('aria-busy') !== 'true'")) break;
+          await Bun.sleep(50);
+        }
+        const failed = await b.evaluate("document.querySelector('#limits .lab[data-lab=antigravity]').innerText");
+        expect(failed).toMatch(/No reading since .+; Vendor readings could not be refreshed/);
+        expect(failed).not.toContain("62%");
+      }
+      for (const view of results) {
+        expect(view.scroll).toBeLessThanOrEqual(view.width);
+        expect(view.text).toContain("Gemini models");
+        expect(view.text).toContain("Claude and GPT models");
+        if (variant === "fresh") {
+          expect(view.left).toEqual(["100%","62%"]);
+          expect(view.resets).toHaveLength(2);
+          expect(view.resets[0]).not.toEqual(view.resets[1]);
+        } else {
+          expect(view.text).toMatch(/No reading since .+; Source marked this reading stale/);
+          expect(view.text).not.toContain("0%");
+          expect(view.text).not.toContain("Resets");
+          expect(view.group).not.toContain("0%");
+        }
+      }
+    } finally {
+      await b.send("Page.navigate",{url:"about:blank"});
+      server.stop(true);
+    }
+  },30_000);
+}
