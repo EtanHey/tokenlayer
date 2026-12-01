@@ -1,7 +1,7 @@
-// Routing page. Reads the existing GETs (/api/state, /api/accounts, /api/recommendation, /api/metrics?window=48h,
-// /api/sessions) and writes only through the existing endpoints (switch, non-fable-spill, reset-pressed, resets), with
-// the same CSRF header and the same request bodies as the old page. The pure helpers come first and are exported on
-// globalThis.RT for tests; the page wiring runs only when the Routing markup is present.
+// Routing page. Reads only (/api/state, /api/accounts, /api/metrics?window=48h, /api/sessions) and has no controls: the
+// hub routes by itself (Fable prefers the Fable account, everything else the other; when one runs out the other takes
+// over) and the controller watches resets by itself. The pure helpers come first and are exported on globalThis.RT for
+// tests; the page wiring runs only when the Routing markup is present.
 "use strict";
 const HOUR = 3600000;
 const TZ = "Asia/Jerusalem";
@@ -35,6 +35,7 @@ const F_HM = fmt({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const F_HMS = fmt({ hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const F_WD = fmt({ weekday: "short" });
 const F_DAY = fmt({ weekday: "short", day: "numeric", month: "short" });
+const F_DM = fmt({ day: "numeric", month: "short" });
 const F_HOUR = fmt({ hour: "2-digit", hourCycle: "h23" });
 const hm = (t) => F_HM.format(t);
 const hms = (t) => F_HMS.format(t);
@@ -153,7 +154,7 @@ function serves(excluded) {
 /** The excluded-models list an intent asks for (older log lines call it `target`). */
 const excluded = (e) => (e.fields ? e.fields.excluded_models : e.target ?? null);
 const SPLIT_STAGES = ["expand", "priority", "restrict", "off"];
-const RESET_STAGES = ["reset-consumed", "reset-recovery", "resets-set"];
+const RESET_STAGES = ["reset-consumed", "reset-recovery", "resets-set", "reset-used"];
 
 /** One log line per operation (its intent and readback folded together), newest first. `labelOf` names an account. */
 function logEntries(events, labelOf, now) {
@@ -210,13 +211,23 @@ function logEntries(events, labelOf, now) {
       }
     } else if (kind === "Reset") {
       const set = list.find((e) => e.stage === "resets-set");
+      const seen = list.find((e) => e.stage === "reset-used");
       const used = list.find((e) => e.stage === "reset-consumed");
       const rec = list.find((e) => e.stage === "reset-recovery");
-      const who = acct(set ?? used ?? rec ?? first);
+      const who = acct(set ?? seen ?? used ?? rec ?? first);
+      const kindWord = (k) => (k === "fable" ? "Fable" : k === "weekly" ? "weekly" : "");
       if (set) {
-        sum = who + " reset count set to " + (set.left ?? "unknown");
+        const k = kindWord(set.kind);
+        sum = who + " reset count set to " + (set.left ?? "unknown") + (k ? " (" + k[0].toUpperCase() + k.slice(1) + ")" : "");
         steps.push({ t: set.t, k: "Saved", d: who + " resets left: " + (set.left ?? "unknown") });
         res = "saved";
+      } else if (seen) {
+        // The controller saw a meter fall to near 0 inside the same window (V9): a reset was used, and it counted it down.
+        const k = kindWord(seen.kind);
+        sum = (k ? "A " + k + " reset" : "A reset") + " was used on " + who + (seen.source === "detected" ? "; detected from the meters" : "");
+        const n = typeof seen.left === "number" ? seen.left : null;
+        steps.push({ t: seen.t, k: "Detected", d: n !== null ? who + " resets left → " + n : who + " count unknown, so it stays unknown" });
+        res = "detected";
       } else {
         const count = used && typeof used.count === "number" ? used.count : null;
         sum = "Recorded the reset you pressed on " + who + (count !== null ? ": " + count + " left" : "");
@@ -260,34 +271,91 @@ function accountCell(labels) {
 }
 /** "Tue 1 Dec 01:12": a reading's time with its day, never a numeric day/month that reads both ways. */
 const readWhen = (t) => dayLong(t) + " " + hm(t);
-/** The suggestion line, as { lead, strong, tail } (strong is the account, set in bold), or null. A reading that is only
- * old is said as a fact, never as an instruction: the hub refreshes an account's reading only when it serves a request,
- * so an idle Fable account's reading ages while nothing is wrong (a HELD reading, #245, is not stale at all). */
-function suggestion(arr, accounts, on, fableAccount, labelOf) {
-  if (!arr || !accounts.length) return null;
-  const name = labelOf(arr.account);
-  const why = arr.why ?? (/stale/.test(arr.reason ?? "") ? "stale" : arr.keepOff ? "room" : null);
-  if (arr.keepOff && why === "stale") {
-    const a = accounts.find((x) => x.email === arr.account);
-    const meters = [a?.weekly, a?.fable].filter((m) => m && m.stale);
-    if (!a || meters.some((m) => m.utilization === null || !Number.isFinite(toMs(m.observed_at))))
-      return { lead: "No reading for ", strong: name, tail: " yet; it appears when the account next serves a request." };
-    const at = Math.min(...meters.map((m) => toMs(m.observed_at)));
-    return { lead: "", strong: name, tail: "'s reading may be out of date: read " + readWhen(at) + ", and it has served requests since." };
-  }
-  if (arr.keepOff) return { lead: on ? "Suggested: turn it off. " : "Suggested: keep it off. ", strong: "",
-    tail: why === "inactive" ? name + " isn't active on the hub." : "Both accounts need weekly and Fable room to split." };
-  return { lead: !on ? "Suggested: turn it on with Fable on " : arr.account === fableAccount ? "Suggested: keep Fable on " : "Suggested: move Fable to ",
-    strong: name, tail: ". It has the most Fable and weekly room of the two." };
+/* ---------------- V10: the automatic rule, what the hub does now, and resets as facts (no controls) ---------------- */
+// The controller's own limits (src/fable/core.ts defaults().thresholds): weekly at 95% and Fable at 99% count as out.
+const WEEKLY_OUT = 0.95, FABLE_OUT = 0.99;
+/** The rule, one line: the controller runs it by itself (BRIEF-V9 § fixed rule). */
+function ruleLine(fableLabel, otherLabel) {
+  return "Automatic: Fable goes to " + fableLabel + " first, everything else to " + otherLabel + " first. When one runs out, the other takes over.";
 }
-/** The line under the chip when the hub and the log disagree: the hub says on (or off) but the log's newest confirmed
- * change says the opposite, because the change that got it there was made somewhere that does not write the log. */
-function logGap(applied, events, labelOf, now) {
-  if (applied !== "ON" && applied !== "OFF" && applied !== "ON_WAIT_AT_CAP" && applied !== "DEGRADED") return null;
-  const hub = applied === "OFF" ? "off" : "on";
-  const newest = logEntries(events, labelOf, now).find((e) => (e.change === "on" || e.change === "off") && e.res === "ok");
-  if (!newest || newest.change === hub) return null;
-  return "Turned " + hub + " outside this page; the log's last change (" + readWhen(newest.confirmedAt) + ") turned it " + newest.change + ".";
+const servesFable = (a) => (a?.catalog ?? []).some(isFable);
+const servesOther = (a) => (a?.catalog ?? []).some((m) => !isFable(m));
+/** Where Fable and the other models go first now, from the hub's read-back catalogs and priorities (the applied plan):
+ * the highest-priority account that serves them. `home` is where the rule sends each when nothing is out. */
+function routesNow(accounts, fableAccount) {
+  const first = (ok) => [...accounts].filter(ok).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))[0]?.email ?? null;
+  const home = accounts.find((a) => a.email === fableAccount || a.id === fableAccount);
+  return { fable: first(servesFable), other: first(servesOther),
+    home: { fable: home?.email ?? null, other: accounts.find((a) => a !== home)?.email ?? null } };
+}
+/** Whether an account is out for Fable (`fable`) or for the other models, and until when (ms, or NaN when no meter says). */
+function outUntil(a, fable, now) {
+  if (!a) return { out: false, cause: null, until: NaN };
+  const times = [];
+  let out = !!a.status && a.status !== "active", cause = out ? "status" : null;
+  for (const c of a.cooldowns ?? []) {
+    const t = toMs(c.retry_at);
+    if (!(t > now) || (c.model_key && isFable(c.model_key) !== fable)) continue;
+    out = true; cause = cause ?? "cooldown"; times.push(t);
+  }
+  const w = a.weekly, f = a.fable;
+  if (w && (w.status === "rejected" || Number(w.utilization) >= WEEKLY_OUT)) { out = true; cause = "weekly"; times.push(toMs(w.reset)); }
+  if (fable && f && (f.status === "rejected" || Number(f.utilization) >= FABLE_OUT)) { out = true; cause = cause === "weekly" ? cause : "fable"; times.push(toMs(f.reset)); }
+  const ahead = times.filter((t) => t > now);
+  return { out, cause, until: ahead.length ? Math.max(...ahead) : NaN };
+}
+/** " until Thu 09:00", " until 09:00 today", " until 9 Dec 09:00" a week or more out; "" when unknown. */
+function untilWords(t, now) {
+  if (!Number.isFinite(t)) return "";
+  return " until " + (dayLong(t) === dayLong(now) ? hm(t) + " today" : t - now < 6 * 24 * HOUR ? F_WD.format(t) + " " + hm(t)
+    : F_DM.format(t) + " " + hm(t));
+}
+/** The "now" line: what the hub is doing, in plain words, from its read-back routing; the meters only say until when. */
+function nowLine({ applied, mode, accounts, fableAccount, labelOf, now }) {
+  if (applied === "OFF" || mode === "off")
+    return "Now: the hub is off, so both accounts serve every model. It is stopped and started from the command line.";
+  const unconfirmed = "Now: not confirmed. The hub has not read back where traffic goes.";
+  if (!accounts?.length || !["ON", "ON_WAIT_AT_CAP", "DEGRADED"].includes(applied)) return unconfirmed;
+  const r = routesNow(accounts, fableAccount);
+  if (mode !== "partition") return r.fable ? "Now: every model goes to " + labelOf(r.fable) + " first." : unconfirmed;
+  const A = accounts.find((a) => a.email === r.home.fable), B = accounts.find((a) => a.email === r.home.other);
+  if (!A || !B || !r.fable || !r.other) return unconfirmed;
+  const a = labelOf(A.email), b = labelOf(B.email);
+  const aOut = outUntil(A, true, now), bOut = outUntil(B, false, now);
+  const fableMoved = r.fable !== A.email, otherMoved = r.other !== B.email;
+  if ((fableMoved && otherMoved) || (aOut.out && bOut.out)) {
+    const tries = r.fable === r.other ? "Everything tries " + labelOf(r.fable) + " first."
+      : "Fable tries " + labelOf(r.fable) + " first, everything else " + labelOf(r.other) + ".";
+    return "Now: both accounts are out (" + a + untilWords(aOut.until, now) + ", " + b + untilWords(bOut.until, now) + "). " + tries;
+  }
+  if (otherMoved) return "Now: " + b + " is out" + untilWords(bOut.until, now) + ", so everything is on " + a + ".";
+  if (fableMoved) return "Now: " + a + " is out" + (aOut.cause === "fable" ? " of Fable" : "") + untilWords(aOut.until, now) + ", so Fable is on " + b + ".";
+  return "Now: normal. Fable is on " + a + ", everything else on " + b + ".";
+}
+/** "just now", "2 min ago", "3 h ago", "4 d ago". */
+function ago(t, now) {
+  const m = (now - t) / 60000;
+  return m < 1 ? "just now" : m < 60 ? Math.round(m) + " min ago" : m < 48 * 60 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago";
+}
+/** One account's resets as a fact (BRIEF-V9 § State contract): { text, sub, title }. A count nobody confirmed is Unknown,
+ * never a bare guess; after its expiry the count is 0 (computed); old entries without a kind read as kind unknown. */
+function resetFact(r, now) {
+  const checked = toMs(r?.checkedAt);
+  const sub = "Watched automatically · " + (Number.isFinite(checked) ? "checked " + ago(checked, now) : "not checked yet");
+  const used = toMs(r?.lastUsedAt);
+  const usedLine = Number.isFinite(used) ? "Last used " + readWhen(used) + (r.source === "detected" ? ", detected from the meters." : ".") : "";
+  let n = null;
+  if (r && r.confirmedByEtan === true && typeof r.left === "number" && Number.isFinite(r.left)) n = Math.max(0, Math.floor(r.left));
+  else if (r && r.left === null && r.confirmedZero === true) n = 0;
+  if (n === null) return { text: "Unknown", sub, title: "No count has been confirmed yet." };
+  const exp = toMs(r.expiresAt);
+  const expired = Number.isFinite(exp) && exp <= now;
+  if (expired || n === 0)
+    return { text: "None", sub, title: [expired ? "Expired " + readWhen(exp) + " " + israelZone(new Date(exp)) + "." : "", usedLine].filter(Boolean).join(" ") };
+  const kind = r.kind === "fable" ? "Fable " : r.kind === "weekly" ? "weekly " : "";
+  const noun = n === 1 ? "reset" : "resets";
+  const text = (kind ? n + " " + kind + noun : n + " " + noun + " (kind unknown)") + (Number.isFinite(exp) ? " ·\u00a0until\u00a0" + F_DM.format(exp).replace(" ", "\u00a0") : "");
+  return { text, sub, title: [Number.isFinite(exp) ? "Expires " + readWhen(exp) + " " + israelZone(new Date(exp)) + "." : "", usedLine].filter(Boolean).join(" ") };
 }
 /** What the copy button copies and says, from the server's thread name. */
 function copyTarget(row) {
@@ -297,36 +365,29 @@ function copyTarget(row) {
 }
 
 globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, foldTraffic, transitions, offBands, axisTicks,
-  serves, logEntries, confirmedLine, logGap, suggestion, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
+  serves, logEntries, confirmedLine, ruleLine, routesNow, outUntil, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
 
 function routingPage() {
   const $ = (s, r = document) => r.querySelector(s);
-  const csrf = $('meta[name="csrf-token"]').content;
   const NS = "http://www.w3.org/2000/svg";
   // The page's CSP (style-src 'self') refuses inline style attributes, so bar widths go through the CSSOM.
   const widths = (root) => { for (const i of root.querySelectorAll("[data-w]")) i.style.width = i.dataset.w + "%"; };
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  let state = null, accounts = [], advice = null, metrics = null, threads = null;
-  let ready = false, inflight = false, busy = false, lastRead = null;
+  let state = null, accounts = [], metrics = null, threads = null;
+  let inflight = false, lastRead = null;
   let threadWindow = "3h", logKind = "All", keyHour = null;
   const open = new Set();
-  // The split options the next switch sends; filled once from the saved state, then only by the Options popover.
-  const opts = { strict: false, spillover: "auto", nonFableSpill: true, allow: false };
-  let retryBody = null;
 
-  async function api(path, body) {
-    const r = await fetch("/api/" + path, body ? { method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) } : {});
+  // Reads only: the page has no controls (V10). The hub routes by itself; the CLI is the only off switch.
+  async function api(path) {
+    const r = await fetch("/api/" + path);
     const data = await r.json();
     if (!r.ok) throw Error(data.error || "Request failed (" + r.status + ")");
     return data;
   }
   const labelOf = (key) => accounts.find((a) => a.email === key || a.id === key)?.label ?? shortName(key);
-  const isOn = () => ["manual", "partition"].includes(state?.state?.requested?.mode);
-  const fableEmail = () => $("#fable-account").value || state?.state?.fableAccount || accounts[0]?.email || "";
-  const otherEmail = (email) => accounts.find((a) => a.email !== email)?.email ?? "";
 
   /* ---------------- reading ---------------- */
   async function refresh() {
@@ -334,20 +395,13 @@ function routingPage() {
     inflight = true;
     const btn = $("#read-now");
     btn.setAttribute("aria-busy", "true");
-    const paths = ["state", "accounts", "recommendation", "metrics?window=48h"];
+    const paths = ["state", "accounts", "metrics?window=48h"];
     try {
       const got = await Promise.allSettled(paths.map((p) => api(p)));
-      const [s, a, r, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
+      const [s, a, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
       if (a) accounts = a;
       if (s) state = s;
-      if (r) advice = r;
       if (m) metrics = m;
-      if (s && !ready) {
-        const st = s.state;
-        Object.assign(opts, { strict: !!st.strictFableAccount, spillover: String(st.spillover ?? "auto"),
-          nonFableSpill: st.nonFableSpill !== false, allow: !!st.allowNonFableOnFableAccount });
-        ready = !!a;
-      }
       const failed = got.map((x, i) => (x.status === "rejected" ? paths[i].split("?")[0] : null)).filter(Boolean);
       if (failed.length < paths.length) lastRead = Date.now();
       const status = $("#load-status");
@@ -356,7 +410,7 @@ function routingPage() {
         "could not read " + failed.join(", ") + " at " + hm(Date.now()) : "";
       $("#read-at").textContent = lastRead ? "read " + hm(lastRead) : "";
       drawSplit(got[0].status === "rejected" ? got[0].reason.message : null);
-      drawTraffic(got[3].status === "rejected" ? got[3].reason.message : null);
+      drawTraffic(got[2].status === "rejected" ? got[2].reason.message : null);
       drawLog();
     } finally {
       inflight = false;
@@ -382,19 +436,27 @@ function routingPage() {
     const one = (x) => (x.model_key ? family(x.model_key) : "All models") + (Number.isFinite(toMs(x.retry_at)) ? " until " + hm(toMs(x.retry_at)) : "");
     return { text: one(list[0]) + (list.length > 1 ? " +" + (list.length - 1) : ""), title: list.map(one).join("; ") };
   }
-  function laneRow(models, color, a, fableHere) {
+  /** One account's row. `groups` is what it serves first now: [{ name, color, from }] (`from` names the account a
+   * spilled group left). An empty list draws an idle dashed wire and "Nothing first right now". */
+  function laneRow(groups, a, fableHere) {
     const w = left(a.weekly?.utilization), f = left(a.fable?.utilization);
     const read = (m) => (m && Number.isFinite(toMs(m.observed_at)) ? "Read " + readWhen(toMs(m.observed_at)) +
       (m.held ? "; unchanged since, as nothing has gone through this account since" : m.stale ? "; may be out of date" : "") : "No reading yet");
-    const count = state?.state?.resets?.[a.email]?.left;
+    const rs = resetFact(state?.state?.resets?.[a.email] ?? a.resets, Date.now());
     const cool = cooldownWords(a.cooldowns);
-    return `<div class="lane" role="row">
-<div class="models" role="cell"><i class="sw ${color}"></i>${esc(models)}</div>
-<div class="wire" role="cell" aria-hidden="true"><i class="${color}"></i></div>
+    const models = groups.length ? groups.map((g) => `<span class="grp${g.from ? " moved" : ""}"><i class="sw ${g.color}"></i><span>${esc(g.name)}` +
+      (g.from ? `<small>spilled from ${esc(g.from)}</small>` : "") + "</span></span>").join("")
+      : `<span class="grp idle">Nothing first right now</span>`;
+    // Each arrow sits in a box shaped like its group (one line, plus the "spilled from" line), so it meets its label.
+    const wires = (groups.length ? groups : [{ color: "idle" }]).map((g) =>
+      `<span class="w${g.from ? " moved" : ""}"><i class="${g.color}${g.from ? " moved" : ""}"></i></span>`).join("");
+    return `<div class="lane${groups.length ? "" : " is-idle"}" role="row">
+<div class="models" role="cell">${models}</div>
+<div class="wire" role="cell" aria-hidden="true">${wires}</div>
 <div class="acct" role="cell" title="${esc(a.label)}"><span>${esc(a.label)}</span></div>
 ${meterCell("Weekly left", w, w === null ? "No reading" : a.weekly?.stale, read(a.weekly))}
 ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.stale, read(a.fable)) : meterCell("Fable left", null, "Not used here")}
-<div class="resets" role="cell" data-label="Resets left"><b>${count === null || count === undefined ? "Unknown" : count + " left"}</b><button class="btn ghost small" type="button" data-reset="${esc(a.email)}" aria-expanded="false" aria-controls="pop-reset">Resets</button></div>
+<div class="resets" role="cell" data-label="Resets"${rs.title ? ` title="${esc(rs.title)}"` : ""}><b>${esc(rs.text)}</b><small>${esc(rs.sub)}</small></div>
 <div class="cool" role="cell" data-label="Hub cooldown"${cool.title ? ` title="${esc(cool.title)}"` : ""}>${esc(cool.text)}</div>
 </div>`;
   }
@@ -404,62 +466,45 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     return names.length ? ["Opus", "Sonnet", "Haiku"].filter((n) => names.includes(n)).join(", ") : "Other models";
   }
   function drawSplit(error) {
-    const st = state?.state, applied = state?.applied ?? "UNKNOWN";
-    // The Fable-account picker: labels shown, emails as values. Keep the person's pick across reads.
-    const pick = $("#fable-account"), prior = pick.value;
-    pick.replaceChildren(...accounts.map((a) => Object.assign(document.createElement("option"), { value: a.email, textContent: a.label })));
-    pick.value = accounts.some((a) => a.email === prior) ? prior
-      : (isOn() ? st?.fableAccount : advice?.arrangement?.account) || st?.fableAccount || accounts[0]?.email || "";
-    const power = $("#power-btn");
-    power.disabled = !state || !accounts.length;
-    power.textContent = isOn() ? "Turn off" : "Turn on";
+    const st = state?.state, applied = state?.applied ?? "UNKNOWN", now = Date.now();
     // The state chip and its line.
     const chip = $("#split-state"), conf = $("#split-confirmed");
     const chips = { ON: ["On", ""], ON_WAIT_AT_CAP: ["On", ""], DEGRADED: ["On, partly", " warn"], OFF: ["Off", " off"],
       APPLYING: ["Applying", " busy"], UNKNOWN: ["Not confirmed", " warn"] };
-    const [word, cls] = busy ? ["Applying", " busy"] : chips[applied] ?? ["Not confirmed", " warn"];
+    const [word, cls] = chips[applied] ?? ["Not confirmed", " warn"];
     chip.className = "state" + cls;
     chip.lastElementChild.textContent = state ? word : error ? "Unknown" : "Reading…";
-    conf.textContent = busy || applied === "APPLYING" ? "waiting for the hub to read it back"
-      : applied === "ON_WAIT_AT_CAP" ? "Fable is paused at its cap on " + labelOf(st?.fableAccount) + "; press a reset in Claude when you want more"
-      : applied === "ON" || applied === "OFF" ? confirmedLine(applied, state.events, labelOf, Date.now())
+    conf.textContent = applied === "APPLYING" ? "waiting for the hub to read it back"
+      : applied === "ON" || applied === "OFF" ? confirmedLine(applied, state.events, labelOf, now)
       : state ? "" : error ? "Could not read the split: " + error : "";
     const notice = $("#notice");
-    const problem = state && !busy && ["UNKNOWN", "DEGRADED"].includes(applied) ? state.reason : "";
-    if (problem) { notice.hidden = false; notice.textContent = "The hub says: " + problem; }
-    else if (!notice.dataset.sticky) notice.hidden = true;
-    // Suggested: one plain sentence from the recommendation (or, for an old reading, a fact and no instruction).
-    const sg = suggestion(advice?.arrangement, accounts, isOn(), st?.fableAccount, labelOf), sugg = $("#suggest");
-    sugg.innerHTML = sg ? esc(sg.lead) + (sg.strong ? `<b>${esc(sg.strong)}</b>` : "") + esc(sg.tail) : "";
-    sugg.title = sg ? advice.arrangement.reason : "";
-    // The hub and the log disagree (the log on disk can miss a change made elsewhere): say so once, plainly.
-    const gap = $("#split-gap"), gapText = state && !busy ? logGap(applied, state.events, labelOf, Date.now()) : null;
-    gap.hidden = !gapText;
-    gap.lastElementChild.textContent = gapText ?? "";
-    // The lanes: model → account. While the split is on, Fable has its own lane; when off, every model goes to both.
-    const head = `<div class="lane-head" role="row"><span role="columnheader">Models</span><span></span><span role="columnheader">Account</span><span role="columnheader">Weekly left</span><span role="columnheader">Fable left</span><span role="columnheader">Resets left</span><span role="columnheader">Hub cooldown</span></div>`;
-    const lanes = $("#lanes"), spill = $("#spill");
-    if (!accounts.length) { lanes.innerHTML = `<p class="empty">${error ? "Could not read the accounts." : "Reading…"}</p>`; spill.hidden = true; return; }
-    const shownOn = applied === "OFF" ? false : ["ON", "ON_WAIT_AT_CAP", "DEGRADED"].includes(applied) ? true : isOn();
-    if (shownOn && st?.fableAccount) {
-      const fa = accounts.find((a) => a.email === st.fableAccount) ?? accounts[0];
-      const others = accounts.filter((a) => a !== fa);
-      lanes.innerHTML = head + laneRow("Fable", "fable", fa, true) + others.map((o) => laneRow(familiesOf(o), "other", o, false)).join("");
-      widths(lanes);
-      spill.hidden = false;
-      const o = others[0]?.label ?? "the other account";
-      spill.lastElementChild.textContent = st.nonFableSpill !== false
-        ? "If " + o + " runs out, other models spill to " + fa.label + "."
-        : "If " + o + " runs out, other models wait for it.";
+    const problem = state && ["UNKNOWN", "DEGRADED"].includes(applied) ? state.reason : "";
+    notice.hidden = !problem;
+    notice.textContent = problem ? "The hub says: " + problem : "";
+    // The rule and what is happening now: one plain line each.
+    const r = routesNow(accounts, st?.fableAccount);
+    const fa = accounts.find((a) => a.email === r.home.fable), ob = accounts.find((a) => a.email === r.home.other);
+    $("#rule").textContent = fa && ob ? ruleLine(fa.label, ob.label) : st ? ruleLine("the Fable account", "the other account") : "";
+    $("#now").textContent = state && accounts.length ? nowLine({ applied, mode: st?.mode, accounts, fableAccount: st?.fableAccount, labelOf, now }) : "";
+    // The lanes, one row per account: what it serves first now. A spill moves its group to the other account's row.
+    const head = `<div class="lane-head" role="row"><span role="columnheader">Models</span><span></span><span role="columnheader">Account</span><span role="columnheader">Weekly left</span><span role="columnheader">Fable left</span><span role="columnheader">Resets</span><span role="columnheader">Hub cooldown</span></div>`;
+    const lanes = $("#lanes");
+    if (!accounts.length) { lanes.innerHTML = `<p class="empty">${error ? "Could not read the accounts." : "Reading…"}</p>`; return; }
+    if (applied !== "OFF" && st?.mode === "partition" && fa && ob) {
+      const rows = [fa, ob, ...accounts.filter((a) => a !== fa && a !== ob)].map((a) => {
+        const groups = [];
+        if (r.fable === a.email) groups.push({ name: "Fable", color: "fable", from: a === fa ? null : fa.label });
+        if (r.other === a.email) groups.push({ name: familiesOf(a), color: "other", from: a === ob ? null : ob.label });
+        return laneRow(groups, a, a === fa || r.fable === a.email);
+      });
+      lanes.innerHTML = head + rows.join("");
     } else {
       const ordered = [...accounts].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
-      const ranked = new Set(accounts.map((a) => a.priority ?? 0)).size > 1;
-      lanes.innerHTML = head + ordered.map((a, i) => laneRow(ranked ? (i === 0 ? "Every model, first" : "Every model, then") : "Every model", "other", a, true)).join("");
-      widths(lanes);
-      spill.hidden = true;
+      const ranked = applied !== "OFF" && new Set(accounts.map((a) => a.priority ?? 0)).size > 1;
+      lanes.innerHTML = head + ordered.map((a, i) => laneRow([{ name: ranked ? (i === 0 ? "Every model, first" : "Every model, then") : "Every model", color: "other" }], a, true)).join("");
     }
+    widths(lanes);
   }
-
   /* ---------------- tokens per hour ---------------- */
   const svgEl = (tag, attrs, parent) => {
     const e = document.createElementNS(NS, tag);
@@ -632,7 +677,7 @@ ${copy ? `<button class="icon-btn copy" type="button" data-copy="${esc(copy.valu
   }
 
   /* ---------------- event log ---------------- */
-  const RES = { ok: ["Confirmed", "i-check", ""], saved: ["Saved", "i-check", ""], bad: ["Not confirmed", "i-warn", "bad"],
+  const RES = { ok: ["Confirmed", "i-check", ""], saved: ["Saved", "i-check", ""], detected: ["Detected", "i-check", ""], bad: ["Not confirmed", "i-warn", "bad"],
     wait: ["Waiting for the hub", "i-clock", "wait"] };
   function drawLog() {
     const all = logEntries(state?.events, labelOf, Date.now());
@@ -666,167 +711,8 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     box.innerHTML = html;
   }
 
-  /* ---------------- popovers (scale from their trigger) ---------------- */
-  let openPop = null, openBtn = null;
-  function place(pop, btn) {
-    const r = btn.getBoundingClientRect(), pw = pop.offsetWidth;
-    let l = r.right + scrollX - pw;
-    l = Math.max(16, Math.min(l, scrollX + innerWidth - pw - 16));
-    pop.style.left = l + "px";
-    pop.style.top = r.bottom + scrollY + 8 + "px";
-    pop.style.transformOrigin = `${r.right + scrollX - l - r.width / 2}px top`;
-  }
-  function closePop(revert = true) {
-    if (!openPop) return;
-    if (revert && openPop.id === "pop-power" && openPop.dataset.mode === "move") $("#fable-account").value = state?.state?.fableAccount ?? "";
-    openPop.dataset.state = "closed";
-    openBtn?.setAttribute("aria-expanded", "false");
-    openBtn?.focus({ preventScroll: true });
-    openPop = openBtn = null;
-  }
-  function showPop(pop, btn) {
-    if (openPop === pop && openBtn === btn) return closePop();
-    closePop();
-    place(pop, btn);
-    pop.dataset.state = "open";
-    btn.setAttribute("aria-expanded", "true");
-    openPop = pop; openBtn = btn;
-    pop.querySelector("button:not([hidden]):not([disabled]), select, input")?.focus({ preventScroll: true });
-  }
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
-  document.addEventListener("click", (ev) => {
-    if (openPop && !openPop.contains(ev.target) && !openBtn?.contains(ev.target) && ev.target.id !== "fable-account") closePop();
-  });
-  addEventListener("resize", () => { closePop(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => drawTraffic(null), 80); });
   let resizeTimer;
-
-  /* ---------------- writes: same endpoints and bodies as before ---------------- */
-  function switchBody(on, account) {
-    return { account, on, mode: "partition", nonFableSpill: opts.nonFableSpill, strict: opts.strict,
-      spillover: opts.spillover === "auto" ? "auto" : opts.spillover === "true", allowNonFableOnFableAccount: opts.allow };
-  }
-  async function applySwitch(body) {
-    busy = true;
-    $("#notice").hidden = true;
-    delete $("#notice").dataset.sticky;
-    drawSplit(null);
-    try { await api("switch", body); }
-    catch (e) { const n = $("#notice"); n.hidden = false; n.dataset.sticky = "1"; n.textContent = "Not applied: " + e.message; }
-    finally { busy = false; await refresh(); }
-  }
-  function powerPop(mode, anchor) {
-    const pop = $("#pop-power"), fa = fableEmail(), other = labelOf(otherEmail(fa)), fl = labelOf(fa);
-    pop.dataset.mode = mode;
-    const text = {
-      off: ["Turn off the Fable split?", `Both accounts will serve every model. Fable can use up ${other}'s weekly room too. You can turn it back on here.`, "Turn off"],
-      on: ["Turn on the Fable split?", `Fable will go to ${fl} first, and every other model to ${other}. The hub reads the change back before this page says it's on.`, "Turn on"],
-      move: [`Move Fable to ${fl}?`, `Fable will go to ${fl} first, and every other model to ${other}. The hub reads the change back before this page says it's done.`, "Move Fable"],
-    }[mode];
-    $("#power-h").textContent = text[0];
-    $("#power-body").textContent = text[1];
-    $("#power-go").textContent = text[2];
-    showPop(pop, anchor);
-  }
-  $("#power-btn").addEventListener("click", (e) => powerPop(isOn() ? "off" : "on", e.currentTarget));
-  $("#fable-account").addEventListener("change", (e) => {
-    if (isOn() && e.target.value !== state?.state?.fableAccount) powerPop("move", e.target);
-    drawOptionWords();
-  });
-  $("#power-go").addEventListener("click", () => {
-    const mode = $("#pop-power").dataset.mode;
-    closePop(false);
-    applySwitch(switchBody(mode !== "off", fableEmail()));
-  });
-  // Options: the cap rule and both reserve choices go with the next switch (now, if the split is on); the spill box saves at once.
-  function drawOptionWords() {
-    const fa = labelOf(fableEmail()), other = labelOf(otherEmail(fableEmail()));
-    $("#opt-strict-t").textContent = `Keep ${fa} for Fable only`;
-    $("#opt-strict-s").textContent = `Other models use ${other}.`;
-    $("#opt-spill-t").textContent = `Spill other models to ${fa} when ${other} is capped`;
-    $("#opt-allow-t").textContent = `Allow other models on ${fa} anyway`;
-    $("#opt-note").textContent = isOn() ? "The cap rule and both reserve options apply when you press Apply; the hub reads them back."
-      : "These apply when you turn the split on.";
-    $("#opt-apply").textContent = isOn() ? "Apply" : "Save";
-  }
-  $("#options-btn").addEventListener("click", (e) => {
-    $("#opt-spillover").value = opts.spillover;
-    $("#opt-strict").checked = opts.strict;
-    $("#opt-spill").checked = state?.state ? state.state.nonFableSpill !== false : opts.nonFableSpill;
-    $("#opt-allow").checked = opts.allow;
-    drawOptionWords();
-    showPop($("#pop-options"), e.currentTarget);
-  });
-  $("#opt-spill").addEventListener("change", async (e) => {
-    const box = e.target;
-    try { await api("non-fable-spill", { nonFableSpill: box.checked }); opts.nonFableSpill = box.checked; await refresh(); }
-    catch (err) {
-      box.checked = state?.state?.nonFableSpill !== false;
-      const n = $("#notice"); n.hidden = false; n.dataset.sticky = "1"; n.textContent = "Not saved: " + err.message;
-    }
-  });
-  $("#opt-apply").addEventListener("click", () => {
-    Object.assign(opts, { spillover: $("#opt-spillover").value, strict: $("#opt-strict").checked, allow: $("#opt-allow").checked });
-    closePop(false);
-    if (isOn()) applySwitch(switchBody(true, fableEmail()));
-  });
-  // Resets: a row action that opens the same two actions the old forms did.
-  let resetAccount = null;
-  function resetView(v) { $("#pop-reset").querySelectorAll("[data-view]").forEach((x) => { x.hidden = x.dataset.view !== v; }); }
-  function fillReset() {
-    const a = accounts.find((x) => x.email === resetAccount);
-    const count = state?.state?.resets?.[resetAccount]?.left;
-    const known = count !== null && count !== undefined;
-    $("#pop-reset").querySelectorAll(".r-acct").forEach((x) => { x.textContent = labelOf(resetAccount); });
-    $("#pop-reset").querySelector(".r-left").textContent = known ? count + " left" : "Count unknown";
-    $("#press-body").textContent = `This clears the hub's cooldown on ${labelOf(resetAccount)} and ` +
-      (known ? `changes the count from ${count} to ${Math.max(0, count - 1)}.` : "counts one down once the count is known.") +
-      " It does not reset Anthropic's limit; only the button in Claude does.";
-    $("#reset-policy").textContent = a?.capPolicy ?? "";
-    $("#count-n").textContent = String(known ? count : 0);
-  }
-  document.addEventListener("click", (ev) => {
-    const rb = ev.target.closest("[data-reset]");
-    if (rb) {
-      resetAccount = rb.dataset.reset;
-      retryBody = null;
-      $("#press-go").hidden = false; $("#press-retry").hidden = true; $("#press-error").hidden = true;
-      $("#count-ok").checked = false; $("#count-go").disabled = true; $("#count-error").hidden = true;
-      fillReset(); resetView("menu");
-      return showPop($("#pop-reset"), rb);
-    }
-    if (ev.target.closest("[data-close]")) return closePop();
-    const go = ev.target.closest("[data-go]");
-    if (go) { resetView(go.dataset.go); $("#pop-reset").querySelector(`[data-view="${go.dataset.go}"] button:not([hidden])`)?.focus({ preventScroll: true }); return; }
-    const st = ev.target.closest("[data-step]");
-    if (st) { const n = $("#count-n"); n.textContent = String(Math.max(0, Math.min(3, Number(n.textContent) + Number(st.dataset.step)))); }
-  });
-  $("#count-ok").addEventListener("change", (e) => { $("#count-go").disabled = !e.target.checked; });
-  async function press(body) {
-    const go = $("#press-go"), retry = $("#press-retry");
-    go.disabled = retry.disabled = true;
-    try {
-      await api("reset-pressed", body);
-      retryBody = null;
-      closePop(false);
-      await refresh();
-    } catch (e) {
-      retryBody = body;
-      const err = $("#press-error"); err.hidden = false; err.textContent = "Not recorded: " + e.message;
-      go.hidden = true; retry.hidden = false;
-    } finally { go.disabled = retry.disabled = false; }
-  }
-  $("#press-go").addEventListener("click", () => press({ account: resetAccount, opId: crypto.randomUUID() }));
-  $("#press-retry").addEventListener("click", () => { if (retryBody) press(retryBody); });
-  $("#count-go").addEventListener("click", async () => {
-    const btn = $("#count-go");
-    btn.disabled = true;
-    try {
-      await api("resets", { account: resetAccount, left: Number($("#count-n").textContent), confirmed: $("#count-ok").checked });
-      closePop(false);
-      await refresh();
-    } catch (e) { const err = $("#count-error"); err.hidden = false; err.textContent = "Not saved: " + e.message; }
-    finally { btn.disabled = !$("#count-ok").checked; }
-  });
+  addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => drawTraffic(null), 80); });
 
   /* ---------------- copy, tabs, window, log lines ---------------- */
   document.addEventListener("click", async (ev) => {

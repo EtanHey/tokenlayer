@@ -79,24 +79,110 @@ test("'confirmed by the hub at' is the hub's readback time, not the time the cha
     .toBe("confirmed by the hub on " + RT.dayLong(midnight - 60_000) + " at 23:59");
 });
 
-test("R-247-taste #2: when the hub and the log disagree, one plain line says so; when they agree, nothing", () => {
-  const change = (stage: "off" | "restrict", hAgo: number) => [
-    { op: stage + hAgo, id: "x", stage, status: "intent", fields: { excluded_models: ["claude-opus-5-5"] }, at: iso(hAgo) },
-    { op: stage + hAgo, id: stage === "off" ? undefined : "x", stage, status: "readback", at: iso(hAgo - 0.01) }];
-  // The live case: the log on disk stops at an old "off", and the hub reports the split on.
-  const offLast = [...change("restrict", 20 * 24), ...change("off", 18 * 24)];
-  expect(RT.logGap("ON", offLast, labelOf, now)).toBe("Turned on outside this page; the log's last change (" +
-    RT.readWhen(now - (18 * 24 - 0.01) * H) + ") turned it off.");
-  expect(RT.confirmedLine("ON", offLast, labelOf, now)).toBe("the hub reports it on"); // and the chip line credits nothing
-  expect(RT.logGap("DEGRADED", offLast, labelOf, now)).toMatch(/^Turned on outside this page; /);
-  expect(RT.logGap("OFF", change("restrict", 3), labelOf, now)).toMatch(/^Turned off outside this page; the log's last change \(.+\) turned it on\.$/);
-  // Agreement, an empty log, an unconfirmed change, or a state the hub has not settled: no line.
-  expect(RT.logGap("OFF", offLast, labelOf, now)).toBe(null);
-  expect(RT.logGap("ON", [...offLast, ...change("restrict", 2)], labelOf, now)).toBe(null);
-  expect(RT.logGap("ON", [], labelOf, now)).toBe(null);
-  expect(RT.logGap("ON", [change("off", 2)[0]], labelOf, now)).toBe(null);
-  expect(RT.logGap("UNKNOWN", offLast, labelOf, now)).toBe(null);
-  expect(RT.logGap("APPLYING", offLast, labelOf, now)).toBe(null);
+// V10: the card has no controls. It says the automatic rule, what the hub is doing now, and each account's resets as facts.
+// Accounts as /api/accounts gives them: the hub's read-back catalog and priority (where traffic goes first) and its meters.
+const FABLE = "claude-fable-5-2", OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
+const secs = (hAhead: number) => String(Math.floor((now + hAhead * H) / 1000)); // the hub's reset header: epoch seconds
+const meter = (u: number, reset: number, status = u >= 1 ? "rejected" : "allowed") => ({ utilization: u, status, reset: secs(reset) });
+const acct = (email: string, priority: number, catalog: string[], o: { weekly?: number; fable?: number; weeklyReset?: number; fableReset?: number } = {}) => ({
+  email, id: email, label: labelOf(email), status: "active", priority, catalog, cooldowns: [],
+  weekly: meter(o.weekly ?? 0.2, o.weeklyReset ?? 60), fable: meter(o.fable ?? 0.2, o.fableReset ?? 60) });
+const HEY = "x@heyman.example", FACE = "y@face.example";
+const ALL = [FABLE, OPUS, SONNET];
+const scene = {
+  // Fable on heyman (first), everything else on face: heyman excludes the other models.
+  normal: [acct(HEY, 100, [FABLE]), acct(FACE, 50, ALL)],
+  // face is out (weekly cap): heyman's exclusions are lifted, so the other models go to heyman first.
+  faceOut: [acct(HEY, 100, ALL), acct(FACE, 50, ALL, { weekly: 1, weeklyReset: 30 })],
+  // heyman used up its Fable: face is first for Fable.
+  heyFableOut: [acct(HEY, 50, [FABLE], { fable: 1, fableReset: 50 }), acct(FACE, 100, ALL)],
+  // Both out: face is first for everything, and both meters say out.
+  bothOut: [acct(HEY, 50, ALL, { fable: 1, fableReset: 50 }), acct(FACE, 100, ALL, { weekly: 1, weeklyReset: 30 })],
+};
+const until = (hAhead: number) => {
+  const t = Math.floor((now + hAhead * H) / 1000) * 1000;
+  return RT.dayLong(t) === RT.dayLong(now) ? RT.hm(t) + " today" : new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", weekday: "short" }).format(t) + " " + RT.hm(t);
+};
+const nowLine = (accounts: any[], applied = "ON", mode = "partition") => RT.nowLine({ applied, mode, accounts, fableAccount: HEY, labelOf, now });
+
+test("V10: the rule is said once, in plain words, with the two accounts' names", () => {
+  expect(RT.ruleLine("heyman", "face")).toBe("Automatic: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
+});
+
+test("V10: the 'now' line says what the hub is doing, from its read-back routing", () => {
+  expect(nowLine(scene.normal)).toBe("Now: normal. Fable is on heyman, everything else on face.");
+  expect(nowLine(scene.faceOut)).toBe(`Now: face is out until ${until(30)}, so everything is on heyman.`);
+  expect(nowLine(scene.heyFableOut)).toBe(`Now: heyman is out of Fable until ${until(50)}, so Fable is on face.`);
+  expect(nowLine(scene.bothOut)).toBe(`Now: both accounts are out (heyman until ${until(50)}, face until ${until(30)}). Everything tries face first.`);
+  // The CLI emergency stop: said plainly, with no button.
+  expect(nowLine(scene.normal, "OFF", "off")).toBe("Now: the hub is off, so both accounts serve every model. It is stopped and started from the command line.");
+  // Nothing the hub has not confirmed is claimed.
+  expect(nowLine(scene.normal, "UNKNOWN")).toBe("Now: not confirmed. The hub has not read back where traffic goes.");
+  expect(nowLine([], "ON")).toBe("Now: not confirmed. The hub has not read back where traffic goes.");
+  // An out account with no reset time on its meter: out, with no made-up time.
+  const noTime = [acct(HEY, 100, ALL), { ...acct(FACE, 50, ALL), status: "unavailable" }];
+  expect(nowLine(noTime)).toBe("Now: face is out, so everything is on heyman.");
+});
+
+test("V10: where each model group goes now, per account; a spill moves the group to the other account's row", () => {
+  expect(RT.routesNow(scene.normal, HEY)).toEqual({ fable: HEY, other: FACE, home: { fable: HEY, other: FACE } });
+  expect(RT.routesNow(scene.faceOut, HEY)).toEqual({ fable: HEY, other: HEY, home: { fable: HEY, other: FACE } });
+  expect(RT.routesNow(scene.heyFableOut, HEY)).toEqual({ fable: FACE, other: FACE, home: { fable: HEY, other: FACE } });
+});
+
+test("V10: the resets cell is a fact: kind, count and expiry, or Unknown when no count was ever confirmed", () => {
+  const checked = new Date(now - 2 * 60_000).toISOString();
+  // An expiry 90 days out at 23:59 Pacific (the launch offer's 8 Mar 23:59 PT is 9 Mar in Israel), relative to now.
+  const exp = new Date(Math.floor((now + 90 * 24 * H) / 60_000) * 60_000).toISOString();
+  const expDay = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric", month: "short" }).format(Date.parse(exp));
+  expect(RT.resetFact({ left: 1, kind: "fable", expiresAt: exp, confirmedByEtan: true, checkedAt: checked }, now))
+    .toEqual({ text: `1 Fable reset ·\u00a0until\u00a0${expDay.replace(" ", "\u00a0")}`, sub: "Watched automatically · checked 2 min ago",
+      title: "Expires " + RT.readWhen(Date.parse(exp)) + " " + RT.israelZone(new Date(exp)) + "." });
+  expect(RT.resetFact({ left: 0, kind: "fable", confirmedByEtan: true, checkedAt: checked }, now).text).toBe("None");
+  expect(RT.resetFact({ left: null, confirmedByEtan: false, confirmedZero: true }, now).text).toBe("None");
+  expect(RT.resetFact({ left: 2, kind: "unknown", confirmedByEtan: true }, now).text).toBe("2 resets (kind unknown)");
+  expect(RT.resetFact({ left: 1, confirmedByEtan: true }, now).text).toBe("1 reset (kind unknown)"); // today's state: no kind yet
+  expect(RT.resetFact({ left: 2, kind: "weekly", confirmedByEtan: true }, now).text).toBe("2 weekly resets");
+  // Never a bare guess: no confirmed count is Unknown, whatever number sits in the file.
+  expect(RT.resetFact({ left: 3, kind: "fable", confirmedByEtan: false }, now).text).toBe("Unknown");
+  expect(RT.resetFact({ left: null, confirmedByEtan: false }, now).text).toBe("Unknown");
+  expect(RT.resetFact(undefined, now).text).toBe("Unknown");
+  // After the expiry the count is 0, computed (the file is not rewritten).
+  expect(RT.resetFact({ left: 1, kind: "fable", expiresAt: exp, confirmedByEtan: true }, Date.parse(exp) + 1).text).toBe("None");
+  // The checked-ago text, and an honest line when the controller has not checked yet (today's state has no checkedAt).
+  expect(RT.resetFact({ left: 0, confirmedByEtan: true }, now).sub).toBe("Watched automatically · not checked yet");
+  expect(RT.resetFact({ left: 0, confirmedByEtan: true, checkedAt: new Date(now - 20_000).toISOString() }, now).sub).toBe("Watched automatically · checked just now");
+  expect(RT.resetFact({ left: 0, confirmedByEtan: true, checkedAt: new Date(now - 3 * H).toISOString() }, now).sub).toBe("Watched automatically · checked 3 h ago");
+  // Read times carry their day, never a numeric day/month that reads both ways (moved here from the removed suggestion test).
+  expect(RT.readWhen(now)).toMatch(/^\w{3} \d{1,2} \w{3} \d\d:\d\d$/);
+  // The last detected use goes in the hover text.
+  const used = new Date(now - 5 * H).toISOString();
+  expect(RT.resetFact({ left: 0, kind: "fable", confirmedByEtan: true, lastUsedAt: used, source: "detected" }, now).title)
+    .toBe("Last used " + RT.readWhen(Date.parse(used)) + ", detected from the meters.");
+});
+
+test("V10: the controller's detected reset shows in the log in plain words, under Resets", () => {
+  const log = RT.logEntries([
+    { op: "u1", account: HEY, stage: "reset-used", kind: "fable", left: 0, source: "detected", at: iso(1) },
+    { op: "u2", account: FACE, stage: "reset-used", kind: "weekly", left: null, source: "detected", at: iso(2) },
+    { account: HEY, stage: "resets-set", left: 1, kind: "fable", status: "idempotent-set", at: iso(3), actor: "the command line" },
+  ], labelOf, now);
+  expect(log.map((e: any) => [e.kind, e.sum, e.res, e.actor])).toEqual([
+    ["Reset", "A Fable reset was used on heyman; detected from the meters", "detected", "the controller"],
+    ["Reset", "A weekly reset was used on face; detected from the meters", "detected", "the controller"],
+    ["Reset", "heyman reset count set to 1 (Fable)", "saved", "the command line"],
+  ]);
+  expect(log[0].steps.map((s: any) => s.k + ": " + s.d)).toEqual(["Detected: heyman resets left → 0"]);
+  expect(log[1].steps.map((s: any) => s.k + ": " + s.d)).toEqual(["Detected: face count unknown, so it stays unknown"]);
+});
+
+test("V10: the controls' helpers are gone from the page script", () => {
+  for (const name of ["suggestion", "logGap"]) expect(RT[name]).toBeUndefined();
+  const src = readFileSync("src/dashboard/routing.js", "utf8");
+  // No call to the write endpoints (their server routes stay until V6 merges), no recommendation read, and no POST at all.
+  expect(src).not.toMatch(/api\("(switch|non-fable-spill|reset-pressed|resets)"/);
+  expect(src).not.toContain("recommendation");
+  expect(src).not.toMatch(/method: "POST"|X-CSRF-Token|csrf-token/);
 });
 
 test("the split-off band comes from confirmed changes in the event log, and claims nothing it cannot know", () => {

@@ -63,21 +63,46 @@ and m4. Missing heartbeats have null age. This poll omits the seven-day hourly q
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
 
-The page reads `GET /api/state`, `/api/accounts`, `/api/recommendation`, `/api/metrics?window=48h` and
-`/api/sessions?window=3h|24h`, and writes only through the existing `POST /api/switch`, `/api/non-fable-spill`,
-`/api/reset-pressed` and `/api/resets` with the same CSRF header and request bodies as before (the login gate, CSRF,
-lock and every write endpoint are unchanged). Additive response fields:
+The page only reads: `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h` and `/api/sessions?window=3h|24h`.
+It has no controls (V10). The hub moves traffic between the two accounts by itself: Fable goes to the Fable account
+first and everything else to the other account first, and when one runs out the other takes over. The controller
+watches resets by itself; `tokenlayer fable off` on the command line is the only off switch. The `POST` routes the
+page used to call (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`) remain in
+`server.ts` for now, with nothing on the page calling them; a follow-up removes them.
+
+The Fable split card has one plain line for the rule and one for what is happening now. The "now" line comes from the
+hub's read-back routing in `/api/accounts` (each account's `catalog` and `priority`). Fable goes to the
+highest-priority account whose catalog has a Fable model, and the other models go to the highest-priority account that
+serves them. If either group is not on its usual account, the line names the account that is out. The time it says
+("until Thu 09:00") is the latest reset or cooldown end among the meters that put that account out, using the
+controller's own limits (weekly at 95%, Fable at 99%). With no such time, no time is shown. The hub being off
+(`applied: "OFF"` or mode `off`) is said plainly. An applied state the hub has not confirmed is "not confirmed".
+The lanes table has one row per account, showing what each one serves first right now. A group that spilled moves to
+the other account's row with a dashed arrow and "spilled from <account>". An account serving nothing first gets a
+faint dashed line.
+
+The Resets cell reads `state.resets[account]` under V9's contract (`left`, `kind`, `expiresAt`, `confirmedByEtan`,
+`confirmedZero`, `checkedAt`, `lastUsedAt`, `source`):
+- A count is shown only when `confirmedByEtan` is true (or `left: null` with `confirmedZero`, which means 0). Anything
+  else is "Unknown", never a bare guess.
+- After `expiresAt` the count is 0 (computed, not written back).
+- The text is "1 Fable reset · until 9 Mar", "2 weekly resets" or "2 resets (kind unknown)" (no kind, as in older
+  entries), or "None". The expiry date is in Israel time: the launch offer's 8 Mar 23:59 PT is 9 Mar 09:59 there.
+- The quiet line under it is "Watched automatically · checked 2 min ago" from `checkedAt`, or "not checked yet".
+- `lastUsedAt` goes in the cell's hover text.
+
+Additive response fields:
 
 - `/api/accounts[].label`: the short account name (domain, or the local part for webmail) also used on Usage limits.
 - `/api/accounts[].weekly|fable.held` (and the same accounts behind `/api/recommendation`): a reading older than 5 min
   is `held` (`stale: false`) when no relevant request went through the hub to that account since it (any Claude request
   for the weekly reading, a Fable request for the Fable one) and its reset is still ahead, the same rule as #245's
   `meter(…, proof)`. The hub refreshes a reading only when its account serves a request, so an idle Fable account's
-  reading is held, not stale, and the page does not suggest turning the split off for it. One bounded count
+  reading is held, not stale. One bounded count
   (`meterRequestsSQL`) is asked only for old readings; a failed count leaves them stale.
 - `/api/recommendation.arrangement.why`: `"stale"` (no current reading), `"inactive"` (not active on the hub), `"room"`
-  (not enough weekly and Fable room on both), or null. For `"stale"` the page states the reading's age, with no
-  instruction.
+  (not enough weekly and Fable room on both), or null. The Routing page no longer reads it (V10 removed its
+  "Suggested" line).
 - `/api/state.events[].actor`: who acted, in words: "you, from this page" for a dashboard login, "the controller" for
   an event with no `who` (the fable controller's schedule or the `fable` command), "a proof run" for `proof`, else
   the value as written.
@@ -99,10 +124,10 @@ Its "split off" band comes from the event log: a confirmed `off` readback starts
 ends it; with no change in the log the current applied state holds for the whole window, and nothing is claimed before
 the first change the log shows. The event log groups events by `op` (one line per operation; `resets-set` has no op and
 stands alone): every intent with a matching readback is "Confirmed", none yet within two minutes is "Waiting for the
-hub", older is "Not confirmed". "Confirmed by the hub at" beside the On/Off chip is the time of the operation's last
-matching readback, and only for the newest confirmed change that matches the hub's state. When the hub's state and
-the log's newest confirmed change disagree (the log on disk can miss a change made elsewhere), one line under the chip
-says so: "Turned on outside this page; the log's last change (<day time>) turned it off."
+hub", older is "Not confirmed". The controller's `reset-used` event (V9, `source: "detected"`) appears under Resets as
+"A Fable reset was used on <account>; detected from the meters", marked "Detected", with the count it left. "Confirmed
+by the hub at" beside the On/Off chip is the time of the operation's last matching readback, and only for the newest
+confirmed change that matches the hub's state.
 
 ## Verification
 

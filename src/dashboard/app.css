@@ -322,7 +322,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   * { transition-duration: 0ms !important; }
 }
 
-/* ---------- Routing (routing.js). Scoped under .rt, or to its own pops, so no Usage class changes. ---------- */
+/* ---------- Routing (routing.js). Scoped under .rt, so no Usage class changes. ---------- */
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .rt .top .actions { align-items: center; gap: 14px; }
 .rt .panel { padding: 20px 24px; margin-bottom: 16px; }
@@ -333,14 +333,14 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; border-radius: 7px; }
 .btn[aria-expanded="true"] { background: var(--raise); color: var(--ink); }
 .btn:disabled { opacity: 0.5; cursor: default; transform: none; }
-.rt .icon-btn, .pop .icon-btn { width: 28px; height: 28px; border-radius: 7px; color: var(--ink-3); transition: transform 140ms var(--ease-out), color 120ms ease, background-color 120ms ease; }
-.rt .icon-btn svg, .pop .icon-btn svg { width: 14px; height: 14px; }
-@media (hover: hover) and (pointer: fine) { .rt .icon-btn:hover, .pop .icon-btn:hover { color: var(--ink); background: var(--raise); } }
+.rt .icon-btn { width: 28px; height: 28px; border-radius: 7px; color: var(--ink-3); transition: transform 140ms var(--ease-out), color 120ms ease, background-color 120ms ease; }
+.rt .icon-btn svg { width: 14px; height: 14px; }
+@media (hover: hover) and (pointer: fine) { .rt .icon-btn:hover { color: var(--ink); background: var(--raise); } }
 .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; display: inline-block; background: var(--other-ink, #bdbdbd); }
 .sw.fable { background: var(--fable); }
 .sw.other { background: #bdbdbd; }
 
-/* Fable split: state, controls, and the two lanes (model → account) that are also the chart's legend */
+/* Fable split: state, the rule and what happens now, and one lane per account (models → account) that is also the chart's legend */
 .split-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .split-head h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
 .state { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 9px 0 8px; border-radius: 7px; background: var(--raise); font-weight: 600; font-size: 13px; }
@@ -349,35 +349,47 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .state.off i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
 .state.busy i, .state.warn i { background: var(--warning); }
 .confirmed { color: var(--ink-2); font-variant-numeric: tabular-nums; }
-.split-ctl { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.split-ctl .ctl-label { margin: 0 2px 0 0; }
-.warn.gap { margin: 10px 0 0; display: flex; gap: 6px; align-items: flex-start; color: var(--ink-2); font-size: 13.5px; }
-.warn.gap svg { margin-top: 3px; }
-.suggest { margin: 6px 0 18px; color: var(--ink-2); }
-.suggest b { color: var(--ink); font-weight: 500; }
+/* The rule (quiet, it rarely changes) and what the hub is doing now (the line to read), one plain sentence each */
+.rule { margin: 12px 0 2px; color: var(--ink-2); max-width: 78ch; }
+.now { margin: 0 0 18px; color: var(--ink); max-width: 78ch; }
 .notice { margin: -8px 0 16px; padding: 9px 12px; border-radius: 9px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--hair-strong); color: var(--ink); }
 /* The model → account arrow is capped, so the account stays near its model on a wide screen; the slack goes to the end. */
-.lanes { display: grid; grid-template-columns: minmax(150px, 210px) minmax(48px, 120px) minmax(110px, 150px) repeat(2, minmax(104px, 140px)) minmax(132px, 170px) minmax(120px, 1fr); column-gap: 20px; }
+.lanes { display: grid; grid-template-columns: minmax(150px, 210px) minmax(48px, 120px) minmax(110px, 150px) repeat(2, minmax(104px, 140px)) minmax(168px, 220px) minmax(110px, 1fr); column-gap: 20px; }
 .lane-head, .lane { display: contents; }
 .lane-head > span { color: var(--ink-2); font-size: 13px; padding-bottom: 8px; }
 .lane > div { padding: 14px 0; box-shadow: inset 0 1px 0 var(--hair); min-width: 0; display: flex; align-items: center; }
-.lane .models { gap: 9px; font-weight: 500; }
-.lane .wire { padding-right: 4px; }
+/* What the account serves first now, one group per line; a group that spilled says where from. */
+.lane .models { flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px; }
+.grp { display: flex; align-items: flex-start; gap: 9px; font-weight: 500; max-width: 100%; }
+.grp > span { min-width: 0; }
+.grp .sw { margin-top: 5px; }
+/* One line (cut if it must be), so the dashed arrow beside it stays level with its label. */
+.grp small { display: block; color: var(--ink-2); font-size: 12.5px; line-height: 18px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grp.idle { color: var(--ink-3); font-weight: 400; }
+.lane.is-idle .acct { color: var(--ink-2); }
+/* One arrow per group. A spilled group's arrow is dashed; an account serving nothing first has a faint dashed line, no head. */
+.lane .wire { padding-right: 4px; flex-direction: column; align-items: stretch; justify-content: center; gap: 10px; }
+.wire .w { display: flex; align-items: center; height: 20px; }
+.wire .w.moved { margin-bottom: 18px; } /* the "spilled from" line under its label (its 18px line) */
+.wire .w i { flex: 1; }
 .wire i { position: relative; display: block; width: 100%; height: 2px; border-radius: 1px; background: #bdbdbd; }
 .wire i.fable { background: var(--fable); }
 .wire i::after { content: ""; position: absolute; right: -1px; top: -4px; border: 5px solid transparent; border-right: 0; border-left: 7px solid #bdbdbd; }
 .wire i.fable::after { border-left-color: var(--fable); }
+.wire i.moved { background: repeating-linear-gradient(90deg, #bdbdbd 0 5px, transparent 5px 9px); }
+.wire i.fable.moved { background: repeating-linear-gradient(90deg, var(--fable) 0 5px, transparent 5px 9px); }
+.wire i.idle { background: repeating-linear-gradient(90deg, var(--hair-strong) 0 4px, transparent 4px 8px); }
+.wire i.idle::after { content: none; }
 .lane .acct { font-weight: 600; }
 .lane .acct span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lane .meter { flex-direction: column; align-items: flex-start; justify-content: center; }
 .lane .meter b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .lane .meter b.quiet { color: var(--ink-2); font-weight: 400; }
 .lane .bar { margin: 6px 0 0; width: 100%; max-width: 110px; }
-.lane .resets { gap: 10px; }
-.lane .resets b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lane .resets { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
+.lane .resets b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.lane .resets small { color: var(--ink-3); font-size: 12.5px; }
 .lane .cool { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; line-height: 28px; }
-.spill { display: flex; align-items: center; gap: 10px; margin: 4px 0 0; padding-top: 12px; box-shadow: inset 0 1px 0 var(--hair); color: var(--ink-2); }
-.spill svg { width: 28px; height: 10px; flex: none; }
 
 /* Tokens per hour: stacked hourly columns per account on one y-scale and one Israel-time axis */
 .rt .legend { gap: 18px; margin: 0; }
@@ -470,37 +482,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .log-foot { margin: 10px 0 0; color: var(--ink-3); font-size: 13px; }
 .coverage { margin: 18px 4px 0; color: var(--ink-3); font-size: 13px; }
 
-/* Popovers: they scale from their trigger, never from the centre; the exit is quicker than the entry */
-.pop { position: absolute; top: 0; left: 0; z-index: 10; width: 340px; padding: 16px; border-radius: 12px; background: #1a1a1a;
-  box-shadow: 0 0 0 1px var(--hair-strong), 0 16px 40px rgba(0, 0, 0, 0.6); transform-origin: top right;
-  opacity: 1; transform: scale(1); transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out); }
-.pop[data-state="closed"] { opacity: 0; transform: scale(0.97); pointer-events: none; visibility: hidden;
-  transition: opacity 110ms var(--ease-out), transform 110ms var(--ease-out), visibility 0s linear 110ms; }
-.pop h3 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
-.pop p { margin: 0 0 14px; color: var(--ink-2); }
-.pop .row-btns { display: flex; justify-content: flex-end; gap: 8px; }
-.pop .opt { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; box-shadow: inset 0 -1px 0 var(--hair); cursor: pointer; }
-.pop .opt:last-of-type { box-shadow: none; }
-.pop .opt input { margin: 3px 0 0; accent-color: #ededed; }
-.pop .opt small { display: block; color: var(--ink-2); font-size: 13px; }
-.pop label.sel { display: grid; gap: 6px; padding-bottom: 10px; box-shadow: inset 0 -1px 0 var(--hair); color: var(--ink-2); }
-.pop label.sel .pick { width: 100%; background-color: #232323; }
-.pop .note { margin: 12px 0 14px; font-size: 13px; color: var(--ink-3); }
-.pop .pop-error { color: var(--ink); background: #232323; padding: 8px 10px; border-radius: 8px; }
-.menu { display: grid; gap: 2px; margin: 0 -8px; }
-.menu button, .menu a { all: unset; box-sizing: border-box; display: grid; gap: 1px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
-.menu button:focus-visible, .menu a:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.6); }
-.menu small { color: var(--ink-2); font-size: 13px; }
-.menu a { display: flex; align-items: center; gap: 8px; color: var(--ink-2); }
-.menu a svg { width: 13px; height: 13px; }
-@media (hover: hover) and (pointer: fine) { .menu button:hover, .menu a:hover { background: #232323; } }
-.stepper { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.stepper b { width: 28px; text-align: center; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.check { display: flex; gap: 9px; align-items: center; color: var(--ink); margin-bottom: 14px; cursor: pointer; }
-.check input { margin: 0; accent-color: #ededed; }
 
 @media (max-width: 1180px) {
-  .lanes { grid-template-columns: minmax(130px, 180px) minmax(32px, 1fr) minmax(100px, 130px) repeat(2, minmax(90px, 120px)) minmax(120px, 150px) minmax(70px, 110px); column-gap: 14px; }
+  .lanes { grid-template-columns: minmax(130px, 180px) minmax(32px, 1fr) minmax(100px, 130px) repeat(2, minmax(90px, 120px)) minmax(150px, 180px) minmax(70px, 110px); column-gap: 14px; }
   .th-head, .th-row { grid-template-columns: minmax(0, 2fr) minmax(130px, 1fr) 80px 70px minmax(80px, 0.6fr) 120px; column-gap: 14px; }
   .entry > button { grid-template-columns: 16px 74px 62px minmax(0, 1fr) 140px; }
   .entry .who { display: none; }
@@ -510,23 +494,16 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .rt .panel { padding: 16px; }
   .rt .top .actions { margin-left: 0; width: 100%; justify-content: space-between; }
   .split-head { row-gap: 8px; }
-  .split-ctl { margin-left: 0; width: 100%; margin-top: 4px; }
-  .split-ctl .ctl-label { display: none; }
-  .split-ctl .pick { flex: 1; min-width: 0; }
-  .suggest { margin-top: 12px; }
   .lanes { display: block; }
   .lane-head { display: none; }
   .lane { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 14px; row-gap: 10px; padding: 14px 0; box-shadow: inset 0 1px 0 var(--hair); }
   .lane > div { padding: 0; box-shadow: none; }
   .lane > div[data-label] { flex-direction: column; align-items: flex-start; justify-content: flex-start; }
-  .lane .resets { flex-direction: row !important; align-items: center !important; flex-wrap: wrap; }
-  .lane .models, .lane .acct { grid-column: 1 / -1; }
+  .lane .models, .lane .acct, .lane .resets { grid-column: 1 / -1; }
   .lane .wire { display: none; }
   .lane .acct::before { content: "→"; color: var(--ink-3); margin-right: 8px; font-weight: 400; }
   .lane [data-label]::before { content: attr(data-label); display: block; color: var(--ink-3); font-size: 12.5px; margin-bottom: 2px; font-weight: 400; }
-  .lane .resets::before { width: 100%; }
   .lane .cool { line-height: inherit; white-space: normal; }
-  .spill { align-items: flex-start; }
   .rt .panel-head .end.legend { margin-left: 0; width: 100%; margin-top: 4px; }
   .traffic-row, .axis-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .axis-row > :first-child { display: none; }
@@ -544,9 +521,5 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .entry .e-sum { grid-column: 2 / -1; grid-row: 2; white-space: normal; }
   .steps { margin-left: 0; grid-template-columns: 64px minmax(0, 1fr); }
   .steps .s-k { display: none; }
-  .pop { width: min(340px, calc(100vw - 32px)); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .pop { transition: opacity 120ms ease !important; transform: none !important; }
 }
 .bars-cap { color: var(--ink-2); font-size: 13px; margin: 6px 0 0; }
