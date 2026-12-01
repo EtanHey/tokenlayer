@@ -49,3 +49,21 @@ test('real local ClickHouse: restart/replay dedupe, hourly series, null resets a
   await ch.exec('OPTIMIZE TABLE tokenlayer.vendor_usage FINAL');
   expect((await ch.queryJSON<{n:number}>("SELECT count() AS n FROM tokenlayer.vendor_usage WHERE observed_at < now()-INTERVAL 30 DAY"))[0]!.n).toBe(0);
 });
+
+test('real local ClickHouse keeps the two Antigravity pool histories distinct across replay', async () => {
+  const ch = local.client, now = Date.now();
+  const reset = (hours: number) => new Date(now + hours * 3600000).toISOString();
+  const read = () => readVendorSnapshot(async () => ({mtimeMs:now,text:JSON.stringify(envelope({
+    antigravity:{pct:75,window:'7d',observed_at:reset(0),resets_at:reset(80),stale:false,windows:[
+      {id:'gemini',pct:0,window:'5h',resets_at:null},
+      {id:'other',pct:75,window:'7d',resets_at:reset(80)},
+    ]}
+  },now))}),now);
+  await vendorCollector(ch,read,() => now)();
+  await vendorCollector(ch,read,() => now)();
+  const api = await readVendorsWithHistory(ch,read);
+  expect(api).toMatchObject({vendors:{antigravity:{pool_history:{
+    gemini:[{pct:0,reset_at:null,window:'5h'}],
+    other:[{pct:75,reset_at:reset(80),window:'7d'}],
+  }}}});
+});

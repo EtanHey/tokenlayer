@@ -2,8 +2,15 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { VENDOR_STALE_MS } from '../usage/vendors';
-import { envelope } from '../usage/vendor-transfer';
+import { envelope, type antigravityWindows } from '../usage/vendor-transfer';
 const VENDOR_NAMES = {codex:'Codex', cursor:'Cursor', antigravity:'Antigravity', kiro:'Kiro'} as const;
+
+/** Re-evaluate the binding meter when one pool resets between transfers. */
+export function bindingAntigravityWindow(windows: ReturnType<typeof antigravityWindows>, now: number) {
+  const reset = (w: typeof windows[number]) => Date.parse(w.resets_at ?? "") || 0;
+  return [...windows].sort((a,b) => Number(a.resets_at !== null && reset(a) <= now) - Number(b.resets_at !== null && reset(b) <= now)
+    || b.pct - a.pct || reset(b) - reset(a))[0];
+}
 
 export const VENDOR_LIMITS = {reading_stale_s:VENDOR_STALE_MS/1000, file_stale_s:600, future_tolerance_s:60};
 type Loader = () => Promise<{text:string; mtimeMs:number}>;
@@ -28,7 +35,9 @@ export async function readVendorSnapshot(read:Loader = load, now = Date.now()) {
     const observed = Date.parse(raw.observed_at);
     const {vendors} = envelope(raw.vendors, now);
     const transferAge = Math.max(0,(now-observed)/1000), fileAge = Math.max(0,(now-file.mtimeMs)/1000);
-    const rows = Object.fromEntries(Object.entries(vendors).map(([id, r]) => {
+    const rows = Object.fromEntries(Object.entries(vendors).map(([id, row]) => {
+      const binding = row.windows && bindingAntigravityWindow(row.windows, now);
+      const r = binding ? {...row,pct:binding.pct,window:binding.window,resets_at:binding.resets_at} : row;
       const age = r.observed_at ? (now-Date.parse(r.observed_at))/1000 : null;
       const reason = observed-now > 60000 || file.mtimeMs-now > 60000 ? 'Snapshot time is in the future'
         : transferAge > VENDOR_LIMITS.file_stale_s ? `No transfer for ${ageWords(transferAge)} (limit 10 min)`

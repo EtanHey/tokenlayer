@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { ClickHouse } from '../lib/clickhouse';
+import { ANTIGRAVITY_POOLS } from '../usage/vendor-transfer';
 import { readVendorSnapshot } from './vendors';
 
 export const VENDOR_RETENTION_DAYS = 30;
 const ids = ['codex', 'cursor', 'antigravity', 'kiro'] as const;
+const poolKey = (id: typeof ANTIGRAVITY_POOLS[number]) => `antigravity-${id}` as const;
+const seriesIds = [...ids, ...ANTIGRAVITY_POOLS.map(poolKey)];
 type Snapshot = Awaited<ReturnType<typeof readVendorSnapshot>>;
 type Row = {vendor:string; observed_at:string; pct:number; window:string|null; reset_at:string|null};
 type SeriesRow = {hour:string; read_at:string; pct:number; reset_at:string|null; window:string|null};
@@ -14,10 +17,15 @@ export function vendorRows(snapshot:Snapshot, now = Date.now()): Row[] {
   if ('error' in snapshot) return [];
   return ids.flatMap(vendor => {
     const r = snapshot.vendors[vendor], at = Date.parse(r.observed_at ?? '');
-    return r.pct !== null && Number.isFinite(r.pct) && Number.isFinite(at) && at <= now+60000
-      && at > now-VENDOR_RETENTION_DAYS*86400000
-      ? [{vendor, observed_at:date(r.observed_at!), pct:r.pct, window:r.window,
-        reset_at:r.resets_at ? date(r.resets_at) : null}] : [];
+    if (!r.observed_at || !Number.isFinite(at) || at > now+60000 || at <= now-VENDOR_RETENTION_DAYS*86400000) return [];
+    const observed_at = date(r.observed_at);
+    const rows: Row[] = r.pct !== null && Number.isFinite(r.pct)
+      ? [{vendor, observed_at, pct:r.pct, window:r.window, reset_at:r.resets_at ? date(r.resets_at) : null}] : [];
+    if (vendor === 'antigravity') for (const w of r.windows ?? []) {
+      if (!w.resets_at || Date.parse(w.resets_at) > at) rows.push({vendor:poolKey(w.id), observed_at,
+        pct:w.pct, window:w.window, reset_at:w.resets_at ? date(w.resets_at) : null});
+    }
+    return rows;
   });
 }
 
@@ -50,16 +58,17 @@ export const vendorHistorySQL = `SELECT vendor, hour, read_at,
  FROM (SELECT vendor, toUnixTimestamp64Milli(toDateTime64(toStartOfHour(observed_at), 3, 'UTC')) AS hour,
  toUnixTimestamp64Milli(max(observed_at)) AS read_at, argMax(tuple(pct, reset_at, window), observed_at) AS reading
  FROM tokenlayer.vendor_usage FINAL
- WHERE observed_at > now64(3) - INTERVAL 30 DAY AND observed_at <= now64(3) + INTERVAL 60 SECOND
+ WHERE vendor IN (${seriesIds.map(id => `'${id}'`).join(', ')})
+ AND observed_at > now64(3) - INTERVAL 30 DAY AND observed_at <= now64(3) + INTERVAL 60 SECOND
  GROUP BY vendor, hour)
- ORDER BY vendor, hour LIMIT 3000 SETTINGS max_execution_time=5`;
+ ORDER BY vendor, hour LIMIT ${seriesIds.length * (VENDOR_RETENTION_DAYS * 24 + 2)} SETTINGS max_execution_time=5`;
 
 /** Bounded hourly series with normalized timestamps matching the existing recorded() page model. */
 export async function vendorHistory(ch:Pick<ClickHouse,'queryJSON'>) {
-  const result: Record<typeof ids[number],SeriesRow[]> = {codex:[], cursor:[], antigravity:[], kiro:[]};
+  const result = Object.fromEntries(seriesIds.map(id => [id, [] as SeriesRow[]])) as Record<typeof seriesIds[number],SeriesRow[]>;
   const rows = await ch.queryJSON<{vendor:string;hour:number;read_at:number;pct:number;reset_at:number|null;window:string|null}>(vendorHistorySQL);
-  for (const r of rows) if (ids.includes(r.vendor as typeof ids[number])) {
-    result[r.vendor as typeof ids[number]].push({hour:new Date(Number(r.hour)).toISOString(),
+  for (const r of rows) if (seriesIds.includes(r.vendor as typeof seriesIds[number])) {
+    result[r.vendor as typeof seriesIds[number]].push({hour:new Date(Number(r.hour)).toISOString(),
       read_at:new Date(Number(r.read_at)).toISOString(),pct:r.pct,
       reset_at:r.reset_at === null ? null : new Date(Number(r.reset_at)).toISOString(),window:r.window});
   }
@@ -71,8 +80,11 @@ export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, re
   const snapshot = await read();
   if ('error' in snapshot) return {error:'Vendor snapshot unavailable'};
   const history = await vendorHistory(ch).catch(() => null);
+  const unavailable = {error:'Vendor history unavailable'};
   return {...snapshot,vendors:Object.fromEntries(ids.map(id => [id,{...snapshot.vendors[id],
-    history:history ? history[id] : {error:'Vendor history unavailable'}}]))};
+    history:history ? history[id] : unavailable,
+    ...(id === 'antigravity' ? {pool_history:Object.fromEntries(ANTIGRAVITY_POOLS.map(pool =>
+      [pool, history ? history[poolKey(pool)] : unavailable]))} : {})}]))};
 }
 
 /** The dashboard owns this timer; collection continues with no open browser. No separate launch job. */
