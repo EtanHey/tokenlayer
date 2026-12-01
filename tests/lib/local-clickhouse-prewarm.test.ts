@@ -145,10 +145,16 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready
       const spawn = Bun.spawn;
       let spawned = 0, prepared = 0;
       const spareURLs = new Set();
-      Bun.spawn = (...args) => {
-        const proc = spawn(...args);
-        if (++spawned === 2 || spawned === 3) {
-          spareURLs.add('http://127.0.0.1:' + args[0].find(a => a.startsWith('--http_port=')).slice(12));
+      Bun.spawn = (argv, options) => {
+        ++spawned;
+        // Reproduce the hosted early exit of the second cold start while both
+        // spares are preparing. Keep the real binary and retry path.
+        const failColdStart = ${state === 'preparing' && signal === 'SIGINT'} && spawned === 4;
+        const proc = spawn(failColdStart
+          ? argv.map(arg => arg.startsWith('--http_port=') ? '--http_port=invalid' : arg)
+          : argv, options);
+        if (spawned === 2 || spawned === 3) {
+          spareURLs.add('http://127.0.0.1:' + argv.find(a => a.startsWith('--http_port=')).slice(12));
           console.log('spare:' + proc.pid);
         }
         return proc;

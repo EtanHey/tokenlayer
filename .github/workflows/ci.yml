@@ -73,6 +73,9 @@ jobs:
       - name: Ratchet (trusted base versus this PR)
         id: ratchet
         env:
+          # Avoid extra concurrent ClickHouse starts on hosted runners.
+          # Both trees still run the real integrations and the explicit prewarm tests.
+          TOKENLAYER_CH_PREWARM: '0'
           RATCHET_MEASURE_REF: origin/main
           RATCHET_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
         run: |
