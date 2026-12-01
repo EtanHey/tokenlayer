@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { openWorkspaceDb } from "../lib/sqlite-readonly";
 import { parseTimestampMs, toClickHouseTime } from "../lib/time";
 import { parseLine, projectFromCwd, type FileState, type SourceKind } from "./parse";
 
@@ -10,18 +11,6 @@ export function antigravitySession(dir: string, path: string, kind: SourceKind):
   const pattern = kind === "antigravity-cli" ? /^([^/]+)\/\.system_generated\/logs\/transcript\.jsonl$/
     : /^[^/]+\/antigravity-acp\/brain\/([^/]+)\/\.system_generated\/logs\/transcript\.jsonl$/;
   return pattern.exec(relative(dir, path))?.[1] ?? "";
-}
-
-/** Validate lazy SQLite opens before falling back; immutable is only for unavailable normal reads. */
-function openWorkspaceDb(path: string): Database {
-  let db: Database | undefined;
-  try {
-    db = new Database(path, { readonly: true });
-    db.query("PRAGMA schema_version").get(); return db;
-  } catch {
-    db?.close();
-    return new Database(`${pathToFileURL(path).href}?immutable=1`, { readonly: true });
-  }
 }
 
 /** Read only the native binding and workspace fields, never message or conversation tables. */

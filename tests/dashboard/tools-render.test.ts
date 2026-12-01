@@ -1,5 +1,6 @@
-// D2 render test: the real page and app.js in headless Chrome at 390 px (phone) and 1280 px, through CDP device
-// emulation. Read-only: GETs only, nothing is clicked. Skips (and says so) when no Chrome/Chromium is installed;
+// Render tests: the real pages and their scripts in headless Chrome at phone and desktop widths, through CDP device
+// emulation. Usage, Agents and Spend are read-only (GETs only); the Routing test clicks its write controls against a
+// fixture server that records each POST body and never forwards it. Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +11,7 @@ import { createHandler } from "../../src/dashboard/server";
 import { page } from "../../src/dashboard/page";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
+import { LEGACY_APP, LEGACY_BLOB, blobId, legacyPresses, normalizeOps } from "./legacy-writes";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -52,23 +54,6 @@ afterAll(async () => {
     }
   }
 });
-
-function serve(snap: M4Snapshot) {
-  const dir = mkdtempSync(tmpdir() + "/dash-render-");
-  dirs.push(dir);
-  const handler = createHandler({
-    vendors: async () => ({error:"Vendor snapshot unavailable"}),
-    logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: fakeHub() as any,
-    ch: { queryJSON: async () => [] as any }, path: dir + "/state.json", events: dir + "/events.jsonl",
-    page, m4: async () => snap,
-  });
-  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
-    if (r.method !== "GET") return new Response("render test is read-only", { status: 405 });
-    const h = new Headers(r.headers);
-    h.set("Tailscale-User-Login", "render");
-    return handler(new Request(r.url, { headers: h }));
-  } });
-}
 
 const LAUNCH_TIMEOUT_MS = 60_000;
 let shared: Awaited<ReturnType<typeof launch>>;
@@ -162,80 +147,341 @@ async function launch() {
   return { send, evaluate, goto };
 }
 
-const MEASURE = `JSON.stringify({
-  inner: innerWidth, scroll: document.documentElement.scrollWidth,
-  rows: [...document.querySelectorAll('#tools li')].map(li => ({ mark: li.dataset.mark, text: li.innerText })),
-  columns: getComputedStyle(document.querySelector('#tools li')).gridTemplateColumns.split(' ').length,
-  wide: [...document.querySelectorAll('#all-tools *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1)
-    .map(e => e.tagName + '.' + e.className),
-  source: document.querySelector('#tools-source').textContent,
-  top: document.querySelector('#all-tools').getBoundingClientRect().top,
-  path: location.pathname,
+// V4: the Routing page from fixtures. The server is the real handler for every GET; each POST is recorded here and
+// answered by the fixture (never forwarded), so real clicks prove the request bodies the page sends.
+const HOUR_MS = 3600_000;
+const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
+type Posted = { path: string; body: any; csrf: string | null };
+function serveRouting(opts: { on?: boolean; now?: number } = {}) {
+  const now = opts.now ?? Date.now();
+  const on = opts.on ?? true;
+  const dir = mkdtempSync(tmpdir() + "/dash-rt-");
+  dirs.push(dir);
+  const base = state();
+  writeFileSync(dir + "/state.json", JSON.stringify({ ...base, mode: on ? "partition" : "off", fableAccount: "a",
+    requested: { ...base.requested, mode: on ? "partition" : "off", fableAccount: "a" },
+    resets: { a: { left: 2, confirmedByEtan: true }, b: { left: 1, confirmedByEtan: true } } }));
+  const at = (h: number) => new Date(now - h * HOUR_MS).toISOString();
+  const events = [
+    { op: "op-off", id: "a", stage: "off", status: "intent", fields: { excluded_models: null, priority: null }, at: at(30), who: "render" },
+    { op: "op-off", id: "b", stage: "off", status: "intent", fields: { excluded_models: null, priority: null }, at: at(30), who: "render" },
+    { op: "op-off", stage: "off", status: "readback", at: at(29.99), who: "render" },
+    { op: "op-fail", id: "a", stage: "restrict", status: "intent", fields: { excluded_models: [OPUS, SONNET], priority: 100 }, at: at(20.5), who: "render" },
+    { op: "op-on", id: "a", stage: "restrict", status: "intent", fields: { excluded_models: [OPUS, SONNET], priority: 100 }, at: at(20), who: "render" },
+    { op: "op-on", id: "a", stage: "restrict", status: "readback", catalog: ["claude-fable-5-2"], priority: 100, at: at(19.99), who: "render" },
+    { op: "op-prio", id: "b", stage: "priority", status: "intent", fields: { priority: 50 }, at: at(8) },
+    { op: "op-prio", id: "b", stage: "priority", status: "readback", catalog: ["claude-fable-5-2", OPUS, SONNET], priority: 50, at: at(7.99) },
+    { op: "op-reset", account: "a", stage: "reset-consumed", count: 2, at: at(3), who: "render" },
+    { op: "op-reset", account: "a", stage: "reset-recovery", recovery: "recovered", hint: "", at: at(2.99), who: "render" },
+    { account: "b", stage: "resets-set", left: 1, status: "idempotent-set", at: at(1), who: "render" },
+  ];
+  writeFileSync(dir + "/events.jsonl", events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const hub = fakeHub();
+  if (on) hub.rules.a = [OPUS, SONNET];
+  const ch = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+  const top = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const metrics = Array.from({ length: 48 }, (_, i) => top - (47 - i) * HOUR_MS).flatMap((h, i) => [
+    { credential: labelHash("a"), model: "claude-fable-5-2", hour: ch(h), requests: 40, tokens: 4e6 + (i % 7) * 1e6, errors429: 0 },
+    { credential: labelHash("b"), model: OPUS, hour: ch(h), requests: 90, tokens: 12e6 + (i % 5) * 3e6, errors429: i === 40 ? 7 : 0 },
+  ]);
+  const session = (id: string, tokens: number, fable: number, creds: string[], extra: object) => ({ session_id: id, requests: 120,
+    tokens, output_tokens: tokens / 10, fable_tokens: fable, credentials: creds.map(labelHash), first_at: ch(now - 2.5 * HOUR_MS),
+    last_at: ch(now - 60_000), fable_pct: Math.round((1000 * fable) / tokens) / 10, cwd: "", ...extra });
+  const sessions = [
+    session("11111111-aaaa-4aaa-8aaa-111111111111", 21e6, 13e6, ["a", "b"], { machine: "m1", harness: "t3", project: "tokenlayer" }),
+    session("22222222-bbbb-4bbb-8bbb-222222222222", 15e6, 0, ["b"], { machine: "m1", harness: "t3", project: "tokenlayer" }),
+    session("33333333-cccc-4ccc-8ccc-333333333333", 9e6, 9e6, ["a"], { machine: "m4", harness: "t3", project: "orchestrator" }),
+    session("44444444-dddd-4ddd-8ddd-444444444444", 5e6, 0, ["b"], { machine: "m4", harness: "claude", project: "voicelayer" }),
+    session("55555555-eeee-4eee-8eee-555555555555", 1e6, 0, ["b"], { machine: null, harness: null, project: null }),
+  ];
+  const t3 = new Map([
+    ["11111111-aaaa-4aaa-8aaa-111111111111", { threadId: "thread:fixture-lead", title: "Tokenlayer lead: dashboard v2" }],
+    ["22222222-bbbb-4bbb-8bbb-222222222222", { threadId: "thread:fixture-long", title: "A very long thread title that keeps going well past the width of its column so it has to be cut short" }],
+  ]);
+  const handler = createHandler({
+    vendors: async () => ({ error: "Vendor snapshot unavailable" }),
+    logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
+    ch: { queryJSON: async (sql: string) => {
+      if (sql.includes("toStartOfHour(ts) AS hour")) return metrics as any;
+      if (sql.includes("groupUniqArray(credential)")) return sessions as any;
+      if (sql.includes("max(ts) AS last_at")) return [{ last_at: ch(now) }] as any;
+      return [];
+    } }, path: dir + "/state.json", events: dir + "/events.jsonl", page, m4: async () => STATES.fresh!, t3Threads: () => t3,
+  });
+  const posted: Posted[] = [];
+  const control = { failPress: 0, switchDelayMs: 0 };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
+    const path = new URL(r.url).pathname;
+    if (r.method === "POST") {
+      posted.push({ path, body: await r.json(), csrf: r.headers.get("X-CSRF-Token") });
+      if (path === "/api/switch" && control.switchDelayMs) await Bun.sleep(control.switchDelayMs);
+      if (path === "/api/reset-pressed" && control.failPress-- > 0) return Response.json({ error: "fixture unavailable" }, { status: 503 });
+      return Response.json({ ok: true });
+    }
+    if (r.method !== "GET") return new Response("render test", { status: 405 });
+    const h = new Headers(r.headers);
+    h.set("Tailscale-User-Login", "render");
+    return handler(new Request(r.url, { headers: h }));
+  } });
+  return { server, posted, control };
+}
+const ROUTING = `JSON.stringify({
+  inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
+  current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
+  chip: document.querySelector('#split-state').innerText.trim(), power: document.querySelector('#power-btn').textContent,
+  powerH: getComputedStyle(document.querySelector('#power-btn')).height,
+  lanes: [...document.querySelectorAll('#lanes .lane')].map(l => [...l.children].map(c => c.innerText.replace(/\\s+/g, ' ').trim())),
+  spill: document.querySelector('#spill').hidden ? '' : document.querySelector('#spill').innerText,
+  traffic: [...document.querySelectorAll('#traffic-rows .traffic-row .t-label')].map(t => t.innerText.replace(/\\s+/g, ' ')),
+  bars: document.querySelectorAll('#traffic-rows .m-fable, #traffic-rows .m-other').length,
+  bands: document.querySelectorAll('#traffic-rows .off-band').length, marks: document.querySelectorAll('#traffic-rows .m-429').length,
+  axis: [...document.querySelectorAll('#traffic-rows .axis text')].map(t => t.textContent),
+  threads: [...document.querySelectorAll('#threads-rows .th-row')].map(r => ({ title: r.querySelector('.tx b').textContent,
+    where: r.querySelector('.where').textContent, hover: r.querySelector('.tx').title,
+    copy: r.querySelector('[data-copy]') && [r.querySelector('[data-copy]').dataset.copy, r.querySelector('[data-copy]').getAttribute('aria-label')],
+    acc: [r.querySelector('.acc').textContent, r.querySelector('.acc').title], when: r.querySelector('.when').textContent,
+    cut: r.querySelector('.tx b').scrollWidth > r.querySelector('.tx b').clientWidth })),
+  log: [...document.querySelectorAll('#log-list .entry')].map(e => ({ time: e.querySelector('.e-time').textContent, kind: e.querySelector('.kind').textContent,
+    sum: e.querySelector('.e-sum').textContent, result: e.querySelector('.result').textContent.trim(), who: e.querySelector('.who').textContent })),
+  tabs: [...document.querySelectorAll('#log-tabs .tab')].map(t => t.innerText.replace(/\\s+/g, ' ').trim()),
+  // The CSP refuses inline style attributes: the bars must take their widths through the CSSOM, or they all look alike.
+  meter: (() => { const i = document.querySelector('#lanes .bar i'); return i.getBoundingClientRect().width / i.parentElement.getBoundingClientRect().width; })(),
+  tracks: [...document.querySelectorAll('#threads-rows .track')].map(t => [...t.children].reduce((n, i) => n + i.getBoundingClientRect().width, 0)),
+  copyCaption: [...document.querySelectorAll('[data-copy]')].map(b => getComputedStyle(b, '::before').content).filter(c => c !== 'none'),
+  wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg') && !e.closest('.pop'))
+    .map(e => e.tagName + '.' + e.className).slice(0, 12),
+  spillOut: [...document.querySelectorAll('main .card')].flatMap(c => {
+    const edge = c.getBoundingClientRect().right - parseFloat(getComputedStyle(c).paddingRight) + 1;
+    // The log's scroll box bleeds 8 px into the padding on purpose (the row hover reaches the edge); its rows may not.
+    return [...c.querySelectorAll('*')].filter(e => !e.closest('svg') && !e.closest('.tip') && e.offsetParent && !e.matches('.log')
+      && e.getBoundingClientRect().right > edge + (e.closest('.log') ? 8 : 0))
+      .map(e => c.id + ' ' + e.tagName + '.' + e.className);
+  }).slice(0, 12),
 })`;
-
-for (const [name, snap] of Object.entries(STATES))
-  for (const width of [390, 1280])
-    test.skipIf(!chrome)(`renders the All tools panel at ${width} px (${name} M4)`, async () => {
-      const server = serve(snap);
-      const b = shared;
-      try {
-        await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600 });
-        // Routing has its own URL; the fresh run opens the old one-page anchor, which must land on the same page.
-        await b.goto(`http://127.0.0.1:${server.port}${name === "fresh" ? "/#controls" : "/routing"}`, "/routing");
-        let m: any;
-        for (let i = 0; i < 100; i++) {
-          m = JSON.parse((await b.evaluate(`document.querySelectorAll('#tools li').length ? ${MEASURE} : "{}"`)) ?? "{}");
-          if (m.rows?.length) break;
-          await Bun.sleep(100);
-        }
-        expect(m.rows.map((r: any) => r.text.split("\n")[0])).toEqual(["Claude · a", "Claude · b", "Codex", "Cursor", "Antigravity", "Kiro"]);
-        expect(m.inner).toBe(width);
-        expect(m.scroll).toBeLessThanOrEqual(width); // no sideways scroll on a phone
-        expect(m.wide).toEqual([]);
-        expect(m.columns).toBe(width < 760 ? 1 : 4);
-        expect(m.top).toBeLessThan(900); // first panel of the Routing page, on screen without scrolling
-        expect(m.path).toBe("/routing");
-        const by = Object.fromEntries(m.rows.map((r: any) => [r.text.split("\n")[0], r]));
-        expect(by.Kiro.mark).toBe("UNKNOWN");
-        expect(by.Kiro.text).toContain("UNKNOWN");
-        expect(by["Claude · a"].text).toMatch(/\d+% of 7d/);
-        if (name === "fresh") {
-          expect(by.Codex.mark).toBe("OK");
-          expect(by.Codex.text).toContain("100% of 7d");
-          expect(by.Codex.text).toMatch(/Resets \w{3} \d+ \w{3}, \d\d:\d\d (IST|IDT) \(in 3 h\)/);
-          expect(by.Codex.text).toContain("7 d: 948 sessions · 38.9K req · 143.7M tok");
-          expect(by.Kiro.text).toContain("7 d: 1 session · 89 req · 9.2 credits");
-          expect(by.Cursor.text).toContain("24 h / 7 d use: no data");
-        }
-        if (name === "asleep") {
-          for (const t of ["Codex", "Cursor", "Antigravity"]) {
-            expect(by[t].mark).toBe("STALE");
-            expect(by[t].text).toContain("M4 asleep; reading 50 min old");
-          }
-          expect(m.source).toContain("M4 asleep");
-        }
-        if (name === "missing") for (const t of ["Codex", "Cursor", "Antigravity", "Kiro"]) {
-          expect(by[t].mark).toBe("UNKNOWN");
-          expect(by[t].text).toContain("M4 usage.json missing");
-        }
-        if (process.env.D2_SHOTS) {
-          const h = await b.evaluate("document.documentElement.scrollHeight");
-          await b.send("Emulation.setDeviceMetricsOverride", { width, height: Math.min(h, 6000), deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600 });
-          await Bun.sleep(300);
-          const shot = await b.send("Page.captureScreenshot", { format: "png" });
-          await Bun.write(join(process.env.D2_SHOTS, `fixture-${name}-${width}.png`), Buffer.from(shot.data, "base64"));
-        }
-      } finally {
-        await b.send("Page.navigate", { url: "about:blank" });
-        server.stop(true);
+const READY = `document.querySelector('#lanes .lane') && document.querySelector('#traffic-rows .axis') && document.querySelector('#threads-rows .th-row') && document.querySelector('#log-list .entry')`;
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`renders the Routing page from fixtures at ${width} px`, async () => {
+    const { server } = serveRouting();
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
+      expect(m.title).toBe("Routing – Tokenlayer");
+      expect(m.current).toBe("/routing");
+      expect(parseFloat(m.powerH)).toBeLessThanOrEqual(34); // a normal-sized control, not a huge button
+      expect(m.power).toBe("Turn off");
+      // The two lanes: Fable → its account; the other models → the other account, with the readings beside them.
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
+      expect(m.lanes[0].join(" ")).toContain("80%"); // 20% used → 80% left
+      expect(m.lanes[0].join(" ")).toContain("2 left");
+      expect(m.lanes[1].join(" ")).toContain("Not used here");
+      expect(m.spill).toBe("If b runs out, other models spill to a.");
+      // Tokens per hour: one row per account, stacked columns, the split-off band and the rate-limited mark.
+      expect(m.traffic[0]).toMatch(/^a \d+ M tokens, 100% Fable$/);
+      expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 0% Fable, 7 rate-limited$/);
+      expect(m.bars).toBe(96);
+      expect(m.bands).toBe(2); // one band per account row, from the off at -30 h to the on at -20 h
+      expect(m.marks).toBe(1);
+      expect(m.axis.at(-2)).toBe("Now");
+      expect(m.axis.at(-1)).toMatch(/^\d\d:\d\d$/);
+      expect(m.axis.filter((t: string) => /^\d\d:00$/.test(t)).length).toBeGreaterThanOrEqual(width < 600 ? 2 : 6);
+      expect(m.axis.some((t: string) => /^\w{3} \d{1,2} \w{3}$/.test(t))).toBe(true); // the day under midnight
+      // Top threads: T3 titles where the M1 knows them; a session label for the M4; non-T3 sessions said as such.
+      expect(m.threads.map((t: any) => t.title)).toEqual(["Tokenlayer lead: dashboard v2",
+        "A very long thread title that keeps going well past the width of its column so it has to be cut short",
+        "M4 · orchestrator", "M4 · voicelayer", "Claude session 55555555"]);
+      expect(m.threads[0].where).toBe("tokenlayer, on the M1");
+      expect(m.threads[0].copy).toEqual(["thread:fixture-lead", "Copy the T3 thread id"]);
+      expect(m.threads[0].hover).toBe("T3 thread thread:fixture-lead\nSession 11111111-aaaa-4aaa-8aaa-111111111111");
+      expect(m.threads[0].acc).toEqual(["Both", "a and b"]);
+      expect(m.threads[0].when).toMatch(/^(\w{3} )?\d\d:\d\d – (\w{3} )?\d\d:\d\d$/); // the weekday only on an end that is not today
+      expect(m.meter).toBeCloseTo(0.8, 1);
+      expect(m.tracks[0]).toBeGreaterThan(m.tracks[1]); // ranked: each bar shorter than the one above
+      expect(m.tracks[1]).toBeGreaterThan(m.tracks[2]);
+      expect(m.tracks[3]).toBeGreaterThan(m.tracks[4]);
+      expect(m.copyCaption).toEqual([]); // icon-only copy buttons, no caption text on a phone
+      expect(m.threads[1].cut).toBe(true); // the long title is cut with an ellipsis, not wrapped or spilled
+      expect(m.threads[2].where).toBe("T3 thread on the M4");
+      expect(m.threads[2].copy).toEqual(["33333333-cccc-4ccc-8ccc-333333333333", "Copy the session id"]);
+      expect(m.threads[3].where).toBe("on the M4, no title yet");
+      expect(m.threads[3].copy).toEqual(["44444444-dddd-4ddd-8ddd-444444444444", "Copy the session id"]);
+      // Event log: newest first, one line per operation, plain words for who acted.
+      expect(m.tabs).toEqual(["All 6", "Split 4", "Resets 2"]);
+      expect(m.log.map((e: any) => e.sum)).toEqual(["b reset count set to 1", "Recorded the reset you pressed on a: 2 left",
+        "b goes first", "Turned the split on: a serves Fable only",
+        "Turning the split on did not stick: a serves Fable only", "Turned the split off: every model on both accounts"]);
+      expect(m.log.map((e: any) => e.result)).toEqual(["Saved", "Confirmed", "Confirmed", "Confirmed", "Not confirmed", "Confirmed"]);
+      const times = m.log.map((e: any) => e.time);
+      expect(times.every((t: string) => /^\d\d:\d\d:\d\d$/.test(t))).toBe(true); // to the second
+      if (width >= 1440) expect(m.log.map((e: any) => e.who)).toEqual(["you, from this page", "you, from this page", "the controller",
+        "you, from this page", "you, from this page", "you, from this page"]);
+      expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
+      if (process.env.D2_SHOTS) {
+        const h = await b.evaluate("document.documentElement.scrollHeight");
+        await b.send("Emulation.setDeviceMetricsOverride", { width, height: Math.min(h, 6000), deviceScaleFactor: 1, mobile: width < 600 });
+        await Bun.sleep(300);
+        const shot = await b.send("Page.captureScreenshot", { format: "png" });
+        await Bun.write(join(process.env.D2_SHOTS, `routing-${width}.png`), Buffer.from(shot.data, "base64"));
       }
-    }, 30_000);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and every write control's request body", async () => {
+  const { server, posted, control } = serveRouting();
+  const b = shared;
+  const click = (sel: string) => b.evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
+  const q = (expr: string) => b.evaluate(expr);
+  const posts = (n: number) => until(b, `"{}"`, () => posted.length >= n);
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+    const csrf = await q(`document.querySelector('meta[name="csrf-token"]').content`);
+    // Hover the rate-limited hour on b's row: the hover line names the hour and the 429 count.
+    await q(`document.querySelectorAll('#traffic-rows .traffic-row')[1].scrollIntoView({ block: 'center' })`);
+    const box = JSON.parse(await q(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
+    const slot = (box.width - 40) / 48;
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 40.5, y: box.y + box.height / 2 });
+    const { tip } = await until(b, `JSON.stringify({ tip: document.querySelector('#traffic-tip').classList.contains('on') && document.querySelector('#traffic-tip').innerText })`, (x) => !!x.tip);
+    expect(tip).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\nFable\s*0\nOther models\s*\d+ M\nRequests\s*90\nRate-limited\s*7$/);
+    // Open a log line: its steps show, with the operation id to copy. The Resets tab keeps only resets.
+    await q(`document.querySelectorAll('#log-list .entry')[4].querySelector('button').click()`);
+    const opened = JSON.parse(await q(`JSON.stringify({ open: document.querySelectorAll('#log-list .entry')[4].dataset.open,
+      steps: document.querySelectorAll('#log-list .entry')[4].querySelector('.steps').innerText })`));
+    expect(opened.open).toBe("true");
+    expect(opened.steps).toContain("Asked");
+    expect(opened.steps).toContain("a serves Fable only");
+    expect(opened.steps).toContain("No matching readback");
+    expect(opened.steps).toContain("Operation op-fail");
+    await click('#log-tabs .tab[data-kind="Reset"]');
+    expect(await q(`[...document.querySelectorAll('#log-list .kind')].map(k => k.textContent).join(',')`)).toBe("Reset,Reset");
+    // The copy button swaps to a check for a moment.
+    await click("#threads-rows [data-copy]");
+    expect(await q(`document.querySelector('#threads-rows [data-copy] use').getAttribute('href')`)).toBe("#i-check");
+    expect(posted).toEqual([]); // nothing above writes
+    // Turn off: the confirm opens from its button and says what happens; Cancel sends nothing.
+    await click("#power-btn");
+    const pop = JSON.parse(await q(`JSON.stringify({ state: document.querySelector('#pop-power').dataset.state, h: document.querySelector('#power-h').textContent,
+      body: document.querySelector('#power-body').textContent, go: document.querySelector('#power-go').textContent })`));
+    expect(pop).toEqual({ state: "open", h: "Turn off the Fable split?", go: "Turn off",
+      body: "Both accounts will serve every model. Fable can use up b's weekly room too. You can turn it back on here." });
+    await click("#pop-power [data-close]");
+    expect(await q(`document.querySelector('#pop-power').dataset.state`)).toBe("closed");
+    expect(posted).toEqual([]);
+    // Confirm: "Applying" until the hub's readback returns; the body is exactly the old switch body.
+    control.switchDelayMs = 2000; // the hub's readback is slow here, so the page must hold "Applying" meanwhile
+    await click("#power-btn");
+    await click("#power-go");
+    const busy = await until(b, `JSON.stringify({ chip: document.querySelector('#split-state').innerText.trim(),
+      line: document.querySelector('#split-confirmed').textContent })`, (x) => x.chip === "Applying");
+    expect(busy).toEqual({ chip: "Applying", line: "waiting for the hub to read it back" });
+    expect(posted.length).toBe(1); // still in flight: the answer has not come back
+    expect(posted.at(-1)).toEqual({ path: "/api/switch", csrf, body: { account: "a", on: false, mode: "partition",
+      nonFableSpill: true, strict: false, spillover: "auto", allowNonFableOnFableAccount: false } });
+    await until(b, `JSON.stringify({ chip: document.querySelector('#split-state').innerText.trim() })`, (x) => x.chip && x.chip !== "Applying");
+    // Options: the spill box saves at once through its own endpoint, as before.
+    await click("#options-btn");
+    await click("#opt-spill");
+    await posts(2);
+    expect(posted.at(-1)).toEqual({ path: "/api/non-fable-spill", csrf, body: { nonFableSpill: false } });
+    await click("#pop-options [data-close]");
+    // Resets: a recorded press closes the popover; a second, separate press has its own operation id.
+    const popState = () => q(`document.querySelector('#pop-reset').dataset.state`);
+    const pressOnce = async (n: number) => {
+      await click('#lanes [data-reset="a"]');
+      expect(await q(`document.querySelector('#pop-reset .r-left').textContent`)).toBe("2 left");
+      await click('#pop-reset [data-go="press"]');
+      expect(await q(`document.querySelector('#press-body').textContent`)).toContain("changes the count from 2 to 1");
+      await click("#press-go");
+      await posts(n);
+    };
+    await pressOnce(3);
+    const first = posted.at(-1)!;
+    expect(first.path).toBe("/api/reset-pressed");
+    expect(first.body.account).toBe("a");
+    expect(first.body.opId).toMatch(/^[0-9a-f-]{36}$/);
+    await until(b, `JSON.stringify({ s: document.querySelector('#pop-reset').dataset.state })`, (x) => x.s === "closed");
+    // A failed record keeps its operation id for the retry; a successful retry dismisses the popover.
+    control.failPress = 1;
+    await pressOnce(4);
+    await until(b, `JSON.stringify({ retry: !document.querySelector('#press-retry').hidden })`, (x) => x.retry);
+    const second = posted.at(-1)!;
+    expect(second.body.opId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second.body.opId).not.toBe(first.body.opId); // two separate presses, two distinct ids
+    expect(await popState()).toBe("open");
+    await click("#press-retry");
+    await posts(5);
+    expect(posted.at(-1)).toEqual({ ...second });
+    await until(b, `JSON.stringify({ s: document.querySelector('#pop-reset').dataset.state })`, (x) => x.s === "closed");
+    // Correct the count: Save stays off until the count is checked in Claude.
+    await click('#lanes [data-reset="b"]');
+    await click('#pop-reset [data-go="count"]');
+    expect(await q(`document.querySelector('#count-go').disabled`)).toBe(true);
+    await click('#pop-reset [data-step="1"]');
+    await click("#count-ok");
+    await click("#count-go");
+    await posts(6);
+    expect(posted.at(-1)).toEqual({ path: "/api/resets", csrf, body: { account: "b", left: 2, confirmed: true } });
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+  // Turn ON (the split is off here): the confirm names the action and the account; the body carries spillover as the
+  // boolean false the Options popover chose ("Always wait for a reset"), exactly as the old switch form sent it.
+  const off = serveRouting({ on: false });
+  try {
+    await b.goto(`http://127.0.0.1:${off.server.port}/routing`);
+    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+    expect(await q(`document.querySelector('#power-btn').textContent`)).toBe("Turn on");
+    await click("#options-btn");
+    await q(`(() => { const s = document.querySelector('#opt-spillover'); s.value = 'false'; s.dispatchEvent(new Event('change')); })()`);
+    expect(await q(`document.querySelector('#opt-apply').textContent`)).toBe("Save");
+    await click("#opt-apply");
+    expect(off.posted).toEqual([]); // saving options while off sends nothing; they go with the next switch
+    await click("#power-btn");
+    const onPop = JSON.parse(await q(`JSON.stringify({ h: document.querySelector('#power-h').textContent,
+      body: document.querySelector('#power-body').textContent, go: document.querySelector('#power-go').textContent })`));
+    expect(onPop).toEqual({ h: "Turn on the Fable split?", go: "Turn on",
+      body: "Fable will go to a first, and every other model to b. The hub reads the change back before this page says it's on." });
+    await click("#power-go");
+    await until(b, `"{}"`, () => off.posted.length >= 1);
+    const offCsrf = await q(`document.querySelector('meta[name="csrf-token"]').content`);
+    expect(off.posted.at(-1)).toEqual({ path: "/api/switch", csrf: offCsrf, body: { account: "a", on: true, mode: "partition",
+      nonFableSpill: true, strict: false, spillover: false, allowNonFableOnFableAccount: false } });
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    off.server.stop(true);
+  }
+  // R-247-codex #3: main's own handlers (pinned base 587c9b6, run for real), pressed the same way, send equal bodies.
+  const legacy = await legacyPresses([
+    { switch: { on: false, account: "a", strict: false, spillover: "auto", allow: false, nonFableSpill: true } },
+    { spill: false },
+    { press: { account: "a" } },
+    { press: { account: "a", fail: true } },
+    { retry: true },
+    { count: { account: "b", left: 2, confirmed: true } },
+    { switch: { on: true, account: "a", strict: false, spillover: "false", allow: false, nonFableSpill: true } },
+  ]);
+  const ours = [...posted, ...off.posted].map(({ path, body }) => ({ path, body }));
+  expect(normalizeOps(ours)).toEqual(normalizeOps(legacy.calls));
+  expect(legacy.asked[0]).toBe("Turn Fable split OFF?");
+  expect(legacy.asked.at(-1)).toBe("Turn Fable split ON for a?"); // the old confirm named the account too
+  expect(legacy.retryHidden).toBe(true);
+}, 60_000);
+
+test("the comparison's main handlers are main's app.js at 587c9b6, byte for byte", () => {
+  expect(blobId(readFileSync(LEGACY_APP))).toBe(LEGACY_BLOB);
+});
 
 // CI #246: the fresh run above opens the old /#controls link, shell.js replaces it with /routing, and a read sent while
 // that happened came back as a CDP error that the harness turned into a TypeError. The harness now waits for the page a
 // navigation ends on, and a refused command or a throwing page says so by name.
 test.skipIf(!chrome)("the harness reads an old anchor link only once its own page has loaded, and names CDP errors", async () => {
-  const server = serve(STATES.fresh!);
+  const { server } = serveRouting();
   const b = shared;
   try {
     // A slow renderer (like CI's 2-core runner) keeps the redirect in flight after Page.navigate has answered.
@@ -256,7 +502,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
-function serveOverview() {
+function serveOverview(withVendorHistory = false) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -274,8 +520,16 @@ function serveOverview() {
     return { credential: labelHash(c), hour, reset: reset(c === "a" ? 100 : 130), u: (c === "a" ? 0.5 : 0.02) + i * 0.003,
       fu: c === "a" ? 0.3 + i * 0.002 : null, read_at: Math.min(now - 60_000, hour + 1800_000) };
   }));
+  const vendorFixture = {observed_at:new Date(now).toISOString(), vendors:Object.fromEntries(["codex","cursor","antigravity","kiro"].map(id => [id, {
+    name:id, pct:id==="codex"||id==="cursor" ? 36 : null, observed_at:new Date(now).toISOString(),
+    resets_at:new Date(now+48*3600000).toISOString(),window:"7d",stale:false,
+    history:id==="codex"||id==="cursor" ? Array.from({length:14*24},(_,i)=>{
+      const at=new Date(now-(14*24-i)*3600000).toISOString();
+      return {hour:at,read_at:at,pct:i%100,window:"7d",reset_at:null};
+    }) : []
+  }]))};
   const handler = createHandler({
-    vendors: async () => ({error:"Vendor snapshot unavailable"}),
+    vendors: async () => withVendorHistory ? vendorFixture as any : ({error:"Vendor snapshot unavailable"}),
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
@@ -312,6 +566,10 @@ const OVERVIEW = `JSON.stringify({
     .filter(e => !e.closest('clipPath')).map(e => { const f = getComputedStyle(e).fill, g = f.startsWith('url(') && f.split('#')[1].replace(/[")]/g, '');
       return g ? [...document.getElementById(g).querySelectorAll('stop')].map(st => { const c = getComputedStyle(st);
         return c.stopOpacity === '1' ? c.stopColor : c.stopColor + ' at ' + c.stopOpacity; }).join(' > ') : f; })),
+  // Cursor's own card: its mark and every coloured line of its chart and legend, resolved.
+  cursor: (c => c && { mark: getComputedStyle(c.querySelector('svg.lab-mark')).color,
+    lines: [...new Set([...c.querySelectorAll('svg.chart path[stroke], .legend line')].map(e => getComputedStyle(e).stroke))],
+    compact: c.classList.contains('compact') })(document.querySelector('#limits article.lab[data-lab=cursor]')),
   pageOnly: !document.querySelector('#macs') && !document.querySelector('#spend-rows') && !document.querySelector('#controls'),
   font: getComputedStyle(document.querySelector('#limits .big')).fontFamily,
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg'))
@@ -352,14 +610,19 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       // Routing badge's .mark class once drew a padded amber square instead).
       const clear = "rgba(0, 0, 0, 0)";
       expect(m.marks.map((x: any) => x.slice(0, 3))).toEqual([[13, clear, "0px"], ...Array(5).fill([14, clear, "0px"])]);
-      // Round 3: BrainBar's marks and colours. Claude, Codex and Cursor in BrainBar's dark harness colours; Antigravity in its
-      // logo colours (blue base, green, red and yellow lobes fading out); Kiro's white ghost with black eyes on its purple tile.
-      expect(m.marks.slice(1).map((x: any) => x[3])).toEqual(["rgb(232, 135, 106)", "rgb(124, 141, 255)", "rgb(213, 138, 230)", "rgb(79, 195, 232)", "rgb(144, 70, 255)"]);
-      expect(m.paint).toEqual([["rgb(232, 135, 106)"], ["rgb(124, 141, 255)"], ["rgb(213, 138, 230)"],
+      // Round 3: BrainBar's marks and colours. Claude, Codex and Cursor in BrainBar's dark harness colours (Cursor is silver
+      // #E3E4E8, brainlayer#1925: its logo is grey-white); Antigravity in its logo colours (blue base, green, red and yellow
+      // lobes fading out); Kiro's white ghost with black eyes on its purple tile.
+      const silver = "rgb(227, 228, 232)";
+      expect(m.marks.slice(1).map((x: any) => x[3])).toEqual(["rgb(232, 135, 106)", "rgb(124, 141, 255)", silver, "rgb(79, 195, 232)", "rgb(144, 70, 255)"]);
+      expect(m.paint).toEqual([["rgb(232, 135, 106)"], ["rgb(124, 141, 255)"], [silver],
         ["rgb(90, 155, 255) > rgb(49, 134, 255)", "rgb(0, 185, 92) > rgb(0, 185, 92) at 0", "rgb(252, 65, 61) > rgb(252, 65, 61) at 0", "rgb(251, 188, 4) > rgb(251, 188, 4) at 0"],
         ["rgb(144, 70, 255)", "rgb(255, 255, 255)", "rgb(0, 0, 0)", "rgb(0, 0, 0)"]]);
       expect(m.tabs).toEqual(["All 6", "Claude 2", "Codex 1", "Cursor 1", "Antigravity 1", "Kiro 1"]);
       expect(m.labs.map((l: any) => l.lab)).toEqual(["claude", "codex", "cursor", "antigravity", "kiro"]);
+      // The same silver on Cursor's card: its mark, and its chart line and legend when it has a chart.
+      expect(m.cursor.mark).toBe(silver);
+      expect(m.cursor.lines).toEqual(m.cursor.compact ? [] : [silver]);
       const claude = m.labs[0].text;
       expect(claude).toContain("2 accounts");
       expect(claude).toContain("106%"); // 80% and 14% used: 20 + 86 left
@@ -474,6 +737,188 @@ for (const width of [390, 1440])
     }
   }, 30_000);
 
+// R-246-taste carry-overs (R-247 round 2, G): the title row stays still across pages at 1920; at 390 "Pace from the
+// last" keeps its buttons and Refresh shares the title's row; the sidebar has a pressed state; both hourly charts are
+// reachable from the keyboard, with the same tooltip as the pointer.
+test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts (R-246-taste carry-overs)", async () => {
+  const server = serveOverview();
+  // Pinned 3 min past the current hour (relative, per the fixed-date audit): fixture and browser share this instant.
+  const clock = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3 * 60_000;
+  const rt = serveRouting({ now: clock });
+  const b = shared;
+  const { identifier: clockScript } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `if (location.pathname === "/routing") Date.now = () => ${clock};`,
+  });
+  const rect = (sel: string) => `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, mid: (r.top + r.bottom) / 2 }; })()`;
+  const key = async (k: string, code: number) => {
+    await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
+    await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
+  };
+  try {
+    // 1920: the page's one title-row button ends at the same x on every page (it moved ~300 px on Agents and Spend).
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false });
+    const edges: Record<string, number> = {};
+    for (const [path, sel] of [["/", "#refresh-now"], ["/agents", "#refresh-now"], ["/spend", "#refresh-now"]] as const) {
+      await b.goto(`http://127.0.0.1:${server.port}${path}`);
+      edges[path] = Math.round((await until(b, `JSON.stringify(${rect(sel)})`, (m) => m.right > 0)).right);
+    }
+    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
+    edges["/routing"] = Math.round((await until(b, `JSON.stringify(${rect("#read-now")})`, (m) => m.right > 0)).right);
+    expect(new Set(Object.values(edges)).size).toBe(1);
+    // The Agents and Spend content stays at its readable width inside the full-width wrap.
+    await b.goto(`http://127.0.0.1:${server.port}/agents`);
+    expect((await until(b, `JSON.stringify(${rect("#agents")})`, (m) => m.right > 0)).right - (await b.evaluate(`${rect("#agents")}.left`))).toBeLessThanOrEqual(1180);
+    // 390: "Pace from the last" sits on the row of its 1 h / 3 h / 6 h; Refresh sits on its title's row.
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b, `JSON.stringify({ ok: document.readyState === 'complete' && !!document.querySelector('#limits article.lab') })`, (m) => m.ok);
+    const label = await until(b, `JSON.stringify(${rect("#burn-label")})`, (m) => m.bottom > 0);
+    const seg = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#burn-window")})`));
+    expect(Math.abs(label.mid - seg.mid)).toBeLessThan(4);
+    const titles: Record<string, number> = {};
+    for (const path of ["/", "/agents", "/spend"]) {
+      await b.goto(`http://127.0.0.1:${server.port}${path}`);
+      await until(b, `JSON.stringify({ ok: document.readyState === 'complete' && !!document.querySelector('#limits article.lab, #macs article.mac, #spend-rows .row') })`, (m) => m.ok);
+      const h1 = await until(b, `JSON.stringify(${rect(".top h1")})`, (m) => m.bottom > 0);
+      const btn = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#refresh-now")})`));
+      expect([path, Math.abs(h1.mid - btn.mid) < 12]).toEqual([path, true]);
+      expect(btn.right).toBeLessThanOrEqual(390);
+      titles[path] = Math.round(h1.top);
+    }
+    // R-247b-taste nit 2: every page's title sits at the same height on a phone. Spend's short page once fitted the
+    // screen and the one-column grid shared the spare height with the top bar, putting its title 22 px lower.
+    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
+    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+    titles["/routing"] = Math.round(JSON.parse(await b.evaluate(`JSON.stringify(${rect(".top h1")})`)).top);
+    expect(titles).toEqual({ "/": titles["/"], "/agents": titles["/"], "/spend": titles["/"], "/routing": titles["/"] });
+    // The sidebar links and the logo have a pressed state (a background; no transform before a page change).
+    const pressed = await b.evaluate(`JSON.stringify([...document.styleSheets].flatMap(s => [...s.cssRules])
+      .filter(r => r.selectorText && /\.nav a:active/.test(r.selectorText) && /\.brand:active/.test(r.selectorText))
+      .map(r => [r.style.background || r.style.backgroundColor, r.style.transform]))`);
+    expect(JSON.parse(pressed)).toEqual([["var(--raise)", ""]]);
+    // R-247b-taste nit 1: on a desktop pointer the logo is always hovered while it is held, so the press must win.
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b, `JSON.stringify({ ok: document.readyState === 'complete' })`, (m) => m.ok);
+    await b.send("DOM.enable");
+    await b.send("CSS.enable");
+    const { root } = await b.send("DOM.getDocument", {});
+    const { nodeId: logo } = await b.send("DOM.querySelector", { nodeId: root.nodeId, selector: "a.brand" });
+    const logoBg = async (forced: string[]) => {
+      await b.send("CSS.forcePseudoState", { nodeId: logo, forcedPseudoClasses: forced });
+      await Bun.sleep(250); // past the 120 ms background transition
+      return b.evaluate(`getComputedStyle(document.querySelector('a.brand')).backgroundColor`);
+    };
+    // The hover tint sits in @media (hover: hover) and (pointer: fine); headless Linux Chrome has no such pointer, so only
+    // where it matches can "press beats hover" be tested; elsewhere the press alone must still show its colour.
+    if (await b.evaluate(`matchMedia('(hover: hover) and (pointer: fine)').matches`)) {
+      expect(await logoBg(["hover"])).toBe("rgba(255, 255, 255, 0.04)"); // the hover tint applies here, so the next line can fail
+      expect(await logoBg(["hover", "active"])).toBe("rgb(26, 26, 26)");
+    } else expect(await logoBg(["active"])).toBe("rgb(26, 26, 26)");
+    await b.send("CSS.forcePseudoState", { nodeId: logo, forcedPseudoClasses: [] });
+    await b.send("CSS.disable");
+    await b.send("DOM.disable");
+    // Agents: Tab from Refresh reaches the first Mac's chart; it shows the current hour; ← moves one hour back.
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/agents`);
+    await until(b, `JSON.stringify({ ok: !!document.querySelector('#macs svg.bars rect') })`, (m) => m.ok);
+    await b.evaluate(`document.querySelector('#refresh-now').focus()`);
+    await key("Tab", 9);
+    const tip = (root: string) => `JSON.stringify({ focus: document.activeElement.matches(${JSON.stringify(root)}),
+      on: !!document.querySelector('.tip.on'), text: document.querySelector('.tip.on')?.textContent ?? '' })`;
+    const first = await until(b, tip("svg.bars"), (m) => m.on);
+    expect(first).toMatchObject({ focus: true, on: true });
+    expect(first.text).toStartWith("This hour so far · ");
+    await key("ArrowLeft", 37);
+    const back = await until(b, tip("svg.bars"), (m) => m.text !== first.text);
+    expect(back.text).toMatch(/^\w{3} \d\d:00 · \d+ agents?$/);
+    // Routing: each account's chart takes focus and reads its hours with the same tooltip as the pointer.
+    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
+    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+    expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
+    // Tab from the last lane's Resets button goes into the charts (it used to skip to Top threads), one per account.
+    await b.evaluate(`[...document.querySelectorAll('#lanes [data-reset]')].at(-1).focus()`);
+    await key("Tab", 9);
+    await key("Tab", 9);
+    expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
+    // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Split off").
+    // A label may sit wholly inside or wholly outside the ring; any label touching the ring's band fails.
+    const ring = JSON.parse(await b.evaluate(`(() => {
+      const s = document.activeElement, r = s.getBoundingClientRect(), cs = getComputedStyle(s);
+      let outer = null, inner = null;
+      const fr = s.querySelector('.focus-ring'), fcs = fr && getComputedStyle(fr);
+      if (fr && fcs.display !== 'none' && fcs.visibility !== 'hidden' && fcs.stroke !== 'none' && parseFloat(fcs.strokeWidth) > 0) {
+        const g = fr.getBoundingClientRect(), h = parseFloat(fcs.strokeWidth) / 2;
+        outer = [g.left - h, g.top - h, g.right + h, g.bottom + h]; inner = [g.left + h, g.top + h, g.right - h, g.bottom - h];
+      } else if (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0 && !/^rgba\\(.*, 0\\)$|^transparent$/.test(cs.outlineColor)) {
+        const o = parseFloat(cs.outlineOffset), w = parseFloat(cs.outlineWidth);
+        outer = [r.left - o - w, r.top - o - w, r.right + o + w, r.bottom + o + w]; inner = [r.left - o, r.top - o, r.right + o, r.bottom + o];
+      }
+      const crossing = outer ? [...s.querySelectorAll('text')].filter(t => {
+        const b = t.getBoundingClientRect();
+        const touches = b.right > outer[0] && b.left < outer[2] && b.bottom > outer[1] && b.top < outer[3];
+        const within = b.left >= inner[0] && b.right <= inner[2] && b.top >= inner[1] && b.bottom <= inner[3];
+        return touches && !within;
+      }).map(t => t.textContent) : null;
+      return JSON.stringify({ visible: s.matches(':focus-visible') && !!outer, crossing });
+    })()`));
+    expect(ring).toEqual({ visible: true, crossing: [] });
+    const rtTip = `JSON.stringify({ on: document.querySelector('#traffic-tip').classList.contains('on'), text: document.querySelector('#traffic-tip').innerText })`;
+    const now1 = await until(b, rtTip, (m) => m.on && !!m.text);
+    expect(now1.text).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\n/);
+    for (let i = 0; i < 7; i++) await key("ArrowLeft", 37); // hour 40 of 48: the rate-limited hour
+    const limited = await until(b, rtTip, (m) => m.text.includes("Rate-limited"));
+    expect(limited.text).toMatch(/Requests\s*90\nRate-limited\s*7$/);
+    await key("Home", 36);
+    expect((await until(b, rtTip, (m) => m.text !== limited.text)).on).toBe(true);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+    rt.server.stop(true);
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: clockScript });
+  }
+}, 60_000);
+
+// The fixture's clock and the page's clock must agree, even when a full suite crosses an hour after file load.
+// Sweep every Israel clock hour (including midnight) at CI's failing minute; check the actual rendered keyboard tip.
+test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinned clock hours", async () => {
+  const b = shared;
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  // Relative (fixed-date audit): 3 min past the current hour, like the CI run that exposed the crossed-hour clock.
+  const ci = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3 * 60_000;
+  for (let hour = 0; hour < 24; hour++) {
+    const clock = ci + hour * HOUR_MS;
+    const rt = serveRouting({ now: clock });
+    const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `if (location.pathname === "/routing") Date.now = () => ${clock};`,
+    });
+    try {
+      await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
+      await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+      expect(await b.evaluate(`document.querySelectorAll('#traffic-rows .m-429').length`)).toBe(1);
+      await b.evaluate(`document.querySelectorAll('#traffic-rows .traffic-row svg')[1].focus()`);
+      for (let i = 0; i < 7; i++) {
+        await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+        await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+      }
+      const tip = await b.evaluate(`document.querySelector('#traffic-tip').innerText`);
+      const start = Math.floor(clock / HOUR_MS) * HOUR_MS - 7 * HOUR_MS;
+      const fmt = (t: number, opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Jerusalem", ...opts,
+      }).format(t);
+      const hm = (t: number) => fmt(t, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      expect({ clock: new Date(clock).toISOString(), tip }).toEqual({
+        clock: new Date(clock).toISOString(),
+        tip: `b, ${fmt(start, { weekday: "short" })} ${hm(start)} to ${hm(start + HOUR_MS)}\nFable\n0\nOther models\n12 M\nRequests\n90\nRate-limited\n7`,
+      });
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      rt.server.stop(true);
+    }
+  }
+}, 60_000);
+
 // Screenshots 04/05: Usage limits → Agents per Mac → Usage limits landed part-way down, the lab row cut off.
 // Each sidebar click and back/forward must open its page at the top; the name and mark go home from any page.
 test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a page at its top", async () => {
@@ -510,3 +955,38 @@ test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a 
     server.stop(true);
   }
 }, 30_000);
+
+
+test.skipIf(!chrome)("backfilled vendor cards render recorded and projected history at desktop and phone widths", async () => {
+  const b = shared, server = serveOverview(true), metrics:any[] = [];
+  try {
+    for (const width of [1440,390]) {
+      await b.send("Emulation.setDeviceMetricsOverride",{width,height:1000,deviceScaleFactor:1,mobile:false});
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      for (let i=0;i<50;i++) {
+        if (await b.evaluate(`!!document.querySelector('#limits article.lab[data-lab=codex] svg.chart')`)) break;
+        await Bun.sleep(50);
+      }
+      for (const id of ["codex","cursor"]) {
+        await b.evaluate(`document.querySelector('.tab[data-lab=${id}]').click()`);
+        const card = `document.querySelector('#limits article.lab[data-lab=${id}]')`;
+        if (process.env.D2_SHOTS) {
+          const r=JSON.parse(await b.evaluate(`JSON.stringify(${card}.getBoundingClientRect())`));
+          const shot=await b.send("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,
+            clip:{x:0,y:r.y,width,height:r.height,scale:1}});
+          await Bun.write(join(process.env.D2_SHOTS,`vendor-${id}-${width}.png`),Buffer.from(shot.data,"base64"));
+        }
+        const m=JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
+          projected:${card}.querySelectorAll('path[stroke-dasharray]').length,
+          scroll:document.documentElement.scrollWidth,width:innerWidth})`));
+        metrics.push(m);
+      }
+    }
+    for (const m of metrics) {
+      expect(m.text).toContain("1%/h");
+      expect(m.text).not.toContain("Pool empty\nUnknown");
+      expect(m.projected).toBeGreaterThan(0);
+      expect(m.scroll).toBeLessThanOrEqual(m.width);
+    }
+  } finally {await b.send("Page.navigate",{url:"about:blank"});server.stop(true);}
+},30000);

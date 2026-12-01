@@ -10,12 +10,12 @@ import { israelZone } from "../../src/dashboard/israel-time";
 const WINTER = "2026-01-16T19:00:00Z"; // Fri 21:00 in Israel, UTC+2
 const SUMMER = "2026-07-17T18:00:00Z"; // Fri 21:00 in Israel, UTC+3
 
-/** The browser's own time()/when() from app.js, run in a vm (no DOM needed for these two). */
+/** The browser's own time()/when() from routing.js, run in a vm (no DOM needed for these two). */
 function browserClock() {
-  const src = readFileSync("src/dashboard/app.js", "utf8");
+  const src = readFileSync("src/dashboard/routing.js", "utf8");
   const fn = (name: string) => {
     const m = src.match(new RegExp("^function " + name + "\\([^)]*\\) \\{[\\s\\S]*?^\\}", "m"));
-    if (!m) throw Error("app.js has no top-level function " + name);
+    if (!m) throw Error("routing.js has no top-level function " + name);
     return m[0];
   };
   const ctx: any = createContext({});
@@ -29,10 +29,10 @@ const SEASONS = [
   { season: "summer", at: SUMMER, zone: "IDT", stamp: "17/07/2026, 21:00:00 IDT", day: /^Fri 17 Jul(,| at) 21:00 IDT \(/ },
 ];
 for (const { season, at, zone, stamp, day } of SEASONS) {
-  test(`app.js time() labels a ${season} time ${zone}`, () => {
+  test(`routing.js time() labels a ${season} time ${zone}`, () => {
     expect(browserClock().time(at)).toBe(stamp);
   });
-  test(`app.js when() labels a ${season} reset ${zone}`, () => {
+  test(`routing.js when() labels a ${season} reset ${zone}`, () => {
     expect(browserClock().when(at)).toMatch(day); // Chrome joins with ",", Bun's ICU with " at"
   });
   test(`arrangement() reason names the ${season} reset as Fri 21:00 ${zone}`, () => {

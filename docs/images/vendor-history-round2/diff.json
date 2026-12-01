@@ -1,0 +1,50 @@
+[
+  {
+    "file": "vendor-codex-1440.png",
+    "before": [
+      1440,
+      296
+    ],
+    "after": [
+      1440,
+      315
+    ],
+    "changedPixelsInSharedArea": 74256
+  },
+  {
+    "file": "vendor-codex-390.png",
+    "before": [
+      390,
+      504
+    ],
+    "after": [
+      390,
+      543
+    ],
+    "changedPixelsInSharedArea": 33793
+  },
+  {
+    "file": "vendor-cursor-1440.png",
+    "before": [
+      1440,
+      296
+    ],
+    "after": [
+      1440,
+      315
+    ],
+    "changedPixelsInSharedArea": 74167
+  },
+  {
+    "file": "vendor-cursor-390.png",
+    "before": [
+      390,
+      504
+    ],
+    "after": [
+      390,
+      543
+    ],
+    "changedPixelsInSharedArea": 33766
+  }
+]

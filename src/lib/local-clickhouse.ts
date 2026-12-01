@@ -201,9 +201,22 @@ function recordPhase(pid: number, phase: "spawn" | "startup cancelled" | "startu
           const time = Date.parse(stamp.replace(/^(\d{4})\.(\d{2})\.(\d{2}) /, "$1-$2-$3T"));
           if (!Number.isFinite(time)) continue;
           first ??= time;
-          for (const event of ["Starting ClickHouse", "Loading configuration", "DNS cache", "Listening for", "Ready for connections."]) {
-            if (line.includes(event)) milestones.push({ event, ms: time - first });
-          }
+          // Match only fixed message prefixes. Never retain host names, paths,
+          // addresses, configuration values or the rest of a log message.
+          // Specific listener names precede the legacy generic fallback.
+          const message = /> [^:]+: (.*)$/.exec(line)?.[1] ?? "";
+          const event = [
+            "Starting ClickHouse", "starting up", "Available RAM", "Writing pid", "Set max number of threads",
+            "Generating new RSA key pair.", "Requested any available port", "Loading configuration", "Initializing DateLUT.", "Initialized DateLUT",
+            "Configuration parameter 'interserver_http_host'", "Initializing interserver credentials.",
+            "DNS cache", "Updating DNS cache", "Updated DNS cache", "DNS caching disabled", "Update period",
+            "Loading config", "Loaded config", "Loading metadata", "Loaded metadata.",
+            "Parsed metadata", "Start asynchronous loading of databases",
+            "Listening for replica communication (interserver)", "Listening for http://",
+            "Listening for native protocol (tcp)", "Listening for MySQL compatibility protocol",
+            "Listening for PostgreSQL compatibility protocol", "Listening for", "Ready for connections.",
+          ].find(prefix => message.startsWith(prefix));
+          if (event) milestones.push({ event, ms: time - first });
         }
       } catch {} // missing log is represented by no milestones, never fabricated timings
     }
@@ -347,18 +360,21 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
     const dir = mkdtempSync(join(root, "ch-it-"));
     mkdirSync(join(dir, "data"), { recursive: true });
     const { http, tcp } = allocatePorts();
-    if (options.queryLog) writeFileSync(join(dir, 'config.xml'), `<clickhouse>
+    // Always use our minimal config: embedded defaults enable compatibility
+    // listeners, and port 0 requests a random port rather than disabling one.
+    // Omitting these keys in an explicit config disables them (ClickHouse 26.10).
+    writeFileSync(join(dir, 'config.xml'), `<clickhouse>
       <profiles><default/></profiles>
       <users><default><password/><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota></default></users>
       <quotas><default/></quotas>
-      <query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>
+      ${options.queryLog ? '<query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>' : ''}
     </clickhouse>`);
     const spawned = performance.now();
     const proc = Bun.spawn(
       [
         bin,
         "server",
-        ...(options.queryLog ? [`--config-file=${join(dir, 'config.xml')}`] : []),
+        `--config-file=${join(dir, 'config.xml')}`,
         "--",
         `--http_port=${http}`,
         `--tcp_port=${tcp}`,
@@ -369,9 +385,6 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
         `--logger.errorlog=${join(dir, "server.err.log")}`,
         "--logger.console=0",
         "--logger.async=0",
-        "--mysql_port=0",
-        "--postgresql_port=0",
-        "--interserver_http_port=0",
       ],
       { cwd: dir, stdout: "ignore", stderr: "ignore", env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" } },
     );

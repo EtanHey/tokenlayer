@@ -132,9 +132,34 @@ Timing failures emit at most one fixed stderr note per process and never change
 server lifecycle or reload results. The summary skips and counts invalid records
 without printing their content; unreadable files also leave CI results unchanged.
 
+Throwaway servers use a generated minimal config with only HTTP and native TCP
+ports. MySQL, PostgreSQL and interserver HTTP port keys are omitted: in ClickHouse
+26.10 an explicit config without these keys opens no such listeners, whereas
+setting them to zero requests random ports and triggers MySQL RSA key generation.
+The real-binary listener regression checks both normal and query-log modes using
+owned-process sockets (`/proc` on Linux, `lsof` on macOS). This config is generated
+under `.local/ch-it-*`; the deployed `config/clickhouse.xml` is unaffected.
+The minimal config replaces ClickHouse's built-in default in normal mode too, so
+throwaway servers also run without binary memory locking (`mlock_executable`), the
+local access storage behind `CREATE USER`/roles, and the open user network setting.
+No current test relies on these; part of the faster startup may come from skipping
+memory locking, not only from the removed listeners.
+
 The 360-second per-suite limit,
 prewarming and test concurrency remain unchanged. Slow hosted timing evidence is
 still required before attributing or fixing a startup/DNS delay.
+
+The `ci` workflow prepends the runner's own hostname to `/etc/hosts` on IPv4 and IPv6 loopback
+before the property and ratchet suites. It logs bounded `getent hosts` timings
+before and after; the before probe may fail, while the after probe must succeed.
+The `test` workflow runs the ClickHouse tests without this hosts step.
+This tests the self-hostname DNS hypothesis on both suites without server flags.
+Revert that workflow step independently of the expanded boot diagnostics.
+Milestones distinguish DNS updates, metadata loading and listener protocols using
+fixed prefixes only. The trusted base keeps its older milestone vocabulary until
+adoption. Acceptance requires eight consecutive green hosted CI runs, recording
+each suite's wall time and ready p50/p95, with ready p95 below 2500 ms on every run.
+Local helper tests establish lifecycle compatibility, not hosted DNS performance.
 
 Both synchronous exit cleanup and async teardown verify directory removal and
 make up to four removal attempts; persistent leftovers fail with the owned
