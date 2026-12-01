@@ -360,9 +360,10 @@ function untilWords(t, now) {
     : F_DM.format(t) + " " + hm(t));
 }
 /** The pair the lanes and the now line are drawn from: state and accounts from the SAME refresh. When either read
- * fails, the last full pair is kept (as last read, `current` false); a new state never meets old catalogs. */
+ * fails, or comes back marked stale by the server's read cache (#252), the last full pair is kept (as last read,
+ * `current` false); a new state never meets old catalogs. */
 function routingRead(prev, s, a, at) {
-  if (s && a) return { state: s, accounts: a, at, current: true };
+  if (s && a && !s.stale && !a.stale) return { state: s, accounts: a, at, current: true };
   return { state: prev?.state ?? null, accounts: prev?.accounts ?? [], at: prev?.at ?? null, current: false };
 }
 /** The "now" line: what the hub is doing, in plain words, from its read-back routing (resolved per model); the meters
@@ -467,23 +468,25 @@ function routingPage() {
   const open = new Set();
 
   // Reads only: the page has no controls (V10). The hub routes by itself; the CLI is the only off switch.
-  async function api(path) {
-    const r = await fetch("/api/" + path);
+  // `refresh` (Read now) asks the server to skip its short read cache (#252).
+  async function api(path, refresh = false) {
+    const r = await fetch("/api/" + path, { headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
     const data = await r.json();
     if (!r.ok) throw Error(data.error || "Request failed (" + r.status + ")");
-    return data;
+    const stale = r.headers.get("X-Tokenlayer-Data-Stale");
+    return stale ? { ...data, stale } : data;
   }
   const labelOf = (key) => accounts.find((a) => a.email === key || a.id === key)?.label ?? shortName(key);
 
   /* ---------------- reading ---------------- */
-  async function refresh() {
+  async function refresh(revalidate = false) {
     if (inflight) return;
     inflight = true;
     const btn = $("#read-now");
     btn.setAttribute("aria-busy", "true");
     const paths = ["state", "accounts", "metrics?window=48h"];
     try {
-      const got = await Promise.allSettled(paths.map((p) => api(p)));
+      const got = await Promise.allSettled(paths.map((p) => api(p, revalidate)));
       const [s, a, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
       const at = Date.now();
       if (a) accounts = a;
@@ -495,9 +498,13 @@ function routingPage() {
       // The read clock is the last time the routing (state and accounts together) was read, never a metrics-only read.
       if (route.current) lastRead = at;
       const status = $("#load-status");
-      status.hidden = !failed.length;
-      status.textContent = failed.length ? (lastRead ? "Last full read " + hm(lastRead) + "; " : "") +
-        "could not read " + failed.join(", ") + " at " + hm(at) : "";
+      const notices = [];
+      if (failed.length) notices.push((lastRead ? "Last full read " + hm(lastRead) + "; " : "") +
+        "could not read " + failed.join(", ") + " at " + hm(at));
+      if (metrics?.stale) notices.push("Showing the last traffic read. " +
+        (metrics.stale === "refresh-failed" ? "The refresh failed." : "Refreshing traffic."));
+      status.hidden = !notices.length;
+      status.textContent = notices.join(" ");
       $("#read-at").textContent = lastRead ? "read " + hm(lastRead) : "";
       drawSplit(got[0].status === "rejected" ? got[0].reason.message : null);
       drawTraffic(got[2].status === "rejected" ? got[2].reason.message : null);
@@ -507,8 +514,8 @@ function routingPage() {
       btn.removeAttribute("aria-busy");
     }
   }
-  async function refreshThreads() {
-    try { threads = await api("sessions?window=" + threadWindow); drawThreads(); }
+  async function refreshThreads(revalidate = false) {
+    try { threads = await api("sessions?window=" + threadWindow, revalidate); drawThreads(); }
     catch (e) {
       threads = null;
       drawThreads();
@@ -740,6 +747,8 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const dated = rows.some((r) => /^[A-Z]/.test(activeSpan(r.first_at, r.last_at, Date.now())));
     $("#threads-sub").textContent = "The 10 threads that used the most Claude tokens in the last " +
       (threadWindow === "3h" ? "3 hours" : "24 hours") + (dated ? ". Active times are today's unless a day is shown." : ".");
+    if (threads?.stale) $("#threads-sub").textContent += " Showing the last read. " +
+      (threads.stale === "refresh-failed" ? "The refresh failed." : "Refreshing threads.");
     if (!rows.length) { box.innerHTML = `<p class="empty">No Claude requests through the hub in the last ${threadWindow === "3h" ? "3 hours" : "24 hours"}.</p>`; return; }
     const max = Math.max(1, ...rows.map((r) => Number(r.tokens) || 0));
     const now = Date.now();
@@ -836,7 +845,7 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     b.setAttribute("aria-expanded", String(isOpen));
     if (isOpen) open.add(e.dataset.key); else open.delete(e.dataset.key);
   });
-  $("#read-now").addEventListener("click", () => { refresh(); refreshThreads(); });
+  $("#read-now").addEventListener("click", () => { refresh(true); refreshThreads(true); });
 
   refresh();
   refreshThreads();

@@ -206,6 +206,8 @@ test("R-255 #4: a refresh confirms a route only when state and accounts both cam
   const failed = RT.routingRead(first, { applied: "ON", next: true }, null, now);
   expect(failed).toEqual({ state: { applied: "ON" }, accounts: scene.normal, at: now - 4 * 60_000, current: false });
   expect(RT.routingRead(first, null, scene.faceOut, now).current).toBe(false);
+  // A read the server's cache marks stale (#252's X-Tokenlayer-Data-Stale) is not a current read either.
+  expect(RT.routingRead(first, { applied: "ON", stale: "refresh-failed" }, scene.faceOut, now).current).toBe(false);
   expect(RT.routingRead(null, null, null, now)).toEqual({ state: null, accounts: [], at: null, current: false });
   // And the now line names the failed read and when the lanes were last read, never "Now: normal".
   const read = { current: false, failed: ["accounts"], at: now, last: now - 4 * 60_000 };

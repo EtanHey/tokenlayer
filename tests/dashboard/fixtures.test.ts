@@ -54,11 +54,12 @@ test('real Hub fixture: mutating HTTP switch replay, email join and planted key 
   const stderr = spyOn(process.stderr, 'write').mockImplementation(function capture(chunk: any) {
     output.push(String(chunk)); return true;
   });
-  async function request(path: string, body?: unknown) {
+  async function request(path: string, body?: unknown, refresh = false) {
     const response = await handler(new Request('https://dash.test/' + path, {
       method: body ? 'POST' : 'GET', headers: { 'Tailscale-User-Login': 'owner',
         Origin: 'https://dash.test', 'Content-Type': 'application/json',
-        'X-CSRF-Token': createHmac('sha256', 'csrf').update('owner').digest('hex') },
+        'X-CSRF-Token': createHmac('sha256', 'csrf').update('owner').digest('hex'),
+        ...(refresh ? { 'X-Tokenlayer-Refresh': '1' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     }));
     const text = await response.text();
@@ -67,7 +68,8 @@ test('real Hub fixture: mutating HTTP switch replay, email join and planted key 
       expect(text).not.toContain('private-index-fixture');
       expect(text).not.toContain('auth_index'); expect(text).not.toContain('baseline');
     }
-    return { status: response.status, data: text.startsWith('<') ? {} : JSON.parse(text) };
+    return { status: response.status, stale: response.headers.get('X-Tokenlayer-Data-Stale'),
+      data: text.startsWith('<') ? {} : JSON.parse(text) };
   }
   try {
     const body = { on: true, account: 'a', strict: false, spillover: false, opId: 'switch-on' };
@@ -86,9 +88,12 @@ test('real Hub fixture: mutating HTTP switch replay, email join and planted key 
     expect(auto.data.state.spillover).toBe('auto');
     expect((await request('api/resets', { account: 'a', left: 2, confirmed: true })).status).toBe(200);
     fail = true;
-    for (const path of ['api/state', 'api/accounts', 'api/metrics', 'api/burn', 'api/recommendation']) {
+    for (const path of ['api/state', 'api/accounts', 'api/metrics?window=7d', 'api/burn', 'api/recommendation']) {
       expect((await request(path)).status).toBe(path === 'api/state' ? 200 : 503);
     }
+    const stale = await request('api/metrics', undefined, true);
+    expect(stale).toMatchObject({ status: 200, stale: 'refresh-failed' });
+    expect(stale.data.rows[0].account).toBe('a');
     for (const path of ['switch', 'resets', 'reset-pressed']) {
       expect((await request('api/' + path, { account: 'a', on: true, opId: 'error' })).status).toBe(503);
     }

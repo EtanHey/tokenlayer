@@ -175,3 +175,24 @@ return). Out-of-order inserts are tested separately. The aged-reading unit case 
 in the old outlook and GREEN at 80% in both reset fields. Drain/off roles and isolated dependency
 failures also fail first on the old implementation. CI reruns with its pinned ClickHouse version.
 M1 hardware latency and installed-dashboard acceptance remain NOT_RUN.
+
+## Dashboard response caching
+
+The login allowlist still runs before all reads, including conditional asset requests. HTML and JSON
+responses keep `Cache-Control: no-store`. Eligible text responses of at least 1 KiB can use gzip
+and vary by `Accept-Encoding`. The page URLs point to CSS and JavaScript by content hash. Matching
+versioned assets can stay in the browser's private cache for a year. Unversioned or mismatched
+URLs revalidate with an ETag.
+
+The dashboard process keeps a short per-login cache, keyed by endpoint and validated window.
+Routing metrics and sessions use 15 seconds (Routing reads every 30 seconds), overview uses 20
+seconds (Usage, Agents and Spend poll every minute), and vendors and the tools fallback use 25 seconds
+(the vendor collector and M4 reader run at minute-scale). This shares work across nearby navigations
+and overlapping requests. Each key has one refresh in flight. Between one and two TTLs, the server
+can serve the prior response with `X-Tokenlayer-Data-Stale: refreshing`. At two TTLs, or when the
+page's refresh button sends `X-Tokenlayer-Refresh: 1`, the request waits for that refresh. Returned
+section errors are cached alongside the current readings. If a whole read throws, the last returned
+response retains its original source timestamps and is marked `X-Tokenlayer-Data-Stale: refresh-failed`.
+The server waits five seconds before retrying a failed refresh when it has a fallback. Dashboard
+routing writes clear the overview cache for every login and window when they persist state.
+Routing state, account readback, recommendation and writes stay uncached.

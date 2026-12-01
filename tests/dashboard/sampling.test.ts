@@ -76,7 +76,7 @@ test('the Routing page drops the stale changelog and All tools, and keeps one pl
   expect(text).not.toContain('Before today, when one account used up its Fable allowance');
   expect(text).not.toContain('id="all-tools"');
   expect(text).toContain('Not seen by the hub, so not counted here: M4 direct mode, Claude apps and claude.ai, and paid API-key traffic.');
-  expect(text).toContain('<script src="/routing.js" defer></script>');
+  expect(text).toMatch(/<script src="\/routing\.js\?v=[a-f0-9]{64}" defer><\/script>/);
 });
 
 test('a corrupt outside-use.json never stops the dashboard from starting', () => {
