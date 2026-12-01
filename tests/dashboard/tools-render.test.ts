@@ -558,6 +558,10 @@ const OVERVIEW = `JSON.stringify({
     .filter(e => !e.closest('clipPath')).map(e => { const f = getComputedStyle(e).fill, g = f.startsWith('url(') && f.split('#')[1].replace(/[")]/g, '');
       return g ? [...document.getElementById(g).querySelectorAll('stop')].map(st => { const c = getComputedStyle(st);
         return c.stopOpacity === '1' ? c.stopColor : c.stopColor + ' at ' + c.stopOpacity; }).join(' > ') : f; })),
+  // Cursor's own card: its mark and every coloured line of its chart and legend, resolved.
+  cursor: (c => c && { mark: getComputedStyle(c.querySelector('svg.lab-mark')).color,
+    lines: [...new Set([...c.querySelectorAll('svg.chart path[stroke], .legend line')].map(e => getComputedStyle(e).stroke))],
+    compact: c.classList.contains('compact') })(document.querySelector('#limits article.lab[data-lab=cursor]')),
   pageOnly: !document.querySelector('#macs') && !document.querySelector('#spend-rows') && !document.querySelector('#controls'),
   font: getComputedStyle(document.querySelector('#limits .big')).fontFamily,
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg'))
@@ -598,14 +602,19 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       // Routing badge's .mark class once drew a padded amber square instead).
       const clear = "rgba(0, 0, 0, 0)";
       expect(m.marks.map((x: any) => x.slice(0, 3))).toEqual([[13, clear, "0px"], ...Array(5).fill([14, clear, "0px"])]);
-      // Round 3: BrainBar's marks and colours. Claude, Codex and Cursor in BrainBar's dark harness colours; Antigravity in its
-      // logo colours (blue base, green, red and yellow lobes fading out); Kiro's white ghost with black eyes on its purple tile.
-      expect(m.marks.slice(1).map((x: any) => x[3])).toEqual(["rgb(232, 135, 106)", "rgb(124, 141, 255)", "rgb(213, 138, 230)", "rgb(79, 195, 232)", "rgb(144, 70, 255)"]);
-      expect(m.paint).toEqual([["rgb(232, 135, 106)"], ["rgb(124, 141, 255)"], ["rgb(213, 138, 230)"],
+      // Round 3: BrainBar's marks and colours. Claude, Codex and Cursor in BrainBar's dark harness colours (Cursor is silver
+      // #E3E4E8, brainlayer#1925: its logo is grey-white); Antigravity in its logo colours (blue base, green, red and yellow
+      // lobes fading out); Kiro's white ghost with black eyes on its purple tile.
+      const silver = "rgb(227, 228, 232)";
+      expect(m.marks.slice(1).map((x: any) => x[3])).toEqual(["rgb(232, 135, 106)", "rgb(124, 141, 255)", silver, "rgb(79, 195, 232)", "rgb(144, 70, 255)"]);
+      expect(m.paint).toEqual([["rgb(232, 135, 106)"], ["rgb(124, 141, 255)"], [silver],
         ["rgb(90, 155, 255) > rgb(49, 134, 255)", "rgb(0, 185, 92) > rgb(0, 185, 92) at 0", "rgb(252, 65, 61) > rgb(252, 65, 61) at 0", "rgb(251, 188, 4) > rgb(251, 188, 4) at 0"],
         ["rgb(144, 70, 255)", "rgb(255, 255, 255)", "rgb(0, 0, 0)", "rgb(0, 0, 0)"]]);
       expect(m.tabs).toEqual(["All 6", "Claude 2", "Codex 1", "Cursor 1", "Antigravity 1", "Kiro 1"]);
       expect(m.labs.map((l: any) => l.lab)).toEqual(["claude", "codex", "cursor", "antigravity", "kiro"]);
+      // The same silver on Cursor's card: its mark, and its chart line and legend when it has a chart.
+      expect(m.cursor.mark).toBe(silver);
+      expect(m.cursor.lines).toEqual(m.cursor.compact ? [] : [silver]);
       const claude = m.labs[0].text;
       expect(claude).toContain("2 accounts");
       expect(claude).toContain("106%"); // 80% and 14% used: 20 + 86 left
@@ -758,6 +767,7 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     const label = await until(b, `JSON.stringify(${rect("#burn-label")})`, (m) => m.bottom > 0);
     const seg = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#burn-window")})`));
     expect(Math.abs(label.mid - seg.mid)).toBeLessThan(4);
+    const titles: Record<string, number> = {};
     for (const path of ["/", "/agents", "/spend"]) {
       await b.goto(`http://127.0.0.1:${server.port}${path}`);
       await until(b, `JSON.stringify({ ok: document.readyState === 'complete' && !!document.querySelector('#limits article.lab, #macs article.mac, #spend-rows .row') })`, (m) => m.ok);
@@ -765,12 +775,41 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
       const btn = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#refresh-now")})`));
       expect([path, Math.abs(h1.mid - btn.mid) < 12]).toEqual([path, true]);
       expect(btn.right).toBeLessThanOrEqual(390);
+      titles[path] = Math.round(h1.top);
     }
+    // R-247b-taste nit 2: every page's title sits at the same height on a phone. Spend's short page once fitted the
+    // screen and the one-column grid shared the spare height with the top bar, putting its title 22 px lower.
+    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
+    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
+    titles["/routing"] = Math.round(JSON.parse(await b.evaluate(`JSON.stringify(${rect(".top h1")})`)).top);
+    expect(titles).toEqual({ "/": titles["/"], "/agents": titles["/"], "/spend": titles["/"], "/routing": titles["/"] });
     // The sidebar links and the logo have a pressed state (a background; no transform before a page change).
     const pressed = await b.evaluate(`JSON.stringify([...document.styleSheets].flatMap(s => [...s.cssRules])
       .filter(r => r.selectorText && /\.nav a:active/.test(r.selectorText) && /\.brand:active/.test(r.selectorText))
       .map(r => [r.style.background || r.style.backgroundColor, r.style.transform]))`);
     expect(JSON.parse(pressed)).toEqual([["var(--raise)", ""]]);
+    // R-247b-taste nit 1: on a desktop pointer the logo is always hovered while it is held, so the press must win.
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b, `JSON.stringify({ ok: document.readyState === 'complete' })`, (m) => m.ok);
+    await b.send("DOM.enable");
+    await b.send("CSS.enable");
+    const { root } = await b.send("DOM.getDocument", {});
+    const { nodeId: logo } = await b.send("DOM.querySelector", { nodeId: root.nodeId, selector: "a.brand" });
+    const logoBg = async (forced: string[]) => {
+      await b.send("CSS.forcePseudoState", { nodeId: logo, forcedPseudoClasses: forced });
+      await Bun.sleep(250); // past the 120 ms background transition
+      return b.evaluate(`getComputedStyle(document.querySelector('a.brand')).backgroundColor`);
+    };
+    // The hover tint sits in @media (hover: hover) and (pointer: fine); headless Linux Chrome has no such pointer, so only
+    // where it matches can "press beats hover" be tested; elsewhere the press alone must still show its colour.
+    if (await b.evaluate(`matchMedia('(hover: hover) and (pointer: fine)').matches`)) {
+      expect(await logoBg(["hover"])).toBe("rgba(255, 255, 255, 0.04)"); // the hover tint applies here, so the next line can fail
+      expect(await logoBg(["hover", "active"])).toBe("rgb(26, 26, 26)");
+    } else expect(await logoBg(["active"])).toBe("rgb(26, 26, 26)");
+    await b.send("CSS.forcePseudoState", { nodeId: logo, forcedPseudoClasses: [] });
+    await b.send("CSS.disable");
+    await b.send("DOM.disable");
     // Agents: Tab from Refresh reaches the first Mac's chart; it shows the current hour; ← moves one hour back.
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/agents`);
@@ -794,6 +833,28 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await key("Tab", 9);
     await key("Tab", 9);
     expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
+    // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Split off").
+    // A label may sit wholly inside or wholly outside the ring; any label touching the ring's band fails.
+    const ring = JSON.parse(await b.evaluate(`(() => {
+      const s = document.activeElement, r = s.getBoundingClientRect(), cs = getComputedStyle(s);
+      let outer = null, inner = null;
+      const fr = s.querySelector('.focus-ring'), fcs = fr && getComputedStyle(fr);
+      if (fr && fcs.display !== 'none' && fcs.visibility !== 'hidden' && fcs.stroke !== 'none' && parseFloat(fcs.strokeWidth) > 0) {
+        const g = fr.getBoundingClientRect(), h = parseFloat(fcs.strokeWidth) / 2;
+        outer = [g.left - h, g.top - h, g.right + h, g.bottom + h]; inner = [g.left + h, g.top + h, g.right - h, g.bottom - h];
+      } else if (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0 && !/^rgba\\(.*, 0\\)$|^transparent$/.test(cs.outlineColor)) {
+        const o = parseFloat(cs.outlineOffset), w = parseFloat(cs.outlineWidth);
+        outer = [r.left - o - w, r.top - o - w, r.right + o + w, r.bottom + o + w]; inner = [r.left - o, r.top - o, r.right + o, r.bottom + o];
+      }
+      const crossing = outer ? [...s.querySelectorAll('text')].filter(t => {
+        const b = t.getBoundingClientRect();
+        const touches = b.right > outer[0] && b.left < outer[2] && b.bottom > outer[1] && b.top < outer[3];
+        const within = b.left >= inner[0] && b.right <= inner[2] && b.top >= inner[1] && b.bottom <= inner[3];
+        return touches && !within;
+      }).map(t => t.textContent) : null;
+      return JSON.stringify({ visible: s.matches(':focus-visible') && !!outer, crossing });
+    })()`));
+    expect(ring).toEqual({ visible: true, crossing: [] });
     const rtTip = `JSON.stringify({ on: document.querySelector('#traffic-tip').classList.contains('on'), text: document.querySelector('#traffic-tip').innerText })`;
     const now1 = await until(b, rtTip, (m) => m.on && !!m.text);
     expect(now1.text).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\n/);

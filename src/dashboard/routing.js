@@ -531,6 +531,9 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const hl = svgEl("rect", { y: padT - 2, width: slot, height: plotH + 2, class: "hover-col", rx: 3, opacity: 0 }, null);
       svg.insertBefore(hl, svg.firstChild);
       const hit = svgEl("rect", { x: padL, y: 0, width: plotW, height: Hh, fill: "transparent" }, svg);
+      // The keyboard focus ring wraps the plot only, clear of the y labels on its left ("500 M", "0"), which an outline on the
+      // whole svg crossed. CSS shows it on :focus-visible; the svg keeps a transparent outline for forced-colours mode.
+      svgEl("rect", { class: "focus-ring", x: padL - 5, y: 1, width: plotW + 6, height: Hh, rx: 6 }, svg);
       const show = (i, ev) => {
         hl.setAttribute("x", padL + i * slot);
         hl.setAttribute("opacity", 1);

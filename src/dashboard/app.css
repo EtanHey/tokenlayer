@@ -12,10 +12,11 @@
   --ink-3: #868686;   /* axis ticks and the quietest notes: 5.3:1 on the card */
   --grid: #232323;
   /* one colour per lab, on its mark, its card and its chart only; each passes 3:1 on #111. BrainBar's dark harness colours
-     (BrainLayer brain-bar NDColor.harness*), so both show a lab the same way; Kiro has no BrainBar colour and wears its logo's purple. */
+     (BrainLayer brain-bar NDColor.harness*), so both show a lab the same way; Kiro has no BrainBar colour and wears its logo's purple.
+     Cursor is silver, as its grey-white logo (brainlayer#1925; BrainBar's light value is #28282B, unused: this page is dark-only). */
   --claude: #e8876a;
   --codex: #7c8dff;
-  --cursor: #d58ae6;
+  --cursor: #e3e4e8;
   --antigravity: #4fc3e8;
   --kiro: #9046ff;
   --fable: #9887ef;
@@ -50,10 +51,10 @@ button, input, select { font: inherit; color: inherit; }
 }
 .nav a svg { width: 16px; height: 16px; flex: none; }
 .nav a[aria-current="page"] { background: var(--raise); color: var(--ink); }
-/* Pressed: a background, no transform (a whole-page navigation follows). */
 .brand { transition: background-color 120ms ease; }
-.nav a:active, .brand:active { background: var(--raise); color: var(--ink); }
 @media (hover: hover) and (pointer: fine) { .nav a:hover, .brand:hover { color: var(--ink); } .brand:hover { background: rgba(255, 255, 255, 0.04); } }
+/* Pressed: a background, no transform (a whole-page navigation follows). After the hover rule: a held link is always hovered. */
+.nav a:active, .brand:active { background: var(--raise); color: var(--ink); }
 .rail .side .label { display: none; }
 .rail-toggle {
   position: absolute; right: -12px; top: 50%; width: 24px; height: 40px; border: 0; border-radius: 8px; padding: 0;
@@ -290,7 +291,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .thead, .trow { grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr)) minmax(0, 1fr); gap: 14px; }
 }
 @media (max-width: 760px) {
-  .app, .rail .app { grid-template-columns: minmax(0, 1fr); }
+  /* One column: a short page's spare height stays under the content, not shared into the top bar (Spend's title sat 22 px low). */
+  .app, .rail .app { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .side { position: static; height: auto; padding: 14px 16px 0; }
   .brand { margin-bottom: 10px; }
   .nav { flex-direction: row; flex-wrap: wrap; }
@@ -401,6 +403,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .rt-chart .m-fable { fill: var(--fable); }
 .rt-chart .m-other { fill: #bdbdbd; }
 .rt-chart .m-429 { fill: var(--warning); }
+.rt-chart:focus-visible { outline-color: transparent; } /* the ring below draws it; forced-colours mode still paints the outline */
+.rt-chart .focus-ring { fill: none; stroke: rgba(255, 255, 255, 0.6); stroke-width: 2; pointer-events: none; visibility: hidden; }
+.rt-chart:focus-visible .focus-ring { visibility: visible; }
 .axis-row { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 12px; }
 .tip.rt-tip { min-width: 190px; padding: 9px 11px; border-radius: 10px; background: #1e1e1e; z-index: 3; white-space: normal; font-weight: 400;
   box-shadow: 0 0 0 1px var(--hair-strong), 0 8px 24px rgba(0, 0, 0, 0.5); }
