@@ -61,6 +61,31 @@ Both query lookbacks are stated in `limits`.
 `GET /api/agents` returns `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s}]}` for m1
 and m4. Missing heartbeats have null age. This poll omits the seven-day hourly query and hub reads.
 
+## Usage summary for menu-bar apps (`GET /api/usage`, `src/dashboard/usage-api.ts`)
+
+One small read for BrainBar (and anything else on the tailnet), behind the same login as every route; read-only,
+`Cache-Control: no-store`, cached about 20 s on the server (`X-Tokenlayer-Refresh: 1` forces a read). It summarises the
+readings the pages already use (the 3 h overview, the M4 vendor snapshot, the reset ledger, the hand reading); it adds
+no query of its own.
+
+```
+{ schema: 1, as_of,
+  claude: [ { account, role: "fable-first"|"other-first"|null,
+      weekly: { used_pct, resets_at, read_at, stale }, fable: { used_pct, resets_at, read_at, stale },
+      run_out_at,                       // weekly, at the 24 h pace; null when not projected
+      resets: { left, kind: "fable"|"weekly"|"unknown", expires_at, checked_at } | null } ] | null,
+  routing: { mode, applied } | null,
+  labs: [ { id: "codex"|"cursor"|"antigravity"|"kiro", used_pct, resets_at, read_at, stale,
+      source: "live"|"hand"|null, pools: [ { id: "gemini"|"other", used_pct, resets_at } ] } ] }
+```
+
+- Percentages are USED, 0–100, as in the M4's `usage.json`. A value never read is null, never 0.
+- A stale meter keeps its `read_at` but its `used_pct` is null: an old percentage is never offered as current.
+- `resets.left` is a fact only when confirmed (the Routing page's rule); otherwise null. After `expires_at` it is 0.
+- Antigravity falls back to the hand reading (`source: "hand"`): used = 100 − left; each window counts for its own
+  length (5 h, 7 d) or until its entered reset; a pool whose windows have all run out reads 0. A live reading wins.
+- `claude` is null when the hub can't be read; the labs list always has its four fixed ids.
+
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
 
 The page only reads: `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h` and `/api/sessions?window=3h|24h`.

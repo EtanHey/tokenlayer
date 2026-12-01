@@ -1,4 +1,5 @@
 import { readHandReading } from "./hand-reading";
+import { usageSummary } from "./usage-api";
 import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
@@ -243,6 +244,21 @@ export function createHandler(o: {
           const data = await macs(false);
           return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
             running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
+        }
+        if (u.pathname === "/api/usage") {
+          // BrainBar's read: the same readings as the pages, summarised (src/dashboard/usage-api.ts, docs/dashboard-data.md).
+          return await cached("", 20_000, async () => {
+            const saved = load();
+            const [ov, snap, hand, obs] = await Promise.all([overview(3),
+              (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)(),
+              o.hub.observations().catch(() => null)]);
+            const label = labeller((obs ?? []).map(c => c.email));
+            const ledger = readResets(saved.resets);
+            return usageSummary({ now: Date.parse(ov.as_of),
+              accounts: Array.isArray(ov.accounts) ? ov.accounts : null, burn: Array.isArray(ov.burn) ? ov.burn : null,
+              resets: new Map((obs ?? []).map(c => [label(c.email), ledger?.[c.email ?? c.id]])),
+              routing: ov.routing, vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand });
+          });
         }
         if (u.pathname === "/api/vendors") {
           return await cached("", 25_000, async () => {
