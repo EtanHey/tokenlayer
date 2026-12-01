@@ -20,6 +20,14 @@
   --antigravity: #4fc3e8;
   --kiro: #9046ff;
   --fable: #9887ef;
+  /* Opus, Sonnet and Haiku, on Routing's hourly chart only, beside the existing Fable purple above (kept as asked; it sits
+     near Codex's blue, 4.4 OKLab ×100). Picked with the dataviz palette validator against the card (#111): with Fable, all
+     four families pass every pair, including protan/deutan simulation (worst 11.5). These three new colours each sit at
+     least 15 (OKLab ×100) from every lab colour above and the warning amber, so none of them reads as a lab. */
+  --opus: #0c7b60;
+  --sonnet: #f44dab;
+  --haiku: #7db138;
+  --other-model: #bdbdbd;
   --warning: #fbb315;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
@@ -338,7 +346,10 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 @media (hover: hover) and (pointer: fine) { .rt .icon-btn:hover { color: var(--ink); background: var(--raise); } }
 .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; display: inline-block; background: var(--other-ink, #bdbdbd); }
 .sw.fable { background: var(--fable); }
-.sw.other { background: #bdbdbd; }
+.sw.other { background: var(--other-model); }
+.sw.opus { background: var(--opus); }
+.sw.sonnet { background: var(--sonnet); }
+.sw.haiku { background: var(--haiku); }
 
 /* Fable split: state, the rule and what happens now, and one lane per account (models → account) that is also the chart's legend */
 .split-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -406,6 +417,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .t-label h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t-label .n { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.15; }
 .t-label .s { color: var(--ink-2); font-size: 13px; }
+.t-label .fam { color: var(--ink-2); font-size: 12.5px; line-height: 1.5; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.t-label .fam span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.t-label .fam .sw { width: 8px; height: 8px; border-radius: 2px; }
 .t-chart { position: relative; min-width: 0; }
 .rt-chart { display: block; overflow: visible; }
 .rt-chart text { font: 500 12px var(--sans); fill: var(--ink-3); font-variant-numeric: tabular-nums; }
@@ -416,7 +430,10 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .rt-chart .off-band { fill: #191919; }
 .rt-chart .hover-col { fill: rgba(255, 255, 255, 0.05); pointer-events: none; }
 .rt-chart .m-fable { fill: var(--fable); }
-.rt-chart .m-other { fill: #bdbdbd; }
+.rt-chart .m-other { fill: var(--other-model); }
+.rt-chart .m-opus { fill: var(--opus); }
+.rt-chart .m-sonnet { fill: var(--sonnet); }
+.rt-chart .m-haiku { fill: var(--haiku); }
 .rt-chart .m-429 { fill: var(--warning); }
 .rt-chart:focus-visible { outline-color: transparent; } /* the ring below draws it; forced-colours mode still paints the outline */
 .rt-chart .focus-ring { fill: none; stroke: rgba(255, 255, 255, 0.6); stroke-width: 2; pointer-events: none; visibility: hidden; }
@@ -427,6 +444,10 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .rt-tip .t { color: var(--ink-2); margin-bottom: 5px; }
 .rt-tip .r { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .rt-tip .r b { margin-left: auto; padding-left: 16px; font-weight: 600; }
+.rt-tip .r.zero { color: var(--ink-3); }
+.rt-tip .r.zero .sw { opacity: 0.35; }
+.rt-tip .r.zero b { font-weight: 400; }
+.rt-tip .r .rq { color: var(--ink-3); }
 .rt-tip .r.q { color: var(--ink-2); }
 .rt-tip .r.q b { color: var(--ink); }
 
@@ -513,6 +534,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .t-label { display: flex; align-items: baseline; gap: 10px; padding-top: 6px; flex-wrap: wrap; }
   .t-label h3 { margin: 0; }
   .t-label .n { font-size: 16px; }
+  .t-label .fam { flex-basis: 100%; margin-top: -4px; }
   .th-head { display: none; }
   .th-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); row-gap: 8px; padding: 12px 0; }
   .th-row > .thread, .th-row > .tok { grid-column: 1 / -1; }
