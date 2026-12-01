@@ -66,14 +66,23 @@ function tightest<P extends { used_pct: number | null; resets_at: string | null 
 }
 
 function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["hand"], now: number) {
-  const live = v && v.stale === false && num(v.pct) !== null;
-  if (live) return { id, used_pct: num(v.pct), resets_at: iso(v.resets_at), read_at: iso(v.observed_at), stale: false,
-    source: "live" as const, pools: (v.windows ?? []).filter(w => (POOLS as readonly string[]).includes(w.id))
-      .map(w => {
-        // A pool past its own reset has not been read since: its old percentage is not current (overview.js does the same).
-        const reset = iso(w.resets_at), past = reset !== null && Date.parse(reset) <= now;
-        return { id: w.id, used_pct: past ? null : num(w.pct), resets_at: reset };
-      }) };
+  // Every verdict uses ONE clock, `now` (the response's as_of): the snapshot reader judged freshness a moment earlier,
+  // so a reset that fell between the two reads is re-checked here (R-261b).
+  const past = (at: string | null) => at !== null && Date.parse(at) <= now;
+  if (v && v.stale === false && num(v.pct) !== null) {
+    const read_at = iso(v.observed_at);
+    // A pool past its own reset has not been read since: its old percentage is not current (overview.js does the same).
+    const pools = (v.windows ?? []).filter(w => (POOLS as readonly string[]).includes(w.id)).map(w => {
+      const reset = iso(w.resets_at);
+      return { id: w.id, used_pct: past(reset) ? null : num(w.pct), resets_at: reset };
+    });
+    if (pools.length) {
+      const tight = tightest(pools);
+      if (tight) return { id, used_pct: tight.used_pct, resets_at: tight.resets_at, read_at, stale: false, source: "live" as const, pools };
+      // Every live pool has reset since its reading: fall through to the hand reading, else stale.
+    } else if (!past(iso(v.resets_at)))
+      return { id, used_pct: num(v.pct), resets_at: iso(v.resets_at), read_at, stale: false, source: "live" as const, pools };
+  }
   const readAt = hand ? Date.parse(hand.read_at) : NaN;
   if (id === "antigravity" && hand && Number.isFinite(readAt)) {
     const pools = POOLS.map(p => handPool(p, hand.pools[p], readAt, now));

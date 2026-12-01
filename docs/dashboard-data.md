@@ -68,7 +68,8 @@ One small read for BrainBar (and anything else on the tailnet), behind the same 
 readings the pages already use (the account meters with the 24 h pace, the M4 vendor snapshot, the reset ledger, the
 hand reading): one hub credential read and at most three ClickHouse queries (24 h pace, clock, the held-meter proof); no
 catalogs, history, agents or spend. A failed read is a 503 `{"error":"Usage source unavailable"}`: an old body is never
-replayed as current.
+replayed as current. A forced refresh that fails does not clear the last good read: an ordinary poll inside its 20 s
+can still get it.
 
 ```
 { schema: 1, as_of,
@@ -85,7 +86,9 @@ replayed as current.
 - A stale meter keeps its `read_at` but its `used_pct` is null: an old percentage is never offered as current.
 - `resets.left` is a fact only when confirmed (the Routing page's rule); otherwise null. After `expires_at` it is 0.
   Resets and run-out join each account by its identity from the same hub read, never by display label.
-- A live pool past its own `resets_at` has not been read since: its `used_pct` is null.
+- Every verdict uses one clock, `as_of`. A live pool past its own `resets_at` has not been read since: its `used_pct`
+  is null, and the lab's value is its tightest current pool. When every live pool (or a single meter) is past its
+  reset, Antigravity falls back to the hand reading; any other lab is stale with null.
 - Antigravity falls back to the hand reading (`source: "hand"`): used = 100 − left; each window counts for its own
   length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
   since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live

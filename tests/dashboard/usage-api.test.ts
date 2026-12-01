@@ -116,6 +116,24 @@ test("a live pool past its reset reports no percentage", () => {
     { id: "other", used_pct: 37, resets_at: at(now + 20 * H) }]);
 });
 
+// R-261b: one clock. The snapshot reader judged the lab fresh a moment before a reset that `now` has passed.
+test("a lab is re-judged at the response's clock: expired aggregates never read as current", () => {
+  const pools = (g: string, o: string) => ({ antigravity: { pct: 91, resets_at: g, observed_at: at(now - 120_000), stale: false,
+    windows: [{ id: "gemini", pct: 91, resets_at: g }, { id: "other", pct: 37, resets_at: o }] } });
+  const one = usageSummary(base({ vendors: pools(at(now - 1), at(now + 20 * H)) })).labs[2];
+  expect(one).toMatchObject({ used_pct: 37, resets_at: at(now + 20 * H), stale: false, source: "live" });
+  // Both pools reset: no live value; the hand reading takes over when there is one, else stale and null.
+  expect(usageSummary(base({ vendors: pools(at(now - 2), at(now - 1)) })).labs[2])
+    .toMatchObject({ used_pct: null, stale: true, source: null });
+  const hand = { read_at: at(now - H), pools: { gemini: { weekly_left: 100, five_hour_left: 100 },
+    other: { weekly_left: 60, five_hour_left: 100 } } };
+  expect(usageSummary(base({ hand, vendors: pools(at(now - 2), at(now - 1)) })).labs[2])
+    .toMatchObject({ used_pct: 40, stale: false, source: "hand" });
+  // A single meter past its reset is stale and null.
+  expect(usageSummary(base({ vendors: { codex: { pct: 24, resets_at: at(now - 1), observed_at: at(now - 60_000), stale: false } } })).labs[0])
+    .toMatchObject({ used_pct: null, stale: true, source: null, read_at: at(now - 60_000) });
+});
+
 // R-261 #3: an expired hand reading is unknown, never a current 0%.
 test("a hand reading whose windows have all run out is null and stale", () => {
   const read = now - H;
