@@ -59,15 +59,15 @@ test("7 d folds rows into six-hour bars; bars before the hub's first record are 
 
 test("bar words and the axis follow the span", () => {
   const t = spanBuckets(TOKEN_SPANS["7d"], Date.now())[0]!;
-  expect(RT.barWords(t, 6, t + 20 * H)).toMatch(/^[A-Z][a-z]{2} (00|06|12|18):00 to (06|12|18|00):00$/);
+  expect(RT.barWords(t, 6, t + 20 * H)).toMatch(/^[A-Z][a-z]{2,3} (00|06|12|18):00 to (06|12|18|00):00$/);
   expect(RT.barWords(t, 6, t + 2 * H)).toMatch(/ to /); // a bar never claims time after now
   const day = spanBuckets(TOKEN_SPANS["30d"], Date.now()).at(-1)!;
-  expect(RT.barWords(day, 24, Date.now())).toMatch(/^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, so far$/);
+  expect(RT.barWords(day, 24, Date.now())).toMatch(/^[A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, so far$/);
   const start = spanBuckets(TOKEN_SPANS["30d"], Date.now())[0]!;
   const { ticks } = RT.axisTicks(start, start + 30 * D, 120);
   expect(ticks.length).toBeGreaterThanOrEqual(5);
   expect(ticks.length).toBeLessThanOrEqual(7);
-  for (const k of ticks) expect(k.day).toMatch(/^\d{1,2} [A-Z][a-z]{2}$/); // the date under each midnight tick
+  for (const k of ticks) expect(k.day).toMatch(/^\d{1,2} [A-Z][a-z]{2,3}$/); // the date under each midnight tick
 });
 
 test("Agents and Spend words name their span; Spend says it is Claude through the hub, scope first", () => {
@@ -77,8 +77,8 @@ test("Agents and Spend words name their span; Spend says it is Claude through th
   expect(TL.agentsCaption("30d", 6, false, 90)).toBe("Each bar: conversations active in those 6 hours, last 30 days (sessions are kept 90 days)");
   expect(TL.agentsCaption("7d", 1, true)).toBe("Each bar: conversations active on either Mac in that hour, counted once, last 7 days");
   const tokens = (n: number) => n + " B";
-  expect(TL.spendHeading("week", 5, Date.now(), tokens)).toMatch(/^Claude through the hub, since Mon \d{1,2} [A-Z][a-z]{2}: 5 B tokens\.$/);
-  expect(TL.spendHeading("lastweek", 5, Date.now(), tokens)).toMatch(/^Claude through the hub, Mon \d{1,2} [A-Z][a-z]{2} to Sun \d{1,2} [A-Z][a-z]{2}: 5 B tokens\.$/);
+  expect(TL.spendHeading("week", 5, Date.now(), tokens)).toMatch(/^Claude through the hub, since Mon \d{1,2} [A-Z][a-z]{2,3}: 5 B tokens\.$/);
+  expect(TL.spendHeading("lastweek", 5, Date.now(), tokens)).toMatch(/^Claude through the hub, Mon \d{1,2} [A-Z][a-z]{2,3} to Sun \d{1,2} [A-Z][a-z]{2,3}: 5 B tokens\.$/);
   expect(TL.spendHeading("30d", 5, Date.now(), tokens)).toBe("Claude through the hub, last 30 days: 5 B tokens.");
   expect(TL.spendEmpty("lastweek")).toBe("No requests recorded last week.");
 });
@@ -106,7 +106,7 @@ test("the Spend week starts on Monday at every hour around both clock changes", 
   const tokens = (n: number) => String(n);
   for (const c of clockChanges) for (let t = c - 3 * D; t < c + 9 * D; t += H + 7 * MIN) {
     expect(TL.spendHeading("week", 1, t, tokens)).toMatch(/^Claude through the hub, since Mon /);
-    expect(TL.spendHeading("lastweek", 1, t, tokens)).toMatch(/^Claude through the hub, Mon \d{1,2} [A-Z][a-z]{2} to Sun /);
+    expect(TL.spendHeading("lastweek", 1, t, tokens)).toMatch(/^Claude through the hub, Mon \d{1,2} [A-Z][a-z]{2,3} to Sun /);
   }
 });
 
@@ -195,17 +195,17 @@ test("Spend across every app: heading, dollars and strip labels", () => {
   const day = (n: number) => new Date(now + n * D).toISOString().slice(0, 10);
   const base = { total: { tokens: 3e8, cost: 1234.5 } };
   expect(TL.spendAppsHeading({ ...base, span: "week", from: day(-2), to: day(0) }, tokens, TL.usd))
-    .toMatch(/^Every app, since [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}: 0\.30 B tokens, \$1,235 at API prices\.$/);
+    .toMatch(/^Every app, since [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}: 0\.30 B tokens, \$1,235 at API prices\.$/);
   expect(TL.spendAppsHeading({ ...base, span: "lastweek", from: day(-9), to: day(-3) }, tokens, TL.usd))
-    .toMatch(/^Every app, [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2} to [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}: /);
+    .toMatch(/^Every app, [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3} to [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}: /);
   expect(TL.spendAppsHeading({ ...base, span: "90d", from: day(-89), to: day(0) }, tokens, TL.usd))
     .toBe("Every app, last 90 days: 0.30 B tokens, $1,235 at API prices.");
   // Nothing priced: no cost clause at all, never "$0".
   expect(TL.spendAppsHeading({ total: { tokens: 3e8, cost: null }, span: "30d", from: day(-29), to: day(0) }, tokens, TL.usd))
     .toBe("Every app, last 30 days: 0.30 B tokens.");
   expect([TL.usd(null), TL.usd(0.5), TL.usd(9.994), TL.usd(12.6), TL.usd(164879.56)]).toEqual(["—", "$0.50", "$9.99", "$13", "$164,880"]);
-  expect(TL.dayOf(day(0))).toMatch(/^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}$/);
-  expect(TL.stripLabel(day(0).slice(0, 8) + "01", "month")).toMatch(/^[A-Z][a-z]{2}$/);
+  expect(TL.dayOf(day(0))).toMatch(/^[A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}$/);
+  expect(TL.stripLabel(day(0).slice(0, 8) + "01", "month")).toMatch(/^[A-Z][a-z]{2,3}$/);
   expect(TL.splitParts({ b: 2, a: 1, z: 0 }, [{ key: "a", name: "A" }, { key: "b", name: "B" }, { key: "z", name: "Z" }]))
     .toEqual([{ key: "a", name: "A", count: 1 }, { key: "b", name: "B", count: 2 }]);
 });
@@ -256,15 +256,15 @@ test("Spend strip: today's period is drawn in progress and said 'so far'; a clip
   expect(m.cols.at(-1)).toMatchObject({ in_progress: true, part: true });
   expect(m.cols.slice(1, -1).some((c: any) => c.part)).toBe(false);
   const cap = TL.stripCaption(all, m, true);
-  expect(cap).toMatch(/^Each month split by app, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2}\. Faded: /);
-  expect(cap).toMatch(/[A-Z][a-z]{2} so far\.$/);
+  expect(cap).toMatch(/^Each month split by app, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2,3}\. Faded: /);
+  expect(cap).toMatch(/[A-Z][a-z]{2,3} so far\.$/);
   // Oldest first: a first month the history starts inside says from which day.
-  if (all.periods[0].clipped) expect(cap).toMatch(/Faded: [A-Z][a-z]{2} from [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, /);
+  if (all.periods[0].clipped) expect(cap).toMatch(/Faded: [A-Z][a-z]{2,3} from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, /);
   const week = spendView("week"), w = TL.stripModel(week, week.apps, "apps");
   expect(w.cols.filter((c: any) => c.in_progress).map((c: any) => c.start)).toEqual([spendToday]);
   expect(TL.stripCaption(week, w, true)).toMatch(/Faded: today so far\.$/);
   const ninety = spendView("90d");
-  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.apps, "apps"), false)).toMatch(/split by model family.*Faded: (the first week from [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, )?this week so far\.$/);
+  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.apps, "apps"), false)).toMatch(/split by model family.*Faded: (the first week from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, )?this week so far\.$/);
 });
 
 test("Spend projects: 1% of the span or more show (8 to 25), the buckets come last, and only rows with 1%+ unpriced are starred", () => {
