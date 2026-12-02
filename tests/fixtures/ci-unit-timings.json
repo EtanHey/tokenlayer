@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "files": {
+    "tests/lib/local-clickhouse-prewarm.test.ts": 65969,
+    "tests/usage/agy-quota.test.ts": 28770,
+    "tests/integration/repartition.it.test.ts": 27340,
+    "tests/dashboard/tools-render.test.ts": 25410,
+    "tests/dashboard/render-cleanup.test.ts": 24970,
+    "tests/integration/ship-review.it.test.ts": 21830,
+    "tests/integration/history-revision.it.test.ts": 14120,
+    "tests/integration/history.it.test.ts": 13530,
+    "tests/integration/usage-daily.it.test.ts": 12980,
+    "tests/lib/session-fixture-dates.test.ts": 12780,
+    "tests/integration/ship.it.test.ts": 12260,
+    "tests/integration/history-n4-n9.it.test.ts": 10110,
+    "tests/integration/history-large-record.it.test.ts": 9370,
+    "tests/integration/kiro.it.test.ts": 8130,
+    "tests/integration/sessions-daily.it.test.ts": 8020,
+    "tests/integration/history-failure.it.test.ts": 6210,
+    "tests/integration/dashboard-overview.it.test.ts": 5780,
+    "tests/integration/history-batching.it.test.ts": 5320,
+    "tests/integration/usage-use.it.test.ts": 4520,
+    "tests/history-large-record.test.ts": 4510,
+    "tests/integration/raw-facts.it.test.ts": 4250,
+    "tests/integration/backfill-space.it.test.ts": 4040,
+    "tests/integration/provider-compare.it.test.ts": 4030,
+    "tests/ratchet/run-rows.test.ts": 3880,
+    "tests/integration/ship-zst.it.test.ts": 3880
+  }
+}
