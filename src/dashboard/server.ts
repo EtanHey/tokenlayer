@@ -1,4 +1,5 @@
 import { readHandReading } from "./hand-reading";
+import { readAgyFile } from "../usage/agy-quota";
 import { usageSummary } from "./usage-api";
 import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
@@ -101,6 +102,8 @@ export function createHandler(o: {
   vendors?: typeof readVendorSnapshot;
   vendorSnapshot?: () => ReturnType<typeof readVendorSnapshot>;
   handReading?: () => ReturnType<typeof readHandReading>;
+  /** agy's own /usage panel, read on this Mac every 10 minutes (docs/agy-quota.md); tests inject a fixture. */
+  agyQuota?: () => ReturnType<typeof readAgyFile>;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
@@ -269,13 +272,14 @@ export function createHandler(o: {
           const force = r.headers.get("X-Tokenlayer-Refresh") === "1";
           if (!usageLast || force || Date.now() - usageLast.at >= 20_000) {
             usageRead ??= (async () => {
-              const [ov, snap, hand] = await Promise.all([overview(24, true),
-                (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)()]);
+              const [ov, snap, hand, agy] = await Promise.all([overview(24, true),
+                (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)(),
+                (o.agyQuota ?? readAgyFile)()]);
               const ledger = readResets(load().resets, Date.parse(ov.as_of));
               return { at: Date.now(), body: JSON.stringify(usageSummary({ now: Date.parse(ov.as_of),
                 accounts: Array.isArray(ov.accounts) ? ov.accounts : null, burn: Array.isArray(ov.burn) ? ov.burn : null,
                 resets: (key: string) => ledger?.[key], routing: ov.routing,
-                vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand })) };
+                vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand, agy })) };
             })().finally(() => { usageRead = null; });
             try { usageLast = await usageRead; }
             catch { return json({ error: "Usage source unavailable" }, 503); }
@@ -284,11 +288,15 @@ export function createHandler(o: {
         }
         if (u.pathname === "/api/vendors") {
           return await cached("", 25_000, async () => {
-            const [snapshot, hand_reading] = await Promise.all([
-              o.vendors ? o.vendors() : readVendorsWithHistory(o.ch, o.vendorSnapshot),
+            const agy = o.agyQuota ?? readAgyFile;
+            const [snapshot, hand_reading, agy_quota] = await Promise.all([
+              o.vendors ? o.vendors() : readVendorsWithHistory(o.ch, o.vendorSnapshot, agy),
               (o.handReading ?? readHandReading)(),
+              // An injected snapshot reader (tests) carries no recorded agy lines; the file itself still shows.
+              o.vendors ? agy() : null,
             ]);
-            return hand_reading ? { ...snapshot, hand_reading } : snapshot;
+            const withAgy = agy_quota ? { ...snapshot, agy_quota } : snapshot;
+            return hand_reading ? { ...withAgy, hand_reading } : withAgy;
           });
         }
         if (u.pathname === "/api/burn") return json(await burn());
@@ -562,7 +570,7 @@ export function start(page?: (token: string, view: View) => string) {
       page,
     }),
   });
-  const stopCollection = startVendorCollection(ch, readVendorSnapshot, writeErr);
+  const stopCollection = startVendorCollection(ch, readVendorSnapshot, writeErr, readAgyFile);
   const stop = server.stop.bind(server);
   server.stop = ((...args: Parameters<typeof stop>) => { stopCollection(); return stop(...args); }) as typeof server.stop;
   return server;

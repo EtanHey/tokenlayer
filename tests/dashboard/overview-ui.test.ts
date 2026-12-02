@@ -312,3 +312,45 @@ test("Antigravity keeps the other hand quota window when an entered reset passes
   expect(model(reset).pools[1]).toMatchObject({ used: 50, window: "7d", expiredWindow: "5h", why: null });
   expect(model(reset).pools[0]).toMatchObject({ used: 25, window: "5h", expiredWindow: "7d", why: null });
 });
+
+// Dashboard v3 A: the card reads agy's own /usage panel (read on the M1 every 10 minutes); the hand reading is the fallback.
+const agyFile = (read: number, over: object = {}) => ({ read_at: iso(read), attempted_at: iso(read), last_error: null, pools: [
+  { id: "gemini", label: "Gemini models", models: ["Gemini 4 Neon", "Gemini 4 Carbon"],
+    weekly: { left_pct: 72.62, refreshes_at: iso(read + 6 * D + 6 * H + 20 * 60_000) }, five_hour: { left_pct: 96.1, refreshes_at: iso(read + 4 * H + 51 * 60_000) } },
+  { id: "other", label: "Claude and GPT models", models: ["Claude Opus 5.5", "Claude Sonnet 5.5"],
+    weekly: { left_pct: 50, refreshes_at: iso(read + 2 * D + 19 * H + 50 * 60_000) }, five_hour: { left_pct: 100, refreshes_at: null } }], ...over });
+const handAt = (read: number) => ({ read_at: iso(read), pools: { gemini: { weekly_left: 100, five_hour_left: 100 }, other: { weekly_left: 50, five_hour_left: 100 } } });
+
+test("Antigravity shows agy's panel: both pools, weekly and five-hour % left, refresh times and models", () => {
+  const read = now - 8 * 60_000;
+  const lab = TL.vendorLab("antigravity", "Antigravity", { agy_quota: agyFile(read), hand_reading: handAt(now - 18 * H) }, rng);
+  expect(lab).toMatchObject({ auto: true, read, used: 50 });
+  expect(lab.hand).toBeUndefined();
+  expect(lab.pools.map((p: any) => [p.poolId, p.name, p.models.length, p.weekly.left, p.five.left])).toEqual([
+    ["gemini", "Gemini models", 2, 72.62, 96.1], ["other", "Claude and GPT models", 2, 50, 100]]);
+  expect(lab.pools[0].weekly.reset).toBe(read + 6 * D + 6 * H + 20 * 60_000);
+  expect(lab.pools[1].five).toEqual({ left: 100, reset: NaN, refreshed: false }); // "Quota available"
+  // A window past its refresh time has not been read since: no percentage until the next read.
+  const file = agyFile(now - 10 * 60_000);
+  file.pools[0].five_hour.refreshes_at = iso(now - 60_000);
+  const later = TL.vendorLab("antigravity", "Antigravity", { agy_quota: file }, rng);
+  expect(later.pools[0].five).toMatchObject({ left: null, refreshed: true });
+  expect(later.pools[0].used).toBeCloseTo(27.38, 5); // the pool's weekly window still speaks
+});
+
+test("an automatic read older than 30 min, or a failed one, falls back to the hand reading and says so", () => {
+  const hand_reading = handAt(now - 18 * H);
+  const old = TL.vendorLab("antigravity", "Antigravity", { agy_quota: agyFile(now - 45 * 60_000), hand_reading }, rng);
+  expect(old.hand).toBe(true);
+  expect(old.why).toEndWith("· automatic read 45 min old");
+  const tried = now - 2 * 60_000;
+  const failed = TL.vendorLab("antigravity", "Antigravity",
+    { agy_quota: { read_at: null, pools: [], attempted_at: iso(tried), last_error: "not-ready" }, hand_reading }, rng);
+  expect(failed.why).toEndWith(`· automatic read failed ${TL.hm(tried)}: agy did not open`);
+  // A fresh reading whose latest retry failed still shows, and names the failure.
+  const retry = TL.vendorLab("antigravity", "Antigravity",
+    { agy_quota: agyFile(now - 12 * 60_000, { attempted_at: iso(tried), last_error: "timeout" }) }, rng);
+  expect(retry).toMatchObject({ auto: true, failedAt: tried, failWords: "agy did not answer in time" });
+  // No agy file at all: the hand reading, exactly as before.
+  expect(TL.vendorLab("antigravity", "Antigravity", { hand_reading }, rng).why).toBe(`Read by hand, ${TL.dayDate(now - 18 * H)} ${TL.hm(now - 18 * H)}`);
+});

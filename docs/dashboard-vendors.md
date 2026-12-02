@@ -125,4 +125,13 @@ The CLI excludes future readings and readings outside the existing 30-day TTL.
 Keep the manifest private and review its skips before applying. Hashes/tokens are
 dedupe evidence, not authentication or installed-dashboard proof.
 
+## agy's panel (dashboard v3 A)
+
+The same collector also reads the M1's own `~/.config/tokenlayer/agy-quota.json` (docs/agy-quota.md) and inserts its
+four meters as `antigravity-gemini-weekly`, `antigravity-gemini-5h`, `antigravity-other-weekly` and
+`antigravity-other-5h`. Values are USED percentages (100 − left), with window `7d` or `5h`. They are dated at the
+panel's read time, so the minute-by-minute sampling records each 10-minute read once. `GET /api/vendors` returns
+these lines as `agy_quota.history.<pool>.<weekly|five_hour>` beside the file's values, even when the M4 snapshot is
+missing.
+
 Backfilled rows expire on the normal 30-day TTL (about 21–30 Dec for this import); by then the live sampler supplies its own history.
