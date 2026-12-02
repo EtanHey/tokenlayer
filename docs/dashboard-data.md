@@ -150,7 +150,7 @@ can still get it.
   routing: { mode, applied } | null,
   labs: [ { id: "codex"|"cursor"|"antigravity"|"kiro", used_pct, resets_at, read_at, stale,
       source: "live"|"hand"|null, pools: [ { id: "gemini"|"other", used_pct, resets_at,
-        weekly?: { used_pct, resets_at }, five_hour?: { used_pct, resets_at } } ] } ] }
+        weekly?: { used_pct, resets_at }, five_hour?: { used_pct, resets_at, off?: "weekly"|"unknown" } } ] } ] }
 ```
 
 - Percentages are USED, 0–100, as in the M4's `usage.json`. A value never read is null, never 0.
@@ -166,7 +166,11 @@ can still get it.
   reading wins.
 - Antigravity read from agy's own `/usage` panel on the M1 (docs/agy-quota.md) comes first while that reading is at
   most 30 minutes old: `source: "live"`, `read_at` is the panel's read time, and each pool carries `weekly` and
-  `five_hour` (each null once past its own `resets_at`). The pool's `used_pct` is its tighter current window. The
+  `five_hour` (each null once past its own `resets_at`). The pool's `used_pct` is its tighter current window. When agy
+  shows a pool's five-hour limit as switched off (its weekly limit is used up), that window is
+  `{ used_pct: null, resets_at: null, off: "weekly" }` (`off: "unknown"` for any other wording) and the pool's
+  `used_pct` is its weekly value, 100. Once the weekly `resets_at` has passed, `off` goes and both windows are null
+  until the next read. The
   hand reading's pools carry the same two windows. Both fields are additive: the older keys are unchanged.
 - `claude` is null when the hub can't be read; the labs list always has its four fixed ids.
 

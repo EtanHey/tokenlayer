@@ -518,8 +518,14 @@
   const AGY_FAILED = { busy: "another read was running", "no-agy": "agy is not installed", "not-ready": "agy did not open",
     "no-menu": "agy did not offer /usage", "no-panel": "agy showed no quota panel", garbled: "agy's panel did not read",
     timeout: "agy did not answer in time" };
-  /** One window of agy's panel: % left and its refresh time. Past its refresh time it has not been read since. */
-  function agyMeter(m, now) {
+  /** One window of agy's panel: % left and its refresh time. Past its refresh time it has not been read since.
+   * A five-hour window agy shows as off (`off`, no number) waits on the weekly window, so it takes the weekly refresh. */
+  function agyMeter(m, now, weekly) {
+    if (m.off) {
+      const reset = ms(weekly && weekly.refreshes_at);
+      if (Number.isFinite(reset) && reset <= now) return { left: null, reset, refreshed: true };
+      return { left: null, reset, refreshed: false, off: m.off };
+    }
     const reset = ms(m.refreshes_at);
     if (Number.isFinite(reset) && reset <= now) return { left: null, reset, refreshed: true };
     return { left: m.left_pct, reset, refreshed: false };
@@ -536,7 +542,7 @@
     const pools = ANTIGRAVITY_POOLS.flatMap(([poolId, label]) => {
       const p = q.pools.find(x => x.id === poolId);
       if (!p) return [];
-      const weekly = agyMeter(p.weekly, rng.now), five = agyMeter(p.five_hour, rng.now);
+      const weekly = agyMeter(p.weekly, rng.now), five = agyMeter(p.five_hour, rng.now, p.weekly);
       // The recorded weekly line, through the same model as every other lab card (it appears after 2 h of readings).
       const chart = vendorMeter("antigravity", label, { pct: weekly.left === null ? null : Math.round((100 - weekly.left) * 1000) / 1000,
         observed_at: q.read_at, resets_at: p.weekly.refreshes_at, window: "7d", stale: false,
@@ -1064,7 +1070,10 @@
   }
   /** "72.6%": agy's own precision, one decimal, no ".0". */
   const pct1 = (n) => `${r1(n)}%`;
+  const AGY_OFF = { weekly: "Off until the weekly limit refreshes", unknown: "Switched off in agy's panel" };
   function agyMeterHtml(label, m, now) {
+    // Off: one quiet line in the meter's place, no figure and no empty bar.
+    if (m.off) return `<div class="agy-meter off"><span class="agy-label">${esc(label)}</span><p class="agy-off">${esc(AGY_OFF[m.off] || AGY_OFF.unknown)}</p></div>`;
     const value = m.refreshed ? `<span class="big none">Refreshed</span>` : `<span class="big">${pct1(m.left)}</span><span class="of">left</span>`;
     const when = m.refreshed ? `refreshed ${esc(fullDay(m.reset))}; the next read shows it`
       : Number.isFinite(m.reset) ? `refreshes ${esc(fullDay(m.reset))} · in ${esc(span(m.reset - now))}`
@@ -1175,7 +1184,9 @@
       });
     }
     if (lab.auto) return lab.pools.map(p => {
-      const cell = (m) => m.left === null ? notReported("Not read since its refresh")
+      // An off meter (weekly limit used up) says so in the same words as the card, kept short for the one-line cell.
+      const cell = (m) => m.off ? notReported(m.off === "weekly" ? "Off until weekly refresh" : "Off in agy's panel")
+        : m.left === null ? notReported("Not read since its refresh")
         : limitCell({ pct: 100 - m.left, reset_at: Number.isFinite(m.reset) ? new Date(m.reset).toISOString() : null, state: "fresh" }, now);
       return { name: p.name, left: p.used === null ? Infinity : 100 - p.used, reset: p.weekly.reset, runway: Infinity,
         html: `<div class="cred"><b>${esc(p.name)}</b><span><i class="mini"></i>Antigravity · read automatically ${esc(span(now - lab.read))} ago</span></div>` +

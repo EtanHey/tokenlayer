@@ -36,13 +36,17 @@ export function vendorRows(snapshot:Snapshot, now = Date.now()): Row[] {
   });
 }
 
-/** agy's four meters as USED percentages (100 − left), dated at the panel's own read time. */
+/** agy's four meters as USED percentages (100 − left), dated at the panel's own read time; an off meter has none. */
 export function agyRows(file: AgyFile | null, now = Date.now()): Row[] {
   const at = Date.parse(file?.read_at ?? '');
   if (!file?.read_at || !Number.isFinite(at) || at > now+60000 || at <= now-VENDOR_RETENTION_DAYS*86400000) return [];
   const observed_at = date(file.read_at);
-  return file.pools.flatMap(p => AGY_WINDOWS.map(([meter, window]) => ({vendor:agyKey(p.id, window), observed_at,
-    pct:Math.round((100 - p[meter].left_pct) * 1000) / 1000, window, reset_at:p[meter].refreshes_at ? date(p[meter].refreshes_at!) : null})));
+  // A five-hour meter agy shows as off (the weekly limit is used up) does not apply: no point, not a guessed 100.
+  return file.pools.flatMap(p => AGY_WINDOWS.flatMap(([meter, window]) => {
+    const m = p[meter];
+    return m.left_pct === null ? [] : [{vendor:agyKey(p.id, window), observed_at,
+      pct:Math.round((100 - m.left_pct) * 1000) / 1000, window, reset_at:m.refreshes_at ? date(m.refreshes_at) : null}];
+  }));
 }
 
 /** One in-flight sample per process. Durable key lookup survives restart; FINAL also collapses cross-process retries. */

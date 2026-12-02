@@ -1540,10 +1540,10 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
 }
 
 // Dashboard v3 A: the Antigravity card read from agy's own /usage panel, and its fallback to the hand reading.
-for (const variant of ["agy", "agy-old"] as const) {
+for (const variant of ["agy", "agy-old", "agy-weekly-out"] as const) {
   test.skipIf(!chrome)(`Antigravity ${variant}: agy's panel on the card at desktop and phone widths`, async () => {
     const at = (h: number) => new Date(now + h * HOUR_MS).toISOString();
-    const read = variant === "agy" ? -4 / 60 : -45 / 60;
+    const read = variant === "agy-old" ? -45 / 60 : -4 / 60;
     const hours = Math.floor(now / HOUR_MS) * HOUR_MS;
     const weekly = Array.from({ length: 30 }, (_, i) => {
       const t = new Date(hours - (30 - i) * HOUR_MS + 1800_000).toISOString();
@@ -1553,7 +1553,9 @@ for (const variant of ["agy", "agy-old"] as const) {
       { id: "gemini", label: "Gemini models", models: ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Argon)"],
         weekly: { left_pct: 72.62, refreshes_at: at(150) }, five_hour: { left_pct: 96.1, refreshes_at: at(4.85) } },
       { id: "other", label: "Claude and GPT models", models: ["Claude Opus 5.5", "Claude Sonnet 5.5"],
-        weekly: { left_pct: 50, refreshes_at: at(67.8) }, five_hour: { left_pct: 100, refreshes_at: null } }],
+        // agy-weekly-out: the pool's weekly limit is used up, so agy prints "Disabled: ..." for its five-hour limit.
+        ...(variant === "agy-weekly-out" ? { weekly: { left_pct: 0, refreshes_at: at(64.7) }, five_hour: { left_pct: null, refreshes_at: null, off: "weekly" } }
+          : { weekly: { left_pct: 50, refreshes_at: at(67.8) }, five_hour: { left_pct: 100, refreshes_at: null } }) }],
       history: { gemini: { weekly, five_hour: [] }, other: { weekly: [], five_hour: [] } } };
     const handReading = { read_at: at(-18), pools: { gemini: { weekly_left: 100, five_hour_left: 100 }, other: { weekly_left: 50, five_hour_left: 100 } } };
     const server = serveOverview(true, undefined, () => null, handReading, agy), b = shared;
@@ -1562,11 +1564,12 @@ for (const variant of ["agy", "agy-old"] as const) {
         await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await b.goto(`http://127.0.0.1:${server.port}/`);
         const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
-        const word = variant === "agy" ? "read automatically" : "Read by hand";
+        const word = variant === "agy-old" ? "Read by hand" : "read automatically";
         for (let i = 0; i < 60 && !(await b.evaluate(`${card}?.innerText.includes('${word}')`)); i++) await Bun.sleep(50);
         await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
         const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
           left:[...${card}.querySelectorAll('.agy-meter .big')].map(x=>x.innerText),
+          off:[...${card}.querySelectorAll('.agy-meter.off')].map(x=>({text:x.innerText.replace(/\\s+/g,' '),bars:x.querySelectorAll('.agy-bar').length})),
           bars:[...${card}.querySelectorAll('.agy-bar i')].map(x=>Math.round(x.getBoundingClientRect().width / x.parentElement.getBoundingClientRect().width * 1000) / 10),
           charts:${card}.querySelectorAll('.chart-wrap svg path').length,
           group:document.querySelector('#acct-groups .group[data-lab=antigravity]').innerText,
@@ -1589,6 +1592,16 @@ for (const variant of ["agy", "agy-old"] as const) {
           expect(view.text).not.toContain("No reading");
           expect(view.charts).toBeGreaterThan(0); // Gemini has 30 h of recorded weekly readings
           expect(view.group).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
+        } else if (variant === "agy-weekly-out") {
+          expect(view.text).not.toContain("Read by hand");
+          expect(view.left).toEqual(["72.6%", "96.1%", "0%"]); // both pools stay; the off meter has no figure
+          expect(view.bars).toEqual([72.6, 96.1, 0]);
+          expect(view.off).toEqual([{ text: "Five-hour Off until the weekly limit refreshes", bars: 0 }]); // no empty bar
+          expect(view.text).toMatch(/refreshes \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 2 d 1[67] h/);
+          expect(view.group).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
+          // R-267 MF1: the account list says the same as the card, never that the off meter "refreshed".
+          expect(view.group).toContain("Off until weekly refresh");
+          expect(view.group).not.toContain("Not read since its refresh");
         } else {
           expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read (4[5-9]|5\d) min old/); // 45 min at fixture time; a loaded runner can render a minute or more later
           expect(view.left).toEqual([]);
