@@ -328,7 +328,7 @@ for (const width of [390, 1440])
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/routing`);
       const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-      expect(m.title).toBe("Routing – Tokenlayer");
+      expect(m.title).toBe("Claude routing – Tokenlayer");
       expect(m.current).toBe("/routing");
       expect(m.families).toEqual(["opus", "sonnet", "haiku", "other", "fable"]);
       expect(m.familyTitle).toContain("Sonnet");
@@ -1168,12 +1168,13 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.send("CSS.forcePseudoState", { nodeId: logo, forcedPseudoClasses: [] });
     await b.send("CSS.disable");
     await b.send("DOM.disable");
-    // Agents: Tab from Refresh reaches the first Mac's chart; it shows the current hour; ← moves one hour back.
+    // Agents: Tab from Refresh reaches the first Mac's chart, after the span and Macs pickers (7 d, 30 d, Each Mac,
+    // Both Macs); it shows the current hour; ← moves one hour back.
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/agents`);
     await until(b, `JSON.stringify({ ok: !!document.querySelector('#macs svg.bars rect') })`, (m) => m.ok);
     await b.evaluate(`document.querySelector('#refresh-now').focus()`);
-    await key("Tab", 9);
+    for (let i = 0; i < 5; i++) await key("Tab", 9);
     const tip = (root: string) => `JSON.stringify({ focus: document.activeElement.matches(${JSON.stringify(root)}),
       on: !!document.querySelector('.tip.on'), text: document.querySelector('.tip.on')?.textContent ?? '' })`;
     const first = await until(b, tip("svg.bars"), (m) => m.on);
@@ -1187,10 +1188,9 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
     expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
     // Tab from the last stop before them goes into the charts (it used to skip to Top threads), one per account. The card
-    // has no controls since V10, so that stop is Read now in the title row.
+    // has no controls since V10, so that stop is Read now in the title row; the span picker's three buttons come next.
     await b.evaluate(`document.querySelector('#read-now').focus()`);
-    await key("Tab", 9);
-    await key("Tab", 9);
+    for (let i = 0; i < 5; i++) await key("Tab", 9);
     expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
     // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Split off").
     // A label may sit wholly inside or wholly outside the ring; any label touching the ring's band fails.

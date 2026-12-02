@@ -12,7 +12,7 @@ export const PAGES = [
     icon: '<rect x="2" y="3" width="12" height="8" rx="1.5" stroke-linejoin="round"/><path d="M5.5 13.5h5"/>' },
   { view: "spend", path: "/spend", title: "Spend by project",
     icon: '<path d="M2 4.5c0-.6.4-1 1-1h3l1.5 1.5H13c.6 0 1 .4 1 1V12c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z" stroke-linejoin="round"/>' },
-  { view: "routing", path: "/routing", title: "Routing",
+  { view: "routing", path: "/routing", title: "Claude routing",
     icon: '<path d="M3 4.5h6M12 4.5h1M3 11.5h1M7 11.5h6"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/>' },
 ] as const satisfies readonly { view: View; path: string; title: string; icon: string }[];
 
@@ -85,11 +85,18 @@ ${header("Usage limits", "Reading…")}
 const AGENTS = `<div id="agents-view" class="wrap">
 ${header("Agents per Mac", "", "Refresh")}
 <p class="page-sub">An agent is one Claude, Codex or T3 conversation.</p>
+<div class="controls">
+<div class="seg" role="group" aria-label="Span" id="agents-span"><button type="button" data-value="7d" aria-pressed="true">7 d</button><button type="button" data-value="30d" aria-pressed="false">30 d</button></div>
+<div class="seg" role="group" aria-label="Macs" id="agents-macs"><button type="button" data-value="each" aria-pressed="true">Each Mac</button><button type="button" data-value="both" aria-pressed="false">Both Macs</button></div>
+</div>
 <section id="agents" aria-label="Agents per Mac"><div id="macs"></div></section>
 </div>`;
 
 const SPEND = `<div id="spend-view" class="wrap">
 ${header("Spend by project", "", "Refresh")}
+<div class="controls">
+<div class="seg" role="group" aria-label="Span" id="spend-span"><button type="button" data-value="week" aria-pressed="true">This week</button><button type="button" data-value="lastweek" aria-pressed="false">Last week</button><button type="button" data-value="30d" aria-pressed="false">30 days</button></div>
+</div>
 <section id="spend" class="card panel" aria-labelledby="spend-sub">
 <div class="panel-head"><p class="panel-sub" id="spend-sub">Tokens per project this week.</p><span class="read" id="spend-read"></span></div>
 <div id="spend-rows"></div>
@@ -113,10 +120,11 @@ const ROUTING_ICONS = `<svg class="sprite" width="0" height="0" aria-hidden="tru
 const ROUTING = `${ROUTING_ICONS}
 <div id="routing" class="wrap rt">
 <header class="top">
-<h1>Routing</h1>
+<h1>Claude routing</h1>
 <span class="meta">Which Claude account serves which model</span>
 <div class="actions"><span class="read" id="read-at"></span><button class="btn" type="button" id="read-now">${REFRESH}Read now</button></div>
 </header>
+<p class="page-sub">Only Claude goes through the hub. Codex, Cursor and Antigravity use their own accounts and aren't routed here.</p>
 <p class="load-status" id="load-status" role="status" hidden></p>
 <section class="card panel" id="split" aria-labelledby="split-h">
 <div class="split-head">
@@ -132,6 +140,7 @@ const ROUTING = `${ROUTING_ICONS}
 <section class="card panel" id="traffic" aria-labelledby="traffic-h">
 <div class="panel-head">
 <h2 id="traffic-h">Tokens per hour, last 48 hours</h2>
+<div class="seg" role="group" aria-label="Span" id="traffic-span"><button type="button" data-span="48h" aria-pressed="true">48 h</button><button type="button" data-span="7d" aria-pressed="false">7 d</button><button type="button" data-span="30d" aria-pressed="false">30 d</button></div>
 <div class="end legend" aria-label="Legend">
 <span><i class="sw fable"></i>Fable</span><span><i class="sw haiku"></i>Haiku</span><span><i class="sw sonnet"></i>Sonnet</span><span><i class="sw opus"></i>Opus</span><span id="lg-other" hidden><i class="sw other"></i>Unknown models</span>
 <span><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited</span><span><i class="band"></i>Split off</span>

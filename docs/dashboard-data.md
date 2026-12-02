@@ -5,6 +5,10 @@ They perform reads only. The page that reads them (`src/dashboard/page.ts`, `ove
 described in its PR; it calls only these GETs plus `/api/vendors` (or `/api/tools` until that exists).
 
 `GET /api/overview?window=3h` accepts `1h`, `3h` and `6h` (default `3h`); other windows return 400.
+Two optional spans serve the Agents and Spend pages: `agents=7d|30d` (default `7d`) and `spend=week|lastweek|30d`
+(default `week`). An unknown span is a 400 (`{"error":"Invalid span"}`); the pages read `?span=` from their own address
+and fall back to the default before asking. Each window × agents × spend combination is its own cache entry, and every
+combination runs the same queries as the default overview (the span only moves their window and bars).
 Its response contains:
 
 - `as_of`, `window`, `limits`: reference clock, linear burn window and freshness thresholds.
@@ -23,13 +27,24 @@ Its response contains:
 - `history[]`: hour-end weekly readings over eight days, grouped by quota reset so changes within
   an hour survive. Rows carry credential, label, hour, read time, percentage, `fable_pct` (the Fable meter
   in that hour, null when the hour has none), reset time and `reset_point`. Gaps remain gaps; no readings are invented.
-- `agents`: per-Mac current, hourly and daily distinct session counts, 168 hourly buckets,
-  heartbeat age and freshness. A session is running if it emitted an event in the last five minutes.
-- `spend`: current ISO week, Monday midnight in Asia/Jerusalem through now (DST aware),
-  token totals and project rows. Spend rows use the same model-family token fields as `/api/sessions`. A project is the shipper's normalized `project`, so repo roots and
+- `agents`: per-Mac current, hourly and daily distinct session counts, one bar per bucket, heartbeat age and freshness.
+  A session is running if it emitted an event in the last five minutes. `span` (`7d`, `30d`) and `kept_days` (30, the
+  session_events TTL) sit beside `macs`. Each Mac's `hours[]` holds one count per bar of `bucket_hours`, from
+  `hours_start`: 168 hourly bars on 7 d, 120 six-hour bars on 30 d, on the Israel clock (00/06/12/18). `both` is the
+  same view for the two Macs as one (`mac: "both"`, `name: "Both Macs"`): its counts come from a `GROUPING SETS` total
+  row, so a conversation seen on both Macs counts once. It is `stale` with the Macs' words whenever either Mac's
+  counts may be low. A span past 30 days would read lane C1's durable daily history through its own `AGENT_SPANS`
+  entry; none exists yet.
+- `spend`: `span` and its window: the current ISO week, Monday midnight in Asia/Jerusalem through now (DST aware,
+  the default); `lastweek`, the Monday before through this Monday (calendar days, so a clock change cannot move it;
+  never `stale`, it is closed); or `30d`, the last 30 days. Token totals and project rows. Spend rows use the same model-family token fields as `/api/sessions`. A project is the shipper's normalized `project`, so repo roots and
   worktrees roll up together; raw cwd paths never become project labels. An empty project on a
   folder event is `(other)`. ASOF uses session ID and exact event time, with its right side ordered
-  by session and event time. Context is bounded to IST week start minus two days through now.
+  by session and event time. Context is bounded to the window's start minus two days through now. session_events keeps
+  30 days, so on the 30-day span the oldest requests can find no folder and count as `(no folder recorded)`; the page
+  says so. A session with one folder in its context takes that folder directly; only sessions that moved (36 of 10,220
+  over 30 days on 2 Dec) go through the per-event ASOF match. That gives the same rows as matching every session
+  (checked on live data for each span) for a fraction of the join.
   A request before the first folder event falls back to that session's earliest folder in this
   bounded context. No folder in that window is `(no folder recorded)`; this does not establish
   that the session never shipped before the lookback. No session ID remains `(no session id)`.
@@ -97,7 +112,18 @@ can still get it.
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
 
-The page only reads: `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h` and `/api/sessions?window=3h|24h`.
+The page is titled "Claude routing" and says under its title that only Claude goes through the hub: Codex, Cursor and
+Antigravity use their own accounts and are not routed here.
+
+The page only reads: `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h|7d|30d` and `/api/sessions?window=3h|24h`.
+
+Tokens per hour has a span picker (48 h, the default; 7 d; 30 d), kept in the address as `?span=` (an unknown value is
+the default, and the default drops out of the address). `/api/metrics` buckets by span: hourly over 48 bars, six hours
+(Israel 00/06/12/18) over 28, a day (Israel midnight) over 30. `hour` in each row is the bar's start in UTC; `span` is
+`{id, bucket_hours, bars}`. The page lays out the bars on its own clock (`spanBars`, the same rule as the server's
+`spanBuckets`, held equal by a test across both clock changes) and snaps each row onto the last bar at or before it.
+`freshness[0].first_at` (`min(ts)`, read in the same query as `last_at`) is where the hub's records begin: bars that
+end before it are drawn as "no records", never as zeros. The 48 h read is cached 15 s, 7 d 60 s and 30 d 120 s.
 It has no controls (V10). The hub moves traffic between the two accounts by itself: Fable goes to the Fable account
 first and everything else to the other account first, and when one runs out the other takes over. The controller
 watches resets by itself; `tokenlayer fable off` on the command line is the only off switch. The retired `POST`
@@ -237,6 +263,12 @@ tests passed; complete endpoint 59.6 ms. Same-dataset QueryFinish receipts:
 | request-time spend, unbounded | 6300076 | 107 |
 
 Spend's earliest-folder fallback reads bounded moves again; this is included in its read_rows.
+
+Dashboard v3 span timings (2 Dec, live ClickHouse on the M1, read-only local runner, forced refresh, load average
+26–46 from other lanes): `/api/metrics` 48 h / 7 d / 30 d 11–33 ms; `/api/overview` default 0.21–0.24 s, `agents=30d`
+0.25–0.31 s, `spend=lastweek` 0.28–0.33 s, `spend=30d` 0.85–0.98 s (2.05–2.10 s before the one-folder shortcut). The
+synthetic suite's bounded spend now reads 3.1 M rows (events scanned for folder counts and for the moved sessions),
+68% fewer than unbounded.
 The X → Y → X test originally failed with last-folder attribution. Round 2 additionally fails
 on the old raw-cwd implementation, then passes with normalized projects (X=109, Y=200 after the
 return). Out-of-order inserts are tested separately. The aged-reading unit case is RED at 70%

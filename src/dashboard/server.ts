@@ -4,9 +4,10 @@ import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
-import { LIMITS, PACE_WINDOW, agents, agentsNowSQL, agentsHourlySQL, heartbeatSQL, clockSQL,
-  paceSQL, historySQL, history as quotaHistory, spendSQL, spend, meter, pace, outlook, resetGain,
-  samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS } from "./overview";
+import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
+  paceSQL, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
+  samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
+  SESSION_KEEP_DAYS, isSpan, bucketSQL, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
 import { arrangement, cappedUntil, outsideDelta, sessionsSQL, weeklyCapped } from "./advice";
 import { israelClock } from "./israel-time";
 import { viewFor, type View } from "./page";
@@ -72,13 +73,20 @@ export const burnSQL = `SELECT credential, window, toStartOfFifteenMinutes(at) A
  WHERE u IS NOT NULL
  GROUP BY credential, window, ts ORDER BY credential, window, ts
  SETTINGS max_execution_time=10`;
-export function metricsSQL(hours: number) {
-  return `SELECT credential, model, toStartOfHour(ts) AS hour, count() AS requests,
+/** Tokens per bar for the Routing chart. `hour` is the bar's start in UTC ("YYYY-MM-DD hh:mm:ss"): the hour itself on
+ * 48 h, or the Israel-clock six hours / day on 7 d and 30 d. */
+export function metricsSQL(span: TokenSpan) {
+  const spec = TOKEN_SPANS[span];
+  const bar = spec.bucketHours === 1 ? "toStartOfHour(ts)" : `toTimeZone(${bucketSQL("ts", spec.bucketHours)}, 'UTC')`;
+  return `SELECT credential, model, ${bar} AS hour, count() AS requests,
  sum(total_tokens) AS tokens, countIf(status_code=429) AS errors429
  FROM tokenlayer.proxy_usage FINAL
- WHERE ts >= now() - INTERVAL ${hours} HOUR
- GROUP BY credential, model, hour ORDER BY hour`;
+ WHERE ts >= ${spanStartSQL(spec)}
+ GROUP BY credential, model, hour ORDER BY hour
+ SETTINGS max_execution_time=10`;
 }
+/** A long span changes slowly: its read is shared for longer than the 48 h chart's (Routing reads every 30 s). */
+const METRICS_TTL: Record<TokenSpan, number> = { "48h": 15_000, "7d": 60_000, "30d": 120_000 };
 export function createHandler(o: {
   logins: string[];
   origin: string;
@@ -207,13 +215,16 @@ export function createHandler(o: {
         if (u.pathname === "/api/accounts") return json(await accounts(true));
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
-          if (!["48h", "7d"].includes(window)) return json({ error: "Invalid window" }, 400);
-          return await cached(window, 15_000, async () => {
+          if (!isSpan(Object.keys(TOKEN_SPANS) as TokenSpan[], window)) return json({ error: "Invalid window" }, 400);
+          return await cached(window, METRICS_TTL[window], async () => {
+            const spec = TOKEN_SPANS[window];
             const [rows, freshness] = await Promise.all([
-              o.ch.queryJSON<{ credential: string }>(metricsSQL(window === "7d" ? 168 : 48)).then(joinAccounts),
-              o.ch.queryJSON("SELECT max(ts) AS last_at FROM tokenlayer.proxy_usage"),
+              o.ch.queryJSON<{ credential: string }>(metricsSQL(window)).then(joinAccounts),
+              // first_at: where the hub's records begin, so a span reaching past it says so instead of drawing zeros.
+              o.ch.queryJSON("SELECT max(ts) AS last_at, min(ts) AS first_at FROM tokenlayer.proxy_usage SETTINGS max_execution_time=5"),
             ]);
-            return { rows, freshness };
+            // The page lays out its own bars on its own clock (routing.js spanBars, the same rule as spanBuckets).
+            return { rows, freshness, span: { id: window, bucket_hours: spec.bucketHours, bars: spec.hours / spec.bucketHours } };
           });
         }
         if (u.pathname === "/api/sessions") {
@@ -237,10 +248,15 @@ export function createHandler(o: {
         if (u.pathname === "/api/overview") {
           const window = u.searchParams.get("window") ?? "3h";
           if (!["1h", "3h", "6h"].includes(window)) return json({ error: "Invalid window" }, 400);
+          // Agents per Mac and Spend by project ask for their own span; each span is its own cache entry.
+          const agentSpan = u.searchParams.get("agents") ?? "7d", spendSpan = u.searchParams.get("spend") ?? "week";
+          if (!isSpan(Object.keys(AGENT_SPANS) as AgentSpan[], agentSpan) || !isSpan(SPEND_SPANS, spendSpan))
+            return json({ error: "Invalid span" }, 400);
           // The controller writes the state file outside this process; a changed file retires every cached overview.
           const sig = stateSignature();
           if (sig !== overviewState) { overviewCache.clear(); overviewState = sig; }
-          return await cached(window, 20_000, () => overview(Number(window[0])), overviewCache);
+          return await cached(`${window}|${agentSpan}|${spendSpan}`, 20_000,
+            () => overview(Number(window[0]), false, { agents: agentSpan, spend: spendSpan }), overviewCache);
         }
         if (u.pathname === "/api/agents") {
           const data = await macs(false);
@@ -396,18 +412,19 @@ export function createHandler(o: {
         fetched_at: snap.fetched_at === null ? null : new Date(snap.fetched_at).toISOString() },
     };
   }
-  async function macs(withHours: boolean) {
+  async function macs(withHours: boolean, span: AgentSpan = "7d") {
     const [current, beats, clock, hourly] = await Promise.all([
       o.ch.queryJSON<any>(agentsNowSQL), o.ch.queryJSON<any>(heartbeatSQL),
-      o.ch.queryJSON<any>(clockSQL), withHours ? o.ch.queryJSON<any>(agentsHourlySQL) : Promise.resolve([]),
+      o.ch.queryJSON<any>(clockSQL), withHours ? o.ch.queryJSON<any>(agentsSpanSQL(span)) : Promise.resolve([]),
     ]);
     const now = Number(clock[0]?.now ?? Date.now());
-    return { as_of: new Date(now).toISOString(), limits: LIMITS,
-      macs: agents({ now, current, beats, hourly }) };
+    const list = agents({ now, current, beats, hourly, span });
+    return { as_of: new Date(now).toISOString(), limits: LIMITS, span, kept_days: SESSION_KEEP_DAYS,
+      macs: list, both: agentsBoth({ now, current, hourly, span, macs: list }) };
   }
   /** `lean` (GET /api/usage): only the meters and the 24 h pace; no catalogs, history, agents or spend, and each
    * account carries its ledger key so callers join by identity, never by display label. */
-  async function overview(windowHours: number, lean = false) {
+  async function overview(windowHours: number, lean = false, spans: { agents: AgentSpan; spend: SpendSpan } = { agents: "7d", spend: "week" }) {
     // Unlike the legacy /api/accounts path, this read never persists outside-use samples.
     // A source failure is explicit in its section, never a fabricated successful empty aggregate.
     // Do not return dependency exception text: it can contain private paths, addresses or query details.
@@ -421,8 +438,8 @@ export function createHandler(o: {
     const [accountReads, rows, rows24, recorded, agentData, spent, clock] = await Promise.all([
       accountData().catch(() => null),
       windowHours === 24 ? pace24 : o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null), pace24,
-      lean ? null : o.ch.queryJSON<any>(historySQL).catch(() => null), lean ? null : macs(true).catch(() => null),
-      lean ? null : o.ch.queryJSON<any>(spendSQL).catch(() => null),
+      lean ? null : o.ch.queryJSON<any>(historySQL).catch(() => null), lean ? null : macs(true, spans.agents).catch(() => null),
+      lean ? null : o.ch.queryJSON<any>(spendSpanSQL(spans.spend)).catch(() => null),
       lean ? o.ch.queryJSON<any>(clockSQL).catch(() => null) : null,
     ]);
     const clockNow = Number(clock?.[0]?.now);
@@ -474,7 +491,7 @@ export function createHandler(o: {
       history: recorded === null ? { error: "History source unavailable" }
         : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
       agents: agentData ?? { error: "Agent source unavailable" },
-      spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now) };
+      spend: spent === null ? { error: "Spend source unavailable" } : spend(spent, now, spans.spend) };
   }
   async function burn() {
     const rawRows = await o.ch.queryJSON<{

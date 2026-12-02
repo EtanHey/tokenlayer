@@ -237,20 +237,85 @@ export function samplesFrom(rows: { credential: string; window: string; at: unkn
     .filter(x => Number.isFinite(x.at) && Number.isFinite(x.pct) && x.pct >= 0 && x.pct <= 100);
 }
 
+// ---------- spans: how far back each time view reaches, and its bar ----------
+// Bars are Israel-clock buckets: an hour, six hours starting 00/06/12/18, or a day from midnight. ClickHouse buckets the
+// rows (toStartOfInterval/toStartOfDay in Asia/Jerusalem); spanBuckets() lists the same bars for the page, which snaps
+// each row onto the last bar at or before it, so a clock change can only trim the oldest bar by an hour.
+const TZ = "Asia/Jerusalem";
+export type SpanSpec = { hours: number; bucketHours: 1 | 6 | 24 };
+/** Tokens per hour (Routing). proxy_usage has no TTL; where its records begin is read live (min(ts)). */
+export const TOKEN_SPANS = { "48h": { hours: 48, bucketHours: 1 }, "7d": { hours: 168, bucketHours: 6 },
+  "30d": { hours: 720, bucketHours: 24 } } as const satisfies Record<string, SpanSpec>;
+/** Agents per Mac. session_events keeps 30 days, so 30 d is the reach today; a longer span would read durable daily
+ * history (lane C1) through its own entry here, with its own SQL. */
+export const AGENT_SPANS = { "7d": { hours: 168, bucketHours: 1 }, "30d": { hours: 720, bucketHours: 6 } } as const satisfies Record<string, SpanSpec>;
+/** Spend by project: the current IST week (the default), the one before it, or the last 30 days. */
+export const SPEND_SPANS = ["week", "lastweek", "30d"] as const;
+export type TokenSpan = keyof typeof TOKEN_SPANS;
+export type AgentSpan = keyof typeof AGENT_SPANS;
+export type SpendSpan = typeof SPEND_SPANS[number];
+export const isSpan = <T extends string>(allowed: readonly T[], value: string): value is T => (allowed as readonly string[]).includes(value);
+/** Days session_events keeps (migration 011); said on the page where a span would reach further. */
+export const SESSION_KEEP_DAYS = 30;
+
+const ilHour = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+function ilClock(t: number) {
+  const p = Object.fromEntries(ilHour.formatToParts(t).map(x => [x.type, Number(x.value)]));
+  return { h: p.hour! % 24, m: p.minute!, s: p.second! };
+}
+/** The start of the Israel-clock bar of `bucketHours` holding t. */
+function bucketStart(t: number, bucketHours: number) {
+  if (bucketHours === 1) return Math.floor(t / HOUR) * HOUR;
+  const c = ilClock(t), floor = c.h - (c.h % bucketHours);
+  let at = t - (((c.h - floor) * 60 + c.m) * 60 + c.s) * 1000 - (((t % 1000) + 1000) % 1000);
+  // A clock change between the bar's start and t makes the local count an hour off: step onto the bar's real start.
+  for (let guard = 0; guard < 2 && ilClock(at).h !== floor; guard++) at += (ilClock(at).h === (floor + 23) % 24 ? 1 : -1) * HOUR;
+  return at;
+}
+/** Every bar of a span, oldest first, the last one holding `now`. */
+export function spanBuckets(spec: SpanSpec, now: number): number[] {
+  const out = [bucketStart(now, spec.bucketHours)];
+  while (out.length < spec.hours / spec.bucketHours) out.unshift(bucketStart(out[0]! - 1, spec.bucketHours));
+  return out;
+}
+/** The bar each row belongs to, in SQL; `col` is a DateTime64 column or now64(3). */
+export function bucketSQL(col: string, bucketHours: number) {
+  return bucketHours === 1 ? `toStartOfHour(${col})` : bucketHours === 6 ? `toStartOfInterval(${col}, INTERVAL 6 HOUR, '${TZ}')`
+    : `toStartOfDay(${col}, '${TZ}')`;
+}
+/** The oldest bar's start, in SQL (a day is subtracted on the calendar, so a clock change cannot shift midnight). */
+export function spanStartSQL(spec: SpanSpec) {
+  const n = spec.hours / spec.bucketHours;
+  return spec.bucketHours === 24 ? `toDateTime64(toDate(now64(3), '${TZ}') - ${n - 1}, 3, '${TZ}')`
+    : `${bucketSQL("now64(3)", spec.bucketHours)} - INTERVAL ${(n - 1) * spec.bucketHours} HOUR`;
+}
+/** Index of the bar holding t, or -1 before the first; rows at or after the last bar's start belong to it. */
+export function bucketIndex(buckets: number[], t: number) {
+  if (!Number.isFinite(t) || !buckets.length || t < buckets[0]!) return -1;
+  let lo = 0, hi = buckets.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (buckets[mid]! <= t) lo = mid; else hi = mid - 1; }
+  return lo;
+}
+
 // Agents per Mac. A session counts as an agent; ClickHouse's own clock (now64) is the reference.
+// GROUPING SETS adds a total row per bucket (machine ''), counting a conversation seen on both Macs once.
 export const agentsNowSQL = `SELECT machine,
  uniqExactIf(session_id, ts >= now64(3) - INTERVAL ${LIMITS.runningMin} MINUTE) AS running_now,
  uniqExactIf(session_id, ts >= now64(3) - INTERVAL 1 HOUR) AS last_hour,
  uniqExact(session_id) AS last_day, max(ts) AS last_event
  FROM tokenlayer.session_events
  WHERE ts >= now64(3) - INTERVAL 1 DAY AND ts <= now64(3) AND session_id != '' AND machine IN ('m1', 'm4')
- GROUP BY machine
+ GROUP BY GROUPING SETS ((machine), ())
  SETTINGS max_execution_time=5`;
-export const agentsHourlySQL = `SELECT machine, toUnixTimestamp(toStartOfHour(ts)) AS hour, uniqExact(session_id) AS agents
+export function agentsSpanSQL(span: AgentSpan) {
+  const spec = AGENT_SPANS[span];
+  return `SELECT machine, toUnixTimestamp(${bucketSQL("ts", spec.bucketHours)}) AS hour, uniqExact(session_id) AS agents
  FROM tokenlayer.session_events
- WHERE ts >= toStartOfHour(now64(3)) - INTERVAL 167 HOUR AND ts <= now64(3) AND session_id != '' AND machine IN ('m1', 'm4')
- GROUP BY machine, hour ORDER BY machine, hour
+ WHERE ts >= ${spanStartSQL(spec)} AND ts <= now64(3) AND session_id != '' AND machine IN ('m1', 'm4')
+ GROUP BY GROUPING SETS ((machine, hour), (hour)) ORDER BY machine, hour
  SETTINGS max_execution_time=10`;
+}
+export const agentsHourlySQL = agentsSpanSQL("7d");
 export const heartbeatSQL = `SELECT machine, toUnixTimestamp64Milli(max(ingested_at)) AS last_beat,
  argMax(result, ingested_at) AS result, argMax(error_class, ingested_at) AS error_class,
  toUnixTimestamp64Milli(now64(3)) AS now
@@ -260,30 +325,37 @@ export const heartbeatSQL = `SELECT machine, toUnixTimestamp64Milli(max(ingested
  SETTINGS max_execution_time=5`;
 export const clockSQL = `SELECT toUnixTimestamp64Milli(now64(3)) AS now`;
 
+/** `hours` holds one count per bar of `bucket_hours` (an hour on the 7-day span, six hours on 30 days). */
 export type MacView = {
   mac: string; name: string; running_now: number; last_hour: number; last_day: number; last_event: string | null;
   heartbeat_age_s: number | null; heartbeat_result: string | null; stale: boolean; words: string;
-  hours: number[]; hours_start: string; peak: number;
+  hours: number[]; hours_start: string; bucket_hours: number; peak: number;
 };
+type AgentRows = { machine: string; hour: unknown; agents: unknown }[];
+function agentBars(rows: AgentRows, machine: string, buckets: number[]) {
+  const hours = buckets.map(() => 0);
+  for (const r of rows)
+    if (r.machine === machine) {
+      const i = bucketIndex(buckets, Number(r.hour) * 1000);
+      if (i >= 0) hours[i] = Number(r.agents);
+    }
+  return hours;
+}
 export function agents(o: {
   now: number;
   current: { machine: string; running_now: unknown; last_hour: unknown; last_day?: unknown; last_event: unknown }[];
   beats: { machine: string; last_beat: unknown; result: unknown; error_class: unknown }[];
-  hourly: { machine: string; hour: unknown; agents: unknown }[];
+  hourly: AgentRows;
+  span?: AgentSpan;
 }): MacView[] {
-  const start = Math.floor(o.now / HOUR) * HOUR - 167 * HOUR;
+  const spec = AGENT_SPANS[o.span ?? "7d"], buckets = spanBuckets(spec, o.now);
   return MACS.map(({ mac, name }) => {
     const c = o.current.find(r => r.machine === mac), beat = o.beats.find(r => r.machine === mac);
     const beatAt = Number(beat?.last_beat ?? NaN);
     const age = Number.isFinite(beatAt) ? Math.max(0, o.now - beatAt) : null;
     const stale = age === null || age > LIMITS.heartbeatStaleMin * MIN;
     const failing = beat?.result === "error";
-    const hours = Array.from({ length: 168 }, () => 0);
-    for (const r of o.hourly)
-      if (r.machine === mac) {
-        const i = Math.round((Number(r.hour) * 1000 - start) / HOUR);
-        if (i >= 0 && i < 168) hours[i] = Number(r.agents);
-      }
+    const hours = agentBars(o.hourly, mac, buckets);
     // Plain words: the "sender" is the program on each Mac that reports its sessions. Beats are looked up over
     // LIMITS.heartbeatLookbackDays, so "no beat" means none in that span, not provably never.
     // Sessions can keep arriving from a Mac whose sender sends no status beat (the M1 on 30 Nov): say that, not "may be low".
@@ -305,10 +377,25 @@ export function agents(o: {
       last_event: iso(toMs(c?.last_event)),
       heartbeat_age_s: age === null ? null : Math.round(age / 1000),
       heartbeat_result: beat ? String(beat.result) : null,
-      stale: stale || failing, words, hours, hours_start: new Date(start).toISOString(),
-      peak: Math.max(0, ...hours),
+      stale: stale || failing, words, hours, hours_start: new Date(buckets[0]!).toISOString(),
+      bucket_hours: spec.bucketHours, peak: Math.max(0, ...hours),
     };
   });
+}
+/** Both Macs as one: the total rows (machine ''), where a conversation seen on both Macs counts once. Its counts may be
+ * low whenever either Mac's may be, and it says which. */
+export function agentsBoth(o: {
+  now: number; span?: AgentSpan; macs: MacView[];
+  current: { machine: string; running_now: unknown; last_hour: unknown; last_day?: unknown; last_event: unknown }[];
+  hourly: AgentRows;
+}): MacView {
+  const spec = AGENT_SPANS[o.span ?? "7d"], buckets = spanBuckets(spec, o.now);
+  const c = o.current.find(r => r.machine === ""), hours = agentBars(o.hourly, "", buckets);
+  const low = o.macs.filter(m => m.stale);
+  return { mac: "both", name: "Both Macs", running_now: Number(c?.running_now ?? 0), last_hour: Number(c?.last_hour ?? 0),
+    last_day: Number(c?.last_day ?? 0), last_event: iso(toMs(c?.last_event)), heartbeat_age_s: null, heartbeat_result: null,
+    stale: low.length > 0, words: low.map(m => m.words).join(". "), hours, hours_start: new Date(buckets[0]!).toISOString(),
+    bucket_hours: spec.bucketHours, peak: Math.max(0, ...hours) };
 }
 
 /**
@@ -316,48 +403,83 @@ export function agents(o: {
  * time of that request.
  */
 // ISO week begins Monday at midnight in Asia/Jerusalem, including DST transitions.
-export const spendContextBound = `ts >= toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem') - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`;
-export const spendSQL = `WITH req AS (
+const WEEK_START = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem')";
+// Last week's Monday is the Date seven days before this week's: calendar days, so a clock change cannot move it.
+const LAST_WEEK_START = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem') - 7, 3, 'Asia/Jerusalem')";
+/** Each spend span's request window and folder context (two days before the window, as for the week). session_events keeps
+ * 30 days, so on the 30-day span the oldest requests can find no folder ("No folder recorded"). */
+const SPEND_WINDOWS: Record<SpendSpan, { requests: string; context: string }> = {
+  week: { requests: `ts >= ${WEEK_START} AND ts <= now64(3)`,
+    context: `ts >= ${WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY` },
+  lastweek: { requests: `ts >= ${LAST_WEEK_START} AND ts < ${WEEK_START}`,
+    context: `ts >= ${LAST_WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY` },
+  "30d": { requests: "ts >= now64(3) - INTERVAL 30 DAY AND ts <= now64(3)",
+    context: `ts >= now64(3) - INTERVAL ${30 + LIMITS.spendContextLookbackDays} DAY` },
+};
+export const spendContextBound = SPEND_WINDOWS.week.context;
+export function spendSpanSQL(span: SpendSpan) {
+  const w = SPEND_WINDOWS[span];
+  // Most sessions stay in one folder for their whole context (36 of 10,220 moved over 30 days on 2 Dec), so a session
+  // with one folder takes it directly; only sessions that moved pay for the per-event ASOF match. Same rows as matching
+  // every session (checked on live data for each span), at a fraction of the join: 30 days fit the 2 s budget.
+  return `WITH req AS (
  SELECT session_id, ts, total_tokens, model FROM tokenlayer.proxy_usage FINAL
- WHERE ts >= toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem') AND ts <= now64(3)
+ WHERE ${w.requests}
+ ), events AS (
+ -- Bounded context includes the two days before the window. Shipper project rolls worktrees into their repo.
+ SELECT session_id, ts, if(project != '', project, '(other)') AS folder, ingested_at, byte_offset, content_hash
+ FROM tokenlayer.session_events
+ WHERE ${w.context} AND ts <= now64(3) AND session_id != '' AND (cwd != '' OR project != '')
+ AND session_id IN (SELECT session_id FROM req WHERE session_id != '')
+ ), sessions AS (
+ SELECT session_id, uniqExact(folder) AS folders, any(folder) AS only FROM events GROUP BY session_id
  ), moves AS (
  -- Do not bucket by minute: X → Y → X can happen within the same minute.
- -- Bounded context includes the two days before this week. Shipper project rolls worktrees into their repo.
- SELECT session_id, ts AS at,
- argMax(if(project != '', project, '(other)'), tuple(ingested_at, byte_offset, content_hash)) AS folder
- FROM tokenlayer.session_events
- WHERE ${spendContextBound} AND ts <= now64(3) AND session_id != '' AND (cwd != '' OR project != '')
- AND session_id IN (SELECT session_id FROM req WHERE session_id != '')
+ SELECT session_id, ts AS at, argMax(folder, tuple(ingested_at, byte_offset, content_hash)) AS folder
+ FROM events WHERE session_id IN (SELECT session_id FROM sessions WHERE folders > 1)
  GROUP BY session_id, ts ORDER BY session_id, at
  ), earliest AS (
  SELECT session_id, argMin(folder, at) AS folder FROM moves GROUP BY session_id
- ) SELECT multiIf(r.session_id = '', '(no session id)', m.folder != '', m.folder,
+ ) SELECT multiIf(r.session_id = '', '(no session id)', s.folders = 1, s.only, m.folder != '', m.folder,
  e.folder != '', e.folder, '(no folder recorded)') AS project,
  count() AS requests, sum(r.total_tokens) AS tokens,
  sumIf(r.total_tokens, startsWith(r.model, 'claude-fable-')) AS fable_tokens,
  ${modelTokenSums("r.model", "r.total_tokens")},
  toUnixTimestamp64Milli(max(r.ts)) AS newest
  FROM req r
+ LEFT JOIN sessions s ON r.session_id = s.session_id
  ASOF LEFT JOIN (SELECT * FROM moves ORDER BY session_id, at) m ON r.session_id = m.session_id AND r.ts >= m.at
  LEFT JOIN earliest e ON r.session_id = e.session_id
  GROUP BY project ORDER BY tokens DESC
  SETTINGS max_execution_time=5`;
+}
+export const spendSQL = spendSpanSQL("week");
 
 export type SpendRow = { project: string; requests: number; tokens: number; fable_tokens: number } & ModelTokenFields<number>;
 type SpendQueryRow = { project: string; requests: unknown; tokens: unknown; fable_tokens: unknown; newest: unknown } & ModelTokenFields<unknown>;
-export function spend(rows: SpendQueryRow[], now: number) {
+const SPEND_WORDS: Record<SpendSpan, { window: string; none: string }> = {
+  week: { window: "current ISO week (Asia/Jerusalem)", none: "No requests recorded this week" },
+  lastweek: { window: "previous ISO week (Asia/Jerusalem)", none: "No requests recorded last week" },
+  "30d": { window: "last 30 days", none: "No requests recorded in the last 30 days" },
+};
+export function spend(rows: SpendQueryRow[], now: number, span: SpendSpan = "week") {
   const list: SpendRow[] = rows.map(r => ({ project: r.project, requests: Number(r.requests),
     tokens: Number(r.tokens), fable_tokens: Number(r.fable_tokens), ...modelTokenNumbers(r) }));
   const newest = Math.max(...rows.map(r => Number(r.newest)).filter(Number.isFinite), -Infinity);
   const age = Number.isFinite(newest) ? Math.max(0, now - newest) : null;
   const total = list.reduce((n, r) => n + r.tokens, 0);
+  // Last week is closed: its newest request is old by design, so it never says the feed stopped.
+  if (span === "lastweek")
+    return { span, window: SPEND_WORDS[span].window, total, rows: list, newest_request_at: iso(newest), stale: false,
+      words: age === null ? SPEND_WORDS[span].none : "Last week, closed" };
   return {
-    window: "current ISO week (Asia/Jerusalem)",
+    span,
+    window: SPEND_WORDS[span].window,
     total,
     rows: list,
     newest_request_at: iso(newest),
     stale: age === null || age > LIMITS.spendStaleMin * MIN,
-    words: age === null ? "No requests recorded this week"
+    words: age === null ? SPEND_WORDS[span].none
       : age > LIMITS.spendStaleMin * MIN ? `Newest request ${ago(age)}: request records may have stopped arriving`
         : `Newest request ${ago(age)}`,
   };

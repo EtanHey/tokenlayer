@@ -158,6 +158,7 @@ const vendorModel = (history:unknown[], extra:Record<string,unknown>={}) => {
   return ctx.TL.vendorLab('cursor','Cursor',{vendors:{cursor:{pct:39,window:'7d',observed_at:iso(now),
     resets_at:iso(now+48*H),stale:false,history,...extra}}},{now,T0:now-14*24*H,T1:now+7*24*H},24);
 };
+const hm = (t:number) => new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(t);
 const historyPoint = (h:number,pct:number) => ({hour:iso(now-h*H),read_at:iso(now-h*H),pct,window:'7d',reset_at:null});
 
 test('rounding drops up to half a point and their rebounds add neither resets nor burn', () => {
@@ -174,7 +175,8 @@ test('unknown vendor stats explain absent, short, sparse, failed and stale readi
   const cases:[unknown[],Record<string,unknown>,string][]=[
     [[],{},'no readings in the last 24 h'],
     [[historyPoint(0.1,38)],{},'only 6 min of readings (needs 15)'],
-    [[historyPoint(4,38)],{},'no intervals of at most 2 h without a reset'],
+    // Four hours with no reading, then only the current one: the gap and what the pace still needs (dashboard v3 B).
+    [[historyPoint(4,38)],{},`no readings ${hm(now-4*H)}–${hm(now)}; pace needs 15 min since then`],
     [[],{history:{error:'unavailable'}},'pace readings did not load'],
     [[],{stale:true,stale_reason:'Reading is stale'},'Reading is stale'],
     [[],{pct:null},'no current percentage reading'],
