@@ -116,7 +116,7 @@ jobs:
         run: |
           if test -f "$TOKENLAYER_TEST_TIMING_FILE"; then
             awk '/^(base|candidate) tests\/(integration\/(repartition|history-failure)\.it|lib\/local-clickhouse-prewarm)\.test\.ts [0-9]+ms$/ { print "test file timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
-            awk '/^(base|candidate) unit-shard-[123] [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit shard timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk '/^(base|candidate) unit-shard-[0-9]+ [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit shard timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
           fi
   raise-floor:
     needs: ci
