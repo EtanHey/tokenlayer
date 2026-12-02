@@ -22,6 +22,7 @@ type Job = {
   site?: Record<string, string>;
 };
 export const jobs: Record<string, Job> = {
+  'agy-quota': { machines: ['m1'] },
   clickhouse: { machines: ['m1'], setup: 'hub' },
   dashboard: { machines: ['m1'], site: { LOGINS: 'TOKENLAYER_DASHBOARD_LOGINS', ORIGIN: 'TOKENLAYER_DASHBOARD_ORIGIN' } },
   drain: { machines: ['m1'], setup: 'ship m1' },

@@ -1,0 +1,45 @@
+└ Models & Quota
+
+  Account: (account removed)
+
+  ⣷  Loading quota summary...
+
+  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close
+                                                               Gemini 4 Neon · highGEMINI MODELS
+  Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)
+
+  Weekly Limit Remaining
+[███████████████████████████████████░░░░░░░░░░░░░░░] 69.18%
+Refreshes in 6d 6h 6m
+
+  Five Hour Limit Remaining
+[█████████████████████████████████████████░░░░░░░░░] 82.36%
+Refreshes in 4h 38m
+
+
+CLAUDE AND GPT MODELS
+  Models within this group: Claude Opus 5.5, Claude Sonnet 5.5
+
+  Weekly Limit Remaining
+[█████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░] 50.00%
+Refreshes in 2d 19h 37m
+
+  Five Hour Limit Remaining
+[██████████████████████████████████████████████████] 100.00%
+Quota available
+
+
+  │Within each group, models share a weekly limit and a 5-hour limit. Quota is
+  │consumed proportionally to the cost of the tokens. Thus, limits will last
+  │longer with shorter tasks or using more cost-effective models. The 5-hour
+  │limit smooths out aggregate demand to fairly distribute global capacity
+  │across all users, while your weekly limit is tied directly to your individual
+  │tier.
+
+  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close
+                                                               Gemini 4 Neon · high                                     (Google AI Pro)
+
+
+
+
+

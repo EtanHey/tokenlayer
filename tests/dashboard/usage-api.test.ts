@@ -81,11 +81,16 @@ test("antigravity from the hand reading: used = 100 − left, each window lastin
     other: { weekly_left: 50, five_hour_left: 30, weekly_resets_at: at(read + 80 * H) } } };
   const fresh = usageSummary(base({ hand, vendors: { antigravity: { pct: null, stale: true } } })).labs[2];
   expect(fresh).toEqual({ id: "antigravity", used_pct: 80, resets_at: null, read_at: at(read), stale: false, source: "hand",
-    pools: [{ id: "gemini", used_pct: 80, resets_at: null }, { id: "other", used_pct: 70, resets_at: null }] });
+    pools: [{ id: "gemini", used_pct: 80, resets_at: null,
+        weekly: { used_pct: 0, resets_at: null }, five_hour: { used_pct: 80, resets_at: null } },
+      { id: "other", used_pct: 70, resets_at: null,
+        weekly: { used_pct: 50, resets_at: at(read + 80 * H) }, five_hour: { used_pct: 70, resets_at: null } }] });
   // Six hours after the reading, the five-hour windows have reset; the weekly figures still stand.
   const later = usageSummary(base({ now: read + 6 * H, hand })).labs[2];
-  expect(later.pools).toEqual([{ id: "gemini", used_pct: 0, resets_at: null },
-    { id: "other", used_pct: 50, resets_at: at(read + 80 * H) }]);
+  expect(later.pools).toEqual([{ id: "gemini", used_pct: 0, resets_at: null,
+      weekly: { used_pct: 0, resets_at: null }, five_hour: { used_pct: null, resets_at: null } },
+    { id: "other", used_pct: 50, resets_at: at(read + 80 * H),
+      weekly: { used_pct: 50, resets_at: at(read + 80 * H) }, five_hour: { used_pct: null, resets_at: null } }]);
   expect(later).toMatchObject({ used_pct: 50, resets_at: at(read + 80 * H), stale: false });
   // A week on, the reading is stale; a live reading always wins over it.
   expect(usageSummary(base({ now: read + 7 * 24 * H, hand })).labs[2]).toMatchObject({ stale: true, source: "hand" });
@@ -189,4 +194,27 @@ test("GET /api/usage: behind the login, read-only, no-store, the documented keys
   const failed = await h(new Request("https://dash.test/api/usage", { headers: { "Tailscale-User-Login": "owner", "X-Tokenlayer-Refresh": "1" } }));
   expect(failed.status).toBe(503);
   expect(await failed.text()).toBe(JSON.stringify({ error: "Usage source unavailable" }));
+});
+
+// Dashboard v3 A: agy's own /usage panel, read on the M1 every 10 minutes (docs/agy-quota.md).
+test("antigravity from agy's panel: both pools with their weekly and five-hour windows, source live", () => {
+  const read = now - 4 * 60_000;
+  const agy = { read_at: at(read), attempted_at: at(read), last_error: null, pools: [
+    { id: "gemini" as const, label: "Gemini models", models: ["Gemini 4 Neon"],
+      weekly: { left_pct: 72.62, refreshes_at: at(now + 150 * H) }, five_hour: { left_pct: 96.1, refreshes_at: at(now + 4 * H) } },
+    { id: "other" as const, label: "Claude and GPT models", models: ["Claude Opus 5.5"],
+      weekly: { left_pct: 50, refreshes_at: at(now + 67 * H) }, five_hour: { left_pct: 100, refreshes_at: null } }] };
+  const hand = { read_at: at(now - 20 * H), pools: { gemini: { weekly_left: 100, five_hour_left: 100 }, other: { weekly_left: 50, five_hour_left: 100 } } };
+  const ag: unknown = usageSummary(base({ agy, hand })).labs[2];
+  expect(ag).toEqual({ id: "antigravity", used_pct: 50, resets_at: at(now + 67 * H), read_at: at(read), stale: false, source: "live",
+    pools: [
+      { id: "gemini", used_pct: 27.38, resets_at: at(now + 150 * H),
+        weekly: { used_pct: 27.38, resets_at: at(now + 150 * H) }, five_hour: { used_pct: 3.9, resets_at: at(now + 4 * H) } },
+      { id: "other", used_pct: 50, resets_at: at(now + 67 * H),
+        weekly: { used_pct: 50, resets_at: at(now + 67 * H) }, five_hour: { used_pct: 0, resets_at: null } }] });
+  // A window past its refresh time has not been read since: null, and the pool falls back to its other window.
+  const later = usageSummary(base({ now: now + 4 * H + 60_000, agy: { ...agy, read_at: at(now + 4 * H - 60_000) } })).labs[2];
+  expect(later.pools[0]).toMatchObject({ used_pct: 27.38, five_hour: { used_pct: null } });
+  // Older than 30 minutes: agy gives way to the hand reading.
+  expect(usageSummary(base({ now: read + 31 * 60_000, agy, hand })).labs[2]).toMatchObject({ source: "hand" });
 });

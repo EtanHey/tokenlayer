@@ -1,0 +1,158 @@
+import { afterAll, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AgyError, LOCK_MAX_AGE_MS, parseAgyUsage, readAgyFile, readAgyPanel, runOnce, screenText, validAgyFile, withLock } from "../../src/usage/agy-quota";
+
+const RAW = readFileSync(join(import.meta.dir, "../fixtures/agy/usage-panel.raw"), "utf8");
+const FAKE = join(import.meta.dir, "../fixtures/agy/fake-agy.ts");
+const MIN = 60_000, H = 60 * MIN, D = 24 * H;
+const READ = Math.floor(Date.now() / MIN) * MIN - 5 * MIN; // relative: the date audit allows no fixed dates here
+const at = (t: number) => new Date(t).toISOString();
+const dirs: string[] = [];
+const scratch = () => { const d = mkdtempSync(join(tmpdir(), "agy-quota-")); dirs.push(d); return d; };
+afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+const code = async (p: Promise<unknown>) => { try { await p; return "resolved"; } catch (e) { return e instanceof AgyError ? e.code : String(e); } };
+
+test("the recorded agy /usage panel gives both pools, each with its weekly and five-hour limit, refresh times and models", () => {
+  expect(RAW).not.toMatch(/@/); // the fixture's Account line was removed before it was committed
+  expect(parseAgyUsage(RAW, READ)).toEqual({
+    read_at: at(READ),
+    pools: [
+      { id: "gemini", label: "Gemini models",
+        models: ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Argon)"],
+        weekly: { left_pct: 72.62, refreshes_at: at(READ + 6 * D + 6 * H + 20 * MIN) }, // "Refreshes in 6d 6h 20m"
+        five_hour: { left_pct: 96.1, refreshes_at: at(READ + 4 * H + 51 * MIN) } }, // "4h 51m"
+      { id: "other", label: "Claude and GPT models", models: ["Claude Opus 5.5", "Claude Sonnet 5.5"],
+        weekly: { left_pct: 50, refreshes_at: at(READ + 2 * D + 19 * H + 50 * MIN) },
+        five_hour: { left_pct: 100, refreshes_at: null } }, // "Quota available": full, no refresh time
+    ],
+  });
+});
+
+test("a panel drawn as \"Loading quota summary...\" first, then filled in place, still reads (recorded on the M1)", () => {
+  const loading = readFileSync(join(import.meta.dir, "../fixtures/agy/usage-panel-loading.txt"), "utf8");
+  expect(loading).not.toMatch(/@/);
+  const q = parseAgyUsage(loading, READ);
+  expect(q.pools.map(p => [p.id, p.models.length, p.weekly.left_pct, p.five_hour.left_pct, p.five_hour.refreshes_at])).toEqual([
+    ["gemini", 6, 69.18, 82.36, at(READ + 4 * H + 38 * MIN)], ["other", 2, 50, 100, null]]);
+  // Before the pools arrive the panel is not a reading yet.
+  expect(() => parseAgyUsage(loading.slice(0, loading.indexOf("GEMINI MODELS")), READ)).toThrow("garbled");
+});
+
+test("the parsed reading carries no account line, whatever the panel printed there", () => {
+  const withAccount = RAW.replace("(account removed)", "someone" + "@" + "example.com");
+  const out = JSON.stringify(parseAgyUsage(withAccount, READ));
+  expect(out).not.toContain("example.com");
+  expect(out).not.toContain("Account");
+});
+
+test("\"Quota available\" on a weekly limit is also 100% left with no refresh time", () => {
+  const raw = screenText(RAW).replace(/\[█+░*\] 72\.62%\n\s*Refreshes in 6d 6h 20m/, "[███] 100.00%\n    Quota available");
+  expect(parseAgyUsage(raw, READ).pools[0].weekly).toEqual({ left_pct: 100, refreshes_at: null });
+});
+
+test("a pool missing from the panel is left out; the other pool still reads", () => {
+  const text = screenText(RAW);
+  const onlyOther = text.slice(0, text.indexOf("GEMINI MODELS")) + text.slice(text.indexOf("CLAUDE AND GPT MODELS"));
+  expect(parseAgyUsage(onlyOther, READ).pools.map(p => p.id)).toEqual(["other"]);
+  // A pool cut off before its five-hour refresh line is incomplete, so it is not offered.
+  const cut = text.slice(0, text.indexOf("Refreshes in 2d 19h 50m"));
+  expect(parseAgyUsage(cut, READ).pools.map(p => p.id)).toEqual(["gemini"]);
+});
+
+test("a garbled or absent panel is an error, never an empty or invented reading", () => {
+  expect(() => parseAgyUsage("agy started\r\n? for shortcuts", READ)).toThrow("no-panel");
+  const text = screenText(RAW);
+  for (const bad of [text.replaceAll("%", ""), text.replace(/\d+\.\d+%/g, "140.00%"), text.replace(/Refreshes in [^\n]+/g, "Refreshes in soon")])
+    expect(() => parseAgyUsage(bad, READ)).toThrow("garbled");
+});
+
+test("the reader types /usage, presses Enter only after the slash menu offers it, reads the panel and stops agy", async () => {
+  const dir = scratch(), log = join(dir, "sent.log");
+  const sent: string[] = [];
+  const q = await readAgyPanel({ bin: process.execPath, args: [FAKE, "ok", log], cwd: dir, now: () => READ, sent: s => sent.push(s) });
+  expect(q.pools.map(p => [p.id, p.weekly.left_pct, p.five_hour.left_pct])).toEqual([["gemini", 72.62, 96.1], ["other", 50, 100]]);
+  expect(sent.join("")).toBe("/usage\r\x1b\x03\x03"); // nothing else: no prompt text, ever
+  expect(readFileSync(log, "utf8")).toBe("/usage\r\x1b\x03");  // the second Ctrl-C finds agy already gone
+}, 20_000);
+
+test("without agy's slash menu the reader never presses Enter (no prompt can reach a model)", async () => {
+  const dir = scratch(), log = join(dir, "sent.log");
+  expect(await code(readAgyPanel({ bin: process.execPath, args: [FAKE, "no-menu", log], cwd: dir }))).toBe("no-menu");
+  expect(readFileSync(log, "utf8")).not.toContain("\r");
+}, 20_000);
+
+test("a hung agy times out and is killed within the hard deadline", async () => {
+  const dir = scratch(), started = Date.now();
+  expect(await code(readAgyPanel({ bin: process.execPath, args: [FAKE, "hang"], cwd: dir, timeoutMs: 2000 }))).toBe("timeout");
+  expect(Date.now() - started).toBeLessThan(2000 + 7000); // deadline + Esc/Ctrl-C/SIGTERM/SIGKILL grace
+}, 20_000);
+
+test("an agy that ignores Esc, Ctrl-C and SIGTERM is still stopped", async () => {
+  const dir = scratch(), pidFile = join(dir, "sent.log");
+  const q = await readAgyPanel({ bin: process.execPath, args: [FAKE, "stubborn", pidFile], cwd: dir, now: () => READ });
+  expect(q.pools).toHaveLength(2);
+}, 20_000);
+
+test("a process agy started that ignores HUP and TERM is stopped with agy (the whole process group)", async () => {
+  const dir = scratch(), pidFile = join(dir, "child.pid");
+  const q = await readAgyPanel({ bin: process.execPath, args: [FAKE, "child", join(dir, "sent.log"), pidFile], cwd: dir, now: () => READ });
+  expect(q.pools).toHaveLength(2);
+  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  expect(pid).toBeGreaterThan(0);
+  let alive = true;
+  for (let i = 0; i < 20 && alive; i++) { try { process.kill(pid, 0); await Bun.sleep(100); } catch { alive = false; } }
+  if (alive) process.kill(pid, "SIGKILL");
+  expect(alive).toBe(false);
+}, 20_000);
+
+test("a missing agy binary is named as such", async () => {
+  expect(await code(readAgyPanel({ bin: join(scratch(), "no-such-agy"), timeoutMs: 3000 }))).toBe("no-agy");
+}, 20_000);
+
+test("one reader at a time: a live lock refuses, a dead owner's lock is taken over", async () => {
+  const dir = scratch();
+  writeFileSync(join(dir, "agy-quota.lock"), String(process.pid));
+  expect(await code(withLock(dir, async () => 1))).toBe("busy");
+  writeFileSync(join(dir, "agy-quota.lock"), "999999");
+  expect(await withLock(dir, async () => 7)).toBe(7);
+  expect(existsSync(join(dir, "agy-quota.lock"))).toBe(false);
+});
+
+test("an old lock is stale even when its pid is alive again (reboot, pid reuse); a just-created empty lock is busy", async () => {
+  const dir = scratch(), lock = join(dir, "agy-quota.lock");
+  writeFileSync(lock, String(process.pid)); // a live pid
+  const later = () => Date.now() + LOCK_MAX_AGE_MS + 1000;
+  expect(await withLock(dir, async () => 8, later)).toBe(8);
+  writeFileSync(lock, ""); // a reader between creating the lock and writing its pid
+  expect(await code(withLock(dir, async () => 1))).toBe("busy");
+  expect(await withLock(dir, async () => 9, later)).toBe(9);
+});
+
+test("a run writes a private file; a failed run keeps the last good reading and names the failure", async () => {
+  const dir = scratch(), file = join(dir, "agy-quota.json");
+  const ok = await runOnce({ dir, bin: process.execPath, args: [FAKE, "ok"], now: () => READ });
+  expect(ok.error).toBeNull();
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  const good = await readAgyFile(file);
+  expect(good).toMatchObject({ read_at: at(READ), last_error: null });
+  expect(good!.pools).toHaveLength(2);
+  const failed = await runOnce({ dir, bin: process.execPath, args: [FAKE, "hang"], timeoutMs: 1500, now: () => READ + 600_000 });
+  expect(failed.error).toBe("timeout");
+  expect(await readAgyFile(file)).toEqual({ ...good!, attempted_at: new Date(READ + 600_000).toISOString(), last_error: "timeout" });
+  chmodSync(file, 0o644);
+  expect(await readAgyFile(file)).toBeNull(); // not private: not read
+}, 30_000);
+
+test("the file is rebuilt from untrusted JSON: unknown keys, pools and strings are dropped", () => {
+  const raw = { read_at: at(READ), attempted_at: at(READ + 5000), last_error: "rm -rf", secret: "x",
+    pools: [{ id: "gemini", label: "<b>", models: ["Gemini 4 Neon", "a@b.c", "<script>"], extra: 1,
+      weekly: { left_pct: 72.62, refreshes_at: at(READ + 6 * D) }, five_hour: { left_pct: 96.1, refreshes_at: null } },
+    { id: "bogus", weekly: { left_pct: 1, refreshes_at: null }, five_hour: { left_pct: 1, refreshes_at: null } }] };
+  expect(validAgyFile(raw)).toEqual({ read_at: at(READ), attempted_at: at(READ + 5000), last_error: null,
+    pools: [{ id: "gemini", label: "Gemini models", models: ["Gemini 4 Neon"],
+      weekly: { left_pct: 72.62, refreshes_at: at(READ + 6 * D) }, five_hour: { left_pct: 96.1, refreshes_at: null } }] });
+  expect(validAgyFile({ ...raw, attempted_at: "yesterday" })).toBeNull();
+  expect(validAgyFile({ ...raw, pools: [{ ...raw.pools[0], weekly: { left_pct: 101, refreshes_at: null } }] })?.read_at).toBeNull();
+});

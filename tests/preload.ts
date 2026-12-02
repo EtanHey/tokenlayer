@@ -11,6 +11,10 @@ const ambientGit = Object.keys(process.env).filter(name => name.startsWith('GIT_
 for (const name of ambientGit) delete process.env[name];
 if (ambientGit.length) console.error(`[tokenlayer tests] removed ambient ${ambientGit.join(', ')} so tests see a clean Git environment`);
 
+// The M1 keeps a real agy quota file in ~/.config/tokenlayer (docs/agy-quota.md). Tests never read it: they point the
+// reader at a folder that does not exist, and tests that need a reading inject one.
+process.env.TOKENLAYER_AGY_DIR ??= `/nonexistent/tokenlayer-tests-${process.pid}`;
+
 if (clickhouseAbsent) {
   console.error(`[tokenlayer tests] SKIPPING real-ClickHouse integration tests: ${CLICKHOUSE_SKIP_REASON}. Skipped is not passed.`);
   // A preload afterAll runs once, after the last test file.

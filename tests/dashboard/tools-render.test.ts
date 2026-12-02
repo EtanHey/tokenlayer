@@ -830,7 +830,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
 function serveOverview(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
-  handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>) {
+  handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -861,6 +861,7 @@ function serveOverview(withVendorHistory = false, antigravity?: object, vendorFa
   if (handReading) writeFileSync(file, JSON.stringify({ antigravity: handReading }), { mode: 0o600 });
   const handler = createHandler({
     handReading: () => readHandReading(file),
+    agyQuota: async () => agyQuota as any,
     vendors: async () => {
       const failure = vendorFailure();
       if (failure === "throw") throw Error("fixture vendor refresh failure");
@@ -1447,4 +1448,66 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
       server.stop(true);
     }
   },30_000);
+}
+
+// Dashboard v3 A: the Antigravity card read from agy's own /usage panel, and its fallback to the hand reading.
+for (const variant of ["agy", "agy-old"] as const) {
+  test.skipIf(!chrome)(`Antigravity ${variant}: agy's panel on the card at desktop and phone widths`, async () => {
+    const at = (h: number) => new Date(now + h * HOUR_MS).toISOString();
+    const read = variant === "agy" ? -4 / 60 : -45 / 60;
+    const hours = Math.floor(now / HOUR_MS) * HOUR_MS;
+    const weekly = Array.from({ length: 30 }, (_, i) => {
+      const t = new Date(hours - (30 - i) * HOUR_MS + 1800_000).toISOString();
+      return { hour: new Date(hours - (30 - i) * HOUR_MS).toISOString(), read_at: t, pct: 12 + i * 0.5, window: "7d", reset_at: at(150) };
+    });
+    const agy = { read_at: at(read), attempted_at: at(read), last_error: null, pools: [
+      { id: "gemini", label: "Gemini models", models: ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Argon)"],
+        weekly: { left_pct: 72.62, refreshes_at: at(150) }, five_hour: { left_pct: 96.1, refreshes_at: at(4.85) } },
+      { id: "other", label: "Claude and GPT models", models: ["Claude Opus 5.5", "Claude Sonnet 5.5"],
+        weekly: { left_pct: 50, refreshes_at: at(67.8) }, five_hour: { left_pct: 100, refreshes_at: null } }],
+      history: { gemini: { weekly, five_hour: [] }, other: { weekly: [], five_hour: [] } } };
+    const handReading = { read_at: at(-18), pools: { gemini: { weekly_left: 100, five_hour_left: 100 }, other: { weekly_left: 50, five_hour_left: 100 } } };
+    const server = serveOverview(true, undefined, () => null, handReading, agy), b = shared;
+    try {
+      for (const width of [1440, 390]) {
+        await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await b.goto(`http://127.0.0.1:${server.port}/`);
+        const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
+        const word = variant === "agy" ? "read automatically" : "Read by hand";
+        for (let i = 0; i < 60 && !(await b.evaluate(`${card}?.innerText.includes('${word}')`)); i++) await Bun.sleep(50);
+        await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
+        const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
+          left:[...${card}.querySelectorAll('.agy-meter .big')].map(x=>x.innerText),
+          bars:[...${card}.querySelectorAll('.agy-bar i')].map(x=>Math.round(x.getBoundingClientRect().width / x.parentElement.getBoundingClientRect().width * 1000) / 10),
+          charts:${card}.querySelectorAll('.chart-wrap svg path').length,
+          group:document.querySelector('#acct-groups .group[data-lab=antigravity]').innerText,
+          rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
+        if (process.env.D2_SHOTS) {
+          const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+            clip: { x: 0, y: view.rect.y, width, height: view.rect.height, scale: 1 } });
+          await Bun.write(join(process.env.D2_SHOTS, `antigravity-${variant}-${width}.png`), Buffer.from(shot.data, "base64"));
+        }
+        expect(view.scroll).toBeLessThanOrEqual(view.width);
+        if (variant === "agy") {
+          expect(view.text).toMatch(/read automatically \d\d:\d\d/);
+          expect(view.text).not.toContain("Read by hand");
+          expect(view.left).toEqual(["72.6%", "96.1%", "50%", "100%"]);
+          expect(view.bars).toEqual([72.6, 96.1, 50, 100]);
+          expect(view.text).toContain("Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)");
+          expect(view.text).toMatch(/refreshes \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 6 d 6 h/);
+          expect(view.text).toMatch(/refreshes \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 4 h 5\d min/);
+          expect(view.text).toContain("Quota available");
+          expect(view.text).not.toContain("No reading");
+          expect(view.charts).toBeGreaterThan(0); // Gemini has 30 h of recorded weekly readings
+          expect(view.group).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
+        } else {
+          expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read (4[5-9]|5\d) min old/); // 45 min at fixture time; a loaded runner can render a minute or more later
+          expect(view.left).toEqual([]);
+        }
+      }
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
 }

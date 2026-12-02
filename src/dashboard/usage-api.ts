@@ -1,4 +1,5 @@
 import type { ResetEntry } from "../fable/reset-ledger";
+import type { AgyFile } from "../usage/agy-quota";
 
 /** GET /api/usage: one small, stable read for menu-bar apps (BrainBar), from the same readings the pages use.
  * Percentages are USED (0–100), as in the M4's usage.json. A value never read is null, never 0. Fixed ids only. */
@@ -24,7 +25,11 @@ export type UsageInput = {
   routing: { mode?: string; applied?: string } | null;
   vendors: Record<string, Vendor> | null;
   hand: { read_at: string; pools: Record<typeof POOLS[number], HandPool> } | null;
+  /** agy's own /usage panel (docs/agy-quota.md); it wins while it is at most 30 minutes old. */
+  agy?: AgyFile | null;
 };
+/** An automatic agy reading older than this gives way to the T3 cache or the hand reading (the card does the same). */
+export const AGY_FRESH_MS = 30 * 60_000;
 
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : null;
 const iso = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : null;
@@ -52,12 +57,32 @@ function handPool(id: typeof POOLS[number], p: HandPool, readAt: number, now: nu
     const at = reset ? Date.parse(reset) : NaN;
     return { left, ends: Math.min(readAt + length, Number.isFinite(at) ? at : Infinity), reset: Number.isFinite(at) ? at : null };
   };
-  const live = [window(p.five_hour_left, FIVE_HOURS, p.five_hour_resets_at), window(p.weekly_left, WEEK, p.weekly_resets_at)]
-    .filter(w => w.ends > now);
-  // Every window has run out: it has reset since, but nobody has read it since, so the value is unknown.
-  if (!live.length) return { id, used_pct: null, resets_at: null };
-  const tight = live.reduce((a, b) => b.left < a.left ? b : a);
-  return { id, used_pct: 100 - tight.left, resets_at: tight.reset === null ? null : new Date(tight.reset).toISOString() };
+  const shown = (w: ReturnType<typeof window>): Window => ({ used_pct: w.ends > now ? 100 - w.left : null,
+    resets_at: w.reset === null ? null : new Date(w.reset).toISOString() });
+  // A window that has run out has reset since, but nobody has read it since, so its value is unknown.
+  return poolOf(id, shown(window(p.weekly_left, WEEK, p.weekly_resets_at)), shown(window(p.five_hour_left, FIVE_HOURS, p.five_hour_resets_at)));
+}
+
+const used = (left: number) => Math.round((100 - left) * 1000) / 1000;
+type Window = { used_pct: number | null; resets_at: string | null };
+/** The pool's own value is its tighter window that still applies. */
+const poolOf = (id: string, weekly: Window, five_hour: Window) => {
+  const tight = tightest([five_hour, weekly]); // on a tie the five-hour window speaks, as before
+  return { id, used_pct: tight?.used_pct ?? null, resets_at: tight?.resets_at ?? null, weekly, five_hour };
+};
+
+/** agy's two pools, each with its weekly and five-hour window. A window past its refresh time is null (not read since). */
+function agyLab(agy: AgyFile | null | undefined, now: number) {
+  const read = Date.parse(agy?.read_at ?? "");
+  if (!agy || !Number.isFinite(read) || read > now + 60_000 || now - read > AGY_FRESH_MS) return null;
+  const win = (m: { left_pct: number; refreshes_at: string | null }): Window => {
+    const reset = iso(m.refreshes_at);
+    return { used_pct: reset !== null && Date.parse(reset) <= now ? null : used(m.left_pct), resets_at: reset };
+  };
+  const pools = agy.pools.filter(p => (POOLS as readonly string[]).includes(p.id)).map(p => poolOf(p.id, win(p.weekly), win(p.five_hour)));
+  const tight = tightest(pools);
+  return tight ? { id: "antigravity" as const, used_pct: tight.used_pct, resets_at: tight.resets_at,
+    read_at: new Date(read).toISOString(), stale: false, source: "live" as const, pools } : null;
 }
 
 /** The tightest pool that still holds a current value; null when none does. */
@@ -65,7 +90,9 @@ function tightest<P extends { used_pct: number | null; resets_at: string | null 
   return pools.filter(p => p.used_pct !== null).reduce<P | null>((a, b) => a === null || b.used_pct! > a.used_pct! ? b : a, null);
 }
 
-function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["hand"], now: number) {
+function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["hand"], now: number, agy?: AgyFile | null) {
+  const automatic = id === "antigravity" ? agyLab(agy, now) : null;
+  if (automatic) return automatic;
   // Every verdict uses ONE clock, `now` (the response's as_of): the snapshot reader judged freshness a moment earlier,
   // so a reset that fell between the two reads is re-checked here (R-261b).
   const past = (at: string | null) => at !== null && Date.parse(at) <= now;
@@ -108,6 +135,6 @@ export function usageSummary(i: UsageInput) {
       resets: a.key === undefined ? null : resets(i.resets(a.key), i.now),
     })) ?? null,
     routing: i.routing ? { mode: i.routing.mode ?? null, applied: i.routing.applied ?? null } : null,
-    labs: LABS.map(id => lab(id, i.vendors?.[id], i.hand, i.now)),
+    labs: LABS.map(id => lab(id, i.vendors?.[id], i.hand, i.now, i.agy)),
   };
 }
