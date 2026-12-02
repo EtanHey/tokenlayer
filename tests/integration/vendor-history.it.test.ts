@@ -67,3 +67,36 @@ test('real local ClickHouse keeps the two Antigravity pool histories distinct ac
     other:[{pct:75,reset_at:reset(80),window:'7d'}],
   }}}});
 });
+
+// Dashboard v3 A: agy's panel (docs/agy-quota.md) records four lines, one per pool and window, and is served even
+// when the M4 snapshot is missing.
+test('real local ClickHouse records agy\'s four meters once per read and serves them without the M4 snapshot', async () => {
+  const ch = local.client, H = 3600000, now = Math.floor(Date.now()/H)*H;
+  const iso = (t:number) => new Date(t).toISOString();
+  const ch_ = (t:number) => iso(t).slice(0,23).replace('T',' '); // DateTime64(3) as ClickHouse prints it
+  let read = now - H;
+  const file = () => ({read_at:iso(read), attempted_at:iso(read), last_error:null, pools:[
+    {id:'gemini' as const,label:'Gemini models',models:['Gemini 4 Neon'],
+      weekly:{left_pct:72.62,refreshes_at:iso(now+150*H)},five_hour:{left_pct:96.1,refreshes_at:iso(now+4*H)}},
+    {id:'other' as const,label:'Claude and GPT models',models:['Claude Opus 5.5'],
+      weekly:{left_pct:50,refreshes_at:iso(now+67*H)},five_hour:{left_pct:100,refreshes_at:null}}]});
+  const missing = async () => ({error:'Vendor snapshot unavailable'} as const);
+  const tick = vendorCollector(ch,missing,() => now,async () => file());
+  await tick(); await tick(); // the dashboard samples every minute; one agy read is recorded once
+  const rows = () => ch.queryJSON<{vendor:string;pct:number;window:string;reset_at:string|null}>(
+    `SELECT vendor, pct, window, toString(reset_at) AS reset_at FROM tokenlayer.vendor_usage FINAL WHERE vendor LIKE 'antigravity-%-%' ORDER BY vendor`);
+  expect(await rows()).toEqual([
+    {vendor:'antigravity-gemini-5h',pct:3.9,window:'5h',reset_at:ch_(now+4*H)},
+    {vendor:'antigravity-gemini-weekly',pct:27.38,window:'7d',reset_at:ch_(now+150*H)},
+    {vendor:'antigravity-other-5h',pct:0,window:'5h',reset_at:null},
+    {vendor:'antigravity-other-weekly',pct:50,window:'7d',reset_at:ch_(now+67*H)}]);
+  read = now - H/2;
+  await tick();
+  const api = await readVendorsWithHistory(ch,missing,async () => file());
+  expect(api).toMatchObject({error:'Vendor snapshot unavailable', agy_quota:{read_at:iso(now-H/2), history:{
+    gemini:{weekly:[{pct:27.38,window:'7d',read_at:iso(now-H/2)}], five_hour:[{pct:3.9,window:'5h'}]},
+    other:{weekly:[{pct:50}], five_hour:[{pct:0,reset_at:null}]}}}});
+  expect((await ch.queryJSON<{n:number}>("SELECT count() AS n FROM tokenlayer.vendor_usage FINAL WHERE vendor LIKE 'antigravity-%-%'"))[0]!.n).toBe(8);
+  // No agy file: nothing new, and the reply carries no agy_quota.
+  expect(await readVendorsWithHistory(ch,missing)).toEqual({error:'Vendor snapshot unavailable'});
+});

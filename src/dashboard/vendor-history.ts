@@ -2,11 +2,18 @@ import { createHash } from 'node:crypto';
 import type { ClickHouse } from '../lib/clickhouse';
 import { ANTIGRAVITY_POOLS } from '../usage/vendor-transfer';
 import { readVendorSnapshot } from './vendors';
+import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
 
 export const VENDOR_RETENTION_DAYS = 30;
 const ids = ['codex', 'cursor', 'antigravity', 'kiro'] as const;
 const poolKey = (id: typeof ANTIGRAVITY_POOLS[number]) => `antigravity-${id}` as const;
-const seriesIds = [...ids, ...ANTIGRAVITY_POOLS.map(poolKey)];
+/** agy's own /usage panel (docs/agy-quota.md): one series per pool and window, so both meters keep their own line. */
+export const AGY_WINDOWS = [['weekly', '7d'], ['five_hour', '5h']] as const;
+const agyKey = (pool: string, window: string) => `antigravity-${pool}-${window === '7d' ? 'weekly' : '5h'}`;
+const agyIds = AGY_POOLS.flatMap(([pool]) => AGY_WINDOWS.map(([, window]) => agyKey(pool, window)));
+const seriesIds = [...ids, ...ANTIGRAVITY_POOLS.map(poolKey), ...agyIds];
+type AgyRead = () => Promise<AgyFile | null>;
+const noAgy: AgyRead = async () => null;
 type Snapshot = Awaited<ReturnType<typeof readVendorSnapshot>>;
 type Row = {vendor:string; observed_at:string; pct:number; window:string|null; reset_at:string|null};
 type SeriesRow = {hour:string; read_at:string; pct:number; reset_at:string|null; window:string|null};
@@ -29,12 +36,22 @@ export function vendorRows(snapshot:Snapshot, now = Date.now()): Row[] {
   });
 }
 
+/** agy's four meters as USED percentages (100 − left), dated at the panel's own read time. */
+export function agyRows(file: AgyFile | null, now = Date.now()): Row[] {
+  const at = Date.parse(file?.read_at ?? '');
+  if (!file?.read_at || !Number.isFinite(at) || at > now+60000 || at <= now-VENDOR_RETENTION_DAYS*86400000) return [];
+  const observed_at = date(file.read_at);
+  return file.pools.flatMap(p => AGY_WINDOWS.map(([meter, window]) => ({vendor:agyKey(p.id, window), observed_at,
+    pct:Math.round((100 - p[meter].left_pct) * 1000) / 1000, window, reset_at:p[meter].refreshes_at ? date(p[meter].refreshes_at!) : null})));
+}
+
 /** One in-flight sample per process. Durable key lookup survives restart; FINAL also collapses cross-process retries. */
 export function vendorCollector(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
-  read:() => Promise<Snapshot> = readVendorSnapshot, clock = Date.now) {
+  read:() => Promise<Snapshot> = readVendorSnapshot, clock = Date.now, agy:AgyRead = noAgy) {
   let active:Promise<void>|undefined;
   async function sample() {
-    const rows = vendorRows(await read(),clock());
+    const [snapshot, file] = await Promise.all([read(), agy().catch(() => null)]);
+    const rows = [...vendorRows(snapshot,clock()), ...agyRows(file,clock())];
     if (!rows.length) return;
     // Only fixed vendor names and normalized UTC timestamps enter this bounded lookup.
     const keys = rows.map(r => `('${r.vendor}', toDateTime64('${r.observed_at}', 3, 'UTC'))`).join(',');
@@ -76,21 +93,26 @@ export async function vendorHistory(ch:Pick<ClickHouse,'queryJSON'>) {
 }
 
 /** GETs only read history; a failed history query must not hide the latest snapshot. */
-export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<Snapshot> = readVendorSnapshot) {
-  const snapshot = await read();
-  if ('error' in snapshot) return {error:'Vendor snapshot unavailable'};
-  const history = await vendorHistory(ch).catch(() => null);
+export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<Snapshot> = readVendorSnapshot,
+  agy:AgyRead = noAgy) {
+  const [snapshot, file] = await Promise.all([read(), agy().catch(() => null)]);
   const unavailable = {error:'Vendor history unavailable'};
+  // agy's reading is the M1's own file: it is served (with its four recorded lines) even when the M4 snapshot is missing.
+  const history = 'error' in snapshot && !file ? null : await vendorHistory(ch).catch(() => null);
+  const agy_quota = file ? {...file, history:Object.fromEntries(AGY_POOLS.map(([pool]) => [pool, Object.fromEntries(
+    AGY_WINDOWS.map(([meter, window]) => [meter, history ? history[agyKey(pool, window) as typeof seriesIds[number]] : unavailable]))]))} : null;
+  const agyPart = agy_quota ? {agy_quota} : {};
+  if ('error' in snapshot) return {error:'Vendor snapshot unavailable', ...agyPart};
   return {...snapshot,vendors:Object.fromEntries(ids.map(id => [id,{...snapshot.vendors[id],
     history:history ? history[id] : unavailable,
     ...(id === 'antigravity' ? {pool_history:Object.fromEntries(ANTIGRAVITY_POOLS.map(pool =>
-      [pool, history ? history[poolKey(pool)] : unavailable]))} : {})}]))};
+      [pool, history ? history[poolKey(pool)] : unavailable]))} : {})}])), ...agyPart};
 }
 
 /** The dashboard owns this timer; collection continues with no open browser. No separate launch job. */
 export function startVendorCollection(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
-  read:() => Promise<Snapshot> = readVendorSnapshot, log:(s:string) => void = () => {}) {
-  const collect = vendorCollector(ch,read);
+  read:() => Promise<Snapshot> = readVendorSnapshot, log:(s:string) => void = () => {}, agy:AgyRead = noAgy) {
+  const collect = vendorCollector(ch,read,Date.now,agy);
   const tick = () => {void collect().catch(() => log('Vendor history collection unavailable'));};
   const timer = setInterval(tick,60000);
   timer.unref();

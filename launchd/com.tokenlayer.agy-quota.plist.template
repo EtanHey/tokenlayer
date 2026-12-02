@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- tokenlayer-agy-quota (M1 only: agy is signed in there). Install: scripts/deploy/setup.sh agy-quota.
+     Every 10 minutes it opens agy under a pseudo-terminal, types /usage, reads the quota panel and closes agy
+     (docs/agy-quota.md). It sends no prompt and invokes no model. Its only file is ~/.config/tokenlayer/agy-quota.json
+     (mode 600, no account line); the dashboard reads it and records the four meters. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.tokenlayer.agy-quota</string>
+  <key>ProgramArguments</key><array>
+    <string>__BUN__</string><string>__REPO__/src/usage/agy-quota.ts</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>600</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/tokenlayer/agy-quota.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/tokenlayer/agy-quota.log</string>
+</dict></plist>

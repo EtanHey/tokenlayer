@@ -15,7 +15,7 @@ elif [[ ${1:-} == use ]]; then
   required+=(launchctl)
 elif [[ ${1:-} == drift ]]; then
   required+=(plutil)
-elif [[ ${1:-} =~ ^(dashboard|fable|hubupdate|jev|ratchet-live|steer|usage|usage-daily)$ ]]; then
+elif [[ ${1:-} =~ ^(agy-quota|dashboard|fable|hubupdate|jev|ratchet-live|steer|usage|usage-daily)$ ]]; then
   required+=(plutil launchctl)
 fi
 for binary in "${required[@]}"; do
@@ -32,7 +32,7 @@ fi
 # <job> [m1|m4]: render, lint and reload one job (hub and ship install clickhouse, drain and ship).
 if [[ ${1:-} == drift ]]; then
   exec "$BUN" "$REPO/scripts/deploy/jobs.ts" drift "${@:2}"
-elif [[ ${1:-} =~ ^(dashboard|fable|hubupdate|jev|ratchet-live|steer|usage|usage-daily)$ ]]; then
+elif [[ ${1:-} =~ ^(agy-quota|dashboard|fable|hubupdate|jev|ratchet-live|steer|usage|usage-daily)$ ]]; then
   exec "$BUN" "$REPO/scripts/deploy/jobs.ts" install "$@"
 fi
 # hub/ship never invoke git/xcrun. Pin the official single arm64 binary; verify on EVERY run.
