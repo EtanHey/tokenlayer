@@ -218,3 +218,24 @@ test("antigravity from agy's panel: both pools with their weekly and five-hour w
   // Older than 30 minutes: agy gives way to the hand reading.
   expect(usageSummary(base({ now: read + 31 * 60_000, agy, hand })).labs[2]).toMatchObject({ source: "hand" });
 });
+
+// Dashboard v3 A2: a pool whose weekly limit is used up has no five-hour limit until the weekly one refreshes.
+test("antigravity from agy's panel: a used-up weekly limit gives the pool 100 used and a five-hour window that says it is off", () => {
+  const read = now - 4 * 60_000;
+  const agy = { read_at: at(read), attempted_at: at(read), last_error: null, pools: [
+    { id: "gemini" as const, label: "Gemini models", models: [],
+      weekly: { left_pct: 48.43, refreshes_at: at(now + 147 * H) }, five_hour: { left_pct: 0, refreshes_at: at(now + 2 * H) } },
+    { id: "other" as const, label: "Claude and GPT models", models: [],
+      weekly: { left_pct: 0, refreshes_at: at(now + 64 * H) }, five_hour: { left_pct: null, refreshes_at: null, off: "weekly" as const } }] };
+  const ag: unknown = usageSummary(base({ agy })).labs[2];
+  expect(ag).toEqual({ id: "antigravity", used_pct: 100, resets_at: at(now + 2 * H), read_at: at(read), stale: false, source: "live",
+    pools: [
+      { id: "gemini", used_pct: 100, resets_at: at(now + 2 * H),
+        weekly: { used_pct: 51.57, resets_at: at(now + 147 * H) }, five_hour: { used_pct: 100, resets_at: at(now + 2 * H) } },
+      { id: "other", used_pct: 100, resets_at: at(now + 64 * H),
+        weekly: { used_pct: 100, resets_at: at(now + 64 * H) }, five_hour: { used_pct: null, resets_at: null, off: "weekly" } }] });
+  // Once the weekly limit's refresh time has passed, neither window is known until the next read, and nothing says "off".
+  const after = usageSummary(base({ now: now + 64 * H + 60_000, agy: { ...agy, read_at: at(now + 64 * H - 60_000) } })).labs[2];
+  expect(after.pools[1]).toEqual({ id: "other", used_pct: null, resets_at: null,
+    weekly: { used_pct: null, resets_at: at(now + 64 * H) }, five_hour: { used_pct: null, resets_at: null } });
+});

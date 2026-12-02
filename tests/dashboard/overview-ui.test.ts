@@ -338,6 +338,23 @@ test("Antigravity shows agy's panel: both pools, weekly and five-hour % left, re
   expect(later.pools[0].used).toBeCloseTo(27.38, 5); // the pool's weekly window still speaks
 });
 
+// Dashboard v3 A2: agy prints "Disabled: ..." for a pool whose weekly limit is used up; the card keeps that pool.
+test("a pool whose weekly limit is used up shows 0% weekly left and its five-hour limit off until the weekly refresh", () => {
+  const read = now - 8 * 60_000, weeklyAt = read + 2 * D + 16 * H + 43 * 60_000;
+  const file = agyFile(read);
+  file.pools[1] = { ...file.pools[1], weekly: { left_pct: 0, refreshes_at: iso(weeklyAt) },
+    five_hour: { left_pct: null, refreshes_at: null, off: "weekly" } as any };
+  const lab = TL.vendorLab("antigravity", "Antigravity", { agy_quota: file }, rng);
+  expect(lab).toMatchObject({ auto: true, used: 100 });
+  expect(lab.pools[1].weekly).toEqual({ left: 0, reset: weeklyAt, refreshed: false });
+  expect(lab.pools[1].five).toEqual({ left: null, reset: weeklyAt, refreshed: false, off: "weekly" });
+  expect(lab.pools[1].used).toBe(100);
+  // Past the weekly refresh both meters wait for the next read; the five-hour one no longer says "off".
+  const after = TL.vendorLab("antigravity", "Antigravity", { agy_quota: agyFile(weeklyAt - 5 * 60_000, { pools: file.pools }) },
+    { ...rng, now: weeklyAt + 60_000 });
+  expect(after.pools[1].five).toEqual({ left: null, reset: weeklyAt, refreshed: true });
+});
+
 test("an automatic read older than 30 min, or a failed one, falls back to the hand reading and says so", () => {
   const hand_reading = handAt(now - 18 * H);
   const old = TL.vendorLab("antigravity", "Antigravity", { agy_quota: agyFile(now - 45 * 60_000), hand_reading }, rng);

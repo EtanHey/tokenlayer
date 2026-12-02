@@ -40,6 +40,50 @@ test("a panel drawn as \"Loading quota summary...\" first, then filled in place,
   expect(() => parseAgyUsage(loading.slice(0, loading.indexOf("GEMINI MODELS")), READ)).toThrow("garbled");
 });
 
+// Dashboard v3 A2: a pool whose WEEKLY limit is used up prints "Disabled: ..." where its five-hour bar would be.
+const EXHAUSTED = readFileSync(join(import.meta.dir, "../fixtures/agy/usage-panel-weekly-exhausted.raw"), "utf8");
+test("a pool whose weekly limit is used up keeps its 0% weekly meter; its five-hour meter is off, never guessed or dropped", () => {
+  expect(EXHAUSTED).not.toMatch(/@/);
+  expect(parseAgyUsage(EXHAUSTED, READ)).toEqual({
+    read_at: at(READ),
+    pools: [
+      { id: "gemini", label: "Gemini models",
+        models: ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Argon)"],
+        weekly: { left_pct: 48.43, refreshes_at: at(READ + 6 * D + 3 * H + 12 * MIN) },
+        five_hour: { left_pct: 0, refreshes_at: at(READ + H + 44 * MIN) } }, // a five-hour bar at 0.00% still reads
+      { id: "other", label: "Claude and GPT models", models: ["Claude Opus 5.5", "Claude Sonnet 5.5"],
+        weekly: { left_pct: 0, refreshes_at: at(READ + 2 * D + 16 * H + 43 * MIN) },
+        five_hour: { left_pct: null, refreshes_at: null, off: "weekly" } },
+    ],
+  });
+});
+
+test("an unknown \"Disabled:\" wording keeps the pool, with its five-hour meter off for an unknown reason", () => {
+  const raw = screenText(EXHAUSTED).replace(/Disabled: [^\n]+/, "Disabled: Something new happened.");
+  expect(parseAgyUsage(raw, READ).pools[1].five_hour).toEqual({ left_pct: null, refreshes_at: null, off: "unknown" });
+  // "Disabled:" on its own, with no five-hour heading before it, is not a meter.
+  const noHeading = screenText(EXHAUSTED).replace(/(CLAUDE AND GPT MODELS[\s\S]*?)Five Hour Limit Remaining/, "$1");
+  expect(parseAgyUsage(noHeading, READ).pools.map(p => p.id)).toEqual(["gemini"]);
+});
+
+test("the reader counts an off five-hour meter as a complete pool (both pools, no wait for a bar that never comes)", async () => {
+  const dir = scratch();
+  const q = await readAgyPanel({ bin: process.execPath, args: [FAKE, "weekly-out"], cwd: dir, now: () => READ });
+  expect(q.pools.map(p => [p.id, p.weekly.left_pct, p.five_hour.left_pct, "off" in p.five_hour ? p.five_hour.off : null]))
+    .toEqual([["gemini", 48.43, 0, null], ["other", 0, null, "weekly"]]);
+}, 20_000);
+
+test("the private file keeps an off five-hour meter; a bad off value or a number beside it is refused", () => {
+  const off = { left_pct: null, refreshes_at: null, off: "weekly" as const };
+  const pool = { id: "other", models: [], weekly: { left_pct: 0, refreshes_at: at(READ + 2 * D) }, five_hour: off };
+  const raw = { read_at: at(READ), attempted_at: at(READ), last_error: null, pools: [pool] };
+  expect(validAgyFile(raw)!.pools).toEqual([{ id: "other", label: "Claude and GPT models", models: [], weekly: pool.weekly, five_hour: off }]);
+  for (const bad of [{ ...off, off: "rm -rf" }, { ...off, left_pct: 40 }, { ...off, refreshes_at: at(READ + H) }])
+    expect(validAgyFile({ ...raw, pools: [{ ...pool, five_hour: bad }] })!.pools).toEqual([]);
+  // The weekly meter is never off: a pool whose weekly meter is not a number is not offered.
+  expect(validAgyFile({ ...raw, pools: [{ ...pool, weekly: off }] })!.pools).toEqual([]);
+});
+
 test("the parsed reading carries no account line, whatever the panel printed there", () => {
   const withAccount = RAW.replace("(account removed)", "someone" + "@" + "example.com");
   const out = JSON.stringify(parseAgyUsage(withAccount, READ));

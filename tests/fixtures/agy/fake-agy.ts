@@ -1,5 +1,6 @@
 // A stand-in for agy under a real pseudo-terminal. Modes: ok (idle footer, slash menu, then the recorded panel),
-// hang (prints nothing, ignores input), no-menu (idle footer, never a slash menu), stubborn (ignores Esc and Ctrl-C).
+// hang (prints nothing, ignores input), no-menu (idle footer, never a slash menu), stubborn (ignores Esc and Ctrl-C),
+// weekly-out (ok, with the recorded panel of a pool whose weekly limit is used up).
 // Every byte it receives is appended to the log file given as the second argument.
 import { appendFileSync, readFileSync } from "node:fs";
 
@@ -7,7 +8,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 
 const [mode, log, pidFile] = process.argv.slice(2);
-const panel = readFileSync(new URL("./usage-panel.raw", import.meta.url), "utf8");
+const panel = readFileSync(new URL(mode === "weekly-out" ? "./usage-panel-weekly-exhausted.raw" : "./usage-panel.raw", import.meta.url), "utf8");
 if (process.stdin.isTTY) process.stdin.setRawMode(true);
 if (mode === "stubborn") process.on("SIGTERM", () => {});
 if (mode === "child") {
@@ -15,7 +16,7 @@ if (mode === "child") {
   c.unref();
 }
 const out = (s: string) => process.stdout.write(s);
-if (["ok", "no-menu", "stubborn", "child"].includes(mode)) setTimeout(() => out("\x1b[38;5;109m? for shortcuts\x1b[m\r\n"), 200);
+if (["ok", "weekly-out", "no-menu", "stubborn", "child"].includes(mode)) setTimeout(() => out("\x1b[38;5;109m? for shortcuts\x1b[m\r\n"), 200);
 let typed = "";
 process.stdin.on("data", (d: Buffer) => {
   const s = d.toString("utf8");

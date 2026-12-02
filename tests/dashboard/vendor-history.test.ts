@@ -197,3 +197,14 @@ test('run-out beyond the next reset says None before reset', () => {
   expect(vendorModel(rows,{resets_at:iso(now+100*H)}).st.poolEmpty.value).not.toBe('None before reset');
   expect(vendorModel(rows,{pct:100}).st.poolEmpty.value).toBe('Empty now');
 });
+
+// Dashboard v3 A2: an off five-hour meter (the pool's weekly limit is used up) records no five-hour point; the weekly does.
+test('agy rows: an off five-hour meter records nothing for that window, the 0% weekly meter still records 100 used', async () => {
+  const {agyRows} = await import('../../src/dashboard/vendor-history');
+  const file = {read_at:iso(now-5*60000), attempted_at:iso(now-5*60000), last_error:null, pools:[
+    {id:'gemini' as const, label:'Gemini models', models:[], weekly:{left_pct:48.43, refreshes_at:iso(now+147*H)}, five_hour:{left_pct:0, refreshes_at:iso(now+2*H)}},
+    {id:'other' as const, label:'Claude and GPT models', models:[], weekly:{left_pct:0, refreshes_at:iso(now+64*H)},
+      five_hour:{left_pct:null, refreshes_at:null, off:'weekly' as const}}]};
+  expect(agyRows(file, now).map(r => [r.vendor, r.pct, r.window])).toEqual([
+    ['antigravity-gemini-weekly', 51.57, '7d'], ['antigravity-gemini-5h', 100, '5h'], ['antigravity-other-weekly', 100, '7d']]);
+});

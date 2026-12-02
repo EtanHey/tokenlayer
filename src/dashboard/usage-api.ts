@@ -1,5 +1,5 @@
 import type { ResetEntry } from "../fable/reset-ledger";
-import type { AgyFile } from "../usage/agy-quota";
+import type { AgyFile, AgyPool, Meter as AgyMeter } from "../usage/agy-quota";
 
 /** GET /api/usage: one small, stable read for menu-bar apps (BrainBar), from the same readings the pages use.
  * Percentages are USED (0–100), as in the M4's usage.json. A value never read is null, never 0. Fixed ids only. */
@@ -64,22 +64,27 @@ function handPool(id: typeof POOLS[number], p: HandPool, readAt: number, now: nu
 }
 
 const used = (left: number) => Math.round((100 - left) * 1000) / 1000;
-type Window = { used_pct: number | null; resets_at: string | null };
+/** `off` (agy only): agy printed "Disabled: ..." instead of this window's bar; "weekly" = the weekly limit is used up. */
+type Window = { used_pct: number | null; resets_at: string | null; off?: "weekly" | "unknown" };
 /** The pool's own value is its tighter window that still applies. */
 const poolOf = (id: string, weekly: Window, five_hour: Window) => {
   const tight = tightest([five_hour, weekly]); // on a tie the five-hour window speaks, as before
   return { id, used_pct: tight?.used_pct ?? null, resets_at: tight?.resets_at ?? null, weekly, five_hour };
 };
 
-/** agy's two pools, each with its weekly and five-hour window. A window past its refresh time is null (not read since). */
+/** agy's two pools, each with its weekly and five-hour window. A window past its refresh time is null (not read since).
+ * A five-hour window agy shows as off has no number; once the weekly refresh time passes, it is unknown, not off. */
 function agyLab(agy: AgyFile | null | undefined, now: number) {
   const read = Date.parse(agy?.read_at ?? "");
   if (!agy || !Number.isFinite(read) || read > now + 60_000 || now - read > AGY_FRESH_MS) return null;
-  const win = (m: { left_pct: number; refreshes_at: string | null }): Window => {
+  const past = (at: string | null) => at !== null && Date.parse(at) <= now;
+  const win = (m: AgyMeter): Window => {
     const reset = iso(m.refreshes_at);
-    return { used_pct: reset !== null && Date.parse(reset) <= now ? null : used(m.left_pct), resets_at: reset };
+    return { used_pct: past(reset) ? null : used(m.left_pct), resets_at: reset };
   };
-  const pools = agy.pools.filter(p => (POOLS as readonly string[]).includes(p.id)).map(p => poolOf(p.id, win(p.weekly), win(p.five_hour)));
+  const five = (p: AgyPool): Window => !("off" in p.five_hour) ? win(p.five_hour)
+    : past(iso(p.weekly.refreshes_at)) ? { used_pct: null, resets_at: null } : { used_pct: null, resets_at: null, off: p.five_hour.off };
+  const pools = agy.pools.filter(p => (POOLS as readonly string[]).includes(p.id)).map(p => poolOf(p.id, win(p.weekly), five(p)));
   const tight = tightest(pools);
   return tight ? { id: "antigravity" as const, used_pct: tight.used_pct, resets_at: tight.resets_at,
     read_at: new Date(read).toISOString(), stale: false, source: "live" as const, pools } : null;
