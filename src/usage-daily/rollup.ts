@@ -1,6 +1,7 @@
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { assertValidDay, assertValidMachine, queryLiveFloor, readExistingDaily, writeDailyDiff } from "./store";
 import { addDays, compareDailyRows, type MachineLiveFloor, type UsageDailyRow } from "./types";
+import { foldWorktreeSQL } from "./project";
 
 export type RollupOptions = {
   /** Number of recent Israel days to recompute (default 7). Ignored when `all: true`. */
@@ -199,7 +200,7 @@ export function buildRollupSQL(
     SELECT toDate(c.context_ts, 'Asia/Jerusalem') AS day,
            c.machine AS machine, c.harness AS harness, c.client AS client, c.path AS path,
            c.context_session AS context_session,
-           tokenlayer_repo(c.context_cwd, if(c.recorded_cwds = 0, c.path, '')) AS project,
+           ${foldWorktreeSQL("tokenlayer_repo(c.context_cwd, if(c.recorded_cwds = 0, c.path, ''))")} AS project,
            c.context_model AS model,
            c.input_tokens AS input_tokens, c.output_tokens AS output_tokens,
            c.cache_read_tokens AS cache_read_tokens, c.cache_creation_tokens AS cache_creation_tokens,

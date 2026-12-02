@@ -8,8 +8,7 @@ import { detectHarness, newFileState, parseLine, type Harness, type SourceKind }
 import { listJsonl, logicalSessionPath, type ShipRoot } from "../ship/ship";
 import { readCompleteLines, splitLines } from "../ship/tail";
 import { spawnZstd, type ZstdSpawner } from "../ship/zst";
-import { repoFromCwd } from "../lib/repo";
-import { repoFromSlug } from "./project";
+import { projectFromCwd, repoFromSlug } from "./project";
 import {
   compareDailyRows,
   dailyRowKey,
@@ -276,7 +275,7 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
     const ms = parseClickHouseUtcMs(row.ts);
     if (!Number.isFinite(ms) || ms <= 0) continue;
     const day = israelDay(ms);
-    const project = contextCwd ? repoFromCwd(contextCwd) : null;
+    const project = contextCwd ? projectFromCwd(contextCwd) : null;
     const model = contextModel;
     const session = contextSession || file.logical;
     const key = `${day}\0${project ?? "\x01"}\0${model}`;

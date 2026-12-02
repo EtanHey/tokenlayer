@@ -203,8 +203,14 @@ test("background refresh leaves the notice hidden while a failed refresh is stil
       },
       querySelectorAll: () => [], querySelector: () => ({}),
     },
-    fetch: async () => Response.json({ as_of: new Date().toISOString(), spend: { rows: [], total: 0 } },
-      { headers: { "X-Tokenlayer-Data-Stale": stale } }),
+    // The Spend page reads every app from /api/spend by default (C2); the hub view (?source=hub) still reads the overview.
+    fetch: async (url: string) => {
+      const today = new Date().toISOString().slice(0, 10);
+      return Response.json(String(url).startsWith("/api/spend") ? { source: "apps", span: "week", from: today, to: today,
+        as_of: new Date().toISOString(), stale: false, words: "Updated every 15 min", total: { tokens: 0, cost: null },
+        apps: [], families: [], periods: [], rows: [], unpriced: [], prices: [] }
+        : { as_of: new Date().toISOString(), spend: { rows: [], total: 0 } }, { headers: { "X-Tokenlayer-Data-Stale": stale } });
+    },
     ResizeObserver: class { observe() {} },
     setTimeout, clearTimeout, setInterval() {},
   });

@@ -684,3 +684,30 @@ test("CLI bin/tokenlayer backfill-daily --dry-run, --apply, skip-existing, --rep
     rmSync(dir, { recursive: true, force: true });
   }
 }, 45000);
+
+test("a worktree folder (X.wt, X-wt, X-slotN) rolls up and backfills as its repo", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/usage-daily-wt-"));
+  try {
+    const slug = join(dir, "claude", "-Users-example-Gits-cmuxlayer-wt-feat");
+    mkdirSync(slug, { recursive: true });
+    const ts = new Date(israelDayStartUtcMs(recentDay(2)) + 3_600_000).toISOString();
+    const line = (id: string, cwd: string) => JSON.stringify({ type: "assistant", entrypoint: "cli", sessionId: "s-" + id, cwd, timestamp: ts,
+      message: { id, role: "assistant", model: "claude-opus-5-5", usage: { input_tokens: 10, output_tokens: 20 } } });
+    writeFileSync(join(slug, "a.jsonl"), line("wt-a", `${FIXTURE_HOME}/Gits/cmuxlayer.wt/feat`) + "\n");
+    writeFileSync(join(slug, "b.jsonl"), line("wt-b", `${FIXTURE_HOME}/Gits/narrationlayer-wt`) + "\n");
+    writeFileSync(join(slug, "c.jsonl"), line("wt-c", `${FIXTURE_HOME}/Gits/tokenlayer-slot2/src`) + "\n");
+    const roots = [{ kind: "claude" as const, dir: join(dir, "claude") }];
+    await shipOnce({ machine: "m1", roots, clickhouse: ch.client, statePath: join(dir, "state.json"), rateBytesPerSec: 0 });
+    await rollupDaily(ch.client, { all: true });
+    const rolled = (await ch.client.queryJSON<{ project: string }>(
+      "SELECT project FROM tokenlayer.usage_daily FINAL WHERE messages > 0 ORDER BY project")).map(r => r.project);
+    expect(rolled).toEqual(["cmuxlayer", "narrationlayer", "tokenlayer"]);
+    const local = (await aggregateLocalRoots({ machine: "m1", roots })).rows.map(r => r.project).sort();
+    expect(local).toEqual(rolled);
+  } finally {
+    await ch.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 45000);
