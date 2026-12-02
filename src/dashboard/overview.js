@@ -674,7 +674,15 @@
   // address is each view's default, which is what the page showed before the pickers. routing.js has the same rule.
   const AGENT_SPANS = { "7d": { label: "7 d", over: "last 7 days" }, "30d": { label: "30 d", over: "last 30 days" } };
   const MAC_VIEWS = { each: { label: "Each Mac" }, both: { label: "Both Macs" } };
-  const SPEND_SPANS = { week: { label: "This week" }, lastweek: { label: "Last week" }, "30d": { label: "30 days" } };
+  const SPEND_SPANS = { week: { label: "This week" }, lastweek: { label: "Last week" }, "30d": { label: "30 days" },
+    "90d": { label: "90 days" }, all: { label: "All" } };
+  /** Spend's two sources: every app from the daily history (the default), or Claude through the hub, live, with request
+   * counts. The hub view reaches 30 days (session folders are kept 30 days), so it has the first three spans only. */
+  const SPEND_SOURCES = { apps: { label: "All apps" }, hub: { label: "Claude hub" } };
+  const HUB_SPANS = ["week", "lastweek", "30d"];
+  const SPEND_BY = { app: { label: "By app" }, model: { label: "By model" } };
+  /** The span the hub source can show for a span asked for: the longer spans fall back to its longest, 30 days. */
+  const hubSpan = (span) => HUB_SPANS.includes(span) ? span : "30d";
   const PAGE_SPANS = { agents: { spans: AGENT_SPANS, fallback: "7d" }, spend: { spans: SPEND_SPANS, fallback: "week" } };
   /** The value `key` names in a page address, or `fallback` when it is missing or not one of `allowed`. */
   function spanFromURL(search, allowed, fallback, key = "span") {
@@ -722,11 +730,30 @@
     if (spanId === "30d") return `Claude through the hub, last 30 days${all}`;
     return `Claude through the hub, since ${dayDate(weekStart)}${all}`;
   }
+  /** An Israel day ("YYYY-MM-DD") as the page writes dates ("Mon 30 Nov"); noon UTC is that same date in Israel. */
+  const dayOf = (day) => dayDate(Date.parse(day + "T12:00:00Z"));
+  /** The all-apps heading: scope and dates, then the tokens and their cost at API prices. */
+  function spendAppsHeading(s, tokensWords, usdWords) {
+    const dates = s.span === "week" ? `since ${dayOf(s.from)}` : s.span === "lastweek" ? `${dayOf(s.from)} to ${dayOf(s.to)}`
+      : s.span === "all" ? `since ${dayOf(s.from)}` : `last ${s.span === "90d" ? 90 : 30} days`;
+    const cost = s.total.cost === null ? "" : `, ${usdWords(s.total.cost)} at API prices`;
+    return `Every app, ${dates}: ${tokensWords(s.total.tokens)} tokens${cost}.`;
+  }
+  /** Dollars as the page shows them: cents under $10, whole dollars above; no price is a dash. */
+  const usd = (n) => n === null || n === undefined ? "—" : n < 10 ? "$" + n.toFixed(2) : "$" + Math.round(n).toLocaleString("en");
+  /** A time-strip bar's label: the weekday on daily bars, "30 Nov" on weekly, the month on monthly. */
+  function stripLabel(start, bucket) {
+    const p = il(Date.parse(start + "T12:00:00Z"));
+    return bucket === "day" ? p.wd : bucket === "week" ? `${p.d} ${p.mon.slice(0, 3)}` : p.mon.slice(0, 3);
+  }
+  /** The parts of a split ({key: tokens}) in `order` ([{key, name}]), the ones with tokens only. */
+  const splitParts = (split, order) => order.map(({ key, name }) => ({ key, name, count: Number(split?.[key]) || 0 })).filter(p => p.count > 0);
   const spendEmpty = (spanId) => spanId === "lastweek" ? "No requests recorded last week."
     : spanId === "30d" ? "No requests recorded in the last 30 days." : "No requests recorded yet this week.";
 
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
-    AGENT_SPANS, SPEND_SPANS, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption, agentBarStart, spendHeading, spendEmpty,
+    AGENT_SPANS, SPEND_SPANS, SPEND_SOURCES, SPEND_BY, HUB_SPANS, hubSpan, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption,
+    agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS };
@@ -761,15 +788,40 @@
   const address = () => root.location || { search: "", pathname: "/", hash: "" };
   ui.span = pageSpan ? spanFromURL(address().search, pageSpan.spans, pageSpan.fallback) : null;
   ui.macs = PAGE === "agents" ? spanFromURL(address().search, MAC_VIEWS, "each", "macs") : "each";
+  // Spend: which source (?source=, default every app) and how its bars split (?by=, default by app; the hub view always
+  // splits by model). A hub address asking for a span the hub cannot reach shows its longest, 30 days.
+  ui.source = PAGE === "spend" ? spanFromURL(address().search, SPEND_SOURCES, "apps", "source") : "apps";
+  ui.by = PAGE === "spend" ? spanFromURL(address().search, SPEND_BY, "app", "by") : "app";
+  if (PAGE === "spend" && ui.source === "hub") ui.span = hubSpan(ui.span);
+  ui.spendExpanded = false;
   const shownSpan = () => PAGE === "agents" ? ui.data?.agents?.span ?? null : PAGE === "spend" ? ui.data?.spend?.span ?? null : null;
+  /** The source of the Spend numbers on screen (the hub's section carries no source field). */
+  const shownSource = () => ui.data?.spend ? ui.data.spend.source || "hub" : null;
   /** Each picker presses what was asked for; the section dims while its numbers are still the previous span's. */
   function syncPickers(shown) {
     if (!pageSpan) return;
     const press = (id, value) => { for (const x of document.querySelectorAll(`#${id} button`)) x.setAttribute("aria-pressed", String(x.dataset.value === value)); };
     press(PAGE + "-span", ui.span);
     if (PAGE === "agents") press("agents-macs", ui.macs);
+    let busy = shown !== null && shown !== ui.span;
+    if (PAGE === "spend") {
+      press("spend-source", ui.source);
+      press("spend-by", ui.by);
+      // The hub view has request counts and is exact to the minute, but reaches 30 days only.
+      for (const x of document.querySelectorAll("#spend-span button")) {
+        const off = ui.source === "hub" && !HUB_SPANS.includes(x.dataset.value);
+        x.disabled = off;
+        if (off) x.title = "The Claude hub view reaches 30 days. All apps reaches back to the first recorded day.";
+        else x.removeAttribute("title");
+      }
+      const by = $("spend-by");
+      if (by) by.hidden = ui.source === "hub";
+      busy = busy || (shownSource() !== null && shownSource() !== ui.source);
+      const strip = $("spend-strip");
+      if (strip && strip.toggleAttribute) strip.toggleAttribute("aria-busy", busy);
+    }
     const host = $(PAGE === "agents" ? "macs" : "spend-rows");
-    if (host && host.toggleAttribute) host.toggleAttribute("aria-busy", shown !== null && shown !== ui.span);
+    if (host && host.toggleAttribute) host.toggleAttribute("aria-busy", busy);
   }
   const keepInAddress = (key, value, fallback) => {
     const a = address();
@@ -1266,9 +1318,11 @@
   const BILLION = 1e6 * 1e3; // written so the source-date audit doesn't read it as an epoch
   const tokens = (n) => (n >= BILLION ? (n / BILLION).toFixed(2) + " B" : n >= 1e6 ? r0(n / 1e6) + " M" : n >= 1e3 ? r0(n / 1e3) + " K" : String(n));
   function renderSpend(spend, now) {
+    if (spend && spend.source === "apps") return renderSpendApps(spend);
     const host = $("spend-rows"), panel = $("spend");
     syncPickers(spend && !spend.error ? spend.span || "week" : null);
     host.replaceChildren();
+    $("spend-strip").replaceChildren();
     if (!spend || spend.error) {
       $("spend-read").textContent = "";
       host.innerHTML = `<p class="empty">Spend did not load. Refresh to try again.</p>`;
@@ -1299,6 +1353,94 @@
       }).join("") +
       (spanId === "30d" ? `<p class="spend-note">Folders are kept 30 days, so the oldest requests here can show as No folder recorded.</p>` : "");
     for (const segment of host.querySelectorAll("[data-w]")) segment.style.width = segment.dataset.w + "%";
+  }
+
+  /** How many projects show before the rest fold into one row that opens them. */
+  const SPEND_TOP = 25;
+  /** Every app from the daily history: per-app (or per-family) totals that double as the legend, a time strip, then one
+   * row per project with its tokens split the same way and their cost at API prices. */
+  function renderSpendApps(s) {
+    const host = $("spend-rows"), strip = $("spend-strip"), panel = $("spend");
+    syncPickers(s.error ? null : s.span);
+    host.replaceChildren(); strip.replaceChildren();
+    if (s.error) {
+      $("spend-read").textContent = "";
+      $("spend-sub").textContent = "Every app.";
+      host.innerHTML = `<p class="empty">Spend did not load. Refresh to try again.</p>`;
+      return;
+    }
+    panel.classList.toggle("stale", s.stale);
+    $("spend-read").className = "read" + (s.stale ? " stale" : "");
+    $("spend-read").innerHTML = (s.stale ? ICON.clock : "") + esc(s.words);
+    $("spend-sub").textContent = spendAppsHeading(s, tokens, usd);
+    if (!s.rows.length) {
+      host.innerHTML = `<p class="empty">${{ week: "No usage recorded yet this week.", lastweek: "No usage recorded last week.",
+        "30d": "No usage recorded in the last 30 days.", "90d": "No usage recorded in the last 90 days." }[s.span] || "No usage recorded yet."}</p>`;
+      return;
+    }
+    const byApp = ui.by !== "model";
+    const order = byApp ? s.apps : s.families, key = byApp ? "apps" : "families";
+    const cls = (k) => byApp ? "a-" + k : k;
+    // A sliver under 0.25% of the widest bar draws as a 2 px dot beside a 2 px gap: noise, not data. It stays in the
+    // tooltip; a row's biggest part always draws, so a small project still shows its main app.
+    const part = ({ key: k, count }, max, top) => count !== top && 100 * count / max < 0.25 ? ""
+      : `<i class="${cls(k)}" data-w="${(100 * count / max).toFixed(2)}"></i>`;
+    // The totals per app (or family) for the span: the legend, in bar order, with each one's tokens and cost.
+    const totals = `<div class="spend-totals" role="list" aria-label="${byApp ? "Tokens and cost per app" : "Tokens and cost per model family"}">` +
+      order.map((g) => `<div class="tot" role="listitem" title="${esc(g.name)}: ${esc(tokens(g.tokens))} tokens, ${esc(usd(g.cost))} at API prices${g.unpriced_tokens ? `, ${esc(tokens(g.unpriced_tokens))} unpriced` : ""}">` +
+        `<i class="sw ${cls(g.key)}"></i><span class="n">${esc(g.name)}</span><span class="t">${esc(tokens(g.tokens))}</span>` +
+        `<span class="c">${esc(usd(g.cost))}</span></div>`).join("") + `</div>`;
+    // The time strip: one stacked column per day, week or month, so a change of app over the span reads at a glance.
+    const peak = Math.max(1, ...s.periods.map((p) => p.tokens));
+    const per = s.bucket === "day" ? "day" : s.bucket === "week" ? "week" : "month";
+    const cols = s.periods.map((p) => {
+      const parts = splitParts(p[key], order);
+      const when = s.bucket === "month" ? stripLabel(p.start, "month") + " " + p.start.slice(0, 4) : (s.bucket === "week" ? "Week of " : "") + dayOf(p.start);
+      const tip = p.tokens ? `${when}: ${tokens(p.tokens)} tokens. ` + parts.map((x) => `${x.name} ${tokens(x.count)}`).join(", ") : `${when}: no usage recorded`;
+      // A part under 2 px of the 76 px column would draw as a hairline plus its gap; it stays in the tooltip only.
+      const drawn = parts.filter((x) => 76 * x.count / peak >= 2);
+      return `<div class="col" title="${esc(tip)}"><div class="stack" data-h="${(100 * drawn.reduce((n, x) => n + x.count, 0) / peak).toFixed(2)}">` +
+        drawn.map((x) => `<i class="${cls(x.key)}" data-g="${x.count}"></i>`).join("") + `</div><span class="lab">${esc(stripLabel(p.start, s.bucket))}</span></div>`;
+    }).join("");
+    strip.innerHTML = totals + `<div class="strip${s.periods.length > 8 ? " dense" : ""}" role="img" aria-label="Tokens per ${per}, split ${byApp ? "by app" : "by model family"}">${cols}</div>`;
+    // Projects: the biggest first; the rest fold into one row that opens them.
+    const max = Math.max(...s.rows.map((r) => r.tokens), 1);
+    const shown = ui.spendExpanded ? s.rows : s.rows.slice(0, SPEND_TOP), rest = s.rows.slice(shown.length);
+    const anyPart = s.rows.some((r) => r.cost !== null && r.unpriced_tokens > 0);
+    const row = (r) => {
+      const parts = splitParts(r[key], order);
+      const details = [`${tokens(r.tokens)} tokens`, parts.map((x) => `${tokens(x.count)} on ${x.name}`).join(", "),
+        `${usd(r.cost)} at API prices`, r.unpriced_tokens ? `${tokens(r.unpriced_tokens)} tokens with no list price` : ""].filter(Boolean).join(", ");
+      const mark = r.cost !== null && r.unpriced_tokens > 0 ? `<span class="star" aria-hidden="true">*</span>` : "";
+      return `<div class="row apps" title="${esc(r.project)}: ${esc(details)}">
+        <span class="p${SPECIAL[r.project] ? " other" : ""}">${esc(SPECIAL[r.project] || r.project)}</span>
+        <span class="track" aria-hidden="true">${parts.map((x) => part(x, max, Math.max(...parts.map((y) => y.count)))).join("")}</span>
+        <span class="v">${esc(tokens(r.tokens))}</span><span class="q">${esc(usd(r.cost))}${mark}</span></div>`;
+    };
+    const restTokens = rest.reduce((n, r) => n + r.tokens, 0);
+    const restCost = rest.reduce((n, r) => n + (r.cost || 0), 0);
+    const restRow = rest.length ? `<button type="button" class="row apps more" id="spend-more">
+        <span class="p other">${rest.length} smaller projects</span><span class="track" aria-hidden="true"></span>
+        <span class="v">${esc(tokens(restTokens))}</span><span class="q">${esc(usd(restCost))}</span></button>` : "";
+    const unpricedTotal = s.total.unpriced_tokens;
+    const share = s.total.tokens ? 100 * unpricedTotal / s.total.tokens : 0;
+    const pct = share < 0.1 ? "under 0.1%" : share.toFixed(1) + "%";
+    const named = s.unpriced.slice(0, 4).map((u) => `${u.model} ${tokens(u.tokens)}`).join(", ") + (s.unpriced.length > 4 ? `, and ${s.unpriced.length - 4} more` : "");
+    const notes = [
+      `Cost at API prices is what these tokens would cost at the vendors' public list prices ` +
+        s.prices.map((p) => `(<a href="${esc(p.url)}" rel="noreferrer">${esc(p.vendor)}</a>, checked ${esc(dayOf(p.checked))})`).join(" and ") +
+        `. The subscriptions are flat-rate, so this is a yardstick, not a bill. Standard tier, short context and the shortest cache write, so it is a floor.`,
+      unpricedTotal ? `${tokens(unpricedTotal)} tokens (${pct}) have no list price: they count in Tokens but not in Cost. ${esc(named)}.` : "",
+      anyPart ? `* Part of this project's tokens have no list price; its cost covers the rest.` : "",
+      `Daily totals from both Macs' session files, by Israel day${s.span === "all" && s.first_day ? `, from ${esc(dayOf(s.first_day))}, the oldest file still on either Mac` : ""}.`,
+    ].filter(Boolean);
+    host.innerHTML = `<div class="spend-head apps"><span>Project</span><span></span><span>Tokens</span><span>Cost at API prices</span></div>` +
+      shown.map(row).join("") + restRow + notes.map((n) => `<p class="spend-note">${n}</p>`).join("");
+    for (const segment of host.querySelectorAll("[data-w]")) segment.style.width = segment.dataset.w + "%";
+    for (const stack of strip.querySelectorAll("[data-h]")) stack.style.height = stack.dataset.h + "%";
+    for (const seg of strip.querySelectorAll("[data-g]")) seg.style.flexGrow = seg.dataset.g;
+    const more = $("spend-more");
+    if (more) more.addEventListener("click", () => { ui.spendExpanded = true; renderSpendApps(s); });
   }
 
   // ---------- load and render ----------
@@ -1353,13 +1495,17 @@
   async function load(refresh = false) {
     if (ui.loading) return;
     ui.loading = true;
-    const want = ui.want, spanWant = ui.span;
+    const want = ui.want, spanWant = ui.span, sourceWant = ui.source;
     $("refresh-now").setAttribute("aria-busy", "true");
     let failedNow = false;
     try {
       const spanArg = PAGE === "agents" ? "&agents=" + spanWant : PAGE === "spend" ? "&spend=" + spanWant : "";
+      // Spend across every app reads its own small endpoint; its numbers sit where the hub's spend section would.
+      const read = PAGE === "spend" && sourceWant === "apps"
+        ? getJSON("/api/spend?span=" + spanWant, refresh).then((r) => r && r.ok ? { ...r, body: { as_of: r.body.as_of, spend: r.body } } : r)
+        : getJSON("/api/overview?window=" + want + spanArg, refresh);
       // Only Usage limits shows the other labs, so only it reads their numbers.
-      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want + spanArg, refresh).catch(() => null),
+      const [o, v] = await Promise.all([read.catch(() => null),
         PAGE === "usage" ? loadVendors(refresh) : null]);
       const what = [];
       if (o && o.ok) { ui.data = o.body; ui.window = want; ui.lastOk = Number.isFinite(ms(o.body.as_of)) ? ms(o.body.as_of) : Date.now(); }
@@ -1378,7 +1524,8 @@
       ui.failure = failedNow ? { at: Date.now(), what } : null;
       if (failedNow) ui.want = ui.window;
       // A span that could not be read goes back to the one on screen, in the picker and the address.
-      if (failedNow && pageSpan && spanWant === ui.span && shownSpan() && shownSpan() !== ui.span) {
+      if (failedNow && pageSpan && spanWant === ui.span && sourceWant === ui.source && shownSpan() && shownSpan() !== ui.span
+        && shownSource() === ui.source) {
         ui.span = shownSpan();
         keepInAddress("span", ui.span, pageSpan.fallback);
       }
@@ -1390,7 +1537,7 @@
     }
     // A window or span picked while this request was out: fetch it now instead of dropping the click. A span picked
     // meanwhile is fetched even when this request failed: the failure was the old span's, and its own read decides.
-    if ((pageSpan && ui.span !== spanWant) || (!failedNow && ui.want !== ui.window)) load();
+    if ((pageSpan && (ui.span !== spanWant || ui.source !== sourceWant)) || (!failedNow && ui.want !== ui.window)) load();
   }
 
   // ---------- controls ----------
@@ -1418,6 +1565,22 @@
       keepInAddress("span", ui.span, pageSpan.fallback);
       syncPickers(shownSpan());
       load();
+    });
+    // Spend's source is a new read; on the hub, a span it cannot reach becomes its longest.
+    for (const b of document.querySelectorAll("#spend-source button")) b.addEventListener("click", () => {
+      if (ui.source === b.dataset.value) return;
+      ui.source = b.dataset.value;
+      keepInAddress("source", ui.source, "apps");
+      if (ui.source === "hub" && ui.span !== hubSpan(ui.span)) { ui.span = hubSpan(ui.span); keepInAddress("span", ui.span, pageSpan.fallback); }
+      syncPickers(shownSpan());
+      load();
+    });
+    // By app / By model needs no read: the response carries both splits.
+    for (const b of document.querySelectorAll("#spend-by button")) b.addEventListener("click", () => {
+      if (ui.by === b.dataset.value) return;
+      ui.by = b.dataset.value;
+      keepInAddress("by", ui.by, "app");
+      renderAll();
     });
     // Each Mac / Both Macs needs no read: the overview carries both.
     for (const b of document.querySelectorAll("#agents-macs button")) b.addEventListener("click", () => {

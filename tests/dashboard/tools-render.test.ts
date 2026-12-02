@@ -12,6 +12,8 @@ import { page } from "../../src/dashboard/page";
 import { readHandReading } from "../../src/dashboard/hand-reading";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
+import { israelDay } from "../../src/usage-daily/types";
+import { spendApps } from "./fixtures/spend-apps";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -829,6 +831,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // W1: the Usage limits view from fixtures: lab tabs with counts, one merged card per lab, the account list,
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
+const spendFixture = spendApps(israelDay(now), now);
 function serveOverview(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
@@ -869,6 +872,8 @@ function serveOverview(withVendorHistory = false, antigravity?: object, vendorFa
     },
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
+      const spend = spendFixture(sql);
+      if (spend) return spend as any;
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
       if (sql.includes("AS read_at")) return hist as any;
       if (sql.includes("ship_heartbeat")) return [{ machine: "m4", last_beat: now - 20_000, result: "ok", error_class: "", now }] as any;
@@ -1034,6 +1039,19 @@ const SPEND = `JSON.stringify({ inner: innerWidth, scroll: document.documentElem
   legend: document.querySelector('.spend-legend').textContent,
   familyTitle: document.querySelector('#spend-rows .row').title,
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
+const SPEND_APPS = `JSON.stringify({ inner: innerWidth, scroll: document.documentElement.scrollWidth, search: location.search,
+  rows: document.querySelector('#spend-rows').innerText, heading: document.querySelector('#spend-sub').textContent,
+  pressed: ['#spend-span', '#spend-source', '#spend-by'].map(g => document.querySelector(g + ' button[aria-pressed=true]').textContent),
+  disabled: [...document.querySelectorAll('#spend-span button:disabled')].map(x => x.textContent),
+  byHidden: document.querySelector('#spend-by').hidden,
+  totals: [...document.querySelectorAll('.spend-totals .tot .n')].map(x => x.textContent),
+  cols: document.querySelectorAll('.strip .col').length,
+  head: [...document.querySelectorAll('.spend-head.apps span')].map(x => x.textContent),
+  first: document.querySelector('#spend-rows .row.apps')?.innerText.replace(/\\s+/g, ' '),
+  firstParts: [...(document.querySelector('#spend-rows .row.apps')?.querySelectorAll('.track i') ?? [])].map(i => i.className),
+  more: document.querySelector('#spend-more')?.innerText.replace(/\\s+/g, ' '),
+  notes: [...document.querySelectorAll('#spend-rows .spend-note')].map(x => x.textContent).join(' '),
+  wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
 // The CDP errors a read gets while its document is being replaced, and nothing else.
 const NAVIGATING = /CDP Runtime\.evaluate failed: (Execution context was destroyed|Cannot find default execution context|Inspected target navigated or closed|Cannot find context with specified id)/;
 async function until(b: typeof shared, expression: string, ok: (m: any) => boolean) {
@@ -1067,7 +1085,8 @@ for (const width of [390, 1440])
       expect(a.macs.join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
       expect(a.bars).toBeGreaterThan(0);
       expect({ scroll: a.scroll, wide: a.wide }).toEqual({ scroll: Math.min(a.scroll, width), wide: [] });
-      await b.goto(`http://127.0.0.1:${server.port}/spend`);
+      // The hub source: Claude through the hub, split by model family, with request counts.
+      await b.goto(`http://127.0.0.1:${server.port}/spend?source=hub`);
       const s = await until(b, `document.querySelector('#spend-rows .row') ? ${SPEND} : "{}"`, (m) => !!m.rows);
       expect(s.current).toBe("/spend");
       expect(s.families).toEqual(["opus", "sonnet", "haiku"]);
@@ -1082,6 +1101,34 @@ for (const width of [390, 1440])
       expect(s.rows).toContain("brainlayer");
       expect(s.rows).toContain("No folder recorded");
       expect({ scroll: s.scroll, wide: s.wide }).toEqual({ scroll: Math.min(s.scroll, width), wide: [] });
+      // Every app (the default source): totals per app, a time strip, rows split by app with their cost at API prices.
+      await b.goto(`http://127.0.0.1:${server.port}/spend?span=all`);
+      const x = await until(b, `document.querySelector('#spend-rows .row.apps') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
+      expect(x.pressed).toEqual(["All", "All apps", "By app"]);
+      expect(x.heading).toMatch(/^Every app, since [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}: [\d.]+ B tokens, \$[\d,]+ at API prices\.$/);
+      expect(x.totals.slice(0, 2)).toEqual(["Claude Code", "Claude Code scripted"]);
+      expect(x.totals).toContain("T3 Code");
+      expect(x.cols).toBeGreaterThanOrEqual(7);
+      expect(x.head).toEqual(["Project", "", "Tokens", "Cost at API prices"]);
+      expect(x.first).toStartWith("brainlayer");
+      expect(x.firstParts.length).toBeGreaterThan(1);
+      expect(x.firstParts.every((c: string) => c.startsWith("a-"))).toBe(true);
+      expect(x.more).toMatch(/^\d+ smaller projects/);
+      expect(x.notes).toContain("The subscriptions are flat-rate");
+      expect(x.notes).toMatch(/tokens \([\d.]+%\) have no list price/);
+      expect({ scroll: x.scroll, wide: x.wide }).toEqual({ scroll: Math.min(x.scroll, width), wide: [] });
+      // By model: the same rows, split by family; the address keeps the choice.
+      await b.evaluate(`document.querySelector('#spend-by button[data-value=model]').click()`);
+      const y = await until(b, SPEND_APPS, (m) => m.pressed?.[2] === "By model");
+      expect(y.firstParts.some((c: string) => c === "gpt" || c === "opus")).toBe(true);
+      expect(y.search).toBe("?span=all&by=model");
+      // The hub source has no 90 days or All: it falls back to 30 days and greys the longer spans out.
+      await b.evaluate(`document.querySelector('#spend-source button[data-value=hub]').click()`);
+      const z = await until(b, `document.querySelector('#spend-rows .row:not(.apps)') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
+      expect(z.pressed).toEqual(["30 days", "Claude hub", "By model"]);
+      expect(z.disabled).toEqual(["90 days", "All"]);
+      expect(z.byHidden).toBe(true);
+      expect(z.search).toBe("?span=30d&by=model&source=hub");
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);

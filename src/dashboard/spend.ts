@@ -1,0 +1,177 @@
+// Spend by project across every app (Claude Code, T3 Code, Codex, Antigravity, ...), over any span back to the first
+// recorded day, with the cost those tokens would have at API list prices. Reads tokenlayer.usage_daily (durable daily
+// totals per day x machine x harness x client x project x model, schema/015) with FINAL: a `--replace` backfill hides
+// old rows behind newer all-zero rows, and a plain sum() would still count the old ones until ClickHouse merges.
+// Pure derivations and SQL only; server.ts does the I/O.
+import { costOf, priceFor, PRICE_SOURCES } from "./prices";
+
+/** Spans: the Israel week so far (the default), the week before, the last 30 or 90 Israel days, or every recorded day. */
+export const SPEND_ALL_SPANS = ["week", "lastweek", "30d", "90d", "all"] as const;
+export type SpendAllSpan = typeof SPEND_ALL_SPANS[number];
+/** The bar each span's time strip uses. */
+export const SPEND_BUCKET: Record<SpendAllSpan, "day" | "week" | "month"> =
+  { week: "day", lastweek: "day", "30d": "week", "90d": "week", all: "month" };
+
+/** The apps, in the order the bars and legend read: Claude's own apps, T3 Code, Codex's, then the rest. The keys are
+ * usage_daily's `client` labels (src/usage-daily/types.ts resolveClient); a label not listed here counts as Other. */
+export const APPS = [
+  { key: "claude-code", name: "Claude Code" },
+  { key: "claude-code-scripted", name: "Claude Code scripted" },
+  { key: "claude-cloud", name: "Claude cloud" },
+  { key: "t3-code", name: "T3 Code" },
+  { key: "codex-cli", name: "Codex CLI" },
+  { key: "codex-scripted", name: "Codex scripted" },
+  { key: "codex-desktop", name: "Codex Desktop" },
+  { key: "agy", name: "Antigravity" },
+  { key: "kiro", name: "Kiro" },
+  { key: "other", name: "Other" },
+] as const;
+export type AppKey = typeof APPS[number]["key"];
+const APP_KEYS = new Set<string>(APPS.map(a => a.key));
+export const appOf = (client: string): AppKey => (APP_KEYS.has(client) ? client : "other") as AppKey;
+
+/** Model families, in bar order. The Claude rule is modelFamily's in model-families.js; GPT covers OpenAI's models
+ * (gpt-*, codex-*, o-series); a row with no model id, or any other model, is Other. */
+export const FAMILIES = [
+  { key: "gpt", name: "GPT" }, { key: "opus", name: "Opus" }, { key: "sonnet", name: "Sonnet" },
+  { key: "haiku", name: "Haiku" }, { key: "other", name: "Other models" }, { key: "fable", name: "Fable" },
+] as const;
+export type FamilyKey = typeof FAMILIES[number]["key"];
+export function familyOf(model: string): FamilyKey {
+  const m = /^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(model);
+  if (m) return m[1]!.toLowerCase() as FamilyKey;
+  return /^(?:gpt-|codex-|o\d(?:-|$))/i.test(model) ? "gpt" : "other";
+}
+
+// ---------- span → Israel days ----------
+const DAY = 86_400_000;
+const dayMs = (day: string) => Date.parse(`${day}T00:00:00Z`);
+const dayStr = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+export const addDays = (day: string, n: number) => dayStr(dayMs(day) + n * DAY);
+const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && dayStr(dayMs(v)) === v;
+/** Monday of the ISO week holding `day` (calendar arithmetic: no clock or time zone is involved). */
+export const mondayOf = (day: string) => addDays(day, -((new Date(dayMs(day)).getUTCDay() + 6) % 7));
+
+/** The inclusive Israel-day range a span covers, given today's Israel date and the first recorded day (null: none yet). */
+export function spendDays(span: SpendAllSpan, today: string, firstDay: string | null): { from: string; to: string } {
+  const monday = mondayOf(today);
+  switch (span) {
+    case "week": return { from: monday, to: today };
+    case "lastweek": return { from: addDays(monday, -7), to: addDays(monday, -1) };
+    case "30d": return { from: addDays(today, -29), to: today };
+    case "90d": return { from: addDays(today, -89), to: today };
+    case "all": return { from: firstDay && firstDay <= today ? firstDay : today, to: today };
+  }
+}
+/** The start of the bar holding `day`. */
+export function bucketOf(day: string, bucket: "day" | "week" | "month") {
+  return bucket === "day" ? day : bucket === "week" ? mondayOf(day) : day.slice(0, 8) + "01";
+}
+/** Every bar from `from` through `to`, oldest first. */
+export function bucketStarts(from: string, to: string, bucket: "day" | "week" | "month"): string[] {
+  const out: string[] = [];
+  for (let at = bucketOf(from, bucket); at <= to;) {
+    out.push(at);
+    if (bucket === "day") at = addDays(at, 1);
+    else if (bucket === "week") at = addDays(at, 7);
+    else { const d = new Date(dayMs(at)); d.setUTCMonth(d.getUTCMonth() + 1); at = dayStr(d.getTime()); }
+  }
+  return out;
+}
+
+// ---------- SQL ----------
+/** ClickHouse's clock as an Israel date, where the history begins, and its newest change. */
+export const spendMetaSQL = `SELECT toString(toDate(now64(3), 'Asia/Jerusalem')) AS today, toUnixTimestamp64Milli(now64(3)) AS now,
+ (SELECT if(count() = 0, '', toString(min(day))) FROM tokenlayer.usage_daily FINAL WHERE messages > 0 OR sessions > 0) AS first_day,
+ (SELECT toUnixTimestamp64Milli(max(updated_at)) FROM tokenlayer.usage_daily) AS updated
+ SETTINGS max_execution_time=5`;
+const BUCKET_SQL = { day: "day", week: "toMonday(day)", month: "toStartOfMonth(day)" } as const;
+/** Token sums per bar x project x app x model over [from, to] (Israel days). Tombstones (all-zero rows) drop out. */
+export function spendRowsSQL(from: string, to: string, bucket: "day" | "week" | "month") {
+  if (!isDay(from) || !isDay(to)) throw new Error("spend: invalid day range");
+  return `SELECT toString(${BUCKET_SQL[bucket]}) AS period, project, client, model,
+ sum(input_tokens) AS input, sum(output_tokens) AS output, sum(cache_read_tokens) AS cache_read,
+ sum(cache_creation_tokens) AS cache_write, sum(reasoning_tokens) AS reasoning, sum(messages) AS messages
+ FROM tokenlayer.usage_daily FINAL
+ WHERE day >= toDate('${from}') AND day <= toDate('${to}')
+ GROUP BY period, project, client, model
+ HAVING input + output + cache_read + cache_write > 0
+ SETTINGS max_execution_time=5`;
+}
+
+// ---------- shaping ----------
+export type SpendQueryRow = { period: string; project: string; client: string; model: string; input: unknown; output: unknown;
+  cache_read: unknown; cache_write: unknown; reasoning: unknown; messages: unknown };
+export type SpendMeta = { today: string; now: unknown; first_day: string; updated: unknown };
+type Split<K extends string> = Partial<Record<K, number>>;
+type Money = { tokens: number; cost: number; unpriced_tokens: number };
+export type SpendProject = Money & { project: string; messages: number; apps: Split<AppKey>; families: Split<FamilyKey> };
+
+/** A history older than this with no change says the 15-minute rollup may have stopped. Quiet hours change nothing, so
+ * the line stays calm until then. */
+export const HISTORY_STALE_HOURS = 6;
+const SPECIAL_PROJECT: Record<string, string> = { "": "(no folder recorded)" };
+const NO_MODEL = "(no model recorded)";
+
+const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const add = <K extends string>(split: Split<K>, key: K, n: number) => { split[key] = (split[key] ?? 0) + n; };
+const money = (): Money => ({ tokens: 0, cost: 0, unpriced_tokens: 0 });
+/** Dollars rounded to the cent, so sums of rows never show float dust. */
+const cents = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * The page's view of one span. Tokens are input + output + cache read + cache write: reasoning is already inside output
+ * (both vendors), so it is reported on its own but never added again. Cost counts only priced tokens; `unpriced_tokens`
+ * says how many have no list price, and a project, app or family with only unpriced tokens has cost null.
+ */
+export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllSpan) {
+  const today = isDay(meta.today) ? meta.today : dayStr(Date.now());
+  const firstDay = isDay(meta.first_day) ? meta.first_day : null;
+  const { from, to } = spendDays(span, today, firstDay);
+  const bucket = SPEND_BUCKET[span];
+  const total = { ...money(), messages: 0, reasoning: 0 };
+  const apps = new Map<AppKey, Money>(), families = new Map<FamilyKey, Money>();
+  const projects = new Map<string, SpendProject>(), unpriced = new Map<string, number>();
+  // This week's strip runs to Sunday (the days still to come stay empty), so its bars keep one width all week.
+  const stripTo = span === "week" ? addDays(from, 6) : to;
+  const periods = new Map(bucketStarts(from, stripTo, bucket).map(start => [start, { start, tokens: 0, apps: {} as Split<AppKey>, families: {} as Split<FamilyKey> }]));
+  for (const r of rows) {
+    const t = { input: num(r.input), output: num(r.output), cacheRead: num(r.cache_read), cacheWrite: num(r.cache_write) };
+    const tokens = t.input + t.output + t.cacheRead + t.cacheWrite;
+    if (tokens <= 0) continue;
+    const price = priceFor(r.model);
+    const cost = price ? costOf(t, price) : 0, missing = price ? 0 : tokens;
+    const app = appOf(r.client), family = familyOf(r.model);
+    const name = SPECIAL_PROJECT[r.project] ?? r.project;
+    const p = projects.get(name) ?? { project: name, ...money(), messages: 0, apps: {}, families: {} };
+    projects.set(name, p);
+    for (const m of [total, p, apps.get(app) ?? apps.set(app, money()).get(app)!, families.get(family) ?? families.set(family, money()).get(family)!]) {
+      m.tokens += tokens; m.cost += cost; m.unpriced_tokens += missing;
+    }
+    total.messages += num(r.messages); total.reasoning += num(r.reasoning); p.messages += num(r.messages);
+    add(p.apps, app, tokens); add(p.families, family, tokens);
+    if (missing) unpriced.set(r.model || NO_MODEL, (unpriced.get(r.model || NO_MODEL) ?? 0) + missing);
+    const bar = periods.get(bucketOf(String(r.period).slice(0, 10), bucket));
+    if (bar) { bar.tokens += tokens; add(bar.apps, app, tokens); add(bar.families, family, tokens); }
+  }
+  const out = <T extends Money>(m: T) => ({ ...m, cost: m.tokens > m.unpriced_tokens ? cents(m.cost) : null });
+  const updated = num(meta.updated) || null, now = num(meta.now) || Date.now();
+  const ageH = updated === null ? null : (now - updated) / 3_600_000;
+  const stale = ageH === null || ageH > HISTORY_STALE_HOURS;
+  return {
+    source: "apps" as const, span, from, to, bucket, first_day: firstDay,
+    as_of: new Date(now).toISOString(), updated_at: updated === null ? null : new Date(updated).toISOString(),
+    stale,
+    words: updated === null ? "No daily history recorded yet"
+      : stale ? `No change to the daily history for ${Math.floor(ageH!)} h: the 15-minute rollup may have stopped`
+        : "Updated every 15 min",
+    total: out(total),
+    apps: APPS.filter(a => apps.has(a.key)).map(a => ({ key: a.key, name: a.name, ...out(apps.get(a.key)!) })),
+    families: FAMILIES.filter(f => families.has(f.key)).map(f => ({ key: f.key, name: f.name, ...out(families.get(f.key)!) })),
+    periods: [...periods.values()],
+    rows: [...projects.values()].sort((x, y) => y.tokens - x.tokens || x.project.localeCompare(y.project)).map(out),
+    unpriced: [...unpriced].map(([model, tokens]) => ({ model, tokens })).sort((x, y) => y.tokens - x.tokens),
+    prices: PRICE_SOURCES,
+  };
+}
+export type SpendAll = ReturnType<typeof spendAll>;

@@ -9,6 +9,8 @@ import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, h
   paceSQL, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
   SESSION_KEEP_DAYS, isSpan, bucketSQL, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
+import { SPEND_ALL_SPANS, SPEND_BUCKET, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendAllSpan, type SpendMeta,
+  type SpendQueryRow } from "./spend";
 import { arrangement, cappedUntil, outsideDelta, sessionsSQL, weeklyCapped } from "./advice";
 import { israelClock } from "./israel-time";
 import { viewFor, type View } from "./page";
@@ -261,6 +263,12 @@ export function createHandler(o: {
           return await cached(`${window}|${agentSpan}|${spendSpan}`, 20_000,
             () => overview(Number(window[0]), false, { agents: agentSpan, spend: spendSpan }), overviewCache);
         }
+        if (u.pathname === "/api/spend") {
+          // Spend by project across every app, from the durable daily history (src/dashboard/spend.ts).
+          const span = u.searchParams.get("span") ?? "week";
+          if (!isSpan(SPEND_ALL_SPANS, span)) return json({ error: "Invalid span" }, 400);
+          return await cached(span, 20_000, () => spendRead(span));
+        }
         if (u.pathname === "/api/agents") {
           const data = await macs(false);
           return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
@@ -429,6 +437,17 @@ export function createHandler(o: {
     const list = agents({ now, current, beats, hourly, span });
     return { as_of: new Date(now).toISOString(), limits: LIMITS, span, kept_days: SESSION_KEEP_DAYS,
       macs: list, both: agentsBoth({ now, current, hourly, span, macs: list }) };
+  }
+  /** One span of Spend across every app. A failed read is an explicit section error, never an empty success. */
+  async function spendRead(span: SpendAllSpan) {
+    try {
+      const [meta] = await o.ch.queryJSON<SpendMeta>(spendMetaSQL);
+      if (!meta) throw new Error("no clock");
+      const { from, to } = spendDays(span, meta.today, meta.first_day || null);
+      return spendAll(await o.ch.queryJSON<SpendQueryRow>(spendRowsSQL(from, to, SPEND_BUCKET[span])), meta, span);
+    } catch {
+      return { source: "apps", span, error: "Spend source unavailable" };
+    }
   }
   /** `lean` (GET /api/usage): only the meters and the 24 h pace; no catalogs, history, agents or spend, and each
    * account carries its ledger key so callers join by identity, never by display label. */

@@ -54,6 +54,12 @@
     "reason": "Pure parser, timestamp conversion or redaction input; no shipping, session table or retention filter."
   },
   {
+    "path": "src/dashboard/prices.ts",
+    "sha256": "432bd0e7011ff6ca34ae70713d25c44c9b3d2ba225e5ea62b80a41a3b1901222",
+    "classification": "docs/provenance",
+    "reason": "Price-list provenance: the date each vendor list price was checked and the date of the source it was read from; not an event timestamp, and the file reads no table."
+  },
+  {
     "path": "src/fable/baseline.ts",
     "sha256": "aa0ef16a3218277c13a6b2ae85ed587c59acb6ac50e16110a669becf5cbab80c",
     "classification": "docs/provenance",

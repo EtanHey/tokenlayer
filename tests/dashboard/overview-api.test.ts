@@ -188,3 +188,35 @@ for (const count of [0, 3, null]) test(`held API proof: Fable requests ${count}`
   expect(queries.filter(q => q.includes("AS weekly_requests"))).toHaveLength(1);
   expect(hub.calls).toEqual([]);
 });
+
+// C2: Spend across every app has its own small read, behind the same login. A failed read is an explicit error.
+test("GET /api/spend: every app from the daily history, each span its own read, unknown spans refused", async () => {
+  const { spendApps } = await import("./fixtures/spend-apps");
+  const { israelDay } = await import("../../src/usage-daily/types");
+  const fixture = spendApps(israelDay(now), now);
+  let fail = false;
+  const seen: string[] = [];
+  const h = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: fakeHub() as any,
+    path: dir + "/state.json", events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
+    ch: { queryJSON: async (sql: string) => {
+      seen.push(sql);
+      if (fail) throw Error("private dependency detail");
+      return (fixture(sql) ?? []) as any;
+    } } });
+  expect((await get(h, "/api/spend", "")).status).toBe(403);
+  for (const bad of ["year", "7d", "all' OR 1=1"])
+    expect(await (await get(h, "/api/spend?span=" + encodeURIComponent(bad))).json()).toEqual({ error: "Invalid span" });
+  const r = await get(h, "/api/spend");
+  expect([r.status, r.headers.get("Cache-Control")]).toEqual([200, "no-store"]);
+  const week = await r.json();
+  expect([week.source, week.span, week.bucket, week.stale]).toEqual(["apps", "week", "day", false]);
+  expect(week.rows[0]).toMatchObject({ project: "brainlayer" });
+  expect(Object.keys(week.rows[0])).toEqual(["project", "tokens", "cost", "unpriced_tokens", "messages", "apps", "families"]);
+  expect(week.prices.map((p: any) => p.vendor)).toEqual(["Anthropic", "OpenAI"]);
+  const all = await (await get(h, "/api/spend?span=all")).json();
+  expect([all.span, all.bucket, all.from]).toEqual(["all", "month", week.first_day]);
+  expect(seen.filter(q => q.includes("GROUP BY period")).length).toBe(2); // one rows read per span
+  fail = true;
+  const failed = await (await get(h, "/api/spend?span=90d")).json();
+  expect(failed).toEqual({ source: "apps", span: "90d", error: "Spend source unavailable" });
+});

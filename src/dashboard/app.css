@@ -28,6 +28,16 @@
   --sonnet: #f44dab;
   --haiku: #7db138;
   --other-model: #bdbdbd;
+  /* Spend by app: hue = whose app, so Claude's apps wear the Claude colour and Codex's the Codex colour; a scripted run is
+     its app's colour in stripes, and a second app of the same maker a deeper shade. T3 Code is silver like its monochrome
+     mark; Other is a dim grey. Checked with the dataviz validator against the card (#111) in bar order: every adjacent
+     pair passes CVD (worst 16.4) and the normal-vision floor (worst 16.9). GPT, the one new model family, is sand: it sits
+     on the bar's baseline beside Opus, and passes CVD against every family (worst 10.7). */
+  --app-claude-cloud: #b5482c;
+  --app-t3: #dcdde3;
+  --app-codex-desktop: #4a58c9;
+  --app-other: #6a6a6a;
+  --gpt: #e6c86e;
   --warning: #fbb315;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
@@ -383,6 +393,22 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 :is(.sw, .track i).opus { background: var(--opus); }
 :is(.sw, .track i).sonnet { background: var(--sonnet); }
 :is(.sw, .track i).haiku { background: var(--haiku); }
+:is(.sw, .track i, .stack i).gpt { background: var(--gpt); }
+:is(.stack i).fable { background: var(--fable); }
+:is(.stack i).other { background: var(--other-model); }
+:is(.stack i).opus { background: var(--opus); }
+:is(.stack i).sonnet { background: var(--sonnet); }
+:is(.stack i).haiku { background: var(--haiku); }
+:is(.sw, .track i, .stack i).a-claude-code { background: var(--claude); }
+:is(.sw, .track i, .stack i).a-claude-code-scripted { background: repeating-linear-gradient(135deg, var(--claude) 0 2px, #6b3c2f 2px 4px); }
+:is(.sw, .track i, .stack i).a-claude-cloud { background: var(--app-claude-cloud); }
+:is(.sw, .track i, .stack i).a-t3-code { background: var(--app-t3); }
+:is(.sw, .track i, .stack i).a-codex-cli { background: var(--codex); }
+:is(.sw, .track i, .stack i).a-codex-scripted { background: repeating-linear-gradient(135deg, var(--codex) 0 2px, #3a4277 2px 4px); }
+:is(.sw, .track i, .stack i).a-codex-desktop { background: var(--app-codex-desktop); }
+:is(.sw, .track i, .stack i).a-agy { background: var(--antigravity); }
+:is(.sw, .track i, .stack i).a-kiro { background: var(--kiro); }
+:is(.sw, .track i, .stack i).a-other { background: var(--app-other); }
 
 /* Fable split: state, the rule and what happens now, and one lane per account (models → account) that is also the chart's legend */
 .split-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -597,4 +623,50 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .steps .s-k { display: none; }
 }
 .bars-cap { color: var(--ink-2); font-size: 13px; margin: 6px 0 0; }
-.spend-note { color: var(--ink-3); font-size: 13px; margin: 14px 0 0; }
+.spend-note { color: var(--ink-3); font-size: 13px; margin: 14px 0 0; max-width: 92ch; }
+.spend-note + .spend-note { margin-top: 6px; }
+.spend-note a { color: var(--ink-2); }
+
+/* ---------- Spend: every app ---------- */
+.seg button:disabled { color: var(--ink-3); opacity: 0.55; cursor: default; }
+.seg button:disabled:active { transform: none; }
+#spend-strip { transition: opacity 160ms var(--ease-out); }
+#spend-strip[aria-busy] { opacity: 0.5; }
+/* Totals per app for the span: the legend and the header numbers in one. */
+.spend-totals { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: -6px 0 18px; }
+.tot { display: inline-grid; grid-template-columns: auto auto; column-gap: 7px; align-items: center; }
+.tot .sw { grid-row: span 2; align-self: start; margin-top: 4px; }
+.tot .n { color: var(--ink-2); font-size: 13px; grid-column: 2; }
+.tot .t, .tot .c { grid-column: 2; font-variant-numeric: tabular-nums; }
+.tot .t { font-weight: 600; font-size: 15px; letter-spacing: -0.01em; line-height: 1.25; }
+.tot .c { color: var(--ink-2); font-size: 13px; }
+/* The time strip: one stacked column per bar, its first app on the baseline. */
+.strip { display: flex; gap: 4px; margin: 0 0 22px; }
+.strip .col { flex: 1 1 0; min-width: 0; display: grid; grid-template-rows: 76px auto; }
+.strip .stack { align-self: end; display: flex; flex-direction: column-reverse; gap: 2px; min-height: 0; }
+.strip .stack i { display: block; flex: 1 1 0; min-height: 0; border-radius: 2px; }
+.strip .stack i:last-child { border-radius: 4px 4px 2px 2px; }
+.strip .lab { margin-top: 6px; color: var(--ink-3); font-size: 11.5px; text-align: center; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+.spend-head.apps, .row.apps { grid-template-columns: minmax(0, 220px) minmax(48px, 1fr) 76px 128px; }
+.spend-head.apps span:nth-child(4) { text-align: right; }
+.row.apps .q { color: var(--ink); }
+.row .star { color: var(--ink-3); margin-left: 1px; }
+.row.more { width: 100%; border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
+.row.more .v, .row.more .q { color: var(--ink-2); }
+@media (hover: hover) and (pointer: fine) { .row.more:hover .p { color: var(--ink); } }
+
+/* Every app on a phone (after the wide rules above, which it overrides): project, tokens and cost on one line, the
+   project's bar full width under them; the five spans fit one row. */
+@media (max-width: 760px) {
+  .spend-head.apps, .row.apps { grid-template-columns: minmax(0, 1fr) 72px 84px; grid-template-areas: "p v q" "t t t"; column-gap: 10px; row-gap: 6px; }
+  .row.apps { height: auto; padding: 6px 0 8px; }
+  .row.apps .p { grid-area: p; } .row.apps .v { grid-area: v; } .row.apps .q { grid-area: q; display: block; }
+  .row.apps .track { grid-area: t; }
+  .row.more .track { display: none; }
+  .spend-head.apps span:nth-child(2) { display: none; }
+  .spend-head.apps span:nth-child(4) { display: block; }
+  #spend-span button { padding: 0 9px; white-space: nowrap; }
+  .spend-totals { gap: 10px 20px; }
+  .strip { gap: 3px; }
+  .strip.dense .col:nth-child(even) .lab { visibility: hidden; }
+}

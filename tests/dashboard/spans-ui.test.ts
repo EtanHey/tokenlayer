@@ -179,3 +179,33 @@ test("a first reading after a gap on the exact hour starts the line there, with 
   const after = TL.segments(lab.chart.remaining.rec, lab.chart.gaps)[1];
   expect(after[0]).toEqual({ t: now - H, v: 48 });
 });
+
+test("Spend across every app: the address picks span, source and split; the hub falls back to 30 days", () => {
+  expect(Object.keys(TL.SPEND_SPANS)).toEqual(["week", "lastweek", "30d", "90d", "all"]);
+  expect(TL.spanFromURL("?span=all", TL.SPEND_SPANS, "week")).toBe("all");
+  expect(TL.spanFromURL("?source=hub", TL.SPEND_SOURCES, "apps", "source")).toBe("hub");
+  expect(TL.spanFromURL("?source=cloud", TL.SPEND_SOURCES, "apps", "source")).toBe("apps");
+  expect(TL.spanFromURL("?by=model", TL.SPEND_BY, "app", "by")).toBe("model");
+  expect(["week", "lastweek", "30d", "90d", "all"].map(TL.hubSpan)).toEqual(["week", "lastweek", "30d", "30d", "30d"]);
+  expect(TL.spanQuery("?span=all&by=model", "source", "apps", "apps")).toBe("?span=all&by=model");
+});
+
+test("Spend across every app: heading, dollars and strip labels", () => {
+  const tokens = (n: number) => (n / 1e6 / 1e3).toFixed(2) + " B";
+  const day = (n: number) => new Date(now + n * D).toISOString().slice(0, 10);
+  const base = { total: { tokens: 3e8, cost: 1234.5 } };
+  expect(TL.spendAppsHeading({ ...base, span: "week", from: day(-2), to: day(0) }, tokens, TL.usd))
+    .toMatch(/^Every app, since [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}: 0\.30 B tokens, \$1,235 at API prices\.$/);
+  expect(TL.spendAppsHeading({ ...base, span: "lastweek", from: day(-9), to: day(-3) }, tokens, TL.usd))
+    .toMatch(/^Every app, [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2} to [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}: /);
+  expect(TL.spendAppsHeading({ ...base, span: "90d", from: day(-89), to: day(0) }, tokens, TL.usd))
+    .toBe("Every app, last 90 days: 0.30 B tokens, $1,235 at API prices.");
+  // Nothing priced: no cost clause at all, never "$0".
+  expect(TL.spendAppsHeading({ total: { tokens: 3e8, cost: null }, span: "30d", from: day(-29), to: day(0) }, tokens, TL.usd))
+    .toBe("Every app, last 30 days: 0.30 B tokens.");
+  expect([TL.usd(null), TL.usd(0.5), TL.usd(9.994), TL.usd(12.6), TL.usd(164879.56)]).toEqual(["—", "$0.50", "$9.99", "$13", "$164,880"]);
+  expect(TL.dayOf(day(0))).toMatch(/^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}$/);
+  expect(TL.stripLabel(day(0).slice(0, 8) + "01", "month")).toMatch(/^[A-Z][a-z]{2}$/);
+  expect(TL.splitParts({ b: 2, a: 1, z: 0 }, [{ key: "a", name: "A" }, { key: "b", name: "B" }, { key: "z", name: "Z" }]))
+    .toEqual([{ key: "a", name: "A", count: 1 }, { key: "b", name: "B", count: 2 }]);
+});

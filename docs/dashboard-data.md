@@ -53,6 +53,48 @@ Its response contains:
   Later folder changes never move earlier requests. Simultaneous context events use ingestion
   time, byte offset and content hash as a deterministic tie break.
 
+`GET /api/spend?span=week` is Spend by project across every app (the Spend page's default source, "All apps"). It reads
+`tokenlayer.usage_daily` (durable daily totals, `docs/telemetry.md` § Durable daily usage) **with `FINAL`**: a
+`backfill-daily --replace` hides old rows behind newer all-zero rows, which a plain `sum()` would still count until
+ClickHouse merges (`tests/integration/dashboard-spend.it.test.ts` fails without it). `span` is `week` (Monday of the Israel
+week through today, the default), `lastweek`, `30d` and `90d` (that many Israel days including today) or `all` (from the
+first recorded day). An unknown span is a 400 (`{"error":"Invalid span"}`); a failed read is a 200 with
+`{"source":"apps","span":…,"error":"Spend source unavailable"}`, never an empty success. Each span is its own 20-second
+cache entry. Its response:
+
+- `source: "apps"`, `span`, `from` / `to` (Israel days, inclusive), `first_day` (the oldest recorded day, null when the
+  table is empty), `bucket` (`day` for the weeks, `week` for 30 and 90 days, `month` for All), `as_of` (ClickHouse's clock).
+- `updated_at`: the newest change to the table (`max(updated_at)`). The M1 job recomputes the last seven days every
+  15 minutes but writes only rows that changed, so a quiet night changes nothing: `stale` turns true only when nothing has
+  changed for six hours (`words` then says the rollup may have stopped); otherwise `words` is "Updated every 15 min".
+- `total`: `tokens`, `cost`, `unpriced_tokens`, `messages`, `reasoning`. Tokens are input + output + cache read + cache
+  write. Reasoning tokens are already part of output for both vendors (Codex: `total_tokens = input + output`, with
+  `reasoning_output_tokens` inside output; Claude bills thinking as output), so `reasoning` is reported but never added.
+- `apps[]` and `families[]`: per app (`usage_daily.client`: Claude Code, Claude Code scripted, Claude cloud, T3 Code,
+  Codex CLI, Codex scripted, Codex Desktop, Antigravity, Kiro, Other; an unknown label counts as Other) and per model
+  family (GPT, Opus, Sonnet, Haiku, Other models, Fable), in bar order, only those with tokens: `key`, `name`, `tokens`,
+  `cost`, `unpriced_tokens`.
+- `periods[]`: one bar per `bucket` from `from` (this week's run to Sunday, the coming days empty): `start`, `tokens`,
+  `apps` and `families` (token splits).
+- `rows[]`: one per project (the shipper's normalized project; `(other)` and an empty project as on the hub view), biggest
+  first: `project`, `tokens`, `cost`, `unpriced_tokens`, `messages` (model replies with usage), `apps`, `families`. Each
+  split adds up to the row's `tokens`, and the rows to `total.tokens`.
+- `unpriced[]`: each model with no list price and its tokens (`(no model recorded)` for rows with no model id).
+- `prices[]`: the vendor price pages and the date they were checked.
+
+Cost is what the tokens would cost at each vendor's public API list price (`src/dashboard/prices.ts`: one entry per
+model id with its source URL and date checked). The figures match the first-party entries of LiteLLM's price file, which
+T3 Code's usage page prices from, and were checked against platform.claude.com and developers.openai.com. Standard tier,
+short context (no long-context surcharge: daily totals keep no per-request prompt size) and the shortest-lived cache
+write, so the figure is a floor. A model with no list price keeps its tokens, adds nothing to cost, and a project, app or
+family whose tokens are all unpriced has `cost: null` (the page shows "—" and a footnote with the unpriced share). No
+Gemini model appears in the history (agy records no model id), so no Google prices are listed.
+
+The page keeps the hub view one switch away (`?source=hub`, "Claude hub"): the overview's `spend` section below, with
+request counts and exact to the minute, for the spans it reaches (this week, last week, 30 days; the page greys out 90 days
+and All there, and a hub address asking for them shows 30 days). `?by=model` splits the all-apps bars by model family
+instead of by app; both splits come in the one response, so the toggle makes no read.
+
 Quota readings older than ten minutes can be `held`: their value is unchanged by hub-visible traffic.
 One bounded `proxy_usage` aggregate groups by credential and counts requests strictly after each
 meter's `observed_at`, through the overview clock. Fable counts only `startsWith(model, 'claude-fable-')`;
