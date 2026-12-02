@@ -1,4 +1,4 @@
-// Routing page. Reads only (/api/state, /api/accounts, /api/metrics?window=48h, /api/sessions) and has no controls: the
+// Routing page. Reads only (/api/state, /api/accounts, /api/metrics?window=48h|7d|30d, /api/sessions) and has no controls: the
 // hub routes by itself (Fable prefers the Fable account, everything else the other; when one runs out the other takes
 // over) and the controller watches resets by itself. The pure helpers come first and are exported on globalThis.RT for
 // tests; the page wiring runs only when the Routing markup is present.
@@ -82,15 +82,78 @@ const left = (u) => (u === null || u === undefined || !Number.isFinite(Number(u)
   : Math.max(0, Math.min(100, Math.round((1 - Number(u)) * 100))));
 
 const { FAMILIES, modelFamily, tokenSegments, tokenDetails, tokenBar } = globalThis.ModelFamilies;
-/** Hourly tokens by model family, requests and 429s per Claude account over the 48 slots from `start`. */
-function foldTraffic(rows, accounts, start) {
+/** The span picker on Tokens per hour: what each span reads and how its title, bars and axis read. The default is 48 h. */
+const TOKEN_SPANS = {
+  "48h": { label: "48 h", title: "Tokens per hour, last 48 hours", per: "hour", over: "the last 48 hours" },
+  "7d": { label: "7 d", title: "Tokens per 6 hours, last 7 days", per: "6 hours", over: "the last 7 days" },
+  "30d": { label: "30 d", title: "Tokens per day, last 30 days", per: "day", over: "the last 30 days" },
+};
+const DEFAULT_TOKEN_SPAN = "48h";
+/** The span a page URL asks for (`?span=`), or the default when it names none or one this view does not have. */
+function spanFromURL(search, allowed, fallback) {
+  let v = null;
+  try { v = new URLSearchParams(search || "").get("span"); } catch { v = null; }
+  return v !== null && Object.prototype.hasOwnProperty.call(allowed, v) ? v : fallback;
+}
+/** The same query with `span` set, or dropped when it is the default (so the plain address stays the default view). */
+function spanQuery(search, span, fallback) {
+  const q = new URLSearchParams(search || "");
+  if (span === fallback) q.delete("span"); else q.set("span", span);
+  const out = q.toString();
+  return out ? "?" + out : "";
+}
+const F_HMS_N = fmt({ hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+/** Israel clock of t as numbers. */
+function ilClock(t) {
+  const p = {};
+  for (const x of F_HMS_N.formatToParts(t)) p[x.type] = Number(x.value);
+  return { h: p.hour % 24, m: p.minute, s: p.second };
+}
+/** The start of the Israel-clock bar of `bucketHours` (1, 6 or 24) holding t: the same rule as the server's
+ * spanBuckets() in src/dashboard/overview.ts (tests/dashboard/spans-ui.test.ts holds them equal). */
+function barStart(t, bucketHours) {
+  if (bucketHours === 1) return Math.floor(t / HOUR) * HOUR;
+  const c = ilClock(t), floor = c.h - (c.h % bucketHours);
+  let at = t - (((c.h - floor) * 60 + c.m) * 60 + c.s) * 1000 - (((t % 1000) + 1000) % 1000);
+  for (let guard = 0; guard < 2 && ilClock(at).h !== floor; guard++) at += (ilClock(at).h === (floor + 23) % 24 ? 1 : -1) * HOUR;
+  return at;
+}
+/** Where the bar starting at `t` ends: the next bar's start. On a clock-change day a 6-hour bar is 5 or 7 hours long and a
+ * day is 23 or 25 (one hour past the plain length is always inside the next bar). */
+function barEnd(t, bucketHours) {
+  return bucketHours === 1 ? t + HOUR : barStart(t + (bucketHours + 1) * HOUR, bucketHours);
+}
+/** The `count` bars ending with the one holding `now`, oldest first. The page draws on its own clock, so a cached read
+ * never shifts the chart. */
+function spanBars(bucketHours, count, now) {
+  const out = [barStart(now, bucketHours)];
+  while (out.length < count) out.unshift(barStart(out[0] - 1, bucketHours));
+  return out;
+}
+/** Index of the bar holding t: the last bar starting at or before it; -1 before the first. */
+function barIndex(bars, t) {
+  if (!Number.isFinite(t) || !bars.length || t < bars[0]) return -1;
+  let lo = 0, hi = bars.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (bars[mid] <= t) lo = mid; else hi = mid - 1; }
+  return lo;
+}
+/** Tokens by model family, requests and 429s per Claude account in each bar. `bars` is the bar starts (spanBars); a
+ * number is the older form, 48 hourly bars from that start. A bar that ends before `firstAt` (where
+ * the hub's records begin) is `none`: drawn as "no records", never as a quiet zero. */
+function foldTraffic(rows, accounts, bars, firstAt) {
+  const starts = Array.isArray(bars) ? bars : Array.from({ length: 48 }, (_, i) => bars + i * HOUR);
+  const first = toMs(firstAt);
+  // A row from after the last bar is outside the window (a day bar is allowed its 25th hour on the autumn clock change).
+  const step = starts.length > 1 ? starts[starts.length - 1] - starts[starts.length - 2] : HOUR;
+  const lastEnd = starts[starts.length - 1] + step + (step >= 24 * HOUR ? HOUR : 0);
   return accounts.map((a) => {
-    // `reqBy`: requests per family that had a row this hour, so a model seen with no tokens still shows (as Other, say).
-    const hours = Array.from({ length: 48 }, (_, i) => ({ t: start + i * HOUR, opus: 0, sonnet: 0, haiku: 0, other: 0, fable: 0, req: 0, e429: 0, reqBy: {} }));
+    // `reqBy`: requests per family that had a row this bar, so a model seen with no tokens still shows (as Other, say).
+    const hours = starts.map((t, i) => ({ t, end: starts[i + 1] ?? Infinity, opus: 0, sonnet: 0, haiku: 0, other: 0, fable: 0, req: 0, e429: 0, reqBy: {},
+      none: Number.isFinite(first) && (starts[i + 1] ?? Infinity) <= first }));
     for (const r of rows) {
       if (r.account !== a.email) continue;
-      const i = Math.floor((toMs(r.hour) - start) / HOUR);
-      if (!(i >= 0 && i < 48)) continue;
+      const t = toMs(r.hour), i = t < lastEnd ? barIndex(starts, t) : -1;
+      if (i < 0) continue;
       const h = hours[i], fam = modelFamily(r.model), req = Number(r.requests) || 0;
       h[fam] += Number(r.tokens) || 0;
       h.reqBy[fam] = (h.reqBy[fam] ?? 0) + req;
@@ -188,9 +251,20 @@ function offBands(events, applied, start, end) {
 }
 
 /** Israel-time axis ticks every `step` hours from `start` to `end` (ms): the clock under each tick, the day under
- * midnight, and "Now" with its clock at the right end. `frac` is the tick's position from 0 to 1. */
+ * midnight, and "Now" with its clock at the right end. `frac` is the tick's position from 0 to 1. A step of 24 h or more
+ * ticks every `step / 24`-th midnight and names the day ("Mon 30 Nov") instead of the clock. */
 function axisTicks(start, end, step) {
   const ticks = [], span = end - start;
+  if (step >= 24) {
+    const every = Math.round(step / 24);
+    let n = 0;
+    for (let t = Math.ceil(start / HOUR) * HOUR; t <= end; t += HOUR) {
+      if (istHour(t)) continue;
+      if (n++ % every) continue;
+      ticks.push({ t, frac: (t - start) / span, label: F_WD.format(t), day: F_DM.format(t) });
+    }
+    return { ticks, now: { frac: 1, label: "Now", clock: hm(end) } };
+  }
   for (let t = Math.ceil(start / HOUR) * HOUR; t <= end; t += HOUR) {
     const h = istHour(t);
     if (h % step) continue;
@@ -198,6 +272,14 @@ function axisTicks(start, end, step) {
     ticks.push({ t, frac: (t - start) / span, label: hm(t), day: h === 0 || !ticks.length ? dayLong(t) : null });
   }
   return { ticks, now: { frac: 1, label: "Now", clock: hm(end) } };
+}
+
+/** A bar's time in words for the tooltip: "Mon 14:00 to 15:00", "Mon 12:00 to 18:00", or "Mon 30 Nov" for a day (with
+ * "so far" while it is still going). `end` is now; a bar never claims time after it. */
+function barWords(t, bucketHours, end) {
+  const next = barEnd(t, bucketHours), to = Math.min(next, end);
+  if (bucketHours >= 24) return dayLong(t) + (next > end ? ", so far" : "");
+  return `${F_WD.format(t)} ${hm(t)} to ${hm(to)}`;
 }
 
 /** What a catalog change leaves the account serving, from its excluded models. */
@@ -547,7 +629,7 @@ function copyTarget(row) {
   return { value: c.value, label: c.kind === "thread" ? "Copy the T3 thread id" : "Copy the session id" };
 }
 
-globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
+globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, TOKEN_SPANS, spanFromURL, spanQuery, spanBars, barStart, barEnd, barIndex, barWords, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
   serves, logEntries, confirmedLine, ruleLine, routesNow, lanesNow, laneOut, routingRead, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
@@ -563,6 +645,8 @@ function routingPage() {
   let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null, changing: false }, changeRetry = null;
   let inflight = false, lastRead = null;
   let threadWindow = "3h", logKind = "All", keyHour = null;
+  // `tokenSpan`: the span asked for (kept in ?span= so a reload or a link keeps it); the chart shows `metrics.span`.
+  let tokenSpan = spanFromURL(location.search, TOKEN_SPANS, DEFAULT_TOKEN_SPAN);
   const open = new Set();
 
   // Reads only: the page has no controls (V10). The hub routes by itself; the CLI is the only off switch.
@@ -582,14 +666,15 @@ function routingPage() {
     inflight = true;
     const btn = $("#read-now");
     btn.setAttribute("aria-busy", "true");
-    const paths = ["state", "accounts", "metrics?window=48h"];
+    const paths = ["state", "accounts", "metrics?window=" + tokenSpan];
     try {
       const got = await Promise.allSettled(paths.map((p) => api(p, revalidate)));
       const [s, a, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
       const at = Date.now();
       if (a) accounts = a;
       if (s) state = s;
-      if (m) metrics = m;
+      // A span picked while this read was out keeps its own read; this answer is for the span it asked for.
+      if (m && (m.span?.id ?? DEFAULT_TOKEN_SPAN) === tokenSpan) metrics = m;
       route = routingRead(route, s, a, at);
       routeMiss = { failed: [s ? null : "state", a ? null : "accounts"].filter(Boolean), at, changing: !!route.changing };
       // Caught mid-change (R-255b #2): read once more shortly, rather than waiting for the next poll.
@@ -732,9 +817,18 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const box = $("#traffic-rows");
     if (!metrics) { box.innerHTML = `<p class="empty">${error ? "Could not read the hub's traffic: " + esc(error) : "Reading…"}</p>`; return; }
     if (!accounts.length) { box.innerHTML = `<p class="empty">No Claude accounts read yet.</p>`; return; }
-    const now = Date.now(), start = Math.floor(now / HOUR) * HOUR - 47 * HOUR, end = now;
-    const data = foldTraffic(metrics.rows || [], accounts, start);
+    const now = Date.now(), end = now;
+    // An older server answers without `span`: 48 hourly bars.
+    const sp = metrics.span ?? { id: DEFAULT_TOKEN_SPAN, bucket_hours: 1, bars: 48 };
+    const words = TOKEN_SPANS[sp.id] ?? TOKEN_SPANS[DEFAULT_TOKEN_SPAN];
+    const bars = spanBars(sp.bucket_hours, sp.bars, now), n = bars.length, barMs = sp.bucket_hours * HOUR, start = bars[0];
+    $("#traffic-h").textContent = words.title;
+    syncTokenSpan(sp.id);
+    const data = foldTraffic(metrics.rows || [], accounts, bars, metrics.freshness?.[0]?.first_at);
     const bands = offBands(state?.events, state?.applied, start, end);
+    // Bars before the hub's first record: said once, over the empty stretch, never drawn as zeros.
+    const noneBars = data[0] ? data[0].hours.findIndex((h) => !h.none) : 0;
+    const firstAt = toMs(metrics.freshness?.[0]?.first_at);
     // A keyboard reader's place survives the 30 s re-read: the same row keeps focus and the same hour stays shown.
     const kept = box.contains(document.activeElement) ? { row: Number(document.activeElement.dataset.row), i: keyHour } : null;
     box.replaceChildren();
@@ -758,10 +852,10 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const W = Math.max(200, wrap.clientWidth), Hh = narrow ? 96 : 118;
       // Focusable: ←/→ (Home/End) move the same hover column and tooltip as the pointer, for keyboard readers.
       const svg = svgEl("svg", { class: "rt-chart", width: W, height: Hh, viewBox: `0 0 ${W} ${Hh}`, role: "img", tabindex: 0,
-        "data-row": row, "aria-label": `${d.label}: tokens per hour over the last 48 hours, ${tokens(d.total)} in total${said ? ": " + said.replace(/<1%/g, "under 1%") : ""}. ` +
-        "Use the arrow keys to read each hour." }, wrap);
+        "data-row": row, "aria-label": `${d.label}: tokens per ${words.per} over ${words.over}, ${tokens(d.total)} in total${said ? ": " + said.replace(/<1%/g, "under 1%") : ""}. ` +
+        `Use the arrow keys to read each ${sp.bucket_hours === 1 ? "hour" : "bar"}.` }, wrap);
       const plotW = W - padL, plotH = Hh - padT - padB, base = padT + plotH;
-      const x = (t) => padL + ((t - start) / (48 * HOUR)) * plotW;
+      const x = (t) => padL + ((t - start) / (n * barMs)) * plotW;
       const y = (v) => base - (v / max) * plotH;
       for (const [a, b] of bands) {
         const bx = x(a), bw = Math.max(2, x(b) - bx);
@@ -772,7 +866,12 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
         svgEl("line", { x1: padL, x2: W, y1: y(v), y2: y(v), class: v === 0 ? "base" : "grid" }, svg);
         svgEl("text", { x: padL - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = v === 0 ? "0" : tokens(v);
       }
-      const slot = plotW / 48, bw2 = Math.max(2, slot - (narrow ? 1.5 : 3));
+      const slot = plotW / n, bw2 = Math.max(2, slot - (narrow ? 1.5 : 3));
+      if (noneBars > 0) {
+        svgEl("rect", { class: "no-records", x: padL, y: padT, width: noneBars * slot, height: plotH, rx: 4 }, svg);
+        if (row === 0 && noneBars * slot > 150)
+          svgEl("text", { x: padL + 8, y: padT + 14, class: "band-label" }, svg).textContent = "Records start " + dayLong(firstAt);
+      }
       d.hours.forEach((h, i) => {
         const bx0 = padL + i * slot + (slot - bw2) / 2;
         // Baseline up (see stackBar); only the top segment gets the rounded end.
@@ -780,9 +879,10 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
         let top = base;
         segs.forEach((g, k) => {
           top = base - g.y - g.hh;
-          const cls = "fam-seg m-" + g.key;
-          if (k === segs.length - 1) svgEl("path", { d: topPath(bx0, top, bw2, g.hh, 2), class: cls }, svg);
-          else svgEl("rect", { x: bx0, y: top, width: bw2, height: g.hh, class: cls }, svg);
+          // The bar still filling (it holds now) is drawn lighter, so a short last bar reads as "so far", not as a drop.
+          const cls = "fam-seg m-" + g.key, now = i === n - 1 ? { "data-so-far": "" } : {};
+          if (k === segs.length - 1) svgEl("path", { d: topPath(bx0, top, bw2, g.hh, 2), class: cls, ...now }, svg);
+          else svgEl("rect", { x: bx0, y: top, width: bw2, height: g.hh, class: cls, ...now }, svg);
         });
         if (h.e429) {
           const ty = top - 9, cx = bx0 + bw2 / 2;
@@ -798,12 +898,12 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const show = (i, ev) => {
         hl.setAttribute("x", padL + i * slot);
         hl.setAttribute("opacity", 1);
-        showTip(d, d.hours[i], bands, ev, end, other);
+        showTip(d, d.hours[i], bands, ev, end, other, sp.bucket_hours, firstAt);
       };
       const hide = () => { hl.setAttribute("opacity", 0); $("#traffic-tip").classList.remove("on"); };
       hit.addEventListener("pointermove", (ev) => {
         const rect = svg.getBoundingClientRect();
-        show(Math.max(0, Math.min(47, Math.floor((ev.clientX - rect.left - padL) / slot))), ev);
+        show(Math.max(0, Math.min(n - 1, Math.floor((ev.clientX - rect.left - padL) / slot))), ev);
       });
       hit.addEventListener("pointerleave", hide);
       const atKey = (i) => {
@@ -811,14 +911,14 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
         const rect = svg.getBoundingClientRect();
         show(i, { clientX: rect.left + padL + (i + 0.5) * slot, clientY: rect.top + padT });
       };
-      svg.addEventListener("focus", () => atKey(keyHour ?? 47));
+      svg.addEventListener("focus", () => atKey(keyHour ?? n - 1));
       svg.addEventListener("blur", hide);
       svg.addEventListener("keydown", (ev) => {
-        const i = keyHour ?? 47;
-        const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: 47 }[ev.key];
+        const i = keyHour ?? n - 1;
+        const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[ev.key];
         if (to === undefined) return;
         ev.preventDefault();
-        atKey(Math.max(0, Math.min(47, to)));
+        atKey(Math.max(0, Math.min(n - 1, to)));
       });
       if (kept && kept.row === row) queueMicrotask(() => svg.focus({ preventScroll: true }));
     });
@@ -829,7 +929,9 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     box.append(ax);
     const wrap = $(".t-chart", ax), W = Math.max(200, wrap.clientWidth), plotW = W - padL;
     const svg = svgEl("svg", { class: "rt-chart axis", width: W, height: 38, viewBox: `0 0 ${W} 38`, "aria-hidden": "true" }, wrap);
-    const { ticks, now: nowTick } = axisTicks(start, end, narrow ? 12 : 6);
+    // Hours under the 48 h chart; midnights under 7 d (every day, every other on a phone) and 30 d (every 5th, 10th).
+    const step = sp.bucket_hours === 1 ? (narrow ? 12 : 6) : sp.bucket_hours === 6 ? (narrow ? 48 : 24) : (narrow ? 240 : 120);
+    const { ticks, now: nowTick } = axisTicks(start, start + n * barMs, step);
     for (const t of ticks) {
       const xx = padL + t.frac * plotW;
       if (xx > W - (narrow ? 70 : 64)) continue; // the right end is "Now"
@@ -839,13 +941,16 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       if (t.day) svgEl("text", { x: xx, y: 34, "text-anchor": anchor }, svg).textContent = t.day;
     }
     svgEl("text", { x: W, y: 19, "text-anchor": "end", class: "tick-time" }, svg).textContent = nowTick.label;
-    svgEl("text", { x: W, y: 34, "text-anchor": "end" }, svg).textContent = nowTick.clock;
+    // The bars run to the end of the current bar; the clock under "Now" is the time now.
+    svgEl("text", { x: W, y: 34, "text-anchor": "end" }, svg).textContent = hm(end);
   }
-  function showTip(d, h, bands, ev, end, other) {
-    const tip = $("#traffic-tip");
-    const off = bands.some(([a, b]) => Math.min(b, h.t + HOUR) - Math.max(a, h.t) > HOUR / 2);
+  function showTip(d, h, bands, ev, end, other, bucketHours = 1, firstAt = NaN) {
+    const tip = $("#traffic-tip"), barMs = bucketHours * HOUR;
+    const off = bands.some(([a, b]) => Math.min(b, h.t + barMs) - Math.max(a, h.t) > barMs / 2);
     // Every family, top of the stack first (see tipLines); one seen with no tokens names its requests.
-    tip.innerHTML = `<div class="t">${esc(d.label)}, ${F_WD.format(h.t)} ${hm(h.t)} to ${hm(Math.min(h.t + HOUR, end))}${off ? ", split off" : ""}</div>
+    tip.innerHTML = h.none ? `<div class="t">${esc(d.label)}, ${esc(barWords(h.t, bucketHours, end))}</div>
+<div class="r q">No records yet: the hub's records start ${esc(dayLong(firstAt))}</div>`
+      : `<div class="t">${esc(d.label)}, ${esc(barWords(h.t, bucketHours, end))}${off ? ", split off" : ""}</div>
 ${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-family="${f.key}"><i class="sw ${f.key}"></i>${f.name}` +
   (!f.tokens && f.req ? `<span class="rq">${f.req.toLocaleString("en")} request${f.req === 1 ? "" : "s"}</span>` : "") + `<b>${tokens(f.tokens)}</b></div>`).join("\n")}
 <div class="r q">Requests<b>${h.req.toLocaleString("en")}</b></div>` +
@@ -953,6 +1058,34 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     for (const x of $("#threads-window").children) x.setAttribute("aria-pressed", String(x === b));
     refreshThreads();
   });
+  /** The pressed button is the span on screen; a click presses its button at once and dims the bars until they arrive. */
+  function syncTokenSpan(shown) {
+    for (const x of $("#traffic-span").children) x.setAttribute("aria-pressed", String(x.dataset.span === (tokenSpan ?? shown)));
+    $("#traffic-rows").toggleAttribute("aria-busy", tokenSpan !== shown);
+  }
+  $("#traffic-span").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button");
+    if (!b || b.dataset.span === tokenSpan) return;
+    tokenSpan = b.dataset.span;
+    keyHour = null;
+    history.replaceState(null, "", location.pathname + spanQuery(location.search, tokenSpan, DEFAULT_TOKEN_SPAN) + location.hash);
+    syncTokenSpan(metrics?.span?.id ?? DEFAULT_TOKEN_SPAN);
+    try {
+      const m = await api("metrics?window=" + tokenSpan);
+      if ((m.span?.id ?? DEFAULT_TOKEN_SPAN) !== tokenSpan) return; // another span was picked meanwhile
+      metrics = m;
+      drawTraffic(null);
+    } catch (e) {
+      if (b.dataset.span !== tokenSpan) return; // a later pick owns the picker now; its own read decides
+      // The bars stay as they were, under their own title; the pressed button goes back to them.
+      tokenSpan = metrics?.span?.id ?? DEFAULT_TOKEN_SPAN;
+      history.replaceState(null, "", location.pathname + spanQuery(location.search, tokenSpan, DEFAULT_TOKEN_SPAN) + location.hash);
+      syncTokenSpan(tokenSpan);
+      const status = $("#load-status");
+      status.hidden = false;
+      status.textContent = "Could not read the " + TOKEN_SPANS[b.dataset.span].label + " traffic: " + e.message;
+    }
+  });
   $("#log-tabs").addEventListener("click", (ev) => {
     const b = ev.target.closest(".tab");
     if (!b) return;
@@ -970,6 +1103,9 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
   });
   $("#read-now").addEventListener("click", () => { refresh(true); refreshThreads(true); });
 
+  // The span from the address shows on its button and in the title before the first read answers.
+  $("#traffic-h").textContent = TOKEN_SPANS[tokenSpan].title;
+  syncTokenSpan(tokenSpan);
   refresh();
   refreshThreads();
   setInterval(refresh, 30000);

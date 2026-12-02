@@ -15,7 +15,7 @@ const current = (html: string) => [...html.matchAll(/<a href="([^"]+)"[^>]*aria-
 
 test("each URL renders its own page, with its sidebar item marked", async () => {
   const want = { "/": ["usage", "Usage limits", "usage-view"], "/agents": ["agents", "Agents per Mac", "agents-view"],
-    "/spend": ["spend", "Spend by project", "spend-view"], "/routing": ["routing", "Routing", "routing"] } as const;
+    "/spend": ["spend", "Spend by project", "spend-view"], "/routing": ["routing", "Claude routing", "routing"] } as const;
   for (const [path, [view, heading, marker]] of Object.entries(want)) {
     const r = await get(path);
     expect(r.status).toBe(200);

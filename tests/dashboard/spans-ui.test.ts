@@ -1,0 +1,181 @@
+// Dashboard v3 B, the pages' side: spans from the address (unknown → the view's default), the Routing bars drawn on the
+// page's clock by the same rule as the server's, the Agents and Spend words per span, and honest reading gaps on the lab
+// cards. routing.js and overview.js run in a vm with no DOM. All times are relative to now (date audit).
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { createContext, runInContext } from "node:vm";
+import { AGENT_SPANS, TOKEN_SPANS, spanBuckets } from "../../src/dashboard/overview";
+
+const rt: any = createContext({ Intl, Date, Math, Number, String, Array, Set, Map, JSON, Object, isNaN, URLSearchParams });
+runInContext(readFileSync("src/dashboard/model-families.js", "utf8"), rt);
+runInContext(readFileSync("src/dashboard/routing.js", "utf8"), rt);
+const RT = rt.RT;
+const tl: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout,
+  clearTimeout, URLSearchParams });
+runInContext(readFileSync("src/dashboard/overview.js", "utf8"), tl);
+const TL = tl.TL;
+const H = 3_600_000, D = 24 * H, MIN = 60_000;
+const now = Math.floor(Date.now() / H) * H;
+const iso = (t: number) => new Date(t).toISOString();
+const hm = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t);
+
+test("a span in the address is kept; a missing or unknown one is the view's default", () => {
+  expect(RT.spanFromURL("?span=7d", RT.TOKEN_SPANS, "48h")).toBe("7d");
+  for (const q of ["", "?span=90d", "?span=", "?span=__proto__", "?span=toString", "?other=1"])
+    expect(RT.spanFromURL(q, RT.TOKEN_SPANS, "48h")).toBe("48h");
+  expect(TL.spanFromURL("?span=30d", TL.AGENT_SPANS, "7d")).toBe("30d");
+  expect(TL.spanFromURL("?span=lastweek", TL.AGENT_SPANS, "7d")).toBe("7d");
+  expect(TL.spanFromURL("?span=lastweek", TL.SPEND_SPANS, "week")).toBe("lastweek");
+  expect(TL.spanFromURL("?span=year", TL.SPEND_SPANS, "week")).toBe("week");
+  expect(TL.spanFromURL("?span=30d&macs=both", TL.MAC_VIEWS, "each", "macs")).toBe("both");
+  expect(TL.spanFromURL("?macs=all", TL.MAC_VIEWS, "each", "macs")).toBe("each");
+  // The default drops out of the address, so the plain URL stays the default view; other parameters stay.
+  expect(RT.spanQuery("?span=7d", "48h", "48h")).toBe("");
+  expect(RT.spanQuery("", "30d", "48h")).toBe("?span=30d");
+  expect(TL.spanQuery("?span=30d&macs=both", "span", "7d", "7d")).toBe("?macs=both");
+});
+
+test("the page's bars match the server's buckets for every span, across both clock changes", () => {
+  const offset = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", timeZoneName: "shortOffset" })
+    .formatToParts(t).find(p => p.type === "timeZoneName")!.value;
+  const changes: number[] = [];
+  for (let k = 1; k < 400; k++) if (offset(now - k * D) !== offset(now - (k - 1) * D)) changes.push(now - (k - 1) * D);
+  for (const at of [Date.now(), now, now - 1, ...changes.flatMap(c => [c + 2 * D + 17 * MIN, c + 13 * H])])
+    for (const spec of Object.values(TOKEN_SPANS))
+      expect(RT.spanBars(spec.bucketHours, spec.hours / spec.bucketHours, at)).toEqual(spanBuckets(spec, at));
+});
+
+test("7 d folds rows into six-hour bars; bars before the hub's first record are 'none', not zeros", () => {
+  const bars = spanBuckets(TOKEN_SPANS["7d"], Date.now());
+  const row = (t: number, tokens: number) => ({ account: "a", model: "claude-opus-5-5", hour: iso(t), requests: 1, tokens, errors429: 0 });
+  const [a] = RT.foldTraffic([row(bars[27]!, 5), row(bars[27]! + 3 * H, 6), row(bars[3]!, 7), row(bars[0]! - 6 * H, 100)],
+    [{ email: "a", label: "alpha" }], bars, iso(bars[2]! + H));
+  expect(a.hours).toHaveLength(28);
+  expect(a.hours[27].opus).toBe(11); // two rows inside the last six hours
+  expect(a.hours[3].opus).toBe(7);
+  expect(a.total).toBe(18); // the row before the window is left out
+  expect(a.hours.map((h: any) => h.none).slice(0, 4)).toEqual([true, true, false, false]);
+});
+
+test("bar words and the axis follow the span", () => {
+  const t = spanBuckets(TOKEN_SPANS["7d"], Date.now())[0]!;
+  expect(RT.barWords(t, 6, t + 20 * H)).toMatch(/^[A-Z][a-z]{2} (00|06|12|18):00 to (06|12|18|00):00$/);
+  expect(RT.barWords(t, 6, t + 2 * H)).toMatch(/ to /); // a bar never claims time after now
+  const day = spanBuckets(TOKEN_SPANS["30d"], Date.now()).at(-1)!;
+  expect(RT.barWords(day, 24, Date.now())).toMatch(/^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, so far$/);
+  const start = spanBuckets(TOKEN_SPANS["30d"], Date.now())[0]!;
+  const { ticks } = RT.axisTicks(start, start + 30 * D, 120);
+  expect(ticks.length).toBeGreaterThanOrEqual(5);
+  expect(ticks.length).toBeLessThanOrEqual(7);
+  for (const k of ticks) expect(k.day).toMatch(/^\d{1,2} [A-Z][a-z]{2}$/); // the date under each midnight tick
+});
+
+test("Agents and Spend words name their span; Spend says it is Claude through the hub, scope first", () => {
+  expect(TL.agentsCaption("7d", 1, false)).toBe("Each bar: conversations active in that hour, last 7 days");
+  // 30 days is also how long sessions are kept: said once, not "30 days" twice (T-265 nit).
+  expect(TL.agentsCaption("30d", 6, false)).toBe("Each bar: conversations active in those 6 hours, last 30 days, as far back as sessions are kept");
+  expect(TL.agentsCaption("30d", 6, false, 90)).toBe("Each bar: conversations active in those 6 hours, last 30 days (sessions are kept 90 days)");
+  expect(TL.agentsCaption("7d", 1, true)).toBe("Each bar: conversations active on either Mac in that hour, counted once, last 7 days");
+  const tokens = (n: number) => n + " B";
+  expect(TL.spendHeading("week", 5, Date.now(), tokens)).toMatch(/^Claude through the hub, since Mon \d{1,2} [A-Z][a-z]{2}: 5 B tokens\.$/);
+  expect(TL.spendHeading("lastweek", 5, Date.now(), tokens)).toMatch(/^Claude through the hub, Mon \d{1,2} [A-Z][a-z]{2} to Sun \d{1,2} [A-Z][a-z]{2}: 5 B tokens\.$/);
+  expect(TL.spendHeading("30d", 5, Date.now(), tokens)).toBe("Claude through the hub, last 30 days: 5 B tokens.");
+  expect(TL.spendEmpty("lastweek")).toBe("No requests recorded last week.");
+});
+
+// R-265 nits 1 and 2: on a clock-change day a 6-hour bar is 5 or 7 hours and a day 23 or 25, so a fixed step drifts.
+const clockChanges = (() => {
+  const offset = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", timeZoneName: "shortOffset" })
+    .formatToParts(t).find(p => p.type === "timeZoneName")!.value;
+  const out: number[] = [];
+  for (let k = 1; k < 400; k++) if (offset(now - k * D) !== offset(now - (k - 1) * D)) out.push(now - (k - 1) * D);
+  return out;
+})();
+test("Agents bars and Routing bar ends follow the Israel clock across both clock changes", () => {
+  expect(clockChanges.length).toBeGreaterThan(0);
+  for (const c of clockChanges) {
+    const bars = spanBuckets(AGENT_SPANS["30d"], c + 10 * D); // 120 six-hour bars, one clock change inside
+    // the span's first bar, then every bar's start from it, as the page computes them for the tooltip and the peak
+    bars.forEach((b: number, i: number) => expect(TL.agentBarStart(bars[0], i, 6)).toBe(b));
+    for (let i = 0; i < bars.length - 1; i++) expect(RT.barEnd(bars[i], 6)).toBe(bars[i + 1]);
+    const days = spanBuckets(TOKEN_SPANS["30d"], c + 10 * D);
+    for (let i = 0; i < days.length - 1; i++) expect(RT.barEnd(days[i], 24)).toBe(days[i + 1]);
+  }
+});
+test("the Spend week starts on Monday at every hour around both clock changes", () => {
+  const tokens = (n: number) => String(n);
+  for (const c of clockChanges) for (let t = c - 3 * D; t < c + 9 * D; t += H + 7 * MIN) {
+    expect(TL.spendHeading("week", 1, t, tokens)).toMatch(/^Claude through the hub, since Mon /);
+    expect(TL.spendHeading("lastweek", 1, t, tokens)).toMatch(/^Claude through the hub, Mon \d{1,2} [A-Z][a-z]{2} to Sun /);
+  }
+});
+
+// Codex readings every 5 min until 6 h ago, none since, then readings again 2 min ago and now.
+function gapLab() {
+  const history = [] as object[];
+  for (let t = now - 10 * H; t <= now - 6 * H; t += 5 * MIN) history.push({ hour: iso(Math.floor(t / H) * H), read_at: iso(t), pct: 40, window: "7d", reset_at: null });
+  history.push({ hour: iso(now - H), read_at: iso(now - 2 * MIN), pct: 52, window: "7d", reset_at: null });
+  return TL.vendorLab("codex", "Codex", { vendors: { codex: { pct: 53, window: "7d", observed_at: iso(now), resets_at: iso(now + 48 * H),
+    stale: false, history } } }, { now, T0: now - 8 * D, T1: now + 7 * D }, 3);
+}
+
+test("a stretch with no readings breaks the chart instead of drawing a straight line across it", () => {
+  const lab = gapLab(), gap = { from: now - 6 * H, to: now - 2 * MIN };
+  expect(lab.chart.gaps).toEqual([gap]);
+  const rec = lab.chart.remaining.rec;
+  expect(rec.some((p: any) => p.t > gap.from && p.t < gap.to)).toBe(false);
+  expect(TL.segments(rec, lab.chart.gaps)).toHaveLength(2);
+  // No drain point inside the gap either: nothing was read then.
+  expect(lab.chart.drain.rec.some((p: any) => p.t > gap.from && p.t < gap.to)).toBe(false);
+});
+
+test("after a gap the cells say it once: Pace says when it is back; Pool and First empty only 'Unknown'", () => {
+  const lab = gapLab();
+  expect(lab.st.burn).toEqual({ value: "Unknown", sub: `back at ${hm(now - 2 * MIN + 15 * MIN)}` });
+  expect(lab.st.poolEmpty).toEqual({ value: "Unknown", sub: null });
+  expect(lab.st.firstEmpty).toEqual({ value: "Unknown", sub: null });
+});
+
+test("a gap's words carry the end's day when it began over a day ago and ended on another day", () => {
+  const from = TL.midnight(now) - 2 * D + 20 * H, to = TL.midnight(now) - 1 * D + 26 * H; // 30 h, ends two days later
+  const day = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", weekday: "short" }).format(t);
+  expect(TL.gapWords({ from, to }, to + MIN)).toBe(`${day(from)} ${hm(from)}–${day(to)} ${hm(to)}`);
+  expect(TL.gapWords({ from: now - 6 * H, to: now - 2 * MIN }, now)).toBe(`${hm(now - 6 * H)}–${hm(now - 2 * MIN)}`);
+  const a = TL.midnight(now) - 2 * D + 9 * H, b = a + 6 * H; // one day, more than a day ago: the day once
+  expect(TL.gapWords({ from: a, to: b }, now)).toBe(`${day(a)} ${hm(a)}–${hm(b)}`);
+});
+
+// R-265 must-fix: a reset inside a reading gap, and a first reading after a gap on the exact hour, drew a fake vertical
+// cliff where readings came back (and a second reset badge). Readings every 5 min until 6 h ago, none since, then back.
+function gapResetLab(pre: number, post: number, resetInGap: boolean, backAt = now - 5 * MIN) {
+  const preReset = resetInGap ? iso(now - 3 * H) : null, postReset = resetInGap ? iso(now + 7 * D - 3 * H) : null;
+  const history = [] as object[];
+  for (let t = now - 10 * H; t <= now - 6 * H; t += 5 * MIN) history.push({ hour: iso(Math.floor(t / H) * H), read_at: iso(t), pct: pre, window: "7d", reset_at: preReset });
+  history.push({ hour: iso(Math.floor(backAt / H) * H), read_at: iso(backAt), pct: post, window: "7d", reset_at: postReset });
+  return TL.vendorLab("codex", "Codex", { vendors: { codex: { pct: post + 1, window: "7d", observed_at: iso(now), resets_at: postReset ?? iso(now + 48 * H),
+    stale: false, history } } }, { now, T0: now - 8 * D, T1: now + 7 * D }, 3);
+}
+/** Two points at one time with different values: a vertical. Only a reset may draw one, and none falls outside a gap here. */
+const verticals = (pts: any[]) => pts.filter((p, i) => i && pts[i - 1].t === p.t && pts[i - 1].v !== p.v).map((p) => p.t);
+
+test("a logged reset inside a gap keeps its one badge and draws no cliff where readings come back", () => {
+  const lab = gapResetLab(80, 10, true);
+  expect(lab.steps.filter((s: any) => s.observed)).toEqual([]);
+  expect(lab.steps.filter((s: any) => s.t < now)).toEqual([{ t: now - 3 * H, gain: 80 }]);
+  expect(verticals(lab.chart.remaining.rec)).toEqual([]);
+});
+
+test("an unlogged drop inside a gap is not drawn as a drop where readings come back", () => {
+  const lab = gapResetLab(80, 10, false);
+  expect(lab.steps.filter((s: any) => s.t < now)).toEqual([]);
+  expect(verticals(lab.chart.remaining.rec)).toEqual([]);
+  expect(TL.segments(lab.chart.remaining.rec, lab.chart.gaps)).toHaveLength(2);
+});
+
+test("a first reading after a gap on the exact hour starts the line there, with no step", () => {
+  const lab = gapResetLab(40, 52, false, now - H);
+  expect(lab.chart.gaps).toEqual([{ from: now - 6 * H, to: now - H }]);
+  expect(verticals(lab.chart.remaining.rec)).toEqual([]);
+  const after = TL.segments(lab.chart.remaining.rec, lab.chart.gaps)[1];
+  expect(after[0]).toEqual({ t: now - H, v: 48 });
+});

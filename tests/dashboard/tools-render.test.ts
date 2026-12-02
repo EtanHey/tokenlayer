@@ -328,7 +328,7 @@ for (const width of [390, 1440])
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/routing`);
       const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-      expect(m.title).toBe("Routing – Tokenlayer");
+      expect(m.title).toBe("Claude routing – Tokenlayer");
       expect(m.current).toBe("/routing");
       expect(m.families).toEqual(["opus", "sonnet", "haiku", "other", "fable"]);
       expect(m.familyTitle).toContain("Sonnet");
@@ -1169,12 +1169,13 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.send("CSS.forcePseudoState", { nodeId: logo, forcedPseudoClasses: [] });
     await b.send("CSS.disable");
     await b.send("DOM.disable");
-    // Agents: Tab from Refresh reaches the first Mac's chart; it shows the current hour; ← moves one hour back.
+    // Agents: Tab from Refresh reaches the first Mac's chart, after the span and Macs pickers (7 d, 30 d, Each Mac,
+    // Both Macs); it shows the current hour; ← moves one hour back.
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/agents`);
     await until(b, `JSON.stringify({ ok: !!document.querySelector('#macs svg.bars rect') })`, (m) => m.ok);
     await b.evaluate(`document.querySelector('#refresh-now').focus()`);
-    await key("Tab", 9);
+    for (let i = 0; i < 5; i++) await key("Tab", 9);
     const tip = (root: string) => `JSON.stringify({ focus: document.activeElement.matches(${JSON.stringify(root)}),
       on: !!document.querySelector('.tip.on'), text: document.querySelector('.tip.on')?.textContent ?? '' })`;
     const first = await until(b, tip("svg.bars"), (m) => m.on);
@@ -1188,10 +1189,9 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
     expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
     // Tab from the last stop before them goes into the charts (it used to skip to Top threads), one per account. The card
-    // has no controls since V10, so that stop is Read now in the title row.
+    // has no controls since V10, so that stop is Read now in the title row; the span picker's three buttons come next.
     await b.evaluate(`document.querySelector('#read-now').focus()`);
-    await key("Tab", 9);
-    await key("Tab", 9);
+    for (let i = 0; i < 5; i++) await key("Tab", 9);
     expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
     // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Split off").
     // A label may sit wholly inside or wholly outside the ring; any label touching the ring's band fails.
@@ -1511,3 +1511,64 @@ for (const variant of ["agy", "agy-old"] as const) {
     }
   }, 30_000);
 }
+
+// R-265 nits 5 and 6: a span click while another span's read is out. The page's own fetch is held behind a latch, so
+// the order is forced (no sleep-and-hope): the first read settles (fails, or comes back as a refresh-failed fallback)
+// while the later pick is still pending, and the later pick must win.
+const HOLD = (match: string, stale = false) => `(() => {
+  const real = window.fetch; window.__held = [];
+  window.fetch = (u, o) => String(u).includes(${JSON.stringify(match)}) ? new Promise((res, rej) => window.__held.push({ u: String(u),
+    go: () => real(u, o).then(r => ${stale} ? r.text().then(t => new Response(t, { status: 200, headers: { "Content-Type": "application/json",
+      "X-Tokenlayer-Data-Stale": "refresh-failed" } })) : r).then(res, rej),
+    fail: () => rej(new Error("held read failed")) })) : real(u, o);
+  return true; })()`;
+test.skipIf(!chrome)("Routing: a span read that fails after a later pick does not undo the later pick", async () => {
+  const { server } = serveRouting();
+  const b = shared;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/routing`);
+    await until(b, `JSON.stringify({ ok: !!(${READY}) })`, (m) => m.ok);
+    await b.evaluate(HOLD("metrics?window="));
+    await b.evaluate(`document.querySelector('#traffic-span [data-span="30d"]').click(); document.querySelector('#traffic-span [data-span="7d"]').click(); true`);
+    expect((await until(b, `JSON.stringify({ n: window.__held.length })`, (m) => m.n === 2)).n).toBe(2);
+    await b.evaluate(`window.__held[0].fail(); true`); // the 30 d read fails while the 7 d one is still out
+    await Bun.sleep(50);
+    await b.evaluate(`window.__held[1].go(); true`);
+    const PICK = `JSON.stringify({ pressed: document.querySelector('#traffic-span [aria-pressed=true]')?.dataset.span, search: location.search,
+      title: document.querySelector('#traffic-h').textContent, busy: document.querySelector('#traffic-rows').hasAttribute('aria-busy') })`;
+    const m = await until(b, PICK, (x) => x.title.includes("7 days") && !x.busy);
+    expect(m).toEqual({ pressed: "7d", search: "?span=7d", title: "Tokens per 6 hours, last 7 days", busy: false });
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
+test.skipIf(!chrome)("Agents: a span picked while a read comes back refresh-failed is still read and shown", async () => {
+  const server = serveOverview();
+  const b = shared;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/agents`);
+    await until(b, `JSON.stringify({ ok: !!document.querySelector('#macs article.mac') && !document.querySelector('#refresh-now[aria-busy]') })`, (m) => m.ok);
+    await b.evaluate(HOLD("/api/overview", true));
+    await b.evaluate(`document.querySelector('#refresh-now').click(); true`); // a 7 d read goes out and is held
+    expect((await until(b, `JSON.stringify({ n: window.__held.length })`, (m) => m.n === 1)).n).toBe(1);
+    await b.evaluate(`document.querySelector('#agents-span [data-value="30d"]').click(); true`);
+    await b.evaluate(`window.__held[0].go(); true`); // comes back as a refresh-failed fallback for 7 d
+    const PICK = `JSON.stringify({ pressed: document.querySelector('#agents-span [aria-pressed=true]')?.dataset.value, search: location.search,
+      busy: document.querySelector('#macs').hasAttribute('aria-busy'), cap: document.querySelector('#macs .bars-cap')?.textContent ?? "",
+      asked: window.__held.slice(1).map(h => new URL(h.u, location.href).searchParams.get('agents')) })`;
+    // The 30 d read the click asked for goes out after the fallback (held too): let it through, then the page shows 30 d.
+    const asked = await until(b, PICK, (x) => x.asked.includes("30d"));
+    expect(asked.asked).toContain("30d");
+    await b.evaluate(`window.__held.slice(1).forEach(h => h.go()); true`);
+    const m = await until(b, PICK, (x) => !x.busy && x.cap.includes("30 days"));
+    expect({ pressed: m.pressed, search: m.search, busy: m.busy }).toEqual({ pressed: "30d", search: "?span=30d", busy: false });
+    expect(m.cap).toContain("last 30 days");
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);

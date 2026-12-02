@@ -345,12 +345,14 @@
     : w === "daily" || w === "1d" || w === "24h" ? "today" : w === "5h" ? "in this 5-hour window" : "in this window";
 
 
-  /** Drain per hour: the points the line rose within each hour (a reset's drop is not drain). */
-  function drain(pts, from, to) {
+  /** Drain per hour: the points the line rose within each hour (a reset's drop is not drain). An hour touching a gap in
+   * the readings has no drain point: nothing was read then. */
+  function drain(pts, from, to, gaps) {
     const out = [];
     if (!pts || pts.length < 2) return out;
     const start = Math.max(from, Math.ceil(pts[0].t / H) * H), end = Math.min(to, pts[pts.length - 1].t);
     for (let h = start; h + H <= end + 1; h += H) {
+      if (gaps && gaps.some((g) => h < g.to && h + H > g.from)) continue;
       const inside = pts.filter((p) => p.t > h && p.t < h + H);
       const seq = [{ v: valueAt(pts, h, "after") }, ...inside, { v: valueAt(pts, h + H, "before") }];
       let up = 0;
@@ -455,11 +457,40 @@
   }
   // Drops of at most 0.5 percentage points are source rounding, not resets.
   const VENDOR_ROUNDING = 0.5;
+  /** Readings further apart than this are a gap: the collector was not reading (the pace never bridges one either). */
+  const VENDOR_GAP = 2 * H;
+  /** Where readings stopped for longer than VENDOR_GAP, as [{from, to}] between the readings either side. */
+  function readingGaps(rows) {
+    const t = rows.map((r) => ms(r.read_at)).filter(Number.isFinite).sort((a, b) => a - b);
+    const out = [];
+    for (let i = 1; i < t.length; i++) if (t[i] - t[i - 1] > VENDOR_GAP) out.push({ from: t[i - 1], to: t[i] });
+    return out;
+  }
+  /** "20:00–01:55"; when the gap began more than a day before `now`, with its day, and the end's day when it differs. */
+  function gapWords(g, now) {
+    if (now - g.from <= D) return hm(g.from) + "–" + hm(g.to);
+    return dayHm(g.from) + "–" + (dayDate(g.from) === dayDate(g.to) ? hm(g.to) : dayHm(g.to));
+  }
+  /** A line's points split where a gap runs between two of them, so the chart draws a break there, not a straight line. */
+  function segments(pts, gaps) {
+    if (!gaps || !gaps.length) return pts.length ? [pts] : [];
+    const out = [];
+    let cur = [];
+    for (const p of pts) {
+      const prev = cur[cur.length - 1];
+      if (prev && gaps.some((g) => prev.t <= g.from && p.t >= g.to)) { out.push(cur); cur = []; }
+      cur.push(p);
+    }
+    if (cur.length) out.push(cur);
+    return out;
+  }
   /** Count growth above a running high-water mark so rounding rebounds add no burn.
    * Gaps over two hours and reset-straddling intervals provide no usable coverage. */
   function vendorPace(rows, obs, hours) {
     const points = rows.filter(r => ms(r.read_at) >= obs - hours * H && ms(r.read_at) <= obs)
       .sort((a,b) => ms(a.read_at)-ms(b.read_at));
+    // The newest gap that ends inside this window, counting the one just before its first reading.
+    const gap = readingGaps(rows.filter(r => ms(r.read_at) <= obs)).filter(g => g.to >= obs - hours * H).pop();
     let used = 0, elapsed = 0, high = points[0]?.pct;
     for (let i=1; i<points.length; i++) {
       const a=points[i-1], b=points[i], dt=ms(b.read_at)-ms(a.read_at), z=ms(a.reset_at);
@@ -469,10 +500,15 @@
       }
       used += Math.max(0,b.pct-high); high=Math.max(high,b.pct); elapsed += dt;
     }
-    const reason = points.length < 2 ? `no readings in the last ${hours} h`
+    // Just after a gap the pace is unknown until 15 min of readings exist again: `back` is when. The chart marks the gap
+    // itself (one dashed band), so the cells only say when the pace returns, not the gap again.
+    const back = elapsed < 15*MIN && gap && points.length && obs - gap.to < 15*MIN ? gap.to + 15*MIN : null;
+    const reason = points.length < 2 && !gap ? `no readings in the last ${hours} h`
+      : back ? `back at ${hm(back)}`
+      : points.length < 2 ? `no readings in the last ${hours} h`
       : elapsed < 15*MIN ? (elapsed > 0 ? `only ${Math.round(elapsed/MIN)} min of readings (needs 15)`
         : "no intervals of at most 2 h without a reset") : null;
-    return { per: reason ? null : used/(elapsed/H), reason };
+    return { per: reason ? null : used/(elapsed/H), reason, back };
   }
   const ANTIGRAVITY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]];
   const handWindowLabel = (window) => window === "7d" ? "Weekly" : "5-hour";
@@ -585,8 +621,16 @@
       Number.isFinite(h.pct) && h.pct >= 0 && h.pct <= 100 && ms(h.read_at) <= obs).sort((a,b)=>ms(a.read_at)-ms(b.read_at)) : [];
     const hours = new Set(rows.map((h) => h.hour)).size;
     const rec = recorded(rows, "pct", reading ? { pct: r.pct, observed_at: r.observed_at } : null);
-    // Without a logged reset clock, only the drop's observation time is known.
-    for (let i=1; i<rec.pts.length; i++) if (rec.pts[i-1].v - rec.pts[i].v > VENDOR_ROUNDING && !rec.steps.some(s=>s.t===rec.pts[i].t)) {
+    // Where readings stopped for over two hours (vendorPace's limit), the line breaks: no point is drawn inside a gap.
+    const gaps = readingGaps(reading ? [...rows, { read_at: r.observed_at }] : rows);
+    // Where readings come back, the line starts at that reading: a hold point on the exact hour, or a logged reset at that
+    // moment, would otherwise draw a vertical from the value before the gap (its badge stays; only the line starts clean).
+    const across = (a, b) => gaps.some((g) => a.t <= g.from && b.t >= g.to);
+    if (gaps.length) rec.pts = rec.pts.filter((p, i, all) => !gaps.some((g) => (p.t > g.from && p.t < g.to) ||
+      (p.t === g.to && all[i + 1] && all[i + 1].t === g.to)));
+    // Without a logged reset clock, only the drop's observation time is known. A drop across a gap happened at some
+    // unknown time inside it: the break in the line already shows it, so no badge and no vertical at the gap's end.
+    for (let i=1; i<rec.pts.length; i++) if (!across(rec.pts[i-1], rec.pts[i]) && rec.pts[i-1].v - rec.pts[i].v > VENDOR_ROUNDING && !rec.steps.some(s=>s.t===rec.pts[i].t)) {
       rec.steps.push({t:rec.pts[i].t,gain:rec.pts[i-1].v-rec.pts[i].v,observed:true});
       rec.pts.splice(i,0,{t:rec.pts[i].t,v:rec.pts[i-1].v}); i++;
     }
@@ -594,6 +638,8 @@
     const pace = vendorPace(samples,obs,paceHours);
     const reason = issue || (failed ? "pace readings did not load" : pace.reason);
     const unknown = { value: "Unknown", sub: reason };
+    // Pool and First empty hang on the pace beside them: after a gap they say only "Unknown"; Pace says when it is back.
+    const afterGap = !issue && !failed && pace.back !== null;
     const per = reason ? null : pace.per;
     const per24 = !failed && reading ? vendorPace(samples,obs,24).per : null;
     const period = r && /^(\d+)d$/.exec(r.window || "");
@@ -605,8 +651,9 @@
     const empty = run && run.pts.find(q=>q.v>=100);
     const exhaustion = reading && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:Number.isFinite(reset) && reset>rng.now && (!empty || empty.t>=reset) ? "None before reset"
       : empty ? (empty.t<=rng.now ? "Empty now" : span(empty.t-rng.now)) : "Over 14 days",
-      sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${paceHours} h pace` : `at the last ${paceHours} h pace`} : unknown;
-    const d = drain(rec.pts, rng.T0, obs), dp = p ? drain(p.pts,obs,rng.T1) : [];
+      sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${paceHours} h pace` : `at the last ${paceHours} h pace`}
+      : afterGap ? { value: "Unknown", sub: null } : unknown;
+    const d = drain(rec.pts, rng.T0, obs, gaps), dp = p ? drain(p.pts,obs,rng.T1) : [];
     return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r?.window, read: obs,
       reset: reading ? reset : NaN, stale: !!issue, why,
       st: { poolEmpty: exhaustion, firstEmpty: exhaustion,
@@ -615,15 +662,73 @@
           sub: reset > rng.now ? `in ${span(reset - rng.now)}${reading ? ", at today's level" : ""}` : "passed" }
           : { gain: null, value: "Unknown", sub: "no reset time" } },
       steps: [...rec.steps,...(p ? p.resets : [])], chart: { remaining: { rec: toLeft(rec.pts, 100), proj: p ? toLeft(p.pts,100) : [], proj24: p24 ? toLeft(p24.pts,100) : null },
-        drain: { rec: d, proj: dp, proj24: p24 ? drain(p24.pts,obs,rng.T1) : null }, drainCap: Math.max(2, Math.ceil(Math.max(0, ...d.map((p) => p.v),...dp.map(p=>p.v)) / 2) * 2) },
+        drain: { rec: d, proj: dp, proj24: p24 ? drain(p24.pts,obs,rng.T1) : null }, drainCap: Math.max(2, Math.ceil(Math.max(0, ...d.map((p) => p.v),...dp.map(p=>p.v)) / 2) * 2), gaps },
       compact: failed ? "No chart: the usage history did not load. It comes back with the next good refresh."
         : !reading ? `No chart: there is no ${name} reading to draw.`
         : hours < MIN_HISTORY_HOURS ? (r.history ? `No chart yet: ${hours} h of history; the chart needs ${MIN_HISTORY_HOURS} h and appears on its own then.`
           : `No chart: tokenlayer keeps no ${name} history yet, only this reading.`) : null };
   }
 
+  // ---------- span pickers (Agents per Mac, Spend by project) ----------
+  // Each picker keeps its choice in the address (?span=, and ?macs= on Agents) so a reload or a link keeps it; the plain
+  // address is each view's default, which is what the page showed before the pickers. routing.js has the same rule.
+  const AGENT_SPANS = { "7d": { label: "7 d", over: "last 7 days" }, "30d": { label: "30 d", over: "last 30 days" } };
+  const MAC_VIEWS = { each: { label: "Each Mac" }, both: { label: "Both Macs" } };
+  const SPEND_SPANS = { week: { label: "This week" }, lastweek: { label: "Last week" }, "30d": { label: "30 days" } };
+  const PAGE_SPANS = { agents: { spans: AGENT_SPANS, fallback: "7d" }, spend: { spans: SPEND_SPANS, fallback: "week" } };
+  /** The value `key` names in a page address, or `fallback` when it is missing or not one of `allowed`. */
+  function spanFromURL(search, allowed, fallback, key = "span") {
+    let v = null;
+    try { v = new URLSearchParams(search || "").get(key); } catch { v = null; }
+    return v !== null && Object.prototype.hasOwnProperty.call(allowed, v) ? v : fallback;
+  }
+  /** The query with `key` set, or dropped at its default. */
+  function spanQuery(search, key, value, fallback) {
+    const q = new URLSearchParams(search || "");
+    if (value === fallback) q.delete(key); else q.set(key, value);
+    const out = q.toString();
+    return out ? "?" + out : "";
+  }
+  /** Start of agents bar `i` from the span's first bar: Israel-clock bars, as the server's (a 6-hour bar is 5 or 7 hours
+   * long on a clock-change day, so `start + i * step` drifts by an hour after one; the bar's middle never leaves it). */
+  function agentBarStart(start, i, bucketHours) {
+    if (bucketHours === 1) return start + i * H;
+    const t = start + i * bucketHours * H + (bucketHours / 2) * H, p = il(t), floor = p.h - (p.h % bucketHours);
+    let at = t - (((p.h - floor) * 60 + p.mi) * 60 + p.s) * 1000 - (t % 1000);
+    for (let guard = 0; guard < 2 && il(at).h !== floor; guard++) at += (il(at).h === (floor + 23) % 24 ? 1 : -1) * H;
+    return at;
+  }
+  /** What one agents bar covers, for its caption: "in that hour" / "in those 6 hours". */
+  const barSpanWords = (bucketHours) => bucketHours === 1 ? "that hour" : `those ${bucketHours} hours`;
+  /** The caption under an agents chart. Session data is kept `keptDays`, so the 30-day span says so: no longer span exists yet. */
+  function agentsCaption(span, bucketHours, both, keptDays = 30) {
+    const over = (AGENT_SPANS[span] || AGENT_SPANS["7d"]).over;
+    // Where the span reaches as far back as sessions are kept, say that once instead of "30 days" twice.
+    const reach = span === "30d" && keptDays === 30 ? "last 30 days, as far back as sessions are kept"
+      : span === "30d" ? `${over} (sessions are kept ${keptDays} days)` : over;
+    return `Each bar: conversations active ${both ? "on either Mac " : ""}in ${barSpanWords(bucketHours)}${both ? ", counted once" : ""}, ${reach}`;
+  }
+  /** The Spend heading: the span, its dates, and that it is Claude through the hub only (other harnesses come later). */
+  function spendHeading(spanId, total, now, tokensWords) {
+    const back = (["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(il(now).wd) + 7) % 7;
+    // From noon, so a 23- or 25-hour day on the way back never lands on the wrong date.
+    const weekStart = midnight(midnight(now) + 12 * H - back * D);
+    const all = `: ${tokensWords(total)} tokens.`;
+    // The scope first (the picker above already says the span), the dates only where they add something, the total last.
+    if (spanId === "lastweek") {
+      const lastStart = midnight(weekStart - 6 * D - 12 * H), lastEnd = weekStart - 12 * H;
+      return `Claude through the hub, ${dayDate(lastStart)} to ${dayDate(lastEnd)}${all}`;
+    }
+    if (spanId === "30d") return `Claude through the hub, last 30 days${all}`;
+    return `Claude through the hub, since ${dayDate(weekStart)}${all}`;
+  }
+  const spendEmpty = (spanId) => spanId === "lastweek" ? "No requests recorded last week."
+    : spanId === "30d" ? "No requests recorded in the last 30 days." : "No requests recorded yet this week.";
+
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
+    AGENT_SPANS, SPEND_SPANS, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption, agentBarStart, spendHeading, spendEmpty,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, drain, runway, heldWords, tipText, timedJSON,
+    readingGaps, gapWords, segments, vendorPace,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS };
 
   const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
@@ -651,6 +756,25 @@
   // window: the burn window of the numbers on screen; want: the one asked for (it becomes `window` only with its response).
   const ui = { data: null, vendors: null, mode: "remaining", window: "3h", want: "3h", lab: "all", offset: 0, charts: [], loading: false,
     collapsed: {}, search: "", sort: "default", failure: null, lastOk: NaN };
+  // Agents per Mac and Spend by project: the span asked for (from the address); the numbers on screen carry their own.
+  const pageSpan = PAGE_SPANS[PAGE] || null;
+  const address = () => root.location || { search: "", pathname: "/", hash: "" };
+  ui.span = pageSpan ? spanFromURL(address().search, pageSpan.spans, pageSpan.fallback) : null;
+  ui.macs = PAGE === "agents" ? spanFromURL(address().search, MAC_VIEWS, "each", "macs") : "each";
+  const shownSpan = () => PAGE === "agents" ? ui.data?.agents?.span ?? null : PAGE === "spend" ? ui.data?.spend?.span ?? null : null;
+  /** Each picker presses what was asked for; the section dims while its numbers are still the previous span's. */
+  function syncPickers(shown) {
+    if (!pageSpan) return;
+    const press = (id, value) => { for (const x of document.querySelectorAll(`#${id} button`)) x.setAttribute("aria-pressed", String(x.dataset.value === value)); };
+    press(PAGE + "-span", ui.span);
+    if (PAGE === "agents") press("agents-macs", ui.macs);
+    const host = $(PAGE === "agents" ? "macs" : "spend-rows");
+    if (host && host.toggleAttribute) host.toggleAttribute("aria-busy", shown !== null && shown !== ui.span);
+  }
+  const keepInAddress = (key, value, fallback) => {
+    const a = address();
+    if (root.history) root.history.replaceState(null, "", a.pathname + spanQuery(a.search, key, value, fallback) + a.hash);
+  };
   const wlabel = () => ui.window.replace("h", " h");
   const paceWords = () => `at the last ${wlabel()} pace`;
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -697,21 +821,42 @@
       svgEl("text", { x: cx, y: Hh - m.b + 20, "text-anchor": "middle", class: "tick" }, axis).textContent = `${p.wd} ${p.d}`;
     }
     const plot = svgEl("g", { "clip-path": `url(#clip-${cfg.id})` }, svg);
-    const line = (pts) => pts.map((p, i) => (i ? "L" : "M") + x(p.t).toFixed(1) + " " + y(p.v).toFixed(1)).join("");
-    const area = (pts) => pts.length ? line(pts) + `L${x(pts[pts.length - 1].t).toFixed(1)} ${y(0)}L${x(pts[0].t).toFixed(1)} ${y(0)}Z` : "";
+    // Labels along the top are spans of x; "Now" counts as placed, so a label that would overprint it moves or steps down.
+    const showNow = cfg.now >= cfg.T0 && cfg.now <= cfg.T1;
+    const placed = showNow ? [[x(cfg.now) - 17, x(cfg.now) + 17]] : [];
+    // A gap in the readings is said once, where it is: the dashed band Routing uses before its records start, named
+    // inside it when it fits, else just left of it on the label row (clear of "Now"). The cells don't repeat it.
+    for (const g of cfg.gaps || []) {
+      if (g.to <= cfg.T0 || g.from >= cfg.T1) continue;
+      const gx = x(Math.max(g.from, cfg.T0)), gw = x(Math.min(g.to, cfg.T1)) - gx;
+      svgEl("rect", { class: "no-records", x: gx, y: m.t, width: Math.max(1, gw), height: y(0) - m.t, rx: 3 }, plot);
+      const label = svgEl("text", { class: "band-label", x: gx + gw / 2, y: m.t + 15, "text-anchor": "middle" }, svg);
+      label.textContent = "No readings " + gapWords(g, cfg.now);
+      if (label.getComputedTextLength() + 16 <= gw) continue;
+      let right = gx - 6;
+      if (showNow && right > x(cfg.now) - 23) right = x(cfg.now) - 23;
+      if (right - label.getComputedTextLength() < m.l) label.textContent = "No readings";
+      const w = label.getComputedTextLength();
+      if (right - w < m.l) { label.remove(); continue; }
+      const crowd = placed.filter(([a, b]) => right - w < b && a < right).length;
+      placed.push([right - w, right]);
+      label.setAttribute("x", right); label.setAttribute("y", y(cap) - 7 + crowd * 14); label.setAttribute("text-anchor", "end");
+    }
+    // A gap in the readings breaks the line and its fill (segments); the projection never crosses one.
+    const path = (pts) => pts.map((p, i) => (i ? "L" : "M") + x(p.t).toFixed(1) + " " + y(p.v).toFixed(1)).join("");
+    const line = (pts) => segments(pts, cfg.gaps).map(path).join("");
+    const area = (pts) => segments(pts, cfg.gaps).map((seg) => path(seg) + `L${x(seg[seg.length - 1].t).toFixed(1)} ${y(0)}L${x(seg[0].t).toFixed(1)} ${y(0)}Z`).join("");
     if (series.proj.length) svgEl("path", { d: area(series.proj), fill: `url(#gp-${cfg.id})` }, plot);
     if (series.rec.length) svgEl("path", { d: area(series.rec), fill: `url(#g-${cfg.id})` }, plot);
     if (series.rec.length) svgEl("path", { d: line(series.rec), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, plot);
     if (series.proj.length) svgEl("path", { d: line(series.proj), fill: "none", stroke: color, "stroke-width": 2, "stroke-dasharray": "5 5", "stroke-linejoin": "round" }, plot);
 
-    if (cfg.now >= cfg.T0 && cfg.now <= cfg.T1) {
+    if (showNow) {
       svgEl("line", { x1: x(cfg.now), x2: x(cfg.now), y1: m.t - 10, y2: y(0), stroke: "rgba(255,255,255,0.24)", "stroke-width": 1, "shape-rendering": "crispEdges" }, svg);
       svgEl("text", { x: x(cfg.now), y: m.t - 15, "text-anchor": "middle" }, svg).textContent = "Now";
     }
     // Every account reset is a step, labelled with what it gives back.
     if (!drainMode) {
-      // Each label is a span of x; "Now" counts as placed, so a reset label that would overprint it steps down a line.
-      const placed = cfg.now >= cfg.T0 && cfg.now <= cfg.T1 ? [[x(cfg.now) - 17, x(cfg.now) + 17]] : [];
       for (const st of cfg.steps) {
         const px = x(st.t), box = [px + 3, px + 49];
         if (px < m.l || px > W - m.r - 20 || st.gain < 0.5) continue;
@@ -737,6 +882,15 @@
       const r = svg.getBoundingClientRect(), px = e.clientX - r.left;
       const t = cfg.T0 + ((px - m.l) / (W - m.l - m.r)) * (cfg.T1 - cfg.T0);
       const past = series.rec.length && t <= series.rec[series.rec.length - 1].t;
+      const gap = past && (cfg.gaps || []).find((g) => t > g.from && t < g.to);
+      if (gap) {
+        tip.textContent = "No readings " + gapWords(gap, cfg.now);
+        cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1); pin.setAttribute("opacity", 0);
+        tip.style.left = (px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12) + "px";
+        tip.style.top = m.t + "px";
+        tip.classList.add("on");
+        return;
+      }
       const v = past ? valueAt(series.rec, t, "after") : valueAt(series.proj, t, "after");
       if (v === null) { tip.classList.remove("on"); cross.setAttribute("opacity", 0); pin.setAttribute("opacity", 0); return; }
       const alt = drainMode ? cfg.drain.proj24 : cfg.remaining.proj24;
@@ -869,7 +1023,7 @@
         <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`}`);
     if (!lab.compact) ui.charts.push({ wrap: container.querySelector(".chart-wrap"), cfg: { id: lab.poolId ? `${lab.id}-${lab.poolId}` : lab.id, color: `--${lab.id}`,
       T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap, steps: lab.steps, remaining: lab.chart.remaining, drain: lab.chart.drain,
-      drainCap: lab.chart.drainCap, note: lab.note } });
+      drainCap: lab.chart.drainCap, gaps: lab.chart.gaps, note: lab.note } });
   }
 
   // ---------- render: account list ----------
@@ -986,9 +1140,11 @@
   // ---------- page: agents per Mac ----------
   // Question: how many agents is each Mac running right now, and is that a busy hour for it?
   // The one number: agents working now, per Mac. Form: that number as the headline, the last hour beside it, then the
-  // 7-day hourly columns (one per hour, the current hour in full ink) on one y scale shared by both Macs.
+  // columns of the chosen span (one per hour on 7 d, per six hours on 30 d, the current one in full ink) on one y scale
+  // shared by both Macs, or one chart of the two Macs as one ("Both Macs").
   function renderAgents(agents) {
     const host = $("macs");
+    syncPickers(agents && !agents.error ? agents.span : null);
     // A keyboard reader's place survives the minute's re-read: the same Mac's chart keeps focus at the same hour.
     const had = host.contains(document.activeElement) && document.activeElement.dataset.mac
       ? { mac: document.activeElement.dataset.mac, key: document.activeElement.dataset.key } : null;
@@ -999,25 +1155,37 @@
       return;
     }
     $("top-meta").textContent = "read " + hm(ms(agents.as_of));
-    const max = Math.max(1, ...agents.macs.map((m) => m.peak));
-    for (const mac of agents.macs) {
+    // Both Macs: one chart of the total, where a conversation seen on both Macs counts once (an older answer has no total).
+    const both = ui.macs === "both" && agents.both;
+    const list = both ? [agents.both] : agents.macs;
+    const spanId = agents.span || "7d", over = (AGENT_SPANS[spanId] || AGENT_SPANS["7d"]).over;
+    const max = Math.max(1, ...list.map((m) => m.peak));
+    // The total is less than the two cards added up when a conversation ran on both Macs: say by how many.
+    const onBoth = (mac, key) => {
+      if (mac.mac !== "both") return "";
+      const sum = agents.macs.reduce((n, m) => n + (Number(m[key]) || 0), 0), shared = sum - mac[key];
+      return shared > 0 ? ` (${shared} on both)` : "";
+    };
+    for (const mac of list) {
+      const bh = mac.bucket_hours || 1, title = mac.mac === "both" ? mac.name : mac.name + " Mac";
       const card = document.createElement("article");
       card.className = "card mac";
       card.innerHTML = `
         <div class="mac-body">
           <div class="mac-now">
-            <h2>${esc(mac.name)} Mac</h2>
-            <div class="figure"><span class="big">${mac.running_now}</span><span class="of">working now</span></div>
-            <p class="mac-hour"><b>${mac.last_hour}</b> in the last hour</p>
+            <h2>${esc(title)}</h2>
+            <div class="figure"><span class="big">${mac.running_now}</span><span class="of">working now${onBoth(mac, "running_now")}</span></div>
+            <p class="mac-hour"><b>${mac.last_hour}</b> in the last hour${onBoth(mac, "last_hour")}</p>
           </div>
-          <div class="bars-wrap"><svg class="bars" role="img" tabindex="0" data-mac="${esc(mac.name)}" aria-label="${esc(mac.name)} Mac: conversations active in each hour over the last 7 days, most ${mac.peak}. Use the arrow keys to read each hour."></svg><div class="tip" role="status"></div><p class="bars-cap">Each bar: conversations active in that hour, last 7 days</p></div>
+          <div class="bars-wrap"><svg class="bars" role="img" tabindex="0" data-mac="${esc(mac.name)}" aria-label="${esc(title)}: conversations active in each ${bh === 1 ? "hour" : bh + " hours"} over the ${over}, most ${mac.peak}. Use the arrow keys to read each bar."></svg><div class="tip" role="status"></div><p class="bars-cap">${esc(agentsCaption(spanId, bh, mac.mac === "both", agents.kept_days))}</p></div>
         </div>
         ${mac.stale ? `<p class="warn">${ICON.warn}${esc(mac.words)}</p>` : ""}`;
       host.appendChild(card);
       const svg = card.querySelector("svg"), tip = card.querySelector(".tip");
-      const start = ms(mac.hours_start);
+      const start = ms(mac.hours_start), step = bh * H;
       // The keyboard cursor: ←/→ (Home/End) move the same band and tooltip as the pointer. `show` is set by each draw.
-      let key = had?.mac === mac.name && had.key ? Number(had.key) : null, show = () => {}, hide = () => {};
+      // A kept place past the last bar (a switch from 7 d's 168 bars to 30 d's 120) lands on the last bar.
+      let key = had?.mac === mac.name && had.key ? Math.min(Number(had.key), mac.hours.length - 1) : null, show = () => {}, hide = () => {};
       svg.addEventListener("focus", () => { key ??= mac.hours.length - 1; svg.dataset.key = key; show(key); });
       svg.addEventListener("blur", () => hide());
       svg.addEventListener("keydown", (e) => {
@@ -1036,9 +1204,10 @@
         svg.replaceChildren();
         const n = mac.hours.length, plot = W - right, slot = plot / n;
         const y = (v) => base - (v / max) * (base - top);
-        // Midnight lines first, under everything: they split the week into days.
-        for (let t = midnight(start + D); t < start + n * H; t = midnight(t + D + 2 * H)) {
-          const cx = ((t - start) / H) * slot;
+        const xAt = (t) => ((t - start) / step) * slot;
+        // Midnight lines first, under everything: they split the span into days.
+        for (let t = midnight(start + D); t < start + n * step; t = midnight(t + D + 2 * H)) {
+          const cx = xAt(t);
           if (cx > 1 && cx < plot - 1) svgEl("line", { x1: cx, x2: cx, y1: top, y2: base, stroke: css("--grid"), "shape-rendering": "crispEdges" }, svg);
         }
         svgEl("line", { x1: 0, x2: plot, y1: top, y2: top, stroke: css("--grid"), "shape-rendering": "crispEdges" }, svg);
@@ -1058,18 +1227,22 @@
         if (peak > max * 0.6) {
           const px = peakI * slot, roomRight = px + slot + 5 + 110 < plot;
           svgEl("text", { x: roomRight ? px + slot + 5 : px - 5, y: y(peak) + 9, "text-anchor": roomRight ? "start" : "end" }, svg)
-            .textContent = `${peak} at ${dayHm(start + peakI * H)}`;
+            .textContent = `${peak} at ${dayHm(agentBarStart(start, peakI, bh))}`;
         }
-        const narrow = plot < 460;
-        for (let t = midnight(start + D); t < start + n * H; t = midnight(t + D + 2 * H)) {
-          const cx = ((t + 12 * H - start) / H) * slot;
-          if (cx < 14 || cx > plot - 14) continue;
+        // A day label under each day while a day is wide enough for "Mon 30"; on 30 days or a phone, every 2nd, 3rd… day.
+        const dayW = slot * (24 / bh), narrow = plot < 460, every = Math.max(1, Math.ceil((narrow ? 52 : 46) / dayW));
+        let nth = 0;
+        for (let t = midnight(start + D); t < start + n * step; t = midnight(t + D + 2 * H)) {
+          const cx = xAt(t + 12 * H);
+          if (cx < 14 || cx > plot - 14 || nth++ % every) continue;
           const p = il(t + 12 * H);
-          svgEl("text", { x: cx, y: Hh - 4, "text-anchor": "middle", class: "tick" }, svg).textContent = narrow ? p.wd : `${p.wd} ${p.d}`;
+          svgEl("text", { x: cx, y: Hh - 4, "text-anchor": "middle", class: "tick" }, svg).textContent = narrow && every === 1 ? p.wd : `${p.wd} ${p.d}`;
         }
         const hit = svgEl("rect", { x: 0, y: 0, width: plot, height: base, fill: "transparent" }, svg);
         show = (i, px = (i + 0.5) * slot) => {
-          tip.textContent = `${i === n - 1 ? "This hour so far" : dayHm(start + i * H)} · ${plural(mac.hours[i], "agent")}`;
+          const t = agentBarStart(start, i, bh);
+          const when = i === n - 1 ? (bh === 1 ? "This hour so far" : `${dayHm(t)} to now`) : bh === 1 ? dayHm(t) : `${dayHm(t)} to ${hm(agentBarStart(start, i + 1, bh))}`;
+          tip.textContent = `${when} · ${plural(mac.hours[i], "agent")}`;
           band.setAttribute("x", i * slot); band.setAttribute("opacity", 1);
           tip.style.left = (px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12) + "px";
           tip.style.top = "0px";
@@ -1094,6 +1267,7 @@
   const tokens = (n) => (n >= BILLION ? (n / BILLION).toFixed(2) + " B" : n >= 1e6 ? r0(n / 1e6) + " M" : n >= 1e3 ? r0(n / 1e3) + " K" : String(n));
   function renderSpend(spend, now) {
     const host = $("spend-rows"), panel = $("spend");
+    syncPickers(spend && !spend.error ? spend.span || "week" : null);
     host.replaceChildren();
     if (!spend || spend.error) {
       $("spend-read").textContent = "";
@@ -1103,10 +1277,9 @@
     panel.classList.toggle("stale", spend.stale);
     $("spend-read").className = "read" + (spend.stale ? " stale" : "");
     $("spend-read").innerHTML = spend.stale ? ICON.clock + esc(spend.words) : "read " + esc(hm(now));
-    const back = (["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(il(now).wd) + 7) % 7;
-    const weekStart = midnight(now - back * D);
-    $("spend-sub").textContent = `Tokens per project this week, since ${dayDate(weekStart)}: ${tokens(spend.total)} in all.`;
-    if (!spend.rows.length) { host.innerHTML = `<p class="empty">No requests recorded yet this week.</p>`; return; }
+    const spanId = spend.span || "week";
+    $("spend-sub").textContent = spendHeading(spanId, spend.total, now, tokens);
+    if (!spend.rows.length) { host.innerHTML = `<p class="empty">${spendEmpty(spanId)}</p>`; return; }
     const list = spend.rows.slice().sort((a, b) => (SPECIAL[a.project] ? 1 : 0) - (SPECIAL[b.project] ? 1 : 0) || b.tokens - a.tokens);
     const max = Math.max(...list.map((r) => r.tokens), 1);
     const { FAMILIES, tokenSegments, tokenDetails, tokenBar } = root.ModelFamilies;
@@ -1123,7 +1296,8 @@
           <span class="p${SPECIAL[r.project] ? " other" : ""}">${esc(SPECIAL[r.project] || r.project)}</span>
           <span class="track" aria-hidden="true">${tokenBar(segments, max)}</span>
           <span class="v">${esc(tokens(r.tokens))}</span><span class="q">${r.requests.toLocaleString("en")}</span></div>`;
-      }).join("");
+      }).join("") +
+      (spanId === "30d" ? `<p class="spend-note">Folders are kept 30 days, so the oldest requests here can show as No folder recorded.</p>` : "");
     for (const segment of host.querySelectorAll("[data-w]")) segment.style.width = segment.dataset.w + "%";
   }
 
@@ -1179,12 +1353,13 @@
   async function load(refresh = false) {
     if (ui.loading) return;
     ui.loading = true;
-    const want = ui.want;
+    const want = ui.want, spanWant = ui.span;
     $("refresh-now").setAttribute("aria-busy", "true");
     let failedNow = false;
     try {
+      const spanArg = PAGE === "agents" ? "&agents=" + spanWant : PAGE === "spend" ? "&spend=" + spanWant : "";
       // Only Usage limits shows the other labs, so only it reads their numbers.
-      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want, refresh).catch(() => null),
+      const [o, v] = await Promise.all([getJSON("/api/overview?window=" + want + spanArg, refresh).catch(() => null),
         PAGE === "usage" ? loadVendors(refresh) : null]);
       const what = [];
       if (o && o.ok) { ui.data = o.body; ui.window = want; ui.lastOk = Number.isFinite(ms(o.body.as_of)) ? ms(o.body.as_of) : Date.now(); }
@@ -1202,14 +1377,20 @@
       failedNow = what.length > 0;
       ui.failure = failedNow ? { at: Date.now(), what } : null;
       if (failedNow) ui.want = ui.window;
+      // A span that could not be read goes back to the one on screen, in the picker and the address.
+      if (failedNow && pageSpan && spanWant === ui.span && shownSpan() && shownSpan() !== ui.span) {
+        ui.span = shownSpan();
+        keepInAddress("span", ui.span, pageSpan.fallback);
+      }
       syncWindow();
       renderAll();
     } finally {
       ui.loading = false;
       $("refresh-now").removeAttribute("aria-busy");
     }
-    // A window picked while this request was out: fetch it now instead of dropping the click.
-    if (!failedNow && ui.want !== ui.window) load();
+    // A window or span picked while this request was out: fetch it now instead of dropping the click. A span picked
+    // meanwhile is fetched even when this request failed: the failure was the old span's, and its own read decides.
+    if ((pageSpan && ui.span !== spanWant) || (!failedNow && ui.want !== ui.window)) load();
   }
 
   // ---------- controls ----------
@@ -1228,6 +1409,23 @@
     $("jump-accounts").addEventListener("click", () => $("accounts-list").scrollIntoView({ block: "start" }));
     $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; if (ui.data) renderAccountList(labsFor(range(ms(ui.data.as_of))), ui.data, ui.vendors, ms(ui.data.as_of)); applyFilter(); });
     $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
+  }
+  if (pageSpan) {
+    syncPickers(null);
+    for (const b of document.querySelectorAll(`#${PAGE}-span button`)) b.addEventListener("click", () => {
+      if (ui.span === b.dataset.value) return;
+      ui.span = b.dataset.value;
+      keepInAddress("span", ui.span, pageSpan.fallback);
+      syncPickers(shownSpan());
+      load();
+    });
+    // Each Mac / Both Macs needs no read: the overview carries both.
+    for (const b of document.querySelectorAll("#agents-macs button")) b.addEventListener("click", () => {
+      if (ui.macs === b.dataset.value) return;
+      ui.macs = b.dataset.value;
+      keepInAddress("macs", ui.macs, "each");
+      renderAll();
+    });
   }
   let resizeTimer;
   new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redraw, 60); }).observe(document.querySelector("main"));

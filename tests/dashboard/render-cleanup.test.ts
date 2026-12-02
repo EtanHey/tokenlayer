@@ -33,7 +33,9 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + V14's fresh two-pool and stale Antigravity cards at desktop and phone widths
     // + R-259's legacy and partially stale Antigravity cards
     // + V15's current and reset/aged hand readings, with live precedence in the fresh fixture
-    expect(child.stderr.toString()).toMatch(/\b43 pass\b/);
+    // + Dashboard v3 A's agy panel card (fresh and older) at desktop and phone widths
+    // + R-265's two span races (Routing's failed read after a later pick, Agents' refresh-failed read before one)
+    expect(child.stderr.toString()).toMatch(/\b45 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

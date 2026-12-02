@@ -135,6 +135,11 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 }
 .seg button[aria-pressed="true"] { background: #232323; color: var(--ink); }
 .seg button:active { transform: scale(0.97); }
+/* Touch: every toggle is a 44 px target (the track grows with it). */
+@media (pointer: coarse) {
+  .seg { height: 44px; }
+  .seg button { height: 40px; min-width: 44px; }
+}
 .pick {
   height: 34px; padding: 0 30px 0 12px; border-radius: 8px; border: 0; background-color: var(--raise); color: var(--ink); font-weight: 500;
   appearance: none; cursor: pointer;
@@ -220,6 +225,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .chart .axis text { fill: var(--ink-3); }
 .chart .axis .tick { fill: var(--ink-2); }
 .chart .note { fill: var(--ink-2); font-size: 13px; font-weight: 400; }
+/* No readings here: the same dashed band as Routing's "Records start" (one pattern for "no data" on both pages). */
+.chart .no-records { fill: none; stroke: #2a2a2a; stroke-dasharray: 3 4; }
 .legend { display: flex; gap: 20px; align-items: center; color: var(--ink-2); font-size: 13px; margin: 2px 0 0; flex-wrap: wrap; }
 .legend .k { display: inline-flex; align-items: center; gap: 8px; }
 .legend .name { color: var(--ink); font-weight: 500; margin-right: 8px; }
@@ -359,6 +366,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .rt .panel { padding: 20px 24px; margin-bottom: 16px; }
 .rt .panel-head { align-items: center; flex-wrap: wrap; min-height: 34px; margin-bottom: 0; }
 .rt .panel-head .end { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+/* Tokens per hour: the picker sits last at the right end, as Top threads' does, so the title can change width under the
+   pointer without moving it; the legend sits just left of it. */
+.rt .traffic-end { flex-wrap: wrap; justify-content: flex-end; gap: 10px 20px; }
 .rt .panel-sub { margin: 2px 0 16px; }
 .rt .empty { margin: 4px 0 8px; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; border-radius: 7px; }
@@ -462,6 +472,10 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .rt-chart .base { stroke: #2c2c2c; }
 .rt-chart .tick-line { stroke: #3a3a3a; }
 .rt-chart .off-band { fill: #191919; }
+.rt-chart .no-records { fill: none; stroke: #2a2a2a; stroke-dasharray: 3 4; }
+/* A span being read: the old bars stay readable but step back until the new ones arrive (state, not decoration). */
+#traffic-rows, #macs, #spend-rows { transition: opacity 160ms var(--ease-out); }
+:is(#traffic-rows, #macs, #spend-rows)[aria-busy] { opacity: 0.5; }
 .rt-chart .hover-col { fill: rgba(255, 255, 255, 0.05); pointer-events: none; }
 .rt-chart .m-fable { fill: var(--fable); }
 .rt-chart .m-other { fill: var(--other-model); }
@@ -469,6 +483,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .rt-chart .m-sonnet { fill: var(--sonnet); }
 .rt-chart .m-haiku { fill: var(--haiku); }
 .rt-chart .m-429 { fill: var(--warning); }
+.rt-chart [data-so-far] { fill-opacity: 0.5; }
 .rt-chart:focus-visible { outline-color: transparent; } /* the ring below draws it; forced-colours mode still paints the outline */
 .rt-chart .focus-ring { fill: none; stroke: rgba(255, 255, 255, 0.6); stroke-width: 2; pointer-events: none; visibility: hidden; }
 .rt-chart:focus-visible .focus-ring { visibility: visible; }
@@ -560,7 +575,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .lane .acct::before { content: "→"; color: var(--ink-3); margin-right: 8px; font-weight: 400; }
   .lane [data-label]::before { content: attr(data-label); display: block; color: var(--ink-3); font-size: 12.5px; margin-bottom: 2px; font-weight: 400; }
   .lane .cool { line-height: inherit; white-space: normal; }
-  .rt .panel-head .end.legend { margin-left: 0; width: 100%; margin-top: 4px; }
+  .rt .traffic-end { margin-left: 0; width: 100%; justify-content: flex-start; margin-top: 4px; }
+  .rt .traffic-end #traffic-span { order: -1; }
+  .rt .traffic-end .legend { flex-basis: 100%; row-gap: 6px; }
   .traffic-row, .axis-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .axis-row > :first-child { display: none; }
   .t-label { display: flex; align-items: baseline; gap: 10px; padding-top: 6px; flex-wrap: wrap; }
@@ -580,3 +597,4 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .steps .s-k { display: none; }
 }
 .bars-cap { color: var(--ink-2); font-size: 13px; margin: 6px 0 0; }
+.spend-note { color: var(--ink-3); font-size: 13px; margin: 14px 0 0; }
