@@ -29,16 +29,17 @@ Input/config snapshots precede await. Per-instance concurrent put refuses PUT_IN
 lock releases on every result. It cannot coordinate other instances/processes.
 
 RawDocumentStore(ch) remains manual. It retains unchanged diskVerdict(2*charge,
-free_space+keep_free_space), including35GiB physical floor; independently unreserved
+free_space+keep_free_space), including35GiB physical floor; independently usable space
 must cover2*charge+ceil(2*charge/4)+14GiB temporary/overhead/margin budget. Only this
 manual physical estimate restores reserve; reserve never proves dispatch headroom.
 RawDocumentStore(ch,'streaming') explicitly selects the distinct fixed policy:
-installed reserve>=15GiB and unreserved>=2GiB+384MiB+5*charge, checked each put.
+installed reserve>=15GiB and usable>=2GiB+384MiB+5*charge, checked each put.
 charge is exact serialized request including LF. No env/numeric override or test bypass.
 Both free_space and unreserved already exclude reserve on reviewed CH26.10; pending
-reservations can lower unreserved. Require0<unreserved<=free_space; safe canonical
-unsigned-decimal measurements; one disk named default. Missing/negative/unsafe/zero
-free or usable/saturated/inconsistent/multiple-disk results refuse. Manual reserve0
+reservations can lower unreserved. Use the smaller of free_space and unreserved_space
+because concurrent disk activity can reverse the order of the two readings. Require
+safe canonical unsigned-decimal measurements from one disk named default. Refuse
+zero usable space, a budget shortfall, or invalid disk accounting. Manual reserve0
 is legitimate; streaming requires15GiB. Policy membership/constraints/engine arguments/
 TTL/partition attestation remains HOLD; current schema checks do not establish them.
 
