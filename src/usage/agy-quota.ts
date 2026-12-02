@@ -2,7 +2,7 @@
 // (Bun's `terminal` spawn option); only "/usage" is typed, and Enter is pressed only once agy's slash menu has offered
 // that command, so no prompt reaches a model. The panel's Account line is never parsed, kept, logged or stored.
 import { constants } from "node:fs";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { writeErr, writeOut } from "../lib/egress";
@@ -54,7 +54,7 @@ export function parseAgyUsage(raw: string, readAt: number): AgyQuota {
   // agy first draws "Loading quota summary..." and its footer, then fills the pools in place, so a heading can follow
   // other text on its line (the status line, after a cursor move) and the footer can come before the pools.
   for (const line of text.slice(start).split("\n").map(l => l.trim())) {
-    if (line.startsWith("│Within each group")) break;
+    if (drafts.length && line.startsWith("│Within each group")) break;
     const heading = /([A-Z][A-Z0-9&+/-]*(?: [A-Z0-9&+/-]+)*) MODELS$/.exec(line);
     if (heading) {
       const id: PoolId | null = /GEMINI/.test(heading[1]) ? "gemini" : /CLAUDE|GPT/.test(heading[1]) ? "other" : null;
@@ -100,7 +100,7 @@ export type ReadOptions = { bin?: string; args?: string[]; cwd?: string; timeout
 /** agy asks before it works in a folder it does not trust; the empty working folder is trusted for this session only
  * (`--settings` is never saved), so no trust prompt appears and agy's own settings stay untouched. */
 export const agyArgs = (cwd: string) => ["--settings", JSON.stringify({ trustedWorkspaces: [cwd] })];
-const masked = (text: string) => text.replace(/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g, "<e-mail>");
+const masked = (text: string) => text.replace(/Account:[^\n]*/gi, "Account: <removed>").replace(/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g, "<e-mail>");
 
 /** Run agy, type /usage, read the panel, close agy (Esc, Ctrl-C twice, SIGTERM, SIGKILL). Hard deadline `timeoutMs`. */
 export async function readAgyPanel(o: ReadOptions = {}): Promise<AgyQuota> {
@@ -159,8 +159,13 @@ async function close(proc: ReturnType<typeof Bun.spawn>, send: (s: string) => vo
   // These waits run past the read deadline on purpose: agy is always stopped before this returns.
   const wait = async (ms: number) => { const stop = Date.now() + ms; while (!exited() && Date.now() < stop) await Bun.sleep(50); };
   await wait(2000);
-  if (!exited()) { proc.kill("SIGTERM"); await wait(2000); }
-  if (!exited()) { proc.kill("SIGKILL"); await wait(1000); }
+  // agy leads its own process group under the pseudo-terminal; signalling -pid also stops anything it started
+  // (updater, MCP servers). When agy is not a group leader, -pid names no group and the call is a no-op (ESRCH).
+  const signal = (sig: NodeJS.Signals) => { try { process.kill(-proc.pid, sig); } catch {} try { proc.kill(sig); } catch {} };
+  if (!exited()) { signal("SIGTERM"); await wait(2000); }
+  if (!exited()) { signal("SIGKILL"); await wait(1000); }
+  // agy may have exited on Ctrl-C and left children behind: clear the group either way.
+  try { process.kill(-proc.pid, "SIGTERM"); await Bun.sleep(300); process.kill(-proc.pid, "SIGKILL"); } catch {}
 }
 
 // ---------- the private file ----------
@@ -218,8 +223,14 @@ async function writePrivate(file: string, body: string) {
   } finally { await rm(tmp, { force: true }); }
 }
 
-/** One reader at a time: a lock file holding the owner's pid; a lock whose owner is gone is taken over once. */
-export async function withLock<T>(dir: string, run: () => Promise<T>): Promise<T> {
+/** A run takes at most ~40 s (30 s deadline + close); a lock older than this is stale whoever holds its pid now. */
+export const LOCK_MAX_AGE_MS = 5 * 60_000;
+/** A lock just created but not yet holding its pid belongs to a reader that is starting. */
+const LOCK_FRESH_MS = 5_000;
+
+/** One reader at a time: a lock file holding the owner's pid. A lock is taken over once when its owner is gone or
+ * when it is older than LOCK_MAX_AGE_MS (a reboot or pid reuse can make an old pid look alive). */
+export async function withLock<T>(dir: string, run: () => Promise<T>, now: () => number = Date.now): Promise<T> {
   const lock = join(dir, "agy-quota.lock");
   for (let attempt = 0; ; attempt++) {
     try {
@@ -228,10 +239,13 @@ export async function withLock<T>(dir: string, run: () => Promise<T>): Promise<T
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST" || attempt) throw new AgyError("busy");
-      const pid = Number((await readFile(lock, "utf8").catch(() => "")).trim());
+      const age = now() - ((await stat(lock).catch(() => null))?.mtimeMs ?? 0);
+      const text = (await readFile(lock, "utf8").catch(() => "")).trim();
+      if (!text && age < LOCK_FRESH_MS) throw new AgyError("busy");
+      const pid = Number(text);
       let alive = false;
       try { alive = Number.isInteger(pid) && pid > 0 && process.kill(pid, 0); } catch {}
-      if (alive) throw new AgyError("busy");
+      if (alive && age < LOCK_MAX_AGE_MS) throw new AgyError("busy");
       await rm(lock, { force: true });
     }
   }

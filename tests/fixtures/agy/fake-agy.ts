@@ -3,12 +3,19 @@
 // Every byte it receives is appended to the log file given as the second argument.
 import { appendFileSync, readFileSync } from "node:fs";
 
-const [mode, log] = process.argv.slice(2);
+// child (third argument: a pid file) is ok plus a child process that ignores HUP and TERM, like a stray sidecar.
+import { spawn } from "node:child_process";
+
+const [mode, log, pidFile] = process.argv.slice(2);
 const panel = readFileSync(new URL("./usage-panel.raw", import.meta.url), "utf8");
 if (process.stdin.isTTY) process.stdin.setRawMode(true);
 if (mode === "stubborn") process.on("SIGTERM", () => {});
+if (mode === "child") {
+  const c = spawn("/bin/sh", ["-c", `trap '' HUP TERM; echo $$ > '${pidFile}'; while :; do sleep 1; done`], { stdio: "ignore" });
+  c.unref();
+}
 const out = (s: string) => process.stdout.write(s);
-if (mode === "ok" || mode === "no-menu" || mode === "stubborn") setTimeout(() => out("\x1b[38;5;109m? for shortcuts\x1b[m\r\n"), 200);
+if (["ok", "no-menu", "stubborn", "child"].includes(mode)) setTimeout(() => out("\x1b[38;5;109m? for shortcuts\x1b[m\r\n"), 200);
 let typed = "";
 process.stdin.on("data", (d: Buffer) => {
   const s = d.toString("utf8");

@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgyError, parseAgyUsage, readAgyFile, readAgyPanel, runOnce, screenText, validAgyFile, withLock } from "../../src/usage/agy-quota";
+import { AgyError, LOCK_MAX_AGE_MS, parseAgyUsage, readAgyFile, readAgyPanel, runOnce, screenText, validAgyFile, withLock } from "../../src/usage/agy-quota";
 
 const RAW = readFileSync(join(import.meta.dir, "../fixtures/agy/usage-panel.raw"), "utf8");
 const FAKE = join(import.meta.dir, "../fixtures/agy/fake-agy.ts");
@@ -95,6 +95,18 @@ test("an agy that ignores Esc, Ctrl-C and SIGTERM is still stopped", async () =>
   expect(q.pools).toHaveLength(2);
 }, 20_000);
 
+test("a process agy started that ignores HUP and TERM is stopped with agy (the whole process group)", async () => {
+  const dir = scratch(), pidFile = join(dir, "child.pid");
+  const q = await readAgyPanel({ bin: process.execPath, args: [FAKE, "child", join(dir, "sent.log"), pidFile], cwd: dir, now: () => READ });
+  expect(q.pools).toHaveLength(2);
+  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  expect(pid).toBeGreaterThan(0);
+  let alive = true;
+  for (let i = 0; i < 20 && alive; i++) { try { process.kill(pid, 0); await Bun.sleep(100); } catch { alive = false; } }
+  if (alive) process.kill(pid, "SIGKILL");
+  expect(alive).toBe(false);
+}, 20_000);
+
 test("a missing agy binary is named as such", async () => {
   expect(await code(readAgyPanel({ bin: join(scratch(), "no-such-agy"), timeoutMs: 3000 }))).toBe("no-agy");
 }, 20_000);
@@ -106,6 +118,16 @@ test("one reader at a time: a live lock refuses, a dead owner's lock is taken ov
   writeFileSync(join(dir, "agy-quota.lock"), "999999");
   expect(await withLock(dir, async () => 7)).toBe(7);
   expect(existsSync(join(dir, "agy-quota.lock"))).toBe(false);
+});
+
+test("an old lock is stale even when its pid is alive again (reboot, pid reuse); a just-created empty lock is busy", async () => {
+  const dir = scratch(), lock = join(dir, "agy-quota.lock");
+  writeFileSync(lock, String(process.pid)); // a live pid
+  const later = () => Date.now() + LOCK_MAX_AGE_MS + 1000;
+  expect(await withLock(dir, async () => 8, later)).toBe(8);
+  writeFileSync(lock, ""); // a reader between creating the lock and writing its pid
+  expect(await code(withLock(dir, async () => 1))).toBe("busy");
+  expect(await withLock(dir, async () => 9, later)).toBe(9);
 });
 
 test("a run writes a private file; a failed run keeps the last good reading and names the failure", async () => {
