@@ -56,11 +56,11 @@ function tryParse(line: string): Obj | null {
 
 /**
  * Decide the harness from a file's first lines. Claude Code files written by T3 Code carry
- * `entrypoint: "sdk-ts"` (T3 drives Claude through the Agent SDK); Codex files written by T3 carry
- * `session_meta.payload.originator: "T3 Code"`. Cloud inference requires client_platform
- * and cse_ session ID prefixes without CLI markers. Explicit CLI markers outrank that shape across
- * the whole head; malformed CLI markers suppress cloud inference. No path or thinking-text signal.
- * Returns null while the head has no deciding line.
+ * `entrypoint: "sdk-ts"` or `"t3-code"` (T3 drives Claude through the Agent SDK); Codex files
+ * written by T3 carry `session_meta.payload.originator: "T3 Code"`. Cloud inference requires
+ * client_platform and cse_ session ID prefixes without CLI markers. Explicit CLI markers outrank
+ * that shape across the whole head; malformed CLI markers suppress cloud inference. No path or
+ * thinking-text signal. Returns null while the head has no deciding line.
  */
 export function detectHarness(kind: SourceKind, headLines: string[]): Harness | null {
   if (kind === "cursor") return "cursor";
@@ -73,7 +73,7 @@ export function detectHarness(kind: SourceKind, headLines: string[]): Harness | 
     if (!o) continue;
     if (kind === "claude") {
       const ep = str(o.entrypoint);
-      if (ep) return ep === "sdk-ts" ? "t3" : "claude";
+      if (ep) return ep === "sdk-ts" || ep === "t3-code" ? "t3" : "claude";
       cliMarker ||= "entrypoint" in o || "version" in o;
       cloud ||= (o.type === "user" || o.type === "assistant") && isObj(o.message)
         && !!str(o.client_platform).trim() && str(o.sessionId).startsWith("cse_")

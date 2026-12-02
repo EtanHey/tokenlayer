@@ -33,6 +33,7 @@ export const jobs: Record<string, Job> = {
   ship: { machines: ['m1', 'm4'], setup: 'ship m1 | ship m4 <url>' },
   steer: { machines: ['m1'], optional: true },
   usage: { machines: ['m4'] },
+  'usage-daily': { machines: ['m1'] },
 };
 
 const repo = resolve(import.meta.dir, '../..');

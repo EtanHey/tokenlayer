@@ -80,8 +80,8 @@ describe("detectHarness", () => {
     expect(detect({ type: "user", cwd: "/cloud-credit-import/cse_synthetic.jsonl" })).toBeNull();
   });
   test("explicit CLI/T3 signals outrank cloud in either line order", () => {
-    for (const control of [{ entrypoint: "cli" }, { entrypoint: "sdk-ts" }, { version: "1.2.3" }]) {
-      const expected = control.entrypoint === "sdk-ts" ? "t3" : control.entrypoint ? "claude" : null;
+    for (const control of [{ entrypoint: "cli" }, { entrypoint: "sdk-ts" }, { entrypoint: "t3-code" }, { version: "1.2.3" }]) {
+      const expected = control.entrypoint === "sdk-ts" || control.entrypoint === "t3-code" ? "t3" : control.entrypoint ? "claude" : null;
       expect(detect({ ...cloud, ...control })).toBe(expected);
       expect(detect(cloud, control)).toBe(expected);
       expect(detect(control, cloud)).toBe(expected);
@@ -102,9 +102,11 @@ describe("detectHarness", () => {
     expect(detectHarness("t3-antigravity", [JSON.stringify(cloud)])).toBe("t3");
     expect(detectHarness("kiro", [JSON.stringify(cloud)])).toBe("kiro");
   });
-  test("claude files: entrypoint sdk-ts means T3, cli means claude, none yet means undecided", () => {
+  test("claude files: entrypoint sdk-ts or t3-code means T3, cli/sdk-cli means claude, none yet means undecided", () => {
     expect(detectHarness("claude", [claudeUser])).toBe("claude");
+    expect(detectHarness("claude", [claudeUser.replace('"cli"', '"sdk-cli"')])).toBe("claude");
     expect(detectHarness("claude", [JSON.stringify({ type: "queue-operation" }), claudeUser.replace('"cli"', '"sdk-ts"')])).toBe("t3");
+    expect(detectHarness("claude", [JSON.stringify({ type: "queue-operation" }), claudeUser.replace('"cli"', '"t3-code"')])).toBe("t3");
     expect(detectHarness("claude", [JSON.stringify({ type: "queue-operation" })])).toBeNull();
   });
   test("codex files: session_meta originator 'T3 Code' means T3", () => {
