@@ -159,7 +159,8 @@ type Posted = { path: string; body: any; csrf: string | null };
 // `ghost`: b also logs an unknown model in hour 43 with no tokens, one request and one 429.
 // `unknown`: the hub also lists these unknown model ids (V13: the lane family drawn grey), served only by b, or by both
 // accounts with `both`.
-function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean; unknown?: { ids: readonly string[]; both?: boolean } } = {}) {
+function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean; unknown?: { ids: readonly string[]; both?: boolean };
+  overview?: ReturnType<typeof overviewHandler> } = {}) {
   const now = opts.now ?? Date.now();
   // "off-pending": OFF was asked for (state mode off) but the hub still reads back the split, so status() is UNKNOWN.
   const on = opts.scene === "off-pending" ? false : opts.on ?? true;
@@ -269,6 +270,10 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
   const fail = new Set<string>();
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     const path = new URL(r.url).pathname;
+    // The navigation case needs both fixtures on the same browser origin.
+    if (opts.overview && (r.method !== "GET" || !["/routing", "/api/state", "/api/accounts", "/api/metrics", "/api/sessions"].includes(path))) {
+      return opts.overview(r);
+    }
     if (fail.has(path)) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
     if (r.method === "POST") {
       posted.push({ path, body: await r.json(), csrf: r.headers.get("X-CSRF-Token") });
@@ -832,7 +837,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // stale words, the one-line chart tooltip with the 24 h pace, and no sideways scroll. GETs only; nothing is clicked
 // except tabs and the chart hover, which never write.
 const spendFixture = spendApps(israelDay(now), now);
-function serveOverview(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
+function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
@@ -889,14 +894,17 @@ function serveOverview(withVendorHistory = false, antigravity?: object, vendorFa
     } }, path: dir + "/state.json", events: dir + "/events.jsonl", page,
     m4: async () => vendorFailure() === "snapshot" ? STATES.asleep! : STATES.fresh!,
   });
-  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
+  return (r: Request) => {
     if (r.method !== "GET") return new Response("render test is read-only", { status: 405 });
     // R-236 #5: the 6 h window fails, so the page must keep its 3 h label and say the refresh failed.
     if (r.url.includes("/api/overview?window=6h")) return new Response("{}", { status: 500 });
     const h = new Headers(r.headers);
     h.set("Tailscale-User-Login", "render");
     return handler(new Request(r.url, { headers: h }));
-  } });
+  };
+}
+function serveOverview(...args: Parameters<typeof overviewHandler>) {
+  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: overviewHandler(...args) });
 }
 const OVERVIEW = `JSON.stringify({
   inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
@@ -1363,9 +1371,12 @@ test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinn
 // Screenshots 04/05: Usage limits → Agents per Mac → Usage limits landed part-way down, the lab row cut off.
 // Each sidebar click and back/forward must open its page at the top; the name and mark go home from any page.
 test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a page at its top", async () => {
-  const server = serveOverview();
+  const { server } = serveRouting({ overview: overviewHandler() });
   const b = shared;
-  const at = `JSON.stringify({ path: location.pathname, y: scrollY, ready: !!(document.querySelector('#limits article.lab svg.chart path') || document.querySelector('#macs article.mac') || document.querySelector('#tools li')),
+  const at = `JSON.stringify({ path: location.pathname, y: scrollY,
+    ready: !!document.querySelector(location.pathname === '/routing'
+      ? '#lanes .lane'
+      : '#limits article.lab svg.chart path, #macs article.mac'),
     tabs: document.querySelector('#provider-tabs') ? document.querySelector('#provider-tabs').getBoundingClientRect().top : null })`;
   const click = (selector: string) => b.evaluate(`document.querySelector('${selector}').click()`);
   try {
@@ -1388,7 +1399,8 @@ test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a 
     await b.evaluate("history.forward()");
     expect((await until(b, at, (m) => m.path === "/" && m.ready)).y).toBe(0);
     await click('.nav a[href="/routing"]');
-    await until(b, at, (m) => m.path === "/routing" && m.ready);
+    const routing = await until(b, at, (m) => m.path === "/routing" && m.ready);
+    expect(routing).toMatchObject({ path: "/routing", ready: true });
     await click("a.brand");
     expect((await until(b, at, (m) => m.path === "/" && m.ready)).y).toBe(0);
   } finally {

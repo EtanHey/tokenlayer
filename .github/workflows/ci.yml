@@ -87,6 +87,12 @@ jobs:
           trusted=$(mktemp -d "$PWD/.local/trusted-XXXXXX")
           git archive "$RATCHET_BASE_REF" ratchet scripts/bench-redact.ts src/lib/local-clickhouse.ts src/lib/egress.ts tests/fixtures src/lib/clickhouse.ts src/lib/redact.ts | tar -x -C "$trusted"
           if test -f "$trusted/ratchet/guard.mjs"; then
+            # The old judge can run the new, disclosed row command. After
+            # adoption, the test runner and its timing weights come from base.
+            export RATCHET_SUITE_RUNNER="$trusted/ratchet/ci-unit-suite.mjs"
+            if ! test -f "$RATCHET_SUITE_RUNNER"; then
+              export RATCHET_SUITE_RUNNER="$PWD/ratchet/ci-unit-suite.mjs"
+            fi
             node "$trusted/ratchet/table.mjs" ratchet/rows.json
           else
             # Permit changed rows, but require the complete reviewed judge import closure.
@@ -110,6 +116,7 @@ jobs:
         run: |
           if test -f "$TOKENLAYER_TEST_TIMING_FILE"; then
             awk '/^(base|candidate) tests\/(integration\/(repartition|history-failure)\.it|lib\/local-clickhouse-prewarm)\.test\.ts [0-9]+ms$/ { print "test file timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk '/^(base|candidate) unit-(shard-[0-9]+|serial) [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit phase timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
           fi
   raise-floor:
     needs: ci
