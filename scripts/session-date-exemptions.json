@@ -379,7 +379,7 @@
   },
   {
     "path": "tests/raw-document/storage.test.ts",
-    "sha256": "6550cf796d90aab345a49acaf7314730ca66ab9d793fb23250724bdcb12cdacc",
+    "sha256": "d58d2b0b160f6b4a0b0243fd12f79c997e7e28d1868e458ba3507b107a709ab7",
     "classification": "TTL-exempt fixture",
     "reason": "Acquisition evidence or metadata-projection fixture; fixed date is not a shipped session timestamp."
   },
