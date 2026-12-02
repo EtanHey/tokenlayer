@@ -5,6 +5,7 @@ import { constants } from "node:fs";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeErr, writeOut } from "../lib/egress";
 
 export const AGY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]] as const;
 export type PoolId = typeof AGY_POOLS[number][0];
@@ -267,15 +268,15 @@ if (import.meta.main) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const cwd = join(dir, "agy-cwd");
       await mkdir(cwd, { recursive: true, mode: 0o700 });
-      console.log(JSON.stringify(await withLock(dir, () => readAgyPanel({ cwd, args: agyArgs(cwd), failedScreen: debugScreen })), null, 2));
+      writeOut(JSON.stringify(await withLock(dir, () => readAgyPanel({ cwd, args: agyArgs(cwd), failedScreen: debugScreen })), null, 2));
     } else {
       const { file, error } = await runOnce();
       const summary = file?.pools.map(p => `${p.id} weekly ${p.weekly.left_pct}% 5h ${p.five_hour.left_pct}% left`).join("; ");
-      console.log(`${stamp()} agy quota ${error ? `read failed: ${error}` : `read: ${summary}`}`);
+      writeOut(`${stamp()} agy quota ${error ? `read failed: ${error}` : `read: ${summary}`}`);
       if (error) process.exitCode = 1;
     }
   } catch (e) {
-    console.error(`${stamp()} agy quota read failed: ${e instanceof AgyError ? e.code : "unexpected error"}`);
+    writeErr(`${stamp()} agy quota read failed: ${e instanceof AgyError ? e.code : "unexpected error"}`);
     process.exitCode = 1;
   }
 }
