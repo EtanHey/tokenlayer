@@ -436,11 +436,5 @@
     "sha256": "de7ca25d02c1f2c57e66206b7dc960d0e965471fe8ab622982b34576c7e5eef5",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
-  },
-  {
-    "path": "tests/usage/vendors.test.ts",
-    "sha256": "3158da78f5490949bd2f811dce482f10eb2d2559f21063868769ca2adcede1db",
-    "classification": "docs/provenance",
-    "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   }
 ]
