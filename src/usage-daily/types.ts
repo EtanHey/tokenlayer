@@ -2,10 +2,23 @@ import { SESSION_RETENTION_DAYS } from "../lib/session-retention";
 
 export type UsageDailySource = "rollup" | "backfill";
 
+export type UsageClient =
+  | "claude-code"
+  | "claude-code-scripted"
+  | "claude-cloud"
+  | "codex-cli"
+  | "codex-scripted"
+  | "codex-desktop"
+  | "t3-code"
+  | "agy"
+  | "kiro"
+  | "other";
+
 export type UsageDailyRow = {
   day: string;
   machine: string;
   harness: string;
+  client: string;
   project: string;
   model: string;
   sessions: number;
@@ -31,6 +44,44 @@ export type HarnessMonthRow = {
   cache_creation_tokens: number;
   reasoning_tokens: number;
 };
+
+export type ClientMonthRow = {
+  client: string;
+  month: string;
+  days: number;
+  sessions: number;
+  messages: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  reasoning_tokens: number;
+};
+
+/**
+ * Pure client classification shared by backfill (TS) and rollup (identical SQL twin).
+ * Never guesses: unknown or missing entrypoints/originators map to `other`.
+ */
+export function resolveClient(harness: string, entrypoint: string, originator: string): UsageClient {
+  if (harness === "t3") return "t3-code";
+  if (harness === "antigravity") return "agy";
+  if (harness === "claude-cloud") return "claude-cloud";
+  if (harness === "kiro") return "kiro";
+  if (harness === "claude") {
+    if (entrypoint === "cli") return "claude-code";
+    if (entrypoint === "sdk-cli") return "claude-code-scripted";
+    if (entrypoint === "sdk-ts" || entrypoint === "t3-code") return "t3-code";
+    return "other";
+  }
+  if (harness === "codex") {
+    if (originator === "codex-tui") return "codex-cli";
+    if (originator === "codex_exec" || originator === "codex_sdk_ts") return "codex-scripted";
+    if (originator === "Codex Desktop") return "codex-desktop";
+    if (originator === "T3 Code") return "t3-code";
+    return "other";
+  }
+  return "other";
+}
 
 export type MachineLiveFloor = {
   machine: string;
@@ -135,8 +186,36 @@ export function computeLiveFloor(input: LiveFloorInput): MachineLiveFloor {
   };
 }
 
-export function dailyRowKey(r: Pick<UsageDailyRow, "day" | "machine" | "harness" | "project" | "model">): string {
-  return `${r.day}\0${r.machine}\0${r.harness}\0${r.project}\0${r.model}`;
+export function dailyRowKey(
+  r: Pick<UsageDailyRow, "day" | "machine" | "harness" | "client" | "project" | "model">,
+): string {
+  return `${r.day}\0${r.machine}\0${r.harness}\0${r.client}\0${r.project}\0${r.model}`;
+}
+
+export function isActiveDailyRow(
+  r: Pick<
+    UsageDailyRow,
+    "sessions" | "messages" | "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens" | "reasoning_tokens"
+  >,
+): boolean {
+  return (
+    r.sessions > 0 ||
+    r.messages > 0 ||
+    r.input_tokens > 0 ||
+    r.output_tokens > 0 ||
+    r.cache_read_tokens > 0 ||
+    r.cache_creation_tokens > 0 ||
+    r.reasoning_tokens > 0
+  );
+}
+
+export function rowTotalTokens(
+  r: Pick<
+    UsageDailyRow,
+    "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens" | "reasoning_tokens"
+  >,
+): number {
+  return r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_creation_tokens + r.reasoning_tokens;
 }
 
 export function dailyMetricsEqual(a: UsageDailyRow, b: UsageDailyRow): boolean {
@@ -157,6 +236,7 @@ export function compareDailyRows(a: UsageDailyRow, b: UsageDailyRow): number {
     a.day.localeCompare(b.day) ||
     a.machine.localeCompare(b.machine) ||
     a.harness.localeCompare(b.harness) ||
+    a.client.localeCompare(b.client) ||
     a.project.localeCompare(b.project) ||
     a.model.localeCompare(b.model)
   );

@@ -5,6 +5,7 @@ import {
   computeLiveFloor,
   dailyMetricsEqual,
   dailyRowKey,
+  isActiveDailyRow,
   parseIsoDay,
   type MachineLiveFloor,
   type UsageDailyRow,
@@ -97,6 +98,7 @@ type StoredDailyRow = {
   day: string;
   machine: string;
   harness: string;
+  client: string;
   project: string;
   model: string;
   sessions: string | number;
@@ -110,6 +112,18 @@ type StoredDailyRow = {
   source_paths: string | number;
 };
 
+export async function usageDailyExists(
+  ch: ClickHouse,
+  opts: { readonly?: boolean } = {},
+): Promise<boolean> {
+  fixed(ch, "usage_daily");
+  const settings = opts.readonly ? "SETTINGS readonly=1, max_execution_time=15" : "SETTINGS max_execution_time=15";
+  const rows = await ch.queryJSON<{ n: string | number }>(
+    `SELECT count() AS n FROM system.tables WHERE database = 'tokenlayer' AND name = 'usage_daily' ${settings}`,
+  );
+  return Number(rows[0]?.n ?? 0) > 0;
+}
+
 export async function readExistingDaily(
   ch: ClickHouse,
   opts: { machine?: string; minDay?: string; maxDay?: string; readonly?: boolean } = {},
@@ -122,7 +136,7 @@ export async function readExistingDaily(
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const settings = opts.readonly ? "SETTINGS readonly=1, max_execution_time=15" : "SETTINGS max_execution_time=15";
   const rows = await ch.queryJSON<StoredDailyRow>(
-    `SELECT toString(u.day) AS day, u.machine AS machine, u.harness AS harness, u.project AS project, u.model AS model,
+    `SELECT toString(u.day) AS day, u.machine AS machine, u.harness AS harness, u.client AS client, u.project AS project, u.model AS model,
             u.sessions AS sessions, u.messages AS messages, u.input_tokens AS input_tokens, u.output_tokens AS output_tokens,
             u.cache_read_tokens AS cache_read_tokens, u.cache_creation_tokens AS cache_creation_tokens, u.reasoning_tokens AS reasoning_tokens,
             u.source AS source, u.source_paths AS source_paths
@@ -136,6 +150,7 @@ export async function readExistingDaily(
       day: r.day,
       machine: r.machine,
       harness: r.harness,
+      client: r.client,
       project: r.project,
       model: r.model,
       sessions: Number(r.sessions),
@@ -162,6 +177,8 @@ export type WriteDailyOptions = {
   /** Existing rows inside the refreshed window; keys absent from `rows` matching `shouldTombstone` are zeroed. */
   existing: Map<string, UsageDailyRow>;
   shouldTombstone?: (existingRow: UsageDailyRow) => boolean;
+  /** Optional per-run nonce override for dedup tokens (defaults to run timestamp + UUID). */
+  runNonce?: string;
 };
 
 export type WriteDailyResult = {
@@ -173,8 +190,8 @@ export type WriteDailyResult = {
 
 /**
  * Diff computed rows against existing `usage_daily FINAL`, write only changed/new rows (and zeroed
- * tombstones for vanished keys in refreshed rollup windows) grouped per monthly partition with
- * deterministic dedup tokens, and record one run-provenance row if anything changed.
+ * tombstones for vanished keys in refreshed rollup or `--replace` backfill windows) grouped per monthly
+ * partition with per-run dedup tokens, and record one run-provenance row if anything changed.
  * A rerun with no changes inserts 0 rows into both `usage_daily` and `usage_daily_runs`.
  */
 export async function writeDailyDiff(
@@ -199,12 +216,13 @@ export async function writeDailyDiff(
   if (opts.shouldTombstone) {
     for (const [key, prev] of opts.existing) {
       if (nextByKey.has(key)) continue;
-      if (prev.messages === 0 && prev.sessions === 0) continue;
+      if (!isActiveDailyRow(prev)) continue;
       if (!opts.shouldTombstone(prev)) continue;
       toWrite.push({
         day: prev.day,
         machine: prev.machine,
         harness: prev.harness,
+        client: prev.client,
         project: prev.project,
         model: prev.model,
         sessions: 0,
@@ -221,7 +239,8 @@ export async function writeDailyDiff(
     }
   }
 
-  const days = rows.map((r) => r.day).sort();
+  const daySource = rows.length ? rows : toWrite;
+  const days = daySource.map((r) => r.day).sort();
   const firstDay = days[0] ?? null;
   const lastDay = days.at(-1) ?? null;
 
@@ -229,7 +248,9 @@ export async function writeDailyDiff(
     return { rowsWritten: 0, tombstonesWritten: 0, firstDay, lastDay };
   }
 
-  // Group writes by monthly partition (YYYY-MM) so each insert touches 1 partition with a stable dedup token.
+  // Group writes by monthly partition (YYYY-MM) so each insert touches 1 partition.
+  // Include a per-run nonce in the dedup token so A -> B -> A transitions within the 10k window are never dropped,
+  // while retries of the same insert call keep the same token and ReplacingMergeTree absorbs duplicates.
   const byMonth = new Map<string, UsageDailyRow[]>();
   for (const r of [...toWrite].sort(compareDailyRows)) {
     const month = r.day.slice(0, 7);
@@ -238,8 +259,9 @@ export async function writeDailyDiff(
     byMonth.set(month, list);
   }
 
+  const runNonce = opts.runNonce ?? `${Date.now()}:${crypto.randomUUID()}`;
   for (const [month, batch] of [...byMonth].sort(([a], [b]) => a.localeCompare(b))) {
-    const token = sha256Hex(`usage-daily:v1:${opts.kind}:${opts.machine}:${month}:${JSON.stringify(batch)}`);
+    const token = sha256Hex(`usage-daily:v2:${opts.kind}:${opts.machine}:${month}:${runNonce}:${JSON.stringify(batch)}`);
     await ch.insert("usage_daily", batch, token);
   }
 

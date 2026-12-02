@@ -10,9 +10,10 @@ import {
   israelDay,
   israelDayStartUtcMs,
   parseIsoDay,
+  resolveClient,
 } from "../../src/usage-daily/types";
 import { resolveProject } from "../../src/usage-daily/project";
-import { aggregateLocalRoots, summarizeByHarnessMonth } from "../../src/usage-daily/aggregate";
+import { aggregateLocalRoots, summarizeByClientMonth, summarizeByHarnessMonth } from "../../src/usage-daily/aggregate";
 import { parseCliArgs } from "../../src/usage-daily/main";
 
 describe("Israel day and live floor boundary math", () => {
@@ -80,8 +81,34 @@ describe("resolveProject matches tokenlayer_repo SQL rules", () => {
   });
 });
 
+describe("resolveClient mapping rules", () => {
+  test("maps every documented harness/entrypoint/originator and falls back to other without guessing", () => {
+    expect(resolveClient("claude", "cli", "")).toBe("claude-code");
+    expect(resolveClient("claude", "sdk-cli", "")).toBe("claude-code-scripted");
+    expect(resolveClient("claude", "sdk-ts", "")).toBe("t3-code");
+    expect(resolveClient("claude", "t3-code", "")).toBe("t3-code");
+    expect(resolveClient("claude", "", "")).toBe("other");
+    expect(resolveClient("claude", "unknown-ep", "")).toBe("other");
+
+    expect(resolveClient("codex", "", "codex-tui")).toBe("codex-cli");
+    expect(resolveClient("codex", "", "codex_exec")).toBe("codex-scripted");
+    expect(resolveClient("codex", "", "codex_sdk_ts")).toBe("codex-scripted");
+    expect(resolveClient("codex", "", "Codex Desktop")).toBe("codex-desktop");
+    expect(resolveClient("codex", "", "T3 Code")).toBe("t3-code");
+    expect(resolveClient("codex", "", "brainlayer-harness-probe")).toBe("other");
+    expect(resolveClient("codex", "", "")).toBe("other");
+
+    expect(resolveClient("t3", "", "")).toBe("t3-code");
+    expect(resolveClient("t3", "cli", "codex-tui")).toBe("t3-code");
+    expect(resolveClient("antigravity", "", "")).toBe("agy");
+    expect(resolveClient("claude-cloud", "", "")).toBe("claude-cloud");
+    expect(resolveClient("kiro", "", "")).toBe("kiro");
+    expect(resolveClient("cursor", "", "")).toBe("other");
+  });
+});
+
 describe("aggregateLocalRoots across harnesses", () => {
-  test("dedupes Claude message_id, Codex token_count, reads .zst, ignores 1970 lines, and handles Antigravity/Kiro/Cursor", async () => {
+  test("dedupes Claude message_id, Codex token_count, reads .zst, ignores 1970 lines, classifies clients (including >64 KiB head), and handles Antigravity/Kiro/Cursor", async () => {
     mkdirSync(".local", { recursive: true });
     const dir = mkdtempSync(join(process.cwd(), ".local/usage-daily-unit-"));
     try {
@@ -145,6 +172,78 @@ describe("aggregateLocalRoots across harnesses", () => {
             id: "msg-t3-1", role: "assistant", model: "claude-fable-5-2",
             usage: { input_tokens: 7, output_tokens: 11, cache_read_input_tokens: 200, cache_creation_input_tokens: 40 },
           },
+        }),
+      ].join("\n") + "\n");
+
+      // T3 Claude with entrypoint: t3-code -> harness t3, client t3-code
+      writeFileSync(join(claudeDir, "t3-code.jsonl"), [
+        JSON.stringify({
+          type: "assistant", entrypoint: "t3-code", sessionId: "sess-t3c",
+          cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: `${d1}T11:15:00Z`,
+          message: {
+            id: "msg-t3c-1", role: "assistant", model: "claude-opus-5-5",
+            usage: { input_tokens: 3, output_tokens: 9, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          },
+        }),
+      ].join("\n") + "\n");
+
+      // Claude headless (entrypoint: sdk-cli) appearing AFTER >64 KiB of padding lines
+      const padLine = JSON.stringify({ type: "queue-operation", timestamp: `${d1}T11:20:00Z`, detail: "x".repeat(4000) });
+      writeFileSync(join(claudeDir, "sdk-cli-late.jsonl"), [
+        ...Array.from({ length: 18 }, () => padLine), // >72 KiB before first assistant line
+        JSON.stringify({
+          type: "assistant", entrypoint: "sdk-cli", sessionId: "sess-scripted",
+          cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: `${d1}T11:25:00Z`,
+          message: {
+            id: "msg-sc-1", role: "assistant", model: "claude-sonnet-5-5",
+            usage: { input_tokens: 6, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          },
+        }),
+      ].join("\n") + "\n");
+
+      // Claude missing entrypoint -> client other (never guess)
+      writeFileSync(join(claudeDir, "no-ep.jsonl"), [
+        JSON.stringify({
+          type: "assistant", sessionId: "sess-other",
+          cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: `${d1}T11:30:00Z`,
+          message: {
+            id: "msg-oth-1", role: "assistant", model: "claude-sonnet-5-5",
+            usage: { input_tokens: 2, output_tokens: 4, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          },
+        }),
+      ].join("\n") + "\n");
+
+      // Codex probe originator -> harness codex, client other
+      writeFileSync(join(codexDir, "rollout-probe.jsonl"), [
+        JSON.stringify({ type: "session_meta", timestamp: `${d1}T12:10:00Z`, payload: { id: "cx-probe", originator: "brainlayer-harness-probe", cwd: `${FIXTURE_HOME}/Gits/brainlayer` } }),
+        JSON.stringify({ type: "turn_context", timestamp: `${d1}T12:10:01Z`, payload: { model: "gpt-6.1-sol" } }),
+        JSON.stringify({
+          type: "event_msg", timestamp: `${d1}T12:10:02Z`,
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: { input_tokens: 50, cached_input_tokens: 0, output_tokens: 5 },
+              last_token_usage: { input_tokens: 50, cached_input_tokens: 0, output_tokens: 5 },
+            },
+          },
+        }),
+      ].join("\n") + "\n");
+
+      // Codex TUI + Desktop originators
+      writeFileSync(join(codexDir, "rollout-tui.jsonl"), [
+        JSON.stringify({ type: "session_meta", timestamp: `${d1}T12:20:00Z`, payload: { id: "cx-tui", originator: "codex-tui", cwd: `${FIXTURE_HOME}/Gits/golems` } }),
+        JSON.stringify({ type: "turn_context", timestamp: `${d1}T12:20:01Z`, payload: { model: "gpt-6.1-sol" } }),
+        JSON.stringify({
+          type: "event_msg", timestamp: `${d1}T12:20:02Z`,
+          payload: { type: "token_count", info: { total_token_usage: { input_tokens: 40, cached_input_tokens: 10, output_tokens: 8 }, last_token_usage: { input_tokens: 40, cached_input_tokens: 10, output_tokens: 8 } } },
+        }),
+      ].join("\n") + "\n");
+      writeFileSync(join(codexDir, "rollout-desktop.jsonl"), [
+        JSON.stringify({ type: "session_meta", timestamp: `${d2}T12:20:00Z`, payload: { id: "cx-desk", originator: "Codex Desktop", cwd: `${FIXTURE_HOME}/Gits/golems` } }),
+        JSON.stringify({ type: "turn_context", timestamp: `${d2}T12:20:01Z`, payload: { model: "gpt-6.1-sol" } }),
+        JSON.stringify({
+          type: "event_msg", timestamp: `${d2}T12:20:02Z`,
+          payload: { type: "token_count", info: { total_token_usage: { input_tokens: 60, cached_input_tokens: 20, output_tokens: 9 }, last_token_usage: { input_tokens: 60, cached_input_tokens: 20, output_tokens: 9 } } },
         }),
       ].join("\n") + "\n");
 
@@ -228,29 +327,47 @@ describe("aggregateLocalRoots across harnesses", () => {
         ],
       });
 
-      const byKey = new Map(agg.rows.map(r => [`${r.day}|${r.harness}|${r.project}|${r.model}`, r]));
-      expect(byKey.get(`${d1}|claude|tokenlayer|claude-opus-5-5`)).toMatchObject({
+      const byKey = new Map(agg.rows.map(r => [`${r.day}|${r.harness}|${r.client}|${r.project}|${r.model}`, r]));
+      expect(byKey.get(`${d1}|claude|claude-code|tokenlayer|claude-opus-5-5`)).toMatchObject({
         machine: "m1", sessions: 1, messages: 2,
         input_tokens: 14, output_tokens: 26, cache_read_tokens: 150, cache_creation_tokens: 40, reasoning_tokens: 5,
         source_paths: 2,
       });
-      expect(byKey.get(`${d1}|t3|tokenlayer|claude-fable-5-2`)).toMatchObject({
+      expect(byKey.get(`${d1}|claude|claude-code-scripted|tokenlayer|claude-sonnet-5-5`)).toMatchObject({
+        sessions: 1, messages: 1, input_tokens: 6, output_tokens: 12,
+      });
+      expect(byKey.get(`${d1}|claude|other|tokenlayer|claude-sonnet-5-5`)).toMatchObject({
+        sessions: 1, messages: 1, input_tokens: 2, output_tokens: 4,
+      });
+      expect(byKey.get(`${d1}|t3|t3-code|tokenlayer|claude-fable-5-2`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 7, output_tokens: 11, cache_read_tokens: 200, cache_creation_tokens: 40,
       });
-      expect(byKey.get(`${d1}|t3|brainlayer|gpt-6.1-sol`)).toMatchObject({
+      expect(byKey.get(`${d1}|t3|t3-code|tokenlayer|claude-opus-5-5`)).toMatchObject({
+        sessions: 1, messages: 1, input_tokens: 3, output_tokens: 9,
+      });
+      expect(byKey.get(`${d1}|t3|t3-code|brainlayer|gpt-6.1-sol`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 100, output_tokens: 50, cache_read_tokens: 400, reasoning_tokens: 12,
       });
-      expect(byKey.get(`${d1}|antigravity|(other)|gemini-4-neon-high`)).toMatchObject({
+      expect(byKey.get(`${d1}|codex|other|brainlayer|gpt-6.1-sol`)).toMatchObject({
+        sessions: 1, messages: 1, input_tokens: 50, output_tokens: 5,
+      });
+      expect(byKey.get(`${d1}|codex|codex-cli|golems|gpt-6.1-sol`)).toMatchObject({
+        sessions: 1, messages: 1, input_tokens: 30, output_tokens: 8, cache_read_tokens: 10,
+      });
+      expect(byKey.get(`${d2}|codex|codex-desktop|golems|gpt-6.1-sol`)).toMatchObject({
+        sessions: 1, messages: 1, input_tokens: 40, output_tokens: 9, cache_read_tokens: 20,
+      });
+      expect(byKey.get(`${d1}|antigravity|agy|(other)|gemini-4-neon-high`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 200, output_tokens: 40, cache_read_tokens: 100,
       });
-      expect(byKey.get(`${d2}|t3|voicelayer|gemini-4-neon-xhigh`)).toMatchObject({
+      expect(byKey.get(`${d2}|t3|t3-code|voicelayer|gemini-4-neon-xhigh`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 500, output_tokens: 90, cache_read_tokens: 300,
       });
-      expect(byKey.get(`${d1}|kiro|tokenlayer|auto`)).toMatchObject({
+      expect(byKey.get(`${d1}|kiro|kiro|tokenlayer|auto`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 0, output_tokens: 0,
       });
       if (Bun.which("zstd")) {
-        expect(byKey.get(`${d2}|codex|golems|gpt-6.1-sol`)).toMatchObject({
+        expect(byKey.get(`${d2}|codex|codex-scripted|golems|gpt-6.1-sol`)).toMatchObject({
           sessions: 1, messages: 1, input_tokens: 100, output_tokens: 25, cache_read_tokens: 200, reasoning_tokens: 3,
         });
       }
@@ -258,6 +375,15 @@ describe("aggregateLocalRoots across harnesses", () => {
 
       const monthly = summarizeByHarnessMonth(agg.rows);
       expect(monthly.length).toBeGreaterThan(0);
+      const clientMonthly = summarizeByClientMonth(agg.rows);
+      expect(clientMonthly.map(r => r.client)).toContain("claude-code");
+      expect(clientMonthly.map(r => r.client)).toContain("claude-code-scripted");
+      expect(clientMonthly.map(r => r.client)).toContain("t3-code");
+      expect(clientMonthly.map(r => r.client)).toContain("codex-cli");
+      expect(clientMonthly.map(r => r.client)).toContain("codex-desktop");
+      expect(clientMonthly.map(r => r.client)).toContain("agy");
+      expect(clientMonthly.map(r => r.client)).toContain("kiro");
+      expect(clientMonthly.map(r => r.client)).toContain("other");
       expect(agg.filesFailed).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -266,13 +392,18 @@ describe("aggregateLocalRoots across harnesses", () => {
 });
 
 describe("CLI flag validation", () => {
-  test("rejects conflicting modes, bad --since, bad --days, and unknown flags", () => {
+  test("rejects conflicting modes, bad --since, bad --days, bad --replace/--allow-lower, and unknown flags", () => {
     const valid = recentDay(10);
-    expect(parseCliArgs(["backfill", "--dry-run", "--since", valid])).toMatchObject({ command: "backfill", apply: false, since: valid });
-    expect(parseCliArgs(["backfill", "--apply", "--since", valid, "--machine", "m4"])).toMatchObject({ command: "backfill", apply: true, since: valid, machine: "m4" });
+    expect(parseCliArgs(["backfill", "--dry-run", "--since", valid])).toMatchObject({ command: "backfill", apply: false, replace: false, allowLower: false, since: valid });
+    expect(parseCliArgs(["backfill", "--apply", "--since", valid, "--machine", "m4"])).toMatchObject({ command: "backfill", apply: true, replace: false, allowLower: false, since: valid, machine: "m4" });
+    expect(parseCliArgs(["backfill", "--apply", "--replace"])).toMatchObject({ command: "backfill", apply: true, replace: true, allowLower: false });
+    expect(parseCliArgs(["backfill", "--apply", "--replace", "--allow-lower"])).toMatchObject({ command: "backfill", apply: true, replace: true, allowLower: true });
     expect(parseCliArgs(["rollup", "--days", "7"])).toMatchObject({ command: "rollup", days: 7, all: false, apply: true });
     expect(parseCliArgs(["rollup", "--all", "--dry-run"])).toMatchObject({ command: "rollup", all: true, apply: false });
     expect(() => parseCliArgs(["backfill", "--dry-run", "--apply"])).toThrow();
+    expect(() => parseCliArgs(["backfill", "--apply", "--allow-lower"])).toThrow(/--allow-lower requires --replace/);
+    expect(() => parseCliArgs(["backfill", "--offline", "--replace"])).toThrow(/--offline/);
+    expect(() => parseCliArgs(["rollup", "--replace"])).toThrow();
     expect(() => parseCliArgs(["backfill", "--since", "bad"])).toThrow();
     expect(() => parseCliArgs(["rollup", "--days", "0"])).toThrow();
     expect(() => parseCliArgs(["backfill", "--bogus"])).toThrow();

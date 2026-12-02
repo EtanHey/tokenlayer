@@ -391,7 +391,7 @@
   },
   {
     "path": "tests/ship/parse.test.ts",
-    "sha256": "fdf427bea8b6029622ad2775f89174d0458490a95ed93384b1e45d3dfef62800",
+    "sha256": "fb2b444a27d7b2b53fc6266f71e759e9e94520a96a8d7afb41c231d483b3edd1",
     "classification": "TTL-exempt fixture",
     "reason": "Pure parser, timestamp conversion or redaction input; no shipping, session table or retention filter."
   },

@@ -3,7 +3,7 @@ import { ClickHouse, fixed } from "../lib/clickhouse";
 import { installErrorHandlers, writeErr, writeOut } from "../lib/egress";
 import { expandHome, loadEnvFiles } from "../lib/env";
 import type { ShipRoot } from "../ship/ship";
-import { backfillDaily, formatHarnessMonthTable } from "./backfill";
+import { backfillDaily, formatClientMonthTable, formatHarnessMonthTable } from "./backfill";
 import { rollupDaily } from "./rollup";
 import { parseIsoDay } from "./types";
 
@@ -11,6 +11,8 @@ export type CliCommand =
   | {
       command: "backfill";
       apply: boolean;
+      replace: boolean;
+      allowLower: boolean;
       since?: string;
       machine?: string;
       offline: boolean;
@@ -29,7 +31,7 @@ export type CliCommand =
 
 export const USAGE_TEXT = [
   "Usage:",
-  "  bin/tokenlayer backfill-daily [--dry-run | --apply] [--since YYYY-MM-DD] [--machine m1|m4] [--offline] [--json]",
+  "  bin/tokenlayer backfill-daily [--dry-run | --apply] [--replace [--allow-lower]] [--since YYYY-MM-DD] [--machine m1|m4] [--offline] [--json]",
   "  bin/tokenlayer rollup-daily [--days N | --all] [--dry-run] [--machine m1|m4] [--json]",
 ].join("\n");
 
@@ -37,7 +39,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   const args = [...argv];
   const sub = args.shift();
   if (sub === "--help" || sub === "-h" || !sub) {
-    return { command: "backfill", apply: false, offline: false, json: false, help: true };
+    return { command: "backfill", apply: false, replace: false, allowLower: false, offline: false, json: false, help: true };
   }
   if (sub !== "backfill" && sub !== "rollup") {
     throw new Error(`unknown subcommand: ${sub}\n${USAGE_TEXT}`);
@@ -45,6 +47,8 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
 
   let dryRun = false;
   let apply = false;
+  let replace = false;
+  let allowLower = false;
   let since: string | undefined;
   let machine: string | undefined;
   let days = 7;
@@ -62,6 +66,10 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
       dryRun = true;
     } else if (arg === "--apply") {
       apply = true;
+    } else if (arg === "--replace" && sub === "backfill") {
+      replace = true;
+    } else if (arg === "--allow-lower" && sub === "backfill") {
+      allowLower = true;
     } else if (arg === "--json") {
       json = true;
     } else if (arg === "--offline" && sub === "backfill") {
@@ -92,7 +100,9 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   if (dryRun && apply) throw new Error("cannot pass both --dry-run and --apply");
   if (sub === "backfill") {
     if (apply && offline) throw new Error("cannot pass --offline with --apply");
-    return { command: "backfill", apply, since, machine, offline, json, help };
+    if (replace && offline) throw new Error("cannot pass --offline with --replace");
+    if (allowLower && !replace) throw new Error("--allow-lower requires --replace");
+    return { command: "backfill", apply, replace, allowLower, since, machine, offline, json, help };
   }
   if (all && hasDays) throw new Error("cannot pass both --all and --days");
   return { command: "rollup", apply: !dryRun, days, all, machine, json, help };
@@ -138,7 +148,7 @@ if (import.meta.main) {
       let ch: ClickHouse | undefined;
       if (!parsed.offline) {
         const candidate = fixed(ClickHouse.fromEnv(env), "usage_daily");
-        if (parsed.apply) {
+        if (parsed.apply || parsed.replace) {
           ch = candidate;
         } else if (env.CLICKHOUSE_URL || env.CLICKHOUSE_PASSWORD) {
           ch = candidate;
@@ -149,6 +159,8 @@ if (import.meta.main) {
         roots: defaultRoots(env),
         clickhouse: ch,
         apply: parsed.apply,
+        replace: parsed.replace,
+        allowLower: parsed.allowLower,
         since: parsed.since,
         kiroT3StatePath: expandHome(env.TOKENLAYER_KIRO_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
         cursorT3StatePath: expandHome(env.TOKENLAYER_CURSOR_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
@@ -159,14 +171,32 @@ if (import.meta.main) {
         writeOut(JSON.stringify(res, null, 2));
       } else {
         writeOut(
-          `backfill-daily mode=${res.mode} machine=${res.machine} since=${res.since ?? "all"} cutoff_day=${res.cutoffDay ?? "none"} agy_cutoff_day=${res.agyCutoffDay ?? "none"}`,
+          `backfill-daily mode=${res.mode} replace=${res.replace} allow_lower=${res.allowLower} machine=${res.machine} since=${res.since ?? "all"} cutoff_day=${res.cutoffDay ?? "none"} agy_cutoff_day=${res.agyCutoffDay ?? "none"}`,
         );
         writeOut(
-          `provenance: files_scanned=${res.filesScanned} files_skipped=${res.filesSkippedBySince} files_failed=${res.filesFailed} source_paths=${res.sourcePaths} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} planned_rows=${res.plannedRows} skipped_live_rows=${res.skippedLiveRows} rows_written=${res.rowsWritten}`,
+          `provenance: files_scanned=${res.filesScanned} files_skipped=${res.filesSkippedBySince} files_failed=${res.filesFailed} source_paths=${res.sourcePaths} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} planned_rows=${res.plannedRows} skipped_live_rows=${res.skippedLiveRows} skipped_existing_days=${res.skippedExistingDays.length} skipped_existing_rows=${res.skippedExistingRows} rows_written=${res.rowsWritten} tombstones=${res.tombstonesWritten}`,
         );
+        if (res.skippedExistingDays.length > 0) {
+          writeOut(`skipped existing machine-days (${res.machine}): ${res.skippedExistingDays.join(", ")}`);
+        }
+        if (res.replacedDays.length > 0) {
+          writeOut(`replaced machine-days (${res.machine}): ${res.replacedDays.join(", ")}`);
+        }
+        if (res.lowerDays.length > 0 && !res.allowLower) {
+          writeOut(`warning: --replace would lower total tokens on ${res.lowerDays.length} machine-day(s) (pass --allow-lower to override):`);
+          for (const d of res.lowerDays) {
+            writeOut(`  ${res.machine} ${d.day}: old=${d.oldTokens} new=${d.newTokens} (delta=${d.newTokens - d.oldTokens})`);
+          }
+        }
+        writeOut("all local files (client x month):");
+        writeOut(formatClientMonthTable(res.allByClientMonth));
+        if (res.cutoffDay !== null || res.agyCutoffDay !== null || res.skippedExistingDays.length > 0) {
+          writeOut("backfill-eligible (< live cutoff, client x month):");
+          writeOut(formatClientMonthTable(res.plannedByClientMonth));
+        }
         writeOut("all local files (harness x month):");
         writeOut(formatHarnessMonthTable(res.allByHarnessMonth));
-        if (res.cutoffDay !== null || res.agyCutoffDay !== null) {
+        if (res.cutoffDay !== null || res.agyCutoffDay !== null || res.skippedExistingDays.length > 0) {
           writeOut("backfill-eligible (< live cutoff, harness x month):");
           writeOut(formatHarnessMonthTable(res.plannedByHarnessMonth));
         }

@@ -1,12 +1,13 @@
 -- Durable daily usage totals across every harness, kept forever (no TTL).
 -- Day is the Israel calendar date (Asia/Jerusalem). ReplacingMergeTree(updated_at) keyed by
--- (day, machine, harness, project, model) makes reruns and replayed days idempotent (never doubles).
+-- (day, machine, harness, client, project, model) makes reruns and replayed days idempotent (never doubles).
 -- Read with FINAL (or GROUP BY with argMax(..., updated_at)).
 CREATE TABLE IF NOT EXISTS tokenlayer.usage_daily
 (
     day                   Date,
     machine               LowCardinality(String),
     harness               LowCardinality(String),
+    client                LowCardinality(String),
     project               LowCardinality(String),
     model                 LowCardinality(String),
     sessions              UInt64                 CODEC(T64, ZSTD(3)),
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS tokenlayer.usage_daily
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY toYYYYMM(day)
-ORDER BY (day, machine, harness, project, model)
+ORDER BY (day, machine, harness, client, project, model)
 SETTINGS non_replicated_deduplication_window = 10000;
 
 -- Provenance log for backfill and rollup runs that wrote rows to usage_daily (no TTL).

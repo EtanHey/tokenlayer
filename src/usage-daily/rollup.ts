@@ -1,6 +1,6 @@
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { assertValidDay, assertValidMachine, queryLiveFloor, readExistingDaily, writeDailyDiff } from "./store";
-import { addDays, compareDailyRows, type UsageDailyRow } from "./types";
+import { addDays, compareDailyRows, type MachineLiveFloor, type UsageDailyRow } from "./types";
 
 export type RollupOptions = {
   /** Number of recent Israel days to recompute (default 7). Ignored when `all: true`. */
@@ -28,9 +28,11 @@ export type RollupResult = {
 };
 
 type RollupQueryRow = {
+  is_total: string | number;
   day: string;
   machine: string;
   harness: string;
+  client: string;
   project: string;
   model: string;
   sessions: string | number;
@@ -45,10 +47,17 @@ type RollupQueryRow = {
 
 /**
  * Deduplicate session_events across unmerged ReplacingMergeTree parts AND replayed generations on
- * (machine, path, byte_offset, content_hash), apply file-level latest harness, stream carry-forward
- * context, Claude message_id + Codex token_count crediting, and aggregate per Israel day.
+ * (machine, path, byte_offset, content_hash), apply file-level latest harness + client, stream
+ * carry-forward context, Claude message_id + Codex token_count crediting, and aggregate per Israel day.
  */
-export function buildRollupSQL(opts: { windowStartDay?: string; machine?: string; readonly?: boolean } = {}): string {
+export function buildRollupSQL(
+  opts: {
+    windowStartDay?: string;
+    machine?: string;
+    readonly?: boolean;
+    floors?: ReadonlyMap<string, MachineLiveFloor>;
+  } = {},
+): string {
   const machineClause = opts.machine ? ` AND machine = '${assertValidMachine(opts.machine)}'` : "";
   const eMachineClause = opts.machine ? ` AND e.machine = '${assertValidMachine(opts.machine)}'` : "";
   const settings = opts.readonly ? "SETTINGS readonly=1, max_execution_time=60" : "SETTINGS max_execution_time=60";
@@ -67,6 +76,22 @@ export function buildRollupSQL(opts: { windowStartDay?: string; machine?: string
 ), `;
     pathFilter = `\n      AND (e.machine, e.path) IN (SELECT machine, path FROM active_paths)`;
     dayFilter = `\n      AND toDate(c.context_ts, 'Asia/Jerusalem') >= toDate('${startDay}')`;
+  }
+
+  let ownedClause = "";
+  if (opts.floors && opts.floors.size > 0) {
+    const predicates: string[] = [];
+    for (const [m, mf] of opts.floors) {
+      const safeM = assertValidMachine(m);
+      const agyCond = mf.agyLiveStartDay
+        ? `toDate(c.context_ts, 'Asia/Jerusalem') >= toDate('${assertValidDay(mf.agyLiveStartDay)}')`
+        : "0";
+      const nonAgyCond = mf.nonAgyLiveStartDay
+        ? `toDate(c.context_ts, 'Asia/Jerusalem') >= toDate('${assertValidDay(mf.nonAgyLiveStartDay)}')`
+        : "0";
+      predicates.push(`(c.machine = '${safeM}' AND if(c.harness = 'antigravity', ${agyCond}, ${nonAgyCond}))`);
+    }
+    ownedClause = `\n      AND (${predicates.join(" OR ")})`;
   }
 
   return `WITH ${activeCte}dedup AS (
@@ -93,6 +118,55 @@ export function buildRollupSQL(opts: { windowStartDay?: string; machine?: string
     SELECT machine, path, argMax(ev_harness, tuple(max_ing, byte_offset)) AS harness
     FROM dedup
     GROUP BY machine, path
+), claude_ep AS (
+    SELECT e.machine AS machine, e.path AS path,
+           argMinIf(
+               JSONExtractString(e.raw, 'entrypoint'),
+               tuple(e.byte_offset, e.content_hash),
+               JSONExtractString(e.raw, 'entrypoint') != ''
+           ) AS entrypoint
+    FROM tokenlayer.session_events AS e
+    WHERE e.ts > toDateTime64(0, 3, 'UTC')
+      AND e.harness = 'claude'
+      AND e.type IN ('user', 'assistant')${eMachineClause}${pathFilter}
+    GROUP BY e.machine, e.path
+), codex_orig AS (
+    SELECT e.machine AS machine, e.path AS path,
+           argMinIf(
+               JSONExtractString(e.raw, 'payload', 'originator'),
+               tuple(e.byte_offset, e.content_hash),
+               JSONExtractString(e.raw, 'payload', 'originator') != ''
+           ) AS originator
+    FROM tokenlayer.session_events AS e
+    WHERE e.ts > toDateTime64(0, 3, 'UTC')
+      AND e.harness = 'codex'
+      AND e.type = 'session_meta'${eMachineClause}${pathFilter}
+    GROUP BY e.machine, e.path
+), file_meta AS (
+    SELECT fh.machine AS machine, fh.path AS path, fh.harness AS harness,
+           multiIf(
+               fh.harness = 't3', 't3-code',
+               fh.harness = 'antigravity', 'agy',
+               fh.harness = 'claude-cloud', 'claude-cloud',
+               fh.harness = 'kiro', 'kiro',
+               fh.harness = 'claude', multiIf(
+                   coalesce(ce.entrypoint, '') = 'cli', 'claude-code',
+                   coalesce(ce.entrypoint, '') = 'sdk-cli', 'claude-code-scripted',
+                   coalesce(ce.entrypoint, '') IN ('sdk-ts', 't3-code'), 't3-code',
+                   'other'
+               ),
+               fh.harness = 'codex', multiIf(
+                   coalesce(co.originator, '') = 'codex-tui', 'codex-cli',
+                   coalesce(co.originator, '') IN ('codex_exec', 'codex_sdk_ts'), 'codex-scripted',
+                   coalesce(co.originator, '') = 'Codex Desktop', 'codex-desktop',
+                   coalesce(co.originator, '') = 'T3 Code', 't3-code',
+                   'other'
+               ),
+               'other'
+           ) AS client
+    FROM file_harness AS fh
+    LEFT JOIN claude_ep AS ce USING (machine, path)
+    LEFT JOIN codex_orig AS co USING (machine, path)
 ), token_credit AS (
     SELECT machine, path, byte_offset, content_hash,
            ev_token_total != lagInFrame(ev_token_total, 1, '') OVER (
@@ -107,7 +181,8 @@ export function buildRollupSQL(opts: { windowStartDay?: string; machine?: string
     FROM dedup
     WHERE ev_message_id != ''
 ), ctx AS (
-    SELECT d.machine AS machine, fh.harness AS harness, d.path AS path, d.byte_offset AS byte_offset, d.content_hash AS content_hash,
+    SELECT d.machine AS machine, fm.harness AS harness, fm.client AS client, d.path AS path,
+           d.byte_offset AS byte_offset, d.content_hash AS content_hash,
            d.ev_type AS ev_type, d.ev_message_id AS ev_message_id, d.ev_role AS ev_role,
            d.input_tokens AS input_tokens, d.output_tokens AS output_tokens,
            d.cache_read_tokens AS cache_read_tokens, d.cache_creation_tokens AS cache_creation_tokens,
@@ -118,14 +193,14 @@ export function buildRollupSQL(opts: { windowStartDay?: string; machine?: string
            coalesce(anyLast(nullIf(d.ev_model, '')) OVER w, '') AS context_model,
            d.ev_ts AS context_ts
     FROM dedup AS d
-    INNER JOIN file_harness AS fh USING (machine, path)
+    INNER JOIN file_meta AS fm USING (machine, path)
     WINDOW w AS (PARTITION BY d.machine, d.path ORDER BY d.byte_offset, d.content_hash ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ), credited AS (
-    SELECT c.machine AS machine, c.harness AS harness, c.path AS path,
-           c.context_ts AS context_ts, c.context_session AS context_session,
+    SELECT toDate(c.context_ts, 'Asia/Jerusalem') AS day,
+           c.machine AS machine, c.harness AS harness, c.client AS client, c.path AS path,
+           c.context_session AS context_session,
            tokenlayer_repo(c.context_cwd, if(c.recorded_cwds = 0, c.path, '')) AS project,
            c.context_model AS model,
-           c.ev_type AS ev_type,
            c.input_tokens AS input_tokens, c.output_tokens AS output_tokens,
            c.cache_read_tokens AS cache_read_tokens, c.cache_creation_tokens AS cache_creation_tokens,
            c.reasoning_tokens AS reasoning_tokens
@@ -133,10 +208,11 @@ export function buildRollupSQL(opts: { windowStartDay?: string; machine?: string
     LEFT JOIN msg_credit AS mc USING (machine, path, byte_offset, content_hash)
     LEFT JOIN token_credit AS tc USING (machine, path, byte_offset, content_hash)
     WHERE multiIf(c.ev_message_id != '', mc.credit, c.ev_type = 'event_msg' AND c.ev_role = 'token_count', tc.credit, 1) = 1
-      AND (c.input_tokens + c.output_tokens + c.cache_read_tokens + c.cache_creation_tokens + c.reasoning_tokens > 0 OR c.ev_type = 'kiro:usage_summary')${dayFilter}
+      AND (c.input_tokens + c.output_tokens + c.cache_read_tokens + c.cache_creation_tokens + c.reasoning_tokens > 0 OR c.ev_type = 'kiro:usage_summary')${dayFilter}${ownedClause}
 )
-SELECT toString(toDate(context_ts, 'Asia/Jerusalem')) AS day,
-       machine, harness, project, model,
+SELECT grouping(day) AS is_total,
+       toString(day) AS day,
+       machine, harness, client, project, model,
        uniqExact(context_session) AS sessions,
        count() AS messages,
        sum(input_tokens) AS input_tokens,
@@ -144,10 +220,10 @@ SELECT toString(toDate(context_ts, 'Asia/Jerusalem')) AS day,
        sum(cache_read_tokens) AS cache_read_tokens,
        sum(cache_creation_tokens) AS cache_creation_tokens,
        sum(reasoning_tokens) AS reasoning_tokens,
-       uniqExact(path) AS source_paths
+       uniqExact(tuple(machine, path)) AS source_paths
 FROM credited
-GROUP BY day, machine, harness, project, model
-ORDER BY day, machine, harness, project, model
+GROUP BY GROUPING SETS ((day, machine, harness, client, project, model), ())
+ORDER BY is_total, day, machine, harness, client, project, model
 ${settings}`;
 }
 
@@ -180,7 +256,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
   }
 
   const windowStartDay = all ? undefined : addDays(floor.todayIl, -(days - 1));
-  const sql = buildRollupSQL({ windowStartDay, machine: opts.machine, readonly });
+  const sql = buildRollupSQL({ windowStartDay, machine: opts.machine, readonly, floors: floor.byMachine });
   const rawRows = await ch.queryJSON<RollupQueryRow>(sql);
 
   // Exclude any TTL-truncated partial boundary Israel day (owned by backfill-daily).
@@ -192,12 +268,14 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     return minLiveDay !== null && day >= minLiveDay;
   };
 
+  const totalRow = rawRows.find((r) => Number(r.is_total) === 1);
   const rows: UsageDailyRow[] = rawRows
-    .filter((r) => isOwnedByRollup(r.machine, r.harness, r.day))
+    .filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r.machine, r.harness, r.day))
     .map((r) => ({
       day: r.day,
       machine: r.machine,
       harness: r.harness,
+      client: r.client,
       project: r.project,
       model: r.model,
       sessions: Number(r.sessions),
@@ -215,7 +293,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
   const distinctDays = rows.map((r) => r.day).sort();
   const firstDay = distinctDays[0] ?? null;
   const lastDay = distinctDays.at(-1) ?? null;
-  const sourcePaths = rows.reduce((sum, r) => sum + r.source_paths, 0);
+  const sourcePaths = rows.length > 0 ? Number(totalRow?.source_paths ?? 0) : 0;
 
   if (!apply) {
     return {

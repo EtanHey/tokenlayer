@@ -12,9 +12,13 @@ import { repoFromCwd } from "../lib/repo";
 import { repoFromSlug } from "./project";
 import {
   compareDailyRows,
+  dailyRowKey,
   israelDay,
   israelDayStartUtcMs,
+  resolveClient,
+  type ClientMonthRow,
   type HarnessMonthRow,
+  type UsageClient,
   type UsageDailyRow,
 } from "./types";
 
@@ -61,6 +65,7 @@ type GlobalBucket = {
   day: string;
   machine: string;
   harness: string;
+  client: string;
   project: string;
   model: string;
   sessions: Set<string>;
@@ -95,6 +100,24 @@ function codexTokenTotal(line: string): string {
     return total !== undefined && total !== null ? JSON.stringify(total) : "null";
   } catch {
     return "null";
+  }
+}
+
+function extractClaudeEntrypoint(line: string): string {
+  try {
+    const o = JSON.parse(line) as { entrypoint?: unknown };
+    return typeof o?.entrypoint === "string" ? o.entrypoint : "";
+  } catch {
+    return "";
+  }
+}
+
+function extractCodexOriginator(line: string): string {
+  try {
+    const o = JSON.parse(line) as { payload?: { originator?: unknown } };
+    return typeof o?.payload?.originator === "string" ? o.payload.originator : "";
+  } catch {
+    return "";
   }
 }
 
@@ -157,6 +180,7 @@ type DiscoveredFile = {
 
 type FileOutcome = {
   harness: Harness;
+  client: UsageClient;
   logical: string;
   hasAnyCwd: boolean;
   buckets: Map<string, FileBucket>;
@@ -194,6 +218,8 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
   let contextModel = "";
   let hasAnyCwd = false;
   let lastCodexTotal = "";
+  let claudeEntrypoint = "";
+  let codexOriginator = "";
   const seenMessageIds = new Set<string>();
   const buckets = new Map<string, FileBucket>();
 
@@ -214,6 +240,13 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
 
     // Match rollup SQL `WHERE e.ts > toDateTime64(0, 3, 'UTC')`.
     if (row.ts === EPOCH0) continue;
+
+    // Scan across the full file (not just the 64 KiB head) to match rollup SQL `claude_ep` / `codex_orig`.
+    if (file.kind === "claude" && !claudeEntrypoint && (row.type === "user" || row.type === "assistant")) {
+      claudeEntrypoint = extractClaudeEntrypoint(text);
+    } else if (file.kind === "codex" && !codexOriginator && row.type === "session_meta") {
+      codexOriginator = extractCodexOriginator(text);
+    }
 
     if (row.session_id) contextSession = row.session_id;
     if (row.cwd) {
@@ -273,7 +306,8 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
   }
 
   const finalHarness = harnessDecided ?? detectHarness(file.kind, headLines) ?? defaultHarness;
-  return { harness: finalHarness, logical: file.logical, hasAnyCwd, buckets };
+  const finalClient = resolveClient(finalHarness, claudeEntrypoint, codexOriginator);
+  return { harness: finalHarness, client: finalClient, logical: file.logical, hasAnyCwd, buckets };
 }
 
 /**
@@ -354,13 +388,21 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
       if (opts.since && b.day < opts.since) continue;
       contributed = true;
       const project = b.project ?? fallbackProject;
-      const gKey = `${b.day}\0${opts.machine}\0${outcome.harness}\0${project}\0${b.model}`;
+      const gKey = dailyRowKey({
+        day: b.day,
+        machine: opts.machine,
+        harness: outcome.harness,
+        client: outcome.client,
+        project,
+        model: b.model,
+      });
       let g = globalBuckets.get(gKey);
       if (!g) {
         g = {
           day: b.day,
           machine: opts.machine,
           harness: outcome.harness,
+          client: outcome.client,
           project,
           model: b.model,
           sessions: new Set<string>(),
@@ -421,6 +463,7 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
       day: g.day,
       machine: g.machine,
       harness: g.harness,
+      client: g.client,
       project: g.project,
       model: g.model,
       sessions: g.sessions.size,
@@ -472,4 +515,40 @@ export function summarizeByHarnessMonth(rows: readonly UsageDailyRow[]): Harness
   return [...byKey.values()]
     .map(({ daySet, ...rest }) => ({ ...rest, days: daySet.size }))
     .sort((a, b) => a.harness.localeCompare(b.harness) || a.month.localeCompare(b.month));
+}
+
+export function summarizeByClientMonth(rows: readonly UsageDailyRow[]): ClientMonthRow[] {
+  const byKey = new Map<string, ClientMonthRow & { daySet: Set<string> }>();
+  for (const r of rows) {
+    const month = r.day.slice(0, 7);
+    const key = `${r.client}\0${month}`;
+    let agg = byKey.get(key);
+    if (!agg) {
+      agg = {
+        client: r.client,
+        month,
+        days: 0,
+        daySet: new Set<string>(),
+        sessions: 0,
+        messages: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        reasoning_tokens: 0,
+      };
+      byKey.set(key, agg);
+    }
+    agg.daySet.add(r.day);
+    agg.sessions += r.sessions;
+    agg.messages += r.messages;
+    agg.input_tokens += r.input_tokens;
+    agg.output_tokens += r.output_tokens;
+    agg.cache_read_tokens += r.cache_read_tokens;
+    agg.cache_creation_tokens += r.cache_creation_tokens;
+    agg.reasoning_tokens += r.reasoning_tokens;
+  }
+  return [...byKey.values()]
+    .map(({ daySet, ...rest }) => ({ ...rest, days: daySet.size }))
+    .sort((a, b) => a.client.localeCompare(b.client) || a.month.localeCompare(b.month));
 }
