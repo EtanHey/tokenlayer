@@ -66,6 +66,13 @@ test("an unknown \"Disabled:\" wording keeps the pool, with its five-hour meter 
   expect(parseAgyUsage(noHeading, READ).pools.map(p => p.id)).toEqual(["gemini"]);
 });
 
+test("a \"Disabled:\" line cut mid-way by a terminal read is not judged until its line ends (R-267 N1)", () => {
+  const text = screenText(EXHAUSTED);
+  const cut = text.slice(0, text.indexOf("hit your weekly limit"));
+  expect(parseAgyUsage(cut, READ).pools.map(p => p.id)).toEqual(["gemini"]); // the cut pool is not yet complete
+  expect(parseAgyUsage(cut + "hit your weekly limit, the rest.\n", READ).pools[1].five_hour).toEqual({ left_pct: null, refreshes_at: null, off: "weekly" });
+});
+
 test("the reader counts an off five-hour meter as a complete pool (both pools, no wait for a bar that never comes)", async () => {
   const dir = scratch();
   const q = await readAgyPanel({ bin: process.execPath, args: [FAKE, "weekly-out"], cwd: dir, now: () => READ });

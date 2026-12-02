@@ -59,7 +59,8 @@ export function parseAgyUsage(raw: string, readAt: number): AgyQuota {
   let pool: Draft | null = null, win: "weekly" | "five_hour" | null = null;
   // agy first draws "Loading quota summary..." and its footer, then fills the pools in place, so a heading can follow
   // other text on its line (the status line, after a cursor move) and the footer can come before the pools.
-  for (const line of text.slice(start).split("\n").map(l => l.trim())) {
+  const lines = text.slice(start).split("\n").map(l => l.trim());
+  for (const [i, line] of lines.entries()) {
     if (drafts.length && line.startsWith("│Within each group")) break;
     const heading = /([A-Z][A-Z0-9&+/-]*(?: [A-Z0-9&+/-]+)*) MODELS$/.exec(line);
     if (heading) {
@@ -77,7 +78,8 @@ export function parseAgyUsage(raw: string, readAt: number): AgyQuota {
     if (!win) continue;
     const meter = pool[win];
     // A used-up weekly limit switches the five-hour limit off: agy prints this line where that bar would be.
-    if (win === "five_hour" && meter.left_pct === undefined && !meter.done && /^Disabled:/.test(line)) {
+    // Only a finished line counts: a terminal read can end mid-sentence, before the words that give the reason.
+    if (win === "five_hour" && meter.left_pct === undefined && !meter.done && /^Disabled:/.test(line) && i < lines.length - 1) {
       meter.off = /hit your weekly limit/i.test(line) ? "weekly" : "unknown";
       meter.done = true;
       continue;
@@ -307,7 +309,7 @@ if (import.meta.main) {
       writeOut(JSON.stringify(await withLock(dir, () => readAgyPanel({ cwd, args: agyArgs(cwd), failedScreen: debugScreen })), null, 2));
     } else {
       const { file, error } = await runOnce();
-      const summary = file?.pools.map(p => `${p.id} weekly ${p.weekly.left_pct}% 5h ${"off" in p.five_hour ? `off (${p.five_hour.off})` : `${p.five_hour.left_pct}%`} left`).join("; ");
+      const summary = file?.pools.map(p => `${p.id} weekly ${p.weekly.left_pct}% left, 5h ${"off" in p.five_hour ? `off (${p.five_hour.off})` : `${p.five_hour.left_pct}% left`}`).join("; ");
       writeOut(`${stamp()} agy quota ${error ? `read failed: ${error}` : `read: ${summary}`}`);
       if (error) process.exitCode = 1;
     }

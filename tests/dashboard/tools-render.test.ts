@@ -1510,6 +1510,9 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out"] as const) {
           expect(view.off).toEqual([{ text: "Five-hour Off until the weekly limit refreshes", bars: 0 }]); // no empty bar
           expect(view.text).toMatch(/refreshes \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 2 d 1[67] h/);
           expect(view.group).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
+          // R-267 MF1: the account list says the same as the card, never that the off meter "refreshed".
+          expect(view.group).toContain("Off until weekly refresh");
+          expect(view.group).not.toContain("Not read since its refresh");
         } else {
           expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read (4[5-9]|5\d) min old/); // 45 min at fixture time; a loaded runner can render a minute or more later
           expect(view.left).toEqual([]);

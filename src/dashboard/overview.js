@@ -1066,7 +1066,9 @@
       });
     }
     if (lab.auto) return lab.pools.map(p => {
-      const cell = (m) => m.left === null ? notReported("Not read since its refresh")
+      // An off meter (weekly limit used up) says so in the same words as the card, kept short for the one-line cell.
+      const cell = (m) => m.off ? notReported(m.off === "weekly" ? "Off until weekly refresh" : "Off in agy's panel")
+        : m.left === null ? notReported("Not read since its refresh")
         : limitCell({ pct: 100 - m.left, reset_at: Number.isFinite(m.reset) ? new Date(m.reset).toISOString() : null, state: "fresh" }, now);
       return { name: p.name, left: p.used === null ? Infinity : 100 - p.used, reset: p.weekly.reset, runway: Infinity,
         html: `<div class="cred"><b>${esc(p.name)}</b><span><i class="mini"></i>Antigravity · read automatically ${esc(span(now - lab.read))} ago</span></div>` +
