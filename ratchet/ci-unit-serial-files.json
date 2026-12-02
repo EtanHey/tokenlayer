@@ -9,11 +9,13 @@
   "tests/integration/repartition.it.test.ts": "Reads real ClickHouse free space and observes copy and cancellation within fixed watchdog windows.",
   "tests/integration/ship-heartbeat.it.test.ts": "Waits for a real daemon heartbeat, sends SIGTERM, and asserts process exit and heartbeat age.",
   "tests/integration/ttl-drop.it.test.ts": "Requires the real ClickHouse background TTL scheduler to drop a part by a wall-clock deadline.",
+  "tests/lib/local-clickhouse-phases.test.ts": "Starts a real ClickHouse server, queries it, reloads its config and stops it within the 5 s Bun test deadline.",
   "tests/lib/local-clickhouse-prewarm.test.ts": "Signals a real pool owner and checks that ready and preparing spare PIDs and directories are already gone.",
   "tests/lib/local-clickhouse-shutdown.test.ts": "Uses real child exit observations and short shutdown and kill deadlines.",
   "tests/lib/repartition-safety.test.ts": "Exercises watchdog cancellation with a real timer and checks bounded completion.",
   "tests/lib/ship-crash-cleanup.test.ts": "A 500 ms watchdog bounds a real child kill when the cached exit promise stalls.",
   "tests/metadata/gemini-export.test.ts": "The real exporter checks native filesystem headroom and the child fixture checks SIGKILL cleanup.",
+  "tests/metadata/member-pin.test.ts": "Requires a real zstd decode to write provisional bytes before its 200 ms wall-clock limit.",
   "tests/ship/stop-main.test.ts": "A real child must reach its ACK gate within five seconds and then finish cleanly on SIGTERM or SIGINT.",
   "tests/usage/agy-quota.test.ts": "Exercises real PTY process-group termination and checks the hard wall-clock deadline."
 }
