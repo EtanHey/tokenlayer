@@ -24,6 +24,14 @@ The parser never reads the Account line, so the e-mail address never reaches the
 "Refreshes in 6d 6h 20m" becomes an absolute time counted from the read. "Quota available" means 100% left with no
 refresh time.
 
+When a pool's weekly limit is used up, agy prints no five-hour bar for it. Under "Five Hour Limit Remaining" it says
+"Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully
+refresh in 2 days, 16 hours." That pool keeps its weekly meter (0% left, with its refresh time), and its five-hour
+meter becomes `{ left_pct: null, refreshes_at: null, off: "weekly" }`, never a guessed number. Any other "Disabled:"
+wording gives `off: "unknown"`. Either way the pool counts as complete and stays in the reading (recorded panel:
+`tests/fixtures/agy/usage-panel-weekly-exhausted.raw`). A five-hour bar at 0.00% with a refresh time is an ordinary
+meter.
+
 ## The file
 
 `~/.config/tokenlayer/agy-quota.json` (mode 600, replaced atomically):
@@ -31,7 +39,9 @@ refresh time.
 ```
 { read_at, attempted_at, last_error: null | "busy"|"no-agy"|"not-ready"|"no-menu"|"no-panel"|"garbled"|"timeout",
   pools: [ { id: "gemini"|"other", label, models: [..],
-             weekly: { left_pct, refreshes_at }, five_hour: { left_pct, refreshes_at | null } } ] }
+             weekly: { left_pct, refreshes_at },
+             five_hour: { left_pct, refreshes_at | null }
+                      | { left_pct: null, refreshes_at: null, off: "weekly"|"unknown" } } ] }
 ```
 
 A failed run keeps the last good reading and records the time and the fixed failure code. The dashboard reads the
@@ -44,17 +54,21 @@ masked. `bun src/usage/agy-quota.ts --print` reads once and prints the JSON with
 
 - **Usage limits card:** per pool, the models in one quiet line, then the weekly and five-hour meters ("% left", a bar,
   "refreshes Tue 8 Dec, 08:32 · in 6 d 6 h"), and the note "read automatically 02:20". A window past its refresh time
-  shows "Refreshed" until the next read. Once a pool has 2 h of readings, its recorded weekly line appears. If the
+  shows "Refreshed" until the next read. A five-hour meter that is off shows one quiet line in its place, "Off until the
+weekly limit refreshes" (or "Switched off in agy's panel" for an unknown wording), with no bar; after the weekly
+refresh time it shows "Refreshed" like any other window. Once a pool has 2 h of readings, its recorded weekly line appears. If the
   latest retry failed while the reading is still current, the header names the failure.
 - **Fallback:** when the automatic reading is more than 30 minutes old, or no run has succeeded yet, the card shows the
   hand reading (docs/dashboard-data.md) and says why: "automatic read 45 min old", or "automatic read failed 02:30:
   agy did not open".
 - **History:** the dashboard's existing 60 s collector writes the four meters into `vendor_usage` as
   `antigravity-gemini-weekly`, `antigravity-gemini-5h`, `antigravity-other-weekly` and `antigravity-other-5h`. Values
-  are USED percentages (100 − left), dated at the panel's read time, so each read is recorded once.
+  are USED percentages (100 − left), dated at the panel's read time, so each read is recorded once. A five-hour meter
+  that is off records no point (it does not apply); the weekly point is still recorded.
 - **`GET /api/vendors`:** `agy_quota` carries the file and `history` (pool × window), even when the M4 snapshot is missing.
 - **`GET /api/usage`:** Antigravity uses `source: "live"` from agy while the reading is current, and every pool gains
-  `weekly` and `five_hour` (docs/dashboard-data.md).
+  `weekly` and `five_hour` (docs/dashboard-data.md). A five-hour meter that is off reads
+  `five_hour: { used_pct: null, resets_at: null, off: "weekly" }`, and the pool's `used_pct` is its weekly 100.
 
 ## Side effects, measured on the M1 (2 Dec 2026, three real runs)
 

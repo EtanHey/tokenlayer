@@ -206,6 +206,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .agy-meter .agy-bar i { border-radius: 3px; background: var(--accent); }
 .agy-meter .agy-bar.low i { background: var(--warning); }
 .agy-when { margin: 0; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
+/* A five-hour limit agy switched off (the weekly one is used up): a quiet line where the figure would sit, no bar. */
+.agy-off { margin: 10px 0 0; color: var(--ink-2); font-size: 15px; line-height: 1.4; overflow-wrap: break-word; }
 .agy-pool .chart-wrap { margin-top: 14px; }
 
 .no-chart { margin: 14px 0 2px; padding-top: 12px; box-shadow: inset 0 1px 0 var(--hair); color: var(--ink-2); font-size: 13.5px; }

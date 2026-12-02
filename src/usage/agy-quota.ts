@@ -10,7 +10,11 @@ import { writeErr, writeOut } from "../lib/egress";
 export const AGY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]] as const;
 export type PoolId = typeof AGY_POOLS[number][0];
 export type Meter = { left_pct: number; refreshes_at: string | null };
-export type AgyPool = { id: PoolId; label: string; models: string[]; weekly: Meter; five_hour: Meter };
+/** Why agy printed "Disabled: ..." instead of a five-hour bar: "weekly" when the pool's weekly limit is used up (the
+ * five-hour limit does not apply until the weekly one refreshes), "unknown" for any other wording. Never a number. */
+export const AGY_OFF = ["weekly", "unknown"] as const;
+export type OffMeter = { left_pct: null; refreshes_at: null; off: typeof AGY_OFF[number] };
+export type AgyPool = { id: PoolId; label: string; models: string[]; weekly: Meter; five_hour: Meter | OffMeter };
 export type AgyQuota = { read_at: string; pools: AgyPool[] };
 /** Fixed failure codes: the only words a failed read leaves behind. */
 export const AGY_ERRORS = ["busy", "no-agy", "not-ready", "no-menu", "no-panel", "garbled", "timeout"] as const;
@@ -41,10 +45,12 @@ function duration(words: string) {
   return ms;
 }
 
-type Draft = { id: PoolId; label: string; models: string[]; weekly: Partial<Meter> & { done?: boolean }; five_hour: Partial<Meter> & { done?: boolean } };
+type DraftMeter = Partial<Meter> & { done?: boolean; off?: OffMeter["off"] };
+type Draft = { id: PoolId; label: string; models: string[]; weekly: DraftMeter; five_hour: DraftMeter };
 
 /** Parse the panel agy printed after "/usage". "Quota available" is 100% left with no refresh time. A pool counts only
- * when both of its windows have a percentage and a refresh line; zero complete pools is an error, never an empty read. */
+ * when both of its windows have a percentage and a refresh line, or its five-hour window says "Disabled: ..." (off, no
+ * number); zero complete pools is an error, never an empty read. */
 export function parseAgyUsage(raw: string, readAt: number): AgyQuota {
   const text = screenText(raw);
   const start = text.lastIndexOf("Models & Quota");
@@ -53,7 +59,8 @@ export function parseAgyUsage(raw: string, readAt: number): AgyQuota {
   let pool: Draft | null = null, win: "weekly" | "five_hour" | null = null;
   // agy first draws "Loading quota summary..." and its footer, then fills the pools in place, so a heading can follow
   // other text on its line (the status line, after a cursor move) and the footer can come before the pools.
-  for (const line of text.slice(start).split("\n").map(l => l.trim())) {
+  const lines = text.slice(start).split("\n").map(l => l.trim());
+  for (const [i, line] of lines.entries()) {
     if (drafts.length && line.startsWith("│Within each group")) break;
     const heading = /([A-Z][A-Z0-9&+/-]*(?: [A-Z0-9&+/-]+)*) MODELS$/.exec(line);
     if (heading) {
@@ -70,6 +77,13 @@ export function parseAgyUsage(raw: string, readAt: number): AgyQuota {
     if (/^Five Hour Limit Remaining$/.test(line)) { win = "five_hour"; continue; }
     if (!win) continue;
     const meter = pool[win];
+    // A used-up weekly limit switches the five-hour limit off: agy prints this line where that bar would be.
+    // Only a finished line counts: a terminal read can end mid-sentence, before the words that give the reason.
+    if (win === "five_hour" && meter.left_pct === undefined && !meter.done && /^Disabled:/.test(line) && i < lines.length - 1) {
+      meter.off = /hit your weekly limit/i.test(line) ? "weekly" : "unknown";
+      meter.done = true;
+      continue;
+    }
     const pct = PCT.exec(line);
     if (pct && meter.left_pct === undefined && line.includes("]")) { meter.left_pct = Number(pct[1]); continue; }
     if (meter.left_pct === undefined || meter.done) continue;
@@ -82,9 +96,11 @@ export function parseAgyUsage(raw: string, readAt: number): AgyQuota {
     m.done === true && typeof m.left_pct === "number" && m.left_pct >= 0 && m.left_pct <= 100;
   const pools = AGY_POOLS.flatMap(([id]) => {
     const d = drafts.find(x => x.id === id);
-    if (!d || !ok(d.weekly) || !ok(d.five_hour)) return [];
+    const off = d?.five_hour.done && d.five_hour.off ? d.five_hour.off : null;
+    if (!d || !ok(d.weekly) || (!off && !ok(d.five_hour))) return [];
     const meter = (m: Meter) => ({ left_pct: m.left_pct, refreshes_at: m.refreshes_at ?? null });
-    return [{ id: d.id, label: d.label, models: d.models, weekly: meter(d.weekly), five_hour: meter(d.five_hour) }];
+    const five_hour: Meter | OffMeter = off ? { left_pct: null, refreshes_at: null, off } : meter(d.five_hour as Meter);
+    return [{ id: d.id, label: d.label, models: d.models, weekly: meter(d.weekly), five_hour }];
   });
   if (!pools.length) throw new AgyError("garbled");
   return { read_at: new Date(readAt).toISOString(), pools };
@@ -178,6 +194,14 @@ function meterOf(v: unknown): Meter | null {
   if (m.refreshes_at !== null && iso(m.refreshes_at) === null) return null;
   return { left_pct: left, refreshes_at: m.refreshes_at === null ? null : iso(m.refreshes_at) };
 }
+/** A five-hour meter is a number, or off with no number and no refresh time beside it. */
+function fiveHourOf(v: unknown): Meter | OffMeter | null {
+  const m = rec(v);
+  if (!("off" in m)) return meterOf(v);
+  // An "off" beside a number or a refresh time contradicts itself: refused, not guessed.
+  return m.left_pct === null && m.refreshes_at === null && AGY_OFF.includes(m.off as OffMeter["off"])
+    ? { left_pct: null, refreshes_at: null, off: m.off as OffMeter["off"] } : null;
+}
 /** Rebuild every level from untrusted JSON: fixed pool ids and labels, bounded model names, no extra keys. */
 export function validAgyFile(raw: unknown): AgyFile | null {
   const r = rec(raw), attempted_at = iso(r.attempted_at);
@@ -186,7 +210,7 @@ export function validAgyFile(raw: unknown): AgyFile | null {
   const read_at = iso(r.read_at);
   const pools = read_at && Array.isArray(r.pools) ? AGY_POOLS.flatMap(([id, label]) => {
     const p = rec((r.pools as unknown[]).find(x => rec(x).id === id));
-    const weekly = meterOf(p.weekly), five_hour = meterOf(p.five_hour);
+    const weekly = meterOf(p.weekly), five_hour = fiveHourOf(p.five_hour);
     if (!weekly || !five_hour) return [];
     const models = Array.isArray(p.models) ? p.models.filter((m): m is string => typeof m === "string" && MODEL.test(m)).slice(0, 20) : [];
     return [{ id, label, models, weekly, five_hour }];
@@ -285,7 +309,7 @@ if (import.meta.main) {
       writeOut(JSON.stringify(await withLock(dir, () => readAgyPanel({ cwd, args: agyArgs(cwd), failedScreen: debugScreen })), null, 2));
     } else {
       const { file, error } = await runOnce();
-      const summary = file?.pools.map(p => `${p.id} weekly ${p.weekly.left_pct}% 5h ${p.five_hour.left_pct}% left`).join("; ");
+      const summary = file?.pools.map(p => `${p.id} weekly ${p.weekly.left_pct}% left, 5h ${"off" in p.five_hour ? `off (${p.five_hour.off})` : `${p.five_hour.left_pct}% left`}`).join("; ");
       writeOut(`${stamp()} agy quota ${error ? `read failed: ${error}` : `read: ${summary}`}`);
       if (error) process.exitCode = 1;
     }
