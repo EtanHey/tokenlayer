@@ -1483,7 +1483,7 @@
     // Projects: the ones with 1% of the span or more, biggest first, then the two bucket rows; the rest fold into one row.
     const max = Math.max(...s.rows.map((r) => r.tokens), 1);
     const { shown, rest } = foldProjects(s.rows, s.total.tokens, ui.spendExpanded);
-    const anyStar = s.rows.some(starred);
+    const anyStar = shown.some(starred); // only rows on screen; expanding re-renders
     const row = (r) => {
       const parts = splitParts(r[key], order);
       const details = [`${tokens(r.tokens)} tokens`, parts.map((x) => `${tokens(x.count)} on ${x.name}`).join(", "),
@@ -1495,10 +1495,10 @@
         <span class="v">${esc(tokens(r.tokens))}</span><span class="q">${esc(usd(r.cost))}${mark}</span></div>`;
     };
     const restTokens = rest.reduce((n, r) => n + r.tokens, 0);
-    const restCost = rest.reduce((n, r) => n + (r.cost || 0), 0);
+    const restCost = rest.some((r) => r.cost !== null) ? rest.reduce((n, r) => n + (r.cost || 0), 0) : null; // all unpriced: "—", as when expanded
     const chevron = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>';
     const restRow = rest.length ? `<button type="button" class="row apps more" id="spend-more" aria-expanded="false">
-        <span class="p other"><span class="wide-only">Show ${rest.length} smaller projects</span><span class="phone-only">${rest.length} more projects</span>${chevron}</span><span class="track" aria-hidden="true"></span>
+        <span class="p other"><span class="wide-only">Show ${rest.length} smaller ${rest.length === 1 ? "project" : "projects"}</span><span class="phone-only">${rest.length} more ${rest.length === 1 ? "project" : "projects"}</span>${chevron}</span><span class="track" aria-hidden="true"></span>
         <span class="v">${esc(tokens(restTokens))}</span><span class="q">${esc(usd(restCost))}</span></button>`
       : ui.spendExpanded && foldProjects(s.rows, s.total.tokens).rest.length
         ? `<button type="button" class="row apps more less" id="spend-more" aria-expanded="true"><span class="p other">Show fewer${chevron}</span></button>` : "";
