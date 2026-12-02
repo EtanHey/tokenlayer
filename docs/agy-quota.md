@@ -1,0 +1,81 @@
+# Antigravity quota, read from agy's own `/usage` panel
+
+agy prints both Antigravity pools in its `/usage` panel: Gemini models, and Claude and GPT models. Each pool has a
+weekly limit and a five-hour limit, the time each one refreshes, and the models in the group. Antigravity keeps no
+cache or API for these numbers (V14 looked for one), so on the M1, where agy is signed in, `src/usage/agy-quota.ts`
+reads the panel itself every 10 minutes.
+
+## What one run does
+
+1. It takes a single-instance lock (`agy-quota.lock`, which holds the owner's pid). A lock whose owner has exited is
+   taken over once; a live one makes the run stop with `busy`.
+2. It starts `agy` under a pseudo-terminal (Bun's `terminal` spawn option, 160×80) in an empty working folder,
+   `~/.config/tokenlayer/agy-cwd`. agy asks before it works in an untrusted folder, so that folder is trusted for this
+   session only through `--settings '{"trustedWorkspaces":[…]}'`. Those settings are never saved, and agy's own
+   settings file is left alone.
+3. When agy's idle footer appears, the run types `/usage` and waits for the slash menu to offer "View model quota
+   usage". Only then does it press Enter. The menu opens only when `/` arrived first, so Enter runs the command and
+   never sends a prompt. No model is invoked. If the menu does not appear, Enter is never pressed (`no-menu`).
+4. It reads the panel until both pools have parsed. agy first draws "Loading quota summary...", then fills the pools in.
+5. It closes agy: Esc, Ctrl-C twice, then SIGTERM, then SIGKILL. The hard deadline is 30 s, and agy is always stopped
+   before the run ends.
+
+The parser never reads the Account line, so the e-mail address never reaches the reading, a log or the file.
+"Refreshes in 6d 6h 20m" becomes an absolute time counted from the read. "Quota available" means 100% left with no
+refresh time.
+
+## The file
+
+`~/.config/tokenlayer/agy-quota.json` (mode 600, replaced atomically):
+
+```
+{ read_at, attempted_at, last_error: null | "busy"|"no-agy"|"not-ready"|"no-menu"|"no-panel"|"garbled"|"timeout",
+  pools: [ { id: "gemini"|"other", label, models: [..],
+             weekly: { left_pct, refreshes_at }, five_hour: { left_pct, refreshes_at | null } } ] }
+```
+
+A failed run keeps the last good reading and records the time and the fixed failure code. The dashboard reads the
+file only when it is a private, regular file under 16 KiB, and it rebuilds every field from fixed ids and bounded
+strings. `TOKENLAYER_AGY_DIR` moves the folder (tests point it at a folder that does not exist).
+`TOKENLAYER_AGY_DEBUG=<file>` writes a failed run's screen to a mode-600 file for diagnosis, with e-mail addresses
+masked. `bun src/usage/agy-quota.ts --print` reads once and prints the JSON without writing the file.
+
+## Where it shows
+
+- **Usage limits card:** per pool, the models in one quiet line, then the weekly and five-hour meters ("% left", a bar,
+  "refreshes Tue 8 Dec, 08:32 · in 6 d 6 h"), and the note "read automatically 02:20". A window past its refresh time
+  shows "Refreshed" until the next read. Once a pool has 2 h of readings, its recorded weekly line appears. If the
+  latest retry failed while the reading is still current, the header names the failure.
+- **Fallback:** when the automatic reading is more than 30 minutes old, or no run has succeeded yet, the card shows the
+  hand reading (docs/dashboard-data.md) and says why: "automatic read 45 min old", or "automatic read failed 02:30:
+  agy did not open".
+- **History:** the dashboard's existing 60 s collector writes the four meters into `vendor_usage` as
+  `antigravity-gemini-weekly`, `antigravity-gemini-5h`, `antigravity-other-weekly` and `antigravity-other-5h`. Values
+  are USED percentages (100 − left), dated at the panel's read time, so each read is recorded once.
+- **`GET /api/vendors`:** `agy_quota` carries the file and `history` (pool × window), even when the M4 snapshot is missing.
+- **`GET /api/usage`:** Antigravity uses `source: "live"` from agy while the reading is current, and every pool gains
+  `weekly` and `five_hour` (docs/dashboard-data.md).
+
+## Side effects, measured on the M1 (2 Dec 2026, three real runs)
+
+- **Conversations:** `agy conversations list` showed 236 before and 236 after all three runs. A run leaves no
+  conversation or project behind.
+- **Input history:** each run appends one `/usage` entry (type `slash_command`, with the working folder) to agy's
+  input history, `~/.gemini/antigravity-cli/history.jsonl`. At one run every 10 minutes that is 144 lines a day.
+- **implicit/:** each run leaves one small file (about 650 B) in `~/.gemini/antigravity-cli/implicit/`.
+- **Logs:** each run writes one CLI log. agy keeps only the newest 10 logs, so they do not pile up.
+- **Already-open agy:** an agy left idle in another terminal stayed open and received no bytes while a run read the
+  panel.
+- **Updater:** agy checks for its own update at start (`last_check.timestamp`, `updater/update_status.json`).
+
+## Install (the lead, on the M1)
+
+```sh
+scripts/deploy/setup.sh pin <merge sha>      # daemons run the pinned copy
+scripts/deploy/setup.sh agy-quota            # renders, lints and loads com.tokenlayer.agy-quota
+scripts/deploy/setup.sh dashboard            # restart: the collector and /api/vendors read the new file
+```
+
+Proof after install: within a minute, `~/.config/tokenlayer/agy-quota.json` exists with mode 600 and a `read_at` under
+10 minutes old. `~/Library/Logs/tokenlayer/agy-quota.log` shows `agy quota read: gemini weekly …`. Within the next
+minute, `vendor_usage` has four `antigravity-*-*` rows at that `read_at`.

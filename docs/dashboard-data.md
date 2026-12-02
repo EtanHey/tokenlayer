@@ -79,7 +79,8 @@ can still get it.
       resets: { left, kind: "fable"|"weekly"|"unknown", expires_at, checked_at } | null } ] | null,
   routing: { mode, applied } | null,
   labs: [ { id: "codex"|"cursor"|"antigravity"|"kiro", used_pct, resets_at, read_at, stale,
-      source: "live"|"hand"|null, pools: [ { id: "gemini"|"other", used_pct, resets_at } ] } ] }
+      source: "live"|"hand"|null, pools: [ { id: "gemini"|"other", used_pct, resets_at,
+        weekly?: { used_pct, resets_at }, five_hour?: { used_pct, resets_at } } ] } ] }
 ```
 
 - Percentages are USED, 0–100, as in the M4's `usage.json`. A value never read is null, never 0.
@@ -93,6 +94,10 @@ can still get it.
   length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
   since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live
   reading wins.
+- Antigravity read from agy's own `/usage` panel on the M1 (docs/agy-quota.md) comes first while that reading is at
+  most 30 minutes old: `source: "live"`, `read_at` is the panel's read time, and each pool carries `weekly` and
+  `five_hour` (each null once past its own `resets_at`). The pool's `used_pct` is its tighter current window. The
+  hand reading's pools carry the same two windows. Both fields are additive: the older keys are unchanged.
 - `claude` is null when the hub can't be read; the labs list always has its four fixed ids.
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
@@ -285,4 +290,6 @@ entry as `hand_reading`, even when the M4 snapshot is missing. A current live re
 The card shows the lower remaining percentage among the windows that still apply in each pool, with
 the observation time in Israel time. Each window expires at its entered reset time or after its full
 length (five hours or seven days), whichever comes first. The card adds the elapsed age after seven days.
-Hand readings do not enter quota history or pace calculations.
+Hand readings do not enter quota history or pace calculations. When agy's own panel has been read automatically in
+the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically"; otherwise
+it shows the hand reading and names why the automatic one is not shown.

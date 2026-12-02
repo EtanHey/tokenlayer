@@ -189,6 +189,19 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .hand-reading .big { font-size: 32px; color: var(--ink-2); }
 .hand-reading .stats { grid-template-columns: minmax(0, max-content); margin-left: 0; }
 .hand-reading .stats dd { color: var(--ink-2); font-weight: 400; }
+/* Antigravity read from agy's own /usage panel: per pool, its models in one quiet line, then the weekly and five-hour
+   meters side by side (stacked on a phone). The two bars are the card's one accent; nothing here animates (it repaints each minute). */
+.agy-models { margin: 3px 0 0; color: var(--ink-2); font-size: 13.5px; }
+.agy-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 48px; row-gap: 16px; margin-top: 12px; }
+.agy-meter { min-width: 0; }
+.agy-label { display: block; color: var(--ink-2); font-size: 13.5px; margin-bottom: 2px; }
+.agy-meter .big { font-size: 32px; }
+.agy-meter .big.none { font-size: 22px; }
+.agy-meter .agy-bar { max-width: none; height: 6px; border-radius: 3px; margin: 8px 0 6px; }
+.agy-meter .agy-bar i { border-radius: 3px; background: var(--accent); }
+.agy-meter .agy-bar.low i { background: var(--warning); }
+.agy-when { margin: 0; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
+.agy-pool .chart-wrap { margin-top: 14px; }
 
 .no-chart { margin: 14px 0 2px; padding-top: 12px; box-shadow: inset 0 1px 0 var(--hair); color: var(--ink-2); font-size: 13.5px; }
 /* After a failed refresh: when the numbers on screen were last read (R-236 #5). Opacity only; it is a state change. */
@@ -322,6 +335,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .big { font-size: 40px; }
   .stats dd { white-space: normal; }
   .lab.compact > .lab-top .stats, .vendor-pool.compact .stats { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .agy-meters { grid-template-columns: minmax(0, 1fr); }
+  .agy-meter .big { font-size: 30px; }
   .thead { display: none; }
   .trow .cell::before { content: attr(data-label); display: block; color: var(--ink-3); font-size: 12.5px; margin-bottom: 2px; }
   .trow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

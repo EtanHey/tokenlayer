@@ -31,6 +31,7 @@
     return hr ? `${d} d ${hr} h` : `${d} d`;
   }
   const ms = (v) => (v === null || v === undefined || v === "" ? NaN : Date.parse(v));
+  const cap1 = (w) => w.charAt(0).toUpperCase() + w.slice(1);
   const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const r0 = (n) => Math.round(n);
   const r1 = (n) => Math.round(n * 10) / 10;
@@ -475,13 +476,55 @@
   }
   const ANTIGRAVITY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]];
   const handWindowLabel = (window) => window === "7d" ? "Weekly" : "5-hour";
+  // ---------- Antigravity, read automatically from agy's own /usage panel on the M1 (docs/agy-quota.md) ----------
+  /** An automatic reading older than this gives way to the hand reading (GET /api/usage uses the same limit). */
+  const AGY_FRESH = 30 * MIN;
+  const AGY_FAILED = { busy: "another read was running", "no-agy": "agy is not installed", "not-ready": "agy did not open",
+    "no-menu": "agy did not offer /usage", "no-panel": "agy showed no quota panel", garbled: "agy's panel did not read",
+    timeout: "agy did not answer in time" };
+  /** One window of agy's panel: % left and its refresh time. Past its refresh time it has not been read since. */
+  function agyMeter(m, now) {
+    const reset = ms(m.refreshes_at);
+    if (Number.isFinite(reset) && reset <= now) return { left: null, reset, refreshed: true };
+    return { left: m.left_pct, reset, refreshed: false };
+  }
+  /** `lab` when agy's reading is current; otherwise `why` says what happened to the automatic read (null: never ran). */
+  function agyState(q, rng, paceHours) {
+    if (!q) return { lab: null, why: null };
+    const read = ms(q.read_at), tried = ms(q.attempted_at);
+    const failedAt = q.last_error && Number.isFinite(tried) && !(tried <= read) ? tried : NaN;
+    const failWords = q.last_error ? AGY_FAILED[q.last_error] || "it failed" : null;
+    const fresh = Number.isFinite(read) && read <= rng.now + MIN && rng.now - read <= AGY_FRESH && Array.isArray(q.pools) && q.pools.length;
+    if (!fresh) return { lab: null, why: Number.isFinite(failedAt) ? `automatic read failed ${hm(failedAt)}: ${failWords}`
+      : Number.isFinite(read) ? `automatic read ${span(rng.now - read)} old` : null };
+    const pools = ANTIGRAVITY_POOLS.flatMap(([poolId, label]) => {
+      const p = q.pools.find(x => x.id === poolId);
+      if (!p) return [];
+      const weekly = agyMeter(p.weekly, rng.now), five = agyMeter(p.five_hour, rng.now);
+      // The recorded weekly line, through the same model as every other lab card (it appears after 2 h of readings).
+      const chart = vendorMeter("antigravity", label, { pct: weekly.left === null ? null : Math.round((100 - weekly.left) * 1000) / 1000,
+        observed_at: q.read_at, resets_at: p.weekly.refreshes_at, window: "7d", stale: false,
+        history: q.history && q.history[poolId] ? q.history[poolId].weekly : undefined }, rng, paceHours, false, AGY_FRESH);
+      const lefts = [weekly.left, five.left].filter(x => x !== null);
+      return [{ poolId, name: label, models: Array.isArray(p.models) ? p.models : [], weekly, five, chart,
+        used: lefts.length ? 100 - Math.min(...lefts) : null }];
+    });
+    const binding = pools.filter(p => p.used !== null).sort((a, b) => b.used - a.used)[0];
+    return { lab: { id: "antigravity", name: "Antigravity", count: 1, auto: true, read, failedAt, failWords, cap: 100,
+      used: binding ? binding.used : null, reset: NaN, stale: false, why: null, pools,
+      st: { nextReset: { gain: null, value: "Unknown", sub: null }, poolEmpty: { value: "Unknown" } } }, why: null };
+  }
+
   function vendorLab(id, name, v, rng, paceHours = 3) {
+    const auto = id === "antigravity" ? agyState(v?.agy_quota, rng, paceHours) : { lab: null, why: null };
+    if (auto.lab) return auto.lab;
     const live = liveVendorLab(id, name, v, rng, paceHours);
     const reading = v?.hand_reading;
-    if (id !== "antigravity" || live.used !== null || !reading) return live;
+    if (id !== "antigravity" || live.used !== null || !reading) return auto.why && live.stale ? { ...live, why: cap1(auto.why) } : live;
     const read = ms(reading.read_at);
     const age = rng.now - read;
-    const why = `Read by hand, ${dayDate(read)} ${hm(read)}` + (age >= 7 * D ? ` · ${span(age)} ago` : "");
+    // The card says which reading it shows: the hand reading, and why not the automatic one.
+    const why = `Read by hand, ${dayDate(read)} ${hm(read)}` + (age >= 7 * D ? ` · ${span(age)} ago` : "") + (auto.why ? ` · ${auto.why}` : "");
     const pools = ANTIGRAVITY_POOLS.map(([poolId, name]) => {
       const p = reading.pools[poolId];
       const windows = [
@@ -512,7 +555,7 @@
     const latestPool = pools.find(p => windows.some(w => w.id === p.poolId)) ?? pools[0];
     return { ...latestPool, name, why: summary.stale ? summary.why : latestPool.why };
   }
-  function vendorMeter(id, name, r, rng, paceHours, refreshFailed) {
+  function vendorMeter(id, name, r, rng, paceHours, refreshFailed, maxAge = 10 * MIN) {
     const hasPct = Number.isFinite(r?.pct) && r.pct >= 0 && r.pct <= 100;
     const obs = ms(r?.observed_at), reset = ms(r?.resets_at);
     const issue = !r ? "the M4's numbers did not arrive"
@@ -521,7 +564,7 @@
       : !Number.isFinite(obs) ? "Reading time is unknown"
       : obs > rng.now + MIN ? "Reading time is in the future"
       : reset <= rng.now ? "Reset has passed"
-      : rng.now - obs > 10 * MIN ? "Reading is over 10 minutes old" : null;
+      : rng.now - obs > maxAge ? `Reading is over ${maxAge / MIN} minutes old` : null;
     let why = null;
     if (issue) {
       const known = hasPct && obs <= rng.now + MIN ? obs : -Infinity;
@@ -712,6 +755,9 @@
   const stat = (label, value, sub) => `<div><dt>${esc(label)}</dt><dd>${value}</dd>${sub ? `<dd class="sub">${esc(sub)}</dd>` : ""}</div>`;
   function readNote(lab) {
     if (lab.hand) return `<span class="read">${esc(lab.why)}</span>`;
+    if (lab.auto) return Number.isFinite(lab.failedAt)
+      ? `<span class="read stale">${ICON.clock}read automatically ${esc(hm(lab.read))}; the ${esc(hm(lab.failedAt))} read failed: ${esc(lab.failWords)}</span>`
+      : `<span class="read">read automatically ${esc(hm(lab.read))}</span>`;
     if (lab.id === "claude" && lab.freshness && !lab.freshness.fresh)
       return `<span class="read stale">${ICON.clock}oldest read ${Number.isFinite(lab.oldest) ? esc(hm(lab.oldest)) : "time unknown"}</span>`;
     if (lab.id !== "claude" && lab.why) return `<span class="read stale">${ICON.clock}${esc(lab.why)}</span>`;
@@ -728,6 +774,8 @@
       card.insertAdjacentHTML("beforeend", `<p class="problem">${esc(lab.error)}</p>`);
     } else if (lab.id !== "claude" && lab.stale) {
       return card;
+    } else if (lab.auto) {
+      appendAgyPools(card, lab, rng);
     } else if (lab.pools) {
       for (const pool of lab.pools) {
         const section = document.createElement("section");
@@ -741,6 +789,42 @@
       appendLabMeter(card, lab, rng);
     }
     return card;
+  }
+  /** "72.6%": agy's own precision, one decimal, no ".0". */
+  const pct1 = (n) => `${r1(n)}%`;
+  function agyMeterHtml(label, m, now) {
+    const value = m.refreshed ? `<span class="big none">Refreshed</span>` : `<span class="big">${pct1(m.left)}</span><span class="of">left</span>`;
+    const when = m.refreshed ? `refreshed ${esc(fullDay(m.reset))}; the next read shows it`
+      : Number.isFinite(m.reset) ? `refreshes ${esc(fullDay(m.reset))} · in ${esc(span(m.reset - now))}`
+      : m.left >= 100 ? "Quota available" : "no refresh time shown";
+    const fill = m.left === null ? 0 : Math.max(0, Math.min(100, m.left));
+    return `<div class="agy-meter"><span class="agy-label">${esc(label)}</span><div class="figure">${value}</div>
+      <div class="bar agy-bar${m.left !== null && m.left <= 15 ? " low" : ""}" role="img" aria-label="${esc(label)}: ${m.left === null ? "not read since its refresh" : pct1(m.left) + " left"}"><i data-w="${fill}"></i></div>
+      <p class="agy-when">${when}</p></div>`;
+  }
+  /** agy's panel, per pool: the models, the weekly and five-hour meters, then the recorded weekly line once it has 2 h. */
+  function appendAgyPools(card, lab, rng) {
+    for (const pool of lab.pools) {
+      const section = document.createElement("section");
+      section.className = "vendor-pool agy-pool";
+      section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3></div>
+        ${pool.models.length ? `<p class="agy-models">${esc(pool.models.join(", "))}</p>` : ""}
+        <div class="agy-meters">${agyMeterHtml("Weekly", pool.weekly, rng.now)}${agyMeterHtml("Five-hour", pool.five, rng.now)}</div>`;
+      const c = pool.chart;
+      if (!c.compact) {
+        section.insertAdjacentHTML("beforeend", `<div class="chart-wrap"><svg class="chart" role="img" aria-label="${esc(pool.name)}: weekly percent left, recorded and projected"></svg><div class="tip" role="status"></div></div>
+          <div class="legend"><span class="name">Weekly</span>
+          <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
+          <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`);
+        ui.charts.push({ wrap: section.querySelector(".chart-wrap"), cfg: { id: `antigravity-agy-${pool.poolId}`, color: "--antigravity",
+          T0: rng.T0, T1: rng.T1, now: rng.now, cap: 100, steps: c.steps, remaining: c.chart.remaining, drain: c.chart.drain, drainCap: c.chart.drainCap } });
+      }
+      for (const i of section.querySelectorAll(".bar i")) i.style.width = i.dataset.w + "%";
+      card.appendChild(section);
+    }
+    // One quiet line for the whole card, not one per pool, while the recorded lines fill.
+    if (lab.pools.length && lab.pools.every(p => p.chart.compact))
+      card.insertAdjacentHTML("beforeend", `<p class="no-chart">The recorded weekly line per pool appears after 2 h of automatic readings.</p>`);
   }
   function appendHandMeter(section, pool) {
     if (pool.why) {
@@ -818,6 +902,13 @@
             `<div class="cell runway"><b>${esc(rw.value)}</b><div class="cell-sub">${esc(rw.sub)}</div></div>` };
       });
     }
+    if (lab.auto) return lab.pools.map(p => {
+      const cell = (m) => m.left === null ? notReported("Not read since its refresh")
+        : limitCell({ pct: 100 - m.left, reset_at: Number.isFinite(m.reset) ? new Date(m.reset).toISOString() : null, state: "fresh" }, now);
+      return { name: p.name, left: p.used === null ? Infinity : 100 - p.used, reset: p.weekly.reset, runway: Infinity,
+        html: `<div class="cred"><b>${esc(p.name)}</b><span><i class="mini"></i>Antigravity · read automatically ${esc(span(now - lab.read))} ago</span></div>` +
+          cell(p.weekly) + cell(p.five) + notReported("Claude only") + notReported("Pace unknown") };
+    });
     if (lab.hand) return [{ name: lab.name, left: Infinity, reset: NaN, runway: Infinity,
       html: `<div class="cred"><b>${esc(lab.name)}</b><span>${esc(lab.why)}</span></div>` +
         notReported("In the card above") + notReported("In the card above") + notReported("Claude only") +
@@ -1043,15 +1134,15 @@
   async function loadVendors(refresh) {
     try {
       const v = await getJSON("/api/vendors", refresh);
-      if (v.ok && !v.body?.error) return { ...v, body: { hand_reading: null, ...v.body } };
+      if (v.ok && !v.body?.error) return { ...v, body: { hand_reading: null, agy_quota: null, ...v.body } };
       if (!v.ok && v.status !== 404) return null;
-      // A missing transfer can still have a local hand reading. Try the legacy live source first.
-      const hand_reading = v.body?.hand_reading ?? null;
+      // A missing transfer can still have this Mac's own readings (by hand, and agy's). Try the legacy live source first.
+      const hand_reading = v.body?.hand_reading ?? null, agy_quota = v.body?.agy_quota ?? null;
       const t = await getJSON("/api/tools", refresh).catch(() => null);
-      if (!t?.ok) return v.ok ? { ...v, body: { ...v.body, hand_reading } } : null;
+      if (!t?.ok) return v.ok ? { ...v, body: { ...v.body, hand_reading, agy_quota } } : null;
       const failed = ["asleep", "error", "missing"].includes(t.body?.m4?.state);
       return { ...t, stale: failed ? "refresh-failed" : t.stale,
-        body: { ...vendorsFromTools(t.body, Date.now()), hand_reading } };
+        body: { ...vendorsFromTools(t.body, Date.now()), hand_reading, agy_quota } };
     } catch { return null; }
   }
   function labsFor(rng) {
