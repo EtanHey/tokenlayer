@@ -5,6 +5,7 @@ import { test } from "../support/clickhouse-gate";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { applySchema } from "../../src/lib/schema";
 import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
+import { SESSION_RETENTION_DAYS } from "../../src/lib/session-retention";
 import { shipOnce } from "../../src/ship/ship";
 import { addDays, israelDay, israelDayStartUtcMs } from "../../src/usage-daily/types";
 import { aggregateLocalRoots } from "../../src/usage-daily/aggregate";
@@ -328,16 +329,24 @@ test("30-day TTL boundary: backfill + rollup have zero gap, zero overlap (includ
     mkdirSync(claudeDir, { recursive: true });
     mkdirSync(join(agyDir, "agy-old", ".system_generated", "logs"), { recursive: true });
 
-    const d35 = recentDay(35);
-    const d31 = recentDay(31);
-    const d30 = recentDay(30);
-    const d29 = recentDay(29);
+    // Use the same clock and UTC interval as the server's TTL. The oldest
+    // partially retained Israel day advances at its own midnight, before UTC midnight.
+    const [{ expiry_ms }] = await ch.client.queryJSON<{ expiry_ms: string }>(
+      `SELECT toUnixTimestamp64Milli(now64(3, 'UTC') - INTERVAL ${SESSION_RETENTION_DAYS} DAY) AS expiry_ms`,
+    );
+    const d30 = israelDay(Number(expiry_ms));
+    const d35 = addDays(d30, -5);
+    const d31 = addDays(d30, -1);
+    const d29 = addDays(d30, 1);
     const d2 = recentDay(2);
-    // Israel midnight boundary of d30: 30 min after Israel midnight of d30 falls on UTC day d31 (EXPIRED by UTC TTL!),
-    // while 12:00Z on d30 falls on UTC day d30 (SURVIVES in session_events until end of today UTC).
-    const d30EarlyIlIso = new Date(israelDayStartUtcMs(d30) + 1_800_000).toISOString();
+    // The midnight row on Israel d30 expires with UTC d31. The early d29 row
+    // keeps UTC d30 live even if the clock crosses the next cutover during the test.
+    const d30EarlyIlIso = new Date(israelDayStartUtcMs(d30)).toISOString();
+    const d29EarlyIlIso = new Date(israelDayStartUtcMs(d29) + 30 * 60_000).toISOString();
     expect(israelDay(Date.parse(d30EarlyIlIso))).toBe(d30);
     expect(d30EarlyIlIso.slice(0, 10)).toBe(d31);
+    expect(israelDay(Date.parse(d29EarlyIlIso))).toBe(d29);
+    expect(d29EarlyIlIso.slice(0, 10)).toBe(d30);
 
     const claudeLine = (id: string, ts: string, out: number) => JSON.stringify({
       type: "assistant", entrypoint: "cli", sessionId: `s-${id}`,
@@ -350,7 +359,7 @@ test("30-day TTL boundary: backfill + rollup have zero gap, zero overlap (includ
       claudeLine("m31", `${d31}T12:00:00Z`, 200),
       claudeLine("m30a", d30EarlyIlIso, 300),        // UTC d31 (TTL drops!), Israel d30
       claudeLine("m30b", `${d30}T12:00:00Z`, 400),   // UTC d30, Israel d30
-      claudeLine("m29", `${d29}T12:00:00Z`, 500),    // UTC d29 (always alive), Israel d29
+      claudeLine("m29", d29EarlyIlIso, 500),         // UTC d30 (still live), Israel d29
       claudeLine("m2", `${d2}T12:00:00Z`, 600),      // UTC d2 (always alive), Israel d2
     ].join("\n") + "\n");
 
@@ -367,13 +376,13 @@ test("30-day TTL boundary: backfill + rollup have zero gap, zero overlap (includ
     // Force TTL evaluation so expired partitions (d35, d31) are actually dropped by ClickHouse!
     await ch.client.exec("OPTIMIZE TABLE tokenlayer.session_events FINAL");
 
-    // Confirm d35 and d31 claude rows expired while d35 antigravity survived
+    // Confirm UTC d35 and d31 expired, UTC d30 remains live, and d35 antigravity survived.
     const remainingClaudeDays = (await ch.client.queryJSON<{ d: string }>(
       "SELECT DISTINCT toString(toDate(ts)) AS d FROM tokenlayer.session_events WHERE harness = 'claude' ORDER BY d",
     )).map(r => r.d);
     expect(remainingClaudeDays).not.toContain(d35);
     expect(remainingClaudeDays).not.toContain(d31);
-    expect(remainingClaudeDays).toContain(d29);
+    expect(remainingClaudeDays).toContain(d30);
     expect(remainingClaudeDays).toContain(d2);
 
     const agyCount = Number((await ch.client.exec("SELECT count() FROM tokenlayer.session_events WHERE harness = 'antigravity'")).trim());
@@ -391,7 +400,7 @@ test("30-day TTL boundary: backfill + rollup have zero gap, zero overlap (includ
       since: addDays(d35, -5),
     });
     expect(bf1.rowsWritten).toBeGreaterThan(0);
-    expect(bf1.cutoffDay).not.toBeNull();
+    expect(bf1.cutoffDay).toBe(d29);
     expect(bf1.firstDay).toBe(d35);
     expect(bf1.lastDay).toBe(addDays(bf1.cutoffDay!, -1));
 
