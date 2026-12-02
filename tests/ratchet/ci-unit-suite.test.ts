@@ -5,13 +5,16 @@ import { join, resolve } from "node:path";
 
 const runner = resolve("ratchet/ci-unit-suite.mjs");
 
-test("shards preserve Bun's test inventory, isolate working files, and propagate failures", () => {
+test("parallel shards and the serial phase preserve Bun's inventory and propagate failures", () => {
   const root = mkdtempSync(join(tmpdir(), "tokenlayer-shard-test-"));
   const cwd = join(root, "repo"), unitOutput = join(root, "unit.txt"), unitJunit = join(root, "unit.xml");
   const bin = join(root, "bin");
+  const phaseReceipts = join(root, "phases");
   const indices = Array.from({ length: 8 }, (_, index) => index);
   mkdirSync(join(cwd, "tests"), { recursive: true });
+  mkdirSync(join(cwd, "tests/integration"));
   mkdirSync(bin);
+  mkdirSync(phaseReceipts);
   const run = (args: string[], env: Record<string, string> = {}) => Bun.spawnSync(args, {
     cwd, env: { ...process.env, TOKENLAYER_TEST_TIMING_FILE: "", RATCHET_UNIT_OUTPUT: unitOutput, RATCHET_UNIT_JUNIT: unitJunit, ...env },
   });
@@ -27,6 +30,15 @@ test("shards preserve Bun's test inventory, isolate working files, and propagate
       writeFileSync(join(cwd, "tests", index === 7 ? "7&.test.ts" : `${index}.test.ts`), `import { test } from "bun:test";
         test("case ${index}", () => Bun.write("marker-${index}", "ok"));
         test.skip("optional ${index}", () => {});`);
+    writeFileSync(join(cwd, "tests/integration/backfill-space.it.test.ts"), `import { expect, test } from "bun:test";
+      import { existsSync, readdirSync } from "node:fs";
+      test("isolated case", () => {
+        if (!process.env.PHASE_RECEIPTS) return;
+        expect(process.env.BUN_TEST_PHASE).toBe("serial");
+        expect(readdirSync(process.env.PHASE_RECEIPTS).sort()).toEqual(["1", "2", "3", "4"]);
+        expect(process.cwd()).not.toBe(${JSON.stringify(cwd)});
+        expect(existsSync("parallel-phase")).toBe(false);
+      });`);
     writeFileSync(join(cwd, "tests", "excluded.property.test.ts"), "throw Error('excluded property file ran');\n");
     writeFileSync(join(cwd, "outside.test.ts"), "throw Error('file outside test root ran');\n");
     commit();
@@ -34,9 +46,29 @@ test("shards preserve Bun's test inventory, isolate working files, and propagate
     expect(run(["bun", "test", "--reporter=junit", `--reporter-outfile=${serialReport}`]).exitCode).toBe(0);
     for (const index of indices) rmSync(join(cwd, `marker-${index}`));
 
-    const sharded = run(["node", runner]);
+    // Mark each shard only after real Bun exits. The isolated file checks
+    // both its phase and that all four parallel subprocesses have finished.
+    writeFileSync(join(bin, "bun"), `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    --shard=*)
+      export BUN_TEST_PHASE=parallel
+      touch parallel-phase || exit "$?"
+      "$REAL_BUN" "$@" || exit "$?"
+      shard=\${arg#--shard=}
+      touch "$PHASE_RECEIPTS/\${shard%/*}"
+      exit "$?"
+      ;;
+  esac
+done
+export BUN_TEST_PHASE=serial
+exec "$REAL_BUN" "$@"
+`, { mode: 0o755 });
+    const sharded = run(["node", runner], {
+      PATH: `${bin}:${process.env.PATH}`, REAL_BUN: process.execPath, PHASE_RECEIPTS: phaseReceipts,
+    });
     expect(sharded.exitCode, sharded.stderr.toString()).toBe(0);
-    expect(readFileSync(unitOutput, "utf8")).toContain("8 pass");
+    expect(readFileSync(unitOutput, "utf8")).toContain("9 pass");
     const cases = (file: string) => [...readFileSync(file, "utf8").matchAll(/<testcase name="([^"]*)"/g)].map(match => match[1]).sort();
     expect(cases(unitJunit)).toEqual(cases(serialReport));
     for (const index of indices) expect(existsSync(join(cwd, `marker-${index}`))).toBe(false);
