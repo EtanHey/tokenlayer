@@ -3,7 +3,7 @@
 // that command, so no prompt reaches a model. The panel's Account line is never parsed, kept, logged or stored.
 import { constants } from "node:fs";
 import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { join } from "node:path";
 import { writeErr, writeOut } from "../lib/egress";
 
@@ -107,6 +107,23 @@ export function parseAgyUsage(raw: string, readAt: number): AgyQuota {
 }
 
 // ---------- the pseudo-terminal run ----------
+type AgyRunReceipt = {
+  spawn: string;
+  pid: number | null;
+  first_byte_ms: number | null;
+  raw_bytes: number;
+  ready_ms: number | null;
+  exit_code: number | null;
+  signal: NodeJS.Signals | number | null;
+  alive_at_ready_cutoff: boolean | null;
+  error: AgyErrorCode | null;
+};
+
+const newReceipt = (): AgyRunReceipt => ({
+  spawn: "UNKNOWN", pid: null, first_byte_ms: null, raw_bytes: 0, ready_ms: null,
+  exit_code: null, signal: null, alive_at_ready_cutoff: null, error: null,
+});
+
 export type ReadOptions = { bin?: string; args?: string[]; cwd?: string; timeoutMs?: number; now?: () => number;
   /** Test hook: every byte written to agy, in order. */
   sent?: (bytes: string) => void;
@@ -119,18 +136,31 @@ export const agyArgs = (cwd: string) => ["--settings", JSON.stringify({ trustedW
 const masked = (text: string) => text.replace(/Account:[^\n]*/gi, "Account: <removed>").replace(/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g, "<e-mail>");
 
 /** Run agy, type /usage, read the panel, close agy (Esc, Ctrl-C twice, SIGTERM, SIGKILL). Hard deadline `timeoutMs`. */
-export async function readAgyPanel(o: ReadOptions = {}): Promise<AgyQuota> {
+export async function readAgyPanel(o: ReadOptions = {}, receipt = newReceipt()): Promise<AgyQuota> {
   const timeoutMs = o.timeoutMs ?? 30_000, now = o.now ?? Date.now;
   const deadline = Date.now() + timeoutMs;
   let buf = "";
+  let firstByteMs: number | null = null, rawBytes = 0;
   const decoder = new TextDecoder();
   let proc: ReturnType<typeof Bun.spawn>;
+  const started = performance.now();
+  const elapsed = () => Math.round(performance.now() - started);
   try {
     proc = Bun.spawn([o.bin ?? "agy", ...(o.args ?? [])], {
       cwd: o.cwd, env: { ...process.env, TERM: "xterm-256color" },
-      terminal: { cols: 160, rows: 80, data(_t: unknown, d: Uint8Array) { buf += decoder.decode(d, { stream: true }); } },
+      terminal: { cols: 160, rows: 80, data(_t: unknown, d: Uint8Array) {
+        if (d.byteLength) firstByteMs ??= elapsed();
+        rawBytes += d.byteLength;
+        buf += decoder.decode(d, { stream: true });
+      } },
     } as Parameters<typeof Bun.spawn>[1]);
-  } catch { throw new AgyError("no-agy"); }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code && Object.hasOwn(osConstants.errno, code)) receipt.spawn = code;
+    throw new AgyError("no-agy");
+  }
+  receipt.spawn = "ok";
+  receipt.pid = proc.pid;
   const term = (proc as unknown as { terminal: { write(s: string): void; close(): void } }).terminal;
   const send = (s: string) => { o.sent?.(s); try { term.write(s); } catch {} };
   const exited = () => proc.exitCode !== null || proc.signalCode !== null;
@@ -141,8 +171,11 @@ export async function readAgyPanel(o: ReadOptions = {}): Promise<AgyQuota> {
     return done();
   };
   try {
-    if (!await until(() => /for shortcuts/.test(screenText(buf)), 15_000))
-      throw new AgyError(exited() && !buf ? "no-agy" : Date.now() >= deadline ? "timeout" : "not-ready");
+    if (!await until(() => /for shortcuts/.test(screenText(buf)), 15_000)) {
+      receipt.alive_at_ready_cutoff = !exited();
+      throw new AgyError(!receipt.alive_at_ready_cutoff && !buf ? "no-agy" : Date.now() >= deadline ? "timeout" : "not-ready");
+    }
+    receipt.ready_ms = elapsed();
     await Bun.sleep(300);
     const typed = buf.length;
     for (const ch of "/usage") { send(ch); await Bun.sleep(60); }
@@ -163,6 +196,10 @@ export async function readAgyPanel(o: ReadOptions = {}): Promise<AgyQuota> {
     o.failedScreen?.(masked(screenText(buf)));
     throw e;
   } finally {
+    receipt.first_byte_ms = firstByteMs;
+    receipt.raw_bytes = rawBytes;
+    receipt.exit_code = proc.exitCode;
+    receipt.signal = proc.signalCode;
     await close(proc, send, exited);
     try { term.close(); } catch {}
   }
@@ -247,6 +284,26 @@ async function writePrivate(file: string, body: string) {
   } finally { await rm(tmp, { force: true }); }
 }
 
+/** Called with the reader lock held, so capping the history cannot discard a concurrent receipt. */
+async function appendReceipt(dir: string, receipt: AgyRunReceipt) {
+  const file = join(dir, "agy-runs.jsonl");
+  const fd = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW).catch(e => {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  });
+  let history = "";
+  if (fd) {
+    try {
+      const st = await fd.stat();
+      if (!st.isFile() || (st.mode & 0o777) !== 0o600 || st.size > 128 * 1024) throw new Error("invalid receipt history");
+      history = await fd.readFile("utf8");
+    } finally { await fd.close(); }
+  }
+  const lines = history.trimEnd().split("\n").filter(Boolean).slice(-499);
+  lines.push(JSON.stringify(receipt));
+  await writePrivate(file, lines.join("\n") + "\n");
+}
+
 /** A run takes at most ~40 s (30 s deadline + close); a lock older than this is stale whoever holds its pid now. */
 export const LOCK_MAX_AGE_MS = 5 * 60_000;
 /** A lock just created but not yet holding its pid belongs to a reader that is starting. */
@@ -276,15 +333,32 @@ export async function withLock<T>(dir: string, run: () => Promise<T>, now: () =>
   try { return await run(); } finally { await rm(lock, { force: true }); }
 }
 
+async function readLockedPanel(dir: string, o: ReadOptions, report?: (summary: string) => void) {
+  return withLock(dir, async () => {
+    const receipt = newReceipt();
+    try {
+      return await readAgyPanel(o, receipt);
+    } catch (e) {
+      receipt.error = e instanceof AgyError ? e.code : "garbled";
+      throw e;
+    } finally {
+      const saved = await appendReceipt(dir, receipt).then(() => true, () => false);
+      const { spawn, pid, first_byte_ms, raw_bytes, ready_ms, exit_code, signal, alive_at_ready_cutoff } = receipt;
+      report?.(`startup spawn=${spawn} pid=${pid} first_ms=${first_byte_ms} bytes=${raw_bytes} ready_ms=${ready_ms}`
+        + ` alive_at_cutoff=${alive_at_ready_cutoff} exit=${signal ?? exit_code}${saved ? "" : " receipt_write=failed"}`);
+    }
+  });
+}
+
 /** One scheduled run: read, then replace the private file. A failure keeps the last good reading and names the failure. */
-export async function runOnce(o: ReadOptions & { dir?: string } = {}) {
+export async function runOnce(o: ReadOptions & { dir?: string } = {}, report?: (summary: string) => void) {
   const dir = o.dir ?? agyDir(), file = agyFile(dir), now = o.now ?? Date.now;
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const cwd = o.cwd ?? join(dir, "agy-cwd");
   await mkdir(cwd, { recursive: true, mode: 0o700 });
   let next: AgyFile;
   try {
-    const q = await withLock(dir, () => readAgyPanel({ failedScreen: debugScreen, ...o, cwd, args: o.args ?? agyArgs(cwd) }));
+    const q = await readLockedPanel(dir, { failedScreen: debugScreen, ...o, cwd, args: o.args ?? agyArgs(cwd) }, report);
     next = { read_at: q.read_at, pools: q.pools, attempted_at: new Date(now()).toISOString(), last_error: null };
   } catch (e) {
     const code: AgyErrorCode = e instanceof AgyError ? e.code : "garbled";
@@ -299,22 +373,24 @@ export async function runOnce(o: ReadOptions & { dir?: string } = {}) {
 if (import.meta.main) {
   const print = process.argv.includes("--print");
   const stamp = () => new Date().toISOString();
+  let startup = "";
+  const report = (summary: string) => { startup = ` · ${summary}`; };
   try {
     if (print) {
-      // Read only: the parsed JSON (no account line exists in it) to stdout; nothing is written but the lock.
+      // Print the parsed JSON without updating the saved quota. This still records a startup receipt.
       const dir = agyDir();
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const cwd = join(dir, "agy-cwd");
       await mkdir(cwd, { recursive: true, mode: 0o700 });
-      writeOut(JSON.stringify(await withLock(dir, () => readAgyPanel({ cwd, args: agyArgs(cwd), failedScreen: debugScreen })), null, 2));
+      writeOut(JSON.stringify(await readLockedPanel(dir, { cwd, args: agyArgs(cwd), failedScreen: debugScreen }, report), null, 2));
     } else {
-      const { file, error } = await runOnce();
+      const { file, error } = await runOnce({}, report);
       const summary = file?.pools.map(p => `${p.id} weekly ${p.weekly.left_pct}% left, 5h ${"off" in p.five_hour ? `off (${p.five_hour.off})` : `${p.five_hour.left_pct}% left`}`).join("; ");
-      writeOut(`${stamp()} agy quota ${error ? `read failed: ${error}` : `read: ${summary}`}`);
+      writeOut(`${stamp()} agy quota ${error ? `read failed: ${error}` : `read: ${summary}`}${startup}`);
       if (error) process.exitCode = 1;
     }
   } catch (e) {
-    writeErr(`${stamp()} agy quota read failed: ${e instanceof AgyError ? e.code : "unexpected error"}`);
+    writeErr(`${stamp()} agy quota read failed: ${e instanceof AgyError ? e.code : "unexpected error"}${startup}`);
     process.exitCode = 1;
   }
 }

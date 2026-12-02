@@ -48,7 +48,26 @@ A failed run keeps the last good reading and records the time and the fixed fail
 file only when it is a private, regular file under 16 KiB, and it rebuilds every field from fixed ids and bounded
 strings. `TOKENLAYER_AGY_DIR` moves the folder (tests point it at a folder that does not exist).
 `TOKENLAYER_AGY_DEBUG=<file>` writes a failed run's screen to a mode-600 file for diagnosis, with e-mail addresses
-masked. `bun src/usage/agy-quota.ts --print` reads once and prints the JSON without writing the file.
+masked. `bun src/usage/agy-quota.ts --print` reads once and prints the JSON without updating the saved quota.
+
+## Startup receipts
+
+Each locked read attempt, including `--print` and spawn failures, adds one JSON line to
+`~/.config/tokenlayer/agy-runs.jsonl` (mode 600, newest 500 lines). `TOKENLAYER_AGY_DIR` moves this file too.
+A `busy` refusal happens before a read attempt starts.
+
+- `spawn` is `ok`, a system error code such as `ENOENT`, or `UNKNOWN` when no recognized code was available.
+  `pid` is the child PID if spawn succeeded.
+- `first_byte_ms` and `ready_ms` are monotonic milliseconds from the spawn call to the first raw PTY byte and
+  the observed ready footer. Each is null if the event was unseen. `raw_bytes` counts undecoded PTY bytes up to cleanup.
+- `alive_at_ready_cutoff` is true if the readiness wait ended without a footer and the child was still running,
+  false if the child had exited, and null if the footer appeared or spawn failed. `exit_code` and `signal` record
+  the status before cleanup sends any input or signals. `error` holds the reader's failure code or null on success.
+
+Zero bytes with a recorded exit indicates silent startup failure. Positive bytes with no footer can include
+escape sequences alone. A live child with zero bytes at the cutoff was still silent when the wait ended.
+The receipt contains only measurements and codes. The scheduled reader's log line includes a compact summary
+and adds `receipt_write=failed` if the receipt could not be saved.
 
 ## Where it shows
 
