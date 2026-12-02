@@ -1050,6 +1050,16 @@ const SPEND_APPS = `JSON.stringify({ inner: innerWidth, scroll: document.documen
   first: document.querySelector('#spend-rows .row.apps')?.innerText.replace(/\\s+/g, ' '),
   firstParts: [...(document.querySelector('#spend-rows .row.apps')?.querySelectorAll('.track i') ?? [])].map(i => i.className),
   more: document.querySelector('#spend-more')?.innerText.replace(/\\s+/g, ' '),
+  projects: [...document.querySelectorAll('#spend-rows .row.apps:not(.more) .p')].map(x => x.textContent),
+  stars: [...document.querySelectorAll('#spend-rows .row.apps')].filter(r => r.querySelector('.star')).map(r => r.querySelector('.p').textContent),
+  controls: [...document.querySelectorAll('#spend-view .controls .seg')].map(g => g.id),
+  stacks: [...document.querySelectorAll('.strip .col')].map(c => ({ h: Math.round(c.querySelector('.stack').getBoundingClientRect().height),
+    title: c.title, part: c.classList.contains('part'), fade: getComputedStyle(c.querySelector('.stack i') || c).opacity,
+    lab: c.querySelector('.col-lab').innerText.replace(/\\s+/g, ' '),
+    clear: Math.round(c.querySelector('.col-lab').getBoundingClientRect().top - c.querySelector('.stack').getBoundingClientRect().bottom) })),
+  cap: document.querySelector('.strip-cap')?.textContent,
+  dashes: [...document.querySelectorAll('.strip .stack i, #spend-rows .track i')].filter(i => /repeating/.test(getComputedStyle(i).backgroundImage) && Math.min(i.getBoundingClientRect().width, i.getBoundingClientRect().height) < 4).length,
+  buttons: [...document.querySelectorAll('#spend-view .seg button')].map(x => Math.round(x.getBoundingClientRect().height)),
   notes: [...document.querySelectorAll('#spend-rows .spend-note')].map(x => x.textContent).join(' '),
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
 // The CDP errors a read gets while its document is being replaced, and nothing else.
@@ -1104,16 +1114,35 @@ for (const width of [390, 1440])
       // Every app (the default source): totals per app, a time strip, rows split by app with their cost at API prices.
       await b.goto(`http://127.0.0.1:${server.port}/spend?span=all`);
       const x = await until(b, `document.querySelector('#spend-rows .row.apps') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
-      expect(x.pressed).toEqual(["All", "All apps", "By app"]);
+      expect(x.pressed).toEqual(["All", "Daily history", "By app"]);
+      // The source comes first: it decides which spans exist.
+      expect(x.controls).toEqual(["spend-source", "spend-span", "spend-by"]);
+      // C2b must 1: every month with tokens draws (full height: shares on All), none as an empty column.
+      expect(x.stacks.length).toBeGreaterThanOrEqual(7);
+      expect(x.stacks.filter((c: any) => !/no usage recorded/.test(c.title)).every((c: any) => c.h === 76)).toBe(true);
+      // Each column's label sits under its bar, never on it.
+      expect(x.stacks.every((c: any) => c.clear >= 0)).toBe(true);
+      expect(x.cap).toMatch(/^Each month split by app, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2}\./);
+      // C2b must 2: the month in progress is faded and says "so far"; no other month in between is.
+      expect(x.stacks.at(-1)).toMatchObject({ part: true, fade: "0.5" });
+      expect(x.stacks.at(-1).lab).toMatch(/so far$/);
+      expect(x.stacks.slice(1, -1).some((c: any) => c.part)).toBe(false);
+      expect(x.cap).toMatch(/[A-Z][a-z]{2} so far\.$/);
+      // Shoulds: projects under 1% fold, the bucket rows come last, the worktree twin is folded, one row is starred.
+      expect(x.projects.slice(-2)).toEqual(["Other folders", "No folder recorded"]);
+      expect(x.projects.some((p: string) => p.endsWith(".wt"))).toBe(false);
+      expect(x.projects.some((p: string) => p.startsWith("sandbox-"))).toBe(false);
+      expect(x.stars).toEqual(["orchestrator"]);
+      expect(x.dashes).toBe(0);
       expect(x.heading).toMatch(/^Every app, since [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}: [\d.]+ B tokens, \$[\d,]+ at API prices\.$/);
       expect(x.totals.slice(0, 2)).toEqual(["Claude Code", "Claude Code scripted"]);
       expect(x.totals).toContain("T3 Code");
       expect(x.cols).toBeGreaterThanOrEqual(7);
-      expect(x.head).toEqual(["Project", "", "Tokens", "Cost at API prices"]);
+      expect(x.head.slice(0, 3)).toEqual(["Project", "", "Tokens"]);
       expect(x.first).toStartWith("brainlayer");
       expect(x.firstParts.length).toBeGreaterThan(1);
       expect(x.firstParts.every((c: string) => c.startsWith("a-"))).toBe(true);
-      expect(x.more).toMatch(/^\d+ smaller projects/);
+      expect(x.more).toMatch(width < 600 ? /^\d+ more projects/ : /^Show \d+ smaller projects/);
       expect(x.notes).toContain("The subscriptions are flat-rate");
       expect(x.notes).toMatch(/tokens \([\d.]+%\) have no list price/);
       expect({ scroll: x.scroll, wide: x.wide }).toEqual({ scroll: Math.min(x.scroll, width), wide: [] });
@@ -1125,10 +1154,23 @@ for (const width of [390, 1440])
       // The hub source has no 90 days or All: it falls back to 30 days and greys the longer spans out.
       await b.evaluate(`document.querySelector('#spend-source button[data-value=hub]').click()`);
       const z = await until(b, `document.querySelector('#spend-rows .row:not(.apps)') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
-      expect(z.pressed).toEqual(["30 days", "Claude hub", "By model"]);
+      expect(z.pressed).toEqual(["30 days", "Live hub", "By model"]);
       expect(z.disabled).toEqual(["90 days", "All"]);
       expect(z.byHidden).toBe(true);
       expect(z.search).toBe("?span=30d&by=model&source=hub");
+      expect(z.notes).toContain("The live hub reaches back 30 days.");
+      // A short span: height is tokens, today's week is faded, and a toggle under a touch pointer is 44 px tall.
+      if (width < 600) await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await b.goto(`http://127.0.0.1:${server.port}/spend?span=30d`);
+      const w = await until(b, `document.querySelector('#spend-rows .row.apps') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
+      expect(w.stacks.filter((c: any) => !/no usage recorded/.test(c.title)).every((c: any) => c.h >= 3)).toBe(true);
+      expect(w.stacks.at(-1)).toMatchObject({ part: true, fade: "0.5" });
+      expect(w.cap).toMatch(/^Peak [\d.]+ B in the week of \d{1,2} [A-Z][a-z]{2}\. Faded: .*this week so far\.$/);
+      expect(w.dashes).toBe(0);
+      if (width < 600) {
+        expect(w.buttons.every((h: number) => h === 44)).toBe(true);
+        await b.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      }
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);

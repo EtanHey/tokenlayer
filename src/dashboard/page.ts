@@ -95,8 +95,8 @@ ${header("Agents per Mac", "", "Refresh")}
 const SPEND = `<div id="spend-view" class="wrap">
 ${header("Spend by project", "", "Refresh")}
 <div class="controls">
+<div class="seg" role="group" aria-label="Source" id="spend-source"><button type="button" data-value="apps" aria-pressed="true">Daily history</button><button type="button" data-value="hub" aria-pressed="false">Live hub</button></div>
 <div class="seg" role="group" aria-label="Span" id="spend-span"><button type="button" data-value="week" aria-pressed="true">This week</button><button type="button" data-value="lastweek" aria-pressed="false">Last week</button><button type="button" data-value="30d" aria-pressed="false">30 days</button><button type="button" data-value="90d" aria-pressed="false">90 days</button><button type="button" data-value="all" aria-pressed="false">All</button></div>
-<div class="seg" role="group" aria-label="Source" id="spend-source"><button type="button" data-value="apps" aria-pressed="true">All apps</button><button type="button" data-value="hub" aria-pressed="false">Claude hub</button></div>
 <div class="seg" role="group" aria-label="Split bars by" id="spend-by"><button type="button" data-value="app" aria-pressed="true">By app</button><button type="button" data-value="model" aria-pressed="false">By model</button></div>
 </div>
 <section id="spend" class="card panel" aria-labelledby="spend-sub">

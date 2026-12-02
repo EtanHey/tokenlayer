@@ -209,3 +209,86 @@ test("Spend across every app: heading, dollars and strip labels", () => {
   expect(TL.splitParts({ b: 2, a: 1, z: 0 }, [{ key: "a", name: "A" }, { key: "b", name: "B" }, { key: "z", name: "Z" }]))
     .toEqual([{ key: "a", name: "A", count: 1 }, { key: "b", name: "B", count: 2 }]);
 });
+
+// C2b: the Spend strip and project list, from the fixture history (small early months, today's month part done).
+import { spendAll, spendDays, spendRowsSQL, SPEND_BUCKET, addDays as spendAddDays, type SpendQueryRow } from "../../src/dashboard/spend";
+import { spendApps } from "./fixtures/spend-apps";
+const spendToday = new Date().toISOString().slice(0, 10);
+const spendFix = spendApps(spendToday, Date.now());
+const spendView = (span: "week" | "lastweek" | "30d" | "90d" | "all") => {
+  const { from, to } = spendDays(span, spendToday, spendAddDays(spendToday, -200));
+  return JSON.parse(JSON.stringify(spendAll(spendFix(spendRowsSQL(from, to, SPEND_BUCKET[span])) as SpendQueryRow[], spendFix("usage_daily first_day")![0] as any, span)));
+};
+
+test("Spend strip on All and 90 days: every month with tokens draws full height as shares, with its total on top", () => {
+  for (const span of ["all", "90d"] as const) {
+    const s = spendView(span);
+    const m = TL.stripModel(s, s.apps, "apps");
+    expect(m.mode).toBe("share");
+    // The small early columns are as tall as the peak, never empty; each carries its own total.
+    expect(m.cols.filter((c: any) => c.tokens > 0).every((c: any) => c.px === 76 && c.parts.length > 0 && c.top)).toBe(true);
+    expect(m.cols[m.peakAt].tokens).toBe(Math.max(...s.periods.map((p: any) => p.tokens)));
+    expect(m.cols.filter((c: any) => c.peak)).toHaveLength(1);
+  }
+  // The before/after story reads in the parts: Codex CLI leads the oldest month, T3 Code the newest.
+  const all = spendView("all"), m = TL.stripModel(all, all.apps, "apps");
+  const lead = (c: any) => c.parts.reduce((a: any, b: any) => (b.count > a.count ? b : a)).key;
+  expect([lead(m.cols[0]), lead(m.cols.at(-1))]).toEqual(["codex-cli", "t3-code"]);
+});
+
+test("Spend strip on the shorter spans: height is tokens, a column with any tokens is at least a 3 px stub", () => {
+  const s = spendView("30d");
+  const m = TL.stripModel(s, s.apps, "apps");
+  expect(m.mode).toBe("tokens");
+  expect(m.cols.filter((c: any) => c.top).map((c: any) => c.peak)).toEqual([true]);
+  // A tiny period against a big peak: the old code dropped every part under 2 px and drew nothing.
+  const tiny = { ...s, periods: [{ ...s.periods[0], tokens: 1e6, apps: { "codex-cli": 1e6 } }, { ...s.periods[1], tokens: 1e6 * 1e6, apps: { "t3-code": 1e6 * 1e6 } }] };
+  const t = TL.stripModel(tiny, s.apps, "apps");
+  expect(t.cols[0].px).toBe(3);
+  expect(t.cols[0].parts.map((x: any) => x.key)).toEqual(["codex-cli"]);
+  // A hatched part under 4 px is marked thin, so it draws solid instead of as dashes.
+  const thin = { ...s, periods: [{ ...s.periods[0], tokens: 1000 * 1e6, apps: { "t3-code": 980 * 1e6, "codex-scripted": 20 * 1e6 } }] };
+  expect(TL.stripModel(thin, s.apps, "apps").cols[0].parts.find((x: any) => x.key === "codex-scripted")?.thin ?? true).toBe(true);
+});
+
+test("Spend strip: today's period is drawn in progress and said 'so far'; a clipped first period says where it starts", () => {
+  const all = spendView("all"), m = TL.stripModel(all, all.apps, "apps");
+  expect(m.cols.at(-1)).toMatchObject({ in_progress: true, part: true });
+  expect(m.cols.slice(1, -1).some((c: any) => c.part)).toBe(false);
+  const cap = TL.stripCaption(all, m, true);
+  expect(cap).toMatch(/^Each month split by app, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2}\. Faded: /);
+  expect(cap).toMatch(/[A-Z][a-z]{2} so far\.$/);
+  // Oldest first: a first month the history starts inside says from which day.
+  if (all.periods[0].clipped) expect(cap).toMatch(/Faded: [A-Z][a-z]{2} from [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, /);
+  const week = spendView("week"), w = TL.stripModel(week, week.apps, "apps");
+  expect(w.cols.filter((c: any) => c.in_progress).map((c: any) => c.start)).toEqual([spendToday]);
+  expect(TL.stripCaption(week, w, true)).toMatch(/Faded: today so far\.$/);
+  const ninety = spendView("90d");
+  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.apps, "apps"), false)).toMatch(/split by model family.*Faded: (the first week from [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, )?this week so far\.$/);
+});
+
+test("Spend projects: 1% of the span or more show (8 to 25), the buckets come last, and only rows with 1%+ unpriced are starred", () => {
+  const s = spendView("all");
+  const { shown, rest } = TL.foldProjects(s.rows, s.total.tokens);
+  const names = shown.map((r: any) => r.project);
+  expect(names.slice(-2)).toEqual(["(other)", "(no folder recorded)"]);
+  const real = shown.slice(0, -2);
+  expect(real.length).toBeGreaterThanOrEqual(8);
+  expect(real.length).toBeLessThanOrEqual(25);
+  expect(rest.length).toBeGreaterThan(20);
+  expect(rest.every((r: any) => r.tokens < 0.01 * s.total.tokens)).toBe(true);
+  expect(TL.foldProjects(s.rows, s.total.tokens, true).rest).toEqual([]);
+  // Never fewer than 8, never more than 25.
+  const many = Array.from({ length: 40 }, (_, i) => ({ project: "p" + i, tokens: 100, cost: 1, unpriced_tokens: 0 }));
+  expect(TL.foldProjects(many, 4000).shown).toHaveLength(25);
+  expect(TL.foldProjects(many.map((r, i) => ({ ...r, tokens: i === 0 ? 1e6 : 1 })), 1e6 + 39).shown).toHaveLength(8);
+  // The star: orchestrator alone has a few % unpriced; the rest are under 1%.
+  expect(s.rows.filter(TL.starred).map((r: any) => r.project)).toEqual(["orchestrator"]);
+  expect(TL.starred({ cost: null, tokens: 10, unpriced_tokens: 10 })).toBe(false);
+  expect(TL.starred({ cost: 1, tokens: 1000, unpriced_tokens: 9 })).toBe(false);
+  expect(TL.starred({ cost: 1, tokens: 1000, unpriced_tokens: 10 })).toBe(true);
+  // Numbers: no decimals from 100 B.
+  const bn = 1e6 * 1e3; // written so the date audit doesn't read it as an epoch
+  expect([TL.tokenWords(396.44 * bn), TL.tokenWords(97.13 * bn), TL.shortTokens(134.4 * bn), TL.shortTokens(19.34 * bn), TL.shortTokens(3.123 * bn)])
+    .toEqual(["396 B", "97.13 B", "134 B", "19.3 B", "3.12 B"]);
+});

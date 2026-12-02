@@ -138,3 +138,32 @@ test("the history says when it last changed, and calls out a rollup that stopped
   expect(old.words).toBe("No change to the daily history for 7 h: the 15-minute rollup may have stopped");
   expect(spendAll([], { today, now, first_day: "", updated: 0 }, "all").words).toBe("No daily history recorded yet");
 });
+
+test("a worktree folder written before the rollup folded it (cmuxlayer.wt) counts as its repo", () => {
+  for (const span of SPEND_ALL_SPANS) {
+    const s = view(span);
+    expect(s.rows.map(r => r.project).filter(p => p.endsWith(".wt"))).toEqual([]);
+    const cmux = s.rows.find(r => r.project === "cmuxlayer")!;
+    const golems = s.rows.find(r => r.project === "golems")!;
+    // cmuxlayer (2) + its twin (0.8) is 2.8/6 of golems.
+    expect(cmux.tokens / golems.tokens).toBeCloseTo(2.8 / 6, 2);
+  }
+});
+
+test("each bar says when the span only partly covers it: today's bar is in progress, the first may be clipped", () => {
+  const flags = (span: typeof SPEND_ALL_SPANS[number]) => view(span).periods.map(p => ({ start: p.start, from: p.from, in_progress: p.in_progress, clipped: p.clipped }));
+  const all = flags("all"), first = addDays(today, -200);
+  expect(all.at(-1)).toMatchObject({ start: today.slice(0, 8) + "01", in_progress: true });
+  expect(all.filter(p => p.in_progress)).toHaveLength(1);
+  expect(all[0]).toMatchObject({ from: first, clipped: !first.endsWith("-01"), in_progress: false });
+  const ninety = flags("90d"), from90 = addDays(today, -89);
+  expect(ninety[0]).toMatchObject({ start: mondayOf(from90), from: from90, clipped: mondayOf(from90) !== from90 });
+  expect(ninety.at(-1)).toMatchObject({ start: mondayOf(today), in_progress: true });
+  expect(flags("lastweek").some(p => p.in_progress || p.clipped)).toBe(false);
+  // This week: only today's bar is in progress; the days still to come are neither.
+  expect(flags("week").filter(p => p.in_progress).map(p => p.start)).toEqual([today]);
+  // The fixture's early months hold real (small) numbers, as the live history does.
+  const months = view("all").periods;
+  expect(months.every(p => p.tokens > 0)).toBe(true);
+  expect(Math.max(...months.map(p => p.tokens)) / months[1]!.tokens).toBeGreaterThan(20);
+});

@@ -53,7 +53,7 @@ Its response contains:
   Later folder changes never move earlier requests. Simultaneous context events use ingestion
   time, byte offset and content hash as a deterministic tie break.
 
-`GET /api/spend?span=week` is Spend by project across every app (the Spend page's default source, "All apps"). It reads
+`GET /api/spend?span=week` is Spend by project across every app (the Spend page's default source, "Daily history"). It reads
 `tokenlayer.usage_daily` (durable daily totals, `docs/telemetry.md` § Durable daily usage) **with `FINAL`**: a
 `backfill-daily --replace` hides old rows behind newer all-zero rows, which a plain `sum()` would still count until
 ClickHouse merges (`tests/integration/dashboard-spend.it.test.ts` fails without it). `span` is `week` (Monday of the Israel
@@ -71,12 +71,15 @@ cache entry. Its response:
   write. Reasoning tokens are already part of output for both vendors (Codex: `total_tokens = input + output`, with
   `reasoning_output_tokens` inside output; Claude bills thinking as output), so `reasoning` is reported but never added.
 - `apps[]` and `families[]`: per app (`usage_daily.client`: Claude Code, Claude Code scripted, Claude cloud, T3 Code,
-  Codex CLI, Codex scripted, Codex Desktop, Antigravity, Kiro, Other; an unknown label counts as Other) and per model
-  family (GPT, Opus, Sonnet, Haiku, Other models, Fable), in bar order, only those with tokens: `key`, `name`, `tokens`,
+  Codex CLI, Codex scripted, Codex Desktop, Antigravity, Kiro, Other apps; an unknown label counts as Other apps) and per
+  model family (GPT, Opus, Sonnet, Haiku, Unknown models, Fable), in bar order, only those with tokens: `key`, `name`, `tokens`,
   `cost`, `unpriced_tokens`.
-- `periods[]`: one bar per `bucket` from `from` (this week's run to Sunday, the coming days empty): `start`, `tokens`,
-  `apps` and `families` (token splits).
-- `rows[]`: one per project (the shipper's normalized project; `(other)` and an empty project as on the hub view), biggest
+- `periods[]`: one bar per `bucket` from `from` (this week's run to Sunday, the coming days empty): `start`, `end` (its
+  last day), `from` (the first day it counts), `in_progress` (it holds today, so its numbers are "so far"), `clipped` (the
+  span starts inside it: the 90-day edge, or the first recorded day), `tokens`, `apps` and `families` (token splits).
+- `rows[]`: one per project (the shipper's normalized project; `(other)` and an empty project as on the hub view; a
+  worktree folder named after its repo, `X.wt`, `X-wt` or `X-slotN`, counts as `X`, which also folds rows written before
+  the rollup did this, by `foldWorktree` in `src/usage-daily/project.ts`), biggest
   first: `project`, `tokens`, `cost`, `unpriced_tokens`, `messages` (model replies with usage), `apps`, `families`. Each
   split adds up to the row's `tokens`, and the rows to `total.tokens`.
 - `unpriced[]`: each model with no list price and its tokens (`(no model recorded)` for rows with no model id).
@@ -90,7 +93,15 @@ write, so the figure is a floor. A model with no list price keeps its tokens, ad
 family whose tokens are all unpriced has `cost: null` (the page shows "—" and a footnote with the unpriced share). No
 Gemini model appears in the history (agy records no model id), so no Google prices are listed.
 
-The page keeps the hub view one switch away (`?source=hub`, "Claude hub"): the overview's `spend` section below, with
+The page draws the time strip by span. On 90 days and All every column with tokens is full height, split as shares of
+its tokens, with its total on top (the volume grows ~40x over the history, so heights would draw the early months as
+nothing). On the shorter spans height is tokens against the peak column, a column with any tokens is at least a 3 px
+stub, and only the peak carries its total. A part period (`in_progress` or `clipped`) is drawn at half opacity, as
+Routing draws its bar in progress, and the caption under the strip names it ("Dec so far"). Projects with 1% of the
+span or more show (at least 8, at most 25), Other folders and No folder recorded come last, and the rest fold into one
+row that opens them. A row is starred when 1% or more of its tokens have no list price.
+
+The page keeps the hub view one switch away (`?source=hub`, "Live hub"): the overview's `spend` section below, with
 request counts and exact to the minute, for the spans it reaches (this week, last week, 30 days; the page greys out 90 days
 and All there, and a hub address asking for them shows 30 days). `?by=model` splits the all-apps bars by model family
 instead of by app; both splits come in the one response, so the toggle makes no read.

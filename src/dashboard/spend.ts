@@ -4,6 +4,7 @@
 // old rows behind newer all-zero rows, and a plain sum() would still count the old ones until ClickHouse merges.
 // Pure derivations and SQL only; server.ts does the I/O.
 import { costOf, priceFor, PRICE_SOURCES } from "./prices";
+import { foldWorktree } from "../usage-daily/project";
 
 /** Spans: the Israel week so far (the default), the week before, the last 30 or 90 Israel days, or every recorded day. */
 export const SPEND_ALL_SPANS = ["week", "lastweek", "30d", "90d", "all"] as const;
@@ -24,17 +25,17 @@ export const APPS = [
   { key: "codex-desktop", name: "Codex Desktop" },
   { key: "agy", name: "Antigravity" },
   { key: "kiro", name: "Kiro" },
-  { key: "other", name: "Other" },
+  { key: "other", name: "Other apps" },
 ] as const;
 export type AppKey = typeof APPS[number]["key"];
 const APP_KEYS = new Set<string>(APPS.map(a => a.key));
 export const appOf = (client: string): AppKey => (APP_KEYS.has(client) ? client : "other") as AppKey;
 
 /** Model families, in bar order. The Claude rule is modelFamily's in model-families.js; GPT covers OpenAI's models
- * (gpt-*, codex-*, o-series); a row with no model id, or any other model, is Other. */
+ * (gpt-*, codex-*, o-series); a row with no model id, or any other model, is Unknown (Routing's word for it). */
 export const FAMILIES = [
   { key: "gpt", name: "GPT" }, { key: "opus", name: "Opus" }, { key: "sonnet", name: "Sonnet" },
-  { key: "haiku", name: "Haiku" }, { key: "other", name: "Other models" }, { key: "fable", name: "Fable" },
+  { key: "haiku", name: "Haiku" }, { key: "other", name: "Unknown models" }, { key: "fable", name: "Fable" },
 ] as const;
 export type FamilyKey = typeof FAMILIES[number]["key"];
 export function familyOf(model: string): FamilyKey {
@@ -66,6 +67,12 @@ export function spendDays(span: SpendAllSpan, today: string, firstDay: string | 
 /** The start of the bar holding `day`. */
 export function bucketOf(day: string, bucket: "day" | "week" | "month") {
   return bucket === "day" ? day : bucket === "week" ? mondayOf(day) : day.slice(0, 8) + "01";
+}
+/** The last day of the bar starting `start`. */
+export function bucketEnd(start: string, bucket: "day" | "week" | "month") {
+  if (bucket === "day") return start;
+  if (bucket === "week") return addDays(start, 6);
+  const d = new Date(dayMs(start)); d.setUTCMonth(d.getUTCMonth() + 1); return addDays(dayStr(d.getTime()), -1);
 }
 /** Every bar from `from` through `to`, oldest first. */
 export function bucketStarts(from: string, to: string, bucket: "day" | "week" | "month"): string[] {
@@ -134,7 +141,13 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
   const projects = new Map<string, SpendProject>(), unpriced = new Map<string, number>();
   // This week's strip runs to Sunday (the days still to come stay empty), so its bars keep one width all week.
   const stripTo = span === "week" ? addDays(from, 6) : to;
-  const periods = new Map(bucketStarts(from, stripTo, bucket).map(start => [start, { start, tokens: 0, apps: {} as Split<AppKey>, families: {} as Split<FamilyKey> }]));
+  // A bar the span only partly covers says so: `in_progress` holds today (its numbers are "so far"), and `clipped` starts
+  // before the span does (the 90-day edge, or the first recorded day), with `from` the first day it counts.
+  const periods = new Map(bucketStarts(from, stripTo, bucket).map(start => {
+    const end = bucketEnd(start, bucket);
+    return [start, { start, end, from: start < from ? from : start, in_progress: start <= today && today <= end, clipped: start < from,
+      tokens: 0, apps: {} as Split<AppKey>, families: {} as Split<FamilyKey> }];
+  }));
   for (const r of rows) {
     const t = { input: num(r.input), output: num(r.output), cacheRead: num(r.cache_read), cacheWrite: num(r.cache_write) };
     const tokens = t.input + t.output + t.cacheRead + t.cacheWrite;
@@ -142,7 +155,8 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     const price = priceFor(r.model);
     const cost = price ? costOf(t, price) : 0, missing = price ? 0 : tokens;
     const app = appOf(r.client), family = familyOf(r.model);
-    const name = SPECIAL_PROJECT[r.project] ?? r.project;
+    // Rows written before the rollup folded worktree folders still say `cmuxlayer.wt`; they count as their repo here.
+    const name = SPECIAL_PROJECT[r.project] ?? foldWorktree(r.project);
     const p = projects.get(name) ?? { project: name, ...money(), messages: 0, apps: {}, families: {} };
     projects.set(name, p);
     for (const m of [total, p, apps.get(app) ?? apps.set(app, money()).get(app)!, families.get(family) ?? families.set(family, money()).get(family)!]) {

@@ -12,7 +12,7 @@ import {
   parseIsoDay,
   resolveClient,
 } from "../../src/usage-daily/types";
-import { resolveProject } from "../../src/usage-daily/project";
+import { foldWorktree, resolveProject } from "../../src/usage-daily/project";
 import { aggregateLocalRoots, summarizeByClientMonth, summarizeByHarnessMonth } from "../../src/usage-daily/aggregate";
 import { parseCliArgs } from "../../src/usage-daily/main";
 
@@ -78,6 +78,17 @@ describe("resolveProject matches tokenlayer_repo SQL rules", () => {
       expect(resolveProject("", path, true)).toBe("(other)");
     }
     expect(resolveProject("", `${FIXTURE_HOME}/.claude/projects/-Users-example-Gits-unknown-repo/id.jsonl`, false)).toBe("(other)");
+  });
+});
+
+describe("worktree folders fold into the repo they are named after", () => {
+  test("X.wt, X-wt and X-slotN count as X; repo-branch siblings and real repos stay put", () => {
+    expect(["cmuxlayer.wt", "brainlayer.wt", "narrationlayer-wt", "tokenlayer-slot2", "tokenlayer-slot13", "codex-in-claude.wt"].map(foldWorktree))
+      .toEqual(["cmuxlayer", "brainlayer", "narrationlayer", "tokenlayer", "tokenlayer", "codex-in-claude"]);
+    expect(["golems", "golems-rig", "golems-dashboard", "brainlayer-p0-datapipe", "(other)", "", ".wt", "wt-t3-ui", "awt", "slot2"].map(foldWorktree))
+      .toEqual(["golems", "golems-rig", "golems-dashboard", "brainlayer-p0-datapipe", "(other)", "", ".wt", "wt-t3-ui", "awt", "slot2"]);
+    expect(resolveProject(`${FIXTURE_HOME}/Gits/cmuxlayer.wt/feat-x/src`, "/synthetic/ship.jsonl", true)).toBe("cmuxlayer");
+    expect(resolveProject(`${FIXTURE_HOME}/Gits/tokenlayer-slot2`, "/synthetic/ship.jsonl", true)).toBe("tokenlayer");
   });
 });
 
