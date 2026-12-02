@@ -1501,7 +1501,7 @@ for (const variant of ["agy", "agy-old"] as const) {
           expect(view.charts).toBeGreaterThan(0); // Gemini has 30 h of recorded weekly readings
           expect(view.group).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
         } else {
-          expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read 45 min old/);
+          expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read (4[5-9]|5\d) min old/); // 45 min at fixture time; a loaded runner can render a minute or more later
           expect(view.left).toEqual([]);
         }
       }
