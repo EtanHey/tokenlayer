@@ -7,6 +7,7 @@ Apply the schema with `bun run schema:apply` (reads `CLICKHOUSE_*` from the envi
 |---|---|---|---|
 | `proxy_usage` | `tokenlayer-drain` ← `GET /v8/management/observability/usage/queue` | `(credential, toDate(ts), ts, execution_id)` | ReplacingMergeTree, monthly partitions |
 | `session_events` | `tokenlayer-ship` on each Mac | `(machine, path, generation, byte_offset, content_hash)` | ReplacingMergeTree, daily partitions (R12) |
+| `usage_daily` | `bin/tokenlayer rollup-daily` (M1 every 15 min) + `backfill-daily` per Mac | `(day, machine, harness, project, model)` | ReplacingMergeTree(updated_at), monthly partitions, no TTL |
 
 Drain identity columns use hashes: `credential` = `labelHash(auth_index)`,
 `account_hash` = `labelHash(source)` (email / project / upstream key), `client_key_hash` = `labelHash(api_key)`.
@@ -400,3 +401,10 @@ ship skips rows outside the same retention window. It still parses and checkpoin
 bytes, including batches where every row is expired. `ShipResult.lines` counts acknowledged
 source lines, including skipped lines, so line limits also bound expired-only replays.
 Fresh imports retain their existing behavior and rely on the database TTL for expiration.
+
+## Durable daily usage (`usage_daily`)
+
+`schema/015_usage_daily.sql` defines `tokenlayer.usage_daily` (`ReplacingMergeTree(updated_at)`, monthly partitions, **no TTL**) and `tokenlayer.usage_daily_runs` (run provenance, no TTL). Each row aggregates one `(day, machine, harness, project, model)` bucket where `day` is the Israel calendar date (`Asia/Jerusalem`), `project` uses the shipper's normalized `tokenlayer_repo` rule, `sessions` is distinct sessions in that bucket, `messages` is credited usage turns, and the five token columns track uncached input, output, cache read, cache write (`cache_creation_tokens`), and reasoning tokens.
+
+- **Periodic rollup (`bin/tokenlayer rollup-daily`)**: instead of an insert-time materialized view (which fires before `ReplacingMergeTree` merges, cannot collapse multi-generation replays, and cannot carry forward cross-block `model`/`cwd`/`session_id` or `message_id`/`token_count` dedupe), `com.tokenlayer.usage-daily` runs on M1 every 15 minutes (`--days 7`) to recompute the last 7 Israel days from `session_events`. Lines are deduplicated across parts and generations by `(machine, path, byte_offset, content_hash)` with file-level latest `harness`. Unchanged rows are skipped; vanished keys in the refreshed window are superseded with zeroed rows; reruns insert nothing. Run `bin/tokenlayer rollup-daily --all` once after applying schema 015 to seed the live retention window.
+- **Historical backfill (`bin/tokenlayer backfill-daily`)**: run per Mac (`--dry-run` first, then `--apply --since <YYYY-MM-DD>`). Reads local session files with the shipper's own parsers (including `.jsonl.zst` Codex rollouts), prints counts per `harness × month` and provenance (`source_paths`, `first_day`, `last_day`), and on `--apply` writes strictly days older than the first complete Israel day held by `session_events` (advancing past any UTC-partition TTL-truncated boundary day so backfill owns the full 24-hour boundary day and rollup owns complete live days, with TTL-exempt `antigravity` bounded separately). Reruns insert 0 rows.

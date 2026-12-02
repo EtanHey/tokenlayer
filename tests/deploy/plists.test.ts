@@ -24,7 +24,7 @@ for (const machine of ['m1', 'm4']) test(`${machine}: every rendered plist avoid
     if (plist.Label === 'com.tokenlayer.ship') expect(plist.EnvironmentVariables.TOKENLAYER_MACHINE).toBe(machine);
     const agent = plist.Label.replace('com.tokenlayer.', '') as keyof typeof names;
     if (agent in names) expect(basename(plist.ProgramArguments[0])).toBe(names[agent]);
-    if (['com.tokenlayer.usage', 'com.tokenlayer.steer', 'com.tokenlayer.jev', 'com.tokenlayer.fable', 'com.tokenlayer.dashboard'].includes(plist.Label)) expect(plist.ProgramArguments[0]).toBe('/opt/homebrew/bin/bun');
+    if (['com.tokenlayer.usage', 'com.tokenlayer.usage-daily', 'com.tokenlayer.steer', 'com.tokenlayer.jev', 'com.tokenlayer.fable', 'com.tokenlayer.dashboard'].includes(plist.Label)) expect(plist.ProgramArguments[0]).toBe('/opt/homebrew/bin/bun');
   }
 });
 test('ratchet-live: snapshot runner every 15 min posts to the rendered outbox', () => {

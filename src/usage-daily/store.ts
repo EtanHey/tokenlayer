@@ -1,0 +1,259 @@
+import { fixed, type ClickHouse } from "../lib/clickhouse";
+import { sha256Hex } from "../lib/hash";
+import {
+  compareDailyRows,
+  computeLiveFloor,
+  dailyMetricsEqual,
+  dailyRowKey,
+  parseIsoDay,
+  type MachineLiveFloor,
+  type UsageDailyRow,
+  type UsageDailySource,
+} from "./types";
+
+const MACHINE_RE = /^[a-zA-Z0-9._-]+$/;
+
+export function assertValidMachine(machine: string): string {
+  if (!MACHINE_RE.test(machine)) throw new Error(`invalid machine: ${machine}`);
+  return machine;
+}
+
+export function assertValidDay(day: string): string {
+  const parsed = parseIsoDay(day);
+  if (!parsed) throw new Error(`invalid day: ${day}`);
+  return parsed;
+}
+
+export type LiveFloorResult = {
+  nowMs: number;
+  todayIl: string;
+  byMachine: Map<string, MachineLiveFloor>;
+};
+
+type FloorRow = {
+  machine: string;
+  non_agy_rows: string | number;
+  min_utc_day: string;
+  min_il_day: string;
+  agy_rows: string | number;
+  min_agy_il_day: string;
+  now_ms: string | number;
+  today_il: string;
+};
+
+/**
+ * Inspect live session_events bounds per machine (read-only).
+ * Returns exact liveStartDay boundaries so rollup and backfill never gap or overlap.
+ */
+export async function queryLiveFloor(
+  ch: ClickHouse,
+  opts: { machine?: string; readonly?: boolean } = {},
+): Promise<LiveFloorResult> {
+  fixed(ch, "session_events");
+  const machineFilter = opts.machine ? ` AND machine = '${assertValidMachine(opts.machine)}'` : "";
+  const settings = opts.readonly ? "SETTINGS readonly=1, max_execution_time=15" : "SETTINGS max_execution_time=15";
+  const [clock] = await ch.queryJSON<{ now_ms: string | number; today_il: string }>(
+    `SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms, toString(toDate(now(), 'Asia/Jerusalem')) AS today_il ${settings}`,
+  );
+  const nowMs = Number(clock?.now_ms ?? Date.now());
+  const todayIl = String(clock?.today_il ?? "");
+
+  const rows = await ch.queryJSON<FloorRow>(
+    `SELECT machine,
+            countIf(harness != 'antigravity') AS non_agy_rows,
+            toString(minIf(toDate(ts), harness != 'antigravity')) AS min_utc_day,
+            toString(minIf(toDate(ts, 'Asia/Jerusalem'), harness != 'antigravity')) AS min_il_day,
+            countIf(harness = 'antigravity') AS agy_rows,
+            toString(minIf(toDate(ts, 'Asia/Jerusalem'), harness = 'antigravity')) AS min_agy_il_day,
+            toUnixTimestamp64Milli(now64(3)) AS now_ms,
+            toString(toDate(now(), 'Asia/Jerusalem')) AS today_il
+     FROM tokenlayer.session_events
+     WHERE ts > toDateTime64(0, 3, 'UTC')${machineFilter}
+     GROUP BY machine
+     ${settings}`,
+  );
+
+  const byMachine = new Map<string, MachineLiveFloor>();
+  for (const r of rows) {
+    const nonAgyRows = Number(r.non_agy_rows);
+    const agyRows = Number(r.agy_rows);
+    byMachine.set(
+      r.machine,
+      computeLiveFloor({
+        machine: r.machine,
+        nonAgyRows,
+        minUtcDay: nonAgyRows > 0 ? r.min_utc_day : null,
+        minIlDay: nonAgyRows > 0 ? r.min_il_day : null,
+        agyRows,
+        minAgyIlDay: agyRows > 0 ? r.min_agy_il_day : null,
+        nowMs: Number(r.now_ms || nowMs),
+      }),
+    );
+  }
+  return { nowMs, todayIl, byMachine };
+}
+
+type StoredDailyRow = {
+  day: string;
+  machine: string;
+  harness: string;
+  project: string;
+  model: string;
+  sessions: string | number;
+  messages: string | number;
+  input_tokens: string | number;
+  output_tokens: string | number;
+  cache_read_tokens: string | number;
+  cache_creation_tokens: string | number;
+  reasoning_tokens: string | number;
+  source: UsageDailySource;
+  source_paths: string | number;
+};
+
+export async function readExistingDaily(
+  ch: ClickHouse,
+  opts: { machine?: string; minDay?: string; maxDay?: string; readonly?: boolean } = {},
+): Promise<Map<string, UsageDailyRow>> {
+  fixed(ch, "usage_daily");
+  const clauses: string[] = [];
+  if (opts.machine) clauses.push(`u.machine = '${assertValidMachine(opts.machine)}'`);
+  if (opts.minDay) clauses.push(`u.day >= toDate('${assertValidDay(opts.minDay)}')`);
+  if (opts.maxDay) clauses.push(`u.day <= toDate('${assertValidDay(opts.maxDay)}')`);
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const settings = opts.readonly ? "SETTINGS readonly=1, max_execution_time=15" : "SETTINGS max_execution_time=15";
+  const rows = await ch.queryJSON<StoredDailyRow>(
+    `SELECT toString(u.day) AS day, u.machine AS machine, u.harness AS harness, u.project AS project, u.model AS model,
+            u.sessions AS sessions, u.messages AS messages, u.input_tokens AS input_tokens, u.output_tokens AS output_tokens,
+            u.cache_read_tokens AS cache_read_tokens, u.cache_creation_tokens AS cache_creation_tokens, u.reasoning_tokens AS reasoning_tokens,
+            u.source AS source, u.source_paths AS source_paths
+     FROM tokenlayer.usage_daily AS u FINAL
+     ${where}
+     ${settings}`,
+  );
+  const out = new Map<string, UsageDailyRow>();
+  for (const r of rows) {
+    const row: UsageDailyRow = {
+      day: r.day,
+      machine: r.machine,
+      harness: r.harness,
+      project: r.project,
+      model: r.model,
+      sessions: Number(r.sessions),
+      messages: Number(r.messages),
+      input_tokens: Number(r.input_tokens),
+      output_tokens: Number(r.output_tokens),
+      cache_read_tokens: Number(r.cache_read_tokens),
+      cache_creation_tokens: Number(r.cache_creation_tokens),
+      reasoning_tokens: Number(r.reasoning_tokens),
+      source: r.source,
+      source_paths: Number(r.source_paths),
+    };
+    out.set(dailyRowKey(row), row);
+  }
+  return out;
+}
+
+export type WriteDailyOptions = {
+  kind: UsageDailySource;
+  machine: string;
+  sinceDay?: string | null;
+  cutoffDay?: string | null;
+  sourcePaths: number;
+  /** Existing rows inside the refreshed window; keys absent from `rows` matching `shouldTombstone` are zeroed. */
+  existing: Map<string, UsageDailyRow>;
+  shouldTombstone?: (existingRow: UsageDailyRow) => boolean;
+};
+
+export type WriteDailyResult = {
+  rowsWritten: number;
+  tombstonesWritten: number;
+  firstDay: string | null;
+  lastDay: string | null;
+};
+
+/**
+ * Diff computed rows against existing `usage_daily FINAL`, write only changed/new rows (and zeroed
+ * tombstones for vanished keys in refreshed rollup windows) grouped per monthly partition with
+ * deterministic dedup tokens, and record one run-provenance row if anything changed.
+ * A rerun with no changes inserts 0 rows into both `usage_daily` and `usage_daily_runs`.
+ */
+export async function writeDailyDiff(
+  ch: ClickHouse,
+  rows: readonly UsageDailyRow[],
+  opts: WriteDailyOptions,
+): Promise<WriteDailyResult> {
+  fixed(ch, "usage_daily");
+  fixed(ch, "usage_daily_runs");
+
+  const nextByKey = new Map<string, UsageDailyRow>();
+  for (const r of rows) nextByKey.set(dailyRowKey(r), r);
+
+  const toWrite: UsageDailyRow[] = [];
+  for (const r of rows) {
+    const prev = opts.existing.get(dailyRowKey(r));
+    if (prev && dailyMetricsEqual(prev, r)) continue;
+    toWrite.push(r);
+  }
+
+  let tombstonesWritten = 0;
+  if (opts.shouldTombstone) {
+    for (const [key, prev] of opts.existing) {
+      if (nextByKey.has(key)) continue;
+      if (prev.messages === 0 && prev.sessions === 0) continue;
+      if (!opts.shouldTombstone(prev)) continue;
+      toWrite.push({
+        day: prev.day,
+        machine: prev.machine,
+        harness: prev.harness,
+        project: prev.project,
+        model: prev.model,
+        sessions: 0,
+        messages: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        reasoning_tokens: 0,
+        source: opts.kind,
+        source_paths: 0,
+      });
+      tombstonesWritten++;
+    }
+  }
+
+  const days = rows.map((r) => r.day).sort();
+  const firstDay = days[0] ?? null;
+  const lastDay = days.at(-1) ?? null;
+
+  if (toWrite.length === 0) {
+    return { rowsWritten: 0, tombstonesWritten: 0, firstDay, lastDay };
+  }
+
+  // Group writes by monthly partition (YYYY-MM) so each insert touches 1 partition with a stable dedup token.
+  const byMonth = new Map<string, UsageDailyRow[]>();
+  for (const r of [...toWrite].sort(compareDailyRows)) {
+    const month = r.day.slice(0, 7);
+    const list = byMonth.get(month) ?? [];
+    list.push(r);
+    byMonth.set(month, list);
+  }
+
+  for (const [month, batch] of [...byMonth].sort(([a], [b]) => a.localeCompare(b))) {
+    const token = sha256Hex(`usage-daily:v1:${opts.kind}:${opts.machine}:${month}:${JSON.stringify(batch)}`);
+    await ch.insert("usage_daily", batch, token);
+  }
+
+  const runRow = {
+    kind: opts.kind,
+    machine: opts.machine,
+    since_day: opts.sinceDay ?? null,
+    cutoff_day: opts.cutoffDay ?? null,
+    first_day: firstDay,
+    last_day: lastDay,
+    source_paths: opts.sourcePaths,
+    rows_written: toWrite.length,
+  };
+  await ch.insert("usage_daily_runs", [runRow]);
+
+  return { rowsWritten: toWrite.length, tombstonesWritten, firstDay, lastDay };
+}

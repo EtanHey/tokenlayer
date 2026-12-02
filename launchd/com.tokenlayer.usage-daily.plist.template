@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- tokenlayer-usage-daily (M1 hub only): recomputes the last 7 Israel days of session_events into usage_daily every 15 min.
+     Install: scripts/deploy/setup.sh usage-daily.
+     Secrets are read at runtime from ~/.config/tokenlayer/{clickhouse,clickhouse-writer}.env (mode 600), never placed here. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.tokenlayer.usage-daily</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BUN__</string>
+    <string>__REPO__/src/usage-daily/main.ts</string>
+    <string>rollup</string>
+    <string>--days</string>
+    <string>7</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>CLICKHOUSE_USER</key>
+    <string>tokenlayer_writer</string>
+    <key>TOKENLAYER_ENV_FILES</key>
+    <string>__HOME__/.config/tokenlayer/clickhouse.env:__HOME__/.config/tokenlayer/clickhouse-writer.env</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>900</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/tokenlayer/usage-daily.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/tokenlayer/usage-daily.log</string>
+</dict>
+</plist>

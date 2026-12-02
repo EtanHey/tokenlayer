@@ -11,4 +11,12 @@ if [ "$1" = "hand-reading" ]; then
   shift
   exec bun "$(dirname "$0")/../src/dashboard/hand-reading.ts" "$@"
 fi
+if [ "$1" = "backfill-daily" ]; then
+  shift
+  exec bun "$(dirname "$0")/../src/usage-daily/main.ts" backfill "$@"
+fi
+if [ "$1" = "rollup-daily" ]; then
+  shift
+  exec bun "$(dirname "$0")/../src/usage-daily/main.ts" rollup "$@"
+fi
 exec bun "$(dirname "$0")/../src/session/main.ts" "$@"
