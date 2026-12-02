@@ -9,10 +9,11 @@ export const REDACTED = "[redacted]";
 
 // Match key families regardless of case/separators. Usage counters are metadata, not credentials.
 const KEY_NAME = "[a-z_][a-z0-9_.-]*";
-const ASSIGNMENT = new RegExp(String.raw`(?:\\+[nr]|(?<![\w.-]))(?:--(${KEY_NAME})(?:[ \t]+|=[ \t]*)|(${KEY_NAME})(?:\\*["'])?[ \t]*[=:][ \t]*)`, "gi");
-const SENSITIVE_NAME = /password|passwd|secret|token|key|auth|cookie|credential|session|bearer/i;
+const ASSIGNMENT = new RegExp(String.raw`(?:\\+[nrt]|(?<![\w.-]))(?:--(${KEY_NAME})(?:[ \t]+|(?:\\+t)+|=[ \t]*)|(${KEY_NAME})(?:\\*["'])?[ \t]*[=:][ \t]*)`, "gi");
+const SENSITIVE_NAME = /password|passwd|passphrase|pwd|secret|token|key|auth|cookie|credential|session|bearer/i;
 const normalizeKey = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, "");
-const sensitiveKey = (key: string) => SENSITIVE_NAME.test(normalizeKey(key).replace(/tokenlayer/g, '')) && !/^(?:(?:input|output|total|cached|cachereadinput|cachecreationinput)tokens(?:details)?|tokencount|totaltokenusage|lasttokenusage|sessionid|parentsessionid|clientkeyhash|authtype)$/.test(normalizeKey(key));
+const withoutProductName = (text: string) => text.replace(/tokenlayer/gi, ' ');
+const sensitiveKey = (key: string) => SENSITIVE_NAME.test(normalizeKey(withoutProductName(key))) && !/^(?:(?:input|output|total|cached|cachereadinput|cachecreationinput)tokens(?:details)?|tokencount|totaltokenusage|lasttokenusage|sessionid|parentsessionid|clientkeyhash|authtype)$/.test(normalizeKey(key));
 
 /** Shell arguments can join quoted/unquoted segments and escape otherwise separating bytes. */
 function shellArgumentEnd(text: string, start: number): number {
@@ -70,6 +71,25 @@ function valueEnd(text: string, start: number, wholeLine: boolean, wrapperAt: nu
   return { start, end };
 }
 
+/** Find the end of a JSON object or array without treating delimiters in strings as structure. */
+function jsonContainerEnd(text: string, start: number): number {
+  const closing: string[] = [];
+  let quoted = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === "{" || ch === "[") closing.push(ch === "{" ? "}" : "]");
+    else if (ch === "}" || ch === "]") {
+      if (ch !== closing.pop()) break;
+      if (!closing.length) return i + 1;
+    }
+  }
+  return text.length; // An incomplete sensitive container can still contain opaque values.
+}
+
 function redactAssignments(text: string, nesting = 0): string {
   const parts: string[] = [];
   let copied = 0;
@@ -78,12 +98,12 @@ function redactAssignments(text: string, nesting = 0): string {
   // A local matcher keeps recursive decoding from changing the outer scan's cursor.
   const assignment = new RegExp(ASSIGNMENT);
   const strings = /"(?:[^"\\\r\n]|\\.)*"/g;
+  const counter = /\d{1,9}(?=[ \r\n]|$)/y;
+  const tabAfterDigits = /\d+\t[ \t]*/y;
   let string: RegExpExecArray | null | undefined;
   for (let match = assignment.exec(text); match; match = assignment.exec(text)) {
     const rawKey = match[1] ?? match[2];
     if (!sensitiveKey(rawKey)) continue;
-    // Steer's credentials=<integer> is a counter; opaque, quoted and fractional values stay secret.
-    if (/^credentials=$/i.test(match[0]) && /^\d+(?=\s|$)/.test(text.slice(assignment.lastIndex))) continue;
     while (string === undefined || (string && string.index + string[0].length <= match.index)) string = strings.exec(text);
     if (string && string.index < match.index && assignment.lastIndex < string.index + string[0].length) {
       try {
@@ -95,14 +115,37 @@ function redactAssignments(text: string, nesting = 0): string {
       } catch { /* A shell-quoted or malformed string is handled as raw text below. */ }
     }
     // Quoted object keys have JSON value boundaries; unquoted headers own folded lines.
-    const header = match[0].includes(":") && !/["']/.test(match[0]);
+    const colon = match[0].includes(":");
+    const header = colon && !/["']/.test(match[0]);
+    let start = assignment.lastIndex;
+    let tabTailAt = 0;
+    // Steer prints a short, space-delimited integer. A tab can be part of an opaque value.
+    if (/^credentials=$/i.test(match[0])) {
+      counter.lastIndex = tabAfterDigits.lastIndex = start;
+      if (counter.test(text)) continue;
+      if (tabAfterDigits.test(text)) tabTailAt = tabAfterDigits.lastIndex;
+    }
+    if (colon && match[0].includes('"')) {
+      while (text[start] && /[ \t\r\n]/.test(text[start])) start++;
+      if (text[start] === "{" || text[start] === "[") {
+        const end = jsonContainerEnd(text, start);
+        parts.push(text.slice(copied, start), JSON.stringify(REDACTED));
+        copied = assignment.lastIndex = end;
+        continue;
+      }
+    }
+    // An empty header can put its entire value on the following, unindented line.
+    if (header && /[\r\n]/.test(text[start] ?? "")) {
+      const next = start + (text.startsWith("\r\n", start) ? 2 : 1);
+      if (text[next] && !/\s/.test(text[next])) start = next;
+    }
     const lineStart = text.lastIndexOf("\n", match.index - 1) + 1;
     const env = !!match[2] && match[0].includes("=") && /^[ \t]*(?:export[ \t]+)?$/.test(text.slice(lineStart, match.index));
-    const span = match[1] || (!env && match[0].includes("=") && !/[?&]/.test(text[match.index - 1] ?? ""))
-      ? { start: assignment.lastIndex, end: shellArgumentEnd(text, assignment.lastIndex) }
-      : valueEnd(text, assignment.lastIndex, header || env, match.index - 1, header);
+    const span = tabTailAt || match[1] || (!env && match[0].includes("=") && !/[?&]/.test(text[match.index - 1] ?? ""))
+      ? { start, end: shellArgumentEnd(text, tabTailAt || start) }
+      : valueEnd(text, start, header || env, match.index - 1, header);
     // A shell word may cross physical lines inside quotes or after a backslash.
-    if (env) span.end = Math.max(span.end, shellArgumentEnd(text, assignment.lastIndex));
+    if (env) span.end = Math.max(span.end, shellArgumentEnd(text, start));
     if (span.end <= span.start) continue;
     parts.push(text.slice(copied, span.start), REDACTED);
     copied = span.end;
@@ -111,8 +154,8 @@ function redactAssignments(text: string, nesting = 0): string {
   return copied ? parts.join("") + text.slice(copied) : text;
 }
 
+const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
 const RULES: [RegExp, string][] = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, REDACTED],
   [/(\\+(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, `$1$2${REDACTED}`],
   [/(\\+(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(Basic\s+)[A-Za-z0-9+/]{16,}={0,2}/g, `$1$2${REDACTED}`],
   [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]*:[^\s/@]*@/gi, `$1${REDACTED}@`],
@@ -130,7 +173,7 @@ function redactTails(text: string): string {
   return text.replace(/[A-Za-z0-9_+/-]{24,}={0,2}/g, (run, at: number) => {
     const before = text.slice(Math.max(0, at - 64), at);
     const after = text.slice(at + run.length, at + run.length + 64);
-    const nearby = normalizeKey(`${before} ${after}`).replace(/tokenlayer/g, '');
+    const nearby = normalizeKey(withoutProductName(`${before} ${after}`));
     if (!SENSITIVE_NAME.test(nearby)) return run;
     // Keep identifiable paths, git hashes, UUIDs and numbers even near sensitive prose.
     if (/^[0-9]+$/.test(run) || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(run)
@@ -147,7 +190,8 @@ function redactTails(text: string): string {
 
 /** Shape/assignment redaction for a locally verified file-receipt path only. */
 export function redactVerifiedFilePath(text: string): string {
-  let out = redactAssignments(text);
+  // Recognize the entire PEM block before a header assignment can consume its opening line.
+  let out = redactAssignments(text.replace(PRIVATE_KEY, REDACTED));
   for (const [re, replacement] of RULES) out = out.replace(re, replacement);
   return out;
 }

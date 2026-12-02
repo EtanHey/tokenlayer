@@ -33,6 +33,60 @@ test('steer API error redacts on stderr', async () => {
   finally { server.stop(true); }
 });
 
+const fixtureWord = 'paperorchid';
+const fixtureTail = 'F8dX4wZ2rB7cP1nU9hM3qJ6s';
+const fixtureDigits = '01234567890123456789012345678901';
+const fixturePrefix = 'fixture '.repeat(9);
+const masked = '[redacted]';
+const diagnosticCases = [
+  ['JSON-escaped CLI tab', JSON.stringify(`tool\t--password\t${fixtureWord} --count 123`), fixtureWord,
+    JSON.stringify(`tool\t--password\t${masked} --count 123`)],
+  ['nested sensitive object', JSON.stringify({ auth: { note: `${fixtureWord} ] }`, extra: [{ count: 4 }] }, rows: 12 }), fixtureWord,
+    JSON.stringify({ auth: masked, rows: 12 })],
+  ['nested sensitive array', JSON.stringify({ auth: [{ note: fixtureWord }, [4]], rows: 12 }), fixtureWord,
+    JSON.stringify({ auth: masked, rows: 12 })],
+  ['separate product-name fragments', `${fixturePrefix}bad token ${fixtureTail} layer`, fixtureTail,
+    `${fixturePrefix}bad token ${masked} layer`],
+  ['underscored token name', `TOKEN_LAYER=${fixtureWord}`, fixtureWord, `TOKEN_LAYER=${masked}`],
+  ['tab tail after a counter-like value', JSON.stringify(`credentials=3\t${fixtureWord}`), fixtureWord,
+    JSON.stringify(`credentials=${masked}`)],
+  ['newline value in escaped JSON', JSON.stringify(`apikey:\n${fixtureWord}\nrows=12`), fixtureWord,
+    JSON.stringify(`apikey:\n${masked}\nrows=12`)],
+  ['long digit-only credential', `credentials=${fixtureDigits}`, fixtureDigits, `credentials=${masked}`],
+  ['passphrase field', `passphrase=${fixtureWord}`, fixtureWord, `passphrase=${masked}`],
+  ['pwd field', `pwd=${fixtureWord}`, fixtureWord, `pwd=${masked}`],
+] as const;
+
+async function steerDiagnostic(detail: string) {
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ error: detail }, { status: 500 }) });
+  try {
+    return await run('steer', { CLIPROXY_MGMT_KEY: 'inert', TOKENLAYER_HUB_URL: server.url.href }, undefined, ['--once']);
+  } finally { server.stop(true); }
+}
+
+test.each(diagnosticCases)('steer stderr redacts %s', async (_name, detail, hidden, expected) => {
+  const result = await steerDiagnostic(detail);
+  expect(result.code).not.toBe(0);
+  expect(result.err).toContain('GET /credentials -> 500:');
+  expect(result.err).not.toContain(hidden);
+  expect(result.err).toContain(`GET /credentials -> 500: ${expected}\n`);
+});
+
+test('steer stderr keeps JSON framing with an escaped, multiline sensitive object', async () => {
+  const detail = JSON.stringify(`{"auth":\n {"note":"${fixtureWord}"}, "rows":12}`);
+  const expected = JSON.stringify('{"auth":\n "[redacted]", "rows":12}');
+  const result = await steerDiagnostic(detail);
+  expect(result.err).not.toContain(fixtureWord);
+  expect(result.err).toContain(`GET /credentials -> 500: ${expected}\n`);
+});
+
+test('steer stderr retains legitimate counters and long public numbers', async () => {
+  const counters = `tokenlayer-steer: credentials=999999999 changes=0 errors=0 public_count=${fixtureDigits}`;
+  const result = await steerDiagnostic(counters);
+  expect(result.code).not.toBe(0);
+  expect(result.err).toContain(counters);
+});
+
 test('drain startup path failure is redacted', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'egress-'));
   try {
