@@ -7,18 +7,18 @@ reads the panel itself every 10 minutes.
 
 ## What one run does
 
-1. It takes a single-instance lock (`agy-quota.lock`, which holds the owner's pid). A lock whose owner has exited is
-   taken over once; a live one makes the run stop with `busy`.
+1. It takes a single-instance lock (`agy-quota.lock`, which holds the owner's pid). A lock whose owner has exited or
+   whose age has reached 5 minutes is taken over once. A younger lock with a live owner makes the run stop with `busy`.
 2. It starts `agy` under a pseudo-terminal (Bun's `terminal` spawn option, 160×80) in an empty working folder,
    `~/.config/tokenlayer/agy-cwd`. agy asks before it works in an untrusted folder, so that folder is trusted for this
    session only through `--settings '{"trustedWorkspaces":[…]}'`. Those settings are never saved, and agy's own
    settings file is left alone.
-3. When agy's idle footer appears, the run types `/usage` and waits for the slash menu to offer "View model quota
-   usage". Only then does it press Enter. The menu opens only when `/` arrived first, so Enter runs the command and
+3. It waits up to 25 s for agy's idle footer, then types `/usage` and waits for the slash menu to offer "View model
+   quota usage". Only then does it press Enter. The menu opens only when `/` arrived first, so Enter runs the command and
    never sends a prompt. No model is invoked. If the menu does not appear, Enter is never pressed (`no-menu`).
 4. It reads the panel until both pools have parsed. agy first draws "Loading quota summary...", then fills the pools in.
-5. It closes agy: Esc, Ctrl-C twice, then SIGTERM, then SIGKILL. The hard deadline is 30 s, and agy is always stopped
-   before the run ends.
+5. The 40 s read deadline includes the startup wait. Cleanup can run past the deadline and stops agy before the run
+   ends using Esc, Ctrl-C twice, SIGTERM and SIGKILL as needed.
 
 The parser never reads the Account line, so the e-mail address never reaches the reading, a log or the file.
 "Refreshes in 6d 6h 20m" becomes an absolute time counted from the read. "Quota available" means 100% left with no
