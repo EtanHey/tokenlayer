@@ -406,15 +406,16 @@ export function agentsBoth(o: {
 const WEEK_START = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem')";
 // Last week's Monday is the Date seven days before this week's: calendar days, so a clock change cannot move it.
 const LAST_WEEK_START = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem') - 7, 3, 'Asia/Jerusalem')";
-/** Each spend span's request window and folder context (two days before the window, as for the week). session_events keeps
- * 30 days, so on the 30-day span the oldest requests can find no folder ("No folder recorded"). */
-const SPEND_WINDOWS: Record<SpendSpan, { requests: string; context: string }> = {
+/** Each spend span's request window and folder context (two days before the window, as for the week, up to the window's
+ * end: a closed week reads no folder from later, so it never changes). session_events keeps 30 days, so on the 30-day
+ * span the oldest requests can find no folder ("No folder recorded"). */
+const SPEND_WINDOWS: Record<SpendSpan, { requests: string; context: string; end: string }> = {
   week: { requests: `ts >= ${WEEK_START} AND ts <= now64(3)`,
-    context: `ts >= ${WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY` },
+    context: `ts >= ${WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: "ts <= now64(3)" },
   lastweek: { requests: `ts >= ${LAST_WEEK_START} AND ts < ${WEEK_START}`,
-    context: `ts >= ${LAST_WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY` },
+    context: `ts >= ${LAST_WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: `ts < ${WEEK_START}` },
   "30d": { requests: "ts >= now64(3) - INTERVAL 30 DAY AND ts <= now64(3)",
-    context: `ts >= now64(3) - INTERVAL ${30 + LIMITS.spendContextLookbackDays} DAY` },
+    context: `ts >= now64(3) - INTERVAL ${30 + LIMITS.spendContextLookbackDays} DAY`, end: "ts <= now64(3)" },
 };
 export const spendContextBound = SPEND_WINDOWS.week.context;
 export function spendSpanSQL(span: SpendSpan) {
@@ -424,12 +425,12 @@ export function spendSpanSQL(span: SpendSpan) {
   // every session (checked on live data for each span), at a fraction of the join: 30 days fit the 2 s budget.
   return `WITH req AS (
  SELECT session_id, ts, total_tokens, model FROM tokenlayer.proxy_usage FINAL
- WHERE ${w.requests}
+ WHERE ${w.requests} AND provider = 'claude'
  ), events AS (
  -- Bounded context includes the two days before the window. Shipper project rolls worktrees into their repo.
  SELECT session_id, ts, if(project != '', project, '(other)') AS folder, ingested_at, byte_offset, content_hash
  FROM tokenlayer.session_events
- WHERE ${w.context} AND ts <= now64(3) AND session_id != '' AND (cwd != '' OR project != '')
+ WHERE ${w.context} AND ${w.end} AND session_id != '' AND (cwd != '' OR project != '')
  AND session_id IN (SELECT session_id FROM req WHERE session_id != '')
  ), sessions AS (
  SELECT session_id, uniqExact(folder) AS folders, any(folder) AS only FROM events GROUP BY session_id

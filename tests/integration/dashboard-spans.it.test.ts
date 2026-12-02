@@ -81,3 +81,22 @@ test("spend: last week and 30 days take only their own requests", async () => {
   expect(month["lastweek-folder"]).toBe(40);
   expect(month["thisweek-folder"]).toBe(2);
 });
+
+// R-265 nit 4: the heading says "Claude through the hub", so only Claude rows count; and a closed week stays closed: a
+// folder first seen this week does not re-attribute last week's requests (nor does reading it scan this week's events).
+test("spend counts only Claude rows, and last week reads no folder from this week", async () => {
+  const [w] = await ch.client.queryJSON<any>(`SELECT toUnixTimestamp64Milli(
+    toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem')) AS start`);
+  const week = Number(w.start), now = await clock();
+  const tokens = async (span: "week" | "lastweek" | "30d") => Object.fromEntries((await ch.client.queryJSON<any>(spendSpanSQL(span)))
+    .map(r => [r.project, Number(r.tokens)]));
+  const noFolder = (await tokens("lastweek"))["(no folder recorded)"] ?? 0; // earlier tests share this ClickHouse
+  await ch.client.insert("session_events", [event("m1", "cx", now - 60_000, "codex-folder"),
+    event("m1", "late", Math.max(week + 1000, now - 50_000), "late-folder")]);
+  await ch.client.insert("proxy_usage", [{ ...request("cx", now - 30_000, 77), provider: "codex", model: "gpt-5.5" },
+    request("late", week - 2 * D, 5)]);
+  const [thisWeek, lastWeek, month] = await Promise.all([tokens("week"), tokens("lastweek"), tokens("30d")]);
+  for (const t of [thisWeek, month]) expect(t["codex-folder"]).toBeUndefined();
+  expect(lastWeek["late-folder"]).toBeUndefined();
+  expect(lastWeek["(no folder recorded)"]).toBe(noFolder + 5);
+});

@@ -118,6 +118,11 @@ function barStart(t, bucketHours) {
   for (let guard = 0; guard < 2 && ilClock(at).h !== floor; guard++) at += (ilClock(at).h === (floor + 23) % 24 ? 1 : -1) * HOUR;
   return at;
 }
+/** Where the bar starting at `t` ends: the next bar's start. On a clock-change day a 6-hour bar is 5 or 7 hours long and a
+ * day is 23 or 25 (one hour past the plain length is always inside the next bar). */
+function barEnd(t, bucketHours) {
+  return bucketHours === 1 ? t + HOUR : barStart(t + (bucketHours + 1) * HOUR, bucketHours);
+}
 /** The `count` bars ending with the one holding `now`, oldest first. The page draws on its own clock, so a cached read
  * never shifts the chart. */
 function spanBars(bucketHours, count, now) {
@@ -272,8 +277,8 @@ function axisTicks(start, end, step) {
 /** A bar's time in words for the tooltip: "Mon 14:00 to 15:00", "Mon 12:00 to 18:00", or "Mon 30 Nov" for a day (with
  * "so far" while it is still going). `end` is now; a bar never claims time after it. */
 function barWords(t, bucketHours, end) {
-  const to = Math.min(t + bucketHours * HOUR, end);
-  if (bucketHours >= 24) return dayLong(t) + (t + bucketHours * HOUR > end ? ", so far" : "");
+  const next = barEnd(t, bucketHours), to = Math.min(next, end);
+  if (bucketHours >= 24) return dayLong(t) + (next > end ? ", so far" : "");
   return `${F_WD.format(t)} ${hm(t)} to ${hm(to)}`;
 }
 
@@ -624,7 +629,7 @@ function copyTarget(row) {
   return { value: c.value, label: c.kind === "thread" ? "Copy the T3 thread id" : "Copy the session id" };
 }
 
-globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, TOKEN_SPANS, spanFromURL, spanQuery, spanBars, barIndex, barWords, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
+globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, TOKEN_SPANS, spanFromURL, spanQuery, spanBars, barStart, barEnd, barIndex, barWords, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
   serves, logEntries, confirmedLine, ruleLine, routesNow, lanesNow, laneOut, routingRead, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
@@ -874,9 +879,10 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
         let top = base;
         segs.forEach((g, k) => {
           top = base - g.y - g.hh;
-          const cls = "fam-seg m-" + g.key;
-          if (k === segs.length - 1) svgEl("path", { d: topPath(bx0, top, bw2, g.hh, 2), class: cls }, svg);
-          else svgEl("rect", { x: bx0, y: top, width: bw2, height: g.hh, class: cls }, svg);
+          // The bar still filling (it holds now) is drawn lighter, so a short last bar reads as "so far", not as a drop.
+          const cls = "fam-seg m-" + g.key, now = i === n - 1 ? { "data-so-far": "" } : {};
+          if (k === segs.length - 1) svgEl("path", { d: topPath(bx0, top, bw2, g.hh, 2), class: cls, ...now }, svg);
+          else svgEl("rect", { x: bx0, y: top, width: bw2, height: g.hh, class: cls, ...now }, svg);
         });
         if (h.e429) {
           const ty = top - 9, cx = bx0 + bw2 / 2;
@@ -1070,6 +1076,7 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
       metrics = m;
       drawTraffic(null);
     } catch (e) {
+      if (b.dataset.span !== tokenSpan) return; // a later pick owns the picker now; its own read decides
       // The bars stay as they were, under their own title; the pressed button goes back to them.
       tokenSpan = metrics?.span?.id ?? DEFAULT_TOKEN_SPAN;
       history.replaceState(null, "", location.pathname + spanQuery(location.search, tokenSpan, DEFAULT_TOKEN_SPAN) + location.hash);

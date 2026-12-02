@@ -98,7 +98,7 @@ ${header("Spend by project", "", "Refresh")}
 <div class="seg" role="group" aria-label="Span" id="spend-span"><button type="button" data-value="week" aria-pressed="true">This week</button><button type="button" data-value="lastweek" aria-pressed="false">Last week</button><button type="button" data-value="30d" aria-pressed="false">30 days</button></div>
 </div>
 <section id="spend" class="card panel" aria-labelledby="spend-sub">
-<div class="panel-head"><p class="panel-sub" id="spend-sub">Tokens per project this week.</p><span class="read" id="spend-read"></span></div>
+<div class="panel-head"><p class="panel-sub" id="spend-sub">Claude through the hub, this week.</p><span class="read" id="spend-read"></span></div>
 <div id="spend-rows"></div>
 </section>
 </div>`;
@@ -121,10 +121,9 @@ const ROUTING = `${ROUTING_ICONS}
 <div id="routing" class="wrap rt">
 <header class="top">
 <h1>Claude routing</h1>
-<span class="meta">Which Claude account serves which model</span>
+<span class="meta">Which Claude account serves which model. Codex, Cursor and Antigravity aren't routed here.</span>
 <div class="actions"><span class="read" id="read-at"></span><button class="btn" type="button" id="read-now">${REFRESH}Read now</button></div>
 </header>
-<p class="page-sub">Only Claude goes through the hub. Codex, Cursor and Antigravity use their own accounts and aren't routed here.</p>
 <p class="load-status" id="load-status" role="status" hidden></p>
 <section class="card panel" id="split" aria-labelledby="split-h">
 <div class="split-head">
@@ -140,10 +139,12 @@ const ROUTING = `${ROUTING_ICONS}
 <section class="card panel" id="traffic" aria-labelledby="traffic-h">
 <div class="panel-head">
 <h2 id="traffic-h">Tokens per hour, last 48 hours</h2>
-<div class="seg" role="group" aria-label="Span" id="traffic-span"><button type="button" data-span="48h" aria-pressed="true">48 h</button><button type="button" data-span="7d" aria-pressed="false">7 d</button><button type="button" data-span="30d" aria-pressed="false">30 d</button></div>
-<div class="end legend" aria-label="Legend">
+<div class="end traffic-end">
+<div class="legend" aria-label="Legend">
 <span><i class="sw fable"></i>Fable</span><span><i class="sw haiku"></i>Haiku</span><span><i class="sw sonnet"></i>Sonnet</span><span><i class="sw opus"></i>Opus</span><span id="lg-other" hidden><i class="sw other"></i>Unknown models</span>
 <span><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited</span><span><i class="band"></i>Split off</span>
+</div>
+<div class="seg" role="group" aria-label="Span" id="traffic-span"><button type="button" data-span="48h" aria-pressed="true">48 h</button><button type="button" data-span="7d" aria-pressed="false">7 d</button><button type="button" data-span="30d" aria-pressed="false">30 d</button></div>
 </div>
 </div>
 <p class="panel-sub">Every Claude request through the hub, by the account that served it.</p>

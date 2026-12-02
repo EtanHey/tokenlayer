@@ -37,10 +37,12 @@ Its response contains:
   entry; none exists yet.
 - `spend`: `span` and its window: the current ISO week, Monday midnight in Asia/Jerusalem through now (DST aware,
   the default); `lastweek`, the Monday before through this Monday (calendar days, so a clock change cannot move it;
-  never `stale`, it is closed); or `30d`, the last 30 days. Token totals and project rows. Spend rows use the same model-family token fields as `/api/sessions`. A project is the shipper's normalized `project`, so repo roots and
+  never `stale`, it is closed); or `30d`, the last 30 days. Only `provider = 'claude'` rows count (the page says
+  "Claude through the hub"). Token totals and project rows. Spend rows use the same model-family token fields as `/api/sessions`. A project is the shipper's normalized `project`, so repo roots and
   worktrees roll up together; raw cwd paths never become project labels. An empty project on a
   folder event is `(other)`. ASOF uses session ID and exact event time, with its right side ordered
-  by session and event time. Context is bounded to the window's start minus two days through now. session_events keeps
+  by session and event time. Context is bounded to the window's start minus two days through the window's end (now, or this Monday for
+  `lastweek`, so a closed week never takes a folder first seen later). session_events keeps
   30 days, so on the 30-day span the oldest requests can find no folder and count as `(no folder recorded)`; the page
   says so. A session with one folder in its context takes that folder directly; only sessions that moved (36 of 10,220
   over 30 days on 2 Dec) go through the per-event ASOF match. That gives the same rows as matching every session

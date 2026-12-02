@@ -176,7 +176,7 @@ test('unknown vendor stats explain absent, short, sparse, failed and stale readi
     [[],{},'no readings in the last 24 h'],
     [[historyPoint(0.1,38)],{},'only 6 min of readings (needs 15)'],
     // Four hours with no reading, then only the current one: the gap and what the pace still needs (dashboard v3 B).
-    [[historyPoint(4,38)],{},`no readings ${hm(now-4*H)}–${hm(now)}; pace needs 15 min since then`],
+    [[historyPoint(4,38)],{},`back at ${hm(now+15*60_000)}`], // just after a gap: when the pace returns (the chart's band names the gap)
     [[],{history:{error:'unavailable'}},'pace readings did not load'],
     [[],{stale:true,stale_reason:'Reading is stale'},'Reading is stale'],
     [[],{pct:null},'no current percentage reading'],
@@ -184,7 +184,8 @@ test('unknown vendor stats explain absent, short, sparse, failed and stale readi
   for(const [rows,extra,reason] of cases) {
     const lab=vendorModel(rows,extra);
     expect(lab.st.burn).toEqual({value:'Unknown',sub:reason});
-    expect(lab.st.poolEmpty).toEqual({value:'Unknown',sub:reason});
+    // After a gap Pool empty says only "Unknown": the pace cell beside it says when it is back (T-265: said once).
+    expect(lab.st.poolEmpty).toEqual({value:'Unknown',sub:reason.startsWith('back at') ? null : reason});
   }
 });
 
