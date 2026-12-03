@@ -169,6 +169,18 @@ const startup = { spawn: "ok", pid: expect.any(Number), first_byte_ms: null, raw
 const fakeRun = (dir: string, mode: string, timeoutMs = 30_000) =>
   runOnce({ dir, bin: process.execPath, args: [FAKE, mode], timeoutMs });
 
+test("the default reader accepts a ready footer after the old 15 s cutoff", async () => {
+  const dir = scratch(), log = join(dir, "sent.log");
+  const result = await runOnce({ dir, bin: process.execPath, args: [FAKE, "late-ready", log] });
+  expect(result.error).toBeNull();
+  expect(result.file?.pools.map(pool => pool.id)).toEqual(["gemini", "other"]);
+  expect(readFileSync(log, "utf8")).toBe("/usage\r\x1b\x03");
+  const [receipt] = receipts(dir);
+  expect(receipt).toMatchObject({ spawn: "ok", alive_at_ready_cutoff: null, error: null });
+  expect(receipt.ready_ms).toBeGreaterThan(15_000);
+  expect(existsSync(join(dir, "agy-quota.lock"))).toBe(false);
+}, 50_000);
+
 test.each([
   ["silent-exit", { ...startup, exit_code: 7 }],
   ["escape-exit", { ...startup, first_byte_ms: expect.any(Number), raw_bytes: 7, exit_code: 8, error: "not-ready" }],

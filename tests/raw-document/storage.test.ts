@@ -157,13 +157,37 @@ test('stream exact request charge boundary and installed reserve cannot be bypas
     expect(f.inserts).toHaveLength(2);
   } finally { f.stop(); }
 });
-test('both policies refuse unknown/zero/negative/overflow/multi-disk/inconsistent accounting', async () => {
+for (const mode of ['manual', 'streaming'] as const) {
+  test(`${mode} caps an unreserved reading above free space at the write budget boundary`, async () => {
+    const f = fixture(mode);
+    try {
+      f.setDisks([disk(String(100 * GiB), String(40 * GiB))]);
+      await f.store.put(input());
+      const charge = f.inserts[0].body.length;
+      const required = mode === 'manual'
+        ? 2 * charge + Math.ceil(2 * charge / 4) + 14 * GiB
+        : streamBase + 5 * charge;
+      const reserve = String(40 * GiB);
+      const unreserved = String(required + 4096);
+
+      f.setDisks([disk(unreserved, reserve, String(required - 1))]);
+      await expect(f.store.put(input())).rejects.toThrow('SPACE_REFUSED');
+      expect(f.inserts).toHaveLength(1);
+
+      f.setDisks([disk(unreserved, reserve, String(required))]);
+      await expect(f.store.put(input())).resolves.toMatchObject({ status: 'ACKNOWLEDGED' });
+      expect(f.inserts).toHaveLength(2);
+    } finally { f.stop(); }
+  });
+}
+
+test('both policies refuse unknown, zero, negative, overflowing or multi-disk readings', async () => {
   for (const mode of ['manual', 'streaming'] as const) {
     const f = fixture(mode);
     try {
       const good = disk(String(100 * GiB));
       const bad = [undefined, '0', '-1', 'NaN', 'Infinity', '9007199254740992', 123, Number.NaN];
-      const rowsList = [[], [good, good], [{ ...good, name: 'other' }], [disk('101', '1', '100')],
+      const rowsList = [[], [good, good], [{ ...good, name: 'other' }],
         ...['free_space', 'unreserved_space', 'keep_free_space'].flatMap(field =>
           bad.filter(v => field !== 'keep_free_space' || v !== '0' || mode === 'streaming').map(v => [{ ...good, [field]: v }]))];
       if (mode === 'manual') rowsList.push([disk(String(Number.MAX_SAFE_INTEGER), String(Number.MAX_SAFE_INTEGER))]);

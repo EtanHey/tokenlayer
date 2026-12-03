@@ -1,6 +1,7 @@
 // A stand-in for agy under a real pseudo-terminal. Modes: ok (idle footer, slash menu, then the recorded panel),
 // hang (prints nothing, ignores input), no-menu (idle footer, never a slash menu), stubborn (ignores Esc and Ctrl-C),
-// weekly-out (ok, with a used-up weekly limit), silent-exit and escape-exit (exit before the footer).
+// weekly-out (ok, with a used-up weekly limit), late-ready (ok, with an 18 s footer delay),
+// silent-exit and escape-exit (exit before the footer).
 // Every byte it receives is appended to the log file given as the second argument.
 import { appendFileSync, readFileSync } from "node:fs";
 
@@ -18,7 +19,9 @@ if (mode === "child") {
   c.unref();
 }
 const out = (s: string) => process.stdout.write(s);
-if (["ok", "weekly-out", "no-menu", "stubborn", "child"].includes(mode)) setTimeout(() => out("\x1b[38;5;109m? for shortcuts\x1b[m\r\n"), 200);
+if (["ok", "weekly-out", "no-menu", "stubborn", "child", "late-ready"].includes(mode)) {
+  setTimeout(() => out("\x1b[38;5;109m? for shortcuts\x1b[m\r\n"), mode === "late-ready" ? 18_000 : 200);
+}
 let typed = "";
 process.stdin.on("data", (d: Buffer) => {
   const s = d.toString("utf8");

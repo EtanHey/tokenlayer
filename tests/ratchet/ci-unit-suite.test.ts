@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const runner = resolve("ratchet/ci-unit-suite.mjs");
 
@@ -12,7 +12,6 @@ test("parallel shards and the serial phase preserve Bun's inventory and propagat
   const phaseReceipts = join(root, "phases");
   const indices = Array.from({ length: 8 }, (_, index) => index);
   mkdirSync(join(cwd, "tests"), { recursive: true });
-  mkdirSync(join(cwd, "tests/integration"));
   mkdirSync(bin);
   mkdirSync(phaseReceipts);
   const run = (args: string[], env: Record<string, string> = {}) => Bun.spawnSync(args, {
@@ -30,15 +29,24 @@ test("parallel shards and the serial phase preserve Bun's inventory and propagat
       writeFileSync(join(cwd, "tests", index === 7 ? "7&.test.ts" : `${index}.test.ts`), `import { test } from "bun:test";
         test("case ${index}", () => Bun.write("marker-${index}", "ok"));
         test.skip("optional ${index}", () => {});`);
-    writeFileSync(join(cwd, "tests/integration/backfill-space.it.test.ts"), `import { expect, test } from "bun:test";
-      import { existsSync, readdirSync } from "node:fs";
-      test("isolated case", () => {
-        if (!process.env.PHASE_RECEIPTS) return;
-        expect(process.env.BUN_TEST_PHASE).toBe("serial");
-        expect(readdirSync(process.env.PHASE_RECEIPTS).sort()).toEqual(["1", "2", "3", "4"]);
-        expect(process.cwd()).not.toBe(${JSON.stringify(cwd)});
-        expect(existsSync("parallel-phase")).toBe(false);
-      });`);
+    // The real suites measure disk space or impose server-startup and decode deadlines.
+    const isolatedFiles = [
+      "tests/integration/backfill-space.it.test.ts",
+      "tests/lib/local-clickhouse-phases.test.ts",
+      "tests/metadata/member-pin.test.ts",
+    ];
+    for (const file of isolatedFiles) {
+      mkdirSync(dirname(join(cwd, file)), { recursive: true });
+      writeFileSync(join(cwd, file), `import { expect, test } from "bun:test";
+        import { existsSync, readdirSync } from "node:fs";
+        test("isolated ${file}", () => {
+          if (!process.env.PHASE_RECEIPTS) return;
+          expect(process.env.BUN_TEST_PHASE).toBe("serial");
+          expect(readdirSync(process.env.PHASE_RECEIPTS).sort()).toEqual(["1", "2", "3", "4"]);
+          expect(process.cwd()).not.toBe(${JSON.stringify(cwd)});
+          expect(existsSync("parallel-phase")).toBe(false);
+        });`);
+    }
     writeFileSync(join(cwd, "tests", "excluded.property.test.ts"), "throw Error('excluded property file ran');\n");
     writeFileSync(join(cwd, "outside.test.ts"), "throw Error('file outside test root ran');\n");
     commit();
@@ -46,7 +54,7 @@ test("parallel shards and the serial phase preserve Bun's inventory and propagat
     expect(run(["bun", "test", "--reporter=junit", `--reporter-outfile=${serialReport}`]).exitCode).toBe(0);
     for (const index of indices) rmSync(join(cwd, `marker-${index}`));
 
-    // Mark each shard only after real Bun exits. The isolated file checks
+    // Mark each shard only after real Bun exits. Each isolated file checks
     // both its phase and that all four parallel subprocesses have finished.
     writeFileSync(join(bin, "bun"), `#!/bin/sh
 for arg in "$@"; do
@@ -68,7 +76,7 @@ exec "$REAL_BUN" "$@"
       PATH: `${bin}:${process.env.PATH}`, REAL_BUN: process.execPath, PHASE_RECEIPTS: phaseReceipts,
     });
     expect(sharded.exitCode, sharded.stderr.toString()).toBe(0);
-    expect(readFileSync(unitOutput, "utf8")).toContain("9 pass");
+    expect(readFileSync(unitOutput, "utf8")).toContain(`${indices.length + isolatedFiles.length} pass`);
     const cases = (file: string) => [...readFileSync(file, "utf8").matchAll(/<testcase name="([^"]*)"/g)].map(match => match[1]).sort();
     expect(cases(unitJunit)).toEqual(cases(serialReport));
     for (const index of indices) expect(existsSync(join(cwd, `marker-${index}`))).toBe(false);
