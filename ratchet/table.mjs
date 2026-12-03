@@ -19,6 +19,18 @@ export function evaluate(row, value, baseline) {
   if (!Number.isFinite(value) || (baseline !== undefined && !Number.isFinite(baseline))) return false;
   return row.direction === 'min' ? value >= budget(row, baseline) : value <= budget(row, baseline);
 }
+/**
+ * One row's verdict. A `pass` row is judged on the candidate alone: a base-side failure stays visible
+ * as `mainRed` (and main's own push run still fails on it) but cannot block the PR that fixes it.
+ * Numeric rows still need a finite base, because their budget is computed from it.
+ */
+export function rowStatus(row, value, before, hasBase) {
+  const mainRed = row.direction === 'pass' && hasBase && before !== true;
+  const present = row.direction === 'pass' ? typeof value === 'boolean'
+    : Number.isFinite(value) && (!hasBase || Number.isFinite(before));
+  const pass = present && (row.reportOnly === true || evaluate(row, value, hasBase ? before : undefined));
+  return { pass, mainRed };
+}
 export function parseRows(doc) {
   if (doc.schema !== 1 || !doc.rows?.length) throw Error('expected schema 1 and nonempty rows');
   const seen = new Set();
@@ -92,23 +104,24 @@ export function main(path) {
       console.error(JSON.stringify({ ingest_interleaved: paired.samples }));
     }
     let ok = true;
+    const red = [];
     const lines = ['| row | metric | main | this PR | budget | delta | status |', '|---|---|---|---|---|---|---|'];
     for (const row of rows.filter(r => r.runner === 'ci')) {
       const hasBase = baseRows.length > 0;
       const before = baseline[row.id];
-      const present = row.direction === 'pass' ? typeof values[row.id] === 'boolean' && (!hasBase || before === true)
-        : Number.isFinite(values[row.id]) && (!hasBase || Number.isFinite(before));
-      const pass = present && (row.reportOnly === true || evaluate(row, values[row.id], hasBase ? before : undefined));
+      const { pass, mainRed } = rowStatus(row, values[row.id], before, hasBase);
+      if (mainRed && pass) red.push(row.id);
       ok &&= pass;
       const limit = budget(row, hasBase ? before : undefined);
       const delta = Number.isFinite(values[row.id]) && Number.isFinite(before) ? values[row.id] - before : 'n/a';
       const excess = row.direction === 'min' ? limit - values[row.id] : values[row.id] - limit;
       if (!pass) console.error(`${row.id}: ${Number.isFinite(excess) && Number.isFinite(values[row.id]) ? `+${Number(excess.toFixed(3))} ${row.unit ?? 'units'} ${row.direction === 'min' ? 'below floor' : 'over budget'}` : 'missing measurement'}`);
-      lines.push(`| ${[row.id, row.metric, hasBase ? before : 'bootstrap', values[row.id], limit, typeof delta === 'number' ? `${delta >= 0 ? '+' : ''}${Number(delta.toFixed(3))}` : delta, !pass ? 'FAIL' : row.reportOnly === true ? 'REPORT ONLY' : 'PASS'].map(cell).join(' | ')} |`);
+      lines.push(`| ${[row.id, row.metric, hasBase ? (mainRed ? `main red (${before ?? 'MISSING'})` : before) : 'bootstrap', values[row.id], limit, typeof delta === 'number' ? `${delta >= 0 ? '+' : ''}${Number(delta.toFixed(3))}` : delta, !pass ? 'FAIL' : row.reportOnly === true ? 'REPORT ONLY' : 'PASS'].map(cell).join(' | ')} |`);
     }
     for (const row of rows.filter(r => r.runner === 'm1')) lines.push(`| ${[row.id, row.metric, 'pending deploy', 'pending deploy', row.ceiling, 'n/a', 'REPORT ONLY'].map(cell).join(' | ')} |`);
     if (!rows.some(r => r.runner === 'ci')) throw Error('no CI rows');
     if (ok && process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `median=${values['redactor-throughput-mbps']}\n`);
+    if (red.length) lines.push('', `Main is red on ${red.join(', ')}: this PR passes those rows itself, so they do not block it.`);
     const table = lines.join('\n') + '\n';
     console.log(table);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, table);

@@ -107,3 +107,47 @@ test('max growth cannot silently loosen existing policy', () => {
     expect(() => checkRows([{ ...old, ...patch }], [old])).toThrow('row removed or loosened');
   }
 });
+
+import { rowStatus } from './table.mjs';
+test('2b: a pass row is judged on the candidate; a red main is reported, not blocking', () => {
+  const pass = { id: 'suite', direction: 'pass', ceiling: true };
+  // main red (failed run = null, or false), candidate fixed: passes, flagged main red
+  for (const base of [null, false, undefined]) expect(rowStatus(pass, true, base, true)).toEqual({ pass: true, mainRed: true });
+  // the candidate itself failing still fails, whatever main did
+  for (const base of [true, null]) expect(rowStatus(pass, null, base, true).pass).toBe(false);
+  expect(rowStatus(pass, true, true, true)).toEqual({ pass: true, mainRed: false });
+  expect(rowStatus(pass, true, undefined, false)).toEqual({ pass: true, mainRed: false }); // bootstrap
+  // numeric rows still need a finite base: their budget is computed from it
+  expect(rowStatus({ id: 'n', direction: 'min', ceiling: 10 }, 12, null, true).pass).toBe(false);
+});
+
+test('2b CLI: the PR that fixes a red pass row on main exits 0 and says main is red', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ratchet-2b-'));
+  const table = resolve('ratchet/table.mjs');
+  const command = (args: string[]) => {
+    const p = spawnSync(args[0]!, args.slice(1), { cwd: dir, encoding: 'utf8' });
+    if (p.status !== 0) throw Error(p.stderr);
+  };
+  const run = () => spawnSync('node', [table, 'ratchet/rows.json'], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '' },
+  });
+  try {
+    command(['git', 'init', '-q']);
+    command(['git', 'config', 'user.email', 'synthetic@example.invalid']);
+    command(['git', 'config', 'user.name', 'Synthetic']);
+    mkdirSync(join(dir, 'ratchet'));
+    writeFileSync(join(dir, 'ratchet/rows.json'), JSON.stringify({ schema: 1, rows: [{
+      id: 'suite', direction: 'pass', ceiling: true, kind: 'unit', runner: 'ci', metric: 'suite passes', command: 'test -f ok', timeout_s: 5,
+    }] }));
+    writeFileSync(join(dir, 'package.json'), '{"name":"ratchet-fixture","dependencies":{}}');
+    command(['bun', 'install']);
+    command(['git', 'add', '.']);
+    command(['git', 'commit', '-qm', 'main is red: no ok file']);
+    expect(run().status).toBe(1); // the candidate is red too
+    writeFileSync(join(dir, 'ok'), '');
+    const fixed = run();
+    expect(fixed.status).toBe(0);
+    expect(fixed.stdout).toContain('main red');
+    expect(fixed.stdout).toContain('Main is red on suite');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30_000);
