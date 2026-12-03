@@ -4,7 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-export function runRows(rows, cwd) {
+/** `skipped` (optional) receives the ids of count rows not measured because the suite failed. */
+export function runRows(rows, cwd, skipped = new Set()) {
   const runId = randomUUID();
   // The passing suite hands its output and JUnit report to the unit and integration counts.
   const scratch = fileURLToPath(new URL('../.local/', import.meta.url));
@@ -17,6 +18,7 @@ export function runRows(rows, cwd) {
       // measurements without retrying the same expensive failure twice more.
       if (suiteFailed && ['node ratchet/measure.mjs unit', 'node ratchet/measure.mjs integration'].includes(row.command)) {
         console.error(`ratchet row ${row.id}: missing measurement (suite failed; no retry) in ${cwd}`);
+        skipped.add(row.id);
         return [row.id, null];
       }
       const started = Date.now();
