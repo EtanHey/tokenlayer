@@ -23,11 +23,19 @@ const row = (path: string, harness: string, ts: string, ingested = "now64(3, 'UT
 const insert = (ch: LocalClickHouse, table: string, values: string[]) => ch.client.exec(
   `INSERT INTO tokenlayer.${table} (machine, harness, path, generation, byte_offset, content_hash, ts, ingested_at, raw) VALUES ${values.join(",")}`);
 
+/** First of `days` consecutive UTC days in one month, ending at least two days ago. */
+function monthlyFixtureStart(days: number): string {
+  const latest = "toDate(now64(3, 'UTC')) - INTERVAL 2 DAY";
+  const end = `if(toDayOfMonth(${latest}) >= ${days}, ${latest}, toStartOfMonth(${latest}) - INTERVAL 1 DAY)`;
+  return `toDateTime(${end} - toIntervalDay(${days - 1}), 'UTC')`;
+}
+
 /** `n` recent claude rows in one insert, so one part: big enough for a copy to be watched while it runs. */
 const bulk = (ch: LocalClickHouse, n: number) => ch.client.exec(
   `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, ts, ingested_at, raw)
    SELECT 'm4', 'claude', concat('bulk-', toString(intDiv(number, 500))), 'g1', number, toString(number),
-     now64(3, 'UTC') - INTERVAL 3 DAY + toIntervalSecond(number % 600), now64(3, 'UTC') - INTERVAL 1 HOUR, repeat('x', 200)
+     toStartOfDay(now64(3, 'UTC')) - INTERVAL 3 DAY + toIntervalSecond(number % 600),
+     now64(3, 'UTC') - INTERVAL 1 HOUR, repeat('x', 200)
    FROM numbers(${n})`);
 /** Slows the copy's read to a few thousand rows a second, so a test can act while the INSERT runs on the server. */
 const SLOW_COPY = { max_threads: 1, max_block_size: 100, max_execution_speed: 4000, timeout_before_checking_execution_speed: 0 };
@@ -152,11 +160,14 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     await applySchema(ch.client);
     await ch.client.exec("SYSTEM STOP MERGES tokenlayer.session_events");
     // One part whose kept rows fall on three days.
+    const start = monthlyFixtureStart(3);
     await insert(ch, "session_events", [
-      row("d1", "claude", "now64(3, 'UTC') - INTERVAL 3 DAY"),
-      row("d2", "codex", "now64(3, 'UTC') - INTERVAL 4 DAY"),
-      row("d3", "t3", "now64(3, 'UTC') - INTERVAL 5 DAY"),
+      row("d1", "claude", `${start} + INTERVAL 2 DAY`),
+      row("d2", "codex", `${start} + INTERVAL 1 DAY`),
+      row("d3", "t3", start),
     ]);
+    const plan = await repartitionSessionEvents(ch.client, { floorBytes: 0, dryRun: true });
+    expect(plan.remaining).toHaveLength(1);
     const since = (await ch.client.exec("SELECT toString(now64(6))")).trim();
     expect((await repartitionSessionEvents(ch.client, { floorBytes: 0 })).state).toBe("done");
     await ch.client.exec("SYSTEM FLUSH LOGS");
@@ -320,7 +331,8 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
   const spread = (n: number, days: number, text: (i: string) => string = () => "'x'") => ch.client.exec(
     `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, line_bytes, ts, ingested_at, raw)
      SELECT 'm4', 'claude', concat('spread-', toString(number)), 'g1', number, toString(number), length(${text("number")}),
-       toStartOfDay(now64(3, 'UTC')) - INTERVAL 5 DAY + toIntervalDay(number % ${days}) + INTERVAL 1 HOUR, now64(3, 'UTC') - INTERVAL 1 HOUR, ${text("number")}
+       ${monthlyFixtureStart(days)} + toIntervalDay(number % ${days}) + INTERVAL 1 HOUR,
+       now64(3, 'UTC') - INTERVAL 1 HOUR, ${text("number")}
      FROM numbers(${n})`);
 
   repartitionCase("S5: a day is sized by its text, so a day with few rows but most of the bytes sets the need", async () => {
@@ -329,7 +341,7 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     await freshMonthly(() => ch.client.exec(
       `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, line_bytes, ts, ingested_at, raw)
        SELECT 'm4', 'claude', concat('s5-', toString(number)), 'g1', number, toString(number), length(raw),
-         toStartOfDay(now64(3, 'UTC')) - INTERVAL 5 DAY + toIntervalDay(if(number < 100, 1, if(number < 550, 0, 2))) + INTERVAL 1 HOUR,
+         ${monthlyFixtureStart(3)} + toIntervalDay(if(number < 100, 1, if(number < 550, 0, 2))) + INTERVAL 1 HOUR,
          now64(3, 'UTC') - INTERVAL 1 HOUR, if(number < 100, randomPrintableASCII(20000), 'x') AS raw
        FROM numbers(1000)`));
     const bytes = await partBytes("session_events");
