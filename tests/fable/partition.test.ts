@@ -142,3 +142,30 @@ test('A recovery readback failure keeps durable release across restart', async (
   await execute(restarted,plan(restarted,hub.obs),api,'again',()=>{},()=>{});
   expect(reloads).toBe(1);expect(restarted.reload).toBeUndefined();
 });
+
+// Live 3 Dec 2026: etanface (B) was rejected for the week with a reset 67 h away. Once its
+// last hub reading aged past five minutes, partition read B as "unknown, not capped" and
+// excluded Sonnet from A again, so the next Sonnet request went to B and got HTTP 429.
+test('a stale hub reading that is rejected with its reset ahead keeps B capped: non-Fable spills to A', () => {
+  const {s,hub} = setup();
+  const now = Date.now();
+  const b = hub.obs[1];
+  b.quota = { observed_at: new Date(now - 2 * 3600000).toISOString(), signals: {
+    'Anthropic-Ratelimit-Unified-7d-Utilization': '1.0', 'Anthropic-Ratelimit-Unified-7d-Status': 'rejected',
+    'Anthropic-Ratelimit-Unified-7d-Reset': String(Math.floor((now + 67 * 3600000) / 1000)) } } as typeof b.quota;
+  b.model_quotas = {};
+  const p = plan(s, hub.obs, now);
+  expect(p.applied).toBe('ON');
+  expect(p.desired.a.excluded_models).toBeNull();
+  for (const m of models) expect(allowed(models, p.desired.a)).toContain(m);
+});
+test('a stale hub reading below the threshold is still only a lower bound: no spill', () => {
+  const {s,hub} = setup();
+  const now = Date.now();
+  const b = hub.obs[1];
+  b.quota = { observed_at: new Date(now - 2 * 3600000).toISOString(), signals: {
+    'Anthropic-Ratelimit-Unified-7d-Utilization': '0.4', 'Anthropic-Ratelimit-Unified-7d-Status': 'allowed',
+    'Anthropic-Ratelimit-Unified-7d-Reset': String(Math.floor((now + 67 * 3600000) / 1000)) } } as typeof b.quota;
+  b.model_quotas = {};
+  expect(plan(s, hub.obs, now).desired.a.excluded_models).toEqual(models.filter(m => !isFable(m)));
+});

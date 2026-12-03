@@ -224,8 +224,12 @@ export const hasWeekly = (q: Observation["quota"]) =>
  */
 function weeklyWindow(s: State, c: Observation, now: number) {
   const w = quotaWindow(c.quota, "7d", now);
-  const h = c.last_weekly;
-  if (w || hasWeekly(c.quota) || !h || !Number.isFinite(h.u) || h.u < 0 ||
+  // A stale hub reading is history too: an idle exhausted account stays exhausted until its reset.
+  const old = w ? null : quotaWindow(c.quota, "7d", now, false);
+  const h = old && Number.isFinite(old.reset)
+    ? { u: old.u, status: old.rejected ? "rejected" : "allowed", reset: old.reset, observed_at: c.quota!.observed_at! }
+    : hasWeekly(c.quota) ? undefined : c.last_weekly;
+  if (w || !h || !Number.isFinite(h.u) || h.u < 0 ||
       !h.status || !Number.isFinite(h.reset) || h.reset <= 0 ||
       !Number.isFinite(Date.parse(h.observed_at)) || Date.parse(h.observed_at) > now ||
       Date.parse(h.observed_at) >= h.reset)
