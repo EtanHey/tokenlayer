@@ -63,7 +63,7 @@ export type Plan = {
     confidence: "medium" | "conservative";
     triggered: boolean;
   };
-  /** Credentials whose weekly level is estimated from history (the hub has no reading). */
+  /** Credentials whose weekly level is estimated from history: no hub reading, or only a stale one. */
   weeklyEstimated?: Record<string, "new-window" | "exhausted">;
 };
 export type State = Intent & {
@@ -217,15 +217,20 @@ export const hasWeekly = (q: Observation["quota"]) =>
     k.toLowerCase().startsWith("anthropic-ratelimit-unified-7d-"));
 /**
  * The hub learns weekly use only from responses it serves, so an idle credential (and every
- * credential after a hub restart) can have no weekly reading. Its last served reading is then
- * history. Reset passed: a new window the hub has served nothing in, estimated at zero use. Reset
+ * credential after a hub restart) can have no fresh weekly reading. Its last served reading, a
+ * stale hub reading or else `last_weekly` when the hub has none, is then history. Reset passed: a new window the hub has served nothing in, estimated at zero use. Reset
  * ahead: that reading is a lower bound on this window's use, so rejected or at the exhausted
- * threshold means exhausted; below it the level is unknown. A present hub reading always wins.
+ * threshold means exhausted; below it the level is unknown. A present hub reading always wins over
+ * `last_weekly`.
  */
 function weeklyWindow(s: State, c: Observation, now: number) {
   const w = quotaWindow(c.quota, "7d", now);
-  const h = c.last_weekly;
-  if (w || hasWeekly(c.quota) || !h || !Number.isFinite(h.u) || h.u < 0 ||
+  // A stale hub reading is history too: an idle exhausted account stays exhausted until its reset.
+  const old = w ? null : quotaWindow(c.quota, "7d", now, false);
+  const h = old && Number.isFinite(old.reset)
+    ? { u: old.u, status: old.rejected ? "rejected" : "allowed", reset: old.reset, observed_at: c.quota!.observed_at! }
+    : hasWeekly(c.quota) ? undefined : c.last_weekly;
+  if (w || !h || !Number.isFinite(h.u) || h.u < 0 ||
       !h.status || !Number.isFinite(h.reset) || h.reset <= 0 ||
       !Number.isFinite(Date.parse(h.observed_at)) || Date.parse(h.observed_at) > now ||
       Date.parse(h.observed_at) >= h.reset)
@@ -327,7 +332,8 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
     return { ...p, applied: "ON", reason: "drain: fresh rejection last, projected weekly reset, Fable tie-break" };
   }
   if (s.mode === "partition") {
-    // As in drain, unknown/stale quota is neutral, never evidence of exhaustion.
+    // Unknown quota is neutral, never evidence of exhaustion. Unlike drain, a stale reading that
+    // was rejected or at the threshold with its reset ahead counts as exhausted (weeklyWindow).
     // Baseline catalogs describe potential routes; current exclusions must not feed back.
     const capped = (c: Observation, model: string) => {
       const week = weeklyWindow(s, c, now);
