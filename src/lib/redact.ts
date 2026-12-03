@@ -103,7 +103,10 @@ function redactAssignments(text: string, nesting = 0): string {
   let string: RegExpExecArray | null | undefined;
   for (let match = assignment.exec(text); match; match = assignment.exec(text)) {
     const rawKey = match[1] ?? match[2];
-    if (!sensitiveKey(rawKey)) continue;
+    if (!sensitiveKey(rawKey)) { // A literal `\token` is not an escaped tab: retry one byte on.
+      if (match[0][0] === "\\") assignment.lastIndex = match.index + 1;
+      continue;
+    }
     while (string === undefined || (string && string.index + string[0].length <= match.index)) string = strings.exec(text);
     if (string && string.index < match.index && assignment.lastIndex < string.index + string[0].length) {
       try {

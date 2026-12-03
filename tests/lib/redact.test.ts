@@ -130,3 +130,17 @@ describe("redactDeep", () => {
     expect(redactDeep({ source: "acct-1", model: "m" }, { extraKeys: ["source"] })).toEqual({ source: REDACTED, model: "m" });
   });
 });
+
+test('a backslash before token is not read as an escaped tab that hides the key', () => {
+  for (const [input, hidden] of [
+    ['C:\\token=fixtureval22', 'fixtureval22'],
+    [JSON.stringify({ cmd: 'set \\token=fixtureval22' }), 'fixtureval22'],
+    ['x \\token: fixtureval22', 'fixtureval22'],
+  ] as const) {
+    const out = redactText(input);
+    expect(out).not.toContain(hidden);
+    expect(out).toContain(REDACTED);
+  }
+  // A real escaped tab before a sensitive key still separates it.
+  expect(redactText(JSON.stringify('tool\ttoken=fixtureval22'))).not.toContain('fixtureval22');
+});

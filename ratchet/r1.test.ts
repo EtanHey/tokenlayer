@@ -20,10 +20,10 @@ for (const [id, main, regression, limit] of [
   expect(evaluate(row, limit, main)).toBe(true);
   expect(evaluate(row, null, main)).toBe(false);
 });
-// #276 steps usage/steer/drain to 8% for the redactor's one-time +1,507 bytes; the follow-up restores 1%.
-test('small bundles allow only 8% while the #276 step stands; missing baseline and malformed policies fail closed', () => {
+// #276 steps usage/steer/drain to 9% for the redactor's one-time +1,595 bytes; the follow-up restores 1%.
+test('small bundles allow only 9% while the #276 step stands; missing baseline and malformed policies fail closed', () => {
   const row = rows.find(r => r.id === 'bundle-usage-bytes');
-  expect(budget(row, 1000)).toBe(1080);
+  expect(budget(row, 1000)).toBe(1090);
   expect(evaluate(row, 1000, undefined)).toBe(false);
   for (const growth of [-1, NaN, Infinity]) expect(() => parseRows({ schema: 1, rows: [{ ...row, growth }] })).toThrow();
 });
