@@ -4,8 +4,8 @@
 const MARK = "[redacted]";
 const KEY = /^(?:password|passwd|passphrase|secret|clientsecret|apikey|xapikey|accesstoken|refreshtoken|idtoken|authtoken|sessiontoken|privatekey|authorization|proxyauthorization|cookie|setcookie|token)$/;
 // `tokens`/`token_count`/`token_usage` are usage counts, so they do not send a line through redaction.
-// A URL hint also matches JSON-escaped slashes (`:\/\/`); its user part excludes `:` so a run of colons stays linear.
-const HINT = /pass|secret|api.?key|token(?!s|_(?:count|usage))|bearer|authoriz|cookie|private.?key|sk-|gh[pousr]_|github_pat_|xox|AKIA|AIza|ya29\.|glpat-|eyJ|:(?:\\?\/){2}[^\s/@":\\]+:[^\s/@"]+@/i;
+// A URL hint also matches JSON-escaped slashes, nested too (`:\/\/`, `:\\/\\/`); its user part excludes `:` so a run of colons stays linear.
+const HINT = /pass|secret|api.?key|token(?!s|_(?:count|usage))|bearer|authoriz|cookie|private.?key|sk-|gh[pousr]_|github_pat_|xox|AKIA|AIza|ya29\.|glpat-|eyJ|:(?:\\*\/){2}[^\s/@":\\]+:[^\s/@"]+@/i;
 const SHAPES: [RegExp, string][] = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, MARK],
   [/\b((?:proxy-)?authorization\\*["']?\s*[:=]\s*\\*["']?(?:(?:bearer|basic|token|digest)\s+)?)[^\s"'\\,]{8,}/gi, `$1${MARK}`],

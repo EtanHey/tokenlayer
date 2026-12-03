@@ -92,6 +92,9 @@ test("Neon r1: private_key spellings, escaped-slash URLs and a non-JSON line end
     const out = red(line);
     for (const s of ["deadbeef0123456789", word, bearer]) expect(out).not.toContain(s);
   }
+  // JSON inside a JSON string: the raw line carries the slashes as `:\\/\\/`.
+  const nested = JSON.stringify({ output: `{"url":"https:\\/\\/bot:${word}@example.invalid"}` });
+  expect(red(nested)).not.toContain(word);
   expect(JSON.parse(red(leaks[3]!)).url).toBe("https://bot:[redacted]@example.invalid/x.git");
 });
 
