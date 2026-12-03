@@ -355,10 +355,11 @@ describe("shipOnce", () => {
     expect(db.rows[2].generation).not.toBe(gen);
   });
 
-  test("raw and parsed columns retain source text", async () => {
-    const key = "sk-ant-api03-FAKEfakeFAKEfake0123456789";
+  test("#81: raw redacts secrets, even on a torn line, while parsed columns keep the source metadata", async () => {
+    const key = ["sk", "ant-api03-FAKEfakeFAKEfake0123456789"].join("-");
+    const accessToken = ["sk", "ant-oat01-FAKEfakeFAKE0123456789"].join("-");
     const email = "erin.fake@example.invalid";
-    const authFile = JSON.stringify({ type: "claude", email, access_token: "sk-ant-oat01-FAKEfakeFAKE0123456789", refresh_token: "opaque-refresh-fake" });
+    const authFile = JSON.stringify({ type: "claude", email, access_token: accessToken, refresh_token: "opaque-refresh-fake" });
     const toolResult = JSON.stringify({
       type: "user",
       sessionId: "s-1",
@@ -371,9 +372,12 @@ describe("shipOnce", () => {
     await shipOnce(opts);
     expect(db.rows).toHaveLength(2);
     const all = JSON.stringify(db.rows);
-    for (const secret of [key, email, "sk-ant-oat01-FAKEfakeFAKE0123456789", "opaque-refresh-fake", "fakeBearer0123456789abcdef"]) {
-      expect(all).toContain(secret);
+    for (const secret of [key, accessToken, "opaque-refresh-fake", "fakeBearer0123456789abcdef"]) {
+      expect(all).not.toContain(secret);
     }
+    // An e-mail address is not a credential; the archive keeps it.
+    expect(all).toContain(email);
+    expect(() => JSON.parse(String(db.rows[0].raw))).not.toThrow();
     expect(db.rows[0]).toMatchObject({ session_id: "s-1", project: "golems", type: "user" });
   });
 });

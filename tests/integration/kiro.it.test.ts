@@ -40,7 +40,8 @@ test("Kiro native capture: metadata, fractional credits, late T3 attribution and
       { credits: null, input_tokens: 0 }, { credits: 0.125, input_tokens: 0 },
     ]);
     expect(await ch.client.queryJSON("SELECT hex(raw) AS raw FROM tokenlayer.session_events FINAL ORDER BY byte_offset")).toEqual(
-      [line("user", { content: "Authorization: Bearer SYNTHETICarchiveToken0123456789" }), summary(0.125)].map(raw => ({ raw: Buffer.from(raw).toString("hex").toUpperCase() })),
+      // #81: the archive copy is redacted; content_hash and offsets stay over the source bytes.
+      [line("user", { content: "Authorization: Bearer [redacted]" }), summary(0.125)].map(raw => ({ raw: Buffer.from(raw).toString("hex").toUpperCase() })),
     );
     const db = new Database(t3db);
     db.run("CREATE TABLE orchestration_v2_projection_provider_threads (driver TEXT, payload_json TEXT)");
