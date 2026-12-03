@@ -137,7 +137,7 @@ const masked = (text: string) => text.replace(/Account:[^\n]*/gi, "Account: <rem
 
 /** Run agy, type /usage, read the panel, close agy (Esc, Ctrl-C twice, SIGTERM, SIGKILL). Hard deadline `timeoutMs`. */
 export async function readAgyPanel(o: ReadOptions = {}, receipt = newReceipt()): Promise<AgyQuota> {
-  const timeoutMs = o.timeoutMs ?? 30_000, now = o.now ?? Date.now;
+  const timeoutMs = o.timeoutMs ?? 40_000, now = o.now ?? Date.now;
   const deadline = Date.now() + timeoutMs;
   let buf = "";
   let firstByteMs: number | null = null, rawBytes = 0;
@@ -171,7 +171,7 @@ export async function readAgyPanel(o: ReadOptions = {}, receipt = newReceipt()):
     return done();
   };
   try {
-    if (!await until(() => /for shortcuts/.test(screenText(buf)), 15_000)) {
+    if (!await until(() => /for shortcuts/.test(screenText(buf)), 25_000)) {
       receipt.alive_at_ready_cutoff = !exited();
       throw new AgyError(!receipt.alive_at_ready_cutoff && !buf ? "no-agy" : Date.now() >= deadline ? "timeout" : "not-ready");
     }
@@ -304,7 +304,7 @@ async function appendReceipt(dir: string, receipt: AgyRunReceipt) {
   await writePrivate(file, lines.join("\n") + "\n");
 }
 
-/** A run takes at most ~40 s (30 s deadline + close); a lock older than this is stale whoever holds its pid now. */
+/** The 5 min stale-lock threshold leaves room for the 40 s read deadline and ~6 s of PTY cleanup. */
 export const LOCK_MAX_AGE_MS = 5 * 60_000;
 /** A lock just created but not yet holding its pid belongs to a reader that is starting. */
 const LOCK_FRESH_MS = 5_000;
