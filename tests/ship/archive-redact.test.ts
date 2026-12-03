@@ -78,3 +78,31 @@ test("a torn or non-JSON line is redacted as plain text", () => {
 test("redaction is stable: a second pass changes nothing", () => {
   for (const line of [claude, codex, kiro]) expect(red(red(line))).toBe(red(line));
 });
+
+test("Neon r1: private_key spellings, escaped-slash URLs and a non-JSON line ending in } are redacted", () => {
+  const leaks = [
+    JSON.stringify({ private_key: "deadbeef0123456789" }),
+    JSON.stringify({ privateKey: "deadbeef0123456789" }),
+    JSON.stringify({ input_tokens: 1, output: "SSH_PRIVATE_KEY=deadbeef0123456789" }),
+    `{"url":"https:\\/\\/bot:${word}@example.invalid\\/x.git"}`,
+    `curl -H "Authorization: Bearer ${bearer}" {"ok":1}`,
+    `401 Bearer ${bearer} [retry]`,
+  ];
+  for (const line of leaks) {
+    const out = red(line);
+    for (const s of ["deadbeef0123456789", word, bearer]) expect(out).not.toContain(s);
+  }
+  expect(JSON.parse(red(leaks[3]!)).url).toBe("https://bot:[redacted]@example.invalid/x.git");
+});
+
+test("Neon r1: a PWD path is history, not a password", () => {
+  const line = Buffer.from(JSON.stringify({ env: { PWD: `${FIXTURE_HOME}/Gits/tokenlayer` } }));
+  expect(redactArchiveLine(line)).toBe(line);
+});
+
+test("Neon r1: long dotted, scheme-like or colon runs stay linear", () => {
+  for (const s of ["x.".repeat(20000) + " password", "a+".repeat(20000) + " token", "://" + ":".repeat(40000), `"a"${" ".repeat(200)}:"password=x"`]) {
+    const t = performance.now(); redactArchiveLine(Buffer.from(s));
+    expect(performance.now() - t).toBeLessThan(100);
+  }
+});
