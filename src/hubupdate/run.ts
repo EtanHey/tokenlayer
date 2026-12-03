@@ -5,8 +5,9 @@ import { dlopen, FFIType } from "bun:ffi";
 import { connect } from "node:net";
 import { kegState, versionPattern, versions } from "./core";
 import { gate, type GateDeps, type GateResult } from "./gate";
-import { command, CommandError, failure, READ_LIMITS, retried, type Timing } from "./probe";
+import { command, CommandError, describeProbe, failure, probeOk, READ_LIMITS, retried, type ProbeAttempt, type ProbeReport, type Timing } from "./probe";
 import type { Target } from "./target";
+export { probeOk } from "./probe";
 
 /** Takes the run lock at `path`; returns its release function, or undefined when another run holds it. */
 export type Lock = (path: string) => (() => void) | undefined;
@@ -29,17 +30,27 @@ type Journal = {
   id: string; from: string; to: string; step: Step; startedAt: string; updatedAt: string; oldPid?: number; kegsBefore?: string[];
   configSha?: string; plistSha?: string; configMode?: number; plistMode?: number; child?: Child; aside?: string[];
   reason?: string; failedStep?: Step; markFailed?: boolean; halt?: string; pendingSince?: string;
+  upgradeProbe?: ProbeReport; rollbackProbe?: ProbeReport;
 };
 type State = {
   failed?: Record<string, { at: string; reason: string; step: string }>; lastSuccessAt?: string;
-  lastSuccess?: { id: string; from: string; to: string; at: string }; halted?: { at: string; reason: string; version?: string; commandError?: unknown; opt?: Opt };
+  lastSuccess?: { id: string; from: string; to: string; at: string }; halted?: { at: string; reason: string; version?: string; commandError?: HaltFailure; opt?: Opt };
   journal?: Journal; last?: unknown; cleared?: { at: string; what: string }[];
 };
 type Fail = ReturnType<typeof failure>;
+type CheckFailure =
+  | "cellar_unreadable" | "brew_info_unparsable" | "backup_hash_missing" | "backup_unreadable" | "backup_corrupt"
+  | "restore_failed" | "restore_unverified" | "rollback_link_mismatch" | "rollback_inconsistent"
+  | "rollback_not_running" | "rollback_probe_failed" | "rollback_unexpected";
+type HaltFailure = NonNullable<Fail> | { step: CheckFailure; kind: "check_failed"; probe?: ProbeReport };
+class HubCheckError extends Error {
+  constructor(readonly step: CheckFailure, readonly probe?: ProbeReport) { super(step); }
+}
 export type Result = {
   mode: "enabled" | "dry_run"; checkedAt: string; decision: string; reason?: string; what?: string; refresh?: string; refreshError?: Fail; versionError?: Fail; runningError?: Fail;
   forced?: { reason: string; waitedMs: number; limitMs: number; gate: string };
-  installed?: string | null; available?: string | null; gate?: GateResult; recheck?: GateResult; upgrade?: { id: string; from: string; to: string; step?: string; commandError?: Fail };
+  installed?: string | null; available?: string | null; gate?: GateResult; recheck?: GateResult;
+  upgrade?: { id: string; from: string; to: string; step?: string; commandError?: Fail; probe?: ProbeReport; rollbackProbe?: ProbeReport };
   failedVersions?: string[]; lastSuccessAt?: string; halted?: State["halted"];
   /** Every Homebrew step of this run, in order: total duration and tries (see `READ_LIMITS`, `LINK_LIMITS`). */
   timings?: Timing[];
@@ -59,13 +70,6 @@ const UPDATE_LIMITS = [120_000];
  * fails the rollback as any other failure does (put back, opt check, halt).
  */
 const LINK_LIMITS = [120_000];
-
-/** One `{"type":"result","subtype":"success","is_error":false}` event, from a single object or an event array. */
-export function probeOk(text: string): boolean {
-  let value: unknown; try { value = JSON.parse(text); } catch { return false; }
-  const results = (Array.isArray(value) ? value : [value]).filter(e => (e as { type?: unknown })?.type === "result") as { subtype?: unknown; is_error?: unknown }[];
-  return results.length === 1 && results[0].subtype === "success" && results[0].is_error === false;
-}
 
 const LOCK_EX = 2, LOCK_NB = 4, LOCK_UN = 8;
 let libc: { flock: (fd: number, op: number) => number } | undefined;
@@ -150,18 +154,21 @@ class Run {
   /** Every Homebrew command goes through here: tried again only on timeout, per `limits`; timed into `timings`. */
   brew(args: string[], limits: number[]) { return retried(this.d.run, ["brew", ...args], limits, brewEnv, this.d.now, this.timings); }
   read(args: string[]) { return this.brew(args, READ_LIMITS); }
-  async info() { return kegState(await this.read(["info", "--json=v2", this.t.formula]), this.t.formula); }
+  async info() {
+    const text = await this.read(["info", "--json=v2", this.t.formula]);
+    try { return kegState(text, this.t.formula); } catch { throw new HubCheckError("brew_info_unparsable"); }
+  }
   backup(id: string) { return join(this.t.stateDir, "backups", id); }
   aside(j: Journal) { return join(this.backup(j.id), "aside"); }
   gateOptions() { return { confirmMs: this.t.confirmMs, pollMs: this.t.pollMs, waitMs: this.t.waitMs }; }
 
   /** A long command: its PID and start time go into the journal before we wait on it. */
-  async long(j: Journal, cmd: string, args: string[], timeout: number, env?: Record<string, string | undefined>) {
+  async long(j: Journal, cmd: string, args: string[], timeout: number, env?: Record<string, string | undefined>, onFailureOutput?: (stdout: string) => void) {
     const onSpawn = (pid: number) => {
       j.child = { cmd, pid, since: this.at() }; this.save();
       void this.procStart(pid).then(start => { if (start && j.child?.pid === pid) { j.child.start = start; this.save(); } });
     };
-    try { return await command(this.d.run, args, timeout, env, cmd, onSpawn); }
+    try { return await command(this.d.run, args, timeout, env, cmd, onSpawn, onFailureOutput); }
     finally { if (j.child) { delete j.child; this.save(); } }
   }
   async procStart(pid: number) { try { return (await command(this.d.run, ["ps", "-o", "lstart=", "-p", String(pid)])).trim() || undefined; } catch { return undefined; } }
@@ -238,7 +245,7 @@ class Run {
 
   async rack() {
     const rack = (await this.read(["--cellar", this.t.formula])).trim();
-    if (!rack.startsWith("/") || !rack.endsWith(`/${this.t.formula}`) || rack.includes("..")) throw Error("cellar_unreadable");
+    if (!rack.startsWith("/") || !rack.endsWith(`/${this.t.formula}`) || rack.includes("..")) throw new HubCheckError("cellar_unreadable");
     return rack;
   }
   /**
@@ -272,10 +279,46 @@ class Run {
     }
   }
   restart(j: Journal) { return this.long(j, "launchctl_kickstart", ["launchctl", "kickstart", "-k", `gui/${this.d.uid}/${this.t.label}`], 60_000); }
-  async probe(j?: Journal): Promise<boolean> {
-    const env = { ANTHROPIC_BASE_URL: this.t.hubUrl, ANTHROPIC_API_KEY: this.d.env[this.t.accessKeyVar], ANTHROPIC_AUTH_TOKEN: undefined, [this.t.mgmtKeyVar]: undefined, [this.t.accessKeyVar]: undefined };
-    try { return probeOk(j ? await this.long(j, "probe", this.t.probe, this.t.probeTimeoutMs, env) : await command(this.d.run, this.t.probe, this.t.probeTimeoutMs, env, "probe")); }
+  probeEnv() {
+    return { ANTHROPIC_BASE_URL: this.t.hubUrl, ANTHROPIC_API_KEY: this.d.env[this.t.accessKeyVar], ANTHROPIC_AUTH_TOKEN: undefined, [this.t.mgmtKeyVar]: undefined, [this.t.accessKeyVar]: undefined };
+  }
+  async probe(): Promise<boolean> {
+    try { return probeOk(await command(this.d.run, this.t.probe, this.t.probeTimeoutMs, this.probeEnv(), "probe")); }
     catch { return false; }
+  }
+  /** Start on a fixed cadence, with a shared deadline across attempts. Each child is reaped before the next. */
+  async probeReady(j: Journal, phase: "upgrade" | "rollback"): Promise<boolean> {
+    const { probeReadyAttempts, probeReadyIntervalMs, probeReadyWindowMs, probeTimeoutMs } = this.t;
+    const start = this.d.now(), deadline = start + probeReadyWindowMs;
+    const key = phase === "upgrade" ? "upgradeProbe" : "rollbackProbe";
+    const report: ProbeReport = { tries: 0, attempts: [] };
+    j[key] = report;
+    const secrets = [this.d.env[this.t.accessKeyVar], this.d.env[this.t.mgmtKeyVar]]
+      .filter((value): value is string => !!value).sort((a, b) => b.length - a.length);
+    const env = this.probeEnv();
+    for (let i = 0; i < probeReadyAttempts; i++) {
+      const delay = start + i * probeReadyIntervalMs - this.d.now();
+      if (delay > 0) await this.d.sleep(delay);
+      const remaining = deadline - this.d.now();
+      if (remaining <= 0) break;
+      let attempt: ProbeAttempt, failedOutput = "";
+      try {
+        const timeout = Math.min(probeTimeoutMs, probeReadyIntervalMs, remaining);
+        const output = await this.long(j, "probe", this.t.probe, timeout, env, stdout => { failedOutput = stdout; });
+        attempt = describeProbe(output, secrets);
+      } catch (error) {
+        if (!(error instanceof CommandError)) throw error;
+        attempt = describeProbe(failedOutput, secrets, error.kind);
+      }
+      report.tries = report.attempts.push(attempt);
+      this.save();
+      if (attempt.error === undefined) {
+        if (report.tries > 1) this.log("probe_ready", { id: j.id, phase, probe: report });
+        return true;
+      }
+      this.log("probe_attempt_failed", { id: j.id, phase, try: report.tries, attempt });
+    }
+    return false;
   }
   files() {
     const config = readFileSync(this.t.configPath), plist = readFileSync(this.t.plistPath);
@@ -285,14 +328,17 @@ class Run {
   /** Put the saved config and plist back (bytes and mode) wherever they differ, and prove it by hash. */
   restoreFiles(j: Journal) {
     for (const [path, name, hash, mode] of [[this.t.configPath, "config", j.configSha, j.configMode], [this.t.plistPath, "plist", j.plistSha, j.plistMode]] as const) {
-      if (!hash) throw Error("backup_hash_missing");
+      if (!hash) throw new HubCheckError("backup_hash_missing");
       let current: string | undefined; try { current = sha(readFileSync(path)); } catch { /* missing counts as different */ }
       let currentMode: number | undefined; try { currentMode = statSync(path).mode & 0o7777; } catch { /* idem */ }
       if (current === hash && currentMode === mode) continue;
-      const bytes = readFileSync(join(this.backup(j.id), name));
-      if (sha(bytes) !== hash) throw Error("backup_corrupt");
-      writeAtomic(path, bytes, mode ?? 0o644);
-      if (sha(readFileSync(path)) !== hash) throw Error("restore_unverified");
+      let bytes: Buffer;
+      try { bytes = readFileSync(join(this.backup(j.id), name)); } catch { throw new HubCheckError("backup_unreadable"); }
+      if (sha(bytes) !== hash) throw new HubCheckError("backup_corrupt");
+      try { writeAtomic(path, bytes, mode ?? 0o644); } catch { throw new HubCheckError("restore_failed"); }
+      let verified = false;
+      try { verified = sha(readFileSync(path)) === hash; } catch { /* unreadable is unverified */ }
+      if (!verified) throw new HubCheckError("restore_unverified");
       this.log("restored", { id: j.id, file: name });
     }
   }
@@ -342,13 +388,13 @@ class Run {
     if (running === "unknown") return this.rollback(after, j, "version_unreadable");
     if (running !== to) return this.rollback(after, j, "version_mismatch");
     this.step(j, "probing");
-    if (!(await this.probe(j))) return this.rollback(after, j, "probe_failed");
+    if (!(await this.probeReady(j, "upgrade"))) return this.rollback(after, j, "probe_failed");
     // The new version must not have rewritten its config or plist on start: that needs a person.
     if (!this.sameFiles(j)) return this.rollback(after, j, "config_changed", { halt: "config_changed" });
     const at = this.at();
     this.state.lastSuccessAt = at; this.state.lastSuccess = { id, from, to, at }; delete this.state.journal;
     this.prune(id); this.log("upgraded", { id, from, to });
-    return { ...after, decision: "upgraded", reason: "probe_passed", upgrade };
+    return { ...after, decision: "upgraded", reason: "probe_passed", upgrade: { ...upgrade, probe: j.upgradeProbe } };
   }
 
   /**
@@ -359,9 +405,9 @@ class Run {
   async rollback(seen: Result, j: Journal, reason: string, o: { markFailed?: boolean; halt?: string; commandError?: Fail } = {}): Promise<Result> {
     const markFailed = o.markFailed ?? true, failedStep = j.step === "rolling_back" ? j.failedStep ?? j.step : j.step;
     Object.assign(j, { reason, failedStep, markFailed, halt: o.halt });
-    this.log("failure", { id: j.id, reason, step: failedStep, from: j.from, to: j.to, commandError: o.commandError });
+    this.log("failure", { id: j.id, reason, step: failedStep, from: j.from, to: j.to, commandError: o.commandError, probe: j.upgradeProbe });
     this.step(j, "rolling_back");
-    const upgrade = { id: j.id, from: j.from, to: j.to, step: failedStep, commandError: o.commandError };
+    const upgrade = { id: j.id, from: j.from, to: j.to, step: failedStep, commandError: o.commandError, probe: j.upgradeProbe, rollbackProbe: j.rollbackProbe };
     let forced: Result["forced"], rack: string | undefined;
     try {
       rack = await this.rack(); let keg = await this.info();
@@ -374,11 +420,11 @@ class Run {
           if (wasLinked) await this.brew(["unlink", this.t.formula], LINK_LIMITS);
           for (const v of ahead) { privateDir(this.aside(j)); await this.long(j, "mv", ["mv", `${cellar}/${v}`, join(this.aside(j), v)], 300_000); }
           await this.brew(["link", this.t.formula], LINK_LIMITS);
-          if ((await this.info()).linked !== j.from) throw Error("rollback_link_mismatch");
+          if ((await this.info()).linked !== j.from) throw new HubCheckError("rollback_link_mismatch");
         } catch (error) { await this.putBack(j, cellar, wasLinked); throw error; }
       }
       keg = await this.info();
-      if (keg.linked !== j.from || !keg.kegs.includes(j.from) || keg.kegs.some(v => newer(v, j.from))) throw Error("rollback_inconsistent");
+      if (keg.linked !== j.from || !keg.kegs.includes(j.from) || keg.kegs.some(v => newer(v, j.from))) throw new HubCheckError("rollback_inconsistent");
       this.restoreFiles(j);
       const pid = await this.listener(), running = typeof pid === "number" ? await this.exe(rack, pid) : pid;
       if (running !== j.from) {
@@ -399,16 +445,21 @@ class Run {
         }
         await this.restart(j);
         const fresh = await this.waitListener(typeof pid === "number" ? pid : undefined);
-        if (fresh === undefined || (await this.exe(rack, fresh)) !== j.from) throw Error("rollback_not_running");
+        if (fresh === undefined || (await this.exe(rack, fresh)) !== j.from) throw new HubCheckError("rollback_not_running");
       }
-      if (!(await this.probe(j))) throw Error("rollback_probe_failed");
+      const ready = await this.probeReady(j, "rollback");
+      upgrade.rollbackProbe = j.rollbackProbe;
+      if (!ready) throw new HubCheckError("rollback_probe_failed", j.rollbackProbe);
       if (!this.sameFiles(j)) j.halt ??= "config_changed"; // the old version rewrote it on start: a person looks
       for (const v of j.aside ?? []) if (j.kegsBefore?.includes(v)) await this.long(j, "mv", ["mv", join(this.aside(j), v), `${rack}/${v}`], 300_000);
     } catch (error) {
       if (markFailed) (this.state.failed ??= {})[j.to] = { at: this.at(), reason, step: failedStep };
       const opt = await this.ensureOpt(rack); // before halting: launchd must have a keg to start
-      this.state.halted = { at: this.at(), reason: "rollback_failed", version: j.to, commandError: failure(error), opt };
-      this.save(); this.log("rollback_failed", { id: j.id, reason, commandError: failure(error), opt });
+      const commandError: HaltFailure = failure(error) ?? (error instanceof HubCheckError
+        ? { step: error.step, kind: "check_failed", probe: error.probe }
+        : { step: "rollback_unexpected", kind: "check_failed" });
+      this.state.halted = { at: this.at(), reason: "rollback_failed", version: j.to, commandError, opt };
+      this.save(); this.log("rollback_failed", { id: j.id, reason, commandError, opt });
       return { ...seen, decision: "rollback_failed", reason, upgrade, forced };
     }
     if (markFailed) (this.state.failed ??= {})[j.to] = { at: this.at(), reason, step: failedStep };
