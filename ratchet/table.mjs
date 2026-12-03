@@ -19,16 +19,22 @@ export function evaluate(row, value, baseline) {
   if (!Number.isFinite(value) || (baseline !== undefined && !Number.isFinite(baseline))) return false;
   return row.direction === 'min' ? value >= budget(row, baseline) : value <= budget(row, baseline);
 }
+// Rows measured from the unit suite's own output: when main's suite failed they have no base value.
+export const SUITE_COUNTS = ['node ratchet/measure.mjs unit', 'node ratchet/measure.mjs integration'];
 /**
  * One row's verdict. A `pass` row is judged on the candidate alone: a base-side failure stays visible
  * as `mainRed` (and main's own push run still fails on it) but cannot block the PR that fixes it.
- * Numeric rows still need a finite base, because their budget is computed from it.
+ * The suite's count rows follow it: with main's suite red and their base missing, they are judged
+ * as at bootstrap (finite, within their ceiling). Every other numeric row still needs a finite base,
+ * because its budget is computed from it. `inBase`: the row exists in main's policy.
  */
-export function rowStatus(row, value, before, hasBase) {
-  const mainRed = row.direction === 'pass' && hasBase && before !== true;
+export function rowStatus(row, value, before, hasBase, { inBase = true, suiteRed = false } = {}) {
+  const derived = row.direction !== 'pass' && hasBase && inBase && suiteRed && SUITE_COUNTS.includes(row.command) && before == null;
+  const mainRed = hasBase && inBase && (row.direction === 'pass' ? before !== true : derived);
+  const base = hasBase && !derived;
   const present = row.direction === 'pass' ? typeof value === 'boolean'
-    : Number.isFinite(value) && (!hasBase || Number.isFinite(before));
-  const pass = present && (row.reportOnly === true || evaluate(row, value, hasBase ? before : undefined));
+    : Number.isFinite(value) && (!base || Number.isFinite(before));
+  const pass = present && (row.reportOnly === true || evaluate(row, value, base ? before : undefined));
   return { pass, mainRed };
 }
 export function parseRows(doc) {
@@ -105,14 +111,17 @@ export function main(path) {
     }
     let ok = true;
     const red = [];
+    const baseIds = new Set(baseRows.map(r => r.id));
+    // Main's own unit suite (a required pass row running it) failed, so its count rows have no base.
+    const suiteRed = baseRows.some(r => r.direction === 'pass' && ['bun test', 'exec node "$RATCHET_SUITE_RUNNER"'].includes(r.command) && [null, false].includes(baseline[r.id]));
     const lines = ['| row | metric | main | this PR | budget | delta | status |', '|---|---|---|---|---|---|---|'];
     for (const row of rows.filter(r => r.runner === 'ci')) {
       const hasBase = baseRows.length > 0;
       const before = baseline[row.id];
-      const { pass, mainRed } = rowStatus(row, values[row.id], before, hasBase);
-      if (mainRed && pass) red.push(row.id);
+      const { pass, mainRed } = rowStatus(row, values[row.id], before, hasBase, { inBase: baseIds.has(row.id), suiteRed });
+      if (mainRed && pass && (row.direction !== 'pass' || values[row.id] === true)) red.push(row.id);
       ok &&= pass;
-      const limit = budget(row, hasBase ? before : undefined);
+      const limit = budget(row, hasBase && !(mainRed && row.direction !== 'pass') ? before : undefined);
       const delta = Number.isFinite(values[row.id]) && Number.isFinite(before) ? values[row.id] - before : 'n/a';
       const excess = row.direction === 'min' ? limit - values[row.id] : values[row.id] - limit;
       if (!pass) console.error(`${row.id}: ${Number.isFinite(excess) && Number.isFinite(values[row.id]) ? `+${Number(excess.toFixed(3))} ${row.unit ?? 'units'} ${row.direction === 'min' ? 'below floor' : 'over budget'}` : 'missing measurement'}`);
