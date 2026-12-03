@@ -73,13 +73,13 @@
   },
   {
     "path": "src/hubupdate/README.md",
-    "sha256": "a31f7124352092512f0982740bb73adb479d24ad992823ca0f8be136192cc41b",
+    "sha256": "5ef895c22edebf620a121da131c4e2d87a4e141a6751e89bc78abfa98f03b4b9",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
     "path": "src/hubupdate/probe.ts",
-    "sha256": "2babf50f84353463e02af2e6a6c2d4b5cd259dc5ad4cbab14f7baf1c6d35df5a",
+    "sha256": "56a4e186317ca20f95aa77292b7c84d661535f800623ce805bb0a84f1db8b0fd",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },

@@ -8,12 +8,17 @@ export type Target = {
   configPath: string; plistPath: string; hubUrl: string;
   envFile: string; mgmtKeyVar: string; accessKeyVar: string;
   probe: string[]; probeTimeoutMs: number;
+  probeReadyAttempts: number; probeReadyIntervalMs: number; probeReadyWindowMs: number;
   stateDir: string; enableFile: string;
   confirmMs: number; pollMs: number; waitMs: number; fallbackWindowS: number; fallbackSamples: number;
   recheckConfirmMs: number; recheckWaitMs: number; recheckFallbackWindowS: number; recheckFallbackSamples: number;
   restartWaitMs: number; upgradeTimeoutMs: number; minIntervalMs: number; orphanHaltMs: number;
   rollbackForceUnhealthyMs: number; rollbackForceMs: number;
 };
+
+const PROBE_READY_ATTEMPTS = 3;
+const PROBE_READY_INTERVAL_MS = 25_000;
+const PROBE_READY_WINDOW_MS = 60_000;
 
 export function hubTarget(home = homedir()): Target {
   return {
@@ -23,6 +28,7 @@ export function hubTarget(home = homedir()): Target {
     // `--setting-sources ""` stops ~/.claude/settings.json env from redirecting the probe to another base URL.
     probe: ["claude", "--bare", "--setting-sources", "", "-p", "--model", "claude-haiku-5-5", "--output-format", "json", "--max-turns", "1", "Reply with the single word: ok"],
     probeTimeoutMs: 240_000,
+    probeReadyAttempts: PROBE_READY_ATTEMPTS, probeReadyIntervalMs: PROBE_READY_INTERVAL_MS, probeReadyWindowMs: PROBE_READY_WINDOW_MS,
     stateDir: join(home, ".config/tokenlayer/hubupdate-run"), enableFile: join(home, ".config/tokenlayer/hubupdate.enabled"),
     confirmMs: 20_000, pollMs: 2_000, waitMs: 240_000, fallbackWindowS: 30, fallbackSamples: 10,
     recheckConfirmMs: 4_000, recheckWaitMs: 60_000, recheckFallbackWindowS: 6, recheckFallbackSamples: 4,
@@ -42,12 +48,15 @@ const checks: Record<keyof Target, (v: unknown) => boolean> = {
   envFile: v => typeof v === "string" && v.startsWith("/"), stateDir: v => typeof v === "string" && v.startsWith("/"), enableFile: v => typeof v === "string" && v.startsWith("/"),
   hubUrl: v => typeof v === "string" && /^https?:\/\/[^/]+$/.test(v), mgmtKeyVar: v => typeof v === "string" && /^[A-Z_][A-Z0-9_]*$/.test(v), accessKeyVar: v => typeof v === "string" && /^[A-Z_][A-Z0-9_]*$/.test(v),
   probe: v => Array.isArray(v) && v.length > 0 && v.every(a => typeof a === "string"),
+  probeReadyAttempts: v => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= PROBE_READY_ATTEMPTS,
+  probeReadyIntervalMs: readinessMs, probeReadyWindowMs: readinessMs,
   probeTimeoutMs: positive, confirmMs: positive, pollMs: positive, waitMs: positive, fallbackWindowS: positive, fallbackSamples: v => Number.isInteger(v) && (v as number) >= 3,
   recheckConfirmMs: positive, recheckWaitMs: positive, recheckFallbackWindowS: positive, recheckFallbackSamples: v => Number.isInteger(v) && (v as number) >= 3,
   restartWaitMs: positive, upgradeTimeoutMs: positive, minIntervalMs: positive, orphanHaltMs: positive,
   rollbackForceUnhealthyMs: positive, rollbackForceMs: positive,
 };
 function positive(v: unknown) { return typeof v === "number" && Number.isFinite(v) && v > 0; }
+function readinessMs(v: unknown) { return Number.isInteger(v) && (v as number) > 0 && (v as number) <= PROBE_READY_WINDOW_MS; }
 
 /** Hub defaults, overridden key by key from a JSON file. Unknown keys and bad values throw. */
 export function loadTarget(path: string | undefined, home = homedir()): Target {
@@ -59,5 +68,6 @@ export function loadTarget(path: string | undefined, home = homedir()): Target {
     if (!(key in checks) || !checks[key as keyof Target](value)) throw Error("target_invalid");
     (target as Record<string, unknown>)[key] = value;
   }
+  if ((target.probeReadyAttempts - 1) * target.probeReadyIntervalMs >= target.probeReadyWindowMs) throw Error("target_invalid");
   return target;
 }

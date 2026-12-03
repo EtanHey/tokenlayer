@@ -1,0 +1,4 @@
+observability:
+  logs:
+    logging-to-file: true
+    logs-max-total-size-mb: 50

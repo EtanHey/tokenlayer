@@ -58,7 +58,7 @@ relinked, nothing restarts, and the version is not marked failed (`aborted_busy`
 service on the new keg inside that window (KeepAlive), that restart has happened: the run skips its own restart
 and goes on to verify and probe the new process.
 
-**Baseline.** Before saving anything, the probe below runs against the version that is running. If it fails, the
+**Baseline.** Before saving anything, the probe below runs once against the version that is running. If it fails, the
 problem is the probe (quota, upstream), not the new version: nothing changes and nothing is marked failed.
 
 **Steps** (each is written to the state journal before it starts; each long command's PID and start time are
@@ -70,7 +70,12 @@ written before waiting on it):
 `verifying` (the listener's executable resolves to `<cellar>/<formula>/<new>/`) -> `probing` (a real Claude Code
 request through the hub: `claude --bare --setting-sources "" -p --model claude-haiku-5-5 --output-format json`
 with `ANTHROPIC_BASE_URL` = the hub and `ANTHROPIC_API_KEY` = the access key; the single `result` event must be
-`subtype: success`, `is_error: false`). Then config and plist must still be byte-identical to the saved copies (the
+`subtype: success`, `is_error: false`). After the listener and its version are verified, the probe gets up to three
+attempts, scheduled at 0, 25 and 50 seconds. All attempts share a 60-second window, and each command timeout
+is capped by the remaining time and the 25-second interval. The command runner may take extra time to reap a
+timed-out child before the next attempt. Fast success ends the sequence immediately. The target fields
+`probeReadyAttempts`, `probeReadyIntervalMs` and `probeReadyWindowMs` configure this schedule.
+Then config and plist must still be byte-identical to the saved copies (the
 new version may rewrite its config on start); a change is a failure that rolls back and halts for a person. Only
 then is the run recorded as `upgraded`.
 
@@ -85,9 +90,19 @@ upgrade; busy or unreadable keeps the journal and reports `rollback_pending` for
 means nothing is in flight, so that restarts at once). A pending rollback waits at most 30 minutes
 (`rollbackForceUnhealthyMs`) when the new version failed its probe or version check or never came up, otherwise 6 hours
 (`rollbackForceMs`), counted from the first time it went pending, with an unreadable gate counted as busy. After that it
-restarts to the old version anyway and logs `forced_rollback` (reason, waited, limit), shown as `forced` in the result. Then the same probe. Moved kegs and the backup are deleted
+restarts to the old version anyway and logs `forced_rollback` (reason, waited, limit), shown as `forced` in the result.
+The old version gets the same readiness probe. Moved kegs and the backup are deleted
 only after all of that passed. The failed version is recorded and never retried automatically. A failed rollback,
 or a changed config/plist, sets `halted`; every later run refuses until a person clears it.
+
+**Probe and halt receipts.** Each failed attempt emits `probe_attempt_failed`. The journal persists completed
+attempts as they happen, and the result carries the completed counts and attempts in `upgrade.probe` and
+`upgrade.rollbackProbe`. An attempt records the result subtype and `is_error`, or `unparsable`, `timed_out`, `nonzero`
+or `spawn_failed`. Error text comes from a single structured result event, including when a command exits nonzero.
+It is redacted before truncation to 300 characters. If the event has no error text, a fixed description is used.
+When rollback fails, `halted.commandError` in state and `commandError` in the `rollback_failed` log name the failed
+command or check. For example, `rollback_not_running` identifies a listener/version failure, whereas
+`rollback_probe_failed` carries the old version's probe report.
 
 **Interruption.** A run that finds a journal (killed run, machine restart) never upgrades in that run. First it
 checks that nothing of the dead run is still working: the recorded child (same PID and same start time, so a
@@ -118,6 +133,85 @@ hub URL, env file and key names, probe command, state dir, enable file, timings)
 can be overridden from a JSON file, which is how the stand-in rehearsal ran the same code.
 
 **Schedule.** The launchd template runs `run` every 30 minutes (`StartInterval` 1800); it is not installed.
+
+## Lead deploy steps
+
+1. On the M1, check that the updater is idle. If the scheduled job is loaded, pause it with
+   `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. The updater job runs `bin/tokenlayer hubupdate run`
+   from the M1 checkout (`~/Gits/tokenlayer`, see its plist's `ProgramArguments`), so installing means fast-forwarding
+   that checkout to the merge commit and checking `git -C ~/Gits/tokenlayer rev-parse HEAD`. Do not run
+   `scripts/deploy/setup.sh pin` for this: it moves `app/current`, which on the M1 is the shipper's pinned release.
+   Leave the CLIProxyAPI job running.
+2. Read the halt and journal status from `~/.config/tokenlayer/hubupdate-run/state.json`. If an existing
+   halted rollback has a journal, use the installed `bin/tokenlayer hubupdate clear --halt`, then run
+   `bin/tokenlayer hubupdate run` once with the updater enabled to recover the journal. Require a
+   `recovered` result and confirm the journal and halt are clear before editing the config. A recovery
+   uses the saved config and plist and can restore their bytes. If recovery is pending or fails,
+   resolve it before continuing.
+3. Make a private backup of `/opt/homebrew/etc/cliproxyapi.conf` and stage a byte-for-byte copy beside the
+   live file with its existing permissions and ownership. In the staged copy, merge the two values from
+   [cliproxyapi-logging.yaml](cliproxyapi-logging.yaml) into the existing `observability.logs` mapping.
+   Preserve the other keys and their indentation. Keep `debug` and `request-log` disabled. Apply the
+   staged file by atomic rename while holding the updater's `run.lock` (also used by the Fable config
+   writer), and only if the live file still matches the private backup. Keep the backup outside the repo.
+   From the M1 checkout, the following commands stage the file and apply it under the lock.
+
+   ```sh
+   (
+   set -eu
+   cd "$HOME/Gits/tokenlayer"
+   cfg=/opt/homebrew/etc/cliproxyapi.conf
+   backup_dir=$(mktemp -d "$HOME/.config/tokenlayer/cliproxy-logging.XXXXXX")
+   backup="$backup_dir/cliproxyapi.conf"
+   stage=$(mktemp /opt/homebrew/etc/.cliproxyapi.conf.XXXXXX)
+   cp -p "$cfg" "$stage"
+   cp -p "$stage" "$backup"
+   chmod 600 "$backup"
+   vi -u NONE -i NONE -n -c 'set nobackup nowritebackup' "$stage"
+   bun -e '
+     import { readFileSync, renameSync } from "node:fs";
+     import { isDeepStrictEqual } from "node:util";
+     import { flockLock } from "./src/hubupdate/run";
+     const [cfg, backup, stage, lock] = process.argv.slice(1);
+     const release = flockLock(lock);
+     if (!release) throw Error("Hub config lock is busy");
+     try {
+       const before = readFileSync(backup);
+       if (!before.equals(readFileSync(cfg))) throw Error("Config changed while staging");
+       let expected, candidate;
+       try {
+         expected = Bun.YAML.parse(before.toString());
+         candidate = Bun.YAML.parse(readFileSync(stage, "utf8"));
+         Object.assign(expected.observability.logs,
+           Bun.YAML.parse(readFileSync("src/hubupdate/cliproxyapi-logging.yaml", "utf8")).observability.logs);
+       } catch { throw Error("Invalid logging config"); }
+       if (!isDeepStrictEqual(candidate, expected)) throw Error("Unexpected config changes");
+       renameSync(stage, cfg);
+     } finally { release(); }
+   ' "$cfg" "$backup" "$stage" "$HOME/.config/tokenlayer/hubupdate-run/run.lock"
+   )
+   ```
+
+   Stop if any command fails. Use a fresh staged copy if the live config changed while staging.
+4. Verify CLIProxyAPI hot-reloaded by checking that `~/.cli-proxy-api/logs/main.log` appears and grows during
+   normal traffic and that `launchctl list sh.brew.cliproxyapi` still shows the same PID. Verify mode and
+   ownership of the config and keep the log directory private. If logging fails to activate, check
+   `WRITABLE_PATH` and whether the service working directory has a writable `logs/`; those take priority
+   over the configured auth directory. Check that the config and Homebrew plist hashes stay stable across
+   normal hub traffic before opening the upgrade window.
+5. Leave the failed candidate recorded until its retry is authorized. At that point use the installed
+   `bin/tokenlayer hubupdate clear --failed <version>` if that version is recorded. Resume the schedule with
+   `scripts/deploy/setup.sh hubupdate m1`. For a lead-controlled immediate attempt, run the installed
+   `bin/tokenlayer hubupdate run` once while the schedule is still paused, then restore the schedule.
+
+Both [8.0.80](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.80/internal/logging/global_logger.go#L187-L247)
+and [8.1.12](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.12/internal/logging/global_logger.go#L204-L264)
+rotate `main.log` at 10 MiB. Their directory cleaner prunes eligible `.log` and `.log.gz` files to 50 MiB on
+enable and every minute, so usage can briefly exceed 50 MiB between passes. Both versions apply changes to these
+settings on config reload ([8.0.80](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.80/internal/api/server_reload.go#L93-L100),
+[8.1.12](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.12/internal/api/server_reload.go#L93-L100)).
+Config is applied before the next upgrade snapshots it. The Homebrew plist requires no logging edits, and
+the updater continues to check both files byte for byte.
 
 **Restart facts (measured on a stand-in agent and read-only on the hub's agent).** `launchctl kickstart -k`
 sends SIGTERM, then SIGKILL 5 s later (`exit timeout = 5` on both agents). Claude Code retries a refused
