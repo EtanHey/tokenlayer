@@ -1,0 +1,111 @@
+import { expect, test } from "bun:test";
+import { redactArchiveLine } from "../../src/ship/archive-redact";
+import { FIXTURE_HOME, recentDay } from "../support/recent-day";
+
+// Invented fixtures only: none of these is a real credential.
+const bearer = "SYNTHETICarchiveToken0123456789";
+// Built from parts so no literal looks like a credential to the publication guard.
+const apiKey = ["sk", "ant-api03-SYNTHETICfake01234567890123456789"].join("-");
+const ghToken = ["ghp", "SYNTHETICfakeSYNTHETICfake0123456789"].join("_");
+const pemLine = (edge: string) => `-----${edge} ${"PRIVATE"} KEY-----`;
+const pem = `${pemLine("BEGIN")}\nSYNTHETICpemBody0123456789\n${pemLine("END")}`;
+const word = "paperorchid42";
+const red = (s: string) => redactArchiveLine(Buffer.from(s)).toString("utf8");
+
+const claude = JSON.stringify({
+  type: "user", sessionId: "6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f", cwd: `${FIXTURE_HOME}/Gits/tokenlayer/.worktrees/lane`,
+  uuid: "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", message: { role: "user", content: [{
+    type: "tool_result", tool_use_id: "toolu_01ABCDEFGHIJKLMNOPQRSTUV",
+    content: `curl -H "Authorization: Bearer ${bearer}" https://api.example.invalid\nANTHROPIC_API_KEY=${apiKey}\n${pem}\ngit remote: https://bot:${word}@example.invalid/x.git`,
+  }] },
+}) + "\n";
+const codex = JSON.stringify({
+  timestamp: `${recentDay(1)}T10:00:00.000Z`, type: "response_item",
+  payload: { type: "function_call_output", call_id: "call_ABCDEFGHIJKLMNOP", output: `{"output":"export GITHUB_TOKEN=${ghToken}\\npassword: ${word}","metadata":{"exit_code":0}}` },
+}) + "\n";
+const kiro = JSON.stringify({ payload: { type: "tool_result", content: `Authorization: Bearer ${bearer}` } });
+
+test("Claude, Codex and Kiro lines keep no planted secret and stay valid JSON", () => {
+  for (const [line, secrets] of [[claude, [bearer, apiKey, "SYNTHETICpemBody", word]], [codex, [ghToken, word]], [kiro, [bearer]]] as const) {
+    const out = red(line);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("[redacted]");
+    expect(() => JSON.parse(out)).not.toThrow();
+  }
+});
+
+test("everything outside the secrets is unchanged: ids, paths, hashes, framing and line ending", () => {
+  const a = JSON.parse(claude), b = JSON.parse(red(claude));
+  for (const k of ["type", "sessionId", "cwd", "uuid"]) expect(b[k]).toBe(a[k]);
+  expect(b.message.content[0].tool_use_id).toBe(a.message.content[0].tool_use_id);
+  expect(red(claude).endsWith("}\n")).toBe(true);
+  expect(red(codex).startsWith(`{"timestamp":"${recentDay(1)}T10:00:00.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_ABCDEFGHIJKLMNOP","output":`)).toBe(true);
+});
+
+test("sensitive JSON keys are replaced whole; token counts and usage are not", () => {
+  const line = JSON.stringify({ config: { password: word, api_key: "short1", Authorization: `Basic ${word}`, cookie: "a=b" }, note: "ok" });
+  const out = JSON.parse(red(line));
+  expect(out.config).toEqual({ password: "[redacted]", api_key: "[redacted]", Authorization: "[redacted]", cookie: "[redacted]" });
+  expect(out.note).toBe("ok");
+});
+
+test("prose about 1Password is not a password assignment", () => {
+  const line = Buffer.from(JSON.stringify({ text: "1Password: unlock with Touch ID, then retry" }));
+  expect(redactArchiveLine(line)).toBe(line);
+});
+
+test("a Codex token_count line is returned as the same bytes", () => {
+  const line = Buffer.from(JSON.stringify({ timestamp: `${recentDay(1)}T10:00:00.000Z`, type: "event_msg", payload: { type: "token_count", info: {
+    total_token_usage: { input_tokens: 1200, cached_input_tokens: 800, output_tokens: 90, reasoning_output_tokens: 40, total_tokens: 1290 },
+    last_token_usage: { input_tokens: 12, cached_input_tokens: 8, output_tokens: 9, reasoning_output_tokens: 4, total_tokens: 21 },
+    model_context_window: 258400 }, rate_limits: { primary: { used_percent: 4, window_minutes: 300 } } } }) + "\n");
+  expect(redactArchiveLine(line)).toBe(line);
+});
+
+test("invalid UTF-8 and secret-free lines come back as the same Buffer", () => {
+  for (const b of [Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x7d]), Buffer.from('{"type":"user","text":"hello"}\n'), Buffer.from("plain text, no secret\n")])
+    expect(redactArchiveLine(b)).toBe(b);
+});
+
+test("a torn or non-JSON line is redacted as plain text", () => {
+  for (const line of [`not json Authorization: Bearer ${bearer}`, `{"broken": "Authorization: Bearer ${bearer} more\n`, `{"a":"\\q Bearer ${bearer} ${apiKey}"}`]) {
+    const out = red(line);
+    expect(out).not.toContain(bearer);
+    expect(out).not.toContain(apiKey);
+  }
+});
+
+test("redaction is stable: a second pass changes nothing", () => {
+  for (const line of [claude, codex, kiro]) expect(red(red(line))).toBe(red(line));
+});
+
+test("Neon r1: private_key spellings, escaped-slash URLs and a non-JSON line ending in } are redacted", () => {
+  const leaks = [
+    JSON.stringify({ private_key: "deadbeef0123456789" }),
+    JSON.stringify({ privateKey: "deadbeef0123456789" }),
+    JSON.stringify({ input_tokens: 1, output: "SSH_PRIVATE_KEY=deadbeef0123456789" }),
+    `{"url":"https:\\/\\/bot:${word}@example.invalid\\/x.git"}`,
+    `curl -H "Authorization: Bearer ${bearer}" {"ok":1}`,
+    `401 Bearer ${bearer} [retry]`,
+  ];
+  for (const line of leaks) {
+    const out = red(line);
+    for (const s of ["deadbeef0123456789", word, bearer]) expect(out).not.toContain(s);
+  }
+  // JSON inside a JSON string: the raw line carries the slashes as `:\\/\\/`.
+  const nested = JSON.stringify({ output: `{"url":"https:\\/\\/bot:${word}@example.invalid"}` });
+  expect(red(nested)).not.toContain(word);
+  expect(JSON.parse(red(leaks[3]!)).url).toBe("https://bot:[redacted]@example.invalid/x.git");
+});
+
+test("Neon r1: a PWD path is history, not a password", () => {
+  const line = Buffer.from(JSON.stringify({ env: { PWD: `${FIXTURE_HOME}/Gits/tokenlayer` } }));
+  expect(redactArchiveLine(line)).toBe(line);
+});
+
+test("Neon r1: long dotted, scheme-like or colon runs stay linear", () => {
+  for (const s of ["x.".repeat(20000) + " password", "a+".repeat(20000) + " token", "://" + ":".repeat(40000), `"a"${" ".repeat(200)}:"password=x"`]) {
+    const t = performance.now(); redactArchiveLine(Buffer.from(s));
+    expect(performance.now() - t).toBeLessThan(100);
+  }
+});
