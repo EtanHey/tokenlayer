@@ -81,7 +81,7 @@ test('steer stderr keeps JSON framing with an escaped, multiline sensitive objec
 });
 
 test('steer stderr retains legitimate counters and long public numbers', async () => {
-  const counters = `tokenlayer-steer: credentials=999999999 changes=0 errors=0 public_count=${fixtureDigits}`;
+  const counters = `tokenlayer-steer: credentials=900000000 changes=0 errors=0 public_count=${fixtureDigits}`;
   const result = await steerDiagnostic(counters);
   expect(result.code).not.toBe(0);
   expect(result.err).toContain(counters);
