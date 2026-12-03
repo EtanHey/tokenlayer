@@ -137,9 +137,11 @@ can be overridden from a JSON file, which is how the stand-in rehearsal ran the 
 ## Lead deploy steps
 
 1. On the M1, check that the updater is idle. If the scheduled job is loaded, pause it with
-   `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. From the checkout with the merged commit,
-   run `scripts/deploy/setup.sh pin <merge-sha>` and verify
-   `cat "$HOME/.config/tokenlayer/app/current/.tokenlayer-commit"` reports that SHA. Leave the CLIProxyAPI job running.
+   `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. The updater job runs `bin/tokenlayer hubupdate run`
+   from the M1 checkout (`~/Gits/tokenlayer`, see its plist's `ProgramArguments`), so installing means fast-forwarding
+   that checkout to the merge commit and checking `git -C ~/Gits/tokenlayer rev-parse HEAD`. Do not run
+   `scripts/deploy/setup.sh pin` for this: it moves `app/current`, which on the M1 is the shipper's pinned release.
+   Leave the CLIProxyAPI job running.
 2. Read the halt and journal status from `~/.config/tokenlayer/hubupdate-run/state.json`. If an existing
    halted rollback has a journal, use the installed `bin/tokenlayer hubupdate clear --halt`, then run
    `bin/tokenlayer hubupdate run` once with the updater enabled to recover the journal. Require a
@@ -152,12 +154,12 @@ can be overridden from a JSON file, which is how the stand-in rehearsal ran the 
    Preserve the other keys and their indentation. Keep `debug` and `request-log` disabled. Apply the
    staged file by atomic rename while holding the updater's `run.lock` (also used by the Fable config
    writer), and only if the live file still matches the private backup. Keep the backup outside the repo.
-   From the installed tree, the following commands stage the file and apply it under the lock.
+   From the M1 checkout, the following commands stage the file and apply it under the lock.
 
    ```sh
    (
    set -eu
-   cd "$HOME/.config/tokenlayer/app/current"
+   cd "$HOME/Gits/tokenlayer"
    cfg=/opt/homebrew/etc/cliproxyapi.conf
    backup_dir=$(mktemp -d "$HOME/.config/tokenlayer/cliproxy-logging.XXXXXX")
    backup="$backup_dir/cliproxyapi.conf"
