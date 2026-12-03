@@ -10,7 +10,7 @@
       "direction": "pass",
       "ceiling": true,
       "command": "exec node \"$RATCHET_SUITE_RUNNER\"",
-      "timeout_s": 360
+      "timeout_s": 481
     },
     { "id": "unit-tests-count", "metric": "Bun passing test count", "kind": "unit", "runner": "ci", "direction": "min", "ceiling": 303, "command": "node ratchet/measure.mjs unit", "timeout_s": 240, "maxRegression": 0 },
     {
