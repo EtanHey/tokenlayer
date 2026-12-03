@@ -121,11 +121,12 @@ test('2b: a pass row is judged on the candidate; a red main is reported, not blo
   expect(rowStatus(pass, true, null, true, { inBase: false })).toEqual({ pass: true, mainRed: false });
   // the suite's count rows follow a red suite on main: judged as at bootstrap, flagged main red
   const count = { id: 'unit-tests-count', direction: 'min', ceiling: 300, maxRegression: 0, command: 'node ratchet/measure.mjs unit' };
-  expect(rowStatus(count, 310, null, true, { suiteRed: true })).toEqual({ pass: true, mainRed: true });
-  expect(rowStatus(count, 290, null, true, { suiteRed: true }).pass).toBe(false); // still under its ceiling
-  expect(rowStatus(count, null, null, true, { suiteRed: true }).pass).toBe(false); // the PR's suite failed too
-  expect(rowStatus(count, 310, null, true).pass).toBe(false); // suite green on main: a missing count still fails
-  expect(rowStatus(count, 309, 310, true, { suiteRed: true }).pass).toBe(false); // a finite base still ratchets
+  const skipped = { skippedOnMain: true };
+  expect(rowStatus(count, 310, null, true, skipped)).toEqual({ pass: true, mainRed: true });
+  expect(rowStatus(count, 290, null, true, skipped).pass).toBe(false); // still under its ceiling
+  expect(rowStatus(count, null, null, true, skipped).pass).toBe(false); // the PR's suite failed too
+  expect(rowStatus(count, 310, null, true).pass).toBe(false); // a count that failed on its own on main stays fail-closed
+  expect(rowStatus(count, 309, 310, true, skipped).pass).toBe(false); // a finite base still ratchets
   // numeric rows still need a finite base: their budget is computed from it
   expect(rowStatus({ id: 'n', direction: 'min', ceiling: 10 }, 12, null, true).pass).toBe(false);
 });

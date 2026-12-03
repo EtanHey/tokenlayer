@@ -19,17 +19,16 @@ export function evaluate(row, value, baseline) {
   if (!Number.isFinite(value) || (baseline !== undefined && !Number.isFinite(baseline))) return false;
   return row.direction === 'min' ? value >= budget(row, baseline) : value <= budget(row, baseline);
 }
-// Rows measured from the unit suite's own output: when main's suite failed they have no base value.
-export const SUITE_COUNTS = ['node ratchet/measure.mjs unit', 'node ratchet/measure.mjs integration'];
 /**
  * One row's verdict. A `pass` row is judged on the candidate alone: a base-side failure stays visible
  * as `mainRed` (and main's own push run still fails on it) but cannot block the PR that fixes it.
- * The suite's count rows follow it: with main's suite red and their base missing, they are judged
- * as at bootstrap (finite, within their ceiling). Every other numeric row still needs a finite base,
+ * A count row that main's run skipped because main's suite failed (`skippedOnMain`, the producer's
+ * receipt) is judged as at bootstrap: finite on the PR and within its ceiling, flagged main red.
+ * Every other numeric row, including a count that failed on its own, still needs a finite base,
  * because its budget is computed from it. `inBase`: the row exists in main's policy.
  */
-export function rowStatus(row, value, before, hasBase, { inBase = true, suiteRed = false } = {}) {
-  const derived = row.direction !== 'pass' && hasBase && inBase && suiteRed && SUITE_COUNTS.includes(row.command) && before == null;
+export function rowStatus(row, value, before, hasBase, { inBase = true, skippedOnMain = false } = {}) {
+  const derived = row.direction !== 'pass' && hasBase && inBase && skippedOnMain && before == null;
   const mainRed = hasBase && inBase && (row.direction === 'pass' ? before !== true : derived);
   const base = hasBase && !derived;
   const present = row.direction === 'pass' ? typeof value === 'boolean'
@@ -86,10 +85,11 @@ export function main(path) {
     const ingest = rows.find(r => r.id === 'ship-ingest-rows-s' && r.runner === 'ci' && r.command === 'bun ratchet/r1.ts ship-ingest-rows-s');
     const regular = rows.filter(r => r !== ingest);
     let baseline = {};
+    const skippedOnMain = new Set();
     if (baseRows.some(r => r.runner === 'ci')) {
       const install = spawnSync('bun', ['install', '--frozen-lockfile'], { cwd: scratch, encoding: 'utf8' });
       if (install.status !== 0) throw Error('baseline install failed');
-      baseline = runRows(regular.filter(r => r.id !== 'redactor-throughput-mbps'), scratch);
+      baseline = runRows(regular.filter(r => r.id !== 'redactor-throughput-mbps'), scratch, skippedOnMain);
     }
     // Timing uses this harness for both source trees, including first adoption.
     // Avoid executing main's historical benchmark floor or sampling policy.
@@ -112,14 +112,12 @@ export function main(path) {
     let ok = true;
     const red = [];
     const baseIds = new Set(baseRows.map(r => r.id));
-    // Main's own unit suite (a required pass row running it) failed, so its count rows have no base.
-    const suiteRed = baseRows.some(r => r.direction === 'pass' && ['bun test', 'exec node "$RATCHET_SUITE_RUNNER"'].includes(r.command) && [null, false].includes(baseline[r.id]));
     const lines = ['| row | metric | main | this PR | budget | delta | status |', '|---|---|---|---|---|---|---|'];
     for (const row of rows.filter(r => r.runner === 'ci')) {
       const hasBase = baseRows.length > 0;
       const before = baseline[row.id];
-      const { pass, mainRed } = rowStatus(row, values[row.id], before, hasBase, { inBase: baseIds.has(row.id), suiteRed });
-      if (mainRed && pass && (row.direction !== 'pass' || values[row.id] === true)) red.push(row.id);
+      const { pass, mainRed } = rowStatus(row, values[row.id], before, hasBase, { inBase: baseIds.has(row.id), skippedOnMain: skippedOnMain.has(row.id) });
+      if (mainRed && pass && row.reportOnly !== true && (row.direction !== 'pass' || values[row.id] === true)) red.push(row.id);
       ok &&= pass;
       const limit = budget(row, hasBase && !(mainRed && row.direction !== 'pass') ? before : undefined);
       const delta = Number.isFinite(values[row.id]) && Number.isFinite(before) ? values[row.id] - before : 'n/a';
