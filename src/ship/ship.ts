@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { RAW_BYTES, type ClickHouse } from "../lib/clickhouse";
+import { redactArchiveLine } from "./archive-redact";
 import { StoreUnreachableError } from "../lib/clickhouse-retry";
 import { sha256Hex } from "../lib/hash";
 import { detectHarness, newFileState, parseLine, type Harness, type SourceKind } from "./parse";
@@ -344,7 +345,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               byte_offset: l.offset,
               content_hash: createHash("sha256").update(raw.subarray(l.offset - cp!.offset, l.offset - cp!.offset + l.bytes)).digest("hex"),
               line_bytes: l.bytes,
-              [RAW_BYTES]: raw.subarray(l.offset - cp!.offset, l.offset - cp!.offset + l.bytes),
+              // content_hash, line_bytes and the parsers keep the source bytes; only the archive copy is redacted (#81).
+              [RAW_BYTES]: redactArchiveLine(raw.subarray(l.offset - cp!.offset, l.offset - cp!.offset + l.bytes)),
               ...(kiro ? parseKiro(raw.toString("utf8", l.offset - cp!.offset, l.offset - cp!.offset + l.bytes), parser)
                 : agy ? parseAntigravity(raw.toString("utf8", l.offset - cp!.offset, l.offset - cp!.offset + l.bytes), parser)
                 : parseLine(raw.toString("utf8", l.offset - cp!.offset, l.offset - cp!.offset + l.bytes))),
