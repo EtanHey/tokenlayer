@@ -144,3 +144,15 @@ test('a backslash before token is not read as an escaped tab that hides the key'
   // A real escaped tab before a sensitive key still separates it.
   expect(redactText(JSON.stringify('tool\ttoken=fixtureval22'))).not.toContain('fixtureval22');
 });
+
+test('a public flag that ends in escaped tabs does not hide the sensitive key after it', () => {
+  for (const input of [
+    JSON.stringify('--foo\ttoken=fixtureval22'),
+    JSON.stringify('--foo\tpassword=fixtureval22'),
+    JSON.stringify('--foo\t--token fixtureval22'),
+    '--foo\\ttoken=fixtureval22',
+    JSON.stringify('--foo\t\ttoken=fixtureval22'),
+  ]) expect(redactText(input)).not.toContain('fixtureval22');
+  // The public flag's own value is left alone.
+  expect(redactText('--foo\\tbar --count 3')).toBe('--foo\\tbar --count 3');
+});
