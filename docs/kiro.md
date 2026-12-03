@@ -8,10 +8,11 @@ per-request routing. Rows use their ISO `timestamp` and `payload.type` (prefixed
 `kiro:` in the archive).
 
 Raw lines, including prompts, assistant replies and reasoning, agent notes and
-tool output, are archived verbatim in ClickHouse `session_events.raw`, like
-Claude/Codex. Kiro uses their shared `RAW_BYTES` serializer/archive path. That
-path does not redact stored raw lines; diagnostic/error output is redacted.
-This full-archive treatment was explicitly approved by orc for Kiro in review.
+tool output, are archived in ClickHouse `session_events.raw`, like Claude/Codex,
+through their shared `RAW_BYTES` archive path. Since #81 that path replaces
+high-confidence secrets with `[redacted]` before insert (see `docs/telemetry.md`,
+"`raw` is the source line"); everything else is kept. Diagnostic/error output is
+redacted separately. This full-archive treatment was approved by orc for Kiro in review.
 
 Observed on M4, 2026-11-03: one native Auto `reply OK` turn used about 0.06749
 credits; one T3 Auto turn used about 0.08172. Both wrote the same native layout.

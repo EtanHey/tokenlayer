@@ -162,6 +162,37 @@ test("a missing agy binary is named as such", async () => {
   expect(await code(readAgyPanel({ bin: join(scratch(), "no-such-agy"), timeoutMs: 3000 }))).toBe("no-agy");
 }, 20_000);
 
+const receiptPath = (dir: string) => join(dir, "agy-runs.jsonl");
+const receipts = (dir: string) => readFileSync(receiptPath(dir), "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+const startup = { spawn: "ok", pid: expect.any(Number), first_byte_ms: null, raw_bytes: 0, ready_ms: null,
+  exit_code: null, signal: null, alive_at_ready_cutoff: false, error: "no-agy" } as const;
+const fakeRun = (dir: string, mode: string, timeoutMs = 30_000) =>
+  runOnce({ dir, bin: process.execPath, args: [FAKE, mode], timeoutMs });
+
+test.each([
+  ["silent-exit", { ...startup, exit_code: 7 }],
+  ["escape-exit", { ...startup, first_byte_ms: expect.any(Number), raw_bytes: 7, exit_code: 8, error: "not-ready" }],
+  ["hang", { ...startup, alive_at_ready_cutoff: true, error: "timeout" }],
+] as const)("startup receipt for %s records the exact fields and pre-cleanup child state", async (mode, expected) => {
+  const dir = scratch();
+  expect((await fakeRun(dir, mode, mode === "hang" ? 1000 : 30_000)).error).toBe(expected.error);
+  expect(receipts(dir)).toEqual([expected]);
+}, 20_000);
+
+test("a spawn failure records its code without process or PTY measurements", async () => {
+  const dir = scratch();
+  expect((await runOnce({ dir, bin: join(dir, "no-such-agy") })).error).toBe("no-agy");
+  expect(receipts(dir)).toEqual([{ ...startup, spawn: "ENOENT", pid: null, alive_at_ready_cutoff: null }]);
+});
+
+test("the receipt keeps the newest 500 lines in order", async () => {
+  const dir = scratch();
+  const older = Array.from({ length: 501 }, (_, pid) => ({ ...startup, pid: pid + 1, exit_code: 7 }));
+  writeFileSync(receiptPath(dir), older.map(row => JSON.stringify(row)).join("\n") + "\n", { mode: 0o600 });
+  await fakeRun(dir, "silent-exit");
+  expect(receipts(dir)).toEqual([...older.slice(2), { ...startup, exit_code: 7 }]);
+});
+
 test("one reader at a time: a live lock refuses, a dead owner's lock is taken over", async () => {
   const dir = scratch();
   writeFileSync(join(dir, "agy-quota.lock"), String(process.pid));
@@ -181,11 +212,19 @@ test("an old lock is stale even when its pid is alive again (reboot, pid reuse);
   expect(await withLock(dir, async () => 9, later)).toBe(9);
 });
 
-test("a run writes a private file; a failed run keeps the last good reading and names the failure", async () => {
+test("a run writes a private file and receipt; a failed run keeps the last good reading", async () => {
   const dir = scratch(), file = join(dir, "agy-quota.json");
   const ok = await runOnce({ dir, bin: process.execPath, args: [FAKE, "ok"], now: () => READ });
   expect(ok.error).toBeNull();
   expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(statSync(receiptPath(dir)).mode & 0o777).toBe(0o600);
+  expect(receipts(dir)).toEqual([{ ...startup, first_byte_ms: expect.any(Number), raw_bytes: expect.any(Number),
+    ready_ms: expect.any(Number), alive_at_ready_cutoff: null, error: null }]);
+  const [row] = receipts(dir);
+  expect(row.pid).toBeGreaterThan(0);
+  expect(row.first_byte_ms).toBeGreaterThanOrEqual(0);
+  expect(row.ready_ms).toBeGreaterThanOrEqual(row.first_byte_ms);
+  expect(row.raw_bytes).toBeGreaterThanOrEqual(Buffer.byteLength(RAW));
   const good = await readAgyFile(file);
   expect(good).toMatchObject({ read_at: at(READ), last_error: null });
   expect(good!.pools).toHaveLength(2);

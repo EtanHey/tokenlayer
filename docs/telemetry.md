@@ -52,11 +52,12 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   bearer tokens of at least 8 characters (including letters-only tokens); URL userinfo with a password;
   and values named by sensitive fields, regardless of the value's prefix. Field matching covers camelCase,
   snake_case and hyphenated names, including env prefixes ending in `_PASSWORD`, `_KEY`, `_TOKEN` or `_SECRET`.
-  Text assignments accept single/double quotes and escaped JSON quotes; CLI flags accept `--password x`
-  and `--token=x`, including escaped spaces and adjacent quoted segments in one argument. JSON string
-  escapes are decoded before scanning their content, so encoded line endings separate env lines while
-  literal backslash+n/r bytes remain part of the secret. Authorization, Cookie, Set-Cookie and X-*-Key
-  header values are removed in full.
+  Text assignments accept single/double quotes and escaped JSON quotes, including `passphrase` and `pwd`
+  fields. Sensitive JSON objects and arrays are replaced as a unit, preserving sibling fields. CLI flags
+  accept `--password x` and `--token=x`, including escaped spaces and adjacent quoted segments in one
+  argument. JSON string escapes are decoded before scanning their content, including tabs between flags
+  and values and line breaks before header values. Authorization, Cookie, Set-Cookie and X-*-Key header
+  values are removed in full. Steer's space-delimited `credentials=` count keeps up to nine digits.
   Structured numeric values and ordinary usage fields are preserved. This is shape-based sanitization,
   not a guarantee for arbitrary unlabeled secrets, encoded payloads or unknown credential formats.
 - An insert counts as acknowledged only when ClickHouse confirms it: `wait_end_of_query=1`, no
@@ -167,13 +168,27 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   for the same range are a new insert.
 - Replays with different chunk boundaries (for example after a lost checkpoint) insert duplicate rows that only a
   background merge collapses. Read `session_events` with `FINAL` for archive counts; use the context view for attributed, credited sums.
-- `raw` is the exact source line, including LF and any CR, without reserialization or ingest redaction.
+- `raw` is the source line, including LF and any CR, with high-confidence secrets replaced by `[redacted]`
+  (#81, `src/ship/archive-redact.ts`). Only JSON string values are rewritten. Keys, numbers, framing and every
+  other byte are kept, so a valid line stays valid and the MATERIALIZED facts (token totals, rate limits) are
+  unchanged. What is replaced:
+  - values of sensitive keys (`password`, `secret`, `api_key`, `access_token`, `authorization`, `cookie`, …);
+  - inside any string: PEM private keys, `Authorization:` values (Bearer, Basic, Token, Digest), standalone
+    `Bearer` tokens, known key prefixes
+    (`sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`, `AIza`, `ya29.`, `glpat-`, JWTs), URL passwords,
+    and `…password/secret/api_key/…_token = value` assignments.
+  
+  A torn or non-JSON line is redacted as plain text. Lines with invalid UTF-8 bytes, and lines with nothing to
+  redact, are archived byte-exact. Not caught: unlabeled secrets in prose, a standalone `Basic` value with no
+  `Authorization:` label, keys spelled with `\uXXXX` escapes, and an array under a sensitive key (for example a
+  `set-cookie` list), whose strings get the in-string rules but are not replaced whole. A `PWD` key is a path, not
+  a password.
   Blank lines are skipped; an unterminated trailing line waits for LF.
-  Every parsed column is a pure function of that line: absent text is empty, absent/invalid time is Unix epoch,
-  and token columns retain each line's reported usage. File history, birthtime and earlier message IDs cannot
-  change an unchanged line's archived columns. The archive is byte-exact per line, including invalid UTF-8 bytes;
-  parsed columns use UTF-8 decoding while raw bytes bypass decoding during insertion.
-  This supersedes the previous line-exact and redacted contract. Historical redacted rows cannot recover text.
+  Every parsed column is a pure function of the **source** line: absent text is empty, absent/invalid time is
+  Unix epoch, and token columns retain each line's reported usage. `content_hash`, `line_bytes`, offsets and the
+  replacement key are over the source bytes, so replay and dedup are unchanged. File history, birthtime and
+  earlier message IDs cannot change an unchanged line's archived columns. Parsed columns use UTF-8 decoding.
+  Rows archived before #81 keep their unredacted text (historical redaction is a separate decision).
 - `v_session_events_context` derives inherited session/cwd/project/model/time and usage credit at query time,
   exposing `(session_id, ordinal)` (ordinal is unique within the session across archive identities).
   Attribution windows stay within `(machine, path, generation)` and order by byte offset/content hash.

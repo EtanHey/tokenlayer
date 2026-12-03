@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "77ba662b398a38032013edd7bdb6768e836a1a61f97a5c6f0eede32f0b08a6a5",
+    "sha256": "ad5d03954b1c7d0013107d2ee2fde08e1feb33382e975d26c7449cf491fb3524",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -307,7 +307,7 @@
   },
   {
     "path": "tests/lib/redact.test.ts",
-    "sha256": "92ee95d77c2f9f0fc78c7796a61800e3d7c6d611f262b6bf7936434876b673ed",
+    "sha256": "5397137d1ab2cc97bd3004a96234bf61c6636af8fde67c7af1e47658273994f1",
     "classification": "TTL-exempt fixture",
     "reason": "Pure parser, timestamp conversion or redaction input; no shipping, session table or retention filter."
   },
