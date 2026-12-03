@@ -79,8 +79,10 @@ export class RawDocumentStore {
     const valid = (v: unknown) => typeof v === 'string' && /^(0|[1-9]\d*)$/.test(v) && Number.isSafeInteger(Number(v));
     if (disks.length !== 1 || !disk || disk.name !== 'default' ||
       ![disk.free_space, disk.unreserved_space, disk.keep_free_space].every(valid)) throw Error('SPACE_UNKNOWN');
-    const free = Number(disk.free_space), usable = Number(disk.unreserved_space), reserve = Number(disk.keep_free_space);
-    if (free === 0 || usable === 0 || usable > free) throw Error('SPACE_REFUSED');
+    const free = Number(disk.free_space), reserve = Number(disk.keep_free_space);
+    // ClickHouse can sample each value separately, so concurrent disk activity can reverse their order.
+    const usable = Math.min(Number(disk.unreserved_space), free);
+    if (usable === 0) throw Error('SPACE_REFUSED');
     if (this.#policy === 'streaming') {
       // Both reported free and unreserved already exclude reserve. Never add it to dispatch headroom.
       if (reserve < 15 * 1024 ** 3 || usable < 2 * 1024 ** 3 + 384 * 1024 ** 2 + 5 * wireBytes) throw Error('SPACE_REFUSED');
