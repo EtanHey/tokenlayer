@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
+import { SESSION_RETENTION_DAYS } from "../../src/lib/session-retention";
 import { repoCwds } from "../fixtures/repo-cwds";
 import { KNOWN_REPOS } from "../../src/lib/repo";
 import {
@@ -24,6 +25,30 @@ describe("Israel day and live floor boundary math", () => {
     expect(israelDay(midnightMs - 1)).toBe(prevDay);
     expect(israelDay(midnightMs)).toBe(baseDay);
     expect(israelDay(midnightMs + 3_600_000)).toBe(baseDay);
+  });
+
+  test("daily coverage changes ownership at the exact TTL boundary across both clock changes", () => {
+    const dayLengths = new Set<number>();
+    for (let ago = 1; ago <= 400; ago++) {
+      const day = recentDay(ago);
+      const nextDay = recentDay(ago - 1);
+      const start = israelDayStartUtcMs(day);
+      const end = israelDayStartUtcMs(nextDay);
+      const hours = (end - start) / 3_600_000;
+      if (hours === 24) continue;
+
+      dayLengths.add(hours);
+      expect(israelDay(start - 1)).toBe(recentDay(ago + 1));
+      expect(israelDay(start)).toBe(day);
+      expect(israelDay(end - 1)).toBe(day);
+      expect(israelDay(end)).toBe(nextDay);
+
+      const input = { machine: "m1", nonAgyRows: 1, minUtcDay: day, minIlDay: day, agyRows: 0, minAgyIlDay: null };
+      const cutoff = start + SESSION_RETENTION_DAYS * 86_400_000;
+      expect(computeLiveFloor({ ...input, nowMs: cutoff - 1 }).nonAgyLiveStartDay).toBe(day);
+      expect(computeLiveFloor({ ...input, nowMs: cutoff }).nonAgyLiveStartDay).toBe(nextDay);
+    }
+    expect(dayLengths).toEqual(new Set([23, 25]));
   });
 
   test("parseIsoDay accepts valid YYYY-MM-DD and rejects invalid dates", () => {
