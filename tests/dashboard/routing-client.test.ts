@@ -10,6 +10,8 @@ runInContext(readFileSync("src/dashboard/routing.js", "utf8"), ctx);
 const RT = ctx.RT;
 const H = 3600_000;
 const now = Date.now();
+// At UTC noon, the minutes-old readbacks below all share the view's Jerusalem day.
+const sameDayView = new Date(now).setUTCHours(12, 0, 0, 0);
 const iso = (hAgo: number) => new Date(now - hAgo * H).toISOString();
 const labelOf = (e: string) => ({ "x@heyman.example": "heyman", "y@face.example": "face" } as Record<string, string>)[e] ?? e;
 const istHour = (t: number) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", hourCycle: "h23" }).format(t)) % 24;
@@ -47,15 +49,15 @@ test("the log: one line per operation, newest first, with its result and who act
 });
 
 test("the line beside the chip credits only the newest confirmed change, and only when it matches the hub", () => {
-  const off = (m: number) => [{ op: "off" + m, id: "x", stage: "off", status: "intent", at: new Date(now - m * 60_000).toISOString() },
-    { op: "off" + m, stage: "off", status: "readback", at: new Date(now - m * 60_000 + 500).toISOString() }];
-  const on = (m: number) => [{ op: "on" + m, id: "x", stage: "restrict", status: "intent", fields: { excluded_models: ["claude-opus-5-5"] }, at: new Date(now - m * 60_000).toISOString() },
-    { op: "on" + m, id: "x", stage: "restrict", status: "readback", at: new Date(now - m * 60_000 + 500).toISOString() }];
-  expect(RT.confirmedLine("ON", on(5), labelOf, now)).toBe("confirmed by the hub at " + RT.hm(now - 5 * 60_000 + 500));
-  expect(RT.confirmedLine("ON", [...on(9), ...off(5)], labelOf, now)).toBe("the hub reports it on"); // an older on is not today's on
-  expect(RT.confirmedLine("OFF", [...on(9), ...off(5)], labelOf, now)).toBe("confirmed by the hub at " + RT.hm(now - 5 * 60_000 + 500));
-  expect(RT.confirmedLine("ON", [], labelOf, now)).toBe("the hub reports it on");
-  expect(RT.confirmedLine("ON", on(3 * 24 * 60), labelOf, now)).toMatch(/^confirmed by the hub on \w{3} \d{1,2} \w{3} at \d\d:\d\d$/);
+  const off = (m: number) => [{ op: "off" + m, id: "x", stage: "off", status: "intent", at: new Date(sameDayView - m * 60_000).toISOString() },
+    { op: "off" + m, stage: "off", status: "readback", at: new Date(sameDayView - m * 60_000 + 500).toISOString() }];
+  const on = (m: number) => [{ op: "on" + m, id: "x", stage: "restrict", status: "intent", fields: { excluded_models: ["claude-opus-5-5"] }, at: new Date(sameDayView - m * 60_000).toISOString() },
+    { op: "on" + m, id: "x", stage: "restrict", status: "readback", at: new Date(sameDayView - m * 60_000 + 500).toISOString() }];
+  expect(RT.confirmedLine("ON", on(5), labelOf, sameDayView)).toBe("confirmed by the hub at " + RT.hm(sameDayView - 5 * 60_000 + 500));
+  expect(RT.confirmedLine("ON", [...on(9), ...off(5)], labelOf, sameDayView)).toBe("the hub reports it on"); // an older on is not today's on
+  expect(RT.confirmedLine("OFF", [...on(9), ...off(5)], labelOf, sameDayView)).toBe("confirmed by the hub at " + RT.hm(sameDayView - 5 * 60_000 + 500));
+  expect(RT.confirmedLine("ON", [], labelOf, sameDayView)).toBe("the hub reports it on");
+  expect(RT.confirmedLine("ON", on(3 * 24 * 60), labelOf, sameDayView)).toMatch(/^confirmed by the hub on \w{3} \d{1,2} \w{3} at \d\d:\d\d$/);
 });
 
 test("'confirmed by the hub at' is the hub's readback time, not the time the change was asked for", () => {
@@ -63,13 +65,13 @@ test("'confirmed by the hub at' is the hub's readback time, not the time the cha
   const op = (stage: string, asked: number, back: number, id: string | null = "x") => [
     { op: "o-" + stage, id: "x", stage, status: "intent", fields: { excluded_models: ["claude-opus-5-5"] }, at: new Date(asked).toISOString() },
     { op: "o-" + stage, id, stage, status: "readback", at: new Date(back).toISOString() }];
-  const asked = now - 10 * 60_000, back = now - 8 * 60_000;
-  expect(RT.confirmedLine("ON", op("restrict", asked, back), labelOf, now)).toBe("confirmed by the hub at " + RT.hm(back));
-  expect(RT.confirmedLine("OFF", op("off", asked, back, null), labelOf, now)).toBe("confirmed by the hub at " + RT.hm(back));
+  const asked = sameDayView - 10 * 60_000, back = sameDayView - 8 * 60_000;
+  expect(RT.confirmedLine("ON", op("restrict", asked, back), labelOf, sameDayView)).toBe("confirmed by the hub at " + RT.hm(back));
+  expect(RT.confirmedLine("OFF", op("off", asked, back, null), labelOf, sameDayView)).toBe("confirmed by the hub at " + RT.hm(back));
   // An operation with two accounts is confirmed when the LAST of its readbacks came back.
   const two = [...op("restrict", asked, back), { op: "o-restrict", id: "y", stage: "restrict", status: "intent", at: new Date(asked).toISOString() },
     { op: "o-restrict", id: "y", stage: "restrict", status: "readback", at: new Date(back + 60_000).toISOString() }];
-  expect(RT.confirmedLine("ON", two, labelOf, now)).toBe("confirmed by the hub at " + RT.hm(back + 60_000));
+  expect(RT.confirmedLine("ON", two, labelOf, sameDayView)).toBe("confirmed by the hub at " + RT.hm(back + 60_000));
   // Across midnight (Israel time): asked 23:59, read back 00:01, viewed 00:05 → today, at 00:01; the day before is not named.
   let midnight = Math.floor(now / 60_000) * 60_000;
   while (RT.hm(midnight) !== "00:00") midnight -= 60_000;

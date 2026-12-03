@@ -87,11 +87,17 @@ describe.skipIf(!clickhouseBinary())("ship → real local ClickHouse", () => {
     expect(parts.map((p) => p.partition)).toEqual([partition(now), partition(nextMonth)]);
   });
   test("raw readback is byte-identical and agent views omit payload columns", async () => {
-    const line = ' { "type":"user", "message":{"content":"sk-ant-api03-SYNTHETIC01234567890123456789"} }\r\n';
+    const line = ' { "type":"user", "message":{"content":"public text"} }\r\n';
     writeFileSync(join(dir, "claude", "exact.jsonl"), line);
+    // #81: a secret is redacted in the archive copy; the framing and every other byte stay.
+    const key = ["sk", "ant-api03-SYNTHETIC01234567890123456789"].join("-");
+    const secretLine = line.replace("public text", key);
+    writeFileSync(join(dir, "claude", "exact-secret.jsonl"), secretLine);
     await shipOnce(opts);
     const [row] = await ch.client.queryJSON<{ raw: string }>("SELECT raw FROM tokenlayer.session_events FINAL WHERE endsWith(path, '/exact.jsonl')");
     expect(Buffer.from(row.raw)).toEqual(Buffer.from(line));
+    const [redacted] = await ch.client.queryJSON<{ raw: string }>("SELECT raw FROM tokenlayer.session_events FINAL WHERE endsWith(path, '/exact-secret.jsonl')");
+    expect(Buffer.from(redacted.raw)).toEqual(Buffer.from(line.replace("public text", "[redacted]")));
     const binary = Buffer.from([...Array.from({ length: 32 }, (_, i) => i).filter(i => i !== 10), 0x7f, 0xff, 0xfe, 34, 92, 10]);
     writeFileSync(join(dir, "claude", "binary.jsonl"), binary);
     await shipOnce(opts);
