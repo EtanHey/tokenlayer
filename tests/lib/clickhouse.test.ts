@@ -206,6 +206,7 @@ describe("RetryingClickHouse unsent-request retry", () => {
         .insert("session_events", [{ a: 1 }]).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(StoreUnreachableError);
       expect(err).toMatchObject({ code: "ECONNREFUSED", attempts: 3 });
+      console.error("DIAG-CI282 target", url, "calls", JSON.stringify(spy.mock.calls.map(c => String(c[0] instanceof Request ? c[0].url : c[0]).replace(/\?.*/, ""))));
       expect(spy).toHaveBeenCalledTimes(3);
     } finally { spy.mockRestore(); }
   });

@@ -4,6 +4,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { order: [pr, push], rep: [1, 2] }
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -14,6 +17,14 @@ jobs:
           curl -fL https://builds.clickhouse.com/master/amd64/clickhouse -o "$RUNNER_TEMP/clickhouse-bin/clickhouse"
           chmod +x "$RUNNER_TEMP/clickhouse-bin/clickhouse"
           echo "$RUNNER_TEMP/clickhouse-bin" >> "$GITHUB_PATH"
-      - run: bun run typecheck
-      - name: Full suite with isolated TMPDIR audit
-        run: bun scripts/test-temp-cleanup.ts
+      - run: clickhouse --version; bun --version; nproc; hostname; time getent hosts "$(hostname)" || true
+      - name: DIAG full suite in fixed order with isolated TMPDIR audit
+        env:
+          TOKENLAYER_CH_TIMING_FILE: ${{ runner.temp }}/phases.jsonl
+        run: |
+          bun -e "import { auditSuite } from './scripts/test-temp-cleanup.ts'; import { readFileSync } from 'node:fs'; const files = readFileSync('ci282-${{ matrix.order }}-order.txt', 'utf8').trim().split('\n').map(f => './' + f); try { await auditSuite({ command: [process.execPath, 'test', ...files] }); } catch (e) { console.error(String(e).slice(0, 400)); process.exit(1); }"
+      - if: always()
+        run: |
+          node scripts/summarize-local-clickhouse.mjs "$RUNNER_TEMP/phases.jsonl" || true
+          cat "$RUNNER_TEMP/phases.jsonl" | sed 's/,"milestones":.*$/}/' || true
+          grep -h '"DNS cache\|Updated DNS' "$RUNNER_TEMP/phases.jsonl" | head -5 || true

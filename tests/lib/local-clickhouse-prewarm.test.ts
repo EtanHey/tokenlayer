@@ -32,6 +32,7 @@ test('a pre-warmed server is a fresh server of its own, and no spare outlives th
       expect(await third.client.exec("SELECT count() FROM system.databases WHERE name = 'tokenlayer'")).toBe('0\n');
       expect(await third.client.exec('SELECT 1')).toBe('1\n');
     } finally { await third.stop(); }
+    console.error('DIAG-CI282 prewarm at=' + Date.now() + ' before', JSON.stringify([...before]), 'now', JSON.stringify([...serverDirs()]), 'first/second/third', JSON.stringify([first, second, third].map(ch => ch.client.config.url)));
     expect(serverDirs().size).toBe(before.size + 3); // first, second and the refilled spare
     expect(stopPrewarmedLocalClickHouse()).toBe(1);
   } finally { await second.stop(); await first.stop(); }

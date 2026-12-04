@@ -220,7 +220,7 @@ function recordPhase(pid: number, phase: "spawn" | "startup cancelled" | "startu
         }
       } catch {} // missing log is represented by no milestones, never fabricated timings
     }
-    appendFileSync(file, JSON.stringify({ pid, suite: timingLabel(), phase, ms: Math.round(performance.now() - started), ...(dir ? { milestones } : {}) }) + "\n");
+    appendFileSync(file, JSON.stringify({ at: Date.now(), pid, suite: timingLabel(), phase, ms: Math.round(performance.now() - started), ...(dir ? { milestones } : {}) }) + "\n");
   } catch {
     if (!timingFailureReported) {
       timingFailureReported = true;

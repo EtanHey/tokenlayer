@@ -7,12 +7,17 @@ import { startLocalClickHouse } from '../../src/lib/local-clickhouse';
 
 for (const queryLog of [false, true]) {
   realTest(`local phase client still serves and reloads (queryLog=${queryLog})`, async () => {
+    const t0 = Date.now(); const d = (m: string) => console.error(`DIAG-CI282 phase queryLog=${queryLog} ${m} +${Date.now() - t0}ms at=${Date.now()}`);
     const local = await startLocalClickHouse({ queryLog });
+    d(`started ${local.client.config.url}`);
     try {
       expect(await local.client.exec('SELECT 1')).toBe('1\n');
+      d('select1');
       await local.client.exec('SYSTEM RELOAD CONFIG');
+      d('reload');
       expect(await local.client.exec('SELECT 2')).toBe('2\n');
-    } finally { await local.stop(); }
+      d('select2');
+    } finally { await local.stop(); d('stopped'); }
   });
 }
 
