@@ -273,13 +273,13 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .collapse[aria-expanded="false"] svg { transform: rotate(180deg); }
 .collapse:active { transform: scale(0.97); }
 /* One loader for the whole data region: the cards dim in place (no layout shift) and, only if the reply takes longer than
-   200 ms, a small pill says what is loading. The pill sticks near the top so a long page still shows it. */
+   200 ms (overview.js adds .veil-on), a small pill says what is loading. The pill sticks near the top so a long page still shows it. */
 .busy-region { position: relative; }
 .busy-region > #limits { transition: opacity 160ms ease; }
 .busy-region[aria-busy="true"] > #limits, .busy-region.span-previous > #limits { opacity: 0.45; pointer-events: none; }
 .busy-region.span-previous { opacity: 1; }
 .busy-veil { position: absolute; inset: 0; z-index: 2; pointer-events: none; visibility: hidden; opacity: 0; transition: opacity 160ms var(--ease-out); }
-.busy-region[aria-busy="true"] > .busy-veil { visibility: visible; opacity: 1; transition-delay: 200ms; }
+.busy-region.veil-on > .busy-veil { visibility: visible; opacity: 1; }
 .busy-pill { position: sticky; top: 16px; display: flex; width: fit-content; margin: 24px auto 0; align-items: center; gap: 9px;
   padding: 7px 14px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--hair-strong); color: var(--ink); font-size: 13px; }
 .spinner { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid #3a3a3a; border-top-color: var(--ink); animation: spin 600ms linear infinite; }
@@ -298,6 +298,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .accuracy { margin: 8px 0 0; color: var(--ink-2); font-size: 13px; max-width: 72ch; }
 .lab-summary { margin: 8px 0 0; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .lab-head .read + .collapse { margin-left: 12px; }
+/* The stats row under a card's tiles starts at the left edge, one clear step below the tiles. */
+.agy-meters + .stats, .agy-meters + .fig-note + .stats { margin: 18px 0 4px; }
+.agy-meters + .fig-note { margin-top: 8px; }
 .agy-when .stale { color: var(--ink); }
 .bar { height: 4px; border-radius: 2px; background: #262626; margin: 6px 0 5px; max-width: 120px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
@@ -354,8 +357,10 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .wrap:not(.rt) > .top { row-gap: 2px; }
   .wrap:not(.rt) > .top .meta { order: 3; flex-basis: 100%; }
   .lab, .panel { padding: 18px 16px; }
-  .lab-head { flex-wrap: wrap; row-gap: 4px; }
-  .lab:not([data-lab="claude"]) .read.stale { flex-basis: 100%; margin-left: 0; text-align: left; }
+  /* Phone: the name and Collapse share the first line; when it was read moves to its own line under the name. */
+  .lab-head { flex-wrap: wrap; row-gap: 2px; }
+  .lab > .lab-head .collapse { margin-left: auto; }
+  .lab > .lab-head .read { order: 3; flex-basis: 100%; margin-left: 24px; text-align: left; white-space: normal; }
   .range { margin-left: 0; }
   .big { font-size: 40px; }
   .stats dd { white-space: normal; }

@@ -1390,7 +1390,8 @@
       container.appendChild(wrap);
       container.insertAdjacentHTML("beforeend", `<div class="legend"><span class="name">${esc(o.legend)}</span>
         <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
-        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>${usual ? "Predicted from the usual week" : `Projected at the last ${esc(wlabel())} pace`}</span></div>`);
+        ${usual && !(lab.usual && lab.usual.f && lab.usual.f.points) ? "" // no dashed line is drawn, so the legend names none
+          : `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>${usual ? "Predicted from the usual week" : `Projected at the last ${esc(wlabel())} pace`}</span>`}</div>`);
       ui.charts.push({ wrap, cfg: { id: o.id, color: `--${o.color || lab.id}`, T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap || 100,
         steps: lab.steps || [], remaining: lab.chart.remaining, drain: lab.chart.drain, drainCap: lab.chart.drainCap, gaps: lab.chart.gaps,
         note: lab.note, predicted: usual ? "usual week" : null } });
@@ -2035,6 +2036,17 @@
     targets: (PAGE === "usage" ? ["limits-region"] : PAGE === "agents" ? ["macs"] : ["spend-strip", "spend-rows"]).map($),
     refreshButton: $("refresh-now"),
   });
+  // The loader's pill appears only when a read is still busy after 200 ms, so a quick reply never flashes it. A timer, not
+  // a CSS delay: the region dims at once (that is the feedback), the words come only when the wait is noticeable.
+  const region = PAGE === "usage" ? $("limits-region") : null;
+  if (region) {
+    let pill = 0;
+    new MutationObserver(() => {
+      clearTimeout(pill);
+      if (region.getAttribute("aria-busy") === "true") pill = setTimeout(() => region.classList.add("veil-on"), 200);
+      else region.classList.remove("veil-on");
+    }).observe(region, { attributes: true, attributeFilter: ["aria-busy"] });
+  }
   for (const button of buttons(spanGroup)) {
     button.addEventListener("click", () => {
       const span = button.dataset.value ?? button.dataset.window;

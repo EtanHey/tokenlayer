@@ -155,10 +155,14 @@ export async function weeklyRun(o: { ch: Query; dir?: string; now?: number }): P
 }
 
 if (import.meta.main) {
+  const { writeOut, installErrorHandlers, registerSecrets } = await import("../lib/egress");
+  installErrorHandlers();
   const { ClickHouse } = await import("../lib/clickhouse");
   const { loadEnvFiles } = await import("../lib/env");
   const files = (process.env.TOKENLAYER_ENV_FILES ?? "").split(":").filter(Boolean);
-  const r = await weeklyRun({ ch: ClickHouse.fromEnv(loadEnvFiles(files)) });
-  console.log(JSON.stringify({ at: new Date().toISOString(), ok: r.ok, series: r.series }));
+  const env = loadEnvFiles(files);
+  registerSecrets(env); // anything printed passes the redaction choke point, the loaded passwords included
+  const r = await weeklyRun({ ch: ClickHouse.fromEnv(env) });
+  writeOut(JSON.stringify({ at: new Date().toISOString(), ok: r.ok, series: r.series }));
   process.exitCode = r.ok ? 0 : 1;
 }

@@ -31,9 +31,11 @@ test("the pooled line abstains when any account has none: no flat line", () => {
 
 test("measured error reads per horizon, dated, with thin samples and approximate replays said plainly", () => {
   const h = (n: number, mae: number | null, cycles = 3) => ({ n, mae, coverage: 0.8, pace_mae: null, paired: 0, completed_cycles: cycles, thin: n < 30 || cycles < 2 });
-  const words = TL.measuredWords({ scored_at: "2026-11-30T02:17:00.000Z", qualified: false,
+  const day = (t: number) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Jerusalem" });
+  const week = 7 * 24 * H, scored = now - 4 * 24 * H;
+  const words = TL.measuredWords({ scored_at: new Date(scored).toISOString(), qualified: false,
     horizons: { "6h": h(120, 1.84), "24h": h(12, 4.1), reset: h(0, null, 0) } });
-  expect(words).toMatch(/^Checked \w{3} 30 Nov\. /);
+  expect(words.startsWith(`Checked `) && words.includes(` ${day(scored)}. `)).toBe(true);
   expect(words).toContain("6 h ahead: off by 1.8 pts on average (120 checks)");
   expect(words).toContain("24 h ahead: off by 4.1 pts on average (thin sample: 12 checks, 3 full cycles)");
   expect(words).toContain("at the reset: not measured yet");
@@ -41,8 +43,10 @@ test("measured error reads per horizon, dated, with thin samples and approximate
   expect(TL.measuredWords({ scored_at: null, reason: "this meter was not in the last weekly check" }))
     .toBe("Accuracy not measured yet: this meter was not in the last weekly check.");
   // A failed check keeps the last valid date and says the newer one failed.
-  expect(TL.measuredWords({ scored_at: "2026-11-23T02:17:00.000Z", failed_at: "2026-11-30T02:17:00.000Z", horizons: {} }))
-    .toMatch(/^The last weekly check failed \w{3} 30 Nov; showing the \w{3} 23 Nov result\./);
+  const failed = TL.measuredWords({ scored_at: new Date(scored - week).toISOString(), failed_at: new Date(scored).toISOString(), horizons: {} });
+  expect(failed.startsWith("The last weekly check failed ")).toBe(true);
+  expect(failed).toContain(` ${day(scored)}; showing the `);
+  expect(failed).toContain(` ${day(scored - week)} result.`);
 });
 
 test("cards without a ceiling sort as out of 100%, never as NaN", () => {

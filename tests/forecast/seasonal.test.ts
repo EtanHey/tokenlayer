@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { HOUR, seasonalPath, type SeasonalPath } from "../../src/forecast/seasonal";
 import { planSeries, type Series } from "../../scripts/forecast-backtest/evaluate";
-import { meter } from "./fixtures";
+import { meter, mondayAhead } from "./fixtures";
 
-// Monday 7 Dec 2026 00:00 UTC is in the future of the recorded data and only anchors this synthetic clock.
-const MONDAY = Date.UTC(2026, 11, 7);
+// A Monday two weeks ahead, 00:00 UTC: it only anchors this synthetic clock.
+const MONDAY = mondayAhead();
 const now = MONDAY + 24 * HOUR + 9 * HOUR + 20 * 60_000; // Tuesday 09:20 UTC
 // Readings at :07, :27 and :47, so none sits exactly on an hour or a reset.
 const dense = meter({ from: now - 35 * 24 * HOUR - 13 * 60_000, to: now, firstReset: MONDAY + 4 * 24 * HOUR });

@@ -19,14 +19,15 @@ const rows = meter({ from: now - 30 * 24 * HOUR, to: now - 2 * HOUR, everyMin: 6
   .map(r => ({ credential: A, meter: "weekly", slot: Math.floor((r.at - 1) / HOUR), u: r.pct / 100, reset: String(r.reset! / 1000), at: r.at }));
 const h6 = { n: 120, mae: 1.8, coverage: 0.8, pace_mae: 2.4, paired: 60, completed_cycles: 3 };
 const empty = { n: 0, mae: null, coverage: null, pace_mae: null, paired: 0, completed_cycles: 0 };
-const scores: ScoreFile = { version: 1, method: "hour-of-week", scored_at: "2026-11-30T02:17:00.000Z", cutoff: "2026-11-30T02:00:00.000Z",
+const scoredAt = new Date(now - 4 * 24 * HOUR).toISOString(), cutoff = new Date(Math.floor((now - 4 * 24 * HOUR) / HOUR) * HOUR).toISOString();
+const scores: ScoreFile = { version: 1, method: "hour-of-week", scored_at: scoredAt, cutoff,
   window_days: 30, series: { [`claude/weekly/${A}`]: { qualified: true, observations: 900, horizons: { "6h": h6, "24h": { ...h6, n: 12, mae: 4.1 }, reset: empty } } } };
 
 function handler(o: { failSeasonal?: boolean } = {}) {
   writeFileSync(dir + "/state.json", JSON.stringify(state()));
   return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: fakeHub() as any,
     path: dir + "/state.json", events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
-    forecastScores: () => ({ scores, last: { at: "2026-11-30T02:17:00.000Z", ok: true } }),
+    forecastScores: () => ({ scores, last: { at: scoredAt, ok: true } }),
     ch: { queryJSON: async (sql: string) => {
       if (sql === seasonalSQL) { if (o.failSeasonal) throw Error("detail"); return rows as any; }
       if (sql.includes("AS now")) return [{ now: Date.now() }] as any;

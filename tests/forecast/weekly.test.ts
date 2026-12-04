@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { weeklyRun, vendorMeter } from "../../src/forecast/weekly";
 import { measuredFor, readScores, scoresFile, runsFile } from "../../src/forecast/scores";
 import { HOUR } from "../../src/forecast/seasonal";
-import { meter } from "./fixtures";
+import { meter, mondayAhead } from "./fixtures";
 
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const fresh = () => { const d = mkdtempSync(join(tmpdir(), "tl-forecast-")); dirs.push(d); return d; };
 
-const MONDAY = Date.UTC(2026, 11, 7);
+const MONDAY = mondayAhead();
 const now = MONDAY + 2 * 24 * HOUR + 12 * HOUR + 30 * 60_000;
 const A = "a1b2c3d4e5f60718", B = "0f1e2d3c4b5a6978";
 /** Synthetic history: account A has 30 days every 5 min, account B only its last 5 days, Codex 30 days hourly-ish. */

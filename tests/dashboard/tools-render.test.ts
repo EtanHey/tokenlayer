@@ -1346,6 +1346,13 @@ const keyPress = async (b: any, key: string, code: number, shift = false) => {
   await b.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code, modifiers });
 };
 const CLAUDE = "document.querySelector('#limits article.lab[data-lab=claude]')";
+// D2_REC=<dir>: numbered viewport frames of the loader and the keyboard switch, stitched into the PR's recording.
+let frameNo = 0;
+const frame = async (b: any, name: string) => {
+  if (!process.env.D2_REC) return;
+  const shot = await b.send("Page.captureScreenshot", { format: "png" });
+  await Bun.write(join(process.env.D2_REC, `${String(++frameNo).padStart(3, "0")}-${name}.png`), Buffer.from(shot.data, "base64"));
+};
 const CLAUDE_VIEW = `JSON.stringify({ pressed: [...${CLAUDE}.querySelectorAll('.acct-switch .chip')].map(c => c.getAttribute('aria-pressed')),
   focus: document.activeElement?.dataset?.focus ?? document.activeElement?.tagName, text: ${CLAUDE}.innerText,
   tiles: [...${CLAUDE}.querySelectorAll('.agy-meter .agy-label')].map(e => e.textContent),
@@ -1370,7 +1377,9 @@ for (const width of [390, 1440])
       expect(pool.predicted).toBeGreaterThan(0);
       expect(pool.accuracy).toBe("Accuracy is measured for each account on its own; choose an account to see its record.");
       await b.evaluate(`${CLAUDE}.querySelector('.chip[data-acct=pool]').focus(); true`);
+      if (width === 1440) await frame(b, "switch-both-accounts");
       await keyPress(b, "Tab", 9);
+      if (width === 1440) await frame(b, "switch-tab-to-a");
       expect(JSON.parse(await b.evaluate(CLAUDE_VIEW)).focus).toBe(`acct:${A}`);
       await b.evaluate(`window.samePage = true; true`);
       await keyPress(b, "Enter", 13);
@@ -1379,6 +1388,7 @@ for (const width of [390, 1440])
       expect(await b.evaluate(`window.samePage === true && location.search === ''`)).toBe(true);
       expect(a.pressed).toEqual(["false", "true", "false"]);
       expect(a.focus).toBe(`acct:${A}`);
+      if (width === 1440) await frame(b, "switch-enter-a");
       expect(a.tiles).toEqual(["Weekly limit", "Fable weekly limit", "5-hour limit"]);
       expect(a.text).toContain("Not reported by the hub");
       expect(a.predicted).toBeGreaterThan(0);
@@ -1399,6 +1409,7 @@ for (const width of [390, 1440])
       await keyPress(b, "Tab", 9);
       await keyPress(b, "Enter", 13);
       const bView = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
+      if (width === 1440) await frame(b, "switch-tab-enter-b");
       expect(bView.focus).toBe(`acct:${B}`);
       expect(bView.accuracy).toBe("Accuracy not measured yet: this meter was not in the last weekly check.");
       expect(bView.text).not.toContain("1.8 pts");
@@ -1407,6 +1418,7 @@ for (const width of [390, 1440])
       await keyPress(b, "Tab", 9, true);
       await keyPress(b, "Enter", 13);
       const back = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[0] === "true");
+      if (width === 1440) await frame(b, "switch-back-to-both");
       expect(back.focus).toBe("acct:pool");
       expect(back.scroll).toBeLessThanOrEqual(back.width);
     } finally {
@@ -1425,6 +1437,7 @@ test.skipIf(!chrome)("an account without two earlier weeks draws no usual-week l
     const pool = await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
     expect(pool.predicted).toBe(0);
     expect(pool.text).toContain("No prediction yet");
+    expect(pool.text).not.toContain("Predicted from the usual week"); // the legend names no line that is not drawn
     expect(pool.text).toMatch(/B: needs two earlier weeks of readings; has \d+ days/i);
     await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[2].click(); true`);
     const bView = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
@@ -1443,7 +1456,7 @@ test.skipIf(!chrome)("one loader dims every card while a span loads, and a late 
   const server = serveOverview(false, undefined, () => null, undefined, null, {}, { slow });
   const b = shared;
   const REGION = `JSON.stringify({ busy: document.querySelector('#limits-region').getAttribute('aria-busy'),
-    veil: getComputedStyle(document.querySelector('.busy-veil')).opacity,
+    veil: document.querySelector('#limits-region').classList.contains('veil-on'),
     dim: getComputedStyle(document.querySelector('#limits')).opacity,
     cards: [...document.querySelectorAll('#limits article.lab')].map(a => getComputedStyle(a).opacity),
     words: document.querySelector('#busy-words').textContent,
@@ -1454,14 +1467,17 @@ test.skipIf(!chrome)("one loader dims every card while a span loads, and a late 
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/`);
     await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${REGION} : "{}"`, (m) => !!m.pressed);
+    await frame(b, "loader-before");
     await b.evaluate(`(() => { const x = document.querySelector('#burn-window button[data-window="1h"]'); x.focus(); x.click(); return true; })()`);
     const quick = JSON.parse(await b.evaluate(REGION));
+    await frame(b, "loader-dimmed");
     expect(quick.busy).toBe("true");
-    expect(quick.veil).toBe("0"); // the pill waits 200 ms: a fast reply never flashes it
+    expect(quick.veil).toBe(false); // the pill waits 200 ms: a fast reply never flashes it
     await Bun.sleep(450);
     const loading = JSON.parse(await b.evaluate(REGION));
-    expect(loading).toMatchObject({ busy: "true", veil: "1", dim: "0.45", words: "Loading the 1 h pace…", pressed: "1h", focus: "1h" });
+    expect(loading).toMatchObject({ busy: "true", veil: true, dim: "0.45", words: "Loading the 1 h pace…", pressed: "1h", focus: "1h" });
     expect(loading.cards.every((o: string) => o === "1")).toBe(true); // one dim over the region, not per card
+    await frame(b, "loader-pill");
     if (process.env.D2_SHOTS) {
       const shot = await b.send("Page.captureScreenshot", { format: "png" });
       await Bun.write(join(process.env.D2_SHOTS, "loader-1440.png"), Buffer.from(shot.data, "base64"));
@@ -1470,10 +1486,12 @@ test.skipIf(!chrome)("one loader dims every card while a span loads, and a late 
     await b.evaluate(`(() => { const y = document.querySelector('#burn-window button[data-window="3h"]'); y.focus(); y.click(); return true; })()`);
     const settled = await until(b, REGION, (m) => m.busy !== "true" && m.pressed === "3h");
     expect(settled.claude).toContain("Recent pace, last 3 h");
+    await frame(b, "loader-newer-choice-shown");
     release();
     await Bun.sleep(400);
+    await frame(b, "loader-late-reply-dropped");
     const after = JSON.parse(await b.evaluate(REGION));
-    expect(after).toMatchObject({ busy: null, pressed: "3h", focus: "3h", dim: "1" });
+    expect(after).toMatchObject({ busy: null, veil: false, pressed: "3h", focus: "3h", dim: "1" });
     expect(after.claude).toContain("Recent pace, last 3 h");
     expect(after.claude).not.toContain("last 1 h");
   } finally {

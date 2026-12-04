@@ -1,6 +1,13 @@
 // Synthetic meters with a weekly rhythm, for the forecast's unit, job and render tests. No recorded data.
 import { HOUR, MIN, type Reading } from "../../src/forecast/seasonal";
 
+/** 00:00 UTC on the Monday `weeks` weeks after this week's: a relative anchor for the weekday rhythm (no fixed dates). */
+export function mondayAhead(weeks = 2, now = Date.now()): number {
+  const d = new Date(now);
+  d.setUTCHours(0, 0, 0, 0);
+  return d.getTime() - ((d.getUTCDay() + 6) % 7) * 24 * HOUR + weeks * 7 * 24 * HOUR;
+}
+
 /** Working hours (UTC 08:00-18:00, Monday to Friday) use `busy` points an hour; other hours use `quiet`. */
 export const rhythm = (busy = 1.2, quiet = 0.1) => (t: number) => {
   const d = new Date(t), day = d.getUTCDay(), h = d.getUTCHours();
