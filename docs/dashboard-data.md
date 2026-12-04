@@ -199,6 +199,10 @@ can still get it.
   length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
   since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live
   reading wins.
+- Antigravity from the M4 transfer (`source: "live"`) has one row per fixed pool id, never two. The transfer may carry
+  both of a pool's windows; each fills its own slot (`weekly` for 7 d, `five_hour` for 5 h; a slot it lacks is
+  `{ used_pct: null, resets_at: null }`). The pool's `used_pct` is its tighter current window. With none current the
+  pool is null and keeps its binding window's passed reset, as before.
 - Antigravity read from `agy usage --json` on the M1 (docs/agy-quota.md) comes first while that reading is at
   most 30 minutes old: `source: "live"`, `read_at` is the CLI's read time, and each pool carries `weekly` and
   `five_hour`. Each has a null percentage once past its own reset. An unreported meter has null usage and reset.

@@ -402,3 +402,43 @@ test("a failed automatic read with no reading at all falls back to the hand read
   // No agy file at all: the hand reading, exactly as before.
   expect(TL.vendorLab("antigravity", "Antigravity", { hand_reading }, rng).why).toBe(`Read by hand, ${TL.dayDate(now - 18 * H)} ${TL.hm(now - 18 * H)}`);
 });
+
+// Review #302 B2: a current agy read whose window is missing or past its refresh must not hide a usable transfer
+// window; a genuine 0 and an explicit off from agy stay authoritative. Each pool and window on its own.
+test("each pool's window falls to a current transfer window when agy's is missing or reset, never over a 0 or off", () => {
+  const read = now - 5 * 60_000, sentAt = now - 60_000;
+  const row = (poolId: string, window: string) => ({ observed_at: iso(sentAt), stale: false, pct: 15, window, resets_at: iso(now + 2 * H),
+    windows: [{ id: poolId, pct: 15, window, resets_at: iso(now + 2 * H) }] });
+  const cases = [["gemini", 0], ["other", 1]] as const;
+  for (const [poolId, i] of cases) for (const [key, slot, window] of [["weekly", "weekly", "7d"], ["five_hour", "five", "5h"]] as const) {
+    for (const state of ["missing", "expired"] as const) {
+      const file = agyFile(read);
+      file.pools[i][key] = state === "missing" ? { left_pct: null, refreshes_at: null } as any
+        : { left_pct: 40, refreshes_at: iso(now - 60_000) };
+      const lab = TL.vendorLab("antigravity", "Antigravity", { agy_quota: file, vendors: { antigravity: row(poolId, window) } }, rng);
+      expect([poolId, key, state, lab.pools[i][slot]]).toEqual([poolId, key, state,
+        expect.objectContaining({ left: 85, via: "T3 Code", at: sentAt })]);
+      // The other window of that pool, and the other pool, keep agy's own current read.
+      const other = slot === "weekly" ? "five" : "weekly";
+      expect(lab.pools[i][other].via).toBeUndefined();
+      expect(lab.pools[1 - i].weekly.via).toBeUndefined();
+    }
+    // Controls: agy's fresh genuine 0 and explicit off stay, even with a newer transfer number for that window.
+    const zero = agyFile(read);
+    zero.pools[i].weekly = { left_pct: 0, refreshes_at: iso(now + D) };
+    expect(TL.vendorLab("antigravity", "Antigravity", { agy_quota: zero, vendors: { antigravity: row(poolId, "7d") } }, rng)
+      .pools[i].weekly).toMatchObject({ left: 0, at: read });
+    const off = agyFile(read);
+    off.pools[i].five_hour = { left_pct: null, refreshes_at: null, off: "unknown" } as any;
+    const offLab = TL.vendorLab("antigravity", "Antigravity", { agy_quota: off, vendors: { antigravity: row(poolId, "5h") } }, rng);
+    expect(offLab.pools[i].five).toMatchObject({ left: null, off: "unknown" });
+    expect(offLab.pools[i].five.via).toBeUndefined();
+  }
+  // A transfer window past its own reset, or a transfer row over 10 min old, is not a usable reading.
+  const file = agyFile(read);
+  file.pools[0].weekly = { left_pct: null, refreshes_at: null } as any;
+  const expired = { ...row("gemini", "7d"), windows: [{ id: "gemini", pct: 15, window: "7d", resets_at: iso(now - 1) }] };
+  expect(TL.vendorLab("antigravity", "Antigravity", { agy_quota: file, vendors: { antigravity: expired } }, rng).pools[0].weekly.via).toBeUndefined();
+  const old = { ...row("gemini", "7d"), observed_at: iso(now - 11 * 60_000) };
+  expect(TL.vendorLab("antigravity", "Antigravity", { agy_quota: file, vendors: { antigravity: old } }, rng).pools[0].weekly.via).toBeUndefined();
+});

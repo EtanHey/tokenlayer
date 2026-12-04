@@ -11,13 +11,18 @@ starting an interactive session or sending a prompt.
 2. It runs `agy usage --json` in a private process group with a 30-second deadline and a 256 KiB stdout limit.
    It discards stderr and stops the group on a deadline, overflow or CLI exit. On abort it allows up to one
    additional second for the killed process to close.
-   Once stdout holds a complete `SUCCESS` answer, the CLI gets three more seconds to exit. Under launchd it
-   often stays up after answering (receipts from 4 December: the whole answer 10–21 s in, still running at the
-   30 s deadline). The reader then keeps that answer, stops the group and records `stopped_after_answer` in the
-   receipt. A failing exit inside those three seconds still fails the read.
-3. It requires a successful exit and a `SUCCESS` response to the `usage` command. It accepts the Gemini and
-   Claude/GPT pools and their known weekly and five-hour bucket IDs. It retains model names from the CLI's
-   explicitly labelled model list when available.
+   Once stdout holds a complete `SUCCESS` answer, the CLI gets three more seconds to exit. If it is still
+   running then, or when the 30-second deadline arrives, the reader parses all of stdout again. It keeps the
+   reading only if stdout is exactly one complete answer (surrounding whitespace allowed). It then stops the
+   group and records `stopped_after_answer` in the receipt. Any byte written after the answer restarts the
+   check. A failing exit before then still fails, and stdout that is not one complete answer at the deadline
+   is a timeout.
+   Why: receipts from 4 December show 14 of 20 timeouts with about 2 KB of stdout, the size of a full answer,
+   that arrived 10–21 s in, with the CLI still running at 30 s. Receipts record byte counts only, so whether
+   those bytes were complete answers is inferred, not recorded.
+3. It requires a successful exit, or a complete answer kept as in step 2, and a `SUCCESS` response to the `usage`
+   command. It accepts the Gemini and Claude/GPT pools and their known weekly and five-hour bucket IDs. It retains
+   model names from the CLI's explicitly labelled model list when available.
 
 A numeric zero means the quota is exhausted. An omitted bucket or fraction is unreported. A reset timestamp
 at the Unix epoch or an omitted timestamp leaves the reset unknown. An explicit disabled flag takes precedence

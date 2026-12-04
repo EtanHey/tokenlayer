@@ -2634,3 +2634,42 @@ for (const width of [390,1440]) test.skipIf(!chrome)(`Identity race: cancelled r
     expect((JSON.parse(await b.evaluate(ID_VIEW))).values.every((v:string)=>!v)).toBe(true);
   } finally {await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
 },30000);
+
+// Review #302 B2: a current agy read that did not report Gemini's weekly window; the M4 transfer has it. The tile shows
+// the transfer's number with its source, and every other tile keeps agy's own current read.
+test.skipIf(!chrome)("Antigravity agy-gap: a missing agy window takes the transfer's current window at desktop and phone widths", async () => {
+  const at = (h: number) => new Date(now + h * HOUR_MS).toISOString();
+  const agy = { read_at: at(-4 / 60), attempted_at: at(-4 / 60), last_error: null, pools: [
+    { id: "gemini", label: "Gemini models", models: ["Gemini 4 Neon"],
+      weekly: { left_pct: null, refreshes_at: null }, five_hour: { left_pct: 96.1, refreshes_at: at(4.85) } },
+    { id: "other", label: "Claude and GPT models", models: ["Claude Opus 5.5"],
+      weekly: { left_pct: 50, refreshes_at: at(67.8) }, five_hour: { left_pct: 100, refreshes_at: null } }] };
+  const sent = { pct: 15, window: "7d", observed_at: at(-1 / 60), resets_at: at(50), stale: false,
+    windows: [{ id: "gemini", pct: 15, window: "7d", resets_at: at(50) }] };
+  const server = serveOverview(true, sent, () => null, undefined, agy), b = shared;
+  try {
+    for (const width of [1440, 390]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
+      for (let i = 0; i < 60 && !(await b.evaluate(`${card}?.innerText.includes('read automatically')`)); i++) await Bun.sleep(50);
+      await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
+      const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
+        left:[...${card}.querySelectorAll('.agy-meter .big')].map(x=>x.innerText),
+        rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: view.rect.y, width, height: view.rect.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `antigravity-agy-gap-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(view.scroll).toBeLessThanOrEqual(view.width);
+      expect(view.left).toEqual(["85%", "96.1%", "50%", "100%"]);
+      expect(view.text).toMatch(/Gemini models[\s\S]+Weekly\s+85%\s+left\s+T3 Code read \d\d:\d\d · refreshes/);
+      expect(view.text).not.toContain("Not reported");
+      expect(view.text.match(/T3 Code read/g)).toHaveLength(1);
+    }
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);

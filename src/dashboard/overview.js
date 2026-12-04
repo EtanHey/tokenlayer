@@ -639,10 +639,13 @@
       const own = p && Number.isFinite(read) ? agyMeter(p[key], rng.now, p.weekly) : null;
       const sent = t.windows.find((w) => w.id === poolId && w.window === window);
       const sentReset = ms(sent && sent.resets_at);
+      // agy's window counts as a reading only with a number (a genuine 0 included) or an explicit off; a window it did not
+      // report, or one past its refresh, leaves the slot to any current transfer window, whichever read is newer.
+      const usable = own && (own.left !== null || !!own.off), current = sent && !(sentReset <= rng.now);
       let m;
-      if (own && fresh) m = { ...own, at: read };
-      else if (sent && !(t.obs <= read) && !(sentReset <= rng.now)) m = { left: 100 - sent.pct, reset: sentReset, refreshed: false, at: t.obs, via: "T3 Code" };
-      else if (own) m = { ...own, at: read, old: !fresh };
+      if (usable && fresh) m = { ...own, at: read };
+      else if (current && (!usable || !(t.obs <= read))) m = { left: 100 - sent.pct, reset: sentReset, refreshed: false, at: t.obs, via: "T3 Code" };
+      else if (own) m = fresh ? { ...own, at: read } : { ...own, at: read, old: true };
       // A transfer window past its reset: it reset, and nothing has read it since.
       else if (sent && !(t.obs <= read)) m = { left: null, reset: sentReset, refreshed: true, at: t.obs, via: "T3 Code" };
       else return { left: null, reset: NaN, refreshed: false, missing: true };
@@ -1375,7 +1378,7 @@
     if (lab.hand) return `<span class="read">${esc(lab.why)}</span>`;
     if (lab.auto) {
       // The last good automatic read and what became of the latest attempt, always both when they differ.
-      const sent = Number.isFinite(lab.sentAt) && !(lab.sentAt <= lab.read);
+      const sent = !lab.fresh && Number.isFinite(lab.sentAt) && !(lab.sentAt <= lab.read);
       const last = sent ? `${lab.refreshFailed ? "Last read" : "T3 Code read"} ${hm(lab.sentAt)}`
         : Number.isFinite(lab.read) ? `read automatically ${hm(lab.read)}${lab.fresh ? "" : `, ${span(lab.now - lab.read)} ago`}` : "no reading yet";
       const failed = Number.isFinite(lab.failedAt) ? `; the ${hm(lab.failedAt)} read failed: ${lab.failWords}` : "";

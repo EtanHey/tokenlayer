@@ -294,8 +294,8 @@ test("a busy run leaves both the quota and the receipt files byte-for-byte uncha
   expect([file, receiptPath(dir)].map(path => readFileSync(path, "utf8"))).toEqual(before);
 });
 
-// Installed M1 receipts: 14 of 20 timeouts had the whole ~2 KB answer 10–21 s in, then the CLI
-// stayed up until the 30 s kill, so a complete reading was thrown away.
+// Installed M1 receipts: 14 of 20 timeouts had about 2 KB of stdout (a full answer's size; receipts keep byte counts
+// only) 10–21 s in, with the CLI still up at the 30 s kill. This fixture is that shape with a known complete answer.
 test("a complete answer from a CLI that stays up is kept, and the CLI is still stopped", async () => {
   const dir = scratch(), pidFile = join(dir, "child.pid");
   const started = performance.now();
@@ -313,4 +313,38 @@ test("a complete answer followed by a failing exit inside the settle time still 
   const dir = scratch();
   expect((await runOnce({ ...options("json-with-error"), dir, settleMs: 2000 })).file?.read_at).toBeNull();
   expect(receipts(dir)[0]).toMatchObject({ exit_code: 7, error: "garbled" });
+});
+
+// Review #302 B1/N1/N2: the answer is judged from ALL of stdout at the moment it is kept, never from an earlier parse.
+const staged = (pidFile: string, ...steps: (string | number)[]) => options("staged", [pidFile, ...steps.map(String)]);
+for (const [name, steps, settleMs, timeoutMs, expected] of [
+  // A valid answer, then bytes that make the whole of stdout invalid: never kept, even with no failing exit.
+  ["trailing non-JSON after a valid answer", [0, "JSON\\n", 80, "THIS IS NOT JSON"], 400, 1500, "timeout"],
+  // Wrong bytes before the answer are not ignored either.
+  ["leading non-JSON before a valid answer", [0, "x", 10, "JSON\\n"], 200, 1200, "timeout"],
+  // Whitespace with no newline after the answer is still a complete answer.
+  ["whitespace tail without a newline", [0, "JSON   "], 200, 5000, "resolved"],
+  // An answer split across chunks is judged once it is whole.
+  ["answer split across chunks", [0, "JSON_A", 150, "JSON_B\\n"], 200, 5000, "resolved"],
+  // The answer lands near the deadline, inside the settle wait: the deadline keeps it, and stays the hard wall.
+  ["answer inside the last settle window before the deadline", [700, "JSON\\n"], 2000, 1200, "resolved"],
+  // Nothing complete by the deadline: a timeout, as before.
+  ["half an answer at the deadline", [0, "JSON_A"], 200, 800, "timeout"],
+] as const) {
+  test(`reader: ${name}`, async () => {
+    const dir = scratch(), pidFile = join(dir, "child.pid");
+    const started = performance.now();
+    const outcome = await code(readAgyUsage({ ...staged(pidFile, ...steps), settleMs, timeoutMs }));
+    expect(outcome).toBe(expected);
+    // Bounded by the deadline plus the reap grace, whatever happened.
+    expect(performance.now() - started).toBeLessThan(timeoutMs + 1500);
+    expectStopped(pidFile);
+  });
+}
+
+test("a valid answer followed by a failing exit before the deadline still fails, with no settle race", async () => {
+  for (const settleMs of [500, 2000]) {
+    const dir = scratch();
+    expect(await code(runOnce({ ...options("json-with-error"), dir, settleMs }).then(r => { if (r.error) throw new AgyError(r.error); }))).toBe("garbled");
+  }
 });

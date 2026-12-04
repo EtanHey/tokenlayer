@@ -120,10 +120,20 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
   const past = (at: string | null) => at !== null && Date.parse(at) <= now;
   if (v && v.stale === false && num(v.pct) !== null) {
     const read_at = iso(v.observed_at);
-    // A pool past its own reset has not been read since: its old percentage is not current (overview.js does the same).
-    const pools = (v.windows ?? []).filter(w => (POOLS as readonly string[]).includes(w.id)).map(w => {
-      const reset = iso(w.resets_at);
-      return { id: w.id, used_pct: past(reset) ? null : num(w.pct), resets_at: reset };
+    // One pool per fixed id. The transfer may carry both of a pool's windows (binding first); each goes to its own slot,
+    // and the pool's value is its tighter window still current, as in agy's branch. A window past its own reset has
+    // not been read since: its old percentage is not current (overview.js does the same).
+    const shown = (w: NonNullable<Vendor["windows"]>[number] | undefined): Window => {
+      const reset = iso(w?.resets_at);
+      return { used_pct: !w || past(reset) ? null : num(w.pct), resets_at: w ? reset : null };
+    };
+    const pools = POOLS.flatMap(id => {
+      const own = (v.windows ?? []).filter(w => w.id === id);
+      if (!own.length) return [];
+      const tight = tightest(own.map(shown));
+      // With nothing current the pool keeps its binding window's own (passed) reset, as before.
+      return [{ id, used_pct: tight?.used_pct ?? null, resets_at: tight ? tight.resets_at : iso(own[0].resets_at),
+        weekly: shown(own.find(w => w.window === "7d")), five_hour: shown(own.find(w => w.window === "5h")) }];
     });
     if (pools.length) {
       const tight = tightest(pools);
