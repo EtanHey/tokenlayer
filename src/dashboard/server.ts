@@ -1,3 +1,4 @@
+import { readVendorIdentity, sameReading, validEmail, type IdentityProvider, type IdentityReading } from "./identity";
 import { readHandReading } from "./hand-reading";
 import { readAgyFile } from "../usage/agy-quota";
 import { usageSummary } from "./usage-api";
@@ -110,6 +111,8 @@ export function createHandler(o: {
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
+  /** Explicit reveal only: read the selected quota source, with no cache or durable identity. */
+  vendorIdentity?: (provider: IdentityProvider, reading: IdentityReading) => Promise<string | null>;
   vendorSnapshot?: () => ReturnType<typeof readVendorSnapshot>;
   handReading?: () => ReturnType<typeof readHandReading>;
   /** agy usage --json, read on this Mac every 10 minutes (docs/agy-quota.md); tests inject a fixture. */
@@ -205,6 +208,38 @@ export function createHandler(o: {
         !timingSafeEqual(actual, wanted)
       )
         return json({ error: "Forbidden" }, 403);
+      if (u.pathname === "/api/identity") {
+        const body = await r.json().catch(() => null);
+        if (!body || typeof body !== "object" || Array.isArray(body) ||
+          !["claude", "codex", "cursor", "antigravity"].includes(body.provider) ||
+          Object.keys(body).some(k => !["provider", "credential", "observed_at"].includes(k)))
+          return json({ error: "Invalid identity selection" }, 400);
+        const unavailable = () => json({ status: "unavailable" });
+        try {
+          if (body.provider === "antigravity") return unavailable(); // agy usage does not prove a sign-in email.
+          const observedMs = typeof body.observed_at === "string" ? Date.parse(body.observed_at) : NaN;
+          if (!Number.isFinite(observedMs))
+            return unavailable();
+          if (body.provider === "claude") {
+            const obs = await o.hub.observations();
+            const matches = obs.filter(c => labelHash(c.auth_index) === body.credential);
+            const c = matches.length === 1 ? matches[0] : null;
+            if (!c || c.disabled || c.unavailable || Date.parse(c.quota?.observed_at ?? "") !== observedMs ||
+              quota(c.quota, "7d").stale || !validEmail(c.email)) return unavailable();
+            return json({ status: "available", email: c.email });
+          }
+          const read = o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot;
+          const before = await read();
+          const row = "vendors" in before ? before.vendors?.[body.provider as IdentityProvider] : null;
+          if (!row || !row.observed_at || row.quota_source !== "m4-t3-default" || row.stale || row.observed_at !== body.observed_at || !row.windows?.length || !row.source_generation) return unavailable();
+          const reading = { observed_at: row.observed_at, windows: row.windows, source_generation:row.source_generation };
+          const email = await (o.vendorIdentity ?? readVendorIdentity)(body.provider, reading);
+          const after = await read();
+          const current = "vendors" in after ? after.vendors?.[body.provider as IdentityProvider] : null;
+          if (!validEmail(email) || !current || current.quota_source !== "m4-t3-default" || current.stale || !sameReading(row, current)) return unavailable();
+          return json({ status: "available", email });
+        } catch { return unavailable(); }
+      }
       if (RETIRED_POSTS.has(u.pathname)) return json({ error: "This dashboard action has been retired." }, 410);
       if (u.pathname === "/api/fable-split") {
         const body: unknown = await r.json().catch(() => null);
@@ -228,6 +263,7 @@ export function createHandler(o: {
     }
     try {
       if (r.method === "GET") {
+        if (u.pathname === "/api/identity") return json({ error: "Use explicit reveal" }, 405);
         const asset = assetResponse(r, u);
         if (asset) return asset;
         // Each view has its own document and login-bound CSRF token.

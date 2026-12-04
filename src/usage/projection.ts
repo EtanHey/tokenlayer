@@ -1,7 +1,7 @@
-import { accountFreshness, snapshot } from './snapshot';
+import { accountFreshness, snapshot, projection } from './snapshot';
 import { labelHash } from '../lib/hash';
 const HOUR = 3600000;
-export const projection = 'linear over last 60 min of hub quota observations';
+export { projection } from './snapshot';
 type Sample = { label: string; window: 'weekly' | 'fable'; observed_at: string; pct: number; resets_at: string | null };
 const round = (n: number) => Math.round(n * 10) / 10;
 export function iso(value: unknown): string | null {

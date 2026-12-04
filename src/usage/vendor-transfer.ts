@@ -44,12 +44,21 @@ export function providerWindows(raw: unknown, id: typeof VENDOR_IDS[number]): Po
   return poolWindows(out, pools ? ANTIGRAVITY_POOLS : WINDOW_IDS[id]) as Pool[] | Meter[];
 }
 export const antigravityWindows = (raw: unknown) => providerWindows(raw, 'antigravity');
-function row(v: unknown, id: typeof VENDOR_IDS[number]) {
-  const r = obj(v), windows = providerWindows(r.windows, id as 'codex');
-  return {...meter(r), observed_at:iso(r.observed_at), stale:r.stale !== false,
-    ...(windows.length ? {windows} : {})};
+export type SourceGeneration = {mtime_ms:number; ctime_ms:number; ino:number};
+export function sourceGeneration(raw: unknown): SourceGeneration | null {
+  const {mtime_ms,ctime_ms,ino} = obj(raw);
+  return [mtime_ms,ctime_ms,ino].every(v => Number.isFinite(v) && (v as number) > 0) && Number.isSafeInteger(ino)
+    ? {mtime_ms:mtime_ms as number,ctime_ms:ctime_ms as number,ino:ino as number} : null;
 }
-/** No arbitrary strings, cache identifiers, usage events or extra keys cross this boundary. */
+function row(v: unknown, id: typeof VENDOR_IDS[number]) {
+  const r = obj(v), windows = providerWindows(r.windows, id as 'codex'), generation = sourceGeneration(r.source_generation);
+  return {...meter(r), observed_at:iso(r.observed_at), stale:r.stale !== false,
+    ...(windows.length ? {windows} : {}),
+    // A fixed source class only: no account or instance name crosses the shared boundary. Custom instances and older
+    // senders cannot prove a reveal binding and remain unavailable. The source Mac rechecks the exact default cache.
+    ...(id !== 'antigravity' && generation && (r.source === `t3-cache:${id}` || r.quota_source === 'm4-t3-default') ? {quota_source:'m4-t3-default' as const,source_generation:generation} : {})};
+}
+/** No arbitrary strings, instance names, usage events or extra keys cross this boundary. */
 export function envelope(raw: unknown, at = Date.now()) {
   const v = obj(raw);
   return {observed_at:new Date(at).toISOString(), vendors:Object.fromEntries(

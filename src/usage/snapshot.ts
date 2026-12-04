@@ -1,10 +1,11 @@
 import { labelHash } from '../lib/hash';
 import { redactDeep } from '../lib/redact';
-import { assess } from '../steer/rank';
+import { quotaFacts } from '../steer/quota';
 import type { Credential } from '../steer/types';
 
 // Five writer cycles (60 s) and twenty drain cycles (15 s); matches dashboard Claude freshness.
 export const ACCOUNT_STALE_MS = 300_000;
+export const projection = 'linear over last 60 min of hub quota observations';
 export function accountFreshness<T extends { status: string; active: boolean; observed_at?: unknown;
   weekly_observed_at?: unknown; fable_observed_at?: unknown; last_status?: unknown }>(account: T, now: number) {
   const times = [account.observed_at, account.weekly_observed_at, account.fable_observed_at]
@@ -54,8 +55,8 @@ function reading(c: Credential, name: string, used: number | null, reset: number
 
 export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(c => c.provider?.toLowerCase() === 'claude' && c.account_type === 'oauth').map(c => {
-    const a = assess(c, now);
-    const rejected = !a.healthy || c.status === 'rejected' || ['', '5h-', '7d-'].some(w => signals(c)[`anthropic-ratelimit-unified-${w}status`] === 'rejected');
+    const a = quotaFacts(c, now);
+    const rejected = a.block !== 0 || c.status === 'rejected' || ['', '5h-', '7d-'].some(w => signals(c)[`anthropic-ratelimit-unified-${w}status`] === 'rejected');
     return { c, a, rejected };
   });
   const winner = rows.filter(r => !r.rejected).sort((x, y) => (y.c.priority ?? 0) - (x.c.priority ?? 0) || later(x.a.reset7dMs, y.a.reset7dMs) || later(x.a.reset5hMs, y.a.reset5hMs) || x.c.id.localeCompare(y.c.id))[0];
@@ -128,9 +129,8 @@ export function staleSnapshot(input: unknown, now = Date.now()) {
     }
     return accountFreshness({ ...extra, label: a.label, active: a.active, five_hour: window(a.five_hour), weekly: window(a.weekly), status: a.status as string, last_status: a.last_status, priority: a.priority, disabled: a.disabled }, now);
   });
-  const method = 'linear over last 60 min of hub quota observations';
-  if ('projection' in previous && previous.projection !== method) throw new Error('invalid projection method');
-  return { ...('projection' in previous ? {projection:method} : {}), generated_at, source: 'cliproxy-hub', stale: true, accounts, last_error: 'hub unavailable' };
+  if ('projection' in previous && previous.projection !== projection) throw new Error('invalid projection method');
+  return { ...('projection' in previous ? {projection} : {}), generated_at, source: 'cliproxy-hub', stale: true, accounts, last_error: 'hub unavailable' };
 }
 export function serialize(value: unknown): string {
   return JSON.stringify(redactDeep(value)) + '\n';
