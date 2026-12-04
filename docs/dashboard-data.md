@@ -70,18 +70,26 @@ cache entry. Its response:
 - `total`: `tokens`, `cost`, `unpriced_tokens`, `messages`, `reasoning`. Tokens are input + output + cache read + cache
   write. Reasoning tokens are already part of output for both vendors (Codex: `total_tokens = input + output`, with
   `reasoning_output_tokens` inside output; Claude bills thinking as output), so `reasoning` is reported but never added.
-- `apps[]` and `families[]`: per app (`usage_daily.client`: Claude Code, Claude Code scripted, Claude cloud, T3 Code,
-  Codex CLI, Codex scripted, Codex Desktop, Antigravity, Kiro, Other apps; an unknown label counts as Other apps) and per
-  model family (GPT, Opus, Sonnet, Haiku, Unknown models, Fable), in bar order, only those with tokens: `key`, `name`, `tokens`,
-  `cost`, `unpriced_tokens`.
+- `agents[]` lists Claude, Codex, Antigravity and Other in bar order, including zero-token agents. Native Claude and Codex
+  clients count under their agent. Antigravity CLI counts under Antigravity. Kiro and unknown clients count under Other.
+  For `t3-code`, the recorded Claude, Codex or Antigravity harness identifies the agent. A generic `t3` harness uses the
+  recorded Claude or GPT model family if recognized. T3 tokens without agent attribution count under Other and are
+  reported in `unattributed_t3_tokens`. This uses existing daily rows and needs no backfill or schema change.
+- `locations[]` lists Terminal, In T3, Desktop app, Headless, Cloud and Unknown when present, by recorded client.
+  Headless includes `claude -p`, the Claude Agent SDK, `codex exec` and the Codex SDK. The location split counts all T3
+  tokens together, including tokens without agent attribution.
+- `families[]` lists GPT, Opus, Sonnet, Haiku, Unknown models and Fable when present. For compatibility, the API also
+  continues to return the legacy `apps[]` totals by `usage_daily.client`. Each total has `key`, `name`, `tokens`,
+  `cost` and `unpriced_tokens`.
 - `periods[]`: one bar per `bucket` from `from` (this week's run to Sunday, the coming days empty): `start`, `end` (its
   last day), `from` (the first day it counts), `in_progress` (it holds today, so its numbers are "so far"), `clipped` (the
-  span starts inside it: the 90-day edge, or the first recorded day), `tokens`, `apps` and `families` (token splits).
+  span starts inside it: the 90-day edge, or the first recorded day), `tokens`, and the token splits `agents`, `locations`,
+  `families` and legacy `apps`.
 - `rows[]`: one per project (the shipper's normalized project; `(other)` and an empty project as on the hub view; a
   worktree folder named after its repo, `X.wt`, `X-wt` or `X-slotN`, counts as `X`, which also folds rows written before
   the rollup did this, by `foldWorktree` in `src/usage-daily/project.ts`), biggest
-  first: `project`, `tokens`, `cost`, `unpriced_tokens`, `messages` (model replies with usage), `apps`, `families`. Each
-  split adds up to the row's `tokens`, and the rows to `total.tokens`.
+  first: `project`, `tokens`, `cost`, `unpriced_tokens`, `messages` (model replies with usage), and the same splits as
+  `periods`. Each split adds up to the row's `tokens`, and the rows to `total.tokens`.
 - `unpriced[]`: each model with no list price and its tokens (`(no model recorded)` for rows with no model id).
 - `prices[]`: the vendor price pages and the date they were checked.
 
@@ -103,8 +111,9 @@ row that opens them. A row is starred when 1% or more of its tokens have no list
 
 The page keeps the hub view one switch away (`?source=hub`, "Live hub"): the overview's `spend` section below, with
 request counts and exact to the minute, for the spans it reaches (this week, last week, 30 days; the page greys out 90 days
-and All there, and a hub address asking for them shows 30 days). `?by=model` splits the all-apps bars by model family
-instead of by app; both splits come in the one response, so the toggle makes no read.
+and All there, and a hub address asking for them shows 30 days). The live hub shows Claude traffic split by model family.
+Daily history defaults to By agent (`?by=agent`, also the destination for old `?by=app` links). By where it ran
+(`?by=location`) and By model (`?by=model`) use the same response, so switching the split makes no read.
 
 Quota readings older than ten minutes can be `held`: their value is unchanged by hub-visible traffic.
 One bounded `proxy_usage` aggregate groups by credential and counts requests strictly after each

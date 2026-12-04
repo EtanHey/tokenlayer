@@ -285,7 +285,7 @@
   // Each lab's mark, drawn at the text size beside its name, the SAME marks and colours as BrainBar (BrainLayer repo):
   // Claude, Codex (OpenAI) and Cursor are NDProvider's path strings from brain-bar/Sources/BrainBar/NewDesign/NDProviderIcons.swift
   // (T3 Code's harness icons, MIT), with their own viewBoxes and fill rules, in the lab colour (BrainBar's dark harness colours).
-  // Antigravity is NDProvider.antigravity in its real logo colours, as BrainBar draws a running Antigravity (commit ab9b7c44d):
+  // Antigravity is NDProvider.antigravity (BrainLayer, Apache-2.0), as BrainBar draws a running Antigravity (commit ab9b7c44d):
   // a blue linear base under three soft radial lobes (green, red, yellow), clipped to the arch, in 24-unit viewBox coordinates.
   // Kiro is its own logo (BrainLayer landing/logos/kiro.svg, byte-identical to kiro.dev/icon.svg): a white ghost on the purple tile.
   const MARKS = {
@@ -686,7 +686,11 @@
    * (the default), or the live hub (Claude only, exact to the minute, with request counts). The hub view reaches 30 days (session folders are kept 30 days), so it has the first three spans only. */
   const SPEND_SOURCES = { apps: { label: "Daily history" }, hub: { label: "Live hub" } };
   const HUB_SPANS = ["week", "lastweek", "30d"];
-  const SPEND_BY = { app: { label: "By app" }, model: { label: "By model" } };
+  const SPEND_BY = {
+    agent: { key: "agents", caption: "by agent", totals: "agent" },
+    location: { key: "locations", caption: "by where it ran", totals: "location" },
+    model: { key: "families", caption: "by model family", totals: "model family" },
+  };
   /** The span the hub source can show for a span asked for: the longer spans fall back to its longest, 30 days. */
   const hubSpan = (span) => HUB_SPANS.includes(span) ? span : "30d";
   const PAGE_SPANS = { agents: { spans: AGENT_SPANS, fallback: "7d" }, spend: { spans: SPEND_SPANS, fallback: "week" } };
@@ -796,11 +800,11 @@
     return { mode, peakAt, cols };
   }
   /** The words under the strip: how to read it, where it peaks, and which bars are part periods. */
-  function stripCaption(s, model, byApp) {
+  function stripCaption(s, model, grouping) {
     const per = { day: "day", week: "week", month: "month" }[s.bucket];
     const when = (c) => s.bucket === "month" ? stripLabel(c.start, "month") : s.bucket === "week" ? "the week of " + dayOf(c.start).slice(4) : dayOf(c.start);
     const words = [];
-    if (model.mode === "share") words.push(`Each ${per} split by ${byApp ? "app" : "model family"}, as a share of its tokens; its total is on top.`);
+    if (model.mode === "share") words.push(`Each ${per} split ${grouping}, as a share of its tokens; its total is on top.`);
     const peak = model.cols[model.peakAt];
     if (peak) words.push(`Peak ${shortTokens(peak.tokens)} ${s.bucket === "month" ? "in" : s.bucket === "week" ? "in" : "on"} ${when(peak)}.`);
     const parts = model.cols.filter((c) => c.part && c.tokens > 0).map((c) => c.in_progress
@@ -860,10 +864,10 @@
   const address = () => root.location || { search: "", pathname: "/", hash: "" };
   ui.span = pageSpan ? spanFromURL(address().search, pageSpan.spans, pageSpan.fallback) : null;
   ui.macs = PAGE === "agents" ? spanFromURL(address().search, MAC_VIEWS, "each", "macs") : "each";
-  // Spend: which source (?source=, default every app) and how its bars split (?by=, default by app; the hub view always
+  // Spend: which source (?source=, default daily history) and how its bars split (?by=, default by agent; the hub view always
   // splits by model). A hub address asking for a span the hub cannot reach shows its longest, 30 days.
   ui.source = PAGE === "spend" ? spanFromURL(address().search, SPEND_SOURCES, "apps", "source") : "apps";
-  ui.by = PAGE === "spend" ? spanFromURL(address().search, SPEND_BY, "app", "by") : "app";
+  ui.by = PAGE === "spend" ? spanFromURL(address().search, SPEND_BY, "agent", "by") : "agent";
   if (PAGE === "spend" && ui.source === "hub") ui.span = hubSpan(ui.span);
   ui.spendExpanded = false;
   const shownSpan = () => PAGE === "agents" ? ui.data?.agents?.span ?? null : PAGE === "spend" ? ui.data?.spend?.span ?? null : null;
@@ -1432,7 +1436,7 @@
     for (const segment of host.querySelectorAll("[data-w]")) segment.style.width = segment.dataset.w + "%";
   }
 
-  /** Every app from the daily history: per-app (or per-family) totals that double as the legend, a time strip, then one
+  /** Daily history: totals that double as the legend, a time strip, then one
    * row per project with its tokens split the same way and their cost at API prices. */
   function renderSpendApps(s) {
     const host = $("spend-rows"), strip = $("spend-strip"), panel = $("spend");
@@ -1453,25 +1457,28 @@
         "30d": "No usage recorded in the last 30 days.", "90d": "No usage recorded in the last 90 days." }[s.span] || "No usage recorded yet."}</p>`;
       return;
     }
-    const byApp = ui.by !== "model";
-    const order = byApp ? s.apps : s.families, key = byApp ? "apps" : "families";
-    const cls = (k) => byApp ? "a-" + k : k;
+    const byAgent = ui.by === "agent", byModel = ui.by === "model";
+    const { key, caption: grouping, totals: groupName } = SPEND_BY[ui.by];
+    const order = s[key];
+    const cls = (k) => byAgent ? "a-" + k : byModel ? k : "l-" + k;
     // A sliver under 0.25% of the widest bar draws as a 2 px dot beside a 2 px gap: noise, not data. It stays in the
-    // tooltip; a row's biggest part always draws, so a small project still shows its main app.
+    // tooltip; a row's biggest part always draws, so a small project still shows its main group.
     const part = ({ key: k, count }, max, top) => count !== top && 100 * count / max < 0.25 ? ""
       : `<i class="${cls(k)}" data-w="${(100 * count / max).toFixed(2)}"></i>`;
-    // The totals per app (or family) for the span: the legend, in bar order, with each one's tokens and cost. On a phone
-    // the ones under 1% fold into one "N more" entry, so the strip stays near the top of the screen.
+    // Totals double as the legend. On a phone small model families still fold into one "N more" entry.
     const minor = (g) => g.tokens < 0.01 * s.total.tokens;
-    const folded = order.filter(minor);
+    const folded = byModel ? order.filter(minor) : [];
+    // Reuse the inline provider marks above (T3 Code MIT paths and BrainBar's Antigravity mark).
+    const mark = (k) => byAgent ? `<span class="tot-mark ${cls(k)}">${markSvg(k)}</span>`
+      : `<i class="sw ${k ? cls(k) : "more"}" aria-hidden="true"></i>`;
     const tot = (g, extra = "") => `<div class="tot${extra}" role="listitem" title="${esc(g.name)}: ${esc(tokens(g.tokens))} tokens, ${esc(usd(g.cost))} at API prices${g.unpriced_tokens ? `, ${esc(tokens(g.unpriced_tokens))} unpriced` : ""}">` +
-      `<i class="sw ${g.key ? cls(g.key) : "more"}"></i><span class="n">${esc(g.name)}</span><span class="t">${esc(tokens(g.tokens))}</span>` +
+      `${mark(g.key)}<span class="n">${esc(g.name)}</span><span class="t">${esc(tokens(g.tokens))}</span>` +
       `<span class="c">${esc(usd(g.cost))}</span></div>`;
-    const moreTot = folded.length > 1 ? tot({ name: `${folded.length} more ${byApp ? "apps" : "families"}`, tokens: folded.reduce((n, g) => n + g.tokens, 0),
+    const moreTot = folded.length > 1 ? tot({ name: `${folded.length} more families`, tokens: folded.reduce((n, g) => n + g.tokens, 0),
       cost: folded.some((g) => g.cost !== null) ? folded.reduce((n, g) => n + (g.cost || 0), 0) : null, unpriced_tokens: folded.reduce((n, g) => n + g.unpriced_tokens, 0) }, " fold") : "";
-    const totals = `<div class="spend-totals" role="list" aria-label="${byApp ? "Tokens and cost per app" : "Tokens and cost per model family"}">` +
+    const totals = `<div class="spend-totals" role="list" aria-label="Tokens and cost per ${groupName}">` +
       order.map((g) => tot(g, folded.length > 1 && minor(g) ? " minor" : "")).join("") + moreTot + `</div>`;
-    // The time strip: one column per day, week or month (stripModel), so a change of app over the span reads at a glance.
+    // One column per day, week or month, using the same groups as the totals and projects.
     const model = stripModel(s, order, key);
     const per = s.bucket === "day" ? "day" : s.bucket === "week" ? "week" : "month";
     const last = model.cols.length - 1;
@@ -1488,9 +1495,13 @@
         c.parts.map((x) => `<i class="${cls(x.key)}${x.thin ? " thin" : ""}" data-g="${x.count}"></i>`).join("") +
         `</div></div><span class="col-lab${alt}">${esc(stripLabel(c.start, s.bucket))}${c.in_progress ? `<small>so far</small>` : ""}</span></div>`;
     }).join("");
-    const caption = stripCaption(s, model, byApp);
-    strip.innerHTML = totals + `<div class="strip ${model.mode}${s.periods.length > 8 ? " dense" : ""}" role="img" aria-label="Tokens per ${per}, split ${byApp ? "by app" : "by model family"}. ${esc(caption)}">${cols}</div>` +
-      `<p class="strip-cap">${esc(caption)}</p>`;
+    const caption = stripCaption(s, model, grouping);
+    const note = byAgent && s.unattributed_t3_tokens
+      ? `${tokens(s.unattributed_t3_tokens)} T3 tokens had no recorded agent and are counted under Other.`
+      : ui.by === "location" && order.some(g => g.key === "headless")
+        ? "Headless includes <code>claude -p</code>, the Claude Agent SDK, <code>codex exec</code>, and the Codex SDK." : "";
+    strip.innerHTML = totals + `<div class="strip ${model.mode}${s.periods.length > 8 ? " dense" : ""}" role="img" aria-label="Tokens per ${per}, split ${grouping}. ${esc(caption)}">${cols}</div>` +
+      `<p class="strip-cap">${esc(caption)}</p>` + (note ? `<p class="spend-note split-note">${note}</p>` : "");
     // Projects: the ones with 1% of the span or more, biggest first, then the two bucket rows; the rest fold into one row.
     const max = Math.max(...s.rows.map((r) => r.tokens), 1);
     const { shown, rest } = foldProjects(s.rows, s.total.tokens, ui.spendExpanded);
@@ -1670,11 +1681,11 @@
       syncPickers(shownSpan());
       load();
     });
-    // By app / By model needs no read: the response carries both splits.
+    // The response carries all three splits, so switching the view needs no read.
     for (const b of document.querySelectorAll("#spend-by button")) b.addEventListener("click", () => {
       if (ui.by === b.dataset.value) return;
       ui.by = b.dataset.value;
-      keepInAddress("by", ui.by, "app");
+      keepInAddress("by", ui.by, "agent");
       renderAll();
     });
     // Each Mac / Both Macs needs no read: the overview carries both.
