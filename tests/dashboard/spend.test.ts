@@ -103,6 +103,21 @@ test("Spend groups T3 tokens by recorded agent and lets where they ran be counte
   expect(spendRowsSQL(today, today, "day")).toContain("GROUP BY period, project, client, harness, model");
 });
 
+test("T3 Antigravity counts as Antigravity in T3, keeps its model unknown, and legacy unlabelled T3 rows stay Other", () => {
+  const row = (harness: string, model: string, input: number): SpendQueryRow =>
+    ({ period: today, project: "tokenlayer", client: "t3-code", harness, model, input,
+      output: 0, cache_read: 0, cache_write: 0, reasoning: 0, messages: 1 });
+  // The rollup labels a native T3 Antigravity transcript harness `antigravity`, client `t3-code`; the model stays empty.
+  const spend = spendAll([row("antigravity", "", 1000), row("t3", "", 7)],
+    { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  const totals = (groups: { key: string; tokens: number }[]) => Object.fromEntries(groups.map(g => [g.key, g.tokens]));
+  expect(totals(spend.agents)).toEqual({ claude: 0, codex: 0, antigravity: 1000, other: 7 });
+  expect(totals(spend.locations)).toEqual({ t3: 1007 });
+  expect(totals(spend.families)).toEqual({ other: 1007 });
+  expect(spend.unattributed_t3_tokens).toBe(7);
+  expect(spend.unpriced).toEqual([{ model: "(no model recorded)", tokens: 1007 }]);
+});
+
 test("cost per token type at list price; reasoning is inside output and never priced twice", () => {
   const opus = priceFor("claude-opus-5-5")!;
   const M = 1e6;
