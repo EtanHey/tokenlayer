@@ -15,5 +15,20 @@ jobs:
           chmod +x "$RUNNER_TEMP/clickhouse-bin/clickhouse"
           echo "$RUNNER_TEMP/clickhouse-bin" >> "$GITHUB_PATH"
       - run: bun run typecheck
+      # Same as ci.yml: without it, each local ClickHouse start can wait out a resolver timeout
+      # for the runner's own hostname (about 5 s), which pushed #282's cold starts past test limits.
+      - name: Resolve the runner host locally before ClickHouse tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner_host=$(hostname)
+          [[ "$runner_host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          TIMEFORMAT='runner hostname lookup before: %3R seconds'
+          time timeout 10s getent hosts "$runner_host" || true
+          # Prepend so an existing mapping cannot win. Cover both families:
+          # getent hosts tries IPv6 first, even when IPv4 is already in hosts.
+          sudo sed -i "1i127.0.0.1 $runner_host\n::1 $runner_host" /etc/hosts
+          TIMEFORMAT='runner hostname lookup after: %3R seconds'
+          time timeout 10s getent hosts "$runner_host"
       - name: Full suite with isolated TMPDIR audit
         run: bun scripts/test-temp-cleanup.ts
