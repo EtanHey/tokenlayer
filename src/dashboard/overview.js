@@ -947,7 +947,7 @@
     return m.head + " " + m.rows.map((x) => `${x.h}: ${x.miss}` + (x.checks ? ` (${x.checks})` : "")).join(" · ") + "." + (m.note ? " " + m.note : "");
   }
   /** Several meters' lines added up from `from` (each held at its value there), up to where the first one ends. */
-  function sumForecasts(fs, from) {
+  function sumForecasts(fs, from, labels) {
     if (!fs.length || fs.some((f) => !f || !f.points)) return null;
     const lines = fs.map((f) => {
       const v0 = from <= f.points[0].t ? f.points[0].v : valueAt(f.points, from, "after");
@@ -963,7 +963,9 @@
     // Rough lines add up to a rough line: the straight-line basis of each, never a usual-week one.
     if (fs.every((f) => f.method === "recent-pace")) return { method: "recent-pace", points, stop: { ...stop, why: stop.why === "full" ? "first-full" : stop.why }, gain,
       lookback_hours: fs[0].lookback_hours, span_hours: Math.min(...fs.map((f) => f.span_hours)), readings: fs.reduce((a, f) => a + f.readings, 0),
-      rate_per_hour: fs.reduce((a, f) => a + f.rate_per_hour, 0), anchor: fs.some((f) => f.anchor === "held") ? "held" : "fresh" };
+      rate_per_hour: fs.reduce((a, f) => a + f.rate_per_hour, 0), anchor: fs.some((f) => f.anchor === "held") ? "held" : "fresh",
+      // Each account's pace covers its own window: kept apart, never presented as one shared span.
+      parts: fs.map((f, i) => ({ label: labels && labels[i] ? labels[i] : `account ${i + 1}`, rate_per_hour: f.rate_per_hour, span_hours: f.span_hours, readings: f.readings })) };
     return { points, stop, gain, weeks: { min: Math.min(...fs.map((f) => f.weeks.min)), max: Math.max(...fs.map((f) => f.weeks.max)) },
       history_days: Math.min(...fs.map((f) => f.history_days)) };
   }
@@ -985,6 +987,9 @@
       : r.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(r.stop.at) + `, if the last ${r.lookback_hours} h pace holds` }
       : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: (r.stop.why === "first-full" ? "when the first account runs out, " : "") + `if the last ${r.lookback_hours} h pace holds` };
     const hours = r.span_hours >= 1 ? `${r0(r.span_hours)} h` : `${r0(r.span_hours * 60)} min`;
+    if (r.parts) return { outlook, basis: { value: `${r1(r.rate_per_hour)}%/h together`,
+      sub: r.parts.map((p) => `${p.label}: ${r1(p.rate_per_hour)}%/h over ${p.span_hours >= 1 ? r1(p.span_hours) + " h" : r0(p.span_hours * 60) + " min"} (${count(p.readings, "reading")})`).join("; ") +
+        "; straight lines, blind to the time of day" } };
     return { outlook, basis: { value: `${r1(r.rate_per_hour)}%/h over ${hours}`, sub: `${count(r.readings, "reading")}${r.anchor === "held" ? ", unchanged since the last" : ""}; a straight line, blind to the time of day` } };
   }
   /** The usual-week stats: where the line ends (or when it runs out), and what it was learned from. A meter the usual
@@ -992,7 +997,7 @@
   function usualStats(f, cap, now) {
     if ((!f || !f.points) && f && f.rough && f.rough.points) return { ...roughStats(f.rough, cap, now), rough: true, why: whyWords(f), need: f.next || null };
     if (!f || !f.points) return { outlook: { value: "No prediction yet", sub: f && f.reason ? whyWords(f) : "not enough history to predict yet" }, basis: null,
-      need: f && f.next ? f.next : null };
+      need: f && f.next ? f.next : null, roughWhy: f && f.rough && !f.rough.points && f.rough.reason ? f.rough.reason : null };
     const full = f.points.find((p) => p.t > now && p.v >= cap - 0.05), end = f.points[f.points.length - 1];
     const outlook = full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, in a usual week` }
       : f.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(f.stop.at) + ", in a usual week" }
@@ -1007,8 +1012,14 @@
     if (state && state.missing) return { name, value: "No prediction", sub: state.missing };
     const st = usualStats(f, cap, now);
     // A rough line is not the scored one: it carries no measured error.
-    return { name, value: st.outlook.value, sub: st.outlook.sub, basis: st.basis, rough: !!st.rough, why: st.why || null, need: st.need || null,
+    return { name, value: st.outlook.value, sub: st.outlook.sub, basis: st.basis, rough: !!st.rough, why: st.why || null, need: st.need || null, roughWhy: st.roughWhy || null,
       rows: !st.rough && f && f.measured ? measuredRows(f.measured) : null };
+  }
+  /** The part of a line up to `T1`, ending exactly there (interpolated) when the line runs on past it. */
+  function clipTo(points, T1) {
+    const out = points.filter((p) => p.t <= T1), next = points.find((p) => p.t > T1), prev = out[out.length - 1];
+    if (next && prev && prev.t < T1) out.push({ t: T1, v: prev.v + (next.v - prev.v) * (T1 - prev.t) / (next.t - prev.t) });
+    return out;
   }
   /** A lab model with its dashed line, drain and coming reset step taken from the usual-week line `f` instead of the pace. */
   function usualLab(lab, f, rng, measured, meter) {
@@ -1016,7 +1027,7 @@
     // The drawn line: the usual week's, else (marked rough) the recent-pace estimate served beside it, else none.
     const g = f && f.points ? f : f && f.rough && f.rough.points ? f.rough : null;
     const rough = !!g && g !== f;
-    const used = g ? g.points.filter((p) => p.t <= rng.T1) : [];
+    const used = g ? clipTo(g.points, rng.T1) : [];
     const m = rough || measured === null ? null : measured !== undefined ? measured : f && f.measured;
     const usual = { f, line: g, rough, meter: meter || null, stats: usualStats(f, cap, rng.now), words: m === null ? null : measuredWords(m), rows: m === null ? null : measuredRows(m) };
     if (!lab.chart) return { ...lab, usual };
@@ -1366,7 +1377,8 @@
     (m.rows.length ? `<ul>${m.rows.map((x) => `<li><b>${esc(x.h)}:</b> ${esc(x.miss)}${x.checks ? ` <span class="n">(${esc(x.checks)})</span>` : ""}</li>`).join("")}</ul>` : "") +
     (m.note ? `<p>${esc(m.note)}</p>` : "") + `</div>`;
   /** Why the usual week is not drawn and what would bring it back; a rough line says it is unscored. Nothing when it is drawn. */
-  const fallbackHtml = (u) => !u || (!u.rough && !u.need) ? "" : `<p class="fc-why${u.rough ? " rough" : ""}">` +
+  const fallbackHtml = (u) => !u || (!u.rough && !u.need && !u.roughWhy) ? "" : `<p class="fc-why${u.rough ? " rough" : ""}">` +
+    (u.roughWhy ? `No rough estimate either: ${esc(u.roughWhy)}. ` : "") +
     (u.rough ? `No usual-week line: ${esc(u.why.replace(/^./, (c) => c.toLowerCase()))}. The rough estimate is not scored by the weekly check.` : "") +
     (u.need ? `${u.rough ? " " : ""}The usual week returns with ${esc(u.need)}.` : "") + `</p>`;
   /** The card's other limits, each with its own usual-week summary (or why it has none, or Off). Usual week only. */
@@ -1586,8 +1598,10 @@
       const miss = missing && (weeklyOf(missing) || {});
       const why = fc.error || (missing ? `${missing.acct.label}: ${miss.reason ? whyWords(miss).replace(/^./, (c) => c.toLowerCase()) : "no usual-week line"}` : "the pooled total needs every account's reading");
       // No pooled usual week: the accounts' rough lines add up to a rough pool line, only when every account has one.
-      const rough = !f && lab.pool && fs.every((x) => x && (x.points || (x.rough && x.rough.points)))
-        ? sumForecasts(fs.map((x) => x.rough && x.rough.points ? x.rough : null), lab.pool.split) : null;
+      const noRough = lab.models.find((m, i) => !(fs[i] && fs[i].rough && fs[i].rough.points));
+      const rough = !f && lab.pool && !noRough ? sumForecasts(fs.map((x) => x.rough), lab.pool.split, lab.models.map((m) => m.acct.label))
+        : !f && noRough ? { method: "recent-pace", points: null,
+          reason: `${noRough.acct.label}: ${((fs[lab.models.indexOf(noRough)] || {}).rough || {}).reason || "no rough estimate served"}` } : null;
       const shown = shownLab(lab, f || { points: null, reason: why, words: why, rough, next: miss && miss.next ? `${miss.next} for ${missing.acct.label}` : null }, rng, null, `weekly limit, ${poolWord.toLowerCase()}`);
       if (shown.usual && !shown.usual.rough) { shown.usual.words = "Accuracy is measured for each account on its own; choose an account to see its record."; shown.usual.rows = null; }
       const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
@@ -1640,7 +1654,11 @@
         ${pool.chart.compact ? "" : `<dl class="stats">${statsHtml({ ...shown, compact: true })}</dl>`}`;
       if (!pool.chart.compact) appendChart(section, shown, rng, { id: `antigravity-agy-${pool.poolId}`, color: "antigravity",
         aria: `${pool.name}: weekly percent left, recorded and predicted`, legend: "Weekly" });
-      section.insertAdjacentHTML("beforeend", meterForecastsHtml([five]));
+      // A pool with under 2 h of recorded readings draws no chart or stats row, but its weekly forecast state (line, rough
+      // estimate, or why not and what it needs) is still said, on its own, beside the five-hour one.
+      const weekly = pool.chart.compact ? [meterForecast("weekly limit", own("weekly"), 100, rng.now,
+        pool.weekly.off ? { off: AGY_OFF[pool.weekly.off] || AGY_OFF.unknown } : null)] : [];
+      section.insertAdjacentHTML("beforeend", meterForecastsHtml([...weekly, five]));
       body.appendChild(section);
     }
     // One quiet line for the whole card, not one per pool, while the recorded lines fill.

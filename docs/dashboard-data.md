@@ -158,7 +158,8 @@ not, also carries `rough` (`src/forecast/rough.ts`): `{method:"recent-pace", ori
 why:"full"|"reset"|"horizon"}, rate_per_hour, lookback_hours, span_hours, readings, anchor:"fresh"|"held"}`, or
 `{method:"recent-pace", points:null, cause, reason}`. It is a straight line at the meter's average pace over the last
 24 h of its current reset cycle, never across a reset or drop, from a fresh reading or (Claude only) a held one the hub
-proved unchanged since. With no known current level, no known reset ahead, or under an hour of readings it abstains.
+proved unchanged since. The held proof counts only when the hub's reading matches the history's last one in time, value
+and reset (within a minute); an unknown or different reset abstains as `stale`. With no known current level, no known reset ahead, or under an hour of readings it abstains.
 It is not scored and the page draws it only when the usual week has no line, dotted and named "Rough estimate".
 
 The line is computed from the readings the weekly check replays (`src/forecast/history.ts`, `forecastBasis` in

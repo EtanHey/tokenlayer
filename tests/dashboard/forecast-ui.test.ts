@@ -146,3 +146,33 @@ test("U2: rough lines pool to a rough line; a usual-week line and a rough one ne
   expect(pooled.rate_per_hour).toBe(3);
   expect(TL.sumForecasts([line(40, 1, 20), null], now)).toBeNull();
 });
+
+// #300 review F2: a rough line ending past the chart's last date is clipped there, with the edge interpolated.
+test("U2: a rough line longer than the chart is cut at the chart's edge, not dropped; its stats keep the full line", () => {
+  const lab = { cap: 100, steps: [], chart: { remaining: { rec: [], proj: [], proj24: null }, drain: { rec: [], proj: [], proj24: null }, drainCap: 2 } };
+  const r = rough(20, 0.4, 200, "full");
+  const shown = TL.usualLab(lab, { ...stale, rough: r }, { now, T0: now - 48 * H, T1: now + 144 * H });
+  const proj = shown.chart.remaining.proj;
+  expect(proj.length).toBe(2);
+  expect(proj.at(-1).t).toBe(now + 144 * H);
+  expect(proj.at(-1).v).toBeCloseTo(100 - (20 + 0.4 * 144), 6);
+  expect(shown.usual.stats.outlook.value).toBe("Runs out " + TL.dayHm(now + 200 * H));
+  // A seasonal line is cut the same way.
+  const s = TL.usualLab(lab, line(20, 0.4, 200), { now, T0: now - 48 * H, T1: now + 144.5 * H });
+  expect(s.chart.remaining.proj.at(-1).t).toBe(now + 144.5 * H);
+});
+
+// #300 review F3: a pooled rough basis names each account's own rate, span and readings, never one shared window.
+test("U2: the pooled rough basis keeps each account's own coverage", () => {
+  const a = { ...rough(0, 1.002, 30), span_hours: 23, readings: 2 }, b = { ...rough(10, 9.524, 9), span_hours: 1.1, readings: 2 };
+  const pool = TL.sumForecasts([a, b], now, ["a", "b"]);
+  const basis = TL.roughStats(pool, 200, now).basis;
+  expect(basis.value).toBe("10.5%/h together");
+  expect(basis.sub).toBe("a: 1%/h over 23 h (2 readings); b: 9.5%/h over 1.1 h (2 readings); straight lines, blind to the time of day");
+});
+
+// #300 review informational: when neither line is available, both reasons are said, the rough one plainly.
+test("U2: no usual week and no rough line: the card says what limits each", () => {
+  const s = TL.usualStats({ ...stale, rough: { method: "recent-pace", points: null, cause: "stale", reason: "its current level is unknown: the last reading is old and use since then is not ruled out" } }, 100, now);
+  expect(s.roughWhy).toBe("its current level is unknown: the last reading is old and use since then is not ruled out");
+});

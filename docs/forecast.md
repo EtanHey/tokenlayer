@@ -15,7 +15,10 @@ still available as the second view (`?forecast=pace`) until two more full weekly
   passed), the last reading, the history on record and what would bring the line back. When the meter's current level is
   known and it has at least an hour of readings in this reset cycle, the card instead draws a dotted **Rough estimate**
   at its last 24 h pace, says what it is based on, and that the weekly check does not score it. It never takes the
-  usual week's name, legend or accuracy rows. Claude's pool draws a rough line only when every account has one.
+  usual week's name, legend or accuracy rows. Claude's pool draws a rough line only when every account has one, and
+  its basis names each account's own pace, span and readings. A line running past the chart's last date is cut at the
+  edge; its summary still describes the whole line. With neither line, the card says why each is missing. An
+  Antigravity pool too new for a chart still states its weekly forecast state beside the five-hour one.
 - **Accuracy**: the meter's own last measured error from the weekly check, with the date, then one row per horizon
   with its sample size and completed cycles. Fewer than 30 checks or 2 completed cycles is labelled a thin sample. A meter that was not
   scored says so. Claude's pooled total is never given an accuracy number; each account has its own.

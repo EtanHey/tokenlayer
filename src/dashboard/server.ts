@@ -745,7 +745,10 @@ export function resolveSession(id: string) {
 }
 
 /** A meter's "held" proof applies to its recorded history only when that history ends on the reading it was proven from. */
-export function heldAt(m: { state: string; observed_at: string | null; pct: number | null }, rows: Reading[]) {
-  const last = rows.at(-1), observed = toMs(m.observed_at);
-  return m.state === "held" && !!last && m.pct !== null && Math.abs(last.at - observed) <= 60_000 && Math.abs(last.pct - m.pct) < 0.1;
+export function heldAt(m: { state: string; observed_at: string | null; pct: number | null; reset_at?: string | null }, rows: Reading[]) {
+  const last = rows.at(-1), observed = toMs(m.observed_at), reset = toMs(m.reset_at);
+  // Same reading (time and value) AND the same reset: a proof about another reset cycle authorizes nothing here.
+  // Reset headers are whole seconds and can differ by a second between requests; anything further is another reset.
+  return m.state === "held" && !!last && m.pct !== null && Math.abs(last.at - observed) <= 60_000 && Math.abs(last.pct - m.pct) < 0.1 &&
+    Number.isFinite(reset) && last.reset !== null && Math.abs(last.reset - reset) <= 60_000;
 }
