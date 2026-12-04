@@ -6,17 +6,21 @@ import { labelHash } from '../../src/lib/hash';
 
 const ORIGIN = 'https://dash.test';
 const email = (id: string) => `${id}@example.invalid`;
-function fixture() {
+function fixture(identityKey?: string | null) {
   const hub = fakeHub();
   for (const c of hub.obs) c.email = email(c.id);
-  const h = createHandler({logins:['owner'], origin:ORIGIN, secret:'fixture', hub:hub as never,
+  const h = createHandler({logins:['owner'], origin:ORIGIN, secret:'fixture', identityKey, hub:hub as never,
     path:'/nonexistent-identity/state.json', ch:{queryJSON:async () => []},
     m4:async()=>({state:'missing',usage:null,fetched_at:null}), vendors:async()=>({error:'Vendor snapshot unavailable'}),
     handReading:async()=>null,agyQuota:async()=>null});
   const reveal = (body: unknown, headers: Record<string,string> = {}) => h(new Request(ORIGIN+'/api/identity', {
     method:'POST', headers:{'Tailscale-User-Login':'owner',Origin:ORIGIN,'Content-Type':'application/json',
       'X-CSRF-Token':createHmac('sha256','fixture').update('owner').digest('hex'),...headers}, body:JSON.stringify(body)}));
-  return {h,hub,reveal};
+  const overview = async () => {
+    const response = await h(new Request(ORIGIN+'/api/overview', {headers:{'Tailscale-User-Login':'owner'}}));
+    return response.json();
+  };
+  return {h,hub,reveal,overview};
 }
 test('identity: invalid selection, missing auth and forged requests fail closed', async () => {
   const {h,hub,reveal}=fixture();
@@ -108,4 +112,34 @@ test('a Claude quota cooldown preserves the signed-in handle and Reveal', async 
   credential.status_message = 'invalid credentials';
   expect((await card()).account_handle).toBeNull();
   expect(await (await reveal(selection)).json()).toEqual({status: 'unavailable'});
+});
+
+test('rotating the mask key invalidates old selections for the same signed-in account', async () => {
+  const before = fixture('old fixture key');
+  const after = fixture('new fixture key');
+  const previous = (await before.overview()).accounts[0].account_handle;
+  const current = (await after.overview()).accounts[0].account_handle;
+  expect(current).toMatch(/^[a-f0-9]{32}$/);
+  expect(current).not.toBe(previous);
+  expect(await (await after.reveal({provider:'claude', handle:previous})).json()).toEqual({status:'unavailable'});
+  expect(await (await after.reveal({provider:'claude', handle:current})).json()).toMatchObject({status:'available'});
+});
+
+test('a missing installation key keeps quota cards available and disables identity selection', async () => {
+  const dashboard = fixture(null);
+  const accounts = (await dashboard.overview()).accounts;
+  expect(accounts).toHaveLength(2);
+  for (const account of accounts) expect(account.account_handle).toBeNull();
+  const old = (await fixture().overview()).accounts[0].account_handle;
+  expect(await (await dashboard.reveal({provider:'claude', handle:old})).json()).toEqual({status:'unavailable'});
+});
+
+test('Reveal refuses a selection when two hub observations match the same handle', async () => {
+  const dashboard = fixture();
+  const handle = (await dashboard.overview()).accounts[0].account_handle;
+  const selection = {provider:'claude', handle};
+  expect(await (await dashboard.reveal(selection)).json()).toMatchObject({status:'available'});
+  // Duplicate both rows so ordering on the card cannot affect the ambiguity.
+  dashboard.hub.obs.push(...structuredClone(dashboard.hub.obs));
+  expect(await (await dashboard.reveal(selection)).json()).toEqual({status:'unavailable'});
 });
