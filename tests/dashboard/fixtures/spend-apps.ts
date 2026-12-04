@@ -30,8 +30,9 @@ function day(w: number, n: number) {
       ...(n % 5 === 0 ? [row("claude-code", "claude-fable-5-1", 0.01, 0.2, 6, 0.4)] : [])];
 }
 
-export function spendApps(today: string, now: number) {
-  const first = addDays(today, -200);
+/** `firstBack`: how many days before today the records start (200 by default; a small one makes a new history). */
+export function spendApps(today: string, now: number, firstBack = 200) {
+  const first = addDays(today, -firstBack);
   const meta = { today, now, first_day: first, updated: now - 5 * 60_000 };
   function rows(sql: string) {
     const [from, to] = [...sql.matchAll(/toDate\('(\d{4}-\d{2}-\d{2})'\)/g)].map(m => m[1]!);

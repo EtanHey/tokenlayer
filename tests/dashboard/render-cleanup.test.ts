@@ -44,7 +44,10 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + cut D: Claude's keyboard account switch at 2 widths, the abstaining usual week, the one loader with a late reply,
     //   the forecast view switch, and search/sort/collapse on the cards
     // + cut E: keyboard reveal and forced late-reply races at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b77 pass\b/);
+    // + DB1: the shared title row and span picker at 2 widths, the held-read segment mark with ?threads=, and the
+    //   Agents and Tokens per hour chart grammar at 2 widths
+    // + DB1 repair: Spend's chart grammar, coverage cues and keyboard reading at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b84 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

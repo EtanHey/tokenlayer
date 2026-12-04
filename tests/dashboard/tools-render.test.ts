@@ -13,6 +13,7 @@ import { readHandReading } from "../../src/dashboard/hand-reading";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
 import { israelDay } from "../../src/usage-daily/types";
+import { addDays as spendAddDays, mondayOf as spendMonday } from "../../src/dashboard/spend";
 import { spendApps } from "./fixtures/spend-apps";
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
@@ -442,12 +443,12 @@ for (const width of [390, 1440])
       expect(m.lanes[1][5]).toMatch(/^1 Fable reset · until \d{1,2} \w{3} Watched automatically · checked 2 min ago$/); // the probe folds no-break spaces
       expect(m.lanes[1].join(" ")).toContain("Not used here");
       // Tokens per hour: one row per account, stacked columns, the split-off band and the rate-limited mark.
-      expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable 100%$/);
-      expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus 100%$/);
+      expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable 100% Peak \d+ M · [A-Z][a-z]{2} \d\d:00$/); // DB1: each account's peak, under its total
+      expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus 100% Peak \d+ M · [A-Z][a-z]{2} \d\d:00$/);
       expect(m.bars).toBe(96);
       expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
       // The legend names each family top of the stack first; "Unknown models" only when an unknown model served traffic.
-      expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Rate-limited", "Fable routing off"]);
+      expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Rate-limited", "Fable routing off", "Current hour so far"]);
       expect(m.bands).toBe(2); // one band per account row, from the off at -30 h to the on at -20 h
       expect(m.marks).toBe(1);
       expect(m.axis.at(-2)).toBe("Now");
@@ -514,9 +515,9 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
     // a: Fable and Opus and Haiku every hour, Sonnet once; b: Opus every hour, the unknown model once.
     expect(m.segs).toEqual([{ fable: 48, haiku: 48, opus: 48, sonnet: 1 }, { opus: 48, other: 1 }]);
-    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Fable routing off"]);
-    expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable \d+%, Opus \d+%, Haiku \d+%, Sonnet <1%$/);
-    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Unknown models <1%$/); // shares sum to 100%: never "100%" beside a sliver
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Fable routing off", "Current hour so far"]);
+    expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable \d+%, Opus \d+%, Haiku \d+%, Sonnet <1% Peak \d+ M · [A-Z][a-z]{2} \d\d:00$/); // DB1: each account's peak, under its total
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Unknown models <1% Peak \d+ M · [A-Z][a-z]{2} \d\d:00$/); // shares sum to 100%: never "100%" beside a sliver
     // Baseline up in one bar: Opus, then Sonnet, Haiku, Fable, each segment above the one before it.
     const order = JSON.parse(await b.evaluate(`JSON.stringify((() => {
       const svg = document.querySelectorAll('#traffic-rows .traffic-row svg')[0];
@@ -572,6 +573,9 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     expect((await b.evaluate(`document.querySelector('#traffic-tip .t').textContent`)).endsWith(", Fable routing off")).toBe(true);
     // Pointer on b's hour 44: the unknown model shows on its own line.
     await b.evaluate(`document.activeElement.blur()`);
+    // DB1 gave the legend its own row, so b's chart can start below a 900 px fold where a wider (Linux) font wraps the
+    // subtitle; bring it into view first, as a reader would, so the pointer lands on the page.
+    await b.evaluate(`document.querySelectorAll('#traffic-rows .traffic-row svg')[1].scrollIntoView({ block: 'center' }); true`);
     const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 44.5, y: box.y + box.height / 2 });
@@ -593,10 +597,10 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
   try {
     await b.goto(`http://127.0.0.1:${ghost.server.port}/routing`);
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Fable routing off"]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Fable routing off", "Current hour so far"]);
     expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
     expect(m.marks).toBe(2);
-    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 8 rate-limited Opus 100%$/);
+    expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 8 rate-limited Opus 100% Peak \d+ M · [A-Z][a-z]{2} \d\d:00$/);
     const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 43.5, y: box.y + box.height / 2 });
@@ -643,9 +647,9 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and no
     // The copy button swaps to a check for a moment.
     await click("#threads-rows [data-copy]");
     expect(await q(`document.querySelector('#threads-rows [data-copy] use').getAttribute('href')`)).toBe("#i-check");
-    // Read now only re-reads; a full minute of the page's own timers sends no write either.
-    await click("#read-now");
-    await until(b, `JSON.stringify({ idle: !document.querySelector('#read-now').hasAttribute('aria-busy') })`, (x) => x.idle);
+    // Refresh only re-reads; a full minute of the page's own timers sends no write either.
+    await click("#refresh-now");
+    await until(b, `JSON.stringify({ idle: !document.querySelector('#refresh-now').hasAttribute('aria-busy') })`, (x) => x.idle);
     expect(posted).toEqual([]);
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
@@ -867,7 +871,7 @@ for (const width of [390, 1440])
       await b.goto(`http://127.0.0.1:${server.port}/routing`);
       const first = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
       expect(first.now).toBe("Now: normal. Fable is on a, everything else on b.");
-      const before = JSON.parse(await b.evaluate(`JSON.stringify({ stale: document.querySelector('#lanes').hasAttribute('data-stale'), read: document.querySelector('#read-at').textContent })`));
+      const before = JSON.parse(await b.evaluate(`JSON.stringify({ stale: document.querySelector('#lanes').hasAttribute('data-stale'), read: document.querySelector('#updated').textContent })`));
       expect(before.stale).toBe(false);
       const bq = hub.obs[1]! as any;
       bq.quota = structuredClone(bq.quota);
@@ -875,10 +879,10 @@ for (const width of [390, 1440])
       bq.quota.signals["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
       hub.rules.a = [];
       fail.add("/api/accounts");
-      await b.evaluate(`document.querySelector('#read-now').click()`);
+      await b.evaluate(`document.querySelector('#refresh-now').click()`);
       const m = await until(b, `JSON.stringify((() => { const r = ${ROUTING.replace(/^JSON\.stringify\(/, "(").replace(/\)$/, ")")};
         return { ...r, stale: document.querySelector('#lanes').hasAttribute('data-stale'), label: document.querySelector('#lanes').getAttribute('aria-label'),
-          status: document.querySelector('#load-status').textContent, read: document.querySelector('#read-at').textContent }; })())`,
+          status: document.querySelector('#load-status').textContent, read: document.querySelector('#updated').textContent }; })())`,
         (x) => /^Now: not confirmed/.test(x.now ?? ""));
       expect(m.now).toMatch(/^Now: not confirmed\. Could not read the accounts at \d\d:\d\d; the lanes below are as last read at \d\d:\d\d\.$/);
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
@@ -892,7 +896,7 @@ for (const width of [390, 1440])
       }
       // The next full read confirms the new route.
       fail.clear();
-      await b.evaluate(`document.querySelector('#read-now').click()`);
+      await b.evaluate(`document.querySelector('#refresh-now').click()`);
       const after = await until(b, `JSON.stringify({ now: document.querySelector('#now').textContent, stale: document.querySelector('#lanes').hasAttribute('data-stale') })`,
         (x) => !/^Now: not confirmed/.test(x.now ?? ""));
       expect(after.now).toMatch(/^Now: b is out( until .+)?, so everything is on a\.$/);
@@ -933,7 +937,7 @@ const spendFixture = spendApps(israelDay(now), now);
 function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null,
   vendorRows: Record<string, object> = {}, opts: { noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
-    inject?: (body: any) => void; identity?: boolean } = {}) {
+    inject?: (body: any) => void; identity?: boolean; agents?: object[]; spend?: (sql: string) => unknown } = {}) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -1004,7 +1008,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     },
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
-      const spend = spendFixture(sql);
+      const spend = (opts.spend ?? spendFixture)(sql);
       if (spend) return spend as any;
       if (sql.includes("tokenlayer.proxy_usage") && sql.includes(" AS available")) return seasonal as any;
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
@@ -1012,7 +1016,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
       if (sql.includes("ship_heartbeat")) return [{ machine: "m4", last_beat: now - 20_000, result: "ok", error_class: "", now }] as any;
       if (sql.includes("running_now")) return [{ machine: "m1", running_now: 3, last_hour: 9, last_day: 40, last_event: now },
         { machine: "m4", running_now: 5, last_hour: 11, last_day: 60, last_event: now }] as any;
-      if (sql.includes("AS agents")) return [{ machine: "m4", hour: Math.floor(now / 3600_000) * 3600, agents: 7 }] as any;
+      if (sql.includes("AS agents")) return (opts.agents ?? [{ machine: "m4", hour: Math.floor(now / 3600_000) * 3600, agents: 7 }]) as any;
       if (sql.includes("AS now")) return [{ now }] as any;
       if (sql.includes("AS folder")) return [{ project: "brainlayer", requests: 10, tokens: 9e8, fable_tokens: 0, newest: now - 60_000,
           family_fable_tokens: 0, opus_tokens: 5e8, sonnet_tokens: 3e8, haiku_tokens: 1e8, other_tokens: 0 },
@@ -1258,7 +1262,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
 // V2-NAV: Agents per Mac and Spend by project are their own pages, from the same fixtures. GETs only.
 const AGENTS = `JSON.stringify({ inner: innerWidth, scroll: document.documentElement.scrollWidth, path: location.pathname,
   macs: [...document.querySelectorAll('#macs article.mac')].map(a => a.innerText),
-  bars: document.querySelectorAll('#macs svg.bars rect[fill]').length,
+  bars: document.querySelectorAll('#macs svg.bars rect.col-bar').length,
   current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg')).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
 const SPEND = `JSON.stringify({ inner: innerWidth, scroll: document.documentElement.scrollWidth, rows: document.querySelector('#spend-rows').innerText,
@@ -1285,7 +1289,9 @@ const SPEND_APPS = `JSON.stringify({ inner: innerWidth, scroll: document.documen
   stars: [...document.querySelectorAll('#spend-rows .row.apps')].filter(r => r.querySelector('.star')).map(r => r.querySelector('.p').textContent),
   controls: [...document.querySelectorAll('#spend-view .controls .seg')].map(g => g.id),
   stacks: [...document.querySelectorAll('.strip .col')].map(c => ({ h: Math.round(c.querySelector('.stack').getBoundingClientRect().height),
-    title: c.title, part: c.classList.contains('part'), fade: getComputedStyle(c.querySelector('.stack i') || c).opacity,
+    title: c.dataset.tip, part: c.classList.contains('so-far') || c.classList.contains('clipped'), sofar: c.classList.contains('so-far'),
+    clipped: c.classList.contains('clipped'), fade: getComputedStyle(c.querySelector('.stack i') || c).opacity,
+    frame: getComputedStyle(c.querySelector('.stack')).outlineStyle,
     lab: c.querySelector('.col-lab').innerText.replace(/\\s+/g, ' '),
     clear: Math.round(c.querySelector('.col-lab').getBoundingClientRect().top - c.querySelector('.stack').getBoundingClientRect().bottom) })),
   cap: document.querySelector('.strip-cap')?.textContent,
@@ -1661,19 +1667,23 @@ for (const width of [390, 1440])
       expect(x.copy).not.toMatch(/scripted|T3 Code/i);
       expect(x.attribution).toMatch(/T3 tokens had no recorded agent and are counted under Other/);
       expect(x.pressed).toEqual(["All", "Daily history", "By agent"]);
-      // The source comes first: it decides which spans exist.
-      expect(x.controls).toEqual(["spend-source", "spend-span", "spend-by"]);
+      // The source comes first: it decides which spans exist. DB1: the span picker sits at the top right of the Spend card.
+      expect(x.controls).toEqual(["spend-source", "spend-by"]);
+      expect(await b.evaluate(`document.querySelector('#spend .panel-head #spend-span') !== null`)).toBe(true);
       // C2b must 1: every month with tokens draws (full height: shares on All), none as an empty column.
       expect(x.stacks.length).toBeGreaterThanOrEqual(7);
       expect(x.stacks.filter((c: any) => !/no usage recorded/.test(c.title)).every((c: any) => c.h === 76)).toBe(true);
       // Each column's label sits under its bar, never on it.
       expect(x.stacks.every((c: any) => c.clear >= 0)).toBe(true);
-      expect(x.cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2}\./);
-      // C2b must 2: the month in progress is faded and says "so far"; no other month in between is.
-      expect(x.stacks.at(-1)).toMatchObject({ part: true, fade: "0.5" });
+      expect(x.cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. In progress: /);
+      // DB1: All draws shares, so its scale is a share of each column and no volume peak sits over the full-height bars.
+      expect(await b.evaluate(`JSON.stringify({ axis: [...document.querySelectorAll('#spend-strip .strip-axis span')].map(x => x.textContent),
+        peak: !!document.querySelector('#spend-strip .peak-pill') })`).then(JSON.parse)).toEqual({ axis: ["100%", "50%", "0%"], peak: false });
+      // C2b must 2: the month in progress is drawn as the open frame and says "so far"; no other month in between is.
+      expect(x.stacks.at(-1)).toMatchObject({ part: true, sofar: true, fade: "0.34", frame: "dashed" });
       expect(x.stacks.at(-1).lab).toMatch(/so far$/);
       expect(x.stacks.slice(1, -1).some((c: any) => c.part)).toBe(false);
-      expect(x.cap).toMatch(/[A-Z][a-z]{2} so far\.$/);
+      expect(x.cap).toMatch(/In progress: [A-Z][a-z]{2} so far\./);
       // Shoulds: projects under 1% fold, the bucket rows come last, the worktree twin is folded, one row is starred.
       expect(x.projects.slice(-2)).toEqual(["Other folders", "No folder recorded"]);
       expect(x.projects.some((p: string) => p.endsWith(".wt"))).toBe(false);
@@ -1714,13 +1724,16 @@ for (const width of [390, 1440])
       // The hub source has no 90 days or All: it falls back to 30 days and greys the longer spans out.
       await b.evaluate(HOLD("/api/overview"));
       const pending = JSON.parse(await b.evaluate(`document.querySelector('#spend-source button[data-value=hub]').click(); ${SPEND_APPS}`));
-      expect(pending).toMatchObject({ heading: y.heading, rows: y.rows, pressed: ["30 days", "Live hub", "By model"] });
+      expect(pending).toMatchObject({ heading: y.heading, rows: y.rows, pressed: ["30d", "Live hub", "By model"] });
       expect(await b.evaluate(`document.querySelector('#spend-feedback [role=status]').textContent`)).toContain("Loading 30 days");
       expect(await b.evaluate(`['#spend-strip', '#spend-rows'].map(s => getComputedStyle(document.querySelector(s)).opacity).join(',')`)).toBe("0.5,0.5");
       await b.evaluate("window.__held[0].go(); true");
       const z = await until(b, `document.querySelector('#spend-rows .row:not(.apps)') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
-      expect(z.pressed).toEqual(["30 days", "Live hub", "By model"]);
-      expect(z.disabled).toEqual(["90 days", "All"]);
+      expect(z.pressed).toEqual(["30d", "Live hub", "By model"]);
+      expect(z.disabled).toEqual(["90d", "All"]);
+      // The greyed spans say why on a line of their own (D2), not only in a hover title.
+      expect(await b.evaluate(`(() => { const h = document.querySelector('#spend-span-help'); return h.hidden ? '' : h.textContent; })()`))
+        .toBe("The live hub reaches back 30 days. Switch to Daily history for 90d and All.");
       expect(z.byHidden).toBe(true);
       expect(z.search).toBe("?span=30d&by=model&source=hub");
       expect(z.notes).toContain("The live hub reaches back 30 days.");
@@ -1729,8 +1742,8 @@ for (const width of [390, 1440])
       await b.goto(`http://127.0.0.1:${server.port}/spend?span=30d`);
       const w = await until(b, `document.querySelector('#spend-rows .row.apps') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
       expect(w.stacks.filter((c: any) => !/no usage recorded/.test(c.title)).every((c: any) => c.h >= 3)).toBe(true);
-      expect(w.stacks.at(-1)).toMatchObject({ part: true, fade: "0.5" });
-      expect(w.cap).toMatch(/^Peak [\d.]+ B in the week of \d{1,2} [A-Z][a-z]{2}\. Faded: .*this week so far\.$/);
+      expect(w.stacks.at(-1)).toMatchObject({ part: true, sofar: true, fade: "0.34", frame: "dashed" });
+      expect(w.cap).toMatch(/In progress: this week so far\.( Clipped start: .*\.)?$/);
       expect(w.dashes).toBe(0);
       if (width < 600) {
         expect(w.buttons.every((h: number) => h === 44)).toBe(true);
@@ -1768,7 +1781,7 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
       edges[path] = Math.round((await until(b, `JSON.stringify(${rect(sel)})`, (m) => m.right > 0)).right);
     }
     await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
-    edges["/routing"] = Math.round((await until(b, `JSON.stringify(${rect("#read-now")})`, (m) => m.right > 0)).right);
+    edges["/routing"] = Math.round((await until(b, `JSON.stringify(${rect("#refresh-now")})`, (m) => m.right > 0)).right);
     expect(new Set(Object.values(edges)).size).toBe(1);
     // The Agents and Spend content stays at its readable width inside the full-width wrap.
     await b.goto(`http://127.0.0.1:${server.port}/agents`);
@@ -1842,8 +1855,8 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
     await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
     expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
-    // From Read now, Tab reaches the split toggle, the span buttons and then the two account charts.
-    await b.evaluate(`document.querySelector('#read-now').focus()`);
+    // From Refresh, Tab reaches the split toggle, the span buttons and then the two account charts.
+    await b.evaluate(`document.querySelector('#refresh-now').focus()`);
     for (let i = 0; i < 6; i++) await key("Tab", 9);
     expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
     // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Fable routing off").
@@ -2623,3 +2636,276 @@ for (const width of [390,1440]) test.skipIf(!chrome)(`Identity race: cancelled r
     expect((JSON.parse(await b.evaluate(ID_VIEW))).values.every((v:string)=>!v)).toBe(true);
   } finally {await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
 },30000);
+
+// ---------- DB1: one control, one look everywhere (D2 .tl-seg, D2 chart grammar, D1 change 5 page chrome) ----------
+// A synthetic week of agents on both Macs, so the charts have a peak and a last bar still filling.
+const busyAgents = () => {
+  const top = Math.floor(now / 3600_000) * 3600;
+  return ["m1", "m4"].flatMap((machine, k) => Array.from({ length: 24 * 7 }, (_, i) => ({ machine, hour: top - (24 * 7 - 1 - i) * 3600,
+    agents: Math.round(4 + 3 * Math.sin(i / 4 + k) + (i % 24 > 9 && i % 24 < 20 ? 6 : 0)) + (i === 24 * 5 + 14 - k ? 12 : 0) })));
+};
+const SPAN_PICKERS = { "/": ["#burn-window", ["1h", "3h", "6h"]], "/agents": ["#agents-span", ["7d", "30d"]],
+  "/spend": ["#spend-span", ["This week", "Last week", "30d", "90d", "All"]] } as const;
+const CHROME = `JSON.stringify((() => {
+  const q = (s) => document.querySelector(s), r = (e) => e.getBoundingClientRect();
+  const refresh = q('#refresh-now'), updated = q('#updated'), h1 = q('.top h1');
+  const segs = [...document.querySelectorAll('.seg.span-seg')].map((g) => {
+    const cs = getComputedStyle(g), card = g.closest('.panel, #agents, .wrap'), on = g.querySelector('[aria-pressed=true]');
+    return { id: g.id, labels: [...g.querySelectorAll('button')].map((b) => b.textContent), track: cs.backgroundColor,
+      edge: cs.boxShadow.includes('inset'), thumb: on && getComputedStyle(on).backgroundColor,
+      right: Math.round(r(card).right - parseFloat(getComputedStyle(card).paddingRight) - r(g).right),
+      inHead: !!g.closest('.panel-head, .controls') };
+  });
+  return { updated: updated && updated.textContent, refresh: refresh && refresh.textContent.trim(), name: refresh && refresh.title,
+    primary: !!refresh && refresh.classList.contains('primary'), segs,
+    row: !!refresh && Math.abs((r(h1).top + r(h1).bottom) / 2 - (r(refresh).top + r(refresh).bottom) / 2) < 14,
+    fits: !!refresh && r(refresh).right <= innerWidth && document.documentElement.scrollWidth <= innerWidth };
+})())`;
+const db1Shot = async (b: typeof shared, name: string) => {
+  const dir = process.env.D2_SHOTS;
+  if (!dir) return;
+  const shot = await b.send("Page.captureScreenshot", { format: "png" });
+  await Bun.write(join(dir, name), Buffer.from(shot.data, "base64"));
+};
+for (const width of [1440, 390])
+  test.skipIf(!chrome)(`DB1: every page shares one title row and one span picker, at ${width} px`, async () => {
+    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { agents: busyAgents() });
+    const rt = serveRouting();
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      const pages: [string, number, string][] = [["/", server.port!, "#limits article.lab"], ["/agents", server.port!, "#macs svg.bars rect"],
+        ["/spend", server.port!, "#spend-rows .row"], ["/routing", rt.server.port!, "#traffic-rows .axis"]];
+      for (const [path, port, ready] of pages) {
+        await b.goto(`http://127.0.0.1:${port}${path}${path === "/spend" ? "?span=all" : ""}`);
+        const c = await until(b, `document.querySelector(${JSON.stringify(ready)}) ? ${CHROME} : "{}"`, (m) => /^Updated \d\d:\d\d$/.test(m.updated ?? "") && m.segs.every((g: any) => g.thumb === "rgb(36, 36, 36)"));
+        await db1Shot(b, `db1-${path === "/" ? "usage" : path.slice(1)}-${width}.png`);
+        // D1 change 5: the same pair on every page, Updated HH:MM then one quiet Refresh, on the title's row.
+        expect([path, c.refresh, c.name, c.primary, c.row, c.fits]).toEqual([path, "Refresh", "Refresh readings now", false, true, true]);
+        // D2: every span picker is the one recessed track, with compact labels.
+        const want = path === "/routing" ? [["traffic-span", ["48h", "7d", "30d"]], ["threads-window", ["3h", "24h"]]]
+          : [[SPAN_PICKERS[path as keyof typeof SPAN_PICKERS][0].slice(1), SPAN_PICKERS[path as keyof typeof SPAN_PICKERS][1]]];
+        expect(c.segs.map((g: any) => [g.id, g.labels])).toEqual(want);
+        for (const g of c.segs) {
+          expect([path, g.id, g.track, g.edge, g.thumb, g.inHead]).toEqual([path, g.id, "rgb(11, 11, 11)", true, "rgb(36, 36, 36)", true]);
+        }
+        // Same place: the top right of its card header (Spend, Tokens per hour, Top threads) or of its section bar (Agents).
+        if (path !== "/") for (const g of c.segs) expect([g.id, Math.abs(g.right) <= 1]).toEqual([g.id, true]);
+      }
+      // The routing banner carries the same warning mark as every other page's; the clock marks the missed read.
+      rt.fail.add("/api/accounts");
+      await b.evaluate(`document.querySelector('#refresh-now').click(); true`);
+      const banner = await until(b, `JSON.stringify({ shown: !document.querySelector('#load-status').hidden,
+        icon: !!document.querySelector('#load-status svg'), updated: document.querySelector('#updated').className })`, (m) => m.shown);
+      expect(banner).toEqual({ shown: true, icon: true, updated: "updated stale" });
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+      rt.server.stop(true);
+    }
+  }, 60_000);
+
+test.skipIf(!chrome)("DB1: a held span read marks only its own segment loading; Top threads keeps its window in the address", async () => {
+  const server = await openHeldThreads();
+  const b = shared;
+  const loading = (g: string) => `JSON.stringify({ on: [...document.querySelectorAll('${g} [data-loading]')].map(x => x.textContent),
+    search: location.search, ring: (() => { const x = document.querySelector('${g} [data-loading]'); return x ? getComputedStyle(x, '::after').content : null; })() })`;
+  try {
+    await b.evaluate(`document.querySelector('#threads-window [data-window="24h"]').click(); true`);
+    const held = await until(b, loading("#threads-window"), (m) => m.on.length > 0);
+    expect(held).toEqual({ on: ["24h"], search: "?threads=24h", ring: '""' });
+    // A later pick moves the mark at once; the default drops out of the address.
+    await b.evaluate(`document.querySelector('#threads-window [data-window="3h"]').click(); true`);
+    expect(JSON.parse(await b.evaluate(loading("#threads-window")))).toMatchObject({ on: [], search: "" });
+    await b.evaluate(`document.querySelector('#threads-window [data-window="24h"]').click(); window.__held.at(-1).go(); true`);
+    expect(await until(b, loading("#threads-window"), (m) => !m.on.length))
+      .toMatchObject({ on: [], search: "?threads=24h" });
+    // The address opens the same window.
+    await b.goto(`http://127.0.0.1:${server.port}/routing?threads=24h`);
+    expect(await until(b, `JSON.stringify({ p: document.querySelector('#threads-window [aria-pressed=true]').dataset.window,
+      sub: document.querySelector('#threads-sub').textContent })`, (m) => /24 hours/.test(m.sub))).toMatchObject({ p: "24h" });
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+  // Agents marks its 30d segment; Usage limits keeps its single delayed loader over the cards and marks no segment.
+  const ov = serveOverview(true, undefined, undefined, undefined, null, {}, { agents: busyAgents() });
+  try {
+    await b.goto(`http://127.0.0.1:${ov.port}/agents`);
+    await until(b, `JSON.stringify({ ok: !!document.querySelector('#macs svg.bars rect') && !document.querySelector('#refresh-now[aria-busy]') })`, (m) => m.ok);
+    await b.evaluate(HOLD("/api/overview?agents=30d"));
+    await b.evaluate(`document.querySelector('#agents-span [data-value="30d"]').click(); true`);
+    expect((await until(b, loading("#agents-span"), (m) => m.on.length > 0)).on).toEqual(["30d"]);
+    await b.goto(`http://127.0.0.1:${ov.port}/`);
+    await until(b, `JSON.stringify({ ok: !!document.querySelector('#limits article.lab') && !document.querySelector('#refresh-now[aria-busy]') })`, (m) => m.ok);
+    await b.evaluate(HOLD("/api/overview?window=1h"));
+    await b.evaluate(`document.querySelector('#burn-window [data-window="1h"]').click(); true`);
+    const usage = await until(b, `JSON.stringify({ busy: document.querySelector('#limits-region').getAttribute('aria-busy'),
+      on: document.querySelectorAll('#burn-window [data-loading]').length })`, (m) => m.busy === "true");
+    expect(usage).toEqual({ busy: "true", on: 0 });
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    ov.stop(true);
+  }
+}, 60_000);
+
+for (const width of [1440, 390])
+  test.skipIf(!chrome)(`DB1: Agents and Tokens per hour share one chart grammar, at ${width} px`, async () => {
+    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { agents: busyAgents() });
+    const { server: rt } = serveRouting();
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/agents`);
+      const a = await until(b, `document.querySelector('#macs svg.bars rect') ? JSON.stringify([...document.querySelectorAll('#macs article.mac')].map((card) => {
+        const svg = card.querySelector('svg.bars'), bars = [...svg.querySelectorAll('rect')].filter((x) => x.getAttribute('class')?.startsWith('col-bar'));
+        const plot = bars.length ? bars[0].getBoundingClientRect().left : 0;
+        const texts = [...svg.querySelectorAll('text')].map((t) => ({ s: t.textContent, x: t.getBoundingClientRect().right, a: t.getAttribute('text-anchor') }));
+        const last = bars.at(-1), cs = last ? getComputedStyle(last) : {}, right = svg.getBoundingClientRect().right;
+        return { peak: card.querySelector('.bars-head .peak-pill')?.textContent ?? '', dot: !!svg.querySelector('.peak-dot'),
+          scale: texts.filter((t) => t.a === 'end' && t.x <= plot).map((t) => t.s),
+          now: texts.filter((t) => t.a === 'end' && Math.abs(t.x - right) < 2).map((t) => t.s),
+          dates: texts.filter((t) => /^\\d{1,2} [A-Z][a-z]{2}$/.test(t.s)).length, days: texts.filter((t) => t.s !== 'Now' && /^[A-Z][a-z]{2}$/.test(t.s)).length,
+          last: { cls: last?.getAttribute('class') ?? '', dash: cs.strokeDasharray, fill: cs.fillOpacity },
+          white: [...svg.querySelectorAll('rect')].some((x) => getComputedStyle(x).fill === 'rgb(242, 242, 242)'),
+          inPlot: [...svg.querySelectorAll('text')].some((t) => / at [A-Z][a-z]{2} /.test(t.textContent)) };
+      })) : "[]"`, (m) => m.length === 2);
+      await db1Shot(b, `db1-grammar-agents-${width}.png`);
+      for (const c of a) {
+        // The peak in the header with a dot above its bar; never printed across the bars.
+        expect(c.peak).toMatch(/^Peak \d+ · [A-Z][a-z]{2} \d\d:00$/);
+        expect({ dot: c.dot, inPlot: c.inPlot }).toEqual({ dot: true, inPlot: false });
+        // The scale on the left (0, middle, top), "Now" and its clock at the right end, two-line dates.
+        expect(c.scale.length).toBe(3);
+        expect(c.scale[0]).toBe("0");
+        expect(c.now[0]).toBe("Now");
+        expect(c.now[1]).toMatch(/^\d\d:\d\d$/);
+        expect(c.dates).toBeGreaterThanOrEqual(2);
+        expect(c.days).toBe(c.dates);
+        // The bar still filling is the open frame, never the old solid white bar.
+        expect(c.last).toEqual({ cls: "col-bar so-far", dash: "3px, 2px", fill: "0.34" });
+        expect(c.white).toBe(false);
+      }
+      await b.goto(`http://127.0.0.1:${rt.port}/routing`);
+      const t = await until(b, `${READY} ? JSON.stringify({
+        sofar: [...new Set([...document.querySelectorAll('#traffic-rows [data-so-far]')].map((x) => { const cs = getComputedStyle(x); return cs.strokeDasharray + '|' + cs.fillOpacity; }))],
+        strokes: [...document.querySelectorAll('#traffic-rows [data-so-far]')].every((x) => { const cs = getComputedStyle(x); return cs.stroke === cs.fill; }),
+        peaks: [...document.querySelectorAll('#traffic-rows .t-label .peak-pill')].map((x) => x.textContent),
+        dots: document.querySelectorAll('#traffic-rows .peak-dot').length, key: document.querySelector('#lg-sofar')?.textContent ?? '',
+        legendTop: document.querySelector('#traffic .rt-legend')?.getBoundingClientRect().top ?? 0, sub: document.querySelector('#traffic-sub').getBoundingClientRect().bottom,
+        segTop: document.querySelector('#traffic-span').getBoundingClientRect().top }) : "{}"`, (m) => !!m.sofar);
+      await db1Shot(b, `db1-grammar-routing-${width}.png`);
+      expect(t.sofar).toEqual(["3px, 2px|0.34"]);
+      expect(t.strokes).toBe(true); // the dashed edge is in the bar's own colour
+      expect(t.peaks).toHaveLength(2);
+      for (const p of t.peaks) expect(p).toMatch(/^Peak \d+ M · [A-Z][a-z]{2} \d\d:00$/);
+      expect(t.dots).toBe(2);
+      expect(t.key).toBe("Current hour so far");
+      // The legend is its own row under the subtitle; the picker sits above it in the card's header.
+      expect(t.legendTop).toBeGreaterThanOrEqual(t.sub);
+      expect(t.segTop).toBeLessThan(t.legendTop);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+      rt.stop(true);
+    }
+  }, 60_000);
+
+// DB1 repair (R1-1, R1-2): Spend gets the same chart grammar as Agents and Tokens per hour: a left scale that says what a
+// height means, two-line dates, coverage cues from the producer's records start, and a keyboard cursor with its own line.
+const SPEND_GRAMMAR = `JSON.stringify((() => {
+  const plot = document.querySelector('#spend-strip .strip'), tip = document.querySelector('#spend-strip .strip-tip');
+  const cols = [...plot.querySelectorAll('.col')];
+  return { axis: [...document.querySelectorAll('#spend-strip .strip-axis span')].map(x => x.textContent),
+    peak: document.querySelector('#spend-strip .peak-pill')?.textContent ?? null, label: plot.getAttribute('aria-label'),
+    tab: plot.tabIndex, focused: document.activeElement === plot, ring: getComputedStyle(plot).outlineStyle,
+    tip: tip.classList.contains('on') ? tip.textContent : null, on: cols.findIndex(c => c.classList.contains('on')),
+    cols: cols.map(c => ({ cls: [...c.classList].filter(k => k !== 'col').sort(), lab: c.querySelector('.col-lab').innerText.split('\\n'),
+      tip: c.dataset.tip, h: Math.round(c.querySelector('.stack').getBoundingClientRect().height),
+      band: getComputedStyle(c.querySelector('.col-bars'), '::after').borderTopStyle,
+      edge: getComputedStyle(c.querySelector('.stack'), '::before').borderLeftStyle,
+      frame: getComputedStyle(c.querySelector('.stack')).outlineStyle })),
+    wide: [...document.querySelectorAll('#spend-strip *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).length };
+})())`;
+for (const width of [1440, 390])
+  test.skipIf(!chrome)(`DB1: Spend shares the chart grammar, coverage cues and keyboard reading, at ${width} px`, async () => {
+    // A history that starts the day before a mid-week "today" (never the 1st or 2nd, which no month starts late on):
+    // the week has days before the records, a recorded day, today, and days to come; All's month is cut and still filling.
+    const thu = spendAddDays(spendMonday(israelDay(now)), 3), today = Number(thu.slice(8)) > 2 ? thu : spendAddDays(thu, 2);
+    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { spend: spendApps(today, now, 1) });
+    const old = serveOverview(true);
+    const b = shared;
+    const key = async (k: string, code: number) => {
+      await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
+      await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
+    };
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      // 30 days on the long fixture history: heights are tokens, so the scale is tokens, topped by the peak it names.
+      await b.goto(`http://127.0.0.1:${old.port}/spend?span=30d`);
+      const t = await until(b, `document.querySelector('#spend-strip .strip .col') ? ${SPEND_GRAMMAR} : "{}"`, (m) => m.axis?.length === 3);
+      expect(t.axis[2]).toBe("0");
+      expect(t.axis[0]).toMatch(/^[\d.]+ [BMK]$/);
+      expect(t.peak?.startsWith(`Peak ${t.axis[0]} in the week of `)).toBe(true);
+      expect(t.label).toMatch(/^Tokens per week, split by agent\. .*Use the arrow keys to read each bar\.$/);
+      expect(t.wide).toBe(0);
+      // Keyboard: Tab through the card's controls reaches the strip; its ring shows, and the cursor starts on the newest bar.
+      await b.evaluate(`document.querySelector('#spend-by button').focus(); true`);
+      for (let i = 0; i < 12 && !(await b.evaluate(`document.activeElement?.classList.contains('strip')`)); i++) await key("Tab", 9);
+      const f = await until(b, SPEND_GRAMMAR, (m) => m.focused && m.tip !== null);
+      expect([f.tab, f.ring, f.on]).toEqual([0, "solid", f.cols.length - 1]);
+      expect(f.tip).toBe(f.cols.at(-1).tip);
+      await key("ArrowLeft", 37);
+      const l = await until(b, SPEND_GRAMMAR, (m) => m.on === f.cols.length - 2);
+      expect(l.tip).toBe(l.cols.at(-2).tip);
+      expect(l.tip).toMatch(/^Week of [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}: [\d.]+ [BMK] tokens\. /);
+      await key("Home", 36);
+      expect((await until(b, SPEND_GRAMMAR, (m) => m.on === 0)).tip).toBe(l.cols[0].tip);
+      // The pointer reads the same line.
+      await b.evaluate(`document.activeElement.blur(); true`);
+      const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#spend-strip .strip .col')[1].getBoundingClientRect())`));
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width / 2, y: box.y + 40 });
+      expect((await until(b, SPEND_GRAMMAR, (m) => m.on === 1)).tip).toBe(l.cols[1].tip);
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+
+      // This week on a new history: the days before the records are the dashed no-records band, not empty days; today
+      // says "so far" under its name; the days to come are quiet and say so; past days carry their date on a second line.
+      await b.goto(`http://127.0.0.1:${server.port}/spend?span=week`);
+      const w = await until(b, `document.querySelector('#spend-strip .strip .col') ? ${SPEND_GRAMMAR} : "{}"`, (m) => m.cols?.length === 7);
+      await db1Shot(b, `db1-spend-week-${width}.png`);
+      const kind = (c: any) => c.cls.includes("pre") ? "pre" : c.cls.includes("future") ? "future" : c.cls.includes("so-far") ? "now" : "day";
+      const kinds = w.cols.map(kind);
+      const n = kinds.indexOf("now");
+      expect(kinds).toEqual([...Array(n - 1).fill("pre"), "day", "now", ...Array(6 - n).fill("future")]);
+      expect(w.cols.filter((c: any) => kind(c) === "pre").every((c: any) => c.band === "dashed" && c.h === 0 && /before the records start/.test(c.tip))).toBe(true);
+      expect(w.cols.filter((c: any) => kind(c) === "future").every((c: any) => c.band === "none" && /: still to come$/.test(c.tip))).toBe(true);
+      expect(w.cols[n].lab).toEqual([expect.stringMatching(/^[A-Z][a-z]{2}$/), "so far"]);
+      expect(w.cols[n - 1].lab).toEqual([expect.stringMatching(/^[A-Z][a-z]{2}$/), expect.stringMatching(/^\d{1,2} [A-Z][a-z]{2}$/)]);
+      expect(w.cols[n - 1].h).toBeGreaterThan(0);
+      expect(w.label).toMatch(/No records before [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}\./);
+
+      // Last week ends on a past Sunday: no bar of it says "so far", and none is still to come.
+      await b.goto(`http://127.0.0.1:${old.port}/spend?span=lastweek`);
+      const lw = await until(b, `document.querySelector('#spend-strip .strip .col') ? ${SPEND_GRAMMAR} : "{}"`, (m) => m.cols?.length === 7);
+      expect(lw.cols.some((c: any) => c.lab.includes("so far") || c.cls.includes("so-far") || c.cls.includes("future"))).toBe(false);
+      expect(lw.cols.at(-1).lab).toEqual(["Sun", expect.stringMatching(/^\d{1,2} [A-Z][a-z]{2}$/)]);
+
+      // All on the new history: its one month is both cut at the records' start and still filling. Both marks draw on
+      // the same bar (the open frame and the dashed start edge), and its line names both. The scale is shares.
+      await b.goto(`http://127.0.0.1:${server.port}/spend?span=all`);
+      const a = await until(b, `document.querySelector('#spend-strip .strip .col') ? ${SPEND_GRAMMAR} : "{}"`, (m) => m.cols?.length >= 1);
+      await db1Shot(b, `db1-spend-all-${width}.png`);
+      const month = a.cols.at(-1);
+      expect(month.cls).toEqual(expect.arrayContaining(["clipped", "so-far"]));
+      expect([month.frame, month.edge]).toEqual(["dashed", "dashed"]);
+      expect(month.tip).toMatch(/^[A-Z][a-z]{2} \d{4} from [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}, so far: [\d.]+ [BMK] tokens\. /);
+      expect(a.label).toMatch(/In progress: [A-Z][a-z]{2,3} so far\. Clipped start: [A-Z][a-z]{2,3} from /);
+      expect({ axis: a.axis, peak: a.peak }).toEqual({ axis: ["100%", "50%", "0%"], peak: null });
+      expect(a.label).toMatch(/^Each month's tokens as shares, split by agent\. /);
+      expect(a.wide).toBe(0);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+      old.stop(true);
+    }
+  }, 60_000);
