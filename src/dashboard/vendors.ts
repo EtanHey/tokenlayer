@@ -2,12 +2,16 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { VENDOR_STALE_MS } from '../usage/vendors';
-import { envelope, type antigravityWindows } from '../usage/vendor-transfer';
-const VENDOR_NAMES = {codex:'Codex', cursor:'Cursor', antigravity:'Antigravity', kiro:'Kiro'} as const;
+import { envelope, staleBeyondReset } from '../usage/vendor-transfer';
+/** The names a person sees. `cursor` stays the key (cache files, stored history, styles, older snapshots); the product
+ * it reads is Grok Build, as T3 Code names it. */
+export const VENDOR_NAMES = {codex:'Codex', cursor:'Grok Build', antigravity:'Antigravity'} as const;
 
-/** Re-evaluate the binding meter when one pool resets between transfers. */
-export function bindingAntigravityWindow(windows: ReturnType<typeof antigravityWindows>, now: number) {
-  const reset = (w: typeof windows[number]) => Date.parse(w.resets_at ?? "") || 0;
+type Meter = {pct:number; resets_at:string|null; window:string|null; kind?:string|null};
+/** Re-evaluate the binding meter when one window (or Antigravity pool) resets between transfers: the tightest one still
+ * current, ties to the later reset. */
+export function bindingWindow<W extends Meter>(windows: W[], now: number): W | undefined {
+  const reset = (w: W) => Date.parse(w.resets_at ?? "") || 0;
   return [...windows].sort((a,b) => Number(a.resets_at !== null && reset(a) <= now) - Number(b.resets_at !== null && reset(b) <= now)
     || b.pct - a.pct || reset(b) - reset(a))[0];
 }
@@ -36,8 +40,9 @@ export async function readVendorSnapshot(read:Loader = load, now = Date.now()) {
     const {vendors} = envelope(raw.vendors, now);
     const transferAge = Math.max(0,(now-observed)/1000), fileAge = Math.max(0,(now-file.mtimeMs)/1000);
     const rows = Object.fromEntries(Object.entries(vendors).map(([id, row]) => {
-      const binding = row.windows && bindingAntigravityWindow(row.windows, now);
-      const r = binding ? {...row,pct:binding.pct,window:binding.window,resets_at:binding.resets_at} : row;
+      const binding = row.windows && bindingWindow<Meter>(row.windows, now);
+      const r = binding ? {...row,pct:binding.pct,window:binding.window,resets_at:binding.resets_at,
+        ...(binding.kind !== undefined ? {kind:binding.kind} : {})} : row;
       const age = r.observed_at ? (now-Date.parse(r.observed_at))/1000 : null;
       const reason = observed-now > 60000 || file.mtimeMs-now > 60000 ? 'Snapshot time is in the future'
         : transferAge > VENDOR_LIMITS.file_stale_s ? `No transfer for ${ageWords(transferAge)} (limit 10 min)`
@@ -46,9 +51,9 @@ export async function readVendorSnapshot(read:Loader = load, now = Date.now()) {
         : age < -VENDOR_LIMITS.future_tolerance_s ? 'Reading time is in the future'
         : age > VENDOR_LIMITS.reading_stale_s ? `No reading for ${ageWords(age)} (limit 10 min)`
         : r.resets_at && Date.parse(r.resets_at) <= now ? 'No reading since reset'
-        : r.stale ? 'Source marked this reading stale' : null;
+        : staleBeyondReset(row, now) ? 'Source marked this reading stale' : null;
       return [id, {...r, name:VENDOR_NAMES[id as keyof typeof VENDOR_NAMES], stale:reason !== null, stale_reason:reason}];
-    })) as Record<keyof typeof VENDOR_NAMES, typeof vendors.codex & {name:string; stale_reason:string|null}>;
+    })) as Record<keyof typeof VENDOR_NAMES, typeof vendors.codex & {name:string; kind?:string|null; stale_reason:string|null}>;
     return {observed_at:new Date(observed).toISOString(), file_age_s:fileAge, limits:VENDOR_LIMITS, vendors:rows};
   } catch { return {error:'Vendor snapshot unavailable'}; }
 }

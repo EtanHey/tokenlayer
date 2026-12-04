@@ -25,8 +25,8 @@ test('codex reading reports the binding window with reset, observation and sourc
     pct: 100, window: '7d', resets_at: isoAt(2 * 86_400_000), observed_at: isoAt(-30_000),
     source: 't3-cache:codex', stale: false,
     windows: [
-      { id: 'primary', window: '7d', pct: 100, resets_at: isoAt(2 * 86_400_000) },
-      { id: 'secondary', window: '5h', pct: 12.5, resets_at: isoAt(3 * 3_600_000) },
+      { id: 'primary', kind: 'weekly', window: '7d', pct: 100, resets_at: isoAt(2 * 86_400_000) },
+      { id: 'secondary', kind: 'session', window: '5h', pct: 12.5, resets_at: isoAt(3 * 3_600_000) },
     ],
   });
 });
@@ -34,13 +34,14 @@ test('codex reading reports the binding window with reset, observation and sourc
 test('cursor reading takes the highest window and its billing-cycle reset', () => {
   const r = vendorReading(cursor(), now);
   expect(r).toMatchObject({ pct: 63.25, window: '7d', resets_at: isoAt(10 * 3_600_000), source: 't3-cache:cursor', stale: false });
-  expect(r.windows.map(w => w.id)).toEqual(['autoPercentUsed', 'totalPercentUsed']);
+  // Windows come out in the transfer's allowlist order (T3 Code's display order), whatever order the cache lists them.
+  expect(r.windows.map(w => w.id)).toEqual(['totalPercentUsed', 'autoPercentUsed']);
 });
 
 test('equal percentages bind on the later reset', () => {
   const r = vendorReading(codex('codex', undefined, [
-    { id: 'a', kind: 'session', usedPercent: 100, windowDurationMins: 300, resetsAt: isoAt(2 * 3_600_000) },
-    { id: 'b', kind: 'weekly', usedPercent: 100, windowDurationMins: 10080, resetsAt: isoAt(26 * 3_600_000) },
+    { id: 'primary', kind: 'session', usedPercent: 100, windowDurationMins: 300, resetsAt: isoAt(2 * 3_600_000) },
+    { id: 'secondary', kind: 'weekly', usedPercent: 100, windowDurationMins: 10080, resetsAt: isoAt(26 * 3_600_000) },
   ]), now);
   expect(r).toMatchObject({ pct: 100, window: '7d', resets_at: isoAt(26 * 3_600_000) });
 });
@@ -122,8 +123,11 @@ Bun.spawn = ((argv, options) => {
     const sentText = await readFile(join(home,'sent.json'),'utf8');
     const sent = JSON.parse(sentText);
     expect(Object.keys(sent).sort()).toEqual(['observed_at','vendors']);
-    expect(sent.vendors.codex).toEqual({pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false});
-    expect(sentText).not.toMatch(/@|sk-|secret|workspace|accounts|source|windows|use/i);
+    // Every allowlisted window crosses with its kind; the binding scalar stays for older receivers.
+    expect(sent.vendors.codex).toEqual({pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false,windows:[
+      {id:'primary',kind:'weekly',window:'7d',pct:100,resets_at:isoAt(86_400_000,clock)},
+      {id:'secondary',kind:'session',window:'5h',pct:12.5,resets_at:isoAt(86_400_000,clock)}]});
+    expect(sentText).not.toMatch(/@|sk-|secret|workspace|accounts|source|"use"|label|Cursor Models|Overall/i);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
@@ -139,21 +143,18 @@ const kiro = { driver: 'kiro', instanceId: 'kiro', enabled: true, installed: tru
   auth: { status: 'authenticated', label: 'Builder ID', email: 'person@example.invalid' }, setup: { canAuthenticate: true, canInstall: true },
   models: [{ slug: 'claude-x' }], versionAdvisory: { status: 'current' } };
 
-test('readVendors publishes Antigravity limits and a Kiro placeholder that says why it is empty', async () => {
+test('readVendors publishes Antigravity limits and never reads Kiro, which has no quota slot', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'tokenlayer-t3-caches-'));
   try {
     await writeFile(join(dir, 'antigravity.json'), JSON.stringify(antigravity()));
     await writeFile(join(dir, 'kiro.json'), JSON.stringify(kiro));
     const v = await readVendors(dir, now);
-    expect(Object.keys(v)).toEqual(['codex', 'cursor', 'antigravity', 'kiro']);
+    expect(Object.keys(v)).toEqual(['codex', 'cursor', 'antigravity']);
     expect(v.antigravity).toEqual({ pct: 100, window: '7d', resets_at: isoAt(7 * 86_400_000), observed_at: isoAt(-20_000),
       source: 't3-cache:antigravity', stale: false, windows: [
         { id: 'gemini', window: '5h', pct: 0.3, resets_at: isoAt(4 * 3_600_000) },
         { id: 'other', window: '7d', pct: 100, resets_at: isoAt(7 * 86_400_000) },
       ] });
-    expect(v.kiro).toEqual({ pct: null, window: null, resets_at: null, observed_at: null, source: 't3-cache:kiro', stale: true, windows: [],
-      last_error: 'usage unavailable',
-      note: 'no usageLimits, only auth,checkedAt,driver,enabled,installed,instanceId,models,setup,status,version,versionAdvisory' });
     expect(JSON.stringify(v)).not.toMatch(/@|fingerprint|f{64}|Builder|Google AI/i);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

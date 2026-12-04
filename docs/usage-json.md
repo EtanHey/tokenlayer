@@ -49,21 +49,27 @@ SSH connects within 10 seconds and has an overall subprocess deadline of 25 seco
 
 ## Vendors (not on the hub)
 
-`vendors.{codex,cursor,antigravity,kiro}` come from the provider caches T3 Code refreshes
+`vendors.{codex,cursor,antigravity}` come from the provider caches T3 Code refreshes
 about once a minute (`~/.t3/caches/<instance>.json` → `usageLimits`), read on every run,
-hub or no hub. Each has `pct` (the fullest window; on a tie, the one that resets last),
+hub or no hub. Each has `pct` (the fullest window still before its own reset; on a tie, the one that
+resets last; an expired window never hides a current one),
 `window`, `resets_at`, `observed_at`, `source` (`t3-cache:<instance>`), `stale` and
-`windows[]`. Only numbers, timestamps and short window ids are copied. `stale` is true
+`windows[]`. Only numbers, timestamps, short window ids and each window's `kind` are copied;
+Codex and Grok Build (`cursor`) keep only their main allowances (the transfer's id allowlist),
+never a model-scoped limit, judged by the transfer's own rules (first readable window of each id, in
+allowlist order; a window name the transfer does not accept becomes null). A window whose supplied reset
+does not parse is dropped; one with no reset is still a reading. `stale` is true
 when the observation is over 10 minutes old, more than one minute in the future,
-or the binding reset has passed. These stale readings retain their numbers without
+or every window has passed its reset (the binding one then has too). These stale readings retain their numbers without
 `last_error`; consumers must gate those numbers on `stale`. Unavailable readings
-have null numbers, `stale: true` and a fixed `last_error`. Kiro's cache carries no
-usage at all (status, auth, version and models only), so `vendors.kiro` stays null with a
-`note` listing the cache's top-level key names.
+have null numbers, `stale: true` and a fixed `last_error`; a cache with no usage at all gets a
+`note` listing its top-level key names. Kiro was retired on 2026-12-04: its cache is not
+normalized and there is no `vendors.kiro` (consumers such as golems `schedule-provider.mjs`
+already read an absent driver as unknown).
 
 ### Counted use (`vendors.<v>.use`)
 
-Counted use complements vendor quota readings: `vendors.{antigravity,kiro,codex}.use` counts
+Counted use complements vendor quota readings: `vendors.{antigravity,codex}.use` counts
 what the shippers recorded in `tokenlayer.session_events`. Recent events are bounded
 to the last 7 days. Codex additionally looks behind that boundary for the first
 observation of cumulative usage on those same machine/path identities, so a refresh

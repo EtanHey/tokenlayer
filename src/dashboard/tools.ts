@@ -1,6 +1,6 @@
 // The "All tools" panel: one row per tool, each with % of its window used, the reset, 24 h / 7 d use
 // and a STALE / UNKNOWN mark.
-// - Codex, Cursor, Antigravity, Kiro: `vendors` in the M4's ~/.config/tokenlayer/usage.json (written there every
+// - Codex, Grok Build (key `cursor`), Antigravity: `vendors` in the M4's ~/.config/tokenlayer/usage.json (written there every
 //   60 s, src/usage). The M1 cannot read that file, so the dashboard reads it over ssh with short timeouts
 //   (the ratchet's usage_json_age_s pattern) and caches it; an asleep M4 leaves the last reading, marked STALE.
 //   Their `use` blocks were counted by the M4's writer from the M1 store (session_events, 7 days).
@@ -9,8 +9,8 @@ import type { Observation } from "../fable/core";
 import { labelHash } from "../lib/hash";
 import { unreachable, USAGE_HOST, type Probe } from "../../ratchet/usage-age";
 import { VENDOR_STALE_MS } from "../usage/vendors";
-import { antigravityWindows } from "../usage/vendor-transfer";
-import { bindingAntigravityWindow } from "./vendors";
+import { antigravityWindows, providerWindows, staleBeyondReset } from "../usage/vendor-transfer";
+import { bindingWindow, VENDOR_NAMES } from "./vendors";
 export type { Probe };
 
 /** A Claude hub reading older than this is STALE (the dashboard's account cards use the same 5 min). */
@@ -19,7 +19,7 @@ export const M4_TTL_MS = 60_000;
 const USAGE = "~/.config/tokenlayer/usage.json";
 /** Reads only the usage file; prints a marker instead when it is absent, so "missing" is not "ssh failed". */
 export const M4_USAGE_REMOTE = `if [ -f ${USAGE} ]; then cat ${USAGE}; else echo __MISSING__; fi`;
-const VENDORS = [["codex", "Codex"], ["cursor", "Cursor"], ["antigravity", "Antigravity"], ["kiro", "Kiro"]] as const;
+const VENDORS = Object.entries(VENDOR_NAMES) as [keyof typeof VENDOR_NAMES, string][];
 
 export type M4Snapshot = {
   /** fresh: read this time; asleep: ssh says the Mac is not there; missing: no file; error: ssh or JSON broke. */
@@ -96,7 +96,9 @@ export type ToolRow = {
   mark: "OK" | "STALE" | "UNKNOWN";
   why: string | null;
   note?: string;
-  windows?: ReturnType<typeof antigravityWindows>;
+  windows?: ReturnType<typeof antigravityWindows> | ReturnType<typeof providerWindows>;
+  /** The binding window's kind (Codex and Grok Build), so the page names the same period as /api/vendors. */
+  kind?: string | null;
 };
 
 export function age(ms: number) {
@@ -157,6 +159,8 @@ export function toolRows(i: {
   });
   const { m4 } = i;
   const generated = ts(m4.usage?.generated_at);
+  // The same 60 s future tolerance as /api/vendors (VENDOR_LIMITS.future_tolerance_s): past it, a time is not trusted.
+  const FUTURE_MS = 60_000;
   // Why the whole file is not current, if it is not. Asleep/error keep the old numbers; missing has none.
   const fileWhy = !m4.usage
     ? m4.state === "missing" ? "M4 usage.json missing"
@@ -164,6 +168,7 @@ export function toolRows(i: {
       : `M4 ${m4.error ?? "unreadable"}, no reading yet`
     : m4.state === "asleep" ? `M4 asleep; reading ${age(now - (Number.isFinite(generated) ? generated : m4.fetched_at!))} old`
     : m4.state === "error" ? `M4 ${m4.error}; reading ${age(now - (Number.isFinite(generated) ? generated : m4.fetched_at!))} old`
+    : generated - now > FUTURE_MS ? "usage.json time is in the future"
     : !(now - generated <= VENDOR_STALE_MS) ? (Number.isFinite(generated) ? `usage.json ${age(now - generated)} old` : "usage.json time unknown")
     : null;
   for (const [key, name] of VENDORS) {
@@ -173,21 +178,25 @@ export function toolRows(i: {
         why: m4.usage ? "not in usage.json" + (fileWhy ? "; " + fileWhy : "") : fileWhy });
       continue;
     }
-    const windows = key === "antigravity" ? antigravityWindows(v.windows) : [];
-    const binding = bindingAntigravityWindow(windows, now);
-    const pct = binding?.pct ?? num(v.pct), observed_at = typeof v.observed_at === "string" ? v.observed_at : null;
+    const windows: NonNullable<ToolRow["windows"]> = key === "antigravity" ? antigravityWindows(v.windows) : providerWindows(v.windows, key);
+    const binding = bindingWindow<(typeof windows)[number]>(windows, now);
+    // A scalar reset that was supplied but does not parse leaves no reading (never an undated live one); none at all is fine.
+    const badReset = !binding && v.resets_at != null && resetIso(v.resets_at) === null;
+    const pct = binding?.pct ?? (badReset ? null : num(v.pct)), observed_at = typeof v.observed_at === "string" ? v.observed_at : null;
     const old = now - ts(observed_at);
     const resets_at = binding ? binding.resets_at : resetIso(v.resets_at);
     const expired = resets_at !== null && ts(resets_at) <= now;
     // An old file already explains an old reading; say it once.
-    const own = pct === null ? (v.last_error ? String(v.last_error) : "no reading")
+    const own = pct === null ? (badReset ? "reset time unreadable" : v.last_error ? String(v.last_error) : "no reading")
       : fileWhy ? null
+      : old < -FUTURE_MS ? "reading time is in the future"
       : expired ? "reset has passed"
-      : v.stale === true || !(old <= VENDOR_STALE_MS)
+      : staleBeyondReset(v, now) || !(old <= VENDOR_STALE_MS)
         ? (Number.isFinite(old) ? `reading ${age(old)} old` : "reading time unknown") : null;
     const why = [own, fileWhy].filter(Boolean).join("; ") || null;
     rows.push({
       name, tool: key, pct, window: binding ? binding.window : pct === null ? null : (v.window ?? null),
+      ...(binding && "kind" in binding ? { kind: binding.kind } : {}),
       resets_at: pct === null ? null : resets_at, observed_at,
       ...(windows.length ? {windows} : {}),
       use: v.use && (v.use["24h"] || v.use["7d"]) ? { "24h": useLine(v.use["24h"]), "7d": useLine(v.use["7d"]) } : null,

@@ -1,4 +1,4 @@
-// D2: the "All tools" panel. One row per tool (Claude per account, Codex, Cursor, Antigravity, Kiro),
+// D2: the "All tools" panel. One row per tool (Claude per account, Codex, Grok Build, Antigravity); Kiro has no quota slot.
 // with % used, reset, 24 h / 7 d use and a STALE / UNKNOWN mark. Vendor readings come from the M4's
 // usage.json over ssh (cached); Claude readings come from the hub and the M1's proxy_usage.
 import { test, expect } from "bun:test";
@@ -37,21 +37,22 @@ const byTool = (rows: ReturnType<typeof toolRows>) => Object.fromEntries(rows.ma
 test("fresh: one row per tool, Claude per account, each with %, reset and 24 h / 7 d use", async () => {
   const m = reader(ok());
   const rows = toolRows({ m4: await m.read(), claude: claude(), claudeUse, now: NOW });
-  expect(rows.map((r) => r.name)).toEqual(["Claude · a", "Claude · b", "Codex", "Cursor", "Antigravity", "Kiro"]);
+  expect(rows.map((r) => r.name)).toEqual(["Claude · a", "Claude · b", "Codex", "Grok Build", "Antigravity"]);
   const t = byTool(rows);
   expect(t["Claude · a"]).toMatchObject({ mark: "OK", pct: 85, window: "7d" });
   expect(t["Claude · a"].use?.["24h"]).toEqual({ sessions: null, requests: 12, tokens: 50_000, credits: null });
   expect(t["Claude · a"].use?.["7d"]?.requests).toBe(340);
   expect(t["Claude · b"].use?.["24h"]).toEqual({ sessions: null, requests: 0, tokens: 0, credits: null });
-  expect(t.Codex).toMatchObject({ mark: "OK", pct: 100, window: "7d", resets_at: iso(NOW + 3 * 3600_000) });
+  expect(t.Codex).toMatchObject({ mark: "OK", pct: 100, window: "7d", kind: "weekly", resets_at: iso(NOW + 6 * 86400_000) });
   expect(t.Codex.use?.["7d"]).toEqual({ sessions: 948, requests: 38940, tokens: 124343011 + 19340905, credits: null });
-  expect(t.Cursor).toMatchObject({ mark: "OK", use: null });
-  expect(Math.round(t.Cursor.pct!)).toBe(54);
+  expect(t["Grok Build"]).toMatchObject({ mark: "OK", use: null });
+  expect(Math.round(t["Grok Build"].pct!)).toBe(54);
   expect(t.Antigravity.use?.["24h"]?.tokens).toBe(740808 + 69926);
-  // Kiro publishes no quota: UNKNOWN %, but its credits still show.
-  expect(t.Kiro).toMatchObject({ mark: "UNKNOWN", pct: null });
-  expect(t.Kiro.why).toContain("usage unavailable");
-  expect(t.Kiro.use?.["7d"]).toEqual({ sessions: 1, requests: 89, tokens: null, credits: 9.185065499834161 });
+  // Kiro has no quota slot: an older usage.json that still carries it yields no row.
+  expect(t).not.toHaveProperty("Kiro");
+  expect(t.Codex.windows!.map((w) => [w.id, w.pct])).toEqual([["primary", 0], ["secondary", 100]]); // a genuine 0% stays a reading
+  expect(t["Grok Build"].windows!.map((w) => [w.id, w.pct])).toEqual([["totalPercentUsed", 54.04117009750813], ["autoPercentUsed", 31.5], ["apiPercentUsed", 0]]);
+  expect(t["Grok Build"]).toMatchObject({ window: "30d" });
   // The remote reads only the usage file, and says when it is missing.
   expect(m.calls).toEqual([M4_USAGE_REMOTE]);
   expect(M4_USAGE_REMOTE).toContain("__MISSING__");
@@ -60,12 +61,11 @@ test("fresh: one row per tool, Claude per account, each with %, reset and 24 h /
 test("stale: an old usage.json marks every vendor row STALE with its age; Claude stays live", async () => {
   const rows = toolRows({ m4: await reader(ok(40 * 60_000)).read(), claude: claude(), claudeUse, now: NOW });
   const t = byTool(rows);
-  for (const name of ["Codex", "Cursor", "Antigravity"]) {
+  for (const name of ["Codex", "Grok Build", "Antigravity"]) {
     expect(t[name].mark).toBe("STALE");
     expect(t[name].why).toContain("40 min old");
     expect(t[name].pct).not.toBeNull(); // the old number still shows, marked
   }
-  expect(t.Kiro.mark).toBe("UNKNOWN");
   expect(t["Claude · a"].mark).toBe("OK");
 });
 
@@ -75,8 +75,8 @@ test("stale: a vendor whose own reading is stale is STALE even in a fresh file",
   fresh.vendors.cursor.observed_at = iso(NOW - 25 * 60_000);
   const rows = toolRows({ m4: await reader({ exitCode: 0, stdout: JSON.stringify(fresh), stderr: "" }).read(),
     claude: claude(), claudeUse, now: NOW });
-  expect(byTool(rows).Cursor).toMatchObject({ mark: "STALE" });
-  expect(byTool(rows).Cursor.why).toContain("25 min old");
+  expect(byTool(rows)["Grok Build"]).toMatchObject({ mark: "STALE" });
+  expect(byTool(rows)["Grok Build"].why).toContain("25 min old");
   expect(byTool(rows).Codex.mark).toBe("OK");
 });
 
@@ -84,7 +84,7 @@ test("missing: the M4 is awake but has no usage.json → vendor rows UNKNOWN, sa
   const snap = await reader(probe("probe-missing.json")).read();
   expect(snap.state).toBe("missing");
   const t = byTool(toolRows({ m4: snap, claude: claude(), claudeUse, now: NOW }));
-  for (const name of ["Codex", "Cursor", "Antigravity", "Kiro"]) {
+  for (const name of ["Codex", "Grok Build", "Antigravity"]) {
     expect(t[name]).toMatchObject({ mark: "UNKNOWN", pct: null, use: null });
     expect(t[name].why).toContain("usage.json missing");
   }
@@ -111,7 +111,7 @@ test("asleep M4: the last good reading is served STALE with its age; ssh is not 
   expect(snap.state).toBe("asleep");
   expect(snap.fetched_at).toBe(NOW);
   const t = byTool(toolRows({ m4: snap, claude: claude(), claudeUse, now: NOW + 15.5 * 60_000 }));
-  for (const name of ["Codex", "Cursor", "Antigravity"]) {
+  for (const name of ["Codex", "Grok Build", "Antigravity"]) {
     expect(t[name].mark).toBe("STALE");
     expect(t[name].why).toContain("M4 asleep");
     expect(t[name].why).toContain("15 min");
@@ -123,7 +123,7 @@ test("asleep M4 with no reading yet, or a refused key: UNKNOWN, never a made-up 
   for (const [file, words] of [["probe-asleep.json", "M4 asleep"], ["probe-refused.json", "ssh failed"]]) {
     const snap = await reader(probe(file)).read();
     const t = byTool(toolRows({ m4: snap, claude: claude(), claudeUse, now: NOW }));
-    for (const name of ["Codex", "Cursor", "Antigravity", "Kiro"]) {
+    for (const name of ["Codex", "Grok Build", "Antigravity"]) {
       expect(t[name]).toMatchObject({ mark: "UNKNOWN", pct: null });
       expect(t[name].why).toContain(words);
     }
@@ -161,7 +161,7 @@ test("GET /api/tools serves the rows and the M4 state; no account labels or raw 
     const r = await handler(new Request("https://x/api/tools", { headers: { "Tailscale-User-Login": "etan" } }));
     expect(r.status).toBe(200);
     const body = await r.json();
-    expect(body.rows.map((x: any) => x.name)).toEqual(["Claude · a", "Claude · b", "Codex", "Cursor", "Antigravity", "Kiro"]);
+    expect(body.rows.map((x: any) => x.name)).toEqual(["Claude · a", "Claude · b", "Codex", "Grok Build", "Antigravity"]);
     expect(body.m4).toMatchObject({ state: "fresh", generated_at: iso(NOW - 5 * 60_000) });
     expect(JSON.stringify(body)).not.toContain("fixture-account@example.test");
     const denied = await handler(new Request("https://x/api/tools"));
@@ -183,7 +183,7 @@ test("hub down: one Claude UNKNOWN row, and the vendor rows still show", async (
     const r = await handler(new Request("https://x/api/tools", { headers: { "Tailscale-User-Login": "etan" } }));
     expect(r.status).toBe(200);
     const body = await r.json();
-    expect(body.rows.map((x: any) => x.name)).toEqual(["Claude", "Codex", "Cursor", "Antigravity", "Kiro"]);
+    expect(body.rows.map((x: any) => x.name)).toEqual(["Claude", "Codex", "Grok Build", "Antigravity"]);
     expect(body.rows[0]).toMatchObject({ mark: "UNKNOWN", pct: null, why: "hub readback unavailable" });
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -193,6 +193,7 @@ test("hub down: one Claude UNKNOWN row, and the vendor rows still show", async (
 test('display-time expiry marks vendor and Claude readings stale at the reset boundary', async () => {
   const fresh = JSON.parse(usage());
   fresh.vendors.codex.resets_at = iso(NOW);
+  for (const w of fresh.vendors.codex.windows) w.resets_at = iso(NOW); // the binding scalar is a window, so all cross the boundary
   const c = observed('a', 0.85, 0.5);
   c.quota!.observed_at = iso(NOW);
   c.quota!.signals!['anthropic-ratelimit-unified-7d-reset'] = String(NOW / 1000);
@@ -202,5 +203,5 @@ test('display-time expiry marks vendor and Claude readings stale at the reset bo
     expect(t[name].mark).toBe('STALE');
     expect(t[name].why).toContain('reset has passed');
   }
-  expect(t.Cursor.mark).toBe('OK');
+  expect(t["Grok Build"].mark).toBe('OK');
 });

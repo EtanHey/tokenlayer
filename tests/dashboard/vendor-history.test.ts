@@ -43,7 +43,7 @@ test('history exposes UTC hour/read timestamps in the page series shape', async 
   const rows = [{vendor:'codex',hour:now-H,read_at:now-H/2,pct:20,reset_at:now+24*H,window:'7d'}];
   const result = await vendorHistory({queryJSON:async <T>() => rows as T[]});
   expect(result.codex).toEqual([{hour:iso(now-H),read_at:iso(now-H/2),pct:20,reset_at:iso(now+24*H),window:'7d'}]);
-  expect(result.kiro).toEqual([]);
+  expect(result).not.toHaveProperty('kiro'); // Kiro never had a reading, so it has no recorded line to ask for
 });
 
 test('vendor cards grow a recorded chart and project only with enough recent observations', async () => {
@@ -88,11 +88,11 @@ test('GET vendors serves history without inserting; a failed history read preser
   expect(JSON.stringify(body)).not.toContain('private detail');
 });
 
-test('all four vendors retain independent observation keys, and a window change keeps the card compact', async () => {
+test('all three vendors retain independent observation keys, and a window change keeps the card compact', async () => {
   const text = JSON.stringify(envelope(Object.fromEntries(['codex','cursor','antigravity','kiro'].map((id,i) => [id,
     {pct:i*10,window:'7d',observed_at:iso(now),stale:false}])),now));
   const s = await readVendorSnapshot(async () => ({text,mtimeMs:now}),now);
-  expect(vendorRows(s,now).map(r => [r.vendor,r.pct])).toEqual([['codex',0],['cursor',10],['antigravity',20],['kiro',30]]);
+  expect(vendorRows(s,now).map(r => [r.vendor,r.pct])).toEqual([['codex',0],['cursor',10],['antigravity',20]]);
   const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
   runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
   if ('error' in s) throw Error('fixture');

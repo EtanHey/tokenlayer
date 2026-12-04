@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { ClickHouse } from '../lib/clickhouse';
-import { ANTIGRAVITY_POOLS } from '../usage/vendor-transfer';
+import { ANTIGRAVITY_POOLS, VENDOR_IDS, type poolWindows } from '../usage/vendor-transfer';
 import { readVendorSnapshot } from './vendors';
 import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
 
 export const VENDOR_RETENTION_DAYS = 30;
-const ids = ['codex', 'cursor', 'antigravity', 'kiro'] as const;
+// The providers with a quota reading. Kiro never had one, so it never had a recorded line either.
+const ids = VENDOR_IDS;
 const poolKey = (id: typeof ANTIGRAVITY_POOLS[number]) => `antigravity-${id}` as const;
 /** agy usage --json (docs/agy-quota.md): one series per pool and window, so both meters keep their own line. */
 export const AGY_WINDOWS = [['weekly', '7d'], ['five_hour', '5h']] as const;
@@ -15,6 +16,7 @@ const seriesIds = [...ids, ...ANTIGRAVITY_POOLS.map(poolKey), ...agyIds];
 type AgyRead = () => Promise<AgyFile | null>;
 const noAgy: AgyRead = async () => null;
 type Snapshot = Awaited<ReturnType<typeof readVendorSnapshot>>;
+type Pool = ReturnType<typeof poolWindows>[number];
 type Row = {vendor:string; observed_at:string; pct:number; window:string|null; reset_at:string|null};
 type SeriesRow = {hour:string; read_at:string; pct:number; reset_at:string|null; window:string|null};
 const date = (t:string) => t.replace('T',' ').replace('Z','');
@@ -28,7 +30,8 @@ export function vendorRows(snapshot:Snapshot, now = Date.now()): Row[] {
     const observed_at = date(r.observed_at);
     const rows: Row[] = r.pct !== null && Number.isFinite(r.pct)
       ? [{vendor, observed_at, pct:r.pct, window:r.window, reset_at:r.resets_at ? date(r.resets_at) : null}] : [];
-    if (vendor === 'antigravity') for (const w of r.windows ?? []) {
+    // Only Antigravity's pools have recorded lines of their own; Codex and Grok Build windows are shown, not stored.
+    if (vendor === 'antigravity') for (const w of (r.windows ?? []) as Pool[]) {
       if (!w.resets_at || Date.parse(w.resets_at) > at) rows.push({vendor:poolKey(w.id), observed_at,
         pct:w.pct, window:w.window, reset_at:w.resets_at ? date(w.resets_at) : null});
     }

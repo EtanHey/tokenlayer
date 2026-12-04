@@ -3,26 +3,49 @@ import { iso as normalizeTime } from './projection';
 
 export const ANTIGRAVITY_POOLS = ['gemini', 'other'] as const;
 
-export const VENDOR_IDS = ['codex', 'cursor', 'antigravity', 'kiro'] as const;
+/** The providers with a quota reading. Kiro is retired as a quota provider (it never had a reading); its session history stays. */
+export const VENDOR_IDS = ['codex', 'cursor', 'antigravity'] as const;
+/** The windows each provider's T3 cache reports (T3 Code codexUsageLimits.ts, provider-cursor usageLimits.ts), in
+ * display order. Any other id, such as a model-scoped Codex limit, never crosses the transfer. */
+export const WINDOW_IDS = {codex:['primary', 'secondary', 'individual'],
+  cursor:['totalPercentUsed', 'autoPercentUsed', 'apiPercentUsed']} as const;
+export type WindowKind = 'session' | 'weekly' | 'monthly' | 'other';
+export const windowKind = (v: unknown) => typeof v === 'string' && /^(?:session|weekly|monthly|other)$/.test(v) ? v as WindowKind : null;
+/** The sender's stale bit, unless its binding window's reset has passed. Readers re-choose the binding window, so that
+ * expiry is theirs to judge per window (an older sender set the bit for it, hiding a current sibling); they check the
+ * reading's age and time themselves. */
+export const staleBeyondReset = (r: {stale?: unknown; resets_at?: unknown}, now: number) =>
+  r.stale === true && !(typeof r.resets_at === 'string' && Date.parse(r.resets_at) <= now);
 export const obj = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const iso = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(v) ? normalizeTime(v) : null;
 const win = (v: unknown) => typeof v === 'string' && /^(?:\d{1,5}[mhd]|weekly|monthly|daily|session|primary|secondary)$/.test(v) ? v : null;
-function meter(r: Record<string, unknown>) {
-  return {pct:typeof r.pct === 'number' && r.pct >= 0 && r.pct <= 100 ? r.pct : null,
-    window:win(r.window), resets_at:iso(r.resets_at)};
+/** A meter's fixed fields. A reset that was supplied but does not parse leaves no percentage: never an undated reading. */
+export function meter(r: Record<string, unknown>) {
+  const resets_at = iso(r.resets_at);
+  return {pct:typeof r.pct === 'number' && r.pct >= 0 && r.pct <= 100 && (r.resets_at == null || resets_at) ? r.pct : null,
+    window:win(r.window), resets_at};
 }
 type Pool = {id:typeof ANTIGRAVITY_POOLS[number]; pct:number; resets_at:string|null; window:string|null};
-export function poolWindows(windows: {id:unknown; pct:number|null; resets_at:string|null; window:string|null}[]): Pool[] {
-  return ANTIGRAVITY_POOLS.flatMap(id => windows.find(w => w.id === id && w.pct !== null) ?? []) as Pool[];
+/** The first window of each id, in the order of `ids` (by default Antigravity's pools); any other id is left out.
+ * Callers pass only windows with a percentage. */
+export function poolWindows<W extends {id:unknown}>(windows: W[], ids: readonly string[] = ANTIGRAVITY_POOLS): Pool[] {
+  return ids.flatMap(id => windows.find(w => w.id === id) ?? []) as unknown as Pool[];
 }
-export function antigravityWindows(raw: unknown) {
-  return Array.isArray(raw) ? poolWindows(raw.map(obj).flatMap(v => {
+type Meter = {id:string; kind:WindowKind|null; pct:number; window:string|null; resets_at:string|null};
+/** One meter per allowlisted id, in allowlist order (Antigravity: its pools), first readable occurrence wins; a meter
+ * without a readable percentage (see meter) is dropped, never guessed. */
+export function providerWindows(raw: unknown, id: 'antigravity'): Pool[];
+export function providerWindows(raw: unknown, id: keyof typeof WINDOW_IDS): Meter[];
+export function providerWindows(raw: unknown, id: typeof VENDOR_IDS[number]): Pool[] | Meter[] {
+  const pools = id === 'antigravity', out = (Array.isArray(raw) ? raw : []).map(obj).flatMap(v => {
     const m = meter(v);
-    return v.resets_at == null || m.resets_at ? [{id:v.id, ...m}] : [];
-  })) : [];
+    return m.pct === null ? [] : [{id:v.id, ...(pools ? {} : {kind:windowKind(v.kind)}), ...m}];
+  });
+  return poolWindows(out, pools ? ANTIGRAVITY_POOLS : WINDOW_IDS[id]) as Pool[] | Meter[];
 }
-function row(v: unknown, id: string) {
-  const r = obj(v), windows = id === 'antigravity' ? antigravityWindows(r.windows) : [];
+export const antigravityWindows = (raw: unknown) => providerWindows(raw, 'antigravity');
+function row(v: unknown, id: typeof VENDOR_IDS[number]) {
+  const r = obj(v), windows = providerWindows(r.windows, id as 'codex');
   return {...meter(r), observed_at:iso(r.observed_at), stale:r.stale !== false,
     ...(windows.length ? {windows} : {})};
 }

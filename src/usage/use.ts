@@ -1,5 +1,6 @@
-// What each tool was actually used for, counted from tokenlayer.session_events: Antigravity and Kiro publish
-// no quota, so counts stand in. Cursor sessions are not shipped, so Cursor gets none.
+// What each tool was actually used for, counted from tokenlayer.session_events. Kiro is still counted here for its
+// history, but usage.json joins counts only to providers with a quota slot (src/usage/main.ts), so Kiro's are not
+// published. Grok Build (key `cursor`) sessions are not shipped, so it gets none.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseEnv } from 'node:util';

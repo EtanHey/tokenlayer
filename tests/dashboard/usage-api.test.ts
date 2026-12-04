@@ -67,11 +67,12 @@ test("labs: live readings with fixed pool ids; a missing or stale reading is nul
         { id: "free text", pct: 1, resets_at: null }] },
   } }));
   expect(u.labs.map(l => l.id)).toEqual(["codex", "cursor", "antigravity", "kiro"]);
-  expect(u.labs[0]).toEqual({ id: "codex", used_pct: 97, resets_at: at(now + 60 * H), read_at: at(now - 120_000),
+  expect(u.labs[0]).toEqual({ id: "codex", name: "Codex", used_pct: 97, resets_at: at(now + 60 * H), read_at: at(now - 120_000),
     stale: false, source: "live", pools: [] });
   expect(u.labs[1]).toMatchObject({ id: "cursor", used_pct: null, stale: true, source: null, read_at: at(now - 11 * 60_000) });
   expect(u.labs[2].pools).toEqual([{ id: "gemini", used_pct: 0, resets_at: null }, { id: "other", used_pct: 40, resets_at: at(now + 3 * H) }]);
-  expect(u.labs[3]).toEqual({ id: "kiro", used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [] });
+  // Kiro is retired but keeps its fixed id, always null, so a client indexing the four ids keeps working.
+  expect(u.labs[3]).toEqual({ id: "kiro", name: "Kiro", used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [], retired: true });
 });
 
 test("antigravity from the hand reading: used = 100 − left, each window lasting its own length", () => {
@@ -80,7 +81,7 @@ test("antigravity from the hand reading: used = 100 − left, each window lastin
     gemini: { weekly_left: 100, five_hour_left: 20 },
     other: { weekly_left: 50, five_hour_left: 30, weekly_resets_at: at(read + 80 * H) } } };
   const fresh = usageSummary(base({ hand, vendors: { antigravity: { pct: null, stale: true } } })).labs[2];
-  expect(fresh).toEqual({ id: "antigravity", used_pct: 80, resets_at: null, read_at: at(read), stale: false, source: "hand",
+  expect(fresh).toEqual({ id: "antigravity", name: "Antigravity", used_pct: 80, resets_at: null, read_at: at(read), stale: false, source: "hand",
     pools: [{ id: "gemini", used_pct: 80, resets_at: null,
         weekly: { used_pct: 0, resets_at: null }, five_hour: { used_pct: 80, resets_at: null } },
       { id: "other", used_pct: 70, resets_at: null,
@@ -206,7 +207,7 @@ test("antigravity from agy: both pools with their weekly and five-hour windows, 
       weekly: { left_pct: 50, refreshes_at: at(now + 67 * H) }, five_hour: { left_pct: 100, refreshes_at: null } }] };
   const hand = { read_at: at(now - 20 * H), pools: { gemini: { weekly_left: 100, five_hour_left: 100 }, other: { weekly_left: 50, five_hour_left: 100 } } };
   const ag: unknown = usageSummary(base({ agy, hand })).labs[2];
-  expect(ag).toEqual({ id: "antigravity", used_pct: 50, resets_at: at(now + 67 * H), read_at: at(read), stale: false, source: "live",
+  expect(ag).toEqual({ id: "antigravity", name: "Antigravity", used_pct: 50, resets_at: at(now + 67 * H), read_at: at(read), stale: false, source: "live",
     pools: [
       { id: "gemini", used_pct: 27.38, resets_at: at(now + 150 * H),
         weekly: { used_pct: 27.38, resets_at: at(now + 150 * H) }, five_hour: { used_pct: 3.9, resets_at: at(now + 4 * H) } },
@@ -228,7 +229,7 @@ test("antigravity from agy: a used-up weekly limit gives the pool 100 used and a
     { id: "other" as const, label: "Claude and GPT models", models: [],
       weekly: { left_pct: 0, refreshes_at: at(now + 64 * H) }, five_hour: { left_pct: null, refreshes_at: null, off: "weekly" as const } }] };
   const ag: unknown = usageSummary(base({ agy })).labs[2];
-  expect(ag).toEqual({ id: "antigravity", used_pct: 100, resets_at: at(now + 2 * H), read_at: at(read), stale: false, source: "live",
+  expect(ag).toEqual({ id: "antigravity", name: "Antigravity", used_pct: 100, resets_at: at(now + 2 * H), read_at: at(read), stale: false, source: "live",
     pools: [
       { id: "gemini", used_pct: 100, resets_at: at(now + 2 * H),
         weekly: { used_pct: 51.57, resets_at: at(now + 147 * H) }, five_hour: { used_pct: 100, resets_at: at(now + 2 * H) } },

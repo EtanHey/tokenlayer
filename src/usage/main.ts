@@ -39,7 +39,8 @@ try {
 }
 // Read fresh every run, hub or no hub; readVendors and readUse never throw.
 const [vendors, use] = await Promise.all([readVendors(join(homedir(), '.t3/caches')), readUse()]);
-for (const v in use) vendors[v] = { ...vendors[v], use: use[v] };
+// Counted use joins only the providers that still have a quota slot (Kiro's session history stays in the store).
+for (const v in vendors) vendors[v] = { ...vendors[v], use: use[v] };
 const snapshot = {...value, vendors};
 await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644));
 // The installer places the optional publisher beside this bundle.

@@ -12,8 +12,8 @@
   --ink-3: #868686;   /* axis ticks and the quietest notes: 5.3:1 on the card */
   --grid: #232323;
   /* one colour per lab, on its mark, its card and its chart only; each passes 3:1 on #111. BrainBar's dark harness colours
-     (BrainLayer brain-bar NDColor.harness*), so both show a lab the same way; Kiro has no BrainBar colour and wears its logo's purple.
-     Cursor is silver, as its grey-white logo (brainlayer#1925; BrainBar's light value is #28282B, unused: this page is dark-only). */
+     (BrainLayer brain-bar NDColor.harness*), so both show a lab the same way; Kiro has no BrainBar colour and wears its logo's purple
+     (Spend's historical Kiro group only). Grok Build (key cursor) is silver, as its grey-white cube (brainlayer#1925; BrainBar's light value is #28282B, unused: this page is dark-only). */
   --claude: #e8876a;
   --codex: #7c8dff;
   --cursor: #e3e4e8;
@@ -281,6 +281,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .thead, .trow { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)) minmax(0, 1fr); gap: 20px; }
 .thead { color: var(--ink-2); font-size: 13px; padding: 4px 0 8px; }
 .trow { padding: 14px 0; box-shadow: inset 0 1px 0 var(--hair); align-items: start; }
+/* A provider shows only the limits it reports: a group with fewer limit columns leaves those slots empty, and Runway keeps
+   the last column so every group's Runway lines up. */
+.thead > :last-child, .trow > .runway { grid-column: -2; }
 .cred { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cred b { font-weight: 600; overflow-wrap: anywhere; }
 .cred span { color: var(--ink-2); font-size: 13px; display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
@@ -366,6 +369,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .trow .cell::before { content: attr(data-label); display: block; color: var(--ink-3); font-size: 12.5px; margin-bottom: 2px; }
   .trow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .cred { grid-column: 1 / -1; }
+  .trow > .runway { grid-column: auto; }
   .mac-body { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .mac { padding: 18px 16px; }
   .page-sub { margin-top: -6px; }
