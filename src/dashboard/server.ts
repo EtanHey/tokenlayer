@@ -109,7 +109,7 @@ export function createHandler(o: {
   vendors?: typeof readVendorSnapshot;
   vendorSnapshot?: () => ReturnType<typeof readVendorSnapshot>;
   handReading?: () => ReturnType<typeof readHandReading>;
-  /** agy's own /usage panel, read on this Mac every 10 minutes (docs/agy-quota.md); tests inject a fixture. */
+  /** agy usage --json, read on this Mac every 10 minutes (docs/agy-quota.md); tests inject a fixture. */
   agyQuota?: () => ReturnType<typeof readAgyFile>;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;

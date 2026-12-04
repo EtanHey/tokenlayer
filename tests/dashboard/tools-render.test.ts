@@ -1779,9 +1779,9 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
   },30_000);
 }
 
-// Dashboard v3 A: the Antigravity card read from agy's own /usage panel, and its fallback to the hand reading.
-for (const variant of ["agy", "agy-old", "agy-weekly-out"] as const) {
-  test.skipIf(!chrome)(`Antigravity ${variant}: agy's panel on the card at desktop and phone widths`, async () => {
+// The Antigravity card reads agy usage --json and falls back to the hand reading.
+for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as const) {
+  test.skipIf(!chrome)(`Antigravity ${variant}: automatic limits at desktop and phone widths`, async () => {
     const at = (h: number) => new Date(now + h * HOUR_MS).toISOString();
     const read = variant === "agy-old" ? -45 / 60 : -4 / 60;
     const hours = Math.floor(now / HOUR_MS) * HOUR_MS;
@@ -1793,12 +1793,13 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out"] as const) {
       { id: "gemini", label: "Gemini models", models: ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Argon)"],
         weekly: { left_pct: 72.62, refreshes_at: at(150) }, five_hour: { left_pct: 96.1, refreshes_at: at(4.85) } },
       { id: "other", label: "Claude and GPT models", models: ["Claude Opus 5.5", "Claude Sonnet 5.5"],
-        // agy-weekly-out: the pool's weekly limit is used up, so agy prints "Disabled: ..." for its five-hour limit.
-        ...(variant === "agy-weekly-out" ? { weekly: { left_pct: 0, refreshes_at: at(64.7) }, five_hour: { left_pct: null, refreshes_at: null, off: "weekly" } }
-          : { weekly: { left_pct: 50, refreshes_at: at(67.8) }, five_hour: { left_pct: 100, refreshes_at: null } }) }],
+        weekly: variant === "agy-weekly-out" ? { left_pct: 0, refreshes_at: at(64.7) } : { left_pct: 50, refreshes_at: at(67.8) },
+        five_hour: variant === "agy-weekly-out" ? { left_pct: null, refreshes_at: null, off: "weekly" }
+          : { left_pct: variant === "agy-unreported" ? null : 100, refreshes_at: null } }],
       history: { gemini: { weekly, five_hour: [] }, other: { weekly: [], five_hour: [] } } };
     const handReading = { read_at: at(-18), pools: { gemini: { weekly_left: 100, five_hour_left: 100 }, other: { weekly_left: 50, five_hour_left: 100 } } };
     const server = serveOverview(true, undefined, () => null, handReading, agy), b = shared;
+    const unreported = [];
     try {
       for (const width of [1440, 390]) {
         await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -1850,10 +1851,18 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out"] as const) {
           // R-267 MF1: the account list says the same as the card, never that the off meter "refreshed".
           expect(view.group).toContain("Off until weekly refresh");
           expect(view.group).not.toContain("Not read since its refresh");
+        } else if (variant === "agy-unreported") {
+          unreported.push(view);
         } else {
           expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read (4[5-9]|5\d) min old/); // 45 min at fixture time; a loaded runner can render a minute or more later
           expect(view.left).toEqual([]);
         }
+      }
+      for (const view of unreported) {
+        expect(view.left).toEqual(["72.6%", "96.1%", "50%"]);
+        expect(view.off).toEqual([{ text: "Five-hour Not reported", bars: 0 }]);
+        expect(view.group).toContain("Not reported");
+        expect(view.group).not.toContain("Not read since its refresh");
       }
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });

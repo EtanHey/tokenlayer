@@ -197,8 +197,8 @@ test("GET /api/usage: behind the login, read-only, no-store, the documented keys
   expect(await failed.text()).toBe(JSON.stringify({ error: "Usage source unavailable" }));
 });
 
-// Dashboard v3 A: agy's own /usage panel, read on the M1 every 10 minutes (docs/agy-quota.md).
-test("antigravity from agy's panel: both pools with their weekly and five-hour windows, source live", () => {
+// Dashboard v3 A: agy usage --json, read on the M1 every 10 minutes (docs/agy-quota.md).
+test("antigravity from agy: both pools with their weekly and five-hour windows, source live", () => {
   const read = now - 4 * 60_000;
   const agy = { read_at: at(read), attempted_at: at(read), last_error: null, pools: [
     { id: "gemini" as const, label: "Gemini models", models: ["Gemini 4 Neon"],
@@ -221,7 +221,7 @@ test("antigravity from agy's panel: both pools with their weekly and five-hour w
 });
 
 // Dashboard v3 A2: a pool whose weekly limit is used up has no five-hour limit until the weekly one refreshes.
-test("antigravity from agy's panel: a used-up weekly limit gives the pool 100 used and a five-hour window that says it is off", () => {
+test("antigravity from agy: a used-up weekly limit gives the pool 100 used and a five-hour window that says it is off", () => {
   const read = now - 4 * 60_000;
   const agy = { read_at: at(read), attempted_at: at(read), last_error: null, pools: [
     { id: "gemini" as const, label: "Gemini models", models: [],
@@ -239,4 +239,15 @@ test("antigravity from agy's panel: a used-up weekly limit gives the pool 100 us
   const after = usageSummary(base({ now: now + 64 * H + 60_000, agy: { ...agy, read_at: at(now + 64 * H - 60_000) } })).labs[2];
   expect(after.pools[1]).toEqual({ id: "other", used_pct: null, resets_at: null,
     weekly: { used_pct: null, resets_at: at(now + 64 * H) }, five_hour: { used_pct: null, resets_at: null } });
+});
+
+test("Antigravity keeps the other numeric window when the weekly meter is unreported", () => {
+  const read = at(now - 60_000);
+  const agy = { read_at: read, attempted_at: read, last_error: null, pools: [{
+    id: "other" as const, label: "Claude and GPT models", models: [],
+    weekly: { left_pct: null, refreshes_at: null }, five_hour: { left_pct: 0, refreshes_at: null },
+  }] };
+  expect(usageSummary(base({ agy })).labs[2]).toMatchObject({ source: "live", used_pct: 100, pools: [{
+    id: "other", weekly: { used_pct: null, resets_at: null }, five_hour: { used_pct: 100, resets_at: null },
+  }] });
 });

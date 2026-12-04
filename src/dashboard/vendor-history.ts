@@ -8,7 +8,7 @@ export const VENDOR_RETENTION_DAYS = 30;
 // The providers with a quota reading. Kiro never had one, so it never had a recorded line either.
 const ids = VENDOR_IDS;
 const poolKey = (id: typeof ANTIGRAVITY_POOLS[number]) => `antigravity-${id}` as const;
-/** agy's own /usage panel (docs/agy-quota.md): one series per pool and window, so both meters keep their own line. */
+/** agy usage --json (docs/agy-quota.md): one series per pool and window, so both meters keep their own line. */
 export const AGY_WINDOWS = [['weekly', '7d'], ['five_hour', '5h']] as const;
 const agyKey = (pool: string, window: string) => `antigravity-${pool}-${window === '7d' ? 'weekly' : '5h'}`;
 const agyIds = AGY_POOLS.flatMap(([pool]) => AGY_WINDOWS.map(([, window]) => agyKey(pool, window)));
@@ -39,7 +39,7 @@ export function vendorRows(snapshot:Snapshot, now = Date.now()): Row[] {
   });
 }
 
-/** agy's four meters as USED percentages (100 − left), dated at the panel's own read time; an off meter has none. */
+/** agy's four meters as USED percentages (100 − left), dated at the CLI's read time; an off meter has none. */
 export function agyRows(file: AgyFile | null, now = Date.now()): Row[] {
   const at = Date.parse(file?.read_at ?? '');
   if (!file?.read_at || !Number.isFinite(at) || at > now+60000 || at <= now-VENDOR_RETENTION_DAYS*86400000) return [];

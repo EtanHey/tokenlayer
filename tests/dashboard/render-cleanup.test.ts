@@ -35,12 +35,12 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + V15's current and reset/aged hand readings, with live precedence in the fresh fixture
     // + Dashboard v3 A's agy panel card (fresh and older) at desktop and phone widths
     // + R-265's two span races (Routing's failed read after a later pick, Agents' refresh-failed read before one)
-    // + Dashboard v3 A2's agy card with a pool whose weekly limit is used up (five-hour limit off)
+    // + Antigravity's disabled and unreported five-hour limits at desktop and phone widths
     // + Top threads' held read, obsolete response and previous-span recovery
     // + Fable split confirmation and real handler writes at 2 widths + the Routing off-gap render at 2 widths
     // + cut B's Usage limits table states (a window past its reset, a reading not current) at 2 widths
     // + cut B's vendor cells drawn at the page's display time, not Claude's as_of, at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b57 pass\b/);
+    expect(child.stderr.toString()).toMatch(/\b58 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

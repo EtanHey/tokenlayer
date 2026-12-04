@@ -18,5 +18,5 @@
   "tests/metadata/member-pin.test.ts": "Requires a real zstd decode to write provisional bytes before its 200 ms wall-clock limit.",
   "tests/raw-document/storage.it.test.ts": "Its write path reads ClickHouse free_space and unreserved_space and refuses when unreserved exceeds free; concurrent shard writes make the two reads disagree (SPACE_REFUSED on base shard 4, run 46961662297).",
   "tests/ship/stop-main.test.ts": "A real child must reach its ACK gate within five seconds and then finish cleanly on SIGTERM or SIGINT.",
-  "tests/usage/agy-quota.test.ts": "Exercises real PTY process-group termination and checks the hard wall-clock deadline."
+  "tests/usage/agy-quota.test.ts": "Exercises real usage subprocess group termination and checks the hard wall-clock deadline."
 }
