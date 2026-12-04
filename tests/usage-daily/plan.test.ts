@@ -1,0 +1,130 @@
+// Decisions the rollup makes before writing, without ClickHouse: which recomputed rows it publishes, which stored rows it
+// supersedes, and which stored groups it leaves alone. Cases from the #303 reviews (R1 and R2) plus ordinary controls.
+import { describe, expect, test } from "bun:test";
+import { recentDay } from "../support/recent-day";
+import { planRollupWrites } from "../../src/usage-daily/plan";
+import { DAILY_COUNTERS, dailyRowKey, type UsageDailyRow } from "../../src/usage-daily/types";
+
+const DAY = recentDay(2);
+const RETAINED_FROM = recentDay(28);
+type Patch = Partial<UsageDailyRow>;
+const vec = (n: number) => ({ input_tokens: n, output_tokens: n, cache_read_tokens: n, cache_creation_tokens: n, reasoning_tokens: n });
+const row = (n: number, patch: Patch = {}): UsageDailyRow => ({
+  day: DAY, machine: "m1", harness: "t3", client: "t3-code", project: "tokenlayer", model: "",
+  sessions: 1, messages: 1, ...vec(n), source: "rollup", source_paths: 1, ...patch,
+});
+const agy = (n: number, patch: Patch = {}) => row(n, { harness: "antigravity", ...patch });
+const claude = (n: number, patch: Patch = {}) =>
+  row(n, { harness: "claude", client: "claude-code", project: "voicelayer", model: "claude-opus-5-5", ...patch });
+
+/** Plan, then apply it the way writeDailyDiff does: upsert published rows, zero superseded ones. */
+function run(stored: UsageDailyRow[], computed: UsageDailyRow[], owned = (_: UsageDailyRow) => true) {
+  const plan = planRollupWrites({ computed, existing: stored, owned, retainedFromDay: RETAINED_FROM });
+  const after = new Map(stored.map(r => [dailyRowKey(r), r]));
+  const published = new Set(plan.rows.map(dailyRowKey));
+  for (const prev of stored) if (!published.has(dailyRowKey(prev)) && plan.tombstone(prev)) after.delete(dailyRowKey(prev));
+  for (const r of plan.rows) after.set(dailyRowKey(r), r);
+  return { plan, after: [...after.values()] };
+}
+/** Every counter per machine x day x project x model, across harness and client. */
+function vectors(rows: UsageDailyRow[]) {
+  const out: Record<string, number[]> = {};
+  for (const r of rows) {
+    const k = `${r.machine}|${r.day}|${r.project}|${r.model}`;
+    const v = (out[k] ??= DAILY_COUNTERS.map(() => 0));
+    DAILY_COUNTERS.forEach((c, i) => { v[i] = v[i]! + r[c]; });
+  }
+  return out;
+}
+const labels = (rows: UsageDailyRow[]) =>
+  rows.map(r => `${r.day} ${r.harness}/${r.client} ${r.project}/${r.model || "-"} ${r.input_tokens} ${r.source}`).sort();
+
+describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
+  test("an equal legacy row moves to Antigravity in T3 with every counter, and a retry changes nothing", () => {
+    const stored = [row(300)];
+    const { plan, after } = run(stored, [agy(300)]);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual([`${DAY} antigravity/t3-code tokenlayer/- 300 rollup`]);
+    expect(vectors(after)).toEqual(vectors(stored));
+    const retry = run(after, [agy(300)]);
+    expect(retry.plan.held).toEqual([]);
+    expect(labels(retry.after)).toEqual(labels(after));
+  });
+
+  test("a mixed generic and native legacy row splits when both have grown, keeping exact models", () => {
+    const stored = [row(300, { model: "gemini-4-neon" })];
+    const { plan, after } = run(stored, [row(100, { model: "gemini-4-neon" }), agy(250, { model: "gemini-4-neon" })]);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual([
+      `${DAY} antigravity/t3-code tokenlayer/gemini-4-neon 250 rollup`, `${DAY} t3/t3-code tokenlayer/gemini-4-neon 100 rollup`]);
+  });
+
+  test("rows outside the T3 family keep the rollup's usual behaviour (a late harness change moves its key)", () => {
+    const { plan, after } = run([claude(100, { client: "other" })], [claude(100, { harness: "t3", client: "t3-code" })]);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual([`${DAY} t3/t3-code voicelayer/claude-opus-5-5 100 rollup`]);
+  });
+});
+
+describe("legacy rows whose provenance cannot be proven stay as they are, and independent usage still lands", () => {
+  test("R1-1: a backfill-written legacy row is kept and its native twin is not added, so nothing counts twice", () => {
+    const stored = [row(100, { source: "backfill" })];
+    const { plan, after } = run(stored, [agy(100)]);
+    expect(after).toEqual(stored);
+    expect(plan.held).toEqual([{ machine: "m1", day: DAY, client: "t3-code", project: "tokenlayer", model: "", reason: "unverified-source" }]);
+  });
+
+  test("R2-1: new usage in another project/model cannot fund a loss in the legacy group", () => {
+    const stored = [row(300, { source: "backfill" })];
+    const { plan, after } = run(stored, [agy(100), claude(200)]);
+    expect(vectors(after)).toEqual({ ...vectors(stored), ...vectors([claude(200)]) });
+    expect(labels(after)).toEqual([
+      `${DAY} claude/claude-code voicelayer/claude-opus-5-5 200 rollup`, `${DAY} t3/t3-code tokenlayer/- 300 backfill`]);
+    expect(plan.held.map(h => h.reason)).toEqual(["unverified-source"]);
+  });
+
+  test("R2-2: an equal-total mixed backfill row (native + vanished generic) is not erased by a native recompute", () => {
+    const stored = [row(300, { source: "backfill" })];
+    const { after } = run(stored, [agy(300)]);
+    expect(after).toEqual(stored);
+  });
+
+  test("R2-3: a lowered legacy group is held while unrelated usage on the same day is published, on every retry", () => {
+    let state = [row(300)];
+    const computed = [agy(100), claude(50)];
+    for (let retry = 0; retry < 3; retry++) {
+      const { plan, after } = run(state, computed);
+      expect(plan.held).toEqual([{ machine: "m1", day: DAY, client: "t3-code", project: "tokenlayer", model: "", reason: "would-lower" }]);
+      state = after;
+    }
+    expect(vectors(state)).toEqual({ ...vectors([row(300)]), ...vectors([claude(50)]) });
+  });
+
+  test("R1-2: a group on a day whose earliest events may have expired is held even when the totals match", () => {
+    const old = recentDay(29);
+    const stored = [row(300, { day: old })];
+    const { plan, after } = run(stored, [agy(300, { day: old })]);
+    expect(after).toEqual(stored);
+    expect(plan.held.map(h => h.reason)).toEqual(["near-expiry"]);
+  });
+
+  test("a drop in any single counter holds the group (reasoning here), even when the others grew", () => {
+    const stored = [row(100, { reasoning_tokens: 10 })];
+    const { plan, after } = run(stored, [agy(200, { reasoning_tokens: 5 })]);
+    expect(after).toEqual(stored);
+    expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+  });
+
+  test("a backfill-written native row is overwritten by its own recompute like any key the rollup owns", () => {
+    const { plan, after } = run([agy(100, { source: "backfill" })], [agy(150)]);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual([`${DAY} antigravity/t3-code tokenlayer/- 150 rollup`]);
+  });
+});
+
+test("generic T3 growth cannot fund a drop in a family's stored native part", () => {
+  const stored = [agy(300), row(10)];
+  const { plan, after } = run(stored, [agy(200), row(200)]);
+  expect(after).toEqual(stored);
+  expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+});

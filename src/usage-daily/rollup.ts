@@ -1,6 +1,15 @@
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { assertValidDay, assertValidMachine, queryLiveFloor, readExistingDaily, writeDailyDiff } from "./store";
-import { addDays, compareDailyRows, type MachineLiveFloor, type UsageDailyRow } from "./types";
+import { SESSION_RETENTION_DAYS } from "../lib/session-retention";
+import { planRollupWrites, type HeldGroup } from "./plan";
+import {
+  addDays,
+  compareDailyRows,
+  T3_ANTIGRAVITY_PATH_SQL,
+  usesAgyLiveFloor,
+  type MachineLiveFloor,
+  type UsageDailyRow,
+} from "./types";
 import { foldWorktreeSQL } from "./project";
 
 export type RollupOptions = {
@@ -25,6 +34,8 @@ export type RollupResult = {
   firstDay: string | null;
   lastDay: string | null;
   sourcePaths: number;
+  /** Stored groups left unchanged because relabelling them could not be proven safe (see plan.ts). */
+  heldGroups: HeldGroup[];
   rows: UsageDailyRow[];
 };
 
@@ -90,7 +101,7 @@ export function buildRollupSQL(
       const nonAgyCond = mf.nonAgyLiveStartDay
         ? `toDate(c.context_ts, 'Asia/Jerusalem') >= toDate('${assertValidDay(mf.nonAgyLiveStartDay)}')`
         : "0";
-      predicates.push(`(c.machine = '${safeM}' AND if(c.harness = 'antigravity', ${agyCond}, ${nonAgyCond}))`);
+      predicates.push(`(c.machine = '${safeM}' AND if(c.harness = 'antigravity' AND c.client != 't3-code', ${agyCond}, ${nonAgyCond}))`);
     }
     ownedClause = `\n      AND (${predicates.join(" OR ")})`;
   }
@@ -144,7 +155,8 @@ export function buildRollupSQL(
       AND e.type = 'session_meta'${eMachineClause}${pathFilter}
     GROUP BY e.machine, e.path
 ), file_meta AS (
-    SELECT fh.machine AS machine, fh.path AS path, fh.harness AS harness,
+    SELECT fh.machine AS machine, fh.path AS path,
+           if(fh.harness = 't3' AND match(fh.path, '${T3_ANTIGRAVITY_PATH_SQL}'), 'antigravity', fh.harness) AS harness,
            multiIf(
                fh.harness = 't3', 't3-code',
                fh.harness = 'antigravity', 'agy',
@@ -252,6 +264,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       firstDay: null,
       lastDay: null,
       sourcePaths: 0,
+      heldGroups: [],
       rows: [],
     };
   }
@@ -261,17 +274,17 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
   const rawRows = await ch.queryJSON<RollupQueryRow>(sql);
 
   // Exclude any TTL-truncated partial boundary Israel day (owned by backfill-daily).
-  const isOwnedByRollup = (machine: string, harness: string, day: string): boolean => {
-    const mf = floor.byMachine.get(machine);
+  const isOwnedByRollup = (r: Pick<UsageDailyRow, "machine" | "harness" | "client" | "day">): boolean => {
+    const mf = floor.byMachine.get(r.machine);
     if (!mf) return false;
-    if (windowStartDay && day < windowStartDay) return false;
-    const minLiveDay = harness === "antigravity" ? mf.agyLiveStartDay : mf.nonAgyLiveStartDay;
-    return minLiveDay !== null && day >= minLiveDay;
+    if (windowStartDay && r.day < windowStartDay) return false;
+    const minLiveDay = usesAgyLiveFloor(r) ? mf.agyLiveStartDay : mf.nonAgyLiveStartDay;
+    return minLiveDay !== null && r.day >= minLiveDay;
   };
 
   const totalRow = rawRows.find((r) => Number(r.is_total) === 1);
-  const rows: UsageDailyRow[] = rawRows
-    .filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r.machine, r.harness, r.day))
+  const computed: UsageDailyRow[] = rawRows
+    .filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r))
     .map((r) => ({
       day: r.day,
       machine: r.machine,
@@ -291,6 +304,32 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     }))
     .sort(compareDailyRows);
 
+  // Query existing rows across the refreshed range to diff and cleanly tombstone vanished keys (e.g. late harness changes).
+  const minLiveFloors = [...floor.byMachine.values()]
+    .flatMap((m) => [m.nonAgyLiveStartDay, m.agyLiveStartDay])
+    .filter((d): d is string => d !== null)
+    .sort();
+  const minCheckDay = windowStartDay
+    ? minLiveFloors[0] && windowStartDay > minLiveFloors[0]
+      ? windowStartDay
+      : minLiveFloors[0] ?? windowStartDay
+    : minLiveFloors[0];
+
+  const existing = await readExistingDaily(ch, {
+    machine: opts.machine,
+    minDay: minCheckDay,
+    readonly,
+  });
+
+  const plan = planRollupWrites({
+    computed,
+    existing: existing.values(),
+    owned: isOwnedByRollup,
+    retainedFromDay: addDays(floor.todayIl, -(SESSION_RETENTION_DAYS - 2)),
+  });
+  const rows = plan.rows;
+  const heldGroups = plan.held;
+
   const distinctDays = rows.map((r) => r.day).sort();
   const firstDay = distinctDays[0] ?? null;
   const lastDay = distinctDays.at(-1) ?? null;
@@ -308,25 +347,10 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       firstDay,
       lastDay,
       sourcePaths,
+      heldGroups,
       rows,
     };
   }
-
-  // Query existing rows across the refreshed range to diff and cleanly tombstone vanished keys (e.g. late harness changes).
-  const minLiveFloors = [...floor.byMachine.values()]
-    .flatMap((m) => [m.nonAgyLiveStartDay, m.agyLiveStartDay])
-    .filter((d): d is string => d !== null)
-    .sort();
-  const minCheckDay = windowStartDay
-    ? minLiveFloors[0] && windowStartDay > minLiveFloors[0]
-      ? windowStartDay
-      : minLiveFloors[0] ?? windowStartDay
-    : minLiveFloors[0];
-
-  const existing = await readExistingDaily(ch, {
-    machine: opts.machine,
-    minDay: minCheckDay,
-  });
 
   const writeRes = await writeDailyDiff(ch, rows, {
     kind: "rollup",
@@ -335,7 +359,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     cutoffDay: null,
     sourcePaths,
     existing,
-    shouldTombstone: (prev) => prev.source === "rollup" && isOwnedByRollup(prev.machine, prev.harness, prev.day),
+    shouldTombstone: plan.tombstone,
   });
 
   return {
@@ -349,6 +373,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     firstDay: writeRes.firstDay,
     lastDay: writeRes.lastDay,
     sourcePaths,
+    heldGroups,
     rows,
   };
 }

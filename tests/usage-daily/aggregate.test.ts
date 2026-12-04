@@ -12,10 +12,12 @@ import {
   israelDayStartUtcMs,
   parseIsoDay,
   resolveClient,
+  usesAgyLiveFloor,
 } from "../../src/usage-daily/types";
 import { foldWorktree, resolveProject } from "../../src/usage-daily/project";
 import { aggregateLocalRoots, summarizeByClientMonth, summarizeByHarnessMonth } from "../../src/usage-daily/aggregate";
 import { parseCliArgs } from "../../src/usage-daily/main";
+import { isInBackfillScope } from "../../src/usage-daily/backfill";
 
 describe("Israel day and live floor boundary math", () => {
   test("israelDay converts UTC timestamps across midnight into Asia/Jerusalem calendar dates", () => {
@@ -89,6 +91,20 @@ describe("Israel day and live floor boundary math", () => {
     });
     expect(fresh.nonAgyLiveStartDay).toBe(freshDay);
     expect(fresh.agyLiveStartDay).toBeNull();
+  });
+});
+
+describe("T3 Antigravity follows the expiring live floor", () => {
+  // Its events are stored as harness t3, so session_events' 30-day TTL applies; only standalone Antigravity is exempt.
+  const liveFloor = recentDay(29), beforeFloor = recentDay(45);
+  const floor = { machine: "m1", nonAgyLiveStartDay: liveFloor, agyLiveStartDay: recentDay(300), minNonAgyUtcDay: recentDay(30) };
+  test("standalone Antigravity uses the exempt floor, T3 Antigravity the expiring one", () => {
+    expect(usesAgyLiveFloor({ harness: "antigravity", client: "agy" })).toBe(true);
+    expect(usesAgyLiveFloor({ harness: "antigravity", client: "t3-code" })).toBe(false);
+    expect(usesAgyLiveFloor({ harness: "t3", client: "t3-code" })).toBe(false);
+    expect(isInBackfillScope({ day: beforeFloor, harness: "antigravity", client: "t3-code" }, floor)).toBe(true);
+    expect(isInBackfillScope({ day: liveFloor, harness: "antigravity", client: "t3-code" }, floor)).toBe(false);
+    expect(isInBackfillScope({ day: beforeFloor, harness: "antigravity", client: "agy" }, floor)).toBe(false);
   });
 });
 
@@ -396,7 +412,9 @@ describe("aggregateLocalRoots across harnesses", () => {
       expect(byKey.get(`${d1}|antigravity|agy|(other)|gemini-4-neon-high`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 200, output_tokens: 40, cache_read_tokens: 100,
       });
-      expect(byKey.get(`${d2}|t3|t3-code|voicelayer|gemini-4-neon-xhigh`)).toMatchObject({
+      // Who ran (Antigravity) and where (T3) stay separate; the native ACP transcript path decides, not the model.
+      expect(byKey.get(`${d2}|t3|t3-code|voicelayer|gemini-4-neon-xhigh`)).toBeUndefined();
+      expect(byKey.get(`${d2}|antigravity|t3-code|voicelayer|gemini-4-neon-xhigh`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 500, output_tokens: 90, cache_read_tokens: 300,
       });
       expect(byKey.get(`${d1}|kiro|kiro|tokenlayer|auto`)).toMatchObject({

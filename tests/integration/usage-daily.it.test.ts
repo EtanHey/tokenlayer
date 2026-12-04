@@ -239,6 +239,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
       { day: d1, machine: "m1", harness: "antigravity", client: "agy", msgs: 1, inp: 120, out: 30, cr: 80, cw: 0, reas: 0 },
       { day: d1, machine: "m1", harness: "claude", client: "claude-code", msgs: 1, inp: 15, out: 25, cr: 100, cw: 20, reas: 4 },
       { day: d1, machine: "m1", harness: "t3", client: "t3-code", msgs: 1, inp: 100, out: 40, cr: 300, cw: 0, reas: 10 },
+      { day: d2, machine: "m1", harness: "antigravity", client: "t3-code", msgs: 1, inp: 250, out: 60, cr: 140, cw: 0, reas: 0 },
       { day: d2, machine: "m1", harness: "claude", client: "claude-code", msgs: 2, inp: 15, out: 40, cr: 250, cw: 5, reas: 0 },
       { day: d2, machine: "m1", harness: "claude", client: "claude-code-scripted", msgs: 1, inp: 3, out: 7, cr: 20, cw: 2, reas: 0 },
       { day: d2, machine: "m1", harness: "claude", client: "other", msgs: 1, inp: 8, out: 12, cr: 40, cw: 6, reas: 0 },
@@ -246,7 +247,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
       { day: d2, machine: "m1", harness: "codex", client: "codex-desktop", msgs: 1, inp: 20, out: 17, cr: 0, cw: 0, reas: 0 },
       { day: d2, machine: "m1", harness: "codex", client: "codex-scripted", msgs: 1, inp: 20, out: 13, cr: 0, cw: 0, reas: 0 },
       { day: d2, machine: "m1", harness: "codex", client: "other", msgs: 1, inp: 20, out: 19, cr: 0, cw: 0, reas: 0 },
-      { day: d2, machine: "m1", harness: "t3", client: "t3-code", msgs: 3, inp: 304, out: 118, cr: 400, cw: 1, reas: 10 },
+      { day: d2, machine: "m1", harness: "t3", client: "t3-code", msgs: 2, inp: 54, out: 58, cr: 260, cw: 1, reas: 10 },
     ]);
 
     // Rerun inserts NOTHING (0 rows in usage_daily and 0 new rows in usage_daily_runs)
@@ -715,6 +716,83 @@ test("a worktree folder (X.wt, X-wt, X-slotN) rolls up and backfills as its repo
     expect(rolled).toEqual(["cmuxlayer", "narrationlayer", "tokenlayer"]);
     const local = (await aggregateLocalRoots({ machine: "m1", roots })).rows.map(r => r.project).sort();
     expect(local).toEqual(rolled);
+  } finally {
+    await ch.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 45000);
+
+test("T3 Antigravity rows replace their legacy unlabelled rows in rollup and backfill without changing any total, and reruns write nothing", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/usage-daily-t3agy-"));
+  try {
+    const live = recentDay(2), old = recentDay(40);
+    const t3AgyRoot = join(dir, "t3-agy");
+    const transcript = (session: string, ts: string, input: number) => {
+      const logs = join(t3AgyRoot, "p1", "antigravity-acp", "brain", session, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      mkdirSync(join(t3AgyRoot, "p1", "antigravity-acp", "conversations"), { recursive: true });
+      writeFileSync(join(t3AgyRoot, "p1", "antigravity-acp", "conversations", `${session}.meta`), JSON.stringify({ cwd: `${FIXTURE_HOME}/Gits/voicelayer` }));
+      // Real T3 Antigravity transcripts carry no model id: the model must stay unknown.
+      writeFileSync(join(logs, "transcript.jsonl"), [
+        JSON.stringify({ type: "USER_INPUT", created_at: ts }),
+        JSON.stringify({ type: "PLANNER_RESPONSE", created_at: ts, input_tokens: input, output_tokens: 40, cache_read_tokens: 300 }),
+      ].join("\n") + "\n");
+    };
+    const claudeSlug = join(dir, "claude", "-Users-example-Gits-tokenlayer");
+    mkdirSync(claudeSlug, { recursive: true });
+    const claudeLine = (id: string, ts: string) => JSON.stringify({
+      type: "assistant", entrypoint: "sdk-ts", sessionId: `s-${id}`, cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: ts,
+      message: { id, role: "assistant", model: "claude-opus-5-5", usage: { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+    });
+    const roots = [{ kind: "claude" as const, dir: join(dir, "claude") }, { kind: "t3-antigravity" as const, dir: t3AgyRoot }];
+
+    // Live day: ship one T3 Antigravity transcript and one T3 Claude file (both harness t3 in session_events).
+    transcript("agy-live", `${live}T10:00:00Z`, 1000);
+    writeFileSync(join(claudeSlug, "live.jsonl"), claudeLine("m-live", `${live}T11:00:00Z`) + "\n");
+    await shipOnce({ machine: "m1", roots, clickhouse: ch.client, statePath: join(dir, "state.json"), rateBytesPerSec: 0 });
+    // An older transcript already gone from session_events (TTL): only backfill sees it.
+    transcript("agy-old", `${old}T10:00:00Z`, 2000);
+
+    // What the previous rollup and backfill wrote: Antigravity folded into harness t3 with no model.
+    const legacy = (day: string, input: number, source: "rollup" | "backfill") => ({
+      day, machine: "m1", harness: "t3", client: "t3-code", project: "voicelayer", model: "",
+      sessions: 1, messages: 1, input_tokens: input, output_tokens: 40, cache_read_tokens: 300, cache_creation_tokens: 0, reasoning_tokens: 0,
+      source, source_paths: 1,
+    });
+    await ch.client.insert("usage_daily", [legacy(live, 1000, "rollup"), legacy(old, 2000, "backfill")]);
+    await rollupDaily(ch.client, { all: true });
+    await Bun.sleep(5);
+
+    const dayTotals = async () => Object.fromEntries((await ch.client.queryJSON<{ day: string; tok: string | number }>(
+      "SELECT toString(day) AS day, sum(input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens) AS tok FROM tokenlayer.usage_daily FINAL GROUP BY day ORDER BY day",
+    )).map(r => [r.day, Number(r.tok)]));
+    const active = async () => (await ch.client.queryJSON<Record<string, unknown>>(
+      "SELECT * FROM tokenlayer.usage_daily FINAL WHERE messages > 0 OR sessions > 0 ORDER BY day, harness, client, project, model",
+    )).map(r => ({ day: String(r.day), harness: String(r.harness), client: String(r.client), project: String(r.project), model: String(r.model), input: Number(r.input_tokens), source: String(r.source) }));
+    // Antigravity input + output + cache read: 1000/2000 + 40 + 300. T3 Claude: 5 + 7.
+    expect(await dayTotals()).toEqual({ [old]: 2340, [live]: 1352 });
+
+    const back = await backfillDaily({ machine: "m1", roots, clickhouse: ch.client, apply: true, replace: true, since: recentDay(45) });
+    expect(back.replacedDays).toEqual([old]);
+    expect(back.lowerDays).toEqual([]);
+
+    expect(await dayTotals()).toEqual({ [old]: 2340, [live]: 1352 });
+    expect(await active()).toEqual([
+      { day: old, harness: "antigravity", client: "t3-code", project: "voicelayer", model: "", input: 2000, source: "backfill" },
+      { day: live, harness: "antigravity", client: "t3-code", project: "voicelayer", model: "", input: 1000, source: "rollup" },
+      { day: live, harness: "t3", client: "t3-code", project: "tokenlayer", model: "claude-opus-5-5", input: 5, source: "rollup" },
+    ]);
+
+    // Idempotent: a second rollup and a second backfill --replace change nothing.
+    const count = async () => Number((await ch.client.exec("SELECT count() FROM tokenlayer.usage_daily")).trim());
+    const before = await count();
+    expect((await rollupDaily(ch.client, { all: true })).rowsWritten).toBe(0);
+    expect((await backfillDaily({ machine: "m1", roots, clickhouse: ch.client, apply: true, replace: true, since: recentDay(45) })).lowerDays).toEqual([]);
+    expect(await dayTotals()).toEqual({ [old]: 2340, [live]: 1352 });
+    expect((await active()).length).toBe(3);
+    expect(before).toBeGreaterThan(0);
   } finally {
     await ch.stop();
     rmSync(dir, { recursive: true, force: true });
