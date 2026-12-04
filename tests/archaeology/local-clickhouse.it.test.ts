@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { clickhouseBinary, startLocalClickHouse } from "../../src/lib/local-clickhouse";
 
 test.skipIf(!clickhouseBinary())("S-7 production local ClickHouse helper serves a real isolated request", async () => {
@@ -66,5 +66,9 @@ test.skipIf(!clickhouseBinary())("local ClickHouse stops after three exits and i
     expect(tail).not.toBe("");
     expect(error.message).toContain(tail);
     expect(error.message).toContain("Address already in use");
+    // The helper keeps a failed start's logs for its caller; this caller has read them. A kept
+    // ch-it- directory would otherwise outlive the file and count as a server in later tests.
+    rmSync(dir!, { recursive: true, force: true });
+    expect(existsSync(dir!)).toBe(false);
   } finally { busy.stop(true); }
 }, 30_000);
