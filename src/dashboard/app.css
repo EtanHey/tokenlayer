@@ -296,6 +296,21 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 @media (pointer: coarse) { .chip { height: 44px; min-width: 44px; } }
 .acct-meta { margin: 12px 0 0; color: var(--ink-2); font-size: 13.5px; overflow-wrap: anywhere; }
 .accuracy { margin: 8px 0 0; color: var(--ink-2); font-size: 13px; max-width: 72ch; }
+.accuracy p { margin: 0; }
+/* One horizon per row: easier to compare than a sentence, and it stays three short lines on a phone. */
+.accuracy ul { margin: 2px 0 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.accuracy li b { font-weight: 500; color: var(--ink); }
+.accuracy .n { white-space: nowrap; }
+/* The card's other limits, each with its own usual-week line, or why it has none, or Off. */
+.meter-forecasts { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--hair); display: grid; gap: 12px; }
+.meter-forecasts dt { color: var(--ink-2); font-size: 13.5px; margin-bottom: 2px; }
+.meter-forecasts dd { margin: 0; font-size: 14px; }
+.meter-forecasts dd b { font-weight: 500; }
+.meter-forecasts dd .sub, .meter-forecasts dd.sub { color: var(--ink-2); font-size: 13px; }
+.meter-forecasts .off dd b { color: var(--ink-2); font-weight: 400; }
+.meter-forecasts .accuracy { margin-top: 4px; }
+/* While the region's loader shows, its status line is for screen readers only: one visible loader per load. */
+.span-feedback.busy-quiet [role=status] { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .lab-summary { margin: 8px 0 0; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .lab-head .read + .collapse { margin-left: 12px; }
 /* The stats row under a card's tiles starts at the left edge, one clear step below the tiles. */

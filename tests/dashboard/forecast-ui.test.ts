@@ -56,3 +56,40 @@ test("cards without a ceiling sort as out of 100%, never as NaN", () => {
   expect(TL.sortKeys({ used: 94, cap: 200 }, now).left).toBeCloseTo(0.53, 5);
   expect(TL.sortKeys({ used: null }, now).left).toBe(Infinity);
 });
+
+test("at the pool's first reset only the accounts resetting then give their share back", () => {
+  // #295 round one, finding 6: 70 points on the account resetting first, 20 on the later one. The badge said 90.
+  const flat = (v: number, hours: number) => ({ points: [{ t: now, v }, { t: now + hours * H, v }], stop: { at: now + hours * H, why: "reset" },
+    weeks: { min: 2, max: 2 }, history_days: 21 });
+  const pooled = TL.sumForecasts([flat(70, 1), flat(20, 2)], now);
+  expect(pooled.stop.at).toBe(now + H);
+  expect(pooled.gain).toBe(70);
+  const lab = TL.usualLab({ cap: 200, chart: { drain: { rec: [] }, remaining: {} }, steps: [] }, pooled, { now, T1: now + 3 * H });
+  expect(lab.steps).toEqual([{ t: now + H, gain: 70 }]);
+  // Two accounts resetting at the same moment both count.
+  expect(TL.sumForecasts([flat(70, 1), flat(20, 1)], now).gain).toBe(90);
+  // A pool line that stops for want of history has no reset badge at all.
+  expect(TL.sumForecasts([line(80, 1, 10), line(14, 2, 6, "support")], now).gain).toBeNull();
+});
+
+test("accuracy reads as one row per horizon; another limit says off, not tracked or why it has no line", () => {
+  const h = (n: number, mae: number | null) => ({ n, mae, completed_cycles: 3, thin: n < 30 });
+  const rows = TL.measuredRows({ scored_at: new Date(now).toISOString(), horizons: { "6h": h(120, 1.84), "24h": h(12, 4.1), reset: h(0, null) } });
+  expect(rows.rows.map((r: any) => [r.h, r.miss, r.checks])).toEqual([
+    ["6 h ahead", "off by 1.8 pts on average", "120 checks"],
+    ["24 h ahead", "off by 4.1 pts on average", "thin sample: 12 checks, 3 full cycles"],
+    ["at the reset", "not measured yet", null]]);
+  expect(TL.meterForecast("Fable weekly limit", null, 100, now, { off: "Not on this account" })).toEqual(
+    { name: "Fable weekly limit", off: true, value: "Off", sub: "Not on this account" });
+  expect(TL.meterForecast("weekly limit", null, 100, now, { untracked: "only the tightest limit's readings are recorded" }).value).toBe("Not tracked");
+  expect(TL.meterForecast("5-hour limit", null, 100, now, { missing: "no reading since its reset" }).value).toBe("No prediction");
+  const own = TL.meterForecast("five-hour limit", { ...line(40, 2, 3), measured: { scored_at: new Date(now).toISOString(), horizons: { reset: h(33, 43.7) } } }, 100, now);
+  expect(own.value).toBe("54% left at the reset");
+  expect(own.rows.rows[2].miss).toBe("off by 43.7 pts on average");
+});
+
+test("a line that stops for want of history says up to when, in plain words", () => {
+  const s = TL.usualStats(line(40, 1, 3, "support"), 100, now);
+  expect(s.outlook.sub.startsWith("not enough history past ")).toBe(true);
+  expect(TL.usualStats(null, 100, now).outlook.sub).toBe("not enough history to predict yet");
+});

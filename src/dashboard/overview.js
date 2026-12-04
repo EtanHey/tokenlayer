@@ -379,12 +379,12 @@
     const windows = (lab.id === "codex" || lab.id === "cursor") && r && Array.isArray(r.windows)
       ? r.windows.map((w, i) => [w, i]).sort(([a, i], [b, j]) => periodRank(a) - periodRank(b) || i - j).map(([w]) => w) : [];
     const one = windows.length > 1 && windows.every((w) => period(w) && period(w) === period(windows[0]) && WINDOW_PARTS[w.id]);
-    if (windows.length) return windows.map((w) => ({ head: limitName(w),
+    if (windows.length) return windows.map((w) => ({ head: limitName(w), window: w.window ?? null,
       ...(one ? { short: WINDOW_PARTS[w.id].charAt(0).toUpperCase() + WINDOW_PARTS[w.id].slice(1), period: PERIOD_NAMES[period(w)] } : {}),
       m: Number.isFinite(ms(w.resets_at)) && ms(w.resets_at) <= now ? { pct: null, state: "reset-since" }
         : lab.stale ? { pct: null, state: "not-current" } : { pct: w.pct, reset_at: w.resets_at, state: "fresh" } }));
     const reset_at = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
-    return [{ head: limitName({ window: lab.window, kind: lab.kind }),
+    return [{ head: limitName({ window: lab.window, kind: lab.kind }), window: lab.window ?? null,
       m: lab.stale || lab.used === null ? { pct: null, state: "not-current" } : { pct: lab.used, reset_at, state: "fresh" } }];
   }
   /** The words after a headline percentage: "left this month". */
@@ -925,20 +925,26 @@
   const VIEWS = { usual: { label: "Usual week" }, pace: { label: "Recent pace" } };
   const HORIZON_WORDS = { "6h": "6 h ahead", "24h": "24 h ahead", reset: "at the reset" };
   const count = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-  /** One meter's measured error, in words, per horizon. Thin samples and an approximate replay say so. */
-  function measuredWords(measured) {
-    if (!measured) return "Accuracy not measured yet.";
+  /** One meter's measured error: a dated head, one row per horizon (thin samples said plainly), and a caveat. */
+  function measuredRows(measured) {
+    if (!measured) return { head: "Accuracy not measured yet.", rows: [], note: null };
     const failed = measured.failed_at ? `The last weekly check failed ${dayDate(ms(measured.failed_at))}` : null;
-    if (!measured.scored_at) return (failed ? failed + "; " : "") + "Accuracy not measured yet: " + (measured.reason || "no weekly check has run yet") + ".";
-    const parts = ["6h", "24h", "reset"].map((h) => {
+    if (!measured.scored_at) return { head: (failed ? failed + "; " : "") + "Accuracy not measured yet: " + (measured.reason || "no weekly check has run yet") + ".", rows: [], note: null };
+    const rows = ["6h", "24h", "reset"].map((h) => {
       const x = measured.horizons && measured.horizons[h];
-      if (!x || !x.n || x.mae === null) return `${HORIZON_WORDS[h]}: not measured yet`;
-      return `${HORIZON_WORDS[h]}: off by ${r1(x.mae)} pts on average` +
-        (x.thin ? ` (thin sample: ${count(x.n, "check")}, ${count(x.completed_cycles, "full cycle")})` : ` (${count(x.n, "check")})`);
+      if (!x || !x.n || x.mae === null) return { h: HORIZON_WORDS[h], miss: "not measured yet", checks: null };
+      return { h: HORIZON_WORDS[h], miss: `off by ${r1(x.mae)} pts on average`,
+        checks: x.thin ? `thin sample: ${count(x.n, "check")}, ${count(x.completed_cycles, "full cycle")}` : count(x.n, "check") };
     });
     const when = dayDate(ms(measured.scored_at));
-    return (failed ? `${failed}; showing the ${when} result. ` : `Checked ${when}. `) + parts.join(" · ") + "." +
-      (measured.qualified === false ? " Approximate: this provider's readings carry no arrival time." : "");
+    return { head: failed ? `${failed}; showing the ${when} result.` : `Checked ${when}.`, rows,
+      note: measured.qualified === false ? "Approximate: this provider's readings carry no arrival time." : null };
+  }
+  /** The same, as one sentence (screen readers, tests). */
+  function measuredWords(measured) {
+    const m = measuredRows(measured);
+    if (!m.rows.length) return m.head;
+    return m.head + " " + m.rows.map((x) => `${x.h}: ${x.miss}` + (x.checks ? ` (${x.checks})` : "")).join(" · ") + "." + (m.note ? " " + m.note : "");
   }
   /** Several meters' lines added up from `from` (each held at its value there), up to where the first one ends. */
   function sumForecasts(fs, from) {
@@ -950,29 +956,41 @@
     if (lines.some((l) => !l)) return null;
     const stop = fs.reduce((a, f) => (f.stop.at < a.stop.at ? f : a)).stop;
     const points = sumLines(lines).filter((p) => p.t <= stop.at).map(({ t, v }) => ({ t, v }));
-    return points.length < 2 ? null : { points, stop, weeks: { min: Math.min(...fs.map((f) => f.weeks.min)), max: Math.max(...fs.map((f) => f.weeks.max)) },
+    // At the pool's first reset only the accounts resetting then give their used share back.
+    const gain = stop.why === "reset" ? fs.filter((f) => f.stop.why === "reset" && f.stop.at === stop.at)
+      .reduce((a, f) => a + (valueAt(f.points, stop.at, "before") ?? f.points[f.points.length - 1].v), 0) : null;
+    return points.length < 2 ? null : { points, stop, gain, weeks: { min: Math.min(...fs.map((f) => f.weeks.min)), max: Math.max(...fs.map((f) => f.weeks.max)) },
       history_days: Math.min(...fs.map((f) => f.history_days)) };
   }
   /** The usual-week stats: where the line ends (or when it runs out), and what it was learned from. */
   function usualStats(f, cap, now) {
-    if (!f || !f.points) return { outlook: { value: "No prediction yet", sub: f && f.reason ? cap1(f.reason) : "no history for this meter" }, basis: null };
+    if (!f || !f.points) return { outlook: { value: "No prediction yet", sub: f && f.reason ? cap1(f.reason) : "not enough history to predict yet" }, basis: null };
     const full = f.points.find((p) => p.t > now && p.v >= cap - 0.05), end = f.points[f.points.length - 1];
     const outlook = full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, in a usual week` }
       : f.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(f.stop.at) + ", in a usual week" }
-      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: f.stop.why === "support" ? "no usual rate for the hour after; the line stops there" : "as far as it predicts" };
+      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: f.stop.why === "support" ? `not enough history past ${dayHm(end.t)}` : "as far as it predicts" };
     const weeks = f.weeks.min === f.weeks.max ? count(f.weeks.min, "earlier week") : `${f.weeks.min} to ${f.weeks.max} earlier weeks`;
     return { outlook, basis: { value: weeks, sub: `same hour of the week, ${r0(f.history_days)} days of readings` } };
   }
+  /** A limit's usual-week summary beside the card's main one: its own line, basis and error; why it has none; or off. */
+  function meterForecast(name, f, cap, now, state) {
+    if (state && state.off) return { name, off: true, value: "Off", sub: state.off };
+    if (state && state.untracked) return { name, value: "Not tracked", sub: state.untracked };
+    if (state && state.missing) return { name, value: "No prediction", sub: state.missing };
+    const st = usualStats(f, cap, now);
+    return { name, value: st.outlook.value, sub: st.outlook.sub, basis: st.basis, rows: f && f.measured ? measuredRows(f.measured) : null };
+  }
   /** A lab model with its dashed line, drain and coming reset step taken from the usual-week line `f` instead of the pace. */
-  function usualLab(lab, f, rng, measured) {
+  function usualLab(lab, f, rng, measured, meter) {
     const cap = lab.cap || 100;
     const used = f && f.points ? f.points.filter((p) => p.t <= rng.T1) : [];
-    const usual = { f, stats: usualStats(f, cap, rng.now), words: measured === null ? null : measuredWords(measured !== undefined ? measured : f && f.measured) };
+    const m = measured === null ? null : measured !== undefined ? measured : f && f.measured;
+    const usual = { f, meter: meter || null, stats: usualStats(f, cap, rng.now), words: m === null ? null : measuredWords(m), rows: m === null ? null : measuredRows(m) };
     if (!lab.chart) return { ...lab, usual };
     const dProj = used.length ? drain(used, used[0].t, rng.T1) : [];
     const end = used[used.length - 1];
     return { ...lab, usual,
-      steps: [...(lab.steps || []).filter((s) => s.t <= rng.now), ...(f && f.points && f.stop.why === "reset" && end && end.t === f.stop.at ? [{ t: end.t, gain: end.v }] : [])],
+      steps: [...(lab.steps || []).filter((s) => s.t <= rng.now), ...(f && f.points && f.stop.why === "reset" && end && end.t === f.stop.at ? [{ t: end.t, gain: f.gain ?? end.v }] : [])],
       chart: { ...lab.chart, remaining: { ...lab.chart.remaining, proj: toLeft(used, cap), proj24: null },
         drain: { ...lab.chart.drain, proj: dProj, proj24: null },
         drainCap: Math.max(2, Math.ceil(Math.max(0, ...lab.chart.drain.rec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
@@ -1015,7 +1033,7 @@
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
-    VIEWS, measuredWords, sumForecasts, usualStats, usualLab, accountLab, sortKeys };
+    VIEWS, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys };
 
   const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
   if (!["usage", "agents", "spend"].includes(PAGE) || !document.getElementById) return;
@@ -1307,7 +1325,16 @@
   // Every provider has the same card: its head (name, freshness, collapse), one tile per limit it actually has, the
   // prediction's stats, then its chart. Claude adds an in-place switch between the pooled total and each account.
   /** Recent pace keeps the card's own projection and stats; only the usual-week view swaps in the usual-week line. */
-  const shownLab = (lab, f, rng, measured) => ui.view === "usual" ? usualLab(lab, f, rng, measured) : lab;
+  const shownLab = (lab, f, rng, measured, meter) => ui.view === "usual" ? usualLab(lab, f, rng, measured, meter) : lab;
+  /** A measured error as a dated head and one line per horizon (it reads as three rows on a phone). */
+  const accuracyHtml = (m) => !m ? "" : `<div class="accuracy"><p>${esc(m.head)}</p>` +
+    (m.rows.length ? `<ul>${m.rows.map((x) => `<li><b>${esc(x.h)}:</b> ${esc(x.miss)}${x.checks ? ` <span class="n">(${esc(x.checks)})</span>` : ""}</li>`).join("")}</ul>` : "") +
+    (m.note ? `<p>${esc(m.note)}</p>` : "") + `</div>`;
+  /** The card's other limits, each with its own usual-week summary (or why it has none, or Off). Usual week only. */
+  const meterForecastsHtml = (items) => ui.view !== "usual" || !items.length ? "" : `<dl class="meter-forecasts">` + items.map((x) =>
+    `<div${x.off ? ' class="off"' : ""}><dt>Usual week, ${esc(x.name)}</dt><dd><b>${esc(x.value)}</b>${x.sub ? ` <span class="sub">${esc(cap1(x.sub))}</span>` : ""}</dd>` +
+    (x.basis ? `<dd class="sub">Learned from ${esc(x.basis.value)}, ${esc(x.basis.sub)}</dd>` : "") +
+    (x.rows ? `<dd>${accuracyHtml(x.rows)}</dd>` : "") + `</div>`).join("") + `</dl>`;
   const stat = (label, value, sub) => `<div><dt>${esc(label)}</dt><dd>${value}</dd>${sub ? `<dd class="sub">${esc(sub)}</dd>` : ""}</div>`;
   function readNote(lab) {
     if (lab.hand) return `<span class="read">${esc(lab.why)}</span>`;
@@ -1368,7 +1395,7 @@
     const pace = st.burn ? stat(`Recent pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "";
     if (ui.view === "usual" && lab.usual) {
       const u = lab.usual.stats;
-      return stat("Usual week", esc(u.outlook.value), u.outlook.sub) + (!lab.compact || st.nextReset.value !== "Unknown" || lab.poolId ? resetStat : "") +
+      return stat(lab.usual.meter ? `Usual week, ${lab.usual.meter}` : "Usual week", esc(u.outlook.value), u.outlook.sub) + (!lab.compact || st.nextReset.value !== "Unknown" || lab.poolId ? resetStat : "") +
         (u.basis ? stat("Learned from", esc(u.basis.value), u.basis.sub) : "") + (!lab.compact || st.burn.value !== "Unknown" ? pace : "");
     }
     const known = ([, x]) => !lab.compact || (x && x.value !== "Unknown");
@@ -1396,10 +1423,11 @@
         steps: lab.steps || [], remaining: lab.chart.remaining, drain: lab.chart.drain, drainCap: lab.chart.drainCap, gaps: lab.chart.gaps,
         note: lab.note, predicted: usual ? "usual week" : null } });
     }
-    if (usual && lab.usual && lab.usual.words) container.insertAdjacentHTML("beforeend", `<p class="accuracy">${esc(lab.usual.words)}</p>`);
+    if (usual && lab.usual && lab.usual.rows) container.insertAdjacentHTML("beforeend", accuracyHtml(lab.usual.rows));
+    else if (usual && lab.usual && lab.usual.words) container.insertAdjacentHTML("beforeend", `<div class="accuracy"><p>${esc(lab.usual.words)}</p></div>`);
   }
   /** The usual-week line served for one meter, or why there is none. */
-  const served = (f, error) => f || { points: null, reason: error || "no usual-week line was served for this meter" };
+  const served = (f, error) => f || { points: null, reason: error || "not enough history to predict yet" };
   const claudeForecast = () => {
     const fc = ui.data && ui.data.forecast;
     return { accounts: fc && Array.isArray(fc.accounts) ? fc.accounts : [], error: fc ? (fc.error ? "forecast history did not load" : null) : "this server sends no usual-week line" };
@@ -1429,7 +1457,8 @@
       renderAll();
     });
     const fc = claudeForecast();
-    const weeklyOf = (m) => { const x = fc.accounts.find((a) => a.credential === m.acct.credential); return x && x.weekly; };
+    const forecastOf = (m, meter) => { const x = fc.accounts.find((a) => a.credential === m.acct.credential); return x && x[meter]; };
+    const weeklyOf = (m) => forecastOf(m, "weekly");
     const section = document.createElement("div");
     section.className = "acct-view";
     body.appendChild(section);
@@ -1438,8 +1467,8 @@
       const missing = lab.models.find((m, i) => !fs[i] || !fs[i].points);
       const f = lab.pool && !missing ? sumForecasts(fs, lab.pool.split) : null;
       const why = fc.error || (missing ? `${missing.acct.label}: ${(weeklyOf(missing) || {}).reason || "no usual-week line"}` : "the pooled total needs every account's reading");
-      const shown = shownLab(lab, f || { points: null, reason: why }, rng, null);
-      if (shown.usual) shown.usual.words = "Accuracy is measured for each account on its own; choose an account to see its record.";
+      const shown = shownLab(lab, f || { points: null, reason: why }, rng, null, `weekly limit, ${poolWord.toLowerCase()}`);
+      if (shown.usual) { shown.usual.words = "Accuracy is measured for each account on its own; choose an account to see its record."; shown.usual.rows = null; }
       const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
       // The pool has no single reset: the tile names the first account to reset.
       const first = lab.models.map((m) => ({ m, z: ms(m.acct.weekly.reset_at) })).filter((x) => Number.isFinite(x.z) && x.z > now)
@@ -1454,13 +1483,17 @@
     }
     const model = lab.models.find((m) => m.acct.credential === ui.claudeView);
     const acct = model.acct, read = ms(acct.read_at);
-    const shown = shownLab(accountLab(model, rng), served(weeklyOf(model), fc.error), rng);
+    const shown = shownLab(accountLab(model, rng), served(weeklyOf(model), fc.error), rng, undefined, "weekly limit");
     const fable = acct.fable && (acct.fable.pct !== null || acct.role === "fable") ? acct.fable : { quiet: "Not on this account" };
+    // Fable's own line and error, never the weekly one; a Fable limit the account does not have is shown as off.
+    const others = [meterForecast("Fable weekly limit", served(forecastOf(model, "fable"), fc.error), 100, now,
+      fable.quiet ? { off: fable.quiet } : null)];
     section.insertAdjacentHTML("beforeend", `<p class="acct-meta">${esc(servesWords(acct, data.routing, data.accounts))} · ` +
       `${Number.isFinite(read) ? "read " + esc(span(now - read)) + " ago" : "never read"}</p>` +
       meters([meterTile("Weekly limit", acct.weekly, now), meterTile("Fable weekly limit", fable, now),
         meterTile("5-hour limit", { quiet: "Not reported by the hub" }, now)]) + `<dl class="stats">${statsHtml(shown)}</dl>`);
     appendChart(section, shown, rng, { id: `claude-${acct.credential}`, aria: `${acct.label}: weekly percent left, recorded and predicted`, legend: "Weekly" });
+    section.insertAdjacentHTML("beforeend", meterForecastsHtml(others));
   }
   function servesWords(acct, routing, accounts) {
     const fableAcct = (accounts || []).find((a) => a.role === "fable");
@@ -1475,14 +1508,17 @@
       const section = document.createElement("section");
       section.className = "vendor-pool agy-pool";
       section.dataset.name = pool.name.toLowerCase();
-      const f = forecast && forecast[pool.poolId] && forecast[pool.poolId].weekly;
-      const shown = shownLab(pool.chart, served(f, forecast ? null : "this server sends no usual-week line"), rng);
+      const own = (meter) => served(forecast && forecast[pool.poolId] && forecast[pool.poolId][meter], forecast ? null : "this server sends no usual-week line");
+      const shown = shownLab(pool.chart, own("weekly"), rng, undefined, "weekly limit");
+      // The five-hour limit's own line and error; off while agy shows it as off.
+      const five = meterForecast("five-hour limit", own("five_hour"), 100, rng.now, pool.five.off ? { off: AGY_OFF[pool.five.off] || AGY_OFF.unknown } : null);
       section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3></div>
         ${pool.models.length ? `<p class="agy-models">${esc(pool.models.join(", "))}</p>` : ""}
         ${meters([agyMeterHtml("Weekly", pool.weekly, rng.now), agyMeterHtml("Five-hour", pool.five, rng.now)])}
         ${pool.chart.compact ? "" : `<dl class="stats">${statsHtml({ ...shown, compact: true })}</dl>`}`;
       if (!pool.chart.compact) appendChart(section, shown, rng, { id: `antigravity-agy-${pool.poolId}`, color: "antigravity",
         aria: `${pool.name}: weekly percent left, recorded and predicted`, legend: "Weekly" });
+      section.insertAdjacentHTML("beforeend", meterForecastsHtml([five]));
       body.appendChild(section);
     }
     // One quiet line for the whole card, not one per pool, while the recorded lines fill.
@@ -1531,9 +1567,18 @@
     const limits = vendorLimits(lab, r, now);
     body.insertAdjacentHTML("beforeend", meters(limits.map((l) => meterTile(l.head, l.m, now))));
     if (lab.stale) return;
-    const shown = shownLab(lab, served(r && r.forecast, r ? null : "this server sends no usual-week line"), rng);
+    // The line for the window this card binds now (the browser may have moved on from an expired one), never another's.
+    const bound = limits.find((l) => l.window === lab.window && l.m.pct === lab.used) || (limits.length === 1 ? limits[0] : null);
+    const f = r && r.forecasts ? r.forecasts[lab.window || "other"] : null;
+    const shown = shownLab(lab, served(f, r && r.forecasts ? "no readings recorded for this limit yet" : "this server sends no usual-week line"), rng,
+      undefined, bound ? bound.head.charAt(0).toLowerCase() + bound.head.slice(1) : "tightest limit");
     body.insertAdjacentHTML("beforeend", `<dl class="stats">${statsHtml(shown)}</dl>`);
     appendChart(body, shown, rng, { id: lab.id, aria: `${lab.name}: percent left, recorded and predicted`, legend: limits.length > 1 ? "Tightest limit" : limits[0].head.replace(/ limit.*/, "") });
+    // Only the tightest limit's readings are recorded: the other limits say so instead of borrowing its line.
+    body.insertAdjacentHTML("beforeend", meterForecastsHtml(limits.filter((l) => l !== bound).map((l) =>
+      meterForecast(l.head.charAt(0).toLowerCase() + l.head.slice(1), null, 100, now,
+        l.m.pct === null ? { missing: l.m.state === "reset-since" ? "no reading since its reset" : "no current reading" }
+          : { untracked: "only the tightest limit's readings are recorded" }))));
   }
   /** The one line a collapsed card keeps: what is left and the next reset. */
   function summaryWords(lab) {
@@ -2038,20 +2083,28 @@
   });
   // The loader's pill appears only when a read is still busy after 200 ms, so a quick reply never flashes it. A timer, not
   // a CSS delay: the region dims at once (that is the feedback), the words come only when the wait is noticeable.
+  // The pill's words are the picker's own status (the span it is loading, however it was chosen). While the region is
+  // busy that status line stays for screen readers only, so the page shows one loader, not two.
   const region = PAGE === "usage" ? $("limits-region") : null;
   if (region) {
     let pill = 0;
+    const feedback = $("burn-feedback"), status = feedback && feedback.querySelector("[role=status]");
+    const sync = () => {
+      const busy = region.getAttribute("aria-busy") === "true";
+      if ($("busy-words")) $("busy-words").textContent = (status && status.textContent) || "Loading…";
+      if (feedback) feedback.classList.toggle("busy-quiet", busy);
+      return busy;
+    };
     new MutationObserver(() => {
       clearTimeout(pill);
-      if (region.getAttribute("aria-busy") === "true") pill = setTimeout(() => region.classList.add("veil-on"), 200);
+      if (sync()) pill = setTimeout(() => region.classList.add("veil-on"), 200);
       else region.classList.remove("veil-on");
     }).observe(region, { attributes: true, attributeFilter: ["aria-busy"] });
+    if (status) new MutationObserver(sync).observe(status, { childList: true, characterData: true, subtree: true });
   }
   for (const button of buttons(spanGroup)) {
     button.addEventListener("click", () => {
       const span = button.dataset.value ?? button.dataset.window;
-      const words = $("busy-words");
-      if (words) words.textContent = "Loading the " + span.replace("h", " h") + " pace…";
       picker.select(PAGE === "spend" ? spendKey(ui.source, span) : span);
     });
   }
