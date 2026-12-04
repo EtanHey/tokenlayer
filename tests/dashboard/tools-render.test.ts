@@ -14,6 +14,7 @@ import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
 import { israelDay } from "../../src/usage-daily/types";
 import { spendApps } from "./fixtures/spend-apps";
+import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -158,7 +159,7 @@ type Posted = { path: string; body: any; csrf: string | null };
 // `ghost`: b also logs an unknown model in hour 43 with no tokens, one request and one 429.
 // `unknown`: the hub also lists these unknown model ids (V13: the lane family drawn grey), served only by b, or by both
 // accounts with `both`.
-function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean; unknown?: { ids: readonly string[]; both?: boolean };
+function serveRouting(opts: { on?: boolean; now?: number; events?: object[]; scene?: "normal" | "other-out" | "fable-out" | "opus-cool" | "off-pending"; mixed?: boolean; ghost?: boolean; unknown?: { ids: readonly string[]; both?: boolean };
   overview?: ReturnType<typeof overviewHandler> } = {}) {
   const now = opts.now ?? Date.now();
   // "off-pending": OFF was asked for (state mode off) but the hub still reads back the split, so status() is UNKNOWN.
@@ -186,7 +187,7 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
     { account: "b", stage: "resets-set", left: 1, status: "idempotent-set", at: at(1), who: "render" },
     { op: "op-used", account: "a", stage: "reset-used", kind: "fable", left: 1, source: "detected", at: at(0.5) },
   ];
-  writeFileSync(dir + "/events.jsonl", events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  writeFileSync(dir + "/events.jsonl", (opts.events ?? events).map((e) => JSON.stringify(e)).join("\n") + "\n");
   const hub = { ...fakeHub(), reloadBindings: async () => {} };
   if (on || opts.scene === "off-pending") {
     hub.rules.a = [OPUS, SONNET];
@@ -381,6 +382,42 @@ const ROUTING = `JSON.stringify({
 })`;
 const READY = `document.querySelector('#lanes .lane') && document.querySelector('#traffic-rows .axis') && document.querySelector('#threads-rows .th-row') && document.querySelector('#log-list .entry')`;
 for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: off gap is unshaded at ${width} px`, async () => {
+    const b = shared;
+    const { server } = serveRouting({ on: false, now: offGapNow, events: offGapEvents });
+    const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `if (location.pathname === "/routing") Date.now = () => ${offGapNow};`,
+    });
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const bands = await until(b, `${READY} ? JSON.stringify([...document.querySelectorAll('#traffic .off-band')]
+        .map(band => {
+          const base = band.ownerSVGElement.querySelector('line.base');
+          const left = Number(base.getAttribute("x1")), right = Number(base.getAttribute("x2"));
+          return (Number(band.getAttribute("x")) - left) / (right - left);
+        })) : "[]"`,
+      (positions) => positions.length > 0);
+      if (process.env.D2_SHOTS) {
+        const clip = await b.evaluate(`(() => {
+          const { x, y, width, height } = document.querySelector('#traffic').getBoundingClientRect();
+          return { x, y: y + scrollY, width, height, scale: 1 };
+        })()`);
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip });
+        await Bun.write(join(process.env.D2_SHOTS, `off-gap-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(bands).toHaveLength(2);
+      const start = (Math.floor(offGapNow / HOUR_MS) - 47) * HOUR_MS;
+      const off = (Date.parse(offGapEvents.at(-1)!.at) - start) / (48 * HOUR_MS);
+      for (const leftEdge of bands) expect(leftEdge).toBeCloseTo(off, 4);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+      await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
+  }, 30_000);
+
+for (const width of [390, 1440])
   test.skipIf(!chrome)(`renders the Routing page from fixtures at ${width} px`, async () => {
     const { server } = serveRouting();
     const b = shared;
@@ -409,7 +446,7 @@ for (const width of [390, 1440])
       expect(m.bars).toBe(96);
       expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
       // The legend names each family top of the stack first; "Unknown models" only when an unknown model served traffic.
-      expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Rate-limited", "Split off"]);
+      expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Rate-limited", "Fable routing off"]);
       expect(m.bands).toBe(2); // one band per account row, from the off at -30 h to the on at -20 h
       expect(m.marks).toBe(1);
       expect(m.axis.at(-2)).toBe("Now");
@@ -476,7 +513,7 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
     // a: Fable and Opus and Haiku every hour, Sonnet once; b: Opus every hour, the unknown model once.
     expect(m.segs).toEqual([{ fable: 48, haiku: 48, opus: 48, sonnet: 1 }, { opus: 48, other: 1 }]);
-    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Split off"]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Fable routing off"]);
     expect(m.traffic[0]).toMatch(/^a \d+ M tokens Fable \d+%, Opus \d+%, Haiku \d+%, Sonnet <1%$/);
     expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 7 rate-limited Opus >99%, Unknown models <1%$/); // shares sum to 100%: never "100%" beside a sliver
     // Baseline up in one bar: Opus, then Sonnet, Haiku, Fable, each segment above the one before it.
@@ -529,6 +566,9 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     await key("ArrowRight", 39);
     const t46 = await until(b, rtTip, (x) => x.text !== t45.text);
     expect(t46.zero).toEqual(["other", "sonnet"]);
+    expect(await b.evaluate(`document.querySelector('#traffic .off-band + .band-label')?.textContent`)).toBe("Fable routing off");
+    for (let i = 0; i < 24; i++) await key("ArrowLeft", 37);
+    expect((await b.evaluate(`document.querySelector('#traffic-tip .t').textContent`)).endsWith(", Fable routing off")).toBe(true);
     // Pointer on b's hour 44: the unknown model shows on its own line.
     await b.evaluate(`document.activeElement.blur()`);
     const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
@@ -552,7 +592,7 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
   try {
     await b.goto(`http://127.0.0.1:${ghost.server.port}/routing`);
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Split off"]);
+    expect(m.legend).toEqual(["Fable", "Haiku", "Sonnet", "Opus", "Unknown models", "Rate-limited", "Fable routing off"]);
     expect(m.segs).toEqual([{ fable: 48 }, { opus: 48 }]);
     expect(m.marks).toBe(2);
     expect(m.traffic[1]).toMatch(/^b \d+ M tokens, 8 rate-limited Opus 100%$/);
@@ -1368,7 +1408,7 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.evaluate(`document.querySelector('#read-now').focus()`);
     for (let i = 0; i < 6; i++) await key("Tab", 9);
     expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
-    // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Split off").
+    // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Fable routing off").
     // A label may sit wholly inside or wholly outside the ring; any label touching the ring's band fails.
     const ring = JSON.parse(await b.evaluate(`(() => {
       const s = document.activeElement, r = s.getBoundingClientRect(), cs = getComputedStyle(s);

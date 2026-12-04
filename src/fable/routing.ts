@@ -34,6 +34,7 @@ export async function applyRouting(
   const persist = (state: State) => save(state, options.path);
   const emit = (entry: unknown) => event(options.who ? { ...entry as object, who: options.who } : entry, options.events);
   const before = JSON.stringify(s);
+  const wasOff = s.applied === "OFF";
   if (command !== "off") controllerIntent(s, options.account, command === "partition");
   if (s.mode === "off" || command === "off") {
     const confirmed = command === "run" && s.applied === "OFF" && !s.pending &&
@@ -48,14 +49,22 @@ export async function applyRouting(
       delete s.pending;
     }
     const proposed = plan(s, await hub.observations());
+    const recordPartition = command === "partition" || !s.partitionReadbackLogged || wasOff;
+    // The first readback on legacy state can discover an existing ON. Its timestamp
+    // confirms the current state without dating the original transition.
+    const observation = !wasOff && !s.partitionReadbackLogged ? { observed: true } : {};
     if (JSON.stringify(s) !== before) {
       s.applied = "APPLYING";
       persist(s);
     }
-    const op = s.pending?.op ?? crypto.randomUUID();
-    if (command === "partition") emit({ op, stage: "partition", status: "intent", at: new Date().toISOString() });
+    const op = crypto.randomUUID();
+    if (recordPartition) emit({ op, stage: "partition", status: "intent", at: new Date().toISOString() });
     await execute(s, proposed, hub, op, persist);
-    if (command === "partition") emit({ op, stage: "partition", status: "readback", at: new Date().toISOString() });
+    if (recordPartition) {
+      emit({ op, stage: "partition", status: "readback", at: new Date().toISOString(), ...observation });
+      s.partitionReadbackLogged = true;
+      persist(s);
+    }
   }
   if (options.ch) await shipBestEffort(options.ch, writeErr, options.events);
   return s;

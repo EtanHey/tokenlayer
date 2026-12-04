@@ -43,6 +43,7 @@ export async function restoreOff(
 ) {
   s.mode = "off";
   s.requested = { ...s.requested, mode: "off" };
+  delete s.partitionReadbackLogged;
   s.applied = "APPLYING";
   s.reason = "OFF requested; restoring normal routing";
   persist(s);

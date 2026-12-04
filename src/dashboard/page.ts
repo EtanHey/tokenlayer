@@ -155,7 +155,7 @@ const ROUTING = `${ROUTING_ICONS}
 <div class="end traffic-end">
 <div class="legend" aria-label="Legend">
 <span><i class="sw fable"></i>Fable</span><span><i class="sw haiku"></i>Haiku</span><span><i class="sw sonnet"></i>Sonnet</span><span><i class="sw opus"></i>Opus</span><span id="lg-other" hidden><i class="sw other"></i>Unknown models</span>
-<span><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited</span><span><i class="band"></i>Split off</span>
+<span><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited</span><span><i class="band"></i>Fable routing off</span>
 </div>
 <div class="seg" role="group" aria-label="Span" id="traffic-span"><button type="button" data-span="48h" aria-pressed="true">48 h</button><button type="button" data-span="7d" aria-pressed="false">7 d</button><button type="button" data-span="30d" aria-pressed="false">30 d</button></div>
 </div>
