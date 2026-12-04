@@ -1,37 +1,29 @@
-// A stand-in for agy under a real pseudo-terminal. Modes: ok (idle footer, slash menu, then the recorded panel),
-// hang (prints nothing, ignores input), no-menu (idle footer, never a slash menu), stubborn (ignores Esc and Ctrl-C),
-// weekly-out (ok, with a used-up weekly limit), late-ready (ok, with an 18 s footer delay),
-// silent-exit and escape-exit (exit before the footer).
-// Every byte it receives is appended to the log file given as the second argument.
-import { appendFileSync, readFileSync } from "node:fs";
-
-// child (third argument: a pid file) is ok plus a child process that ignores HUP and TERM, like a stray sidecar.
+// A non-interactive stand-in for agy, used by the real subprocess tests.
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 
-const [mode, log, pidFile] = process.argv.slice(2);
-if (mode === "silent-exit") process.exit(7);
-if (mode === "escape-exit") process.stdout.write("\x1b[2J\x1b[m", () => process.exit(8));
-const panel = readFileSync(new URL(mode === "weekly-out" ? "./usage-panel-weekly-exhausted.raw" : "./usage-panel.raw", import.meta.url), "utf8");
-if (process.stdin.isTTY) process.stdin.setRawMode(true);
-if (mode === "stubborn") process.on("SIGTERM", () => {});
-if (mode === "child") {
-  const c = spawn("/bin/sh", ["-c", `trap '' HUP TERM; echo $$ > '${pidFile}'; while :; do sleep 1; done`], { stdio: "ignore" });
-  c.unref();
-}
-const out = (s: string) => process.stdout.write(s);
-if (["ok", "weekly-out", "no-menu", "stubborn", "child", "late-ready"].includes(mode)) {
-  setTimeout(() => out("\x1b[38;5;109m? for shortcuts\x1b[m\r\n"), mode === "late-ready" ? 18_000 : 200);
-}
-let typed = "";
-process.stdin.on("data", (d: Buffer) => {
-  const s = d.toString("utf8");
-  if (log) appendFileSync(log, s);
-  if (mode === "hang") return;
-  for (const ch of s) {
-    if ((ch === "\x03" || ch === "\x1b") && mode !== "stubborn") { if (ch === "\x03") process.exit(0); typed = ""; continue; }
-    if (ch === "\r") { if (typed === "/usage" && mode !== "no-menu") out(panel); typed = ""; continue; }
-    typed += ch;
-    if (mode !== "no-menu" && typed.startsWith("/")) out(`\x1b[38;5;111m${typed}\x1b[m  \x1b[38;5;146mView model quota usage\x1b[m\r\n`);
+const [mode, ...args] = process.argv.slice(2, -2);
+if (process.argv.slice(-2).join(" ") !== "usage --json" || process.stdin.isTTY) process.exit(9);
+
+switch (mode) {
+  case "hang": {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 500)"], { stdio: "inherit" });
+    writeFileSync(args[0], String(child.pid));
+    await new Promise<void>(resolve => child.once("exit", () => resolve()));
+    break;
   }
-});
-setInterval(() => {}, 1000);
+  case "oversize":
+    Bun.write(Bun.stdout, new Uint8Array(512 * 1024));
+    break;
+  case "exit":
+    console.error("discard this diagnostic");
+    process.exit(7);
+  case "ok":
+    console.log(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{
+      name: "Gemini Models",
+      buckets: [{ id: "gemini-weekly", window: "weekly", remaining_fraction: 0.5 }],
+    }] } } }));
+    break;
+  default:
+    process.exit(9);
+}
