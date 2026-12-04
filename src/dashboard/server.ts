@@ -5,8 +5,10 @@ import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
+import { seasonalPath } from "../forecast/seasonal";
+import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
-  paceSQL, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
+  paceSQL, historySQL, seasonalSQL, seasonalReadings, type SeasonalRow, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
   SESSION_KEEP_DAYS, isSpan, bucketSQL, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
 import { SPEND_ALL_SPANS, SPEND_BUCKET, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendAllSpan, type SpendMeta,
@@ -114,7 +116,21 @@ export function createHandler(o: {
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
+  /** The weekly forecast backtest's last result (src/forecast/weekly.ts); tests inject a fixture. */
+  forecastScores?: () => ReturnType<typeof readScores>;
 }) {
+  const forecastScores = o.forecastScores ?? (() => readScores());
+  // The hour-of-week history changes by the hour: one read serves every overview for five minutes.
+  let seasonalRead: { at: number; rows: Promise<SeasonalRow[] | null> } | null = null;
+  const seasonalRows = () => {
+    if (!seasonalRead || Date.now() - seasonalRead.at > 5 * 60_000) {
+      const rows = o.ch.queryJSON<SeasonalRow>(seasonalSQL).catch(() => null);
+      seasonalRead = { at: Date.now(), rows };
+      // A failed read is retried at the next overview, not held for five minutes.
+      void rows.then(r => { if (r === null && seasonalRead?.rows === rows) seasonalRead = null; });
+    }
+    return seasonalRead.rows;
+  };
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
@@ -320,7 +336,7 @@ export function createHandler(o: {
           return await cached("", 25_000, async () => {
             const agy = o.agyQuota ?? readAgyFile;
             const [snapshot, hand_reading, agy_quota] = await Promise.all([
-              o.vendors ? o.vendors() : readVendorsWithHistory(o.ch, o.vendorSnapshot, agy),
+              o.vendors ? o.vendors() : readVendorsWithHistory(o.ch, o.vendorSnapshot, agy, forecastScores),
               (o.handReading ?? readHandReading)(),
               // An injected snapshot reader (tests) carries no recorded agy lines; the file itself still shows.
               o.vendors ? agy() : null,
@@ -484,12 +500,13 @@ export function createHandler(o: {
       return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: lean ? [] : await o.hub.catalog(c.id) })));
     };
     const pace24 = o.ch.queryJSON<any>(paceSQL(24)).catch(() => null);
-    const [accountReads, rows, rows24, recorded, agentData, spent, clock] = await Promise.all([
+    const [accountReads, rows, rows24, recorded, agentData, spent, clock, seasonal] = await Promise.all([
       accountData().catch(() => null),
       windowHours === 24 ? pace24 : o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null), pace24,
       lean ? null : o.ch.queryJSON<any>(historySQL).catch(() => null), lean ? null : macs(true, spans.agents).catch(() => null),
       lean ? null : o.ch.queryJSON<any>(spendSpanSQL(spans.spend)).catch(() => null),
       lean ? o.ch.queryJSON<any>(clockSQL).catch(() => null) : null,
+      lean ? null : seasonalRows(),
     ]);
     const clockNow = Number(clock?.[0]?.now);
     const now = agentData ? Date.parse(agentData.as_of) : Number.isFinite(clockNow) ? clockNow : Date.now();
@@ -537,6 +554,14 @@ export function createHandler(o: {
               run_out: view24!.kind === "lasts" ? "not before reset" : p24.empty_at,
               next_reset: resetGain(m, p24, now) } }];
         })) })),
+      // The default prediction: each account meter's own hour-of-week line and its own measured error (additive field).
+      ...(lean ? {} : { forecast: current === null || seasonal === null ? { error: "Forecast history unavailable" } : (() => {
+        const scores = forecastScores();
+        return { method: "hour-of-week", accounts: current.map(c => ({ credential: c.credential,
+          ...Object.fromEntries((["weekly", "fable"] as const).map(window => [window, {
+            ...seasonalPath(seasonalReadings(seasonal, c.credential, window, c[window]), now, { claude: true, horizonHours: 240 }),
+            measured: measuredFor(scores, `claude/${window}/${c.credential}`) }])) })) };
+      })() }),
       history: recorded === null ? { error: "History source unavailable" }
         : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
       agents: agentData ?? { error: "Agent source unavailable" },

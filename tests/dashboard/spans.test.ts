@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fakeHub, state } from "../fable/fixtures";
 import { createHandler, metricsSQL } from "../../src/dashboard/server";
+import { seasonalSQL } from "../../src/dashboard/overview";
 import { AGENT_SPANS, TOKEN_SPANS, agents, agentsBoth, agentsHourlySQL, agentsSpanSQL, spanBuckets, spend, spendSQL,
   spendSpanSQL } from "../../src/dashboard/overview";
 
@@ -169,8 +170,10 @@ describe("API", () => {
     await get(h, "/api/overview?window=3h");
     expect(queries).toContain(agentsSpanSQL("7d"));
     expect(queries).toContain(spendSQL);
-    // The same number of queries per request as the default overview.
-    expect(queries.length - count).toBe(count);
+    // The same number of queries per request as the default overview, less the hour-of-week history: one read of it
+    // serves every overview for five minutes.
+    expect(queries.length - count).toBe(count - 1);
+    expect(queries.filter(q => q === seasonalSQL)).toHaveLength(1);
     for (const bad of ["agents=90d", "spend=year", "agents=7d' OR 1=1"])
       expect((await get(h, "/api/overview?window=3h&" + bad)).status).toBe(400);
   });
