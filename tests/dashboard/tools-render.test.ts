@@ -1692,6 +1692,7 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
       history: { gemini: { weekly, five_hour: [] }, other: { weekly: [], five_hour: [] } } };
     const handReading = { read_at: at(-18), pools: { gemini: { weekly_left: 100, five_hour_left: 100 }, other: { weekly_left: 50, five_hour_left: 100 } } };
     const server = serveOverview(true, undefined, () => null, handReading, agy), b = shared;
+    const unreported = [];
     try {
       for (const width of [1440, 390]) {
         await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -1736,14 +1737,17 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
           expect(view.group).toContain("Off until weekly refresh");
           expect(view.group).not.toContain("Not read since its refresh");
         } else if (variant === "agy-unreported") {
-          expect(view.left).toEqual(["72.6%", "96.1%", "50%"]);
-          expect(view.off).toEqual([{ text: "Five-hour Not reported", bars: 0 }]);
-          expect(view.group).toContain("Not reported");
-          expect(view.group).not.toContain("Not read since its refresh");
+          unreported.push(view);
         } else {
           expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read (4[5-9]|5\d) min old/); // 45 min at fixture time; a loaded runner can render a minute or more later
           expect(view.left).toEqual([]);
         }
+      }
+      for (const view of unreported) {
+        expect(view.left).toEqual(["72.6%", "96.1%", "50%"]);
+        expect(view.off).toEqual([{ text: "Five-hour Not reported", bars: 0 }]);
+        expect(view.group).toContain("Not reported");
+        expect(view.group).not.toContain("Not read since its refresh");
       }
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
