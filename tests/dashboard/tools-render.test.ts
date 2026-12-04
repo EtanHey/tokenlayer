@@ -1100,19 +1100,17 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       // orc #8: a lab without history is a compact card with one plain line and no chart.
       expect(m.labs[1].text).toContain("No chart: tokenlayer keeps no Codex history yet, only this reading.");
       expect(await b.evaluate(`document.querySelectorAll('#limits article.lab[data-lab=codex] svg.chart').length`)).toBe(0);
-      // R-236 #5: pick 6 h; its request fails. The card keeps "Pace, last 3 h", the 3h button stays pressed, the banner says so.
+      // R-236 #5: when 6 h fails the cards keep the 3 h data and the picker offers a way back.
       await b.evaluate(`document.querySelector('#burn-window button[data-window="6h"]').click()`);
-      let failed: any = {};
-      for (let i = 0; i < 50 && !failed.banner; i++) {
-        failed = JSON.parse(await b.evaluate(`JSON.stringify({ banner: document.querySelector('#load-status').hidden ? '' : document.querySelector('#load-status').innerText,
-          card: document.querySelector('#limits article.lab[data-lab=claude]').innerText,
-          pressed: document.querySelector('#burn-window [aria-pressed=true]').dataset.window })`));
-        if (!failed.banner) await Bun.sleep(100);
-      }
-      expect(failed.banner).toMatch(/^Last successful read \d\d:\d\d; refresh failed at \d\d:\d\d \(the 6 h pace; still showing 3 h\)$/);
+      const failed = await until(b, `JSON.stringify({ status: document.querySelector('#burn-feedback [role=status]').textContent,
+        card: document.querySelector('#limits article.lab[data-lab=claude]').innerText,
+        pressed: document.querySelector('#burn-window [aria-pressed=true]').dataset.window })`, (m) => m.status.startsWith("Could not"));
+      expect(failed.status).toBe("Could not load 6 h pace.");
       expect(failed.card).toContain("Pace, last 3 h");
       expect(failed.card).not.toContain("Pace, last 6 h");
-      expect(failed.pressed).toBe("3h");
+      expect(failed.pressed).toBe("6h");
+      await b.evaluate(`document.querySelector('#burn-feedback button').click()`);
+      expect(await b.evaluate(`document.querySelector('#burn-window [aria-pressed=true]').dataset.window`)).toBe("3h");
       // A lab tab shows only that lab's card and group.
       await b.evaluate(`document.querySelector('.tab[data-lab=kiro]').click()`);
       const shown = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#limits article.lab, #acct-groups article.group')].filter(a => !a.hidden).map(a => a.dataset.lab))`));
@@ -1279,7 +1277,12 @@ for (const width of [390, 1440])
       expect(y.firstParts.some((c: string) => c === "gpt" || c === "opus")).toBe(true);
       expect(y.search).toBe("?span=all&by=model");
       // The hub source has no 90 days or All: it falls back to 30 days and greys the longer spans out.
-      await b.evaluate(`document.querySelector('#spend-source button[data-value=hub]').click()`);
+      await b.evaluate(HOLD("/api/overview"));
+      const pending = JSON.parse(await b.evaluate(`document.querySelector('#spend-source button[data-value=hub]').click(); ${SPEND_APPS}`));
+      expect(pending).toMatchObject({ heading: y.heading, rows: y.rows, pressed: ["30 days", "Live hub", "By model"] });
+      expect(await b.evaluate(`document.querySelector('#spend-feedback [role=status]').textContent`)).toContain("Loading 30 days");
+      expect(await b.evaluate(`['#spend-strip', '#spend-rows'].map(s => getComputedStyle(document.querySelector(s)).opacity).join(',')`)).toBe("0.5,0.5");
+      await b.evaluate("window.__held[0].go(); true");
       const z = await until(b, `document.querySelector('#spend-rows .row:not(.apps)') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
       expect(z.pressed).toEqual(["30 days", "Live hub", "By model"]);
       expect(z.disabled).toEqual(["90 days", "All"]);
@@ -1750,10 +1753,118 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out"] as const) {
 const HOLD = (match: string, stale = false) => `(() => {
   const real = window.fetch; window.__held = [];
   window.fetch = (u, o) => String(u).includes(${JSON.stringify(match)}) ? new Promise((res, rej) => window.__held.push({ u: String(u),
-    go: () => real(u, o).then(r => ${stale} ? r.text().then(t => new Response(t, { status: 200, headers: { "Content-Type": "application/json",
+    reply: body => res(Response.json(body)),
+    go: () => real(u, { ...o, signal: undefined }).then(r => ${stale} && new Headers(o.headers).has("X-Tokenlayer-Refresh")
+      ? r.text().then(t => new Response(t, { status: 200, headers: { "Content-Type": "application/json",
       "X-Tokenlayer-Data-Stale": "refresh-failed" } })) : r).then(res, rej),
     fail: () => rej(new Error("held read failed")) })) : real(u, o);
   return true; })()`;
+
+const THREAD_VIEW = `JSON.stringify({
+  pressed: document.querySelector('#threads-window [aria-pressed=true]')?.dataset.window,
+  sub: document.querySelector('#threads-sub').textContent,
+  rows: document.querySelector('#threads-rows').innerText,
+  opacity: getComputedStyle(document.querySelector('#threads-rows')).opacity,
+  busy: document.querySelector('#threads-rows').getAttribute('aria-busy'),
+  status: document.querySelector('#threads-feedback [role=status]')?.textContent ?? '',
+  back: document.querySelector('#threads-feedback button:not([hidden])')?.textContent ?? '',
+  top: document.querySelector('#threads-rows').getBoundingClientRect().top
+})`;
+
+async function openHeldThreads(width = 1440) {
+  const { server } = serveRouting();
+  try {
+    await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 760 });
+    await shared.goto(`http://127.0.0.1:${server.port}/routing`);
+    await until(shared, `JSON.stringify({ ok: !!(${READY}) })`, (m) => m.ok);
+    await shared.evaluate(HOLD("/api/sessions"));
+    return server;
+  } catch (error) {
+    server.stop(true);
+    throw error;
+  }
+}
+
+const clickThreads = (span: string) => shared.evaluate(`document.querySelector('#threads-window [data-window="${span}"]').click(); ${THREAD_VIEW}`).then(JSON.parse);
+const threadReply = (index: number, title: string) => shared.evaluate(`window.__held[${index}].reply(${JSON.stringify({
+  window: "24h", rows: Array.from({ length: 5 }, (_, i) => ({
+    tokens: (24 - i) * 1e6, requests: 24 - i, name: { title: i ? `Example conversation ${i}` : title },
+  })),
+})}); true`);
+
+test.skipIf(!chrome)("Top threads changes the tab immediately and keeps the old rows and caption together while loading", async () => {
+  for (const width of process.env.SPAN_SHOTS ? [1440, 390] : [1440]) {
+    const server = await openHeldThreads(width);
+    try {
+      const shot = async (phase: string) => {
+        if (!process.env.SPAN_SHOTS) return;
+        const { data } = await shared.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(process.env.SPAN_SHOTS, `${phase}-${width}.png`), Buffer.from(data, "base64"));
+      };
+      await shared.evaluate(`document.querySelector('#threads').scrollIntoView(); true`);
+      const before = JSON.parse(await shared.evaluate(THREAD_VIEW));
+      await shot("01-before");
+      const pending = await clickThreads("24h");
+      await shot("02-loading");
+      expect(pending).toMatchObject({ pressed: "24h", busy: "true", sub: before.sub, rows: before.rows, top: before.top });
+      expect(pending.sub).toContain("last 3 hours");
+      expect(pending.status).toContain("Loading 24 h");
+      expect(Number(pending.opacity)).toBeLessThan(1);
+      await threadReply(0, "24 hour fixture");
+      const loaded = await until(shared, THREAD_VIEW, (m) => m.rows.includes("24 hour fixture"));
+      expect(loaded).toMatchObject({ pressed: "24h", busy: null, opacity: "1", status: "" });
+      expect(loaded.sub).toContain("last 24 hours");
+      await shot("03-loaded");
+    } finally {
+      await shared.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }
+}, 30_000);
+
+test.skipIf(!chrome)("Top threads drops an obsolete response even after picking the same span again", async () => {
+  const server = await openHeldThreads();
+  try {
+    await clickThreads("24h");
+    await clickThreads("3h");
+    await clickThreads("24h");
+    const latest = await shared.evaluate("window.__held.length - 1");
+    await threadReply(latest, "Newest 24 hour result");
+    await until(shared, THREAD_VIEW, (m) => m.rows.includes("Newest 24 hour result"));
+    await threadReply(0, "Obsolete 24 hour result");
+    // Flush the response's promise chain and a paint before reading the rows.
+    await shared.send("Runtime.evaluate", { expression: "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))", awaitPromise: true });
+    const shown = JSON.parse(await shared.evaluate(THREAD_VIEW));
+    expect(shown.rows).toContain("Newest 24 hour result");
+    expect(shown.rows).not.toContain("Obsolete 24 hour result");
+    expect(shown.sub).toContain("last 24 hours");
+  } finally {
+    await shared.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
+test.skipIf(!chrome)("Top threads offers the previous span on a slow or failed read", async () => {
+  const server = await openHeldThreads();
+  try {
+    const before = JSON.parse(await shared.evaluate(THREAD_VIEW));
+    await clickThreads("24h");
+    // Let the slow timer fire with the fetch still unresolved.
+    const slow = await until(shared, THREAD_VIEW, (m) => m.status.includes("taking longer"));
+    expect(slow).toMatchObject({ pressed: "24h", back: "Back to 3 h", rows: before.rows, sub: before.sub, top: before.top });
+    await shared.evaluate("window.__held[0].fail(); true");
+    const failed = await until(shared, THREAD_VIEW, (m) => m.status.includes("Could not load"));
+    expect(failed).toMatchObject({ pressed: "24h", back: "Back to 3 h", busy: null, rows: before.rows, sub: before.sub, top: before.top });
+    await shared.evaluate("document.querySelector('#threads-feedback button').click(); true");
+    expect(JSON.parse(await shared.evaluate(THREAD_VIEW))).toEqual(before);
+    expect(await shared.evaluate("window.__held.length")).toBe(1);
+    expect(await shared.evaluate("document.activeElement.dataset.window")).toBe("3h");
+  } finally {
+    await shared.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
 test.skipIf(!chrome)("Routing: a span read that fails after a later pick does not undo the later pick", async () => {
   const { server } = serveRouting();
   const b = shared;
@@ -1788,13 +1899,14 @@ test.skipIf(!chrome)("Agents: a span picked while a read comes back refresh-fail
     await b.evaluate(`document.querySelector('#refresh-now').click(); true`); // a 7 d read goes out and is held
     expect((await until(b, `JSON.stringify({ n: window.__held.length })`, (m) => m.n === 1)).n).toBe(1);
     await b.evaluate(`document.querySelector('#agents-span [data-value="30d"]').click(); true`);
-    await b.evaluate(`window.__held[0].go(); true`); // comes back as a refresh-failed fallback for 7 d
     const PICK = `JSON.stringify({ pressed: document.querySelector('#agents-span [aria-pressed=true]')?.dataset.value, search: location.search,
       busy: document.querySelector('#macs').hasAttribute('aria-busy'), cap: document.querySelector('#macs .bars-cap')?.textContent ?? "",
       asked: window.__held.slice(1).map(h => new URL(h.u, location.href).searchParams.get('agents')) })`;
-    // The 30 d read the click asked for goes out after the fallback (held too): let it through, then the page shows 30 d.
+    // The 30 d read starts while the earlier refresh is still held. Its stale fallback cannot replace the old caption.
     const asked = await until(b, PICK, (x) => x.asked.includes("30d"));
     expect(asked.asked).toContain("30d");
+    expect(asked).toMatchObject({ pressed: "30d", busy: true, cap: expect.stringContaining("last 7 days") });
+    await b.evaluate(`window.__held[0].go(); true`); // comes back as a refresh-failed fallback for 7 d
     await b.evaluate(`window.__held.slice(1).forEach(h => h.go()); true`);
     const m = await until(b, PICK, (x) => !x.busy && x.cap.includes("30 days"));
     expect({ pressed: m.pressed, search: m.search, busy: m.busy }).toEqual({ pressed: "30d", search: "?span=30d", busy: false });

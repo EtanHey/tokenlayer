@@ -57,7 +57,7 @@ export async function applyRouting(
       s.applied = "APPLYING";
       persist(s);
     }
-    const op = crypto.randomUUID();
+    const op = s.pending?.op ?? crypto.randomUUID();
     if (recordPartition) emit({ op, stage: "partition", status: "intent", at: new Date().toISOString() });
     await execute(s, proposed, hub, op, persist);
     if (recordPartition) {

@@ -167,9 +167,11 @@ test("/api/sessions names each row; an unreadable T3 state gives session labels,
     credentials: [labelHash("a")], requests: 1, tokens: 10, output_tokens: 1, fable_tokens: 0, fable_pct: 0 });
   const make = (t3Threads: () => Map<string, T3Thread> | null) => createHandler({ logins: ["owner"], origin: "https://dash.test",
     secret: "s", hub: fakeHub() as any, ch: { queryJSON: async () => [row(SID, "m1"), row("other", "m4")] as any }, t3Threads, m4Threads: () => ({ threads: null }) });
-  const get = async (h: ReturnType<typeof make>) =>
-    (await h(new Request("https://dash.test/api/sessions?window=3h", { headers: { "Tailscale-User-Login": "owner" } }))).json();
+  const get = async (h: ReturnType<typeof make>, window = "3h") =>
+    (await h(new Request("https://dash.test/api/sessions?window=" + window, { headers: { "Tailscale-User-Login": "owner" } }))).json();
   const named = await get(make(() => threads));
+  expect(named.window).toBe("3h");
+  expect((await get(make(() => threads), "24h")).window).toBe("24h");
   expect(named.rows.map((r: any) => r.name.title)).toEqual(["Tokenlayer lead: dashboard v2", "M4 · tokenlayer"]);
   expect(named.rows[0].accountLabels).toEqual(["a"]);
   const dir = mkdtempSync(join(tmpdir(), "t3-none-"));
