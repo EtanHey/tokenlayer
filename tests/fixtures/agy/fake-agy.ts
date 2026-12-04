@@ -12,6 +12,7 @@ const usage = { status: "SUCCESS", command: { name: "usage", data: { groups: [{
 
 switch (mode) {
   case "hang":
+  case "linger":
   case "orphan": {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 500)"], { stdio: "inherit" });
     writeFileSync(args[0], String(child.pid));
@@ -19,6 +20,8 @@ switch (mode) {
       await Bun.write(Bun.stdout, JSON.stringify(usage));
       process.exit(0);
     }
+    // The installed CLI under launchd: the whole answer arrives, then the process stays up.
+    if (mode === "linger") await Bun.write(Bun.stdout, JSON.stringify(usage, null, 2) + "\n");
     await new Promise<void>(resolve => child.once("exit", () => resolve()));
     break;
   }

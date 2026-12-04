@@ -88,6 +88,8 @@ type AgyRunReceipt = {
   exit_code: number | null;
   signal: NodeJS.Signals | null;
   error: AgyErrorCode | null;
+  /** The whole answer had arrived and the CLI was still up after the settle time, so it was stopped. */
+  stopped_after_answer?: true;
 };
 
 const newReceipt = (): AgyRunReceipt => ({
@@ -95,9 +97,13 @@ const newReceipt = (): AgyRunReceipt => ({
   exit_code: null, signal: null, error: null,
 });
 
-export type ReadOptions = { bin?: string; args?: string[]; cwd?: string; timeoutMs?: number; now?: () => number };
+export type ReadOptions = { bin?: string; args?: string[]; cwd?: string; timeoutMs?: number; settleMs?: number; now?: () => number };
 const MAX_STDOUT_BYTES = 256 * 1024;
 const REAP_GRACE_MS = 1000;
+/** After a complete answer, how long the CLI gets to exit on its own. Under launchd it often stays up (installed receipts:
+ * the full answer 10–21 s in, still running at the 30 s deadline); its exit status then cannot be known,
+ * so a complete SUCCESS answer is kept and the group is stopped. A failing exit inside this time still fails. */
+const SETTLE_MS = 3000;
 
 /** The scheduler uses the normal signed-in CLI. A private process group bounds cleanup even if a child inherits stdout. */
 export async function readAgyUsage(o: ReadOptions = {}, receipt = newReceipt()): Promise<AgyQuota> {
@@ -127,16 +133,18 @@ export async function readAgyUsage(o: ReadOptions = {}, receipt = newReceipt()):
     try { process.kill(-child.pid, "SIGKILL"); } catch {}
   };
   return new Promise((resolve, reject) => {
-    let reapTimer: ReturnType<typeof setTimeout> | undefined;
-    let finished = false;
+    let reapTimer: ReturnType<typeof setTimeout> | undefined, settleTimer: ReturnType<typeof setTimeout> | undefined;
+    let finished = false, answer: AgyQuota | undefined;
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       clearTimeout(reapTimer);
+      clearTimeout(settleTimer);
       receipt.elapsed_ms = elapsed();
       receipt.exit_code = code !== null && code >= 0 ? code : null;
       receipt.signal = signal ?? null;
+      if (receipt.stopped_after_answer && answer) return resolve(answer);
       if (failure || code !== 0 || signal != null) return reject(failure ?? new AgyError("garbled"));
       try { resolve(parseAgyUsage(Buffer.concat(chunks).toString("utf8"), readAt)); }
       catch (error) { reject(error); }
@@ -160,8 +168,18 @@ export async function readAgyUsage(o: ReadOptions = {}, receipt = newReceipt()):
     stdout.on("data", (chunk: Buffer) => {
       receipt.first_byte_ms ??= elapsed();
       receipt.stdout_bytes += chunk.length;
-      if (receipt.stdout_bytes > MAX_STDOUT_BYTES) abort("garbled");
-      else chunks.push(chunk);
+      if (receipt.stdout_bytes > MAX_STDOUT_BYTES) return abort("garbled");
+      chunks.push(chunk);
+      if (answer || settleTimer || chunk.at(-1) !== 0x0a && chunk.at(-1) !== 0x7d) return;
+      try { answer = parseAgyUsage(Buffer.concat(chunks).toString("utf8"), readAt); } catch { return; }
+      settleTimer = setTimeout(() => {
+        if (finished || reapTimer !== undefined) return;
+        receipt.stopped_after_answer = true;
+        stopGroup();
+        stdout.destroy();
+        child.unref();
+        finish(null, null);
+      }, o.settleMs ?? SETTLE_MS);
     });
     child.once("close", finish);
   });

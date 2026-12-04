@@ -11,6 +11,10 @@ starting an interactive session or sending a prompt.
 2. It runs `agy usage --json` in a private process group with a 30-second deadline and a 256 KiB stdout limit.
    It discards stderr and stops the group on a deadline, overflow or CLI exit. On abort it allows up to one
    additional second for the killed process to close.
+   Once stdout holds a complete `SUCCESS` answer, the CLI gets three more seconds to exit. Under launchd it
+   often stays up after answering (receipts from 4 December: the whole answer 10–21 s in, still running at the
+   30 s deadline). The reader then keeps that answer, stops the group and records `stopped_after_answer` in the
+   receipt. A failing exit inside those three seconds still fails the read.
 3. It requires a successful exit and a `SUCCESS` response to the `usage` command. It accepts the Gemini and
    Claude/GPT pools and their known weekly and five-hour bucket IDs. It retains model names from the CLI's
    explicitly labelled model list when available.
@@ -45,7 +49,13 @@ CLI payloads and diagnostics stay out of the receipt.
 
 - The usage limits card shows the pool's reported models and meters. A window past its reset shows "Refreshed"
   until the next reading. A disabled window shows its reported status. An unreported window shows "Not reported".
-  When the reading is over 30 minutes old or no run has succeeded, the card falls back to the hand reading.
+  Every pool always shows both named windows. While the reading is under 30 minutes old they come from it.
+  After that, each window comes from the M4 transfer's current reading of that window (T3 Code's own agy read)
+  when it is newer, and otherwise from agy's last reading marked with its age; it never counts as current.
+  A window past its refresh time shows "Refreshed"; one no source has read says so. A full window whose refresh
+  is exactly one window after the read is shown as not started. The card head names the last good read, its
+  age, and the latest attempt when it failed. The hand reading shows only when it is newer than every
+  automatic source.
 - The history collector records numeric meters as used percentages (100 − left), dated at the CLI read time.
   It skips disabled and unreported meters.
 - `GET /api/vendors` carries the saved reading and per-pool history under `agy_quota`.

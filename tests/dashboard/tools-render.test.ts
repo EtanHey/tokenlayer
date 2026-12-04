@@ -2092,12 +2092,16 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
           expect(view.text).toContain("Claude and GPT models");
           expect(view.text).toMatch(/100%\s+left/);
           expect(view.left).toEqual(["100%","62%"]);
-          expect(view.resets).toHaveLength(2);
-          expect(view.resets[0]).toBe("Unknown");
-          expect(view.resets[0]).not.toEqual(view.resets[1]);
+          // Each pool shows both named windows; each tile carries its own reset (or why there is none), so the
+          // transfer's two windows are never merged into one pool line.
+          expect(view.text).toMatch(/Gemini models\s+Weekly\s+No reading of this window yet\s+Five-hour\s+100%\s+left\s+T3 Code read \d\d:\d\d · Quota available/);
+          expect(view.text).toMatch(/Claude and GPT models\s+Weekly\s+62%\s+left\s+T3 Code read \d\d:\d\d · refreshes \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 2 d 2 h\s+Five-hour\s+No reading of this window yet/);
         } else if (variant === "partial") {
           expect(view.text).toMatch(/100%\s+left/);
-          expect(view.text).toMatch(/Claude and GPT models[\s\S]+(reset has passed|none since its reset)/i);
+          // The window past its reset says so, and the pool's 5-hour window the transfer lacks says it has no reading.
+          expect(view.text).toMatch(/Claude and GPT models[\s\S]+Refreshed[\s\S]+the next read shows it/);
+          expect(view.text).toMatch(/Claude and GPT models[\s\S]+No reading of this window yet/);
+          expect(view.text).not.toContain("62%");
         } else if (variant === "legacy") {
           expect(view.left).toEqual([]);
           expect(view.text).toContain("62%");
@@ -2142,7 +2146,7 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
         await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await b.goto(`http://127.0.0.1:${server.port}/`);
         const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
-        const word = variant === "agy-old" ? "Read by hand" : "read automatically";
+        const word = "read automatically";
         for (let i = 0; i < 60 && !(await b.evaluate(`${card}?.innerText.includes('${word}')`)); i++) await Bun.sleep(50);
         await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
         const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
@@ -2150,6 +2154,7 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
           off:[...${card}.querySelectorAll('.agy-meter.off')].map(x=>({text:x.innerText.replace(/\\s+/g,' '),bars:x.querySelectorAll('.agy-bar').length})),
           bars:[...${card}.querySelectorAll('.agy-bar i')].map(x=>Math.round(x.getBoundingClientRect().width / x.parentElement.getBoundingClientRect().width * 1000) / 10),
           charts:${card}.querySelectorAll('.chart-wrap svg path').length,
+          clocks:[...${card}.querySelectorAll('.agy-when svg')].map(x=>x.getBoundingClientRect().height),
           rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
         if (process.env.D2_SHOTS) {
           const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
@@ -2184,8 +2189,14 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
         } else if (variant === "agy-unreported") {
           unreported.push(view);
         } else {
-          expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read (4[5-9]|5\d) min old/); // 45 min at fixture time; a loaded runner can render a minute or more later
-          expect(view.left).toEqual([]);
+          // Owner correction: an old read keeps both windows of both pools, each saying how old it is.
+          expect(view.text).toMatch(/read automatically \d\d:\d\d, (4[5-9]|5\d) min ago/); // a loaded runner can render a minute later
+          expect(view.text).not.toContain("Read by hand");
+          expect(view.left).toEqual(["72.6%", "96.1%", "50%", "100%"]);
+          expect(view.text.match(/read (4[5-9]|5\d) min ago · /g)).toHaveLength(4);
+          // Each aged tile's clock is an inline 13 px mark, never an unsized icon filling the tile.
+          expect(view.clocks).toHaveLength(4);
+          for (const h of view.clocks) expect(h).toBeLessThanOrEqual(16);
         }
       }
       for (const view of unreported) {

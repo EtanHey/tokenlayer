@@ -293,3 +293,24 @@ test("a busy run leaves both the quota and the receipt files byte-for-byte uncha
   expect(result).toEqual({ file: null, error: "busy" });
   expect([file, receiptPath(dir)].map(path => readFileSync(path, "utf8"))).toEqual(before);
 });
+
+// Installed M1 receipts: 14 of 20 timeouts had the whole ~2 KB answer 10–21 s in, then the CLI
+// stayed up until the 30 s kill, so a complete reading was thrown away.
+test("a complete answer from a CLI that stays up is kept, and the CLI is still stopped", async () => {
+  const dir = scratch(), pidFile = join(dir, "child.pid");
+  const started = performance.now();
+  const result = await runOnce({ ...options("linger", [pidFile]), dir, timeoutMs: 20_000, settleMs: 300, now: () => READ });
+  expect(result.error).toBeNull();
+  expect(result.file?.read_at).toBe(at(READ));
+  expect(result.file?.pools[0].weekly.left_pct).toBe(50);
+  expect(performance.now() - started).toBeLessThan(5000);
+  expect(receipts(dir)).toEqual([expect.objectContaining({ spawn: "ok", exit_code: null, error: null, stopped_after_answer: true })]);
+  expect(existsSync(join(dir, "agy-quota.lock"))).toBe(false);
+  expectStopped(pidFile);
+});
+
+test("a complete answer followed by a failing exit inside the settle time still fails", async () => {
+  const dir = scratch();
+  expect((await runOnce({ ...options("json-with-error"), dir, settleMs: 2000 })).file?.read_at).toBeNull();
+  expect(receipts(dir)[0]).toMatchObject({ exit_code: 7, error: "garbled" });
+});
