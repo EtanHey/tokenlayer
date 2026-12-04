@@ -183,11 +183,15 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
   // This week's strip runs to Sunday (the days still to come stay empty), so its bars keep one width all week.
   const stripTo = span === "week" ? addDays(from, 6) : to;
   // A bar the span only partly covers says so: `in_progress` holds today (its numbers are "so far"), and `clipped` starts
-  // before the span does (the 90-day edge, or the first recorded day), with `from` the first day it counts.
+  // before the span or the records do (the 90-day edge, or the first recorded day), with `from` the first day it counts.
+  // Coverage is the records' own start (`first_day`), never where the first tokens fall: a bar wholly before it is
+  // `before_records` (nothing could be recorded, which is not zero use), and this week's days to come are `future`.
+  const counted = firstDay && firstDay > from ? firstDay : from;
   const periods = new Map(bucketStarts(from, stripTo, bucket).map(start => {
-    const end = bucketEnd(start, bucket);
-    return [start, { start, end, from: start < from ? from : start, in_progress: start <= today && today <= end, clipped: start < from,
-      tokens: 0, ...splits() }];
+    const end = bucketEnd(start, bucket), before_records = firstDay !== null && end < firstDay;
+    const clipped = !before_records && start < counted;
+    return [start, { start, end, from: clipped ? counted : start, in_progress: start <= today && today <= end, clipped,
+      before_records, future: start > today, tokens: 0, ...splits() }];
   }));
   for (const r of rows) {
     const t = { input: num(r.input), output: num(r.output), cacheRead: num(r.cache_read), cacheWrite: num(r.cache_write) };

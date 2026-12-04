@@ -181,7 +181,7 @@
   },
   {
     "path": "tests/fable/unknown-weekly.test.ts",
-    "sha256": "64e892433e5950da670357f799ad17ca22b4cda24cca88686bb56c7779d8cbfe",
+    "sha256": "8ace1c637cadf08043bac43411ec1d49576cff0689da7b93318f788c9a4cb607",
     "classification": "TTL-exempt fixture",
     "reason": "Quota reset seconds/milliseconds and observation dates are fake query results and planner inputs; no session_events, session_first_ingest or ship_heartbeat inserts or shipper replay."
   },

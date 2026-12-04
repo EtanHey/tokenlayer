@@ -59,12 +59,19 @@ ${scripts.map((s) => `<script src="${assetURL(s)}" defer></script>`).join("\n")}
 </html>`;
 }
 
-const header = (title: string, meta: string, refresh = "Refresh all") => `<header class="top">
+/** Every page's title row (D1 change 5): the title, its one quiet line, then the same action pair on the right: when the
+ * numbers on screen were read ("Updated HH:MM", "Reading…" before the first answer) and one Refresh. */
+const header = (title: string, meta: string, metaId = "top-meta") => `<header class="top">
 <h1>${title}</h1>
-<span class="meta" id="top-meta">${meta}</span>
-<div class="actions"><button class="btn primary" type="button" id="refresh-now">${REFRESH}${refresh}</button></div>
+<span class="meta"${metaId ? ` id="${metaId}"` : ""}>${meta}</span>
+<div class="actions"><span class="updated" id="updated">Reading…</span><button class="btn refresh" type="button" id="refresh-now" title="Refresh readings now">${REFRESH}<span class="btn-label">Refresh</span></button></div>
 </header>
 <p class="load-status" id="load-status" role="status" hidden></p>`;
+
+/** A span picker: one shared segmented control (D2 .tl-seg), compact labels, the chosen one pressed. */
+const spanSeg = (id: string, label: string, field: string, spans: readonly (readonly [string, string])[], pressed: string) =>
+  `<div class="seg span-seg" role="group" aria-label="${label}" id="${id}">` +
+  spans.map(([value, text]) => `<button type="button" data-${field}="${value}" aria-pressed="${value === pressed}">${text}</button>`).join("") + `</div>`;
 
 const spanFeedback = (id: string) => `<div class="span-feedback" id="${id}-feedback"><span role="status"></span><button type="button" class="btn ghost" hidden></button></div>`;
 
@@ -75,7 +82,7 @@ ${header("Usage limits", "Reading…")}
 <div class="seg" role="group" aria-label="Chart shows" id="show-mode"><button type="button" data-mode="remaining" aria-pressed="true">Remaining</button><button type="button" data-mode="drain" aria-pressed="false">Drain rate</button></div>
 <div class="seg" role="group" aria-label="Prediction" id="forecast-view"><button type="button" data-view="usual" aria-pressed="true">Usual week</button><button type="button" data-view="pace" aria-pressed="false">Recent pace</button></div>
 <span class="ctl-group"><span class="ctl-label" id="burn-label">Pace from the last</span>
-<div class="seg" role="group" aria-labelledby="burn-label" id="burn-window"><button type="button" data-window="1h" aria-pressed="false">1 h</button><button type="button" data-window="3h" aria-pressed="true">3 h</button><button type="button" data-window="6h" aria-pressed="false">6 h</button></div></span>
+<div class="seg span-seg" role="group" aria-labelledby="burn-label" id="burn-window"><button type="button" data-window="1h" aria-pressed="false">1h</button><button type="button" data-window="3h" aria-pressed="true">3h</button><button type="button" data-window="6h" aria-pressed="false">6h</button></div></span>
 <button class="btn ghost" type="button" id="jump-accounts">Accounts</button>
 <div class="range"><span id="range"></span><button class="icon-btn" type="button" id="range-prev" aria-label="One week earlier">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="btn" type="button" id="range-today">Today</button><button class="icon-btn" type="button" id="range-next" aria-label="One week later">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button></div>
 </div>
@@ -90,24 +97,25 @@ ${spanFeedback("burn")}
 </div>`;
 
 const AGENTS = `<div id="agents-view" class="wrap">
-${header("Agents per Mac", "", "Refresh")}
+${header("Agents per Mac", "")}
 <p class="page-sub">An agent is one Claude, Codex or T3 conversation.</p>
 <div class="controls">
-<div class="seg" role="group" aria-label="Span" id="agents-span"><button type="button" data-value="7d" aria-pressed="true">7 d</button><button type="button" data-value="30d" aria-pressed="false">30 d</button></div>
 <div class="seg" role="group" aria-label="Macs" id="agents-macs"><button type="button" data-value="each" aria-pressed="true">Each Mac</button><button type="button" data-value="both" aria-pressed="false">Both Macs</button></div>
+${spanSeg("agents-span", "Span", "value", [["7d", "7d"], ["30d", "30d"]], "7d")}
 </div>
 <section id="agents" aria-label="Agents per Mac">${spanFeedback("agents")}<div id="macs"></div></section>
 </div>`;
 
 const SPEND = `<div id="spend-view" class="wrap">
-${header("Spend by project", "", "Refresh")}
+${header("Spend by project", "")}
 <div class="controls">
 <div class="seg" role="group" aria-label="Source" id="spend-source"><button type="button" data-value="apps" aria-pressed="true">Daily history</button><button type="button" data-value="hub" aria-pressed="false">Live hub</button></div>
-<div class="seg" role="group" aria-label="Span" id="spend-span"><button type="button" data-value="week" aria-pressed="true">This week</button><button type="button" data-value="lastweek" aria-pressed="false">Last week</button><button type="button" data-value="30d" aria-pressed="false">30 days</button><button type="button" data-value="90d" aria-pressed="false">90 days</button><button type="button" data-value="all" aria-pressed="false">All</button></div>
 <div class="seg" role="group" aria-label="Split bars by" id="spend-by"><button type="button" data-value="agent" aria-pressed="true">By agent</button><button type="button" data-value="location" aria-pressed="false">By where it ran</button><button type="button" data-value="model" aria-pressed="false">By model</button></div>
 </div>
 <section id="spend" class="card panel" aria-labelledby="spend-sub">
-<div class="panel-head"><p class="panel-sub" id="spend-sub"></p><span class="read" id="spend-read"></span></div>
+<div class="panel-head"><p class="panel-sub" id="spend-sub"></p><span class="read" id="spend-read"></span>
+${spanSeg("spend-span", "Span", "value", [["week", "This week"], ["lastweek", "Last week"], ["30d", "30d"], ["90d", "90d"], ["all", "All"]], "week")}</div>
+<p class="seg-help" id="spend-span-help" hidden>The live hub reaches back 30 days. Switch to Daily history for 90d and All.</p>
 ${spanFeedback("spend")}
 <div id="spend-strip"></div>
 <div id="spend-rows"></div>
@@ -130,12 +138,7 @@ const ROUTING_ICONS = `<svg class="sprite" width="0" height="0" aria-hidden="tru
 // The split can be turned on or off here. The hub handles account routing automatically.
 const ROUTING = `${ROUTING_ICONS}
 <div id="routing" class="wrap rt">
-<header class="top">
-<h1>Claude routing</h1>
-<span class="meta">Which Claude account serves which model. Codex, Grok Build and Antigravity aren't routed here.</span>
-<div class="actions"><span class="read" id="read-at"></span><button class="btn" type="button" id="read-now">${REFRESH}Read now</button></div>
-</header>
-<p class="load-status" id="load-status" role="status" hidden></p>
+${header("Claude routing", "Which Claude account serves which model. Codex, Grok Build and Antigravity aren't routed here.", "")}
 <section class="card panel" id="split" aria-labelledby="split-h">
 <div class="split-head">
 <h2 id="split-h">Fable split</h2>
@@ -160,15 +163,13 @@ const ROUTING = `${ROUTING_ICONS}
 <section class="card panel" id="traffic" aria-labelledby="traffic-h">
 <div class="panel-head">
 <h2 id="traffic-h">Tokens through the hub</h2>
-<div class="end traffic-end">
-<div class="legend" aria-label="Legend">
-<span><i class="sw fable"></i>Fable</span><span><i class="sw haiku"></i>Haiku</span><span><i class="sw sonnet"></i>Sonnet</span><span><i class="sw opus"></i>Opus</span><span id="lg-other" hidden><i class="sw other"></i>Unknown models</span>
-<span><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited</span><span><i class="band"></i>Fable routing off</span>
-</div>
-<div class="seg" role="group" aria-label="Span" id="traffic-span"><button type="button" data-span="48h" aria-pressed="true">48 h</button><button type="button" data-span="7d" aria-pressed="false">7 d</button><button type="button" data-span="30d" aria-pressed="false">30 d</button></div>
-</div>
+<div class="end">${spanSeg("traffic-span", "Span", "span", [["48h", "48h"], ["7d", "7d"], ["30d", "30d"]], "48h")}</div>
 </div>
 <p class="panel-sub" id="traffic-sub">Every Claude request through the hub, by the account that served it.</p>
+<div class="legend rt-legend" aria-label="Legend">
+<span><i class="sw fable"></i>Fable</span><span><i class="sw haiku"></i>Haiku</span><span><i class="sw sonnet"></i>Sonnet</span><span><i class="sw opus"></i>Opus</span><span id="lg-other" hidden><i class="sw other"></i>Unknown models</span>
+<span><svg class="tri" aria-hidden="true"><use href="#i-tri"/></svg>Rate-limited</span><span><i class="band"></i>Fable routing off</span><span id="lg-sofar"><i class="key-sofar"></i>Current hour so far</span>
+</div>
 ${spanFeedback("traffic")}
 <div id="traffic-rows"></div>
 <div class="tip rt-tip" id="traffic-tip" role="status"></div>
@@ -176,7 +177,7 @@ ${spanFeedback("traffic")}
 <section class="card panel" id="threads" aria-labelledby="threads-h">
 <div class="panel-head">
 <h2 id="threads-h">Top threads</h2>
-<div class="end"><div class="seg" role="group" aria-label="Window" id="threads-window"><button type="button" data-window="3h" aria-pressed="true">3 h</button><button type="button" data-window="24h" aria-pressed="false">24 h</button></div></div>
+<div class="end">${spanSeg("threads-window", "Window", "window", [["3h", "3h"], ["24h", "24h"]], "3h")}</div>
 </div>
 <p class="panel-sub" id="threads-sub">The 10 threads that used the most Claude tokens.</p>
 ${spanFeedback("threads")}

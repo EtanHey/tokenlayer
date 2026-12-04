@@ -260,15 +260,20 @@ test("Spend strip: today's period is drawn in progress and said 'so far'; a clip
   expect(m.cols.at(-1)).toMatchObject({ in_progress: true, part: true });
   expect(m.cols.slice(1, -1).some((c: any) => c.part)).toBe(false);
   const cap = TL.stripCaption(all, m, "by agent");
-  expect(cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2,3}\. Faded: /);
-  expect(cap).toMatch(/[A-Z][a-z]{2,3} so far\.$/);
+  // DB1 (D2 chart grammar): the peak is said in the strip's header, not the caption; in progress and a clipped start are
+  // two different marks, so the caption names them apart.
+  expect(cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. In progress: /);
+  expect(cap).not.toMatch(/Peak|Faded/);
+  expect(cap).toMatch(/In progress: [A-Z][a-z]{2,3} so far\./);
+  expect(TL.stripPeak(all, m)).toBeNull(); // All draws shares: no volume peak over full-height columns (DB1 R1)
   // Oldest first: a first month the history starts inside says from which day.
-  if (all.periods[0].clipped) expect(cap).toMatch(/Faded: [A-Z][a-z]{2,3} from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, /);
+  if (all.periods[0].clipped) expect(cap).toMatch(/Clipped start: [A-Z][a-z]{2,3} from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}\.$/);
   const week = spendView("week"), w = TL.stripModel(week, week.agents, "agents");
   expect(w.cols.filter((c: any) => c.in_progress).map((c: any) => c.start)).toEqual([spendToday]);
-  expect(TL.stripCaption(week, w, "by agent")).toMatch(/Faded: today so far\.$/);
+  expect(TL.stripCaption(week, w, "by agent")).toMatch(/In progress: today so far\.$/);
+  expect(TL.stripPeak(week, w)?.when).toMatch(/^on [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}$/);
   const ninety = spendView("90d");
-  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.families, "families"), "by model family")).toMatch(/split by model family.*Faded: (the first week from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, )?this week so far\.$/);
+  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.families, "families"), "by model family")).toMatch(/split by model family.*In progress: this week so far\.( Clipped start: the first week from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}\.)?$/);
 });
 
 test("Spend projects: 1% of the span or more show (8 to 25), the buckets come last, and only rows with 1%+ unpriced are starred", () => {
@@ -295,4 +300,48 @@ test("Spend projects: 1% of the span or more show (8 to 25), the buckets come la
   const bn = 1e6 * 1e3; // written so the date audit doesn't read it as an epoch
   expect([TL.tokenWords(396.44 * bn), TL.tokenWords(97.13 * bn), TL.shortTokens(134.4 * bn), TL.shortTokens(19.34 * bn), TL.shortTokens(3.123 * bn)])
     .toEqual(["396 B", "97.13 B", "134 B", "19.3 B", "3.12 B"]);
+});
+
+// DB1 repair (R1-1, R1-2): coverage comes from the producer's own records start (`first_day`) and today, never from where
+// the first tokens happen to fall. A Thursday stands in for today so every case exists whatever day the suite runs.
+import { mondayOf as spendMonday } from "../../src/dashboard/spend";
+const newHistory = (span: "week" | "lastweek" | "30d" | "90d" | "all", today: string, firstBack: number) => {
+  const fix = spendApps(today, Date.now(), firstBack);
+  const { from, to } = spendDays(span, today, spendAddDays(today, -firstBack));
+  return JSON.parse(JSON.stringify(spendAll(fix(spendRowsSQL(from, to, SPEND_BUCKET[span])) as SpendQueryRow[], fix("usage_daily first_day")![0] as any, span)));
+};
+const thursday = spendAddDays(spendMonday(spendToday), 3);
+
+test("DB1 Spend coverage: days before the records start and days still to come are their own states, not zero use", () => {
+  const week = newHistory("week", thursday, 1); // records from Wednesday
+  expect(week.periods.map((p: any) => [p.before_records, p.future])).toEqual([[true, false], [true, false], [false, false], [false, false],
+    [false, true], [false, true], [false, true]]);
+  const m = TL.stripModel(week, week.agents, "agents");
+  expect(m.cols.map((c: any) => (c.pre ? "pre" : c.future ? "future" : c.in_progress ? "now" : "day"))).toEqual(["pre", "pre", "day", "now", "future", "future", "future"]);
+  expect(TL.stripCaption(week, m, "by agent")).toMatch(/In progress: today so far\. No records before Wed \d{1,2} [A-Z][a-z]{2,3}\.$/);
+  // 30 days: the week the records start inside is clipped from that day; the weeks wholly before it have no records.
+  const thirty = newHistory("30d", thursday, 1), t = TL.stripModel(thirty, thirty.agents, "agents");
+  expect(t.cols.at(-1)).toMatchObject({ clipped: true, in_progress: true, from: spendAddDays(thursday, -1) });
+  expect(t.cols.slice(0, -1).every((c: any) => c.pre && !c.clipped)).toBe(true);
+});
+
+test("DB1 Spend: a period both clipped and in progress keeps both marks, in the model and the caption", () => {
+  // The real producer: All on a history that starts the day before today, so this month is cut at its start and still filling.
+  // (Records from the 1st start no month late, so a Thursday on the 1st or 2nd moves two days on.)
+  const today = Number(thursday.slice(8)) > 2 ? thursday : spendAddDays(thursday, 2);
+  const all = newHistory("all", today, 1), m = TL.stripModel(all, all.agents, "agents");
+  expect(m.cols.at(-1)).toMatchObject({ clipped: true, in_progress: true, part: true, from: spendAddDays(today, -1) });
+  expect(TL.stripCaption(all, m, "by agent")).toMatch(/In progress: [A-Z][a-z]{2,3} so far\. Clipped start: [A-Z][a-z]{2,3} from [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}\.$/);
+});
+
+test("DB1 Spend scale: tokens on the shorter spans, shares on 90 days and All, and no volume peak over shares", () => {
+  const thirty = spendView("30d"), t = TL.stripModel(thirty, thirty.agents, "agents");
+  expect(t.axis).toEqual([TL.shortTokens(t.cols[t.peakAt].tokens), TL.shortTokens(t.cols[t.peakAt].tokens / 2), "0"]);
+  expect(TL.stripPeak(thirty, t)?.value).toBe(t.axis[0]);
+  for (const span of ["90d", "all"] as const) {
+    const s = spendView(span), m = TL.stripModel(s, s.agents, "agents");
+    expect(m.axis).toEqual(["100%", "50%", "0%"]);
+    // Every column is full height, so a "Peak 118 B" over them would claim a volume the heights do not draw.
+    expect(TL.stripPeak(s, m)).toBeNull();
+  }
 });

@@ -182,32 +182,51 @@ describe("RetryingClickHouse unsent-request retry", () => {
   const rejectWith = (message: string, code: string) =>
     (() => Promise.reject(Object.assign(new Error(message), { code }))) as unknown as typeof fetch;
   const dnsFailure = rejectWith("getaddrinfo ENOTFOUND hub.example", "ENOTFOUND");
+  // Record (and optionally fail) only requests to the client's own origin. A process-wide count would
+  // also see other in-process fetches, such as tests/preload.ts's pre-warmed servers polling /ping.
+  const fetchTo = (origin: string, failure: (call: number) => typeof fetch | undefined = () => undefined) => {
+    const real = globalThis.fetch;
+    const target = new URL(origin).origin;
+    const calls: string[] = [];
+    const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const href = input instanceof Request ? input.url : String(input);
+      if (new URL(href).origin !== target) return real(input, init);
+      calls.push(href.replace(/\?.*$/, ""));
+      return (failure(calls.length) ?? real)(input, init);
+    }, { preconnect: real.preconnect }) as typeof fetch);
+    return { calls, restore: () => spy.mockRestore() };
+  };
 
   test("a DNS failure is retried with backoff and the insert lands exactly once", async () => {
     const { s, seen, client } = server(() => new Response(""));
     const quick = new RetryingClickHouse(client.config, [1, 1, 1]);
-    const spy = spyOn(globalThis, "fetch");
-    spy.mockImplementationOnce(dnsFailure).mockImplementationOnce(dnsFailure);
+    const spy = fetchTo(client.config.url, n => n <= 2 ? dnsFailure : undefined);
     try {
       await quick.insert("session_events", [{ a: 1 }], "token-1");
-      expect(spy).toHaveBeenCalledTimes(3);
+      expect(spy.calls).toHaveLength(3);
       expect(seen).toHaveLength(1);
       expect(seen[0].searchParams.get("insert_deduplication_token")).toBe("token-1");
-    } finally { spy.mockRestore(); s.stop(true); }
+    } finally { spy.restore(); s.stop(true); }
   });
 
   test("a refused connection that never recovers fails as StoreUnreachableError after every retry", async () => {
     const dead = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
     const url = `http://127.0.0.1:${dead.port}`;
     dead.stop(true);
-    const spy = spyOn(globalThis, "fetch");
+    // Other in-process work, like a pre-warmed ClickHouse polling /ping (tests/preload.ts), shares globalThis.fetch.
+    const { s: other, seen: otherSeen } = server(() => new Response("Ok."));
+    const spy = fetchTo(url);
     try {
-      const err = await new RetryingClickHouse({ url, user: "u", password: "p", database: "tokenlayer" }, [1, 1])
-        .insert("session_events", [{ a: 1 }]).catch((e: unknown) => e);
+      const [err] = await Promise.all([
+        new RetryingClickHouse({ url, user: "u", password: "p", database: "tokenlayer" }, [1, 1])
+          .insert("session_events", [{ a: 1 }]).catch((e: unknown) => e),
+        fetch(`http://127.0.0.1:${other.port}/ping`).then(r => r.text()),
+      ]);
       expect(err).toBeInstanceOf(StoreUnreachableError);
       expect(err).toMatchObject({ code: "ECONNREFUSED", attempts: 3 });
-      expect(spy).toHaveBeenCalledTimes(3);
-    } finally { spy.mockRestore(); }
+      expect(spy.calls).toEqual([`${url}/`, `${url}/`, `${url}/`]);
+      expect(otherSeen).toHaveLength(1);
+    } finally { spy.restore(); other.stop(true); }
   });
 
   test("an answer from the server is never retried, even an error", async () => {
@@ -219,13 +238,13 @@ describe("RetryingClickHouse unsent-request retry", () => {
   });
 
   test("a reset after the request may have been read is not retried", async () => {
-    const spy = spyOn(globalThis, "fetch").mockImplementation(rejectWith("The socket connection was closed unexpectedly.", "ECONNRESET"));
+    const spy = fetchTo("http://hub.example", () => rejectWith("The socket connection was closed unexpectedly.", "ECONNRESET"));
     try {
       const err = await new RetryingClickHouse({ url: "http://hub.example", user: "u", password: "p", database: "tokenlayer" }, [1, 1])
         .exec("SELECT 1").catch((e: unknown) => e);
       expect(err).not.toBeInstanceOf(StoreUnreachableError);
-      expect(spy).toHaveBeenCalledTimes(1);
-    } finally { spy.mockRestore(); }
+      expect(spy.calls).toHaveLength(1);
+    } finally { spy.restore(); }
   });
 
   test("the default backoff rides out about 14 s of DNS loss", () => {
@@ -236,13 +255,13 @@ describe("RetryingClickHouse unsent-request retry", () => {
   // The retry lives in a ship-only subclass so the drain bundle (hub-local, ratchet row bundle-drain-bytes)
   // does not carry it. The plain client therefore fails fast, and the ship must build the retrying one.
   test("only the ship's client retries; the plain client fails on the first unsent request", async () => {
-    const spy = spyOn(globalThis, "fetch").mockImplementation(dnsFailure);
+    const spy = fetchTo("http://hub.example", () => dnsFailure);
     try {
       const err = await new ClickHouse({ url: "http://hub.example", user: "u", password: "p", database: "tokenlayer" })
         .exec("SELECT 1").catch((e: unknown) => e);
       expect(err).not.toBeInstanceOf(StoreUnreachableError);
-      expect(spy).toHaveBeenCalledTimes(1);
-    } finally { spy.mockRestore(); }
+      expect(spy.calls).toHaveLength(1);
+    } finally { spy.restore(); }
     const shipMain = await Bun.file(new URL("../../src/ship/main.ts", import.meta.url)).text();
     expect(shipMain).toContain("RetryingClickHouse.fromEnv(env)");
     expect(RetryingClickHouse.fromEnv({ CLICKHOUSE_URL: "http://hub.example" }).config.url).toBe("http://hub.example");
