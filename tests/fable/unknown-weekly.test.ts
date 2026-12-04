@@ -158,11 +158,17 @@ test("estimated exhaustion preserves the reserve conflict instead of enabling A"
 });
 
 
+// Mock only the synthetic store. Other in-process fetches, such as tests/preload.ts's pre-warmed
+// ClickHouse polling /ping, pass through and cannot overwrite the captured signal (#282).
 const mockFetch = (implementation: (
   input: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1],
-) => Promise<Response>) => spyOn(globalThis, "fetch").mockImplementation(
-  Object.assign(implementation, { preconnect: globalThis.fetch.preconnect }),
-);
+) => Promise<Response>) => {
+  const real = globalThis.fetch;
+  return spyOn(globalThis, "fetch").mockImplementation(Object.assign((input: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) =>
+    new URL(input instanceof Request ? input.url : String(input)).origin === "http://synthetic.invalid"
+      ? implementation(input, options) : real(input, options),
+  { preconnect: real.preconnect }) as typeof fetch);
+};
 
 test("history timeout cancels the actual ClickHouse fetch", async () => {
   let signal: AbortSignal | null | undefined;
