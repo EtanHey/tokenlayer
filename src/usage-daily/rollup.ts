@@ -1,11 +1,10 @@
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { assertValidDay, assertValidMachine, queryLiveFloor, readExistingDaily, writeDailyDiff } from "./store";
+import { SESSION_RETENTION_DAYS } from "../lib/session-retention";
+import { planRollupWrites, type HeldGroup } from "./plan";
 import {
   addDays,
   compareDailyRows,
-  counterDrops,
-  dailyRowKey,
-  isActiveDailyRow,
   T3_ANTIGRAVITY_PATH_SQL,
   usesAgyLiveFloor,
   type MachineLiveFloor,
@@ -35,8 +34,8 @@ export type RollupResult = {
   firstDay: string | null;
   lastDay: string | null;
   sourcePaths: number;
-  /** Machine-days left unchanged because recomputing them would lower a stored counter. */
-  heldDays: { machine: string; day: string }[];
+  /** Stored groups left unchanged because relabelling them could not be proven safe (see plan.ts). */
+  heldGroups: HeldGroup[];
   rows: UsageDailyRow[];
 };
 
@@ -265,7 +264,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       firstDay: null,
       lastDay: null,
       sourcePaths: 0,
-      heldDays: [],
+      heldGroups: [],
       rows: [],
     };
   }
@@ -322,28 +321,14 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     readonly,
   });
 
-  // A T3 Antigravity row used to be stored as harness t3 under the same day/machine/client/project/model. The old key
-  // was what the rollup overwrote before, so it is superseded whatever wrote it (a backfill row too, once the live
-  // floor reaches its day); without this the old and new keys would both count.
-  const computedKeys = new Set(computed.map(dailyRowKey));
-  const isLegacyAgyKey = (prev: UsageDailyRow) =>
-    prev.harness === "t3" && prev.client === "t3-code" &&
-    computedKeys.has(dailyRowKey({ ...prev, harness: "antigravity" }));
-  const replaces = (prev: UsageDailyRow) =>
-    isOwnedByRollup(prev) && (prev.source === "rollup" || isLegacyAgyKey(prev));
-
-  // Never lose stored tokens: a machine-day whose recompute would lower any counter of the rows it rewrites (e.g. a
-  // retained day whose earliest session_events part already expired) is held unchanged and reported.
-  const machineDay = (r: Pick<UsageDailyRow, "machine" | "day">) => `${r.machine}\0${r.day}`;
-  const rewritten = [...existing.values()].filter(
-    (prev) => isActiveDailyRow(prev) && (computedKeys.has(dailyRowKey(prev)) || replaces(prev)),
-  );
-  const held = new Set(counterDrops(rewritten, computed, machineDay).map((d) => d.group));
-  const heldDays = [...held].sort().map((g) => {
-    const [machine, day] = g.split("\0") as [string, string];
-    return { machine, day };
+  const plan = planRollupWrites({
+    computed,
+    existing: existing.values(),
+    owned: isOwnedByRollup,
+    retainedFromDay: addDays(floor.todayIl, -(SESSION_RETENTION_DAYS - 2)),
   });
-  const rows = computed.filter((r) => !held.has(machineDay(r)));
+  const rows = plan.rows;
+  const heldGroups = plan.held;
 
   const distinctDays = rows.map((r) => r.day).sort();
   const firstDay = distinctDays[0] ?? null;
@@ -362,7 +347,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       firstDay,
       lastDay,
       sourcePaths,
-      heldDays,
+      heldGroups,
       rows,
     };
   }
@@ -374,7 +359,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     cutoffDay: null,
     sourcePaths,
     existing,
-    shouldTombstone: (prev) => !held.has(machineDay(prev)) && replaces(prev),
+    shouldTombstone: plan.tombstone,
   });
 
   return {
@@ -388,7 +373,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     firstDay: writeRes.firstDay,
     lastDay: writeRes.lastDay,
     sourcePaths,
-    heldDays,
+    heldGroups,
     rows,
   };
 }

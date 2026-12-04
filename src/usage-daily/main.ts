@@ -219,8 +219,11 @@ if (import.meta.main) {
         writeOut(
           `rollup-daily mode=${res.mode} applied=${res.applied} window_start=${res.windowStartDay ?? "all"} today_il=${res.todayIl} rows_computed=${res.rowsComputed} rows_written=${res.rowsWritten} tombstones=${res.tombstonesWritten} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} source_paths=${res.sourcePaths}`,
         );
-        if (res.heldDays.length > 0) {
-          writeOut(`held machine-days (recompute would lower a stored counter; left unchanged): ${res.heldDays.map((d) => `${d.machine} ${d.day}`).join(", ")}`);
+        if (res.heldGroups.length > 0) {
+          writeOut(`held groups (left unchanged, not relabelled): ${res.heldGroups.length}`);
+          for (const g of res.heldGroups) {
+            writeOut(`  ${g.machine} ${g.day} client=${g.client} project=${g.project} model=${g.model || "(none)"} reason=${g.reason}`);
+          }
         }
       }
     }
