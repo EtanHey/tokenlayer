@@ -1,6 +1,6 @@
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { assertValidDay, assertValidMachine, queryLiveFloor, readExistingDaily, writeDailyDiff } from "./store";
-import { addDays, compareDailyRows, type MachineLiveFloor, type UsageDailyRow } from "./types";
+import { addDays, compareDailyRows, T3_ANTIGRAVITY_PATH_SQL, usesAgyLiveFloor, type MachineLiveFloor, type UsageDailyRow } from "./types";
 import { foldWorktreeSQL } from "./project";
 
 export type RollupOptions = {
@@ -90,7 +90,7 @@ export function buildRollupSQL(
       const nonAgyCond = mf.nonAgyLiveStartDay
         ? `toDate(c.context_ts, 'Asia/Jerusalem') >= toDate('${assertValidDay(mf.nonAgyLiveStartDay)}')`
         : "0";
-      predicates.push(`(c.machine = '${safeM}' AND if(c.harness = 'antigravity', ${agyCond}, ${nonAgyCond}))`);
+      predicates.push(`(c.machine = '${safeM}' AND if(c.harness = 'antigravity' AND c.client != 't3-code', ${agyCond}, ${nonAgyCond}))`);
     }
     ownedClause = `\n      AND (${predicates.join(" OR ")})`;
   }
@@ -144,7 +144,8 @@ export function buildRollupSQL(
       AND e.type = 'session_meta'${eMachineClause}${pathFilter}
     GROUP BY e.machine, e.path
 ), file_meta AS (
-    SELECT fh.machine AS machine, fh.path AS path, fh.harness AS harness,
+    SELECT fh.machine AS machine, fh.path AS path,
+           if(fh.harness = 't3' AND match(fh.path, '${T3_ANTIGRAVITY_PATH_SQL}'), 'antigravity', fh.harness) AS harness,
            multiIf(
                fh.harness = 't3', 't3-code',
                fh.harness = 'antigravity', 'agy',
@@ -261,17 +262,17 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
   const rawRows = await ch.queryJSON<RollupQueryRow>(sql);
 
   // Exclude any TTL-truncated partial boundary Israel day (owned by backfill-daily).
-  const isOwnedByRollup = (machine: string, harness: string, day: string): boolean => {
-    const mf = floor.byMachine.get(machine);
+  const isOwnedByRollup = (r: Pick<UsageDailyRow, "machine" | "harness" | "client" | "day">): boolean => {
+    const mf = floor.byMachine.get(r.machine);
     if (!mf) return false;
-    if (windowStartDay && day < windowStartDay) return false;
-    const minLiveDay = harness === "antigravity" ? mf.agyLiveStartDay : mf.nonAgyLiveStartDay;
-    return minLiveDay !== null && day >= minLiveDay;
+    if (windowStartDay && r.day < windowStartDay) return false;
+    const minLiveDay = usesAgyLiveFloor(r) ? mf.agyLiveStartDay : mf.nonAgyLiveStartDay;
+    return minLiveDay !== null && r.day >= minLiveDay;
   };
 
   const totalRow = rawRows.find((r) => Number(r.is_total) === 1);
   const rows: UsageDailyRow[] = rawRows
-    .filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r.machine, r.harness, r.day))
+    .filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r))
     .map((r) => ({
       day: r.day,
       machine: r.machine,
@@ -335,7 +336,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     cutoffDay: null,
     sourcePaths,
     existing,
-    shouldTombstone: (prev) => prev.source === "rollup" && isOwnedByRollup(prev.machine, prev.harness, prev.day),
+    shouldTombstone: (prev) => prev.source === "rollup" && isOwnedByRollup(prev),
   });
 
   return {

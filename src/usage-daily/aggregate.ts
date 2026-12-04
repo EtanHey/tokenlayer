@@ -15,6 +15,7 @@ import {
   israelDay,
   israelDayStartUtcMs,
   resolveClient,
+  T3_ANTIGRAVITY_PATH,
   type ClientMonthRow,
   type HarnessMonthRow,
   type UsageClient,
@@ -305,6 +306,10 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
   }
 
   const finalHarness = harnessDecided ?? detectHarness(file.kind, headLines) ?? defaultHarness;
+  // T3 Antigravity: who ran is Antigravity, where it ran is T3 (rollup SQL twin: file_meta, T3_ANTIGRAVITY_PATH_SQL).
+  if (file.kind === "t3-antigravity" && T3_ANTIGRAVITY_PATH.test(file.logical)) {
+    return { harness: "antigravity", client: "t3-code", logical: file.logical, hasAnyCwd, buckets };
+  }
   const finalClient = resolveClient(finalHarness, claudeEntrypoint, codexOriginator);
   return { harness: finalHarness, client: finalClient, logical: file.logical, hasAnyCwd, buckets };
 }

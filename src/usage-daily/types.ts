@@ -83,6 +83,24 @@ export function resolveClient(harness: string, entrypoint: string, originator: s
   return "other";
 }
 
+/**
+ * T3 Code drives Antigravity through ACP and keeps each native transcript at
+ * `<profile>/antigravity-acp/brain/<session>/.system_generated/logs/transcript.jsonl`. The shipper stores those events
+ * with harness `t3` (where it ran), so session_events' 30-day TTL applies to them. usage_daily records who ran as
+ * harness `antigravity` and where as client `t3-code`, from that native path alone: a missing model never decides it.
+ * The rollup SQL twin is `T3_ANTIGRAVITY_PATH_SQL`.
+ */
+export const T3_ANTIGRAVITY_PATH = /\/antigravity-acp\/brain\/[^/]+\/\.system_generated\/logs\/transcript\.jsonl$/;
+export const T3_ANTIGRAVITY_PATH_SQL = "/antigravity-acp/brain/[^/]+/[.]system_generated/logs/transcript[.]jsonl$";
+
+/**
+ * Whether a usage_daily row's live window follows the TTL-exempt Antigravity floor. Only standalone Antigravity
+ * (client `agy`) is TTL-exempt in session_events; T3 Antigravity events are stored as harness `t3` and expire.
+ */
+export function usesAgyLiveFloor(r: { harness: string; client: string }): boolean {
+  return r.harness === "antigravity" && r.client !== "t3-code";
+}
+
 export type MachineLiveFloor = {
   machine: string;
   /** First complete Israel day owned by live session_events for TTL-bound harnesses; null if none. */

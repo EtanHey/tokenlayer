@@ -8,6 +8,7 @@ import {
   isActiveDailyRow,
   parseIsoDay,
   rowTotalTokens,
+  usesAgyLiveFloor,
   type ClientMonthRow,
   type HarnessMonthRow,
   type MachineLiveFloor,
@@ -75,11 +76,11 @@ export type BackfillResult = {
 };
 
 export function isInBackfillScope(
-  r: Pick<UsageDailyRow, "day" | "harness">,
+  r: Pick<UsageDailyRow, "day" | "harness" | "client">,
   floor: MachineLiveFloor | undefined,
 ): boolean {
   if (!floor) return true;
-  const cutoff = r.harness === "antigravity" ? floor.agyLiveStartDay : floor.nonAgyLiveStartDay;
+  const cutoff = usesAgyLiveFloor(r) ? floor.agyLiveStartDay : floor.nonAgyLiveStartDay;
   return cutoff === null || r.day < cutoff;
 }
 
