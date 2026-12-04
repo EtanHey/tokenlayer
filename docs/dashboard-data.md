@@ -173,14 +173,12 @@ can still get it.
   length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
   since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live
   reading wins.
-- Antigravity read from agy's own `/usage` panel on the M1 (docs/agy-quota.md) comes first while that reading is at
-  most 30 minutes old: `source: "live"`, `read_at` is the panel's read time, and each pool carries `weekly` and
-  `five_hour` (each null once past its own `resets_at`). The pool's `used_pct` is its tighter current window. When agy
-  shows a pool's five-hour limit as switched off (its weekly limit is used up), that window is
-  `{ used_pct: null, resets_at: null, off: "weekly" }` (`off: "unknown"` for any other wording) and the pool's
-  `used_pct` is its weekly value, 100. Once the weekly `resets_at` has passed, `off` goes and both windows are null
-  until the next read. The
-  hand reading's pools carry the same two windows. Both fields are additive: the older keys are unchanged.
+- Antigravity read from `agy usage --json` on the M1 (docs/agy-quota.md) comes first while that reading is at
+  most 30 minutes old: `source: "live"`, `read_at` is the CLI's read time, and each pool carries `weekly` and
+  `five_hour`. Each has a null percentage once past its own reset. An unreported meter has null usage and reset.
+  The pool's `used_pct` is its tighter current window. A disabled window has `off: "weekly"` when agy gives
+  weekly exhaustion as the reason, or `off: "unknown"` for another reason. A window blocked by the weekly limit
+  drops `off` once the weekly reset passes. The hand reading's pools carry the same two windows.
 - `claude` is null when the hub can't be read; the labs list always has its four fixed ids.
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
@@ -391,6 +389,6 @@ entry as `hand_reading`, even when the M4 snapshot is missing. A current live re
 The card shows the lower remaining percentage among the windows that still apply in each pool, with
 the observation time in Israel time. Each window expires at its entered reset time or after its full
 length (five hours or seven days), whichever comes first. The card adds the elapsed age after seven days.
-Hand readings do not enter quota history or pace calculations. When agy's own panel has been read automatically in
+Hand readings do not enter quota history or pace calculations. When the JSON usage command has succeeded in
 the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically"; otherwise
 it shows the hand reading and names why the automatic one is not shown.
