@@ -134,19 +134,20 @@ test('current unused Antigravity pool survives an expired sibling and retains a 
 });
 
 test('reveal source class is fixed, default-only, and carries no account or cache identifiers', () => {
-  const rows = envelope({codex:{source:'t3-cache:codex',source_generation:{mtime_ms:1,ctime_ms:1,ino:1},email:'generated@example.invalid',auth:{email:'generated@example.invalid'}},
-    cursor:{source:'t3-cache:custom-user'}}).vendors;
-  expect(rows.codex.quota_source).toBe('m4-t3-default');
-  expect(envelope(rows).vendors.codex.quota_source).toBe('m4-t3-default');
-  expect(rows.cursor.quota_source).toBeUndefined();
+  const address='generated'+'@example.invalid';
+  const rows = envelope({codex:{source:'t3-cache:codex',account_handle:'a'.repeat(32),email:address,auth:{email:address}},
+    cursor:{source:'t3-cache:custom-user',account_handle:'b'.repeat(32)}}).vendors;
+  expect(rows.codex.account_handle).toBe('a'.repeat(32));
+  expect(envelope(rows).vendors.codex.account_handle).toBe('a'.repeat(32));
+  expect(rows.cursor.account_handle).toBeUndefined();
   expect(JSON.stringify(rows)).not.toContain('generated');
   expect(JSON.stringify(rows)).not.toContain('custom-user');
 });
 
-test('reveal generation rejects missing, nonnumeric or nonfinite metadata; no extra private fields survive',()=>{
-  for(const source_generation of [null,{},'private-generation',{mtime_ms:1,ctime_ms:1,ino:'private'}, {mtime_ms:Infinity,ctime_ms:1,ino:1}])
-    expect(envelope({codex:{source:'t3-cache:codex',source_generation}}).vendors.codex.quota_source).toBeUndefined();
-  const row=envelope({codex:{source:'t3-cache:codex',source_generation:{mtime_ms:1,ctime_ms:2,ino:3,email:'generated@example.invalid'}}}).vendors.codex;
-  expect(row.source_generation).toEqual({mtime_ms:1,ctime_ms:2,ino:3});
-  expect(JSON.stringify(row)).not.toContain('@');
+test('legacy and malformed associations carry quota only',()=>{
+  for (const account_handle of [null,{},'abc','a'.repeat(33),'x'.repeat(32)]) {
+    const row=envelope({codex:{source:'t3-cache:codex',pct:12,account_handle,source_generation:{mtime_ms:1,ctime_ms:2,ino:3}}}).vendors.codex;
+    expect(row.pct).toBe(12);
+    expect(row.account_handle).toBeUndefined();
+  }
 });

@@ -1444,7 +1444,7 @@
   function clearIdentities() {
     for (const hide of identityResets) hide();
   }
-  function identityControl(parent, provider, account) {
+  function identityControl(parent, provider, handle) {
     const line = document.createElement("div");
     line.className = "identity-line";
     const label = document.createElement("span"), value = document.createElement("span");
@@ -1452,8 +1452,9 @@
     value.className = "identity-value";
     line.append(label, value);
     parent.append(line);
-    if (provider === "antigravity" || !account || !account.observed_at) {
-      label.textContent = "Identity unavailable";
+    if (provider === "antigravity" || !handle) {
+      label.textContent = provider === "antigravity" ? "Antigravity does not report a sign-in email." :
+        "No verified sign-in email from this provider.";
       return;
     }
     const button = document.createElement("button");
@@ -1469,7 +1470,7 @@
       if (request) request.abort();
       request = null;
       value.replaceChildren();
-      label.textContent = "Identity hidden";
+      label.textContent = "Account " + handle.slice(0, 6).toUpperCase() + " · ••••••@••••••";
       button.textContent = "Reveal";
       button.setAttribute("aria-label", "Reveal sign-in email");
       button.setAttribute("aria-expanded", "false");
@@ -1492,15 +1493,15 @@
         const response = await fetch("/api/identity", { method: "POST", credentials: "same-origin", cache: "no-store",
           signal: pending.signal, headers: { "Content-Type": "application/json",
             "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content },
-          body: JSON.stringify({ provider, ...account }) });
+          body: JSON.stringify({ provider, handle }) });
         const result = response.ok ? await response.json() : null;
         if (pending.signal.aborted || request !== pending || !line.isConnected) return;
         if (result && result.status === "available" && typeof result.email === "string") {
           label.textContent = "Signed in as";
           value.textContent = result.email;
-        } else { hide(); label.textContent = "Identity unavailable"; }
+        } else { hide(); label.textContent = "Identity unavailable. Could not verify this sign-in."; }
       } catch {
-        if (request === pending && !pending.signal.aborted) { hide(); label.textContent = "Identity unavailable"; }
+        if (request === pending && !pending.signal.aborted) { hide(); label.textContent = "Identity unavailable. Could not verify this sign-in."; }
       } finally {
         if (request === pending) { request = null; button.removeAttribute("aria-busy"); }
       }
@@ -1558,7 +1559,7 @@
     }
     const model = lab.models.find((m) => m.acct.credential === ui.claudeView);
     const acct = model.acct, read = ms(acct.read_at);
-    identityControl(section, "claude", { credential: acct.credential, observed_at: acct.read_at });
+    identityControl(section, "claude", acct.account_handle);
     const shown = shownLab(accountLab(model, rng), served(weeklyOf(model), fc.error), rng, undefined, "weekly limit");
     const fable = acct.fable && (acct.fable.pct !== null || acct.role === "fable") ? acct.fable : { quiet: "Not on this account" };
     // Fable's own line and error, never the weekly one; a Fable limit the account does not have is shown as off.
@@ -1688,7 +1689,7 @@
     });
     if (lab.id !== "claude") {
       const row = ui.vendors && ui.vendors.vendors && ui.vendors.vendors[lab.id];
-      identityControl(body, lab.id, row ? { observed_at: row.observed_at } : null);
+      identityControl(body, lab.id, row?.account_handle);
     }
     if (lab.error) body.insertAdjacentHTML("beforeend", `<p class="problem">${esc(lab.error)}</p>`);
     else if (lab.id === "claude") claudeBody(body, lab, rng, data);

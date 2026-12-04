@@ -1,4 +1,5 @@
-import { readVendorIdentity, sameReading, validEmail, type IdentityProvider, type IdentityReading } from "./identity";
+import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
+import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
 import { readAgyFile } from "../usage/agy-quota";
 import { usageSummary } from "./usage-api";
@@ -111,8 +112,9 @@ export function createHandler(o: {
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
-  /** Explicit reveal only: read the selected quota source, with no cache or durable identity. */
-  vendorIdentity?: (provider: IdentityProvider, reading: IdentityReading) => Promise<string | null>;
+  identityKey?: Buffer | string | null;
+  /** Explicit reveal only. */
+  vendorIdentity?: (provider: IdentityProvider, handle: string) => Promise<string | null>;
   vendorSnapshot?: () => ReturnType<typeof readVendorSnapshot>;
   handReading?: () => ReturnType<typeof readHandReading>;
   /** agy usage --json, read on this Mac every 10 minutes (docs/agy-quota.md); tests inject a fixture. */
@@ -170,6 +172,11 @@ export function createHandler(o: {
   function token(login: string) {
     return createHmac("sha256", o.secret).update(login).digest("hex");
   }
+  const maskKey = o.identityKey === undefined ? o.secret : o.identityKey;
+  function claudeHandle(c: Observation) {
+    if (!maskKey || !c.auth_index || c.disabled || c.unavailable || c.status !== "active") return null;
+    return accountHandle(maskKey, ["hub-claude", c.auth_index], c.email);
+  }
   function history() {
     const p = o.events ?? eventPath();
     return existsSync(p)
@@ -212,32 +219,25 @@ export function createHandler(o: {
         const body = await r.json().catch(() => null);
         if (!body || typeof body !== "object" || Array.isArray(body) ||
           !["claude", "codex", "cursor", "antigravity"].includes(body.provider) ||
-          Object.keys(body).some(k => !["provider", "credential", "observed_at"].includes(k)))
+          Object.keys(body).some(k => !["provider", "handle"].includes(k)))
           return json({ error: "Invalid identity selection" }, 400);
         const unavailable = () => json({ status: "unavailable" });
+        if (!isHandle(body.handle) || body.provider === "antigravity") return unavailable();
         try {
-          if (body.provider === "antigravity") return unavailable(); // agy usage does not prove a sign-in email.
-          const observedMs = typeof body.observed_at === "string" ? Date.parse(body.observed_at) : NaN;
-          if (!Number.isFinite(observedMs))
-            return unavailable();
           if (body.provider === "claude") {
             const obs = await o.hub.observations();
-            const matches = obs.filter(c => labelHash(c.auth_index) === body.credential);
-            const c = matches.length === 1 ? matches[0] : null;
-            if (!c || c.disabled || c.unavailable || Date.parse(c.quota?.observed_at ?? "") !== observedMs ||
-              quota(c.quota, "7d").stale || !validEmail(c.email)) return unavailable();
-            return json({ status: "available", email: c.email });
+            const matches = obs.filter(c => claudeHandle(c) === body.handle);
+            return matches.length === 1 ? json({ status: "available", email: matches[0]!.email }) : unavailable();
           }
           const read = o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot;
-          const before = await read();
-          const row = "vendors" in before ? before.vendors?.[body.provider as IdentityProvider] : null;
-          if (!row || !row.observed_at || row.quota_source !== "m4-t3-default" || row.stale || row.observed_at !== body.observed_at || !row.windows?.length || !row.source_generation) return unavailable();
-          const reading = { observed_at: row.observed_at, windows: row.windows, source_generation:row.source_generation };
-          const email = await (o.vendorIdentity ?? readVendorIdentity)(body.provider, reading);
-          const after = await read();
-          const current = "vendors" in after ? after.vendors?.[body.provider as IdentityProvider] : null;
-          if (!validEmail(email) || !current || current.quota_source !== "m4-t3-default" || current.stale || !sameReading(row, current)) return unavailable();
-          return json({ status: "available", email });
+          const selected = async () => {
+            const snapshot = await read();
+            const row = "vendors" in snapshot ? snapshot.vendors?.[body.provider as IdentityProvider] : null;
+            return row?.account_handle === body.handle;
+          };
+          if (!await selected()) return unavailable();
+          const email = await (o.vendorIdentity ?? readVendorIdentity)(body.provider, body.handle);
+          return email && await selected() ? json({ status: "available", email }) : unavailable();
         } catch { return unavailable(); }
       }
       if (RETIRED_POSTS.has(u.pathname)) return json({ error: "This dashboard action has been retired." }, 410);
@@ -557,6 +557,7 @@ export function createHandler(o: {
       const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" });
       const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" });
       return { label, credential: labelHash(c.auth_index), status: c.status,
+        ...(!lean ? {account_handle: claudeHandle(c)} : {}),
         role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
           : "all models (by priority)",
         models, priority: c.priority ?? null, weekly, fable,
@@ -661,6 +662,7 @@ export function start(page?: (token: string, view: View) => string) {
       origin:
         env.TOKENLAYER_DASHBOARD_ORIGIN ?? "https://locals-macbook-pro.tail5ef6be.ts.net:8448",
       secret: crypto.randomUUID(),
+      identityKey: accountKey(join(homedir(), ".config/tokenlayer")),
       hub: routingHub(env, ch),
       fableAccount: env.TOKENLAYER_FABLE_ACCOUNT,
       ch,
