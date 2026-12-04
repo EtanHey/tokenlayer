@@ -140,12 +140,24 @@ Both query lookbacks are stated in `limits`.
 The overview also returns `forecast` (cut D; omitted in lean reads), the usual-week line per Claude account:
 `{method:"hour-of-week", accounts:[{credential, weekly, fable}]}`. Each meter is either
 `{method, origin, points:[{t,v}], stop:{at, why:"reset"|"support"|"horizon"}, weeks:{min,max}, history_days, measured}`
-or `{method, points:null, reason, history_days, measured}`. A meter without two earlier weeks of readings for an hour has
-no line; there is never a flat fill-in. `measured` is that meter's own row from the weekly check (docs/forecast.md):
-`{scored_at, failed_at?, qualified, horizons:{"6h"|"24h"|"reset": {n, mae, coverage, pace_mae, paired, completed_cycles, thin}}}`,
-or `{scored_at:null, reason}` when it was not scored. The pooled total is never scored. A failed history read gives
-`forecast: {error: "Forecast history unavailable"}`. `/api/vendors` adds the same `forecast` per vendor entry (its 7-day
-window) and `agy_quota.forecast[pool][meter]`. Every earlier field is unchanged, so older clients read the same response.
+or `{method, points:null, reason, history_days, measured}`. `origin` is the serving time; the line starts there at the
+latest recorded reading. A meter abstains with a reason when it has no readings, when its latest reading is over 10
+minutes old (30 for Antigravity), when its reset is not reported or has passed, or when an hour lacks two earlier weeks
+of readings; there is never a flat fill-in. `measured` is that meter's own row from the weekly check (docs/forecast.md):
+`{scored_at, failed_at?, qualified, horizons:{"6h"|"24h"|"reset": {eligible, targets, predicted, n, mae, target_coverage,
+prediction_coverage, paired, paired_mae, pace1_mae, pace3_mae, pace6_mae, pace_mae, completed_cycles, thin}}}`, or
+`{scored_at:null, reason}` when it was not scored. The pooled total is never scored. A failed history read gives
+`forecast: {error: "Forecast history unavailable"}`. `/api/vendors` adds `forecasts` per vendor entry, one line per window
+the feed reports (keyed by window, so the page draws the window it binds at its own clock), and
+`agy_quota.forecast[pool][weekly|five_hour]`. Every earlier field is unchanged, so older clients read the same response.
+
+The line is computed from the readings the weekly check replays (`src/forecast/history.ts`, `forecastBasis` in
+`src/forecast/seasonal.ts`): the same columns, the same 30-day window, every intrahour drop and reset, and only readings
+already ingested. Claude's history is read in full every 15 minutes and topped up with newly ingested rows on each
+overview; a late reading dated inside the cached history forces a full read. The dashboard's query drops only repeated
+readings that are not their hour's last (`liveOnly`), which leaves the line at the present unchanged; on synthetic
+data at one reading per 10 s for two accounts, it returned 3,940 rows in about 300 ms against 1.04 million raw rows.
+Vendor readings (about 26 ms) are read on every refresh. The chart's recorded lines keep their hourly display queries.
 
 `GET /api/agents` returns `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s}]}` for m1
 and m4. Missing heartbeats have null age. This poll omits the seven-day hourly query and hub reads.

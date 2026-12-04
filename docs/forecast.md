@@ -11,9 +11,13 @@ still available as the second view (`?forecast=pace`) until two more full weekly
 
 - **Usual week**: where the line ends (at the reset, or where support runs out) and the reset.
 - **Learned from**: the days of history used and how many earlier weeks support each hour.
-- **Accuracy line**: the meter's own last measured error from the weekly check, with the date, horizon, sample size
-  and completed cycles. Fewer than 30 checks or 2 completed cycles is labelled a thin sample. A meter that was not
+- **Accuracy**: the meter's own last measured error from the weekly check, with the date, then one row per horizon
+  with its sample size and completed cycles. Fewer than 30 checks or 2 completed cycles is labelled a thin sample. A meter that was not
   scored says so. Claude's pooled total is never given an accuracy number; each account has its own.
+- **The card's other limits**: Fable on a Claude account and each Antigravity pool's five-hour limit show their own
+  line, basis and error. A Codex or Grok Build window other than the tightest says it is not tracked (only the tightest
+  is recorded); an off limit says Off. When the page moves to another window after a reset, it shows that window's own
+  line or says why there is none, never the expired window's.
 
 ## The weekly check
 
@@ -26,9 +30,21 @@ still available as the second view (`?forecast=pace`) until two more full weekly
 3. Writes `~/.config/tokenlayer/forecast/scores.json` (mode 600, atomic rename) and appends one line to
    `runs.jsonl`.
 
-The score file holds only aggregates per meter key: n, MAE, coverage, the best recent-pace MAE, paired count and
-completed cycles. It holds no readings, no addresses and no error text. A failed run leaves `scores.json` as it
-was and appends `{at, ok:false, stage}`. The cards then show the last valid date and the failed check's date.
+The score file (version 2) holds only aggregates per meter key and horizon: eligible origins (target time passed),
+origins with an observed target, origins with a prediction, matched predictions (`n`) and their MAE, target and
+prediction coverage, and, on the paired targets where every model predicted, the hour-of-week MAE beside each recent
+pace's MAE and the best of them. Plus completed cycles. It holds no readings, no addresses and no error text. A
+version-1 file from the first draft still reads: its matched count, MAE and cycles show, and the counts it lacked read
+as unknown.
+
+A run succeeds only when the new score file is in place and its receipt line is appended to `runs.jsonl`. If any
+step fails, including that append after the file was replaced, the previous `scores.json` is put back (or the new one
+removed when there was none), `{at, ok:false, stage}` is appended when possible, and the job exits 1. The cards then
+show the last valid date and the failed check's date.
+
+The dashboard draws from the same readings the check replays (`src/forecast/history.ts`): at one hourly origin the
+served line and the replay's predictions are equal at 6 h, 24 h and the reset, or both abstain
+(`tests/forecast/api.test.ts`).
 
 `TOKENLAYER_FORECAST_DIR` overrides the directory (tests use temporary directories).
 
