@@ -197,8 +197,11 @@ test("background refresh leaves the notice hidden while a failed refresh is stil
     document: {
       body: { dataset: { page: "spend" } },
       getElementById: (id: string) => id === "load-status" ? banner : {
-        setAttribute() {}, addEventListener(_event: string, handler: typeof refresh) { refresh = handler; },
+        setAttribute() {}, addEventListener(_event: string, handler: typeof refresh) {
+          if (id === "refresh-now") refresh = handler;
+        },
         removeAttribute() { rendered.resolve(); },
+        querySelector: () => ({ addEventListener() {} }),
         replaceChildren() {}, classList: { toggle() {} },
       },
       querySelectorAll: () => [], querySelector: () => ({}),
@@ -212,8 +215,9 @@ test("background refresh leaves the notice hidden while a failed refresh is stil
         : { as_of: new Date().toISOString(), spend: { rows: [], total: 0 } }, { headers: { "X-Tokenlayer-Data-Stale": stale } });
     },
     ResizeObserver: class { observe() {} },
-    setTimeout, clearTimeout, setInterval() {},
+    AbortController, setTimeout, clearTimeout, setInterval() {},
   });
+  runInContext(readFileSync("src/dashboard/span-picker.js", "utf8"), ctx);
   runInContext(readFileSync("src/dashboard/overview.js", "utf8"), ctx);
   await rendered.promise;
   expect(banner.hidden).toBe(true);

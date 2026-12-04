@@ -53,6 +53,7 @@ ${nav}
 ${body}
 </main>
 </div>
+${scripts.length ? `<script src="${assetURL("/span-picker.js")}" defer></script>` : ""}
 ${scripts.map((s) => `<script src="${assetURL(s)}" defer></script>`).join("\n")}
 </body>
 </html>`;
@@ -65,6 +66,8 @@ const header = (title: string, meta: string, refresh = "Refresh all") => `<heade
 </header>
 <p class="load-status" id="load-status" role="status" hidden></p>`;
 
+const spanFeedback = (id: string) => `<div class="span-feedback" id="${id}-feedback"><span role="status"></span><button type="button" class="btn ghost" hidden></button></div>`;
+
 const USAGE = `<div id="usage-view" class="wrap">
 ${header("Usage limits", "Reading…")}
 <div class="tabs" role="tablist" aria-label="Labs" id="provider-tabs"></div>
@@ -75,6 +78,7 @@ ${header("Usage limits", "Reading…")}
 <button class="btn ghost" type="button" id="jump-accounts">Accounts</button>
 <div class="range"><span id="range"></span><button class="icon-btn" type="button" id="range-prev" aria-label="One week earlier">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="btn" type="button" id="range-today">Today</button><button class="icon-btn" type="button" id="range-next" aria-label="One week later">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button></div>
 </div>
+${spanFeedback("burn")}
 <section id="limits" aria-label="Usage limits per lab"></section>
 <section id="accounts-list" aria-label="Accounts">
 <div class="list-filter"><label class="search"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><input id="acct-search" type="search" placeholder="Search by account name" autocomplete="off"></label><select id="acct-sort" class="pick" aria-label="Sort accounts"><option value="default">Default</option><option value="left">Least left first</option><option value="reset">Soonest reset first</option><option value="runway">Shortest runway first</option></select></div>
@@ -89,7 +93,7 @@ ${header("Agents per Mac", "", "Refresh")}
 <div class="seg" role="group" aria-label="Span" id="agents-span"><button type="button" data-value="7d" aria-pressed="true">7 d</button><button type="button" data-value="30d" aria-pressed="false">30 d</button></div>
 <div class="seg" role="group" aria-label="Macs" id="agents-macs"><button type="button" data-value="each" aria-pressed="true">Each Mac</button><button type="button" data-value="both" aria-pressed="false">Both Macs</button></div>
 </div>
-<section id="agents" aria-label="Agents per Mac"><div id="macs"></div></section>
+<section id="agents" aria-label="Agents per Mac">${spanFeedback("agents")}<div id="macs"></div></section>
 </div>`;
 
 const SPEND = `<div id="spend-view" class="wrap">
@@ -100,7 +104,8 @@ ${header("Spend by project", "", "Refresh")}
 <div class="seg" role="group" aria-label="Split bars by" id="spend-by"><button type="button" data-value="agent" aria-pressed="true">By agent</button><button type="button" data-value="location" aria-pressed="false">By where it ran</button><button type="button" data-value="model" aria-pressed="false">By model</button></div>
 </div>
 <section id="spend" class="card panel" aria-labelledby="spend-sub">
-<div class="panel-head"><p class="panel-sub" id="spend-sub">Every app, this week.</p><span class="read" id="spend-read"></span></div>
+<div class="panel-head"><p class="panel-sub" id="spend-sub"></p><span class="read" id="spend-read"></span></div>
+${spanFeedback("spend")}
 <div id="spend-strip"></div>
 <div id="spend-rows"></div>
 </section>
@@ -151,7 +156,7 @@ const ROUTING = `${ROUTING_ICONS}
 </dialog>
 <section class="card panel" id="traffic" aria-labelledby="traffic-h">
 <div class="panel-head">
-<h2 id="traffic-h">Tokens per hour, last 48 hours</h2>
+<h2 id="traffic-h">Tokens through the hub</h2>
 <div class="end traffic-end">
 <div class="legend" aria-label="Legend">
 <span><i class="sw fable"></i>Fable</span><span><i class="sw haiku"></i>Haiku</span><span><i class="sw sonnet"></i>Sonnet</span><span><i class="sw opus"></i>Opus</span><span id="lg-other" hidden><i class="sw other"></i>Unknown models</span>
@@ -160,8 +165,9 @@ const ROUTING = `${ROUTING_ICONS}
 <div class="seg" role="group" aria-label="Span" id="traffic-span"><button type="button" data-span="48h" aria-pressed="true">48 h</button><button type="button" data-span="7d" aria-pressed="false">7 d</button><button type="button" data-span="30d" aria-pressed="false">30 d</button></div>
 </div>
 </div>
-<p class="panel-sub">Every Claude request through the hub, by the account that served it.</p>
-<div id="traffic-rows"><p class="empty">Reading…</p></div>
+<p class="panel-sub" id="traffic-sub">Every Claude request through the hub, by the account that served it.</p>
+${spanFeedback("traffic")}
+<div id="traffic-rows"></div>
 <div class="tip rt-tip" id="traffic-tip" role="status"></div>
 </section>
 <section class="card panel" id="threads" aria-labelledby="threads-h">
@@ -169,10 +175,11 @@ const ROUTING = `${ROUTING_ICONS}
 <h2 id="threads-h">Top threads</h2>
 <div class="end"><div class="seg" role="group" aria-label="Window" id="threads-window"><button type="button" data-window="3h" aria-pressed="true">3 h</button><button type="button" data-window="24h" aria-pressed="false">24 h</button></div></div>
 </div>
-<p class="panel-sub" id="threads-sub">The 10 threads that used the most Claude tokens in the last 3 hours.</p>
+<p class="panel-sub" id="threads-sub">The 10 threads that used the most Claude tokens.</p>
+${spanFeedback("threads")}
 <div class="th-table" role="table" aria-labelledby="threads-h">
 <div class="th-head" role="row"><span role="columnheader">Thread</span><span role="columnheader">Tokens</span><span role="columnheader" class="r">Fable</span><span role="columnheader" class="r">Requests</span><span role="columnheader">Account</span><span role="columnheader">Active</span></div>
-<div id="threads-rows"><p class="empty">Reading…</p></div>
+<div id="threads-rows"></div>
 </div>
 </section>
 <section class="card panel" id="log" aria-labelledby="log-h">

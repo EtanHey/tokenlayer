@@ -645,14 +645,12 @@ function routingPage() {
   // `route`: the state and accounts read together by one refresh (R-255 #4); the lanes and the now line come from it.
   let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null, changing: false }, changeRetry = null;
   let inflight = null, writing = false, lastRead = null;
-  let threadWindow = "3h", logKind = "All", keyHour = null;
-  // `tokenSpan`: the span asked for (kept in ?span= so a reload or a link keeps it); the chart shows `metrics.span`.
-  let tokenSpan = spanFromURL(location.search, TOKEN_SPANS, DEFAULT_TOKEN_SPAN);
+  let logKind = "All", keyHour = null;
   const open = new Set();
 
   // `refresh` (Read now) asks the server to skip its short read cache (#252).
-  async function api(path, refresh = false) {
-    const r = await fetch("/api/" + path, { headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
+  async function api(path, refresh = false, signal) {
+    const r = await fetch("/api/" + path, { signal, headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
     const data = await r.json();
     if (!r.ok) throw Error(data.error || "Request failed (" + r.status + ")");
     const stale = r.headers.get("X-Tokenlayer-Data-Stale");
@@ -663,20 +661,19 @@ function routingPage() {
   /* ---------------- reading ---------------- */
   function refresh(revalidate = false) {
     if (writing) return;
+    trafficPicker.refresh(revalidate);
     return inflight ??= readRouting(revalidate).finally(() => { inflight = null; });
   }
   async function readRouting(revalidate) {
     const btn = $("#read-now");
     btn.setAttribute("aria-busy", "true");
-    const paths = ["state", "accounts", "metrics?window=" + tokenSpan];
+    const paths = ["state", "accounts"];
     try {
       const got = await Promise.allSettled(paths.map((p) => api(p, revalidate)));
-      const [s, a, m] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
+      const [s, a] = got.map((x) => (x.status === "fulfilled" ? x.value : null));
       const at = Date.now();
       if (a) accounts = a;
       if (s) state = s;
-      // A span picked while this read was out keeps its own read; this answer is for the span it asked for.
-      if (m && (m.span?.id ?? DEFAULT_TOKEN_SPAN) === tokenSpan) metrics = m;
       route = routingRead(route, s, a, at);
       routeMiss = { failed: [s ? null : "state", a ? null : "accounts"].filter(Boolean), at, changing: !!route.changing };
       // Caught mid-change (R-255b #2): read once more shortly, rather than waiting for the next poll.
@@ -688,27 +685,16 @@ function routingPage() {
       const notices = [];
       if (failed.length) notices.push((lastRead ? "Last full read " + hm(lastRead) + "; " : "") +
         "could not read " + failed.join(", ") + " at " + hm(at));
-      if (metrics?.stale) notices.push("Showing the last traffic read. " +
-        (metrics.stale === "refresh-failed" ? "The refresh failed." : "Refreshing traffic."));
       status.hidden = !notices.length;
       status.textContent = notices.join(" ");
       $("#read-at").textContent = lastRead ? "read " + hm(lastRead) : "";
       drawSplit(got[0].status === "rejected" ? got[0].reason.message : null);
-      drawTraffic(got[2].status === "rejected" ? got[2].reason.message : null);
+      drawTraffic();
       drawLog();
     } finally {
       btn.removeAttribute("aria-busy");
     }
   }
-  async function refreshThreads(revalidate = false) {
-    try { threads = await api("sessions?window=" + threadWindow, revalidate); drawThreads(); }
-    catch (e) {
-      threads = null;
-      drawThreads();
-      $("#threads-rows").innerHTML = `<p class="empty">Could not read the threads: ${esc(e.message)}</p>`;
-    }
-  }
-
   /* ---------------- Fable split ---------------- */
   function meterCell(label, value, quiet, title) {
     return `<div class="meter" role="cell" data-label="${label}"${title ? ` title="${esc(title)}"` : ""}>` + (value === null
@@ -818,17 +804,18 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
     return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 4 ? 4 : n <= 5 ? 5 : 10) * p;
   }
-  function drawTraffic(error) {
+  function drawTraffic() {
     const box = $("#traffic-rows");
-    if (!metrics) { box.innerHTML = `<p class="empty">${error ? "Could not read the hub's traffic: " + esc(error) : "Reading…"}</p>`; return; }
-    if (!accounts.length) { box.innerHTML = `<p class="empty">No Claude accounts read yet.</p>`; return; }
+    if (!metrics) return;
     const now = Date.now(), end = now;
     // An older server answers without `span`: 48 hourly bars.
     const sp = metrics.span ?? { id: DEFAULT_TOKEN_SPAN, bucket_hours: 1, bars: 48 };
     const words = TOKEN_SPANS[sp.id] ?? TOKEN_SPANS[DEFAULT_TOKEN_SPAN];
     const bars = spanBars(sp.bucket_hours, sp.bars, now), n = bars.length, barMs = sp.bucket_hours * HOUR, start = bars[0];
     $("#traffic-h").textContent = words.title;
-    syncTokenSpan(sp.id);
+    $("#traffic-sub").textContent = "Every Claude request through the hub, by the account that served it." + (metrics.stale
+      ? " Showing the last traffic read. " + (metrics.stale === "refresh-failed" ? "The refresh failed." : "Refreshing traffic.") : "");
+    if (!accounts.length) { box.innerHTML = `<p class="empty">No Claude accounts read yet.</p>`; return; }
     const data = foldTraffic(metrics.rows || [], accounts, bars, metrics.freshness?.[0]?.first_at);
     const bands = offBands(state?.events, state?.applied, start, end);
     // Bars before the hub's first record: said once, over the empty stretch, never drawn as zeros.
@@ -972,15 +959,16 @@ ${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-fam
 
   /* ---------------- top threads ---------------- */
   function drawThreads() {
-    const rows = threads?.rows ?? [];
+    const rows = threads.rows;
     const box = $("#threads-rows");
+    const hours = threads.window === "24h" ? "24 hours" : "3 hours";
     // One plain line; it says how to read Active only when a row names a day.
     const dated = rows.some((r) => /^[A-Z]/.test(activeSpan(r.first_at, r.last_at, Date.now())));
     $("#threads-sub").textContent = "The 10 threads that used the most Claude tokens in the last " +
-      (threadWindow === "3h" ? "3 hours" : "24 hours") + (dated ? ". Active times are today's unless a day is shown." : ".");
-    if (threads?.stale) $("#threads-sub").textContent += " Showing the last read. " +
+      hours + (dated ? ". Active times are today's unless a day is shown." : ".");
+    if (threads.stale) $("#threads-sub").textContent += " Showing the last read. " +
       (threads.stale === "refresh-failed" ? "The refresh failed." : "Refreshing threads.");
-    if (!rows.length) { box.innerHTML = `<p class="empty">No Claude requests through the hub in the last ${threadWindow === "3h" ? "3 hours" : "24 hours"}.</p>`; return; }
+    if (!rows.length) { box.innerHTML = `<p class="empty">No Claude requests through the hub in the last ${hours}.</p>`; return; }
     const max = Math.max(1, ...rows.map((r) => Number(r.tokens) || 0));
     const now = Date.now();
     box.innerHTML = rows.map((r) => {
@@ -1043,7 +1031,7 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
   }
 
   let resizeTimer;
-  addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => drawTraffic(null), 80); });
+  addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawTraffic, 80); });
 
   /* ---------------- copy, tabs, window, log lines ---------------- */
   document.addEventListener("click", async (ev) => {
@@ -1056,41 +1044,41 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     b.title = "Copied";
     setTimeout(() => { u.setAttribute("href", "#i-copy"); b.title = b.dataset.copyLabel; }, 1400);
   }, true);
-  $("#threads-window").addEventListener("click", (ev) => {
-    const b = ev.target.closest("button");
-    if (!b || b.dataset.window === threadWindow) return;
-    threadWindow = b.dataset.window;
-    for (const x of $("#threads-window").children) x.setAttribute("aria-pressed", String(x === b));
-    refreshThreads();
-  });
-  /** The pressed button is the span on screen; a click presses its button at once and dims the bars until they arrive. */
-  function syncTokenSpan(shown) {
-    for (const x of $("#traffic-span").children) x.setAttribute("aria-pressed", String(x.dataset.span === (tokenSpan ?? shown)));
-    $("#traffic-rows").toggleAttribute("aria-busy", tokenSpan !== shown);
+  function routingPicker(control, field, id, initial, path, show, addressSpan) {
+    const group = $(control), buttons = [...group.children];
+    const buttonFor = (key) => buttons.find((button) => button.dataset[field] === key);
+    const picker = globalThis.spanPicker({
+      initial, show, feedback: $(`#${id}-feedback`), targets: [$(`#${id}-rows`)],
+      label: (key) => buttonFor(key).textContent,
+      focus: (key) => buttonFor(key).focus({ preventScroll: true }),
+      sync(key) {
+        for (const button of buttons) button.setAttribute("aria-pressed", String(button === buttonFor(key)));
+        if (addressSpan) {
+          keyHour = null;
+          history.replaceState(null, "", location.pathname + spanQuery(location.search, key, DEFAULT_TOKEN_SPAN) + location.hash);
+        }
+      },
+      read: (key, force, signal) => api(path + "?window=" + key, force, signal),
+    });
+    group.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (button) picker.select(button.dataset[field]);
+    });
+    return picker;
   }
-  $("#traffic-span").addEventListener("click", async (ev) => {
-    const b = ev.target.closest("button");
-    if (!b || b.dataset.span === tokenSpan) return;
-    tokenSpan = b.dataset.span;
-    keyHour = null;
-    history.replaceState(null, "", location.pathname + spanQuery(location.search, tokenSpan, DEFAULT_TOKEN_SPAN) + location.hash);
-    syncTokenSpan(metrics?.span?.id ?? DEFAULT_TOKEN_SPAN);
-    try {
-      const m = await api("metrics?window=" + tokenSpan);
-      if ((m.span?.id ?? DEFAULT_TOKEN_SPAN) !== tokenSpan) return; // another span was picked meanwhile
-      metrics = m;
-      drawTraffic(null);
-    } catch (e) {
-      if (b.dataset.span !== tokenSpan) return; // a later pick owns the picker now; its own read decides
-      // The bars stay as they were, under their own title; the pressed button goes back to them.
-      tokenSpan = metrics?.span?.id ?? DEFAULT_TOKEN_SPAN;
-      history.replaceState(null, "", location.pathname + spanQuery(location.search, tokenSpan, DEFAULT_TOKEN_SPAN) + location.hash);
-      syncTokenSpan(tokenSpan);
-      const status = $("#load-status");
-      status.hidden = false;
-      status.textContent = "Could not read the " + TOKEN_SPANS[b.dataset.span].label + " traffic: " + e.message;
-    }
+  const threadsPicker = routingPicker("#threads-window", "window", "threads", "3h", "sessions", (response, key, shown) => {
+    if (response.window !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
+    threads = response;
+    drawThreads();
+    return true;
   });
+  const trafficPicker = routingPicker("#traffic-span", "span", "traffic",
+    spanFromURL(location.search, TOKEN_SPANS, DEFAULT_TOKEN_SPAN), "metrics", (response, key, shown) => {
+      if ((response.span?.id ?? DEFAULT_TOKEN_SPAN) !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
+      metrics = response;
+      drawTraffic();
+      return true;
+    }, true);
   $("#log-tabs").addEventListener("click", (ev) => {
     const b = ev.target.closest(".tab");
     if (!b) return;
@@ -1151,12 +1139,8 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
       await refresh(true);
     }
   });
-  $("#read-now").addEventListener("click", () => { refresh(true); refreshThreads(true); });
-
-  // The span from the address shows on its button and in the title before the first read answers.
-  $("#traffic-h").textContent = TOKEN_SPANS[tokenSpan].title;
-  syncTokenSpan(tokenSpan);
+  $("#read-now").addEventListener("click", () => { refresh(true); threadsPicker.refresh(true); });
   refresh();
-  refreshThreads();
+  threadsPicker.refresh();
   setInterval(refresh, 30000);
 }

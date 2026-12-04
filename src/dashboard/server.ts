@@ -264,7 +264,7 @@ export function createHandler(o: {
             const label = labeller(obs.map(c => c.email));
             const threads = t3Threads();
             const m4 = rows.some((row: any) => row.machine === "m4") ? m4Threads() : undefined;
-            return { rows: rows.map(row => {
+            return { window, rows: rows.map(row => {
               const accounts: string[] = row.credentials.map((hash: string) =>
                 obs.find(c => labelHash(c.auth_index) === hash)?.email ?? "Unmapped credential");
               return { ...row, sessionFile: resolveSession(row.session_id), accounts,
@@ -518,7 +518,7 @@ export function createHandler(o: {
         ...(lean ? { key: c.email ?? c.id } : {}) };
     }) ?? null;
     const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
-    return { as_of: new Date(now).toISOString(), window: windowHours === 3 ? PACE_WINDOW
+    return { as_of: new Date(now).toISOString(), pace_span: `${windowHours}h`, window: windowHours === 3 ? PACE_WINDOW
         : `straight line through the last ${windowHours * 60} min of hub readings`, limits: LIMITS,
       routing: { mode: state.mode, spill: state.nonFableSpill, applied: state.applied },
       accounts: current ?? { error: "Account source unavailable" },
