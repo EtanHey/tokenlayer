@@ -99,6 +99,9 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .top { display: flex; align-items: baseline; gap: 14px; margin-bottom: 20px; flex-wrap: wrap; }
 .top h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.025em; }
 .top .meta { color: var(--ink-2); font-size: 14px; }
+/* The subtitle takes the room the title and actions leave and wraps inside it, so a long one (Routing's) or a wider
+   system font never pushes Updated and Refresh off the title's row. */
+.wrap > .top .meta { flex: 1 1 0; min-width: 0; }
 .top .actions { margin-left: auto; align-self: center; display: flex; gap: 8px; }
 .btn {
   display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border-radius: 8px; border: 0;
@@ -426,9 +429,12 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .rail .side .label { display: inline; }
   main { padding: 16px 16px 48px; }
   .wrap > .top { row-gap: 2px; }
-  .wrap > .top .meta { order: 3; flex-basis: 100%; }
-  /* The title row keeps the title, "Updated HH:MM" and Refresh on one line: Refresh keeps its name but shows its icon only. */
-  .btn.refresh { width: 44px; height: 44px; padding: 0; justify-content: center; }
+  /* The title row keeps the title and Refresh on one line whatever the font: Refresh keeps its name but shows its icon
+     only, and "Updated HH:MM" takes the line under the title, above the subtitle. */
+  .wrap > .top .actions { display: contents; }
+  .wrap > .top .meta { order: 4; flex: 0 0 100%; }
+  .wrap > .top .updated { order: 3; flex: 0 0 100%; }
+  .btn.refresh { order: 2; margin-left: auto; align-self: center; width: 44px; height: 44px; padding: 0; justify-content: center; }
   /* Spend's picker wraps under the heading on a phone and keeps to the right, as in every card header. */
   #spend .panel-head .read + .seg { margin-left: auto; }
   .btn.refresh .btn-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -756,7 +762,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .tot .t { font-weight: 600; font-size: 15px; letter-spacing: -0.01em; line-height: 1.25; }
 .tot .c { color: var(--ink-2); font-size: 13px; }
 /* The time strip: one stacked column per bar, its first app on the baseline. A column's number sits just above it; a
-   part period (today's, or one the span's edge cuts) is faded to half, as Routing draws its bar in progress. */
+   part period is marked by what cut it (today's still filling, or the span's or records' start). */
 .strip-head { display: flex; justify-content: flex-end; margin: 2px 0 8px; }
 .strip { display: flex; gap: 4px; margin: 0; }
 .strip .col { flex: 1 1 0; min-width: 0; display: grid; grid-template-rows: 94px auto; }
@@ -775,6 +781,26 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .strip .col.so-far .stack i { opacity: 0.34; }
 .strip .col.so-far .stack { outline: 1.3px dashed var(--ink-2); outline-offset: 1px; border-radius: 4px 4px 2px 2px; }
 .strip .col.clipped .stack::before { content: ""; position: absolute; left: -3px; top: 0; bottom: 0; border-left: 1.6px dashed rgba(255, 255, 255, 0.7); }
+/* Both at once (a month the records start inside, still filling): the start edge stands 5 px clear of the open frame
+   above and below, so the cut start still reads where the frame's own left side runs along it. */
+.strip .col.so-far.clipped .stack::before { top: -5px; bottom: -5px; border-left-width: 2px; }
+/* D2's chart grammar on the strip: the scale on the left over hairline grid lines (top, middle, baseline), no records
+   before the records start as a dashed empty band, days still to come as quiet names, and the keyboard cursor's band. */
+.strip-plot { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 6px; }
+.strip-axis { position: relative; height: 94px; color: var(--ink-3); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.strip-axis span { position: absolute; right: 0; transform: translateY(-50%); white-space: nowrap; }
+.strip-axis .y0 { top: 18px; }
+.strip-axis .y1 { top: 56px; }
+.strip-axis .y2 { top: 93px; }
+.strip { background: linear-gradient(var(--hair), var(--hair)) 0 18px / 100% 1px no-repeat,
+  linear-gradient(var(--hair), var(--hair)) 0 56px / 100% 1px no-repeat,
+  linear-gradient(var(--hair-strong), var(--hair-strong)) 0 93px / 100% 1px no-repeat; border-radius: 4px; }
+.strip .col.pre .col-bars::after { content: ""; height: 76px; flex: none; box-sizing: border-box; border: 1px dashed #3a3a3a; border-radius: 4px; }
+.strip .col.future .col-lab { opacity: 0.45; }
+.strip .col.on .col-bars { background: rgba(255, 255, 255, 0.06); border-radius: 4px; }
+.strip:focus { outline: none; }
+.strip:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.6); outline-offset: 4px; }
+.strip-tip { top: 0; white-space: normal; max-width: min(100%, 360px); }
 .strip .col-lab { margin-top: 6px; color: var(--ink-3); font-size: 11.5px; line-height: 14px; text-align: center; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .strip .col-lab small { display: block; font-size: 10.5px; }
 .strip .col:last-child .col-lab { overflow: visible; }

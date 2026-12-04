@@ -13,6 +13,7 @@ import { readHandReading } from "../../src/dashboard/hand-reading";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
 import { israelDay } from "../../src/usage-daily/types";
+import { addDays as spendAddDays, mondayOf as spendMonday } from "../../src/dashboard/spend";
 import { spendApps } from "./fixtures/spend-apps";
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
@@ -572,6 +573,9 @@ test.skipIf(!chrome)("Routing: the hourly bars stack Opus, Sonnet, Haiku, Fable 
     expect((await b.evaluate(`document.querySelector('#traffic-tip .t').textContent`)).endsWith(", Fable routing off")).toBe(true);
     // Pointer on b's hour 44: the unknown model shows on its own line.
     await b.evaluate(`document.activeElement.blur()`);
+    // DB1 gave the legend its own row, so b's chart can start below a 900 px fold where a wider (Linux) font wraps the
+    // subtitle; bring it into view first, as a reader would, so the pointer lands on the page.
+    await b.evaluate(`document.querySelectorAll('#traffic-rows .traffic-row svg')[1].scrollIntoView({ block: 'center' }); true`);
     const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#traffic-rows .traffic-row svg')[1].getBoundingClientRect())`));
     const slot = (box.width - 40) / 48;
     await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 40 + slot * 44.5, y: box.y + box.height / 2 });
@@ -933,7 +937,7 @@ const spendFixture = spendApps(israelDay(now), now);
 function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null,
   vendorRows: Record<string, object> = {}, opts: { noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
-    inject?: (body: any) => void; identity?: boolean; agents?: object[] } = {}) {
+    inject?: (body: any) => void; identity?: boolean; agents?: object[]; spend?: (sql: string) => unknown } = {}) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -1004,7 +1008,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     },
     logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
-      const spend = spendFixture(sql);
+      const spend = (opts.spend ?? spendFixture)(sql);
       if (spend) return spend as any;
       if (sql.includes("tokenlayer.proxy_usage") && sql.includes(" AS available")) return seasonal as any;
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
@@ -1285,7 +1289,7 @@ const SPEND_APPS = `JSON.stringify({ inner: innerWidth, scroll: document.documen
   stars: [...document.querySelectorAll('#spend-rows .row.apps')].filter(r => r.querySelector('.star')).map(r => r.querySelector('.p').textContent),
   controls: [...document.querySelectorAll('#spend-view .controls .seg')].map(g => g.id),
   stacks: [...document.querySelectorAll('.strip .col')].map(c => ({ h: Math.round(c.querySelector('.stack').getBoundingClientRect().height),
-    title: c.title, part: c.classList.contains('so-far') || c.classList.contains('clipped'), sofar: c.classList.contains('so-far'),
+    title: c.dataset.tip, part: c.classList.contains('so-far') || c.classList.contains('clipped'), sofar: c.classList.contains('so-far'),
     clipped: c.classList.contains('clipped'), fade: getComputedStyle(c.querySelector('.stack i') || c).opacity,
     frame: getComputedStyle(c.querySelector('.stack')).outlineStyle,
     lab: c.querySelector('.col-lab').innerText.replace(/\\s+/g, ' '),
@@ -1672,8 +1676,9 @@ for (const width of [390, 1440])
       // Each column's label sits under its bar, never on it.
       expect(x.stacks.every((c: any) => c.clear >= 0)).toBe(true);
       expect(x.cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. In progress: /);
-      // DB1: the peak is said in the strip's header.
-      expect(await b.evaluate(`document.querySelector('#spend-strip .strip-head .peak-pill').textContent`)).toMatch(/^Peak [\d.]+ B in [A-Z][a-z]{2}$/);
+      // DB1: All draws shares, so its scale is a share of each column and no volume peak sits over the full-height bars.
+      expect(await b.evaluate(`JSON.stringify({ axis: [...document.querySelectorAll('#spend-strip .strip-axis span')].map(x => x.textContent),
+        peak: !!document.querySelector('#spend-strip .peak-pill') })`).then(JSON.parse)).toEqual({ axis: ["100%", "50%", "0%"], peak: false });
       // C2b must 2: the month in progress is drawn as the open frame and says "so far"; no other month in between is.
       expect(x.stacks.at(-1)).toMatchObject({ part: true, sofar: true, fade: "0.34", frame: "dashed" });
       expect(x.stacks.at(-1).lab).toMatch(/so far$/);
@@ -2803,5 +2808,104 @@ for (const width of [1440, 390])
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);
       rt.stop(true);
+    }
+  }, 60_000);
+
+// DB1 repair (R1-1, R1-2): Spend gets the same chart grammar as Agents and Tokens per hour: a left scale that says what a
+// height means, two-line dates, coverage cues from the producer's records start, and a keyboard cursor with its own line.
+const SPEND_GRAMMAR = `JSON.stringify((() => {
+  const plot = document.querySelector('#spend-strip .strip'), tip = document.querySelector('#spend-strip .strip-tip');
+  const cols = [...plot.querySelectorAll('.col')];
+  return { axis: [...document.querySelectorAll('#spend-strip .strip-axis span')].map(x => x.textContent),
+    peak: document.querySelector('#spend-strip .peak-pill')?.textContent ?? null, label: plot.getAttribute('aria-label'),
+    tab: plot.tabIndex, focused: document.activeElement === plot, ring: getComputedStyle(plot).outlineStyle,
+    tip: tip.classList.contains('on') ? tip.textContent : null, on: cols.findIndex(c => c.classList.contains('on')),
+    cols: cols.map(c => ({ cls: [...c.classList].filter(k => k !== 'col').sort(), lab: c.querySelector('.col-lab').innerText.split('\\n'),
+      tip: c.dataset.tip, h: Math.round(c.querySelector('.stack').getBoundingClientRect().height),
+      band: getComputedStyle(c.querySelector('.col-bars'), '::after').borderTopStyle,
+      edge: getComputedStyle(c.querySelector('.stack'), '::before').borderLeftStyle,
+      frame: getComputedStyle(c.querySelector('.stack')).outlineStyle })),
+    wide: [...document.querySelectorAll('#spend-strip *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).length };
+})())`;
+for (const width of [1440, 390])
+  test.skipIf(!chrome)(`DB1: Spend shares the chart grammar, coverage cues and keyboard reading, at ${width} px`, async () => {
+    // A history that starts the day before a mid-week "today" (never the 1st or 2nd, which no month starts late on):
+    // the week has days before the records, a recorded day, today, and days to come; All's month is cut and still filling.
+    const thu = spendAddDays(spendMonday(israelDay(now)), 3), today = Number(thu.slice(8)) > 2 ? thu : spendAddDays(thu, 2);
+    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { spend: spendApps(today, now, 1) });
+    const old = serveOverview(true);
+    const b = shared;
+    const key = async (k: string, code: number) => {
+      await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
+      await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
+    };
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      // 30 days on the long fixture history: heights are tokens, so the scale is tokens, topped by the peak it names.
+      await b.goto(`http://127.0.0.1:${old.port}/spend?span=30d`);
+      const t = await until(b, `document.querySelector('#spend-strip .strip .col') ? ${SPEND_GRAMMAR} : "{}"`, (m) => m.axis?.length === 3);
+      expect(t.axis[2]).toBe("0");
+      expect(t.axis[0]).toMatch(/^[\d.]+ [BMK]$/);
+      expect(t.peak?.startsWith(`Peak ${t.axis[0]} in the week of `)).toBe(true);
+      expect(t.label).toMatch(/^Tokens per week, split by agent\. .*Use the arrow keys to read each bar\.$/);
+      expect(t.wide).toBe(0);
+      // Keyboard: Tab through the card's controls reaches the strip; its ring shows, and the cursor starts on the newest bar.
+      await b.evaluate(`document.querySelector('#spend-by button').focus(); true`);
+      for (let i = 0; i < 12 && !(await b.evaluate(`document.activeElement?.classList.contains('strip')`)); i++) await key("Tab", 9);
+      const f = await until(b, SPEND_GRAMMAR, (m) => m.focused && m.tip !== null);
+      expect([f.tab, f.ring, f.on]).toEqual([0, "solid", f.cols.length - 1]);
+      expect(f.tip).toBe(f.cols.at(-1).tip);
+      await key("ArrowLeft", 37);
+      const l = await until(b, SPEND_GRAMMAR, (m) => m.on === f.cols.length - 2);
+      expect(l.tip).toBe(l.cols.at(-2).tip);
+      expect(l.tip).toMatch(/^Week of [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}: [\d.]+ [BMK] tokens\. /);
+      await key("Home", 36);
+      expect((await until(b, SPEND_GRAMMAR, (m) => m.on === 0)).tip).toBe(l.cols[0].tip);
+      // The pointer reads the same line.
+      await b.evaluate(`document.activeElement.blur(); true`);
+      const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#spend-strip .strip .col')[1].getBoundingClientRect())`));
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width / 2, y: box.y + 40 });
+      expect((await until(b, SPEND_GRAMMAR, (m) => m.on === 1)).tip).toBe(l.cols[1].tip);
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+
+      // This week on a new history: the days before the records are the dashed no-records band, not empty days; today
+      // says "so far" under its name; the days to come are quiet and say so; past days carry their date on a second line.
+      await b.goto(`http://127.0.0.1:${server.port}/spend?span=week`);
+      const w = await until(b, `document.querySelector('#spend-strip .strip .col') ? ${SPEND_GRAMMAR} : "{}"`, (m) => m.cols?.length === 7);
+      await db1Shot(b, `db1-spend-week-${width}.png`);
+      const kind = (c: any) => c.cls.includes("pre") ? "pre" : c.cls.includes("future") ? "future" : c.cls.includes("so-far") ? "now" : "day";
+      const kinds = w.cols.map(kind);
+      const n = kinds.indexOf("now");
+      expect(kinds).toEqual([...Array(n - 1).fill("pre"), "day", "now", ...Array(6 - n).fill("future")]);
+      expect(w.cols.filter((c: any) => kind(c) === "pre").every((c: any) => c.band === "dashed" && c.h === 0 && /before the records start/.test(c.tip))).toBe(true);
+      expect(w.cols.filter((c: any) => kind(c) === "future").every((c: any) => c.band === "none" && /: still to come$/.test(c.tip))).toBe(true);
+      expect(w.cols[n].lab).toEqual([expect.stringMatching(/^[A-Z][a-z]{2}$/), "so far"]);
+      expect(w.cols[n - 1].lab).toEqual([expect.stringMatching(/^[A-Z][a-z]{2}$/), expect.stringMatching(/^\d{1,2} [A-Z][a-z]{2}$/)]);
+      expect(w.cols[n - 1].h).toBeGreaterThan(0);
+      expect(w.label).toMatch(/No records before [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}\./);
+
+      // Last week ends on a past Sunday: no bar of it says "so far", and none is still to come.
+      await b.goto(`http://127.0.0.1:${old.port}/spend?span=lastweek`);
+      const lw = await until(b, `document.querySelector('#spend-strip .strip .col') ? ${SPEND_GRAMMAR} : "{}"`, (m) => m.cols?.length === 7);
+      expect(lw.cols.some((c: any) => c.lab.includes("so far") || c.cls.includes("so-far") || c.cls.includes("future"))).toBe(false);
+      expect(lw.cols.at(-1).lab).toEqual(["Sun", expect.stringMatching(/^\d{1,2} [A-Z][a-z]{2}$/)]);
+
+      // All on the new history: its one month is both cut at the records' start and still filling. Both marks draw on
+      // the same bar (the open frame and the dashed start edge), and its line names both. The scale is shares.
+      await b.goto(`http://127.0.0.1:${server.port}/spend?span=all`);
+      const a = await until(b, `document.querySelector('#spend-strip .strip .col') ? ${SPEND_GRAMMAR} : "{}"`, (m) => m.cols?.length >= 1);
+      await db1Shot(b, `db1-spend-all-${width}.png`);
+      const month = a.cols.at(-1);
+      expect(month.cls).toEqual(expect.arrayContaining(["clipped", "so-far"]));
+      expect([month.frame, month.edge]).toEqual(["dashed", "dashed"]);
+      expect(month.tip).toMatch(/^[A-Z][a-z]{2} \d{4} from [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}, so far: [\d.]+ [BMK] tokens\. /);
+      expect(a.label).toMatch(/In progress: [A-Z][a-z]{2,3} so far\. Clipped start: [A-Z][a-z]{2,3} from /);
+      expect({ axis: a.axis, peak: a.peak }).toEqual({ axis: ["100%", "50%", "0%"], peak: null });
+      expect(a.label).toMatch(/^Each month's tokens as shares, split by agent\. /);
+      expect(a.wide).toBe(0);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+      old.stop(true);
     }
   }, 60_000);

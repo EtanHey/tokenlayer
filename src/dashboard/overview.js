@@ -880,7 +880,10 @@
    * at least a 3 px stub, never empty; the peak's total sits on top. Either way a part under 2 px folds into its column
    * (the column's biggest part always draws), and a hatched part under 4 px is drawn solid (`thin`): dashes mean "no
    * readings" on this dashboard. A bar the span only partly covers is `part`: today's is `in_progress` (drawn as the open
-   * frame every chart uses for a bar still filling), one the span's start cuts is `clipped` (a dashed left edge).
+   * frame every chart uses for a bar still filling), one the span's or the records' start cuts is `clipped` (a dashed left
+   * edge), and one can be both. A bar wholly before the records start is `pre` (the no-records band), and this week's days
+   * to come are `future`; both come from the producer's coverage, never from where tokens happen to be zero.
+   * `axis` is the left scale, top to bottom: tokens against the peak column, or shares when every column is full height.
    */
   function stripModel(s, order, key) {
     const mode = SHARE_SPANS.includes(s.span) ? "share" : "tokens";
@@ -896,14 +899,16 @@
       for (const x of drawn) x.thin = px * x.count / shown < 4;
       const top = p.tokens <= 0 ? null : mode === "share" || i === peakAt ? shortTokens(p.tokens) : null;
       return { start: p.start, from: p.from, tokens: p.tokens, px: Math.round(px * 100) / 100, parts: drawn, top, peak: i === peakAt,
-        part: !!(p.in_progress || p.clipped), in_progress: !!p.in_progress, clipped: !!p.clipped };
+        part: !!(p.in_progress || p.clipped), in_progress: !!p.in_progress, clipped: !!p.clipped, pre: !!p.before_records, future: !!p.future };
     });
-    return { mode, peakAt, cols };
+    const axis = mode === "share" ? ["100%", "50%", "0%"] : peakTokens > 0 ? [shortTokens(peakTokens), shortTokens(peakTokens / 2), "0"] : [];
+    return { mode, peakAt, cols, axis };
   }
   const stripWhen = (s, c) => s.bucket === "month" ? stripLabel(c.start, "month") : s.bucket === "week" ? "the week of " + dayOf(c.start).slice(4) : dayOf(c.start);
-  /** The strip's peak, for its header (D2: the peak is said in the header, never over the bars): "Peak 118 B in Nov". */
+  /** The strip's peak, for its header (D2: the peak is said in the header, never over the bars): "Peak 118 B on Thu 4 Dec".
+   * Shares draw every column full height, so there a volume peak would name a height the chart does not draw: none. */
   function stripPeak(s, model) {
-    const peak = model.cols[model.peakAt];
+    const peak = model.mode === "share" ? null : model.cols[model.peakAt];
     return peak ? { value: shortTokens(peak.tokens), when: `${s.bucket === "day" ? "on" : "in"} ${stripWhen(s, peak)}` } : null;
   }
   /** The words under the strip: how to read it, and which bars are part periods (still filling, or cut by the span's start). */
@@ -914,10 +919,12 @@
     if (model.mode === "share") words.push(`Each ${per} split ${grouping}, as a share of its tokens; its total is on top.`);
     const filling = model.cols.filter((c) => c.in_progress && c.tokens > 0)
       .map((c) => `${s.bucket === "day" ? (c.start === s.to ? "today" : when(c)) : s.bucket === "month" ? when(c) : "this week"} so far`);
-    const clipped = model.cols.filter((c) => c.clipped && !c.in_progress && c.tokens > 0)
-      .map((c) => `${s.bucket === "month" ? when(c) : "the first week"} from ${dayOf(c.from)}`);
+    // A period can be both: a month the records start inside that is still filling is named in each list.
+    const clipped = model.cols.filter((c) => c.clipped && c.tokens > 0)
+      .map((c) => `${s.bucket === "month" ? when(c) : c === model.cols[0] ? "the first week" : when(c)} from ${dayOf(c.from)}`);
     if (filling.length) words.push(`In progress: ${filling.join(", ")}.`);
     if (clipped.length) words.push(`Clipped start: ${clipped.join(", ")}.`);
+    if (model.cols.some((c) => c.pre) && s.first_day) words.push(`No records before ${dayOf(s.first_day)}.`);
     return words.join(" ");
   }
   /** Bucket rows: they sit at the bottom of the list, as on the hub view. */
@@ -1941,6 +1948,35 @@
     for (const segment of host.querySelectorAll("[data-w]")) segment.style.width = segment.dataset.w + "%";
   }
 
+  /** The strip read by pointer or keyboard, as every other chart: ←/→ (Home/End) step a cursor across the columns, the
+   * pointer follows the column under it, and one line by the column says its period, both cuts and its tokens. */
+  function inspectStrip(host, model) {
+    const plot = host.querySelector(".strip"), tip = host.querySelector(".strip-tip"), cols = [...plot.querySelectorAll(".col")];
+    if (!cols.length) return;
+    const n = cols.length, start = model.cols.findLastIndex((c) => !c.future);
+    let key = null;
+    const show = (i) => {
+      cols.forEach((c, k) => c.classList.toggle("on", k === i));
+      tip.textContent = cols[i].dataset.tip;
+      tip.classList.add("on");
+      const box = host.querySelector(".strip-plot").getBoundingClientRect(), r = cols[i].getBoundingClientRect();
+      const x = r.left - box.left + r.width / 2, w = tip.offsetWidth;
+      tip.style.left = Math.max(0, Math.min(box.width - w, x - w / 2)) + "px";
+    };
+    const hide = () => { cols.forEach((c) => c.classList.remove("on")); tip.classList.remove("on"); };
+    plot.addEventListener("focus", () => { key ??= Math.max(0, start); show(key); });
+    plot.addEventListener("blur", hide);
+    plot.addEventListener("keydown", (e) => {
+      const i = key ?? Math.max(0, start), to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      key = Math.max(0, Math.min(n - 1, to));
+      show(key);
+    });
+    plot.addEventListener("pointermove", (e) => { const c = e.target.closest?.(".col"); if (c) show(cols.indexOf(c)); });
+    plot.addEventListener("pointerleave", () => { if (document.activeElement === plot && key !== null) show(key); else hide(); });
+  }
+
   /** Daily history: totals that double as the legend, a time strip, then one
    * row per project with its tokens split the same way and their cost at API prices. */
   function renderSpendApps(s) {
@@ -1988,16 +2024,24 @@
     const last = model.cols.length - 1;
     const cols = model.cols.map((c, i) => {
       const when = s.bucket === "month" ? stripLabel(c.start, "month") + " " + c.start.slice(0, 4) : (s.bucket === "week" ? "Week of " : "") + dayOf(c.start);
-      const status = c.in_progress ? " so far" : c.clipped ? ` from ${dayOf(c.from)}` : "";
-      const tip = c.tokens ? `${when}${status}: ${tokens(c.tokens)} tokens. ` + splitParts(s.periods[i][key], order).map((x) => `${x.name} ${tokens(x.count)}`).join(", ")
-        : `${when}: no usage recorded`;
+      // Both cuts can hold at once (a month the records start inside, still filling): the words keep both.
+      const status = [c.clipped ? ` from ${dayOf(c.from)}` : "", c.in_progress ? (c.clipped ? ", so far" : " so far") : ""].join("");
+      const tip = c.pre ? `${when}: before the records start (${dayOf(s.first_day)})` : c.future ? `${when}: still to come`
+        : c.tokens ? `${when}${status}: ${tokens(c.tokens)} tokens. ` + splitParts(s.periods[i][key], order).map((x) => `${x.name} ${tokens(x.count)}`).join(", ")
+          : `${when}${status}: no usage recorded`;
       // On a phone every other bottom label hides, counted from the newest so the newest always shows.
       const alt = (last - i) % 2 === 1 ? " alt" : "";
-      return `<div class="col${c.in_progress ? " so-far" : c.clipped ? " clipped" : ""}${c.peak ? " peak" : ""}" title="${esc(tip)}"><div class="col-bars">` +
+      // D2's dates, on two lines: the day and its date; a week's start; a month and, at the first and each January, its year.
+      // The bar still filling says "so far" under its name; a past span therefore never ends on a "so far" it is not.
+      const p = il(Date.parse(c.start + "T12:00:00Z"));
+      const second = c.in_progress ? "so far" : s.bucket === "day" ? `${p.d} ${p.mon.slice(0, 3)}`
+        : s.bucket === "month" && (i === 0 || c.start.slice(5, 7) === "01") ? c.start.slice(0, 4) : "";
+      const state = [c.in_progress && "so-far", c.clipped && "clipped", c.pre && "pre", c.future && "future", c.peak && "peak"].filter(Boolean).join(" ");
+      return `<div class="col${state ? " " + state : ""}" data-tip="${esc(tip)}"><div class="col-bars">` +
         (c.top ? `<span class="col-total${c.peak ? "" : " minor"}">${esc(c.top)}</span>` : "") +
         `<div class="stack" data-px="${c.px}">` +
         c.parts.map((x) => `<i class="${cls(x.key)}${x.thin ? " thin" : ""}" data-g="${x.count}"></i>`).join("") +
-        `</div></div><span class="col-lab${alt}">${esc(stripLabel(c.start, s.bucket))}${c.in_progress ? `<small>so far</small>` : ""}</span></div>`;
+        `</div></div><span class="col-lab${alt}">${esc(stripLabel(c.start, s.bucket))}<small>${second ? esc(second) : "&nbsp;"}</small></span></div>`;
     }).join("");
     const caption = stripCaption(s, model, grouping);
     const note = byAgent && s.unattributed_t3_tokens
@@ -2005,8 +2049,13 @@
       : ui.by === "location" && order.some(g => g.key === "headless")
         ? "Headless includes <code>claude -p</code>, the Claude Agent SDK, <code>codex exec</code>, and the Codex SDK." : "";
     const peak = stripPeak(s, model);
-    strip.innerHTML = totals + (peak ? `<div class="strip-head"><span class="peak-pill">Peak <b>${esc(peak.value)}</b> ${esc(peak.when)}</span></div>` : "") + `<div class="strip ${model.mode}${s.periods.length > 8 ? " dense" : ""}" role="img" aria-label="Tokens per ${per}, split ${grouping}. ${esc(caption)}">${cols}</div>` +
+    // The left scale says what a height means: tokens against the peak, or a share of each column (never tokens there).
+    const what = model.mode === "share" ? `Each ${per}'s tokens as shares, split ${grouping}` : `Tokens per ${per}, split ${grouping}`;
+    const axis = `<div class="strip-axis ${model.mode}" aria-hidden="true">${model.axis.map((v, k) => `<span class="y${k}">${esc(v)}</span>`).join("")}</div>`;
+    strip.innerHTML = totals + (peak ? `<div class="strip-head"><span class="peak-pill">Peak <b>${esc(peak.value)}</b> ${esc(peak.when)}</span></div>` : "") +
+      `<div class="strip-plot">${axis}<div class="strip ${model.mode}${s.periods.length > 8 ? " dense" : ""}" role="img" tabindex="0" aria-label="${esc(what)}. ${esc(caption)} Use the arrow keys to read each bar.">${cols}</div><div class="tip strip-tip" role="status"></div></div>` +
       `<p class="strip-cap">${esc(caption)}</p>` + (note ? `<p class="spend-note split-note">${note}</p>` : "");
+    inspectStrip(strip, model);
     // Projects: the ones with 1% of the span or more, biggest first, then the two bucket rows; the rest fold into one row.
     const max = Math.max(...s.rows.map((r) => r.tokens), 1);
     const { shown, rest } = foldProjects(s.rows, s.total.tokens, ui.spendExpanded);
