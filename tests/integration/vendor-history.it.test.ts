@@ -68,7 +68,7 @@ test('real local ClickHouse keeps the two Antigravity pool histories distinct ac
   }}}});
 });
 
-// Dashboard v3 A: agy's panel (docs/agy-quota.md) records four lines, one per pool and window, and is served even
+// Dashboard v3 A: agy usage --json (docs/agy-quota.md) records four lines, one per pool and window, and is served even
 // when the M4 snapshot is missing.
 test('real local ClickHouse records agy\'s four meters once per read and serves them without the M4 snapshot', async () => {
   const ch = local.client, H = 3600000, now = Math.floor(Date.now()/H)*H;
