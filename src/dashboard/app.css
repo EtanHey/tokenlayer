@@ -506,9 +506,17 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .rt-chart .tick-line { stroke: #3a3a3a; }
 .rt-chart .off-band { fill: #191919; }
 .rt-chart .no-records { fill: none; stroke: #2a2a2a; stroke-dasharray: 3 4; }
-/* A span being read: the old bars stay readable but step back until the new ones arrive (state, not decoration). */
-#traffic-rows, #macs, #spend-rows { transition: opacity 160ms var(--ease-out); }
-:is(#traffic-rows, #macs, #spend-rows)[aria-busy] { opacity: 0.5; }
+/* Reserve room for span feedback so the data stays in place as the status changes. */
+.span-previous { opacity: 0.5; }
+.span-feedback { display: flex; flex-wrap: wrap; align-items: baseline; align-content: flex-start; column-gap: 8px; min-height: 28px; color: var(--ink-2); font-size: 13px; }
+.span-feedback .btn { height: 24px; padding: 0 6px; }
+.rt :is(#traffic, #threads) .panel-sub { margin-bottom: 2px; }
+@media (max-width: 760px) {
+  #spend-feedback { min-height: 44px; }
+}
+@media (max-width: 350px) {
+  .span-feedback { min-height: 44px; }
+}
 .rt-chart .hover-col { fill: rgba(255, 255, 255, 0.05); pointer-events: none; }
 .rt-chart .m-fable { fill: var(--fable); }
 .rt-chart .m-other { fill: var(--other-model); }
@@ -637,8 +645,6 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 /* ---------- Spend: every app ---------- */
 .seg button:disabled { color: var(--ink-3); opacity: 0.55; cursor: default; }
 .seg button:disabled:active { transform: none; }
-#spend-strip { transition: opacity 160ms var(--ease-out); }
-#spend-strip[aria-busy] { opacity: 0.5; }
 /* Totals per app for the span: the legend and the header numbers in one. */
 .spend-totals { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: -6px 0 18px; }
 .spend-totals .tot.fold { display: none; }

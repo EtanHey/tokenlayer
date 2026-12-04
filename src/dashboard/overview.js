@@ -390,14 +390,14 @@
 
   // ---------- loading ----------
   /** A GET with a deadline: a request that hangs rejects after `deadline` ms instead of holding the loader forever. */
-  async function timedJSON(fetchFn, path, deadline, refresh = false) {
-    const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  async function timedJSON(fetchFn, path, deadline, refresh = false, signal) {
+    const ctl = !signal && typeof AbortController === "function" ? new AbortController() : null;
     let timer;
     const late = new Promise((_, reject) => { timer = setTimeout(() => { if (ctl) ctl.abort(); reject(new Error("deadline")); }, deadline); });
     try {
       const headers = { Accept: "application/json" };
       if (refresh) headers["X-Tokenlayer-Refresh"] = "1";
-      const r = await Promise.race([fetchFn(path, { headers, signal: ctl ? ctl.signal : undefined }), late]);
+      const r = await Promise.race([fetchFn(path, { headers, signal: signal ?? ctl?.signal }), late]);
       const body = await Promise.race([r.json().catch(() => ({})), late]);
       return { status: r.status, ok: r.ok, body, stale: r.headers?.get("X-Tokenlayer-Data-Stale") ?? null };
     } finally { clearTimeout(timer); }
@@ -852,8 +852,8 @@
   };
   const LABS = [["claude", "Claude", "--claude"], ["codex", "Codex", "--codex"], ["cursor", "Cursor", "--cursor"],
     ["antigravity", "Antigravity", "--antigravity"], ["kiro", "Kiro", "--kiro"]];
-  // window: the burn window of the numbers on screen; want: the one asked for (it becomes `window` only with its response).
-  const ui = { data: null, vendors: null, mode: "remaining", window: "3h", want: "3h", lab: "all", offset: 0, charts: [], loading: false,
+  // The pace window of the numbers on screen.
+  const ui = { data: null, vendors: null, mode: "remaining", window: "3h", lab: "all", offset: 0, charts: [],
     collapsed: {}, search: "", sort: "default", failure: null, lastOk: NaN };
   // Agents per Mac and Spend by project: the span asked for (from the address); the numbers on screen carry their own.
   const pageSpan = PAGE_SPANS[PAGE] || null;
@@ -866,21 +866,18 @@
   ui.by = PAGE === "spend" ? spanFromURL(address().search, SPEND_BY, "app", "by") : "app";
   if (PAGE === "spend" && ui.source === "hub") ui.span = hubSpan(ui.span);
   ui.spendExpanded = false;
-  const shownSpan = () => PAGE === "agents" ? ui.data?.agents?.span ?? null : PAGE === "spend" ? ui.data?.spend?.span ?? null : null;
-  /** The source of the Spend numbers on screen (the hub's section carries no source field). */
-  const shownSource = () => ui.data?.spend ? ui.data.spend.source || "hub" : null;
-  /** Each picker presses what was asked for; the section dims while its numbers are still the previous span's. */
-  function syncPickers(shown) {
-    if (!pageSpan) return;
-    const press = (id, value) => { for (const x of document.querySelectorAll(`#${id} button`)) x.setAttribute("aria-pressed", String(x.dataset.value === value)); };
+  const buttons = (id) => [...document.querySelectorAll(`#${id} button`)];
+  const press = (id, value, field = "value") => {
+    for (const x of buttons(id)) x.setAttribute("aria-pressed", String(x.dataset[field] === value));
+  };
+  function syncPageControls() {
     press(PAGE + "-span", ui.span);
     if (PAGE === "agents") press("agents-macs", ui.macs);
-    let busy = shown !== null && shown !== ui.span;
     if (PAGE === "spend") {
       press("spend-source", ui.source);
       press("spend-by", ui.by);
       // The hub view has request counts and is exact to the minute, but reaches 30 days only.
-      for (const x of document.querySelectorAll("#spend-span button")) {
+      for (const x of buttons("spend-span")) {
         const off = ui.source === "hub" && !HUB_SPANS.includes(x.dataset.value);
         x.disabled = off;
         if (off) x.title = "The live hub reaches back 30 days. Daily history reaches back to the first recorded day.";
@@ -888,12 +885,7 @@
       }
       const by = $("spend-by");
       if (by) by.hidden = ui.source === "hub";
-      busy = busy || (shownSource() !== null && shownSource() !== ui.source);
-      const strip = $("spend-strip");
-      if (strip && strip.toggleAttribute) strip.toggleAttribute("aria-busy", busy);
     }
-    const host = $(PAGE === "agents" ? "macs" : "spend-rows");
-    if (host && host.toggleAttribute) host.toggleAttribute("aria-busy", busy);
   }
   const keepInAddress = (key, value, fallback) => {
     const a = address();
@@ -1273,7 +1265,6 @@
   // shared by both Macs, or one chart of the two Macs as one ("Both Macs").
   function renderAgents(agents) {
     const host = $("macs");
-    syncPickers(agents && !agents.error ? agents.span : null);
     // A keyboard reader's place survives the minute's re-read: the same Mac's chart keeps focus at the same hour.
     const had = host.contains(document.activeElement) && document.activeElement.dataset.mac
       ? { mac: document.activeElement.dataset.mac, key: document.activeElement.dataset.key } : null;
@@ -1396,7 +1387,6 @@
   function renderSpend(spend, now) {
     if (spend && spend.source === "apps") return renderSpendApps(spend);
     const host = $("spend-rows"), panel = $("spend");
-    syncPickers(spend && !spend.error ? spend.span || "week" : null);
     host.replaceChildren();
     $("spend-strip").replaceChildren();
     if (!spend || spend.error) {
@@ -1436,7 +1426,6 @@
    * row per project with its tokens split the same way and their cost at API prices. */
   function renderSpendApps(s) {
     const host = $("spend-rows"), strip = $("spend-strip"), panel = $("spend");
-    syncPickers(s.error ? null : s.span);
     host.replaceChildren(); strip.replaceChildren();
     if (s.error) {
       $("spend-read").textContent = "";
@@ -1541,15 +1530,15 @@
   // ---------- load and render ----------
   // A request that has not answered in this long counts as failed, so the loading gate always reopens.
   const DEADLINE_MS = 20e3;
-  const getJSON = (path, refresh) => timedJSON((u, o) => fetch(u, o), path, DEADLINE_MS, refresh);
-  async function loadVendors(refresh) {
+  const getJSON = (path, refresh, signal) => timedJSON(fetch, path, DEADLINE_MS, refresh, signal);
+  async function loadVendors(refresh, signal) {
     try {
-      const v = await getJSON("/api/vendors", refresh);
+      const v = await getJSON("/api/vendors", refresh, signal);
       if (v.ok && !v.body?.error) return { ...v, body: { hand_reading: null, agy_quota: null, ...v.body } };
       if (!v.ok && v.status !== 404) return null;
       // A missing transfer can still have this Mac's own readings (by hand, and agy's). Try the legacy live source first.
       const hand_reading = v.body?.hand_reading ?? null, agy_quota = v.body?.agy_quota ?? null;
-      const t = await getJSON("/api/tools", refresh).catch(() => null);
+      const t = await getJSON("/api/tools", refresh, signal).catch(() => null);
       if (!t?.ok) return v.ok ? { ...v, body: { ...v.body, hand_reading, agy_quota } } : null;
       const failed = ["asleep", "error", "missing"].includes(t.body?.m4?.state);
       return { ...t, stale: failed ? "refresh-failed" : t.stale,
@@ -1585,66 +1574,88 @@
   }
   /** What a failed read leaves out of date, in this page's words. */
   const missed = () => PAGE === "agents" ? "agent counts" : PAGE === "spend" ? "spend" : "Claude";
-  /** The window buttons show the window of the numbers on screen, not the one being asked for. */
-  const syncWindow = () => { for (const x of document.querySelectorAll("#burn-window button")) x.setAttribute("aria-pressed", String(x.dataset.window === ui.window)); };
-  async function load(refresh = false) {
-    if (ui.loading) return;
-    ui.loading = true;
-    const want = ui.want, spanWant = ui.span, sourceWant = ui.source;
-    $("refresh-now").setAttribute("aria-busy", "true");
-    let failedNow = false;
-    try {
-      const spanArg = PAGE === "agents" ? "&agents=" + spanWant : PAGE === "spend" ? "&spend=" + spanWant : "";
-      // Spend across every app reads its own small endpoint; its numbers sit where the hub's spend section would.
-      const read = PAGE === "spend" && sourceWant === "apps"
-        ? getJSON("/api/spend?span=" + spanWant, refresh).then((r) => r && r.ok ? { ...r, body: { as_of: r.body.as_of, spend: r.body } } : r)
-        : getJSON("/api/overview?window=" + want + spanArg, refresh);
-      // Only Usage limits shows the other labs, so only it reads their numbers.
-      const [o, v] = await Promise.all([read.catch(() => null),
-        PAGE === "usage" ? loadVendors(refresh) : null]);
-      const what = [];
-      if (o && o.ok) { ui.data = o.body; ui.window = want; ui.lastOk = Number.isFinite(ms(o.body.as_of)) ? ms(o.body.as_of) : Date.now(); }
-      else what.push(want === ui.window ? missed() : `the ${want.replace("h", " h")} pace; still showing ${wlabel()}`);
-      if (o?.stale === "refresh-failed") what.push(missed());
-      if (PAGE === "usage") {
-        // A failed refresh keeps the last response. Each meter still checks its age and reset.
-        const usable = v?.body?.vendors && !v.body.error;
-        const refresh_failed = !usable || v.stale === "refresh-failed";
-        const snapshot = usable && (!refresh_failed || !ui.vendors?.vendors) ? v.body : ui.vendors;
-        const hand = v?.body ?? {};
-        ui.vendors = { ...snapshot, ...("hand_reading" in hand ? { hand_reading: hand.hand_reading } : {}), refresh_failed };
-        if (refresh_failed) what.push("Codex, Cursor, Antigravity and Kiro");
-      }
-      failedNow = what.length > 0;
-      ui.failure = failedNow ? { at: Date.now(), what } : null;
-      if (failedNow) ui.want = ui.window;
-      // A span that could not be read goes back to the one on screen, in the picker and the address.
-      if (failedNow && pageSpan && spanWant === ui.span && sourceWant === ui.source && shownSpan() && shownSpan() !== ui.span
-        && shownSource() === ui.source) {
-        ui.span = shownSpan();
-        keepInAddress("span", ui.span, pageSpan.fallback);
-      }
-      syncWindow();
-      renderAll();
-    } finally {
-      ui.loading = false;
-      $("refresh-now").removeAttribute("aria-busy");
+  const spendKey = (source, span) => source + ":" + span;
+  async function readPage(key, refresh, signal) {
+    const [source, span] = PAGE === "spend" ? key.split(":") : [null, key];
+    const path = PAGE === "usage" ? "/api/overview?window=" + span
+      : PAGE === "agents" ? "/api/overview?agents=" + span
+      : source === "hub" ? "/api/overview?spend=" + span : "/api/spend?span=" + span;
+    const [o, vendors] = await Promise.all([getJSON(path, refresh, signal).catch(() => null),
+      PAGE === "usage" ? loadVendors(refresh, signal) : null]);
+    const body = o?.ok ? o.body : null;
+    const data = body && source === "apps" ? { as_of: body.as_of, spend: body } : body;
+    return { data, vendors, stale: o?.stale };
+  }
+  function showPage({ data, vendors: v, stale }, key, shown) {
+    const spend = data?.spend;
+    const responseKey = PAGE === "usage" ? data?.pace_span ?? "3h" : PAGE === "agents" ? data?.agents?.span
+      : spendKey(spend?.source || "hub", spend?.span);
+    const sectionError = PAGE === "agents" ? data?.agents?.error : PAGE === "spend" ? spend?.error : data?.burn?.error;
+    const switching = shown !== null && shown !== key;
+    const usable = data && responseKey === key && (!sectionError || (PAGE === "usage" && !switching));
+    if (switching && (!usable || stale === "refresh-failed")) return false;
+    const what = [];
+    if (usable) {
+      ui.data = data;
+      if (PAGE === "usage") ui.window = responseKey;
+      ui.lastOk = Number.isFinite(ms(data.as_of)) ? ms(data.as_of) : Date.now();
     }
-    // A window or span picked while this request was out: fetch it now instead of dropping the click. A span picked
-    // meanwhile is fetched even when this request failed: the failure was the old span's, and its own read decides.
-    if ((pageSpan && (ui.span !== spanWant || ui.source !== sourceWant)) || (!failedNow && ui.want !== ui.window)) load();
+    if (!usable || stale === "refresh-failed") what.push(missed());
+    if (PAGE === "usage") {
+      // A failed refresh keeps the last response. Each meter still checks its age and reset.
+      const gotVendors = v?.body?.vendors && !v.body.error;
+      const refresh_failed = !gotVendors || v.stale === "refresh-failed";
+      const snapshot = gotVendors && (!refresh_failed || !ui.vendors?.vendors) ? v.body : ui.vendors;
+      const hand = v?.body ?? {};
+      ui.vendors = { ...snapshot, ...("hand_reading" in hand ? { hand_reading: hand.hand_reading } : {}), refresh_failed };
+      if (refresh_failed) what.push("Codex, Cursor, Antigravity and Kiro");
+    }
+    ui.failure = what.length ? { at: Date.now(), what } : null;
+    renderAll();
+    return !!usable;
+  }
+
+  const spanGroup = PAGE === "usage" ? "burn-window" : PAGE + "-span";
+  const spanFor = (key) => PAGE === "spend" ? key.split(":")[1] : key;
+  const picker = root.spanPicker({
+    initial: PAGE === "usage" ? ui.window : PAGE === "agents" ? ui.span : spendKey(ui.source, ui.span),
+    label(key) {
+      const span = spanFor(key);
+      return PAGE === "usage" ? span.replace("h", " h") + " pace"
+        : PAGE === "agents" ? AGENT_SPANS[span].label
+        : SPEND_SPANS[span].label + (key.startsWith("hub:") ? " (live hub)" : " (daily history)");
+    },
+    sync(key) {
+      if (PAGE === "usage") { press(spanGroup, key, "window"); return; }
+      if (PAGE === "spend") {
+        const [source] = key.split(":");
+        if (source !== ui.source) keepInAddress("source", source, "apps");
+        ui.source = source;
+      }
+      const span = spanFor(key);
+      if (span !== ui.span) keepInAddress("span", span, pageSpan.fallback);
+      ui.span = span;
+      syncPageControls();
+    },
+    focus: (key) => buttons(spanGroup).find((button) => (button.dataset.value ?? button.dataset.window) === spanFor(key))?.focus({ preventScroll: true }),
+    read: readPage,
+    show: showPage,
+    feedback: $((PAGE === "usage" ? "burn" : PAGE) + "-feedback"),
+    targets: (PAGE === "usage" ? ["limits", "acct-groups"] : PAGE === "agents" ? ["macs"] : ["spend-strip", "spend-rows"]).map($),
+    refreshButton: $("refresh-now"),
+  });
+  for (const button of buttons(spanGroup)) {
+    button.addEventListener("click", () => {
+      const span = button.dataset.value ?? button.dataset.window;
+      picker.select(PAGE === "spend" ? spendKey(ui.source, span) : span);
+    });
   }
 
   // ---------- controls ----------
-  $("refresh-now").addEventListener("click", () => load(true));
+  $("refresh-now").addEventListener("click", () => picker.refresh(true));
   if (PAGE === "usage") {
     const pressOnly = (group, b) => { for (const x of document.querySelectorAll(group + " button")) x.setAttribute("aria-pressed", String(x === b)); };
     for (const b of document.querySelectorAll("#show-mode button")) b.addEventListener("click", () => { ui.mode = b.dataset.mode; pressOnly("#show-mode", b); redraw(); });
-    for (const b of document.querySelectorAll("#burn-window button")) b.addEventListener("click", () => {
-      if (ui.want === b.dataset.window) return;
-      ui.want = b.dataset.window;
-      load();
-    });
     $("range-prev").addEventListener("click", () => { ui.offset -= 7; renderAll(); });
     $("range-next").addEventListener("click", () => { ui.offset += 7; renderAll(); });
     $("range-today").addEventListener("click", () => { if (ui.offset) { ui.offset = 0; renderAll(); } });
@@ -1653,28 +1664,17 @@
     $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
   }
   if (pageSpan) {
-    syncPickers(null);
-    for (const b of document.querySelectorAll(`#${PAGE}-span button`)) b.addEventListener("click", () => {
-      if (ui.span === b.dataset.value) return;
-      ui.span = b.dataset.value;
-      keepInAddress("span", ui.span, pageSpan.fallback);
-      syncPickers(shownSpan());
-      load();
-    });
     // Spend's source is a new read; on the hub, a span it cannot reach becomes its longest.
     for (const b of document.querySelectorAll("#spend-source button")) b.addEventListener("click", () => {
-      if (ui.source === b.dataset.value) return;
-      ui.source = b.dataset.value;
-      keepInAddress("source", ui.source, "apps");
-      if (ui.source === "hub" && ui.span !== hubSpan(ui.span)) { ui.span = hubSpan(ui.span); keepInAddress("span", ui.span, pageSpan.fallback); }
-      syncPickers(shownSpan());
-      load();
+      const source = b.dataset.value;
+      picker.select(spendKey(source, source === "hub" ? hubSpan(ui.span) : ui.span));
     });
     // By app / By model needs no read: the response carries both splits.
     for (const b of document.querySelectorAll("#spend-by button")) b.addEventListener("click", () => {
       if (ui.by === b.dataset.value) return;
       ui.by = b.dataset.value;
       keepInAddress("by", ui.by, "app");
+      syncPageControls();
       renderAll();
     });
     // Each Mac / Both Macs needs no read: the overview carries both.
@@ -1682,11 +1682,12 @@
       if (ui.macs === b.dataset.value) return;
       ui.macs = b.dataset.value;
       keepInAddress("macs", ui.macs, "each");
+      syncPageControls();
       renderAll();
     });
   }
   let resizeTimer;
   new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redraw, 60); }).observe(document.querySelector("main"));
-  load();
-  setInterval(() => { if (!document.hidden) load(); }, 60000);
+  picker.refresh();
+  setInterval(() => { if (!document.hidden) picker.refresh(); }, 60000);
 })(globalThis);
