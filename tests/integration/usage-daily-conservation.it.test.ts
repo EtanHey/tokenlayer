@@ -1,0 +1,165 @@
+// Relabelling T3 Antigravity must never change a stored token count. Fixtures adapted from the #303 independent review
+// (Spend-attribution-review-r1): a legacy backfill key inside an expanded live floor, a partial replay of a stored day,
+// an equal-total project/model substitution, and a transcript appended while backfill runs.
+import { expect } from "bun:test";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "../support/clickhouse-gate";
+import { FIXTURE_HOME, recentDay } from "../support/recent-day";
+import { applySchema } from "../../src/lib/schema";
+import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
+import { rollupDaily } from "../../src/usage-daily/rollup";
+import { backfillDaily } from "../../src/usage-daily/backfill";
+import { queryLiveFloor } from "../../src/usage-daily/store";
+
+const COUNTERS = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "reasoning_tokens"] as const;
+type Ch = Awaited<ReturnType<typeof startLocalClickHouse>>["client"];
+
+const stored = (day: string, input: number, patch: Record<string, unknown> = {}) => ({
+  day, machine: "fixture", harness: "t3", client: "t3-code", project: "tokenlayer", model: "",
+  sessions: 1, messages: 1, input_tokens: input, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, reasoning_tokens: 0,
+  source: "rollup", source_paths: 1, ...patch,
+});
+const agyPath = (id: string) => `/fixture/profile/antigravity-acp/brain/${id}/.system_generated/logs/transcript.jsonl`;
+const event = (day: string, input: number, id: string, patch: Record<string, unknown> = {}) => ({
+  machine: "fixture", harness: "t3", path: agyPath(id), generation: "g1", byte_offset: 0, content_hash: id, line_bytes: 1,
+  ts: `${day} 12:00:00.000`, session_id: id, session_alias: "", project: "tokenlayer", cwd: `${FIXTURE_HOME}/Gits/tokenlayer`,
+  type: "PLANNER_RESPONSE", role: "", model: null, message_id: "", input_tokens: input, output_tokens: 0,
+  cache_read_tokens: 0, cache_creation_tokens: 0, reasoning_tokens: 0, raw: "{}", ...patch,
+});
+/** Every counter per machine x day x project x model, across harness and client (what Spend's model/project views sum). */
+const vectors = async (ch: Ch) => ch.queryJSON(
+  `SELECT machine, toString(day) AS day, project, model, ${COUNTERS.map(c => `toUInt64(sum(${c})) AS ${c}`).join(", ")}
+   FROM tokenlayer.usage_daily FINAL GROUP BY machine, day, project, model
+   HAVING input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens + reasoning_tokens > 0
+   ORDER BY machine, day, project, model`,
+);
+const labels = async (ch: Ch, day: string) => (await ch.queryJSON<{ harness: string; client: string; source: string }>(
+  `SELECT harness, client, source FROM tokenlayer.usage_daily FINAL WHERE day = '${day}' AND messages > 0 ORDER BY harness`,
+));
+function transcript(root: string, id: string, day: string, input: number, cwd = "tokenlayer") {
+  const logs = join(root, "profile", "antigravity-acp", "brain", id, ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+  const meta = join(root, "profile", "antigravity-acp", "conversations");
+  mkdirSync(meta, { recursive: true });
+  writeFileSync(join(meta, `${id}.meta`), JSON.stringify({ cwd: `${FIXTURE_HOME}/Gits/${cwd}` }));
+  const file = join(logs, "transcript.jsonl");
+  writeFileSync(file, JSON.stringify({ type: "PLANNER_RESPONSE", created_at: `${day}T12:00:00Z`, input_tokens: input }) + "\n");
+  return file;
+}
+
+test("a legacy backfill key inside an expanded live floor moves to Antigravity once, never counted twice", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  try {
+    const historical = recentDay(10), current = recentDay(1);
+    await ch.client.insert("usage_daily", [stored(historical, 100, { source: "backfill" })]);
+    // Recovered in-retention events move the live floor back over a day the backfill wrote.
+    await ch.client.insert("session_events", [event(current, 1, "current"), event(historical, 100, "recovered")]);
+    const before = (await vectors(ch.client)).filter((r: any) => r.day === historical);
+
+    const r = await rollupDaily(ch.client, { all: true });
+    expect((await vectors(ch.client)).filter((r: any) => r.day === historical)).toEqual(before);
+    expect(r.heldDays).toEqual([]);
+    expect(await labels(ch.client, historical)).toEqual([{ harness: "antigravity", client: "t3-code", source: "rollup" }]);
+    expect((await rollupDaily(ch.client, { all: true })).rowsWritten).toBe(0);
+  } finally {
+    await ch.stop();
+  }
+}, 45000);
+
+test("a rollup that would lower a stored machine-day holds the whole day unchanged and says so, on every retry", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  try {
+    const anchor = recentDay(30), damaged = recentDay(29), healthy = recentDay(2);
+    await ch.client.exec("SYSTEM STOP MERGES tokenlayer.session_events");
+    // An older part survives while the part holding most of `damaged` is gone: replay sees 100 of a stored 300.
+    await ch.client.insert("session_events", [event(anchor, 1, "anchor"), event(damaged, 100, "partial"), event(healthy, 50, "healthy")]);
+    await ch.client.insert("usage_daily", [stored(damaged, 300), stored(healthy, 50)]);
+    const before = await vectors(ch.client);
+
+    const dry = await rollupDaily(ch.client, { all: true, apply: false });
+    const r = await rollupDaily(ch.client, { all: true });
+    // The damaged day is untouched (still the legacy label); the healthy day relabels with the same counters.
+    expect(await vectors(ch.client)).toEqual(before);
+    expect(dry.heldDays).toEqual([{ machine: "fixture", day: damaged }]);
+    expect(r.heldDays).toEqual([{ machine: "fixture", day: damaged }]);
+    expect(await labels(ch.client, damaged)).toEqual([{ harness: "t3", client: "t3-code", source: "rollup" }]);
+    expect(await labels(ch.client, healthy)).toEqual([{ harness: "antigravity", client: "t3-code", source: "rollup" }]);
+
+    const retry = await rollupDaily(ch.client, { all: true });
+    expect(retry).toMatchObject({ rowsWritten: 0, heldDays: [{ machine: "fixture", day: damaged }] });
+    expect(await vectors(ch.client)).toEqual(before);
+  } finally {
+    await ch.stop();
+  }
+}, 45000);
+
+test("backfill --replace refuses an equal-total day that would move tokens to another project or model", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/usage-daily-conserve-vector-"));
+  try {
+    const old = recentDay(40), root = join(dir, "agy");
+    transcript(root, "old", old, 100, "voicelayer");
+    await ch.client.insert("usage_daily", [stored(old, 100, { model: "claude-opus-5-5", source: "backfill" })]);
+    const before = await vectors(ch.client);
+    const opts = { machine: "fixture", roots: [{ kind: "t3-antigravity" as const, dir: root }], clickhouse: ch.client, replace: true, since: recentDay(41) };
+
+    const dry = await backfillDaily({ ...opts, apply: false });
+    let refused = "";
+    try { await backfillDaily({ ...opts, apply: true }); } catch (err) { refused = err instanceof Error ? err.message : String(err); }
+    expect(await vectors(ch.client)).toEqual(before);
+    expect(dry.lowerDays).toEqual([]);
+    expect(dry.lowerGroups).toEqual([{ day: old, project: "tokenlayer", model: "claude-opus-5-5", counter: "input_tokens", oldTokens: 100, newTokens: 0 }]);
+    expect(refused).toContain("refusing --replace");
+    expect(refused).toContain(`${old} project=tokenlayer model=claude-opus-5-5 input_tokens: old=100 new=0`);
+    expect(await vectors(ch.client)).toEqual(before);
+  } finally {
+    await ch.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 45000);
+
+test("a transcript appended while backfill --replace runs stays out of it; relabelling keeps every counter and reruns write nothing", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/usage-daily-conserve-append-"));
+  try {
+    const boundary = recentDay(30), live = recentDay(1), root = join(dir, "agy");
+    // One transcript spans an expired boundary day and a live day.
+    const file = transcript(root, "boundary", boundary, 1000);
+    appendFileSync(file, JSON.stringify({ type: "PLANNER_RESPONSE", created_at: `${live}T12:00:00Z`, input_tokens: 500 }) + "\n");
+    await ch.client.insert("session_events", [
+      event(boundary, 100, "boundary"), event(live, 500, "boundary", { byte_offset: 100, content_hash: "live" }),
+      event(recentDay(40), 9, "standalone", { harness: "antigravity", path: "/fixture/standalone/.system_generated/logs/transcript.jsonl" }),
+    ]);
+    await ch.client.insert("usage_daily", [stored(boundary, 1000), stored(live, 500, { harness: "antigravity" }),
+      stored(recentDay(40), 9, { harness: "antigravity", client: "agy" })]);
+    const initial = await vectors(ch.client);
+    expect((await queryLiveFloor(ch.client)).byMachine.get("fixture")!.nonAgyLiveStartDay! > boundary).toBe(true);
+
+    await rollupDaily(ch.client, { all: true });
+    expect(await vectors(ch.client)).toEqual(initial);
+    // Append to the live day between the backfill's file scan and its read of stored rows.
+    const original = ch.client.queryJSON.bind(ch.client);
+    let appended = false;
+    ch.client.queryJSON = (async (sql: string, o?: unknown) => {
+      if (sql.includes("FROM tokenlayer.usage_daily AS u FINAL") && !appended) {
+        appended = true;
+        appendFileSync(file, JSON.stringify({ type: "PLANNER_RESPONSE", created_at: `${live}T13:00:00Z`, input_tokens: 700 }) + "\n");
+      }
+      return original(sql, o as never);
+    }) as typeof ch.client.queryJSON;
+    const opts = { machine: "fixture", roots: [{ kind: "t3-antigravity" as const, dir: root }], clickhouse: ch.client, apply: true, replace: true, since: recentDay(31) };
+    const b = await backfillDaily(opts);
+    expect(appended).toBe(true);
+    expect(await vectors(ch.client)).toEqual(initial);
+    expect(b).toMatchObject({ replacedDays: [boundary], lowerDays: [], lowerGroups: [] });
+    expect(await labels(ch.client, boundary)).toEqual([{ harness: "antigravity", client: "t3-code", source: "backfill" }]);
+    expect((await backfillDaily(opts)).rowsWritten).toBe(0);
+    expect(await vectors(ch.client)).toEqual(initial);
+  } finally {
+    await ch.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 45000);
