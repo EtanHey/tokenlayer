@@ -13,7 +13,9 @@ for (const queryLog of [false, true]) {
       await local.client.exec('SYSTEM RELOAD CONFIG');
       expect(await local.client.exec('SELECT 2')).toBe('2\n');
     } finally { await local.stop(); }
-  });
+    // A cold start may take up to its own 30-second ready deadline. The 5-second default abandoned
+    // a still-starting server, whose late stop then removed a directory during the next file (#282).
+  }, 40_000);
 }
 
 test('phase summary preserves slow phases, percentiles and safe startup milestones', () => {
