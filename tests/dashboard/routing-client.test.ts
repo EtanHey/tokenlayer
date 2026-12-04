@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
+import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 
 const ctx: any = createContext({ Intl, Date, Math, Number, String, Array, Set, Map, JSON, Object, isNaN });
 runInContext(readFileSync("src/dashboard/model-families.js", "utf8"), ctx);
@@ -27,6 +28,7 @@ test("the log: one line per operation, newest first, with its result and who act
     { op: "r1", account: "y@face.example", stage: "reset-consumed", count: 1, at: iso(3) },
     { op: "r1", account: "y@face.example", stage: "reset-recovery", recovery: "failed", hint: "retry", at: iso(2.99) },
     { account: "x@heyman.example", stage: "resets-set", left: 3, status: "idempotent-set", at: iso(2) },
+    { op: "o0", stage: "partition", status: "readback", observed: true, at: iso(11) },
   ];
   const log = RT.logEntries(events, labelOf, now);
   expect(log.map((e: any) => [e.kind, e.sum, e.res, e.actor])).toEqual([
@@ -36,9 +38,10 @@ test("the log: one line per operation, newest first, with its result and who act
     ["Reset", "Recorded the reset you pressed on face: 1 left", "bad", "the controller"],
     ["Split", "Turned the split on: heyman serves Fable only", "ok", "the controller"],
     ["Split", "Turned the split off: every model on both accounts", "ok", "you, from this page"],
+    ["Split", "Confirmed that Fable routing is on", "ok", "the controller"],
   ]);
   // Which way each split operation went: the page's "confirmed at" only ever names a change matching today's state.
-  expect(log.map((e: any) => e.change)).toEqual(["other", "other", null, null, "on", "off"]);
+  expect(log.map((e: any) => e.change)).toEqual(["other", "other", null, null, "on", "off", "on"]);
   const times = log.map((e: any) => e.t);
   expect([...times].sort((a, b) => b - a)).toEqual(times);
   expect(log[3].steps.map((s: any) => [s.k, s.d, !!s.bad])).toEqual([
@@ -311,14 +314,21 @@ test("the split-off band comes from confirmed changes in the event log, and clai
   const on = (h: number) => ({ op: "on" + h, id: "x", stage: "restrict", status: "readback", at: iso(h) });
   const band = (events: object[], applied: string) => RT.offBands(events, applied, start, end).map(([a, b]: number[]) =>
     [Math.round((now - a) / H), Math.round((now - b) / H)]);
-  expect(band([], "OFF")).toEqual([[48, 0]]); // no change on record: today's state has held all along
+  expect(band([], "OFF")).toEqual([]); // no timestamped off readback
   expect(band([], "ON")).toEqual([]);
   expect(band([off(30), on(20)], "ON")).toEqual([[30, 20]]);
   expect(band([on(60), off(10)], "OFF")).toEqual([[10, 0]]); // on before the window, off inside it, still off
   expect(band([off(60), on(5)], "ON")).toEqual([[48, 5]]); // off since before the window
   expect(band([on(20)], "ON")).toEqual([]); // before the first change the log shows, nothing is claimed
   expect(band([on(60), off(30)], "ON")).toEqual([]); // the log's last change says off, the hub says on: the log missed the on
+  expect(band([off(40), off(30), { ...on(20), stage: "partition" }], "ON")).toEqual([[30, 20]]);
+  expect(band([off(30), { ...on(20), stage: "partition", observed: true }], "ON")).toEqual([]);
   expect(band([{ op: "x", id: "a", stage: "off", status: "intent", at: iso(5) }], "ON")).toEqual([]); // an unconfirmed off is not an off
+});
+
+test("consecutive off readbacks in the Nov–Dec incident start shading at the latest confirmation", () => {
+  const band = RT.offBands(offGapEvents, "OFF", offGapNow - 48 * H, offGapNow);
+  expect(band).toEqual([[Date.parse(offGapEvents[2].at), offGapNow]]);
 });
 
 test("the chart axis: Israel-time clocks every 6 h, the day under midnight, and Now at the right end", () => {

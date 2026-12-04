@@ -221,25 +221,23 @@ function transitions(events) {
     const t = toMs(e.at);
     if (!Number.isFinite(t) || e.status !== "readback") continue;
     if (e.stage === "off" && !e.id) out.push({ t, on: false });
-    else if (e.stage === "partition" || e.stage === "restrict") out.push({ t, on: true });
+    else if (e.stage === "partition" || e.stage === "restrict") out.push({ t, on: true, observed: e.observed === true });
   }
   return out.sort((a, b) => a.t - b.t);
 }
-/** When the split was off inside [start, end], as [from, to] pairs. Before the first change the log shows nothing is
- * claimed, unless the log has no change at all: then today's applied state has held throughout. A log whose last change
- * disagrees with today's applied state is incomplete after that change, so nothing past it is claimed. */
+/** A second OFF readback without a recorded ON leaves the interval between them unknown.
+ * An ON observation without a known transition also leaves the preceding interval unknown. */
 function offBands(events, applied, start, end) {
-  const ts = transitions(events);
-  let on;
-  if (!ts.length) on = applied === "OFF" ? false : applied === "UNKNOWN" || !applied ? undefined : true;
-  else { const before = ts.filter((x) => x.t <= start).at(-1); on = before ? before.on : undefined; }
   const bands = [];
-  let from = on === false ? start : null;
-  for (const x of ts) {
-    if (x.t <= start || x.t > end) continue;
-    if (!x.on && from === null) from = x.t;
-    if (x.on && from !== null) { bands.push([from, x.t]); from = null; }
-    on = x.on;
+  let from = null;
+  for (const x of transitions(events)) {
+    if (x.t > end) break;
+    if (x.on) {
+      if (from !== null && !x.observed) bands.push([from, x.t]);
+      from = null;
+    } else {
+      from = Math.max(start, x.t);
+    }
   }
   // An off with no later on reaches "now" only when the hub says the split is off now; otherwise the log missed the on
   // and nobody knows when it happened, so that stretch is not claimed.
@@ -335,7 +333,9 @@ function logEntries(events, labelOf, now) {
       const failed = res === "bad";
       if (stages.has("off")) sum = done ? "Turned the split off: every model on both accounts"
         : failed ? "Turning the split off did not finish" : "Turning the split off";
-      else if (stages.has("partition")) sum = done ? "Turned the split on" : failed ? "Turning the split on did not finish" : "Turning the split on";
+      else if (stages.has("partition")) sum = done
+        ? readbacks.some((e) => e.stage === "partition" && e.observed) ? "Confirmed that Fable routing is on" : "Turned the split on"
+        : failed ? "Turning the split on did not finish" : "Turning the split on";
       else if (restricted.length) {
         const words = restricted.map((e) => acct(e) + " serves " + serves(excluded(e))).join(", ");
         sum = (done ? "Turned the split on: " : failed ? "Turning the split on did not stick: " : "Turning the split on: ") + words;
@@ -852,7 +852,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       for (const [a, b] of bands) {
         const bx = x(a), bw = Math.max(2, x(b) - bx);
         svgEl("rect", { class: "off-band", x: bx, y: padT - 14, width: bw, height: plotH + 14, rx: 4 }, svg);
-        if (row === 0 && bw > 52) svgEl("text", { x: bx + 6, y: padT - 3, class: "band-label" }, svg).textContent = "Split off";
+        if (row === 0 && bw > 100) svgEl("text", { x: bx + 6, y: padT - 3, class: "band-label" }, svg).textContent = "Fable routing off";
       }
       for (const v of [0, max / 2, max]) {
         svgEl("line", { x1: padL, x2: W, y1: y(v), y2: y(v), class: v === 0 ? "base" : "grid" }, svg);
@@ -942,7 +942,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     // Every family, top of the stack first (see tipLines); one seen with no tokens names its requests.
     tip.innerHTML = h.none ? `<div class="t">${esc(d.label)}, ${esc(barWords(h.t, bucketHours, end))}</div>
 <div class="r q">No records yet: the hub's records start ${esc(dayLong(firstAt))}</div>`
-      : `<div class="t">${esc(d.label)}, ${esc(barWords(h.t, bucketHours, end))}${off ? ", split off" : ""}</div>
+      : `<div class="t">${esc(d.label)}, ${esc(barWords(h.t, bucketHours, end))}${off ? ", Fable routing off" : ""}</div>
 ${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-family="${f.key}"><i class="sw ${f.key}"></i>${f.name}` +
   (!f.tokens && f.req ? `<span class="rq">${f.req.toLocaleString("en")} request${f.req === 1 ? "" : "s"}</span>` : "") + `<b>${tokens(f.tokens)}</b></div>`).join("\n")}
 <div class="r q">Requests<b>${h.req.toLocaleString("en")}</b></div>` +

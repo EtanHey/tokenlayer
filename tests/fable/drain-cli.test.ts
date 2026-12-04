@@ -35,5 +35,10 @@ test('legacy drain CLI applies the fixed partition and toggles only fixture TTL 
   expect(readFileSync(config,'utf8')).toBe(before.replace('"1h"','"3599s"'));
   expect(readdirSync(dir).some(n=>n.startsWith('hub.conf.backup-'))).toBe(true);
   const after=JSON.parse(readFileSync(path,'utf8'));expect(after.requested.mode).toBe('partition');expect(after.reload).toBeUndefined();expect(after.lastReloadAttemptAt).toBeGreaterThan(0);
+  const events = readFileSync(join(dir, 'events'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(events.map(({ stage, status }) => [stage, status])).toEqual([
+   ['partition', 'intent'], ['partition', 'readback'],
+  ]);
+  expect(events[0].op).toBe(events[1].op);
  } finally {server.stop(true);rmSync(dir,{recursive:true,force:true})}
 });

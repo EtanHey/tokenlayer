@@ -37,8 +37,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + R-265's two span races (Routing's failed read after a later pick, Agents' refresh-failed read before one)
     // + Dashboard v3 A2's agy card with a pool whose weekly limit is used up (five-hour limit off)
     // + Top threads' held read, obsolete response and previous-span recovery
-    // + Fable split confirmation and real handler writes at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b51 pass\b/);
+    // + Fable split confirmation and real handler writes at 2 widths + the Routing off-gap render at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b53 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
