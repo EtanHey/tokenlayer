@@ -973,6 +973,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     return c === "a" ? [...as("weekly", at(80)), ...as("fable", at(80).map(r => ({ ...r, pct: r.pct / 4 })))] : as("weekly", at(14));
   });
   const vendorFixture = {observed_at:new Date(now).toISOString(), vendors:Object.fromEntries(["codex","cursor","antigravity"].map(id => [id, {
+    ...(opts.identity && id !== "antigravity" ? {account_handle:(id === "codex" ? "a" : "b").repeat(32)} : {}),
     name:id, pct:id==="codex"||id==="cursor" ? 36 : null, observed_at:new Date(now).toISOString(),
     resets_at:new Date(now+48*3600000).toISOString(),window:"7d",stale:false,
     history:id==="codex"||id==="cursor" ? Array.from({length:14*24},(_,i)=>{
@@ -2533,7 +2534,7 @@ const ID_VIEW = `JSON.stringify({claudeIdentity:document.querySelector('#limits 
   html:document.querySelector('#limits').innerHTML, expanded:document.querySelector('.identity-toggle:focus')?.getAttribute('aria-expanded'),
   active:document.activeElement?.dataset.focus, requests:window.__identityRequests||[],overflow:document.documentElement.scrollWidth>innerWidth})`;
 for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard reveal/hide, same-account refresh and selected account at ${width}`, async () => {
-  const rows=Object.fromEntries(['codex','cursor'].map(id=>[id,{source_generation:{mtime_ms:now,ctime_ms:now,ino:1},quota_source:'m4-t3-default',pct:20,observed_at:new Date(now).toISOString(),stale:false,
+  const rows=Object.fromEntries(['codex','cursor'].map(id=>[id,{pct:20,observed_at:new Date(now).toISOString(),stale:false,
     windows:[{id:id==='codex'?'primary':'totalPercentUsed',kind:'session',pct:20,window:'5h',resets_at:new Date(now+3600_000).toISOString()}]}]));
   const agy={read_at:new Date(now).toISOString(),attempted_at:new Date(now).toISOString(),last_error:null,
     pools:['gemini','other'].map(id=>({id,label:id==='gemini'?'Gemini models':'Claude and GPT models',models:[],
@@ -2562,6 +2563,8 @@ for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard r
     await b.evaluate(`${ID_CLAUDE}.querySelectorAll('.acct-switch button')[1].click(); true`);
     await capture(process.env.IDENTITY_BASE?'before':'after');
     if(process.env.IDENTITY_BASE)for(const id of ['codex','cursor','antigravity'])await capture('before-'+id,id);
+    const masked=await b.evaluate(`${ID_CLAUDE}.querySelector('.identity-line').textContent`);
+    expect(masked).toMatch(/Account [A-F0-9]{6} · ••••••@••••••/);
     const button=()=>b.evaluate(`${ID_CLAUDE}.querySelector('.identity-toggle')?.focus();true`);
     expect(await b.evaluate(`!!${ID_CLAUDE}.querySelector('.identity-toggle')`)).toBe(true); // fails on base, after capturing it
     expect((JSON.parse(await b.evaluate(ID_VIEW))).html).not.toContain('a@a.invalid');
@@ -2602,7 +2605,7 @@ for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard r
     await capture('antigravity-unavailable','antigravity');
     expect(await b.evaluate(`document.querySelectorAll('#limits article[data-lab=antigravity] .agy-pool').length`)).toBe(2);
     expect(await b.evaluate(`document.querySelectorAll('#limits article[data-lab=antigravity] .identity-line').length`)).toBe(1);
-    expect(await b.evaluate(`document.querySelector('#limits article[data-lab=antigravity] .identity-line').textContent`)).toBe('Identity unavailable');
+    expect(await b.evaluate(`document.querySelector('#limits article[data-lab=antigravity] .identity-line').textContent`)).toBe('Antigravity does not report a sign-in email.');
     const requests=await b.evaluate('window.__identityRequests');
     expect(requests.map((r:any)=>r.provider)).toContain('codex'); expect(requests.map((r:any)=>r.provider)).toContain('cursor');
     expect(JSON.stringify(requests)).not.toContain('@');
@@ -2616,6 +2619,17 @@ for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard r
     expect(missing.active).toBe('identity:claude');
     await capture('claude-unavailable');
     expect(await b.evaluate(`Object.values(localStorage).join(' ').includes('@generated.invalid')`)).toBe(false);
+    await b.evaluate(`document.querySelector('#limits article[data-lab=codex] .identity-toggle').click();true`);
+    await until(b,'JSON.stringify({n:window.__held.length})',x=>x.n>=2);
+    await b.evaluate(`window.__held.at(-1).go();true`);
+    const expected='codex'+'@generated.invalid';
+    const beforeReload=await until(b,ID_VIEW,x=>x.values.includes(expected));
+    expect(beforeReload.values.includes(expected)).toBe(true);
+    // Reload discards plaintext and does not replay a reveal.
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    const reloaded=await until(b,ID_VIEW,x=>x.text.includes('Account AAAAAA'));
+    expect(reloaded.values.every((v:string)=>!v)).toBe(true);
+    expect(await b.evaluate('window.__identityRequests.length')).toBe(0);
   } finally {
     await b.send('Page.removeScriptToEvaluateOnNewDocument',{identifier}); await b.send('Page.navigate',{url:'about:blank'}); server.stop(true);
   }

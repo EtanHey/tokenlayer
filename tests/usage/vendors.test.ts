@@ -97,7 +97,7 @@ test('writer publishes vendors next to unchanged Claude keys, even during a hub 
   try {
     await mkdir(join(home, '.t3/caches'), { recursive: true });
     const clock = Date.now(), fresh = isoAt(0, clock);
-    const liveCodex = codex('codex', fresh);
+    const liveCodex = {...codex('codex', fresh), status:'ready', checkedAt:fresh};
     liveCodex.usageLimits.windows = liveCodex.usageLimits.windows.map(w => ({ ...w as object, resetsAt: isoAt(86_400_000, clock) }));
     await writeFile(join(home, '.t3/caches/codex.json'), JSON.stringify(liveCodex));
     await writeFile(join(home, '.t3/caches/cursor.json'), JSON.stringify(cursor(fresh, isoAt(86_400_000, clock))));
@@ -125,7 +125,7 @@ Bun.spawn = ((argv, options) => {
     const sent = JSON.parse(sentText);
     expect(Object.keys(sent).sort()).toEqual(['observed_at','vendors']);
     // Every allowlisted window crosses with its kind; the binding scalar stays for older receivers.
-    expect(sent.vendors.codex).toEqual({quota_source:"m4-t3-default",source_generation:value.vendors.codex.source_generation,pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false,windows:[
+    expect(sent.vendors.codex).toEqual({account_handle:value.vendors.codex.account_handle,pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false,windows:[
       {id:'primary',kind:'weekly',window:'7d',pct:100,resets_at:isoAt(86_400_000,clock)},
       {id:'secondary',kind:'session',window:'5h',pct:12.5,resets_at:isoAt(86_400_000,clock)}]});
     expect(sentText).not.toMatch(/@|sk-|secret|workspace|accounts|"source"|"use"|label|Cursor Models|Overall/i);

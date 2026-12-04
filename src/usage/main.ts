@@ -4,7 +4,7 @@ import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { enrich, parseHistory } from './projection';
-import { serialize, staleSnapshot } from './snapshot';
+import { emptySnapshot, serialize, staleSnapshot } from './snapshot';
 import { readVendors } from './vendors';
 import { readUse } from './use';
 import { publish, hubSSH } from './vendor-transfer';
@@ -21,11 +21,11 @@ async function writeAtomic(path: string, text: string, mode: number) {
   } finally { await rm(tmp, {force:true}); }
 }
 await mkdir(dir, { recursive: true });
-let value = { generated_at: null, source: 'cliproxy-hub', stale: true, accounts: [], last_error: 'hub unavailable' } as Omit<ReturnType<typeof enrich>, 'history'> | ReturnType<typeof staleSnapshot>;
+let value = emptySnapshot as Omit<ReturnType<typeof enrich>, 'history'> | ReturnType<typeof staleSnapshot>;
 try {
   const proc = Bun.spawn(hubSSH(remote), {stdout:'pipe', stderr:'ignore', timeout:25000});
   const body = await new Response(proc.stdout).text();
-  if (await proc.exited !== 0) throw new Error('hub unavailable');
+  if (await proc.exited !== 0) throw 0; // The outage fallback handles both transport and parse errors.
   const historyPath = join(dir, 'usage-history.jsonl');
   const history = parseHistory(await Bun.file(historyPath).text().catch(() => ''));
   const {history:nextHistory, ...published} = enrich(JSON.parse(body), history);
@@ -38,9 +38,9 @@ try {
   } catch {}
 }
 // Read fresh every run, hub or no hub; readVendors and readUse never throw.
-const [vendors, use] = await Promise.all([readVendors(join(homedir(), '.t3/caches')), readUse()]);
+const [vendors, use] = await Promise.all([readVendors(join(homedir(), '.t3/caches'), Date.now(), dir), readUse()]);
 // Counted use joins only the providers that still have a quota slot (Kiro's session history stays in the store).
-for (const v in vendors) vendors[v] = { ...vendors[v], use: use[v] };
+for (const v in vendors) vendors[v]!.use = use[v];
 const snapshot = {...value, vendors};
 await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644));
 // The installer places the optional publisher beside this bundle.
