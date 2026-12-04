@@ -1,7 +1,7 @@
 // Spend across every app (src/dashboard/spend.ts, prices.ts): span → Israel days, the app and family splits add up to
 // each row, cost per token type at list price, and unpriced models counted without a cost. Dates are relative to today.
 import { expect, test } from "bun:test";
-import { addDays, appOf, bucketStarts, familyOf, mondayOf, spendAll, spendDays, spendRowsSQL, SPEND_ALL_SPANS,
+import { addDays, appOf, bucketStarts, familyOf, mondayOf, spendAll, spendDays, spendMetaSQL, spendRowsSQL, SPEND_ALL_SPANS,
   type SpendQueryRow } from "../../src/dashboard/spend";
 import { costOf, priceFor, PRICES } from "../../src/dashboard/prices";
 import { spendApps } from "./fixtures/spend-apps";
@@ -206,4 +206,52 @@ test("each bar says when the span only partly covers it: today's bar is in progr
   const months = view("all").periods;
   expect(months.every(p => p.tokens > 0)).toBe(true);
   expect(Math.max(...months.map(p => p.tokens)) / months[1]!.tokens).toBeGreaterThan(20);
+});
+
+// Spend-owner-segments: exact model ids behind every family, a row with no model id kept apart, and each agent's own
+// records start, so a bar from before it says the agent was not recorded rather than showing zero.
+import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segments";
+const segView = (span: typeof SPEND_ALL_SPANS[number]) => {
+  const seg = spendSegments(today, Date.now());
+  const meta = seg("usage_daily first_day")![0] as any;
+  const { from, to } = spendDays(span, today, meta.first_day);
+  const bucket = span === "all" ? "month" : span === "30d" || span === "90d" ? "week" : "day";
+  return spendAll(seg(spendRowsSQL(from, to, bucket)) as SpendQueryRow[], meta, span);
+};
+
+test("By model carries exact model ids that add up to every bar, project and the span total", () => {
+  for (const span of SPEND_ALL_SPANS) {
+    const s = segView(span);
+    const sum = (split: object) => Object.values(split).reduce((n: number, v) => n + Number(v), 0);
+    expect(s.models.reduce((n, m) => n + m.tokens, 0)).toBe(s.total.tokens);
+    for (const p of s.periods) expect(sum(p.models)).toBe(p.tokens);
+    for (const r of s.rows) expect(sum(r.models)).toBe(r.tokens);
+    // Ids as recorded, grouped by family in bar order (GPT first), the row with no id last and named apart from
+    // an id the page has no family for (kiro-credit stays its own id under Unknown models).
+    const keys = s.models.map(m => m.key);
+    if (span === "week" || span === "lastweek") {
+      expect(keys).toEqual(["gpt-5.4", LONG_GPT, "gpt-5.4-mini", "claude-opus-5-5", "claude-haiku-5-5", "kiro-credit", ""]);
+      expect(s.models.at(-1)).toMatchObject({ key: "", name: "No model recorded", family: "none", cost: null });
+      expect(s.models.find(m => m.key === "kiro-credit")).toMatchObject({ name: "kiro-credit", family: "other" });
+    }
+    expect(s.models.find(m => m.key === LONG_GPT)).toMatchObject({ name: LONG_GPT, family: "gpt" });
+  }
+});
+
+test("a bar from before an agent's own records start says so, and none after it does", () => {
+  const all = segView("all"), claudeFirst = claudeFirstDay(today);
+  expect(all.coverage).toEqual([{ key: "claude", name: "Claude", first_day: claudeFirst }]);
+  for (const p of all.periods) expect(p.uncovered).toEqual(p.from < claudeFirst ? ["claude"] : []);
+  // The month Claude starts inside is partly covered; its Claude tokens are real, the days before are unrecorded.
+  const startMonth = all.periods.find(p => p.start === claudeFirst.slice(0, 8) + "01")!;
+  expect(startMonth.uncovered).toEqual(["claude"]);
+  expect(startMonth.agents.claude).toBeGreaterThan(0);
+  // A span that begins after Claude's start has nothing to flag.
+  expect(segView("week").coverage).toEqual([]);
+  expect(segView("week").periods.every(p => p.uncovered.length === 0)).toBe(true);
+  // The meta query reads every agent's start in the same single statement, and the spans with no per-agent data
+  // (an older server answer) stay unflagged.
+  expect(spendMetaSQL).toMatch(/AS agent_first/);
+  const old = spendAll([], { today, now: Date.now(), first_day: addDays(today, -200), updated: Date.now() }, "all");
+  expect(old.coverage).toEqual([]);
 });

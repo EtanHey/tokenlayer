@@ -15,6 +15,7 @@ import { labelHash } from "../../src/lib/hash";
 import { israelDay } from "../../src/usage-daily/types";
 import { addDays as spendAddDays, mondayOf as spendMonday } from "../../src/dashboard/spend";
 import { spendApps } from "./fixtures/spend-apps";
+import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segments";
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
 
@@ -2834,6 +2835,7 @@ const SPEND_GRAMMAR = `JSON.stringify((() => {
     peak: document.querySelector('#spend-strip .peak-pill')?.textContent ?? null, label: plot.getAttribute('aria-label'),
     tab: plot.tabIndex, focused: document.activeElement === plot, ring: getComputedStyle(plot).outlineStyle,
     tip: tip.classList.contains('on') ? tip.textContent : null, on: cols.findIndex(c => c.classList.contains('on')),
+    when: tip.classList.contains('on') ? tip.querySelector('.r-when')?.textContent ?? null : null,
     cols: cols.map(c => ({ cls: [...c.classList].filter(k => k !== 'col').sort(), lab: c.querySelector('.col-lab').innerText.split('\\n'),
       tip: c.dataset.tip, h: Math.round(c.querySelector('.stack').getBoundingClientRect().height),
       band: getComputedStyle(c.querySelector('.col-bars'), '::after').borderTopStyle,
@@ -2861,25 +2863,27 @@ for (const width of [1440, 390])
       expect(t.axis[2]).toBe("0");
       expect(t.axis[0]).toMatch(/^[\d.]+ [BMK]$/);
       expect(t.peak?.startsWith(`Peak ${t.axis[0]} in the week of `)).toBe(true);
-      expect(t.label).toMatch(/^Tokens per week, split by agent\. .*Use the arrow keys to read each bar\.$/);
+      expect(t.label).toMatch(/^Tokens per week, split by agent\. .*Left and right read each bar; up and down read its parts\.$/);
       expect(t.wide).toBe(0);
       // Keyboard: Tab through the card's controls reaches the strip; its ring shows, and the cursor starts on the newest bar.
       await b.evaluate(`document.querySelector('#spend-by button').focus(); true`);
       for (let i = 0; i < 12 && !(await b.evaluate(`document.activeElement?.classList.contains('strip')`)); i++) await key("Tab", 9);
       const f = await until(b, SPEND_GRAMMAR, (m) => m.focused && m.tip !== null);
       expect([f.tab, f.ring, f.on]).toEqual([0, "solid", f.cols.length - 1]);
-      expect(f.tip).toBe(f.cols.at(-1).tip);
+      // Spend-owner-segments: the column readout now names the bar's calendar dates (Israel time) and lists every part.
+      const WEEK = /^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,4} to [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,4} \d{4}/;
+      expect(f.when).toMatch(new RegExp(WEEK.source + ", so far$"));
+      expect(f.tip).toMatch(/[\d,]+ tokens in all/);
       await key("ArrowLeft", 37);
       const l = await until(b, SPEND_GRAMMAR, (m) => m.on === f.cols.length - 2);
-      expect(l.tip).toBe(l.cols.at(-2).tip);
-      expect(l.tip).toMatch(/^Week of [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}: [\d.]+ [BMK] tokens\. /);
+      expect(l.when).toMatch(new RegExp(WEEK.source + "$"));
       await key("Home", 36);
-      expect((await until(b, SPEND_GRAMMAR, (m) => m.on === 0)).tip).toBe(l.cols[0].tip);
-      // The pointer reads the same line.
+      expect((await until(b, SPEND_GRAMMAR, (m) => m.on === 0)).when).toMatch(WEEK);
+      // The pointer reads the same readout off a bar's parts as the keyboard gives.
       await b.evaluate(`document.activeElement.blur(); true`);
-      const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#spend-strip .strip .col')[1].getBoundingClientRect())`));
-      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width / 2, y: box.y + 40 });
-      expect((await until(b, SPEND_GRAMMAR, (m) => m.on === 1)).tip).toBe(l.cols[1].tip);
+      const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelectorAll('#spend-strip .strip .col')[${f.cols.length - 2}].querySelector('.col-lab').getBoundingClientRect())`));
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width / 2, y: box.y + 4 });
+      expect((await until(b, SPEND_GRAMMAR, (m) => m.on === f.cols.length - 2)).tip).toBe(l.tip);
       await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
 
       // This week on a new history: the days before the records are the dashed no-records band, not empty days; today
@@ -2921,5 +2925,188 @@ for (const width of [1440, 390])
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);
       old.stop(true);
+    }
+  }, 60_000);
+
+// Spend-owner-segments: every coloured part reads at once (pointer, tap, keyboard) with its bar's dates (Israel time), its
+// exact name, exact tokens and share; parts too small to draw stay that size and are still reachable; By model names
+// exact ids (a long GPT id wraps, a row with no id stays apart); an agent whose records start late is flagged per bar.
+const SEG = `JSON.stringify((() => {
+  const tip = document.querySelector('#spend-strip .strip-tip'), plot = document.querySelector('#spend-strip .strip');
+  const read = (t) => t && t.classList.contains('on') ? { when: t.querySelector('.r-when')?.textContent ?? null,
+    what: t.querySelector('.r-what')?.textContent ?? null, n: t.querySelector('.r-n')?.textContent ?? null,
+    step: t.querySelector('.r-step')?.textContent ?? null, note: t.querySelector('.r-note')?.textContent ?? null,
+    list: [...t.querySelectorAll('.r-row .r-k')].map(x => x.textContent),
+    inside: t.getBoundingClientRect().left >= -1 && t.getBoundingClientRect().right <= innerWidth + 1 } : null;
+  const cols = [...plot.querySelectorAll('.col')];
+  return { strip: read(tip), legend: read(document.querySelector('#spend-strip .legend-tip')), rows: read(document.querySelector('#spend-rows .rows-tip')),
+    on: cols.findIndex(c => c.classList.contains('on')), segOn: plot.querySelector('.stack i.on')?.className ?? null,
+    rowOn: document.querySelector('#spend-rows .track i.on')?.className ?? null,
+    heights: cols.map(c => Math.round(c.querySelector('.stack').getBoundingClientRect().height * 10) / 10),
+    drawn: cols.map(c => [...c.querySelectorAll('.stack i')].map(i => i.className.split(' ')[0])),
+    titles: document.querySelectorAll('#spend-strip [title], #spend-rows [title]').length,
+    totals: [...document.querySelectorAll('.spend-totals .tot[data-legend] .n')].map(x => x.textContent),
+    shownTotals: [...document.querySelectorAll('.spend-totals .tot[data-legend]')].filter(x => x.offsetParent).map(x => x.querySelector('.n').textContent),
+    uncovered: cols.map(c => c.classList.contains('uncovered')), from: cols.map(c => c.dataset.tip),
+    underline: [...plot.querySelectorAll('.col.uncovered')].map(c => getComputedStyle(c.querySelector('.stack'), '::after').borderBottomStyle),
+    cap: document.querySelector('.strip-cap')?.textContent, focused: document.activeElement?.className ?? null,
+    wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('.tip:not(.on)'))
+      .map(e => e.tagName + '.' + e.className).slice(0, 8) };
+})())`;
+for (const width of [1440, 390])
+  test.skipIf(!chrome)(`Spend: every coloured part reads at once, tiny ones included, at ${width} px`, async () => {
+    const today = israelDay(now);
+    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { spend: spendSegments(today, now) });
+    const b = shared;
+    const base = `http://127.0.0.1:${server.port}/spend`;
+    const key = async (k: string, code: number) => {
+      await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
+      await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
+    };
+    const box = async (sel: string) => JSON.parse(await b.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)});
+      if (!e) return "null"; const r = e.getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height }); })()`));
+    const hover = async (sel: string) => { const r = await box(sel); expect(r).not.toBeNull();
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: r.x, y: r.y }); };
+    const away = () => b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+    const tap = async (sel: string) => { const r = await box(sel); expect(r).not.toBeNull();
+      await b.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: r.x, y: r.y }] });
+      await b.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); };
+    const shot = async (name: string) => {
+      if (!process.env.SEG_SHOTS) return;
+      const s = await b.send("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(process.env.SEG_SHOTS, `seg-${name}-${width}.png`), Buffer.from(s.data, "base64"));
+    };
+    // SEG_SHOTS also keeps one frame per input step, for the PR's interaction GIF.
+    let frames = 0;
+    const frame = async () => {
+      if (!process.env.SEG_SHOTS) return;
+      const s = await b.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 140, width, height: 620, scale: 1 } });
+      await Bun.write(join(process.env.SEG_SHOTS, `frames-${width}`, `f${String(frames++).padStart(3, "0")}.png`), Buffer.from(s.data, "base64"));
+    };
+    const WHEN_DAY = /^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,4} \d{4}$/;
+    const SPAN = /^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,4} to [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,4} \d{4}$/;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 1100, deviceScaleFactor: 1, mobile: width < 600 });
+      // Last week by agent. Antigravity and Other are each about 0.1% of a day: under 2 px, so they do not draw.
+      // The resting views first, for the before/after pictures (main draws these too).
+      for (const [name, q] of [["all-agent-plain", "?span=all"], ["lastweek-model-plain", "?span=lastweek&by=model"]] as const) {
+        await b.goto(base + q);
+        await until(b, `document.querySelector('#spend-rows .row.apps') ? JSON.stringify({ ok: true }) : "{}"`, (x) => x.ok);
+        await shot(name);
+      }
+      await b.goto(`${base}?span=lastweek`);
+      await until(b, `document.querySelector('#spend-rows .row.apps') ? JSON.stringify({ ok: true }) : "{}"`, (x) => x.ok);
+      await shot("lastweek-agent-plain");
+      const plain = await until(b, `document.querySelector('#spend-strip .strip .col .stack i') ? ${SEG} : "{}"`, (m) => m.heights?.length === 7);
+      expect(plain.drawn.every((d: string[]) => d.join() === "a-claude,a-codex")).toBe(true);
+      expect(plain.titles).toBe(0); // no native title anywhere on the chart or the project bars: nothing waits a second
+      // A pointer on a drawn part reads that part, at once.
+      await hover("#spend-strip .strip .col:nth-child(3) .stack i.a-claude");
+      const h = await until(b, SEG, (m) => m.strip?.what === "Claude");
+      expect(h.strip.when).toMatch(WHEN_DAY);
+      expect(h.strip.when.startsWith("Wed ")).toBe(true);
+      expect(h.strip.n).toMatch(/^[\d,]+ tokens, \d+% of this day's tokens$/);
+      expect(h.segOn).toContain("a-claude");
+      expect(h.strip.inside).toBe(true);
+      await shot("lastweek-agent-hover");
+      // The GIF's pointer sweep: across Wednesday's parts and on to the next bars, one frame per move.
+      await frame();
+      for (const sel of [".col:nth-child(3) .stack i.a-codex", ".col:nth-child(4) .stack i.a-claude", ".col:nth-child(4) .stack i.a-codex",
+        ".col:nth-child(5) .col-lab"]) { await hover("#spend-strip .strip " + sel); await Bun.sleep(30); await frame(); }
+      // The column (its label) reads the whole bar, listing every part, the slivers too.
+      await hover("#spend-strip .strip .col:nth-child(3) .col-lab");
+      const whole = await until(b, SEG, (m) => m.strip?.what === null && m.on === 2);
+      expect(whole.strip.list).toEqual(["Claude", "Codex", "Antigravity", "Other"]);
+      await away();
+      // The keyboard: Left/Right for bars (unchanged), Up/Down through the bar's parts, the slivers included.
+      await b.evaluate(`document.querySelector('#spend-strip .strip').focus(); true`);
+      await key("Home", 36);
+      await key("ArrowRight", 39); await key("ArrowRight", 39);
+      await frame();
+      for (let i = 0; i < 3; i++) { await key("ArrowUp", 38); await Bun.sleep(30); await frame(); }
+      const k = await until(b, SEG, (m) => m.strip?.what === "Antigravity");
+      expect(k.on).toBe(2);
+      expect(k.strip.step).toBe("3 of 4, too small to draw at this scale");
+      expect(k.strip.n).toMatch(/^[\d,]+ tokens, (under 0\.1|0\.\d)% of this day's tokens$/);
+      expect(k.heights).toEqual(plain.heights); // reading a sliver never grows it
+      await shot("lastweek-agent-keyboard-sliver");
+      await key("ArrowUp", 38);
+      expect((await until(b, SEG, (m) => m.strip?.what === "Other")).strip.step).toBe("4 of 4, too small to draw at this scale");
+      await frame();
+      await key("Escape", 27);
+      expect((await until(b, SEG, (m) => m.strip?.what === null)).strip.list).toHaveLength(4);
+      await b.evaluate(`document.activeElement.blur(); true`);
+      // Touch: a tap reads the part under the finger; each further tap on that bar steps to its next part.
+      await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      try {
+        await tap("#spend-strip .strip .col:nth-child(5) .stack i.a-codex");
+        expect((await until(b, SEG, (m) => m.strip?.what === "Codex" && m.on === 4)).strip.when.startsWith("Fri ")).toBe(true);
+        await tap("#spend-strip .strip .col:nth-child(5) .stack i.a-codex");
+        const t = await until(b, SEG, (m) => m.strip?.what === "Antigravity");
+        expect(t.strip.step).toBe("3 of 4, too small to draw at this scale");
+        expect(t.heights).toEqual(plain.heights);
+        await shot("lastweek-agent-tap-sliver");
+      } finally {
+        await b.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      }
+      // A project's bar reads its own parts, over the span's fixed dates, naming the project.
+      await hover("#spend-rows .row.apps .track i.a-codex");
+      const r = await until(b, SEG, (m) => m.rows?.what === "Codex");
+      expect(r.rows.when).toMatch(SPAN);
+      expect(r.rows.n).toMatch(/^brainlayer: [\d,]+ tokens, 100% of its tokens$/);
+      expect(r.rows.inside).toBe(true);
+      await shot("lastweek-project-hover");
+      await away();
+      await b.evaluate(`document.querySelector('#spend-rows .row.apps .track:has(i.a-codex)').focus(); true`);
+      await key("ArrowRight", 39);
+      expect((await until(b, SEG, (m) => m.rows?.what === "Codex")).rowOn).toContain("a-codex");
+      await b.evaluate(`document.activeElement.blur(); true`);
+
+      // By model: exact ids, GPT first, a step darker per id inside a family, the row with no id last and apart.
+      await b.evaluate(`document.querySelector('#spend-by button[data-value=model]').click()`);
+      const m = await until(b, SEG, (x) => x.totals?.includes(LONG_GPT));
+      expect(m.totals).toEqual(["gpt-5.4", LONG_GPT, "gpt-5.4-mini", "claude-opus-5-5", "claude-haiku-5-5", "kiro-credit", "No model recorded"]);
+      await hover(`#spend-strip .spend-totals .tot[data-legend="1"]`);
+      const lg = await until(b, SEG, (x) => x.legend?.what === LONG_GPT);
+      expect(lg.legend.when).toMatch(SPAN);
+      expect(lg.legend.n).toMatch(/^[\d,]+ tokens, \d+(\.\d)?% of the span's tokens$/);
+      expect(lg.legend.inside).toBe(true);
+      await hover("#spend-strip .strip .col:nth-child(3) .stack i.gpt");
+      expect((await until(b, SEG, (x) => x.strip?.what === "gpt-5.4")).strip.when.startsWith("Wed ")).toBe(true);
+      await shot("lastweek-model-hover");
+      await away();
+      if (width < 600) {
+        // A phone folds the small ids into one entry, which opens them: every id stays reachable with its exact value.
+        expect(m.shownTotals).not.toContain("No model recorded");
+        await b.evaluate(`document.querySelector('#spend-legend-more').click(); true`);
+        expect((await until(b, SEG, (x) => x.shownTotals?.includes("No model recorded"))).shownTotals).toContain("kiro-credit");
+      }
+      expect((await until(b, SEG, () => true)).wide).toEqual([]);
+      await shot("lastweek-model-legend");
+
+      // All: Claude's own records start mid-month. Every bar from before it, and the month it starts in, says so with a
+      // dotted underline, the caption and its readout; the history's start is unchanged, and no bar after it is flagged.
+      await b.goto(`${base}?span=all`);
+      const a = await until(b, `document.querySelector('#spend-strip .strip .col .stack i') ? ${SEG} : "{}"`, (x) => x.heights?.length >= 5);
+      const claudeStart = claudeFirstDay(today).slice(0, 8) + "01";
+      const months = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#spend-strip .strip .col')].map((c, i) => i))`)).length;
+      const startIdx = a.uncovered.lastIndexOf(true);
+      expect(a.uncovered.slice(0, startIdx + 1).every(Boolean)).toBe(true);
+      expect(a.uncovered.slice(startIdx + 1).some(Boolean)).toBe(false);
+      expect(months - startIdx - 1).toBe(Math.round((Date.parse(today.slice(0, 8) + "01") - Date.parse(claudeStart)) / (30.4 * 86_400_000)));
+      expect(a.underline.every((u: string) => u === "dotted")).toBe(true);
+      expect(a.cap).toMatch(/Dotted underline: no Claude records before [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,4}\.$/);
+      await hover(`#spend-strip .strip .col:nth-child(${startIdx + 1}) .col-lab`);
+      const cov = await until(b, SEG, (x) => x.on === startIdx);
+      expect(cov.strip.note).toMatch(/^No Claude records before [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,4}\.$/);
+      expect(cov.strip.when).toMatch(/^[A-Z][a-z]+ \d{4}$/);
+      await shot("all-coverage");
+      await away();
+      await hover(`#spend-strip .spend-totals .tot[data-legend="0"]`);
+      expect((await until(b, SEG, (x) => x.legend?.what === "Claude")).legend.note).toMatch(/^No Claude records before /);
+      expect((await until(b, SEG, () => true)).wide).toEqual([]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
     }
   }, 60_000);
