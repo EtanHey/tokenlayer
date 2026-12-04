@@ -6,94 +6,55 @@ import { labelHash } from '../../src/lib/hash';
 
 const ORIGIN = 'https://dash.test';
 const email = (id: string) => `${id}@example.invalid`;
-function fixture() {
+function fixture(identityKey?: string | null) {
   const hub = fakeHub();
   for (const c of hub.obs) c.email = email(c.id);
-  const h = createHandler({logins:['owner'], origin:ORIGIN, secret:'fixture', hub:hub as never,
+  const h = createHandler({logins:['owner'], origin:ORIGIN, secret:'fixture', identityKey, hub:hub as never,
     path:'/nonexistent-identity/state.json', ch:{queryJSON:async () => []},
     m4:async()=>({state:'missing',usage:null,fetched_at:null}), vendors:async()=>({error:'Vendor snapshot unavailable'}),
     handReading:async()=>null,agyQuota:async()=>null});
   const reveal = (body: unknown, headers: Record<string,string> = {}) => h(new Request(ORIGIN+'/api/identity', {
     method:'POST', headers:{'Tailscale-User-Login':'owner',Origin:ORIGIN,'Content-Type':'application/json',
       'X-CSRF-Token':createHmac('sha256','fixture').update('owner').digest('hex'),...headers}, body:JSON.stringify(body)}));
-  return {h,hub,reveal};
+  const overview = async () => {
+    const response = await h(new Request(ORIGIN+'/api/overview', {headers:{'Tailscale-User-Login':'owner'}}));
+    return response.json();
+  };
+  return {h,hub,reveal,overview};
 }
-test('identity: only a deliberate authorized reveal returns the selected Claude address; responses are private', async () => {
-  const {h,hub,reveal} = fixture();
-  const get = await h(new Request(ORIGIN+'/api/overview',{headers:{'Tailscale-User-Login':'owner'}}));
-  const overview = await get.text();
-  for (const c of hub.obs) expect(overview.includes(c.email!)).toBe(false);
-  for (const c of hub.obs) {
-    const r = await reveal({provider:'claude', credential:labelHash(c.auth_index), observed_at:c.quota!.observed_at});
-    expect(r.status).toBe(200);
-    expect(r.headers.get('Cache-Control')).toBe('no-store');
-    expect(r.headers.has('ETag')).toBe(false);
-    const b = await r.json();
-    expect(b).toEqual({status:'available',email:c.email});
-  }
-});
-test('identity: Claude reveal accepts the live hub timestamp for the reading shown on the card', async () => {
-  const { h, hub, reveal } = fixture();
-  const observed = Date.now() - 30_000;
-  const localTime = new Date(observed + 2 * 3_600_000).toISOString().slice(0, -1);
-  for (const c of hub.obs) c.quota!.observed_at = localTime + '597+02:00';
-  const overview = await h(new Request(ORIGIN + '/api/overview', {headers: {'Tailscale-User-Login': 'owner'}}));
-  const { accounts } = await overview.json();
-  expect(accounts).toHaveLength(hub.obs.length);
-  for (const card of accounts) {
-    expect(card.read_at).toBe(new Date(observed).toISOString());
-    const account = hub.obs.find(c => labelHash(c.auth_index) === card.credential)!;
-    const selection = {provider: 'claude', credential: card.credential, observed_at: card.read_at};
-    expect(await (await reveal(selection)).json()).toEqual({status: 'available', email: account.email});
-    account.quota!.observed_at = new Date(observed + 1).toISOString();
-    expect(await (await reveal(selection)).json()).toEqual({status: 'unavailable'});
-  }
-});
-test('identity: refuses GET, wrong login, CSRF, Origin and invalid selection before reading identity', async () => {
-  const {h,hub,reveal} = fixture();
-  const b = {provider:'claude',credential:labelHash('a'),observed_at:hub.obs[0]!.quota!.observed_at};
+test('identity: invalid selection, missing auth and forged requests fail closed', async () => {
+  const {h,hub,reveal}=fixture();
+  const get=await h(new Request(ORIGIN+'/api/overview',{headers:{'Tailscale-User-Login':'owner'}}));
+  const selection={provider:'claude',handle:(await get.json()).accounts[0].account_handle};
   expect((await h(new Request(ORIGIN+'/api/identity',{headers:{'Tailscale-User-Login':'owner'}}))).status).toBe(405);
   for (const headers of ([{'Tailscale-User-Login':'stranger'},{'Tailscale-User-Login':''},{Origin:'https://wrong.test'}, {'X-CSRF-Token':''}] as Record<string,string>[]))
-    expect((await reveal(b,headers)).status).toBe(403);
-  expect((await reveal({...b,provider:'guess'})).status).toBe(400);
-});
-test('identity: missing, stale, changed or unproven account is unavailable without private detail', async () => {
-  const {hub,reveal} = fixture();
-  const c = hub.obs[0]!, b = {provider:'claude',credential:labelHash(c.auth_index),observed_at:c.quota!.observed_at};
-  const unavailable = async (body = b) => expect(await (await reveal(body)).json()).toEqual({status:'unavailable'});
-  await unavailable({...b,credential:labelHash('unknown')});
-  await unavailable({...b,observed_at:new Date(0).toISOString()});
-  c.email = undefined; await unavailable();
-  c.email = email('new'); c.quota!.observed_at = new Date(Date.now()-700_000).toISOString(); await unavailable({...b,observed_at:c.quota!.observed_at});
-  expect(await (await reveal({provider:'antigravity'})).json()).toEqual({status:'unavailable'});
-  hub.observations = async () => {throw Error(email('private-error'));}; await unavailable();
+    expect((await reveal(selection,headers)).status).toBe(403);
+  expect((await reveal({...selection,observed_at:'old protocol'})).status).toBe(400);
+  expect((await reveal({...selection,provider:'other'})).status).toBe(400);
+  const r=await reveal(selection);
+  expect(r.headers.get('Cache-Control')).toBe('no-store');
+  expect(r.headers.has('ETag')).toBe(false);
+  const unavailable=async(body=selection)=>expect(await (await reveal(body)).json()).toEqual({status:'unavailable'});
+  await unavailable({...selection,handle:'a'.repeat(32)});
+  await unavailable({...selection,provider:'antigravity'});
+  hub.obs[0]!.disabled=true; await unavailable();
+  hub.obs[0]!.disabled=false; hub.obs[0]!.email=undefined; await unavailable();
+  hub.observations=async()=>{throw Error('fixture failure');}; await unavailable();
 });
 
-test('identity: vendor reveal is bound to the same fresh quota, rechecks after a suspended runtime read', async () => {
-  const now = Date.now(), at = new Date(now).toISOString();
-  const windows = [{id:'primary',kind:'session',pct:20,window:'5h',resets_at:new Date(now+3600_000).toISOString()}];
-  const generation={mtime_ms:now,ctime_ms:now,ino:1};
-  let row:any = {source_generation:generation,quota_source:"m4-t3-default",pct:20,observed_at:at,stale:false,windows};
-  let release!: (email:string) => void, calls=0;
-  const h = createHandler({logins:['owner'],origin:ORIGIN,secret:'fixture',hub:fakeHub() as never,
-    path:'/nonexistent-identity/state.json',ch:{queryJSON:async()=>[]},
-    vendors:async()=>({vendors:{codex:structuredClone(row)}}) as any,
-    vendorIdentity:async(provider,expected)=> {calls++; expect(provider).toBe('codex'); expect(expected).toEqual({observed_at:at,windows,source_generation:generation});
-      return new Promise<string>(resolve=>{release=resolve;});}});
-  const reveal = (body:unknown, headers: Record<string,string>={})=>h(new Request(ORIGIN+'/api/identity',{method:'POST',
-    headers:{'Tailscale-User-Login':'owner',Origin:ORIGIN,'X-CSRF-Token':createHmac('sha256','fixture').update('owner').digest('hex'),...headers},body:JSON.stringify(body)}));
-  expect((await reveal({provider:'codex',observed_at:at},{'X-CSRF-Token':''})).status).toBe(403);
-  expect(calls).toBe(0);
-  expect(await (await reveal({provider:'codex',observed_at:new Date(0).toISOString()})).json()).toEqual({status:'unavailable'});
-  expect(calls).toBe(0);
-  const pending=reveal({provider:'codex',observed_at:at});
-  while (!release) await Promise.resolve();
-  // Deterministic latch: the quota source changes while identity is in flight.
-  row={...row,observed_at:new Date(now+1000).toISOString()};
-  release(email('generated-codex'));
+test('vendor reveal rechecks the selected handle across a suspended source read',async()=>{
+  const handle='a'.repeat(32);
+  let row={account_handle:handle,stale:true};
+  let release!: (v:string)=>void;
+  const h=createHandler({logins:['owner'],origin:ORIGIN,secret:'fixture',hub:fakeHub() as never,ch:{queryJSON:async()=>[]},
+    path:'/nonexistent-identity/state.json', vendors:async()=>({vendors:{codex:row}}) as any,
+    vendorIdentity:async()=>new Promise(resolve=>{release=resolve;})});
+  const pending=h(new Request(ORIGIN+'/api/identity',{method:'POST',headers:{'Tailscale-User-Login':'owner',Origin:ORIGIN,
+    'X-CSRF-Token':createHmac('sha256','fixture').update('owner').digest('hex')},body:JSON.stringify({provider:'codex',handle})}));
+  while(!release) await Promise.resolve();
+  row={...row,account_handle:'b'.repeat(32)}; release(email('generated'));
   expect(await (await pending).json()).toEqual({status:'unavailable'});
 });
-
 test('identity: default Usage reads, fallback tools, shared snapshot and history contain no sign-in address', async () => {
   const {h,hub} = fixture();
   const {envelope} = await import('../../src/usage/vendor-transfer');
@@ -108,4 +69,77 @@ test('identity: default Usage reads, fallback tools, shared snapshot and history
     const text=await r.text();
     for(const c of hub.obs) expect(text.includes(c.email!)).toBe(false);
   }
+});
+
+test('masked Claude handles distinguish accounts and survive stale readings', async () => {
+  const {h,hub,reveal}=fixture();
+  const cards=async()=> (await (await h(new Request(ORIGIN+'/api/overview',{headers:{'Tailscale-User-Login':'owner'}}))).json()).accounts;
+  const accounts=await cards();
+  expect(accounts).toHaveLength(2);
+  expect(accounts.every((a:any)=>/^[a-f0-9]{32}$/.test(a.account_handle))).toBe(true);
+  expect(accounts[0].account_handle).not.toBe(accounts[1].account_handle);
+  for(const account of accounts){
+    const c=hub.obs.find(x=>labelHash(x.auth_index)===account.credential)!;
+    c.quota!.observed_at=new Date(0).toISOString();
+    const selection={provider:'claude',handle:account.account_handle};
+    const result=await (await reveal(selection)).json();
+    expect(result.status==='available' && result.email===c.email).toBe(true);
+    c.email=email('replacement');
+    expect((await (await reveal(selection)).json()).status).toBe('unavailable');
+  }
+});
+
+test('a Claude quota cooldown preserves the signed-in handle and Reveal', async () => {
+  const {h, hub, reveal} = fixture();
+  const credential = hub.obs[0]!;
+  const card = async () => {
+    const response = await h(new Request(ORIGIN + '/api/overview', {
+      headers: {'Tailscale-User-Login': 'owner', 'X-Tokenlayer-Refresh': '1'},
+    }));
+    return (await response.json()).accounts.find((a: {credential: string}) =>
+      a.credential === labelHash(credential.auth_index));
+  };
+  const selection = {provider: 'claude', handle: (await card()).account_handle};
+  expect(selection.handle).toMatch(/^[0-9a-f]{32}$/);
+  credential.status = 'error';
+  credential.unavailable = true;
+  credential.status_message = 'quota exhausted';
+  expect((await card()).account_handle).toBe(selection.handle);
+  expect(await (await reveal(selection)).json()).toMatchObject({status: 'available', email: credential.email});
+  credential.disabled = true;
+  expect(await (await reveal(selection)).json()).toEqual({status: 'unavailable'});
+  credential.disabled = false;
+  credential.status_message = 'invalid credentials';
+  expect((await card()).account_handle).toBeNull();
+  expect(await (await reveal(selection)).json()).toEqual({status: 'unavailable'});
+});
+
+test('rotating the mask key invalidates old selections for the same signed-in account', async () => {
+  const before = fixture('old fixture key');
+  const after = fixture('new fixture key');
+  const previous = (await before.overview()).accounts[0].account_handle;
+  const current = (await after.overview()).accounts[0].account_handle;
+  expect(current).toMatch(/^[a-f0-9]{32}$/);
+  expect(current).not.toBe(previous);
+  expect(await (await after.reveal({provider:'claude', handle:previous})).json()).toEqual({status:'unavailable'});
+  expect(await (await after.reveal({provider:'claude', handle:current})).json()).toMatchObject({status:'available'});
+});
+
+test('a missing installation key keeps quota cards available and disables identity selection', async () => {
+  const dashboard = fixture(null);
+  const accounts = (await dashboard.overview()).accounts;
+  expect(accounts).toHaveLength(2);
+  for (const account of accounts) expect(account.account_handle).toBeNull();
+  const old = (await fixture().overview()).accounts[0].account_handle;
+  expect(await (await dashboard.reveal({provider:'claude', handle:old})).json()).toEqual({status:'unavailable'});
+});
+
+test('Reveal refuses a selection when two hub observations match the same handle', async () => {
+  const dashboard = fixture();
+  const handle = (await dashboard.overview()).accounts[0].account_handle;
+  const selection = {provider:'claude', handle};
+  expect(await (await dashboard.reveal(selection)).json()).toMatchObject({status:'available'});
+  // Duplicate both rows so ordering on the card cannot affect the ambiguity.
+  dashboard.hub.obs.push(...structuredClone(dashboard.hub.obs));
+  expect(await (await dashboard.reveal(selection)).json()).toEqual({status:'unavailable'});
 });

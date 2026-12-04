@@ -21,7 +21,8 @@ reading; a reset at the Unix epoch is a time like any other. Windows go out in
 allowlist order. The scalar follows the same rule: a supplied reset that does
 not parse leaves it with no percentage, never an undated live reading. The M4
 judges its usage.json windows with these same rules, so the file and the
-snapshot bind the same window.
+snapshot bind the same window. Codex and Grok Build can also send a scoped
+`account_handle` for their selected default instance.
 The binding meter is the tightest window still before its own reset, so an
 expired 5-hour window never hides a current weekly one. The M4 marks a reading
 stale only for its own age or time, or when every window has passed its reset.
@@ -185,43 +186,37 @@ Backfilled rows expire on the normal 30-day TTL (about 21–30 Dec for this impo
 
 ## Runtime sign-in reveal
 
-The shared cards fetch sign-in identity only after **Reveal**. `POST /api/identity`
-uses the existing dashboard login allowlist, exact Origin and login-bound CSRF
-check. Request bodies contain only the provider and displayed quota selection;
-responses use `Cache-Control: no-store`. Default Usage responses and the fallback
-`/api/tools` return short Claude nicknames, never the full sign-in email.
+Each verified sign-in shows a six-character account alias and a fixed masked
+address. Reveal sends the provider and full opaque handle to `POST /api/identity`.
+The dashboard checks the login allowlist, exact Origin and login-bound CSRF token.
+The response has `Cache-Control: no-store`.
 
-Claude reveal selects its credential and original quota observation time from a
-new hub read. Both account nicknames remain unchanged; the combined pool has no
-single identity. Missing, stale or changed observations return unavailable.
+Each Mac creates a private 32-byte key at `~/.config/tokenlayer/account-mask.key`
+with mode 0600. Handles are the first 128 bits of an HMAC-SHA256 over a scoped
+account tuple. The same sign-in keeps its alias across reloads, benign cache
+rewrites and service restarts. Rotating the key changes that installation’s handles.
+The key stays on its source Mac.
 
-For Codex and Grok Build, the sender adds the fixed, non-identifying
-`quota_source: "m4-t3-default"` and numeric `source_generation`
-(mtime/ctime/inode) only when its chosen source is that provider's default M4
-T3 cache. Metadata and bytes come from the same opened file descriptor. It contains no instance id, email or hash of an email. The
-reveal reads the M4's current selected usage source and that cache over the existing
-BatchMode SSH boundary. It requires the exact original checkedAt and every
-allowlisted window, authenticated/ready status and a runtime `auth.email`. It
-requires the published cache-file generation, and rechecks both source files and
-the M1 feed before returning. Even an auth-only rewrite with unchanged quota
-invalidates reveal; any newer cache generation waits for a fresh publication. T3's shared managed
-provider clears limits on detected account/workspace changes; identity is taken
-from that same provider snapshot. A new reading during reveal returns unavailable;
-refresh the card and reveal again. Default-cache identity is not extended to
-custom instances, scalar-only/older transfers or a different selected source.
-The dashboard and M4 usage writer must both be updated for native reveals.
-No sign-in process, auth file, 1Password read or M1 fallback is involved.
+For Claude the dashboard derives the handle from the hub credential index and
+email. Reveal reads the current hub inventory and requires exactly one active,
+available match. The last quota reading can be old or absent. The pool has no
+single sign-in.
 
-Antigravity's pools share one sign-in, but the current `agy usage --json` reading
-has no proven email. The card therefore has one **Identity unavailable** line.
-The UI does not guess from the owner account or a different provider cache.
+For Codex and Grok Build the M4 writer derives the handle from the selected
+default T3 provider snapshot, including its driver, profile, workspace, endpoint
+and authenticated email. Only the opaque handle joins the transferred meters.
+On Reveal the M1 checks the published handle before and after its SSH read.
+The source Mac rechecks both the selected publication and the current account.
+The provider must be ready, enabled and authenticated with a status check
+within ten minutes and at most one minute in the future. Its quota clock and
+file generation can advance independently. Switching accounts or workspaces,
+signing out or selecting a custom instance invalidates the old selection.
+Older snapshots still display usage. Vendor reveal becomes available after
+the updated M4 writer publishes and the updated dashboard serves it.
 
-The reveal is not persisted or included in snapshot/history collectors. Hide,
-Escape, an account switch, refresh, sort/filter, collapse, page hide and document
-unload erase the mounted value and cancel pending reads. Late replies cannot
-reveal in a replacement account region. Buttons retain keyboard focus; the
-revealed value wraps at phone width. No identity is placed in HTML attributes,
-local/session storage, URLs, request bodies or diagnostic logs.
+Antigravity’s usage command omits the sign-in email. The card explains this
+beside the pools. Hide, Escape, account changes, refresh, filter, collapse and
+navigation clear revealed text and cancel pending reads. Reload starts masked.
 
 The legacy Routing APIs (`/api/accounts`, `/api/state`, `/api/metrics`,
 `/api/sessions` and `/api/burn`) retain their existing account-key contracts.

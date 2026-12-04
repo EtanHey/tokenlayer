@@ -5,8 +5,8 @@ export { projection } from './snapshot';
 type Sample = { label: string; window: 'weekly' | 'fable'; observed_at: string; pct: number; resets_at: string | null };
 const round = (n: number) => Math.round(n * 10) / 10;
 export function iso(value: unknown): string | null {
-  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return null;
-  return new Date(value).toISOString();
+  // Date.toJSON returns null for an invalid date and UTC ISO text for a valid one.
+  return typeof value === 'string' ? new Date(value).toJSON() : null;
 }
 export function parseHistory(body: string): Sample[] {
   return body.split('\n').flatMap(line => {

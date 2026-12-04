@@ -8,14 +8,13 @@ test('deployed usage bundle contains quota evaluation and no steering display di
   expect(text.includes('// src/steer/rank.ts')).toBe(false);
   expect(text).not.toContain('writeIdentityWireReply');
   expect(text).not.toContain('/api/identity');
-  expect(text).toContain('source_generation');
-  expect(text).toContain('quota_source');
+  expect(text).toContain('account_handle');
 });
 
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-test('the actual standalone deployment bundle publishes bound generations with no new runtime module',async()=>{
+test('the actual standalone deployment bundle publishes bound account handles with no new runtime module',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'usage-bundle-'));
   try{
     const now=Date.now(),at=new Date(now).toISOString();
@@ -42,8 +41,8 @@ globalThis.fetch=()=>{throw Error('network forbidden in deployment fixture');};`
       {status:'allowed',active:true,weekly_pct:40},{status:'rejected',active:false,weekly_pct:40}]);
     const sent=JSON.parse(readFileSync(join(dir,'sent.json'),'utf8'));
     for(const driver of ['codex','cursor']){
-      expect(sent.vendors[driver].quota_source).toBe('m4-t3-default');
-      expect(sent.vendors[driver].source_generation).toEqual(usage.vendors[driver].source_generation);
+      expect(sent.vendors[driver].account_handle).toMatch(/^[0-9a-f]{32}$/);
+      expect(sent.vendors[driver].account_handle).toBe(usage.vendors[driver].account_handle);
       expect(sent.vendors[driver].observed_at).toBe(at);
       expect(sent.vendors[driver].windows).toHaveLength(1);
     }
