@@ -1,6 +1,16 @@
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { assertValidDay, assertValidMachine, queryLiveFloor, readExistingDaily, writeDailyDiff } from "./store";
-import { addDays, compareDailyRows, T3_ANTIGRAVITY_PATH_SQL, usesAgyLiveFloor, type MachineLiveFloor, type UsageDailyRow } from "./types";
+import {
+  addDays,
+  compareDailyRows,
+  counterDrops,
+  dailyRowKey,
+  isActiveDailyRow,
+  T3_ANTIGRAVITY_PATH_SQL,
+  usesAgyLiveFloor,
+  type MachineLiveFloor,
+  type UsageDailyRow,
+} from "./types";
 import { foldWorktreeSQL } from "./project";
 
 export type RollupOptions = {
@@ -25,6 +35,8 @@ export type RollupResult = {
   firstDay: string | null;
   lastDay: string | null;
   sourcePaths: number;
+  /** Machine-days left unchanged because recomputing them would lower a stored counter. */
+  heldDays: { machine: string; day: string }[];
   rows: UsageDailyRow[];
 };
 
@@ -253,6 +265,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       firstDay: null,
       lastDay: null,
       sourcePaths: 0,
+      heldDays: [],
       rows: [],
     };
   }
@@ -271,7 +284,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
   };
 
   const totalRow = rawRows.find((r) => Number(r.is_total) === 1);
-  const rows: UsageDailyRow[] = rawRows
+  const computed: UsageDailyRow[] = rawRows
     .filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r))
     .map((r) => ({
       day: r.day,
@@ -292,6 +305,46 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     }))
     .sort(compareDailyRows);
 
+  // Query existing rows across the refreshed range to diff and cleanly tombstone vanished keys (e.g. late harness changes).
+  const minLiveFloors = [...floor.byMachine.values()]
+    .flatMap((m) => [m.nonAgyLiveStartDay, m.agyLiveStartDay])
+    .filter((d): d is string => d !== null)
+    .sort();
+  const minCheckDay = windowStartDay
+    ? minLiveFloors[0] && windowStartDay > minLiveFloors[0]
+      ? windowStartDay
+      : minLiveFloors[0] ?? windowStartDay
+    : minLiveFloors[0];
+
+  const existing = await readExistingDaily(ch, {
+    machine: opts.machine,
+    minDay: minCheckDay,
+    readonly,
+  });
+
+  // A T3 Antigravity row used to be stored as harness t3 under the same day/machine/client/project/model. The old key
+  // was what the rollup overwrote before, so it is superseded whatever wrote it (a backfill row too, once the live
+  // floor reaches its day); without this the old and new keys would both count.
+  const computedKeys = new Set(computed.map(dailyRowKey));
+  const isLegacyAgyKey = (prev: UsageDailyRow) =>
+    prev.harness === "t3" && prev.client === "t3-code" &&
+    computedKeys.has(dailyRowKey({ ...prev, harness: "antigravity" }));
+  const replaces = (prev: UsageDailyRow) =>
+    isOwnedByRollup(prev) && (prev.source === "rollup" || isLegacyAgyKey(prev));
+
+  // Never lose stored tokens: a machine-day whose recompute would lower any counter of the rows it rewrites (e.g. a
+  // retained day whose earliest session_events part already expired) is held unchanged and reported.
+  const machineDay = (r: Pick<UsageDailyRow, "machine" | "day">) => `${r.machine}\0${r.day}`;
+  const rewritten = [...existing.values()].filter(
+    (prev) => isActiveDailyRow(prev) && (computedKeys.has(dailyRowKey(prev)) || replaces(prev)),
+  );
+  const held = new Set(counterDrops(rewritten, computed, machineDay).map((d) => d.group));
+  const heldDays = [...held].sort().map((g) => {
+    const [machine, day] = g.split("\0") as [string, string];
+    return { machine, day };
+  });
+  const rows = computed.filter((r) => !held.has(machineDay(r)));
+
   const distinctDays = rows.map((r) => r.day).sort();
   const firstDay = distinctDays[0] ?? null;
   const lastDay = distinctDays.at(-1) ?? null;
@@ -309,25 +362,10 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       firstDay,
       lastDay,
       sourcePaths,
+      heldDays,
       rows,
     };
   }
-
-  // Query existing rows across the refreshed range to diff and cleanly tombstone vanished keys (e.g. late harness changes).
-  const minLiveFloors = [...floor.byMachine.values()]
-    .flatMap((m) => [m.nonAgyLiveStartDay, m.agyLiveStartDay])
-    .filter((d): d is string => d !== null)
-    .sort();
-  const minCheckDay = windowStartDay
-    ? minLiveFloors[0] && windowStartDay > minLiveFloors[0]
-      ? windowStartDay
-      : minLiveFloors[0] ?? windowStartDay
-    : minLiveFloors[0];
-
-  const existing = await readExistingDaily(ch, {
-    machine: opts.machine,
-    minDay: minCheckDay,
-  });
 
   const writeRes = await writeDailyDiff(ch, rows, {
     kind: "rollup",
@@ -336,7 +374,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     cutoffDay: null,
     sourcePaths,
     existing,
-    shouldTombstone: (prev) => prev.source === "rollup" && isOwnedByRollup(prev),
+    shouldTombstone: (prev) => !held.has(machineDay(prev)) && replaces(prev),
   });
 
   return {
@@ -350,6 +388,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     firstDay: writeRes.firstDay,
     lastDay: writeRes.lastDay,
     sourcePaths,
+    heldDays,
     rows,
   };
 }

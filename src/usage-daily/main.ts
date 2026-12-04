@@ -3,7 +3,7 @@ import { ClickHouse, fixed } from "../lib/clickhouse";
 import { installErrorHandlers, writeErr, writeOut } from "../lib/egress";
 import { expandHome, loadEnvFiles } from "../lib/env";
 import type { ShipRoot } from "../ship/ship";
-import { backfillDaily, formatClientMonthTable, formatHarnessMonthTable } from "./backfill";
+import { backfillDaily, formatClientMonthTable, formatHarnessMonthTable, formatLowerGroup } from "./backfill";
 import { rollupDaily } from "./rollup";
 import { parseIsoDay } from "./types";
 
@@ -188,6 +188,10 @@ if (import.meta.main) {
             writeOut(`  ${res.machine} ${d.day}: old=${d.oldTokens} new=${d.newTokens} (delta=${d.newTokens - d.oldTokens})`);
           }
         }
+        if (res.lowerGroups.length > 0 && !res.allowLower) {
+          writeOut(`warning: --replace would lower ${res.lowerGroups.length} project/model counter(s) (pass --allow-lower to override):`);
+          for (const g of res.lowerGroups) writeOut(`  ${res.machine} ${formatLowerGroup(g)}`);
+        }
         writeOut("all local files (client x month):");
         writeOut(formatClientMonthTable(res.allByClientMonth));
         if (res.cutoffDay !== null || res.agyCutoffDay !== null || res.skippedExistingDays.length > 0) {
@@ -215,6 +219,9 @@ if (import.meta.main) {
         writeOut(
           `rollup-daily mode=${res.mode} applied=${res.applied} window_start=${res.windowStartDay ?? "all"} today_il=${res.todayIl} rows_computed=${res.rowsComputed} rows_written=${res.rowsWritten} tombstones=${res.tombstonesWritten} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} source_paths=${res.sourcePaths}`,
         );
+        if (res.heldDays.length > 0) {
+          writeOut(`held machine-days (recompute would lower a stored counter; left unchanged): ${res.heldDays.map((d) => `${d.machine} ${d.day}`).join(", ")}`);
+        }
       }
     }
   } catch (err) {
