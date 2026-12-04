@@ -260,15 +260,20 @@ test("Spend strip: today's period is drawn in progress and said 'so far'; a clip
   expect(m.cols.at(-1)).toMatchObject({ in_progress: true, part: true });
   expect(m.cols.slice(1, -1).some((c: any) => c.part)).toBe(false);
   const cap = TL.stripCaption(all, m, "by agent");
-  expect(cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2,3}\. Faded: /);
-  expect(cap).toMatch(/[A-Z][a-z]{2,3} so far\.$/);
+  // DB1 (D2 chart grammar): the peak is said in the strip's header, not the caption; in progress and a clipped start are
+  // two different marks, so the caption names them apart.
+  expect(cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. In progress: /);
+  expect(cap).not.toMatch(/Peak|Faded/);
+  expect(cap).toMatch(/In progress: [A-Z][a-z]{2,3} so far\./);
+  expect(TL.stripPeak(all, m)).toMatchObject({ value: expect.stringMatching(/^[\d.]+ B$/), when: expect.stringMatching(/^in [A-Z][a-z]{2,3}$/) });
   // Oldest first: a first month the history starts inside says from which day.
-  if (all.periods[0].clipped) expect(cap).toMatch(/Faded: [A-Z][a-z]{2,3} from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, /);
+  if (all.periods[0].clipped) expect(cap).toMatch(/Clipped start: [A-Z][a-z]{2,3} from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}\.$/);
   const week = spendView("week"), w = TL.stripModel(week, week.agents, "agents");
   expect(w.cols.filter((c: any) => c.in_progress).map((c: any) => c.start)).toEqual([spendToday]);
-  expect(TL.stripCaption(week, w, "by agent")).toMatch(/Faded: today so far\.$/);
+  expect(TL.stripCaption(week, w, "by agent")).toMatch(/In progress: today so far\.$/);
+  expect(TL.stripPeak(week, w)?.when).toMatch(/^on [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2,3}$/);
   const ninety = spendView("90d");
-  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.families, "families"), "by model family")).toMatch(/split by model family.*Faded: (the first week from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, )?this week so far\.$/);
+  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.families, "families"), "by model family")).toMatch(/split by model family.*In progress: this week so far\.( Clipped start: the first week from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}\.)?$/);
 });
 
 test("Spend projects: 1% of the span or more show (8 to 25), the buckets come last, and only rows with 1%+ unpriced are starred", () => {
