@@ -471,6 +471,38 @@
     if (now - g.from <= D) return hm(g.from) + "–" + hm(g.to);
     return dayHm(g.from) + "–" + (dayDate(g.from) === dayDate(g.to) ? hm(g.to) : dayHm(g.to));
   }
+  const exactGapTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric",
+    month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    fractionalSecondDigits: 3, hourCycle: "h23" });
+  const exactGapWords = (g) => `${exactGapTime.format(g.from)} to ${exactGapTime.format(g.to)} (Israel time)`;
+
+  // The server sends only raw discontinuities and each window's last retained reading.
+  // The current reading can arrive before the collector stores it.
+  function chartCoverage(r, rows, obs, reading) {
+    if (!Array.isArray(r?.history_coverage))
+      return { gaps: readingGaps(reading ? [...rows, { read_at: r.observed_at }] : rows), rows };
+    const gaps = [], points = new Map(rows.map((row) => [ms(row.read_at), row]));
+    const add = (t, pct, reset_at) => {
+      if (!points.has(t) && Number.isFinite(pct))
+        points.set(t, { read_at: new Date(t).toISOString(), pct, reset_at });
+    };
+    const recordedTimes = rows.map(row => ms(row.read_at));
+    for (const edge of r.history_coverage) {
+      if (edge.window !== r.window || !Number.isFinite(edge.from)) continue;
+      const to = edge.to || (reading ? obs : NaN);
+      if (!(to <= obs && to - edge.from > VENDOR_GAP)) continue;
+      // If the two queries straddled an insert, a confirmed hourly reading can split the proposed gap.
+      const times = [edge.from, ...recordedTimes.filter(t => t > edge.from && t < to), to];
+      for (let i = 1; i < times.length; i++) {
+        const from = times[i - 1], end = times[i];
+        if (end - from <= VENDOR_GAP) continue;
+        gaps.push({ from, to:end });
+        if (from === edge.from) add(from, edge.from_pct, edge.from_reset);
+        if (end === edge.to) add(end, edge.to_pct, edge.to_reset);
+      }
+    }
+    return { gaps, rows: [...points.values()].sort((a, b) => ms(a.read_at) - ms(b.read_at)) };
+  }
   /** A line's points split where a gap runs between two of them, so the chart draws a break there, not a straight line. */
   function segments(pts, gaps) {
     if (!gaps || !gaps.length) return pts.length ? [pts] : [];
@@ -486,16 +518,17 @@
   }
   /** Count growth above a running high-water mark so rounding rebounds add no burn.
    * Gaps over two hours and reset-straddling intervals provide no usable coverage. */
-  function vendorPace(rows, obs, hours) {
+  function vendorPace(rows, obs, hours, knownGaps) {
     const points = rows.filter(r => ms(r.read_at) >= obs - hours * H && ms(r.read_at) <= obs)
       .sort((a,b) => ms(a.read_at)-ms(b.read_at));
     // The newest gap that ends inside this window, counting the one just before its first reading.
-    const gap = readingGaps(rows.filter(r => ms(r.read_at) <= obs)).filter(g => g.to >= obs - hours * H).pop();
+    const gaps = knownGaps ?? readingGaps(rows.filter(r => ms(r.read_at) <= obs));
+    const gap = gaps.filter(g => g.to >= obs - hours * H).pop();
     let used = 0, elapsed = 0, high = points[0]?.pct;
     for (let i=1; i<points.length; i++) {
-      const a=points[i-1], b=points[i], dt=ms(b.read_at)-ms(a.read_at), z=ms(a.reset_at);
+      const a=points[i-1], b=points[i], from=ms(a.read_at), to=ms(b.read_at), dt=to-from, z=ms(a.reset_at);
       if (dt<=0) continue;
-      if (dt>2*H || high-b.pct>VENDOR_ROUNDING || (Number.isFinite(z) && z>ms(a.read_at) && z<=ms(b.read_at))) {
+      if (gaps.some(g => from < g.to && to > g.from) || high-b.pct>VENDOR_ROUNDING || (Number.isFinite(z) && z>from && z<=to)) {
         high=b.pct; continue;
       }
       used += Math.max(0,b.pct-high); high=Math.max(high,b.pct); elapsed += dt;
@@ -546,7 +579,8 @@
       // The recorded weekly line, through the same model as every other lab card (it appears after 2 h of readings).
       const chart = vendorMeter("antigravity", label, { pct: weekly.left === null ? null : Math.round((100 - weekly.left) * 1000) / 1000,
         observed_at: q.read_at, resets_at: p.weekly.refreshes_at, window: "7d", stale: false,
-        history: q.history && q.history[poolId] ? q.history[poolId].weekly : undefined }, rng, paceHours, false, AGY_FRESH);
+        history: q.history?.[poolId]?.weekly, history_coverage: q.history_coverage?.[poolId]?.weekly },
+        rng, paceHours, false, AGY_FRESH);
       const lefts = [weekly.left, five.left].filter(x => x !== null);
       return [{ poolId, name: label, models: Array.isArray(p.models) ? p.models : [], weekly, five, chart,
         used: lefts.length ? 100 - Math.min(...lefts) : null }];
@@ -589,7 +623,8 @@
     const pools = ANTIGRAVITY_POOLS.map(([pool, label]) => {
       const meter = windows.find(w => w.id === pool);
       return { ...vendorMeter(id, label, { ...r, ...meter, pct: meter?.pct ?? null, resets_at: meter?.resets_at ?? null,
-        history: r?.pool_history?.[pool] }, rng, paceHours, refreshFailed), poolId:pool };
+        history: r?.pool_history?.[pool], history_coverage: r?.pool_history_coverage?.[pool] },
+        rng, paceHours, refreshFailed), poolId:pool };
     });
     const binding = pools.filter(p => p.used !== null).sort((a,b) => b.used - a.used || (b.reset || 0) - (a.reset || 0))[0];
     if (binding) return { ...binding, name, pools };
@@ -626,9 +661,9 @@
     const rows = r && Array.isArray(r.history) ? r.history.filter((h) => h.window === r.window &&
       Number.isFinite(h.pct) && h.pct >= 0 && h.pct <= 100 && ms(h.read_at) <= obs).sort((a,b)=>ms(a.read_at)-ms(b.read_at)) : [];
     const hours = new Set(rows.map((h) => h.hour)).size;
-    const rec = recorded(rows, "pct", reading ? { pct: r.pct, observed_at: r.observed_at } : null);
-    // Where readings stopped for over two hours (vendorPace's limit), the line breaks: no point is drawn inside a gap.
-    const gaps = readingGaps(reading ? [...rows, { read_at: r.observed_at }] : rows);
+    const coverage = chartCoverage(r, rows, obs, reading);
+    const rec = recorded(coverage.rows, "pct", reading ? { pct: r.pct, observed_at: r.observed_at } : null);
+    const { gaps } = coverage;
     // Where readings come back, the line starts at that reading: a hold point on the exact hour, or a logged reset at that
     // moment, would otherwise draw a vertical from the value before the gap (its badge stays; only the line starts clean).
     const across = (a, b) => gaps.some((g) => a.t <= g.from && b.t >= g.to);
@@ -640,14 +675,14 @@
       rec.steps.push({t:rec.pts[i].t,gain:rec.pts[i-1].v-rec.pts[i].v,observed:true});
       rec.pts.splice(i,0,{t:rec.pts[i].t,v:rec.pts[i-1].v}); i++;
     }
-    const samples = reading ? [...rows,{read_at:r.observed_at,pct:r.pct,reset_at:r.resets_at}] : rows;
-    const pace = vendorPace(samples,obs,paceHours);
+    const samples = reading ? [...coverage.rows,{read_at:r.observed_at,pct:r.pct,reset_at:r.resets_at}] : coverage.rows;
+    const pace = vendorPace(samples,obs,paceHours, gaps);
     const reason = issue || (failed ? "pace readings did not load" : pace.reason);
     const unknown = { value: "Unknown", sub: reason };
     // Pool and First empty hang on the pace beside them: after a gap they say only "Unknown"; Pace says when it is back.
     const afterGap = !issue && !failed && pace.back !== null;
     const per = reason ? null : pace.per;
-    const per24 = !failed && reading ? vendorPace(samples,obs,24).per : null;
+    const per24 = !failed && reading ? vendorPace(samples,obs,24,gaps).per : null;
     const period = r && /^(\d+)d$/.exec(r.window || "");
     const repeat = period ? Number(period[1])*D : NaN;
     const start = reading ? {t:obs,v:r.pct} : null;
@@ -858,7 +893,7 @@
     ["antigravity", "Antigravity", "--antigravity"], ["kiro", "Kiro", "--kiro"]];
   // The pace window of the numbers on screen.
   const ui = { data: null, vendors: null, mode: "remaining", window: "3h", lab: "all", offset: 0, charts: [],
-    collapsed: {}, search: "", sort: "default", failure: null, lastOk: NaN };
+    collapsed: {}, openGapCharts: new Set(), search: "", sort: "default", failure: null, lastOk: NaN };
   // Agents per Mac and Spend by project: the span asked for (from the address); the numbers on screen carry their own.
   const pageSpan = PAGE_SPANS[PAGE] || null;
   const address = () => root.location || { search: "", pathname: "/", hash: "" };
@@ -904,15 +939,70 @@
     return { now, T0, T1: midnight(T0 + 15 * D + 2 * H) };
   }
 
+  function chartLabels(group, left, right, bottom) {
+    const occupied = [];
+    const bounds = (label) => {
+      const {x, y, width, height} = label.getBBox();
+      return {left:x, top:y, right:x + width, bottom:y + height};
+    };
+    return {
+      reserve(label) { occupied.push(bounds(label)); },
+      place(label, x, y, withinLeft = left, withinRight = right) {
+        label.setAttribute("x", x); label.setAttribute("y", y);
+        const b = bounds(label);
+        if (b.left < withinLeft || b.right > withinRight || b.top < 0 || b.bottom > bottom ||
+            occupied.some(a => b.left < a.right + 5 && b.right > a.left - 5 &&
+              b.top < a.bottom + 2 && b.bottom > a.top - 2)) return false;
+        this.reserve(label);
+        return true;
+      },
+      text(value) {
+        const label = svgEl("text", { "text-anchor": "middle" }, group);
+        label.textContent = value;
+        return label;
+      }
+    };
+  }
+
+  function rememberGapDisclosure(details) {
+    const id = details.dataset.chartId;
+    if (details.open) ui.openGapCharts.add(id);
+    else ui.openGapCharts.delete(id);
+  }
+
+  function chartGapDetails(wrap, id, gaps) {
+    let details = wrap.querySelector(".chart-gaps");
+    if (!gaps.length) {
+      if (details) { rememberGapDisclosure(details); details.remove(); }
+      return;
+    }
+    if (!details) {
+      details = document.createElement("details");
+      details.className = "chart-gaps";
+      details.dataset.chartId = id;
+      details.open = ui.openGapCharts.has(id);
+      details.innerHTML = "<summary></summary><ul></ul>";
+      wrap.appendChild(details);
+    }
+    details.querySelector("summary").textContent = "Reading gaps (" + gaps.length + ")";
+    details.querySelector("ul").replaceChildren(...gaps.map(gap => {
+      const item = document.createElement("li");
+      item.textContent = exactGapWords(gap);
+      return item;
+    }));
+  }
+
   // ---------- the lab card's chart ----------
   function drawChart(wrap, cfg) {
     const svg = wrap.querySelector("svg.chart"), tip = wrap.querySelector(".tip");
+    const visibleGaps = (cfg.gaps || []).filter(g => g.to > cfg.T0 && g.from < cfg.T1);
+    svg.classList.toggle("has-gaps", visibleGaps.length > 0);
     const W = svg.clientWidth, Hh = svg.clientHeight;
     if (!W) return;
     const drainMode = ui.mode === "drain";
     const series = drainMode ? cfg.drain : cfg.remaining;
     const cap = drainMode ? cfg.drainCap : cfg.cap;
-    const m = { l: 50, r: 16, t: 30, b: 30 };
+    const m = { l: 50, r: 16, t: visibleGaps.length ? 66 : 30, b: 30 };
     const x = (t) => m.l + ((t - cfg.T0) / (cfg.T1 - cfg.T0)) * (W - m.l - m.r);
     const y = (v) => m.t + (1 - v / cap) * (Hh - m.t - m.b);
     svg.setAttribute("viewBox", `0 0 ${W} ${Hh}`);
@@ -941,49 +1031,65 @@
       svgEl("text", { x: cx, y: Hh - m.b + 20, "text-anchor": "middle", class: "tick" }, axis).textContent = `${p.wd} ${p.d}`;
     }
     const plot = svgEl("g", { "clip-path": `url(#clip-${cfg.id})` }, svg);
-    // Labels along the top are spans of x; "Now" counts as placed, so a label that would overprint it moves or steps down.
     const showNow = cfg.now >= cfg.T0 && cfg.now <= cfg.T1;
-    const placed = showNow ? [[x(cfg.now) - 17, x(cfg.now) + 17]] : [];
-    // A gap in the readings is said once, where it is: the dashed band Routing uses before its records start, named
-    // inside it when it fits, else just left of it on the label row (clear of "Now"). The cells don't repeat it.
-    for (const g of cfg.gaps || []) {
-      if (g.to <= cfg.T0 || g.from >= cfg.T1) continue;
+    const bands = visibleGaps.map(g => {
       const gx = x(Math.max(g.from, cfg.T0)), gw = x(Math.min(g.to, cfg.T1)) - gx;
       svgEl("rect", { class: "no-records", x: gx, y: m.t, width: Math.max(1, gw), height: y(0) - m.t, rx: 3 }, plot);
-      const label = svgEl("text", { class: "band-label", x: gx + gw / 2, y: m.t + 15, "text-anchor": "middle" }, svg);
-      label.textContent = "No readings " + gapWords(g, cfg.now);
-      if (label.getComputedTextLength() + 16 <= gw) continue;
-      let right = gx - 6;
-      if (showNow && right > x(cfg.now) - 23) right = x(cfg.now) - 23;
-      if (right - label.getComputedTextLength() < m.l) label.textContent = "No readings";
-      const w = label.getComputedTextLength();
-      if (right - w < m.l) { label.remove(); continue; }
-      const crowd = placed.filter(([a, b]) => right - w < b && a < right).length;
-      placed.push([right - w, right]);
-      label.setAttribute("x", right); label.setAttribute("y", y(cap) - 7 + crowd * 14); label.setAttribute("text-anchor", "end");
-    }
+      return {g, gx, gw};
+    });
+    chartGapDetails(wrap, cfg.id, visibleGaps);
     // A gap in the readings breaks the line and its fill (segments); the projection never crosses one.
     const path = (pts) => pts.map((p, i) => (i ? "L" : "M") + x(p.t).toFixed(1) + " " + y(p.v).toFixed(1)).join("");
-    const line = (pts) => segments(pts, cfg.gaps).map(path).join("");
-    const area = (pts) => segments(pts, cfg.gaps).map((seg) => path(seg) + `L${x(seg[seg.length - 1].t).toFixed(1)} ${y(0)}L${x(seg[0].t).toFixed(1)} ${y(0)}Z`).join("");
-    if (series.proj.length) svgEl("path", { d: area(series.proj), fill: `url(#gp-${cfg.id})` }, plot);
-    if (series.rec.length) svgEl("path", { d: area(series.rec), fill: `url(#g-${cfg.id})` }, plot);
-    if (series.rec.length) svgEl("path", { d: line(series.rec), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, plot);
-    if (series.proj.length) svgEl("path", { d: line(series.proj), fill: "none", stroke: color, "stroke-width": 2, "stroke-dasharray": "5 5", "stroke-linejoin": "round" }, plot);
+    const recSegments = segments(series.rec, cfg.gaps), projSegments = segments(series.proj, cfg.gaps);
+    const line = (parts) => parts.map(path).join("");
+    const area = (parts) => parts.map((seg) => path(seg) + `L${x(seg[seg.length - 1].t).toFixed(1)} ${y(0)}L${x(seg[0].t).toFixed(1)} ${y(0)}Z`).join("");
+    if (projSegments.length) svgEl("path", { d: area(projSegments), fill: `url(#gp-${cfg.id})` }, plot);
+    if (recSegments.length) svgEl("path", { d: area(recSegments), fill: `url(#g-${cfg.id})` }, plot);
+    if (recSegments.length) svgEl("path", { d: line(recSegments), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, plot);
+    if (projSegments.length) svgEl("path", { d: line(projSegments), fill: "none", stroke: color, "stroke-width": 2, "stroke-dasharray": "5 5", "stroke-linejoin": "round" }, plot);
+    // An observation shared by two gaps has a segment of its own. A move-only path cannot show that reading.
+    if (!drainMode) for (const [i, part] of recSegments.entries()) {
+      if (part.length === 1 && i < recSegments.length - 1)
+        svgEl("circle", { cx: x(part[0].t), cy: y(part[0].v), r: 2, fill: color }, plot);
+    }
 
+    const labelGroup = svgEl("g", {}, svg);
+    const labels = chartLabels(labelGroup, m.l, W - m.r, y(0));
     if (showNow) {
-      svgEl("line", { x1: x(cfg.now), x2: x(cfg.now), y1: m.t - 10, y2: y(0), stroke: "rgba(255,255,255,0.24)", "stroke-width": 1, "shape-rendering": "crispEdges" }, svg);
-      svgEl("text", { x: x(cfg.now), y: m.t - 15, "text-anchor": "middle" }, svg).textContent = "Now";
+      const nowY = visibleGaps.length ? m.t - 7 : m.t - 15;
+      svgEl("line", { x1: x(cfg.now), x2: x(cfg.now), y1: nowY + 5, y2: y(0), stroke: "rgba(255,255,255,0.24)", "stroke-width": 1, "shape-rendering": "crispEdges" }, svg);
+      const label = labels.text("Now");
+      label.setAttribute("x", x(cfg.now)); label.setAttribute("y", nowY);
+      labels.reserve(label);
+    }
+    // Reserve all labels that fit inside their bands before placing any outside.
+    const overflow = [];
+    for (const {g, gx, gw} of bands) {
+      const label = labels.text("No readings " + gapWords(g, cfg.now));
+      label.setAttribute("class", "band-label");
+      const cx = gx + gw / 2;
+      if (!labels.place(label, cx, m.t + 15, gx + 5, gx + gw - 5)) overflow.push({label, cx});
+    }
+    for (const {label, cx} of overflow) {
+      const place = () => {
+        const half = label.getComputedTextLength() / 2 + 2;
+        const anchor = Math.max(m.l + half, Math.min(W - m.r - half, cx));
+        return [m.t - 7, m.t - 26, m.t - 45].some(row => labels.place(label, anchor, row));
+      };
+      if (place()) continue;
+      label.textContent = "No readings";
+      if (!place()) label.remove();
     }
     // Every account reset is a step, labelled with what it gives back.
     if (!drainMode) {
       for (const st of cfg.steps) {
-        const px = x(st.t), box = [px + 3, px + 49];
+        const px = x(st.t);
         if (px < m.l || px > W - m.r - 20 || st.gain < 0.5) continue;
-        const crowd = placed.filter(([a, b]) => box[0] < b && a < box[1]).length;
-        placed.push(box);
-        const label = svgEl("text", { x: px + 5, y: y(cap) - 7 + crowd * 14 }, svg);
-        label.textContent = "+" + r0(st.gain) + "%";
+        const label = labels.text("+" + r0(st.gain) + "%");
+        label.setAttribute("text-anchor", "start");
+        let row = m.t - 7;
+        while (row < y(0) && !labels.place(label, px + 5, row)) row += 16;
+        if (row >= y(0)) { label.remove(); continue; }
         if (st.observed) svgEl("title", {}, label).textContent = "Observed usage drop; exact reset time unknown";
       }
     }
@@ -998,21 +1104,35 @@
     const cross = svgEl("line", { y1: m.t - 4, y2: y(0), stroke: "rgba(255,255,255,0.3)", "stroke-width": 1, opacity: 0, "shape-rendering": "crispEdges" }, svg);
     const pin = svgEl("circle", { r: 4, fill: color, stroke: surface, "stroke-width": 2, opacity: 0 }, svg);
     const hit = svgEl("rect", { x: m.l, y: 0, width: Math.max(0, W - m.l - m.r), height: Hh - m.b, fill: "transparent" }, svg);
-    hit.addEventListener("pointermove", (e) => {
-      const r = svg.getBoundingClientRect(), px = e.clientX - r.left;
+    const clearTip = () => {
+      tip.classList.remove("on");
+      if (tip.classList.contains("gap-tip")) tip.textContent = "";
+      cross.setAttribute("opacity", 0); pin.setAttribute("opacity", 0);
+    };
+    const summary = wrap.querySelector(".chart-gaps summary");
+    if (summary) summary.onclick = clearTip;
+    const showGap = (gap, px) => {
+      tip.classList.add("gap-tip", "on");
+      tip.textContent = "No readings " + exactGapWords(gap);
+      cross.setAttribute("x1", px); cross.setAttribute("x2", px);
+      cross.setAttribute("opacity", 1); pin.setAttribute("opacity", 0);
+      const width = tip.offsetWidth;
+      tip.style.left = Math.max(0, Math.min(W - width, px + 12 + width > W ? px - 12 - width : px + 12)) + "px";
+      tip.style.top = m.t + "px";
+    };
+    const position = (e) => {
+      const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) * W / r.width;
       const t = cfg.T0 + ((px - m.l) / (W - m.l - m.r)) * (cfg.T1 - cfg.T0);
+      return {px, t, gap: visibleGaps.find(g => t > g.from && t < g.to)};
+    };
+    hit.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch") return;
+      const {px, t, gap} = position(e);
       const past = series.rec.length && t <= series.rec[series.rec.length - 1].t;
-      const gap = past && (cfg.gaps || []).find((g) => t > g.from && t < g.to);
-      if (gap) {
-        tip.textContent = "No readings " + gapWords(gap, cfg.now);
-        cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1); pin.setAttribute("opacity", 0);
-        tip.style.left = (px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12) + "px";
-        tip.style.top = m.t + "px";
-        tip.classList.add("on");
-        return;
-      }
+      if (gap) { showGap(gap, px); return; }
       const v = past ? valueAt(series.rec, t, "after") : valueAt(series.proj, t, "after");
-      if (v === null) { tip.classList.remove("on"); cross.setAttribute("opacity", 0); pin.setAttribute("opacity", 0); return; }
+      if (v === null) { clearTip(); return; }
+      tip.classList.remove("gap-tip");
       const alt = drainMode ? cfg.drain.proj24 : cfg.remaining.proj24;
       tip.textContent = tipText(t, v, past, drainMode, !past && alt && alt.length ? valueAt(alt, t, "after") : null);
       cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
@@ -1022,7 +1142,13 @@
       tip.style.top = Math.max(0, y(v) - 30) + "px";
       tip.classList.add("on");
     });
-    hit.addEventListener("pointerleave", () => { tip.classList.remove("on"); cross.setAttribute("opacity", 0); pin.setAttribute("opacity", 0); });
+    hit.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") clearTip(); });
+    hit.addEventListener("click", (e) => {
+      if (e.pointerType !== "touch") return;
+      const {px, gap} = position(e);
+      if (gap) showGap(gap, px);
+      else clearTip();
+    });
   }
 
   // ---------- render: lab cards ----------
@@ -1097,7 +1223,8 @@
           <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
           <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`);
         ui.charts.push({ wrap: section.querySelector(".chart-wrap"), cfg: { id: `antigravity-agy-${pool.poolId}`, color: "--antigravity",
-          T0: rng.T0, T1: rng.T1, now: rng.now, cap: 100, steps: c.steps, remaining: c.chart.remaining, drain: c.chart.drain, drainCap: c.chart.drainCap } });
+          T0: rng.T0, T1: rng.T1, now: rng.now, cap: 100, steps: c.steps, remaining: c.chart.remaining,
+          drain: c.chart.drain, drainCap: c.chart.drainCap, gaps: c.chart.gaps } });
       }
       for (const i of section.querySelectorAll(".bar i")) i.style.width = i.dataset.w + "%";
       card.appendChild(section);
@@ -1580,11 +1707,22 @@
     const banner = $("load-status");
     banner.hidden = !ui.failure;
     banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
-    if (PAGE === "usage") renderUsage(data, now);
+    let focusedGapChart;
+    if (PAGE === "usage") {
+      for (const details of $("limits").querySelectorAll(".chart-gaps")) {
+        rememberGapDisclosure(details);
+        if (document.activeElement === details.querySelector("summary")) focusedGapChart = details.dataset.chartId;
+      }
+      renderUsage(data, now);
+    }
     // Before the first answer there is nothing to draw; a first read that failed says so in its section.
     else if (PAGE === "agents" && (data || ui.failure)) renderAgents(data ? data.agents : null);
     else if (PAGE === "spend" && (data || ui.failure)) renderSpend(data ? data.spend : null, now);
     applyFilter();
+    if (focusedGapChart && document.activeElement === document.body) {
+      const entry = ui.charts.find(({cfg}) => cfg?.id === focusedGapChart);
+      entry?.wrap.querySelector(".chart-gaps summary")?.focus({ preventScroll: true });
+    }
   }
   /** What a failed read leaves out of date, in this page's words. */
   const missed = () => PAGE === "agents" ? "agent counts" : PAGE === "spend" ? "spend" : "Claude";

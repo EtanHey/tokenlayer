@@ -100,3 +100,38 @@ test('real local ClickHouse records agy\'s four meters once per read and serves 
   // No agy file: nothing new, and the reply carries no agy_quota.
   expect(await readVendorsWithHistory(ch,missing)).toEqual({error:'Vendor snapshot unavailable'});
 });
+
+test('retained observations give exact per-window gap edges before hourly reduction', async () => {
+  const H = 3600000, minute = H / 60;
+  const origin = Math.floor(Date.now() / H) * H - 48 * H;
+  const at = (h: number, m: number) => origin + h * H + m * minute;
+  const iso = (t: number) => new Date(t).toISOString();
+  const obs = at(16, 50);
+  const read = () => readVendorSnapshot(async () => ({mtimeMs:obs,text:JSON.stringify(envelope({
+    cursor:{pct:50,window:'7d',observed_at:iso(obs),resets_at:iso(obs+H),stale:false}
+  },obs))}),obs);
+  const stored = (t: number, window: string, pct = 40) => ({vendor:'cursor',window,pct,
+    observed_at:iso(t).replace('T',' ').replace('Z','')});
+  const late = at(3,48) + 35000;
+  await local.client.insert('vendor_usage', [
+    stored(at(1,48), '7d'), stored(late, '7d'),
+    ...[4, 6, 8, 10].map(h => stored(at(h,30), '7d')),
+    stored(at(11,31), '7d'), stored(at(13,0), '5h'), stored(at(13,10), '7d', 101),
+    stored(at(14,2), '7d'), stored(at(16,32), '7d'), stored(at(16,49), '7d'), stored(at(16,55), '7d'),
+  ]);
+  const before = await readVendorsWithHistory(local.client,read);
+  if ('error' in before) throw Error('fixture');
+  expect(before.vendors.cursor.history_coverage).toContainEqual(expect.objectContaining({from:at(1,48),to:late,window:'7d'}));
+  await local.client.insert('vendor_usage', [stored(at(3,18), '7d')]);
+  const api = await readVendorsWithHistory(local.client,read);
+  if ('error' in api) throw Error('fixture');
+  const {history, ...cursor} = api.vendors.cursor;
+  expect(history).toEqual(before.vendors.cursor.history);
+  expect(Array.isArray(history) && history.map(r => r.read_at)).toContain(iso(late));
+  expect(cursor).toMatchObject({history_coverage:[
+    {window:'7d', from:at(11,31), to:at(14,2)},
+    {window:'5h', from:at(13,0), to:0},
+    {window:'7d', from:at(14,2), to:at(16,32)},
+    {window:'7d', from:at(16,49), to:0},
+  ]});
+});
