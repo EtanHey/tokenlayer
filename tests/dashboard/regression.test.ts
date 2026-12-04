@@ -164,8 +164,8 @@ test.each([
     expect((await post({ "X-CSRF-Token": "" })).status).toBe(403);
     expect((await post({ Origin: "https://wrong.test" })).status).toBe(403);
     const response = await post();
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: "Not found" });
+    expect(response.status).toBe(410);
+    expect(await response.json()).toEqual({ error: "This dashboard action has been retired." });
     expect(readFileSync(path, "utf8")).toBe(original);
     expect(existsSync(events)).toBe(false);
     expect(calls).toEqual([]);

@@ -24,7 +24,9 @@ import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { defaults, intent, type Observation } from "../fable/core";
-import { Hub, statePath } from "../fable/io";
+import { type ExecutorHub, locked, statePath } from "../fable/io";
+import { applyRouting, routingHub } from "../fable/routing";
+import { eventPath } from "../fable/storage";
 import type { ResetState } from "../fable/reset";
 import { loadEnvFiles } from "../lib/env";
 import { labelHash } from "../lib/hash";
@@ -35,6 +37,7 @@ import { m4ThreadSource } from "./m4-threads";
 import { t3ThreadSource, threadName, type T3Thread } from "./threads";
 const STALE_MS = 300000;
 const FABLE_MODEL = "claude-fable-5-2";
+const RETIRED_POSTS = new Set(["/api/switch", "/api/non-fable-spill", "/api/reset-pressed", "/api/resets"]);
 export const coverage = [
   "M4 direct mode (~/.config/tokenlayer/direct.json, blank base URL)",
   "Claude apps and claude.ai",
@@ -44,6 +47,7 @@ export const coverage = [
  * fable controller (its own schedule or the `fable` command); anything else is named as written. */
 export function whoWords(who: unknown, logins: string[]) {
   if (typeof who !== "string" || !who.trim()) return "the controller";
+  if (who === "dashboard") return "you, from this page";
   if (logins.includes(who)) return "you, from this page";
   if (who === "proof") return "a proof run";
   return who;
@@ -94,8 +98,9 @@ export function createHandler(o: {
   logins: string[];
   origin: string;
   secret: string;
-  hub: Hub;
-  ch: Pick<ClickHouse, "queryJSON">;
+  hub: ExecutorHub;
+  ch: Pick<ClickHouse, "queryJSON"> & Partial<Pick<ClickHouse, "insert">>;
+  fableAccount?: string;
   path?: string;
   events?: string;
   page?: (token: string, view: View) => string;
@@ -154,10 +159,7 @@ export function createHandler(o: {
     return createHmac("sha256", o.secret).update(login).digest("hex");
   }
   function history() {
-    const p =
-      o.events ??
-      process.env.TOKENLAYER_FABLE_EVENTS ??
-      join(homedir(), ".local/state/tokenlayer/fable/events.jsonl");
+    const p = o.events ?? eventPath();
     return existsSync(p)
       ? readFileSync(p, "utf8")
           .trim()
@@ -169,6 +171,10 @@ export function createHandler(o: {
             return { ...entry, actor: whoWords(entry.who, o.logins) };
           })
       : [];
+  }
+  function routingState(s: ResetState) {
+    return { state: publicState(s), requested: s.requested, applied: s.applied,
+      reason: s.reason, events: history(), coverage, routing: s.policy };
   }
   return async function handle(r: Request): Promise<Response> {
     const login = r.headers.get("Tailscale-User-Login") ?? "";
@@ -190,6 +196,26 @@ export function createHandler(o: {
         !timingSafeEqual(actual, wanted)
       )
         return json({ error: "Forbidden" }, 403);
+      if (RETIRED_POSTS.has(u.pathname)) return json({ error: "This dashboard action has been retired." }, 410);
+      if (u.pathname === "/api/fable-split") {
+        const body: unknown = await r.json().catch(() => null);
+        if (!body || typeof body !== "object" || !("mode" in body) || Object.keys(body).length !== 1)
+          return json({ error: "Choose whether to turn the Fable split on or off." }, 400);
+        const { mode } = body;
+        if (mode !== "off" && mode !== "partition")
+          return json({ error: "Choose whether to turn the Fable split on or off." }, 400);
+        try {
+          return await locked(async () => {
+            const s = await applyRouting(load(), mode, o.hub, {
+              account: o.fableAccount, path, events: o.events, who: "dashboard",
+              ch: o.ch.insert ? { insert: o.ch.insert.bind(o.ch) } : undefined,
+            });
+            return json(routingState(s));
+          }, path);
+        } catch {
+          return json({ error: "The hub could not confirm the change." }, 503);
+        }
+      }
     }
     try {
       if (r.method === "GET") {
@@ -212,11 +238,7 @@ export function createHandler(o: {
           if (stale) headers.set("X-Tokenlayer-Data-Stale", stale);
           return body(r, headers);
         }
-        if (u.pathname === "/api/state") {
-          const s = await status(load(), o.hub);
-          return json({ state: publicState(s), requested: s.requested, applied: s.applied,
-            reason: s.reason, events: history(), coverage, routing: s.policy });
-        }
+        if (u.pathname === "/api/state") return json(routingState(await status(load(), o.hub)));
         if (u.pathname === "/api/accounts") return json(await accounts(true));
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
@@ -584,7 +606,8 @@ export function start(page?: (token: string, view: View) => string) {
       origin:
         env.TOKENLAYER_DASHBOARD_ORIGIN ?? "https://locals-macbook-pro.tail5ef6be.ts.net:8448",
       secret: crypto.randomUUID(),
-      hub: new Hub(env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317", env.CLIPROXY_MGMT_KEY ?? ""),
+      hub: routingHub(env, ch),
+      fableAccount: env.TOKENLAYER_FABLE_ACCOUNT,
       ch,
       page,
     }),

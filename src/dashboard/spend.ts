@@ -13,8 +13,7 @@ export type SpendAllSpan = typeof SPEND_ALL_SPANS[number];
 export const SPEND_BUCKET: Record<SpendAllSpan, "day" | "week" | "month"> =
   { week: "day", lastweek: "day", "30d": "week", "90d": "week", all: "month" };
 
-/** The apps, in the order the bars and legend read: Claude's own apps, T3 Code, Codex's, then the rest. The keys are
- * usage_daily's `client` labels (src/usage-daily/types.ts resolveClient); a label not listed here counts as Other. */
+/** Legacy API client totals, keyed by usage_daily.client (src/usage-daily/types.ts resolveClient). */
 export const APPS = [
   { key: "claude-code", name: "Claude Code" },
   { key: "claude-code-scripted", name: "Claude Code scripted" },
@@ -42,6 +41,37 @@ export function familyOf(model: string): FamilyKey {
   const m = /^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(model);
   if (m) return m[1]!.toLowerCase() as FamilyKey;
   return /^(?:gpt-|codex-|o\d(?:-|$))/i.test(model) ? "gpt" : "other";
+}
+
+const AGENTS = [
+  { key: "claude", name: "Claude" }, { key: "codex", name: "Codex" },
+  { key: "antigravity", name: "Antigravity" }, { key: "other", name: "Other" },
+] as const;
+const LOCATIONS = [
+  { key: "terminal", name: "Terminal" }, { key: "t3", name: "In T3" },
+  { key: "desktop", name: "Desktop app" }, { key: "headless", name: "Headless" },
+  { key: "cloud", name: "Cloud" }, { key: "unknown", name: "Unknown" },
+] as const;
+type AgentKey = typeof AGENTS[number]["key"];
+type LocationKey = typeof LOCATIONS[number]["key"];
+const CLIENT_GROUPS = {
+  "claude-code": ["claude", "terminal"],
+  "claude-code-scripted": ["claude", "headless"],
+  "claude-cloud": ["claude", "cloud"],
+  "codex-cli": ["codex", "terminal"],
+  "codex-scripted": ["codex", "headless"],
+  "codex-desktop": ["codex", "desktop"],
+  agy: ["antigravity", "unknown"],
+  kiro: ["other", "unknown"],
+  other: ["other", "unknown"],
+} as const satisfies Record<Exclude<AppKey, "t3-code">, readonly [AgentKey, LocationKey]>;
+
+function t3Agent(harness: string, family: FamilyKey): AgentKey {
+  if (harness === "claude" || harness === "codex" || harness === "antigravity") return harness;
+  // Some historical rows retain only the generic T3 harness. Kiro records credits, and the captured
+  // Antigravity transcripts have no model id. An unrecognized or missing model cannot establish the agent.
+  if (harness !== "t3" || family === "other") return "other";
+  return family === "gpt" ? "codex" : "claude";
 }
 
 // ---------- span → Israel days ----------
@@ -93,26 +123,27 @@ export const spendMetaSQL = `SELECT toString(toDate(now64(3), 'Asia/Jerusalem'))
  (SELECT toUnixTimestamp64Milli(max(updated_at)) FROM tokenlayer.usage_daily) AS updated
  SETTINGS max_execution_time=5`;
 const BUCKET_SQL = { day: "day", week: "toMonday(day)", month: "toStartOfMonth(day)" } as const;
-/** Token sums per bar x project x app x model over [from, to] (Israel days). Tombstones (all-zero rows) drop out. */
+/** Token sums per bar x project x client x harness x model over [from, to] (Israel days). Tombstones drop out. */
 export function spendRowsSQL(from: string, to: string, bucket: "day" | "week" | "month") {
   if (!isDay(from) || !isDay(to)) throw new Error("spend: invalid day range");
-  return `SELECT toString(${BUCKET_SQL[bucket]}) AS period, project, client, model,
+  return `SELECT toString(${BUCKET_SQL[bucket]}) AS period, project, client, harness, model,
  sum(input_tokens) AS input, sum(output_tokens) AS output, sum(cache_read_tokens) AS cache_read,
  sum(cache_creation_tokens) AS cache_write, sum(reasoning_tokens) AS reasoning, sum(messages) AS messages
  FROM tokenlayer.usage_daily FINAL
  WHERE day >= toDate('${from}') AND day <= toDate('${to}')
- GROUP BY period, project, client, model
+ GROUP BY period, project, client, harness, model
  HAVING input + output + cache_read + cache_write > 0
  SETTINGS max_execution_time=5`;
 }
 
 // ---------- shaping ----------
-export type SpendQueryRow = { period: string; project: string; client: string; model: string; input: unknown; output: unknown;
+export type SpendQueryRow = { period: string; project: string; client: string; harness: string; model: string; input: unknown; output: unknown;
   cache_read: unknown; cache_write: unknown; reasoning: unknown; messages: unknown };
 export type SpendMeta = { today: string; now: unknown; first_day: string; updated: unknown };
 type Split<K extends string> = Partial<Record<K, number>>;
 type Money = { tokens: number; cost: number; unpriced_tokens: number };
-export type SpendProject = Money & { project: string; messages: number; apps: Split<AppKey>; families: Split<FamilyKey> };
+type SpendSplits = { apps: Split<AppKey>; families: Split<FamilyKey>; agents: Split<AgentKey>; locations: Split<LocationKey> };
+export type SpendProject = Money & SpendSplits & { project: string; messages: number };
 
 /** A history older than this with no change says the 15-minute rollup may have stopped. Quiet hours change nothing, so
  * the line stays calm until then. */
@@ -123,13 +154,21 @@ const NO_MODEL = "(no model recorded)";
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const add = <K extends string>(split: Split<K>, key: K, n: number) => { split[key] = (split[key] ?? 0) + n; };
 const money = (): Money => ({ tokens: 0, cost: 0, unpriced_tokens: 0 });
+const splits = (): SpendSplits => ({ apps: {}, families: {}, agents: {}, locations: {} });
+function groupMoney<K extends string>(groups: Map<K, Money>, key: K): Money {
+  const existing = groups.get(key);
+  if (existing) return existing;
+  const entry = money();
+  groups.set(key, entry);
+  return entry;
+}
 /** Dollars rounded to the cent, so sums of rows never show float dust. */
 const cents = (n: number) => Math.round(n * 100) / 100;
 
 /**
  * The page's view of one span. Tokens are input + output + cache read + cache write: reasoning is already inside output
  * (both vendors), so it is reported on its own but never added again. Cost counts only priced tokens; `unpriced_tokens`
- * says how many have no list price, and a project, app or family with only unpriced tokens has cost null.
+ * says how many have no list price, and groups with only unpriced tokens have cost null.
  */
 export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllSpan) {
   const today = isDay(meta.today) ? meta.today : dayStr(Date.now());
@@ -138,6 +177,8 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
   const bucket = SPEND_BUCKET[span];
   const total = { ...money(), messages: 0, reasoning: 0 };
   const apps = new Map<AppKey, Money>(), families = new Map<FamilyKey, Money>();
+  const agents = new Map<AgentKey, Money>(), locations = new Map<LocationKey, Money>();
+  let unattributed_t3_tokens = 0;
   const projects = new Map<string, SpendProject>(), unpriced = new Map<string, number>();
   // This week's strip runs to Sunday (the days still to come stay empty), so its bars keep one width all week.
   const stripTo = span === "week" ? addDays(from, 6) : to;
@@ -146,7 +187,7 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
   const periods = new Map(bucketStarts(from, stripTo, bucket).map(start => {
     const end = bucketEnd(start, bucket);
     return [start, { start, end, from: start < from ? from : start, in_progress: start <= today && today <= end, clipped: start < from,
-      tokens: 0, apps: {} as Split<AppKey>, families: {} as Split<FamilyKey> }];
+      tokens: 0, ...splits() }];
   }));
   for (const r of rows) {
     const t = { input: num(r.input), output: num(r.output), cacheRead: num(r.cache_read), cacheWrite: num(r.cache_write) };
@@ -155,18 +196,24 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     const price = priceFor(r.model);
     const cost = price ? costOf(t, price) : 0, missing = price ? 0 : tokens;
     const app = appOf(r.client), family = familyOf(r.model);
+    const [agent, location] = app === "t3-code" ? [t3Agent(r.harness, family), "t3"] as const : CLIENT_GROUPS[app];
+    if (location === "t3" && agent === "other" && r.harness !== "kiro") unattributed_t3_tokens += tokens;
     // Rows written before the rollup folded worktree folders still say `cmuxlayer.wt`; they count as their repo here.
     const name = SPECIAL_PROJECT[r.project] ?? foldWorktree(r.project);
-    const p = projects.get(name) ?? { project: name, ...money(), messages: 0, apps: {}, families: {} };
+    const p = projects.get(name) ?? { project: name, ...money(), messages: 0, ...splits() };
     projects.set(name, p);
-    for (const m of [total, p, apps.get(app) ?? apps.set(app, money()).get(app)!, families.get(family) ?? families.set(family, money()).get(family)!]) {
+    for (const m of [total, p, groupMoney(apps, app), groupMoney(families, family),
+      groupMoney(agents, agent), groupMoney(locations, location)]) {
       m.tokens += tokens; m.cost += cost; m.unpriced_tokens += missing;
     }
     total.messages += num(r.messages); total.reasoning += num(r.reasoning); p.messages += num(r.messages);
-    add(p.apps, app, tokens); add(p.families, family, tokens);
     if (missing) unpriced.set(r.model || NO_MODEL, (unpriced.get(r.model || NO_MODEL) ?? 0) + missing);
     const bar = periods.get(bucketOf(String(r.period).slice(0, 10), bucket));
-    if (bar) { bar.tokens += tokens; add(bar.apps, app, tokens); add(bar.families, family, tokens); }
+    if (bar) bar.tokens += tokens;
+    for (const split of bar ? [p, bar] : [p]) {
+      add(split.apps, app, tokens); add(split.families, family, tokens);
+      add(split.agents, agent, tokens); add(split.locations, location, tokens);
+    }
   }
   const out = <T extends Money>(m: T) => ({ ...m, cost: m.tokens > m.unpriced_tokens ? cents(m.cost) : null });
   const updated = num(meta.updated) || null, now = num(meta.now) || Date.now();
@@ -180,6 +227,9 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
       : stale ? `No change to the daily history for ${Math.floor(ageH!)} h: the 15-minute rollup may have stopped`
         : "Updated every 15 min",
     total: out(total),
+    agents: AGENTS.map(a => ({ ...a, ...out(agents.get(a.key) ?? money()) })),
+    locations: LOCATIONS.filter(l => locations.has(l.key)).map(l => ({ ...l, ...out(locations.get(l.key)!) })),
+    unattributed_t3_tokens,
     apps: APPS.filter(a => apps.has(a.key)).map(a => ({ key: a.key, name: a.name, ...out(apps.get(a.key)!) })),
     families: FAMILIES.filter(f => families.has(f.key)).map(f => ({ key: f.key, name: f.name, ...out(families.get(f.key)!) })),
     periods: [...periods.values()],

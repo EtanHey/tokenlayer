@@ -15,7 +15,8 @@ const M = 1e6;
 function day(w: number, n: number) {
   const t3era = n < 60, codexEra = n > 130, k = w * (1 + ((n * 7) % 5) / 10) * Math.exp(-n / 38);
   const row = (client: string, model: string, input: number, output: number, cacheRead: number, cacheWrite: number) =>
-    ({ client, model, input: Math.round(input * k * M), output: Math.round(output * k * M), cache_read: Math.round(cacheRead * k * M),
+    ({ client, model, harness: client === "t3-code" ? "t3" : client === "agy" ? "antigravity" : client.split("-")[0],
+      input: Math.round(input * k * M), output: Math.round(output * k * M), cache_read: Math.round(cacheRead * k * M),
       cache_write: Math.round(cacheWrite * k * M), reasoning: Math.round(output * k * M / 5), messages: Math.round(40 * k) });
   return t3era
     ? [row("t3-code", "claude-opus-5-5", 0.02, 1.5, 70, 2), row("t3-code", "gpt-6.1-sol", 1, 0.3, 30, 0),
@@ -41,7 +42,7 @@ export function spendApps(today: string, now: number) {
       for (const [project, w] of PROJECTS) {
         const rows = day(w, n);
         // orchestrator also runs a model with no list price, a few % of its tokens: the one starred row.
-        if (project === "orchestrator") rows.push({ ...rows[0]!, client: "codex-cli", model: "gpt-reserve",
+        if (project === "orchestrator") rows.push({ ...rows[0]!, client: "codex-cli", harness: "codex", model: "gpt-reserve",
           input: Math.round(rows[0]!.input / 8), output: Math.round(rows[0]!.output / 8), cache_read: Math.round(rows[0]!.cache_read / 8), cache_write: 0 });
         for (const r of rows) out.push({ period: bucketOf(d, bucket), project, ...r });
       }

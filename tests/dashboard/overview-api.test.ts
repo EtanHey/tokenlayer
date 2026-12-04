@@ -212,7 +212,7 @@ test("GET /api/spend: every app from the daily history, each span its own read, 
   const week = await r.json();
   expect([week.source, week.span, week.bucket, week.stale]).toEqual(["apps", "week", "day", false]);
   expect(week.rows[0]).toMatchObject({ project: "brainlayer" });
-  expect(Object.keys(week.rows[0])).toEqual(["project", "tokens", "cost", "unpriced_tokens", "messages", "apps", "families"]);
+  expect(Object.keys(week.rows[0])).toEqual(["project", "tokens", "cost", "unpriced_tokens", "messages", "apps", "families", "agents", "locations"]);
   expect(week.prices.map((p: any) => p.vendor)).toEqual(["Anthropic", "OpenAI"]);
   const all = await (await get(h, "/api/spend?span=all")).json();
   expect([all.span, all.bucket, all.from]).toEqual(["all", "month", week.first_day]);

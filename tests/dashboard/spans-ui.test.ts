@@ -185,7 +185,9 @@ test("Spend across every app: the address picks span, source and split; the hub 
   expect(TL.spanFromURL("?span=all", TL.SPEND_SPANS, "week")).toBe("all");
   expect(TL.spanFromURL("?source=hub", TL.SPEND_SOURCES, "apps", "source")).toBe("hub");
   expect(TL.spanFromURL("?source=cloud", TL.SPEND_SOURCES, "apps", "source")).toBe("apps");
-  expect(TL.spanFromURL("?by=model", TL.SPEND_BY, "app", "by")).toBe("model");
+  expect(TL.spanFromURL("?by=model", TL.SPEND_BY, "agent", "by")).toBe("model");
+  expect(TL.spanFromURL("?by=location", TL.SPEND_BY, "agent", "by")).toBe("location");
+  expect(TL.spanFromURL("?by=app", TL.SPEND_BY, "agent", "by")).toBe("agent");
   expect(["week", "lastweek", "30d", "90d", "all"].map(TL.hubSpan)).toEqual(["week", "lastweek", "30d", "30d", "30d"]);
   expect(TL.spanQuery("?span=all&by=model", "source", "apps", "apps")).toBe("?span=all&by=model");
 });
@@ -223,48 +225,50 @@ const spendView = (span: "week" | "lastweek" | "30d" | "90d" | "all") => {
 test("Spend strip on All and 90 days: every month with tokens draws full height as shares, with its total on top", () => {
   for (const span of ["all", "90d"] as const) {
     const s = spendView(span);
-    const m = TL.stripModel(s, s.apps, "apps");
+    const m = TL.stripModel(s, s.agents, "agents");
     expect(m.mode).toBe("share");
     // The small early columns are as tall as the peak, never empty; each carries its own total.
     expect(m.cols.filter((c: any) => c.tokens > 0).every((c: any) => c.px === 76 && c.parts.length > 0 && c.top)).toBe(true);
     expect(m.cols[m.peakAt].tokens).toBe(Math.max(...s.periods.map((p: any) => p.tokens)));
     expect(m.cols.filter((c: any) => c.peak)).toHaveLength(1);
   }
-  // The before/after story reads in the parts: Codex CLI leads the oldest month, T3 Code the newest.
-  const all = spendView("all"), m = TL.stripModel(all, all.apps, "apps");
+  // Codex leads the oldest month, Claude the newest. The location split shows the move to T3.
+  const all = spendView("all"), m = TL.stripModel(all, all.agents, "agents");
   const lead = (c: any) => c.parts.reduce((a: any, b: any) => (b.count > a.count ? b : a)).key;
-  expect([lead(m.cols[0]), lead(m.cols.at(-1))]).toEqual(["codex-cli", "t3-code"]);
+  expect([lead(m.cols[0]), lead(m.cols.at(-1))]).toEqual(["codex", "claude"]);
+  const places = TL.stripModel(all, all.locations, "locations");
+  expect([lead(places.cols[0]), lead(places.cols.at(-1))]).toEqual(["terminal", "t3"]);
 });
 
 test("Spend strip on the shorter spans: height is tokens, a column with any tokens is at least a 3 px stub", () => {
   const s = spendView("30d");
-  const m = TL.stripModel(s, s.apps, "apps");
+  const m = TL.stripModel(s, s.locations, "locations");
   expect(m.mode).toBe("tokens");
   expect(m.cols.filter((c: any) => c.top).map((c: any) => c.peak)).toEqual([true]);
   // A tiny period against a big peak: the old code dropped every part under 2 px and drew nothing.
-  const tiny = { ...s, periods: [{ ...s.periods[0], tokens: 1e6, apps: { "codex-cli": 1e6 } }, { ...s.periods[1], tokens: 1e6 * 1e6, apps: { "t3-code": 1e6 * 1e6 } }] };
-  const t = TL.stripModel(tiny, s.apps, "apps");
+  const tiny = { ...s, periods: [{ ...s.periods[0], tokens: 1e6, locations: { terminal: 1e6 } }, { ...s.periods[1], tokens: 1e6 * 1e6, locations: { t3: 1e6 * 1e6 } }] };
+  const t = TL.stripModel(tiny, s.locations, "locations");
   expect(t.cols[0].px).toBe(3);
-  expect(t.cols[0].parts.map((x: any) => x.key)).toEqual(["codex-cli"]);
+  expect(t.cols[0].parts.map((x: any) => x.key)).toEqual(["terminal"]);
   // A hatched part under 4 px is marked thin, so it draws solid instead of as dashes.
-  const thin = { ...s, periods: [{ ...s.periods[0], tokens: 1000 * 1e6, apps: { "t3-code": 980 * 1e6, "codex-scripted": 20 * 1e6 } }] };
-  expect(TL.stripModel(thin, s.apps, "apps").cols[0].parts.find((x: any) => x.key === "codex-scripted")?.thin ?? true).toBe(true);
+  const thin = { ...s, periods: [{ ...s.periods[0], tokens: 1000 * 1e6, locations: { t3: 960 * 1e6, headless: 40 * 1e6 } }] };
+  expect(TL.stripModel(thin, s.locations, "locations").cols[0].parts.find((x: any) => x.key === "headless")?.thin).toBe(true);
 });
 
 test("Spend strip: today's period is drawn in progress and said 'so far'; a clipped first period says where it starts", () => {
-  const all = spendView("all"), m = TL.stripModel(all, all.apps, "apps");
+  const all = spendView("all"), m = TL.stripModel(all, all.agents, "agents");
   expect(m.cols.at(-1)).toMatchObject({ in_progress: true, part: true });
   expect(m.cols.slice(1, -1).some((c: any) => c.part)).toBe(false);
-  const cap = TL.stripCaption(all, m, true);
-  expect(cap).toMatch(/^Each month split by app, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2,3}\. Faded: /);
+  const cap = TL.stripCaption(all, m, "by agent");
+  expect(cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2,3}\. Faded: /);
   expect(cap).toMatch(/[A-Z][a-z]{2,3} so far\.$/);
   // Oldest first: a first month the history starts inside says from which day.
   if (all.periods[0].clipped) expect(cap).toMatch(/Faded: [A-Z][a-z]{2,3} from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, /);
-  const week = spendView("week"), w = TL.stripModel(week, week.apps, "apps");
+  const week = spendView("week"), w = TL.stripModel(week, week.agents, "agents");
   expect(w.cols.filter((c: any) => c.in_progress).map((c: any) => c.start)).toEqual([spendToday]);
-  expect(TL.stripCaption(week, w, true)).toMatch(/Faded: today so far\.$/);
+  expect(TL.stripCaption(week, w, "by agent")).toMatch(/Faded: today so far\.$/);
   const ninety = spendView("90d");
-  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.apps, "apps"), false)).toMatch(/split by model family.*Faded: (the first week from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, )?this week so far\.$/);
+  expect(TL.stripCaption(ninety, TL.stripModel(ninety, ninety.families, "families"), "by model family")).toMatch(/split by model family.*Faded: (the first week from [A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, )?this week so far\.$/);
 });
 
 test("Spend projects: 1% of the span or more show (8 to 25), the buckets come last, and only rows with 1%+ unpriced are starred", () => {

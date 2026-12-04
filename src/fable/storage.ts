@@ -55,10 +55,10 @@ export async function locked<T>(
     lib.close();
   }
 }
-export function event(value: unknown) {
-  const path =
-    process.env.TOKENLAYER_FABLE_EVENTS ??
-    join(homedir(), ".local/state/tokenlayer/fable/events.jsonl");
+export const eventPath = () =>
+  process.env.TOKENLAYER_FABLE_EVENTS ??
+  join(homedir(), ".local/state/tokenlayer/fable/events.jsonl");
+export function event(value: unknown, path = eventPath()) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const fd = openSync(path, "a", 0o600);
   try {

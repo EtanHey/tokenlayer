@@ -101,7 +101,7 @@ ${header("Spend by project", "", "Refresh")}
 <div class="controls">
 <div class="seg" role="group" aria-label="Source" id="spend-source"><button type="button" data-value="apps" aria-pressed="true">Daily history</button><button type="button" data-value="hub" aria-pressed="false">Live hub</button></div>
 <div class="seg" role="group" aria-label="Span" id="spend-span"><button type="button" data-value="week" aria-pressed="true">This week</button><button type="button" data-value="lastweek" aria-pressed="false">Last week</button><button type="button" data-value="30d" aria-pressed="false">30 days</button><button type="button" data-value="90d" aria-pressed="false">90 days</button><button type="button" data-value="all" aria-pressed="false">All</button></div>
-<div class="seg" role="group" aria-label="Split bars by" id="spend-by"><button type="button" data-value="app" aria-pressed="true">By app</button><button type="button" data-value="model" aria-pressed="false">By model</button></div>
+<div class="seg" role="group" aria-label="Split bars by" id="spend-by"><button type="button" data-value="agent" aria-pressed="true">By agent</button><button type="button" data-value="location" aria-pressed="false">By where it ran</button><button type="button" data-value="model" aria-pressed="false">By model</button></div>
 </div>
 <section id="spend" class="card panel" aria-labelledby="spend-sub">
 <div class="panel-head"><p class="panel-sub" id="spend-sub"></p><span class="read" id="spend-read"></span></div>
@@ -124,7 +124,7 @@ const ROUTING_ICONS = `<svg class="sprite" width="0" height="0" aria-hidden="tru
 
 // Routing: the Fable split (the automatic rule, what the hub does now, and a route diagram per account that is also the
 // chart legend), tokens per hour per account, the top threads and the event log. One plain line per section at most.
-// routing.js fills it from GETs only: the page has no controls (V10); the hub and the controller act by themselves.
+// The split can be turned on or off here. The hub handles account routing automatically.
 const ROUTING = `${ROUTING_ICONS}
 <div id="routing" class="wrap rt">
 <header class="top">
@@ -136,14 +136,24 @@ const ROUTING = `${ROUTING_ICONS}
 <section class="card panel" id="split" aria-labelledby="split-h">
 <div class="split-head">
 <h2 id="split-h">Fable split</h2>
-<span class="state" id="split-state"><i></i><span>Reading…</span></span>
-<span class="confirmed" id="split-confirmed"></span>
+<span class="state" id="split-state" role="status"><i></i><span>Reading…</span></span>
+<button class="btn ghost" type="button" id="power-btn" aria-haspopup="dialog" hidden></button>
+<span class="confirmed" id="split-confirmed" aria-live="polite"></span>
 </div>
 <p class="rule" id="rule"></p>
 <p class="now" id="now" role="status"></p>
 <p class="notice" id="notice" role="alert" hidden></p>
+<p class="notice" id="power-error" role="alert" hidden></p>
 <div class="lanes" id="lanes" role="table" aria-label="Where each model goes"></div>
 </section>
+<dialog class="split-dialog" id="power-dialog" aria-labelledby="power-h" aria-describedby="power-body">
+<h3 id="power-h"></h3>
+<p id="power-body"></p>
+<form method="dialog">
+<button class="btn ghost" id="power-cancel" type="submit" value="cancel" autofocus>Cancel</button>
+<button class="btn primary" id="power-go" type="submit"></button>
+</form>
+</dialog>
 <section class="card panel" id="traffic" aria-labelledby="traffic-h">
 <div class="panel-head">
 <h2 id="traffic-h">Tokens through the hub</h2>
