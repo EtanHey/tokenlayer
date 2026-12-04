@@ -38,7 +38,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + Dashboard v3 A2's agy card with a pool whose weekly limit is used up (five-hour limit off)
     // + Top threads' held read, obsolete response and previous-span recovery
     // + Fable split confirmation and real handler writes at 2 widths + the Routing off-gap render at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b53 pass\b/);
+    // + Usage limits' gap disclosure keeping focus and its open state across refresh
+    expect(child.stderr.toString()).toMatch(/\b54 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
