@@ -208,3 +208,34 @@ test('agy rows: an off five-hour meter records nothing for that window, the 0% w
   expect(agyRows(file, now).map(r => [r.vendor, r.pct, r.window])).toEqual([
     ['antigravity-gemini-weekly', 51.57, '7d'], ['antigravity-gemini-5h', 100, '5h'], ['antigravity-other-weekly', 100, '7d']]);
 });
+
+test('the chart replaces inferred gaps with raw edges, including a return hidden by the hourly representative', () => {
+  const at = (h: number, m: number) => now - 24 * H + (h + m / 60) * H;
+  const row = (h: number, m: number) => ({read_at:iso(at(h,m)),hour:iso(at(h,0)),pct:40,window:'7d',reset_at:null});
+  const edge = (from: number, to: number, window = '7d') => ({
+    from,to,window,from_pct:40,to_pct:40,from_reset:null,to_reset:null,
+  });
+  const history = [row(1,48),row(3,48),row(6,0),row(11,31),row(14,2),row(16,49),historyPoint(1,42)];
+  const first = edge(at(11,31),at(14,2)), second = edge(at(14,2),at(16,32));
+  const lab = vendorModel(history,{history_coverage:[edge(at(4,0),at(8,0)),first,second,edge(at(18,0),at(21,0),'5h'),
+    edge(now-4*H,now+H),edge(now-H,0)]});
+  expect(lab.chart.gaps).toEqual([first,second].map(({from,to}) => ({from,to})));
+  expect(lab.chart.remaining.rec).toContainEqual({t:second.to,v:60});
+  expect(lab.chart.remaining.rec).toContainEqual({t:at(6,0),v:60});
+  expect(lab.chart.remaining.rec.some((p: {t:number}) => p.t > first.from && p.t < first.to)).toBe(false);
+});
+
+test('pace uses confirmed coverage instead of treating a sparse hourly series as an outage', () => {
+  const gapStart = now - 130 * 60_000, returnAt = now - 5 * 60_000;
+  const rows = [historyPoint(3, 20), historyPoint(130 / 60, 28), historyPoint(5 / 60, 38)];
+  const last = {window:'7d',from:returnAt,to:0,from_pct:38,to_pct:0,from_reset:null,to_reset:null};
+  const confirmed = {window:'7d',from:gapStart,to:returnAt,from_pct:28,to_pct:38,from_reset:null,to_reset:null};
+  const withoutEarlier = rows.slice(1);
+  const legacy = vendorModel(withoutEarlier);
+  expect(legacy.st.burn.sub).toMatch(/^back at /);
+  const continuous = vendorModel(withoutEarlier,{history_coverage:[last]});
+  expect(continuous.chart.gaps).toEqual([]);
+  expect(continuous.st.burn.value).toBe('5.1%/h');
+  const interrupted = vendorModel(withoutEarlier,{history_coverage:[confirmed,last]});
+  expect(interrupted.st.burn).toEqual(legacy.st.burn);
+});

@@ -99,21 +99,80 @@ export async function vendorHistory(ch:Pick<ClickHouse,'queryJSON'>) {
   return result;
 }
 
+type CoverageRow = {
+  vendor: string; window: string | null; from: number; to: number;
+  from_pct: number; to_pct: number; from_reset: string | null; to_reset: string | null;
+};
+
+/** Keep only the two observations bracketing each outage, plus the last observation
+ * per window so the browser can account for a fresh snapshot before it is collected. */
+async function vendorCoverage(ch: Pick<ClickHouse,'queryJSON'>, snapshot: Snapshot, file: AgyFile | null) {
+  const cutoffs = new Map<string, number>();
+  const cutoff = (id: string, t: string | null | undefined) => {
+    const at = Date.parse(t ?? '');
+    if (Number.isFinite(at)) cutoffs.set(id, at);
+  };
+  if (!('error' in snapshot)) {
+    for (const id of ids) cutoff(id, snapshot.vendors[id].observed_at);
+    for (const pool of ANTIGRAVITY_POOLS) cutoff(poolKey(pool), snapshot.vendors.antigravity.observed_at);
+  }
+  for (const id of agyIds) cutoff(id, file?.read_at);
+  if (!cutoffs.size) return {};
+  // Series names are fixed above. Cutoffs are numeric UTC milliseconds from the current snapshots.
+  const eligible = [...cutoffs].map(([id, at]) =>
+    `(vendor = '${id}' AND observed_at <= fromUnixTimestamp64Milli(${at}, 'UTC'))`).join(' OR ');
+  const limit = seriesIds.length * (VENDOR_RETENTION_DAYS * 24 + 2);
+  const rows = await ch.queryJSON<CoverageRow>(`
+    SELECT vendor, window, t AS from, next_t AS to, pct AS from_pct, next_pct AS to_pct,
+      toUnixTimestamp64Milli(reset_at) AS from_reset, toUnixTimestamp64Milli(next_reset) AS to_reset
+    FROM (
+      SELECT vendor, window, toUnixTimestamp64Milli(observed_at) AS t, pct, reset_at,
+        leadInFrame(t, 1, toInt64(0)) OVER series AS next_t,
+        leadInFrame(pct, 1) OVER series AS next_pct,
+        leadInFrame(reset_at, 1) OVER series AS next_reset
+      FROM tokenlayer.vendor_usage FINAL
+      WHERE observed_at > now64(3) - INTERVAL 30 DAY AND observed_at <= now64(3) + INTERVAL 60 SECOND
+        AND pct BETWEEN 0 AND 100 AND (${eligible})
+      WINDOW series AS (PARTITION BY vendor, window ORDER BY observed_at
+        ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
+    )
+    WHERE next_t = 0 OR next_t - t > 7200000
+    ORDER BY vendor, t LIMIT ${limit + 1} SETTINGS max_execution_time=5`);
+  if (rows.length > limit) throw Error('Vendor coverage exceeded history bound');
+  const result: Record<string, Omit<CoverageRow, 'vendor'>[]> = {};
+  for (const id of cutoffs.keys()) result[id] = [];
+  for (const {vendor, from, to, from_reset, to_reset, ...row} of rows) {
+    if (!cutoffs.has(vendor) || !Number.isFinite(Number(from)) || !Number.isFinite(Number(to))) continue;
+    const iso = (t: string | null) => t === null ? null : new Date(Number(t)).toISOString();
+    result[vendor]!.push({...row, from:Number(from), to:Number(to), from_reset:iso(from_reset), to_reset:iso(to_reset)});
+  }
+  return result;
+}
+
 /** GETs only read history; a failed history query must not hide the latest snapshot. */
 export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<Snapshot> = readVendorSnapshot,
   agy:AgyRead = noAgy) {
   const [snapshot, file] = await Promise.all([read(), agy().catch(() => null)]);
   const unavailable = {error:'Vendor history unavailable'};
   // agy's reading is the M1's own file: it is served (with its four recorded lines) even when the M4 snapshot is missing.
-  const history = 'error' in snapshot && !file ? null : await vendorHistory(ch).catch(() => null);
-  const agy_quota = file ? {...file, history:Object.fromEntries(AGY_POOLS.map(([pool]) => [pool, Object.fromEntries(
-    AGY_WINDOWS.map(([meter, window]) => [meter, history ? history[agyKey(pool, window) as typeof seriesIds[number]] : unavailable]))]))} : null;
+  const [history, coverage] = await Promise.all([
+    'error' in snapshot && !file ? null : vendorHistory(ch).catch(() => null),
+    vendorCoverage(ch, snapshot, file).catch(() => null),
+  ]);
+  const agyHistory = (series: typeof history | typeof coverage, fallback: unknown) =>
+    Object.fromEntries(AGY_POOLS.map(([pool]) => [pool, Object.fromEntries(
+      AGY_WINDOWS.map(([meter, window]) => [meter, series?.[agyKey(pool, window)] ?? fallback]))]));
+  const agy_quota = file ? {...file, history:agyHistory(history, unavailable),
+    ...(coverage ? {history_coverage:agyHistory(coverage, undefined)} : {})} : null;
   const agyPart = agy_quota ? {agy_quota} : {};
   if ('error' in snapshot) return {error:'Vendor snapshot unavailable', ...agyPart};
   return {...snapshot,vendors:Object.fromEntries(ids.map(id => [id,{...snapshot.vendors[id],
     history:history ? history[id] : unavailable,
+    history_coverage:coverage?.[id],
     ...(id === 'antigravity' ? {pool_history:Object.fromEntries(ANTIGRAVITY_POOLS.map(pool =>
-      [pool, history ? history[poolKey(pool)] : unavailable]))} : {})}])), ...agyPart};
+      [pool, history ? history[poolKey(pool)] : unavailable])),
+      pool_history_coverage:coverage && Object.fromEntries(ANTIGRAVITY_POOLS.map(pool => [pool, coverage[poolKey(pool)]]))
+    } : {})}])), ...agyPart};
 }
 
 /** The dashboard owns this timer; collection continues with no open browser. No separate launch job. */
