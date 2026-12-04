@@ -6,11 +6,26 @@ limit. A failed transfer logs `Vendor transfer unavailable` and leaves the local
 usage publication successful. The next scheduled writer cycle tries again.
 
 Only `observed_at` (transfer creation time) and `vendors` cross the boundary.
-Each of codex, cursor, antigravity and kiro contains only pct (0–100 or null),
-window (a duration or fixed window name), resets_at, observed_at and stale.
+Each of codex, cursor and antigravity contains only pct (0–100 or null),
+window (a duration or fixed window name), resets_at, observed_at and stale: the
+binding meter, kept for older receivers. Codex and Grok Build (key `cursor`) also
+send `windows[]`, one entry per limit the provider reports, each
+`{id, kind, window, pct, resets_at}`. Ids are allowlisted per provider (Codex
+`primary`, `secondary`, `individual`; Grok Build `totalPercentUsed`,
+`autoPercentUsed`, `apiPercentUsed`, as T3 Code names them); `kind` is
+`session|weekly|monthly|other` or null; a duplicate id, an unknown id (a
+model-scoped limit, say) or an unreadable number is dropped, never guessed.
+Antigravity sends its two fixed pools as before. A reported 0% is a reading.
 All dates are normalized UTC timestamps. Extra keys, unknown vendor names,
-source identifiers, notes, errors, nested windows and counted-use blocks are
-discarded. No raw cache text, credentials, emails or paths are sent.
+source identifiers, labels, notes, errors and counted-use blocks are discarded.
+No raw cache text, credentials, emails or paths are sent. An older snapshot
+without `windows`, or with a `kiro` key, still reads: the binding meter stands
+alone and the extra key is ignored.
+
+Kiro was retired as a quota provider on 2026-12-04: it never had a reading. Its
+cache file is no longer normalized, and it has no snapshot key, card or tab.
+Its session history (`src/ship`), its credits in the provider comparison and
+Spend's historical Kiro group are unchanged.
 
 The fixed receiver command reads JSON from stdin into a unique temporary file
 under ~/.config/tokenlayer. It uses umask 077, explicitly sets mode 600, then
@@ -19,8 +34,11 @@ unfinished temporary file. The previous complete snapshot survives a failed send
 
 `GET /api/vendors` is read-only and uses the dashboard's existing login allowlist.
 Its JSON contains `observed_at`, `file_age_s`, `limits`, and `vendors` keyed by
-provider id. Vendor rows include `name`, `pct`, `window`, `resets_at`,
-`observed_at`, `stale`, and `stale_reason` (null when fresh).
+provider id (`codex`, `cursor`, `antigravity`). Vendor rows include `name` (the
+name a person sees: `cursor` is "Grok Build"), `pct`, `window`, `resets_at`,
+`observed_at`, `stale`, `stale_reason` (null when fresh) and, when sent,
+`windows[]` and the binding window's `kind`. The binding meter is re-chosen at
+read time: the tightest window still before its own reset.
 Missing, oversized (>64 KiB), unreadable or invalid files return
 `{"error":"Vendor snapshot unavailable"}`. Metadata and bytes are read from the
 same open file descriptor so atomic replacement cannot mix generations.
@@ -28,9 +46,15 @@ same open file descriptor so atomic replacement cannot mix generations.
 The stated limits are 600 s for reading age and file/transfer age, with 60 s
 future clock tolerance. Missing numbers/times, a passed reset, a stale source,
 and future timestamps also mark the row stale. Reasons use plain words, such
-as `No reading for 3 h (limit 10 min)`. Kiro currently has no usage reading;
-its row explicitly says so. Stale percentages remain last observations and
-must be displayed as stale by the UI.
+as `No reading for 3 h (limit 10 min)`. Stale percentages remain last
+observations and must be displayed as stale by the UI.
+
+The Usage limits table names each provider's own limits as its columns (Codex
+"5-hour limit", "Weekly limit", "Monthly credit limit"; Grok Build "Monthly
+limit, all models / Grok models / other models"; Antigravity its weekly and
+5-hour windows). Only Claude has a Fable column. A limit not current shows
+"No reading" in its own column; a window past its reset says "none since its
+reset".
 
 Proof: fail-first module test failed before implementation. The targeted usage
 and dashboard suites pass with stubbed SSH and isolated temporary files; no
@@ -53,7 +77,7 @@ readings already outside retention are not inserted. A stale reading can still
 be an honest historical observation; it keeps its original observation time.
 
 Ticks cannot overlap within a process. Before inserting, the collector looks up
-the snapshot's four keys so an unchanged file or a process restart adds nothing.
+the snapshot's keys so an unchanged file or a process restart adds nothing.
 Stable per-key insert tokens handle acknowledgement retries; ReplacingMergeTree
 and FINAL reads preserve logical uniqueness after token expiry or overlapping
 processes. TTL deletion is asynchronous; reads also enforce the 30-day cutoff.
@@ -64,7 +88,7 @@ on the next minute. Readings overwritten while the dashboard is stopped can only
 Each vendor now also includes `history`, an ascending hourly array of
 `{hour, read_at, pct, reset_at, window}`. Both hour and read time are UTC ISO
 strings; the last observation in each hour wins. The query returns at most
-3000 rows across the four vendors (including clock tolerance, at most 2888 hourly buckets).
+a bounded number of rows across the vendors (including clock tolerance, at most 2888 hourly buckets).
 A history read failure produces `history: {error: "Vendor history unavailable"}`
 without hiding the latest percentage or its stale warning.
 

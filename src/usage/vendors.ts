@@ -1,13 +1,13 @@
-// Codex, Cursor and Antigravity limits, read from the provider caches T3 Code refreshes about once a minute
+// Codex, Grok Build (driver `cursor`) and Antigravity limits, read from the provider caches T3 Code refreshes about once a minute
 // (~/.t3/caches/<instance>.json). Only numbers and timestamps are copied; auth stays behind.
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { iso } from './projection';
-import { obj, poolWindows, VENDOR_IDS } from './vendor-transfer';
+import { obj, poolWindows, VENDOR_IDS, WINDOW_IDS, windowKind, type WindowKind } from './vendor-transfer';
 import type { Use } from './use';
 
 export const VENDOR_STALE_MS = 600_000;
-type Win = { id: string; window: string | null; pct: number; resets_at: string | null };
+type Win = { id: string; kind?: WindowKind | null; window: string | null; pct: number; resets_at: string | null };
 export type VendorReading = { pct: number | null; window: string | null; resets_at: string | null; observed_at: string | null;
   source: string; stale: boolean; windows: Win[]; last_error?: string; note?: string; use?: Use };
 
@@ -21,19 +21,22 @@ export function vendorReading(cache: unknown, now: number): VendorReading {
   const c = obj(cache), limits = obj(c.usageLimits), observed_at = iso(limits.checkedAt);
   const source = /^[a-z0-9-]{1,40}$/.test(String(c.instanceId ?? '')) ? `t3-cache:${c.instanceId}` : 't3-cache';
   const antigravity = c.driver === 'antigravity';
+  // Codex and Grok Build: only their main allowances (a model-scoped limit is not the provider's limit).
+  const allowed: readonly string[] | null = c.driver === 'codex' || c.driver === 'cursor' ? WINDOW_IDS[c.driver] : null;
   const windows: Win[] = (Array.isArray(limits.windows) ? limits.windows : []).flatMap((raw: unknown) => {
     const w = obj(raw), pct = w.usedPercent, resets_at = iso(w.resetsAt);
     if (typeof w.id !== 'string' || !/^[\w-]{1,40}$/.test(w.id) || typeof pct !== 'number' || !(pct >= 0 && pct <= 100)) return [];
     const pool = antigravity && /^(gemini|3p)-(5h|weekly)$/.exec(w.id)?.[1];
-    if (antigravity && !pool) return [];
-    return [{id:pool === '3p' ? 'other' : pool || w.id, window:span(w.windowDurationMins, w.kind), pct, resets_at}];
+    if (antigravity ? !pool : allowed && !allowed.includes(w.id)) return [];
+    const window = span(w.windowDurationMins, w.kind);
+    return [pool ? {id:pool === '3p' ? 'other' : pool, window, pct, resets_at} : {id:w.id, kind:windowKind(w.kind), window, pct, resets_at}];
   });
   const sorted = [...windows].sort((a, b) => {
     const first = at(a.resets_at), second = at(b.resets_at);
     return (antigravity ? +(first && first <= now) - +(second && second <= now) : 0) || b.pct - a.pct || second - first;
   });
   const bind = sorted[0];
-  // Kiro's cache carries no usage at all; name what it does carry (key names only, never values).
+  // A cache with no usage at all: name what it does carry (key names only, never values).
   if (!bind) return { ...empty(source, 'usage unavailable', observed_at),
     note: c.usageLimits ? undefined : `no usageLimits, only ${Object.keys(c).sort()}` };
   const {pct, window, resets_at} = bind;
@@ -47,7 +50,10 @@ export async function readVendors(dir: string, now = Date.now()) {
   const found: { driver: unknown; rank: number; r: VendorReading }[] = [];
   for (const file of (await readdir(dir).catch(() => [])).filter(f => f.endsWith('.json'))) {
     try {
-      const c = obj(await Bun.file(join(dir, file)).json()), r = vendorReading(c, now);
+      // The driver is inside the file, so it is read; a retired or unknown driver (Kiro) is never normalized.
+      const c = obj(await Bun.file(join(dir, file)).json());
+      if (!(VENDOR_IDS as readonly unknown[]).includes(c.driver)) continue;
+      const r = vendorReading(c, now);
       if (c.enabled !== false) found.push({ driver: c.driver, rank: 2 * +(r.pct !== null) + +(file === `${c.driver}.json`), r });
     } catch {}
   }

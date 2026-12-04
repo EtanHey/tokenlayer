@@ -1,10 +1,14 @@
 import type { ResetEntry } from "../fable/reset-ledger";
 import type { AgyFile, AgyPool, Meter as AgyMeter } from "../usage/agy-quota";
+import { VENDOR_NAMES } from "./vendors";
 
 /** GET /api/usage: one small, stable read for menu-bar apps (BrainBar), from the same readings the pages use.
  * Percentages are USED (0–100), as in the M4's usage.json. A value never read is null, never 0. Fixed ids only. */
 export const USAGE_SCHEMA = 1;
+/** Fixed ids, so a client that indexes them keeps working. `kiro` stays as a retired entry: always null and stale,
+ * `retired: true`; Kiro has no quota reading any more (2026-12-04). `cursor` is the key; its name is Grok Build. */
 const LABS = ["codex", "cursor", "antigravity", "kiro"] as const;
+const RETIRED = { kiro: "Kiro" } as const;
 const POOLS = ["gemini", "other"] as const;
 const FIVE_HOURS = 5 * 3_600_000, WEEK = 7 * 86_400_000;
 
@@ -14,7 +18,7 @@ type Meter = { pct?: number | null; reset_at?: string | null; observed_at?: stri
 type Account = { label: string; key?: string; credential?: string; role?: string; weekly?: Meter; fable?: Meter };
 type Burn = { credential?: string; weekly?: { pace_24h?: { run_out?: string | null } | null } };
 type Vendor = { pct?: number | null; resets_at?: string | null; observed_at?: string | null; stale?: boolean;
-  windows?: { id: string; pct: number; resets_at: string | null }[] | null };
+  windows?: { id: string; pct: number; resets_at: string | null; kind?: string | null; window?: string | null }[] | null };
 type HandPool = { weekly_left: number; five_hour_left: number; weekly_resets_at?: string; five_hour_resets_at?: string };
 export type UsageInput = {
   now: number;
@@ -95,7 +99,19 @@ function tightest<P extends { used_pct: number | null; resets_at: string | null 
   return pools.filter(p => p.used_pct !== null).reduce<P | null>((a, b) => a === null || b.used_pct! > a.used_pct! ? b : a, null);
 }
 
+/** Codex and Grok Build: every limit the provider reports, each with its own value (null once past its own reset, or
+ * when the reading is not current). Additive: the lab's own fields are unchanged. */
+function limitWindows(id: typeof LABS[number], v: Vendor | undefined, live: boolean, now: number) {
+  if ((id !== "codex" && id !== "cursor") || !Array.isArray(v?.windows) || !v.windows.length) return {};
+  return { windows: v.windows.map(w => {
+    const resets_at = iso(w.resets_at);
+    return { id: w.id, kind: w.kind ?? null, window: w.window ?? null,
+      used_pct: live && !(resets_at !== null && Date.parse(resets_at) <= now) ? num(w.pct) : null, resets_at };
+  }) };
+}
+
 function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["hand"], now: number, agy?: AgyFile | null) {
+  if (id in RETIRED) return { id, used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [], retired: true };
   const automatic = id === "antigravity" ? agyLab(agy, now) : null;
   if (automatic) return automatic;
   // Every verdict uses ONE clock, `now` (the response's as_of): the snapshot reader judged freshness a moment earlier,
@@ -113,7 +129,8 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
       if (tight) return { id, used_pct: tight.used_pct, resets_at: tight.resets_at, read_at, stale: false, source: "live" as const, pools };
       // Every live pool has reset since its reading: fall through to the hand reading, else stale.
     } else if (!past(iso(v.resets_at)))
-      return { id, used_pct: num(v.pct), resets_at: iso(v.resets_at), read_at, stale: false, source: "live" as const, pools };
+      return { id, used_pct: num(v.pct), resets_at: iso(v.resets_at), read_at, stale: false, source: "live" as const, pools,
+        ...limitWindows(id, v, true, now) };
   }
   const readAt = hand ? Date.parse(hand.read_at) : NaN;
   if (id === "antigravity" && hand && Number.isFinite(readAt)) {
@@ -123,7 +140,8 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
     return { id, used_pct: tight?.used_pct ?? null, resets_at: tight?.resets_at ?? null, read_at: new Date(readAt).toISOString(),
       stale: tight === null, source: "hand" as const, pools };
   }
-  return { id, used_pct: null, resets_at: null, read_at: v ? iso(v.observed_at) : null, stale: true, source: null, pools: [] };
+  return { id, used_pct: null, resets_at: null, read_at: v ? iso(v.observed_at) : null, stale: true, source: null, pools: [],
+    ...limitWindows(id, v, false, now) };
 }
 
 export function usageSummary(i: UsageInput) {
@@ -140,6 +158,7 @@ export function usageSummary(i: UsageInput) {
       resets: a.key === undefined ? null : resets(i.resets(a.key), i.now),
     })) ?? null,
     routing: i.routing ? { mode: i.routing.mode ?? null, applied: i.routing.applied ?? null } : null,
-    labs: LABS.map(id => lab(id, i.vendors?.[id], i.hand, i.now, i.agy)),
+    labs: LABS.map(id => ({ name: id in RETIRED ? RETIRED[id as keyof typeof RETIRED] : VENDOR_NAMES[id as keyof typeof VENDOR_NAMES],
+      ...lab(id, i.vendors?.[id], i.hand, i.now, i.agy) })),
   };
 }

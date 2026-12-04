@@ -1,6 +1,6 @@
 // The "All tools" panel: one row per tool, each with % of its window used, the reset, 24 h / 7 d use
 // and a STALE / UNKNOWN mark.
-// - Codex, Cursor, Antigravity, Kiro: `vendors` in the M4's ~/.config/tokenlayer/usage.json (written there every
+// - Codex, Grok Build (key `cursor`), Antigravity: `vendors` in the M4's ~/.config/tokenlayer/usage.json (written there every
 //   60 s, src/usage). The M1 cannot read that file, so the dashboard reads it over ssh with short timeouts
 //   (the ratchet's usage_json_age_s pattern) and caches it; an asleep M4 leaves the last reading, marked STALE.
 //   Their `use` blocks were counted by the M4's writer from the M1 store (session_events, 7 days).
@@ -9,8 +9,8 @@ import type { Observation } from "../fable/core";
 import { labelHash } from "../lib/hash";
 import { unreachable, USAGE_HOST, type Probe } from "../../ratchet/usage-age";
 import { VENDOR_STALE_MS } from "../usage/vendors";
-import { antigravityWindows } from "../usage/vendor-transfer";
-import { bindingAntigravityWindow } from "./vendors";
+import { antigravityWindows, providerWindows } from "../usage/vendor-transfer";
+import { bindingWindow, VENDOR_NAMES } from "./vendors";
 export type { Probe };
 
 /** A Claude hub reading older than this is STALE (the dashboard's account cards use the same 5 min). */
@@ -19,7 +19,7 @@ export const M4_TTL_MS = 60_000;
 const USAGE = "~/.config/tokenlayer/usage.json";
 /** Reads only the usage file; prints a marker instead when it is absent, so "missing" is not "ssh failed". */
 export const M4_USAGE_REMOTE = `if [ -f ${USAGE} ]; then cat ${USAGE}; else echo __MISSING__; fi`;
-const VENDORS = [["codex", "Codex"], ["cursor", "Cursor"], ["antigravity", "Antigravity"], ["kiro", "Kiro"]] as const;
+const VENDORS = Object.entries(VENDOR_NAMES) as [keyof typeof VENDOR_NAMES, string][];
 
 export type M4Snapshot = {
   /** fresh: read this time; asleep: ssh says the Mac is not there; missing: no file; error: ssh or JSON broke. */
@@ -96,7 +96,7 @@ export type ToolRow = {
   mark: "OK" | "STALE" | "UNKNOWN";
   why: string | null;
   note?: string;
-  windows?: ReturnType<typeof antigravityWindows>;
+  windows?: ReturnType<typeof antigravityWindows> | ReturnType<typeof providerWindows>;
 };
 
 export function age(ms: number) {
@@ -173,8 +173,8 @@ export function toolRows(i: {
         why: m4.usage ? "not in usage.json" + (fileWhy ? "; " + fileWhy : "") : fileWhy });
       continue;
     }
-    const windows = key === "antigravity" ? antigravityWindows(v.windows) : [];
-    const binding = bindingAntigravityWindow(windows, now);
+    const windows: NonNullable<ToolRow["windows"]> = key === "antigravity" ? antigravityWindows(v.windows) : providerWindows(v.windows, key);
+    const binding = bindingWindow<(typeof windows)[number]>(windows, now);
     const pct = binding?.pct ?? num(v.pct), observed_at = typeof v.observed_at === "string" ? v.observed_at : null;
     const old = now - ts(observed_at);
     const resets_at = binding ? binding.resets_at : resetIso(v.resets_at);

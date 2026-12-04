@@ -283,11 +283,12 @@
   }
 
   // Each lab's mark, drawn at the text size beside its name, the SAME marks and colours as BrainBar (BrainLayer repo):
-  // Claude, Codex (OpenAI) and Cursor are NDProvider's path strings from brain-bar/Sources/BrainBar/NewDesign/NDProviderIcons.swift
+  // Claude, Codex (OpenAI) and Grok Build (key `cursor`, the cube mark T3 Code draws for it) are NDProvider's path strings from brain-bar/Sources/BrainBar/NewDesign/NDProviderIcons.swift
   // (T3 Code's harness icons, MIT), with their own viewBoxes and fill rules, in the lab colour (BrainBar's dark harness colours).
   // Antigravity is NDProvider.antigravity (BrainLayer, Apache-2.0), as BrainBar draws a running Antigravity (commit ab9b7c44d):
   // a blue linear base under three soft radial lobes (green, red, yellow), clipped to the arch, in 24-unit viewBox coordinates.
   // Kiro is its own logo (BrainLayer landing/logos/kiro.svg, byte-identical to kiro.dev/icon.svg): a white ghost on the purple tile.
+  // Kiro has no quota card any more; Spend still draws its mark beside its historical use.
   const MARKS = {
     claude: { box: "0 0 256 257", evenOdd: false, d: "m 50.228 170.321 50.357 -28.257 .843 -2.463 -.843 -1.361 h -2.462 l -8.426 -.518 -28.775 -.778 -24.952 -1.037 -24.175 -1.296 -6.092 -1.297 L 0 125.796 l .583 -3.759 5.12 -3.434 7.324 .648 16.202 1.101 24.304 1.685 17.629 1.037 26.118 2.722 h 4.148 l .583 -1.685 -1.426 -1.037 -1.101 -1.037 -25.147 -17.045 -27.22 -18.017 -14.258 -10.37 -7.713 -5.25 -3.888 -4.925 -1.685 -10.758 7 -7.713 9.397 .649 2.398 .648 9.527 7.323 20.35 15.75 L 94.817 91.9 l 3.889 3.24 1.555 -1.102 .195 -.777 -1.75 -2.917 -14.453 -26.118 -15.425 -26.572 -6.87 -11.018 -1.814 -6.61 c -.648 -2.723 -1.102 -4.991 -1.102 -7.778 l 7.972 -10.823 L 71.42 0 82.05 1.426 l 4.472 3.888 6.61 15.101 10.694 23.786 16.591 32.34 4.861 9.592 2.592 8.879 .973 2.722 h 1.685 v -1.556 l 1.36 -18.211 2.528 -22.36 2.463 -28.776 .843 -8.1 4.018 -9.722 7.971 -5.25 6.222 2.981 5.12 7.324 -.713 4.73 -3.046 19.768 -5.962 30.98 -3.889 20.739 h 2.268 l 2.593 -2.593 10.499 -13.934 17.628 -22.036 7.778 -8.749 9.073 -9.657 5.833 -4.601 h 11.018 l 8.1 12.055 -3.628 12.443 -11.342 14.388 -9.398 12.184 -13.48 18.147 -8.426 14.518 .778 1.166 2.01 -.194 30.46 -6.481 16.462 -2.982 19.637 -3.37 8.88 4.148 .971 4.213 -3.5 8.62 -20.998 5.184 -24.628 4.926 -36.682 8.685 -.454 .324 .519 .648 16.526 1.555 7.065 .389 h 17.304 l 32.21 2.398 8.426 5.574 5.055 6.805 -.843 5.184 -12.962 6.611 -17.498 -4.148 -40.83 -9.721 -14 -3.5 h -1.944 v 1.167 l 11.666 11.406 21.387 19.314 26.767 24.887 1.36 6.157 -3.434 4.86 -3.63 -.518 -23.526 -17.693 -9.073 -7.972 -20.545 -17.304 h -1.36 v 1.814 l 4.73 6.935 25.017 37.59 1.296 11.536 -1.814 3.76 -6.481 2.268 -7.13 -1.297 -14.647 -20.544 -15.1 -23.138 -12.185 -20.739 -1.49 .843 -7.194 77.448 -3.37 3.953 -7.778 2.981 -6.48 -4.925 -3.436 -7.972 3.435 -15.749 4.148 -20.544 3.37 -16.333 3.046 -20.285 1.815 -6.74 -.13 -.454 -1.49 .194 -15.295 20.999 -23.267 31.433 -18.406 19.702 -4.407 1.75 -7.648 -3.954 .713 -7.064 4.277 -6.286 25.47 -32.405 15.36 -20.092 9.917 -11.6 -.065 -1.686 h -.583 L 44.07 198.125 l -12.055 1.555 -5.185 -4.86 .648 -7.972 2.463 -2.593 20.35 -13.999 -.064 .065 Z" },
     codex: { box: "100 100 411 411", evenOdd: true, d: "M 252.794 108.802 C 289.191 99.0484 326.265 110.305 351.148 135.135 C 385.113 126.072 422.85 134.862 449.492 161.505 C 476.136 188.149 484.925 225.888 475.862 259.85 V 259.854 C 500.696 284.735 511.95 321.81 502.198 358.207 C 492.447 394.602 464.161 421.084 430.215 430.217 C 421.083 464.162 394.603 492.448 358.206 502.199 C 321.812 511.951 284.734 500.693 259.852 475.864 C 225.887 484.927 188.15 476.137 161.507 449.495 C 134.864 422.851 126.073 385.111 135.136 351.149 C 110.304 326.266 99.0496 289.192 108.801 252.795 C 118.552 216.4 146.84 189.918 180.784 180.785 C 189.917 146.841 216.396 118.553 252.794 108.802 Z M 374.292 407.145 C 374.292 411.271 372.092 415.086 368.517 417.148 L 283.723 466.102 C 302.487 480.585 327.555 486.459 352.217 479.852 C 386.997 470.532 410.068 439.312 410.555 405.006 V 317.717 C 410.555 315.08 409.125 312.621 406.843 311.303 L 374.292 292.509 V 407.145 Z M 251.868 415.897 C 248.296 417.959 243.893 417.959 240.317 415.897 L 155.526 366.942 C 152.366 390.436 159.811 415.08 177.866 433.136 H 177.863 C 203.325 458.594 241.896 462.962 271.85 446.232 L 347.449 402.586 C 349.735 401.268 351.148 398.8 351.148 396.163 V 358.579 L 251.868 415.897 Z M 368.602 220.628 C 366.319 219.309 363.474 219.318 361.191 220.637 L 328.641 239.431 L 427.921 296.749 C 431.496 298.811 433.697 302.627 433.697 306.752 V 404.661 C 455.622 395.654 473.244 376.881 479.851 352.218 C 489.169 317.442 473.668 281.85 444.201 264.274 L 368.602 220.628 Z M 177.303 206.34 C 155.377 215.348 137.756 234.122 131.148 258.783 C 121.832 293.561 137.331 329.153 166.799 346.727 L 242.398 390.373 C 244.68 391.692 247.525 391.684 249.807 390.366 L 282.357 371.572 L 183.078 314.253 C 179.504 312.189 177.303 308.375 177.303 304.251 V 206.34 Z M 259.849 279.145 V 331.858 L 305.5 358.213 L 351.15 331.858 V 279.145 L 305.5 252.789 L 259.849 279.145 Z M 327.276 144.9 C 308.512 130.418 283.445 124.543 258.782 131.15 C 224.002 140.471 200.931 171.691 200.445 205.995 V 293.286 C 200.445 295.923 201.875 298.381 204.158 299.7 L 236.707 318.493 V 203.856 C 236.707 199.731 238.909 195.916 242.483 193.853 L 327.276 144.9 Z M 433.137 177.867 C 407.675 152.407 369.103 148.038 339.149 164.769 L 263.55 208.415 C 261.265 209.734 259.852 212.202 259.852 214.838 V 252.423 L 359.132 195.105 C 362.703 193.041 367.108 193.041 370.682 195.105 L 455.473 244.06 C 458.635 220.567 451.189 195.922 433.135 177.867 H 433.137 Z" },
@@ -318,9 +319,10 @@
   }
 
   // ---------- other providers ----------
-  const VENDOR_IDS = [["codex", "Codex", "--codex"], ["cursor", "Cursor", "--cursor"],
-    ["antigravity", "Antigravity", "--antigravity"], ["kiro", "Kiro", "--kiro"]];
-  const VENDOR_NAMES = { codex: "Codex", cursor: "Cursor", antigravity: "Antigravity", kiro: "Kiro" };
+  // The providers with a quota reading, by the names a person sees. `cursor` stays the key (cache, history, colours);
+  // the product is Grok Build. Kiro was retired on 2026-12-04: it never had a reading.
+  const VENDOR_IDS = [["codex", "Codex", "--codex"], ["cursor", "Grok Build", "--cursor"], ["antigravity", "Antigravity", "--antigravity"]];
+  const VENDOR_NAMES = Object.fromEntries(VENDOR_IDS.map(([id, name]) => [id, name]));
   /** GET /api/tools rows (today's live source, read over ssh from the M4) in /api/vendors' documented shape. */
   function vendorsFromTools(data, now) {
     const vendors = {};
@@ -341,8 +343,43 @@
     if (/usage unavailable|no reading/i.test(why)) return "No usage reading available";
     return why.charAt(0).toUpperCase() + why.slice(1);
   }
-  const windowWords = (w) => w === "7d" || w === "weekly" ? "this week" : w === "monthly" || w === "30d" ? "this month"
-    : w === "daily" || w === "1d" || w === "24h" ? "today" : w === "5h" ? "in this 5-hour window" : "in this window";
+  /** A limit's period, from what the provider reports: its kind, else its length ("5h", "7d", "30d", "monthly").
+   * A billing cycle of 28 to 31 days is a month. Unknown is null, never a guess. */
+  function period(w) {
+    const kind = w && w.kind, win = w && w.window ? String(w.window) : "";
+    const days = /^(\d+)d$/.exec(win), hours = /^(\d+)h$/.exec(win);
+    if (win === "5h") return "5h";
+    if (kind === "weekly" || win === "7d" || win === "weekly") return "week";
+    if (kind === "monthly" || win === "monthly" || (days && +days[1] >= 28 && +days[1] <= 31)) return "month";
+    if (win === "daily" || win === "1d" || win === "24h") return "day";
+    if (hours) return hours[1] + "h";
+    return kind === "session" ? "session" : null;
+  }
+  const PERIOD_NAMES = { "5h": "5-hour", week: "Weekly", month: "Monthly", day: "Daily", session: "Session" };
+  /** What a window covers beyond its period, for the providers with more than one limit of the same length. */
+  const WINDOW_PARTS = { totalPercentUsed: "all models", autoPercentUsed: "Grok models", apiPercentUsed: "other models" };
+  /** A limit's name, as a column head and a phone cell label: "5-hour limit", "Weekly limit", "Monthly credit limit",
+   * "Monthly limit, Grok models". */
+  function limitName(w) {
+    const p = period(w), base = PERIOD_NAMES[p] || (p ? p.replace(/h$/, "-hour") : "Usage");
+    if (w && w.id === "individual") return base + " credit limit";
+    return base + " limit" + (w && WINDOW_PARTS[w.id] ? ", " + WINDOW_PARTS[w.id] : "");
+  }
+  /** The limits a provider's row shows, as [{head, m}]: every window Codex and Grok Build report, else its one binding
+   * meter. A reading that is not current keeps its columns with no number; a window past its own reset has not been read
+   * since. A reported 0% is a reading like any other. */
+  function vendorLimits(lab, r, now) {
+    const windows = (lab.id === "codex" || lab.id === "cursor") && r && Array.isArray(r.windows) ? r.windows : [];
+    if (windows.length) return windows.map((w) => ({ head: limitName(w),
+      m: lab.stale ? { pct: null, state: "not-current" } : ms(w.resets_at) <= now ? { pct: null, state: "reset-since" }
+        : { pct: w.pct, reset_at: w.resets_at, state: "fresh" } }));
+    const reset_at = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
+    return [{ head: limitName({ window: lab.window, kind: lab.kind }),
+      m: lab.stale || lab.used === null ? { pct: null, state: "not-current" } : { pct: lab.used, reset_at, state: "fresh" } }];
+  }
+  /** The words after a headline percentage: "left this month". */
+  const windowWords = (w) => ({ "5h": "in this 5-hour window", week: "this week", month: "this month", day: "today" })[period(w)]
+    || "in this window";
 
 
   /** Drain per hour: the points the line rose within each hour (a reset's drop is not drain). An hour touching a gap in
@@ -660,7 +697,7 @@
       sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${paceHours} h pace` : `at the last ${paceHours} h pace`}
       : afterGap ? { value: "Unknown", sub: null } : unknown;
     const d = drain(rec.pts, rng.T0, obs, gaps), dp = p ? drain(p.pts,obs,rng.T1) : [];
-    return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r?.window, read: obs,
+    return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r?.window, kind: r?.kind, read: obs,
       reset: reading ? reset : NaN, stale: !!issue, why,
       st: { poolEmpty: exhaustion, firstEmpty: exhaustion,
         burn: per === null ? unknown : {value:r1(per)+"%/h",sub:`observed over the last ${paceHours} h`},
@@ -830,7 +867,7 @@
     AGENT_SPANS, SPEND_SPANS, SPEND_SOURCES, SPEND_BY, HUB_SPANS, hubSpan, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption,
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
     stripModel, stripCaption, foldProjects, starred, SPEND_SPECIAL,
-    accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, drain, runway, heldWords, tipText, timedJSON,
+    accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS };
 
@@ -854,8 +891,7 @@
     clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>',
     up: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>',
   };
-  const LABS = [["claude", "Claude", "--claude"], ["codex", "Codex", "--codex"], ["cursor", "Cursor", "--cursor"],
-    ["antigravity", "Antigravity", "--antigravity"], ["kiro", "Kiro", "--kiro"]];
+  const LABS = [["claude", "Claude", "--claude"], ...VENDOR_IDS];
   // The pace window of the numbers on screen.
   const ui = { data: null, vendors: null, mode: "remaining", window: "3h", lab: "all", offset: 0, charts: [],
     collapsed: {}, search: "", sort: "default", failure: null, lastOk: NaN };
@@ -1125,7 +1161,7 @@
     // A total that mixes in an old reading never looks fresh: the stale account is named right under the number.
     const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
     const figure = left === null ? `<div class="figure-col"><div class="figure"><span class="big none">No reading</span></div>${figNote}</div>`
-      : `<div class="figure-col"><div class="figure"><span class="big">${r0(left)}%</span><span class="of">${lab.poolId ? "left" : `of ${lab.cap}%`}</span></div>${figNote}</div>`;
+      : `<div class="figure-col"><div class="figure"><span class="big">${r0(left)}%</span><span class="of">${lab.poolId ? "left" : lab.id !== "claude" && (lab.window || lab.kind) ? "left " + esc(windowWords(lab)) : `of ${lab.cap}%`}</span></div>${figNote}</div>`;
     const st = lab.st;
     const resetStat = stat(lab.compact && lab.id !== "claude" ? "Resets" : "Next reset",
       (st.nextReset.gain ? `<b class="gain">${esc(st.nextReset.gain)}</b> ` : "") + esc(st.nextReset.value), st.nextReset.sub);
@@ -1151,7 +1187,7 @@
 
   // ---------- render: account list ----------
   function limitCell(m, now, reset) {
-    if (!m || m.pct === null) return `<div class="cell"><div class="cell-top"><b class="quiet">No reading</b></div><div class="cell-sub">${esc(m && m.state === "reset-since" ? "none since its reset" : "nothing read yet")}</div></div>`;
+    if (!m || m.pct === null) return `<div class="cell"><div class="cell-top"><b class="quiet">No reading</b></div><div class="cell-sub">${esc(m && m.state === "reset-since" ? "none since its reset" : m && m.state === "not-current" ? "not current" : "nothing read yet")}</div></div>`;
     const left = 100 - m.pct, z = ms(reset ?? m.reset_at);
     const until = Number.isFinite(z) && z > now ? "in " + span(z - now) : "";
     const foot = m.state === "stale" ? `<div class="cell-sub stale">${ICON.clock}read ${esc(span((m.age_s || 0) * 1000))} ago</div>`
@@ -1160,16 +1196,23 @@
     return `<div class="cell"><div class="cell-top"><b>${r0(left)}%</b><span>${esc(until)}</span></div><div class="bar"><i data-w="${Math.max(0, Math.min(100, left))}"></i></div>${foot}</div>`;
   }
   const notReported = (words) => `<div class="cell"><div class="cell-top"><span class="quiet">${esc(words)}</span></div></div>`;
+  /** Runway always sits in the table's last column, however many limits the provider has (app.css). */
+  const runwayNote = (words) => `<div class="cell runway"><div class="cell-top"><span class="quiet">${esc(words)}</span></div></div>`;
   function servesWords(acct, routing, accounts) {
     const fableAcct = accounts.find((a) => a.role === "fable");
     if (acct.role === "fable") return "Serves Fable only";
     if (acct.role === "other") return "Serves Opus, Sonnet and Haiku" + (fableAcct && routing && routing.spill ? `; moves to ${fableAcct.label} when out` : "");
     return "Serves all Claude models by priority";
   }
+  /** Claude's three limit columns. Every other provider names only the limits it reports (orc, 4 Dec: no Fable column on
+   * a provider without a Fable limit). */
+  const CLAUDE_HEADS = ["7-day limit", "5-hour limit", "7-day Fable"];
+  const AGY_HEADS = ["Weekly limit", "5-hour limit"];
+  /** A provider's table: its limit column heads and its rows, each row `meters.length` cells between the account and Runway. */
   function accountRows(lab, data, v, now) {
     if (lab.id === "claude") {
-      if (lab.error || !lab.models) return [];
-      return lab.models.map(({ acct, burn }) => {
+      if (lab.error || !lab.models) return { heads: CLAUDE_HEADS, rows: [] };
+      return { heads: CLAUDE_HEADS, rows: lab.models.map(({ acct, burn }) => {
         const rw = runway(acct.weekly, burn && burn.weekly, now);
         const read = ms(acct.read_at);
         return { name: acct.label, left: acct.weekly.pct === null ? Infinity : 100 - acct.weekly.pct, reset: ms(acct.weekly.reset_at), runway: rw.at ?? Infinity,
@@ -1177,39 +1220,39 @@
             limitCell(acct.weekly, now) + notReported("Not reported") +
             (acct.fable && (acct.fable.pct !== null || acct.role === "fable") ? limitCell(acct.fable, now) : notReported("Not on this account")) +
             `<div class="cell runway"><b>${esc(rw.value)}</b><div class="cell-sub">${esc(rw.sub)}</div></div>` };
-      });
+      }) };
     }
-    if (lab.auto) return lab.pools.map(p => {
+    if (lab.auto) return { heads: AGY_HEADS, rows: lab.pools.map(p => {
       // An off meter (weekly limit used up) says so in the same words as the card, kept short for the one-line cell.
       const cell = (m) => m.off ? notReported(m.off === "weekly" ? "Off until weekly refresh" : "Off in agy's panel")
         : m.left === null ? notReported("Not read since its refresh")
         : limitCell({ pct: 100 - m.left, reset_at: Number.isFinite(m.reset) ? new Date(m.reset).toISOString() : null, state: "fresh" }, now);
       return { name: p.name, left: p.used === null ? Infinity : 100 - p.used, reset: p.weekly.reset, runway: Infinity,
         html: `<div class="cred"><b>${esc(p.name)}</b><span><i class="mini"></i>Antigravity · read automatically ${esc(span(now - lab.read))} ago</span></div>` +
-          cell(p.weekly) + cell(p.five) + notReported("Claude only") + notReported("Pace unknown") };
-    });
-    if (lab.hand) return [{ name: lab.name, left: Infinity, reset: NaN, runway: Infinity,
+          cell(p.weekly) + cell(p.five) + runwayNote("Pace unknown") };
+    }) };
+    if (lab.hand) return { heads: AGY_HEADS, rows: [{ name: lab.name, left: Infinity, reset: NaN, runway: Infinity,
       html: `<div class="cred"><b>${esc(lab.name)}</b><span>${esc(lab.why)}</span></div>` +
-        notReported("In the card above") + notReported("In the card above") + notReported("Claude only") +
-        notReported("Pace unknown") }];
+        notReported("In the card above") + notReported("In the card above") +
+        runwayNote("Pace unknown") }] };
     const r = v?.vendors?.[lab.id];
     const read = lab.read;
     const resetAt = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
-    const m = { pct: lab.used, reset_at: resetAt, state: lab.stale ? "none" : "fresh" };
-    const seven = !lab.window || lab.window === "7d" || lab.window === "weekly";
+    const limits = vendorLimits(lab, r, now);
     const stalePool = lab.pools?.find(p => p.stale);
     const notices = [lab.why, stalePool && `${stalePool.name}. ${stalePool.why}`].filter(Boolean);
-    return [{ name: lab.name, left: m.pct === null ? Infinity : 100 - m.pct, reset: lab.reset, runway: Infinity,
-      html: `<div class="cred"><b>${esc(r ? r.name : lab.name)}</b><span><i class="mini"></i>${esc(lab.name)} · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span>${notices.map(note => `<span class="serves warn">${ICON.warn}${esc(note)}</span>`).join("")}</div>` +
-        (seven ? limitCell(m, now) : notReported("No 7-day limit")) + (seven ? notReported("Not reported") : limitCell(m, now)) + notReported("Claude only") +
-        `<div class="cell runway"><b class="quiet">${esc(lab.st.poolEmpty.value === "Unknown" ? "Pace unknown" : lab.st.poolEmpty.value)}</b><div class="cell-sub">${esc(lab.st.poolEmpty.sub || (resetAt ? "Resets " + dayHm(lab.reset) : "Reset time unknown"))}</div></div>` }];
+    return { heads: limits.map((l) => l.head), rows: [{ name: lab.name, left: lab.used === null ? Infinity : 100 - lab.used, reset: lab.reset, runway: Infinity,
+      html: `<div class="cred"><b>${esc(lab.name)}</b><span><i class="mini"></i>${esc(lab.name)} · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span>${notices.map(note => `<span class="serves warn">${ICON.warn}${esc(note)}</span>`).join("")}</div>` +
+        limits.map((l) => limitCell(l.m, now)).join("") +
+        `<div class="cell runway"><b class="quiet">${esc(lab.st.poolEmpty.value === "Unknown" ? "Pace unknown" : lab.st.poolEmpty.value)}</b><div class="cell-sub">${esc(lab.st.poolEmpty.sub || (resetAt ? "Resets " + dayHm(lab.reset) : "Reset time unknown"))}</div></div>` }] };
   }
   function renderAccountList(labs, data, v, now) {
     const host = $("acct-groups");
     host.replaceChildren();
     const q = ui.search.trim().toLowerCase();
     for (const lab of labs) {
-      let rows = accountRows(lab, data, v, now).filter((r) => !q || r.name.toLowerCase().includes(q) || lab.name.toLowerCase().includes(q));
+      const table = accountRows(lab, data, v, now);
+      let rows = table.rows.filter((r) => !q || r.name.toLowerCase().includes(q) || lab.name.toLowerCase().includes(q));
       if (q && !rows.length) continue;
       const by = { left: (a, b) => a.left - b.left, reset: (a, b) => (a.reset || Infinity) - (b.reset || Infinity), runway: (a, b) => a.runway - b.runway };
       if (by[ui.sort]) rows = rows.slice().sort(by[ui.sort]);
@@ -1224,7 +1267,7 @@
         <span class="pool-line">${lab.hand ? "Hand reading" : left === null ? "No reading" : `<b>${r0(left)}%</b> of ${lab.cap}% pool`}</span>
         ${nr && nr.gain ? `<span class="pool-line">Next reset <b>${esc(nr.gain)}</b> · ${esc(nr.value)}</span>` : ""}
         <button class="collapse" type="button" aria-expanded="${!collapsed}">${collapsed ? "Expand" : "Collapse"}${ICON.up}</button></div>
-        <div class="table"${collapsed ? " hidden" : ""}><div class="thead"><span>Account</span><span>7-day limit</span><span>5-hour limit</span><span>7-day Fable</span><span>Runway</span></div>
+        <div class="table"${collapsed ? " hidden" : ""}><div class="thead">${["Account", ...table.heads, "Runway"].map((h) => `<span>${esc(h)}</span>`).join("")}</div>
         ${rows.map((r) => `<div class="trow">${r.html}</div>`).join("") || `<p class="empty">No accounts read yet.</p>`}</div>`;
       g.querySelector(".collapse").addEventListener("click", () => { ui.collapsed[lab.id] = !collapsed; renderAccountList(labs, data, v, now); applyFilter(); });
       for (const i of g.querySelectorAll(".bar i")) i.style.width = i.dataset.w + "%";
@@ -1619,7 +1662,7 @@
       const snapshot = gotVendors && (!refresh_failed || !ui.vendors?.vendors) ? v.body : ui.vendors;
       const hand = v?.body ?? {};
       ui.vendors = { ...snapshot, ...("hand_reading" in hand ? { hand_reading: hand.hand_reading } : {}), refresh_failed };
-      if (refresh_failed) what.push("Codex, Cursor, Antigravity and Kiro");
+      if (refresh_failed) what.push(VENDOR_IDS.map(([, name]) => name).join(", ").replace(/, ([^,]*)$/, " and $1"));
     }
     ui.failure = what.length ? { at: Date.now(), what } : null;
     renderAll();

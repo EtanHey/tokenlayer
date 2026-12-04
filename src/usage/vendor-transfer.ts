@@ -3,7 +3,15 @@ import { iso as normalizeTime } from './projection';
 
 export const ANTIGRAVITY_POOLS = ['gemini', 'other'] as const;
 
-export const VENDOR_IDS = ['codex', 'cursor', 'antigravity', 'kiro'] as const;
+/** The providers with a quota reading. Kiro was retired on 2026-12-04 (it never had one); its session history stays. */
+export const VENDOR_IDS = ['codex', 'cursor', 'antigravity'] as const;
+/** The windows each provider's T3 cache reports (T3 Code codexUsageLimits.ts, provider-cursor usageLimits.ts), in
+ * display order. Any other id, such as a model-scoped Codex limit, never crosses the transfer. */
+export const WINDOW_IDS = {codex:['primary', 'secondary', 'individual'],
+  cursor:['totalPercentUsed', 'autoPercentUsed', 'apiPercentUsed']} as const;
+export const WINDOW_KINDS = ['session', 'weekly', 'monthly', 'other'] as const;
+export type WindowKind = typeof WINDOW_KINDS[number];
+export const windowKind = (v: unknown): WindowKind | null => WINDOW_KINDS.find(k => k === v) ?? null;
 export const obj = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const iso = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(v) ? normalizeTime(v) : null;
 const win = (v: unknown) => typeof v === 'string' && /^(?:\d{1,5}[mhd]|weekly|monthly|daily|session|primary|secondary)$/.test(v) ? v : null;
@@ -21,8 +29,21 @@ export function antigravityWindows(raw: unknown) {
     return v.resets_at == null || m.resets_at ? [{id:v.id, ...m}] : [];
   })) : [];
 }
+/** One meter per allowlisted id, first occurrence wins; an unreadable percentage or reset drops the meter, never guesses. */
+export function providerWindows(raw: unknown, id: keyof typeof WINDOW_IDS) {
+  const allowed: readonly string[] = WINDOW_IDS[id];
+  const seen = new Set<string>();
+  return (Array.isArray(raw) ? raw : []).map(obj).flatMap(v => {
+    const m = meter(v);
+    if (typeof v.id !== 'string' || !allowed.includes(v.id) || seen.has(v.id) || m.pct === null
+      || (v.resets_at != null && !m.resets_at)) return [];
+    seen.add(v.id);
+    return [{id:v.id, kind:windowKind(v.kind), window:m.window, pct:m.pct, resets_at:m.resets_at}];
+  });
+}
 function row(v: unknown, id: string) {
-  const r = obj(v), windows = id === 'antigravity' ? antigravityWindows(r.windows) : [];
+  const r = obj(v), windows = id === 'antigravity' ? antigravityWindows(r.windows)
+    : id === 'codex' || id === 'cursor' ? providerWindows(r.windows, id) : [];
   return {...meter(r), observed_at:iso(r.observed_at), stale:r.stale !== false,
     ...(windows.length ? {windows} : {})};
 }

@@ -157,8 +157,10 @@ can still get it.
       run_out_at,                       // weekly, at the 24 h pace; null when not projected
       resets: { left, kind: "fable"|"weekly"|"unknown", expires_at, checked_at } | null } ] | null,
   routing: { mode, applied } | null,
-  labs: [ { id: "codex"|"cursor"|"antigravity"|"kiro", used_pct, resets_at, read_at, stale,
-      source: "live"|"hand"|null, pools: [ { id: "gemini"|"other", used_pct, resets_at,
+  labs: [ { id: "codex"|"cursor"|"antigravity"|"kiro", name, used_pct, resets_at, read_at, stale,
+      source: "live"|"hand"|null, retired?: true,
+      windows?: [ { id, kind, window, used_pct, resets_at } ],     // codex and cursor only
+      pools: [ { id: "gemini"|"other", used_pct, resets_at,
         weekly?: { used_pct, resets_at }, five_hour?: { used_pct, resets_at, off?: "weekly"|"unknown" } } ] } ] }
 ```
 
@@ -181,11 +183,18 @@ can still get it.
   `used_pct` is its weekly value, 100. Once the weekly `resets_at` has passed, `off` goes and both windows are null
   until the next read. The
   hand reading's pools carry the same two windows. Both fields are additive: the older keys are unchanged.
-- `claude` is null when the hub can't be read; the labs list always has its four fixed ids.
+- `claude` is null when the hub can't be read; the labs list always has its four fixed ids, in that order.
+- `name` is what a person sees: `cursor` is "Grok Build". The id stays `cursor` (cache, history, older clients).
+- `kiro` is retired (2026-12-04): it keeps its id so a client indexing four ids keeps working, and is always
+  `{ used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [], retired: true }`.
+- Codex and Grok Build add `windows`: every limit the provider reports (Codex `primary` 5-hour, `secondary`
+  weekly, `individual` monthly credit; Grok Build `totalPercentUsed`, `autoPercentUsed`, `apiPercentUsed`, monthly).
+  Each window's `used_pct` is null once past its own `resets_at`, and null for every window when the lab is stale.
+  All three new fields are additive; schema stays 1.
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
 
-The page is titled "Claude routing" and says under its title that only Claude goes through the hub: Codex, Cursor and
+The page is titled "Claude routing" and says under its title that only Claude goes through the hub: Codex, Grok Build and
 Antigravity use their own accounts and are not routed here.
 
 The page only reads: `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h|7d|30d` and `/api/sessions?window=3h|24h`.

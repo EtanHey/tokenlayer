@@ -30,7 +30,8 @@ test('allowlist removes private strings even from valid vendor fields and nested
     windows: [{...reading, id: privateText[2], window: privateText[0]}], use: {token: privateText[2]}};
   const bytes = JSON.stringify(envelope({codex:vendor, [privateText[0]!]: vendor}, now));
   for (const text of privateText) expect(bytes).not.toContain(text!);
-  expect(Object.keys(JSON.parse(bytes).vendors)).toEqual(['codex', 'cursor', 'antigravity', 'kiro']);
+  expect(Object.keys(JSON.parse(bytes).vendors)).toEqual(['codex', 'cursor', 'antigravity']);
+  expect(JSON.parse(bytes).vendors.codex).not.toHaveProperty('windows'); // its one window had an id off the allowlist
 });
 
 test('local save finishes before ssh; ssh failure logs one generic line and does not fail save', async () => {
@@ -47,13 +48,14 @@ test('failed local write never sends', async () => {
   expect(sent).toBe(false);
 });
 
-test('fresh snapshot returns four names, numbers, timestamps, file age and thresholds', async () => {
+test('fresh snapshot returns three names, numbers, timestamps, file age and thresholds', async () => {
   const result = await readVendorSnapshot(load(envelope(input.vendors, now), now - 60000), now);
   if ('error' in result) throw Error(result.error);
   expect(result.file_age_s).toBe(60);
   expect(result.limits).toEqual({reading_stale_s:600, file_stale_s:600, future_tolerance_s:60});
   expect(result.vendors.codex).toMatchObject({name:'Codex', ...reading, stale_reason:null});
-  expect(result.vendors.kiro).toMatchObject({name:'Kiro', pct:null, stale:true, stale_reason:'No usage reading available'});
+  expect(result.vendors.cursor).toMatchObject({name:'Grok Build', pct:null, stale:true, stale_reason:'No usage reading available'});
+  expect(result.vendors).not.toHaveProperty('kiro');
 });
 
 test('old readings have plain words; missing/corrupt file returns sanitized error', async () => {

@@ -7,15 +7,18 @@
     "codex": {
       "pct": 100, "window": "7d", "resets_at": "__IN_3H__", "observed_at": "__NOW__",
       "source": "t3-cache:codex", "stale": false,
-      "windows": [{ "id": "primary", "window": "7d", "pct": 100, "resets_at": "__IN_3H__" }],
+      "windows": [{ "id": "primary", "kind": "session", "window": "5h", "pct": 0, "resets_at": "__IN_3H__" },
+        { "id": "secondary", "kind": "weekly", "window": "7d", "pct": 100, "resets_at": "__IN_3H__" }],
       "use": { "observed_at": "__NOW__", "source": "clickhouse:session_events",
         "24h": { "sessions": 2, "requests": 1, "input_tokens": 0, "output_tokens": 0, "credits": null },
         "7d": { "sessions": 948, "requests": 38940, "input_tokens": 124343011, "output_tokens": 19340905, "credits": null } }
     },
     "cursor": {
-      "pct": 54.04117009750813, "window": "7d", "resets_at": "__IN_6D__", "observed_at": "__NOW__",
+      "pct": 54.04117009750813, "window": "30d", "resets_at": "__IN_6D__", "observed_at": "__NOW__",
       "source": "t3-cache:cursor", "stale": false,
-      "windows": [{ "id": "autoPercentUsed", "window": "7d", "pct": 54.04117009750813, "resets_at": "__IN_6D__" }]
+      "windows": [{ "id": "totalPercentUsed", "kind": "monthly", "window": "30d", "pct": 54.04117009750813, "resets_at": "__IN_6D__" },
+        { "id": "autoPercentUsed", "kind": "monthly", "window": "30d", "pct": 31.5, "resets_at": "__IN_6D__" },
+        { "id": "apiPercentUsed", "kind": "monthly", "window": "30d", "pct": 0, "resets_at": "__IN_6D__" }]
     },
     "antigravity": {
       "pct": 100, "window": "7d", "resets_at": "__IN_6D__", "observed_at": "__NOW__",

@@ -129,7 +129,7 @@ const ROUTING = `${ROUTING_ICONS}
 <div id="routing" class="wrap rt">
 <header class="top">
 <h1>Claude routing</h1>
-<span class="meta">Which Claude account serves which model. Codex, Cursor and Antigravity aren't routed here.</span>
+<span class="meta">Which Claude account serves which model. Codex, Grok Build and Antigravity aren't routed here.</span>
 <div class="actions"><span class="read" id="read-at"></span><button class="btn" type="button" id="read-now">${REFRESH}Read now</button></div>
 </header>
 <p class="load-status" id="load-status" role="status" hidden></p>

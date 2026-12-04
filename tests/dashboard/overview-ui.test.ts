@@ -88,8 +88,8 @@ test("other labs from /api/tools: stale is said in words, a fresh reading is not
   expect(v.vendors.codex).toMatchObject({ name: "Codex", pct: 62, stale: false, stale_reason: null });
   expect(v.vendors.antigravity).toMatchObject({ name: "Antigravity", stale: true, stale_reason: "No usage reading available" });
   expect(v.vendors.cursor.stale_reason).toBe("Reading 3 h old");
-  expect(v.vendors.kiro).toMatchObject({ stale: true, stale_reason: "Not in the M4's usage file" });
-  expect(Object.keys(v.vendors)).toEqual(["codex", "cursor", "antigravity", "kiro"]); // /api/vendors' documented keys
+  expect(v.vendors.cursor.name).toBe("Grok Build");
+  expect(Object.keys(v.vendors)).toEqual(["codex", "cursor", "antigravity"]); // /api/vendors' documented keys
 });
 
 // ---------- R-236 (round 2): the reviewer's offline fixtures ----------
@@ -186,8 +186,8 @@ test("orc #8: a lab with too little history gets the compact card and one plain 
   const codex = TL.vendorLab("codex", "Codex", { vendors: { codex: { name: "Codex", pct: 62, window: "7d", resets_at: iso(now + D), observed_at: iso(now), stale: false } } }, rng);
   expect(codex.compact).toBe("No chart: tokenlayer keeps no Codex history yet, only this reading.");
   // No reading: the header carries the reason; the line doesn't repeat it.
-  const kiro = TL.vendorLab("kiro", "Kiro", { vendors: { kiro: { name: "Kiro", pct: null, stale: true, stale_reason: "No usage reading available" } } }, rng);
-  expect([kiro.why, kiro.compact]).toEqual(["No reading", "No chart: there is no Kiro reading to draw."]);
+  const grok = TL.vendorLab("cursor", "Grok Build", { vendors: { cursor: { name: "Grok Build", pct: null, stale: true, stale_reason: "No usage reading available" } } }, rng);
+  expect([grok.why, grok.compact]).toEqual(["No reading", "No chart: there is no Grok Build reading to draw."]);
 });
 
  test("held meter uses the unchanged line and stays current in the pool", () => {
