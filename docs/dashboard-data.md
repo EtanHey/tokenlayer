@@ -137,6 +137,16 @@ Raw dependency errors are suppressed to keep private paths and query details out
 Heartbeat reads look back one day; older/missing heartbeats have null age and stale status.
 Both query lookbacks are stated in `limits`.
 
+The overview also returns `forecast` (cut D; omitted in lean reads), the usual-week line per Claude account:
+`{method:"hour-of-week", accounts:[{credential, weekly, fable}]}`. Each meter is either
+`{method, origin, points:[{t,v}], stop:{at, why:"reset"|"support"|"horizon"}, weeks:{min,max}, history_days, measured}`
+or `{method, points:null, reason, history_days, measured}`. A meter without two earlier weeks of readings for an hour has
+no line; there is never a flat fill-in. `measured` is that meter's own row from the weekly check (docs/forecast.md):
+`{scored_at, failed_at?, qualified, horizons:{"6h"|"24h"|"reset": {n, mae, coverage, pace_mae, paired, completed_cycles, thin}}}`,
+or `{scored_at:null, reason}` when it was not scored. The pooled total is never scored. A failed history read gives
+`forecast: {error: "Forecast history unavailable"}`. `/api/vendors` adds the same `forecast` per vendor entry (its 7-day
+window) and `agy_quota.forecast[pool][meter]`. Every earlier field is unchanged, so older clients read the same response.
+
 `GET /api/agents` returns `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s}]}` for m1
 and m4. Missing heartbeats have null age. This poll omits the seven-day hourly query and hub reads.
 
