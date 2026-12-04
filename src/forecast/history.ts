@@ -24,27 +24,28 @@ const liveOnly = (inner: string, by: string, v: string, reset: string) => `SELEC
 const resetMs = (col: string) => `multiIf(toFloat64OrNull(toString(${col})) > 1e11, toFloat64OrNull(toString(${col})),
  toFloat64OrNull(toString(${col})) > 0, toFloat64OrNull(toString(${col})) * 1000, NULL)`;
 
-const claudeInner = (from: number, cutoff: number, since?: number) => `SELECT credential, w.1 AS meter, toUnixTimestamp64Milli(ts) AS at,
+const claudeInner = (from: number, cutoff: number, knownBy: number, since?: number) => `SELECT credential, w.1 AS meter, toUnixTimestamp64Milli(ts) AS at,
  argMin(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS u, argMin(ratelimit[w.3], ingested_at) AS reset,
  toUnixTimestamp64Milli(min(ingested_at)) AS available
  FROM tokenlayer.proxy_usage
  ARRAY JOIN [('weekly', 'anthropic-ratelimit-unified-7d-utilization', 'anthropic-ratelimit-unified-7d-reset'),
  ('fable', 'anthropic-ratelimit-unified-7d_oi-utilization', 'anthropic-ratelimit-unified-7d_oi-reset')] AS w
  WHERE ts >= fromUnixTimestamp64Milli(${from}) AND ts < fromUnixTimestamp64Milli(${cutoff})
+ AND ingested_at <= fromUnixTimestamp64Milli(${knownBy})
  AND provider = 'claude' AND mapContains(ratelimit, w.2)${since === undefined ? "" : `
  AND ingested_at >= fromUnixTimestamp64Milli(${since})`}
  GROUP BY credential, meter, ts`;
 /** Every Claude reading in [from, cutoff), at its own clock, with its earliest receipt (when it was known). */
-export const claudeSQL = (from: number, cutoff: number) => `${claudeInner(from, cutoff)}
+export const claudeSQL = (from: number, cutoff: number) => `${claudeInner(from, cutoff, cutoff)}
  ORDER BY credential, meter, at SETTINGS max_execution_time=60`;
 /** The dashboard's Claude readings: the valid ones only, then `liveOnly`. */
-export const claudeLiveSQL = (from: number, cutoff: number) => `${liveOnly(`SELECT * FROM (${claudeInner(from, cutoff)})
+export const claudeLiveSQL = (from: number, cutoff: number) => `${liveOnly(`SELECT * FROM (${claudeInner(from, cutoff, cutoff - 1)})
  WHERE u IS NOT NULL AND isFinite(u) AND u >= 0 AND u * 100 <= 100 AND match(credential, '^[a-f0-9]{16}$')`,
  "credential, meter", "u", resetMs("reset"))}
  ORDER BY credential, meter, at SETTINGS max_execution_time=10`;
 
 /** Claude readings in [from, cutoff) ingested since `since`, every one (the dashboard's top-up between full reads). */
-export const claudeTailSQL = (from: number, since: number, cutoff: number) => `${claudeInner(from, cutoff, since)}
+export const claudeTailSQL = (from: number, since: number, cutoff: number) => `${claudeInner(from, cutoff, cutoff - 1, since)}
  ORDER BY credential, meter, at SETTINGS max_execution_time=10`;
 
 const vendorInner = (from: number, cutoff: number) => `SELECT vendor, window, toUnixTimestamp64Milli(observed_at) AS at,
@@ -74,7 +75,9 @@ export function claudeObservation(r: ClaudeRow, cutoff: number): Observation | n
   const at = Number(r.at), available = Number(r.available), pct = r.u === null || r.u === undefined || r.u === "" ? NaN : Number(r.u) * 100;
   if (!/^[a-f0-9]{16}$/.test(r.credential) || (r.meter !== "weekly" && r.meter !== "fable") ||
       !Number.isSafeInteger(at) || !Number.isFinite(pct) || pct < 0 || pct > 100) return null;
-  return { at, available: Math.min(cutoff, Math.max(at, Number.isFinite(available) ? available : at)), pct, reset: toMs(r.reset) };
+  const knownAt = Math.max(at, Number.isFinite(available) ? available : at);
+  if (knownAt > cutoff) return null;
+  return { at, available: knownAt, pct, reset: toMs(r.reset) };
 }
 /** One vendor row as an observation (known at its own time), or null. */
 export function vendorObservation(r: VendorRow): Observation | null {

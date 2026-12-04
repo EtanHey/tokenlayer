@@ -19,8 +19,8 @@ const dir = mkdtempSync(join(tmpdir(), "tl-forecast-live-"));
 const now = Math.floor(Date.now() / MIN) * MIN - 30_000;
 const dt = (t: number) => new Date(t).toISOString().replace("T", " ").replace("Z", "");
 const A = "aaaaaaaaaaaaaaaa";
-const insertClaude = (rows: { at: number; pct: number; reset: number | null }[], lag = 15_000, id = "x") =>
-  local.client.insert("proxy_usage", rows.map((r, i) => ({ credential: A, provider: "claude", execution_id: `synthetic-${id}-${i}`, hub: "it",
+const insertClaude = (rows: { at: number; pct: number; reset: number | null }[], lag = 15_000, id = "x", credential = A) =>
+  local.client.insert("proxy_usage", rows.map((r, i) => ({ credential, provider: "claude", execution_id: `synthetic-${id}-${i}`, hub: "it",
     ts: dt(r.at), ingested_at: dt(r.at + lag), ratelimit: {
       "anthropic-ratelimit-unified-7d-utilization": (Math.round(r.pct) / 100).toFixed(2),
       "anthropic-ratelimit-unified-7d-reset": r.reset === null ? "" : String(r.reset / 1000) } })));
@@ -92,4 +92,26 @@ test("the weekly job reads the same tables and publishes a version-2 score file"
   const h = s.series[`claude/weekly/${A}`]!.horizons["6h"];
   expect(h.eligible).toBeGreaterThanOrEqual(h.targets!);
   expect(h.n).toBeGreaterThan(0);
+}, 60_000);
+
+test("a forecast sees arrivals through its frozen origin, before full-read compression or cache top-up", async () => {
+  const origin = Math.floor(now / HOUR) * HOUR + 30 * MIN;
+  const credential = "bbbbbbbbbbbbbbbb";
+  const key = credential + "/weekly";
+  const read = liveClaudeHistory(local.client);
+  await read(origin - 5 * MIN);
+  const row = (minutesAgo: number) => ({ at: origin - minutesAgo * MIN, pct: 50, reset: origin + HOUR });
+  const known = [row(4), row(3), row(2)];
+  await insertClaude(known.slice(0, 2), 0, "prior", credential);
+  await insertClaude([known[2]!], 2 * MIN, "at-cutoff", credential);
+  // This identical later reading could displace the last known anchor during full-read compression.
+  const late = row(1);
+  await insertClaude([late], MIN + 1, "after-cutoff", credential);
+  for (const readHistory of [read, liveClaudeHistory(local.client)]) {
+    const atOrigin = (await readHistory(origin))!.get(key)!;
+    expect(atOrigin.at(-1)).toMatchObject({ at: known[2]!.at, available: origin });
+    const afterArrival = (await readHistory(origin + 1))!.get(key)!;
+    expect(afterArrival.at(-1)).toMatchObject({ at: late.at, available: origin + 1 });
+  }
+  expect(claudeObservation({ credential, meter: "weekly", ...late, u: 0.5, available: origin + 1 }, origin)).toBeNull();
 }, 60_000);
