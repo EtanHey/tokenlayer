@@ -1,13 +1,26 @@
 // Which recomputed rows the rollup publishes and which stored rows it supersedes. Pure: rollup.ts does the I/O.
+//
+// Outside T3 the rollup keeps its usual behaviour: it publishes every recomputed key and supersedes stored keys it wrote
+// itself. Inside T3, a native Antigravity transcript now rolls up as harness `antigravity` where it used to be folded
+// into harness `t3` with the same machine, day, client, project and model (one "T3 family"). Moving a stored family to
+// the new labels is allowed only when the stored rows provably came from the events being recomputed:
+// - every stored row in the family was written by the rollup itself, not by a file backfill (whose generic T3
+//   contribution cannot be told apart from the native one);
+// - the day is inside session_events' retention, so none of its events can have expired;
+// - no token counter of the family, or of its native part alone, would go down.
+// Otherwise the family is held: its stored rows stay exactly as they are (still counted, under their old labels), none of
+// its recomputed rows are published (so the native twin never counts twice), and the hold is reported. Every other key,
+// on the same day or not, is published as usual.
 import { counterDrops, dailyRowKey, isActiveDailyRow, type UsageDailyRow } from "./types";
 
+export type HoldReason = "unverified-source" | "near-expiry" | "would-lower";
 export type HeldGroup = {
   machine: string;
   day: string;
   client: string;
   project: string;
   model: string;
-  reason: string;
+  reason: HoldReason;
 };
 
 export type RollupPlanInput = {
@@ -27,25 +40,56 @@ export type RollupPlan = {
   held: HeldGroup[];
 };
 
+/** The T3 family a row belongs to, or null outside T3's generic/native Antigravity pair. */
+function familyOf(r: UsageDailyRow): string | null {
+  if (r.client !== "t3-code" || (r.harness !== "t3" && r.harness !== "antigravity")) return null;
+  return `${r.machine}\0${r.day}\0${r.client}\0${r.project}\0${r.model}`;
+}
+
 export function planRollupWrites(input: RollupPlanInput): RollupPlan {
-  const existing = [...input.existing];
-  const computedKeys = new Set(input.computed.map(dailyRowKey));
-  const isLegacyAgyKey = (prev: UsageDailyRow) =>
-    prev.harness === "t3" && prev.client === "t3-code" &&
-    computedKeys.has(dailyRowKey({ ...prev, harness: "antigravity" }));
-  const replaces = (prev: UsageDailyRow) =>
-    input.owned(prev) && (prev.source === "rollup" || isLegacyAgyKey(prev));
-  const machineDay = (r: Pick<UsageDailyRow, "machine" | "day">) => `${r.machine}\0${r.day}`;
-  const rewritten = existing.filter(
-    (prev) => isActiveDailyRow(prev) && (computedKeys.has(dailyRowKey(prev)) || replaces(prev)),
-  );
-  const heldDays = new Set(counterDrops(rewritten, input.computed, machineDay).map((d) => d.group));
+  const stored = [...input.existing].filter((r) => isActiveDailyRow(r) && input.owned(r));
+  // Families the new label touches: a native row recomputed now, or one stored by an earlier run.
+  const touched = new Set<string>();
+  for (const r of [...input.computed, ...stored]) {
+    if (r.harness === "antigravity") {
+      const f = familyOf(r);
+      if (f) touched.add(f);
+    }
+  }
+  const byFamily = (rows: readonly UsageDailyRow[], f: string) => rows.filter((r) => familyOf(r) === f);
+
+  // No counter may drop for the family, nor for its native part alone (generic T3 growth must not fund a native loss).
+  const native = (rows: readonly UsageDailyRow[]) => rows.filter((r) => r.harness === "antigravity");
+  const lowers = (old: readonly UsageDailyRow[], next: readonly UsageDailyRow[]) =>
+    counterDrops(old, next, () => "").length > 0 || counterDrops(native(old), native(next), () => "").length > 0;
+
+  const held = new Map<string, HeldGroup>();
+  for (const f of [...touched].sort()) {
+    const old = byFamily(stored, f), next = byFamily(input.computed, f);
+    const sample = old[0] ?? next[0]!;
+    const reason: HoldReason | null =
+      old.some((r) => r.harness === "t3" && r.source !== "rollup") ? "unverified-source"
+        : old.length > 0 && sample.day < input.retainedFromDay ? "near-expiry"
+          : lowers(old, next) ? "would-lower"
+            : null;
+    if (reason) {
+      const { machine, day, client, project, model } = sample;
+      held.set(f, { machine, day, client, project, model, reason });
+    }
+  }
+  const isHeld = (r: UsageDailyRow) => {
+    const f = familyOf(r);
+    return f !== null && held.has(f);
+  };
+  const migrating = (r: UsageDailyRow) => {
+    const f = familyOf(r);
+    return f !== null && touched.has(f) && !held.has(f);
+  };
+  const ownedKeys = new Set(stored.map(dailyRowKey));
   return {
-    rows: input.computed.filter((r) => !heldDays.has(machineDay(r))),
-    tombstone: (prev) => !heldDays.has(machineDay(prev)) && replaces(prev),
-    held: [...heldDays].sort().map((g) => {
-      const [machine, day] = g.split("\0") as [string, string];
-      return { machine, day, client: "*", project: "*", model: "*", reason: "would-lower" };
-    }),
+    rows: input.computed.filter((r) => !isHeld(r)),
+    // A migrating family's stored keys are all rollup-written; elsewhere only rollup-written keys are superseded.
+    tombstone: (prev) => ownedKeys.has(dailyRowKey(prev)) && !isHeld(prev) && (prev.source === "rollup" || migrating(prev)),
+    held: [...held.values()],
   };
 }

@@ -48,7 +48,7 @@ function transcript(root: string, id: string, day: string, input: number, cwd = 
   return file;
 }
 
-test("a legacy backfill key inside an expanded live floor moves to Antigravity once, never counted twice", async () => {
+test("a legacy backfill key inside an expanded live floor stays as stored and its native twin is not added, so nothing counts twice", async () => {
   const ch = await startLocalClickHouse({ prepare: applySchema });
   try {
     const historical = recentDay(10), current = recentDay(1);
@@ -59,15 +59,15 @@ test("a legacy backfill key inside an expanded live floor moves to Antigravity o
 
     const r = await rollupDaily(ch.client, { all: true });
     expect((await vectors(ch.client)).filter((r: any) => r.day === historical)).toEqual(before);
-    expect(r.heldDays).toEqual([]);
-    expect(await labels(ch.client, historical)).toEqual([{ harness: "antigravity", client: "t3-code", source: "rollup" }]);
+    expect(r.heldGroups).toEqual([{ machine: "fixture", day: historical, client: "t3-code", project: "tokenlayer", model: "", reason: "unverified-source" }]);
+    expect(await labels(ch.client, historical)).toEqual([{ harness: "t3", client: "t3-code", source: "backfill" }]);
     expect((await rollupDaily(ch.client, { all: true })).rowsWritten).toBe(0);
   } finally {
     await ch.stop();
   }
 }, 45000);
 
-test("a rollup that would lower a stored machine-day holds the whole day unchanged and says so, on every retry", async () => {
+test("a legacy group on a day whose earliest events may have expired is held unchanged and reported, on every retry", async () => {
   const ch = await startLocalClickHouse({ prepare: applySchema });
   try {
     const anchor = recentDay(30), damaged = recentDay(29), healthy = recentDay(2);
@@ -81,13 +81,15 @@ test("a rollup that would lower a stored machine-day holds the whole day unchang
     const r = await rollupDaily(ch.client, { all: true });
     // The damaged day is untouched (still the legacy label); the healthy day relabels with the same counters.
     expect(await vectors(ch.client)).toEqual(before);
-    expect(dry.heldDays).toEqual([{ machine: "fixture", day: damaged }]);
-    expect(r.heldDays).toEqual([{ machine: "fixture", day: damaged }]);
+    const heldDamaged = [{ machine: "fixture", day: damaged, client: "t3-code", project: "tokenlayer", model: "", reason: "near-expiry" as const }];
+    expect(dry.heldGroups).toEqual(heldDamaged);
+    expect(r.heldGroups).toEqual(heldDamaged);
     expect(await labels(ch.client, damaged)).toEqual([{ harness: "t3", client: "t3-code", source: "rollup" }]);
     expect(await labels(ch.client, healthy)).toEqual([{ harness: "antigravity", client: "t3-code", source: "rollup" }]);
 
     const retry = await rollupDaily(ch.client, { all: true });
-    expect(retry).toMatchObject({ rowsWritten: 0, heldDays: [{ machine: "fixture", day: damaged }] });
+    expect(retry.rowsWritten).toBe(0);
+    expect(retry.heldGroups).toEqual(heldDamaged);
     expect(await vectors(ch.client)).toEqual(before);
   } finally {
     await ch.stop();
@@ -161,5 +163,67 @@ test("a transcript appended while backfill --replace runs stays out of it; relab
   } finally {
     await ch.stop();
     rmSync(dir, { recursive: true, force: true });
+  }
+}, 45000);
+
+// Review R2: the scheduled seven-day rollup on a recent day. Counters are (n, n, n, n, n) so each is checked on its own.
+const vec = (n: number) => ({ input_tokens: n, output_tokens: n, cache_read_tokens: n, cache_creation_tokens: n, reasoning_tokens: n });
+const claudeEvent = (day: string, n: number, id: string) => event(day, n, id, {
+  ...vec(n), harness: "claude", path: `/fixture/claude/${id}.jsonl`, type: "assistant", role: "assistant",
+  model: "claude-opus-5-5", message_id: id, cwd: `${FIXTURE_HOME}/Gits/voicelayer`, raw: '{"entrypoint":"cli"}',
+});
+const group = (rows: any[], day: string, project: string) => rows.find((r: any) => r.day === day && r.project === project);
+
+test("R2-1: new usage in another project or model cannot fund a loss in a stored legacy group", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  try {
+    const d = recentDay(2);
+    await ch.client.insert("usage_daily", [stored(d, 300, { ...vec(300), source: "backfill" })]);
+    await ch.client.insert("session_events", [event(recentDay(3), 1, "anchor"), event(d, 100, "partial", vec(100)), claudeEvent(d, 200, "ordinary")]);
+    const before = await vectors(ch.client);
+    const r = await rollupDaily(ch.client, { days: 7 });
+    const after = await vectors(ch.client);
+    expect(group(after, d, "tokenlayer")).toEqual(group(before, d, "tokenlayer"));
+    expect(group(after, d, "voicelayer")).toMatchObject({ model: "claude-opus-5-5", ...vec(200) });
+    expect(r.heldGroups.map(h => h.reason)).toEqual(["unverified-source"]);
+    expect((await rollupDaily(ch.client, { days: 7 })).rowsWritten).toBe(0);
+    expect(await vectors(ch.client)).toEqual(after);
+  } finally {
+    await ch.stop();
+  }
+}, 45000);
+
+test("R2-2: an equal-total mixed backfill row (native plus a vanished generic part) is not erased by a native recompute", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  try {
+    const d = recentDay(2);
+    await ch.client.insert("usage_daily", [stored(d, 300, { ...vec(300), source: "backfill" })]);
+    await ch.client.insert("session_events", [event(recentDay(3), 1, "anchor"), event(d, 200, "mixed", vec(200)),
+      event(d, 100, "mixed", { ...vec(100), byte_offset: 100, content_hash: "new-append" })]);
+    const before = await ch.client.queryJSON(`SELECT * FROM tokenlayer.usage_daily FINAL WHERE day = '${d}' AND messages > 0`);
+    await rollupDaily(ch.client, { days: 7 });
+    await rollupDaily(ch.client, { days: 7 });
+    expect(await ch.client.queryJSON(`SELECT * FROM tokenlayer.usage_daily FINAL WHERE day = '${d}' AND messages > 0`)).toEqual(before);
+  } finally {
+    await ch.stop();
+  }
+}, 45000);
+
+test("R2-3: a held legacy group does not stall unrelated usage on the same day, across scheduled retries", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  try {
+    const d = recentDay(2);
+    await ch.client.insert("usage_daily", [stored(d, 300, vec(300))]);
+    await ch.client.insert("session_events", [event(recentDay(3), 1, "anchor"), event(d, 100, "partial", vec(100)), claudeEvent(d, 50, "unrelated")]);
+    const before = await vectors(ch.client);
+    for (let retry = 0; retry < 3; retry++) {
+      const r = await rollupDaily(ch.client, { days: 7 });
+      expect(r.heldGroups).toEqual([{ machine: "fixture", day: d, client: "t3-code", project: "tokenlayer", model: "", reason: "would-lower" }]);
+    }
+    const after = await vectors(ch.client);
+    expect(group(after, d, "tokenlayer")).toEqual(group(before, d, "tokenlayer"));
+    expect(group(after, d, "voicelayer")).toMatchObject({ model: "claude-opus-5-5", ...vec(50) });
+  } finally {
+    await ch.stop();
   }
 }, 45000);

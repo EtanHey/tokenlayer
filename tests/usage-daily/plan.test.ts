@@ -121,3 +121,10 @@ describe("legacy rows whose provenance cannot be proven stay as they are, and in
     expect(labels(after)).toEqual([`${DAY} antigravity/t3-code tokenlayer/- 150 rollup`]);
   });
 });
+
+test("generic T3 growth cannot fund a drop in a family's stored native part", () => {
+  const stored = [agy(300), row(10)];
+  const { plan, after } = run(stored, [agy(200), row(200)]);
+  expect(after).toEqual(stored);
+  expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+});
