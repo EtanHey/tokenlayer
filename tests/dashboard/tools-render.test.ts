@@ -1,6 +1,6 @@
 // Render tests: the real pages and their scripts in headless Chrome at phone and desktop widths, through CDP device
-// emulation. Every page is read-only (GETs only); Routing has no controls (V10), and its fixture server records any POST
-// so the tests can prove none is sent. Skips (and says so) when no Chrome/Chromium is installed;
+// emulation. The Routing fixture records every POST and passes it to the real handler with fake services.
+// Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -149,9 +149,8 @@ async function launch() {
   return { send, evaluate, goto };
 }
 
-// V4/V10: the Routing page from fixtures. The server is the real handler for every GET; any POST is recorded here and
-// answered by the fixture (never forwarded), so the tests can prove the page sends none. `scene` "other-out" puts b at its
-// weekly cap with a's exclusions lifted, as the hub reads back while the other models spill over to a.
+// The Routing page from fixtures. The server records every POST so tests can check whether a write was requested.
+// The "other-out" scene puts b at its weekly cap and lifts a's exclusions, so the other models spill over to a.
 const HOUR_MS = 3600_000;
 const OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 type Posted = { path: string; body: any; csrf: string | null };
@@ -188,7 +187,7 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
     { op: "op-used", account: "a", stage: "reset-used", kind: "fable", left: 1, source: "detected", at: at(0.5) },
   ];
   writeFileSync(dir + "/events.jsonl", events.map((e) => JSON.stringify(e)).join("\n") + "\n");
-  const hub = fakeHub();
+  const hub = { ...fakeHub(), reloadBindings: async () => {} };
   if (on || opts.scene === "off-pending") {
     hub.rules.a = [OPUS, SONNET];
     hub.obs[0]!.priority = 100;
@@ -254,10 +253,27 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
   const m4Titles = new Map([
     ["33333333-cccc-4ccc-8ccc-333333333333", { threadId: "thread:fixture-m4", title: "Mountain sample" }],
   ]);
+  const posted: Posted[] = [];
+  // R-255 #4: a test can make one read path fail (503) from the next refresh on.
+  const fail = new Set<string>();
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
+    const path = new URL(r.url).pathname;
+    // The navigation case needs both fixtures on the same browser origin.
+    if (opts.overview && r.method === "GET" && !["/routing", "/api/state", "/api/accounts", "/api/metrics", "/api/sessions"].includes(path)) {
+      return opts.overview(r);
+    }
+    if (r.method === "POST") {
+      posted.push({ path, body: await r.clone().json(), csrf: r.headers.get("X-CSRF-Token") });
+    }
+    if (fail.has(path)) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
+    const h = new Headers(r.headers);
+    h.set("Tailscale-User-Login", "render");
+    return handler(new Request(r, { headers: h }));
+  } });
   const handler = createHandler({
     m4Threads: () => ({ threads: m4Titles }),
     vendors: async () => ({ error: "Vendor snapshot unavailable" }),
-    logins: ["render"], origin: "http://127.0.0.1", secret: "s", hub: hub as any,
+    logins: ["render"], origin: server.url.origin, secret: "s", hub: hub as any,
     ch: { queryJSON: async (sql: string) => {
       if (sql.includes("toStartOfHour(ts) AS hour")) return metrics as any;
       if (sql.includes("groupUniqArray(credential)")) return sessions as any;
@@ -265,33 +281,70 @@ function serveRouting(opts: { on?: boolean; now?: number; scene?: "normal" | "ot
       return [];
     } }, path: dir + "/state.json", events: dir + "/events.jsonl", page, m4: async () => STATES.fresh!, t3Threads: () => t3,
   });
-  const posted: Posted[] = [];
-  // R-255 #4: a test can make one read path fail (503) from the next refresh on.
-  const fail = new Set<string>();
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
-    const path = new URL(r.url).pathname;
-    // The navigation case needs both fixtures on the same browser origin.
-    if (opts.overview && (r.method !== "GET" || !["/routing", "/api/state", "/api/accounts", "/api/metrics", "/api/sessions"].includes(path))) {
-      return opts.overview(r);
-    }
-    if (fail.has(path)) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
-    if (r.method === "POST") {
-      posted.push({ path, body: await r.json(), csrf: r.headers.get("X-CSRF-Token") });
-      return Response.json({ ok: true });
-    }
-    if (r.method !== "GET") return new Response("render test", { status: 405 });
-    const h = new Headers(r.headers);
-    h.set("Tailscale-User-Login", "render");
-    return handler(new Request(r.url, { headers: h }));
-  } });
   return { server, posted, hub, fail };
 }
+
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Routing: confirm each Fable split change at ${width} px`, async () => {
+    const { server, posted, fail } = serveRouting();
+    const b = shared;
+    const click = (id: string) => b.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+    const paint = `JSON.stringify({ chip: document.querySelector('#split-state').innerText.trim(),
+      action: document.getElementById('power-btn')?.textContent, who: document.getElementById('split-confirmed').textContent })`;
+    async function screenshot(name: string) {
+      const dir = process.env.ROUTING_TOGGLE_SHOTS;
+      if (!dir) return;
+      const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      await Bun.write(join(dir, `${name}-${width}.png`), Buffer.from(shot.data, "base64"));
+    }
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/routing`);
+      const on = await until(b, paint, x => x.chip === "On");
+      expect(on.action).toBe("Turn off");
+      await screenshot("on");
+      await click("power-btn");
+      const confirmation = () => b.evaluate(`document.querySelector('dialog[open]').innerText`);
+      expect(await confirmation()).toContain("Every model will use both accounts at normal priority.");
+      expect(await b.evaluate("document.activeElement.textContent")).toBe("Cancel");
+      expect(posted).toEqual([]);
+      await screenshot("confirm-off");
+      await click("power-cancel");
+      expect(await b.evaluate("document.querySelector('dialog').open")).toBe(false);
+      expect(posted).toEqual([]);
+
+      await click("power-btn");
+      await click("power-go");
+      const off = await until(b, paint, x => x.chip === "Off");
+      expect(off).toMatchObject({ action: "Turn on", who: expect.stringContaining("you, from this page") });
+      await until(b, `JSON.stringify({ now: document.getElementById('now').textContent })`, x => x.now.startsWith("Now: the split is off"));
+      await screenshot("off");
+      await click("power-btn");
+      expect(await confirmation()).toContain("Fable will prefer the Fable account");
+      expect(posted).toHaveLength(1);
+      await screenshot("confirm-on");
+      await click("power-go");
+      expect(await until(b, paint, x => x.chip === "On")).toMatchObject({ action: "Turn off" });
+      expect(posted.map(p => [p.path, p.body, !!p.csrf])).toEqual([
+        ["/api/fable-split", { mode: "off" }, true],
+        ["/api/fable-split", { mode: "partition" }, true],
+      ]);
+
+      fail.add("/api/fable-split");
+      await click("power-btn");
+      await click("power-go");
+      await until(b, `JSON.stringify({ error: document.getElementById('power-error').textContent })`, x => !!x.error);
+      expect(JSON.parse(await b.evaluate(paint)).chip).toBe("On");
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
 const ROUTING = `JSON.stringify({
   inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
   current: document.querySelector('.nav a[aria-current=page]').getAttribute('href'),
   chip: document.querySelector('#split-state').innerText.trim(),
-  // V10: no control anywhere in the card, and none of the old popovers on the page.
-  controls: [...document.querySelectorAll('#split button, #split select, #split input, #split [role=button], .pop')].map(e => e.outerHTML.slice(0, 60)),
+  controls: [...document.querySelectorAll('#split button, #split select, #split input, #split [role=button], .pop')].map(e => e.textContent.trim()),
   rule: document.querySelector('#rule').textContent, now: document.querySelector('#now').textContent,
   lanes: [...document.querySelectorAll('#lanes .lane')].map(l => [...l.children].map(c => c.innerText.replace(/\\s+/g, ' ').trim())),
   wires: [...document.querySelectorAll('#lanes .lane .wire')].map(w => [...w.querySelectorAll('i')].map(i => i.className)),
@@ -339,8 +392,7 @@ for (const width of [390, 1440])
       expect(m.current).toBe("/routing");
       expect(m.families).toEqual(["opus", "sonnet", "haiku", "other", "fable"]);
       expect(m.familyTitle).toContain("Sonnet");
-      // V10: no controls; the rule and what the hub is doing now, one plain line each.
-      expect(m.controls).toEqual([]);
+      expect(m.controls).toEqual(["Turn off"]);
       expect(m.rule).toBe("Automatic: Fable goes to a first, everything else to b first. When one runs out, the other takes over.");
       expect(m.now).toBe("Now: normal. Fable is on a, everything else on b.");
       // The two lanes: Fable → its account; the other models → the other account, with the readings beside them.
@@ -570,7 +622,7 @@ for (const width of [390, 1440])
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/routing`);
       const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-      expect(m.controls).toEqual([]);
+      expect(m.controls).toEqual(["Turn off"]);
       expect(m.now).toMatch(/^Now: b is out until (\w{3} \d\d:\d\d|\d\d:\d\d today), so everything is on a\.$/);
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus, Sonnet spilled from b", "a"], ["Nothing first right now", "b"]]);
       expect(m.wires).toEqual([["fable", "mixed moved"], ["idle"]]);
@@ -749,7 +801,7 @@ test.skipIf(!chrome)("Routing: a requested OFF the hub has not confirmed is said
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
     expect(m.chip).toBe("Not confirmed");
     expect(m.now).toBe("Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.");
-    expect(m.now).not.toContain("the hub is off");
+    expect(m.now).not.toContain("the split is off");
     expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
     if (process.env.D2_SHOTS) {
       const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
@@ -1285,10 +1337,9 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
     await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
     expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
-    // Tab from the last stop before them goes into the charts (it used to skip to Top threads), one per account. The card
-    // has no controls since V10, so that stop is Read now in the title row; the span picker's three buttons come next.
+    // From Read now, Tab reaches the split toggle, the span buttons and then the two account charts.
     await b.evaluate(`document.querySelector('#read-now').focus()`);
-    for (let i = 0; i < 5; i++) await key("Tab", 9);
+    for (let i = 0; i < 6; i++) await key("Tab", 9);
     expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
     // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Split off").
     // A label may sit wholly inside or wholly outside the ring; any label touching the ring's band fails.

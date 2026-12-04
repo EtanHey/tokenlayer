@@ -188,12 +188,13 @@ the default, and the default drops out of the address). `/api/metrics` buckets b
 `spanBuckets`, held equal by a test across both clock changes) and snaps each row onto the last bar at or before it.
 `freshness[0].first_at` (`min(ts)`, read in the same query as `last_at`) is where the hub's records begin: bars that
 end before it are drawn as "no records", never as zeros. The 48 h read is cached 15 s, 7 d 60 s and 30 d 120 s.
-It has no controls (V10). The hub moves traffic between the two accounts by itself: Fable goes to the Fable account
+The hub moves traffic between the two accounts by itself: Fable goes to the Fable account
 first and everything else to the other account first, and when one runs out the other takes over. The controller
-watches resets by itself; `tokenlayer fable off` on the command line is the only off switch. The retired `POST`
-paths (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`) return the standard JSON 404
-(`{"error":"Not found"}`) after the login and CSRF checks. Requests that fail either check return 403.
-The CLI owns the emergency stop and confirmed count seeding.
+watches resets by itself. The Fable split card asks for confirmation and sends
+`POST /api/fable-split` with `{"mode":"off"}` or `{"mode":"partition"}`. Both modes use
+the same controller as the CLI and report success after the hub reads back the change.
+The retired POST paths (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`)
+return 410. Requests that fail the login or CSRF checks return 403. Confirmed count seeding uses the CLI.
 
 The Fable split card has one plain line for the rule and one for what is happening now. It states only what the hub has
 confirmed, from reads of the same refresh:
