@@ -132,12 +132,6 @@
     "reason": "Dashboard, quota and timezone rendering fixtures; mock ClickHouse responses, no session table inserts."
   },
   {
-    "path": "tests/dashboard/fixtures/routing-off-gap.ts",
-    "sha256": "5a81c4640fd2cc293bdd5ca743ff133d90555b501cd81616f1ffb35661b271de",
-    "classification": "TTL-exempt fixture",
-    "reason": "The routing chart regression pins the incident readbacks and chart clock. The fixture uses no persisted session data or retention logic."
-  },
-  {
     "path": "tests/dashboard/israel-time.test.ts",
     "sha256": "cb085c435bdc4ead85fd0e193ddceff402044beddd874fe96336b8f7704e3038",
     "classification": "TTL-exempt fixture",
