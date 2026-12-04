@@ -26,14 +26,17 @@ export function vendorReading(cache: unknown, now: number): VendorReading {
   const windows: Win[] = (Array.isArray(limits.windows) ? limits.windows : []).flatMap((raw: unknown) => {
     const w = obj(raw), pct = w.usedPercent, resets_at = iso(w.resetsAt);
     if (typeof w.id !== 'string' || !/^[\w-]{1,40}$/.test(w.id) || typeof pct !== 'number' || !(pct >= 0 && pct <= 100)) return [];
+    // A reset the cache supplies but that does not parse drops the window; a reset it leaves out is still a reading.
+    if (w.resetsAt != null && !resets_at) return [];
     const pool = antigravity && /^(gemini|3p)-(5h|weekly)$/.exec(w.id)?.[1];
     if (antigravity ? !pool : allowed && !allowed.includes(w.id)) return [];
     const window = span(w.windowDurationMins, w.kind);
     return [pool ? {id:pool === '3p' ? 'other' : pool, window, pct, resets_at} : {id:w.id, kind:windowKind(w.kind), window, pct, resets_at}];
   });
+  // The binding meter is the tightest window still before its own reset, so an expired window never hides a current one.
   const sorted = [...windows].sort((a, b) => {
     const first = at(a.resets_at), second = at(b.resets_at);
-    return (antigravity ? +(first && first <= now) - +(second && second <= now) : 0) || b.pct - a.pct || second - first;
+    return +(first && first <= now) - +(second && second <= now) || b.pct - a.pct || second - first;
   });
   const bind = sorted[0];
   // A cache with no usage at all: name what it does carry (key names only, never values).
@@ -41,6 +44,7 @@ export function vendorReading(cache: unknown, now: number): VendorReading {
     note: c.usageLimits ? undefined : `no usageLimits, only ${Object.keys(c).sort()}` };
   const {pct, window, resets_at} = bind;
   const age = now - at(observed_at);
+  // Stale: the reading's own age or time, or every window past its reset (the binding one is then expired too).
   const stale = !observed_at || age < -60_000 || age > VENDOR_STALE_MS || (at(resets_at) || Infinity) <= now;
   return {pct, window, resets_at, observed_at, source, stale, windows:antigravity ? poolWindows(sorted) : windows};
 }

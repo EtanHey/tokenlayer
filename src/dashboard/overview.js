@@ -320,7 +320,7 @@
 
   // ---------- other providers ----------
   // The providers with a quota reading, by the names a person sees. `cursor` stays the key (cache, history, colours);
-  // the product is Grok Build. Kiro was retired on 2026-12-04: it never had a reading.
+  // the product is Grok Build. Kiro is retired as a quota provider: it never had a reading.
   const VENDOR_IDS = [["codex", "Codex", "--codex"], ["cursor", "Grok Build", "--cursor"], ["antigravity", "Antigravity", "--antigravity"]];
   const VENDOR_NAMES = Object.fromEntries(VENDOR_IDS.map(([id, name]) => [id, name]));
   /** GET /api/tools rows (today's live source, read over ssh from the M4) in /api/vendors' documented shape. */
@@ -331,7 +331,7 @@
       const why = r && r.why ? r.why : r ? null : "Not in the M4's usage file";
       vendors[id] = { name: VENDOR_NAMES[id], pct: r ? r.pct : null, window: r ? r.window : null,
         resets_at: r ? r.resets_at : null, observed_at: r ? r.observed_at : null,
-        windows: r?.windows,
+        windows: r?.windows, kind: r?.kind,
         stale: !r || r.mark !== "OK", stale_reason: !r || r.mark !== "OK" ? plainWhy(why, r && r.pct) : null };
     }
     const gen = ms(data.m4 && data.m4.generated_at);
@@ -356,23 +356,33 @@
     return kind === "session" ? "session" : null;
   }
   const PERIOD_NAMES = { "5h": "5-hour", week: "Weekly", month: "Monthly", day: "Daily", session: "Session" };
-  /** What a window covers beyond its period, for the providers with more than one limit of the same length. */
-  const WINDOW_PARTS = { totalPercentUsed: "all models", autoPercentUsed: "Grok models", apiPercentUsed: "other models" };
-  /** A limit's name, as a column head and a phone cell label: "5-hour limit", "Weekly limit", "Monthly credit limit",
-   * "Monthly limit, Grok models". */
+  /** What a window covers beyond its period, for the providers with more than one limit of the same length. Grok Build's
+   * pools as T3 Code describes them: the whole plan; Grok, Composer and Auto; third-party models. */
+  const WINDOW_PARTS = { totalPercentUsed: "all models", autoPercentUsed: "Grok, Composer & Auto", apiPercentUsed: "other models" };
+  /** A limit's name, as a column head: "5-hour limit", "Weekly limit", "Monthly credit limit",
+   * "Monthly limit, Grok, Composer & Auto". */
   function limitName(w) {
     const p = period(w), base = PERIOD_NAMES[p] || (p ? p.replace(/h$/, "-hour") : "Usage");
     if (w && w.id === "individual") return base + " credit limit";
     return base + " limit" + (w && WINDOW_PARTS[w.id] ? ", " + WINDOW_PARTS[w.id] : "");
   }
-  /** The limits a provider's row shows, as [{head, m}]: every window Codex and Grok Build report, else its one binding
-   * meter. A reading that is not current keeps its columns with no number; a window past its own reset has not been read
-   * since. A reported 0% is a reading like any other. */
+  /** Longest period first, as Claude's and Antigravity's columns run (month, week, day, hours, session, unknown). */
+  const periodRank = (w) => {
+    const p = period(w), hours = /^(\d+)h$/.exec(p || "");
+    return p === "month" ? 0 : p === "week" ? 1 : p === "day" ? 2 : hours ? 3 + 1 / +hours[1] : p === "session" ? 4 : 5;
+  };
+  /** The limits a provider's row shows, as [{head, short, m}], longest period first: every window Codex and Grok Build
+   * report, else its one binding meter. A window past its own reset has not been read since (whatever else is wrong); a
+   * reading that is not current keeps its columns with no number. A reported 0% is a reading like any other. `short` is
+   * the phone label when every limit shares one period, which the group head then names. */
   function vendorLimits(lab, r, now) {
-    const windows = (lab.id === "codex" || lab.id === "cursor") && r && Array.isArray(r.windows) ? r.windows : [];
+    const windows = (lab.id === "codex" || lab.id === "cursor") && r && Array.isArray(r.windows)
+      ? r.windows.map((w, i) => [w, i]).sort(([a, i], [b, j]) => periodRank(a) - periodRank(b) || i - j).map(([w]) => w) : [];
+    const one = windows.length > 1 && windows.every((w) => period(w) && period(w) === period(windows[0]) && WINDOW_PARTS[w.id]);
     if (windows.length) return windows.map((w) => ({ head: limitName(w),
-      m: lab.stale ? { pct: null, state: "not-current" } : ms(w.resets_at) <= now ? { pct: null, state: "reset-since" }
-        : { pct: w.pct, reset_at: w.resets_at, state: "fresh" } }));
+      ...(one ? { short: WINDOW_PARTS[w.id].charAt(0).toUpperCase() + WINDOW_PARTS[w.id].slice(1), period: PERIOD_NAMES[period(w)] } : {}),
+      m: Number.isFinite(ms(w.resets_at)) && ms(w.resets_at) <= now ? { pct: null, state: "reset-since" }
+        : lab.stale ? { pct: null, state: "not-current" } : { pct: w.pct, reset_at: w.resets_at, state: "fresh" } }));
     const reset_at = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
     return [{ head: limitName({ window: lab.window, kind: lab.kind }),
       m: lab.stale || lab.used === null ? { pct: null, state: "not-current" } : { pct: lab.used, reset_at, state: "fresh" } }];
@@ -1241,7 +1251,9 @@
     const limits = vendorLimits(lab, r, now);
     const stalePool = lab.pools?.find(p => p.stale);
     const notices = [lab.why, stalePool && `${stalePool.name}. ${stalePool.why}`].filter(Boolean);
-    return { heads: limits.map((l) => l.head), rows: [{ name: lab.name, left: lab.used === null ? Infinity : 100 - lab.used, reset: lab.reset, runway: Infinity,
+    const shared = limits.every((l) => l.short);
+    return { heads: limits.map((l) => l.head), labels: shared ? limits.map((l) => l.short) : null, period: shared ? limits[0].period : null,
+      rows: [{ name: lab.name, left: lab.used === null ? Infinity : 100 - lab.used, reset: lab.reset, runway: Infinity,
       html: `<div class="cred"><b>${esc(lab.name)}</b><span><i class="mini"></i>${esc(lab.name)} · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span>${notices.map(note => `<span class="serves warn">${ICON.warn}${esc(note)}</span>`).join("")}</div>` +
         limits.map((l) => limitCell(l.m, now)).join("") +
         `<div class="cell runway"><b class="quiet">${esc(lab.st.poolEmpty.value === "Unknown" ? "Pace unknown" : lab.st.poolEmpty.value)}</b><div class="cell-sub">${esc(lab.st.poolEmpty.sub || (resetAt ? "Resets " + dayHm(lab.reset) : "Reset time unknown"))}</div></div>` }] };
@@ -1264,15 +1276,17 @@
       const nr = lab.st && lab.st.nextReset;
       const collapsed = !!ui.collapsed[lab.id];
       g.innerHTML = `<div class="group-head">${markSvg(lab.id)}<h3>${esc(lab.name)}</h3><span class="count">${lab.count}</span>
-        <span class="pool-line">${lab.hand ? "Hand reading" : left === null ? "No reading" : `<b>${r0(left)}%</b> of ${lab.cap}% pool`}</span>
+        <span class="pool-line">${lab.hand ? "Hand reading" : left === null ? (table.period ? `${esc(table.period)} limits, no reading` : "No reading")
+          : table.labels ? `<b>${r0(left)}%</b> left ${esc(windowWords(lab))}` : `<b>${r0(left)}%</b> of ${lab.cap}% pool`}</span>
         ${nr && nr.gain ? `<span class="pool-line">Next reset <b>${esc(nr.gain)}</b> · ${esc(nr.value)}</span>` : ""}
         <button class="collapse" type="button" aria-expanded="${!collapsed}">${collapsed ? "Expand" : "Collapse"}${ICON.up}</button></div>
         <div class="table"${collapsed ? " hidden" : ""}><div class="thead">${["Account", ...table.heads, "Runway"].map((h) => `<span>${esc(h)}</span>`).join("")}</div>
         ${rows.map((r) => `<div class="trow">${r.html}</div>`).join("") || `<p class="empty">No accounts read yet.</p>`}</div>`;
       g.querySelector(".collapse").addEventListener("click", () => { ui.collapsed[lab.id] = !collapsed; renderAccountList(labs, data, v, now); applyFilter(); });
       for (const i of g.querySelectorAll(".bar i")) i.style.width = i.dataset.w + "%";
-      // On a phone the column header row is hidden, so each cell carries its column's name.
-      const names = [...g.querySelectorAll(".thead span")].map((x) => x.textContent);
+      // On a phone the column header row is hidden, so each cell carries its column's name. Limits that share one period
+      // carry only what they cover ("Other models"): the group head says the period, and the labels fit on one line.
+      const names = table.labels ? ["Account", ...table.labels, "Runway"] : [...g.querySelectorAll(".thead span")].map((x) => x.textContent);
       for (const row of g.querySelectorAll(".trow")) [...row.children].forEach((cell, k) => { if (k) cell.dataset.label = names[k]; });
       host.appendChild(g);
     }

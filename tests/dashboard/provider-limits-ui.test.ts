@@ -34,14 +34,14 @@ const table = (id: string, name: string, v: any) => {
   return { lab, limits: TL.vendorLimits(lab, v.vendors[id], now).map((l: any) => [l.head, l.m.pct, l.m.state]) };
 };
 
-test("Codex: 5-hour, weekly (a genuine 0%) and monthly credit columns, no Fable column", async () => {
+test("Codex: monthly credit, weekly (a genuine 0%) and 5-hour columns, longest first, no Fable column", async () => {
   const v = await snapshotFrom({ "codex.json": { driver: "codex", instanceId: "codex", usageLimits: { checkedAt: iso(now - 30_000), windows: [
     { id: "primary", kind: "session", usedPercent: 41, resetsAt: iso(now + 2 * H), windowDurationMins: 300 },
     { id: "secondary", kind: "weekly", usedPercent: 0, resetsAt: iso(now + 5 * D), windowDurationMins: 10080 },
     { id: "individual", kind: "monthly", usedPercent: 12, resetsAt: iso(now + 20 * D) },
   ] } } });
   const { lab, limits } = table("codex", "Codex", v);
-  expect(limits).toEqual([["5-hour limit", 41, "fresh"], ["Weekly limit", 0, "fresh"], ["Monthly credit limit", 12, "fresh"]]);
+  expect(limits).toEqual([["Monthly credit limit", 12, "fresh"], ["Weekly limit", 0, "fresh"], ["5-hour limit", 41, "fresh"]]);
   expect(limits.map(([h]: string[]) => h).join(" ")).not.toMatch(/Fable/);
   expect(lab.used).toBe(41);
   expect(TL.windowWords(lab)).toBe("in this 5-hour window");
@@ -53,7 +53,7 @@ test("Grok Build: three monthly billing-cycle meters, each named, the headline s
     windows: [meter("totalPercentUsed", 23), meter("autoPercentUsed", 9), meter("apiPercentUsed", 0)] } } });
   expect(v.vendors.cursor.name).toBe("Grok Build");
   const { lab, limits } = table("cursor", "Grok Build", v);
-  expect(limits).toEqual([["Monthly limit, all models", 23, "fresh"], ["Monthly limit, Grok models", 9, "fresh"],
+  expect(limits).toEqual([["Monthly limit, all models", 23, "fresh"], ["Monthly limit, Grok, Composer & Auto", 9, "fresh"],
     ["Monthly limit, other models", 0, "fresh"]]);
   expect(TL.windowWords(lab)).toBe("this month");
 });
@@ -65,9 +65,10 @@ test("a window past its own reset is unread since; a stale reading keeps its col
   ];
   const fresh = { vendors: { codex: { name: "Codex", pct: 30, window: "7d", kind: "weekly", resets_at: iso(now + 3 * D), observed_at: iso(now - 60_000),
     stale: false, stale_reason: null, windows } } };
-  expect(table("codex", "Codex", fresh).limits).toEqual([["5-hour limit", null, "reset-since"], ["Weekly limit", 30, "fresh"]]);
+  expect(table("codex", "Codex", fresh).limits).toEqual([["Weekly limit", 30, "fresh"], ["5-hour limit", null, "reset-since"]]);
   const stale = { vendors: { codex: { ...fresh.vendors.codex, observed_at: iso(now - 3 * H), stale: true, stale_reason: "No reading for 3 h (limit 10 min)" } } };
-  expect(table("codex", "Codex", stale).limits).toEqual([["5-hour limit", null, "not-current"], ["Weekly limit", null, "not-current"]]);
+  // A window past its reset says so even when the reading is also old; the other windows are not current.
+  expect(table("codex", "Codex", stale).limits).toEqual([["Weekly limit", null, "not-current"], ["5-hour limit", null, "reset-since"]]);
 });
 
 test("an old single-window snapshot shows its one limit by its own length; nothing read at all is one unlabelled limit", () => {

@@ -5,10 +5,10 @@
   "accounts": [{ "label": "fixture-account@example.test", "weekly_pct": 85 }],
   "vendors": {
     "codex": {
-      "pct": 100, "window": "7d", "resets_at": "__IN_3H__", "observed_at": "__NOW__",
+      "pct": 100, "window": "7d", "resets_at": "__IN_6D__", "observed_at": "__NOW__",
       "source": "t3-cache:codex", "stale": false,
       "windows": [{ "id": "primary", "kind": "session", "window": "5h", "pct": 0, "resets_at": "__IN_3H__" },
-        { "id": "secondary", "kind": "weekly", "window": "7d", "pct": 100, "resets_at": "__IN_3H__" }],
+        { "id": "secondary", "kind": "weekly", "window": "7d", "pct": 100, "resets_at": "__IN_6D__" }],
       "use": { "observed_at": "__NOW__", "source": "clickhouse:session_events",
         "24h": { "sessions": 2, "requests": 1, "input_tokens": 0, "output_tokens": 0, "credits": null },
         "7d": { "sessions": 948, "requests": 38940, "input_tokens": 124343011, "output_tokens": 19340905, "credits": null } }

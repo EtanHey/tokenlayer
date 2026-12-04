@@ -13,8 +13,16 @@ send `windows[]`, one entry per limit the provider reports, each
 `{id, kind, window, pct, resets_at}`. Ids are allowlisted per provider (Codex
 `primary`, `secondary`, `individual`; Grok Build `totalPercentUsed`,
 `autoPercentUsed`, `apiPercentUsed`, as T3 Code names them); `kind` is
-`session|weekly|monthly|other` or null; a duplicate id, an unknown id (a
-model-scoped limit, say) or an unreadable number is dropped, never guessed.
+`session|weekly|monthly|other` or null (an unknown kind keeps the meter, with
+a null kind); a duplicate id, an unknown id (a model-scoped limit, say), an
+unreadable number or a supplied reset that does not parse is dropped, never
+guessed. A window the cache gives no reset is still a reading.
+The binding meter is the tightest window still before its own reset, so an
+expired 5-hour window never hides a current weekly one. The M4 marks a reading
+stale only for its own age or time, or when every window has passed its reset.
+Readers re-choose the binding window and judge each window's reset themselves:
+they ignore a stale bit whose binding reset has passed (an older sender set it
+for that) and still check the reading's age and time.
 Antigravity sends its two fixed pools as before. A reported 0% is a reading.
 All dates are normalized UTC timestamps. Extra keys, unknown vendor names,
 source identifiers, labels, notes, errors and counted-use blocks are discarded.
@@ -49,12 +57,17 @@ and future timestamps also mark the row stale. Reasons use plain words, such
 as `No reading for 3 h (limit 10 min)`. Stale percentages remain last
 observations and must be displayed as stale by the UI.
 
-The Usage limits table names each provider's own limits as its columns (Codex
-"5-hour limit", "Weekly limit", "Monthly credit limit"; Grok Build "Monthly
-limit, all models / Grok models / other models"; Antigravity its weekly and
-5-hour windows). Only Claude has a Fable column. A limit not current shows
-"No reading" in its own column; a window past its reset says "none since its
-reset".
+The Usage limits table names each provider's own limits as its columns,
+longest period first (Codex "Monthly credit limit", "Weekly limit", "5-hour
+limit"; Grok Build "Monthly limit, all models", "Monthly limit, Grok, Composer
+& Auto" and "Monthly limit, other models", the pools as T3 Code describes them;
+Antigravity's weekly and 5-hour columns from agy's panel, or one weekly column
+from the T3 reading). Only Claude has a Fable column. On a phone, limits that
+share one period carry only what they cover ("Other models") and the group head
+names the period ("46% left this month"). A window past its own reset says
+"No reading, none since its reset", even when the reading is also old; a
+reading that is not current keeps its other columns with "No reading, not
+current".
 
 Proof: fail-first module test failed before implementation. The targeted usage
 and dashboard suites pass with stubbed SSH and isolated temporary files; no

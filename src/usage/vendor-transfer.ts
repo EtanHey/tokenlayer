@@ -3,7 +3,7 @@ import { iso as normalizeTime } from './projection';
 
 export const ANTIGRAVITY_POOLS = ['gemini', 'other'] as const;
 
-/** The providers with a quota reading. Kiro was retired on 2026-12-04 (it never had one); its session history stays. */
+/** The providers with a quota reading. Kiro is retired as a quota provider (it never had a reading); its session history stays. */
 export const VENDOR_IDS = ['codex', 'cursor', 'antigravity'] as const;
 /** The windows each provider's T3 cache reports (T3 Code codexUsageLimits.ts, provider-cursor usageLimits.ts), in
  * display order. Any other id, such as a model-scoped Codex limit, never crosses the transfer. */
@@ -12,6 +12,11 @@ export const WINDOW_IDS = {codex:['primary', 'secondary', 'individual'],
 export const WINDOW_KINDS = ['session', 'weekly', 'monthly', 'other'] as const;
 export type WindowKind = typeof WINDOW_KINDS[number];
 export const windowKind = (v: unknown): WindowKind | null => WINDOW_KINDS.find(k => k === v) ?? null;
+/** The sender's stale bit, unless its binding window's reset has passed. Readers re-choose the binding window, so that
+ * expiry is theirs to judge per window (an older sender set the bit for it, hiding a current sibling); they check the
+ * reading's age and time themselves. */
+export const staleBeyondReset = (r: {stale?: unknown; resets_at?: unknown}, now: number) =>
+  r.stale === true && !(typeof r.resets_at === 'string' && Date.parse(r.resets_at) <= now);
 export const obj = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const iso = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(v) ? normalizeTime(v) : null;
 const win = (v: unknown) => typeof v === 'string' && /^(?:\d{1,5}[mhd]|weekly|monthly|daily|session|primary|secondary)$/.test(v) ? v : null;

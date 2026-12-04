@@ -930,7 +930,8 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 // except tabs and the chart hover, which never write.
 const spendFixture = spendApps(israelDay(now), now);
 function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
-  handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null) {
+  handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null,
+  vendorRows: Record<string, object> = {}) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -957,6 +958,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     }) : []
   }]))};
   if (antigravity) Object.assign(vendorFixture.vendors.antigravity!, antigravity);
+  for (const [id, row] of Object.entries(vendorRows)) Object.assign(vendorFixture.vendors[id]!, row);
   const file = join(dir, "hand-readings.json");
   if (handReading) writeFileSync(file, JSON.stringify({ antigravity: handReading }), { mode: 0o600 });
   const handler = createHandler({
@@ -1018,6 +1020,13 @@ const OVERVIEW = `JSON.stringify({
   mainText: document.querySelector('main').innerText,
   heads: Object.fromEntries([...document.querySelectorAll('#acct-groups article.group')].map(g => [g.dataset.lab,
     [...(g.querySelector('.trow')?.children ?? [])].slice(1).map(c => c.dataset.label)])),
+  thead: Object.fromEntries([...document.querySelectorAll('#acct-groups article.group')].map(g => [g.dataset.lab,
+    [...g.querySelectorAll('.thead span')].slice(1).map(c => c.textContent)])),
+  groupHead: Object.fromEntries([...document.querySelectorAll('#acct-groups article.group')].map(g => [g.dataset.lab,
+    g.querySelector('.group-head .pool-line')?.textContent])),
+  // Where each limit's number sits in a group's first row: one row of cells reads across at one height.
+  valueY: Object.fromEntries([...document.querySelectorAll('#acct-groups article.group')].map(g => [g.dataset.lab,
+    [...(g.querySelector('.trow')?.querySelectorAll('.cell > .cell-top') ?? [])].map(e => Math.round(e.getBoundingClientRect().top))])),
   runwayX: [...document.querySelectorAll('#acct-groups .trow > .runway')].map(e => Math.round(e.getBoundingClientRect().left)),
   pageOnly: !document.querySelector('#macs') && !document.querySelector('#spend-rows') && !document.querySelector('#controls'),
   font: getComputedStyle(document.querySelector('#limits .big')).fontFamily,
@@ -1070,12 +1079,18 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(m.labs.map((l: any) => l.lab)).toEqual(["claude", "codex", "cursor", "antigravity"]);
       // One visible name: no "Cursor" and no "Kiro" anywhere a person reads on the Usage limits page.
       expect(m.mainText).not.toMatch(/Cursor|Kiro/);
-      // Each provider names only the limits it reports: Claude keeps its three; Codex its 5-hour and weekly (the 5-hour a
-      // genuine 0% used, so 100% left); Grok Build its three monthly meters; Antigravity's T3 reading its one weekly pool.
+      // Each provider names only the limits it reports, longest period first: Claude keeps its three; Codex its weekly and
+      // 5-hour (the 5-hour a genuine 0% used, so 100% left); Grok Build its three monthly pools, named by what T3 Code says
+      // each covers; Antigravity's T3 reading its one weekly pool.
       expect(m.heads.claude).toEqual(["7-day limit", "5-hour limit", "7-day Fable", "Runway"]);
-      expect(m.heads.codex).toEqual(["5-hour limit", "Weekly limit", "Runway"]);
-      expect(m.heads.cursor).toEqual(["Monthly limit, all models", "Monthly limit, Grok models", "Monthly limit, other models", "Runway"]);
+      expect(m.heads.codex).toEqual(["Weekly limit", "5-hour limit", "Runway"]);
+      expect(m.thead.cursor).toEqual(["Monthly limit, all models", "Monthly limit, Grok, Composer & Auto", "Monthly limit, other models", "Runway"]);
+      // On a phone the shared period moves to the group head, so the cell labels say only what each pool covers.
+      expect(m.heads.cursor).toEqual(["All models", "Grok, Composer & Auto", "Other models", "Runway"]);
+      expect(m.groupHead.cursor).toBe("46% left this month");
       for (const id of ["codex", "cursor", "antigravity"]) expect(m.heads[id].join(" ")).not.toMatch(/Fable/);
+      // The first row's numbers read across at one height (at 390 px two pools share a row).
+      if (width < 760) expect(new Set(m.valueY.cursor.slice(0, 2)).size).toBe(1);
       const groupOf = (id: string) => m.groups[m.labs.findIndex((l: any) => l.lab === id)];
       expect(groupOf("codex")).not.toMatch(/Claude only|No 7-day limit|Not reported/);
       expect(groupOf("codex")).toContain("100%");
@@ -1104,8 +1119,13 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
           clip: { x: 0, y: r.y, width, height: r.height, scale: 1 } });
         await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}-claude.png`), Buffer.from(shot.data, "base64"));
         // Cut B: each other provider's card and its table, with the limit columns it reports.
+        const all = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#acct-groups').getBoundingClientRect())`));
+        const tables = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: all.y + (await b.evaluate("scrollY")), width, height: all.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}-all-tables.png`), Buffer.from(tables.data, "base64"));
         for (const [kind, sel] of [["card", "#limits article.lab"], ["table", "#acct-groups article.group"]] as const)
-          for (const id of ["codex", "cursor", "antigravity"]) {
+          for (const id of ["claude", "codex", "cursor", "antigravity"]) {
+            if (kind === "card" && id === "claude") continue; // captured above
             const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('${sel}[data-lab=${id}]').getBoundingClientRect())`));
             const pic = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
               clip: { x: 0, y: box.y + (await b.evaluate("scrollY")), width, height: box.height, scale: 1 } });
@@ -1203,6 +1223,42 @@ async function until(b: typeof shared, expression: string, ok: (m: any) => boole
   }
   return m;
 }
+// Cut B round 2: the table's quiet states. Codex read a minute ago, its 5-hour window past its reset and its weekly current;
+// Grok Build's last reading 3 h old. Each keeps its columns: "none since its reset", "not current".
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Usage limits table: a window past its reset and a reading not current, at ${width} px`, async () => {
+    const at = (ms: number) => new Date(now + ms).toISOString(), H = 3600_000;
+    const server = serveOverview(true, undefined, () => null, undefined, null, {
+      codex: { name: "Codex", pct: 30, window: "7d", kind: "weekly", resets_at: at(3 * 24 * H), observed_at: at(-60_000), stale: false, stale_reason: null,
+        windows: [{ id: "primary", kind: "session", window: "5h", pct: 92, resets_at: at(-10 * 60_000) },
+          { id: "secondary", kind: "weekly", window: "7d", pct: 30, resets_at: at(3 * 24 * H) }] },
+      cursor: { name: "Grok Build", pct: 54, window: "30d", kind: "monthly", resets_at: at(6 * 24 * H), observed_at: at(-3 * H), stale: true,
+        stale_reason: "No reading for 3 h (limit 10 min)",
+        windows: ["totalPercentUsed", "autoPercentUsed", "apiPercentUsed"].map((id, i) => ({ id, kind: "monthly", window: "30d", pct: [54, 31.5, 0][i], resets_at: at(6 * 24 * H) })) },
+    });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const m = await until(b, `document.querySelector('#acct-groups article.group[data-lab=cursor] .trow') ? JSON.stringify(Object.fromEntries(
+        ['codex','cursor'].map(id => { const g = document.querySelector('#acct-groups article.group[data-lab=' + id + ']');
+          return [id, { cells: [...g.querySelector('.trow').children].slice(1, -1).map(c => c.innerText.replace(/\\s+/g, ' ').trim()),
+            rect: g.getBoundingClientRect().toJSON() }]; }))) : "{}"`, (x) => !!x.cursor);
+      expect(m.codex.cells).toEqual([expect.stringMatching(/^70% in [23] d /), "No reading none since its reset"]);
+      expect(m.cursor.cells).toEqual(Array(3).fill("No reading not current"));
+      // The shared period stays named when there is no reading (on a phone the cell labels leave it out).
+      expect(await b.evaluate(`document.querySelector('#acct-groups article.group[data-lab=cursor] .pool-line').textContent`)).toBe("Monthly limits, no reading");
+      expect(await b.evaluate("document.documentElement.scrollWidth")).toBeLessThanOrEqual(width);
+      if (process.env.D2_SHOTS) for (const id of ["codex", "cursor"]) {
+        const r = m[id].rect, y = r.y + (await b.evaluate("scrollY"));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y, width, height: r.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `states-${width}-${id}-table.png`), Buffer.from(shot.data, "base64"));
+      }
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
 for (const width of [390, 1440])
   test.skipIf(!chrome)(`renders Agents per Mac and Spend by project as their own pages at ${width} px`, async () => {
     const server = serveOverview();
@@ -1737,6 +1793,11 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out"] as const) {
           const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
             clip: { x: 0, y: view.rect.y, width, height: view.rect.height, scale: 1 } });
           await Bun.write(join(process.env.D2_SHOTS, `antigravity-${variant}-${width}.png`), Buffer.from(shot.data, "base64"));
+          // Cut B: the table group for this reading (agy's two windows, or the hand reading).
+          const g = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#acct-groups .group[data-lab=antigravity]').getBoundingClientRect())`));
+          const table = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+            clip: { x: 0, y: g.y + (await b.evaluate("scrollY")), width, height: g.height, scale: 1 } });
+          await Bun.write(join(process.env.D2_SHOTS, `antigravity-${variant}-${width}-table.png`), Buffer.from(table.data, "base64"));
         }
         expect(view.scroll).toBeLessThanOrEqual(view.width);
         if (variant === "agy") {

@@ -6,7 +6,7 @@ import { VENDOR_NAMES } from "./vendors";
  * Percentages are USED (0–100), as in the M4's usage.json. A value never read is null, never 0. Fixed ids only. */
 export const USAGE_SCHEMA = 1;
 /** Fixed ids, so a client that indexes them keeps working. `kiro` stays as a retired entry: always null and stale,
- * `retired: true`; Kiro has no quota reading any more (2026-12-04). `cursor` is the key; its name is Grok Build. */
+ * `retired: true`; Kiro has no quota reading any more. `cursor` is the key; its name is Grok Build. */
 const LABS = ["codex", "cursor", "antigravity", "kiro"] as const;
 const RETIRED = { kiro: "Kiro" } as const;
 const POOLS = ["gemini", "other"] as const;

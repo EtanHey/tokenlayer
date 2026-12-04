@@ -9,7 +9,7 @@ import type { Observation } from "../fable/core";
 import { labelHash } from "../lib/hash";
 import { unreachable, USAGE_HOST, type Probe } from "../../ratchet/usage-age";
 import { VENDOR_STALE_MS } from "../usage/vendors";
-import { antigravityWindows, providerWindows } from "../usage/vendor-transfer";
+import { antigravityWindows, providerWindows, staleBeyondReset } from "../usage/vendor-transfer";
 import { bindingWindow, VENDOR_NAMES } from "./vendors";
 export type { Probe };
 
@@ -97,6 +97,8 @@ export type ToolRow = {
   why: string | null;
   note?: string;
   windows?: ReturnType<typeof antigravityWindows> | ReturnType<typeof providerWindows>;
+  /** The binding window's kind (Codex and Grok Build), so the page names the same period as /api/vendors. */
+  kind?: string | null;
 };
 
 export function age(ms: number) {
@@ -183,11 +185,12 @@ export function toolRows(i: {
     const own = pct === null ? (v.last_error ? String(v.last_error) : "no reading")
       : fileWhy ? null
       : expired ? "reset has passed"
-      : v.stale === true || !(old <= VENDOR_STALE_MS)
+      : staleBeyondReset(v, now) || !(old <= VENDOR_STALE_MS)
         ? (Number.isFinite(old) ? `reading ${age(old)} old` : "reading time unknown") : null;
     const why = [own, fileWhy].filter(Boolean).join("; ") || null;
     rows.push({
       name, tool: key, pct, window: binding ? binding.window : pct === null ? null : (v.window ?? null),
+      ...(binding && "kind" in binding ? { kind: binding.kind } : {}),
       resets_at: pct === null ? null : resets_at, observed_at,
       ...(windows.length ? {windows} : {}),
       use: v.use && (v.use["24h"] || v.use["7d"]) ? { "24h": useLine(v.use["24h"]), "7d": useLine(v.use["7d"]) } : null,

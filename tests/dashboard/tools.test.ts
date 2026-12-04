@@ -43,7 +43,7 @@ test("fresh: one row per tool, Claude per account, each with %, reset and 24 h /
   expect(t["Claude · a"].use?.["24h"]).toEqual({ sessions: null, requests: 12, tokens: 50_000, credits: null });
   expect(t["Claude · a"].use?.["7d"]?.requests).toBe(340);
   expect(t["Claude · b"].use?.["24h"]).toEqual({ sessions: null, requests: 0, tokens: 0, credits: null });
-  expect(t.Codex).toMatchObject({ mark: "OK", pct: 100, window: "7d", resets_at: iso(NOW + 3 * 3600_000) });
+  expect(t.Codex).toMatchObject({ mark: "OK", pct: 100, window: "7d", kind: "weekly", resets_at: iso(NOW + 6 * 86400_000) });
   expect(t.Codex.use?.["7d"]).toEqual({ sessions: 948, requests: 38940, tokens: 124343011 + 19340905, credits: null });
   expect(t["Grok Build"]).toMatchObject({ mark: "OK", use: null });
   expect(Math.round(t["Grok Build"].pct!)).toBe(54);

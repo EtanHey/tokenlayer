@@ -2,7 +2,7 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { VENDOR_STALE_MS } from '../usage/vendors';
-import { envelope } from '../usage/vendor-transfer';
+import { envelope, staleBeyondReset } from '../usage/vendor-transfer';
 /** The names a person sees. `cursor` stays the key (cache files, stored history, styles, older snapshots); the product
  * it reads is Grok Build, as T3 Code names it. */
 export const VENDOR_NAMES = {codex:'Codex', cursor:'Grok Build', antigravity:'Antigravity'} as const;
@@ -51,7 +51,7 @@ export async function readVendorSnapshot(read:Loader = load, now = Date.now()) {
         : age < -VENDOR_LIMITS.future_tolerance_s ? 'Reading time is in the future'
         : age > VENDOR_LIMITS.reading_stale_s ? `No reading for ${ageWords(age)} (limit 10 min)`
         : r.resets_at && Date.parse(r.resets_at) <= now ? 'No reading since reset'
-        : r.stale ? 'Source marked this reading stale' : null;
+        : staleBeyondReset(row, now) ? 'Source marked this reading stale' : null;
       return [id, {...r, name:VENDOR_NAMES[id as keyof typeof VENDOR_NAMES], stale:reason !== null, stale_reason:reason}];
     })) as Record<keyof typeof VENDOR_NAMES, typeof vendors.codex & {name:string; kind?:string|null; stale_reason:string|null}>;
     return {observed_at:new Date(observed).toISOString(), file_age_s:fileAge, limits:VENDOR_LIMITS, vendors:rows};
