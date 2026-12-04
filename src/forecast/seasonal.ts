@@ -2,6 +2,8 @@
 // (scripts/forecast-backtest/evaluate.ts, #294). Prior-only: every rate comes from intervals that ended before the
 // forecast origin, from the same meter's own readings. A missing rate stops the prediction; nothing is filled in.
 
+import { LIMITS } from "../dashboard/overview";
+
 export const MIN = 60_000, HOUR = 60 * MIN;
 export const WEEK_HOURS = 168;
 /** Each hour-of-week rate needs this many earlier weeks with a usable reading pair. */
@@ -63,68 +65,112 @@ export function seasonSupport(slots: (Point | null)[], length: number): { rate: 
 }
 export const seasonRates = (slots: (Point | null)[], length: number) => seasonSupport(slots, length).map(s => s.rate);
 
-/** Percent used `hours` after the origin, from `pct` at the origin; null when any hour on the way has no rate. */
-export function seasonalForecast(rates: (number | null)[], pct: number, hours: number): number | null {
+/** Percent used at `target`, from `pct` at `origin`, by the hour-of-week `rates` counted from origin's hour tick (rates[0]
+ * is the hour that contains the origin). Each hour adds its rate times the share of that hour inside (origin, target],
+ * so a mid-hour origin or reset counts elapsed time only. Null when any hour on the way has no rate. At an hour-tick
+ * origin this is the backtest's arithmetic exactly. */
+export function seasonalAt(rates: (number | null)[], pct: number, origin: number, target: number): number | null {
+  const tick = Math.floor(origin / HOUR) * HOUR;
+  const hours = (target - tick) / HOUR, skip = (origin - tick) / HOUR;
   let accumulated = pct;
   for (let i = 0; i < hours; i++) {
+    const share = Math.min(1, hours - i) - Math.max(0, Math.min(1, skip - i));
+    if (share <= 0) continue;
     const rate = rates[i];
     if (rate === null || rate === undefined) return null;
-    accumulated += rate * Math.min(1, hours - i);
+    accumulated += rate * share;
   }
   return clamp(accumulated);
 }
 
+/** A reading plus when it became known (Claude: its earliest ingestion; vendors: its own time). */
+export type Observation = Reading & { available: number };
+export const DAY = 24 * HOUR;
+/** Days of readings each forecast learns from: the weekly check's window. */
+export const WINDOW_DAYS = 30;
+/** The first reading time a forecast at `origin` may use: the window of the weekly run whose last origin is this hour. */
+export const historyFrom = (origin: number) => Math.floor(origin / HOUR) * HOUR + HOUR - WINDOW_DAYS * DAY + 1;
+/** How old the latest reading may be at the origin (the dashboard's stale rule; Antigravity's CLI is read less often). */
+export const FRESH_MINUTES = LIMITS.quotaStaleMin, AGY_FRESH_MINUTES = 30;
+
+export type Basis<R extends Observation> = { visible: R[]; anchor: R; reset: number; points: Point<R>[]; slots: (Point<R> | null)[] };
+export type Abstain = "no readings" | "stale" | "unknown reset" | "past reset";
+/**
+ * Everything one forecast at `origin` stands on, for the backtest's every hourly origin and the dashboard's now alike:
+ * only readings taken and known by the origin, the latest of them no older than `freshMinutes`, with a reset still
+ * ahead; episodes split on every reading (intrahour drops included); the trailing hour grid up to the origin's tick.
+ * `rows` are in time order.
+ */
+export function forecastBasis<R extends Observation>(rows: R[], origin: number, o: { claude: boolean; freshMinutes: number }):
+  { basis: Basis<R>; visible: R[] } | { abstain: Abstain; visible: R[] } {
+  // Input order is observation time. A later publication does not get to rewrite a historical origin.
+  const visible = rows.filter(r => r.available <= origin && r.at <= origin);
+  const anchor = visible.at(-1);
+  if (!anchor) return { abstain: "no readings", visible };
+  if (origin - anchor.at > o.freshMinutes * MIN) return { abstain: "stale", visible };
+  const reset = activeReset(anchor);
+  if (reset === null) return { abstain: "unknown reset", visible };
+  if (reset <= origin) return { abstain: "past reset", visible };
+  const points = episodes(visible, o.claude);
+  return { basis: { visible, anchor, reset, points, slots: grid(points, Math.floor(origin / HOUR) * HOUR) }, visible };
+}
+
 export type SeasonalPath = {
   method: "hour-of-week";
-  /** The hour tick the rates are counted from; the path's values at each later tick are the backtest's predictions. */
+  /** The forecast origin (the serving time): the line starts here at the latest reading's value. */
   origin: number;
-  /** The line, % used: the latest reading, then one point per hour, then the reset or the last supported hour. */
+  /** The line, % used: the origin, then each hour tick, then the reset or the last supported hour. */
   points: { t: number; v: number }[];
   /** Why the line ends where it does. "support": the next hour has fewer than MIN_WEEKS earlier weeks. */
   stop: { at: number; why: "reset" | "support" | "horizon" };
   /** Fewest earlier weeks behind any drawn hour, and the most. */
   weeks: { min: number; max: number };
-  /** Days of this meter's readings before the origin. */
+  /** Days of this meter's readings in the window before the origin. */
   history_days: number;
 };
 export type SeasonalResult = SeasonalPath | { method: "hour-of-week"; points: null; reason: string; history_days: number };
 
+const why = (a: Abstain, freshMinutes: number) => ({
+  "no readings": "no readings yet",
+  stale: `no reading in the last ${freshMinutes} minutes`,
+  "unknown reset": "its reset time is not reported",
+  "past reset": "no reading since its reset",
+})[a];
+
 /**
- * The dashboard's prediction for one meter at `now`: the latest reading carried forward by each coming hour's usual
- * rate, until its reset, the first hour without support, or `horizonHours`. Only readings at or before `now` count.
+ * The dashboard's prediction for one meter at `now`: `forecastBasis` at origin `now`, over the weekly check's window,
+ * carried by each coming hour's usual rate (`seasonalAt`, elapsed time only) until its reset, the first hour without
+ * support, or `horizonHours`. At an hour tick every point equals the backtest's prediction from the same readings.
  */
-export function seasonalPath(rows: Reading[], now: number, o: { claude: boolean; horizonHours: number }): SeasonalResult {
-  const visible = rows.filter(r => r.at <= now && Number.isFinite(r.pct)).sort((a, b) => a.at - b.at);
-  const origin = Math.floor(now / HOUR) * HOUR;
-  const firstAt = visible[0]?.at;
-  const history_days = firstAt === undefined ? 0 : Math.max(0, Math.floor((origin - firstAt) / (24 * HOUR) * 10) / 10);
-  const anchor = visible.at(-1);
-  if (!anchor) return { method: "hour-of-week", points: null, reason: "no readings yet", history_days };
-  const reset = activeReset(anchor);
-  if (reset !== null && reset <= now) return { method: "hour-of-week", points: null, reason: "no reading since its reset", history_days };
-  const points = episodes(visible, o.claude);
-  const slots = grid(points, origin);
+export function seasonalPath(rows: Observation[], now: number,
+  o: { claude: boolean; freshMinutes: number; horizonHours: number }): SeasonalResult {
+  const from = historyFrom(now);
+  const own = rows.filter(r => r.at >= from && Number.isFinite(r.pct)).sort((a, b) => a.at - b.at);
+  const b = forecastBasis(own, now, o);
+  const firstAt = b.visible[0]?.at;
+  const history_days = firstAt === undefined ? 0 : Math.max(0, Math.floor((now - firstAt) / DAY * 10) / 10);
+  if ("abstain" in b) return { method: "hour-of-week", points: null, reason: why(b.abstain, o.freshMinutes), history_days };
+  const { anchor, reset, slots } = b.basis;
+  const tick = Math.floor(now / HOUR) * HOUR;
   const support = seasonSupport(slots, o.horizonHours);
-  const out = [{ t: anchor.at, v: clamp(anchor.pct) }];
-  let v = anchor.pct, min = Infinity, max = 0;
-  let stop: SeasonalPath["stop"] = { at: origin + o.horizonHours * HOUR, why: "horizon" };
+  const rates = support.map(s => s.rate);
+  const out = [{ t: now, v: clamp(anchor.pct) }];
+  let min = Infinity, max = 0;
+  let stop: SeasonalPath["stop"] = { at: tick + o.horizonHours * HOUR, why: "horizon" };
   for (let k = 0; k < o.horizonHours; k++) {
     const { rate, weeks } = support[k]!;
-    const end = origin + (k + 1) * HOUR;
-    if (rate === null) { stop = { at: origin + k * HOUR, why: "support" }; break; }
+    const end = tick + (k + 1) * HOUR;
+    if (rate === null) { stop = { at: Math.max(now, tick + k * HOUR), why: "support" }; break; }
     min = Math.min(min, weeks); max = Math.max(max, weeks);
-    if (reset !== null && reset <= end) {
-      const fraction = Math.max(0, (reset - Math.max(origin + k * HOUR, anchor.at)) / HOUR);
-      v += rate * Math.min(1, fraction);
-      out.push({ t: reset, v: clamp(v) });
+    if (reset <= end) {
+      out.push({ t: reset, v: seasonalAt(rates, anchor.pct, now, reset)! });
       stop = { at: reset, why: "reset" };
       break;
     }
-    v += rate;
-    out.push({ t: end, v: clamp(v) });
+    out.push({ t: end, v: seasonalAt(rates, anchor.pct, now, end)! });
   }
   if (out.length < 2) return { method: "hour-of-week", points: null, history_days,
     reason: history_days < 14 ? `needs two earlier weeks of readings; has ${history_days} days`
       : "this hour had too few readings in earlier weeks" };
-  return { method: "hour-of-week", origin, points: out, stop, weeks: { min, max }, history_days };
+  return { method: "hour-of-week", origin: now, points: out, stop, weeks: { min, max }, history_days };
 }

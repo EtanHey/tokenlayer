@@ -5,10 +5,11 @@ import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
-import { seasonalPath } from "../forecast/seasonal";
+import { FRESH_MINUTES, seasonalPath } from "../forecast/seasonal";
+import { liveClaudeHistory } from "../forecast/history";
 import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
-  paceSQL, historySQL, seasonalSQL, seasonalReadings, type SeasonalRow, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
+  paceSQL, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
   SESSION_KEEP_DAYS, isSpan, bucketSQL, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
 import { SPEND_ALL_SPANS, SPEND_BUCKET, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendAllSpan, type SpendMeta,
@@ -120,17 +121,9 @@ export function createHandler(o: {
   forecastScores?: () => ReturnType<typeof readScores>;
 }) {
   const forecastScores = o.forecastScores ?? (() => readScores());
-  // The hour-of-week history changes by the hour: one read serves every overview for five minutes.
-  let seasonalRead: { at: number; rows: Promise<SeasonalRow[] | null> } | null = null;
-  const seasonalRows = () => {
-    if (!seasonalRead || Date.now() - seasonalRead.at > 5 * 60_000) {
-      const rows = o.ch.queryJSON<SeasonalRow>(seasonalSQL).catch(() => null);
-      seasonalRead = { at: Date.now(), rows };
-      // A failed read is retried at the next overview, not held for five minutes.
-      void rows.then(r => { if (r === null && seasonalRead?.rows === rows) seasonalRead = null; });
-    }
-    return seasonalRead.rows;
-  };
+  // The hour-of-week history (src/forecast/history.ts): the weekly check's readings, read in full every 15 minutes and
+  // topped up with newly ingested rows on each overview, so the line served now is the one the check would replay.
+  const liveClaude = liveClaudeHistory(o.ch);
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
@@ -500,16 +493,16 @@ export function createHandler(o: {
       return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: lean ? [] : await o.hub.catalog(c.id) })));
     };
     const pace24 = o.ch.queryJSON<any>(paceSQL(24)).catch(() => null);
-    const [accountReads, rows, rows24, recorded, agentData, spent, clock, seasonal] = await Promise.all([
+    const [accountReads, rows, rows24, recorded, agentData, spent, clock] = await Promise.all([
       accountData().catch(() => null),
       windowHours === 24 ? pace24 : o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null), pace24,
       lean ? null : o.ch.queryJSON<any>(historySQL).catch(() => null), lean ? null : macs(true, spans.agents).catch(() => null),
       lean ? null : o.ch.queryJSON<any>(spendSpanSQL(spans.spend)).catch(() => null),
       lean ? o.ch.queryJSON<any>(clockSQL).catch(() => null) : null,
-      lean ? null : seasonalRows(),
     ]);
     const clockNow = Number(clock?.[0]?.now);
     const now = agentData ? Date.parse(agentData.as_of) : Number.isFinite(clockNow) ? clockNow : Date.now();
+    const seasonal = lean ? null : await liveClaude(now);
     // Freeze the observation/clock cutoffs before the aggregate so requests after each reading are counted.
     const cutoffs = accountReads?.map(({c}) => ({ credential: labelHash(c.auth_index),
       weekly: toMs(c.quota?.observed_at), fable: toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at) })) ?? [];
@@ -559,7 +552,8 @@ export function createHandler(o: {
         const scores = forecastScores();
         return { method: "hour-of-week", accounts: current.map(c => ({ credential: c.credential,
           ...Object.fromEntries((["weekly", "fable"] as const).map(window => [window, {
-            ...seasonalPath(seasonalReadings(seasonal, c.credential, window, c[window]), now, { claude: true, horizonHours: 240 }),
+            ...seasonalPath(seasonal.get(`${c.credential}/${window}`) ?? [], now,
+              { claude: true, freshMinutes: FRESH_MINUTES, horizonHours: 240 }),
             measured: measuredFor(scores, `claude/${window}/${c.credential}`) }])) })) };
       })() }),
       history: recorded === null ? { error: "History source unavailable" }

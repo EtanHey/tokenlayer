@@ -211,30 +211,6 @@ export const historySQL = `SELECT credential, toUnixTimestamp(toStartOfHour(ts))
  AND mapContains(ratelimit, 'anthropic-ratelimit-unified-7d-utilization')
  GROUP BY credential, hour, reset ORDER BY credential, hour, read_at
  SETTINGS max_execution_time=5`;
-/** The hour-of-week prediction's history (src/forecast/seasonal.ts): each meter's last reading in every hour, half-open
- * below (h-1, h], as the backtest grids its readings, for 36 days: four earlier weeks behind the coming week. */
-export const SEASONAL_DAYS = 36;
-export const seasonalSQL = `SELECT credential, w.1 AS meter, intDiv(toUnixTimestamp64Milli(ts) - 1, 3600000) AS slot,
- argMax(toFloat64OrNull(ratelimit[w.2]), tuple(ts, ingested_at)) AS u, argMax(ratelimit[w.3], tuple(ts, ingested_at)) AS reset,
- toUnixTimestamp64Milli(max(ts)) AS at
- FROM tokenlayer.proxy_usage
- ARRAY JOIN [('weekly', 'anthropic-ratelimit-unified-7d-utilization', 'anthropic-ratelimit-unified-7d-reset'),
- ('fable', 'anthropic-ratelimit-unified-7d_oi-utilization', 'anthropic-ratelimit-unified-7d_oi-reset')] AS w
- WHERE ts >= now64(3) - INTERVAL ${SEASONAL_DAYS} DAY AND ts <= now64(3) AND provider = 'claude' AND mapContains(ratelimit, w.2)
- GROUP BY credential, meter, slot ORDER BY credential, meter, slot
- SETTINGS max_execution_time=5`;
-export type SeasonalRow = { credential: string; meter: string; u: unknown; reset: unknown; at: unknown };
-/** One account meter's hourly readings, plus its current reading when the hub has a newer one. */
-export function seasonalReadings(rows: SeasonalRow[], credential: string, meter: "weekly" | "fable", m: Meter) {
-  const out = rows.filter(r => r.credential === credential && r.meter === meter && r.u !== null && r.u !== undefined)
-    .map(r => ({ at: Number(r.at), pct: Number(r.u) * 100, reset: Number.isFinite(toMs(r.reset)) ? toMs(r.reset) : null }))
-    .filter(r => Number.isFinite(r.at) && Number.isFinite(r.pct) && r.pct >= 0 && r.pct <= 100);
-  const observed = toMs(m.observed_at), reset = toMs(m.reset_at), last = out.at(-1);
-  if (m.pct !== null && Number.isFinite(observed) && !(last && last.at >= observed))
-    out.push({ at: observed, pct: m.pct, reset: Number.isFinite(reset) ? reset : null });
-  return out;
-}
-
 export function history(rows: {credential: string; hour: unknown; reset: unknown; u: unknown; fu?: unknown; read_at: unknown}[]) {
   const previous = new Map<string, string | null>();
   return rows.map(r => {
