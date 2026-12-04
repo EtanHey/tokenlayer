@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgyError, LOCK_MAX_AGE_MS, parseAgyUsage, readAgyFile, readAgyUsage, runOnce, validAgyFile, withLock } from "../../src/usage/agy-quota";
@@ -187,4 +187,109 @@ test("the scheduled reader calls usage --json and keeps a dated zero meter", asy
     id: "gemini", weekly: { left_pct: 0, refreshes_at: at(READ + D) },
     five_hour: { left_pct: 100, refreshes_at: null },
   }] } });
+});
+
+test("copies quota and allowlisted model names without copying unrelated JSON fields", () => {
+  const raw = { status: "SUCCESS", extra: "outside-envelope", command: { name: "usage", data: {
+    extra: "outside-group", groups: [{ ...gemini([{ ...weekly, extra: "outside-meter" }]),
+      models: ["Gemini 4 Neon", "<private-marker>"], extra: "outside-models" }],
+  } } };
+  const quota = parseAgyUsage(JSON.stringify(raw), READ);
+  expect(quota.pools[0].models).toEqual(["Gemini 4 Neon"]);
+  expect(JSON.stringify(quota)).not.toMatch(/outside-|private-marker/);
+});
+
+test("a fully available weekly limit with no reset is a numeric meter", () => {
+  const result = parse([gemini([{ ...weekly, remaining_fraction: 1, reset_time: undefined }])]);
+  expect(result.pools[0].weekly).toEqual({ left_pct: 100, refreshes_at: null });
+});
+
+test("an absent Gemini pool leaves the third-party pool and its own reset intact", () => {
+  const reset = at(READ + D);
+  const result = parse([{ name: "Claude and GPT models", buckets: [
+    { id: "3p-weekly", window: "weekly", remaining_fraction: 0.4, reset_time: reset },
+    { id: "3p-5h", window: "5h", remaining_fraction: 0.75 },
+  ] }]);
+  expect(result.pools).toEqual([{ id: "other", label: "Claude and GPT models", models: [],
+    weekly: { left_pct: 40, refreshes_at: reset }, five_hour: { left_pct: 75, refreshes_at: null } }]);
+});
+
+test("a legacy file accepts an off meter and refuses contradictory off data", () => {
+  const off = { left_pct: null, refreshes_at: null, off: "weekly" as const };
+  const pool = { id: "other", models: [], weekly: { left_pct: 0, refreshes_at: at(READ + D) }, five_hour: off };
+  const raw = { read_at: at(READ), attempted_at: at(READ), last_error: "not-ready", pools: [pool] };
+  expect(validAgyFile(raw)).toMatchObject({ last_error: "not-ready", pools: [pool] });
+  for (const bad of [{ ...off, off: "unrecognized" }, { ...off, left_pct: 40 }, { ...off, refreshes_at: at(READ + MIN) }]) {
+    expect(validAgyFile({ ...raw, pools: [{ ...pool, five_hour: bad }] })).toMatchObject({ read_at: null, pools: [] });
+  }
+});
+
+test("a failed first run dates the attempt without creating a quota observation", async () => {
+  const dir = scratch();
+  const result = await runOnce({ ...options("exit"), dir, now: () => READ });
+  expect(result).toEqual({ error: "garbled", file: {
+    read_at: null, pools: [], attempted_at: at(READ), last_error: "garbled",
+  } });
+  expect(await readAgyFile(join(dir, "agy-quota.json"))).toEqual(result.file);
+});
+
+test("a timeout before the first byte records a bounded receipt and releases the lock", async () => {
+  const dir = scratch(), pidFile = join(dir, "child.pid");
+  expect((await runOnce({ ...options("hang", [pidFile]), dir, timeoutMs: 1000 })).error).toBe("timeout");
+  expect(receipts(dir)).toEqual([expect.objectContaining({
+    spawn: "ok", first_byte_ms: null, stdout_bytes: 0, error: "timeout",
+  })]);
+  expect(existsSync(join(dir, "agy-quota.lock"))).toBe(false);
+  expectStopped(pidFile);
+});
+
+test("a successful JSON payload cannot make a nonzero CLI exit count as a reading", async () => {
+  const dir = scratch();
+  expect((await runOnce({ ...options("json-with-error"), dir })).file?.read_at).toBeNull();
+  expect(receipts(dir)).toEqual([expect.objectContaining({
+    exit_code: 7, stdout_bytes: expect.any(Number), first_byte_ms: expect.any(Number), error: "garbled",
+  })]);
+  expect(receipts(dir)[0].stdout_bytes).toBeGreaterThan(0);
+});
+
+test("a CLI that exits zero after printing incomplete JSON records a parse failure", async () => {
+  const dir = scratch();
+  expect((await runOnce({ ...options("bad-json"), dir })).error).toBe("garbled");
+  expect(receipts(dir)).toEqual([expect.objectContaining({
+    exit_code: 0, first_byte_ms: expect.any(Number), error: "garbled",
+  })]);
+});
+
+test("a complete successful reply at the stdout byte cap is accepted", async () => {
+  const dir = scratch();
+  expect((await runOnce({ ...options("at-limit"), dir })).error).toBeNull();
+  expect(receipts(dir)).toEqual([expect.objectContaining({ stdout_bytes: 256 * 1024, error: null })]);
+});
+
+test("a symlink at the receipt path cannot write through or prevent a valid quota update", async () => {
+  const dir = scratch(), target = join(dir, "receipt-target");
+  writeFileSync(target, "fixture", { mode: 0o600 });
+  symlinkSync(target, receiptPath(dir));
+  const summaries: string[] = [];
+  expect((await runOnce({ ...options("ok"), dir }, summary => summaries.push(summary))).error).toBeNull();
+  expect(readFileSync(target, "utf8")).toBe("fixture");
+  expect(summaries[0]).toEndWith("receipt_write=failed");
+});
+
+test("the quota reader refuses a symlink even when its target is a valid private file", async () => {
+  const dir = scratch(), target = join(dir, "private-reading"), file = join(dir, "agy-quota.json");
+  const reading = { ...parse([gemini([weekly])]), attempted_at: at(READ), last_error: null };
+  writeFileSync(target, JSON.stringify(reading), { mode: 0o600 });
+  symlinkSync(target, file);
+  expect(await readAgyFile(target)).toEqual(reading);
+  expect(await readAgyFile(file)).toBeNull();
+});
+
+test("a busy run leaves both the quota and the receipt files byte-for-byte unchanged", async () => {
+  const dir = scratch(), file = join(dir, "agy-quota.json");
+  await runOnce({ ...options("ok"), dir, now: () => READ });
+  const before = [file, receiptPath(dir)].map(path => readFileSync(path, "utf8"));
+  const result = await withLock(dir, () => runOnce({ ...options("exit"), dir, now: () => READ + MIN }));
+  expect(result).toEqual({ file: null, error: "busy" });
+  expect([file, receiptPath(dir)].map(path => readFileSync(path, "utf8"))).toEqual(before);
 });

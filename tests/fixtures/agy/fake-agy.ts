@@ -22,9 +22,19 @@ switch (mode) {
     await new Promise<void>(resolve => child.once("exit", () => resolve()));
     break;
   }
-  case "oversize":
-    await Bun.write(Bun.stdout, new Uint8Array(512 * 1024));
+  case "at-limit":
+  case "oversize": {
+    const json = JSON.stringify(usage);
+    const bytes = mode === "at-limit" ? 256 * 1024 : 512 * 1024;
+    await Bun.write(Bun.stdout, json.padEnd(bytes));
     break;
+  }
+  case "bad-json":
+    console.log(JSON.stringify(usage).slice(0, -1));
+    break;
+  case "json-with-error":
+    await Bun.write(Bun.stdout, JSON.stringify(usage));
+    process.exit(7);
   case "exit":
     console.error("discard this diagnostic");
     process.exit(7);
