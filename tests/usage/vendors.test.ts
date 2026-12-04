@@ -34,7 +34,8 @@ test('codex reading reports the binding window with reset, observation and sourc
 test('cursor reading takes the highest window and its billing-cycle reset', () => {
   const r = vendorReading(cursor(), now);
   expect(r).toMatchObject({ pct: 63.25, window: '7d', resets_at: isoAt(10 * 3_600_000), source: 't3-cache:cursor', stale: false });
-  expect(r.windows.map(w => w.id)).toEqual(['autoPercentUsed', 'totalPercentUsed']);
+  // Windows come out in the transfer's allowlist order (T3 Code's display order), whatever order the cache lists them.
+  expect(r.windows.map(w => w.id)).toEqual(['totalPercentUsed', 'autoPercentUsed']);
 });
 
 test('equal percentages bind on the later reset', () => {

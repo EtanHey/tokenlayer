@@ -159,6 +159,8 @@ export function toolRows(i: {
   });
   const { m4 } = i;
   const generated = ts(m4.usage?.generated_at);
+  // The same 60 s future tolerance as /api/vendors (VENDOR_LIMITS.future_tolerance_s): past it, a time is not trusted.
+  const FUTURE_MS = 60_000;
   // Why the whole file is not current, if it is not. Asleep/error keep the old numbers; missing has none.
   const fileWhy = !m4.usage
     ? m4.state === "missing" ? "M4 usage.json missing"
@@ -166,6 +168,7 @@ export function toolRows(i: {
       : `M4 ${m4.error ?? "unreadable"}, no reading yet`
     : m4.state === "asleep" ? `M4 asleep; reading ${age(now - (Number.isFinite(generated) ? generated : m4.fetched_at!))} old`
     : m4.state === "error" ? `M4 ${m4.error}; reading ${age(now - (Number.isFinite(generated) ? generated : m4.fetched_at!))} old`
+    : generated - now > FUTURE_MS ? "usage.json time is in the future"
     : !(now - generated <= VENDOR_STALE_MS) ? (Number.isFinite(generated) ? `usage.json ${age(now - generated)} old` : "usage.json time unknown")
     : null;
   for (const [key, name] of VENDORS) {
@@ -177,13 +180,16 @@ export function toolRows(i: {
     }
     const windows: NonNullable<ToolRow["windows"]> = key === "antigravity" ? antigravityWindows(v.windows) : providerWindows(v.windows, key);
     const binding = bindingWindow<(typeof windows)[number]>(windows, now);
-    const pct = binding?.pct ?? num(v.pct), observed_at = typeof v.observed_at === "string" ? v.observed_at : null;
+    // A scalar reset that was supplied but does not parse leaves no reading (never an undated live one); none at all is fine.
+    const badReset = !binding && v.resets_at != null && resetIso(v.resets_at) === null;
+    const pct = binding?.pct ?? (badReset ? null : num(v.pct)), observed_at = typeof v.observed_at === "string" ? v.observed_at : null;
     const old = now - ts(observed_at);
     const resets_at = binding ? binding.resets_at : resetIso(v.resets_at);
     const expired = resets_at !== null && ts(resets_at) <= now;
     // An old file already explains an old reading; say it once.
-    const own = pct === null ? (v.last_error ? String(v.last_error) : "no reading")
+    const own = pct === null ? (badReset ? "reset time unreadable" : v.last_error ? String(v.last_error) : "no reading")
       : fileWhy ? null
+      : old < -FUTURE_MS ? "reading time is in the future"
       : expired ? "reset has passed"
       : staleBeyondReset(v, now) || !(old <= VENDOR_STALE_MS)
         ? (Number.isFinite(old) ? `reading ${age(old)} old` : "reading time unknown") : null;

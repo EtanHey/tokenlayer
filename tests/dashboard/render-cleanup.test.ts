@@ -39,7 +39,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + Top threads' held read, obsolete response and previous-span recovery
     // + Fable split confirmation and real handler writes at 2 widths + the Routing off-gap render at 2 widths
     // + cut B's Usage limits table states (a window past its reset, a reading not current) at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b55 pass\b/);
+    // + cut B's vendor cells drawn at the page's display time, not Claude's as_of, at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b57 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

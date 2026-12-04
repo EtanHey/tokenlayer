@@ -170,7 +170,9 @@ can still get it.
   Resets and run-out join each account by its identity from the same hub read, never by display label.
 - Every verdict uses one clock, `as_of`. A live pool past its own `resets_at` has not been read since: its `used_pct`
   is null, and the lab's value is its tightest current pool. When every live pool (or a single meter) is past its
-  reset, Antigravity falls back to the hand reading; any other lab is stale with null.
+  reset, Antigravity falls back to the hand reading; any other lab is stale with null. Codex and Grok Build re-choose
+  their binding window at `as_of`: when it has reset since the snapshot was read, the tightest window still current
+  gives the lab's value, provided the reading is at most 10 minutes old and at most 60 s ahead of `as_of`.
 - Antigravity falls back to the hand reading (`source: "hand"`): used = 100 − left; each window counts for its own
   length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
   since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live

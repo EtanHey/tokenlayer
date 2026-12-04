@@ -1,6 +1,6 @@
 import type { ResetEntry } from "../fable/reset-ledger";
 import type { AgyFile, AgyPool, Meter as AgyMeter } from "../usage/agy-quota";
-import { VENDOR_NAMES } from "./vendors";
+import { VENDOR_LIMITS, VENDOR_NAMES } from "./vendors";
 
 /** GET /api/usage: one small, stable read for menu-bar apps (BrainBar), from the same readings the pages use.
  * Percentages are USED (0–100), as in the M4's usage.json. A value never read is null, never 0. Fixed ids only. */
@@ -128,9 +128,19 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
       const tight = tightest(pools);
       if (tight) return { id, used_pct: tight.used_pct, resets_at: tight.resets_at, read_at, stale: false, source: "live" as const, pools };
       // Every live pool has reset since its reading: fall through to the hand reading, else stale.
-    } else if (!past(iso(v.resets_at)))
-      return { id, used_pct: num(v.pct), resets_at: iso(v.resets_at), read_at, stale: false, source: "live" as const, pools,
-        ...limitWindows(id, v, true, now) };
+    } else {
+      // Codex and Grok Build: a binding window that reset after the snapshot was read gives way to the tightest window
+      // still current at `now` (the page does the same). With none current, or a reading too old or too far ahead at
+      // `now`, the reading is stale.
+      const read = Date.parse(read_at ?? ""), age = (now - read) / 1000;
+      const timely = age <= VENDOR_LIMITS.reading_stale_s && age >= -VENDOR_LIMITS.future_tolerance_s;
+      const until = (w: { resets_at: string | null }) => iso(w.resets_at) === null ? Infinity : Date.parse(iso(w.resets_at)!);
+      const binding = !past(iso(v.resets_at)) ? { pct: num(v.pct), resets_at: iso(v.resets_at) }
+        : (v.windows ?? []).filter(w => num(w.pct) !== null && until(w) > now).sort((a, b) => b.pct - a.pct || until(b) - until(a))
+          .map(w => ({ pct: num(w.pct), resets_at: iso(w.resets_at) }))[0];
+      if (binding && timely) return { id, used_pct: binding.pct, resets_at: binding.resets_at, read_at, stale: false, source: "live" as const,
+        pools, ...limitWindows(id, v, true, now) };
+    }
   }
   const readAt = hand ? Date.parse(hand.read_at) : NaN;
   if (id === "antigravity" && hand && Number.isFinite(readAt)) {

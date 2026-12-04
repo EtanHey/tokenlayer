@@ -56,8 +56,9 @@ resets last; an expired window never hides a current one),
 `window`, `resets_at`, `observed_at`, `source` (`t3-cache:<instance>`), `stale` and
 `windows[]`. Only numbers, timestamps, short window ids and each window's `kind` are copied;
 Codex and Grok Build (`cursor`) keep only their main allowances (the transfer's id allowlist),
-never a model-scoped limit. A window whose supplied reset does not parse is dropped; one with no
-reset is still a reading. `stale` is true
+never a model-scoped limit, judged by the transfer's own rules (first readable window of each id, in
+allowlist order; a window name the transfer does not accept becomes null). A window whose supplied reset
+does not parse is dropped; one with no reset is still a reading. `stale` is true
 when the observation is over 10 minutes old, more than one minute in the future,
 or every window has passed its reset (the binding one then has too). These stale readings retain their numbers without
 `last_error`; consumers must gate those numbers on `stale`. Unavailable readings

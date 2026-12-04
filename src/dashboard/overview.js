@@ -628,8 +628,17 @@
     });
     return { id, name, count: live.count, read, why, hand: true, used: null, pools };
   }
+  /** Codex and Grok Build: when the binding window has passed its reset since the feed chose it, the tightest window
+   * still current takes its place at this clock. Only the binding changes: age, time and source checks still apply. */
+  function rebind(id, r, now) {
+    if (!r || (id !== "codex" && id !== "cursor") || !Array.isArray(r.windows) || !(ms(r.resets_at) <= now)) return r;
+    const until = (w) => (Number.isFinite(ms(w.resets_at)) ? ms(w.resets_at) : Infinity);
+    const live = r.windows.filter((w) => Number.isFinite(w.pct) && w.pct >= 0 && w.pct <= 100 && until(w) > now)
+      .sort((a, b) => b.pct - a.pct || until(b) - until(a))[0];
+    return live ? { ...r, pct: live.pct, window: live.window ?? null, kind: live.kind ?? null, resets_at: live.resets_at ?? null } : r;
+  }
   function liveVendorLab(id, name, v, rng, paceHours) {
-    const r = v && !v.error ? v.vendors?.[id] : null;
+    const r = rebind(id, v && !v.error ? v.vendors?.[id] : null, rng.now);
     const refreshFailed = v?.refresh_failed;
     const windows = id === "antigravity" && Array.isArray(r?.windows) ? r.windows : [];
     if (!windows.length) return vendorMeter(id, name, r, rng, paceHours, refreshFailed);
@@ -1219,7 +1228,9 @@
   const CLAUDE_HEADS = ["7-day limit", "5-hour limit", "7-day Fable"];
   const AGY_HEADS = ["Weekly limit", "5-hour limit"];
   /** A provider's table: its limit column heads and its rows, each row `meters.length` cells between the account and Runway. */
-  function accountRows(lab, data, v, now) {
+  function accountRows(lab, data, v, asOf) {
+    // Claude's rows at the overview's as_of; another provider's at the time its card was drawn.
+    const now = lab.id !== "claude" && Number.isFinite(lab.at) ? lab.at : asOf;
     if (lab.id === "claude") {
       if (lab.error || !lab.models) return { heads: CLAUDE_HEADS, rows: [] };
       return { heads: CLAUDE_HEADS, rows: lab.models.map(({ acct, burn }) => {
@@ -1613,9 +1624,11 @@
         body: { ...vendorsFromTools(t.body, Date.now()), hand_reading, agy_quota } };
     } catch { return null; }
   }
-  function labsFor(rng) {
+  /** Claude's lab at the overview's as_of; every other provider at one display time, which its table cells share
+   * (`at`), so a card and its cells never disagree about a reset. */
+  function labsFor(rng, shown = Date.now()) {
     return [ui.data ? claudeLab(ui.data, rng, paceWords()) : { id: "claude", name: "Claude", count: 0, error: ui.failure ? "Claude's readings did not load. Refresh to try again." : "Reading…" },
-      ...LABS.slice(1).map(([id, name]) => vendorLab(id, name, ui.vendors, {...rng, now:Date.now()}, Number(ui.window.replace("h",""))))];
+      ...LABS.slice(1).map(([id, name]) => ({ ...vendorLab(id, name, ui.vendors, {...rng, now:shown}, Number(ui.window.replace("h",""))), at: shown }))];
   }
   function renderUsage(data, now) {
     const rng = range(now);

@@ -1259,6 +1259,31 @@ for (const width of [390, 1440])
       server.stop(true);
     }
   }, 30_000);
+// The Claude overview's as_of is the fixture clock `now`; the page draws vendors at its own later wall time. A Codex 5-hour
+// window that resets 1 ms after as_of has reset by the time the page draws: card and table cells agree on that, and the
+// weekly 92% stays current, so a stale summary cannot hide the cell's mistake.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Usage limits table: vendor cells use the page's display time, not Claude's as_of, at ${width} px`, async () => {
+    const at = (ms: number) => new Date(now + ms).toISOString(), H = 3600_000;
+    const server = serveOverview(true, undefined, () => null, undefined, null, {
+      codex: { name: "Codex", pct: 92, window: "7d", kind: "weekly", resets_at: at(3 * 24 * H), observed_at: at(-1000), stale: false, stale_reason: null,
+        windows: [{ id: "primary", kind: "session", window: "5h", pct: 15, resets_at: at(1) },
+          { id: "secondary", kind: "weekly", window: "7d", pct: 92, resets_at: at(3 * 24 * H) }] },
+    });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const m = await until(b, `document.querySelector('#acct-groups article.group[data-lab=codex] .trow') ? JSON.stringify({
+        cells: [...document.querySelector('#acct-groups article.group[data-lab=codex] .trow').children].slice(1, -1).map(c => c.innerText.replace(/\\s+/g, ' ').trim()),
+        card: document.querySelector('#limits article.lab[data-lab=codex] .big')?.innerText }) : "{}"`, (x) => !!x.cells);
+      expect(m.card).toBe("8%");
+      expect(m.cells).toEqual([expect.stringMatching(/^8% in [23] d /), "No reading none since its reset"]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
 for (const width of [390, 1440])
   test.skipIf(!chrome)(`renders Agents per Mac and Spend by project as their own pages at ${width} px`, async () => {
     const server = serveOverview();

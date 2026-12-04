@@ -14,15 +14,25 @@ send `windows[]`, one entry per limit the provider reports, each
 `primary`, `secondary`, `individual`; Grok Build `totalPercentUsed`,
 `autoPercentUsed`, `apiPercentUsed`, as T3 Code names them); `kind` is
 `session|weekly|monthly|other` or null (an unknown kind keeps the meter, with
-a null kind); a duplicate id, an unknown id (a model-scoped limit, say), an
-unreadable number or a supplied reset that does not parse is dropped, never
-guessed. A window the cache gives no reset is still a reading.
+a null kind); a duplicate id (the first readable one stays), an unknown id (a
+model-scoped limit, say), an unreadable number or a supplied reset that does not
+parse is dropped, never guessed. A window the cache gives no reset is still a
+reading; a reset at the Unix epoch is a time like any other. Windows go out in
+allowlist order. The scalar follows the same rule: a supplied reset that does
+not parse leaves it with no percentage, never an undated live reading. The M4
+judges its usage.json windows with these same rules, so the file and the
+snapshot bind the same window.
 The binding meter is the tightest window still before its own reset, so an
 expired 5-hour window never hides a current weekly one. The M4 marks a reading
 stale only for its own age or time, or when every window has passed its reset.
 Readers re-choose the binding window and judge each window's reset themselves:
 they ignore a stale bit whose binding reset has passed (an older sender set it
-for that) and still check the reading's age and time.
+for that) and still check the reading's age and time, with the same 60 s
+future tolerance for the reading and for the file (`/api/tools` too). Each
+consumer re-chooses again at its own clock: when the binding window resets
+after the feed read it, the page (card and table cells, drawn at one display
+time, not Claude's `as_of`) and `/api/usage` (at its `as_of`, which also
+re-checks the reading's age) take the tightest window still current.
 Antigravity sends its two fixed pools as before. A reported 0% is a reading.
 All dates are normalized UTC timestamps. Extra keys, unknown vendor names,
 source identifiers, labels, notes, errors and counted-use blocks are discarded.
