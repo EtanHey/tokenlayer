@@ -1,5 +1,7 @@
 import { test, expect } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
+import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
 import { clickhouseBinary, startLocalClickHouse } from "../../src/lib/local-clickhouse";
 
 test.skipIf(!clickhouseBinary())("S-7 production local ClickHouse helper serves a real isolated request", async () => {
@@ -48,6 +50,9 @@ for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) te
 }, 30_000);
 
 test.skipIf(!clickhouseBinary())("local ClickHouse stops after three exits and includes the final error log tail", async () => {
+  const root = resolve(import.meta.dir, "../..", ".local");
+  const before = new Set(existsSync(root) ? readdirSync(root) : []);
+  let dir: string | undefined;
   const busy = socket();
   let attempts = 0;
   try {
@@ -57,18 +62,22 @@ test.skipIf(!clickhouseBinary())("local ClickHouse stops after three exits and i
       attempts++;
       return { http: http.port, tcp: busy.port };
     }).catch(error => error);
+    const firstLine = error instanceof Error ? error.message.split("\n", 1)[0] : "";
+    const logDir = firstLine.match(/ \(logs in (.+)\)$/)?.[1];
+    if (logDir && isOwnedServerDirectory(root, logDir, before)) dir = logDir;
     expect(error).toBeInstanceOf(Error);
     if (!(error instanceof Error)) throw new Error("expected startup failure");
     expect(attempts).toBe(3);
-    const dir = error.message.match(/logs in ([^)]+)\)/)?.[1];
     expect(dir).toBeDefined();
     const tail = readFileSync(`${dir}/server.err.log`, "utf8").trimEnd().split("\n").slice(-20).join("\n");
     expect(tail).not.toBe("");
     expect(error.message).toContain(tail);
     expect(error.message).toContain("Address already in use");
-    // The helper keeps a failed start's logs for its caller; this caller has read them. A kept
-    // ch-it- directory would otherwise outlive the file and count as a server in later tests.
-    rmSync(dir!, { recursive: true, force: true });
-    expect(existsSync(dir!)).toBe(false);
-  } finally { busy.stop(true); }
+  } finally {
+    busy.stop(true);
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+      expect(existsSync(dir)).toBe(false);
+    }
+  }
 }, 30_000);
