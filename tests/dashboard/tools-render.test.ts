@@ -1169,7 +1169,7 @@ for (const width of [390, 1440])
       await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
       await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       const ran = await until(b, SPEND_APPS, (m) => m.pressed?.[2] === "By where it ran");
-      expect(ran.totals).toEqual(["Terminal", "In T3", "Desktop app", "Headless"]);
+      expect(ran.totals).toEqual(["Terminal", "In T3", "Desktop app", "Headless", "Unknown"]);
       expect(ran.marks).toBe(0);
       expect(ran.copy).not.toMatch(/scripted|T3 Code/i);
       expect(ran.firstParts).toContain("l-t3");

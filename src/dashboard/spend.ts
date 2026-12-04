@@ -61,8 +61,8 @@ const CLIENT_GROUPS = {
   "codex-cli": ["codex", "terminal"],
   "codex-scripted": ["codex", "headless"],
   "codex-desktop": ["codex", "desktop"],
-  agy: ["antigravity", "terminal"],
-  kiro: ["other", "terminal"],
+  agy: ["antigravity", "unknown"],
+  kiro: ["other", "unknown"],
   other: ["other", "unknown"],
 } as const satisfies Record<Exclude<AppKey, "t3-code">, readonly [AgentKey, LocationKey]>;
 

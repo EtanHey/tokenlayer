@@ -92,7 +92,7 @@ test("Spend groups T3 tokens by recorded agent and lets where they ran be counte
   ];
   const spend = spendAll(rows, { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
   const agents = { claude: 1347, codex: 2700, antigravity: 4096, other: 24624 };
-  const locations = { terminal: 12480, t3: 63, desktop: 2048, headless: 768, cloud: 1024, unknown: 16384 };
+  const locations = { terminal: 192, t3: 63, desktop: 2048, headless: 768, cloud: 1024, unknown: 28672 };
   const totals = (groups: { key: string; tokens: number }[]) => Object.fromEntries(groups.map(g => [g.key, g.tokens]));
   expect(spend).toMatchObject({ unattributed_t3_tokens: 48, total: { tokens: 32767 } });
   expect(totals(spend.agents)).toEqual(agents);
