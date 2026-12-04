@@ -86,16 +86,19 @@ const TOKEN_SPANS = {
   "30d": { label: "30 d", title: "Tokens per day, last 30 days", per: "day", over: "the last 30 days" },
 };
 const DEFAULT_TOKEN_SPAN = "48h";
-/** The span a page URL asks for (`?span=`), or the default when it names none or one this view does not have. */
-function spanFromURL(search, allowed, fallback) {
+/** Top threads' window (`?threads=`), in the same words the feedback line uses. The default is 3 h. */
+const THREAD_WINDOWS = { "3h": { label: "3 h" }, "24h": { label: "24 h" } };
+const DEFAULT_THREAD_WINDOW = "3h";
+/** The span a page URL asks for (`?span=`, or `key`), or the default when it names none or one this view does not have. */
+function spanFromURL(search, allowed, fallback, key = "span") {
   let v = null;
-  try { v = new URLSearchParams(search || "").get("span"); } catch { v = null; }
+  try { v = new URLSearchParams(search || "").get(key); } catch { v = null; }
   return v !== null && Object.prototype.hasOwnProperty.call(allowed, v) ? v : fallback;
 }
-/** The same query with `span` set, or dropped when it is the default (so the plain address stays the default view). */
-function spanQuery(search, span, fallback) {
+/** The same query with `key` set, or dropped when it is the default (so the plain address stays the default view). */
+function spanQuery(search, span, fallback, key = "span") {
   const q = new URLSearchParams(search || "");
-  if (span === fallback) q.delete("span"); else q.set("span", span);
+  if (span === fallback) q.delete(key); else q.set(key, span);
   const out = q.toString();
   return out ? "?" + out : "";
 }
@@ -630,7 +633,7 @@ function copyTarget(row) {
   return { value: c.value, label: c.kind === "thread" ? "Copy the T3 thread id" : "Copy the session id" };
 }
 
-globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, TOKEN_SPANS, spanFromURL, spanQuery, spanBars, barStart, barEnd, barIndex, barWords, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
+globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, TOKEN_SPANS, THREAD_WINDOWS, spanFromURL, spanQuery, spanBars, barStart, barEnd, barIndex, barWords, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
   serves, logEntries, confirmedLine, ruleLine, routesNow, lanesNow, laneOut, routingRead, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
@@ -665,7 +668,7 @@ function routingPage() {
     return inflight ??= readRouting(revalidate).finally(() => { inflight = null; });
   }
   async function readRouting(revalidate) {
-    const btn = $("#read-now");
+    const btn = $("#refresh-now");
     btn.setAttribute("aria-busy", "true");
     const paths = ["state", "accounts"];
     try {
@@ -686,8 +689,12 @@ function routingPage() {
       if (failed.length) notices.push((lastRead ? "Last full read " + hm(lastRead) + "; " : "") +
         "could not read " + failed.join(", ") + " at " + hm(at));
       status.hidden = !notices.length;
-      status.textContent = notices.join(" ");
-      $("#read-at").textContent = lastRead ? "read " + hm(lastRead) : "";
+      // The same banner as every page: the warning mark, then what failed.
+      status.innerHTML = notices.length ? `<svg aria-hidden="true"><use href="#i-warn"/></svg>${esc(notices.join(" "))}` : "";
+      const updated = $("#updated");
+      updated.className = "updated" + (failed.length ? " stale" : "");
+      updated.innerHTML = (failed.length ? `<svg aria-hidden="true"><use href="#i-clock"/></svg>` : "") +
+        esc(lastRead ? "Updated " + hm(lastRead) : failed.length ? "Not read" : "Reading…");
       drawSplit(got[0].status === "rejected" ? got[0].reason.message : null);
       drawTraffic();
       drawLog();
@@ -813,6 +820,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const words = TOKEN_SPANS[sp.id] ?? TOKEN_SPANS[DEFAULT_TOKEN_SPAN];
     const bars = spanBars(sp.bucket_hours, sp.bars, now), n = bars.length, barMs = sp.bucket_hours * HOUR, start = bars[0];
     $("#traffic-h").textContent = words.title;
+    $("#lg-sofar").lastChild.textContent = sp.bucket_hours === 1 ? "Current hour so far" : sp.bucket_hours === 6 ? "Current 6 hours so far" : "Today so far";
     $("#traffic-sub").textContent = "Every Claude request through the hub, by the account that served it." + (metrics.stale
       ? " Showing the last traffic read. " + (metrics.stale === "refresh-failed" ? "The refresh failed." : "Refreshing traffic.") : "");
     if (!accounts.length) { box.innerHTML = `<p class="empty">No Claude accounts read yet.</p>`; return; }
@@ -836,8 +844,13 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       r.className = "traffic-row";
       const shares = familyShares(d);
       const said = shares.map((f) => f.name + " " + f.pct).join(", ");
+      // The account's busiest bar, said under its total (D2: the peak lives in the header, never over the bars).
+      let peakI = -1;
+      d.hours.forEach((h, i) => { if (!h.none && hourTotal(h) > 0 && (peakI < 0 || hourTotal(h) > hourTotal(d.hours[peakI]))) peakI = i; });
+      const peakAt = peakI >= 0 ? d.hours[peakI].t : NaN;
       r.innerHTML = `<div class="t-label"><h3>${esc(d.label)}</h3><div class="n">${tokens(d.total)}</div><div class="s">tokens${d.e429 ? ", " + d.e429 + " rate-limited" : ""}</div>` +
         (shares.length ? `<div class="fam">${shares.map((f, i) => `<span><i class="sw ${f.key}"></i>${f.name} ${f.pct}${i < shares.length - 1 ? "," : ""}</span>`).join(" ")}</div>` : "") +
+        (peakI >= 0 ? `<div class="pk"><span class="peak-pill">Peak <b>${tokens(hourTotal(d.hours[peakI]))}</b> · ${esc(F_WD.format(peakAt) + " " + hm(peakAt))}</span></div>` : "") +
         `</div><div class="t-chart"></div>`;
       box.append(r);
       const wrap = $(".t-chart", r);
@@ -881,6 +894,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
           svgEl("path", { d: `M${cx},${ty} l4,7 h-8z`, class: "m-429" }, svg);
         }
       });
+      if (peakI >= 0) svgEl("circle", { class: "peak-dot", cx: padL + (peakI + 0.5) * slot, cy: y(hourTotal(d.hours[peakI])) - (d.hours[peakI].e429 ? 14 : 5), r: 2.2 }, svg);
       const hl = svgEl("rect", { y: padT - 2, width: slot, height: plotH + 2, class: "hover-col", rx: 3, opacity: 0 }, null);
       svg.insertBefore(hl, svg.firstChild);
       const hit = svgEl("rect", { x: padL, y: 0, width: plotW, height: Hh, fill: "transparent" }, svg);
@@ -1044,19 +1058,20 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     b.title = "Copied";
     setTimeout(() => { u.setAttribute("href", "#i-copy"); b.title = b.dataset.copyLabel; }, 1400);
   }, true);
-  function routingPicker(control, field, id, initial, path, show, addressSpan) {
+  // Every span picker keeps its choice in the address: `?span=` for Tokens per hour, `?threads=` for Top threads.
+  function routingPicker(control, field, id, spans, fallback, param, path, show) {
     const group = $(control), buttons = [...group.children];
     const buttonFor = (key) => buttons.find((button) => button.dataset[field] === key);
+    const initial = spanFromURL(location.search, spans, fallback, param);
     const picker = globalThis.spanPicker({
       initial, show, feedback: $(`#${id}-feedback`), targets: [$(`#${id}-rows`)],
-      label: (key) => buttonFor(key).textContent,
+      label: (key) => spans[key].label,
       focus: (key) => buttonFor(key).focus({ preventScroll: true }),
+      segment: (key) => buttonFor(key) || null,
       sync(key) {
         for (const button of buttons) button.setAttribute("aria-pressed", String(button === buttonFor(key)));
-        if (addressSpan) {
-          keyHour = null;
-          history.replaceState(null, "", location.pathname + spanQuery(location.search, key, DEFAULT_TOKEN_SPAN) + location.hash);
-        }
+        if (param === "span") keyHour = null;
+        history.replaceState(null, "", location.pathname + spanQuery(location.search, key, fallback, param) + location.hash);
       },
       read: (key, force, signal) => api(path + "?window=" + key, force, signal),
     });
@@ -1066,19 +1081,18 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     });
     return picker;
   }
-  const threadsPicker = routingPicker("#threads-window", "window", "threads", "3h", "sessions", (response, key, shown) => {
+  const threadsPicker = routingPicker("#threads-window", "window", "threads", THREAD_WINDOWS, DEFAULT_THREAD_WINDOW, "threads", "sessions", (response, key, shown) => {
     if (response.window !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
     threads = response;
     drawThreads();
     return true;
   });
-  const trafficPicker = routingPicker("#traffic-span", "span", "traffic",
-    spanFromURL(location.search, TOKEN_SPANS, DEFAULT_TOKEN_SPAN), "metrics", (response, key, shown) => {
-      if ((response.span?.id ?? DEFAULT_TOKEN_SPAN) !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
-      metrics = response;
-      drawTraffic();
-      return true;
-    }, true);
+  const trafficPicker = routingPicker("#traffic-span", "span", "traffic", TOKEN_SPANS, DEFAULT_TOKEN_SPAN, "span", "metrics", (response, key, shown) => {
+    if ((response.span?.id ?? DEFAULT_TOKEN_SPAN) !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
+    metrics = response;
+    drawTraffic();
+    return true;
+  });
   $("#log-tabs").addEventListener("click", (ev) => {
     const b = ev.target.closest(".tab");
     if (!b) return;
@@ -1139,7 +1153,7 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
       await refresh(true);
     }
   });
-  $("#read-now").addEventListener("click", () => { refresh(true); threadsPicker.refresh(true); });
+  $("#refresh-now").addEventListener("click", () => { refresh(true); threadsPicker.refresh(true); });
   refresh();
   threadsPicker.refresh();
   setInterval(refresh, 30000);

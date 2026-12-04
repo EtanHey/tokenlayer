@@ -809,6 +809,13 @@
     for (let guard = 0; guard < 2 && il(at).h !== floor; guard++) at += (il(at).h === (floor + 23) % 24 ? 1 : -1) * H;
     return at;
   }
+  /** The chart header's peak (D2): "Peak 35 · Sat 00:00", the busiest bar and when it started; nothing on an empty span. */
+  function peakPill(mac, bucketHours) {
+    let at = 0;
+    mac.hours.forEach((a, i) => { if (a > mac.hours[at]) at = i; });
+    if (!(mac.hours[at] > 0)) return "";
+    return `<span class="peak-pill">Peak <b>${mac.hours[at]}</b> · ${esc(dayHm(agentBarStart(ms(mac.hours_start), at, bucketHours)))}</span>`;
+  }
   /** What one agents bar covers, for its caption: "in that hour" / "in those 6 hours". */
   const barSpanWords = (bucketHours) => bucketHours === 1 ? "that hour" : `those ${bucketHours} hours`;
   /** The caption under an agents chart. Session data is kept `keptDays`, so the 30-day span says so: no longer span exists yet. */
@@ -872,7 +879,11 @@
    * total on top. Tokens (the shorter spans): height is tokens against the peak column, and a column with any tokens is
    * at least a 3 px stub, never empty; the peak's total sits on top. Either way a part under 2 px folds into its column
    * (the column's biggest part always draws), and a hatched part under 4 px is drawn solid (`thin`): dashes mean "no
-   * readings" on this dashboard. A bar the span only partly covers is `part` (drawn faded): today's is `in_progress`.
+   * readings" on this dashboard. A bar the span only partly covers is `part`: today's is `in_progress` (drawn as the open
+   * frame every chart uses for a bar still filling), one the span's or the records' start cuts is `clipped` (a dashed left
+   * edge), and one can be both. A bar wholly before the records start is `pre` (the no-records band), and this week's days
+   * to come are `future`; both come from the producer's coverage, never from where tokens happen to be zero.
+   * `axis` is the left scale, top to bottom: tokens against the peak column, or shares when every column is full height.
    */
   function stripModel(s, order, key) {
     const mode = SHARE_SPANS.includes(s.span) ? "share" : "tokens";
@@ -888,22 +899,32 @@
       for (const x of drawn) x.thin = px * x.count / shown < 4;
       const top = p.tokens <= 0 ? null : mode === "share" || i === peakAt ? shortTokens(p.tokens) : null;
       return { start: p.start, from: p.from, tokens: p.tokens, px: Math.round(px * 100) / 100, parts: drawn, top, peak: i === peakAt,
-        part: !!(p.in_progress || p.clipped), in_progress: !!p.in_progress, clipped: !!p.clipped };
+        part: !!(p.in_progress || p.clipped), in_progress: !!p.in_progress, clipped: !!p.clipped, pre: !!p.before_records, future: !!p.future };
     });
-    return { mode, peakAt, cols };
+    const axis = mode === "share" ? ["100%", "50%", "0%"] : peakTokens > 0 ? [shortTokens(peakTokens), shortTokens(peakTokens / 2), "0"] : [];
+    return { mode, peakAt, cols, axis };
   }
-  /** The words under the strip: how to read it, where it peaks, and which bars are part periods. */
+  const stripWhen = (s, c) => s.bucket === "month" ? stripLabel(c.start, "month") : s.bucket === "week" ? "the week of " + dayOf(c.start).slice(4) : dayOf(c.start);
+  /** The strip's peak, for its header (D2: the peak is said in the header, never over the bars): "Peak 118 B on Thu 4 Dec".
+   * Shares draw every column full height, so there a volume peak would name a height the chart does not draw: none. */
+  function stripPeak(s, model) {
+    const peak = model.mode === "share" ? null : model.cols[model.peakAt];
+    return peak ? { value: shortTokens(peak.tokens), when: `${s.bucket === "day" ? "on" : "in"} ${stripWhen(s, peak)}` } : null;
+  }
+  /** The words under the strip: how to read it, and which bars are part periods (still filling, or cut by the span's start). */
   function stripCaption(s, model, grouping) {
     const per = { day: "day", week: "week", month: "month" }[s.bucket];
-    const when = (c) => s.bucket === "month" ? stripLabel(c.start, "month") : s.bucket === "week" ? "the week of " + dayOf(c.start).slice(4) : dayOf(c.start);
+    const when = (c) => stripWhen(s, c);
     const words = [];
     if (model.mode === "share") words.push(`Each ${per} split ${grouping}, as a share of its tokens; its total is on top.`);
-    const peak = model.cols[model.peakAt];
-    if (peak) words.push(`Peak ${shortTokens(peak.tokens)} ${s.bucket === "month" ? "in" : s.bucket === "week" ? "in" : "on"} ${when(peak)}.`);
-    const parts = model.cols.filter((c) => c.part && c.tokens > 0).map((c) => c.in_progress
-      ? `${s.bucket === "day" ? (c.start === s.to ? "today" : when(c)) : s.bucket === "month" ? when(c) : "this week"} so far`
-      : `${s.bucket === "month" ? when(c) : "the first week"} from ${dayOf(c.from)}`);
-    if (parts.length) words.push(`Faded: ${parts.join(", ")}.`);
+    const filling = model.cols.filter((c) => c.in_progress && c.tokens > 0)
+      .map((c) => `${s.bucket === "day" ? (c.start === s.to ? "today" : when(c)) : s.bucket === "month" ? when(c) : "this week"} so far`);
+    // A period can be both: a month the records start inside that is still filling is named in each list.
+    const clipped = model.cols.filter((c) => c.clipped && c.tokens > 0)
+      .map((c) => `${s.bucket === "month" ? when(c) : c === model.cols[0] ? "the first week" : when(c)} from ${dayOf(c.from)}`);
+    if (filling.length) words.push(`In progress: ${filling.join(", ")}.`);
+    if (clipped.length) words.push(`Clipped start: ${clipped.join(", ")}.`);
+    if (model.cols.some((c) => c.pre) && s.first_day) words.push(`No records before ${dayOf(s.first_day)}.`);
     return words.join(" ");
   }
   /** Bucket rows: they sit at the bottom of the list, as on the hub view. */
@@ -1073,7 +1094,7 @@
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
     AGENT_SPANS, SPEND_SPANS, SPEND_SOURCES, SPEND_BY, HUB_SPANS, hubSpan, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption,
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
-    stripModel, stripCaption, foldProjects, starred, SPEND_SPECIAL,
+    stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
@@ -1137,6 +1158,9 @@
       }
       const by = $("spend-by");
       if (by) by.hidden = ui.source === "hub";
+      // The greyed spans say why in a line of their own, readable on a phone and from the keyboard (not only on hover).
+      const help = $("spend-span-help");
+      if (help) help.hidden = ui.source !== "hub";
     }
   }
   const keepInAddress = (key, value, fallback) => {
@@ -1837,16 +1861,15 @@
       ? { mac: document.activeElement.dataset.mac, key: document.activeElement.dataset.key } : null;
     host.replaceChildren();
     if (!agents || agents.error) {
-      $("top-meta").textContent = "";
       host.innerHTML = `<p class="empty">Agent counts did not load. Refresh to try again.</p>`;
       return;
     }
-    $("top-meta").textContent = "read " + hm(ms(agents.as_of));
     // Both Macs: one chart of the total, where a conversation seen on both Macs counts once (an older answer has no total).
     const both = ui.macs === "both" && agents.both;
     const list = both ? [agents.both] : agents.macs;
     const spanId = agents.span || "7d", over = (AGENT_SPANS[spanId] || AGENT_SPANS["7d"]).over;
-    const max = Math.max(1, ...list.map((m) => m.peak));
+    // One left scale for every card: 0, the middle and a top that halves to a whole number.
+    const max = Math.max(2, Math.ceil(Math.max(1, ...list.map((m) => m.peak)) / 2) * 2);
     // The total is less than the two cards added up when a conversation ran on both Macs: say by how many.
     const onBoth = (mac, key) => {
       if (mac.mac !== "both") return "";
@@ -1864,7 +1887,7 @@
             <div class="figure"><span class="big">${mac.running_now}</span><span class="of">working now${onBoth(mac, "running_now")}</span></div>
             <p class="mac-hour"><b>${mac.last_hour}</b> in the last hour${onBoth(mac, "last_hour")}</p>
           </div>
-          <div class="bars-wrap"><svg class="bars" role="img" tabindex="0" data-mac="${esc(mac.name)}" aria-label="${esc(title)}: conversations active in each ${bh === 1 ? "hour" : bh + " hours"} over the ${over}, most ${mac.peak}. Use the arrow keys to read each bar."></svg><div class="tip" role="status"></div><p class="bars-cap">${esc(agentsCaption(spanId, bh, mac.mac === "both", agents.kept_days))}</p></div>
+          <div class="bars-wrap"><div class="bars-head">${peakPill(mac, bh)}</div><svg class="bars" role="img" tabindex="0" data-mac="${esc(mac.name)}" aria-label="${esc(title)}: conversations active in each ${bh === 1 ? "hour" : bh + " hours"} over the ${over}, most ${mac.peak}. Use the arrow keys to read each bar."></svg><div class="tip" role="status"></div><p class="bars-cap">${esc(agentsCaption(spanId, bh, mac.mac === "both", agents.kept_days))}</p></div>
         </div>
         ${mac.stale ? `<p class="warn">${ICON.warn}${esc(mac.words)}</p>` : ""}`;
       host.appendChild(card);
@@ -1885,52 +1908,52 @@
         show(key);
       });
       const draw = () => {
-        const W = svg.clientWidth, Hh = svg.clientHeight, top = 10, base = Hh - 24, right = 34;
+        // D2's chart grammar: the scale on the left (0, middle, top) over hairline grid lines, the bars, then the dates under
+        // them on two lines (day, date) with "Now" and the clock at the right end.
+        const W = svg.clientWidth, Hh = svg.clientHeight, top = 8, padL = 30, base = Hh - 34;
         if (!W) return;
         svg.setAttribute("viewBox", `0 0 ${W} ${Hh}`);
         svg.replaceChildren();
-        const n = mac.hours.length, plot = W - right, slot = plot / n;
+        const n = mac.hours.length, plot = W - padL, slot = plot / n;
         const y = (v) => base - (v / max) * (base - top);
-        const xAt = (t) => ((t - start) / step) * slot;
-        // Midnight lines first, under everything: they split the span into days.
-        for (let t = midnight(start + D); t < start + n * step; t = midnight(t + D + 2 * H)) {
-          const cx = xAt(t);
-          if (cx > 1 && cx < plot - 1) svgEl("line", { x1: cx, x2: cx, y1: top, y2: base, stroke: css("--grid"), "shape-rendering": "crispEdges" }, svg);
+        const xAt = (t) => padL + ((t - start) / step) * slot;
+        for (const v of [0, max / 2, max]) {
+          svgEl("line", { x1: padL, x2: W, y1: y(v), y2: y(v), class: v === 0 ? "base" : "grid", "shape-rendering": "crispEdges" }, svg);
+          svgEl("text", { x: padL - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = v;
         }
-        svgEl("line", { x1: 0, x2: plot, y1: top, y2: top, stroke: css("--grid"), "shape-rendering": "crispEdges" }, svg);
-        svgEl("line", { x1: 0, x2: plot, y1: base, y2: base, stroke: css("--hair-strong"), "shape-rendering": "crispEdges" }, svg);
-        svgEl("text", { x: plot + 8, y: top + 4 }, svg).textContent = max;
-        svgEl("text", { x: plot + 8, y: base + 4 }, svg).textContent = "0";
         const band = svgEl("rect", { y: top, width: slot, height: base - top, fill: "rgba(255,255,255,0.06)", opacity: 0 }, svg);
         let peakI = 0;
         mac.hours.forEach((a, i) => {
           if (a > mac.hours[peakI]) peakI = i;
           if (!a) return;
-          const h = Math.max(1.5, base - y(a));
-          svgEl("rect", { x: i * slot + 0.5, y: base - h, width: Math.max(1, slot - 1), height: h, rx: Math.min(1.5, slot / 3),
-            fill: i === n - 1 ? css("--ink") : "#6a6a6a" }, svg);
+          const h = Math.max(1.5, base - y(a)), inset = i === n - 1 ? 1 : 0.5;
+          svgEl("rect", { x: padL + i * slot + inset, y: base - h + (inset - 0.5), width: Math.max(1, slot - 2 * inset), height: h - (inset - 0.5),
+            rx: Math.min(1.5, slot / 3), class: i === n - 1 ? "col-bar so-far" : "col-bar" }, svg);
         });
-        const peak = mac.hours[peakI];
-        if (peak > max * 0.6) {
-          const px = peakI * slot, roomRight = px + slot + 5 + 110 < plot;
-          svgEl("text", { x: roomRight ? px + slot + 5 : px - 5, y: y(peak) + 9, "text-anchor": roomRight ? "start" : "end" }, svg)
-            .textContent = `${peak} at ${dayHm(agentBarStart(start, peakI, bh))}`;
-        }
-        // A day label under each day while a day is wide enough for "Mon 30"; on 30 days or a phone, every 2nd, 3rd… day.
-        const dayW = slot * (24 / bh), narrow = plot < 460, every = Math.max(1, Math.ceil((narrow ? 52 : 46) / dayW));
+        // The peak is named in the header; on the plot only a small dot above its bar marks it.
+        if (mac.hours[peakI] > 0) svgEl("circle", { class: "peak-dot", cx: padL + (peakI + 0.5) * slot, cy: y(mac.hours[peakI]) - 5, r: 2.2 }, svg);
+        // A date under a midnight while a day is wide enough for "3 Nov"; on 30 days or a phone, every 2nd, 3rd… day.
+        const dayW = slot * (24 / bh), narrow = plot < 460, every = Math.max(1, Math.ceil((narrow ? 56 : 48) / dayW));
         let nth = 0;
         for (let t = midnight(start + D); t < start + n * step; t = midnight(t + D + 2 * H)) {
-          const cx = xAt(t + 12 * H);
-          if (cx < 14 || cx > plot - 14 || nth++ % every) continue;
-          const p = il(t + 12 * H);
-          svgEl("text", { x: cx, y: Hh - 4, "text-anchor": "middle", class: "tick" }, svg).textContent = narrow && every === 1 ? p.wd : `${p.wd} ${p.d}`;
+          const cx = xAt(t);
+          if (cx < padL + 14 || cx > W - (narrow ? 58 : 50) || nth++ % every) continue;
+          const p = il(t);
+          svgEl("line", { x1: cx, x2: cx, y1: base, y2: base + 4, class: "tick-line", "shape-rendering": "crispEdges" }, svg);
+          svgEl("text", { x: cx, y: base + 16, "text-anchor": "middle", class: "tick-time" }, svg).textContent = p.wd;
+          svgEl("text", { x: cx, y: base + 30, "text-anchor": "middle" }, svg).textContent = `${p.d} ${p.mon}`;
         }
-        const hit = svgEl("rect", { x: 0, y: 0, width: plot, height: base, fill: "transparent" }, svg);
-        show = (i, px = (i + 0.5) * slot) => {
+        const asOf = ms(agents.as_of);
+        svgEl("text", { x: W, y: base + 16, "text-anchor": "end", class: "tick-time" }, svg).textContent = "Now";
+        svgEl("text", { x: W, y: base + 30, "text-anchor": "end" }, svg).textContent = Number.isFinite(asOf) ? hm(asOf) : "";
+        const hit = svgEl("rect", { x: padL, y: 0, width: plot, height: base, fill: "transparent" }, svg);
+        // The keyboard ring wraps the plot only, clear of the scale on its left (as on Routing).
+        svgEl("rect", { class: "focus-ring", x: padL - 4, y: 1, width: plot + 4, height: base + 2, rx: 6 }, svg);
+        show = (i, px = padL + (i + 0.5) * slot) => {
           const t = agentBarStart(start, i, bh);
           const when = i === n - 1 ? (bh === 1 ? "This hour so far" : `${dayHm(t)} to now`) : bh === 1 ? dayHm(t) : `${dayHm(t)} to ${hm(agentBarStart(start, i + 1, bh))}`;
           tip.textContent = `${when} · ${plural(mac.hours[i], "agent")}`;
-          band.setAttribute("x", i * slot); band.setAttribute("opacity", 1);
+          band.setAttribute("x", padL + i * slot); band.setAttribute("opacity", 1);
           tip.style.left = (px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12) + "px";
           tip.style.top = "0px";
           tip.classList.add("on");
@@ -1938,7 +1961,7 @@
         hide = () => { tip.classList.remove("on"); band.setAttribute("opacity", 0); };
         hit.addEventListener("pointermove", (e) => {
           const px = e.clientX - svg.getBoundingClientRect().left;
-          show(Math.max(0, Math.min(n - 1, Math.floor(px / slot))), px);
+          show(Math.max(0, Math.min(n - 1, Math.floor((px - padL) / slot))), px);
         });
         hit.addEventListener("pointerleave", () => { if (document.activeElement === svg && key !== null) show(key); else hide(); });
         if (document.activeElement === svg && key !== null) show(key);
@@ -1989,6 +2012,35 @@
     for (const segment of host.querySelectorAll("[data-w]")) segment.style.width = segment.dataset.w + "%";
   }
 
+  /** The strip read by pointer or keyboard, as every other chart: ←/→ (Home/End) step a cursor across the columns, the
+   * pointer follows the column under it, and one line by the column says its period, both cuts and its tokens. */
+  function inspectStrip(host, model) {
+    const plot = host.querySelector(".strip"), tip = host.querySelector(".strip-tip"), cols = [...plot.querySelectorAll(".col")];
+    if (!cols.length) return;
+    const n = cols.length, start = model.cols.findLastIndex((c) => !c.future);
+    let key = null;
+    const show = (i) => {
+      cols.forEach((c, k) => c.classList.toggle("on", k === i));
+      tip.textContent = cols[i].dataset.tip;
+      tip.classList.add("on");
+      const box = host.querySelector(".strip-plot").getBoundingClientRect(), r = cols[i].getBoundingClientRect();
+      const x = r.left - box.left + r.width / 2, w = tip.offsetWidth;
+      tip.style.left = Math.max(0, Math.min(box.width - w, x - w / 2)) + "px";
+    };
+    const hide = () => { cols.forEach((c) => c.classList.remove("on")); tip.classList.remove("on"); };
+    plot.addEventListener("focus", () => { key ??= Math.max(0, start); show(key); });
+    plot.addEventListener("blur", hide);
+    plot.addEventListener("keydown", (e) => {
+      const i = key ?? Math.max(0, start), to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      key = Math.max(0, Math.min(n - 1, to));
+      show(key);
+    });
+    plot.addEventListener("pointermove", (e) => { const c = e.target.closest?.(".col"); if (c) show(cols.indexOf(c)); });
+    plot.addEventListener("pointerleave", () => { if (document.activeElement === plot && key !== null) show(key); else hide(); });
+  }
+
   /** Daily history: totals that double as the legend, a time strip, then one
    * row per project with its tokens split the same way and their cost at API prices. */
   function renderSpendApps(s) {
@@ -2036,24 +2088,38 @@
     const last = model.cols.length - 1;
     const cols = model.cols.map((c, i) => {
       const when = s.bucket === "month" ? stripLabel(c.start, "month") + " " + c.start.slice(0, 4) : (s.bucket === "week" ? "Week of " : "") + dayOf(c.start);
-      const status = c.in_progress ? " so far" : c.clipped ? ` from ${dayOf(c.from)}` : "";
-      const tip = c.tokens ? `${when}${status}: ${tokens(c.tokens)} tokens. ` + splitParts(s.periods[i][key], order).map((x) => `${x.name} ${tokens(x.count)}`).join(", ")
-        : `${when}: no usage recorded`;
+      // Both cuts can hold at once (a month the records start inside, still filling): the words keep both.
+      const status = [c.clipped ? ` from ${dayOf(c.from)}` : "", c.in_progress ? (c.clipped ? ", so far" : " so far") : ""].join("");
+      const tip = c.pre ? `${when}: before the records start (${dayOf(s.first_day)})` : c.future ? `${when}: still to come`
+        : c.tokens ? `${when}${status}: ${tokens(c.tokens)} tokens. ` + splitParts(s.periods[i][key], order).map((x) => `${x.name} ${tokens(x.count)}`).join(", ")
+          : `${when}${status}: no usage recorded`;
       // On a phone every other bottom label hides, counted from the newest so the newest always shows.
       const alt = (last - i) % 2 === 1 ? " alt" : "";
-      return `<div class="col${c.part ? " part" : ""}${c.peak ? " peak" : ""}" title="${esc(tip)}"><div class="col-bars">` +
+      // D2's dates, on two lines: the day and its date; a week's start; a month and, at the first and each January, its year.
+      // The bar still filling says "so far" under its name; a past span therefore never ends on a "so far" it is not.
+      const p = il(Date.parse(c.start + "T12:00:00Z"));
+      const second = c.in_progress ? "so far" : s.bucket === "day" ? `${p.d} ${p.mon.slice(0, 3)}`
+        : s.bucket === "month" && (i === 0 || c.start.slice(5, 7) === "01") ? c.start.slice(0, 4) : "";
+      const state = [c.in_progress && "so-far", c.clipped && "clipped", c.pre && "pre", c.future && "future", c.peak && "peak"].filter(Boolean).join(" ");
+      return `<div class="col${state ? " " + state : ""}" data-tip="${esc(tip)}"><div class="col-bars">` +
         (c.top ? `<span class="col-total${c.peak ? "" : " minor"}">${esc(c.top)}</span>` : "") +
         `<div class="stack" data-px="${c.px}">` +
         c.parts.map((x) => `<i class="${cls(x.key)}${x.thin ? " thin" : ""}" data-g="${x.count}"></i>`).join("") +
-        `</div></div><span class="col-lab${alt}">${esc(stripLabel(c.start, s.bucket))}${c.in_progress ? `<small>so far</small>` : ""}</span></div>`;
+        `</div></div><span class="col-lab${alt}">${esc(stripLabel(c.start, s.bucket))}<small>${second ? esc(second) : "&nbsp;"}</small></span></div>`;
     }).join("");
     const caption = stripCaption(s, model, grouping);
     const note = byAgent && s.unattributed_t3_tokens
       ? `${tokens(s.unattributed_t3_tokens)} T3 tokens had no recorded agent and are counted under Other.`
       : ui.by === "location" && order.some(g => g.key === "headless")
         ? "Headless includes <code>claude -p</code>, the Claude Agent SDK, <code>codex exec</code>, and the Codex SDK." : "";
-    strip.innerHTML = totals + `<div class="strip ${model.mode}${s.periods.length > 8 ? " dense" : ""}" role="img" aria-label="Tokens per ${per}, split ${grouping}. ${esc(caption)}">${cols}</div>` +
+    const peak = stripPeak(s, model);
+    // The left scale says what a height means: tokens against the peak, or a share of each column (never tokens there).
+    const what = model.mode === "share" ? `Each ${per}'s tokens as shares, split ${grouping}` : `Tokens per ${per}, split ${grouping}`;
+    const axis = `<div class="strip-axis ${model.mode}" aria-hidden="true">${model.axis.map((v, k) => `<span class="y${k}">${esc(v)}</span>`).join("")}</div>`;
+    strip.innerHTML = totals + (peak ? `<div class="strip-head"><span class="peak-pill">Peak <b>${esc(peak.value)}</b> ${esc(peak.when)}</span></div>` : "") +
+      `<div class="strip-plot">${axis}<div class="strip ${model.mode}${s.periods.length > 8 ? " dense" : ""}" role="img" tabindex="0" aria-label="${esc(what)}. ${esc(caption)} Use the arrow keys to read each bar.">${cols}</div><div class="tip strip-tip" role="status"></div></div>` +
       `<p class="strip-cap">${esc(caption)}</p>` + (note ? `<p class="spend-note split-note">${note}</p>` : "");
+    inspectStrip(strip, model);
     // Projects: the ones with 1% of the span or more, biggest first, then the two bucket rows; the rest fold into one row.
     const max = Math.max(...s.rows.map((r) => r.tokens), 1);
     const { shown, rest } = foldProjects(s.rows, s.total.tokens, ui.spendExpanded);
@@ -2143,6 +2209,13 @@
     const banner = $("load-status");
     banner.hidden = !ui.failure;
     banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
+    // Every page's title row: when the numbers on screen were read. A failed refresh marks it with the clock.
+    const updated = $("updated");
+    if (updated) {
+      const at = Number.isFinite(ui.lastOk) ? "Updated " + hm(ui.lastOk) : ui.failure ? "Not read" : "Reading…";
+      updated.className = "updated" + (ui.failure ? " stale" : "");
+      updated.innerHTML = (ui.failure ? ICON.clock : "") + esc(at);
+    }
     // Every re-render (a refresh, an account switch, a sort) gives focus back to the same control's replacement.
     const focused = focusKey();
     if (PAGE === "usage") {
@@ -2228,6 +2301,8 @@
     // Usage: one busy region holds every card, so a span change dims them all under one loader.
     targets: (PAGE === "usage" ? ["limits-region"] : PAGE === "agents" ? ["macs"] : ["spend-strip", "spend-rows"]).map($),
     refreshButton: $("refresh-now"),
+    // Usage limits shows one delayed loader over its cards (#295), so its pace picker does not spin a second one.
+    segment: PAGE === "usage" ? null : (key) => buttons(spanGroup).find((button) => button.dataset.value === spanFor(key)) || null,
   });
   // The loader's pill appears only when a read is still busy after 200 ms, so a quick reply never flashes it. A timer, not
   // a CSS delay: the region dims at once (that is the feedback), the words come only when the wait is noticeable.
