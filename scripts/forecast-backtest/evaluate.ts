@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { LIMITS, pace, type Meter } from "../../src/dashboard/overview";
+import { AGY_FRESH_MINUTES, episodes as sharedEpisodes, forecastBasis, seasonRates, seasonalAt,
+  type Point as SharedPoint } from "../../src/forecast/seasonal";
 
 export const MIN = 60_000, HOUR = 60 * MIN;
 const WEEK_HOURS = 168, MAX_HOURS = 30 * 24, TOLERANCE = 30 * MIN;
@@ -60,26 +62,9 @@ export function parseExport(value: unknown): Export {
   return { cutoff, series };
 }
 
-type Episode = { start: number; stop: number; reset: number | null };
-type Point = { row: Row; episode: Episode };
-const activeReset = (r: Row) => r.reset !== null && r.reset > r.at ? r.reset : null;
-
+type Point = SharedPoint<Row>;
 /** Keep all observations, including those that disprove continuity. Drops alone do not establish a new reset clock. */
-function episodes(rows: Row[], provider: Provider): Point[] {
-  let episode: Episode | undefined, high = 0;
-  return rows.map((row, i) => {
-    const reset = activeReset(row);
-    const drop = provider === "claude" ? high - row.pct >= 2 : high - row.pct > .5;
-    if (!episode || episode.reset !== reset || drop) {
-      if (episode) episode.stop = i;
-      episode = { start: i, stop: rows.length, reset };
-      high = row.pct;
-    } else {
-      high = Math.max(high, row.pct);
-    }
-    return { row, episode };
-  });
-}
+const episodes = (rows: Row[], provider: Provider): Point[] => sharedEpisodes(rows, provider === "claude");
 
 type ChartRow = { read_at: string; pct: number; reset_at: string | null };
 type VendorPace = (rows: ChartRow[], observed: number, windowHours: number) => { per: number | null };
@@ -107,52 +92,21 @@ function paceRates(rows: Row[], anchor: Row, origin: number, provider: Provider)
   return spans.map(span => vendorPace()(samples, anchor.at, span).per);
 }
 
-/** Last actual observation in each trailing hour (lower bound exclusive), selected from origin-visible history. */
-function grid(points: Point[], origin: number): (Point | null)[] {
-  const first = Math.min(origin, Math.ceil(points[0]!.row.at / HOUR) * HOUR);
-  const slots: (Point | null)[] = [];
-  let i = 0;
-  for (let clock = first; clock <= origin; clock += HOUR) {
-    while (i < points.length && points[i]!.row.at <= clock) i++;
-    const p = points[i-1];
-    slots.push(p && p.row.at > clock - HOUR ? p : null);
-  }
-  return slots;
-}
-function seasonRates(slots: (Point | null)[], length: number) {
-  return Array.from({ length }, (_, offset) => {
-    const rates: number[] = [];
-    for (let i = slots.length + offset - WEEK_HOURS; i >= 1; i -= WEEK_HOURS) {
-      if (i >= slots.length) continue; // no interval ending beyond the origin
-      const a = slots[i-1], b = slots[i];
-      if (!a || !b || !a.episode.reset || a.episode !== b.episode || b.row.at - a.row.at < 15 * MIN) continue;
-      rates.push(Math.max(0, b.row.pct - a.row.pct) * HOUR / (b.row.at - a.row.at));
-    }
-    return rates.length >= 2 ? rates.reduce((a, b) => a + b, 0) / rates.length : null;
-  });
-}
-function seasonalForecast(rates: (number | null)[], pct: number, hours: number): number | null {
-  let accumulated = pct;
-  for (let i = 0; i < hours; i++) {
-    const rate = rates[i];
-    if (rate === null || rate === undefined) return null;
-    accumulated += rate * Math.min(1, hours - i);
-  }
-  return clamp(accumulated);
-}
 
 export function planSeries(s: Series, idStart = 0): Plan {
   const tickets: Ticket[] = [];
   let id = idStart, ticks = 0, noFresh = 0, unknownReset = 0;
   for (let origin = Math.ceil(s.start / HOUR) * HOUR; origin < s.end; origin += HOUR) {
     ticks++;
-    // Input order is observation time. A later publication does not get to rewrite a historical origin.
-    const visible = s.rows.filter(r => r.available <= origin && r.at <= origin);
-    const anchor = visible.at(-1);
-    const freshMinutes = s.provider === "antigravity" ? 30 : LIMITS.quotaStaleMin;
-    if (!anchor || origin - anchor.at > freshMinutes * MIN) { noFresh++; continue; }
-    const reset = activeReset(anchor);
-    if (reset === null || reset <= origin) { unknownReset++; continue; }
+    // The same basis the dashboard draws from (src/forecast/seasonal.ts): readings known by the origin, a fresh latest
+    // reading, a reset still ahead, episodes and the hour grid.
+    const freshMinutes = s.provider === "antigravity" ? AGY_FRESH_MINUTES : LIMITS.quotaStaleMin;
+    const b = forecastBasis(s.rows, origin, { claude: s.provider === "claude", freshMinutes });
+    if ("abstain" in b) {
+      if (b.abstain === "no readings" || b.abstain === "stale") noFresh++; else unknownReset++;
+      continue;
+    }
+    const { visible, anchor, reset, points, slots } = b.basis;
     const due = [
       { horizon: "6h", nominal: origin + 6 * HOUR },
       { horizon: "24h", nominal: origin + 24 * HOUR },
@@ -161,8 +115,7 @@ export function planSeries(s: Series, idStart = 0): Plan {
       { horizon: Horizon; nominal: number }[];
     if (!due.length) continue;
 
-    const points = episodes(visible, s.provider), current = points.at(-1)!.episode;
-    const slots = grid(points, origin);
+    const current = points.at(-1)!.episode;
     const context = slots.map(p => p?.episode === current ? p.row.pct : null).slice(-WEEK_HOURS);
     const first = context.findIndex(p => p !== null);
     const values = first < 0 ? [] : context.slice(first);
@@ -175,7 +128,7 @@ export function planSeries(s: Series, idStart = 0): Plan {
       const projected = (i: number) => pace[i] == null ? null : clamp(anchor.pct + pace[i]! * fromObservation);
       tickets.push({ origin, anchor, ...d, request: (d.nominal - origin) / HOUR <= maxSteps ? request : null,
         forecast: { pace1: projected(0), pace3: projected(1), pace6: projected(2),
-          seasonal: seasonalForecast(rates, anchor.pct, (d.nominal - origin) / HOUR) } });
+          seasonal: seasonalAt(rates, anchor.pct, origin, d.nominal) } });
     }
   }
   return { ticks, noFresh, unknownReset, tickets, nextId: id };

@@ -257,8 +257,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .chart-gaps ul { margin: 2px 0; padding-inline-start: 20px; line-height: 1.55; }
 @media (pointer: coarse) { .chart-gaps summary { min-height: 44px; box-sizing: border-box; align-content: center; } }
 
-/* ---------- account list ---------- */
-#accounts-list { margin-top: 26px; scroll-margin-top: 16px; }
+/* ---------- card filter: search and sort above the cards ---------- */
 .list-filter { display: flex; gap: 10px; margin-bottom: 14px; }
 .search { flex: 1; display: flex; align-items: center; gap: 9px; height: 38px; padding: 0 12px; border-radius: 9px; background: #121212; box-shadow: inset 0 0 0 1px var(--hair); color: var(--ink-3); }
 .search svg { width: 15px; height: 15px; flex: none; }
@@ -266,11 +265,6 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .search input::placeholder { color: var(--ink-3); }
 .search:focus-within { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); }
 .list-filter .pick { height: 38px; min-width: 190px; }
-.group { padding: 16px 24px 8px; margin-bottom: 16px; }
-.group-head { display: flex; align-items: center; gap: 9px; padding-bottom: 12px; flex-wrap: wrap; }
-.group-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
-.pool-line { color: var(--ink-2); margin-left: 14px; font-variant-numeric: tabular-nums; }
-.pool-line b { color: var(--ink); font-weight: 600; }
 .collapse {
   margin-left: auto; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--ink-2);
   cursor: pointer; padding: 4px 6px; border-radius: 6px; transition: transform 140ms var(--ease-out);
@@ -278,31 +272,53 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .collapse svg { width: 14px; height: 14px; transition: transform 200ms var(--ease-out); }
 .collapse[aria-expanded="false"] svg { transform: rotate(180deg); }
 .collapse:active { transform: scale(0.97); }
-.thead, .trow { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)) minmax(0, 1fr); gap: 20px; }
-.thead { color: var(--ink-2); font-size: 13px; padding: 4px 0 8px; }
-.trow { padding: 14px 0; box-shadow: inset 0 1px 0 var(--hair); align-items: start; }
-/* A provider shows only the limits it reports: a group with fewer limit columns leaves those slots empty, and Runway keeps
-   the last column so every group's Runway lines up. */
-.thead > :last-child, .trow > .runway { grid-column: -2; }
-.cred { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.cred b { font-weight: 600; overflow-wrap: anywhere; }
-.cred span { color: var(--ink-2); font-size: 13px; display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
-.cred .mini { width: 8px; height: 8px; border-radius: 2.5px; background: var(--accent); display: inline-block; }
-.cred .serves { color: var(--ink-2); }
-.cred .warn { color: var(--ink); }
-.cell { min-width: 0; }
-.cell-top { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; white-space: nowrap; }
-.cell-top b { font-weight: 600; font-variant-numeric: tabular-nums; }
-.cell-top span { color: var(--ink-2); font-size: 13px; }
-.cell-top .quiet, .quiet { color: var(--ink-2); font-weight: 400; }
+/* One loader for the whole data region: the cards dim in place (no layout shift) and, only if the reply takes longer than
+   200 ms (overview.js adds .veil-on), a small pill says what is loading. The pill sticks near the top so a long page still shows it. */
+.busy-region { position: relative; }
+.busy-region > #limits { transition: opacity 160ms ease; }
+.busy-region[aria-busy="true"] > #limits, .busy-region.span-previous > #limits { opacity: 0.45; pointer-events: none; }
+.busy-region.span-previous { opacity: 1; }
+.busy-veil { position: absolute; inset: 0; z-index: 2; pointer-events: none; visibility: hidden; opacity: 0; transition: opacity 160ms var(--ease-out); }
+.busy-region.veil-on > .busy-veil { visibility: visible; opacity: 1; }
+.busy-pill { position: sticky; top: 16px; display: flex; width: fit-content; margin: 24px auto 0; align-items: center; gap: 9px;
+  padding: 7px 14px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--hair-strong); color: var(--ink); font-size: 13px; }
+.spinner { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid #3a3a3a; border-top-color: var(--ink); animation: spin 600ms linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-color: var(--ink-2); } }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* Claude's account switch: the sum is the default; each account by its nickname. Selection changes in place. */
+.acct-switch { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 2px; }
+.chip { height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: #161616; box-shadow: inset 0 0 0 1px var(--hair);
+  color: var(--ink-2); font-weight: 500; cursor: pointer; transition: transform 140ms var(--ease-out), background-color 120ms ease, color 120ms ease; }
+.chip[aria-pressed="true"] { background: #262626; color: var(--ink); box-shadow: inset 0 0 0 1px var(--hair-strong); }
+.chip:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) { .chip:hover { color: var(--ink); } }
+@media (pointer: coarse) { .chip { height: 44px; min-width: 44px; } }
+.acct-meta { margin: 12px 0 0; color: var(--ink-2); font-size: 13.5px; overflow-wrap: anywhere; }
+.accuracy { margin: 8px 0 0; color: var(--ink-2); font-size: 13px; max-width: 72ch; }
+.accuracy p { margin: 0; }
+/* One horizon per row: easier to compare than a sentence, and it stays three short lines on a phone. */
+.accuracy ul { margin: 2px 0 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.accuracy li b { font-weight: 500; color: var(--ink); }
+.accuracy .n { white-space: nowrap; }
+/* The card's other limits, each with its own usual-week line, or why it has none, or Off. */
+.meter-forecasts { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--hair); display: grid; gap: 12px; }
+.meter-forecasts dt { color: var(--ink-2); font-size: 13.5px; margin-bottom: 2px; }
+.meter-forecasts dd { margin: 0; font-size: 14px; }
+.meter-forecasts dd b { font-weight: 500; }
+.meter-forecasts dd .sub, .meter-forecasts dd.sub { color: var(--ink-2); font-size: 13px; }
+.meter-forecasts .off dd b { color: var(--ink-2); font-weight: 400; }
+.meter-forecasts .accuracy { margin-top: 4px; }
+/* While the region's loader shows, its status line is for screen readers only: one visible loader per load. */
+.span-feedback.busy-quiet [role=status] { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.lab-summary { margin: 8px 0 0; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.lab-head .read + .collapse { margin-left: 12px; }
+/* The stats row under a card's tiles starts at the left edge, one clear step below the tiles. */
+.agy-meters + .stats, .agy-meters + .fig-note + .stats { margin: 18px 0 4px; }
+.agy-meters + .fig-note { margin-top: 8px; }
+.agy-when .stale { color: var(--ink); }
 .bar { height: 4px; border-radius: 2px; background: #262626; margin: 6px 0 5px; max-width: 120px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
-.cell-sub { color: var(--ink-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cell-sub.held { white-space: normal; overflow: visible; }
-.cell-sub.stale { color: var(--ink); display: flex; align-items: center; gap: 5px; }
-.cell-sub.stale svg { width: 12px; height: 12px; color: var(--warning); flex: none; }
-.runway b { font-weight: 600; }
-.runway b.quiet { font-weight: 400; }
 
 /* ---------- designed sections below the reference structure ---------- */
 .panel { padding: 22px 26px 22px; }
@@ -343,7 +359,6 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 @media (max-width: 1180px) {
   .lab-top { flex-wrap: wrap; }
   .stats { margin-left: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
-  .thead, .trow { grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr)) minmax(0, 1fr); gap: 14px; }
 }
 @media (max-width: 760px) {
   /* One column: a short page's spare height stays under the content, not shared into the top bar (Spend's title sat 22 px low). */
@@ -356,20 +371,17 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   main { padding: 16px 16px 48px; }
   .wrap:not(.rt) > .top { row-gap: 2px; }
   .wrap:not(.rt) > .top .meta { order: 3; flex-basis: 100%; }
-  .lab, .panel, .group { padding: 18px 16px; }
-  .lab:not([data-lab="claude"]) .lab-head { flex-wrap: wrap; }
-  .lab:not([data-lab="claude"]) .read.stale { flex-basis: 100%; margin-left: 0; text-align: left; }
+  .lab, .panel { padding: 18px 16px; }
+  /* Phone: the name and Collapse share the first line; when it was read moves to its own line under the name. */
+  .lab-head { flex-wrap: wrap; row-gap: 2px; }
+  .lab > .lab-head .collapse { margin-left: auto; }
+  .lab > .lab-head .read { order: 3; flex-basis: 100%; margin-left: 24px; text-align: left; white-space: normal; }
   .range { margin-left: 0; }
   .big { font-size: 40px; }
   .stats dd { white-space: normal; }
   .lab.compact > .lab-top .stats, .vendor-pool.compact .stats { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
   .agy-meters { grid-template-columns: minmax(0, 1fr); }
   .agy-meter .big { font-size: 30px; }
-  .thead { display: none; }
-  .trow .cell::before { content: attr(data-label); display: block; color: var(--ink-3); font-size: 12.5px; margin-bottom: 2px; }
-  .trow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .cred { grid-column: 1 / -1; }
-  .trow > .runway { grid-column: auto; }
   .mac-body { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .mac { padding: 18px 16px; }
   .page-sub { margin-top: -6px; }

@@ -3,6 +3,9 @@ import type { ClickHouse } from '../lib/clickhouse';
 import { ANTIGRAVITY_POOLS, VENDOR_IDS, type poolWindows } from '../usage/vendor-transfer';
 import { readVendorSnapshot } from './vendors';
 import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
+import { AGY_FRESH_MINUTES, FRESH_MINUTES, historyFrom, seasonalPath, type Observation } from '../forecast/seasonal';
+import { groupObservations, vendorLiveSQL, vendorObservation, type VendorRow } from '../forecast/history';
+import { measuredFor, readScores } from '../forecast/scores';
 
 export const VENDOR_RETENTION_DAYS = 30;
 // The providers with a quota reading. Kiro never had one, so it never had a recorded line either.
@@ -149,26 +152,54 @@ async function vendorCoverage(ch: Pick<ClickHouse,'queryJSON'>, snapshot: Snapsh
   return result;
 }
 
+/** Each recorded series' readings (src/forecast/history.ts), keyed `<series>/<window>` as the weekly check keys them. */
+export async function vendorReadings(ch:Pick<ClickHouse,'queryJSON'>, now = Date.now()) {
+  const rows = await ch.queryJSON<VendorRow>(vendorLiveSQL(historyFrom(now), now + 1));
+  return groupObservations(rows, r => `${r.vendor}/${r.window ?? 'other'}`, vendorObservation);
+}
+/** The hour-of-week line for one series and window, from that window's own readings only, with its own measured
+ * error. The same basis the weekly check replays (`seasonalPath` over `forecastBasis`). */
+export function vendorForecast(readings: Map<string, Observation[]> | null, key: string, window: string | null,
+  scores: ReturnType<typeof readScores>, now = Date.now()) {
+  const id = `${key}/${window ?? 'other'}`;
+  return { ...seasonalPath(readings?.get(id) ?? [], now, { claude: false, horizonHours: 240,
+    freshMinutes: key.startsWith('antigravity') ? AGY_FRESH_MINUTES : FRESH_MINUTES }), measured: measuredFor(scores, id) };
+}
+/** Codex and Grok Build: a line per window the feed reports, so the browser draws the one it binds at its own clock. */
+const windowForecasts = (readings: Map<string, Observation[]> | null, id: string, r: {window: string|null; windows?: unknown},
+  scores: ReturnType<typeof readScores>, now: number) => {
+  const windows = new Set<string|null>([r.window, ...(Array.isArray(r.windows) ? r.windows.map((w: any) => w?.window ?? null) : [])]);
+  return Object.fromEntries([...windows].map(w => [w ?? 'other', vendorForecast(readings, id, w, scores, now)]));
+};
+
 /** GETs only read history; a failed history query must not hide the latest snapshot. */
 export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<Snapshot> = readVendorSnapshot,
-  agy:AgyRead = noAgy) {
+  agy:AgyRead = noAgy, scores:() => ReturnType<typeof readScores> = () => readScores(), clock:() => number = Date.now) {
   const [snapshot, file] = await Promise.all([read(), agy().catch(() => null)]);
   const unavailable = {error:'Vendor history unavailable'};
   // agy's reading is the M1's own file: it is served (with its four recorded lines) even when the M4 snapshot is missing.
-  const [history, coverage] = await Promise.all([
+  const now = clock();
+  const [history, coverage, readings] = await Promise.all([
     'error' in snapshot && !file ? null : vendorHistory(ch).catch(() => null),
     vendorCoverage(ch, snapshot, file).catch(() => null),
+    'error' in snapshot && !file ? null : vendorReadings(ch, now).catch(() => null),
   ]);
   const agyHistory = (series: typeof history | typeof coverage, fallback: unknown) =>
     Object.fromEntries(AGY_POOLS.map(([pool]) => [pool, Object.fromEntries(
       AGY_WINDOWS.map(([meter, window]) => [meter, series?.[agyKey(pool, window)] ?? fallback]))]));
+  const scored = scores();
+  // The default prediction for each agy meter, from its own recorded series.
+  const agyForecast = () => file && readings ? Object.fromEntries(file.pools.map(p => [p.id, Object.fromEntries(AGY_WINDOWS.map(([meter, window]) =>
+    [meter, vendorForecast(readings, agyKey(p.id, window), window, scored, now)]))])) : undefined;
   const agy_quota = file ? {...file, history:agyHistory(history, unavailable),
-    ...(coverage ? {history_coverage:agyHistory(coverage, undefined)} : {})} : null;
+    ...(coverage ? {history_coverage:agyHistory(coverage, undefined)} : {}),
+    ...(readings ? {forecast:agyForecast()} : {})} : null;
   const agyPart = agy_quota ? {agy_quota} : {};
   if ('error' in snapshot) return {error:'Vendor snapshot unavailable', ...agyPart};
   return {...snapshot,vendors:Object.fromEntries(ids.map(id => [id,{...snapshot.vendors[id],
     history:history ? history[id] : unavailable,
     history_coverage:coverage?.[id],
+    ...(readings ? {forecasts:windowForecasts(readings, id, snapshot.vendors[id], scored, now)} : {}),
     ...(id === 'antigravity' ? {pool_history:Object.fromEntries(ANTIGRAVITY_POOLS.map(pool =>
       [pool, history ? history[poolKey(pool)] : unavailable])),
       pool_history_coverage:coverage && Object.fromEntries(ANTIGRAVITY_POOLS.map(pool => [pool, coverage[poolKey(pool)]]))

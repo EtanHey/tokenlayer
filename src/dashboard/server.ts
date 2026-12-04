@@ -5,6 +5,9 @@ import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
+import { FRESH_MINUTES, seasonalPath } from "../forecast/seasonal";
+import { liveClaudeHistory } from "../forecast/history";
+import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
   paceSQL, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
@@ -114,7 +117,13 @@ export function createHandler(o: {
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
+  /** The weekly forecast backtest's last result (src/forecast/weekly.ts); tests inject a fixture. */
+  forecastScores?: () => ReturnType<typeof readScores>;
 }) {
+  const forecastScores = o.forecastScores ?? (() => readScores());
+  // The hour-of-week history (src/forecast/history.ts): the weekly check's readings, read in full every 15 minutes and
+  // topped up with newly ingested rows on each overview, so the line served now is the one the check would replay.
+  const liveClaude = liveClaudeHistory(o.ch);
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
@@ -320,7 +329,7 @@ export function createHandler(o: {
           return await cached("", 25_000, async () => {
             const agy = o.agyQuota ?? readAgyFile;
             const [snapshot, hand_reading, agy_quota] = await Promise.all([
-              o.vendors ? o.vendors() : readVendorsWithHistory(o.ch, o.vendorSnapshot, agy),
+              o.vendors ? o.vendors() : readVendorsWithHistory(o.ch, o.vendorSnapshot, agy, forecastScores),
               (o.handReading ?? readHandReading)(),
               // An injected snapshot reader (tests) carries no recorded agy lines; the file itself still shows.
               o.vendors ? agy() : null,
@@ -493,6 +502,7 @@ export function createHandler(o: {
     ]);
     const clockNow = Number(clock?.[0]?.now);
     const now = agentData ? Date.parse(agentData.as_of) : Number.isFinite(clockNow) ? clockNow : Date.now();
+    const seasonal = lean ? null : await liveClaude(now);
     // Freeze the observation/clock cutoffs before the aggregate so requests after each reading are counted.
     const cutoffs = accountReads?.map(({c}) => ({ credential: labelHash(c.auth_index),
       weekly: toMs(c.quota?.observed_at), fable: toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at) })) ?? [];
@@ -537,6 +547,15 @@ export function createHandler(o: {
               run_out: view24!.kind === "lasts" ? "not before reset" : p24.empty_at,
               next_reset: resetGain(m, p24, now) } }];
         })) })),
+      // The default prediction: each account meter's own hour-of-week line and its own measured error (additive field).
+      ...(lean ? {} : { forecast: current === null || seasonal === null ? { error: "Forecast history unavailable" } : (() => {
+        const scores = forecastScores();
+        return { method: "hour-of-week", accounts: current.map(c => ({ credential: c.credential,
+          ...Object.fromEntries((["weekly", "fable"] as const).map(window => [window, {
+            ...seasonalPath(seasonal.get(`${c.credential}/${window}`) ?? [], now,
+              { claude: true, freshMinutes: FRESH_MINUTES, horizonHours: 240 }),
+            measured: measuredFor(scores, `claude/${window}/${c.credential}`) }])) })) };
+      })() }),
       history: recorded === null ? { error: "History source unavailable" }
         : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
       agents: agentData ?? { error: "Agent source unavailable" },

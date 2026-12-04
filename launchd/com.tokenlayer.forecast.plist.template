@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- tokenlayer-forecast (M1 hub only): once a week, replays the dashboard's hour-of-week prediction against the last
+     30 days of meter readings (SELECT only) and writes compact per-meter error scores the Usage cards show.
+     Install: scripts/deploy/setup.sh forecast. Rollback and checks: docs/forecast.md.
+     Secrets are read at runtime from ~/.config/tokenlayer/clickhouse.env (mode 600), never placed here. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.tokenlayer.forecast</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BUN__</string>
+    <string>__REPO__/src/forecast/weekly.ts</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>TOKENLAYER_ENV_FILES</key>
+    <string>__HOME__/.config/tokenlayer/clickhouse.env</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key>
+    <integer>1</integer>
+    <key>Hour</key>
+    <integer>4</integer>
+    <key>Minute</key>
+    <integer>17</integer>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/tokenlayer/forecast.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/tokenlayer/forecast.log</string>
+</dict>
+</plist>

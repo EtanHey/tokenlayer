@@ -15,6 +15,7 @@ import { labelHash } from "../../src/lib/hash";
 import { israelDay } from "../../src/usage-daily/types";
 import { spendApps } from "./fixtures/spend-apps";
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
+import { meter as seasonalMeter } from "../forecast/fixtures";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -931,11 +932,15 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 const spendFixture = spendApps(israelDay(now), now);
 function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null,
-  vendorRows: Record<string, object> = {}) {
+  vendorRows: Record<string, object> = {}, opts: { noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
+    inject?: (body: any) => void } = {}) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
   const hub = fakeHub();
+  // `removed` drops accounts from the hub between refreshes (an account that disappears while selected).
+  const getObservations = hub.observations;
+  hub.observations = async () => (await getObservations()).filter(a => !opts.removed?.().includes(a.id));
   const reset = (h: number) => String(Math.floor((now + h * 3600_000) / 1000));
   for (const c of hub.obs) c.quota!.observed_at = new Date(now - 60_000).toISOString(); // read a minute before the fixture clock
   Object.assign(hub.obs[0]!.quota!.signals!, { "Anthropic-Ratelimit-Unified-7d-Utilization": "0.8",
@@ -949,19 +954,45 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     return { credential: labelHash(c), hour, reset: reset(c === "a" ? 100 : 130), u: (c === "a" ? 0.5 : 0.02) + i * 0.003,
       fu: c === "a" ? 0.3 + i * 0.002 : null, read_at: Math.min(now - 60_000, hour + 1800_000) };
   }));
+  // Cut D: 30 days of readings per Claude account (a synthetic weekly rhythm), so the usual-week line has two earlier
+  // weeks to learn from. `noSeasonal` gives account b five days only: its line and the pooled line abstain. Readings
+  // every 20 min up to 5 min before the fixture clock, each ingested a minute later. The current week is lifted so its
+  // latest reading is the hub's (a: 80% weekly, 20% Fable; b: 14% weekly), as the drained rows would be.
+  const seasonal = ["a", "b"].flatMap(c => {
+    const rows = seasonalMeter({ from: now - (c === "b" && opts.noSeasonal ? 5 : 30) * 24 * 3600_000 + 3600_000 - 5 * 60_000,
+      to: now - 5 * 60_000, everyMin: 20, firstReset: now + (c === "a" ? 100 : 130) * 3600_000 });
+    const last = rows.at(-1)!;
+    const at = (target: number) => rows.map(r => r.reset === last.reset ? { ...r, pct: Math.min(100, r.pct + target - last.pct) } : r);
+    const as = (m: string, list: typeof rows) => list.map(r => ({ credential: labelHash(c), meter: m, u: r.pct / 100,
+      reset: String(r.reset! / 1000), at: r.at, available: r.at + 60_000 }));
+    return c === "a" ? [...as("weekly", at(80)), ...as("fable", at(80).map(r => ({ ...r, pct: r.pct / 4 })))] : as("weekly", at(14));
+  });
   const vendorFixture = {observed_at:new Date(now).toISOString(), vendors:Object.fromEntries(["codex","cursor","antigravity"].map(id => [id, {
     name:id, pct:id==="codex"||id==="cursor" ? 36 : null, observed_at:new Date(now).toISOString(),
     resets_at:new Date(now+48*3600000).toISOString(),window:"7d",stale:false,
     history:id==="codex"||id==="cursor" ? Array.from({length:14*24},(_,i)=>{
       const at=new Date(now-(14*24-i)*3600000).toISOString();
       return {hour:at,read_at:at,pct:i%100,window:"7d",reset_at:null};
-    }) : []
+    }) : [],
+    // What the server sends for a series with under two weeks of readings: a line per window that abstains, and says why.
+    forecasts:Object.fromEntries(["7d","5h","monthly","other"].map(w => [w, {method:"hour-of-week", points:null,
+      reason:"needs two earlier weeks of readings; has 13.9 days", history_days:13.9,
+      measured:{scored_at:null, reason:"this meter was not in the last weekly check"}}]))
   }]))};
   if (antigravity) Object.assign(vendorFixture.vendors.antigravity!, antigravity);
   for (const [id, row] of Object.entries(vendorRows)) Object.assign(vendorFixture.vendors[id]!, row);
   const file = join(dir, "hand-readings.json");
   if (handReading) writeFileSync(file, JSON.stringify({ antigravity: handReading }), { mode: 0o600 });
+  // Account a was scored by a weekly check (its own numbers); b was not. The pooled total has none of its own.
+  const h = (n: number, mae: number) => ({ eligible: n + 10, targets: n + 5, predicted: n + 2, n, mae, target_coverage: 0.9, prediction_coverage: 0.95,
+    paired: n, paired_mae: mae, pace1_mae: mae + 2, pace3_mae: mae + 1, pace6_mae: mae + 1.5, pace_mae: mae + 1, completed_cycles: 3 });
+  const forecastScores = () => ({ last: { at: new Date(now - 4 * 24 * 3600_000).toISOString(), ok: true },
+    scores: { version: 2 as const, method: "hour-of-week" as const, scored_at: new Date(now - 4 * 24 * 3600_000).toISOString(),
+      cutoff: new Date(now - 4 * 24 * 3600_000).toISOString(), window_days: 30,
+      series: { [`claude/weekly/${labelHash("a")}`]: { qualified: true, observations: 700,
+        horizons: { "6h": h(120, 1.8), "24h": h(12, 4.1), reset: h(40, 6.3) } } } } });
   const handler = createHandler({
+    forecastScores,
     handReading: () => readHandReading(file),
     agyQuota: async () => agyQuota as any,
     vendors: async () => {
@@ -973,6 +1004,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     ch: { queryJSON: async (sql: string) => {
       const spend = spendFixture(sql);
       if (spend) return spend as any;
+      if (sql.includes("tokenlayer.proxy_usage") && sql.includes(" AS available")) return seasonal as any;
       if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
       if (sql.includes("AS read_at")) return hist as any;
       if (sql.includes("ship_heartbeat")) return [{ machine: "m4", last_beat: now - 20_000, result: "ok", error_class: "", now }] as any;
@@ -988,13 +1020,22 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     } }, path: dir + "/state.json", events: dir + "/events.jsonl", page,
     m4: async () => vendorFailure() === "snapshot" ? STATES.asleep! : STATES.fresh!,
   });
-  return (r: Request) => {
+  return async (r: Request) => {
     if (r.method !== "GET") return new Response("render test is read-only", { status: 405 });
+    // Cut D: a slow 1 h reply, released by the test, proves a late reply never overwrites a newer choice.
+    if (opts.slow && r.url.includes("/api/overview?window=1h")) await opts.slow;
     // R-236 #5: the 6 h window fails, so the page must keep its 3 h label and say the refresh failed.
     if (r.url.includes("/api/overview?window=6h")) return new Response("{}", { status: 500 });
     const h = new Headers(r.headers);
     h.set("Tailscale-User-Login", "render");
-    return handler(new Request(r.url, { headers: h }));
+    if (opts.inject) h.delete("accept-encoding");
+    if (opts.removed?.().length) h.set("X-Tokenlayer-Refresh", "1");
+    const result = await handler(new Request(r.url, { headers: h }));
+    // `inject` edits the served overview body (a forecast the fixture data cannot produce directly).
+    if (!opts.inject || !result.ok || !r.url.includes("/api/overview?")) return result;
+    const body = await result.json();
+    opts.inject(body);
+    return Response.json(body, { headers: result.headers });
   };
 }
 function serveOverview(...args: Parameters<typeof overviewHandler>) {
@@ -1057,7 +1098,12 @@ const OVERVIEW = `JSON.stringify({
   inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
   tabs: [...document.querySelectorAll('#provider-tabs .tab')].map(t => t.innerText.replace(/\\s+/g, ' ').trim()),
   labs: [...document.querySelectorAll('#limits article.lab')].map(a => ({ lab: a.dataset.lab, text: a.innerText, hidden: a.hidden })),
-  groups: [...document.querySelectorAll('#acct-groups article.group')].map(g => g.innerText + [...g.querySelectorAll('[data-label]')].map(c => ' ' + c.dataset.label).join('')),
+  // Cut D: every provider's limits are tiles inside its card; Claude adds the in-place account switch.
+  tiles: Object.fromEntries([...document.querySelectorAll('#limits article.lab')].map(a => [a.dataset.lab,
+    [...a.querySelectorAll('.agy-meter .agy-label')].map(e => e.textContent)])),
+  chips: [...document.querySelectorAll('#limits [data-lab=claude] .acct-switch .chip')].map(c => [c.textContent, c.getAttribute('aria-pressed')]),
+  accuracy: [...document.querySelectorAll('#limits .accuracy')].map(e => e.textContent),
+  tableGone: !document.querySelector('#acct-groups, #accounts-list'),
   marks: [...document.querySelectorAll('#provider-tabs .tab')].map(t => { const m = t.querySelector('svg.lab-mark, svg.mark'), cs = m && getComputedStyle(m);
     return m ? [m.getBoundingClientRect().height, cs.backgroundColor, cs.paddingLeft, cs.color] : null; }),
   // What each tab's mark actually paints: every shape's resolved fill, and for a gradient, its stops' resolved colours.
@@ -1071,16 +1117,9 @@ const OVERVIEW = `JSON.stringify({
     compact: c.classList.contains('compact') })(document.querySelector('#limits article.lab[data-lab=cursor]')),
   // Cut B: what a person reads on the page (cards, tabs, tables), the limit columns per provider group and where Runway sits.
   mainText: document.querySelector('main').innerText,
-  heads: Object.fromEntries([...document.querySelectorAll('#acct-groups article.group')].map(g => [g.dataset.lab,
-    [...(g.querySelector('.trow')?.children ?? [])].slice(1).map(c => c.dataset.label)])),
-  thead: Object.fromEntries([...document.querySelectorAll('#acct-groups article.group')].map(g => [g.dataset.lab,
-    [...g.querySelectorAll('.thead span')].slice(1).map(c => c.textContent)])),
-  groupHead: Object.fromEntries([...document.querySelectorAll('#acct-groups article.group')].map(g => [g.dataset.lab,
-    g.querySelector('.group-head .pool-line')?.textContent])),
-  // Where each limit's number sits in a group's first row: one row of cells reads across at one height.
-  valueY: Object.fromEntries([...document.querySelectorAll('#acct-groups article.group')].map(g => [g.dataset.lab,
-    [...(g.querySelector('.trow')?.querySelectorAll('.cell > .cell-top') ?? [])].map(e => Math.round(e.getBoundingClientRect().top))])),
-  runwayX: [...document.querySelectorAll('#acct-groups .trow > .runway')].map(e => Math.round(e.getBoundingClientRect().left)),
+  // Where each tile's number sits: tiles that share a row read across at one height.
+  valueY: Object.fromEntries([...document.querySelectorAll('#limits article.lab')].map(a => [a.dataset.lab,
+    [...a.querySelectorAll('.agy-meter .big')].map(e => Math.round(e.getBoundingClientRect().top))])),
   pageOnly: !document.querySelector('#macs') && !document.querySelector('#spend-rows') && !document.querySelector('#controls'),
   font: getComputedStyle(document.querySelector('#limits .big')).fontFamily,
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('svg'))
@@ -1110,8 +1149,8 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       await b.goto(`http://127.0.0.1:${server.port}/`);
       let m: any;
       for (let i = 0; i < 100; i++) {
-        m = JSON.parse((await b.evaluate(`document.querySelector('#acct-groups article.group') && document.querySelector('#limits article.lab[data-lab=claude] svg.chart path') && ${font === "wide" ? WIDE_FONT : "true"} ? ${OVERVIEW} : "{}"`)) ?? "{}");
-        if (m.labs?.length && m.groups?.length) break;
+        m = JSON.parse((await b.evaluate(`document.querySelector('#limits article.lab[data-lab=claude] svg.chart path') && ${font === "wide" ? WIDE_FONT : "true"} ? ${OVERVIEW} : "{}"`)) ?? "{}");
+        if (m.labs?.length) break;
         await Bun.sleep(100);
       }
       expect(m.title).toBe("Tokenlayer");
@@ -1132,69 +1171,53 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(m.labs.map((l: any) => l.lab)).toEqual(["claude", "codex", "cursor", "antigravity"]);
       // One visible name: no "Cursor" and no "Kiro" anywhere a person reads on the Usage limits page.
       expect(m.mainText).not.toMatch(/Cursor|Kiro/);
-      // Each provider names only the limits it reports, longest period first: Claude keeps its three; Codex its weekly and
-      // 5-hour (the 5-hour a genuine 0% used, so 100% left); Grok Build its three monthly pools, named by what T3 Code says
-      // each covers; Antigravity's T3 reading its one weekly pool.
-      expect(m.heads.claude).toEqual(["7-day limit", "5-hour limit", "7-day Fable", "Runway"]);
-      expect(m.heads.codex).toEqual(["Weekly limit", "5-hour limit", "Runway"]);
-      expect(m.thead.cursor).toEqual(["Monthly limit, all models", "Monthly limit, Grok, Composer & Auto", "Monthly limit, other models", "Runway"]);
-      // On a phone the shared period moves to the group head, so the cell labels say only what each pool covers.
-      expect(m.heads.cursor).toEqual(["All models", "Grok, Composer & Auto", "Other models", "Runway"]);
-      expect(m.groupHead.cursor).toBe("46% left this month");
-      for (const id of ["codex", "cursor", "antigravity"]) expect(m.heads[id].join(" ")).not.toMatch(/Fable/);
-      // The first row's numbers read across at one height (at 390 px two pools share a row).
-      if (width < 760) expect(new Set(m.valueY.cursor.slice(0, 2)).size).toBe(1);
-      const groupOf = (id: string) => m.groups[m.labs.findIndex((l: any) => l.lab === id)];
-      expect(groupOf("codex")).not.toMatch(/Claude only|No 7-day limit|Not reported/);
-      expect(groupOf("codex")).toContain("100%");
-      expect(groupOf("cursor")).toContain("46%"); // 54% used of the month overall
-      expect(m.labs[2].text).toContain("left this month");
-      expect(m.labs[1].text).toContain("left this week");
-      // Desktop: Runway keeps the last column in every group, so the groups line up however many limits each has.
-      if (width >= 760) expect(new Set(m.runwayX).size).toBe(1);
+      // Cut D: the account table is gone; each provider's card carries one tile per limit it reports, longest period
+      // first: Claude's pooled weekly; Codex its weekly and 5-hour (the 5-hour a genuine 0% used, so 100% left); Grok Build
+      // its three monthly pools, named by what T3 Code says each covers; Antigravity's T3 reading its one weekly pool.
+      expect(m.tableGone).toBe(true);
+      expect(m.tiles).toEqual({ claude: ["Weekly limit, both accounts"], codex: ["Weekly limit", "5-hour limit"],
+        cursor: ["Monthly limit, all models", "Monthly limit, Grok, Composer & Auto", "Monthly limit, other models"], antigravity: ["Weekly limit"] });
+      for (const id of ["codex", "cursor", "antigravity"]) expect(m.tiles[id].join(" ")).not.toMatch(/Fable/);
+      // Tiles that share a row read across at one height (at 390 px they stack one per row).
+      if (width >= 760) expect(new Set(m.valueY.cursor.slice(0, 2)).size).toBe(1);
+      expect(m.labs[1].text).toContain("100%");
+      expect(m.labs[2].text).toContain("46%"); // 54% used of the month overall
+      expect(m.labs[2].text).toContain("left");
+      // Claude defaults to both accounts together; each account is a pressable chip by its nickname.
+      expect(m.chips).toEqual([["Both accounts", "true"], ["a", "false"], ["b", "false"]]);
       // The same silver on Grok Build's card: its mark, and its chart line and legend when it has a chart.
       expect(m.cursor.mark).toBe(silver);
       expect(m.cursor.lines).toEqual(m.cursor.compact ? [] : [silver]);
       const claude = m.labs[0].text;
       expect(claude).toContain("2 accounts");
       expect(claude).toContain("106%"); // 80% and 14% used: 20 + 86 left
-      expect(claude).toContain("of 200%");
-      for (const label of ["Pool empty", "First empty", "Next reset", "Pace, last 3 h"]) expect(claude).toContain(label);
+      expect(claude).toContain("left of 200%");
+      expect(claude).toMatch(/a resets first, \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 4 d/);
+      // The usual week is the default view: its line, what it learned from, and the recent pace kept beside it.
+      for (const label of ["Usual week", "Next reset", "Learned from", "Recent pace, last 3 h", "Predicted from the usual week"]) expect(claude).toContain(label);
+      expect(claude).not.toContain("Pool empty");
+      // The pooled total has no accuracy of its own; no other meter's error is lent to it.
+      expect(m.accuracy[0]).toBe("Accuracy is measured for each account on its own; choose an account to see its record.");
       expect(m.labs[1].text).toContain("1 account");
       expect(m.labs[1].text).toContain("0%"); // Codex fixture: 100% used
-      expect(m.groups[0]).toContain("7-day Fable");
-      expect(m.groups[0]).toContain("Serves Fable only");
-      expect(m.groups[0]).toContain("Not reported"); // no 5-hour signal from the hub
       expect(m.labs.map((l: any) => l.text).join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
-      if (process.env.D2_SHOTS) { // the Claude card as rendered, before any tab or hover changes it
-        const r = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#limits article.lab[data-lab=claude]').getBoundingClientRect())`));
-        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
-          clip: { x: 0, y: r.y, width, height: r.height, scale: 1 } });
-        await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}-claude.png`), Buffer.from(shot.data, "base64"));
-        // Cut B: each other provider's card and its table, with the limit columns it reports.
-        const all = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#acct-groups').getBoundingClientRect())`));
-        const tables = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
-          clip: { x: 0, y: all.y + (await b.evaluate("scrollY")), width, height: all.height, scale: 1 } });
-        await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}-all-tables.png`), Buffer.from(tables.data, "base64"));
-        for (const [kind, sel] of [["card", "#limits article.lab"], ["table", "#acct-groups article.group"]] as const)
-          for (const id of ["claude", "codex", "cursor", "antigravity"]) {
-            if (kind === "card" && id === "claude") continue; // captured above
-            const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('${sel}[data-lab=${id}]').getBoundingClientRect())`));
-            const pic = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
-              clip: { x: 0, y: box.y + (await b.evaluate("scrollY")), width, height: box.height, scale: 1 } });
-            await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}-${id}-${kind}.png`), Buffer.from(pic.data, "base64"));
-          }
+      if (process.env.D2_SHOTS) { // each card as rendered, before any tab or hover changes it
+        for (const id of ["claude", "codex", "cursor", "antigravity"]) {
+          const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#limits article.lab[data-lab=${id}]').getBoundingClientRect())`));
+          const pic = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+            clip: { x: 0, y: box.y + (await b.evaluate("scrollY")), width, height: box.height, scale: 1 } });
+          await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}-${id}.png`), Buffer.from(pic.data, "base64"));
+        }
       }
       expect(m.inner).toBe(width);
       expect({ scroll: m.scroll, wide: m.wide, spill: m.spill }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
-      // Hover a projected point (desktop: the phone emulation has no mouse): one line of text, "· projected",
-      // plus the same number at the 24 h pace.
+      // Hover a predicted point (desktop: the phone emulation has no mouse): one line of text saying it is the usual week.
       if (width >= 600) {
       const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#limits article.lab[data-lab=claude] svg.chart').getBoundingClientRect())`));
       await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.8, y: box.y + box.height / 2 });
       await Bun.sleep(150);
       const tip = await b.evaluate(`document.querySelector('#limits article.lab[data-lab=claude] .tip').textContent`);
-      expect(tip).toMatch(/^\w{3} \d\d:\d\d · \d+% left · projected · \d+% at the 24 h pace$/);
+      expect(tip).toMatch(/^\w{3} \d\d:\d\d · \d+(\.\d)?% left · usual week$/);
       }
       // orc #8: a lab without history is a compact card with one plain line and no chart.
       expect(m.labs[1].text).toContain("No chart: tokenlayer keeps no Codex history yet, only this reading.");
@@ -1205,15 +1228,15 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
         card: document.querySelector('#limits article.lab[data-lab=claude]').innerText,
         pressed: document.querySelector('#burn-window [aria-pressed=true]').dataset.window })`, (m) => m.status.startsWith("Could not"));
       expect(failed.status).toBe("Could not load 6 h pace.");
-      expect(failed.card).toContain("Pace, last 3 h");
-      expect(failed.card).not.toContain("Pace, last 6 h");
+      expect(failed.card).toContain("Recent pace, last 3 h");
+      expect(failed.card).not.toContain("last 6 h");
       expect(failed.pressed).toBe("6h");
       await b.evaluate(`document.querySelector('#burn-feedback button').click()`);
       expect(await b.evaluate(`document.querySelector('#burn-window [aria-pressed=true]').dataset.window`)).toBe("3h");
-      // A lab tab shows only that lab's card and group.
+      // A lab tab shows only that lab's card.
       await b.evaluate(`document.querySelector('.tab[data-lab=cursor]').click()`);
-      const shown = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#limits article.lab, #acct-groups article.group')].filter(a => !a.hidden).map(a => a.dataset.lab))`));
-      expect(shown).toEqual(["cursor", "cursor"]);
+      const shown = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#limits article.lab')].filter(a => !a.hidden).map(a => a.dataset.lab))`));
+      expect(shown).toEqual(["cursor"]);
       if (process.env.D2_SHOTS) {
         const shot = await b.send("Page.captureScreenshot", { format: "png" });
         await Bun.write(join(process.env.D2_SHOTS, `overview-${width}${font === "wide" ? "-wide" : ""}.png`), Buffer.from(shot.data, "base64"));
@@ -1276,10 +1299,10 @@ async function until(b: typeof shared, expression: string, ok: (m: any) => boole
   }
   return m;
 }
-// Cut B round 2: the table's quiet states. Codex read a minute ago, its 5-hour window past its reset and its weekly current;
+// Cut B round 2 (cards since cut D): the limits' quiet states. Codex read a minute ago, its 5-hour window past its reset and its weekly current;
 // Grok Build's last reading 3 h old. Each keeps its columns: "none since its reset", "not current".
 for (const width of [390, 1440])
-  test.skipIf(!chrome)(`Usage limits table: a window past its reset and a reading not current, at ${width} px`, async () => {
+  test.skipIf(!chrome)(`Usage limits cards: a window past its reset and a reading not current, at ${width} px`, async () => {
     const at = (ms: number) => new Date(now + ms).toISOString(), H = 3600_000;
     const server = serveOverview(true, undefined, () => null, undefined, null, {
       codex: { name: "Codex", pct: 30, window: "7d", kind: "weekly", resets_at: at(3 * 24 * H), observed_at: at(-60_000), stale: false, stale_reason: null,
@@ -1293,19 +1316,20 @@ for (const width of [390, 1440])
     try {
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/`);
-      const m = await until(b, `document.querySelector('#acct-groups article.group[data-lab=cursor] .trow') ? JSON.stringify(Object.fromEntries(
-        ['codex','cursor'].map(id => { const g = document.querySelector('#acct-groups article.group[data-lab=' + id + ']');
-          return [id, { cells: [...g.querySelector('.trow').children].slice(1, -1).map(c => c.innerText.replace(/\\s+/g, ' ').trim()),
+      const m = await until(b, `document.querySelector('#limits article.lab[data-lab=cursor] .agy-meter') ? JSON.stringify(Object.fromEntries(
+        ['codex','cursor'].map(id => { const g = document.querySelector('#limits article.lab[data-lab=' + id + ']');
+          return [id, { cells: [...g.querySelectorAll('.agy-meter')].map(c => c.innerText.replace(/\\s+/g, ' ').trim()),
             rect: g.getBoundingClientRect().toJSON() }]; }))) : "{}"`, (x) => !!x.cursor);
-      expect(m.codex.cells).toEqual([expect.stringMatching(/^70% in [23] d /), "No reading none since its reset"]);
-      expect(m.cursor.cells).toEqual(Array(3).fill("No reading not current"));
-      // The shared period stays named when there is no reading (on a phone the cell labels leave it out).
-      expect(await b.evaluate(`document.querySelector('#acct-groups article.group[data-lab=cursor] .pool-line').textContent`)).toBe("Monthly limits, no reading");
+      // Each limit keeps its tile and says why it has no number: "none since its reset", "not current".
+      expect(m.codex.cells).toEqual([expect.stringMatching(/^Weekly limit 70% left resets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in [23] d/),
+        "5-hour limit No reading none since its reset"]);
+      expect(m.cursor.cells).toEqual(["Monthly limit, all models", "Monthly limit, Grok, Composer & Auto", "Monthly limit, other models"]
+        .map(l => l + " Not current"));
       expect(await b.evaluate("document.documentElement.scrollWidth")).toBeLessThanOrEqual(width);
       if (process.env.D2_SHOTS) for (const id of ["codex", "cursor"]) {
         const r = m[id].rect, y = r.y + (await b.evaluate("scrollY"));
         const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y, width, height: r.height, scale: 1 } });
-        await Bun.write(join(process.env.D2_SHOTS, `states-${width}-${id}-table.png`), Buffer.from(shot.data, "base64"));
+        await Bun.write(join(process.env.D2_SHOTS, `states-${width}-${id}-card.png`), Buffer.from(shot.data, "base64"));
       }
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
@@ -1316,7 +1340,7 @@ for (const width of [390, 1440])
 // window that resets 1 ms after as_of has reset by the time the page draws: card and table cells agree on that, and the
 // weekly 92% stays current, so a stale summary cannot hide the cell's mistake.
 for (const width of [390, 1440])
-  test.skipIf(!chrome)(`Usage limits table: vendor cells use the page's display time, not Claude's as_of, at ${width} px`, async () => {
+  test.skipIf(!chrome)(`Usage limits cards: vendor tiles use the page's display time, not Claude's as_of, at ${width} px`, async () => {
     const at = (ms: number) => new Date(now + ms).toISOString(), H = 3600_000;
     const server = serveOverview(true, undefined, () => null, undefined, null, {
       codex: { name: "Codex", pct: 92, window: "7d", kind: "weekly", resets_at: at(3 * 24 * H), observed_at: at(-1000), stale: false, stale_reason: null,
@@ -1327,16 +1351,259 @@ for (const width of [390, 1440])
     try {
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/`);
-      const m = await until(b, `document.querySelector('#acct-groups article.group[data-lab=codex] .trow') ? JSON.stringify({
-        cells: [...document.querySelector('#acct-groups article.group[data-lab=codex] .trow').children].slice(1, -1).map(c => c.innerText.replace(/\\s+/g, ' ').trim()),
-        card: document.querySelector('#limits article.lab[data-lab=codex] .big')?.innerText }) : "{}"`, (x) => !!x.cells);
-      expect(m.card).toBe("8%");
-      expect(m.cells).toEqual([expect.stringMatching(/^8% in [23] d /), "No reading none since its reset"]);
+      const m = await until(b, `document.querySelector('#limits article.lab[data-lab=codex] .agy-meter') ? JSON.stringify({
+        cells: [...document.querySelectorAll('#limits article.lab[data-lab=codex] .agy-meter')].map(c => c.innerText.replace(/\\s+/g, ' ').trim()) }) : "{}"`, (x) => !!x.cells);
+      expect(m.cells).toEqual([expect.stringMatching(/^Weekly limit 8% left resets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in [23] d/),
+        "5-hour limit No reading none since its reset"]);
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);
     }
   }, 30_000);
+// Cut D: Claude's account switch, from the keyboard. The chips sit in the tab order, Enter selects in place, focus stays
+// on the chosen chip through the re-render and through an automatic refresh, and each account shows its own measured
+// error (never the pool's, never the other account's).
+const keyPress = async (b: any, key: string, code: number, shift = false) => {
+  const modifiers = shift ? 8 : 0;
+  await b.send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code, modifiers, ...(key === "Enter" ? { text: "\r" } : {}) });
+  await b.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code, modifiers });
+};
+const CLAUDE = "document.querySelector('#limits article.lab[data-lab=claude]')";
+// D2_REC=<dir>: numbered viewport frames of the loader and the keyboard switch, stitched into the PR's recording.
+let frameNo = 0;
+const recordFrame = async (b: any, name: string) => {
+  if (!process.env.D2_REC) return;
+  const shot = await b.send("Page.captureScreenshot", { format: "png" });
+  await Bun.write(join(process.env.D2_REC, `${String(++frameNo).padStart(3, "0")}-${name}.png`), Buffer.from(shot.data, "base64"));
+};
+const CLAUDE_VIEW = `JSON.stringify({ pressed: [...${CLAUDE}.querySelectorAll('.acct-switch .chip')].map(c => c.getAttribute('aria-pressed')),
+  focus: document.activeElement?.dataset?.focus ?? document.activeElement?.tagName, text: ${CLAUDE}.innerText,
+  tiles: [...${CLAUDE}.querySelectorAll('.agy-meter .agy-label')].map(e => e.textContent),
+  accuracy: ${CLAUDE}.querySelector('.acct-view > .accuracy')?.innerText ?? null,
+  predicted: ${CLAUDE}.querySelectorAll('svg.chart path[stroke-dasharray]').length,
+  announce: document.querySelector('#cards-announce').textContent,
+  scroll: document.documentElement.scrollWidth, width: innerWidth })`;
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Claude's account switch works from the keyboard and keeps focus through a refresh, at ${width} px`, async () => {
+    const server = serveOverview();
+    const b = shared;
+    const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+      const schedule = window.setInterval.bind(window);
+      window.setInterval = (fn, delay, ...args) => { if (delay === 60000) window.tickUsageRefresh = fn; return schedule(fn, delay, ...args); };` });
+    const A = labelHash("a"), B = labelHash("b");
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const pool = await until(b, `${CLAUDE}?.querySelector('.acct-switch') && ${CLAUDE}.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
+      // Both accounts together by default, with the pooled usual-week line (both accounts have history).
+      expect(pool.pressed).toEqual(["true", "false", "false"]);
+      expect(pool.predicted).toBeGreaterThan(0);
+      expect(pool.accuracy).toBe("Accuracy is measured for each account on its own; choose an account to see its record.");
+      await b.evaluate(`${CLAUDE}.querySelector('.chip[data-acct=pool]').focus(); true`);
+      if (width === 1440) await recordFrame(b, "switch-both-accounts");
+      await keyPress(b, "Tab", 9);
+      if (width === 1440) await recordFrame(b, "switch-tab-to-a");
+      expect(JSON.parse(await b.evaluate(CLAUDE_VIEW)).focus).toBe(`acct:${A}`);
+      await b.evaluate(`window.samePage = true; true`);
+      await keyPress(b, "Enter", 13);
+      const a = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[1] === "true");
+      // In place: no navigation, and focus still on the chosen chip after the card re-renders.
+      expect(await b.evaluate(`window.samePage === true && location.search === ''`)).toBe(true);
+      expect(a.pressed).toEqual(["false", "true", "false"]);
+      expect(a.focus).toBe(`acct:${A}`);
+      if (width === 1440) await recordFrame(b, "switch-enter-a");
+      expect(a.tiles).toEqual(["Weekly limit", "Fable weekly limit", "5-hour limit"]);
+      expect(a.text).toContain("Not reported by the hub");
+      expect(a.predicted).toBeGreaterThan(0);
+      // a's own dated record: three horizons, the thin one labelled as thin.
+      // One row per horizon (#295 visual review: a sentence joined by dots was hard to compare on a phone).
+      expect(a.accuracy).toMatch(/^Checked \w{3} \d{1,2} \w{3}\.\n+6 h ahead: off by 1\.8 pts on average \(120 checks\)\n24 h ahead: off by 4\.1 pts on average \(thin sample: 12 checks, 3 full cycles\)\nat the reset: off by 6\.3 pts on average \(40 checks\)$/);
+      // Fable has its own line or says why not; never the weekly numbers.
+      expect(a.text).toContain("Usual week, Fable weekly limit");
+      if (process.env.D2_SHOTS) {
+        const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: r.y + (await b.evaluate("scrollY")), width, height: r.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `claude-account-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      // An automatic refresh rebuilds the cards: the choice and the focus survive it.
+      await b.evaluate(`window.oldChip = document.activeElement; window.tickUsageRefresh(); true`);
+      const refreshed = await until(b, `!window.oldChip.isConnected ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
+      expect(refreshed.pressed).toEqual(["false", "true", "false"]);
+      expect(refreshed.focus).toBe(`acct:${A}`);
+      // b was not in the last weekly check: it says so, and a's numbers are not lent to it.
+      await keyPress(b, "Tab", 9);
+      await keyPress(b, "Enter", 13);
+      const bView = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
+      if (width === 1440) await recordFrame(b, "switch-tab-enter-b");
+      expect(bView.focus).toBe(`acct:${B}`);
+      expect(bView.accuracy).toBe("Accuracy not measured yet: this meter was not in the last weekly check.");
+      expect(bView.text).not.toContain("1.8 pts");
+      // Back to both, from the keyboard.
+      await keyPress(b, "Tab", 9, true);
+      await keyPress(b, "Tab", 9, true);
+      await keyPress(b, "Enter", 13);
+      const back = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[0] === "true");
+      if (width === 1440) await recordFrame(b, "switch-back-to-both");
+      expect(back.focus).toBe("acct:pool");
+      expect(back.scroll).toBeLessThanOrEqual(back.width);
+    } finally {
+      await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+// Cut D: an account with no history has no line of its own, and the pooled total abstains with it: no flat line.
+test.skipIf(!chrome)("an account without two earlier weeks draws no usual-week line, and the pooled total says why", async () => {
+  const server = serveOverview(false, undefined, () => null, undefined, null, {}, { noSeasonal: true });
+  const b = shared;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    const pool = await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
+    expect(pool.predicted).toBe(0);
+    expect(pool.text).toContain("No prediction yet");
+    expect(pool.text).not.toContain("Predicted from the usual week"); // the legend names no line that is not drawn
+    expect(pool.text).toMatch(/B: needs two earlier weeks of readings; has [\d.]+ days/i);
+    await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[2].click(); true`);
+    const bView = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
+    expect(bView.predicted).toBe(0);
+    expect(bView.text).toMatch(/Needs two earlier weeks of readings; has [\d.]+ days/);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+// Cut D: one loader for the whole data region. A span choice dims every card under one pill (only after 200 ms); a slow
+// reply that arrives after a newer choice is dropped, the newer content stays, and focus stays on the control used.
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`one loader dims every card while a span loads, and a late reply never overwrites a newer choice, at ${width} px`, async () => {
+  let release!: () => void;
+  const slow = new Promise<void>((r) => { release = r; });
+  const server = serveOverview(false, undefined, () => null, undefined, null, {}, { slow });
+  const b = shared;
+  const REGION = `JSON.stringify({ busy: document.querySelector('#limits-region').getAttribute('aria-busy'),
+    veil: document.querySelector('#limits-region').classList.contains('veil-on'),
+    dim: getComputedStyle(document.querySelector('#limits')).opacity,
+    cards: [...document.querySelectorAll('#limits article.lab')].map(a => getComputedStyle(a).opacity),
+    words: document.querySelector('#busy-words').textContent,
+    status: document.querySelector('#burn-feedback [role=status]').textContent,
+    statusShown: document.querySelector('#burn-feedback [role=status]').getBoundingClientRect().width > 1,
+    pressed: document.querySelector('#burn-window [aria-pressed=true]').dataset.window,
+    focus: document.activeElement?.dataset?.window ?? document.activeElement?.tagName,
+    claude: ${CLAUDE}.innerText })`;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${REGION} : "{}"`, (m) => !!m.pressed);
+    // The recording keeps its 1440 px frames only.
+    const frame = width === 1440 ? recordFrame : async (_b: unknown, _name: string) => {};
+    await frame(b, "loader-before");
+    await b.evaluate(`(() => { const x = document.querySelector('#burn-window button[data-window="1h"]'); x.focus(); x.click(); return true; })()`);
+    const quick = JSON.parse(await b.evaluate(REGION));
+    await frame(b, "loader-dimmed");
+    expect(quick.busy).toBe("true");
+    expect(quick.veil).toBe(false); // the pill waits 200 ms: a fast reply never flashes it
+    await Bun.sleep(450);
+    const loading = JSON.parse(await b.evaluate(REGION));
+    expect(loading).toMatchObject({ busy: "true", veil: true, dim: "0.45", words: "Loading 1 h pace…", pressed: "1h", focus: "1h" });
+    // One visible loader: the status line keeps its words for screen readers but is not shown beside the pill.
+    expect(loading).toMatchObject({ status: "Loading 1 h pace…", statusShown: false });
+    expect(loading.cards.every((o: string) => o === "1")).toBe(true); // one dim over the region, not per card
+    await frame(b, "loader-pill");
+    if (process.env.D2_SHOTS) {
+      const shot = await b.send("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(process.env.D2_SHOTS, `loader-${width}.png`), Buffer.from(shot.data, "base64"));
+    }
+    // A newer choice while 1 h is still loading.
+    await b.evaluate(`(() => { const y = document.querySelector('#burn-window button[data-window="3h"]'); y.focus(); y.click(); return true; })()`);
+    const settled = await until(b, REGION, (m) => m.busy !== "true" && m.pressed === "3h");
+    expect(settled.claude).toContain("Recent pace, last 3 h");
+    await frame(b, "loader-newer-choice-shown");
+    release();
+    await Bun.sleep(400);
+    await frame(b, "loader-late-reply-dropped");
+    const after = JSON.parse(await b.evaluate(REGION));
+    expect(after).toMatchObject({ busy: null, veil: false, pressed: "3h", focus: "3h", dim: "1" });
+    expect(after.claude).toContain("Recent pace, last 3 h");
+    expect(after.claude).not.toContain("last 1 h");
+  } finally {
+    release();
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+// Cut D: the usual week is the default; Recent pace is the second view, kept in the address so Back and a reload hold it.
+test.skipIf(!chrome)("the forecast view switch keeps Recent pace as a second view and survives a reload", async () => {
+  const server = serveOverview();
+  const b = shared;
+  const VIEW = `JSON.stringify({ search: location.search, pressed: document.querySelector('#forecast-view [aria-pressed=true]')?.dataset.view,
+    claude: ${CLAUDE}?.innerText ?? "", legend: ${CLAUDE}?.querySelector('.legend')?.innerText ?? "" })`;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    const usual = await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${VIEW} : "{}"`, (m) => !!m.pressed);
+    expect(usual).toMatchObject({ search: "", pressed: "usual" });
+    expect(usual.legend).toContain("Predicted from the usual week");
+    await b.evaluate(`document.querySelector('#forecast-view button[data-view=pace]').click(); true`);
+    const pace = await until(b, VIEW, (m) => m.pressed === "pace");
+    expect(pace.search).toBe("?forecast=pace");
+    expect(pace.claude).toContain("Pool empty");
+    expect(pace.legend).toContain("Projected at the last 3 h pace");
+    if (process.env.D2_SHOTS) for (const w of [390, 1440]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width: w, height: 900, deviceScaleFactor: 1, mobile: w < 600 });
+      await until(b, VIEW, (m) => m.pressed === "pace");
+      const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+      const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+        clip: { x: 0, y: r.y + (await b.evaluate("scrollY")), width: w, height: r.height, scale: 1 } });
+      await Bun.write(join(process.env.D2_SHOTS, `recent-pace-${w}.png`), Buffer.from(shot.data, "base64"));
+      await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+    }
+    await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace`);
+    expect((await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${VIEW} : "{}"`, (m) => !!m.pressed)).pressed).toBe("pace");
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+// Cut D: the table's search, sort and collapse now act on the cards themselves.
+test.skipIf(!chrome)("search, sort and collapse act on the cards, and a collapsed card keeps one summary line", async () => {
+  const server = serveOverview(true);
+  const b = shared;
+  const CARDS = `JSON.stringify({ shown: [...document.querySelectorAll('#limits article.lab')].filter(a => !a.hidden).map(a => a.dataset.lab),
+    empty: document.querySelector('#cards-empty').hidden ? null : document.querySelector('#cards-empty').textContent,
+    focus: document.activeElement?.dataset?.focus ?? document.activeElement?.id,
+    collapsed: [...document.querySelectorAll('#limits .collapse[aria-expanded=false]')].map(c => c.closest('article').dataset.lab),
+    summary: [...document.querySelectorAll('#limits .lab-summary')].filter(p => !p.hidden).map(p => p.textContent) })`;
+  const type = async (text: string) => {
+    await b.evaluate(`(() => { const s = document.querySelector('#acct-search'); s.focus(); s.value = ''; s.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    if (text) await b.send("Input.insertText", { text });
+  };
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b, `document.querySelectorAll('#limits article.lab').length === 4 ? ${CARDS} : "{}"`, (m) => !!m.shown);
+    await type("codex");
+    expect(JSON.parse(await b.evaluate(CARDS))).toMatchObject({ shown: ["codex"], empty: null, focus: "acct-search" });
+    await type("zzz");
+    expect(JSON.parse(await b.evaluate(CARDS)).empty).toMatch(/zzz/);
+    await type("");
+    // Soonest reset first: Codex and Grok Build reset in 2 d (in source order), Claude's first account in 4 d; Antigravity has
+    // no reset here, so it goes last.
+    await b.evaluate(`(() => { const s = document.querySelector('#acct-sort'); s.value = 'reset'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const sortedCards = await until(b, CARDS, (m) => m.shown?.[0] !== "claude");
+    expect(sortedCards.shown).toEqual(["codex", "cursor", "claude", "antigravity"]);
+    expect(sortedCards.focus).toBe("acct-search"); // the re-render leaves focus where it was
+    await b.evaluate(`(() => { const c = document.querySelector('#limits article.lab[data-lab=claude] .collapse'); c.focus(); c.click(); return true; })()`);
+    const shut = JSON.parse(await b.evaluate(CARDS));
+    expect(shut.collapsed).toEqual(["claude"]);
+    expect(shut.focus).toBe("collapse:claude");
+    expect(shut.summary).toEqual([expect.stringMatching(/^106% left of 200% · next reset /)]);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
 for (const width of [390, 1440])
   test.skipIf(!chrome)(`renders Agents per Mac and Spend by project as their own pages at ${width} px`, async () => {
     const server = serveOverview();
@@ -1694,9 +1961,20 @@ test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a 
 test.skipIf(!chrome)("backfilled vendor cards render recorded and projected history at desktop and phone widths", async () => {
   const b = shared, server = serveOverview(true), metrics:any[] = [];
   try {
+    // The default view is the usual week. These fixture vendors serve no usual-week line, so their cards draw only the
+    // recorded line and say why: never a flat or borrowed prediction.
+    await b.send("Emulation.setDeviceMetricsOverride",{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    const usual = await until(b, `document.querySelector('#limits article.lab[data-lab=codex] svg.chart path') ? JSON.stringify({
+      text: document.querySelector('#limits article.lab[data-lab=codex]').innerText,
+      predicted: document.querySelectorAll('#limits article.lab[data-lab=codex] path[stroke-dasharray]').length }) : "{}"`, (x) => !!x.text);
+    expect(usual.predicted).toBe(0);
+    expect(usual.text).toContain("No prediction yet");
+    expect(usual.text).not.toContain("Projected at the last");
+    // Recent pace stays as the second view.
     for (const width of [1440,390]) {
       await b.send("Emulation.setDeviceMetricsOverride",{width,height:1000,deviceScaleFactor:1,mobile:false});
-      await b.goto(`http://127.0.0.1:${server.port}/`);
+      await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace`);
       for (let i=0;i<50;i++) {
         if (await b.evaluate(`!!document.querySelector('#limits article.lab[data-lab=codex] svg.chart')`)) break;
         await Bun.sleep(50);
@@ -1761,7 +2039,6 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
           meta:document.querySelector('#top-meta').innerText,
           resetColor:${card}.querySelector('.stats dd') && getComputedStyle(${card}.querySelector('.stats dd')).color,
           figureColor:${card}.querySelector('.big') && getComputedStyle(${card}.querySelector('.big')).color,
-          group:document.querySelector('#acct-groups .group[data-lab=antigravity]').innerText,
           left:[...${card}.querySelectorAll('.vendor-pool .big')].map(x=>x.innerText),
           resets:[...${card}.querySelectorAll('.vendor-pool .stats dt')].filter(x=>x.innerText==='Resets').map(x=>x.nextElementSibling.innerText),
           rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
@@ -1812,7 +2089,7 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
           expect(view.resets[0]).not.toEqual(view.resets[1]);
         } else if (variant === "partial") {
           expect(view.text).toMatch(/100%\s+left/);
-          expect(view.group).toMatch(/Claude and GPT models.+reset has passed/i);
+          expect(view.text).toMatch(/Claude and GPT models[\s\S]+(reset has passed|none since its reset)/i);
         } else if (variant === "legacy") {
           expect(view.left).toEqual([]);
           expect(view.text).toContain("62%");
@@ -1822,7 +2099,6 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
           expect(view.text.match(/No reading/g)).toHaveLength(1);
           expect(view.text).not.toContain("0%");
           expect(view.text).not.toContain("Resets");
-          expect(view.group).not.toContain("0%");
         }
       }
     } finally {
@@ -1866,17 +2142,11 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
           off:[...${card}.querySelectorAll('.agy-meter.off')].map(x=>({text:x.innerText.replace(/\\s+/g,' '),bars:x.querySelectorAll('.agy-bar').length})),
           bars:[...${card}.querySelectorAll('.agy-bar i')].map(x=>Math.round(x.getBoundingClientRect().width / x.parentElement.getBoundingClientRect().width * 1000) / 10),
           charts:${card}.querySelectorAll('.chart-wrap svg path').length,
-          group:document.querySelector('#acct-groups .group[data-lab=antigravity]').innerText,
           rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
         if (process.env.D2_SHOTS) {
           const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
             clip: { x: 0, y: view.rect.y, width, height: view.rect.height, scale: 1 } });
           await Bun.write(join(process.env.D2_SHOTS, `antigravity-${variant}-${width}.png`), Buffer.from(shot.data, "base64"));
-          // Cut B: the table group for this reading (agy's two windows, or the hand reading).
-          const g = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#acct-groups .group[data-lab=antigravity]').getBoundingClientRect())`));
-          const table = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
-            clip: { x: 0, y: g.y + (await b.evaluate("scrollY")), width, height: g.height, scale: 1 } });
-          await Bun.write(join(process.env.D2_SHOTS, `antigravity-${variant}-${width}-table.png`), Buffer.from(table.data, "base64"));
         }
         expect(view.scroll).toBeLessThanOrEqual(view.width);
         if (variant === "agy") {
@@ -1890,20 +2160,19 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
           expect(view.text).toContain("Quota available");
           expect(view.text).not.toContain("No reading");
           expect(view.charts).toBeGreaterThan(0); // Gemini has 30 h of recorded weekly readings
-          expect(view.group).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
-          // Cut B: agy's two windows are this group's columns; no Fable column or "Claude only" filler.
-          if (width >= 760) expect(view.group).toMatch(/Weekly limit[\s\S]+5-hour limit[\s\S]+Runway/); // phone: heads are cell labels
-          expect(view.group).not.toMatch(/Fable|Claude only/);
+          expect(view.text).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
+          // agy's two windows are each pool's tiles; no Fable tile or "Claude only" filler.
+          expect(view.text).toMatch(/Weekly[\s\S]+Five-hour/);
+          expect(view.text).not.toMatch(/Fable|Claude only/);
         } else if (variant === "agy-weekly-out") {
           expect(view.text).not.toContain("Read by hand");
           expect(view.left).toEqual(["72.6%", "96.1%", "0%"]); // both pools stay; the off meter has no figure
           expect(view.bars).toEqual([72.6, 96.1, 0]);
           expect(view.off).toEqual([{ text: "Five-hour Off until the weekly limit refreshes", bars: 0 }]); // no empty bar
           expect(view.text).toMatch(/refreshes \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 2 d 1[67] h/);
-          expect(view.group).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
-          // R-267 MF1: the account list says the same as the card, never that the off meter "refreshed".
-          expect(view.group).toContain("Off until weekly refresh");
-          expect(view.group).not.toContain("Not read since its refresh");
+          expect(view.text).toMatch(/Gemini models[\s\S]+Claude and GPT models/);
+          // R-267 MF1: never that the off meter "refreshed".
+          expect(view.text).not.toContain("Not read since its refresh");
         } else if (variant === "agy-unreported") {
           unreported.push(view);
         } else {
@@ -1914,8 +2183,8 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
       for (const view of unreported) {
         expect(view.left).toEqual(["72.6%", "96.1%", "50%"]);
         expect(view.off).toEqual([{ text: "Five-hour Not reported", bars: 0 }]);
-        expect(view.group).toContain("Not reported");
-        expect(view.group).not.toContain("Not read since its refresh");
+        expect(view.text).toContain("Not reported");
+        expect(view.text).not.toContain("Not read since its refresh");
       }
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
@@ -2092,4 +2361,137 @@ test.skipIf(!chrome)("Agents: a span picked while a read comes back refresh-fail
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
   }
+}, 30_000);
+
+// #295 round one (independent reviewer reproductions, kept as regressions).
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`a selected account that disappears on refresh falls back to the pool, focused and announced, at ${width}px`, async () => {
+    let removed: string[] = [];
+    const server = serveOverview(false, undefined, () => null, undefined, null, {}, { removed: () => removed });
+    const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+      const si = window.setInterval.bind(window);
+      window.setInterval = (fn, delay, ...args) => { if (delay === 60000) window.tickUsageRefresh = fn; return si(fn, delay, ...args); };` });
+    try {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.goto(`http://127.0.0.1:${server.port}/`);
+      await until(shared, `${CLAUDE}?.querySelector('.acct-switch') ? ${CLAUDE_VIEW} : "{}"`, (m) => m.pressed?.length === 3);
+      await shared.evaluate(`${CLAUDE}.querySelector('.chip[data-acct=pool]').focus(); true`);
+      await keyPress(shared, "Tab", 9);
+      await keyPress(shared, "Enter", 13);
+      const selected = await until(shared, CLAUDE_VIEW, (m) => m.pressed?.[1] === "true");
+      expect(selected.focus).toBe(`acct:${labelHash("a")}`);
+      removed = ["a"];
+      await shared.evaluate("window.tickUsageRefresh(); true");
+      const gone = await until(shared, CLAUDE_VIEW, (m) => m.pressed?.length === 2);
+      expect(gone.pressed).toEqual(["true", "false"]);
+      expect(gone.focus).toBe("acct:pool");
+      expect(gone.announce).toBe("That account is no longer listed. Showing all Claude accounts together.");
+      expect(gone.text).not.toContain("1.8 pts");
+    } finally {
+      await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await shared.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+
+test.skipIf(!chrome)("a selected account card shows its own Fable forecast and dated error", async () => {
+  const inject = (body: any) => {
+    const a = body.forecast.accounts.find((x: any) => x.credential === labelHash("a"));
+    a.fable = { ...a.weekly, measured: { ...a.weekly.measured, horizons: { ...a.weekly.measured.horizons,
+      "6h": { ...a.weekly.measured.horizons["6h"], mae: 43.7 } } } };
+  };
+  const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject });
+  try {
+    await shared.goto(`http://127.0.0.1:${server.port}/`);
+    await until(shared, `${CLAUDE}?.querySelector('.acct-switch') ? ${CLAUDE_VIEW} : "{}"`, (m) => m.pressed?.length === 3);
+    await shared.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[1].click(); true`);
+    const view = await until(shared, CLAUDE_VIEW, (m) => m.pressed?.[1] === "true");
+    expect(view.text).toContain("Fable weekly limit");
+    expect(view.text.includes("43.7 pts")).toBe(true);
+  } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
+}, 30_000);
+
+test.skipIf(!chrome)("a binding window rebound in the browser never borrows the expired window's forecast or error", async () => {
+  const stamp = Date.now(), reset = stamp - 1_000, observed = stamp - 60_000;
+  const future = new Date(stamp + 6 * 24 * 3600_000).toISOString();
+  const h6 = { n: 15, mae: 43.7, thin: true, completed_cycles: 1 };
+  const server = serveOverview(true, undefined, () => null, undefined, null, { codex: {
+    pct: 95, window: "5h", observed_at: new Date(observed).toISOString(), resets_at: new Date(reset).toISOString(),
+    windows: [{ pct: 95, window: "5h", resets_at: new Date(reset).toISOString() },
+      { pct: 30, window: "7d", resets_at: future }],
+    forecast: { points: [{ t: observed, v: 95 }, { t: reset, v: 96 }], stop: { at: reset, why: "reset" },
+      weeks: { min: 2, max: 2 }, history_days: 21,
+      measured: { scored_at: new Date(stamp - 2 * 24 * 3600_000).toISOString(), qualified: false, horizons: { "6h": h6 } } }
+  } });
+  try {
+    await shared.goto(`http://127.0.0.1:${server.port}/`);
+    const v = await until(shared, `JSON.stringify({text: document.querySelector('#limits article[data-lab=codex]')?.innerText})`, (m) => m.text?.includes("70%"));
+    expect(v.text).toContain("70%");
+    expect(v.text).toContain("No reading");
+    expect(v.text.includes("43.7 pts")).toBe(false);
+  } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
+}, 30_000);
+
+test.skipIf(!chrome)("Antigravity shows the five-hour meter's own forecast and dated error", async () => {
+  const t = Date.now(), read = t - 120_000, h = 3600_000;
+  const iso = (at: number) => new Date(at).toISOString();
+  const stamp = (pct: number, window: string, t: number) => ({
+    hour: iso(t), read_at: iso(t), pct, window, reset_at: iso(read + (window === "5h" ? 3 : 100) * h)
+  });
+  const f = (v: number, error: number) => ({ points: [{ t: read, v }, { t: read + 2*h, v: v + 10 }],
+    stop: { at: read + 2*h, why: "support" }, weeks: { min: 2, max: 2 }, history_days: 21,
+    measured: { scored_at: iso(t - 2 * 24 * h), qualified: false, horizons: { "6h": { mae: error, n: 33, completed_cycles: 2 } } } });
+  const q = { read_at: iso(read), attempted_at: iso(read), pools: [{ id: "gemini", models: [],
+    weekly: { left_pct: 70, refreshes_at: iso(read + 100*h) }, five_hour: { left_pct: 50, refreshes_at: iso(read + 3*h) } }],
+    history: { gemini: { weekly: [stamp(20,"7d",read - 2*h), stamp(30,"7d",read - h)],
+      five_hour: [stamp(40,"5h",read - 2*h), stamp(50,"5h",read - h)] } },
+    forecast: { gemini: { weekly: f(30, 2), five_hour: { ...f(50, 43.7), points: [{ t: read, v: 50 }, { t: read + 3*h, v: 60 }], stop: { at: read + 3*h, why: "reset" },
+      measured: { ...f(50, 43.7).measured, horizons: { reset: { mae: 43.7, n: 33, completed_cycles: 2 } } } } } } };
+  const server = serveOverview(true, undefined, () => null, undefined, q);
+  try {
+    await shared.goto(`http://127.0.0.1:${server.port}/`);
+    const v = await until(shared, `JSON.stringify({ text: document.querySelector('article[data-lab=antigravity] .agy-pool')?.innerText })`,
+      (m) => m.text?.includes("50%"));
+    expect(v.text).toContain("Five-hour");
+    expect(v.text).toContain("off by 2 pts");
+    expect(v.text.includes("at the reset: off by 43.7 pts")).toBe(true);
+  } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
+}, 30_000);
+
+test.skipIf(!chrome)("after the browser rebinds Codex to its weekly window, the card shows the weekly window's own line and error", async () => {
+  const stamp = Date.now(), H = 3600_000, reset = stamp - 1_000, observed = stamp - 60_000, iso = (t: number) => new Date(t).toISOString();
+  const f = (v: number, mae: number, until: number) => ({ points: [{ t: observed, v }, { t: until, v: v + 4 }], stop: { at: until, why: "support" },
+    weeks: { min: 2, max: 3 }, history_days: 29, measured: { scored_at: iso(stamp - 2 * 24 * H), qualified: false,
+      horizons: { "6h": { n: 90, mae, thin: false, completed_cycles: 3 } } } });
+  const server = serveOverview(true, undefined, () => null, undefined, null, { codex: {
+    pct: 95, window: "5h", observed_at: iso(observed), resets_at: iso(reset),
+    windows: [{ pct: 95, window: "5h", resets_at: iso(reset) }, { pct: 30, window: "7d", resets_at: iso(stamp + 6 * 24 * H) }],
+    forecasts: { "5h": f(95, 43.7, reset), "7d": f(30, 2.1, stamp + 8 * H) } } });
+  try {
+    await shared.goto(`http://127.0.0.1:${server.port}/`);
+    const v = await until(shared, `JSON.stringify({text: document.querySelector('#limits article[data-lab=codex]')?.innerText})`, (m) => m.text?.includes("70%"));
+    expect(v.text).toContain("Usual week, weekly limit");
+    expect(v.text).toContain("6 h ahead: off by 2.1 pts on average");
+    expect(v.text.includes("43.7")).toBe(false);
+    // The expired 5-hour window has no reading since its reset: it says so instead of drawing a line.
+    expect(v.text).toContain("Usual week, 5-hour limit");
+    expect(v.text).toContain("No reading since its reset");
+  } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
+}, 30_000);
+
+test.skipIf(!chrome)("a limit whose readings are not recorded says Not tracked; an off Antigravity five-hour limit says Off", async () => {
+  const t = Date.now(), h = 3600_000, read = t - 120_000, iso = (x: number) => new Date(x).toISOString();
+  const server = serveOverview(true, undefined, () => null, undefined, { read_at: iso(read), attempted_at: iso(read), pools: [{ id: "gemini", models: [],
+    weekly: { left_pct: 0, refreshes_at: iso(read + 50 * h) }, five_hour: { left_pct: null, off: "weekly" } }], history: {}, forecast: {} }, { codex: {
+    pct: 40, window: "7d", observed_at: iso(t - 60_000), resets_at: iso(t + 50 * h),
+    windows: [{ pct: 40, window: "7d", resets_at: iso(t + 50 * h) }, { pct: 10, window: "5h", resets_at: iso(t + 2 * h) }], forecasts: {} } });
+  try {
+    await shared.goto(`http://127.0.0.1:${server.port}/`);
+    const v = await until(shared, `JSON.stringify({ codex: document.querySelector('#limits article[data-lab=codex]')?.innerText,
+      agy: document.querySelector('article[data-lab=antigravity] .agy-pool')?.innerText })`, (m) => m.codex?.includes("60%") && !!m.agy);
+    expect(v.codex).toContain("Usual week, 5-hour limit");
+    expect(v.codex).toContain("Not tracked");
+    expect(v.agy).toContain("Usual week, five-hour limit");
+    expect(v.agy).toMatch(/Usual week, five-hour limit\s+Off/);
+  } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
 }, 30_000);
