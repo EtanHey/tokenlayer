@@ -144,10 +144,10 @@ export async function readAgyUsage(o: ReadOptions = {}, receipt = newReceipt()):
     const abort = (code: AgyErrorCode) => {
       if (reapTimer !== undefined) return;
       failure ??= new AgyError(code);
+      reapTimer = setTimeout(() => finish(null, null), REAP_GRACE_MS);
       stopGroup();
       stdout.destroy();
       child.unref();
-      reapTimer = setTimeout(() => finish(null, null), REAP_GRACE_MS);
     };
     const timer = setTimeout(() => abort("timeout"), o.timeoutMs ?? 30_000);
     child.once("spawn", () => {

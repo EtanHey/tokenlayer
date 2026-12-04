@@ -70,16 +70,27 @@ test("rejects failed envelopes, unknown-only readings, duplicate known buckets a
   expect(parse([gemini([weekly, { id: "future", window: "future" }])]).pools).toHaveLength(1);
 });
 
-test("a hanging CLI and inherited stdout are stopped at a bounded deadline", async () => {
-  const dir = scratch(), pidFile = join(dir, "child.pid");
-  const started = performance.now();
-  expect(await code(readAgyUsage({ ...options("hang", [pidFile]), timeoutMs: 1000 }))).toBe("timeout");
-  expect(performance.now() - started).toBeLessThan(3000);
+function expectStopped(pidFile: string) {
   const pid = Number(readFileSync(pidFile, "utf8"));
   expect(pid).toBeGreaterThan(0);
   const state = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim();
   // An orphan may briefly be a zombie until init reaps it.
   expect(state === "" || state.startsWith("Z")).toBe(true);
+}
+
+test("a hanging CLI and inherited stdout are stopped at a bounded deadline", async () => {
+  const dir = scratch(), pidFile = join(dir, "child.pid");
+  const started = performance.now();
+  expect(await code(readAgyUsage({ ...options("hang", [pidFile]), timeoutMs: 1000 }))).toBe("timeout");
+  expect(performance.now() - started).toBeLessThan(3000);
+  expectStopped(pidFile);
+});
+
+test("a successful CLI exit also stops a descendant holding stdout open", async () => {
+  const dir = scratch(), pidFile = join(dir, "child.pid");
+  const result = await readAgyUsage({ ...options("orphan", [pidFile]), timeoutMs: 2000 });
+  expect(result.pools).toHaveLength(1);
+  expectStopped(pidFile);
 });
 
 test("stdout is bounded and stderr never becomes diagnostic content", async () => {
