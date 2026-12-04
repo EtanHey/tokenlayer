@@ -4,6 +4,7 @@ import { ANTIGRAVITY_POOLS, VENDOR_IDS, type poolWindows } from '../usage/vendor
 import { readVendorSnapshot } from './vendors';
 import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
 import { AGY_FRESH_MINUTES, FRESH_MINUTES, historyFrom, seasonalPath, type Observation } from '../forecast/seasonal';
+import { roughPath } from '../forecast/rough';
 import { groupObservations, vendorLiveSQL, vendorObservation, type VendorRow } from '../forecast/history';
 import { measuredFor, readScores } from '../forecast/scores';
 
@@ -162,8 +163,10 @@ export async function vendorReadings(ch:Pick<ClickHouse,'queryJSON'>, now = Date
 export function vendorForecast(readings: Map<string, Observation[]> | null, key: string, window: string | null,
   scores: ReturnType<typeof readScores>, now = Date.now()) {
   const id = `${key}/${window ?? 'other'}`;
-  return { ...seasonalPath(readings?.get(id) ?? [], now, { claude: false, horizonHours: 240,
-    freshMinutes: key.startsWith('antigravity') ? AGY_FRESH_MINUTES : FRESH_MINUTES }), measured: measuredFor(scores, id) };
+  const rows = readings?.get(id) ?? [];
+  const opts = { claude: false, horizonHours: 240, freshMinutes: key.startsWith('antigravity') ? AGY_FRESH_MINUTES : FRESH_MINUTES };
+  // Vendors are read on a timer, so a missing recent reading is never proof of idle: no held anchor here.
+  return { ...seasonalPath(rows, now, opts), rough: roughPath(rows, now, opts), measured: measuredFor(scores, id) };
 }
 /** Codex and Grok Build: a line per window the feed reports, so the browser draws the one it binds at its own clock. */
 const windowForecasts = (readings: Map<string, Observation[]> | null, id: string, r: {window: string|null; windows?: unknown},

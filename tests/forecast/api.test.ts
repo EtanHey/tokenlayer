@@ -143,3 +143,18 @@ test("served and replayed: Codex's line per window, from that window's own readi
   expect(f["5h"]).toMatchObject({ points: null, reason: "no reading in the last 10 minutes" });
   expect(f["5h"].measured).toEqual({ scored_at: null, reason: "this meter was not in the last weekly check" });
 });
+
+test("U2: the served line carries a rough recent-pace line beside it, and a stale meter says why with its history", async () => {
+  const fresh = (await overview(claudeRows(), origin)).forecast.accounts.find((x: any) => x.credential === A);
+  expect(fresh.weekly.rough).toMatchObject({ method: "recent-pace", anchor: "fresh", lookback_hours: 24 });
+  expect(fresh.weekly.rough.points[0]).toEqual(fresh.weekly.points[0]);
+  const idle = await overview(claudeRows({ lastAt: origin - 2 * HOUR }), origin);
+  const a = idle.forecast.accounts.find((x: any) => x.credential === A);
+  expect(a.weekly).toMatchObject({ points: null, cause: "stale", next: "a reading newer than 10 minutes" });
+  expect(Date.parse(a.weekly.last_at)).toBeLessThanOrEqual(origin - 2 * HOUR);
+  expect(a.weekly.history_days).toBeGreaterThan(25);
+  // No hub proof of idleness in this fixture: the current level is unknown, so no rough line either.
+  expect(a.weekly.rough).toMatchObject({ points: null, cause: "stale" });
+  const b = idle.forecast.accounts.find((x: any) => x.credential === B);
+  expect(b.weekly.rough).toMatchObject({ points: null, cause: "no-readings" });
+});

@@ -11,6 +11,11 @@ still available as the second view (`?forecast=pace`) until two more full weekly
 
 - **Usual week**: where the line ends (at the reset, or where support runs out) and the reset.
 - **Learned from**: the days of history used and how many earlier weeks support each hour.
+- **No usual-week line**: the card says why (no recent reading, too little history, this hour too thin, reset unknown or
+  passed), the last reading, the history on record and what would bring the line back. When the meter's current level is
+  known and it has at least an hour of readings in this reset cycle, the card instead draws a dotted **Rough estimate**
+  at its last 24 h pace, says what it is based on, and that the weekly check does not score it. It never takes the
+  usual week's name, legend or accuracy rows. Claude's pool draws a rough line only when every account has one.
 - **Accuracy**: the meter's own last measured error from the weekly check, with the date, then one row per horizon
   with its sample size and completed cycles. Fewer than 30 checks or 2 completed cycles is labelled a thin sample. A meter that was not
   scored says so. Claude's pooled total is never given an accuracy number; each account has its own.

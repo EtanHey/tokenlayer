@@ -1025,6 +1025,11 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
   return async (r: Request) => {
     if (r.method !== "GET" && !(opts.identity && new URL(r.url).pathname === "/api/identity"))
       return new Response("render test is read-only", { status: 405 });
+    // U2_BASE=<dir>: serve main's browser files (base-overview.js, base-app.css) for the PR's "before" captures.
+    if (process.env.U2_BASE && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
+      const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
+      return new Response(Bun.file(join(process.env.U2_BASE, name)), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
+    }
     if (opts.identity && process.env.IDENTITY_BASE && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
       const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
       return new Response(Bun.file("docs.local/identity/" + name), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
@@ -1469,19 +1474,60 @@ test.skipIf(!chrome)("an account without two earlier weeks draws no usual-week l
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/`);
     const pool = await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
-    expect(pool.predicted).toBe(0);
-    expect(pool.text).toContain("No prediction yet");
-    expect(pool.text).not.toContain("Predicted from the usual week"); // the legend names no line that is not drawn
-    expect(pool.text).toMatch(/B: needs two earlier weeks of readings; has [\d.]+ days/i);
+    // U2: no usual week for b, so the pool draws the accounts' rough lines added up: dotted, named rough, unscored.
+    expect(pool.predicted).toBe(1);
+    expect(await b.evaluate(`[...${CLAUDE}.querySelectorAll('svg.chart path[stroke-dasharray]')].map(p => p.getAttribute('stroke-dasharray')).join()`)).toBe("0.5 4.5");
+    expect(pool.text).toContain("Rough estimate, weekly limit, both accounts");
+    expect(pool.text).toContain("Rough estimate at the last 24 h pace");
+    expect(pool.text).not.toContain("Predicted from the usual week");
+    expect(pool.text).not.toContain("Usual week, weekly limit");
+    expect(pool.text).toMatch(/No usual-week line: b: needs two earlier weeks of readings; has [\d.]+ days\. The rough estimate is not scored by the weekly check\. The usual week returns with [\d.]+ more days of readings for b\./);
     await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[2].click(); true`);
     const bView = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
-    expect(bView.predicted).toBe(0);
-    expect(bView.text).toMatch(/Needs two earlier weeks of readings; has [\d.]+ days/);
+    expect(bView.predicted).toBe(1);
+    expect(bView.text).toContain("Rough estimate, weekly limit");
+    expect(bView.text).toMatch(/No usual-week line: needs two earlier weeks of readings; has [\d.]+ days\./);
+    expect(bView.accuracy).toBeNull(); // a rough line has no measured error
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
   }
 }, 30_000);
+// U2_SHOTS=<dir>: the PR's captures of Claude's card, synthetic nicknames a and b only. Two cases: b has five days
+// (pool and b draw the rough line), and both accounts stale with no proof of idleness (neither line; reason and next).
+// Skipped unless asked for.
+test.skipIf(!chrome || !process.env.U2_SHOTS)("U2 captures: rough fallback and the plain no-line state at 1440 and 390 px", async () => {
+  const staleAll = (body: any) => { for (const a of body.forecast.accounts) for (const m of ["weekly", "fable"]) a[m] = { method: "hour-of-week", points: null,
+    cause: "stale", reason: "no reading in the last 10 minutes", last_at: new Date(now - 2 * 3600_000).toISOString(), history_days: 29.6, hour_weeks: 4,
+    next: "a reading newer than 10 minutes", measured: a[m].measured, rough: { method: "recent-pace", points: null, cause: "stale", reason: "x" } }; };
+  const cases: [string, Parameters<typeof overviewHandler>[6]][] = [["rough", { noSeasonal: true }], ["none", { inject: staleAll }]];
+  for (const [name, opts] of cases) {
+    const server = serveOverview(false, undefined, () => null, undefined, null, {}, opts);
+    const b = shared;
+    try {
+      for (const width of [1440, 390]) {
+        await b.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+        await b.goto(`http://127.0.0.1:${server.port}/`);
+        await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
+        const snap = async (file: string) => {
+          await Bun.sleep(300);
+          const r = JSON.parse(await b.evaluate(`JSON.stringify((() => { const r = ${CLAUDE}.getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height }; })())`));
+          const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+          await Bun.write(join(process.env.U2_SHOTS!, `${file}-${width}.png`), Buffer.from(shot.data, "base64"));
+        };
+        await snap(`${name}-pool`);
+        if (name === "rough") {
+          await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[2].click(); true`);
+          await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
+          await snap("rough-account-b");
+        }
+      }
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }
+}, 60_000);
 // Cut D: one loader for the whole data region. A span choice dims every card under one pill (only after 200 ms); a slow
 // reply that arrives after a newer choice is dropped, the newer content stays, and focus stays on the control used.
 for (const width of [1440, 390])

@@ -151,6 +151,16 @@ prediction_coverage, paired, paired_mae, pace1_mae, pace3_mae, pace6_mae, pace_m
 the feed reports (keyed by window, so the page draws the window it binds at its own clock), and
 `agy_quota.forecast[pool][weekly|five_hour]`. Every earlier field is unchanged, so older clients read the same response.
 
+U2 adds, to every abstaining meter: `cause` (`no-readings`, `stale`, `unknown-reset`, `past-reset`, `short-history`,
+`sparse-hour`), `last_at` (the newest reading known at the origin, or null), `hour_weeks` (earlier weeks with a usable
+pair at the origin's hour) and `next` (the evidence that would bring the line back, in words). Every meter, line or
+not, also carries `rough` (`src/forecast/rough.ts`): `{method:"recent-pace", origin, points:[{t,v}], stop:{at,
+why:"full"|"reset"|"horizon"}, rate_per_hour, lookback_hours, span_hours, readings, anchor:"fresh"|"held"}`, or
+`{method:"recent-pace", points:null, cause, reason}`. It is a straight line at the meter's average pace over the last
+24 h of its current reset cycle, never across a reset or drop, from a fresh reading or (Claude only) a held one the hub
+proved unchanged since. With no known current level, no known reset ahead, or under an hour of readings it abstains.
+It is not scored and the page draws it only when the usual week has no line, dotted and named "Rough estimate".
+
 The line is computed from the readings the weekly check replays (`src/forecast/history.ts`, `forecastBasis` in
 `src/forecast/seasonal.ts`): the same columns, the same 30-day window, every intrahour drop and reset, and only readings
 already ingested. Claude's history is read in full every 15 minutes and topped up with newly ingested rows on each

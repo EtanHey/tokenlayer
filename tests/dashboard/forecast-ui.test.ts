@@ -93,3 +93,56 @@ test("a line that stops for want of history says up to when, in plain words", ()
   expect(s.outlook.sub.startsWith("not enough history past ")).toBe(true);
   expect(TL.usualStats(null, 100, now).outlook.sub).toBe("not enough history to predict yet");
 });
+
+// U2-forecast: a meter the usual week cannot predict shows a rough line marked rough, or says why and what it needs.
+const rough = (v0: number, perHour: number, hours: number, why = "reset") => ({ method: "recent-pace", origin: now,
+  points: [{ t: now, v: v0 }, { t: now + hours * H, v: v0 + perHour * hours }], stop: { at: now + hours * H, why },
+  rate_per_hour: perHour, lookback_hours: 24, span_hours: 18.4, readings: 96, anchor: "held" });
+const stale = { method: "hour-of-week", points: null, cause: "stale", reason: "no reading in the last 10 minutes",
+  last_at: new Date(now - 2 * H).toISOString(), history_days: 27.4, hour_weeks: 3, next: "a reading newer than 10 minutes" };
+
+test("U2: no usual week but a rough line: its stats say rough, its basis and that the usual week is missing and why", () => {
+  const s = TL.usualStats({ ...stale, rough: rough(40, 1, 20) }, 100, now);
+  expect(s.rough).toBe(true);
+  expect(s.outlook.value).toBe("40% left at the reset");
+  expect(s.outlook.sub).toContain("if the last 24 h pace holds");
+  expect(s.basis).toEqual({ value: "1%/h over 18 h", sub: "96 readings, unchanged since the last; a straight line, blind to the time of day" });
+  expect(s.why).toBe(`No reading in the last 10 minutes; last read ${TL.dayHm(now - 2 * H)}; 27 days on record, 3 earlier weeks at this hour`);
+  expect(s.need).toBe("a reading newer than 10 minutes");
+  // Neither line: the reason, the last reading, the history on record, and what it needs.
+  const none = TL.usualStats({ ...stale, rough: { method: "recent-pace", points: null, cause: "stale", reason: "x" } }, 100, now);
+  expect(none.outlook.value).toBe("No prediction yet");
+  expect(none.outlook.sub).toContain("27 days on record");
+  expect(none.need).toBe("a reading newer than 10 minutes");
+  expect(none.rough).toBeUndefined();
+});
+
+test("U2: the drawn line is the rough one, carries no measured error, and never becomes a usual-week line", () => {
+  const lab = { cap: 100, steps: [], chart: { remaining: { rec: [], proj: [], proj24: null }, drain: { rec: [], proj: [], proj24: null }, drainCap: 2 } };
+  const rng = { now, T0: now - 48 * H, T1: now + 72 * H };
+  const measured = { scored_at: new Date(now).toISOString(), horizons: {} };
+  const shown = TL.usualLab(lab, { ...stale, measured, rough: rough(40, 1, 20) }, rng);
+  expect(shown.usual.rough).toBe(true);
+  expect(shown.usual.rows).toBeNull();
+  expect(shown.usual.words).toBeNull();
+  expect(shown.chart.remaining.proj.at(-1)).toEqual({ t: now + 20 * H, v: 40 });
+  // With a usual-week line the rough one is never drawn.
+  const usual = TL.usualLab(lab, { ...line(40, 1, 20), measured, rough: rough(40, 3, 20) }, rng);
+  expect(usual.usual.rough).toBe(false);
+  expect(usual.chart.remaining.proj.at(-1)!.v).toBe(40);
+  expect(usual.usual.rows).not.toBeNull();
+  // Another limit's rough summary says so and has no accuracy rows.
+  const other = TL.meterForecast("Fable weekly limit", { ...stale, measured, rough: rough(10, 0.5, 10) }, 100, now, null);
+  expect(other).toMatchObject({ rough: true, rows: null, need: "a reading newer than 10 minutes" });
+});
+
+test("U2: rough lines pool to a rough line; a usual-week line and a rough one never mix", () => {
+  const pooled = TL.sumForecasts([rough(40, 1, 20), rough(20, 2, 10, "full")], now);
+  expect(pooled.method).toBe("recent-pace");
+  expect(pooled.points.at(-1)).toEqual({ t: now + 10 * H, v: 50 + 40 });
+  // The pool's line ends where one account fills, which is not the pool running out.
+  expect(pooled.stop.why).toBe("first-full");
+  expect(TL.roughStats(pooled, 200, now).outlook.sub).toBe("when the first account runs out, if the last 24 h pace holds");
+  expect(pooled.rate_per_hour).toBe(3);
+  expect(TL.sumForecasts([line(40, 1, 20), null], now)).toBeNull();
+});

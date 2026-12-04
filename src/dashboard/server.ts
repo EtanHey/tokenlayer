@@ -6,7 +6,8 @@ import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
-import { FRESH_MINUTES, seasonalPath } from "../forecast/seasonal";
+import { FRESH_MINUTES, seasonalPath, type Observation as Reading } from "../forecast/seasonal";
+import { roughPath } from "../forecast/rough";
 import { liveClaudeHistory } from "../forecast/history";
 import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
@@ -587,10 +588,14 @@ export function createHandler(o: {
       ...(lean ? {} : { forecast: current === null || seasonal === null ? { error: "Forecast history unavailable" } : (() => {
         const scores = forecastScores();
         return { method: "hour-of-week", accounts: current.map(c => ({ credential: c.credential,
-          ...Object.fromEntries((["weekly", "fable"] as const).map(window => [window, {
-            ...seasonalPath(seasonal.get(`${c.credential}/${window}`) ?? [], now,
-              { claude: true, freshMinutes: FRESH_MINUTES, horizonHours: 240 }),
-            measured: measuredFor(scores, `claude/${window}/${c.credential}`) }])) })) };
+          ...Object.fromEntries((["weekly", "fable"] as const).map(window => {
+            const rows = seasonal.get(`${c.credential}/${window}`) ?? [];
+            const opts = { claude: true, freshMinutes: FRESH_MINUTES, horizonHours: 240 };
+            return [window, { ...seasonalPath(rows, now, opts),
+              // The rough line beside it. Held means the hub proved no request since the reading this history ends on.
+              rough: roughPath(rows, now, { ...opts, held: heldAt(c[window], rows) }),
+              measured: measuredFor(scores, `claude/${window}/${c.credential}`) }];
+          })) })) };
       })() }),
       history: recorded === null ? { error: "History source unavailable" }
         : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
@@ -737,4 +742,10 @@ export function resolveSession(id: string) {
     }
   } catch {}
   return null;
+}
+
+/** A meter's "held" proof applies to its recorded history only when that history ends on the reading it was proven from. */
+export function heldAt(m: { state: string; observed_at: string | null; pct: number | null }, rows: Reading[]) {
+  const last = rows.at(-1), observed = toMs(m.observed_at);
+  return m.state === "held" && !!last && m.pct !== null && Math.abs(last.at - observed) <= 60_000 && Math.abs(last.pct - m.pct) < 0.1;
 }

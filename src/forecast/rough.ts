@@ -1,0 +1,61 @@
+// The rough estimate the page shows when the usual week cannot be drawn: one straight line at the meter's own average
+// pace over the last day of its current reset cycle. It is not the usual week, is never scored as it, and says so.
+// It needs a known current level (a fresh reading, or a held one: proven unchanged since by zero requests), a reset
+// still ahead, and at least two readings an hour apart. It never reaches back across a reset or drop, nor past one ahead.
+import { HOUR, MIN, activeReset, episodes, type Observation } from "./seasonal";
+
+/** How far back the rough pace looks, inside the current reset cycle. */
+export const ROUGH_LOOKBACK_HOURS = 24;
+/** The fewest minutes between the pace's first and last points. */
+export const ROUGH_MIN_SPAN_MIN = 60;
+
+export type RoughCause = "no-readings" | "stale" | "unknown-reset" | "past-reset" | "short-span";
+export type RoughPath = {
+  method: "recent-pace";
+  origin: number;
+  /** % used: now, then (when it gets there before the reset) the moment it is full, else the reset or the horizon. */
+  points: { t: number; v: number }[];
+  stop: { at: number; why: "full" | "reset" | "horizon" };
+  /** % an hour, never below zero. */
+  rate_per_hour: number;
+  lookback_hours: number;
+  /** Hours between the pace's first point and its last (now, for a held meter). */
+  span_hours: number;
+  readings: number;
+  /** fresh: the latest reading is recent; held: proven unchanged since an older one. */
+  anchor: "fresh" | "held";
+};
+export type RoughResult = RoughPath | { method: "recent-pace"; points: null; cause: RoughCause; reason: string };
+
+const clamp = (pct: number) => Math.max(0, Math.min(100, pct));
+
+export function roughPath(rows: Observation[], now: number,
+  o: { claude: boolean; freshMinutes: number; horizonHours: number; held?: boolean; lookbackHours?: number }): RoughResult {
+  const no = (cause: RoughCause, reason: string): RoughResult => ({ method: "recent-pace", points: null, cause, reason });
+  const visible = rows.filter(r => r.available <= now && r.at <= now && Number.isFinite(r.pct)).sort((a, b) => a.at - b.at);
+  const anchor = visible.at(-1);
+  if (!anchor) return no("no-readings", "no readings yet");
+  const reset = activeReset(anchor);
+  if (reset === null) return no("unknown-reset", "its reset time is not reported, so no line is drawn across it");
+  if (reset <= now) return no("past-reset", "no reading since its reset");
+  const fresh = now - anchor.at <= o.freshMinutes * MIN;
+  if (!fresh && !o.held) return no("stale", "its current level is unknown: the last reading is old and use since then is not ruled out");
+  const lookback = o.lookbackHours ?? ROUGH_LOOKBACK_HOURS;
+  const points = episodes(visible, o.claude);
+  const episode = points.at(-1)!.episode;
+  const cycle = points.filter(p => p.episode === episode && p.row.at >= now - lookback * HOUR).map(p => p.row);
+  const first = cycle[0]!;
+  // A held meter's level is known up to now: the idle time since its last reading is real, flat use.
+  const end = fresh ? anchor.at : now;
+  const span = end - first.at;
+  if (cycle.length < 2 || span < ROUGH_MIN_SPAN_MIN * MIN)
+    return no("short-span", `needs readings at least ${ROUGH_MIN_SPAN_MIN} min apart in this reset cycle; has ${cycle.length < 2 ? "one" : `${Math.round(span / MIN)} min`}`);
+  const rate = Math.max(0, (anchor.pct - first.pct) / (span / HOUR));
+  const v0 = clamp(anchor.pct), horizon = now + o.horizonHours * HOUR;
+  const full = rate > 0 ? now + (100 - v0) / rate * HOUR : Infinity;
+  const stopAt = Math.min(full, reset, horizon);
+  const stop = { at: stopAt, why: stopAt === full ? "full" as const : stopAt === reset ? "reset" as const : "horizon" as const };
+  return { method: "recent-pace", origin: now, points: [{ t: now, v: v0 }, { t: stopAt, v: clamp(v0 + rate * (stopAt - now) / HOUR) }],
+    stop, rate_per_hour: Math.round(rate * 1000) / 1000, lookback_hours: lookback, span_hours: Math.round(span / HOUR * 10) / 10,
+    readings: cycle.length, anchor: fresh ? "fresh" : "held" };
+}
