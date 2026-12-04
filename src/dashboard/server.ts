@@ -217,13 +217,14 @@ export function createHandler(o: {
         const unavailable = () => json({ status: "unavailable" });
         try {
           if (body.provider === "antigravity") return unavailable(); // agy usage does not prove a sign-in email.
-          if (typeof body.observed_at !== "string" || !Number.isFinite(Date.parse(body.observed_at)))
+          const observedMs = typeof body.observed_at === "string" ? Date.parse(body.observed_at) : NaN;
+          if (!Number.isFinite(observedMs))
             return unavailable();
           if (body.provider === "claude") {
             const obs = await o.hub.observations();
             const matches = obs.filter(c => labelHash(c.auth_index) === body.credential);
             const c = matches.length === 1 ? matches[0] : null;
-            if (!c || c.disabled || c.unavailable || c.quota?.observed_at !== body.observed_at ||
+            if (!c || c.disabled || c.unavailable || Date.parse(c.quota?.observed_at ?? "") !== observedMs ||
               quota(c.quota, "7d").stale || !validEmail(c.email)) return unavailable();
             return json({ status: "available", email: c.email });
           }

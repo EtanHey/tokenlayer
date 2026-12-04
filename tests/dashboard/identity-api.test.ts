@@ -32,6 +32,23 @@ test('identity: only a deliberate authorized reveal returns the selected Claude 
     expect(b).toEqual({status:'available',email:c.email});
   }
 });
+test('identity: Claude reveal accepts the live hub timestamp for the reading shown on the card', async () => {
+  const { h, hub, reveal } = fixture();
+  const observed = Date.now() - 30_000;
+  const localTime = new Date(observed + 2 * 3_600_000).toISOString().slice(0, -1);
+  for (const c of hub.obs) c.quota!.observed_at = localTime + '597+02:00';
+  const overview = await h(new Request(ORIGIN + '/api/overview', {headers: {'Tailscale-User-Login': 'owner'}}));
+  const { accounts } = await overview.json();
+  expect(accounts).toHaveLength(hub.obs.length);
+  for (const card of accounts) {
+    expect(card.read_at).toBe(new Date(observed).toISOString());
+    const account = hub.obs.find(c => labelHash(c.auth_index) === card.credential)!;
+    const selection = {provider: 'claude', credential: card.credential, observed_at: card.read_at};
+    expect(await (await reveal(selection)).json()).toEqual({status: 'available', email: account.email});
+    account.quota!.observed_at = new Date(observed + 1).toISOString();
+    expect(await (await reveal(selection)).json()).toEqual({status: 'unavailable'});
+  }
+});
 test('identity: refuses GET, wrong login, CSRF, Origin and invalid selection before reading identity', async () => {
   const {h,hub,reveal} = fixture();
   const b = {provider:'claude',credential:labelHash('a'),observed_at:hub.obs[0]!.quota!.observed_at};
