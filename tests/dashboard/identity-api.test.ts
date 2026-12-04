@@ -84,3 +84,28 @@ test('masked Claude handles distinguish accounts and survive stale readings', as
     expect((await (await reveal(selection)).json()).status).toBe('unavailable');
   }
 });
+
+test('a Claude quota cooldown preserves the signed-in handle and Reveal', async () => {
+  const {h, hub, reveal} = fixture();
+  const credential = hub.obs[0]!;
+  const card = async () => {
+    const response = await h(new Request(ORIGIN + '/api/overview', {
+      headers: {'Tailscale-User-Login': 'owner', 'X-Tokenlayer-Refresh': '1'},
+    }));
+    return (await response.json()).accounts.find((a: {credential: string}) =>
+      a.credential === labelHash(credential.auth_index));
+  };
+  const selection = {provider: 'claude', handle: (await card()).account_handle};
+  expect(selection.handle).toMatch(/^[0-9a-f]{32}$/);
+  credential.status = 'error';
+  credential.unavailable = true;
+  credential.status_message = 'quota exhausted';
+  expect((await card()).account_handle).toBe(selection.handle);
+  expect(await (await reveal(selection)).json()).toMatchObject({status: 'available', email: credential.email});
+  credential.disabled = true;
+  expect(await (await reveal(selection)).json()).toEqual({status: 'unavailable'});
+  credential.disabled = false;
+  credential.status_message = 'invalid credentials';
+  expect((await card()).account_handle).toBeNull();
+  expect(await (await reveal(selection)).json()).toEqual({status: 'unavailable'});
+});

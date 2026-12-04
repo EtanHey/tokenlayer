@@ -54,6 +54,16 @@ fs.openSync=function(path,...args){
     cache.usageLimits.checkedAt=new Date(0).toISOString(); save();
     expect(await read()===cache.auth.email).toBe(true);
     expect(await publish()===handle).toBe(true);
+    if (provider === 'codex') {
+      // T3 reports a provider warning when model discovery times out, even with a current sign-in.
+      const warning = {...cache, status: 'warning'};
+      save(warning);
+      expect(await publish()).toBe(handle);
+      expect(await read() === cache.auth.email).toBe(true);
+      save({...warning, auth: {...warning.auth, status: 'unauthenticated'}});
+      expect(await read()).toBeNull();
+      save();
+    }
     const replacement={...cache,auth:{...cache.auth,email:email('second')}};
     writeFileSync(join(cacheDir,provider+'.json.next'),JSON.stringify(replacement));
     expect(await read(true)===null).toBe(true);

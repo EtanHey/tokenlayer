@@ -68,7 +68,7 @@ function recovered(c: Observation, meters: Meter[], superseded: string[]) {
     });
   });
 }
-function quotaError(c: Observation) {
+export function quotaError(c: Observation) {
   const message = c.status_message ?? "";
   if (message === "quota exhausted" || message.startsWith("rate_limit_error:")) return true;
   try { return JSON.parse(message)?.error?.type === "rate_limit_error"; } catch { return false; }

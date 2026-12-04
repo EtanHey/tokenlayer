@@ -1,4 +1,5 @@
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
+import { quotaError } from "../fable/recovery";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
 import { readAgyFile } from "../usage/agy-quota";
@@ -174,7 +175,8 @@ export function createHandler(o: {
   }
   const maskKey = o.identityKey === undefined ? o.secret : o.identityKey;
   function claudeHandle(c: Observation) {
-    if (!maskKey || !c.auth_index || c.disabled || c.unavailable || c.status !== "active") return null;
+    const signedIn = (c.status === "active" && !c.unavailable) || (c.status === "error" && quotaError(c));
+    if (!maskKey || !c.auth_index || c.disabled || !signedIn) return null;
     return accountHandle(maskKey, ["hub-claude", c.auth_index], c.email);
   }
   function history() {

@@ -27,6 +27,6 @@ export function accountHandle(key: Buffer | string | null, scope: unknown[], ema
 export function vendorScope(cache: any, provider: unknown): unknown[] | null {
   const auth = cache?.auth;
   if (cache?.driver !== provider || cache.instanceId !== provider || cache.enabled !== true ||
-      cache.status !== 'ready' || auth?.status !== 'authenticated') return null;
+      (cache.status !== 'ready' && !(provider === 'codex' && cache.status === 'warning')) || auth?.status !== 'authenticated') return null;
   return ['t3-default', provider, auth.profileId, auth.workspaceId, auth.endpoint];
 }
