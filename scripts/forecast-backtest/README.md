@@ -6,8 +6,20 @@ This offline experiment replays a bounded numeric export and compares the dashbo
 
 Use an ignored worktree directory for data, requests, model files and scores. The normalizer accepts the plan's numeric JSONL projection, with the fixed fields `provider`, `meter`, `window`, `account_segment`, `observed_ms`, `available_ms`, `used_pct` and `reset_ms`. Supply the export's declared UTC cutoff. Observations must be within the previous 30 days. For another source, supply the evaluator's JSON envelope directly.
 
-```json
-{"cutoff":1767225600000,"series":[{"provider":"claude","meter":"weekly","segment":1,"start":1767139200000,"end":1767225600000,"rows":[{"at":1767182400000,"available":1767182460000,"pct":0,"reset":1767312000000}]}]}
+This JavaScript example builds a synthetic envelope using times relative to the current hour. Serialize it with `JSON.stringify` to produce the JSON input.
+
+```js
+const hour = 60 * 60 * 1000;
+const cutoff = Math.floor(Date.now() / hour) * hour;
+const at = cutoff - 12 * hour;
+const input = {
+  cutoff,
+  series: [{
+    provider: "claude", meter: "weekly", segment: 1,
+    start: cutoff - 24 * hour, end: cutoff,
+    rows: [{ at, available: at + 60_000, pct: 0, reset: cutoff + 24 * hour }],
+  }],
+};
 ```
 
 Segment numbers are export-local account ordinals. Use verified, continuous account and meter identities for qualified scoring. Series bounds are inclusive at the start and exclusive at the end. A missing percentage produces no row. A missing meter reset stays null. When the lead's legacy vendor source lacks availability, the normalizer assumes availability at observation time only for the sensitivity file. The normalizer splits legacy binding series by reported window and chooses the earliest available version of each timestamp, dropping conflicting ties instead of selecting an arbitrary value. It counts both duplicates and conflicts.

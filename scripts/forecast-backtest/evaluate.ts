@@ -23,7 +23,7 @@ type Plan = { ticks: number; noFresh: number; unknownReset: number; tickets: Tic
 const clamp = (pct: number) => Math.max(0, Math.min(100, pct));
 const iso = (at: number) => new Date(at).toISOString();
 const hour = (at: number) => Math.floor(at / HOUR) * HOUR;
-const timestamp = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1e12 && v < 1e13;
+const timestamp = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0 && String(v).length === 13;
 const percent = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100;
 const object = (v: unknown, keys: string[]): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === keys.length &&

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { HOUR, MIN, parseExport, planSeries, scoreSeries, type Row, type Series } from "../../scripts/forecast-backtest/evaluate";
 
-const t = Date.UTC(2026, 10, 1);
+const t = Math.floor(Date.now() / HOUR) * HOUR;
 const row = (hours: number, pct: number, reset: number | null = 12, delayMin = 0): Row => ({
   at: t + hours * HOUR, available: t + hours * HOUR + delayMin * MIN, pct,
   reset: reset === null ? null : t + reset * HOUR,
