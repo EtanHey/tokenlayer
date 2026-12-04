@@ -414,8 +414,8 @@ const readWhen = (t) => dayLong(t) + " " + hm(t);
 // The controller's own limits (src/fable/core.ts defaults().thresholds): weekly at 95% and Fable at 99% count as out.
 const WEEKLY_OUT = 0.95, FABLE_OUT = 0.99;
 /** The rule, one line: the controller runs it by itself (BRIEF-V9 § fixed rule). */
-function ruleLine(fableLabel, otherLabel) {
-  return "Automatic: Fable goes to " + fableLabel + " first, everything else to " + otherLabel + " first. When one runs out, the other takes over.";
+function ruleLine(fableLabel, otherLabel, off = false) {
+  return (off ? "When on: " : "Automatic: ") + "Fable goes to " + fableLabel + " first, everything else to " + otherLabel + " first. When one runs out, the other takes over.";
 }
 /** Where each model goes first now, resolved per model from the hub's read-back catalogs and priorities (the applied
  * plan): the one highest-priority account whose catalog has it, or null when two tie (no account is first). `home` is
@@ -775,7 +775,8 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const ra = route.accounts, rst = route.state?.state, rApplied = route.state?.applied ?? "UNKNOWN";
     const r = routesNow(ra, rst?.fableAccount);
     const fa = ra.find((a) => a.email === r.home.fable), ob = ra.find((a) => a.email === r.home.other);
-    $("#rule").textContent = fa && ob ? ruleLine(fa.label, ob.label) : st ? ruleLine("the Fable account", "the other account") : "";
+    const off = rApplied === "OFF";
+    $("#rule").textContent = fa && ob ? ruleLine(fa.label, ob.label, off) : st ? ruleLine("the Fable account", "the other account", off) : "";
     const read = { current: route.current, changing: routeMiss.changing, failed: routeMiss.failed, at: routeMiss.at, last: route.at };
     $("#now").textContent = route.current ? nowLine({ applied: rApplied, mode: rst?.mode, accounts: ra, fableAccount: rst?.fableAccount, labelOf, now, read })
       : routeMiss.at ? nowLine({ now, read }) : "";

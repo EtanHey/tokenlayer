@@ -110,6 +110,7 @@ const nowLine = (accounts: any[], applied = "ON", mode = "partition") => RT.nowL
 
 test("V10: the rule is said once, in plain words, with the two accounts' names", () => {
   expect(RT.ruleLine("heyman", "face")).toBe("Automatic: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
+  expect(RT.ruleLine("heyman", "face", true)).toBe("When on: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
 });
 
 test("V10: the 'now' line says what the hub is doing, from its read-back routing", () => {
