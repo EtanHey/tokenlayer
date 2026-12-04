@@ -1,5 +1,6 @@
 // Codex, Grok Build (driver `cursor`) and Antigravity limits, read from the provider caches T3 Code refreshes about once a minute
 // (~/.t3/caches/<instance>.json). Only numbers and timestamps are copied; auth stays behind.
+import type { Stats } from 'node:fs';
 import { readdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { iso } from './projection';
@@ -52,20 +53,19 @@ export async function readVendors(dir: string, now = Date.now()) {
     try {
       // The driver is inside the file, so it is read; a retired or unknown driver (Kiro) is never normalized.
       const handle = await open(join(dir, file), 'r');
-      const {c,st} = await (async () => {
-        try {
-          const st = await handle.stat();
-          if (!st.isFile() || st.size > 1048576) throw 0;
-          const c = obj(JSON.parse(await handle.readFile('utf8'))), after = await handle.stat();
-          if (after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs || after.size !== st.size) throw 0;
-          return {c,st};
-        } finally {await handle.close();}
-      })();
+      let c: Record<string, unknown>, st: Stats;
+      try {
+        st = await handle.stat();
+        if (!st.isFile() || st.size > 1048576) throw 0;
+        c = obj(JSON.parse(await handle.readFile('utf8')));
+        const after = await handle.stat();
+        if (['mtimeMs','ctimeMs','size'].some(k => after[k as keyof Stats] !== st[k as keyof Stats])) throw 0;
+      } finally {await handle.close();}
       if (!(VENDOR_IDS as readonly unknown[]).includes(c.driver)) continue;
       const r = vendorReading(c, now);
       // Numeric filesystem generation of the exact default cache read: an auth-only rewrite invalidates reveal too.
       // No identity is read, hashed or stored here. Custom/legacy sources have no reveal association.
-      if ((c.driver === 'codex' || c.driver === 'cursor') && file === `${c.driver}.json` && c.instanceId === c.driver)
+      if (c.driver !== 'antigravity' && file === `${c.driver}.json` && c.instanceId === c.driver)
         r.source_generation = {mtime_ms:st.mtimeMs,ctime_ms:st.ctimeMs,ino:st.ino};
       if (c.enabled !== false) found.push({ driver: c.driver, rank: 2 * +(r.pct !== null) + +(file === `${c.driver}.json`), r });
     } catch {}

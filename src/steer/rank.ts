@@ -1,3 +1,4 @@
+import { quotaFacts } from "./quota";
 import type { Credential } from "./types";
 
 export interface Tiers {
@@ -23,68 +24,15 @@ export interface Assessment {
   util7d: number | null;
 }
 
-const PREFIX = "anthropic-ratelimit-unified-";
-
-function signalsOf(c: Credential): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const [k, v] of Object.entries(c.quota?.signals ?? {})) out.set(k.toLowerCase(), String(v).trim());
-  return out;
-}
-
-function num(v: string | undefined): number | null {
-  if (v === undefined || v === "") return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-}
-
-function isFuture(ts: string | null | undefined, now: number): boolean {
-  if (!ts) return false;
-  const ms = Date.parse(ts);
-  return Number.isFinite(ms) && ms > now;
-}
-
-interface Window {
-  resetMs: number | null;
-  util: number | null;
-  /** The window says this credential is out of quota right now. */
-  exhausted: boolean;
-}
-
-/** Read one unified window (`5h`, `7d`, or `""` for the representative one). A window whose reset has passed is stale. */
-function window(s: Map<string, string>, name: string, now: number): Window {
-  const p = name ? `${PREFIX}${name}-` : PREFIX;
-  const resetSec = num(s.get(`${p}reset`));
-  const resetMs = resetSec === null ? null : resetSec * 1000;
-  const util = num(s.get(`${p}utilization`));
-  if (resetMs !== null && resetMs <= now) return { resetMs: null, util: null, exhausted: false };
-  const exhausted = s.get(`${p}status`)?.toLowerCase() === "rejected" || (util !== null && util >= 1);
-  return { resetMs, util, exhausted };
-}
-
+// Human-readable diagnostics stay with steering clients; the M4 usage writer imports quota facts only.
+const REASONS = ["", "disabled", "error", "unavailable", "cooling down", "7d exhausted", "5h exhausted", "rejected"] as const;
 export function assess(c: Credential, now: number): Assessment {
   const provider = (c.provider ?? c.type ?? "").trim().toLowerCase();
-  const s = signalsOf(c);
-  const h5 = window(s, "5h", now);
-  const d7 = window(s, "7d", now);
-  const base = { reset5hMs: h5.resetMs, reset7dMs: d7.resetMs, util5h: h5.util, util7d: d7.util };
+  const native = provider === "claude" && (c.account_type ?? "").trim().toLowerCase() === "oauth";
+  const { block, ...base } = quotaFacts(c, now, native);
   if (provider !== "claude") return { kind: "other", healthy: false, reason: "not claude", ...base };
   if ((c.account_type ?? "").trim().toLowerCase() !== "oauth") return { kind: "api_key", healthy: false, reason: "api key", ...base };
-
-  const reason = blocker(c, now, d7, h5, window(s, "", now));
-  return { kind: "max", healthy: reason === "", reason, ...base };
-}
-
-function blocker(c: Credential, now: number, d7: Window, h5: Window, unified: Window): string {
-  const status = (c.status ?? "").trim().toLowerCase();
-  if (c.disabled || status === "disabled") return "disabled";
-  if (status === "error") return "error";
-  if (c.unavailable) return "unavailable";
-  if (isFuture(c.next_retry_after, now)) return "cooling down";
-  if ((c.cooldowns ?? []).some((cd) => isFuture(cd.retry_at, now) || (!cd.retry_at && (cd.remaining_seconds ?? 0) > 0))) return "cooling down";
-  if (d7.exhausted) return "7d exhausted";
-  if (h5.exhausted) return "5h exhausted";
-  if (unified.exhausted) return "rejected";
-  return "";
+  return { kind: "max", healthy: block === 0, reason: REASONS[block]!, ...base };
 }
 
 const later = (a: number | null, b: number | null) => (a ?? Infinity) - (b ?? Infinity);

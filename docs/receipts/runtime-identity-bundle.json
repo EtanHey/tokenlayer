@@ -1,0 +1,87 @@
+{
+  "build": {
+    "bun": "1.4.3",
+    "entrypoint": "src/usage/main.ts",
+    "target": "bun",
+    "minify": false,
+    "external_runtime_payload_added": false
+  },
+  "base": {
+    "commit": "cb02bcd398f0d3b1400d6f0d973ce3abfd90d5ea",
+    "usage_bytes": 37180,
+    "method": "exact build after detaching the same worker checkout; original branch restored"
+  },
+  "failed_candidate": {
+    "commit": "2dcdeedd7062c5a803f90a3e77f9e33b7da7f108",
+    "usage_bytes": 38412
+  },
+  "repaired_candidate": {
+    "commit": "commit containing this receipt",
+    "usage_bytes": 37517,
+    "maximum_bytes": 37551.8,
+    "saved_bytes": 895,
+    "cli_and_api_bundle_identical": true,
+    "source_generation_checks_preserved": true,
+    "descriptor_checks_preserved": [
+      "regular file",
+      "1 MiB bound",
+      "mtimeMs",
+      "ctimeMs",
+      "size",
+      "close before publication"
+    ]
+  },
+  "all_bundle_budgets": [
+    {
+      "name": "usage",
+      "base": 37180,
+      "candidate": 37517,
+      "maximum": 37551.8,
+      "pass": true
+    },
+    {
+      "name": "steer",
+      "base": 21371,
+      "candidate": 21454,
+      "maximum": 21584.71,
+      "pass": true
+    },
+    {
+      "name": "drain",
+      "base": 24970,
+      "candidate": 24970,
+      "maximum": 25219.7,
+      "pass": true
+    },
+    {
+      "name": "ship",
+      "base": 68863,
+      "candidate": 68863,
+      "maximum": 69551.63,
+      "pass": true
+    }
+  ],
+  "parity": {
+    "reference": "2dcdeedd7062c5a803f90a3e77f9e33b7da7f108",
+    "cases": 11520,
+    "assess_equal": 11520,
+    "rank_equal": 11520
+  },
+  "validation": {
+    "typecheck": "PASS",
+    "local_full_suite": {
+      "pass": 2081,
+      "skip": 271,
+      "fail": 0,
+      "assertions": 51740,
+      "files": 242
+    },
+    "integration_caveat": "Real ClickHouse unavailable on PATH; skipped tests are not passes.",
+    "standalone_deployment_fixture": "PASS: runs built artifact from isolated directory; no source modules or live network; bound generations and Claude account states verified",
+    "hosted_rerun": "NOT_RUN at receipt creation",
+    "installed_proof": "NOT_RUN; lead-owned",
+    "ratchet_and_packaging": "unchanged"
+  },
+  "visual_proof": "No UI assets or existing images/GIFs changed from the failed candidate. Existing synthetic captures retain their original provenance.",
+  "all_bundle_comparison_method": "Frozen base module sources from Git objects; usage base cross-checked with the exact checked-out build. Candidates use the unchanged Bun.build options."
+}
