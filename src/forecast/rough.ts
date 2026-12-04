@@ -44,12 +44,16 @@ export function roughPath(rows: Observation[], now: number,
   const points = episodes(visible, o.claude);
   const episode = points.at(-1)!.episode;
   const cycle = points.filter(p => p.episode === episode && p.row.at >= now - lookback * HOUR).map(p => p.row);
+  if (cycle.length < 2) {
+    const count = cycle.length === 0 ? "no readings" : "only one reading";
+    return no("short-span", `${count} in the last ${lookback} h of this reset cycle; needs two at least an hour apart`);
+  }
   const first = cycle[0]!;
   // A held meter's level is known up to now: the idle time since its last reading is real, flat use.
   const end = fresh ? anchor.at : now;
   const span = end - first.at;
-  if (cycle.length < 2 || span < ROUGH_MIN_SPAN_MIN * MIN)
-    return no("short-span", `needs readings at least ${ROUGH_MIN_SPAN_MIN} min apart in this reset cycle; has ${cycle.length < 2 ? "one" : `${Math.round(span / MIN)} min`}`);
+  if (span < ROUGH_MIN_SPAN_MIN * MIN)
+    return no("short-span", `needs readings at least ${ROUGH_MIN_SPAN_MIN} min apart in this reset cycle; has ${Math.round(span / MIN)} min`);
   const rate = Math.max(0, (anchor.pct - first.pct) / (span / HOUR));
   const v0 = clamp(anchor.pct), horizon = now + o.horizonHours * HOUR;
   const full = rate > 0 ? now + (100 - v0) / rate * HOUR : Infinity;

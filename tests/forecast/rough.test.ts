@@ -39,6 +39,13 @@ test("a held meter (proven unchanged since its last reading) counts the idle tim
   expect(r.points[0]).toEqual({ t: now, v: rows.at(-1)!.pct });
 });
 
+test("a held account with every reading outside the lookback has no rough estimate", () => {
+  const rows = steady(now - 27 * HOUR, now - 25 * HOUR);
+  expect(roughPath(rows, now, { ...o, held: true })).toMatchObject({
+    points: null, cause: "short-span", reason: expect.stringContaining("no readings"),
+  });
+});
+
 test("the pace never reaches back across a reset or a drop", () => {
   const before = steady(now - 20 * HOUR, now - 6 * HOUR, 3).map(r => ({ ...r, reset: now - 5 * HOUR }));
   const after = steady(now - 4 * HOUR, now - 3 * MIN, 0.5, 2);
