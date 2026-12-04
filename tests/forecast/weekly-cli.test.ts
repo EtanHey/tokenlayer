@@ -1,9 +1,9 @@
 // The weekly job as launchd runs it: the real entry point (bun src/forecast/weekly.ts), its env file and score folder,
 // against a local HTTP server that answers like ClickHouse with synthetic rows. One success, then one failed run.
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HOUR } from "../../src/forecast/seasonal";
+import { HOUR, MIN } from "../../src/forecast/seasonal";
 import { meter } from "./fixtures";
 
 const root = join(import.meta.dir, "../..");
@@ -12,7 +12,9 @@ const dir = mkdtempSync(join(root, "docs.local", "forecast-cli-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const password = "synthetic-ch-password-7Qm2";
 const A = "a1b2c3d4e5f60718";
-const now = Date.now();
+// Readings at 3 minutes past each 10-minute mark, whatever the clock: one 2 s before a mark once left every hourly
+// origin's latest known reading 10 min + 1 s old, so the hosted run (job 144851160570) scored nothing. See weekly.test.ts.
+const now = Math.floor(Date.now() / (10 * MIN)) * 10 * MIN + 3 * MIN;
 const rows = meter({ from: now - 29 * 24 * HOUR, to: now - HOUR, everyMin: 10, firstReset: now + 40 * HOUR })
   .map(r => ({ credential: A, meter: "weekly", at: r.at, u: r.pct / 100, reset: String(r.reset! / 1000), available: r.at + 2_000 }));
 
@@ -46,7 +48,9 @@ test("the scheduled entry point writes a dated aggregate score file, and a faile
   expect(Date.now() - Date.parse(scores.scored_at)).toBeLessThan(60_000);
   expect(scores.window_days).toBe(30);
   const h = scores.series[`claude/weekly/${A}`].horizons;
-  expect(h["6h"].n).toBeGreaterThan(0);
+  expect(h["6h"].n).toBeGreaterThan(100); // about 340: the last two weeks of origins, each with two earlier weeks
+  expect(h["6h"].mae).toBeLessThan(1); // a repeating synthetic week is predicted closely
+  expect(scores.version).toBe(2);
   expect(h["24h"].mae).not.toBeNull();
   expect(text).not.toContain('"pct"');
   expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -60,4 +64,13 @@ test("the scheduled entry point writes a dated aggregate score file, and a faile
   expect(runs.map(r => r.ok)).toEqual([true, false]);
   expect(runs[1].stage).toBe("read");
   for (const t of [ok.out, ok.err, bad.out, bad.err, readFileSync(join(dir, "forecast", "runs.jsonl"), "utf8")]) expect(t).not.toContain(password);
+
+  // A run that reads and scores but cannot append its receipt exits 1 and leaves the published file as it was.
+  fail = false;
+  renameSync(join(dir, "forecast", "runs.jsonl"), join(dir, "runs-kept.jsonl"));
+  mkdirSync(join(dir, "forecast", "runs.jsonl"));
+  const unreceipted = await run();
+  expect(unreceipted.code).toBe(1);
+  expect(JSON.parse(unreceipted.out)).toMatchObject({ ok: false, series: 0 });
+  expect(readFileSync(file, "utf8")).toBe(text);
 }, 60_000);

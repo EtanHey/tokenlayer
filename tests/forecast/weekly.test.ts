@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { weeklyRun, vendorMeter } from "../../src/forecast/weekly";
 import { measuredFor, readScores, scoresFile, runsFile } from "../../src/forecast/scores";
 import { HOUR } from "../../src/forecast/seasonal";
+import { planSeries } from "../../scripts/forecast-backtest/evaluate";
 import { meter, mondayAhead } from "./fixtures";
 
 const dirs: string[] = [];
@@ -95,4 +96,90 @@ test("vendor series map to the evaluator's meter names and the dashboard's keys"
   expect(vendorMeter("cursor", "billing")).toEqual({ key: "cursor/billing", provider: "cursor", meter: "binding-other" });
   expect(vendorMeter("antigravity-gemini-weekly", "7d")).toEqual({ key: "antigravity-gemini-weekly/7d", provider: "antigravity", meter: "gemini-weekly" });
   expect(vendorMeter("kiro", "7d")).toBeNull();
+});
+
+// #295 round one, finding 4: separate counts and a like-for-like comparison, kept readable for version-1 files.
+test("each horizon stores eligible, target, predicted and matched counts and paired errors on the same targets", async () => {
+  const dir = fresh();
+  await weeklyRun({ ch: fakeCH(fixture()), dir, now });
+  const raw = JSON.parse(readFileSync(scoresFile(dir), "utf8"));
+  expect(raw.version).toBe(2);
+  const h = raw.series[`claude/weekly/${A}`].horizons["6h"];
+  expect(h.eligible).toBeGreaterThanOrEqual(h.targets);
+  expect(h.targets).toBeGreaterThanOrEqual(h.n);
+  expect(h.predicted).toBeGreaterThanOrEqual(h.n);
+  expect(h.n).toBeGreaterThan(0);
+  expect(h.target_coverage).toBeCloseTo(h.targets / h.eligible, 3);
+  expect(h.prediction_coverage).toBeCloseTo(h.n / h.targets, 3);
+  expect(h.paired).toBeGreaterThan(0);
+  expect(h.paired).toBeLessThanOrEqual(h.n);
+  for (const k of ["paired_mae", "pace1_mae", "pace3_mae", "pace6_mae"]) expect(typeof h[k]).toBe("number");
+  expect(h.pace_mae).toBe(Math.min(h.pace1_mae, h.pace3_mae, h.pace6_mae));
+});
+
+test("a sparse meter keeps eligible origins apart from scored ones (the old file merged them)", async () => {
+  const { summarize } = await import("../../src/forecast/weekly");
+  // The reviewer's origin, moved by whole 8904-hour cycles (53 x 168) so both the gap cycle and the hour of week line up.
+  const cycle = 8904 * HOUR, at = (Math.floor(Date.now() / cycle) + 1) * cycle + 300 * HOUR;
+  // The reviewer's sparse fixture: four of every 53 hours unread.
+  const rows = meter({ from: at - 29 * 24 * HOUR, to: at + 28 * HOUR, firstReset: at + 30 * HOUR, everyMin: 10 })
+    .filter(r => { const t = Math.floor(r.at / HOUR) % 53; return t < 7 || t > 10; }).map(r => ({ ...r, available: r.at + 60_000 }));
+  const h = summarize({ provider: "claude", meter: "weekly", segment: 1, start: rows[0]!.at, end: at + 29 * HOUR, rows }, true).horizons["6h"];
+  expect({ eligible: h.eligible, targets: h.targets, n: h.n }).toEqual({ eligible: 638, targets: 598, n: 268 });
+  expect(h.target_coverage).toBe(0.937);
+  expect(h.prediction_coverage).toBe(0.448);
+});
+
+test("a version-1 score file still reads: its errors show, the counts it lacked read as unknown", () => {
+  const dir = fresh();
+  const old = { n: 120, mae: 1.84, coverage: 0.42, pace_mae: 2.4, paired: 60, completed_cycles: 3 };
+  writeFileSync(scoresFile(dir), JSON.stringify({ version: 1, method: "hour-of-week", scored_at: new Date(now).toISOString(),
+    cutoff: new Date(now).toISOString(), window_days: 30, series: { "codex/7d": { qualified: false, observations: 9,
+      horizons: { "6h": old, "24h": old, reset: { ...old, n: 0, mae: null } } } } }));
+  const m = measuredFor(readScores(dir), "codex/7d");
+  expect(m.horizons!["6h"]).toMatchObject({ n: 120, mae: 1.84, completed_cycles: 3, eligible: null, targets: null, predicted: null,
+    target_coverage: null, prediction_coverage: null, paired_mae: null, pace_mae: null });
+  expect(m.horizons!.reset).toMatchObject({ n: 0, mae: null, thin: true });
+});
+
+// Finding 5: the receipt is the commit point.
+test("a run whose receipt cannot be appended reports failure and keeps the last good scores", async () => {
+  const { mkdirSync } = await import("node:fs");
+  const dir = fresh();
+  expect((await weeklyRun({ ch: fakeCH(fixture()), dir, now })).ok).toBe(true);
+  const good = readFileSync(scoresFile(dir), "utf8");
+  rmSync(runsFile(dir));
+  mkdirSync(runsFile(dir)); // a directory where the log should be: the append fails after the new file was prepared
+  expect(await weeklyRun({ ch: fakeCH(fixture()), dir, now: now + 7 * 24 * HOUR })).toEqual({ ok: false, series: 0 });
+  expect(readFileSync(scoresFile(dir), "utf8")).toBe(good);
+  expect(readScores(dir).scores!.scored_at).toBe(new Date(now).toISOString());
+  // With no earlier file, a failed receipt leaves none rather than an unreceipted one.
+  const empty = fresh();
+  mkdirSync(runsFile(empty));
+  expect((await weeklyRun({ ch: fakeCH(fixture()), dir: empty, now })).ok).toBe(false);
+  expect(readScores(empty).scores).toBeNull();
+});
+
+// Hosted job 144851160570: the CLI fixture's readings were spaced 10 min from the test's own clock, each known 2 s
+// later. When that clock fell in the last 2 s before a 10-minute mark, every hour's newest reading became known just
+// after the hour, so each origin's latest known reading was 10 min + under 2 s old: past the 10-minute freshness rule.
+// Every origin was skipped (no fresh reading) and no 6 h prediction existed. The rule is right; the fixture now pins
+// its offset, and both sides of the boundary are exercised here.
+test("readings 10 min apart known 2 s late: a clock 2 s before a 10-minute mark leaves every origin stale", async () => {
+  const { exportHistory } = await import("../../src/forecast/weekly");
+  const run = async (clock: number) => {
+    const rows = meter({ from: clock - 29 * 24 * HOUR, to: clock - HOUR, everyMin: 10, firstReset: clock + 40 * HOUR })
+      .map(r => ({ credential: A, meter: "weekly", at: r.at, u: r.pct / 100, reset: String(r.reset! / 1000), available: r.at + 2_000 }));
+    const { envelope } = await exportHistory({ async queryJSON<T>(sql: string) { return (sql.includes("proxy_usage") ? rows : []) as T[]; } },
+      Math.floor(clock / HOUR) * HOUR);
+    const plan = planSeries(envelope.series[0]!);
+    return { origins: plan.ticks, stale: plan.noFresh, sixHour: plan.tickets.filter(t => t.horizon === "6h").length };
+  };
+  const mark = Math.floor(now / HOUR) * HOUR + 50 * 60_000; // a 10-minute mark
+  const failing = await run(mark - 1_000), passing = await run(mark - 3_000), pinned = await run(mark + 3 * 60_000);
+  expect(failing.stale).toBe(failing.origins);
+  expect(failing.sixHour).toBe(0);
+  expect(passing.stale).toBe(0);
+  expect(passing.sixHour).toBeGreaterThan(500);
+  expect(pinned.sixHour).toBeGreaterThan(500);
 });
