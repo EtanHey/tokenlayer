@@ -1,7 +1,4 @@
-// Routing page. Reads only (/api/state, /api/accounts, /api/metrics?window=48h|7d|30d, /api/sessions) and has no controls: the
-// hub routes by itself (Fable prefers the Fable account, everything else the other; when one runs out the other takes
-// over) and the controller watches resets by itself. The pure helpers come first and are exported on globalThis.RT for
-// tests; the page wiring runs only when the Routing markup is present.
+// The hub routes automatically when the Fable split is on. The pure helpers are exported on globalThis.RT for tests.
 "use strict";
 const HOUR = 3600000;
 const TZ = "Asia/Jerusalem";
@@ -224,7 +221,7 @@ function transitions(events) {
     const t = toMs(e.at);
     if (!Number.isFinite(t) || e.status !== "readback") continue;
     if (e.stage === "off" && !e.id) out.push({ t, on: false });
-    else if (e.stage === "restrict") out.push({ t, on: true });
+    else if (e.stage === "partition" || e.stage === "restrict") out.push({ t, on: true });
   }
   return out.sort((a, b) => a.t - b.t);
 }
@@ -291,7 +288,7 @@ function serves(excluded) {
 }
 /** The excluded-models list an intent asks for (older log lines call it `target`). */
 const excluded = (e) => (e.fields ? e.fields.excluded_models : e.target ?? null);
-const SPLIT_STAGES = ["expand", "priority", "restrict", "off"];
+const SPLIT_STAGES = ["expand", "priority", "restrict", "off", "partition"];
 const RESET_STAGES = ["reset-consumed", "reset-recovery", "resets-set", "reset-used"];
 
 /** One log line per operation (its intent and readback folded together), newest first. `labelOf` names an account. */
@@ -319,9 +316,11 @@ function logEntries(events, labelOf, now) {
       for (const e of list) {
         const words = e.stage === "priority" ? acct(e) + ": priority " + (e.fields?.priority ?? "default")
           : e.stage === "off" ? acct(e) + ": every model, default order"
+          : e.stage === "partition" ? "Use automatic Fable routing"
           : acct(e) + " serves " + serves(excluded(e));
         if (e.status === "intent") steps.push({ t: e.t, k: "Asked", d: words });
         else steps.push({ t: e.t, k: "Read back", d: e.stage === "off" && !e.id ? "Both accounts serve every model"
+          : e.stage === "partition" ? "Automatic Fable routing is on"
           : "Matches" + (Array.isArray(e.catalog) ? ": " + e.catalog.length + " models" + (e.priority !== undefined && e.priority !== null ? ", priority " + e.priority : "") : "") });
       }
       // The readbacks that confirm this operation; it is confirmed when the last of them came back, not when it was asked.
@@ -336,6 +335,7 @@ function logEntries(events, labelOf, now) {
       const failed = res === "bad";
       if (stages.has("off")) sum = done ? "Turned the split off: every model on both accounts"
         : failed ? "Turning the split off did not finish" : "Turning the split off";
+      else if (stages.has("partition")) sum = done ? "Turned the split on" : failed ? "Turning the split on did not finish" : "Turning the split on";
       else if (restricted.length) {
         const words = restricted.map((e) => acct(e) + " serves " + serves(excluded(e))).join(", ");
         sum = (done ? "Turned the split on: " : failed ? "Turning the split on did not stick: " : "Turning the split on: ") + words;
@@ -381,7 +381,7 @@ function logEntries(events, labelOf, now) {
       sum = String(first.stage);
       steps.push({ t: first.t, k: String(first.status ?? "Logged"), d: String(first.stage) });
     }
-    const change = kind !== "Split" ? null : stages.has("off") ? "off" : stages.has("restrict") ? "on" : "other";
+    const change = kind !== "Split" ? null : stages.has("off") ? "off" : stages.has("partition") || stages.has("restrict") ? "on" : "other";
     out.push({ key, op: first.op ?? null, t: first.t, confirmedAt, kind, change, sum, res, actor: first.actor ?? "the controller", steps });
   }
   return out.sort((a, b) => b.t - a.t);
@@ -393,7 +393,8 @@ function confirmedLine(applied, events, labelOf, now) {
   const newest = logEntries(events, labelOf, now).find((e) => (e.change === "on" || e.change === "off") && e.res === "ok");
   if (!newest || newest.change !== (applied === "OFF" ? "off" : "on")) return "the hub reports it " + (applied === "OFF" ? "off" : "on");
   const t = newest.confirmedAt;
-  return "confirmed by the hub " + (dayLong(t) === dayLong(now) ? "at " : "on " + dayLong(t) + " at ") + hm(t);
+  const actor = newest.actor === "the controller" ? "" : " · " + newest.actor;
+  return "confirmed by the hub " + (dayLong(t) === dayLong(now) ? "at " : "on " + dayLong(t) + " at ") + hm(t) + actor;
 }
 /** "20:44 – 23:40", with the weekday on an end that is not today (Israel time). */
 function activeSpan(first, last, now) {
@@ -409,7 +410,7 @@ function accountCell(labels) {
 }
 /** "Tue 1 Dec 01:12": a reading's time with its day, never a numeric day/month that reads both ways. */
 const readWhen = (t) => dayLong(t) + " " + hm(t);
-/* ---------------- V10: the automatic rule, what the hub does now, and resets as facts (no controls) ---------------- */
+/* ---------------- the automatic rule, what the hub does now, and resets as facts ---------------- */
 // The controller's own limits (src/fable/core.ts defaults().thresholds): weekly at 95% and Fable at 99% count as out.
 const WEEKLY_OUT = 0.95, FABLE_OUT = 0.99;
 /** The rule, one line: the controller runs it by itself (BRIEF-V9 § fixed rule). */
@@ -556,7 +557,7 @@ function nowLine({ applied, mode, accounts, fableAccount, labelOf, now, read }) 
       (Number.isFinite(read.last) ? "; the lanes below are as last read at " + hm(read.last) + "." : ".");
   }
   if (applied === "OFF")
-    return "Now: the hub is off, so both accounts serve every model. It is stopped and started from the command line.";
+    return "Now: the split is off, so both accounts serve every model.";
   if (mode === "off")
     return "Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.";
   const unconfirmed = "Now: not confirmed. The hub has not read back where traffic goes.";
@@ -643,13 +644,12 @@ function routingPage() {
   let state = null, accounts = [], metrics = null, threads = null;
   // `route`: the state and accounts read together by one refresh (R-255 #4); the lanes and the now line come from it.
   let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null, changing: false }, changeRetry = null;
-  let inflight = false, lastRead = null;
+  let inflight = null, writing = false, lastRead = null;
   let threadWindow = "3h", logKind = "All", keyHour = null;
   // `tokenSpan`: the span asked for (kept in ?span= so a reload or a link keeps it); the chart shows `metrics.span`.
   let tokenSpan = spanFromURL(location.search, TOKEN_SPANS, DEFAULT_TOKEN_SPAN);
   const open = new Set();
 
-  // Reads only: the page has no controls (V10). The hub routes by itself; the CLI is the only off switch.
   // `refresh` (Read now) asks the server to skip its short read cache (#252).
   async function api(path, refresh = false) {
     const r = await fetch("/api/" + path, { headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
@@ -661,9 +661,11 @@ function routingPage() {
   const labelOf = (key) => accounts.find((a) => a.email === key || a.id === key)?.label ?? shortName(key);
 
   /* ---------------- reading ---------------- */
-  async function refresh(revalidate = false) {
-    if (inflight) return;
-    inflight = true;
+  function refresh(revalidate = false) {
+    if (writing) return;
+    return inflight ??= readRouting(revalidate).finally(() => { inflight = null; });
+  }
+  async function readRouting(revalidate) {
     const btn = $("#read-now");
     btn.setAttribute("aria-busy", "true");
     const paths = ["state", "accounts", "metrics?window=" + tokenSpan];
@@ -695,7 +697,6 @@ function routingPage() {
       drawTraffic(got[2].status === "rejected" ? got[2].reason.message : null);
       drawLog();
     } finally {
-      inflight = false;
       btn.removeAttribute("aria-busy");
     }
   }
@@ -759,9 +760,12 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const [word, cls] = chips[applied] ?? ["Not confirmed", " warn"];
     chip.className = "state" + cls;
     chip.lastElementChild.textContent = state ? word : error ? "Unknown" : "Reading…";
-    conf.textContent = applied === "APPLYING" ? "waiting for the hub to read it back"
-      : applied === "ON" || applied === "OFF" ? confirmedLine(applied, state.events, labelOf, now)
+    conf.textContent = writing || applied === "APPLYING" ? "waiting for the hub to read it back"
+      : ["ON", "ON_WAIT_AT_CAP", "DEGRADED", "OFF"].includes(applied) ? confirmedLine(applied, state.events, labelOf, now)
       : state ? "" : error ? "Could not read the split: " + error : "";
+    const power = $("#power-btn");
+    power.hidden = !state;
+    power.textContent = applied === "OFF" ? "Turn on" : "Turn off";
     const notice = $("#notice");
     const problem = state && ["UNKNOWN", "DEGRADED"].includes(applied) ? state.reason : "";
     notice.hidden = !problem;
@@ -1100,6 +1104,51 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     e.dataset.open = String(isOpen);
     b.setAttribute("aria-expanded", String(isOpen));
     if (isOpen) open.add(e.dataset.key); else open.delete(e.dataset.key);
+  });
+  const power = $("#power-btn"), dialog = $("#power-dialog"), confirmPower = $("#power-go");
+  power.addEventListener("click", () => {
+    if (writing) return;
+    const on = state.applied === "OFF";
+    confirmPower.value = on ? "partition" : "off";
+    confirmPower.textContent = power.textContent;
+    $("#power-h").textContent = power.textContent + " the Fable split?";
+    $("#power-body").textContent = on
+      ? "Fable will prefer the Fable account, and other models will prefer the other account. If one runs out, the other takes over."
+      : "Every model will use both accounts at normal priority. Fable can use the other account’s weekly allowance too.";
+    dialog.showModal();
+  });
+  dialog.addEventListener("close", () => power.focus());
+  dialog.addEventListener("submit", async (e) => {
+    if (e.submitter !== confirmPower) return;
+    e.preventDefault();
+    const mode = confirmPower.value;
+    dialog.close();
+    writing = true;
+    power.setAttribute("aria-busy", "true");
+    power.setAttribute("aria-disabled", "true");
+    const error = $("#power-error");
+    error.hidden = true;
+    $("#split-confirmed").textContent = "waiting for the hub to read it back";
+    try {
+      // Let any earlier read finish before writing so it cannot replace the confirmed state.
+      await inflight;
+      const response = await fetch("/api/fable-split", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": $('meta[name="csrf-token"]').content },
+        body: JSON.stringify({ mode }),
+      });
+      if (!response.ok) throw Error();
+      state = await response.json();
+    } catch {
+      error.textContent = "Could not confirm the change. Check the split status before trying again.";
+      error.hidden = false;
+    } finally {
+      writing = false;
+      power.removeAttribute("aria-busy");
+      power.removeAttribute("aria-disabled");
+      drawSplit(null);
+      await refresh(true);
+    }
   });
   $("#read-now").addEventListener("click", () => { refresh(true); refreshThreads(true); });
 

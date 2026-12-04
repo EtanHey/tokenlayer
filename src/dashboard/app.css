@@ -420,6 +420,15 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 /* Fable split: state, the rule and what happens now, and one lane per account (models → account) that is also the chart's legend */
 .split-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .split-head h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+#power-btn[aria-busy="true"] { opacity: 0.65; cursor: wait; }
+.split-dialog {
+  width: min(390px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--hair-strong);
+  border-radius: 12px; background: var(--card); color: var(--ink);
+}
+.split-dialog::backdrop { background: rgba(0, 0, 0, 0.62); }
+.split-dialog h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.split-dialog p { margin: 8px 0 18px; color: var(--ink-2); }
+.split-dialog form { display: flex; gap: 8px; justify-content: flex-end; }
 .state { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 9px 0 8px; border-radius: 7px; background: var(--raise); font-weight: 600; font-size: 13px; }
 .state i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
 .state.off { color: var(--ink-2); }

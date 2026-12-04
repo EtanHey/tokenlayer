@@ -9,14 +9,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { loadEnvFiles } from "../lib/env";
 import { controllerIntent, defaults, plan } from "./core";
 import { readResets, validResetDate } from "./reset-ledger";
-import { restoreOff, offReadback } from "./off";
 import { migrate, adopt } from "./baseline";
 import { policyFingerprint, policyThenReconcile, waitForPolicyChange } from "./schedule";
-import { hubTarget } from "../hubupdate/target";
-import { join } from "node:path";
-import { reloadWithHubupdateLock } from "./reload";
-import { weeklyHistory, routingActivity } from "./history";
-import { Hub, statePath, save, locked, execute } from "./io";
+import { applyRouting, routingHub } from "./routing";
+import { statePath, save, locked } from "./io";
 const args = process.argv.slice(2),
   command = args.shift();
 const resetAction = ["resets", "baseline"].includes(command ?? "")
@@ -80,43 +76,26 @@ const env = loadEnvFiles(
     "~/.config/tokenlayer/hub.env:~/.config/tokenlayer/clickhouse.env"
   ).split(":"),
 );
-const hub = new Hub(
-  env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317",
-  env.CLIPROXY_MGMT_KEY ?? "",
-  weeklyHistory(ClickHouse.fromEnv(env)),
-  routingActivity(ClickHouse.fromEnv(env)),
-  async () => reloadWithHubupdateLock(env.TOKENLAYER_HUB_CONFIG ?? "/opt/homebrew/etc/cliproxyapi.conf", env.TOKENLAYER_HUBUPDATE_LOCK ?? join(hubTarget().stateDir,"run.lock")),
-);
+const ch = ClickHouse.fromEnv(env);
+const hub = routingHub(env, ch);
 async function tick() {
   return locked(async () => {
     let s: ResetState = existsSync(statePath())
       ? JSON.parse(readFileSync(statePath(), "utf8"))
       : defaults();
     await policyThenReconcile(async () => {
-    const before = JSON.stringify(s);
-    const enable = command === "partition" || command === "drain";
-    const fixedIntent = () => controllerIntent(s, env.TOKENLAYER_FABLE_ACCOUNT, enable);
-    if (command === "run" || command === "plan" || enable) fixedIntent();
     if (command === "reconcile") {
       await reconcile(s, hub, () => save(s), Date.now, event);
       writeOut(JSON.stringify({ recovery: Object.values(s.recovery ?? {}).map(r => ({ result: r.result, checkedAt: r.checkedAt, attempt: r.attempted?.outcome })) }));
       return;
     }
-    if (command === "off" || (command === "run" && s.mode === "off")) {
+    if (command === "off" || command === "partition" || command === "drain" || command === "run") {
       if (flags.has("--weekly-exhausted-at") || flags.has("--fable-cap-at"))
         throw Error("thresholds are plan-only");
       try {
-        let confirmed = false;
-        if (command === "run" && s.applied === "OFF" && !s.pending) {
-          try {
-            await offReadback(s, hub);
-            confirmed = true;
-          } catch {
-            /* Restore on drift. */
-          }
-        }
-        if (!confirmed)
-          await restoreOff(s, hub, s.pending?.op ?? crypto.randomUUID());
+        s = await applyRouting(s, command === "drain" ? "partition" : command, hub, {
+          account: env.TOKENLAYER_FABLE_ACCOUNT, ch,
+        });
       } catch (error) {
         if (
           command === "off" &&
@@ -131,7 +110,6 @@ async function tick() {
         }
         throw error;
       }
-      await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
       if(command !== "run") writeOut(
         JSON.stringify({
           requested: s.requested,
@@ -232,15 +210,11 @@ async function tick() {
       );
       return;
     }
-    if (!enable && command !== "plan" && command !== "run")
+    if (command !== "plan")
       throw Error("fable status|off|partition|plan|run|reconcile");
-    if (
-      command !== "plan" &&
-      (flags.has("--weekly-exhausted-at") || flags.has("--fable-cap-at"))
-    )
-      throw Error("thresholds are plan-only");
+    controllerIntent(s, env.TOKENLAYER_FABLE_ACCOUNT);
     s = await migrate(s, hub);
-    fixedIntent();
+    controllerIntent(s, env.TOKENLAYER_FABLE_ACCOUNT);
     for (const [key, flag] of [
       ["weeklyExhaustedAt", "--weekly-exhausted-at"],
       ["fableCapAt", "--fable-cap-at"],
@@ -253,29 +227,7 @@ async function tick() {
       }
     }
     const obs = await hub.observations();
-    const p = plan(s, obs);
-    if (command === "plan") {
-      writeOut(JSON.stringify(p));
-      return;
-    }
-    if (JSON.stringify(s) !== before) {
-      s.applied = "APPLYING";
-      save(s);
-    }
-    await execute(
-      s,
-      p,
-      hub,
-      s.pending?.op ?? crypto.randomUUID(),
-    );
-    await shipBestEffort(ClickHouse.fromEnv(env), writeErr);
-    if(command !== "run") writeOut(
-      JSON.stringify({
-        requested: s.requested,
-        applied: s.applied,
-        reason: s.reason,
-      }),
-    );
+    writeOut(JSON.stringify(plan(s, obs)));
     }, async () => { if(command === "run") await reconcile(s, hub, () => save(s), Date.now, event); });
     if(command === "run") writeOut(JSON.stringify({requested:s.requested,applied:s.applied,reason:s.reason}));
   });

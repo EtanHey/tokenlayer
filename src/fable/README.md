@@ -28,7 +28,9 @@ old `drain` CLI name is an alias for enabling the fixed policy. The next ON
 tick replaces saved manual and drain preferences. The CLI accepts legacy
 account choice, non-Fable spill, strict, reserve and spillover flags for
 compatibility. The old planners remain for historical proof. The
-dashboard's former write routes return HTTP 410 after login and CSRF checks.
+dashboard's Fable split button uses the same `off` and `partition` operations,
+with confirmation before sending the request. The former dashboard write routes
+return HTTP 410 after login and CSRF checks.
 
 Policy runs before usage recovery. The controller ticks every 30 seconds and
 can wake early from one-second management polls for quota status/reset,

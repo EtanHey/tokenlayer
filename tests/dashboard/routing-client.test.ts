@@ -82,7 +82,7 @@ test("'confirmed by the hub at' is the hub's readback time, not the time the cha
     .toBe("confirmed by the hub on " + RT.dayLong(midnight - 60_000) + " at 23:59");
 });
 
-// V10: the card has no controls. It says the automatic rule, what the hub is doing now, and each account's resets as facts.
+// The card states the automatic rule, what the hub is doing now, and each account's resets.
 // Accounts as /api/accounts gives them: the hub's read-back catalog and priority (where traffic goes first) and its meters.
 const FABLE = "claude-fable-5-2", OPUS = "claude-opus-5-5", SONNET = "claude-sonnet-5-5";
 const secs = (hAhead: number) => String(Math.floor((now + hAhead * H) / 1000)); // the hub's reset header: epoch seconds
@@ -117,8 +117,7 @@ test("V10: the 'now' line says what the hub is doing, from its read-back routing
   expect(nowLine(scene.faceOut)).toBe(`Now: face is out until ${until(30)}, so everything is on heyman.`);
   expect(nowLine(scene.heyFableOut)).toBe(`Now: heyman is out of Fable until ${until(50)}, so Fable is on face.`);
   expect(nowLine(scene.bothOut)).toBe(`Now: both accounts are out (heyman until ${until(50)}, face until ${until(30)}). Everything tries face first.`);
-  // The CLI emergency stop: said plainly, with no button.
-  expect(nowLine(scene.normal, "OFF", "off")).toBe("Now: the hub is off, so both accounts serve every model. It is stopped and started from the command line.");
+  expect(nowLine(scene.normal, "OFF", "off")).toBe("Now: the split is off, so both accounts serve every model.");
   // Nothing the hub has not confirmed is claimed.
   expect(nowLine(scene.normal, "UNKNOWN")).toBe("Now: not confirmed. The hub has not read back where traffic goes.");
   expect(nowLine([], "ON")).toBe("Now: not confirmed. The hub has not read back where traffic goes.");
@@ -225,7 +224,7 @@ test("R-255 #3: the out-until time is the reset of what blocks that lane, not a 
 });
 
 test("R-255 #1: OFF is said only when the hub confirms OFF; a requested OFF with the split still installed says so", () => {
-  expect(nowLine(scene.normal, "OFF", "off")).toBe("Now: the hub is off, so both accounts serve every model. It is stopped and started from the command line.");
+  expect(nowLine(scene.normal, "OFF", "off")).toBe("Now: the split is off, so both accounts serve every model.");
   // The controller's status() returns UNKNOWN when OFF readback still finds the restricted catalogs and priorities.
   expect(nowLine(scene.normal, "UNKNOWN", "off")).toBe("Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.");
   expect(nowLine(scene.normal, "APPLYING", "off")).toBe("Now: turning off, but the hub hasn't confirmed it yet. The lanes show the routing it still reads back.");
@@ -298,13 +297,11 @@ test("V10: the controller's detected reset shows in the log in plain words, unde
   expect(log[1].steps.map((s: any) => s.k + ": " + s.d)).toEqual(["Detected: face count unknown, so it stays unknown"]);
 });
 
-test("V10: the controls' helpers are gone from the page script", () => {
+test("retired controls remain absent from the page script", () => {
   for (const name of ["suggestion", "logGap"]) expect(RT[name]).toBeUndefined();
   const src = readFileSync("src/dashboard/routing.js", "utf8");
-  // No call to the write endpoints (their server routes stay until V6 merges), no recommendation read, and no POST at all.
   expect(src).not.toMatch(/api\("(switch|non-fable-spill|reset-pressed|resets)"/);
   expect(src).not.toContain("recommendation");
-  expect(src).not.toMatch(/method: "POST"|X-CSRF-Token|csrf-token/);
 });
 
 test("the split-off band comes from confirmed changes in the event log, and claims nothing it cannot know", () => {
