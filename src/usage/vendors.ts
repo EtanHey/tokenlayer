@@ -1,6 +1,6 @@
 // Codex, Grok Build (driver `cursor`) and Antigravity limits, read from the provider caches T3 Code refreshes about once a minute
 // (~/.t3/caches/<instance>.json). Only numbers and timestamps are copied; auth stays behind.
-import { readdir } from 'node:fs/promises';
+import { readdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { iso } from './projection';
 import { meter, obj, poolWindows, providerWindows, VENDOR_IDS, type WindowKind } from './vendor-transfer';
@@ -9,7 +9,7 @@ import type { Use } from './use';
 export const VENDOR_STALE_MS = 600_000;
 type Win = { id: string; kind?: WindowKind | null; window: string | null; pct: number; resets_at: string | null };
 export type VendorReading = { pct: number | null; window: string | null; resets_at: string | null; observed_at: string | null;
-  source: string; stale: boolean; windows: Win[]; last_error?: string; note?: string; use?: Use };
+  source: string; stale: boolean; windows: Win[]; source_generation?: {mtime_ms:number;ctime_ms:number;ino:number}; last_error?: string; note?: string; use?: Use };
 
 const at = (v: string | null) => Date.parse(v ?? '') || 0;
 // A duration in minutes as a window name ("5h", "7d", "43199m"), else the kind; the transfer's window rule then applies.
@@ -51,9 +51,22 @@ export async function readVendors(dir: string, now = Date.now()) {
   for (const file of (await readdir(dir).catch(() => [])).filter(f => f.endsWith('.json'))) {
     try {
       // The driver is inside the file, so it is read; a retired or unknown driver (Kiro) is never normalized.
-      const c = obj(await Bun.file(join(dir, file)).json());
+      const handle = await open(join(dir, file), 'r');
+      const {c,st} = await (async () => {
+        try {
+          const st = await handle.stat();
+          if (!st.isFile() || st.size > 1048576) throw 0;
+          const c = obj(JSON.parse(await handle.readFile('utf8'))), after = await handle.stat();
+          if (after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs || after.size !== st.size) throw 0;
+          return {c,st};
+        } finally {await handle.close();}
+      })();
       if (!(VENDOR_IDS as readonly unknown[]).includes(c.driver)) continue;
       const r = vendorReading(c, now);
+      // Numeric filesystem generation of the exact default cache read: an auth-only rewrite invalidates reveal too.
+      // No identity is read, hashed or stored here. Custom/legacy sources have no reveal association.
+      if ((c.driver === 'codex' || c.driver === 'cursor') && file === `${c.driver}.json` && c.instanceId === c.driver)
+        r.source_generation = {mtime_ms:st.mtimeMs,ctime_ms:st.ctimeMs,ino:st.ino};
       if (c.enabled !== false) found.push({ driver: c.driver, rank: 2 * +(r.pct !== null) + +(file === `${c.driver}.json`), r });
     } catch {}
   }

@@ -182,3 +182,48 @@ these lines as `agy_quota.history.<pool>.<weekly|five_hour>` beside the file's v
 missing.
 
 Backfilled rows expire on the normal 30-day TTL (about 21–30 Dec for this import); by then the live sampler supplies its own history.
+
+## Runtime sign-in reveal
+
+The shared cards fetch sign-in identity only after **Reveal**. `POST /api/identity`
+uses the existing dashboard login allowlist, exact Origin and login-bound CSRF
+check. Request bodies contain only the provider and displayed quota selection;
+responses use `Cache-Control: no-store`. Default Usage responses and the fallback
+`/api/tools` return short Claude nicknames, never the full sign-in email.
+
+Claude reveal selects its credential and original quota observation time from a
+new hub read. Both account nicknames remain unchanged; the combined pool has no
+single identity. Missing, stale or changed observations return unavailable.
+
+For Codex and Grok Build, the sender adds the fixed, non-identifying
+`quota_source: "m4-t3-default"` and numeric `source_generation`
+(mtime/ctime/inode) only when its chosen source is that provider's default M4
+T3 cache. Metadata and bytes come from the same opened file descriptor. It contains no instance id, email or hash of an email. The
+reveal reads the M4's current selected usage source and that cache over the existing
+BatchMode SSH boundary. It requires the exact original checkedAt and every
+allowlisted window, authenticated/ready status and a runtime `auth.email`. It
+requires the published cache-file generation, and rechecks both source files and
+the M1 feed before returning. Even an auth-only rewrite with unchanged quota
+invalidates reveal; any newer cache generation waits for a fresh publication. T3's shared managed
+provider clears limits on detected account/workspace changes; identity is taken
+from that same provider snapshot. A new reading during reveal returns unavailable;
+refresh the card and reveal again. Default-cache identity is not extended to
+custom instances, scalar-only/older transfers or a different selected source.
+The dashboard and M4 usage writer must both be updated for native reveals.
+No sign-in process, auth file, 1Password read or M1 fallback is involved.
+
+Antigravity's pools share one sign-in, but the current `agy usage --json` reading
+has no proven email. The card therefore has one **Identity unavailable** line.
+The UI does not guess from the owner account or a different provider cache.
+
+The reveal is not persisted or included in snapshot/history collectors. Hide,
+Escape, an account switch, refresh, sort/filter, collapse, page hide and document
+unload erase the mounted value and cancel pending reads. Late replies cannot
+reveal in a replacement account region. Buttons retain keyboard focus; the
+revealed value wraps at phone width. No identity is placed in HTML attributes,
+local/session storage, URLs, request bodies or diagnostic logs.
+
+The legacy Routing APIs (`/api/accounts`, `/api/state`, `/api/metrics`,
+`/api/sessions` and `/api/burn`) retain their existing account-key contracts.
+This change limits default identity exposure on the Usage page and adds its
+explicit reveal; it does not migrate those separate Routing contracts.

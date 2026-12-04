@@ -742,3 +742,11 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
   .wide-only { display: none; }
   .phone-only { display: inline; }
 }
+
+/* The card's quiet identity line: explicit, reversible, and large enough to use by touch. */
+.identity-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 4px 0 14px; color: var(--ink-2); font-size: 13.5px; }
+.identity-line .identity-toggle { min-height: 30px; padding: 4px 10px; font-size: inherit; }
+.identity-value { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+.identity-value:empty { display: none; }
+@media (max-width: 760px) { .identity-value:not(:empty) { flex-basis: 100%; order: 1; } }
+@media (pointer: coarse) { .identity-line .identity-toggle { min-height: 44px; min-width: 44px; } }

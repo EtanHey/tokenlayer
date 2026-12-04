@@ -43,7 +43,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + Usage limits' gap disclosure keeping focus and its open state across refresh
     // + cut D: Claude's keyboard account switch at 2 widths, the abstaining usual week, the one loader with a late reply,
     //   the forecast view switch, and search/sort/collapse on the cards
-    expect(child.stderr.toString()).toMatch(/\b73 pass\b/);
+    // + cut E: keyboard reveal and forced late-reply races at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b77 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

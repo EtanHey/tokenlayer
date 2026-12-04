@@ -27,7 +27,7 @@ const CANDIDATES = [
 const chrome = CANDIDATES.find((p): p is string => !!p && existsSync(p));
 if (!chrome) console.log("[tokenlayer tests] SKIPPING dashboard render tests: no Chrome/Chromium (set CHROME_BIN). Skipped is not passed.");
 
-const now = Date.now();
+const now = process.env.IDENTITY_CLOCK ? Number(process.env.IDENTITY_CLOCK) : Date.now();
 const usage = (ageMs: number) => JSON.parse(readFileSync(import.meta.dir + "/fixtures/all-tools/usage-fresh.json", "utf8")
   .replaceAll("__NOW__", new Date(now - ageMs).toISOString())
   .replaceAll("__IN_3H__", new Date(now + 3 * 3600_000).toISOString())
@@ -933,12 +933,13 @@ const spendFixture = spendApps(israelDay(now), now);
 function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null,
   vendorRows: Record<string, object> = {}, opts: { noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
-    inject?: (body: any) => void } = {}) {
+    inject?: (body: any) => void; identity?: boolean } = {}) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
   const hub = fakeHub();
   // `removed` drops accounts from the hub between refreshes (an account that disappears while selected).
+  if (opts.identity) for (const c of hub.obs) c.email = `${c.id}@${c.id}.invalid`;
   const getObservations = hub.observations;
   hub.observations = async () => (await getObservations()).filter(a => !opts.removed?.().includes(a.id));
   const reset = (h: number) => String(Math.floor((now + h * 3600_000) / 1000));
@@ -993,6 +994,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
         horizons: { "6h": h(120, 1.8), "24h": h(12, 4.1), reset: h(40, 6.3) } } } } });
   const handler = createHandler({
     forecastScores,
+    vendorIdentity: opts.identity ? async provider => `${provider}@generated.invalid` : undefined,
     handReading: () => readHandReading(file),
     agyQuota: async () => agyQuota as any,
     vendors: async () => {
@@ -1021,16 +1023,22 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     m4: async () => vendorFailure() === "snapshot" ? STATES.asleep! : STATES.fresh!,
   });
   return async (r: Request) => {
-    if (r.method !== "GET") return new Response("render test is read-only", { status: 405 });
+    if (r.method !== "GET" && !(opts.identity && new URL(r.url).pathname === "/api/identity"))
+      return new Response("render test is read-only", { status: 405 });
+    if (opts.identity && process.env.IDENTITY_BASE && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
+      const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
+      return new Response(Bun.file("docs.local/identity/" + name), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
+    }
     // Cut D: a slow 1 h reply, released by the test, proves a late reply never overwrites a newer choice.
     if (opts.slow && r.url.includes("/api/overview?window=1h")) await opts.slow;
     // R-236 #5: the 6 h window fails, so the page must keep its 3 h label and say the refresh failed.
     if (r.url.includes("/api/overview?window=6h")) return new Response("{}", { status: 500 });
     const h = new Headers(r.headers);
     h.set("Tailscale-User-Login", "render");
+    if (opts.identity && r.method === "POST") h.set("Origin", "http://127.0.0.1");
     if (opts.inject) h.delete("accept-encoding");
     if (opts.removed?.().length) h.set("X-Tokenlayer-Refresh", "1");
-    const result = await handler(new Request(r.url, { headers: h }));
+    const result = await handler(new Request(r, { headers: h }));
     // `inject` edits the served overview body (a forecast the fixture data cannot produce directly).
     if (!opts.inject || !result.ok || !r.url.includes("/api/overview?")) return result;
     const body = await result.json();
@@ -1365,8 +1373,8 @@ for (const width of [390, 1440])
 // error (never the pool's, never the other account's).
 const keyPress = async (b: any, key: string, code: number, shift = false) => {
   const modifiers = shift ? 8 : 0;
-  await b.send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code, modifiers, ...(key === "Enter" ? { text: "\r" } : {}) });
-  await b.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code, modifiers });
+  await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: key === "Space" ? " " : key, code: key, windowsVirtualKeyCode: code, modifiers, ...(key === "Enter" ? { text: "\r" } : {}) });
+  await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: key === "Space" ? " " : key, code: key, windowsVirtualKeyCode: code, modifiers });
 };
 const CLAUDE = "document.querySelector('#limits article.lab[data-lab=claude]')";
 // D2_REC=<dir>: numbered viewport frames of the loader and the keyboard switch, stitched into the PR's recording.
@@ -2495,3 +2503,123 @@ test.skipIf(!chrome)("a limit whose readings are not recorded says Not tracked; 
     expect(v.agy).toMatch(/Usual week, five-hour limit\s+Off/);
   } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
 }, 30_000);
+
+const ID_CLAUDE = `document.querySelector('#limits article[data-lab=claude]')`;
+const ID_VIEW = `JSON.stringify({claudeIdentity:document.querySelector('#limits article[data-lab=claude] .identity-line')?.textContent,text:document.querySelector('#limits').innerText, values:[...document.querySelectorAll('.identity-value')].map(e=>e.textContent),
+  html:document.querySelector('#limits').innerHTML, expanded:document.querySelector('.identity-toggle:focus')?.getAttribute('aria-expanded'),
+  active:document.activeElement?.dataset.focus, requests:window.__identityRequests||[],overflow:document.documentElement.scrollWidth>innerWidth})`;
+for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard reveal/hide, same-account refresh and selected account at ${width}`, async () => {
+  const rows=Object.fromEntries(['codex','cursor'].map(id=>[id,{source_generation:{mtime_ms:now,ctime_ms:now,ino:1},quota_source:'m4-t3-default',pct:20,observed_at:new Date(now).toISOString(),stale:false,
+    windows:[{id:id==='codex'?'primary':'totalPercentUsed',kind:'session',pct:20,window:'5h',resets_at:new Date(now+3600_000).toISOString()}]}]));
+  const agy={read_at:new Date(now).toISOString(),attempted_at:new Date(now).toISOString(),last_error:null,
+    pools:['gemini','other'].map(id=>({id,label:id==='gemini'?'Gemini models':'Claude and GPT models',models:[],
+      weekly:{left_pct:70,refreshes_at:new Date(now+3*86400_000).toISOString()},five_hour:{left_pct:90,refreshes_at:null}}))};
+  const server=serveOverview(true,undefined,()=>null,undefined,agy,rows,{identity:true}), b=shared;
+  const {identifier}=await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`
+    const oldFetch=window.fetch;
+    window.__identityRequests=[];
+    window.fetch=function(url,options){if(String(url).includes('/api/identity'))window.__identityRequests.push(JSON.parse(options.body));return oldFetch.apply(this,arguments);};
+    const interval=window.setInterval;
+    window.setInterval=function(fn,ms,...args){if(ms===60000){window.tickUsageRefresh=()=>fn(...args);return -1;}return interval.call(this,fn,ms,...args);};`});
+  const capture=async(name:string,id='claude')=>{
+    if(!process.env.IDENTITY_SHOTS)return;
+    // Even generated addresses are scrubbed from delivered pictures.
+    await b.evaluate(`for(const e of document.querySelectorAll('.identity-value')){if(e.textContent){e.dataset.scrubbed='yes';e.textContent='Sign-in shown (scrubbed)';}} true`);
+    const box=JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#limits article[data-lab=${id}]').getBoundingClientRect())`));
+    const {data}=await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:box.y+await b.evaluate('scrollY'),width,height:box.height,scale:1}});
+    await Bun.write(join(process.env.IDENTITY_SHOTS,`${name}-${width}.png`),Buffer.from(data,'base64'));
+  };
+  try {
+    await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+    await b.send('Emulation.setTouchEmulationEnabled',{enabled:width<600});
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b,`${ID_CLAUDE}?.querySelector('.acct-switch')?${ID_VIEW}:'{}'`,x=>x.values);
+    expect(await b.evaluate('window.__identityRequests.length')).toBe(0);
+    await b.evaluate(`${ID_CLAUDE}.querySelectorAll('.acct-switch button')[1].click(); true`);
+    await capture(process.env.IDENTITY_BASE?'before':'after');
+    if(process.env.IDENTITY_BASE)for(const id of ['codex','cursor','antigravity'])await capture('before-'+id,id);
+    const button=()=>b.evaluate(`${ID_CLAUDE}.querySelector('.identity-toggle')?.focus();true`);
+    expect(await b.evaluate(`!!${ID_CLAUDE}.querySelector('.identity-toggle')`)).toBe(true); // fails on base, after capturing it
+    expect((JSON.parse(await b.evaluate(ID_VIEW))).html).not.toContain('a@a.invalid');
+    await b.evaluate(`(()=>{const real=window.fetch;let held=false;window.fetch=(u,o)=>String(u).includes('/api/identity')&&!held?(held=true,new Promise(res=>{window.releaseIdentity=()=>real(u,o).then(res)})):real(u,o);})();true`);
+    await button(); await keyPress(b,'Enter',13);
+    await capture('loading');
+    expect(await b.evaluate(`${ID_CLAUDE}.querySelector('.identity-toggle').textContent`)).toBe('Hide');
+    await b.evaluate('window.releaseIdentity();true');
+    const shown=await until(b,ID_VIEW,x=>x.values.includes('a@a.invalid'));
+    expect(shown.values).toContain('a@a.invalid');
+    expect(await b.evaluate(`${ID_CLAUDE}.querySelector('.identity-toggle').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(width<600?44:30);
+    expect(shown.active).toBe('identity:claude'); expect(shown.expanded).toBe('true'); expect(shown.overflow).toBe(false);
+    await capture('revealed');
+    await keyPress(b,'Escape',27);
+    await capture('hidden');
+    const hidden=JSON.parse(await b.evaluate(ID_VIEW));
+    expect(hidden.values.every((v:string)=>!v)).toBe(true); expect(hidden.active).toBe('identity:claude'); expect(hidden.expanded).toBe('false');
+    await keyPress(b,'Space',32); expect((await until(b,ID_VIEW,x=>x.values.includes('a@a.invalid'))).values).toContain('a@a.invalid');
+    await keyPress(b,'Space',32); expect((JSON.parse(await b.evaluate(ID_VIEW))).values.every((v:string)=>!v)).toBe(true);
+    await keyPress(b,'Enter',13); expect((await until(b,ID_VIEW,x=>x.values.includes('a@a.invalid'))).values).toContain('a@a.invalid');
+    // A sort rebuild and a same-account refresh both erase identity. It is fetched afresh on a second reveal.
+    await b.evaluate(`window.tickUsageRefresh();true`);
+    await until(b,ID_VIEW,x=>x.values.every((v:string)=>!v));
+    await b.evaluate(`${ID_CLAUDE}.querySelectorAll('.acct-switch button')[2].click();true`);
+    await button(); await keyPress(b,'Enter',13);
+    const other=await until(b,ID_VIEW,x=>x.values.includes('b@b.invalid'));
+    expect(other.values).toContain('b@b.invalid');
+    expect(other.values).not.toContain('a@a.invalid');
+    await b.evaluate(`${ID_CLAUDE}.querySelector('.chip[data-acct=pool]').click();true`);
+    expect(await b.evaluate(`${ID_CLAUDE}.querySelectorAll('.identity-toggle').length`)).toBe(0);
+    // Every provider uses its own route selection; Antigravity's two pools have one unavailable sign-in line.
+    for(const id of ['codex','cursor']) {
+      await capture(id+'-hidden',id);
+      await b.evaluate(`document.querySelector('#limits article[data-lab=${id}] .identity-toggle').click();true`);
+      expect((await until(b,ID_VIEW,x=>x.values.includes(id+'@generated.invalid'))).values).toContain(id+'@generated.invalid');
+      await capture(id+'-revealed',id);
+    }
+    await capture('antigravity-unavailable','antigravity');
+    expect(await b.evaluate(`document.querySelectorAll('#limits article[data-lab=antigravity] .agy-pool').length`)).toBe(2);
+    expect(await b.evaluate(`document.querySelectorAll('#limits article[data-lab=antigravity] .identity-line').length`)).toBe(1);
+    expect(await b.evaluate(`document.querySelector('#limits article[data-lab=antigravity] .identity-line').textContent`)).toBe('Identity unavailable');
+    const requests=await b.evaluate('window.__identityRequests');
+    expect(requests.map((r:any)=>r.provider)).toContain('codex'); expect(requests.map((r:any)=>r.provider)).toContain('cursor');
+    expect(JSON.stringify(requests)).not.toContain('@');
+    await b.evaluate(`${ID_CLAUDE}.querySelectorAll('.acct-switch button')[1].click();true`);
+    await b.evaluate(HOLD('/api/identity'));
+    await button(); await keyPress(b,'Enter',13);
+    await b.evaluate(`window.__held[0].reply({status:'unavailable'});true`);
+    const missing=await until(b,ID_VIEW,x=>x.claudeIdentity?.includes('Identity unavailable'));
+    expect(missing.claudeIdentity).toContain('Identity unavailable');
+    expect(missing.values.every((v:string)=>!v)).toBe(true);
+    expect(missing.active).toBe('identity:claude');
+    await capture('claude-unavailable');
+    expect(await b.evaluate(`Object.values(localStorage).join(' ').includes('@generated.invalid')`)).toBe(false);
+  } finally {
+    await b.send('Page.removeScriptToEvaluateOnNewDocument',{identifier}); await b.send('Page.navigate',{url:'about:blank'}); server.stop(true);
+  }
+},30000);
+
+for (const width of [390,1440]) test.skipIf(!chrome)(`Identity race: cancelled reveal cannot cross accounts, hide or refresh at ${width}`,async()=>{
+  const server=serveOverview(true,undefined,()=>null,undefined,null,{}, {identity:true}),b=shared;
+  try {
+    await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+    await b.send('Emulation.setTouchEmulationEnabled',{enabled:width<600});
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b,`${ID_CLAUDE}?.querySelector('.acct-switch')?${ID_VIEW}:'{}'`,x=>x.values);
+    await b.evaluate(HOLD('/api/identity'));
+    await b.evaluate(`${ID_CLAUDE}.querySelectorAll('.acct-switch button')[1].click();${ID_CLAUDE}.querySelector('.identity-toggle').click();true`);
+    await until(b,'JSON.stringify({n:window.__held.length})',x=>x.n===1);
+    await b.evaluate(`${ID_CLAUDE}.querySelectorAll('.acct-switch button')[2].click();window.__held[0].reply({status:'available',email:'late@generated.invalid'});true`);
+    await b.send('Runtime.evaluate',{expression:'new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))',awaitPromise:true});
+    expect((JSON.parse(await b.evaluate(ID_VIEW))).values.every((v:string)=>!v)).toBe(true);
+    await b.evaluate(`${ID_CLAUDE}.querySelector('.identity-toggle').click();true`);
+    await until(b,'JSON.stringify({n:window.__held.length})',x=>x.n===2);
+    await b.evaluate(`${ID_CLAUDE}.querySelector('.identity-toggle').click();window.__held[1].reply({status:'available',email:'late@generated.invalid'});true`);
+    await b.send('Runtime.evaluate',{expression:'new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))',awaitPromise:true});
+    expect((JSON.parse(await b.evaluate(ID_VIEW))).values.every((v:string)=>!v)).toBe(true);
+    // A response after a provider's quota refresh must never reveal into its replacement region.
+    await b.evaluate(`document.querySelector('#limits article[data-lab=codex] .identity-toggle').click();document.querySelector('#refresh-now').click();true`);
+    await until(b,'JSON.stringify({n:window.__held.length})',x=>x.n===3);
+    await b.evaluate(`window.__held[2].reply({status:'available',email:'late@generated.invalid'});true`);
+    await b.send('Runtime.evaluate',{expression:'new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))',awaitPromise:true});
+    expect((JSON.parse(await b.evaluate(ID_VIEW))).values.every((v:string)=>!v)).toBe(true);
+  } finally {await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
+},30000);

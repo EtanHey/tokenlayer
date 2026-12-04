@@ -124,10 +124,10 @@ Bun.spawn = ((argv, options) => {
     const sent = JSON.parse(sentText);
     expect(Object.keys(sent).sort()).toEqual(['observed_at','vendors']);
     // Every allowlisted window crosses with its kind; the binding scalar stays for older receivers.
-    expect(sent.vendors.codex).toEqual({pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false,windows:[
+    expect(sent.vendors.codex).toEqual({quota_source:"m4-t3-default",source_generation:value.vendors.codex.source_generation,pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false,windows:[
       {id:'primary',kind:'weekly',window:'7d',pct:100,resets_at:isoAt(86_400_000,clock)},
       {id:'secondary',kind:'session',window:'5h',pct:12.5,resets_at:isoAt(86_400_000,clock)}]});
-    expect(sentText).not.toMatch(/@|sk-|secret|workspace|accounts|source|"use"|label|Cursor Models|Overall/i);
+    expect(sentText).not.toMatch(/@|sk-|secret|workspace|accounts|"source"|"use"|label|Cursor Models|Overall/i);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 

@@ -1,6 +1,6 @@
 // Tokenlayer's read-only pages. Usage limits (/): one merged card per lab (the Claude pool first) and the account list.
 // Agents per Mac (/agents) and Spend by project (/spend) each have their own page. Reads GET /api/overview and
-// GET /api/vendors only; it never calls a write endpoint.
+// GET /api/vendors. The identity endpoint is read-only but requires an explicit CSRF-protected POST reveal.
 // The model functions (no DOM) are on globalThis.TL so tests/dashboard/overview-ui.test.ts can run them in a vm.
 (function tokenlayerOverview(root) {
   "use strict";
@@ -1439,6 +1439,81 @@
     return by ? items.map((x, i) => ({ x, i, k: keys(x) })).sort((a, b) => by(a.k, b.k) || a.i - b.i).map((e) => e.x) : items;
   }
 
+  // Addresses live only in this mounted region after a deliberate reveal. Never in ui, attributes or storage.
+  const identityResets = new Set();
+  function clearIdentities() {
+    for (const hide of identityResets) hide();
+  }
+  function identityControl(parent, provider, account) {
+    const line = document.createElement("div");
+    line.className = "identity-line";
+    const label = document.createElement("span"), value = document.createElement("span");
+    value.id = "identity-" + provider;
+    value.className = "identity-value";
+    line.append(label, value);
+    parent.append(line);
+    if (provider === "antigravity" || !account || !account.observed_at) {
+      label.textContent = "Identity unavailable";
+      return;
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn ghost identity-toggle";
+    button.dataset.focus = "identity:" + provider;
+    button.setAttribute("aria-controls", value.id);
+    button.setAttribute("aria-label", "Reveal " + (provider === "claude" ? "Claude account" : provider === "cursor" ? "Grok Build" : "Codex") + " sign-in email");
+    line.append(button);
+    let request = null, open = false;
+    const hide = () => {
+      open = false;
+      if (request) request.abort();
+      request = null;
+      value.replaceChildren();
+      label.textContent = "Identity hidden";
+      button.textContent = "Reveal";
+      button.setAttribute("aria-label", "Reveal sign-in email");
+      button.setAttribute("aria-expanded", "false");
+      button.removeAttribute("aria-busy");
+      if (!line.isConnected) identityResets.delete(hide);
+    };
+    hide();
+    identityResets.add(hide);
+    button.addEventListener("click", async () => {
+      if (open) { hide(); return; }
+      open = true;
+      const pending = new AbortController();
+      request = pending;
+      button.textContent = "Hide";
+      button.setAttribute("aria-label", "Hide sign-in email");
+      button.setAttribute("aria-expanded", "true");
+      button.setAttribute("aria-busy", "true");
+      label.textContent = "Reading identity…";
+      try {
+        const response = await fetch("/api/identity", { method: "POST", credentials: "same-origin", cache: "no-store",
+          signal: pending.signal, headers: { "Content-Type": "application/json",
+            "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content },
+          body: JSON.stringify({ provider, ...account }) });
+        const result = response.ok ? await response.json() : null;
+        if (pending.signal.aborted || request !== pending || !line.isConnected) return;
+        if (result && result.status === "available" && typeof result.email === "string") {
+          label.textContent = "Signed in as";
+          value.textContent = result.email;
+        } else { hide(); label.textContent = "Identity unavailable"; }
+      } catch {
+        if (request === pending && !pending.signal.aborted) { hide(); label.textContent = "Identity unavailable"; }
+      } finally {
+        if (request === pending) { request = null; button.removeAttribute("aria-busy"); }
+      }
+    });
+    line.addEventListener("keydown", e => {
+      if (e.key === "Escape" && open) { e.preventDefault(); hide(); button.focus({ preventScroll: true }); }
+    });
+  }
+  if (PAGE === "usage") {
+    document.addEventListener("visibilitychange", () => { if (document.hidden) clearIdentities(); });
+    root.addEventListener("pagehide", clearIdentities);
+  }
+
   function claudeBody(body, lab, rng, data) {
     const now = rng.now;
     const models = sorted(lab.models, (m) => sortKeys({ cap: 100, used: m.acct.weekly.pct, models: [m] }, now));
@@ -1483,6 +1558,7 @@
     }
     const model = lab.models.find((m) => m.acct.credential === ui.claudeView);
     const acct = model.acct, read = ms(acct.read_at);
+    identityControl(section, "claude", { credential: acct.credential, observed_at: acct.read_at });
     const shown = shownLab(accountLab(model, rng), served(weeklyOf(model), fc.error), rng, undefined, "weekly limit");
     const fable = acct.fable && (acct.fable.pct !== null || acct.role === "fable") ? acct.fable : { quiet: "Not on this account" };
     // Fable's own line and error, never the weekly one; a Fable limit the account does not have is shown as off.
@@ -1602,6 +1678,7 @@
     const body = card.querySelector(".lab-body"), toggle = card.querySelector(".collapse");
     toggle.addEventListener("click", () => {
       const shut = !ui.collapsed[lab.id];
+      if (shut) clearIdentities();
       ui.collapsed[lab.id] = shut;
       body.hidden = shut;
       card.querySelector(".lab-summary").hidden = !shut;
@@ -1609,6 +1686,10 @@
       toggle.firstChild.textContent = shut ? "Expand" : "Collapse";
       if (!shut) redraw();
     });
+    if (lab.id !== "claude") {
+      const row = ui.vendors && ui.vendors.vendors && ui.vendors.vendors[lab.id];
+      identityControl(body, lab.id, row ? { observed_at: row.observed_at } : null);
+    }
     if (lab.error) body.insertAdjacentHTML("beforeend", `<p class="problem">${esc(lab.error)}</p>`);
     else if (lab.id === "claude") claudeBody(body, lab, rng, data);
     else if (lab.auto) agyBody(body, lab, rng);
@@ -1643,6 +1724,7 @@
   }
   /** Tabs pick a provider; the search narrows cards, Claude accounts and Antigravity pools by name. Never the chosen account. */
   function applyFilter() {
+    clearIdentities();
     const q = PAGE === "usage" ? ui.search.trim().toLowerCase() : "";
     let shown = 0;
     for (const el of document.querySelectorAll("#limits [data-lab]")) {
@@ -1991,6 +2073,7 @@
     $("limits").replaceChildren(...order.map((l) => cardFor(l, rng, data || {})));
   }
   function renderAll() {
+    clearIdentities();
     const data = ui.data, now = data ? ms(data.as_of) : Date.now();
     ui.charts = [];
     const banner = $("load-status");
@@ -2012,6 +2095,7 @@
   const missed = () => PAGE === "agents" ? "agent counts" : PAGE === "spend" ? "spend" : "Claude";
   const spendKey = (source, span) => source + ":" + span;
   async function readPage(key, refresh, signal) {
+    clearIdentities();
     const [source, span] = PAGE === "spend" ? key.split(":") : [null, key];
     const path = PAGE === "usage" ? "/api/overview?window=" + span
       : PAGE === "agents" ? "/api/overview?agents=" + span

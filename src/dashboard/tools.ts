@@ -5,6 +5,7 @@
 //   (the ratchet's usage_json_age_s pattern) and caches it; an asleep M4 leaves the last reading, marked STALE.
 //   Their `use` blocks were counted by the M4's writer from the M1 store (session_events, 7 days).
 // - Claude, per account: the hub's own quota readback and the M1's proxy_usage (hub traffic only).
+import { labeller } from "./overview";
 import type { Observation } from "../fable/core";
 import { labelHash } from "../lib/hash";
 import { unreachable, USAGE_HOST, type Probe } from "../../ratchet/usage-age";
@@ -132,6 +133,7 @@ export function toolRows(i: {
   now?: number;
 }): ToolRow[] {
   const now = i.now ?? Date.now();
+  const label = labeller((i.claude ?? []).map(c => c.email));
   const rows: ToolRow[] = i.claude === null ? [{ name: "Claude", tool: "claude", pct: null, window: null, resets_at: null,
     observed_at: null, use: null, mark: "UNKNOWN", why: "hub readback unavailable" }] : i.claude.map((c) => {
     const pct = num(signal(c.quota, "anthropic-ratelimit-unified-7d-utilization"));
@@ -143,7 +145,7 @@ export function toolRows(i: {
       { r1: 0, r7: 0, t1: 0, t7: 0 });
     const line = (r: unknown, t: unknown): UseLine => ({ sessions: null, requests: num(r) ?? 0, tokens: num(t) ?? 0, credits: null });
     return {
-      name: "Claude · " + (c.email ?? c.id),
+      name: "Claude · " + label(c.email),
       tool: "claude",
       pct: pct === null ? null : pct * 100,
       window: pct === null ? null : "7d",
