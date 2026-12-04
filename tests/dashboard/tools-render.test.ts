@@ -1053,6 +1053,9 @@ const SPEND_APPS = `JSON.stringify({ inner: innerWidth, scroll: document.documen
   disabled: [...document.querySelectorAll('#spend-span button:disabled')].map(x => x.textContent),
   byHidden: document.querySelector('#spend-by').hidden,
   totals: [...document.querySelectorAll('.spend-totals .tot .n')].map(x => x.textContent),
+  marks: document.querySelectorAll('.spend-totals .tot svg').length,
+  attribution: document.querySelector('#spend-strip .spend-note')?.textContent,
+  copy: document.querySelector('#spend-view').innerText,
   cols: document.querySelectorAll('.strip .col').length,
   head: [...document.querySelectorAll('.spend-head.apps span')].map(x => x.textContent),
   first: document.querySelector('#spend-rows .row.apps')?.innerText.replace(/\\s+/g, ' '),
@@ -1119,10 +1122,20 @@ for (const width of [390, 1440])
       expect(s.rows).toContain("brainlayer");
       expect(s.rows).toContain("No folder recorded");
       expect({ scroll: s.scroll, wide: s.wide }).toEqual({ scroll: Math.min(s.scroll, width), wide: [] });
-      // Every app (the default source): totals per app, a time strip, rows split by app with their cost at API prices.
+      // Daily history defaults to agent totals, with the same split in the time strip and project bars.
       await b.goto(`http://127.0.0.1:${server.port}/spend?span=all`);
       const x = await until(b, `document.querySelector('#spend-rows .row.apps') ? ${SPEND_APPS} : "{}"`, (m) => !!m.rows);
-      expect(x.pressed).toEqual(["All", "Daily history", "By app"]);
+      const capture = async (name: string) => {
+        if (!process.env.D2_SHOTS) return;
+        const shot = await b.send("Page.captureScreenshot", { format: "png" });
+        await Bun.write(join(process.env.D2_SHOTS, `spend-${name}-${width}.png`), Buffer.from(shot.data, "base64"));
+      };
+      await capture(`agent-${x.marks ? "after" : "before"}`);
+      expect(x.totals).toEqual(["Claude", "Codex", "Antigravity", "Other"]);
+      expect(x.marks).toBe(4);
+      expect(x.copy).not.toMatch(/scripted|T3 Code/i);
+      expect(x.attribution).toMatch(/T3 tokens had no recorded agent and are counted under Other/);
+      expect(x.pressed).toEqual(["All", "Daily history", "By agent"]);
       // The source comes first: it decides which spans exist.
       expect(x.controls).toEqual(["spend-source", "spend-span", "spend-by"]);
       // C2b must 1: every month with tokens draws (full height: shares on All), none as an empty column.
@@ -1130,7 +1143,7 @@ for (const width of [390, 1440])
       expect(x.stacks.filter((c: any) => !/no usage recorded/.test(c.title)).every((c: any) => c.h === 76)).toBe(true);
       // Each column's label sits under its bar, never on it.
       expect(x.stacks.every((c: any) => c.clear >= 0)).toBe(true);
-      expect(x.cap).toMatch(/^Each month split by app, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2}\./);
+      expect(x.cap).toMatch(/^Each month split by agent, as a share of its tokens; its total is on top\. Peak [\d.]+ B in [A-Z][a-z]{2}\./);
       // C2b must 2: the month in progress is faded and says "so far"; no other month in between is.
       expect(x.stacks.at(-1)).toMatchObject({ part: true, fade: "0.5" });
       expect(x.stacks.at(-1).lab).toMatch(/so far$/);
@@ -1143,8 +1156,6 @@ for (const width of [390, 1440])
       expect(x.stars).toEqual(["orchestrator"]);
       expect(x.dashes).toBe(0);
       expect(x.heading).toMatch(/^Every app, since [A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}: [\d.]+ B tokens, \$[\d,]+ at API prices\.$/);
-      expect(x.totals.slice(0, 2)).toEqual(["Claude Code", "Claude Code scripted"]);
-      expect(x.totals).toContain("T3 Code");
       expect(x.cols).toBeGreaterThanOrEqual(7);
       expect(x.head.slice(0, 3)).toEqual(["Project", "", "Tokens"]);
       expect(x.first).toStartWith("brainlayer");
@@ -1154,6 +1165,22 @@ for (const width of [390, 1440])
       expect(x.notes).toContain("The subscriptions are flat-rate");
       expect(x.notes).toMatch(/tokens \([\d.]+%\) have no list price/);
       expect({ scroll: x.scroll, wide: x.wide }).toEqual({ scroll: Math.min(x.scroll, width), wide: [] });
+      await b.evaluate(`document.querySelector('#spend-by button[data-value=location]').focus()`);
+      await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+      await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      const ran = await until(b, SPEND_APPS, (m) => m.pressed?.[2] === "By where it ran");
+      expect(ran.totals).toEqual(["Terminal", "In T3", "Desktop app", "Headless"]);
+      expect(ran.marks).toBe(0);
+      expect(ran.copy).not.toMatch(/scripted|T3 Code/i);
+      expect(ran.firstParts).toContain("l-t3");
+      expect(ran.stacks.at(-1).title).toContain("In T3");
+      expect(ran.dashes).toBe(0);
+      expect(ran.search).toBe("?span=all&by=location");
+      expect(ran.wide).toEqual([]);
+      expect(await b.evaluate("document.activeElement.dataset.value")).toBe("location");
+      await capture("where-it-ran");
+      await b.goto(`http://127.0.0.1:${server.port}/spend${ran.search}`);
+      expect((await until(b, SPEND_APPS, (m) => m.totals?.includes("Headless"))).pressed[2]).toBe("By where it ran");
       // By model: the same rows, split by family; the address keeps the choice.
       await b.evaluate(`document.querySelector('#spend-by button[data-value=model]').click()`);
       const y = await until(b, SPEND_APPS, (m) => m.pressed?.[2] === "By model");

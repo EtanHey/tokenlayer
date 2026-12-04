@@ -51,19 +51,17 @@ const view = (span: typeof SPEND_ALL_SPANS[number]) => {
   return spendAll(fixture(spendRowsSQL(from, to, bucket)) as SpendQueryRow[], fixture("usage_daily first_day")![0] as any, span);
 };
 
-test("the app and family splits add up to every project's total, and the projects to the span's total", () => {
+test("each split adds up to every project, period and span total", () => {
   for (const span of SPEND_ALL_SPANS) {
     const s = view(span);
     expect(s.rows.length).toBeGreaterThan(10);
-    for (const r of s.rows) {
-      const sum = (split: object) => Object.values(split).reduce((n: number, v) => n + Number(v), 0);
-      expect(sum(r.apps)).toBe(r.tokens);
-      expect(sum(r.families)).toBe(r.tokens);
-    }
+    const sum = (split: object) => Object.values(split).reduce((n: number, v) => n + Number(v), 0);
     const total = s.rows.reduce((n, r) => n + r.tokens, 0);
     expect(total).toBe(s.total.tokens);
-    expect(s.apps.reduce((n, a) => n + a.tokens, 0)).toBe(total);
-    expect(s.families.reduce((n, f) => n + f.tokens, 0)).toBe(total);
+    for (const key of ["apps", "families", "agents", "locations"] as const) {
+      for (const r of [...s.rows, ...s.periods]) expect(sum(r[key])).toBe(r.tokens);
+      expect(s[key].reduce((n, g) => n + g.tokens, 0)).toBe(total);
+    }
     expect(s.periods.reduce((n, p) => n + p.tokens, 0)).toBe(total);
     // Cost adds up too (to the cent: each figure is rounded once).
     expect(Math.abs(s.apps.reduce((n, a) => n + (a.cost ?? 0), 0) - s.total.cost!)).toBeLessThan(0.01 * s.apps.length);
@@ -78,6 +76,33 @@ test("the app and family splits add up to every project's total, and the project
   expect(all.periods.at(-1)!.apps["t3-code"]).toBeGreaterThan(all.periods.at(-1)!.apps["claude-code"] ?? 0);
 });
 
+test("Spend groups T3 tokens by recorded agent and lets where they ran be counted independently", () => {
+  const row = (client: string, harness: string, model: string, input: number): SpendQueryRow =>
+    ({ period: today, project: "tokenlayer", client, harness, model, input,
+      output: 0, cache_read: 0, cache_write: 0, reasoning: 0, messages: 1 });
+  const rows = [
+    row("t3-code", "claude", "", 1), row("t3-code", "t3", "claude-fable-5-1", 2),
+    row("t3-code", "codex", "", 4), row("t3-code", "t3", "gpt-6.1-sol", 8),
+    row("t3-code", "t3", "", 16), row("t3-code", "t3", "auto", 32),
+    row("claude-code", "claude", "", 64), row("codex-cli", "codex", "", 128),
+    row("claude-code-scripted", "claude", "", 256), row("codex-scripted", "codex", "", 512),
+    row("claude-cloud", "claude-cloud", "", 1024), row("codex-desktop", "codex", "", 2048),
+    row("agy", "antigravity", "", 4096), row("kiro", "kiro", "claude-opus-5-5", 8192),
+    row("future-client", "future", "gpt-6.1-sol", 16384),
+  ];
+  const spend = spendAll(rows, { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  const agents = { claude: 1347, codex: 2700, antigravity: 4096, other: 24624 };
+  const locations = { terminal: 12480, t3: 63, desktop: 2048, headless: 768, cloud: 1024, unknown: 16384 };
+  const totals = (groups: { key: string; tokens: number }[]) => Object.fromEntries(groups.map(g => [g.key, g.tokens]));
+  expect(spend).toMatchObject({ unattributed_t3_tokens: 48, total: { tokens: 32767 } });
+  expect(totals(spend.agents)).toEqual(agents);
+  expect(totals(spend.locations)).toEqual(locations);
+  expect(spend.rows[0]).toMatchObject({ agents, locations });
+  expect(spend.periods.find(p => p.start === today)).toMatchObject({ agents, locations });
+  expect(spend.apps.reduce((n, g) => n + g.tokens, 0)).toBe(spend.total.tokens);
+  expect(spendRowsSQL(today, today, "day")).toContain("GROUP BY period, project, client, harness, model");
+});
+
 test("cost per token type at list price; reasoning is inside output and never priced twice", () => {
   const opus = priceFor("claude-opus-5-5")!;
   const M = 1e6;
@@ -88,7 +113,7 @@ test("cost per token type at list price; reasoning is inside output and never pr
   // No separate write price listed: written tokens bill as input.
   expect(costOf({ input: 0, output: 0, cacheRead: 0, cacheWrite: M }, priceFor("gpt-5.5")!)).toBe(5);
   expect(costOf({ input: 2 * M, output: M, cacheRead: 10 * M, cacheWrite: 0 }, priceFor("gpt-6.1-sol")!)).toBeCloseTo(4 + 10 + 1, 10);
-  const row = (reasoning: number): SpendQueryRow => ({ period: today, project: "tokenlayer", client: "claude-code", model: "claude-opus-5-5",
+  const row = (reasoning: number): SpendQueryRow => ({ period: today, project: "tokenlayer", client: "claude-code", harness: "claude", model: "claude-opus-5-5",
     input: M, output: M, cache_read: M, cache_write: M, reasoning, messages: 3 });
   const meta = { today, now: Date.now(), first_day: today, updated: Date.now() };
   const [a, b] = [spendAll([row(0)], meta, "week"), spendAll([row(M)], meta, "week")];
@@ -113,7 +138,7 @@ test("model ids match exactly (a Claude date suffix aside), and every price name
 test("an unpriced model keeps its tokens, has no cost, and is named in the unpriced list", () => {
   const meta = { today, now: Date.now(), first_day: today, updated: Date.now() };
   const r = (project: string, client: string, model: string, n: number): SpendQueryRow =>
-    ({ period: today, project, client, model, input: n, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, messages: 1 });
+    ({ period: today, project, client, harness: "", model, input: n, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, messages: 1 });
   const s = spendAll([r("golems", "agy", "", 300), r("tokenlayer", "codex-cli", "gpt-reserve", 200),
     r("tokenlayer", "codex-cli", "gpt-6.1-sol", 1e6), r("brainlayer", "mystery-client", "claude-opus-5-5", 1e6)], meta, "week");
   const golems = s.rows.find(x => x.project === "golems")!, tokenlayer = s.rows.find(x => x.project === "tokenlayer")!;

@@ -46,3 +46,20 @@ test("a tombstoned day counts nothing, and each span takes only its own days", a
   const plain = await ch.client.queryJSON<any>(`SELECT sum(input_tokens) AS n FROM tokenlayer.usage_daily WHERE project = 'golems'`);
   expect(Number(plain[0].n)).toBe(7_000_000);
 });
+
+test("the Spend query preserves harnesses with the same T3 client, project and model", async () => {
+  const [meta] = await ch.client.queryJSON<any>(spendMetaSQL);
+  const today: string = meta.today;
+  const updated = `${today} 00:00:00.000`;
+  await ch.client.insert("usage_daily", [
+    { ...row(today, "t3-fixture", "t3-code", "", 11, updated), harness: "claude" },
+    { ...row(today, "t3-fixture", "t3-code", "", 17, updated), harness: "codex" },
+    { ...row(today, "t3-fixture", "t3-code", "", 23, updated), harness: "t3" },
+  ]);
+  const rows = await ch.client.queryJSON<SpendQueryRow>(spendRowsSQL(today, today, "day"));
+  const spend = spendAll(rows.filter(r => r.project === "t3-fixture"), meta, "week");
+  expect(spend.rows[0]).toMatchObject({
+    tokens: 51, agents: { claude: 11, codex: 17, other: 23 }, locations: { t3: 51 },
+  });
+  expect(spend.unattributed_t3_tokens).toBe(23);
+});
