@@ -38,10 +38,12 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + Antigravity's disabled and unreported five-hour limits at desktop and phone widths
     // + Top threads' held read, obsolete response and previous-span recovery
     // + Fable split confirmation and real handler writes at 2 widths + the Routing off-gap render at 2 widths
-    // + cut B's Usage limits table states (a window past its reset, a reading not current) at 2 widths
-    // + cut B's vendor cells drawn at the page's display time, not Claude's as_of, at 2 widths
+    // + cut B's Usage limits states (a window past its reset, a reading not current) at 2 widths, as cards since cut D
+    // + cut B's vendor tiles drawn at the page's display time, not Claude's as_of, at 2 widths
     // + Usage limits' gap disclosure keeping focus and its open state across refresh
-    expect(child.stderr.toString()).toMatch(/\b59 pass\b/);
+    // + cut D: Claude's keyboard account switch at 2 widths, the abstaining usual week, the one loader with a late reply,
+    //   the forecast view switch, and search/sort/collapse on the cards
+    expect(child.stderr.toString()).toMatch(/\b65 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

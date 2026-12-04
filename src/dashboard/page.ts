@@ -73,17 +73,20 @@ ${header("Usage limits", "Reading…")}
 <div class="tabs" role="tablist" aria-label="Labs" id="provider-tabs"></div>
 <div class="controls">
 <div class="seg" role="group" aria-label="Chart shows" id="show-mode"><button type="button" data-mode="remaining" aria-pressed="true">Remaining</button><button type="button" data-mode="drain" aria-pressed="false">Drain rate</button></div>
+<div class="seg" role="group" aria-label="Prediction" id="forecast-view"><button type="button" data-view="usual" aria-pressed="true">Usual week</button><button type="button" data-view="pace" aria-pressed="false">Recent pace</button></div>
 <span class="ctl-group"><span class="ctl-label" id="burn-label">Pace from the last</span>
 <div class="seg" role="group" aria-labelledby="burn-label" id="burn-window"><button type="button" data-window="1h" aria-pressed="false">1 h</button><button type="button" data-window="3h" aria-pressed="true">3 h</button><button type="button" data-window="6h" aria-pressed="false">6 h</button></div></span>
 <button class="btn ghost" type="button" id="jump-accounts">Accounts</button>
 <div class="range"><span id="range"></span><button class="icon-btn" type="button" id="range-prev" aria-label="One week earlier">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="btn" type="button" id="range-today">Today</button><button class="icon-btn" type="button" id="range-next" aria-label="One week later">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button></div>
 </div>
 ${spanFeedback("burn")}
-<section id="limits" aria-label="Usage limits per lab"></section>
-<section id="accounts-list" aria-label="Accounts">
-<div class="list-filter"><label class="search"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><input id="acct-search" type="search" placeholder="Search by account name" autocomplete="off"></label><select id="acct-sort" class="pick" aria-label="Sort accounts"><option value="default">Default</option><option value="left">Least left first</option><option value="reset">Soonest reset first</option><option value="runway">Shortest runway first</option></select></div>
-<div id="acct-groups"></div>
+<div class="list-filter"><label class="search"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><input id="acct-search" type="search" placeholder="Search providers and accounts" aria-label="Search providers and accounts" autocomplete="off"></label><select id="acct-sort" class="pick" aria-label="Sort providers and accounts"><option value="default">Default</option><option value="left">Least left first</option><option value="reset">Soonest reset first</option><option value="runway">Shortest runway first</option></select></div>
+<section class="busy-region" id="limits-region" aria-label="Usage limits per lab">
+<div class="busy-veil" aria-hidden="true"><span class="busy-pill"><i class="spinner"></i><span id="busy-words">Loading…</span></span></div>
+<div id="limits"></div>
+<p class="empty" id="cards-empty" hidden></p>
 </section>
+<p class="sr-only" id="cards-announce" aria-live="polite"></p>
 </div>`;
 
 const AGENTS = `<div id="agents-view" class="wrap">

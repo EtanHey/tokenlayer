@@ -426,10 +426,12 @@
 
   // ---------- the chart's one-line tooltip ----------
   /** "Wed 18:19 · 48% left · projected · 49% at the 24 h pace". `v24` null on a projected point: that pace is unavailable. */
-  function tipText(t, v, past, drainMode, v24) {
+  function tipText(t, v, past, drainMode, v24, predicted) {
     const word = drainMode ? "%/h drain" : "% left";
     let text = `${dayHm(t)} · ${r0(v * 10) / 10 === r0(v) ? r0(v) : r1(v)}${word}`;
     if (past) return text;
+    // The usual-week line has no second pace to compare: it says what it is instead.
+    if (predicted) return text + " · " + predicted;
     text += " · projected";
     return text + (v24 === null || v24 === undefined ? " · 24 h pace unavailable"
       : ` · ${drainMode ? r1(v24) : r0(v24)}${drainMode ? "%/h" : "%"} at the 24 h pace`);
@@ -917,13 +919,103 @@
   /** A row is starred when 1% or more of its tokens have no list price (its cost then covers only the rest). */
   const starred = (r) => r.cost !== null && r.tokens > 0 && r.unpriced_tokens / r.tokens >= 0.01;
 
+  // ---------- the default prediction: the usual week (hour-of-week, src/forecast/seasonal.ts) ----------
+  // The server sends each meter's own line (% used, from its latest reading to its reset or its last supported hour) and
+  // that meter's own measured error from the weekly check. Nothing here invents a line: no data, no dashes.
+  const VIEWS = { usual: { label: "Usual week" }, pace: { label: "Recent pace" } };
+  const HORIZON_WORDS = { "6h": "6 h ahead", "24h": "24 h ahead", reset: "at the reset" };
+  const count = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  /** One meter's measured error, in words, per horizon. Thin samples and an approximate replay say so. */
+  function measuredWords(measured) {
+    if (!measured) return "Accuracy not measured yet.";
+    const failed = measured.failed_at ? `The last weekly check failed ${dayDate(ms(measured.failed_at))}` : null;
+    if (!measured.scored_at) return (failed ? failed + "; " : "") + "Accuracy not measured yet: " + (measured.reason || "no weekly check has run yet") + ".";
+    const parts = ["6h", "24h", "reset"].map((h) => {
+      const x = measured.horizons && measured.horizons[h];
+      if (!x || !x.n || x.mae === null) return `${HORIZON_WORDS[h]}: not measured yet`;
+      return `${HORIZON_WORDS[h]}: off by ${r1(x.mae)} pts on average` +
+        (x.thin ? ` (thin sample: ${count(x.n, "check")}, ${count(x.completed_cycles, "full cycle")})` : ` (${count(x.n, "check")})`);
+    });
+    const when = dayDate(ms(measured.scored_at));
+    return (failed ? `${failed}; showing the ${when} result. ` : `Checked ${when}. `) + parts.join(" · ") + "." +
+      (measured.qualified === false ? " Approximate: this provider's readings carry no arrival time." : "");
+  }
+  /** Several meters' lines added up from `from` (each held at its value there), up to where the first one ends. */
+  function sumForecasts(fs, from) {
+    if (!fs.length || fs.some((f) => !f || !f.points)) return null;
+    const lines = fs.map((f) => {
+      const v0 = from <= f.points[0].t ? f.points[0].v : valueAt(f.points, from, "after");
+      return v0 === null ? null : [{ t: from, v: v0 }, ...f.points.filter((p) => p.t > from)];
+    });
+    if (lines.some((l) => !l)) return null;
+    const stop = fs.reduce((a, f) => (f.stop.at < a.stop.at ? f : a)).stop;
+    const points = sumLines(lines).filter((p) => p.t <= stop.at).map(({ t, v }) => ({ t, v }));
+    return points.length < 2 ? null : { points, stop, weeks: { min: Math.min(...fs.map((f) => f.weeks.min)), max: Math.max(...fs.map((f) => f.weeks.max)) },
+      history_days: Math.min(...fs.map((f) => f.history_days)) };
+  }
+  /** The usual-week stats: where the line ends (or when it runs out), and what it was learned from. */
+  function usualStats(f, cap, now) {
+    if (!f || !f.points) return { outlook: { value: "No prediction yet", sub: f && f.reason ? cap1(f.reason) : "no history for this meter" }, basis: null };
+    const full = f.points.find((p) => p.t > now && p.v >= cap - 0.05), end = f.points[f.points.length - 1];
+    const outlook = full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, in a usual week` }
+      : f.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(f.stop.at) + ", in a usual week" }
+      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: f.stop.why === "support" ? "no usual rate for the hour after; the line stops there" : "as far as it predicts" };
+    const weeks = f.weeks.min === f.weeks.max ? count(f.weeks.min, "earlier week") : `${f.weeks.min} to ${f.weeks.max} earlier weeks`;
+    return { outlook, basis: { value: weeks, sub: `same hour of the week, ${r0(f.history_days)} days of readings` } };
+  }
+  /** A lab model with its dashed line, drain and coming reset step taken from the usual-week line `f` instead of the pace. */
+  function usualLab(lab, f, rng, measured) {
+    const cap = lab.cap || 100;
+    const used = f && f.points ? f.points.filter((p) => p.t <= rng.T1) : [];
+    const usual = { f, stats: usualStats(f, cap, rng.now), words: measured === null ? null : measuredWords(measured !== undefined ? measured : f && f.measured) };
+    if (!lab.chart) return { ...lab, usual };
+    const dProj = used.length ? drain(used, used[0].t, rng.T1) : [];
+    const end = used[used.length - 1];
+    return { ...lab, usual,
+      steps: [...(lab.steps || []).filter((s) => s.t <= rng.now), ...(f && f.points && f.stop.why === "reset" && end && end.t === f.stop.at ? [{ t: end.t, gain: end.v }] : [])],
+      chart: { ...lab.chart, remaining: { ...lab.chart.remaining, proj: toLeft(used, cap), proj24: null },
+        drain: { ...lab.chart.drain, proj: dProj, proj24: null },
+        drainCap: Math.max(2, Math.ceil(Math.max(0, ...lab.chart.drain.rec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
+  }
+  /** One Claude account as its own lab: its weekly line, its pace stats, and its usual-week line. */
+  function accountLab(model, rng, f) {
+    const { acct, burn } = model, w = model.lines.find((l) => l.key === "weekly");
+    const b = burn && burn.weekly, now = rng.now;
+    const rw = runway(acct.weekly, b, now);
+    const reset = ms(acct.weekly.reset_at);
+    const nextReset = Number.isFinite(reset) && reset > now ? { gain: b && b.next_reset && b.next_reset.pct !== null ? "+" + r0(b.next_reset.pct) + "%" : null,
+      value: dayHm(reset), sub: `in ${span(reset - now)}` } : { gain: null, value: "Unknown", sub: acct.weekly.state === "reset-since" ? "passed; no reading since" : "no reset time reported" };
+    const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: "this account" }
+      : { value: "Unknown", sub: paceWhy(acct, b) };
+    const st = { poolEmpty: { value: rw.value, sub: rw.sub }, firstEmpty: { value: rw.value, sub: rw.sub }, nextReset, burn: burnStat };
+    const hours = w ? new Set(w.rec.pts.map((p) => Math.floor(p.t / H))).size : 0;
+    const base = { id: "claude", name: acct.label, count: 1, cap: 100, used: acct.weekly.pct, read: ms(acct.read_at), stale: acct.weekly.state === "stale",
+      st, runwayStat: rw, compact: !w || hours < MIN_HISTORY_HOURS ? `No chart yet: ${hours} h of history for ${acct.label}.` : null,
+      steps: w ? [...w.rec.steps, ...(w.proj ? w.proj.resets : [])] : [] };
+    if (!w) return base;
+    const recUsed = w.rec.pts, projUsed = w.proj ? w.proj.pts : [];
+    const dRec = drain(recUsed, rng.T0, w.last ? w.last.t : now), dProj = projUsed.length ? drain(projUsed, projUsed[0].t, rng.T1) : [];
+    return { ...base, chart: { remaining: { rec: toLeft(recUsed, 100), proj: toLeft(projUsed, 100), proj24: w.proj24 ? toLeft(w.proj24.pts, 100) : null },
+      drain: { rec: dRec, proj: dProj, proj24: w.proj24 ? drain(w.proj24.pts, w.proj24.pts[0].t, rng.T1) : null },
+      drainCap: Math.max(2, Math.ceil(Math.max(0, ...dRec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
+  }
+  /** Sort keys for a card or an account: share left (0..1), next reset, runway; unknown sorts last. */
+  function sortKeys(lab, now) {
+    const cap = lab.cap || 100, left = lab.used === null || lab.used === undefined ? Infinity : (cap - lab.used) / cap;
+    const resets = [lab.reset, ...(lab.pools || []).map((p) => p.weekly ? p.weekly.reset : p.reset),
+      ...(lab.models || []).map((m) => ms(m.acct.weekly.reset_at))].filter((t) => Number.isFinite(t) && t > now);
+    const runways = (lab.models || []).map((m) => runway(m.acct.weekly, m.burn && m.burn.weekly, now).at).filter(Number.isFinite);
+    return { left, reset: resets.length ? Math.min(...resets) : Infinity, runway: runways.length ? Math.min(...runways) : Infinity };
+  }
+
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
     AGENT_SPANS, SPEND_SPANS, SPEND_SOURCES, SPEND_BY, HUB_SPANS, hubSpan, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption,
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
     stripModel, stripCaption, foldProjects, starred, SPEND_SPECIAL,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
-    refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS };
+    refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
+    VIEWS, measuredWords, sumForecasts, usualStats, usualLab, accountLab, sortKeys };
 
   const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
   if (!["usage", "agents", "spend"].includes(PAGE) || !document.getElementById) return;
@@ -948,11 +1040,15 @@
   const LABS = [["claude", "Claude", "--claude"], ...VENDOR_IDS];
   // The pace window of the numbers on screen.
   const ui = { data: null, vendors: null, mode: "remaining", window: "3h", lab: "all", offset: 0, charts: [],
-    collapsed: {}, openGapCharts: new Set(), search: "", sort: "default", failure: null, lastOk: NaN };
+    collapsed: {}, openGapCharts: new Set(), search: "", sort: "default", failure: null, lastOk: NaN,
+    // Claude's card: "pool" (every account added up, the default) or one account's credential key, never its label.
+    claudeView: "pool" };
   // Agents per Mac and Spend by project: the span asked for (from the address); the numbers on screen carry their own.
   const pageSpan = PAGE_SPANS[PAGE] || null;
   const address = () => root.location || { search: "", pathname: "/", hash: "" };
   ui.span = pageSpan ? spanFromURL(address().search, pageSpan.spans, pageSpan.fallback) : null;
+  // Usage limits: which prediction the cards draw (?forecast=pace for the recent pace; the usual week is the default).
+  ui.view = PAGE === "usage" ? spanFromURL(address().search, VIEWS, "usual", "forecast") : "usual";
   ui.macs = PAGE === "agents" ? spanFromURL(address().search, MAC_VIEWS, "each", "macs") : "each";
   // Spend: which source (?source=, default daily history) and how its bars split (?by=, default by agent; the hub view always
   // splits by model). A hub address asking for a span the hub cannot reach shows its longest, 30 days.
@@ -1037,6 +1133,7 @@
       details.dataset.chartId = id;
       details.open = ui.openGapCharts.has(id);
       details.innerHTML = "<summary></summary><ul></ul>";
+      details.querySelector("summary").dataset.focus = "gaps:" + id;
       wrap.appendChild(details);
     }
     details.querySelector("summary").textContent = "Reading gaps (" + gaps.length + ")";
@@ -1189,7 +1286,7 @@
       if (v === null) { clearTip(); return; }
       tip.classList.remove("gap-tip");
       const alt = drainMode ? cfg.drain.proj24 : cfg.remaining.proj24;
-      tip.textContent = tipText(t, v, past, drainMode, !past && alt && alt.length ? valueAt(alt, t, "after") : null);
+      tip.textContent = tipText(t, v, past, drainMode, !past && alt && alt.length ? valueAt(alt, t, "after") : null, cfg.predicted);
       cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
       pin.setAttribute("cx", px); pin.setAttribute("cy", y(v)); pin.setAttribute("opacity", 1);
       const left = px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12;
@@ -1206,7 +1303,11 @@
     });
   }
 
-  // ---------- render: lab cards ----------
+  // ---------- render: one card per provider ----------
+  // Every provider has the same card: its head (name, freshness, collapse), one tile per limit it actually has, the
+  // prediction's stats, then its chart. Claude adds an in-place switch between the pooled total and each account.
+  /** Recent pace keeps the card's own projection and stats; only the usual-week view swaps in the usual-week line. */
+  const shownLab = (lab, f, rng, measured) => ui.view === "usual" ? usualLab(lab, f, rng, measured) : lab;
   const stat = (label, value, sub) => `<div><dt>${esc(label)}</dt><dd>${value}</dd>${sub ? `<dd class="sub">${esc(sub)}</dd>` : ""}</div>`;
   function readNote(lab) {
     if (lab.hand) return `<span class="read">${esc(lab.why)}</span>`;
@@ -1217,33 +1318,6 @@
       return `<span class="read stale">${ICON.clock}oldest read ${Number.isFinite(lab.oldest) ? esc(hm(lab.oldest)) : "time unknown"}</span>`;
     if (lab.id !== "claude" && lab.why) return `<span class="read stale">${ICON.clock}${esc(lab.why)}</span>`;
     return `<span class="read">read ${Number.isFinite(lab.read) ? esc(hm(lab.read)) : "time unknown"}</span>`;
-  }
-  function labCard(lab, rng) {
-    const card = document.createElement("article");
-    card.className = "card lab" + (lab.stale && lab.used === null ? " stale" : "") + (lab.compact ? " compact" : "") + (lab.hand ? " hand-reading" : "");
-    card.dataset.lab = lab.id;
-    card.style.setProperty("--accent", `var(--${lab.id})`);
-    card.innerHTML = `<div class="lab-head">${markSvg(lab.id)}<h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
-      ${lab.error ? "" : readNote(lab)}</div>`;
-    if (lab.error) {
-      card.insertAdjacentHTML("beforeend", `<p class="problem">${esc(lab.error)}</p>`);
-    } else if (lab.id !== "claude" && lab.stale) {
-      return card;
-    } else if (lab.auto) {
-      appendAgyPools(card, lab, rng);
-    } else if (lab.pools) {
-      for (const pool of lab.pools) {
-        const section = document.createElement("section");
-        section.className = "vendor-pool" + (pool.compact ? " compact" : "");
-        section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3>${pool.stale ? readNote(pool) : ""}</div>`;
-        if (lab.hand) appendHandMeter(section, pool);
-        else if (!pool.stale) appendLabMeter(section, pool, rng);
-        card.appendChild(section);
-      }
-    } else {
-      appendLabMeter(card, lab, rng);
-    }
-    return card;
   }
   /** "72.6%": agy's own precision, one decimal, no ".0". */
   const pct1 = (n) => `${r1(n)}%`;
@@ -1263,30 +1337,156 @@
       <div class="bar agy-bar${m.left !== null && m.left <= 15 ? " low" : ""}" role="img" aria-label="${esc(label)}: ${m.left === null ? "not read since its refresh" : pct1(m.left) + " left"}"><i data-w="${fill}"></i></div>
       <p class="agy-when">${when}</p></div>`;
   }
-  /** The automatic reading, per pool: the models, the weekly and five-hour meters, then the recorded weekly line once it has 2 h. */
-  function appendAgyPools(card, lab, rng) {
-    for (const pool of lab.pools) {
+  /** One limit in Antigravity's meter shape: its name, what is left, a bar, and its reset or why there is no number.
+   * `m` is a meter in % USED ({pct, reset_at, state, age_s, words}); `cap` is the pool's ceiling (200% for two accounts).
+   * A limit the provider has but nobody reads (`quiet`) is a plain line. A reported 0% is a reading like any other. */
+  function meterTile(label, m, now, cap = 100) {
+    if (m.quiet) return `<div class="agy-meter off"><span class="agy-label">${esc(label)}</span><p class="agy-off">${esc(m.quiet)}</p></div>`;
+    // A reading that is not current: the card's head already says since when, so the tile only says so.
+    if ((m.pct === null || m.pct === undefined) && m.state === "not-current")
+      return `<div class="agy-meter off"><span class="agy-label">${esc(label)}</span><p class="agy-off">Not current</p></div>`;
+    if (m.pct === null || m.pct === undefined) {
+      const why = m.state === "reset-since" ? "none since its reset" : m.state === "not-current" ? "not current" : "nothing read yet";
+      return `<div class="agy-meter"><span class="agy-label">${esc(label)}</span><div class="figure"><span class="big none">No reading</span></div><p class="agy-when">${esc(why)}</p></div>`;
+    }
+    const left = cap - m.pct, z = ms(m.reset_at), of = cap === 100 ? "left" : `left of ${cap}%`;
+    const when = m.state === "stale" ? `<span class="stale">${ICON.clock}read ${esc(span((m.age_s || 0) * 1000))} ago</span>`
+      : m.when ? esc(m.when)
+      : heldWords(m) ? esc(heldWords(m))
+      : Number.isFinite(z) ? (z > now ? `resets ${esc(fullDay(z))} · in ${esc(span(z - now))}` : `reset ${esc(fullDay(z))}`) : "reset time unknown";
+    return `<div class="agy-meter"><span class="agy-label">${esc(label)}</span><div class="figure"><span class="big">${r0(left)}%</span><span class="of">${of}</span></div>
+      <div class="bar agy-bar${left / cap <= 0.15 ? " low" : ""}" role="img" aria-label="${esc(label)}: ${r0(left)}% ${of}"><i data-w="${Math.max(0, Math.min(100, left / cap * 100))}"></i></div>
+      <p class="agy-when">${when}</p></div>`;
+  }
+  const meters = (tiles) => `<div class="agy-meters">${tiles.join("")}</div>`;
+  /** The stats row. Usual week (default): where the line ends, the reset, what it learned from, then the recent pace.
+   * Recent pace: the earlier stats, unchanged. A stat that can only say "Unknown" is left out of a compact card. */
+  function statsHtml(lab) {
+    const st = lab.st;
+    if (!st) return "";
+    const resetStat = st.nextReset ? stat(lab.compact && lab.id !== "claude" ? "Resets" : "Next reset", (st.nextReset.gain ? `<b class="gain">${esc(st.nextReset.gain)}</b> ` : "") + esc(st.nextReset.value), st.nextReset.sub) : "";
+    const pace = st.burn ? stat(`Recent pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "";
+    if (ui.view === "usual" && lab.usual) {
+      const u = lab.usual.stats;
+      return stat("Usual week", esc(u.outlook.value), u.outlook.sub) + (!lab.compact || st.nextReset.value !== "Unknown" || lab.poolId ? resetStat : "") +
+        (u.basis ? stat("Learned from", esc(u.basis.value), u.basis.sub) : "") + (!lab.compact || st.burn.value !== "Unknown" ? pace : "");
+    }
+    const known = ([, x]) => !lab.compact || (x && x.value !== "Unknown");
+    const firsts = lab.runwayStat ? [["Runway", st.poolEmpty]] : lab.id === "claude" ? [["Pool empty", st.poolEmpty], ["First empty", st.firstEmpty]]
+      : [["Runs out", st.poolEmpty]];
+    return firsts.filter(known).map(([k, x]) => stat(k, esc(x.value), x.sub)).join("") +
+      (!lab.compact || st.nextReset.value !== "Unknown" || lab.poolId ? resetStat : "") + (!lab.compact || st.burn.value !== "Unknown" ? pace : "");
+  }
+  /** The chart, its legend and (usual week) its measured accuracy, or the one quiet line why there is no chart. */
+  function appendChart(container, lab, rng, o) {
+    const usual = ui.view === "usual";
+    if (lab.compact) {
+      // A stale reading already says why under its head; it gets no second "no chart" line.
+      if (!(lab.stale && lab.id !== "claude")) container.insertAdjacentHTML("beforeend", `<p class="no-chart">${esc(lab.compact)}</p>`);
+    } else if (lab.chart) {
+      const wrap = document.createElement("div");
+      wrap.className = "chart-wrap";
+      wrap.innerHTML = `<svg class="chart" role="img" aria-label="${esc(o.aria)}"></svg><div class="tip" role="status"></div>`;
+      container.appendChild(wrap);
+      container.insertAdjacentHTML("beforeend", `<div class="legend"><span class="name">${esc(o.legend)}</span>
+        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
+        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>${usual ? "Predicted from the usual week" : `Projected at the last ${esc(wlabel())} pace`}</span></div>`);
+      ui.charts.push({ wrap, cfg: { id: o.id, color: `--${o.color || lab.id}`, T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap || 100,
+        steps: lab.steps || [], remaining: lab.chart.remaining, drain: lab.chart.drain, drainCap: lab.chart.drainCap, gaps: lab.chart.gaps,
+        note: lab.note, predicted: usual ? "usual week" : null } });
+    }
+    if (usual && lab.usual && lab.usual.words) container.insertAdjacentHTML("beforeend", `<p class="accuracy">${esc(lab.usual.words)}</p>`);
+  }
+  /** The usual-week line served for one meter, or why there is none. */
+  const served = (f, error) => f || { points: null, reason: error || "no usual-week line was served for this meter" };
+  const claudeForecast = () => {
+    const fc = ui.data && ui.data.forecast;
+    return { accounts: fc && Array.isArray(fc.accounts) ? fc.accounts : [], error: fc ? (fc.error ? "forecast history did not load" : null) : "this server sends no usual-week line" };
+  };
+  const sorters = { left: (a, b) => a.left - b.left, reset: (a, b) => a.reset - b.reset, runway: (a, b) => a.runway - b.runway };
+  /** Items in the chosen sort order (stable), by their keys; "Default" keeps the source order. */
+  function sorted(items, keys) {
+    const by = sorters[ui.sort];
+    return by ? items.map((x, i) => ({ x, i, k: keys(x) })).sort((a, b) => by(a.k, b.k) || a.i - b.i).map((e) => e.x) : items;
+  }
+
+  function claudeBody(body, lab, rng, data) {
+    const now = rng.now;
+    const models = sorted(lab.models, (m) => sortKeys({ cap: 100, used: m.acct.weekly.pct, models: [m] }, now));
+    if (ui.claudeView !== "pool" && !models.some((m) => m.acct.credential === ui.claudeView)) {
+      ui.claudeView = "pool";
+      announce("That account is no longer listed. Showing all Claude accounts together.");
+    }
+    const poolWord = models.length === 2 ? "Both accounts" : "All accounts";
+    const chip = (key, label, name) => `<button type="button" class="chip" data-acct="${esc(key)}" data-focus="acct:${esc(key)}"` +
+      `${name ? ` data-name="${esc(name.toLowerCase())}"` : ""} aria-pressed="${ui.claudeView === key}">${esc(label)}</button>`;
+    body.insertAdjacentHTML("beforeend", `<div class="acct-switch" role="group" aria-label="Show Claude usage for">` +
+      chip("pool", poolWord) + models.map((m) => chip(m.acct.credential, m.acct.label, m.acct.label)).join("") + `</div>`);
+    for (const b of body.querySelectorAll(".acct-switch button")) b.addEventListener("click", () => {
+      if (ui.claudeView === b.dataset.acct) return;
+      ui.claudeView = b.dataset.acct;
+      renderAll();
+    });
+    const fc = claudeForecast();
+    const weeklyOf = (m) => { const x = fc.accounts.find((a) => a.credential === m.acct.credential); return x && x.weekly; };
+    const section = document.createElement("div");
+    section.className = "acct-view";
+    body.appendChild(section);
+    if (ui.claudeView === "pool") {
+      const fs = lab.models.map(weeklyOf);
+      const missing = lab.models.find((m, i) => !fs[i] || !fs[i].points);
+      const f = lab.pool && !missing ? sumForecasts(fs, lab.pool.split) : null;
+      const why = fc.error || (missing ? `${missing.acct.label}: ${(weeklyOf(missing) || {}).reason || "no usual-week line"}` : "the pooled total needs every account's reading");
+      const shown = shownLab(lab, f || { points: null, reason: why }, rng, null);
+      if (shown.usual) shown.usual.words = "Accuracy is measured for each account on its own; choose an account to see its record.";
+      const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
+      // The pool has no single reset: the tile names the first account to reset.
+      const first = lab.models.map((m) => ({ m, z: ms(m.acct.weekly.reset_at) })).filter((x) => Number.isFinite(x.z) && x.z > now)
+        .sort((a, b) => a.z - b.z)[0];
+      const when = first ? `${first.m.acct.label} resets first, ${fullDay(first.z)} · in ${span(first.z - now)}` : "no account reset known";
+      section.insertAdjacentHTML("beforeend", meters([meterTile(`Weekly limit, ${poolWord.toLowerCase()}`,
+        { pct: lab.used, state: lab.used === null ? "none" : "fresh", reset_at: null, when }, now, lab.cap)]) + figNote +
+        `<dl class="stats">${statsHtml(shown)}</dl>` +
+        ([...(lab.caveats || []), ...(lab.notes || [])].length ? `<p class="lab-note">${esc([...(lab.caveats || []), ...(lab.notes || [])].join("; "))}.</p>` : ""));
+      appendChart(section, shown, rng, { id: "claude", aria: "Claude: pool percent left, recorded and predicted", legend: "Pool" });
+      return;
+    }
+    const model = lab.models.find((m) => m.acct.credential === ui.claudeView);
+    const acct = model.acct, read = ms(acct.read_at);
+    const shown = shownLab(accountLab(model, rng), served(weeklyOf(model), fc.error), rng);
+    const fable = acct.fable && (acct.fable.pct !== null || acct.role === "fable") ? acct.fable : { quiet: "Not on this account" };
+    section.insertAdjacentHTML("beforeend", `<p class="acct-meta">${esc(servesWords(acct, data.routing, data.accounts))} · ` +
+      `${Number.isFinite(read) ? "read " + esc(span(now - read)) + " ago" : "never read"}</p>` +
+      meters([meterTile("Weekly limit", acct.weekly, now), meterTile("Fable weekly limit", fable, now),
+        meterTile("5-hour limit", { quiet: "Not reported by the hub" }, now)]) + `<dl class="stats">${statsHtml(shown)}</dl>`);
+    appendChart(section, shown, rng, { id: `claude-${acct.credential}`, aria: `${acct.label}: weekly percent left, recorded and predicted`, legend: "Weekly" });
+  }
+  function servesWords(acct, routing, accounts) {
+    const fableAcct = (accounts || []).find((a) => a.role === "fable");
+    if (acct.role === "fable") return "Serves Fable only";
+    if (acct.role === "other") return "Serves Opus, Sonnet and Haiku" + (fableAcct && routing && routing.spill ? `; moves to ${fableAcct.label} when out` : "");
+    return "Serves all Claude models by priority";
+  }
+  /** Antigravity read from agy: per pool, its models, its two meters, then (with 2 h of readings) the weekly line. */
+  function agyBody(body, lab, rng) {
+    const forecast = ui.vendors && ui.vendors.agy_quota && ui.vendors.agy_quota.forecast;
+    for (const pool of sorted(lab.pools, (p) => ({ left: p.used === null ? Infinity : 1 - p.used / 100, reset: Number.isFinite(p.weekly.reset) ? p.weekly.reset : Infinity, runway: Infinity }))) {
       const section = document.createElement("section");
       section.className = "vendor-pool agy-pool";
+      section.dataset.name = pool.name.toLowerCase();
+      const f = forecast && forecast[pool.poolId] && forecast[pool.poolId].weekly;
+      const shown = shownLab(pool.chart, served(f, forecast ? null : "this server sends no usual-week line"), rng);
       section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3></div>
         ${pool.models.length ? `<p class="agy-models">${esc(pool.models.join(", "))}</p>` : ""}
-        <div class="agy-meters">${agyMeterHtml("Weekly", pool.weekly, rng.now)}${agyMeterHtml("Five-hour", pool.five, rng.now)}</div>`;
-      const c = pool.chart;
-      if (!c.compact) {
-        section.insertAdjacentHTML("beforeend", `<div class="chart-wrap"><svg class="chart" role="img" aria-label="${esc(pool.name)}: weekly percent left, recorded and projected"></svg><div class="tip" role="status"></div></div>
-          <div class="legend"><span class="name">Weekly</span>
-          <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
-          <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`);
-        ui.charts.push({ wrap: section.querySelector(".chart-wrap"), cfg: { id: `antigravity-agy-${pool.poolId}`, color: "--antigravity",
-          T0: rng.T0, T1: rng.T1, now: rng.now, cap: 100, steps: c.steps, remaining: c.chart.remaining,
-          drain: c.chart.drain, drainCap: c.chart.drainCap, gaps: c.chart.gaps } });
-      }
-      for (const i of section.querySelectorAll(".bar i")) i.style.width = i.dataset.w + "%";
-      card.appendChild(section);
+        ${meters([agyMeterHtml("Weekly", pool.weekly, rng.now), agyMeterHtml("Five-hour", pool.five, rng.now)])}
+        ${pool.chart.compact ? "" : `<dl class="stats">${statsHtml({ ...shown, compact: true })}</dl>`}`;
+      if (!pool.chart.compact) appendChart(section, shown, rng, { id: `antigravity-agy-${pool.poolId}`, color: "antigravity",
+        aria: `${pool.name}: weekly percent left, recorded and predicted`, legend: "Weekly" });
+      body.appendChild(section);
     }
     // One quiet line for the whole card, not one per pool, while the recorded lines fill.
-    if (lab.pools.length && lab.pools.every(p => p.chart.compact))
-      card.insertAdjacentHTML("beforeend", `<p class="no-chart">The recorded weekly line per pool appears after 2 h of automatic readings.</p>`);
+    if (lab.pools.length && lab.pools.every((p) => p.chart.compact))
+      body.insertAdjacentHTML("beforeend", `<p class="no-chart">The recorded weekly line per pool appears after 2 h of automatic readings.</p>`);
   }
   function appendHandMeter(section, pool) {
     if (pool.why) {
@@ -1305,152 +1505,112 @@
       </div>
       ${expired ? `<p class="lab-note">${esc(expired)}</p>` : ""}`);
   }
-  function appendLabMeter(container, lab, rng) {
-    const left = lab.used === null ? null : lab.cap - lab.used;
-    // A total that mixes in an old reading never looks fresh: the stale account is named right under the number.
-    const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
-    const figure = left === null ? `<div class="figure-col"><div class="figure"><span class="big none">No reading</span></div>${figNote}</div>`
-      : `<div class="figure-col"><div class="figure"><span class="big">${r0(left)}%</span><span class="of">${lab.poolId ? "left" : lab.id !== "claude" && (lab.window || lab.kind) ? "left " + esc(windowWords(lab)) : `of ${lab.cap}%`}</span></div>${figNote}</div>`;
-    const st = lab.st;
-    const resetStat = stat(lab.compact && lab.id !== "claude" ? "Resets" : "Next reset",
-      (st.nextReset.gain ? `<b class="gain">${esc(st.nextReset.gain)}</b> ` : "") + esc(st.nextReset.value), st.nextReset.sub);
-    // Compact: the headline and what is actually known. A stat that can only say "Unknown" is left out.
-    const stats = lab.compact
-      ? [["Pool empty", st.poolEmpty], ["First empty", st.firstEmpty]].filter(([, x]) => x.value !== "Unknown")
-        .map(([k, x]) => stat(k, esc(x.value), x.sub)).join("") + (st.nextReset.value !== "Unknown" || lab.poolId ? resetStat : "") +
-        (st.burn.value !== "Unknown" ? stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub) : "")
-      : stat("Pool empty", esc(st.poolEmpty.value), st.poolEmpty.sub) + stat("First empty", esc(st.firstEmpty.value), st.firstEmpty.sub) +
-        resetStat + stat(`Pace, last ${wlabel()}`, esc(st.burn.value), st.burn.sub);
-    const notes = [...(lab.caveats || []), ...(lab.notes || [])];
-    container.insertAdjacentHTML("beforeend", `
-      <div class="lab-top">${figure}<dl class="stats">${stats}</dl></div>
-      ${notes.length ? `<p class="lab-note">${esc(notes.join("; "))}.</p>` : ""}
-      ${lab.compact ? (lab.stale && lab.id !== "claude" ? "" : `<p class="no-chart">${esc(lab.compact)}</p>`) : `<div class="chart-wrap"><svg class="chart" role="img" aria-label="${esc(lab.name)}: pool percent left, recorded and projected"></svg><div class="tip" role="status"></div></div>
-      <div class="legend"><span class="name">Pool</span>
-        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
-        <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>Projected at the last ${esc(wlabel())} pace</span></div>`}`);
-    if (!lab.compact) ui.charts.push({ wrap: container.querySelector(".chart-wrap"), cfg: { id: lab.poolId ? `${lab.id}-${lab.poolId}` : lab.id, color: `--${lab.id}`,
-      T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap, steps: lab.steps, remaining: lab.chart.remaining, drain: lab.chart.drain,
-      drainCap: lab.chart.drainCap, gaps: lab.chart.gaps, note: lab.note } });
-  }
-
-  // ---------- render: account list ----------
-  function limitCell(m, now, reset) {
-    if (!m || m.pct === null) return `<div class="cell"><div class="cell-top"><b class="quiet">No reading</b></div><div class="cell-sub">${esc(m && m.state === "reset-since" ? "none since its reset" : m && m.state === "not-current" ? "not current" : "nothing read yet")}</div></div>`;
-    const left = 100 - m.pct, z = ms(reset ?? m.reset_at);
-    const until = Number.isFinite(z) && z > now ? "in " + span(z - now) : "";
-    const foot = m.state === "stale" ? `<div class="cell-sub stale">${ICON.clock}read ${esc(span((m.age_s || 0) * 1000))} ago</div>`
-      : heldWords(m) ? `<div class="cell-sub held">${esc(heldWords(m))}</div>`
-      : `<div class="cell-sub">${Number.isFinite(z) ? esc(fullDay(z)) : "reset time unknown"}</div>`;
-    return `<div class="cell"><div class="cell-top"><b>${r0(left)}%</b><span>${esc(until)}</span></div><div class="bar"><i data-w="${Math.max(0, Math.min(100, left))}"></i></div>${foot}</div>`;
-  }
-  const notReported = (words) => `<div class="cell"><div class="cell-top"><span class="quiet">${esc(words)}</span></div></div>`;
-  /** Runway always sits in the table's last column, however many limits the provider has (app.css). */
-  const runwayNote = (words) => `<div class="cell runway"><div class="cell-top"><span class="quiet">${esc(words)}</span></div></div>`;
-  function servesWords(acct, routing, accounts) {
-    const fableAcct = accounts.find((a) => a.role === "fable");
-    if (acct.role === "fable") return "Serves Fable only";
-    if (acct.role === "other") return "Serves Opus, Sonnet and Haiku" + (fableAcct && routing && routing.spill ? `; moves to ${fableAcct.label} when out` : "");
-    return "Serves all Claude models by priority";
-  }
-  /** Claude's three limit columns. Every other provider names only the limits it reports (orc, 4 Dec: no Fable column on
-   * a provider without a Fable limit). */
-  const CLAUDE_HEADS = ["7-day limit", "5-hour limit", "7-day Fable"];
-  const AGY_HEADS = ["Weekly limit", "5-hour limit"];
-  /** A provider's table: its limit column heads and its rows, each row `meters.length` cells between the account and Runway. */
-  function accountRows(lab, data, v, asOf) {
-    // Claude's rows at the overview's as_of; another provider's at the time its card was drawn.
-    const now = lab.id !== "claude" && Number.isFinite(lab.at) ? lab.at : asOf;
-    if (lab.id === "claude") {
-      if (lab.error || !lab.models) return { heads: CLAUDE_HEADS, rows: [] };
-      return { heads: CLAUDE_HEADS, rows: lab.models.map(({ acct, burn }) => {
-        const rw = runway(acct.weekly, burn && burn.weekly, now);
-        const read = ms(acct.read_at);
-        return { name: acct.label, left: acct.weekly.pct === null ? Infinity : 100 - acct.weekly.pct, reset: ms(acct.weekly.reset_at), runway: rw.at ?? Infinity,
-          html: `<div class="cred"><b>${esc(acct.label)}</b><span><i class="mini"></i>Claude · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span><span class="serves">${esc(servesWords(acct, data.routing, data.accounts))}</span></div>` +
-            limitCell(acct.weekly, now) + notReported("Not reported") +
-            (acct.fable && (acct.fable.pct !== null || acct.role === "fable") ? limitCell(acct.fable, now) : notReported("Not on this account")) +
-            `<div class="cell runway"><b>${esc(rw.value)}</b><div class="cell-sub">${esc(rw.sub)}</div></div>` };
-      }) };
+  /** Codex, Grok Build, and Antigravity's older sources: one tile per window it reports, stats and the chart. */
+  function vendorBody(body, lab, rng) {
+    const now = Number.isFinite(lab.at) ? lab.at : rng.now;
+    const r = ui.vendors && ui.vendors.vendors ? ui.vendors.vendors[lab.id] : null;
+    if (lab.pools) {
+      for (const pool of lab.pools) {
+        const section = document.createElement("section");
+        section.className = "vendor-pool" + (pool.compact ? " compact" : "");
+        section.dataset.name = pool.name.toLowerCase();
+        section.innerHTML = `<div class="lab-head"><h3>${esc(pool.name)}</h3>${pool.stale ? readNote(pool) : ""}</div>`;
+        if (lab.hand) appendHandMeter(section, pool);
+        else if (!pool.stale) {
+          const shown = shownLab(pool, { points: null, reason: "no usual-week line for this older reading source" }, rng, null);
+          section.insertAdjacentHTML("beforeend", meters([meterTile(pool.window === "5h" ? "5-hour limit" : "Weekly limit",
+            { pct: pool.used, reset_at: Number.isFinite(pool.reset) ? new Date(pool.reset).toISOString() : null, state: "fresh" }, now)]) +
+            `<dl class="stats">${statsHtml(shown)}</dl>`);
+          appendChart(section, shown, rng, { id: `${lab.id}-${pool.poolId}`, aria: `${pool.name}: percent left, recorded and predicted`, legend: "Weekly" });
+        }
+        body.appendChild(section);
+      }
+      return;
     }
-    if (lab.auto) return { heads: AGY_HEADS, rows: lab.pools.map(p => {
-      // Match the card's status in a shorter table cell.
-      const cell = (m) => m.off ? notReported(m.off === "weekly" ? "Off until weekly refresh" : "Off in agy")
-        : m.left === null ? notReported(m.refreshed ? "Not read since its refresh" : "Not reported")
-        : limitCell({ pct: 100 - m.left, reset_at: Number.isFinite(m.reset) ? new Date(m.reset).toISOString() : null, state: "fresh" }, now);
-      return { name: p.name, left: p.used === null ? Infinity : 100 - p.used, reset: p.weekly.reset, runway: Infinity,
-        html: `<div class="cred"><b>${esc(p.name)}</b><span><i class="mini"></i>Antigravity · read automatically ${esc(span(now - lab.read))} ago</span></div>` +
-          cell(p.weekly) + cell(p.five) + runwayNote("Pace unknown") };
-    }) };
-    if (lab.hand) return { heads: AGY_HEADS, rows: [{ name: lab.name, left: Infinity, reset: NaN, runway: Infinity,
-      html: `<div class="cred"><b>${esc(lab.name)}</b><span>${esc(lab.why)}</span></div>` +
-        notReported("In the card above") + notReported("In the card above") +
-        runwayNote("Pace unknown") }] };
-    const r = v?.vendors?.[lab.id];
-    const read = lab.read;
-    const resetAt = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
     const limits = vendorLimits(lab, r, now);
-    const stalePool = lab.pools?.find(p => p.stale);
-    const notices = [lab.why, stalePool && `${stalePool.name}. ${stalePool.why}`].filter(Boolean);
-    const shared = limits.every((l) => l.short);
-    return { heads: limits.map((l) => l.head), labels: shared ? limits.map((l) => l.short) : null, period: shared ? limits[0].period : null,
-      rows: [{ name: lab.name, left: lab.used === null ? Infinity : 100 - lab.used, reset: lab.reset, runway: Infinity,
-      html: `<div class="cred"><b>${esc(lab.name)}</b><span><i class="mini"></i>${esc(lab.name)} · ${Number.isFinite(read) ? esc(span(now - read)) + " ago" : "never read"}</span>${notices.map(note => `<span class="serves warn">${ICON.warn}${esc(note)}</span>`).join("")}</div>` +
-        limits.map((l) => limitCell(l.m, now)).join("") +
-        `<div class="cell runway"><b class="quiet">${esc(lab.st.poolEmpty.value === "Unknown" ? "Pace unknown" : lab.st.poolEmpty.value)}</b><div class="cell-sub">${esc(lab.st.poolEmpty.sub || (resetAt ? "Resets " + dayHm(lab.reset) : "Reset time unknown"))}</div></div>` }] };
+    body.insertAdjacentHTML("beforeend", meters(limits.map((l) => meterTile(l.head, l.m, now))));
+    if (lab.stale) return;
+    const shown = shownLab(lab, served(r && r.forecast, r ? null : "this server sends no usual-week line"), rng);
+    body.insertAdjacentHTML("beforeend", `<dl class="stats">${statsHtml(shown)}</dl>`);
+    appendChart(body, shown, rng, { id: lab.id, aria: `${lab.name}: percent left, recorded and predicted`, legend: limits.length > 1 ? "Tightest limit" : limits[0].head.replace(/ limit.*/, "") });
   }
-  function renderAccountList(labs, data, v, now) {
-    const host = $("acct-groups");
-    host.replaceChildren();
-    const q = ui.search.trim().toLowerCase();
-    for (const lab of labs) {
-      const table = accountRows(lab, data, v, now);
-      let rows = table.rows.filter((r) => !q || r.name.toLowerCase().includes(q) || lab.name.toLowerCase().includes(q));
-      if (q && !rows.length) continue;
-      const by = { left: (a, b) => a.left - b.left, reset: (a, b) => (a.reset || Infinity) - (b.reset || Infinity), runway: (a, b) => a.runway - b.runway };
-      if (by[ui.sort]) rows = rows.slice().sort(by[ui.sort]);
-      const g = document.createElement("article");
-      g.className = "card group";
-      g.dataset.lab = lab.id;
-      g.style.setProperty("--accent", `var(--${lab.id})`);
-      const left = lab.used === null || lab.used === undefined ? null : lab.cap - lab.used;
-      const nr = lab.st && lab.st.nextReset;
-      const collapsed = !!ui.collapsed[lab.id];
-      g.innerHTML = `<div class="group-head">${markSvg(lab.id)}<h3>${esc(lab.name)}</h3><span class="count">${lab.count}</span>
-        <span class="pool-line">${lab.hand ? "Hand reading" : left === null ? (table.period ? `${esc(table.period)} limits, no reading` : "No reading")
-          : table.labels ? `<b>${r0(left)}%</b> left ${esc(windowWords(lab))}` : `<b>${r0(left)}%</b> of ${lab.cap}% pool`}</span>
-        ${nr && nr.gain ? `<span class="pool-line">Next reset <b>${esc(nr.gain)}</b> · ${esc(nr.value)}</span>` : ""}
-        <button class="collapse" type="button" aria-expanded="${!collapsed}">${collapsed ? "Expand" : "Collapse"}${ICON.up}</button></div>
-        <div class="table"${collapsed ? " hidden" : ""}><div class="thead">${["Account", ...table.heads, "Runway"].map((h) => `<span>${esc(h)}</span>`).join("")}</div>
-        ${rows.map((r) => `<div class="trow">${r.html}</div>`).join("") || `<p class="empty">No accounts read yet.</p>`}</div>`;
-      g.querySelector(".collapse").addEventListener("click", () => { ui.collapsed[lab.id] = !collapsed; renderAccountList(labs, data, v, now); applyFilter(); });
-      for (const i of g.querySelectorAll(".bar i")) i.style.width = i.dataset.w + "%";
-      // On a phone the column header row is hidden, so each cell carries its column's name. Limits that share one period
-      // carry only what they cover ("Other models"): the group head says the period, and the labels fit on one line.
-      const names = table.labels ? ["Account", ...table.labels, "Runway"] : [...g.querySelectorAll(".thead span")].map((x) => x.textContent);
-      for (const row of g.querySelectorAll(".trow")) [...row.children].forEach((cell, k) => { if (k) cell.dataset.label = names[k]; });
-      host.appendChild(g);
-    }
+  /** The one line a collapsed card keeps: what is left and the next reset. */
+  function summaryWords(lab) {
+    if (lab.error) return lab.error;
+    if (lab.hand) return "Hand reading";
+    const left = lab.used === null || lab.used === undefined ? null : lab.cap - lab.used;
+    const nr = lab.st && lab.st.nextReset;
+    return (left === null ? "No reading" : `${r0(left)}% left` + (lab.cap !== 100 ? ` of ${lab.cap}%` : "")) +
+      (nr && nr.value && nr.value !== "Unknown" ? ` · next reset ${nr.value}` : "");
+  }
+  function cardFor(lab, rng, data) {
+    const card = document.createElement("article");
+    card.className = "card lab" + (lab.stale && lab.used === null ? " stale" : "") + (lab.compact ? " compact" : "") + (lab.hand ? " hand-reading" : "");
+    card.dataset.lab = lab.id;
+    card.dataset.names = [lab.name, ...(lab.models || []).map((m) => m.acct.label), ...(lab.pools || []).map((p) => p.name)].join("\n").toLowerCase();
+    card.style.setProperty("--accent", `var(--${lab.id})`);
+    const collapsed = !!ui.collapsed[lab.id];
+    card.innerHTML = `<div class="lab-head">${markSvg(lab.id)}<h2>${esc(lab.name)}</h2><span class="count">${plural(lab.count, "account")}</span>
+      ${lab.error ? "" : readNote(lab)}<button class="collapse" type="button" data-focus="collapse:${lab.id}" aria-controls="body-${lab.id}" aria-expanded="${!collapsed}">${collapsed ? "Expand" : "Collapse"}${ICON.up}</button></div>
+      <p class="lab-summary"${collapsed ? "" : " hidden"}>${esc(summaryWords(lab))}</p><div class="lab-body" id="body-${lab.id}"${collapsed ? " hidden" : ""}></div>`;
+    const body = card.querySelector(".lab-body"), toggle = card.querySelector(".collapse");
+    toggle.addEventListener("click", () => {
+      const shut = !ui.collapsed[lab.id];
+      ui.collapsed[lab.id] = shut;
+      body.hidden = shut;
+      card.querySelector(".lab-summary").hidden = !shut;
+      toggle.setAttribute("aria-expanded", String(!shut));
+      toggle.firstChild.textContent = shut ? "Expand" : "Collapse";
+      if (!shut) redraw();
+    });
+    if (lab.error) body.insertAdjacentHTML("beforeend", `<p class="problem">${esc(lab.error)}</p>`);
+    else if (lab.id === "claude") claudeBody(body, lab, rng, data);
+    else if (lab.auto) agyBody(body, lab, rng);
+    else vendorBody(body, lab, rng);
+    for (const i of card.querySelectorAll(".bar i")) i.style.width = i.dataset.w + "%";
+    return card;
+  }
+  /** Says something to a screen reader without moving focus (the polite live region beside the cards). */
+  function announce(words) {
+    const live = $("cards-announce");
+    if (live) live.textContent = words;
   }
 
-  // ---------- render: tabs and filter ----------
+  // ---------- render: tabs, search and filter ----------
   function renderTabs(labs) {
     const total = labs.reduce((n, l) => n + l.count, 0);
     const tabs = [["all", "All", total, null], ...labs.map((l) => [l.id, l.name, l.count, `var(--${l.id})`])];
     $("provider-tabs").replaceChildren(...tabs.map(([id, label, n, color]) => {
       const b = document.createElement("button");
-      b.className = "tab"; b.type = "button"; b.setAttribute("role", "tab"); b.dataset.lab = id;
+      b.className = "tab"; b.type = "button"; b.setAttribute("role", "tab"); b.dataset.lab = id; b.dataset.focus = "tab:" + id;
       b.setAttribute("aria-selected", String(ui.lab === id));
       b.innerHTML = (color ? markSvg(id) : `<svg viewBox="0 0 16 16" aria-hidden="true" class="lab-mark all"><rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg>`) +
         `${esc(label)} <span class="n">${n}</span>`;
       if (color) b.style.setProperty("--accent", color);
-      b.addEventListener("click", () => { ui.lab = id; renderTabs(labs); applyFilter(); });
+      b.addEventListener("click", () => {
+        ui.lab = id;
+        for (const t of $("provider-tabs").children) t.setAttribute("aria-selected", String(t.dataset.lab === id));
+        applyFilter();
+      });
       return b;
     }));
   }
+  /** Tabs pick a provider; the search narrows cards, Claude accounts and Antigravity pools by name. Never the chosen account. */
   function applyFilter() {
-    for (const el of document.querySelectorAll("#limits [data-lab], #acct-groups [data-lab]"))
-      el.hidden = !(ui.lab === "all" || el.dataset.lab === ui.lab);
+    const q = PAGE === "usage" ? ui.search.trim().toLowerCase() : "";
+    let shown = 0;
+    for (const el of document.querySelectorAll("#limits [data-lab]")) {
+      const names = el.dataset.names || "", own = names.split("\n")[0];
+      el.hidden = !((ui.lab === "all" || el.dataset.lab === ui.lab) && (!q || names.includes(q)));
+      if (!el.hidden) shown++;
+      for (const x of el.querySelectorAll("[data-name]"))
+        x.hidden = !!q && !own.includes(q) && !x.dataset.name.includes(q) && x.getAttribute("aria-pressed") !== "true";
+    }
+    const empty = $("cards-empty");
+    if (empty) {
+      empty.hidden = !q || shown > 0;
+      empty.textContent = q && !shown ? `No provider or account matches “${ui.search.trim()}”.` : "";
+    }
     redraw();
   }
   function redraw() {
@@ -1458,6 +1618,19 @@
       if (entry.redraw) entry.redraw();
       else if (!entry.wrap.closest("[hidden]")) drawChart(entry.wrap, entry.cfg);
     }
+  }
+  /** The control that had focus, by its stable key, so a re-render can give focus back to its replacement. */
+  const focusKey = () => {
+    const a = document.activeElement, el = a && a.closest ? a.closest("[data-focus]") : null;
+    return el ? el.dataset.focus : null;
+  };
+  function restoreFocus(key) {
+    if (!key) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && a.isConnected) return;
+    const find = (k) => [...document.querySelectorAll("[data-focus]")].find((el) => el.dataset.focus === k && !el.closest("[hidden]"));
+    const el = find(key) || (key.startsWith("acct:") ? find("acct:pool") : null);
+    if (el) el.focus({ preventScroll: true });
   }
 
   // ---------- page: agents per Mac ----------
@@ -1768,8 +1941,8 @@
     $("top-meta").textContent = `${plural(labs.reduce((n, l) => n + l.count, 0), "account")} · ${loaded} loaded`;
     $("range").textContent = `${dayDate(rng.T0).slice(4)} to ${dayDate(rng.T1 - H).slice(4)}`;
     renderTabs(labs);
-    $("limits").replaceChildren(...labs.map((l) => labCard(l, rng)));
-    renderAccountList(labs, data || {}, ui.vendors, now);
+    const order = sorted(labs, (l) => sortKeys(l, rng.now));
+    $("limits").replaceChildren(...order.map((l) => cardFor(l, rng, data || {})));
   }
   function renderAll() {
     const data = ui.data, now = data ? ms(data.as_of) : Date.now();
@@ -1777,22 +1950,17 @@
     const banner = $("load-status");
     banner.hidden = !ui.failure;
     banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
-    let focusedGapChart;
+    // Every re-render (a refresh, an account switch, a sort) gives focus back to the same control's replacement.
+    const focused = focusKey();
     if (PAGE === "usage") {
-      for (const details of $("limits").querySelectorAll(".chart-gaps")) {
-        rememberGapDisclosure(details);
-        if (document.activeElement === details.querySelector("summary")) focusedGapChart = details.dataset.chartId;
-      }
+      for (const details of $("limits").querySelectorAll(".chart-gaps")) rememberGapDisclosure(details);
       renderUsage(data, now);
     }
     // Before the first answer there is nothing to draw; a first read that failed says so in its section.
     else if (PAGE === "agents" && (data || ui.failure)) renderAgents(data ? data.agents : null);
     else if (PAGE === "spend" && (data || ui.failure)) renderSpend(data ? data.spend : null, now);
     applyFilter();
-    if (focusedGapChart && document.activeElement === document.body) {
-      const entry = ui.charts.find(({cfg}) => cfg?.id === focusedGapChart);
-      entry?.wrap.querySelector(".chart-gaps summary")?.focus({ preventScroll: true });
-    }
+    restoreFocus(focused);
   }
   /** What a failed read leaves out of date, in this page's words. */
   const missed = () => PAGE === "agents" ? "agent counts" : PAGE === "spend" ? "spend" : "Claude";
@@ -1863,12 +2031,15 @@
     read: readPage,
     show: showPage,
     feedback: $((PAGE === "usage" ? "burn" : PAGE) + "-feedback"),
-    targets: (PAGE === "usage" ? ["limits", "acct-groups"] : PAGE === "agents" ? ["macs"] : ["spend-strip", "spend-rows"]).map($),
+    // Usage: one busy region holds every card, so a span change dims them all under one loader.
+    targets: (PAGE === "usage" ? ["limits-region"] : PAGE === "agents" ? ["macs"] : ["spend-strip", "spend-rows"]).map($),
     refreshButton: $("refresh-now"),
   });
   for (const button of buttons(spanGroup)) {
     button.addEventListener("click", () => {
       const span = button.dataset.value ?? button.dataset.window;
+      const words = $("busy-words");
+      if (words) words.textContent = "Loading the " + span.replace("h", " h") + " pace…";
       picker.select(PAGE === "spend" ? spendKey(ui.source, span) : span);
     });
   }
@@ -1881,9 +2052,23 @@
     $("range-prev").addEventListener("click", () => { ui.offset -= 7; renderAll(); });
     $("range-next").addEventListener("click", () => { ui.offset += 7; renderAll(); });
     $("range-today").addEventListener("click", () => { if (ui.offset) { ui.offset = 0; renderAll(); } });
-    $("jump-accounts").addEventListener("click", () => $("accounts-list").scrollIntoView({ block: "start" }));
-    $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; if (ui.data) renderAccountList(labsFor(range(ms(ui.data.as_of))), ui.data, ui.vendors, ms(ui.data.as_of)); applyFilter(); });
+    // Accounts: to the Claude card's account switch (the account table it once led to is now inside the cards).
+    $("jump-accounts").addEventListener("click", () => {
+      const claude = $("limits").querySelector('article[data-lab="claude"]:not([hidden])');
+      (claude || $("limits-region")).scrollIntoView({ block: "start" });
+      claude?.querySelector(".acct-switch [aria-pressed=true]")?.focus({ preventScroll: true });
+    });
+    $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; applyFilter(); });
     $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
+    // The usual week (default) or the recent pace: both are already loaded, so switching draws again without a read.
+    press("forecast-view", ui.view, "view");
+    for (const b of document.querySelectorAll("#forecast-view button")) b.addEventListener("click", () => {
+      if (ui.view === b.dataset.view) return;
+      ui.view = b.dataset.view;
+      press("forecast-view", ui.view, "view");
+      keepInAddress("forecast", ui.view, "usual");
+      renderAll();
+    });
   }
   if (pageSpan) {
     // Spend's source is a new read; on the hub, a span it cannot reach becomes its longest.
