@@ -998,6 +998,59 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
 function serveOverview(...args: Parameters<typeof overviewHandler>) {
   return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: overviewHandler(...args) });
 }
+test.skipIf(!chrome)("390 px reading gaps keep open state and keyboard focus through automatic refresh", async () => {
+  const fetch = overviewHandler();
+  const iso = (at: number) => new Date(at).toISOString();
+  const history = [6, 2, 1].map(h => {
+    const at = iso(now - h * HOUR_MS);
+    return { hour: at, read_at: at, pct: 30, window: "7d", reset_at: null };
+  });
+  let requests = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
+    if (new URL(r.url).pathname !== "/api/vendors") return fetch(r);
+    const meter = { pct: 31 + requests++, observed_at: iso(now), resets_at: iso(now + HOUR_MS),
+      window: "7d", stale: false, history };
+    return Response.json({ vendors: { cursor: { name: "Cursor", ...meter }, codex: { name: "Codex", ...meter } } });
+  } });
+  const b = shared;
+  const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    const schedule = window.setInterval.bind(window);
+    window.setInterval = (fn, delay, ...args) => {
+      if (delay === 60000) window.tickUsageRefresh = fn;
+      return schedule(fn, delay, ...args);
+    };
+  ` });
+  const cursor = '#limits [data-lab="cursor"] .chart-gaps';
+  const codex = '#limits [data-lab="codex"] .chart-gaps';
+  const summary = `document.querySelector('${cursor} summary')`;
+  const status = `JSON.stringify({
+    open: document.querySelector('${cursor}')?.open,
+    otherOpen: document.querySelector('${codex}')?.open,
+    focused: document.activeElement === ${summary},
+    outside: document.activeElement.id === 'acct-search'
+  })`;
+  const refresh = async () => {
+    await b.evaluate(`window.previousSummary = ${summary}; window.tickUsageRefresh(); true`);
+    expect(await until(b, `JSON.stringify({updated: !window.previousSummary.isConnected && !!${summary}})`, m => m.updated))
+      .toEqual({ updated: true });
+  };
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    expect(await until(b, status, m => m.open === false)).toMatchObject({ open: false, otherOpen: false });
+    await b.evaluate(`${summary}.focus(); ${summary}.click(); true`);
+    expect(JSON.parse(await b.evaluate(status))).toMatchObject({ open: true, focused: true });
+    await refresh();
+    expect(JSON.parse(await b.evaluate(status))).toMatchObject({ open: true, otherOpen: false, focused: true });
+    await b.evaluate("document.querySelector('#acct-search').focus(); true");
+    await refresh();
+    expect(JSON.parse(await b.evaluate(status))).toMatchObject({ open: true, otherOpen: false, focused: false, outside: true });
+    expect(requests).toBe(3);
+  } finally {
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    server.stop();
+  }
+});
 const OVERVIEW = `JSON.stringify({
   inner: innerWidth, scroll: document.documentElement.scrollWidth, title: document.title,
   tabs: [...document.querySelectorAll('#provider-tabs .tab')].map(t => t.innerText.replace(/\\s+/g, ' ').trim()),

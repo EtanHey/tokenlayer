@@ -224,3 +224,18 @@ test('the chart replaces inferred gaps with raw edges, including a return hidden
   expect(lab.chart.remaining.rec).toContainEqual({t:at(6,0),v:60});
   expect(lab.chart.remaining.rec.some((p: {t:number}) => p.t > first.from && p.t < first.to)).toBe(false);
 });
+
+test('pace uses confirmed coverage instead of treating a sparse hourly series as an outage', () => {
+  const gapStart = now - 130 * 60_000, returnAt = now - 5 * 60_000;
+  const rows = [historyPoint(3, 20), historyPoint(130 / 60, 28), historyPoint(5 / 60, 38)];
+  const last = {window:'7d',from:returnAt,to:0,from_pct:38,to_pct:0,from_reset:null,to_reset:null};
+  const confirmed = {window:'7d',from:gapStart,to:returnAt,from_pct:28,to_pct:38,from_reset:null,to_reset:null};
+  const withoutEarlier = rows.slice(1);
+  const legacy = vendorModel(withoutEarlier);
+  expect(legacy.st.burn.sub).toMatch(/^back at /);
+  const continuous = vendorModel(withoutEarlier,{history_coverage:[last]});
+  expect(continuous.chart.gaps).toEqual([]);
+  expect(continuous.st.burn.value).toBe('5.1%/h');
+  const interrupted = vendorModel(withoutEarlier,{history_coverage:[confirmed,last]});
+  expect(interrupted.st.burn).toEqual(legacy.st.burn);
+});

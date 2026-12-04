@@ -486,15 +486,20 @@
       if (!points.has(t) && Number.isFinite(pct))
         points.set(t, { read_at: new Date(t).toISOString(), pct, reset_at });
     };
+    const recordedTimes = rows.map(row => ms(row.read_at));
     for (const edge of r.history_coverage) {
       if (edge.window !== r.window || !Number.isFinite(edge.from)) continue;
       const to = edge.to || (reading ? obs : NaN);
       if (!(to <= obs && to - edge.from > VENDOR_GAP)) continue;
-      // The two read queries can straddle an insert. Keep any confirmed hourly reading inside the proposed gap.
-      if (rows.some(row => { const t = ms(row.read_at); return t > edge.from && t < to; })) continue;
-      gaps.push({ from: edge.from, to });
-      add(edge.from, edge.from_pct, edge.from_reset);
-      if (edge.to) add(to, edge.to_pct, edge.to_reset);
+      // If the two queries straddled an insert, a confirmed hourly reading can split the proposed gap.
+      const times = [edge.from, ...recordedTimes.filter(t => t > edge.from && t < to), to];
+      for (let i = 1; i < times.length; i++) {
+        const from = times[i - 1], end = times[i];
+        if (end - from <= VENDOR_GAP) continue;
+        gaps.push({ from, to:end });
+        if (from === edge.from) add(from, edge.from_pct, edge.from_reset);
+        if (end === edge.to) add(end, edge.to_pct, edge.to_reset);
+      }
     }
     return { gaps, rows: [...points.values()].sort((a, b) => ms(a.read_at) - ms(b.read_at)) };
   }
@@ -513,16 +518,17 @@
   }
   /** Count growth above a running high-water mark so rounding rebounds add no burn.
    * Gaps over two hours and reset-straddling intervals provide no usable coverage. */
-  function vendorPace(rows, obs, hours) {
+  function vendorPace(rows, obs, hours, knownGaps) {
     const points = rows.filter(r => ms(r.read_at) >= obs - hours * H && ms(r.read_at) <= obs)
       .sort((a,b) => ms(a.read_at)-ms(b.read_at));
     // The newest gap that ends inside this window, counting the one just before its first reading.
-    const gap = readingGaps(rows.filter(r => ms(r.read_at) <= obs)).filter(g => g.to >= obs - hours * H).pop();
+    const gaps = knownGaps ?? readingGaps(rows.filter(r => ms(r.read_at) <= obs));
+    const gap = gaps.filter(g => g.to >= obs - hours * H).pop();
     let used = 0, elapsed = 0, high = points[0]?.pct;
     for (let i=1; i<points.length; i++) {
-      const a=points[i-1], b=points[i], dt=ms(b.read_at)-ms(a.read_at), z=ms(a.reset_at);
+      const a=points[i-1], b=points[i], from=ms(a.read_at), to=ms(b.read_at), dt=to-from, z=ms(a.reset_at);
       if (dt<=0) continue;
-      if (dt>2*H || high-b.pct>VENDOR_ROUNDING || (Number.isFinite(z) && z>ms(a.read_at) && z<=ms(b.read_at))) {
+      if (gaps.some(g => from < g.to && to > g.from) || high-b.pct>VENDOR_ROUNDING || (Number.isFinite(z) && z>from && z<=to)) {
         high=b.pct; continue;
       }
       used += Math.max(0,b.pct-high); high=Math.max(high,b.pct); elapsed += dt;
@@ -669,14 +675,14 @@
       rec.steps.push({t:rec.pts[i].t,gain:rec.pts[i-1].v-rec.pts[i].v,observed:true});
       rec.pts.splice(i,0,{t:rec.pts[i].t,v:rec.pts[i-1].v}); i++;
     }
-    const samples = reading ? [...rows,{read_at:r.observed_at,pct:r.pct,reset_at:r.resets_at}] : rows;
-    const pace = vendorPace(samples,obs,paceHours);
+    const samples = reading ? [...coverage.rows,{read_at:r.observed_at,pct:r.pct,reset_at:r.resets_at}] : coverage.rows;
+    const pace = vendorPace(samples,obs,paceHours, gaps);
     const reason = issue || (failed ? "pace readings did not load" : pace.reason);
     const unknown = { value: "Unknown", sub: reason };
     // Pool and First empty hang on the pace beside them: after a gap they say only "Unknown"; Pace says when it is back.
     const afterGap = !issue && !failed && pace.back !== null;
     const per = reason ? null : pace.per;
-    const per24 = !failed && reading ? vendorPace(samples,obs,24).per : null;
+    const per24 = !failed && reading ? vendorPace(samples,obs,24,gaps).per : null;
     const period = r && /^(\d+)d$/.exec(r.window || "");
     const repeat = period ? Number(period[1])*D : NaN;
     const start = reading ? {t:obs,v:r.pct} : null;
@@ -887,7 +893,7 @@
     ["antigravity", "Antigravity", "--antigravity"], ["kiro", "Kiro", "--kiro"]];
   // The pace window of the numbers on screen.
   const ui = { data: null, vendors: null, mode: "remaining", window: "3h", lab: "all", offset: 0, charts: [],
-    collapsed: {}, search: "", sort: "default", failure: null, lastOk: NaN };
+    collapsed: {}, openGapCharts: new Set(), search: "", sort: "default", failure: null, lastOk: NaN };
   // Agents per Mac and Spend by project: the span asked for (from the address); the numbers on screen carry their own.
   const pageSpan = PAGE_SPANS[PAGE] || null;
   const address = () => root.location || { search: "", pathname: "/", hash: "" };
@@ -958,12 +964,23 @@
     };
   }
 
-  function chartGapDetails(wrap, gaps) {
+  function rememberGapDisclosure(details) {
+    const id = details.dataset.chartId;
+    if (details.open) ui.openGapCharts.add(id);
+    else ui.openGapCharts.delete(id);
+  }
+
+  function chartGapDetails(wrap, id, gaps) {
     let details = wrap.querySelector(".chart-gaps");
-    if (!gaps.length) { details?.remove(); return; }
+    if (!gaps.length) {
+      if (details) { rememberGapDisclosure(details); details.remove(); }
+      return;
+    }
     if (!details) {
       details = document.createElement("details");
       details.className = "chart-gaps";
+      details.dataset.chartId = id;
+      details.open = ui.openGapCharts.has(id);
       details.innerHTML = "<summary></summary><ul></ul>";
       wrap.appendChild(details);
     }
@@ -1020,7 +1037,7 @@
       svgEl("rect", { class: "no-records", x: gx, y: m.t, width: Math.max(1, gw), height: y(0) - m.t, rx: 3 }, plot);
       return {g, gx, gw};
     });
-    chartGapDetails(wrap, visibleGaps);
+    chartGapDetails(wrap, cfg.id, visibleGaps);
     // A gap in the readings breaks the line and its fill (segments); the projection never crosses one.
     const path = (pts) => pts.map((p, i) => (i ? "L" : "M") + x(p.t).toFixed(1) + " " + y(p.v).toFixed(1)).join("");
     const recSegments = segments(series.rec, cfg.gaps), projSegments = segments(series.proj, cfg.gaps);
@@ -1687,11 +1704,22 @@
     const banner = $("load-status");
     banner.hidden = !ui.failure;
     banner.innerHTML = ui.failure ? ICON.warn + esc(refreshWords(ui.lastOk, ui.failure.at, ui.failure.what)) : "";
-    if (PAGE === "usage") renderUsage(data, now);
+    let focusedGapChart;
+    if (PAGE === "usage") {
+      for (const details of $("limits").querySelectorAll(".chart-gaps")) {
+        rememberGapDisclosure(details);
+        if (document.activeElement === details.querySelector("summary")) focusedGapChart = details.dataset.chartId;
+      }
+      renderUsage(data, now);
+    }
     // Before the first answer there is nothing to draw; a first read that failed says so in its section.
     else if (PAGE === "agents" && (data || ui.failure)) renderAgents(data ? data.agents : null);
     else if (PAGE === "spend" && (data || ui.failure)) renderSpend(data ? data.spend : null, now);
     applyFilter();
+    if (focusedGapChart && document.activeElement === document.body) {
+      const entry = ui.charts.find(({cfg}) => cfg?.id === focusedGapChart);
+      entry?.wrap.querySelector(".chart-gaps summary")?.focus({ preventScroll: true });
+    }
   }
   /** What a failed read leaves out of date, in this page's words. */
   const missed = () => PAGE === "agents" ? "agent counts" : PAGE === "spend" ? "spend" : "Claude";
