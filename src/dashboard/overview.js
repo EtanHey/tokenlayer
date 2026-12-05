@@ -857,7 +857,8 @@
     return bucket === "day" ? p.wd : bucket === "week" ? `${p.d} ${p.mon.slice(0, 3)}` : p.mon.slice(0, 3);
   }
   /** The parts of a split ({key: tokens}) in `order` ([{key, name}]), the ones with tokens only. */
-  const splitParts = (split, order) => order.map(({ key, name }) => ({ key, name, count: Number(split?.[key]) || 0 })).filter(p => p.count > 0);
+  const splitParts = (split, order) => order.map(({ key, name }) => ({ key, name,
+    count: split && Object.prototype.hasOwnProperty.call(split, key) ? Number(split[key]) || 0 : 0 })).filter(p => p.count > 0);
   const spendEmpty = (spanId) => spanId === "lastweek" ? "No requests recorded last week."
     : spanId === "30d" ? "No requests recorded in the last 30 days." : "No requests recorded yet this week.";
 
@@ -950,8 +951,10 @@
   const spanWords = (s) => s.from === s.to ? `${dayOf(s.from)} ${s.from.slice(0, 4)}` : `${dayOf(s.from)} ${s.from.slice(0, 4) === s.to.slice(0, 4) ? "" : s.from.slice(0, 4) + " "}to ${dayOf(s.to)} ${s.to.slice(0, 4)}`;
   /** Exact tokens and their share of the whole they sit in: "6,371,558 tokens, 1.9% of this day's tokens". */
   function shareWords(count, whole, of) {
-    const share = whole > 0 ? 100 * count / whole : 0;
-    const pct = share >= 99.95 && count < whole ? "over 99.9%" : share >= 10 ? r0(share) + "%" : share >= 0.1 ? share.toFixed(1) + "%" : "under 0.1%";
+    // 100% is said only for the whole: near it the share keeps a decimal, and closer still it says "over 99.9%".
+    const share = whole > 0 && count > 0 ? 100 * count / whole : 0;
+    const pct = share === 0 ? "0%" : count >= whole ? "100%" : share >= 99.95 ? "over 99.9%" : share >= 99.5 ? share.toFixed(1) + "%"
+      : share >= 10 ? r0(share) + "%" : share >= 0.1 ? share.toFixed(1) + "%" : "under 0.1%";
     return `${Math.round(count).toLocaleString("en")} tokens, ${pct} of ${of}`;
   }
   /**
@@ -2033,11 +2036,24 @@
         `<span class="r-k">${esc(x.name)}</span><span class="r-v">${esc(x.v)}</span></span>`).join("")}</span>` : "") +
       (r.step ? `<span class="r-step">${esc(r.step)}</span>` : "") + (r.note ? `<span class="r-note">${esc(r.note)}</span>` : "");
   }
-  /** Shows `tip` under (or, for the strip, over) the anchor rect, kept inside `box`. */
-  function placeTip(tip, box, r, below) {
-    const b = box.getBoundingClientRect(), w = tip.offsetWidth;
-    tip.style.left = Math.max(0, Math.min(b.width - w, r.left - b.left + r.width / 2 - w / 2)) + "px";
-    if (below) tip.style.top = (r.bottom - b.top + 6) + "px";
+  /**
+   * Places `tip` (absolutely positioned in `box`) by the anchor rect `a`: centred on it across, inside both the box and the
+   * viewport; on the `prefer`red side of it when that side has room, else on the roomier side, never over the anchor. A
+   * readout taller than either side's room gets that room as its height, so it never runs off the screen.
+   */
+  function placeTip(tip, box, a, prefer) {
+    tip.style.maxHeight = "";
+    const b = box.getBoundingClientRect(), w = tip.offsetWidth, edge = 4, gap = 6;
+    const vw = document.documentElement.clientWidth || innerWidth, vh = innerHeight;
+    const lo = Math.max(0, edge - b.left), hi = Math.min(b.width, vw - edge - b.left) - w;
+    tip.style.left = Math.max(lo, Math.min(hi, a.left - b.left + a.width / 2 - w / 2)) + "px";
+    let h = tip.offsetHeight;
+    const room = { above: a.top - gap - edge, below: vh - a.bottom - gap - edge };
+    const other = prefer === "above" ? "below" : "above";
+    const side = room[prefer] >= h || room[prefer] >= room[other] ? prefer : other;
+    if (h > room[side]) { tip.style.maxHeight = Math.max(40, room[side]) + "px"; h = tip.offsetHeight; }
+    tip.style.bottom = "auto";
+    tip.style.top = (side === "above" ? a.top - gap - h : a.bottom + gap) - b.top + "px";
   }
   /**
    * The strip's readouts. A pointer reads the part under it at once (the whole bar off its parts); a tap reads it, and each
@@ -2060,7 +2076,9 @@
       plot.classList.toggle("picking", k !== null);
       tip.innerHTML = readoutHTML(barReadout(s, model, i, k, all[i]), cls);
       tip.classList.add("on");
-      placeTip(tip, host.querySelector(".strip-plot"), cols[i].getBoundingClientRect(), false);
+      // Across: the bar read. Up and down: the whole plot, so the readout never covers any bar.
+      const plotBox = host.querySelector(".strip-plot"), p = plotBox.getBoundingClientRect(), c = cols[i].getBoundingClientRect();
+      placeTip(tip, plotBox, { left: c.left, width: c.width, top: p.top, bottom: p.bottom }, "above");
     };
     const hide = () => { at = null; cols.forEach((c) => c.classList.remove("on")); plot.classList.remove("picking");
       for (const seg of plot.querySelectorAll(".stack i.on")) seg.classList.remove("on"); tip.classList.remove("on"); };
@@ -2121,7 +2139,7 @@
       if (seg) seg.classList.add("on");
       tip.innerHTML = readoutHTML(read(r, k), cls);
       tip.classList.add("on");
-      placeTip(tip, host, (seg || track).getBoundingClientRect(), true);
+      placeTip(tip, host, (seg || track).getBoundingClientRect(), "below");
     };
     const hide = () => { at = null; for (const on of host.querySelectorAll(".track i.on, .row.apps.on")) on.classList.remove("on"); tip.classList.remove("on"); };
     // The part under x: the nearest drawn part across the bar, so the pointer need not land on the 6 px bar itself.
@@ -2148,7 +2166,8 @@
     });
     for (const track of host.querySelectorAll(".track[data-r]")) {
       const r = Number(track.dataset.r);
-      track.addEventListener("focus", () => show(r, null));
+      // The same tap that picks a part also focuses the bar: keep the part it picked. Plain keyboard entry reads the bar.
+      track.addEventListener("focus", () => { if (!at || at.r !== r) show(r, null); });
       track.addEventListener("blur", hide);
       track.addEventListener("keydown", (e) => {
         const count = parts[r].length, k = at && at.r === r ? at.k : null;
@@ -2169,7 +2188,7 @@
         step: `${usd(g.cost)} at API prices${g.unpriced_tokens ? `, ${Math.round(g.unpriced_tokens).toLocaleString("en")} tokens with no list price` : ""}`,
         note: g.note }, (k) => g.sw ?? cls(k));
       tip.classList.add("on");
-      placeTip(tip, box, el.getBoundingClientRect(), true);
+      placeTip(tip, box, el.getBoundingClientRect(), "below");
     };
     const hide = () => tip.classList.remove("on");
     for (const el of box.querySelectorAll(".tot[data-legend]")) {

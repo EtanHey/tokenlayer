@@ -808,7 +808,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .legend-tip, .rows-tip { top: 0; z-index: 4; white-space: normal; max-width: min(100%, 340px); }
 /* The strip's readout sits over the plot's top edge, above the bars, so it never covers the part it reads. */
 .strip-plot .strip-tip { top: auto; bottom: calc(100% - 8px); z-index: 4; }
-:is(.strip-tip, .legend-tip, .rows-tip) { display: grid; gap: 2px; padding: 7px 10px 8px; border-radius: 9px; transition: none; background: #1c1c1c; }
+:is(.strip-tip, .legend-tip, .rows-tip) { overflow: hidden; align-content: start; display: grid; gap: 2px; padding: 7px 10px 8px; border-radius: 9px; transition: none; background: #1c1c1c; }
 :is(.strip-tip, .legend-tip, .rows-tip):not(.on) { visibility: hidden; }
 .r-when { color: var(--ink-2); font-size: 12px; font-weight: 400; }
 .r-what { display: flex; align-items: center; gap: 7px; min-width: 0; }

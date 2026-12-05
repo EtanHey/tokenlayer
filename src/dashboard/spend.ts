@@ -174,7 +174,9 @@ export const NO_MODEL_NAME = "No model recorded";
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const add = <K extends string>(split: Split<K>, key: K, n: number) => { split[key] = (split[key] ?? 0) + n; };
 const money = (): Money => ({ tokens: 0, cost: 0, unpriced_tokens: 0 });
-const splits = (): SpendSplits => ({ apps: {}, families: {}, agents: {}, locations: {}, models: {} });
+// Model ids are arbitrary strings (an id could be "constructor" or "__proto__"), so their split has no prototype: every
+// id is an own key with its own count, and JSON carries each one as written.
+const splits = (): SpendSplits => ({ apps: {}, families: {}, agents: {}, locations: {}, models: Object.create(null) as Split<string> });
 function groupMoney<K extends string>(groups: Map<K, Money>, key: K): Money {
   const existing = groups.get(key);
   if (existing) return existing;

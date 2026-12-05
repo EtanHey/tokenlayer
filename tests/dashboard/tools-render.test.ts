@@ -3110,3 +3110,113 @@ for (const width of [1440, 390])
       server.stop(true);
     }
   }, 60_000);
+
+// #304 review R1-1 and R1-3: a readout opens wholly inside the viewport at its edges (project and legend near the bottom,
+// the strip near the top), never over the part it reads; and a tap on a project's part keeps that part when the bar
+// takes focus from the same tap, in every grouping. Real CDP input (mouse and touch), fixture data only.
+const EDGE = `JSON.stringify((() => {
+  const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
+  const tip = (sel) => { const t = document.querySelector(sel); return t && t.classList.contains('on') ? { ...box(t),
+    what: t.querySelector('.r-what')?.textContent ?? null, step: t.querySelector('.r-step')?.textContent ?? null,
+    n: t.querySelector('.r-n')?.textContent ?? null } : null; };
+  return { h: innerHeight, w: innerWidth, strip: tip('#spend-strip .strip-tip'), rows: tip('#spend-rows .rows-tip'), legend: tip('#spend-strip .legend-tip'),
+    segOn: box(document.querySelector('#spend-strip .stack i.on')), rowOn: box(document.querySelector('#spend-rows .track i.on')),
+    focused: document.activeElement?.classList.contains('track') ? document.activeElement.dataset.r : null };
+})())`;
+for (const width of [1440, 390])
+  test.skipIf(!chrome)(`Spend readouts stay on screen at the edges and a tapped part survives focus, at ${width} px`, async () => {
+    const today = israelDay(now);
+    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { spend: spendSegments(today, now) });
+    const b = shared;
+    const base = `http://127.0.0.1:${server.port}/spend`;
+    const metrics = (height: number) => b.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+    const docBox = async (sel: string) => JSON.parse(await b.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+      return JSON.stringify({ top: r.top + scrollY, bottom: r.bottom + scrollY, x: r.left + r.width / 2, w: r.width }); })()`));
+    const view = async (sel: string) => JSON.parse(await b.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+      return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()`));
+    const move = async (sel: string) => { const p = await view(sel); await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y }); };
+    const tap = async (sel: string) => {
+      await b.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}), r = e.getBoundingClientRect();
+        if (r.top < 0 || r.bottom > innerHeight) scrollBy(0, r.top - innerHeight / 2); return true; })()`);
+      const p = await view(sel);
+      await b.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
+      await b.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); };
+    const shot = async (name: string) => {
+      if (!process.env.SEG_SHOTS) return;
+      const s = await b.send("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(process.env.SEG_SHOTS, `seg-${name}-${width}.png`), Buffer.from(s.data, "base64"));
+    };
+    const onScreen = (t: any, h: number, w: number) => t && t.top >= 0 && t.bottom <= h + 0.5 && t.left >= 0 && t.right <= w + 0.5;
+    const clear = (t: any, part: any) => !part || t.bottom <= part.top + 0.5 || t.top >= part.bottom - 0.5 || t.right <= part.left + 0.5 || t.left >= part.right - 0.5;
+    const ready = `document.querySelector('#spend-rows .row.apps') ? JSON.stringify({ ok: true }) : "{}"`;
+    try {
+      // A project bar on the viewport's last line: its readout opens above it, whole and readable.
+      await metrics(1100);
+      await b.goto(`${base}?span=lastweek&by=model`);
+      await until(b, ready, (x) => x.ok);
+      const mini = `#spend-rows .track:has(i.m-s2) i.m-s2`; // brainlayer's gpt-5.4-mini
+      const row = await docBox(mini);
+      await metrics(Math.ceil(row.bottom) + 14);
+      await b.evaluate(`scrollTo(0, 0); true`);
+      await move(mini);
+      // Every check is collected, then compared once, so a failing run shows each edge and each grouping at once.
+      const got: Record<string, unknown> = {}, want: Record<string, unknown> = {};
+      const check = (name: string, value: unknown, expected: unknown) => { got[name] = value; want[name] = expected; };
+      const p = await until(b, EDGE, (x) => x.rows?.what === "gpt-5.4-mini");
+      await shot("edge-project-bottom");
+      check("project readout", p.rows.n, "brainlayer: 21,000,000 tokens, 7.0% of its tokens");
+      check("project on screen", onScreen(p.rows, p.h, p.w), true);
+      check("project part uncovered", clear(p.rows, p.rowOn), true);
+      // A legend entry on the last line: the same.
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+      await metrics(1100);
+      await b.evaluate(`scrollTo(0, 0); true`);
+      const leg = await docBox(`#spend-strip .spend-totals .tot[data-legend="1"]`);
+      await metrics(Math.ceil(leg.bottom) + 10);
+      await b.evaluate(`scrollTo(0, 0); true`);
+      await move(`#spend-strip .spend-totals .tot[data-legend="1"]`);
+      const l = await until(b, EDGE, (x) => x.legend?.what === LONG_GPT);
+      await shot("edge-legend-bottom");
+      check("legend on screen", onScreen(l.legend, l.h, l.w), true);
+      // The strip near the viewport's top: no room above it, so its readout opens below the plot, off the bars.
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+      await metrics(420);
+      const plot = await docBox(`#spend-strip .strip-plot`);
+      await b.evaluate(`scrollTo(0, ${Math.floor(plot.top) - 4}); true`);
+      await move(`#spend-strip .strip .col:nth-child(3) .stack i.gpt`);
+      const st = await until(b, EDGE, (x) => x.strip?.what === "gpt-5.4");
+      await shot("edge-strip-top");
+      check("strip on screen", onScreen(st.strip, st.h, st.w), true);
+      check("strip part uncovered", clear(st.strip, st.segOn), true);
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+
+      // A tap on a project's part reads that part, though the same tap focuses the bar; the next tap steps on.
+      await metrics(1100);
+      await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      try {
+        for (const by of ["agent", "location", "model"]) {
+          await b.goto(`${base}?span=lastweek&by=${by}`);
+          await until(b, ready, (x) => x.ok);
+          const k = (await b.evaluate(`!!document.querySelector('#spend-rows .track i[data-k="1"]')`)) ? 1 : 0;
+          const sel = `#spend-rows .track:has(i[data-k="${k}"]) i[data-k="${k}"]`;
+          const count = Number(await b.evaluate(`document.querySelector(${JSON.stringify(sel)}).closest('.track').querySelectorAll('i').length`));
+          check(`${by}: unfocused before the tap`, await b.evaluate(`document.activeElement?.classList.contains('track') ?? false`), false);
+          await tap(sel);
+          const first = await until(b, EDGE, (x) => !!x.rows);
+          await shot(`touch-project-${by}`);
+          check(`${by}: first tap reads its part`, first.rows.step?.split(" of ")[0] ?? "whole", String(k + 1));
+          check(`${by}: first tap rings its part`, first.rowOn !== null, true);
+          check(`${by}: the tap focused the bar`, first.focused !== null, true);
+          await tap(sel);
+          const second = await until(b, EDGE, (x) => !!x.rows && x.rows.step !== first.rows.step);
+          check(`${by}: second tap steps on`, second.rows.step?.split(" of ")[0] ?? "whole", k + 1 < count ? String(k + 2) : "whole");
+        }
+      } finally {
+        await b.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      }
+      expect(got).toEqual(want);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 60_000);

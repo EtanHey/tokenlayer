@@ -255,3 +255,21 @@ test("a bar from before an agent's own records start says so, and none after it 
   const old = spendAll([], { today, now: Date.now(), first_day: addDays(today, -200), updated: Date.now() }, "all");
   expect(old.coverage).toEqual([]);
 });
+
+// #304 review R1-4: exact model ids are arbitrary strings; ids that are also Object.prototype names keep their own counts.
+test("model ids named like Object.prototype members keep exact counts in every split", () => {
+  const ids = ["__proto__", "constructor", "toString", "hasOwnProperty", "gpt-5.4"];
+  const rows = ids.map((model) => ({ period: today, project: "tokenlayer", client: "t3-code", harness: "t3", model,
+    input: 100, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, messages: 1 }));
+  const s = spendAll(rows, { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  expect(s.total.tokens).toBe(500);
+  expect(s.models.map((m) => [m.key, m.tokens]).sort()).toEqual(ids.map((k) => [k, 100]).sort());
+  const period = s.periods.find((p) => p.start === today)!;
+  for (const split of [s.rows[0]!.models, period.models]) {
+    expect(Object.keys(split).sort()).toEqual([...ids].sort());
+    for (const id of ids) expect(Object.getOwnPropertyDescriptor(split, id)?.value).toBe(100);
+  }
+  // And after the JSON round trip the page reads: every id is its own key with its own number.
+  const wire = JSON.parse(JSON.stringify(period.models));
+  expect(ids.map((id) => Object.hasOwn(wire, id) && wire[id])).toEqual(ids.map(() => 100));
+});

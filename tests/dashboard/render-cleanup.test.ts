@@ -48,7 +48,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     //   Agents and Tokens per hour chart grammar at 2 widths
     // + DB1 repair: Spend's chart grammar, coverage cues and keyboard reading at 2 widths
     // + Spend-owner-segments: every coloured part read at once (pointer, tap, keyboard, legend, project bars) at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b86 pass\b/);
+    // + #304 R1: readouts inside the viewport at its edges, and a tapped project part kept through focus, at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b88 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
