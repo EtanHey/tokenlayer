@@ -4039,11 +4039,10 @@ test.skipIf(!chrome)(`Usage limits controls share one row when they fit and wrap
     // The status line under the controls is the gutter: no second gap above it.
     expect(usual.gutter).toBeLessThanOrEqual(30);
     if (width === 1920) expect(usual.rows).toBe(1);
-    // Recent pace adds "Pace over" beside its switch. The page's width is capped, so even at 1920 px the dates then
-    // wrap to a second row, whole, and the lookback stays beside the switch it belongs to.
+    // At 1920 px Recent pace fits with its dates and lookback on the same row.
     expect(pace.splitGroups).toBe(0);
     expect(pace.scroll).toBeLessThanOrEqual(pace.inner);
-    if (width === 1920) expect([pace.rows, pace.burnTop === pace.viewTop]).toEqual([2, true]);
+    if (width === 1920) expect([pace.rows, pace.burnTop === pace.viewTop]).toEqual([1, true]);
     // The account switch in the Claude card stays reachable from the keyboard.
     await b.evaluate(`${CLAUDE}.querySelector('.acct-switch .chip:not([aria-pressed=true])').focus(); true`);
     expect(await b.evaluate(`document.activeElement.classList.contains('chip')`)).toBe(true);

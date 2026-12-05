@@ -149,7 +149,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 /* Usage limits: the labs, the chart's two switches and the dates share one bar. While the width allows they sit on one
    row; as it narrows each group wraps whole (the labs, then Remaining/Drain, then the prediction with its pace lookback,
    then the dates, which keep to the right). The status line under the bar is its gutter, so the bar adds no margin. */
-.usage-bar { gap: 10px 20px; margin-bottom: 0; }
+#usage-view { max-width: none; }
+.usage-bar { gap: 10px 18px; margin-bottom: 0; }
 .usage-bar .tabs { margin: 0; flex: 0 1 auto; min-width: 0; }
 .ctl-label { color: var(--ink-2); margin-left: 6px; line-height: 34px; }
 /* "Pace over" and its 1h to 7d stay one unit, never a dangling half-sentence. On a phone the unit is wider
