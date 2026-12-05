@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ClickHouse } from '../lib/clickhouse';
-import { ANTIGRAVITY_POOLS, VENDOR_IDS, type poolWindows } from '../usage/vendor-transfer';
+import { ANTIGRAVITY_POOLS, VENDOR_IDS, poolWindows } from '../usage/vendor-transfer';
 import { readVendorSnapshot } from './vendors';
 import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
 import { AGY_FRESH_MINUTES, FRESH_MINUTES, historyFrom, seasonalPath, type Observation } from '../forecast/seasonal';
@@ -37,7 +37,8 @@ export function vendorRows(snapshot:Snapshot, now = Date.now()): Row[] {
     const rows: Row[] = r.pct !== null && Number.isFinite(r.pct)
       ? [{vendor, observed_at, pct:r.pct, window:r.window, reset_at:r.resets_at ? date(r.resets_at) : null}] : [];
     // Only Antigravity's pools have recorded lines of their own; Codex and Grok Build windows are shown, not stored.
-    if (vendor === 'antigravity') for (const w of (r.windows ?? []) as Pool[]) {
+    // One series per pool keeps its binding meter only (the first per pool); agy's own lines record each window.
+    if (vendor === 'antigravity') for (const w of poolWindows((r.windows ?? []) as Pool[])) {
       if (!w.resets_at || Date.parse(w.resets_at) > at) rows.push({vendor:poolKey(w.id), observed_at,
         pct:w.pct, window:w.window, reset_at:w.resets_at ? date(w.resets_at) : null});
     }

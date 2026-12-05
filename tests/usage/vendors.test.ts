@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readVendors, VENDOR_STALE_MS, vendorReading } from '../../src/usage/vendors';
+import { envelope, poolWindows } from '../../src/usage/vendor-transfer';
 
 const now = Date.parse(`${recentDay(0)}T10:00:00Z`);
 const isoAt = (offset: number, clock = now) => new Date(clock + offset).toISOString();
@@ -96,7 +97,7 @@ test('writer publishes vendors next to unchanged Claude keys, even during a hub 
   try {
     await mkdir(join(home, '.t3/caches'), { recursive: true });
     const clock = Date.now(), fresh = isoAt(0, clock);
-    const liveCodex = codex('codex', fresh);
+    const liveCodex = {...codex('codex', fresh), status:'ready', checkedAt:fresh};
     liveCodex.usageLimits.windows = liveCodex.usageLimits.windows.map(w => ({ ...w as object, resetsAt: isoAt(86_400_000, clock) }));
     await writeFile(join(home, '.t3/caches/codex.json'), JSON.stringify(liveCodex));
     await writeFile(join(home, '.t3/caches/cursor.json'), JSON.stringify(cursor(fresh, isoAt(86_400_000, clock))));
@@ -124,7 +125,7 @@ Bun.spawn = ((argv, options) => {
     const sent = JSON.parse(sentText);
     expect(Object.keys(sent).sort()).toEqual(['observed_at','vendors']);
     // Every allowlisted window crosses with its kind; the binding scalar stays for older receivers.
-    expect(sent.vendors.codex).toEqual({quota_source:"m4-t3-default",source_generation:value.vendors.codex.source_generation,pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false,windows:[
+    expect(sent.vendors.codex).toEqual({account_handle:value.vendors.codex.account_handle,pct:100,window:'7d',observed_at:fresh,resets_at:isoAt(86_400_000,clock),stale:false,windows:[
       {id:'primary',kind:'weekly',window:'7d',pct:100,resets_at:isoAt(86_400_000,clock)},
       {id:'secondary',kind:'session',window:'5h',pct:12.5,resets_at:isoAt(86_400_000,clock)}]});
     expect(sentText).not.toMatch(/@|sk-|secret|workspace|accounts|"source"|"use"|label|Cursor Models|Overall/i);
@@ -154,6 +155,7 @@ test('readVendors publishes Antigravity limits and never reads Kiro, which has n
       source: 't3-cache:antigravity', stale: false, windows: [
         { id: 'gemini', window: '5h', pct: 0.3, resets_at: isoAt(4 * 3_600_000) },
         { id: 'other', window: '7d', pct: 100, resets_at: isoAt(7 * 86_400_000) },
+        { id: 'other', window: '5h', pct: 0, resets_at: null },
       ] });
     expect(JSON.stringify(v)).not.toMatch(/@|fingerprint|f{64}|Builder|Google AI/i);
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -171,7 +173,9 @@ test('Antigravity cache windows select the binding interval separately for each 
       windowDurationMins:10080,resetsAt:isoAt(3 * 86_400_000)});
   expect(vendorReading(cache,now)).toMatchObject({pct:100,windows:[
     {id:'gemini',pct:45,window:'7d',resets_at:isoAt(3 * 86_400_000)},
+    {id:'gemini',window:'5h'},
     {id:'other',pct:100,window:'7d',resets_at:isoAt(7 * 86_400_000)},
+    {id:'other',window:'5h'},
   ]});
 });
 
@@ -181,6 +185,7 @@ test('Antigravity keeps an unused pool without a reset and prefers a current wee
   expect(vendorReading(cache,now)).toMatchObject({pct:100,stale:false,windows:[
     {id:'gemini',pct:0,window:'5h',resets_at:null},
     {id:'other',pct:100,window:'7d'},
+    {id:'other',pct:0,window:'5h'},
   ]});
   cache.usageLimits.windows.push({id:'gemini-weekly',kind:'weekly',label:'Gemini models (weekly)',
     usedPercent:45,windowDurationMins:10080,resetsAt:isoAt(3 * 86_400_000)});
@@ -192,4 +197,23 @@ test('current Antigravity provider status reports the missing reading without gu
     models:[{slug:'gemini-fixture'}], status:'ready'};
   expect(vendorReading(status,now)).toMatchObject({pct:null,resets_at:null,observed_at:null,
     stale:true,windows:[],last_error:'usage unavailable'});
+});
+
+// Owner correction: the fallback showed one window per pool because only each pool's binding window
+// crossed. Each pool's other named window now follows it; older readers still take the first (binding) per pool.
+test('each Antigravity pool carries both its 5-hour and weekly windows, binding first', () => {
+  const cache = antigravity();
+  cache.usageLimits.windows.push({id:'gemini-weekly',kind:'weekly',label:'Gemini models (weekly)',usedPercent:45,
+    windowDurationMins:10080,resetsAt:isoAt(3 * 86_400_000)});
+  const r = vendorReading(cache, now);
+  expect(r.windows).toEqual([
+    {id:'gemini',pct:45,window:'7d',resets_at:isoAt(3 * 86_400_000)},
+    {id:'gemini',pct:0.3,window:'5h',resets_at:isoAt(4 * 3_600_000)},
+    {id:'other',pct:100,window:'7d',resets_at:isoAt(7 * 86_400_000)},
+    {id:'other',pct:0,window:'5h',resets_at:null},
+  ]);
+  const sent: unknown[] = envelope({antigravity:r}, now).vendors.antigravity.windows ?? [];
+  expect(sent).toEqual(r.windows as unknown[]);
+  // An older receiver's rule (first window of each pool) still sees the binding meters it saw before.
+  expect(poolWindows(sent as {id:unknown}[]) as unknown[]).toEqual([r.windows[0], r.windows[2]]);
 });

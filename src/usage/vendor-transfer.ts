@@ -31,6 +31,12 @@ type Pool = {id:typeof ANTIGRAVITY_POOLS[number]; pct:number; resets_at:string|n
 export function poolWindows<W extends {id:unknown}>(windows: W[], ids: readonly string[] = ANTIGRAVITY_POOLS): Pool[] {
   return ids.flatMap(id => windows.find(w => w.id === id) ?? []) as unknown as Pool[];
 }
+/** Antigravity: each pool's first (binding) window, then its other named window (5h/7d) when it has one. A reader
+ * that keeps only the first window per pool (older dashboards) still sees exactly the binding meters. */
+export function poolMeters<W extends {id:unknown; window?:unknown}>(windows: W[]): Pool[] {
+  return poolWindows(windows).flatMap(f => [f, ...windows.filter(w => w.id === f.id && w.window !== f.window
+    && /^(5h|7d)$/.test(String(w.window))).slice(0, 1) as unknown as Pool[]]);
+}
 type Meter = {id:string; kind:WindowKind|null; pct:number; window:string|null; resets_at:string|null};
 /** One meter per allowlisted id, in allowlist order (Antigravity: its pools), first readable occurrence wins; a meter
  * without a readable percentage (see meter) is dropped, never guessed. */
@@ -41,22 +47,16 @@ export function providerWindows(raw: unknown, id: typeof VENDOR_IDS[number]): Po
     const m = meter(v);
     return m.pct === null ? [] : [{id:v.id, ...(pools ? {} : {kind:windowKind(v.kind)}), ...m}];
   });
-  return poolWindows(out, pools ? ANTIGRAVITY_POOLS : WINDOW_IDS[id]) as Pool[] | Meter[];
+  return (pools ? poolMeters(out) : poolWindows(out, WINDOW_IDS[id])) as Pool[] | Meter[];
 }
 export const antigravityWindows = (raw: unknown) => providerWindows(raw, 'antigravity');
-export type SourceGeneration = {mtime_ms:number; ctime_ms:number; ino:number};
-export function sourceGeneration(raw: unknown): SourceGeneration | null {
-  const {mtime_ms,ctime_ms,ino} = obj(raw);
-  return [mtime_ms,ctime_ms,ino].every(v => Number.isFinite(v) && (v as number) > 0) && Number.isSafeInteger(ino)
-    ? {mtime_ms:mtime_ms as number,ctime_ms:ctime_ms as number,ino:ino as number} : null;
-}
 function row(v: unknown, id: typeof VENDOR_IDS[number]) {
-  const r = obj(v), windows = providerWindows(r.windows, id as 'codex'), generation = sourceGeneration(r.source_generation);
+  const r = obj(v), windows = providerWindows(r.windows, id as 'codex');
   return {...meter(r), observed_at:iso(r.observed_at), stale:r.stale !== false,
     ...(windows.length ? {windows} : {}),
-    // A fixed source class only: no account or instance name crosses the shared boundary. Custom instances and older
-    // senders cannot prove a reveal binding and remain unavailable. The source Mac rechecks the exact default cache.
-    ...(id !== 'antigravity' && generation && (r.source === `t3-cache:${id}` || r.quota_source === 'm4-t3-default') ? {quota_source:'m4-t3-default' as const,source_generation:generation} : {})};
+    ...(id !== 'antigravity' && (r.source === undefined || r.source === `t3-cache:${id}`) &&
+      typeof r.account_handle === 'string' && /^[0-9a-f]{32}$/.test(r.account_handle)
+      ? {account_handle:r.account_handle} : {})};
 }
 /** No arbitrary strings, instance names, usage events or extra keys cross this boundary. */
 export function envelope(raw: unknown, at = Date.now()) {

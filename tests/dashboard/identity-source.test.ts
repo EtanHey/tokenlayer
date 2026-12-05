@@ -1,74 +1,94 @@
 import { expect, test } from 'bun:test';
-import { cacheIdentity, readVendorIdentity } from '../../src/dashboard/identity';
-import { vendorReading } from '../../src/usage/vendors';
+import { mkdtempSync, mkdirSync, chmodSync, existsSync, writeFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readVendorIdentity } from '../../src/dashboard/identity';
+import { accountKey } from '../../src/lib/account-handle';
+import { readVendors } from '../../src/usage/vendors';
 import { envelope } from '../../src/usage/vendor-transfer';
-const now = Date.now(), iso = new Date(now).toISOString();
-const email = (name: string) => `${name}@example.invalid`;
-function fixture(driver: 'codex'|'cursor' = 'codex') {
-  const c = {driver, instanceId:driver, enabled:true, status:'ready', auth:{status:'authenticated',email:email(driver)},
-    usageLimits:{checkedAt:iso,windows:[{id:driver==='codex'?'primary':'totalPercentUsed',kind:'session',usedPercent:20,windowDurationMins:300,resetsAt:new Date(now+3600_000).toISOString()}]}};
-  const row = envelope({[driver]:vendorReading(c,now)},now).vendors[driver];
-  return {c, reading:{observed_at:row.observed_at!,windows:row.windows!,source_generation:{mtime_ms:now,ctime_ms:now,ino:1}}};
-}
-for (const provider of ['codex','cursor'] as const) test(`identity source: ${provider} matches the real quota normalizer; wrong account/time/window fails closed`, () => {
-  const {c,reading} = fixture(provider);
-  expect(cacheIdentity(c,provider,reading,now)).toBe(email(provider));
-  for (const mutate of [
-    (x:any)=>x.auth.status='unauthenticated', (x:any)=>delete x.auth.email, (x:any)=>x.enabled=false,
-    (x:any)=>x.driver='other', (x:any)=>x.usageLimits.checkedAt=new Date(now-1000).toISOString(),
-    (x:any)=>x.usageLimits.windows[0].usedPercent=21, (x:any)=>x.usageLimits.windows[0].resetsAt=null,
-    (x:any)=>x.usageLimits.unavailable={reason:'probeFailed'}, (x:any)=>x.status='error',
-  ]) { const copy=structuredClone(c); mutate(copy); expect(cacheIdentity(copy,provider,reading,now)).toBeNull(); }
-  expect(cacheIdentity(c,provider,reading,now+700_000)).toBeNull();
-  expect(cacheIdentity(c,provider,{...reading,windows:[]},now)).toBeNull();
-});
-test('identity source: remote probe errors, oversized or malformed replies never echo private dependency text', async () => {
-  const {reading} = fixture();
-  for (const stdout of ['not json','x'.repeat(1025),JSON.stringify({email:'not-an-address'}),'{}'])
-    expect(await readVendorIdentity('codex',reading,async () => ({exitCode:0,stdout,stderr:email('private')}))).toBeNull();
-  expect(await readVendorIdentity('codex',reading,async () => {throw Error(email('private'));})).toBeNull();
-  expect(await readVendorIdentity('codex',reading,async command => {
-    expect(command).not.toContain(email('codex'));
-    return {exitCode:0,stdout:JSON.stringify({email:email('generated')}),stderr:''};
-  })).toBe(email('generated'));
+
+for (const provider of ['codex','cursor'] as const) test(provider+' stable reveal uses current authentication across quota cache rewrites',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'mask-source-')), dir=join(home,'.config/tokenlayer'), cacheDir=join(home,'.t3/caches');
+  try {
+    mkdirSync(dir,{recursive:true}); mkdirSync(cacheDir,{recursive:true});
+    const key=accountKey(dir)!;
+    expect(key.length).toBe(32);
+    expect(key.equals(accountKey(dir)!)).toBe(true);
+    expect(statSync(join(dir,'account-mask.key')).mode & 0o777).toBe(0o600);
+    // The deployed Bun subprocess verifies against the OS clock even when another test uses fake timers.
+    const now=statSync(join(dir,'account-mask.key')).mtimeMs, current=new Date(now).toISOString(), old=new Date(now-86400_000).toISOString();
+    const email=(n:string)=>n+'@example.invalid';
+    const cache={driver:provider,instanceId:String(provider),enabled:true,status:'ready',checkedAt:current,
+      auth:{status:'authenticated',email:email('first'),workspaceId:'one'},usageLimits:{checkedAt:old,windows:[]}};
+    const save=(c=cache)=>{writeFileSync(join(cacheDir,'next'),JSON.stringify(c));renameSync(join(cacheDir,'next'),join(cacheDir,provider+'.json'));};
+    const publish=async()=>{
+      const vendors=await readVendors(cacheDir,now,dir);
+      writeFileSync(join(dir,'usage.json'),JSON.stringify({vendors}));
+      return envelope(vendors).vendors[provider].account_handle;
+    };
+    save(); const handle=(await publish())!;
+    expect(handle).toMatch(/^[a-f0-9]{32}$/);
+    const bundled=await Bun.build({entrypoints:[new URL('../../src/dashboard/identity.ts',import.meta.url).pathname],target:'bun',outdir:join(home,'bundle')});
+    expect(bundled.success).toBe(true);
+    const deployed=(await import(bundled.outputs[0]!.path)).readVendorIdentity as typeof readVendorIdentity;
+    const switchHook=join(home,'switch.ts'), switched=join(home,'switched');
+    writeFileSync(switchHook,`const fs=require('node:fs'), open=fs.openSync, file=${JSON.stringify(join(cacheDir,provider+'.json'))};
+let reads=0;
+fs.openSync=function(path,...args){
+  if(path===file && ++reads===2) {
+    fs.renameSync(file+'.next',file);
+    fs.writeFileSync(${JSON.stringify(switched)},'switched');
+  }
+  return open.call(this,path,...args);
+};`);
+    const read=(switchDuringRead=false)=>deployed(provider,handle,async(remote)=>{
+      // Run the actual production shell quoting and Bun bundle, replacing only the fixture home and executable.
+      const executable=JSON.stringify(process.execPath)+(switchDuringRead?' --preload '+JSON.stringify(switchHook):'');
+      const script=remote.replace('~/.bun/bin/bun',executable).replaceAll('os.homedir()',JSON.stringify(home));
+      const proc=Bun.spawn(['/bin/sh','-c',script],{stdout:'pipe',stderr:'pipe'});
+      const [stdout,stderr,exitCode]=await Promise.all([new Response(proc.stdout).text(),new Response(proc.stderr).text(),proc.exited]);
+      expect(exitCode===0 && stderr==='').toBe(true);
+      return {stdout,stderr,exitCode};
+    });
+    expect(await read()===cache.auth.email).toBe(true);
+    cache.usageLimits.checkedAt=new Date(0).toISOString(); save();
+    expect(await read()===cache.auth.email).toBe(true);
+    expect(await publish()===handle).toBe(true);
+    if (provider === 'codex') {
+      // T3 reports a provider warning when model discovery times out, even with a current sign-in.
+      const warning = {...cache, status: 'warning'};
+      save(warning);
+      expect(await publish()).toBe(handle);
+      expect(await read() === cache.auth.email).toBe(true);
+      save({...warning, auth: {...warning.auth, status: 'unauthenticated'}});
+      expect(await read()).toBeNull();
+      save();
+    }
+    const replacement={...cache,auth:{...cache.auth,email:email('second')}};
+    writeFileSync(join(cacheDir,provider+'.json.next'),JSON.stringify(replacement));
+    expect(await read(true)===null).toBe(true);
+    expect(existsSync(switched)).toBe(true);
+    for(const change of [
+      (c:typeof cache)=>{c.auth.email=email('second');}, c=>{c.auth.workspaceId='two';}, c=>{c.auth.status='unauthenticated';},
+      c=>{c.auth.email='';}, c=>{c.enabled=false;}, c=>{c.status='error';}, c=>{c.checkedAt=old;},
+      c=>{c.checkedAt=new Date(now+86400_000).toISOString();}, c=>{c.instanceId='other';}
+    ] as Array<(c:typeof cache)=>void>) {
+      const copy=structuredClone(cache);change(copy);save(copy);expect(await read()===null).toBe(true);
+    }
+    save();
+    const keyPath=join(dir,'account-mask.key');
+    chmodSync(keyPath,0o644);
+    expect(accountKey(dir)).toBeNull(); expect(await read()===null).toBe(true);
+    chmodSync(keyPath,0o600);
+    cache.auth.email=email('second'); save();
+    expect(await publish()===handle).toBe(false);
+    expect(await read()===null).toBe(true);
+    save();writeFileSync(join(dir,'usage.json'),JSON.stringify({vendors:{[provider]:{source:'t3-cache:custom',account_handle:handle}}}));
+    expect(await read()===null).toBe(true);
+  } finally {rmSync(home,{recursive:true,force:true});}
 });
 
-test('identity source: the shipped remote program reads only its selected quota cache, not a different signed-in instance', async () => {
-  const {mkdtempSync,mkdirSync,writeFileSync,rmSync,statSync} = await import('node:fs');
-  const {tmpdir} = await import('node:os');
-  const dir=mkdtempSync(tmpdir()+'/identity-source-');
-  const {c,reading}=fixture();
-  const save=(file:string,data:unknown)=>writeFileSync(dir+file,JSON.stringify(data));
-  mkdirSync(dir+'/.config/tokenlayer',{recursive:true}); mkdirSync(dir+'/.t3/caches',{recursive:true});
-  save('/.t3/caches/codex.json',c);
-  save('/.t3/caches/other.json',{...c,instanceId:'other',auth:{status:'authenticated',email:email('other')}});
-  const st=statSync(dir+'/.t3/caches/codex.json');
-  reading.source_generation={mtime_ms:st.mtimeMs,ctime_ms:st.ctimeMs,ino:st.ino};
-  let selected:any={...vendorReading(c,now),source_generation:reading.source_generation};
-  save('/.config/tokenlayer/usage.json',{vendors:{codex:selected}});
-  // Execute the production program, substituting only its home root with a throwaway fixture directory.
-  const probe=async(remote:string)=>{
-    const encoded=remote.slice("~/.bun/bin/bun -e '".length,-1).replaceAll("'\\''", "'");
-    const code=encoded.replaceAll('os.homedir()',JSON.stringify(dir));
-    const p=Bun.spawn([process.execPath,'-e',code],{stdout:'pipe',stderr:'pipe'});
-    const [stdout,stderr,exitCode]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);
-    return {stdout,stderr,exitCode};
-  };
-  try {
-    expect(await readVendorIdentity('codex',reading,probe)).toBe(email('codex'));
-    // Deployment bundles the dashboard; both serialized functions must remain self-contained in the real Bun bundle.
-    const built=await Bun.build({entrypoints:[new URL('../../src/dashboard/identity.ts',import.meta.url).pathname],target:'bun',outdir:dir+'/bundle'});
-    expect(built.success).toBe(true);
-    const bundled=await import(built.outputs[0]!.path);
-    expect(await bundled.readVendorIdentity('codex',reading,probe)).toBe(email('codex'));
-    // The same default file changes sign-in while retaining the old quota fields. Publication is now unproven.
-    save('/.t3/caches/codex.json',{...c,auth:{status:'authenticated',email:email('changed')}});
-    expect(await readVendorIdentity('codex',reading,probe)).toBeNull();
-    save('/.t3/caches/codex.json',c);
-    // A different instance with identical numeric quota is unproven, so never reveal its identity.
-    selected={...selected,source:'t3-cache:other'}; save('/.config/tokenlayer/usage.json',{vendors:{codex:selected}});
-    expect(await readVendorIdentity('codex',reading,probe)).toBeNull();
-    selected={...selected,observed_at:new Date(now-1000).toISOString()}; save('/.config/tokenlayer/usage.json',{vendors:{codex:selected}});
-    expect(await readVendorIdentity('codex',reading,probe)).toBeNull();
-  } finally {rmSync(dir,{recursive:true,force:true});}
+test('source errors and malformed replies stay private',async()=>{
+  for(const stdout of ['{}','not JSON','x'.repeat(1025),JSON.stringify({email:'invalid'})])
+    expect(await readVendorIdentity('codex','a'.repeat(32),async()=>({stdout,exitCode:0,stderr:'private'}))).toBeNull();
 });

@@ -7,7 +7,10 @@ import {
   dailyRowKey,
   isActiveDailyRow,
   parseIsoDay,
+  counterDrops,
   rowTotalTokens,
+  usesAgyLiveFloor,
+  type DailyCounter,
   type ClientMonthRow,
   type HarnessMonthRow,
   type MachineLiveFloor,
@@ -36,6 +39,19 @@ export type LowerDayConflict = {
   newTokens: number;
 };
 
+/** One counter of one (day, project, model) group that `--replace` would lower, summed across harness and client. */
+export type LowerGroupConflict = {
+  day: string;
+  project: string;
+  model: string;
+  counter: DailyCounter;
+  oldTokens: number;
+  newTokens: number;
+};
+
+export const formatLowerGroup = (g: LowerGroupConflict) =>
+  `${g.day} project=${g.project} model=${g.model} ${g.counter}: old=${g.oldTokens} new=${g.newTokens}`;
+
 export type BackfillResult = {
   mode: "dry-run" | "apply";
   replace: boolean;
@@ -60,6 +76,8 @@ export type BackfillResult = {
   replacedDays: string[];
   /** Machine-days whose total tokens would decrease under `--replace`. */
   lowerDays: LowerDayConflict[];
+  /** Project/model counters `--replace` would lower (an equal day total can still move tokens between groups). */
+  lowerGroups: LowerGroupConflict[];
   rowsWritten: number;
   tombstonesWritten: number;
   firstDay: string | null;
@@ -75,11 +93,11 @@ export type BackfillResult = {
 };
 
 export function isInBackfillScope(
-  r: Pick<UsageDailyRow, "day" | "harness">,
+  r: Pick<UsageDailyRow, "day" | "harness" | "client">,
   floor: MachineLiveFloor | undefined,
 ): boolean {
   if (!floor) return true;
-  const cutoff = r.harness === "antigravity" ? floor.agyLiveStartDay : floor.nonAgyLiveStartDay;
+  const cutoff = usesAgyLiveFloor(r) ? floor.agyLiveStartDay : floor.nonAgyLiveStartDay;
   return cutoff === null || r.day < cutoff;
 }
 
@@ -151,6 +169,7 @@ export async function backfillDaily(opts: BackfillOptions): Promise<BackfillResu
   let skippedExistingRows = 0;
   const replacedDays: string[] = [];
   const lowerDays: LowerDayConflict[] = [];
+  const lowerGroups: LowerGroupConflict[] = [];
 
   if (!replace) {
     planned = [];
@@ -177,12 +196,24 @@ export async function backfillDaily(opts: BackfillOptions): Promise<BackfillResu
         lowerDays.push({ day, oldTokens, newTokens });
       }
     }
-    if (lowerDays.length > 0 && !allowLower && opts.apply) {
-      const details = lowerDays
-        .map((d) => `  ${machine} ${d.day}: old=${d.oldTokens} new=${d.newTokens} (delta=${d.newTokens - d.oldTokens})`)
-        .join("\n");
+    // An equal day total can still move tokens to another project or model: check every counter of every
+    // (day, project, model) group across harness and client, so relabelling who ran is the only change allowed.
+    const replacedSet = new Set(replacedDays);
+    const groupOf = (r: UsageDailyRow) => `${r.day}\0${r.project}\0${r.model}`;
+    const oldInScope = [...existing.values()].filter(
+      (prev) => prev.machine === machine && replacedSet.has(prev.day) && isActiveDailyRow(prev) && isInBackfillScope(prev, floor),
+    );
+    for (const d of counterDrops(oldInScope, planned.filter((r) => replacedSet.has(r.day)), groupOf)) {
+      const [day, project, model] = d.group.split("\0") as [string, string, string];
+      lowerGroups.push({ day, project, model, counter: d.counter, oldTokens: d.oldTokens, newTokens: d.newTokens });
+    }
+    if ((lowerDays.length > 0 || lowerGroups.length > 0) && !allowLower && opts.apply) {
+      const details = [
+        ...lowerDays.map((d) => `  ${machine} ${d.day}: old=${d.oldTokens} new=${d.newTokens} (delta=${d.newTokens - d.oldTokens})`),
+        ...lowerGroups.map((g) => `  ${machine} ${formatLowerGroup(g)}`),
+      ].join("\n");
       throw new Error(
-        `refusing --replace: would lower total tokens on ${lowerDays.length} machine-day(s) for ${machine} (pass --allow-lower to override):\n${details}`,
+        `refusing --replace: would lower stored tokens on ${lowerDays.length} machine-day(s) and ${lowerGroups.length} project/model counter(s) for ${machine} (pass --allow-lower to override):\n${details}`,
       );
     }
   }
@@ -235,6 +266,7 @@ export async function backfillDaily(opts: BackfillOptions): Promise<BackfillResu
     skippedExistingRows,
     replacedDays,
     lowerDays,
+    lowerGroups,
     rowsWritten,
     tombstonesWritten,
     firstDay,

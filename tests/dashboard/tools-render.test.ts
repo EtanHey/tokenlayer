@@ -973,6 +973,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     return c === "a" ? [...as("weekly", at(80)), ...as("fable", at(80).map(r => ({ ...r, pct: r.pct / 4 })))] : as("weekly", at(14));
   });
   const vendorFixture = {observed_at:new Date(now).toISOString(), vendors:Object.fromEntries(["codex","cursor","antigravity"].map(id => [id, {
+    ...(opts.identity && id !== "antigravity" ? {account_handle:(id === "codex" ? "a" : "b").repeat(32)} : {}),
     name:id, pct:id==="codex"||id==="cursor" ? 36 : null, observed_at:new Date(now).toISOString(),
     resets_at:new Date(now+48*3600000).toISOString(),window:"7d",stale:false,
     history:id==="codex"||id==="cursor" ? Array.from({length:14*24},(_,i)=>{
@@ -2318,12 +2319,16 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
           expect(view.text).toContain("Claude and GPT models");
           expect(view.text).toMatch(/100%\s+left/);
           expect(view.left).toEqual(["100%","62%"]);
-          expect(view.resets).toHaveLength(2);
-          expect(view.resets[0]).toBe("Unknown");
-          expect(view.resets[0]).not.toEqual(view.resets[1]);
+          // Each pool shows both named windows; each tile carries its own reset (or why there is none), so the
+          // transfer's two windows are never merged into one pool line.
+          expect(view.text).toMatch(/Gemini models\s+Weekly\s+No reading of this window yet\s+Five-hour\s+100%\s+left\s+T3 Code read \d\d:\d\d · Quota available/);
+          expect(view.text).toMatch(/Claude and GPT models\s+Weekly\s+62%\s+left\s+T3 Code read \d\d:\d\d · refreshes \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 2 d 2 h\s+Five-hour\s+No reading of this window yet/);
         } else if (variant === "partial") {
           expect(view.text).toMatch(/100%\s+left/);
-          expect(view.text).toMatch(/Claude and GPT models[\s\S]+(reset has passed|none since its reset)/i);
+          // The window past its reset says so, and the pool's 5-hour window the transfer lacks says it has no reading.
+          expect(view.text).toMatch(/Claude and GPT models[\s\S]+Refreshed[\s\S]+the next read shows it/);
+          expect(view.text).toMatch(/Claude and GPT models[\s\S]+No reading of this window yet/);
+          expect(view.text).not.toContain("62%");
         } else if (variant === "legacy") {
           expect(view.left).toEqual([]);
           expect(view.text).toContain("62%");
@@ -2368,7 +2373,7 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
         await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await b.goto(`http://127.0.0.1:${server.port}/`);
         const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
-        const word = variant === "agy-old" ? "Read by hand" : "read automatically";
+        const word = "read automatically";
         for (let i = 0; i < 60 && !(await b.evaluate(`${card}?.innerText.includes('${word}')`)); i++) await Bun.sleep(50);
         await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
         const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
@@ -2376,6 +2381,7 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
           off:[...${card}.querySelectorAll('.agy-meter.off')].map(x=>({text:x.innerText.replace(/\\s+/g,' '),bars:x.querySelectorAll('.agy-bar').length})),
           bars:[...${card}.querySelectorAll('.agy-bar i')].map(x=>Math.round(x.getBoundingClientRect().width / x.parentElement.getBoundingClientRect().width * 1000) / 10),
           charts:${card}.querySelectorAll('.chart-wrap svg path').length,
+          clocks:[...${card}.querySelectorAll('.agy-when svg')].map(x=>x.getBoundingClientRect().height),
           rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
         if (process.env.D2_SHOTS) {
           const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
@@ -2410,8 +2416,14 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
         } else if (variant === "agy-unreported") {
           unreported.push(view);
         } else {
-          expect(view.text).toMatch(/Read by hand, \w{3} \d{1,2} \w{3} \d\d:\d\d · automatic read (4[5-9]|5\d) min old/); // 45 min at fixture time; a loaded runner can render a minute or more later
-          expect(view.left).toEqual([]);
+          // Owner correction: an old read keeps both windows of both pools, each saying how old it is.
+          expect(view.text).toMatch(/read automatically \d\d:\d\d, (4[5-9]|5\d) min ago/); // a loaded runner can render a minute later
+          expect(view.text).not.toContain("Read by hand");
+          expect(view.left).toEqual(["72.6%", "96.1%", "50%", "100%"]);
+          expect(view.text.match(/read (4[5-9]|5\d) min ago · /g)).toHaveLength(4);
+          // Each aged tile's clock is an inline 13 px mark, never an unsized icon filling the tile.
+          expect(view.clocks).toHaveLength(4);
+          for (const h of view.clocks) expect(h).toBeLessThanOrEqual(16);
         }
       }
       for (const view of unreported) {
@@ -2789,7 +2801,7 @@ const ID_VIEW = `JSON.stringify({claudeIdentity:document.querySelector('#limits 
   html:document.querySelector('#limits').innerHTML, expanded:document.querySelector('.identity-toggle:focus')?.getAttribute('aria-expanded'),
   active:document.activeElement?.dataset.focus, requests:window.__identityRequests||[],overflow:document.documentElement.scrollWidth>innerWidth})`;
 for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard reveal/hide, same-account refresh and selected account at ${width}`, async () => {
-  const rows=Object.fromEntries(['codex','cursor'].map(id=>[id,{source_generation:{mtime_ms:now,ctime_ms:now,ino:1},quota_source:'m4-t3-default',pct:20,observed_at:new Date(now).toISOString(),stale:false,
+  const rows=Object.fromEntries(['codex','cursor'].map(id=>[id,{pct:20,observed_at:new Date(now).toISOString(),stale:false,
     windows:[{id:id==='codex'?'primary':'totalPercentUsed',kind:'session',pct:20,window:'5h',resets_at:new Date(now+3600_000).toISOString()}]}]));
   const agy={read_at:new Date(now).toISOString(),attempted_at:new Date(now).toISOString(),last_error:null,
     pools:['gemini','other'].map(id=>({id,label:id==='gemini'?'Gemini models':'Claude and GPT models',models:[],
@@ -2818,6 +2830,8 @@ for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard r
     await b.evaluate(`${ID_CLAUDE}.querySelectorAll('.acct-switch button')[1].click(); true`);
     await capture(process.env.IDENTITY_BASE?'before':'after');
     if(process.env.IDENTITY_BASE)for(const id of ['codex','cursor','antigravity'])await capture('before-'+id,id);
+    const masked=await b.evaluate(`${ID_CLAUDE}.querySelector('.identity-line').textContent`);
+    expect(masked).toMatch(/Account [A-F0-9]{6} · ••••••@••••••/);
     const button=()=>b.evaluate(`${ID_CLAUDE}.querySelector('.identity-toggle')?.focus();true`);
     expect(await b.evaluate(`!!${ID_CLAUDE}.querySelector('.identity-toggle')`)).toBe(true); // fails on base, after capturing it
     expect((JSON.parse(await b.evaluate(ID_VIEW))).html).not.toContain('a@a.invalid');
@@ -2858,7 +2872,7 @@ for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard r
     await capture('antigravity-unavailable','antigravity');
     expect(await b.evaluate(`document.querySelectorAll('#limits article[data-lab=antigravity] .agy-pool').length`)).toBe(2);
     expect(await b.evaluate(`document.querySelectorAll('#limits article[data-lab=antigravity] .identity-line').length`)).toBe(1);
-    expect(await b.evaluate(`document.querySelector('#limits article[data-lab=antigravity] .identity-line').textContent`)).toBe('Identity unavailable');
+    expect(await b.evaluate(`document.querySelector('#limits article[data-lab=antigravity] .identity-line').textContent`)).toBe('Antigravity does not report a sign-in email.');
     const requests=await b.evaluate('window.__identityRequests');
     expect(requests.map((r:any)=>r.provider)).toContain('codex'); expect(requests.map((r:any)=>r.provider)).toContain('cursor');
     expect(JSON.stringify(requests)).not.toContain('@');
@@ -2872,6 +2886,17 @@ for (const width of [390,1440]) test.skipIf(!chrome)(`Identity proof: keyboard r
     expect(missing.active).toBe('identity:claude');
     await capture('claude-unavailable');
     expect(await b.evaluate(`Object.values(localStorage).join(' ').includes('@generated.invalid')`)).toBe(false);
+    await b.evaluate(`document.querySelector('#limits article[data-lab=codex] .identity-toggle').click();true`);
+    await until(b,'JSON.stringify({n:window.__held.length})',x=>x.n>=2);
+    await b.evaluate(`window.__held.at(-1).go();true`);
+    const expected='codex'+'@generated.invalid';
+    const beforeReload=await until(b,ID_VIEW,x=>x.values.includes(expected));
+    expect(beforeReload.values.includes(expected)).toBe(true);
+    // Reload discards plaintext and does not replay a reveal.
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    const reloaded=await until(b,ID_VIEW,x=>x.text.includes('Account AAAAAA'));
+    expect(reloaded.values.every((v:string)=>!v)).toBe(true);
+    expect(await b.evaluate('window.__identityRequests.length')).toBe(0);
   } finally {
     await b.send('Page.removeScriptToEvaluateOnNewDocument',{identifier}); await b.send('Page.navigate',{url:'about:blank'}); server.stop(true);
   }
@@ -3176,3 +3201,42 @@ for (const width of [1440, 390])
       old.stop(true);
     }
   }, 60_000);
+
+// Review #302 B2: a current agy read that did not report Gemini's weekly window; the M4 transfer has it. The tile shows
+// the transfer's number with its source, and every other tile keeps agy's own current read.
+test.skipIf(!chrome)("Antigravity agy-gap: a missing agy window takes the transfer's current window at desktop and phone widths", async () => {
+  const at = (h: number) => new Date(now + h * HOUR_MS).toISOString();
+  const agy = { read_at: at(-4 / 60), attempted_at: at(-4 / 60), last_error: null, pools: [
+    { id: "gemini", label: "Gemini models", models: ["Gemini 4 Neon"],
+      weekly: { left_pct: null, refreshes_at: null }, five_hour: { left_pct: 96.1, refreshes_at: at(4.85) } },
+    { id: "other", label: "Claude and GPT models", models: ["Claude Opus 5.5"],
+      weekly: { left_pct: 50, refreshes_at: at(67.8) }, five_hour: { left_pct: 100, refreshes_at: null } }] };
+  const sent = { pct: 15, window: "7d", observed_at: at(-1 / 60), resets_at: at(50), stale: false,
+    windows: [{ id: "gemini", pct: 15, window: "7d", resets_at: at(50) }] };
+  const server = serveOverview(true, sent, () => null, undefined, agy), b = shared;
+  try {
+    for (const width of [1440, 390]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
+      for (let i = 0; i < 60 && !(await b.evaluate(`${card}?.innerText.includes('read automatically')`)); i++) await Bun.sleep(50);
+      await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
+      const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
+        left:[...${card}.querySelectorAll('.agy-meter .big')].map(x=>x.innerText),
+        rect:${card}.getBoundingClientRect().toJSON(),scroll:document.documentElement.scrollWidth,width:innerWidth})`));
+      if (process.env.D2_SHOTS) {
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: view.rect.y, width, height: view.rect.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `antigravity-agy-gap-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(view.scroll).toBeLessThanOrEqual(view.width);
+      expect(view.left).toEqual(["85%", "96.1%", "50%", "100%"]);
+      expect(view.text).toMatch(/Gemini models[\s\S]+Weekly\s+85%\s+left\s+T3 Code read \d\d:\d\d · refreshes/);
+      expect(view.text).not.toContain("Not reported");
+      expect(view.text.match(/T3 Code read/g)).toHaveLength(1);
+    }
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);

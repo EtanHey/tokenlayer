@@ -50,7 +50,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + U2 #300 repair: pool basis, Fable, compact Antigravity, Codex and a clipped monthly line, both widths in one test
     // + U2 #300 round 2: failed forecast history vs an older server on Antigravity, Codex and Grok Build, both widths
     // + #300 lead verification: Grok Build's rebind between two 30-day allowances at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b88 pass\b/);
+    // + U2 meters: a missing agy window filled from the transfer, at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b89 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

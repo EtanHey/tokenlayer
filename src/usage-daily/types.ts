@@ -83,6 +83,67 @@ export function resolveClient(harness: string, entrypoint: string, originator: s
   return "other";
 }
 
+/**
+ * T3 Code drives Antigravity through ACP and keeps each native transcript at
+ * `<profile>/antigravity-acp/brain/<session>/.system_generated/logs/transcript.jsonl`. The shipper stores those events
+ * with harness `t3` (where it ran), so session_events' 30-day TTL applies to them. usage_daily records who ran as
+ * harness `antigravity` and where as client `t3-code`, from that native path alone: a missing model never decides it.
+ * The rollup SQL twin is `T3_ANTIGRAVITY_PATH_SQL`.
+ */
+export const T3_ANTIGRAVITY_PATH = /\/antigravity-acp\/brain\/[^/]+\/\.system_generated\/logs\/transcript\.jsonl$/;
+export const T3_ANTIGRAVITY_PATH_SQL = "/antigravity-acp/brain/[^/]+/[.]system_generated/logs/transcript[.]jsonl$";
+
+/**
+ * Whether a usage_daily row's live window follows the TTL-exempt Antigravity floor. Only standalone Antigravity
+ * (client `agy`) is TTL-exempt in session_events; T3 Antigravity events are stored as harness `t3` and expire.
+ */
+export function usesAgyLiveFloor(r: { harness: string; client: string }): boolean {
+  return r.harness === "antigravity" && r.client !== "t3-code";
+}
+
+/** The token counters usage_daily stores; each is checked on its own (reasoning is also inside output for Spend). */
+export const DAILY_COUNTERS = [
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "cache_creation_tokens",
+  "reasoning_tokens",
+] as const;
+export type DailyCounter = (typeof DAILY_COUNTERS)[number];
+export type CounterDrop = { group: string; counter: DailyCounter; oldTokens: number; newTokens: number };
+
+/**
+ * Every group (by `groupOf`) where a counter summed over `next` is lower than over `prev`: a rewrite that would lose
+ * stored tokens. Rows only in `next` can only raise a group. Sorted by group, then counter order.
+ */
+export function counterDrops(
+  prev: Iterable<UsageDailyRow>,
+  next: Iterable<UsageDailyRow>,
+  groupOf: (r: UsageDailyRow) => string,
+): CounterDrop[] {
+  const sums = new Map<string, { old: number[]; new: number[] }>();
+  const add = (r: UsageDailyRow, side: "old" | "new") => {
+    const g = groupOf(r);
+    let s = sums.get(g);
+    if (!s) {
+      s = { old: DAILY_COUNTERS.map(() => 0), new: DAILY_COUNTERS.map(() => 0) };
+      sums.set(g, s);
+    }
+    const sum = s[side];
+    DAILY_COUNTERS.forEach((c, i) => { sum[i] = (sum[i] ?? 0) + r[c]; });
+  };
+  for (const r of prev) add(r, "old");
+  for (const r of next) add(r, "new");
+  const out: CounterDrop[] = [];
+  for (const g of [...sums.keys()].sort()) {
+    const s = sums.get(g)!;
+    DAILY_COUNTERS.forEach((counter, i) => {
+      if (s.new[i]! < s.old[i]!) out.push({ group: g, counter, oldTokens: s.old[i]!, newTokens: s.new[i]! });
+    });
+  }
+  return out;
+}
+
 export type MachineLiveFloor = {
   machine: string;
   /** First complete Israel day owned by live session_events for TTL-bound harnesses; null if none. */
