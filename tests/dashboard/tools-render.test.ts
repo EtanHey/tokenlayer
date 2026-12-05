@@ -3999,6 +3999,59 @@ const heldB = (body: any) => {
     history_days: 30, hour_weeks: 0, next: "a reading newer than 10 minutes", measured: f.weekly?.measured,
     rough: { method: "recent-pace", points: null, cause: "stale", reason: "only one reading in the last 24 h of this reset cycle" } };
 };
+const TOOLBAR = `JSON.stringify((() => {
+  const r = (s) => document.querySelector(s).getBoundingClientRect();
+  const groups = { tabs: r('#provider-tabs'), show: r('#show-mode'), view: r('#forecast-view'), range: r('.range') };
+  const intact = ['#provider-tabs .tab', '#show-mode button', '#forecast-view button', '.range > *', '#burn-window button']
+    .map(s => [...document.querySelectorAll(s)].filter(x => x.offsetParent).map(x => { const b = x.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }))
+    .filter(t => t.length);
+  return { jump: !!document.getElementById('jump-accounts'), rows: [...new Set(Object.values(groups).map(g => Math.round(g.top + g.height / 2)))].length,
+    splitGroups: intact.filter(ts => new Set(ts).size > (ts.length > 4 ? 2 : 1)).length,
+    rangeRight: Math.round(r('main .wrap').right - groups.range.right), gutter: Math.round(r('.list-filter').top - r('.controls').bottom),
+    pace: !document.querySelector('#burn-group').hidden, burnTop: Math.round(r('#burn-group').top), viewTop: Math.round(groups.view.top),
+    scroll: document.documentElement.scrollWidth, inner: innerWidth };
+})())`;
+for (const width of [1920, 1440, 390])
+test.skipIf(!chrome)(`Usage limits controls share one row when they fit and wrap by group, with no Accounts jump, at ${width} px`, async () => {
+  const server = serveOverview();
+  const b = shared;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    // The bar down to the search field, for the PR's before/after.
+    const shot = async (name: string) => {
+      if (!process.env.D2_SHOTS) return;
+      const end = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('.list-filter').getBoundingClientRect())`));
+      const pic = await b.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width, height: end.bottom + 12, scale: 1 } });
+      await Bun.write(join(process.env.D2_SHOTS, `toolbar-${name}-${width}.png`), Buffer.from(pic.data, "base64"));
+    };
+    // Both views are read before any check, so a failing run still leaves both pictures.
+    const usual = await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${TOOLBAR} : "{}"`, (m) => "rows" in m);
+    await shot("usual");
+    await b.evaluate(`document.querySelector('#forecast-view [data-view=pace]').click(); true`);
+    const pace = await until(b, TOOLBAR, (m) => m.pace);
+    await shot("pace");
+    expect(usual.jump).toBe(false);
+    expect(usual.splitGroups).toBe(0); // no group breaks across lines
+    expect(usual.scroll).toBeLessThanOrEqual(usual.inner);
+    // The dates keep to the right edge on whichever row they land; a phone starts them at the left, as before.
+    if (width > 760) expect(usual.rangeRight).toBeLessThanOrEqual(1);
+    // The status line under the controls is the gutter: no second gap above it.
+    expect(usual.gutter).toBeLessThanOrEqual(30);
+    if (width === 1920) expect(usual.rows).toBe(1);
+    // At 1920 px Recent pace fits with its dates and lookback on the same row.
+    expect(pace.splitGroups).toBe(0);
+    expect(pace.scroll).toBeLessThanOrEqual(pace.inner);
+    if (width === 1920) expect([pace.rows, pace.burnTop === pace.viewTop]).toEqual([1, true]);
+    // The account switch in the Claude card stays reachable from the keyboard.
+    await b.evaluate(`${CLAUDE}.querySelector('.acct-switch .chip:not([aria-pressed=true])').focus(); true`);
+    expect(await b.evaluate(`document.activeElement.classList.contains('chip')`)).toBe(true);
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
 for (const width of [1440, 390])
 test.skipIf(!chrome)(`a held account's line runs from its real reading to Now, marked held, at ${width} px`, async () => {
   const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject: heldB });

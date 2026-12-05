@@ -77,13 +77,12 @@ const spanFeedback = (id: string) => `<div class="span-feedback" id="${id}-feedb
 
 const USAGE = `<div id="usage-view" class="wrap">
 ${header("Usage limits", "Reading…")}
+<div class="controls usage-bar">
 <div class="tabs" role="tablist" aria-label="Labs" id="provider-tabs"></div>
-<div class="controls">
 <div class="seg" role="group" aria-label="Chart shows" id="show-mode"><button type="button" data-mode="remaining" aria-pressed="true">Remaining</button><button type="button" data-mode="drain" aria-pressed="false">Drain rate</button></div>
-<div class="seg" role="group" aria-label="Prediction" id="forecast-view"><button type="button" data-view="usual" aria-pressed="true">Usual week</button><button type="button" data-view="pace" aria-pressed="false">Recent pace</button></div>
+<div class="ctl-group forecast-group"><div class="seg" role="group" aria-label="Prediction" id="forecast-view"><button type="button" data-view="usual" aria-pressed="true">Usual week</button><button type="button" data-view="pace" aria-pressed="false">Recent pace</button></div>
 <span class="ctl-group" id="burn-group" hidden><span class="ctl-label" id="burn-label">Pace over</span>
-<div class="seg span-seg" role="group" aria-labelledby="burn-label" id="burn-window">${["1h", "3h", "6h", "24h", "7d"].map((w) => `<button type="button" data-window="${w}" aria-pressed="${w === "3h"}">${w}</button>`).join("")}</div></span>
-<button class="btn ghost" type="button" id="jump-accounts">Accounts</button>
+<div class="seg span-seg" role="group" aria-labelledby="burn-label" id="burn-window">${["1h", "3h", "6h", "24h", "7d"].map((w) => `<button type="button" data-window="${w}" aria-pressed="${w === "3h"}">${w}</button>`).join("")}</div></span></div>
 <div class="range"><span id="range"></span><button class="icon-btn" type="button" id="range-prev" aria-label="One week earlier">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="btn" type="button" id="range-today">Today</button><button class="icon-btn" type="button" id="range-next" aria-label="One week later">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button></div>
 </div>
 ${spanFeedback("burn")}
