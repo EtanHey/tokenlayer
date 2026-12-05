@@ -452,10 +452,18 @@ The answer: `provider`, `outcome` (`read`, `failed` or `busy`), `joined`, `reque
 Overlapping clicks from any tab share one run; the later ones answer with `joined: "click"`. When the
 scheduled job holds the lock, the request waits up to 35 seconds for that run and reports its result
 as `joined: "scheduled"` without starting agy again; if it is still running then, the outcome is
-`busy`. A failure keeps the last good reading, which the card names with its time. Only `read` is a
-new reading. The card keeps focus on the button, the chosen pace, collapsed cards and account masks
-across the refresh, and a page read that started before the refresh never puts the older agy reading
-back (the later `attempted_at` wins).
+`busy`. A failure keeps the last good reading, which the card names with its time.
+
+A read of `/api/vendors` or `/api/usage` that started before a refresh finished still answers its own
+caller, but it never refills either server copy and no request that arrives after the refresh joins it.
+
+The card then reloads the vendors read, past the browser's HTTP cache. It says "Refreshed" only when
+that reload carried agy's new reading. If agy read but the reload failed, the card says so and names
+the dated reading it still shows. If the POST's answer never arrives, the card says it is not known
+whether agy read; it never sends a second request on its own. A page read that started before that
+reload cannot replace the reading it brought, whether it carries an older file or none; a page read
+that starts later is the server's current answer and can clear it. The card keeps focus on the
+button, the chosen pace, collapsed cards and account masks across the refresh.
 
 Claude, Codex and Grok Build have no Refresh usage button yet; see the PR for what each source can do.
 

@@ -31,7 +31,7 @@ test("a refresh reads agy once and saves both pools with all four windows", asyn
 
 test("a failed refresh dates the attempt and keeps the earlier reading", async () => {
   const { dir, agy } = setup();
-  const READ = Date.parse("2026-12-05T08:00:00.000Z");
+  const READ = Date.now();
   await runOnce({ ...agy("full"), now: () => READ });
   const r = await refreshAgy({ ...agy("exit"), now: () => READ + 60_000 });
   expect(r).toEqual({ provider: "antigravity", outcome: "failed", joined: null, requested_at: new Date(READ + 60_000).toISOString(),
@@ -53,7 +53,7 @@ test("a refresh during the scheduled read waits for it and reports that read, wi
 
 test("a refresh that cannot get the lock in time says so and changes nothing", async () => {
   const { dir, agy, spawns } = setup();
-  const READ = Date.parse("2026-12-05T08:00:00.000Z");
+  const READ = Date.now();
   await runOnce({ ...agy("full"), now: () => READ });
   let release!: () => void;
   const held = withLock(dir, () => new Promise<void>(resolve => { release = resolve; }));

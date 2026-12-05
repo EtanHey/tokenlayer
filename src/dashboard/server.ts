@@ -137,7 +137,10 @@ export function createHandler(o: {
   const cache = readCache();
   const overviewCache = readCache();
   let usageLast: { at: number; body: string } | null = null;
-  let usageRead: Promise<{ at: number; body: string }> | null = null;
+  /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
+   * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
+  let usageRead: { gen: number; read: Promise<{ at: number; body: string }> } | null = null;
+  let usageGen = 0;
   let overviewState = "";
   /** The Antigravity refresh in progress: overlapping clicks, from any tab, share it. */
   let agyRefreshing: Promise<AgyRefresh> | null = null;
@@ -259,6 +262,7 @@ export function createHandler(o: {
           agyRefreshing = null;
           // The next read of either route goes back to the file this run wrote.
           cache.drop(key => JSON.parse(key)[1] === "/api/vendors");
+          usageGen++;
           usageLast = null;
         });
         try {
@@ -372,17 +376,26 @@ export function createHandler(o: {
           // old body after a failed read: a failure is a 503, so no consumer is handed yesterday's numbers as current.
           const force = r.headers.get("X-Tokenlayer-Refresh") === "1";
           if (!usageLast || force || Date.now() - usageLast.at >= 20_000) {
-            usageRead ??= (async () => {
-              const [ov, snap, hand, agy] = await Promise.all([overview(24, true),
-                (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)(),
-                (o.agyQuota ?? readAgyFile)()]);
-              const ledger = readResets(load().resets, Date.parse(ov.as_of));
-              return { at: Date.now(), body: JSON.stringify(usageSummary({ now: Date.parse(ov.as_of),
-                accounts: Array.isArray(ov.accounts) ? ov.accounts : null, burn: Array.isArray(ov.burn) ? ov.burn : null,
-                resets: (key: string) => ledger?.[key], routing: ov.routing,
-                vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand, agy })) };
-            })().finally(() => { usageRead = null; });
-            try { usageLast = await usageRead; }
+            if (usageRead?.gen !== usageGen) {
+              const read = (async () => {
+                const [ov, snap, hand, agy] = await Promise.all([overview(24, true),
+                  (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)(),
+                  (o.agyQuota ?? readAgyFile)()]);
+                const ledger = readResets(load().resets, Date.parse(ov.as_of));
+                return { at: Date.now(), body: JSON.stringify(usageSummary({ now: Date.parse(ov.as_of),
+                  accounts: Array.isArray(ov.accounts) ? ov.accounts : null, burn: Array.isArray(ov.burn) ? ov.burn : null,
+                  resets: (key: string) => ledger?.[key], routing: ov.routing,
+                  vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand, agy })) };
+              })();
+              const mine = usageRead = { gen: usageGen, read };
+              read.finally(() => { if (usageRead === mine) usageRead = null; }).catch(() => {});
+            }
+            const mine = usageRead!;
+            try {
+              const done = await mine.read;
+              if (mine.gen !== usageGen) return textBody(done.body)(r, jsonHeaders());
+              usageLast = done;
+            }
             catch { return json({ error: "Usage source unavailable" }, 503); }
           }
           return textBody(usageLast.body)(r, jsonHeaders());
