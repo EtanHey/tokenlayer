@@ -94,7 +94,7 @@ test("Spend groups T3 tokens by recorded agent and lets where they ran be counte
   const agents = { claude: 1347, codex: 2700, antigravity: 4096, other: 24624 };
   // Legacy t3-code rows keep T3 only where the agent itself proves it (Codex originator, native Antigravity path); a
   // Claude or agent-less legacy row may be a collapsed sdk-ts run, so it is "T3 or Agent SDK" (#307 R1-2).
-  const locations = { terminal: 192, t3: 12, "t3-or-sdk": 51, desktop: 2048, headless: 768, cloud: 1024, unknown: 28672 };
+  const locations = { terminal: 192, t3: 4, "t3-or-sdk": 59, desktop: 2048, headless: 768, cloud: 1024, unknown: 28672 };
   const totals = (groups: { key: string; tokens: number }[]) => Object.fromEntries(groups.map(g => [g.key, g.tokens]));
   expect(spend).toMatchObject({ unattributed_t3_tokens: 48, total: { tokens: 32767 } });
   expect(totals(spend.agents)).toEqual(agents);
@@ -129,9 +129,13 @@ test("where it ran keeps what launched it apart from how it ran; an Agent SDK ru
   expect(Object.fromEntries(all.locations.map(l => [l.key, [l.launched_by, l.ran_as]])))
     .toEqual({ desktop: ["Codex Desktop", null], cloud: ["Claude cloud", null], unknown: [null, null] });
   // T3 Antigravity (native path) and a Codex T3 run (originator) keep T3 as recorded launchers.
-  const named = spendAll([row("t3-code", "antigravity", 1), { ...row("t3-code", "t3", 2), model: "gpt-6.1-sol" }],
+  const named = spendAll([row("t3-code", "antigravity", 1), row("t3-code", "codex", 2)],
     { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
   expect(totals(named.locations)).toEqual({ t3: 3 });
+  // A generic daily row may come from the old sdk-ts backfill even when its model says GPT.
+  const legacy = spendAll([{ ...row("t3-code", "t3", 2), model: "gpt-6.1-sol" }],
+    { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  expect(legacy.locations).toMatchObject([{ key: "t3-or-sdk", tokens: 2, launched_by: null, ran_as: null }]);
 });
 
 test("T3 Antigravity counts as Antigravity in T3, keeps its model unknown, and legacy unlabelled T3 rows stay Other", () => {

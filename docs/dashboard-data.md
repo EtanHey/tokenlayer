@@ -79,9 +79,9 @@ cache entry. Its response:
   client. Each carries two separate facts, null when not recorded: `launched_by`, the app that started the run when its own
   stamp survives in the daily row (T3 Code, Codex Desktop, Claude cloud), and `ran_as` (`interactive` or `headless`), the
   mode the agent's own entrypoint/originator marker reports, with `ran_as_source: "agent marker"`. T3 or Agent SDK holds
-  older Claude `t3-code` rows that folded T3-stamped and plain Agent SDK runs together, so neither launcher is claimed.
-  Headless includes `claude -p`, the Claude Agent SDK, `codex exec` and the Codex SDK. The location split counts all T3
-  tokens together, including tokens without agent attribution.
+  legacy Claude or generic `t3-code` rows that could also come from a plain Agent SDK run. A GPT model ID on a generic
+  row identifies the model family and leaves the launcher unknown.
+  Headless includes `claude -p`, the Claude Agent SDK, `codex exec` and the Codex SDK. Each row contributes its tokens to one location.
 - `families[]` lists GPT, Opus, Sonnet, Haiku, Unknown models and Fable when present. For compatibility, the API also
   continues to return the legacy `apps[]` totals by `usage_daily.client`. Each total has `key`, `name`, `tokens`,
   `cost` and `unpriced_tokens`.

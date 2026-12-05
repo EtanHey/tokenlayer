@@ -88,8 +88,8 @@ const CLIENT_GROUPS = {
 
 /** A legacy `t3-code` row proves T3 only through its agent's own evidence: a Codex originator `T3 Code`, a native T3
  * Antigravity path, or a Kiro row. A Claude or agent-less one may be a collapsed sdk-ts run (#307 R1-2). */
-function t3Location(harness: string, agent: AgentKey): LocationKey {
-  return agent === "codex" || agent === "antigravity" || harness === "kiro" ? "t3" : "t3-or-sdk";
+function t3Location(harness: string): LocationKey {
+  return harness === "codex" || harness === "antigravity" || harness === "kiro" ? "t3" : "t3-or-sdk";
 }
 function t3Agent(harness: string, family: FamilyKey): AgentKey {
   if (harness === "claude" || harness === "codex" || harness === "antigravity") return harness;
@@ -226,7 +226,7 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     const cost = price ? costOf(t, price) : 0, missing = price ? 0 : tokens;
     const app = appOf(r.client), family = familyOf(r.model);
     const t3a = app === "t3-code" ? t3Agent(r.harness, family) : null;
-    const [agent, location] = t3a ? [t3a, t3Location(r.harness, t3a)] as const : CLIENT_GROUPS[app as Exclude<AppKey, "t3-code">];
+    const [agent, location] = t3a ? [t3a, t3Location(r.harness)] as const : CLIENT_GROUPS[app as Exclude<AppKey, "t3-code">];
     if (app === "t3-code" && agent === "other" && r.harness !== "kiro") unattributed_t3_tokens += tokens;
     // Rows written before the rollup folded worktree folders still say `cmuxlayer.wt`; they count as their repo here.
     const name = SPECIAL_PROJECT[r.project] ?? foldWorktree(r.project);
