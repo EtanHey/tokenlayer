@@ -412,6 +412,22 @@
     return [{ head: limitName({ window: lab.window, kind: lab.kind }), window: lab.window ?? null, ids: [],
       m: lab.stale || lab.used === null ? { pct: null, state: "not-current" } : { pct: lab.used, reset_at, state: "fresh" } }];
   }
+  /** The tile the card's tightest-limit statistics and forecast belong to: the allowance the card binds, by its length,
+   * exact reading and reset. Equal readings of one length are told apart by reset, as the server binds them (to the later
+   * one): the tile whose reset is the card's, or with no reset when the card has none; else the first equal tile. */
+  function boundLimit(lab, limits) {
+    const equal = limits.filter((l) => l.window === lab.window && l.m.pct === lab.used);
+    const at = (l) => ms(l.m.reset_at);
+    const same = (l) => Number.isFinite(lab.reset) ? Math.abs(at(l) - lab.reset) <= MIN : !Number.isFinite(at(l));
+    return equal.find(same) || equal[0] || (limits.length === 1 ? limits[0] : null);
+  }
+  /** The chart legend's name for the drawn line: the one limit's period; with several, the tightest one, and for Grok Build
+   * which allowance that is (two allowances of one length can bind in turn). */
+  function chartLegend(lab, limits, bound) {
+    if (limits.length === 1) return limits[0].head.replace(/ limit.*/, "");
+    const part = lab.id === "cursor" && bound && /, (.+)$/.exec(bound.head);
+    return part ? `Tightest limit, ${part[1]}` : "Tightest limit";
+  }
   /** Grok Build's breakdown: each allowance T3 Code can report, by name, with its own reading, reset and state. One it
    * did not report is "not-reported", never a zero. Empty when the reading carries no allowances at all. */
   function allowanceRows(lab, r, now) {
@@ -1255,7 +1271,7 @@
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
     stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
     coverageWords, periodWords, spanWords, shareWords, barReadout, modelClasses,
-    accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, allowanceRows, allowancesHtml, drain, runway, heldWords, tipText, timedJSON,
+    accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, boundLimit, chartLegend, forecastFor, allowanceRows, allowancesHtml, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
     VIEWS, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys, whyWords, roughStats };
@@ -1926,12 +1942,12 @@
     if (breakdown) breakdown.addEventListener("toggle", () => { ui.openAllowances = breakdown.open; });
     if (lab.stale) return;
     // The line for the window this card binds now (the browser may have moved on from an expired one), never another's.
-    const bound = limits.find((l) => l.window === lab.window && l.m.pct === lab.used) || (limits.length === 1 ? limits[0] : null);
+    const bound = boundLimit(lab, limits);
     const f = r && r.forecasts ? forecastFor(r.forecasts[lab.window || "other"], bound) : null;
     const shown = shownLab(lab, served(f, r && r.forecasts ? "no readings recorded for this limit yet" : forecastMissing(r && r.forecasts_error)), rng,
       undefined, bound ? bound.head.charAt(0).toLowerCase() + bound.head.slice(1) : "tightest limit");
     body.insertAdjacentHTML("beforeend", `<dl class="stats">${statsHtml(shown)}</dl>`);
-    appendChart(body, shown, rng, { id: lab.id, aria: `${lab.name}: percent left, recorded and predicted`, legend: limits.length > 1 ? "Tightest limit" : limits[0].head.replace(/ limit.*/, "") });
+    appendChart(body, shown, rng, { id: lab.id, aria: `${lab.name}: percent left, recorded and predicted`, legend: chartLegend(lab, limits, bound) });
     // Only the tightest limit's readings are recorded: the other limits say so instead of borrowing its line.
     body.insertAdjacentHTML("beforeend", meterForecastsHtml(limits.filter((l) => l !== bound).map((l) =>
       meterForecast(l.head.charAt(0).toLowerCase() + l.head.slice(1), null, 100, now,
