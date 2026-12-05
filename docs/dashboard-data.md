@@ -166,7 +166,13 @@ and reset (within a minute); an unknown or different reset abstains as `stale`. 
 against the reset the card's current reading shows for the same account, pool and window (the hub's reading for Claude
 weekly and Fable, the snapshot's `resets_at` per window for Codex and Grok Build, each pool meter's `refreshes_at` for
 Antigravity): a current reset more than a minute from the recorded one abstains as `reset-mismatch`, none as
-`unknown-reset`, one already passed as `past-reset`; within the minute, the line stops by the earlier of the two. With no
+`unknown-reset`, one already passed as `past-reset`; within the minute, the line stops by the earlier of the two.
+History stores only the binding allowance's readings, by length, so a vendor window's current reset is the binding
+allowance's own (`resets_at` on the vendor entry, after the reader re-chooses the binding at its clock), never the first
+listed window of that length. Each vendor line carries `current_reset`, the reset it was made for. A non-binding length
+shared by allowances that reset more than a minute apart has no line at all (`cause: "ambiguous-allowance"`,
+`current_reset: null`): the readings cannot say whose they were. The page draws a line only when `current_reset` is the
+reset of the meter it shows, after its own rebind; otherwise it says the line was made for another allowance. With no
 known current level, no known reset ahead, or under an hour of readings it abstains.
 It is not scored and the page draws it only when the usual week has no line, dotted and named "Rough estimate".
 

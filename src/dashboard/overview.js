@@ -1507,11 +1507,24 @@
   /** The usual-week line served for one meter, or why there is none. */
   const served = (f, error) => f || { points: null, reason: error || "not enough history to predict yet" };
   /** Why a vendor meter has no line: its history read failed (and when, and when it tries again), or the server is older. */
-  const forecastMissing = (failed) => {
+  const forecastMissing = (failed, short) => {
     const at = failed && Date.parse(failed.failed_at);
-    return failed ? `the forecast history did not load${Number.isFinite(at) ? ` at ${hm(at)}` : ""}; the next refresh, within a minute, tries again`
-      : "this server sends no usual-week line";
+    if (!failed) return "this server sends no usual-week line";
+    // Short: one item of a card that says the time and the retry once, on its own line.
+    return short ? "the forecast history did not load"
+      : `the forecast history did not load${Number.isFinite(at) ? ` at ${hm(at)}` : ""}; the next refresh, within a minute, tries again`;
   };
+  /** A vendor line names the reset of the meter it was made for. The page may have rebound since (that allowance reset):
+   * a line for another allowance, or for one it cannot name, is not this meter's. Older servers name none. */
+  function forecastFor(f, bound) {
+    // No current reset (the server already gave no rough line for it) or an older server: as served.
+    if (!f || !("current_reset" in f) || f.current_reset === null) return f;
+    const made = ms(f.current_reset), shown = bound && bound.m ? ms(bound.m.reset_at) : NaN;
+    if (Number.isFinite(made) && Number.isFinite(shown) && Math.abs(made - shown) <= MIN) return f;
+    return { points: null, cause: "rebound", reason: bound
+      ? "the line was made for another allowance of this length, which has since reset; the next refresh, within a minute, redoes it for this one"
+      : "it cannot tell which of this card's allowances the line was made for" };
+  }
   const claudeForecast = () => {
     const fc = ui.data && ui.data.forecast;
     return { accounts: fc && Array.isArray(fc.accounts) ? fc.accounts : [], error: fc ? (fc.error ? "forecast history did not load" : null) : "this server sends no usual-week line" };
@@ -1675,7 +1688,7 @@
       const section = document.createElement("section");
       section.className = "vendor-pool agy-pool";
       section.dataset.name = pool.name.toLowerCase();
-      const own = (meter) => served(forecast && forecast[pool.poolId] && forecast[pool.poolId][meter], forecast ? null : forecastMissing(failed));
+      const own = (meter) => served(forecast && forecast[pool.poolId] && forecast[pool.poolId][meter], forecast ? null : forecastMissing(failed, true));
       const shown = shownLab(pool.chart, own("weekly"), rng, undefined, "weekly limit");
       // The five-hour limit's own line and error; off while agy shows it as off.
       const five = meterForecast("five-hour limit", own("five_hour"), 100, rng.now, pool.five.off ? { off: AGY_OFF[pool.five.off] || AGY_OFF.unknown } : null);
@@ -1694,7 +1707,7 @@
     }
     // One quiet line for the whole card, not one per pool: the failed read with its retry, or (only after a good read)
     // that the recorded lines are still filling.
-    if (failed) body.insertAdjacentHTML("beforeend", `<p class="no-chart">${esc(forecastMissing(failed).replace(/^t/, "T"))}. The meters above are current.</p>`);
+    if (failed) body.insertAdjacentHTML("beforeend", `<p class="no-chart">${esc(cap1(forecastMissing(failed)))}.</p>`);
     else if (lab.pools.length && lab.pools.every((p) => p.chart.compact))
       body.insertAdjacentHTML("beforeend", `<p class="no-chart">The recorded weekly line per pool appears after 2 h of automatic readings.</p>`);
   }
@@ -1742,7 +1755,7 @@
     if (lab.stale) return;
     // The line for the window this card binds now (the browser may have moved on from an expired one), never another's.
     const bound = limits.find((l) => l.window === lab.window && l.m.pct === lab.used) || (limits.length === 1 ? limits[0] : null);
-    const f = r && r.forecasts ? r.forecasts[lab.window || "other"] : null;
+    const f = r && r.forecasts ? forecastFor(r.forecasts[lab.window || "other"], bound) : null;
     const shown = shownLab(lab, served(f, r && r.forecasts ? "no readings recorded for this limit yet" : forecastMissing(r && r.forecasts_error)), rng,
       undefined, bound ? bound.head.charAt(0).toLowerCase() + bound.head.slice(1) : "tightest limit");
     body.insertAdjacentHTML("beforeend", `<dl class="stats">${statsHtml(shown)}</dl>`);

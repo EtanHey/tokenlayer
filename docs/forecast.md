@@ -24,8 +24,12 @@ still available as the second view (`?forecast=pace`) until two more full weekly
   from another cycle give no line and say it needs readings from this one. Claude's pool stops at the first account's
   reset.
 - **History did not load**: when the forecast history read fails, Antigravity, Codex and Grok Build keep their current
-  meters and say the forecast history did not load, at what time, and that the next refresh (every minute) tries again.
-  That is distinct from too little history and from an older server that sends no line.
+  meters (and an Antigravity meter's off state and chart) and say the forecast history did not load. The time and that
+  the next refresh (every minute) tries again are said once per card. That is distinct from too little history and from
+  an older server that sends no line.
+- **Allowances of the same length** (Grok Build's are all 30 days): a line is drawn only for the allowance the card
+  shows. When the binding allowance resets and the card moves to another, the old allowance's line is not drawn for it;
+  the card says so until the next refresh makes one for the new allowance.
 - **Accuracy**: the meter's own last measured error from the weekly check, with the date, then one row per horizon
   with its sample size and completed cycles. Fewer than 30 checks or 2 completed cycles is labelled a thin sample. A meter that was not
   scored says so. Claude's pooled total is never given an accuracy number; each account has its own.

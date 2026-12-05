@@ -1626,10 +1626,14 @@ test.skipIf(!chrome)("U2 repair: pool basis, Fable, compact Antigravity, Codex a
 // older server (no forecast and no error) keeps its own words. Both at 1440 and 390 px.
 test.skipIf(!chrome)("U2 repair: failed forecast history vs an older server, Antigravity pools and Codex at 1440 and 390 px", async () => {
   const H = 3600_000, iso = (t: number) => new Date(t).toISOString();
-  const pools = [["gemini", "Gemini models", 70], ["other", "Other models", 40]].map(([id, label, left]) => ({ id, label, models: [],
-    weekly: { left_pct: left, refreshes_at: iso(now + 100 * H) }, five_hour: { left_pct: left, refreshes_at: iso(now + 3 * H) } }));
+  // Gemini has 6 h of readings (its chart is drawn); the other pool is new, its weekly limit used up and its five-hour
+  // limit off until the weekly one refreshes. The failure must not hide either state.
+  const pools = [{ id: "gemini", label: "Gemini models", models: [], weekly: { left_pct: 70, refreshes_at: iso(now + 100 * H) },
+    five_hour: { left_pct: 70, refreshes_at: iso(now + 3 * H) } },
+  { id: "other", label: "Other models", models: [], weekly: { left_pct: 0, refreshes_at: iso(now + 50 * H) }, five_hour: { left_pct: null, refreshes_at: null, off: "weekly" } }];
   const file = { read_at: iso(now - 60_000), attempted_at: iso(now - 60_000), last_error: null, pools,
-    history: Object.fromEntries(pools.map(p => [p.id, { weekly: [], five_hour: [] }])) };
+    history: { gemini: { weekly: Array.from({ length: 7 }, (_, i) => ({ hour: iso(now - (6 - i) * H), read_at: iso(now - (6 - i) * H - 60_000), pct: 24 + i,
+      window: "7d", reset_at: iso(now + 100 * H) })), five_hour: [] }, other: { weekly: [], five_hour: [] } } };
   const failed = { error: "Forecast history unavailable", failed_at: iso(now) };
   const cases = [
     ["failed", serveOverview(true, undefined, () => null, undefined, { ...file, forecast_error: failed },
@@ -1652,16 +1656,24 @@ test.skipIf(!chrome)("U2 repair: failed forecast history vs an older server, Ant
       if (process.env.U2_BASE) continue;
       const v = JSON.parse(await b.evaluate(`JSON.stringify({ scroll: document.documentElement.scrollWidth, inner: innerWidth,
         agy: ${card("antigravity")}.innerText, codex: ${card("codex")}.innerText, cursor: ${card("cursor")}.innerText,
-        pools: [...${card("antigravity")}.querySelectorAll('.agy-pool')].map(p => p.innerText) })`));
+        pools: [...${card("antigravity")}.querySelectorAll('.agy-pool')].map(p => p.innerText),
+        gemChart: !!${card("antigravity")}.querySelector('.agy-pool svg.chart') })`));
       expect(v.scroll).toBeLessThanOrEqual(v.inner);
       // The meters stay current either way.
       expect(v.pools[0]).toContain("70%");
-      expect(v.pools[1]).toContain("40%");
+      expect(v.pools[1]).toContain("0%");
+      expect(v.pools[1]).toContain("Off until the weekly limit refreshes");
+      expect(v.gemChart).toBe(true);
       expect(v.codex).toContain("36%");
       if (name === "failed") {
-        // Each pool's weekly and five-hour summary names the failed read and when; so does the card, once, with the retry.
-        for (const p of v.pools) expect(p.match(/forecast history did not load at \d\d:\d\d/gi)?.length).toBe(2);
-        expect(v.agy).toMatch(/The forecast history did not load at \d\d:\d\d; the next refresh, within a minute, tries again\. The meters above are current\./);
+        // Each forecast item says the history did not load; the card says when, and the retry, exactly once. No blanket
+        // claim that the meters are current (a reset may have passed, or the meter may be an older value).
+        expect(v.pools[0].match(/forecast history did not load/gi)?.length).toBe(2);
+        expect(v.pools[1].match(/forecast history did not load/gi)?.length).toBe(1);
+        expect(v.agy.match(/\d\d:\d\d; the next refresh/g)?.length).toBe(1);
+        expect(v.agy.match(/tries again/g)?.length).toBe(1);
+        expect(v.agy).toMatch(/The forecast history did not load at \d\d:\d\d; the next refresh, within a minute, tries again\./);
+        expect(v.agy).not.toContain("meters above are current");
         expect(v.agy).not.toContain("appears after 2 h");
         expect(v.agy).not.toContain("sends no usual-week line");
         for (const t of [v.codex, v.cursor]) {
@@ -1669,7 +1681,8 @@ test.skipIf(!chrome)("U2 repair: failed forecast history vs an older server, Ant
           expect(t).not.toContain("sends no usual-week line");
         }
       } else {
-        expect(v.agy).toContain("appears after 2 h");
+        // One pool has its chart, so the card's "after 2 h" line (all pools compact) is not shown either.
+        expect(v.agy).not.toContain("appears after 2 h");
         expect(v.agy).not.toContain("did not load");
         for (const t of [v.agy, v.codex, v.cursor]) expect(t).toMatch(/sends no usual-week line/i);
       }
@@ -2698,6 +2711,60 @@ test.skipIf(!chrome)("after the browser rebinds Codex to its weekly window, the 
     expect(v.text).toContain("Usual week, 5-hour limit");
     expect(v.text).toContain("No reading since its reset");
   } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
+}, 30_000);
+
+// #300 lead verification: Grok Build's allowances are all 30 days long. When the binding one ("Grok, Composer & Auto")
+// resets, the page rebinds to "All models" (same length, other reset). A served line names the reset it was made for:
+// the old allowance's line is not drawn for the new one; a line made for the new one (the server rebound too) is.
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`Grok Build rebinds between two 30-day allowances: only the shown allowance's line is drawn, at ${width} px`, async () => {
+  const stamp = Date.now(), iso = (t: number) => new Date(t).toISOString();
+  const oldReset = stamp - 1_000, newReset = stamp + 11 * 24 * HOUR_MS, observed = stamp - 60_000;
+  const rough = (until: number) => ({ method: "recent-pace", origin: stamp, points: [{ t: stamp, v: 23 }, { t: until, v: 40 }],
+    stop: { at: until, why: "horizon" }, rate_per_hour: 0.07, lookback_hours: 24, span_hours: 20, readings: 120, anchor: "fresh" });
+  const abstain = { method: "hour-of-week", points: null, cause: "short-history", reason: "needs two earlier weeks of readings; has 6 days",
+    last_at: iso(observed), history_days: 6, hour_weeks: 0, next: "8 more days of readings", measured: { scored_at: null, reason: "this meter was not in the last weekly check" } };
+  const grok = (made: number) => ({ cursor: { pct: 60, window: "30d", kind: "monthly", observed_at: iso(observed), resets_at: iso(oldReset),
+    windows: [{ id: "totalPercentUsed", kind: "monthly", pct: 23, window: "30d", resets_at: iso(newReset) },
+      { id: "autoPercentUsed", kind: "monthly", pct: 60, window: "30d", resets_at: iso(oldReset) },
+      { id: "apiPercentUsed", kind: "monthly", pct: 0, window: "30d", resets_at: iso(newReset) }],
+    // A day of "All models" readings, as the server records once it binds.
+    history: Array.from({ length: 24 }, (_, i) => ({ hour: iso(stamp - (24 - i) * HOUR_MS), read_at: iso(stamp - (24 - i) * HOUR_MS), pct: 21 + i / 12,
+      window: "30d", reset_at: iso(newReset) })),
+    forecasts: { "30d": { ...abstain, current_reset: iso(made), rough: rough(stamp + 240 * HOUR_MS) } } } });
+  const cases = [["rebound", serveOverview(true, undefined, () => null, undefined, null, grok(oldReset))],
+    ["matched", serveOverview(true, undefined, () => null, undefined, null, grok(newReset))]] as const;
+  const card = `document.querySelector('#limits article[data-lab=cursor]')`;
+  try {
+    await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+    for (const [name, server] of cases) {
+      await shared.goto(`http://127.0.0.1:${server.port}/`);
+      const v = await until(shared, `JSON.stringify({ text: ${card}?.innerText, dots: ${card} ? ${card}.querySelectorAll('svg.chart path[stroke-dasharray="0.5 4.5"]').length : -1,
+        scroll: document.documentElement.scrollWidth, inner: innerWidth })`, (m) => m.text?.includes("77%"));
+      if (process.env.U2_SHOTS) {
+        await Bun.sleep(300);
+        const r = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const r = ${card}.getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height }; })())`));
+        const shot = await shared.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+        await Bun.write(join(process.env.U2_SHOTS, `grok-${name}-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      if (process.env.U2_BASE) continue;
+      expect(v.scroll).toBeLessThanOrEqual(v.inner);
+      // The page shows "All models" (77% left), never the reset allowance's 40% left.
+      expect(v.text).not.toContain("40%\nleft");
+      if (name === "rebound") {
+        expect(v.dots).toBe(0);
+        expect(v.text).toContain("The line was made for another allowance of this length, which has since reset; the next refresh, within a minute, redoes it for this one");
+        expect(v.text).not.toContain("Rough estimate");
+      } else {
+        expect(v.dots).toBe(1);
+        expect(v.text).toContain("Rough estimate");
+        expect(v.text).not.toContain("another allowance");
+      }
+    }
+  } finally {
+    await shared.send("Page.navigate", { url: "about:blank" });
+    for (const [, server] of cases) server.stop(true);
+  }
 }, 30_000);
 
 test.skipIf(!chrome)("a limit whose readings are not recorded says Not tracked; an off Antigravity five-hour limit says Off", async () => {
