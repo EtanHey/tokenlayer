@@ -3611,8 +3611,20 @@ for (const width of [1440, 390])
         await shot("pinned-strip-touch");
         check("strip/touch: count at once, page still", [t0.n, t0.pageY], [true, tpage]);
         const tt = await at(".tip.on");
-        await b.send("Input.synthesizeScrollGesture", { x: Math.round(tt.x), y: Math.round(tt.bottom - 12), yDistance: -600, gestureSourceType: "touch", speed: 2000 });
-        const t1 = await until(b, SEEN, (x) => (x.more > 0 && x.scroll >= x.more - 1) || x.open === false);
+        // Drag within the visible readout as a finger would. A fixed 600 px synthetic stroke runs outside this
+        // 420 px viewport. Multiple short strokes also exercise long names whose height varies by platform font.
+        const start = tt.bottom - 10, distance = start - (tt.top + 10);
+        let t1 = t0;
+        for (let swipe = 0; swipe < 8 && t1.open && t1.scroll < t1.more - 1; swipe++) {
+          await b.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: tt.x, y: start }] });
+          for (let step = 1; step <= 6; step++) {
+            await b.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: tt.x, y: start - distance * step / 6 }] });
+          }
+          await b.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          t1 = await seen();
+        }
+        t1 = await until(b, SEEN, (x) => (x.more > 0 && x.scroll >= x.more - 1) || x.open === false);
+        check("strip/touch: readout scrolled to its end", t1.scroll > 0 && t1.scroll >= t1.more - 1, true);
         check("strip/touch: swipe scrolls the readout to the full name, count still in view", [t1.open, t1.name, t1.n], [true, true, true]);
         check("strip/touch: page did not move", t1.pageY, tpage);
       } finally {
