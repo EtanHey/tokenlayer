@@ -19,6 +19,8 @@ export const APPS = [
   { key: "claude-code-scripted", name: "Claude Code scripted" },
   { key: "claude-cloud", name: "Claude cloud" },
   { key: "t3-code", name: "T3 Code" },
+  { key: "agent-sdk", name: "Claude Agent SDK app" },
+  { key: "t3-stamped", name: "T3 Code, stamped" },
   { key: "codex-cli", name: "Codex CLI" },
   { key: "codex-scripted", name: "Codex scripted" },
   { key: "codex-desktop", name: "Codex Desktop" },
@@ -48,16 +50,34 @@ const AGENTS = [
   { key: "claude", name: "Claude" }, { key: "codex", name: "Codex" },
   { key: "antigravity", name: "Antigravity" }, { key: "other", name: "Other" },
 ] as const;
+/** Where it ran, as two separate facts, each from its own evidence; null means not recorded.
+ * - `launched_by`: the app that started the run, only when that app's own stamp survives in the daily row: T3 Code
+ *   (`t3-stamped`, Codex originator `T3 Code`, native T3 Antigravity path), Codex Desktop, Claude cloud.
+ * - `ran_as`: the mode the agent's own entrypoint/originator marker reports (`ran_as_source: "agent marker"`):
+ *   `interactive` (cli, codex-tui) or `headless` (sdk-cli, sdk-ts, codex_exec, codex_sdk_ts). A launcher's stamp says
+ *   nothing about the mode, and a launcher can override the marker, so the field says whose word it is.
+ * Terminal and Headless have no launcher: a shell, cmuxlayer pane or script leaves no mark, so a cmuxlayer-launched
+ * `claude -p` is Headless with its launcher not recorded until a launch record names it. `t3-or-sdk` holds older Claude
+ * rows written as `t3-code` before stamped T3 runs and sdk-ts runs were told apart: either could be inside. */
 const LOCATIONS = [
-  { key: "terminal", name: "Terminal" }, { key: "t3", name: "In T3" },
-  { key: "desktop", name: "Desktop app" }, { key: "headless", name: "Headless" },
-  { key: "cloud", name: "Cloud" }, { key: "unknown", name: "Unknown" },
-] as const;
+  { key: "terminal", name: "Terminal", launched_by: null, ran_as: "interactive", ran_as_source: "agent marker" },
+  { key: "t3", name: "In T3", launched_by: "T3 Code", ran_as: null, ran_as_source: null },
+  { key: "t3-or-sdk", name: "T3 or Agent SDK", launched_by: null, ran_as: null, ran_as_source: null },
+  { key: "desktop", name: "Desktop app", launched_by: "Codex Desktop", ran_as: null, ran_as_source: null },
+  { key: "headless", name: "Headless", launched_by: null, ran_as: "headless", ran_as_source: "agent marker" },
+  { key: "cloud", name: "Cloud", launched_by: "Claude cloud", ran_as: null, ran_as_source: null },
+  { key: "unknown", name: "Unknown", launched_by: null, ran_as: null, ran_as_source: null },
+] as const satisfies readonly { key: string; name: string; launched_by: string | null; ran_as: string | null;
+  ran_as_source: string | null }[];
 type AgentKey = typeof AGENTS[number]["key"];
 type LocationKey = typeof LOCATIONS[number]["key"];
 const CLIENT_GROUPS = {
   "claude-code": ["claude", "terminal"],
   "claude-code-scripted": ["claude", "headless"],
+  // Entrypoint sdk-ts: Claude ran through the Agent SDK and no app named itself, so it is not counted as T3.
+  "agent-sdk": ["claude", "headless"],
+  // Entrypoint t3-code: T3's own stamp survives in this client.
+  "t3-stamped": ["claude", "t3"],
   "claude-cloud": ["claude", "cloud"],
   "codex-cli": ["codex", "terminal"],
   "codex-scripted": ["codex", "headless"],
@@ -67,6 +87,11 @@ const CLIENT_GROUPS = {
   other: ["other", "unknown"],
 } as const satisfies Record<Exclude<AppKey, "t3-code">, readonly [AgentKey, LocationKey]>;
 
+/** A legacy `t3-code` row proves T3 only through its agent's own evidence: a Codex originator `T3 Code`, a native T3
+ * Antigravity path, or a Kiro row. A Claude or agent-less one may be a collapsed sdk-ts run (#307 R1-2). */
+function t3Location(harness: string): LocationKey {
+  return harness === "codex" || harness === "antigravity" || harness === "kiro" ? "t3" : "t3-or-sdk";
+}
 function t3Agent(harness: string, family: FamilyKey): AgentKey {
   if (harness === "claude" || harness === "codex" || harness === "antigravity") return harness;
   // Some historical rows retain only the generic T3 harness. Kiro records credits, and the captured
@@ -229,8 +254,9 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     const price = priceFor(r.model);
     const cost = price ? costOf(t, price) : 0, missing = price ? 0 : tokens;
     const app = appOf(r.client), family = familyOf(r.model);
-    const [agent, location] = app === "t3-code" ? [t3Agent(r.harness, family), "t3"] as const : CLIENT_GROUPS[app];
-    if (location === "t3" && agent === "other" && r.harness !== "kiro") unattributed_t3_tokens += tokens;
+    const t3a = app === "t3-code" ? t3Agent(r.harness, family) : null;
+    const [agent, location] = t3a ? [t3a, t3Location(r.harness)] as const : CLIENT_GROUPS[app as Exclude<AppKey, "t3-code">];
+    if (app === "t3-code" && agent === "other" && r.harness !== "kiro") unattributed_t3_tokens += tokens;
     // Rows written before the rollup folded worktree folders still say `cmuxlayer.wt`; they count as their repo here.
     const name = SPECIAL_PROJECT[r.project] ?? foldWorktree(r.project);
     const p = projects.get(name) ?? { project: name, ...money(), messages: 0, ...splits() };

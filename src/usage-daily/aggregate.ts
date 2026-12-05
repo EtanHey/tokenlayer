@@ -311,7 +311,9 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
     return { harness: "antigravity", client: "t3-code", logical: file.logical, hasAnyCwd, buckets };
   }
   const finalClient = resolveClient(finalHarness, claudeEntrypoint, codexOriginator);
-  return { harness: finalHarness, client: finalClient, logical: file.logical, hasAnyCwd, buckets };
+  // An Agent SDK run that names no app is Claude's own (rollup SQL twin: file_meta), never T3's.
+  const harness = finalClient === "agent-sdk" ? "claude" : finalHarness;
+  return { harness, client: finalClient, logical: file.logical, hasAnyCwd, buckets };
 }
 
 /**
