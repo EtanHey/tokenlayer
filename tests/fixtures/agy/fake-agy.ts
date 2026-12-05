@@ -12,12 +12,31 @@ const usage = { status: "SUCCESS", command: { name: "usage", data: { groups: [{
 
 switch (mode) {
   case "hang":
+  case "linger":
   case "orphan": {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 500)"], { stdio: "inherit" });
     writeFileSync(args[0], String(child.pid));
     if (mode === "orphan") {
       await Bun.write(Bun.stdout, JSON.stringify(usage));
       process.exit(0);
+    }
+    // The installed CLI under launchd: the whole answer arrives, then the process stays up.
+    if (mode === "linger") await Bun.write(Bun.stdout, JSON.stringify(usage, null, 2) + "\n");
+    await new Promise<void>(resolve => child.once("exit", () => resolve()));
+    break;
+  }
+  case "staged": {
+    // args: pidFile, then pairs of <delay ms> <text>; a literal backslash-n in text is a newline. The process then stays up.
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 500)"], { stdio: "inherit" });
+    writeFileSync(args[0], String(child.pid));
+    const json = JSON.stringify(usage);
+    for (let i = 1; i + 1 < args.length; i += 2) {
+      await Bun.sleep(Number(args[i]));
+      // JSON is the whole answer; JSON_A and JSON_B are its two halves, to split it across chunks.
+      const text = args[i + 1].replace("JSON_A", json.slice(0, 40)).replace("JSON_B", json.slice(40))
+        .replace("JSON", json).replaceAll("\\n", "\n");
+      // Write through the raw descriptor so each step reaches the reader as its own chunk.
+      writeFileSync(1, text);
     }
     await new Promise<void>(resolve => child.once("exit", () => resolve()));
     break;

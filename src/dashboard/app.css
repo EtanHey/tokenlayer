@@ -356,6 +356,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .agy-meters + .stats, .agy-meters + .fig-note + .stats { margin: 18px 0 4px; }
 .agy-meters + .fig-note { margin-top: 8px; }
 .agy-when .stale { color: var(--ink); }
+/* The clock that marks an aged window: the header clock's size and colour, set on the text line. */
+.agy-when .stale svg { width: 13px; height: 13px; color: var(--warning); vertical-align: -2px; margin-right: 4px; }
 .bar { height: 4px; border-radius: 2px; background: #262626; margin: 6px 0 5px; max-width: 120px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
 

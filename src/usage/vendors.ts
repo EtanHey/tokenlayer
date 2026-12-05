@@ -5,7 +5,7 @@ import type { Stats } from 'node:fs';
 import { readdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { iso } from './projection';
-import { meter, obj, poolWindows, providerWindows, VENDOR_IDS, type WindowKind } from './vendor-transfer';
+import { meter, obj, poolMeters, providerWindows, VENDOR_IDS, type WindowKind } from './vendor-transfer';
 import type { Use } from './use';
 
 export const VENDOR_STALE_MS = 600_000;
@@ -44,7 +44,7 @@ export function vendorReading(cache: unknown, now: number): VendorReading {
   const age = now - at(observed_at);
   // Stale: the reading's own age or time, or every window past its reset (the binding one is then expired too).
   const stale = !observed_at || age < -60_000 || age > VENDOR_STALE_MS || past(resets_at);
-  return {pct, window, resets_at, observed_at, source, stale, windows:antigravity ? poolWindows(sorted) : windows};
+  return {pct, window, resets_at, observed_at, source, stale, windows:antigravity ? poolMeters(sorted) : windows};
 }
 
 // Per driver: a reading with numbers first, then the default instance (codex.json), then the freshest.
