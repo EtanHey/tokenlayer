@@ -1030,6 +1030,11 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
   return async (r: Request) => {
     if (r.method !== "GET" && !(opts.identity && new URL(r.url).pathname === "/api/identity"))
       return new Response("render test is read-only", { status: 405 });
+    // U2_BASE=<dir>: serve main's browser files (base-overview.js, base-app.css) for the PR's "before" captures.
+    if (process.env.U2_BASE && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
+      const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
+      return new Response(Bun.file(join(process.env.U2_BASE, name)), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
+    }
     if (opts.identity && process.env.IDENTITY_BASE && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
       const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
       return new Response(Bun.file("docs.local/identity/" + name), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
@@ -1563,19 +1568,227 @@ test.skipIf(!chrome)("an account without two earlier weeks draws no usual-week l
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/`);
     const pool = await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
-    expect(pool.predicted).toBe(0);
-    expect(pool.text).toContain("No prediction yet");
-    expect(pool.text).not.toContain("Predicted from the usual week"); // the legend names no line that is not drawn
-    expect(pool.text).toMatch(/B: needs two earlier weeks of readings; has [\d.]+ days/i);
+    // U2: no usual week for b, so the pool draws the accounts' rough lines added up: dotted, named rough, unscored.
+    expect(pool.predicted).toBe(1);
+    expect(await b.evaluate(`[...${CLAUDE}.querySelectorAll('svg.chart path[stroke-dasharray]')].map(p => p.getAttribute('stroke-dasharray')).join()`)).toBe("0.5 4.5");
+    expect(pool.text).toContain("Rough estimate, weekly limit, both accounts");
+    expect(pool.text).toContain("Rough estimate at the last 24 h pace");
+    expect(pool.text).not.toContain("Predicted from the usual week");
+    expect(pool.text).not.toContain("Usual week, weekly limit");
+    expect(pool.text).toMatch(/No usual-week line: b: needs two earlier weeks of readings; has [\d.]+ days\. The rough estimate is not scored by the weekly check\. The usual week returns with [\d.]+ more days of readings for b\./);
     await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[2].click(); true`);
     const bView = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
-    expect(bView.predicted).toBe(0);
-    expect(bView.text).toMatch(/Needs two earlier weeks of readings; has [\d.]+ days/);
+    expect(bView.predicted).toBe(1);
+    expect(bView.text).toContain("Rough estimate, weekly limit");
+    expect(bView.text).toMatch(/No usual-week line: needs two earlier weeks of readings; has [\d.]+ days\./);
+    expect(bView.accuracy).toBeNull(); // a rough line has no measured error
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
   }
 }, 30_000);
+// U2_SHOTS=<dir>: the PR's captures of Claude's card, synthetic nicknames a and b only. Two cases: b has five days
+// (pool and b draw the rough line), and both accounts stale with no proof of idleness (neither line; reason and next).
+// Skipped unless asked for.
+test.skipIf(!chrome || !process.env.U2_SHOTS)("U2 captures: rough fallback and the plain no-line state at 1440 and 390 px", async () => {
+  const staleAll = (body: any) => { for (const a of body.forecast.accounts) for (const m of ["weekly", "fable"]) a[m] = { method: "hour-of-week", points: null,
+    cause: "stale", reason: "no reading in the last 10 minutes", last_at: new Date(now - 2 * 3600_000).toISOString(), history_days: 29.6, hour_weeks: 4,
+    next: "a reading newer than 10 minutes", measured: a[m].measured, rough: { method: "recent-pace", points: null, cause: "stale", reason: "x" } }; };
+  const cases: [string, Parameters<typeof overviewHandler>[6]][] = [["rough", { noSeasonal: true }], ["none", { inject: staleAll }]];
+  for (const [name, opts] of cases) {
+    const server = serveOverview(false, undefined, () => null, undefined, null, {}, opts);
+    const b = shared;
+    try {
+      for (const width of [1440, 390]) {
+        await b.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+        await b.goto(`http://127.0.0.1:${server.port}/`);
+        await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
+        const snap = async (file: string) => {
+          await Bun.sleep(300);
+          const r = JSON.parse(await b.evaluate(`JSON.stringify((() => { const r = ${CLAUDE}.getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height }; })())`));
+          const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+          await Bun.write(join(process.env.U2_SHOTS!, `${file}-${width}.png`), Buffer.from(shot.data, "base64"));
+        };
+        await snap(`${name}-pool`);
+        if (name === "rough") {
+          await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[2].click(); true`);
+          await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
+          await snap("rough-account-b");
+        }
+      }
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }
+}, 60_000);
+// #300 review repair, real Chrome at both widths: the pool's rough basis per account (F3), Fable's own rough line, a
+// compact Antigravity pool still saying its weekly forecast state (F4), Codex's rough line, and a Grok Build monthly
+// rough line longer than the chart cut at the chart's edge (F2). U2_SHOTS=<dir> also captures each card.
+test.skipIf(!chrome)("U2 repair: pool basis, Fable, compact Antigravity, Codex and a clipped monthly line at 1440 and 390 px", async () => {
+  const H = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const roughLine = (v0: number, rate: number, hours: number, why: string, span: number, readings: number) => ({ method: "recent-pace", origin: now,
+    points: [{ t: now, v: v0 }, { t: now + hours * H, v: Math.min(100, v0 + rate * hours) }], stop: { at: now + hours * H, why },
+    rate_per_hour: rate, lookback_hours: 24, span_hours: span, readings, anchor: "fresh" });
+  const abstain = (o: object = {}) => ({ method: "hour-of-week", points: null, cause: "short-history", reason: "needs two earlier weeks of readings; has 4.9 days",
+    last_at: iso(now - 5 * 60_000), history_days: 4.9, hour_weeks: 0, next: "9.1 more days of readings", measured: { scored_at: null, reason: "this meter was not in the last weekly check" }, ...o });
+  const inject = (body: any) => {
+    const [a, b] = body.forecast.accounts;
+    a.weekly = abstain({ rough: roughLine(80, 0.2, 99, "reset", 23, 70) });
+    a.fable = abstain({ rough: roughLine(20, 0.1, 99, "reset", 20, 60) });
+    b.weekly = abstain({ rough: roughLine(14, 0.8, 129, "reset", 1.1, 4) });
+  };
+  const agy = { read_at: iso(now - 60_000), attempted_at: iso(now - 60_000), last_error: null, pools: [{ id: "gemini", label: "Gemini models", models: [],
+    weekly: { left_pct: 70, refreshes_at: iso(now + 100 * H) }, five_hour: { left_pct: 50, refreshes_at: iso(now + 3 * H) } }],
+    history: { gemini: { weekly: [{ hour: iso(now - 60_000), read_at: iso(now - 60_000), pct: 30, window: "7d", reset_at: iso(now + 100 * H) }], five_hour: [] } },
+    forecast: { gemini: { weekly: abstain({ cause: "stale", reason: "no reading in the last 30 minutes", next: "a reading newer than 30 minutes", history_days: 21, hour_weeks: 2,
+      rough: { method: "recent-pace", points: null, cause: "stale", reason: "its current level is unknown: the last reading is old and use since then is not ruled out" } }),
+      five_hour: abstain({ rough: roughLine(50, 5, 3, "reset", 2, 8) }) } } };
+  const monthlyReset = now + 25 * 24 * H;
+  const vendors = { codex: { forecasts: { "7d": abstain({ rough: roughLine(36, 1.5, 42.7, "full", 22, 130) }) } },
+    cursor: { window: "monthly", resets_at: iso(monthlyReset), windows: [{ pct: 36, window: "monthly", resets_at: iso(monthlyReset) }],
+      history: Array.from({ length: 48 }, (_, i) => ({ hour: iso(now - (48 - i) * H), read_at: iso(now - (48 - i) * H), pct: 26 + i * 0.2, window: "monthly", reset_at: iso(monthlyReset) })),
+      forecasts: { monthly: abstain({ rough: roughLine(36, 0.2, 240, "horizon", 23, 140) }) } } };
+  const server = serveOverview(true, undefined, () => null, undefined, agy, vendors, { inject });
+  const b = shared;
+  const card = (id: string) => `document.querySelector('#limits article.lab[data-lab=${id}]')`;
+  try {
+    for (const width of [1440, 390]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      await until(b, `JSON.stringify({ ok: !!(${card("claude")}?.querySelector('svg.chart path') && ${card("cursor")}?.querySelector('svg.chart path') && ${card("antigravity")}?.querySelector('.meter-forecasts')) })`, (m) => m.ok);
+      const v = JSON.parse(await b.evaluate(`JSON.stringify({ scroll: document.documentElement.scrollWidth, inner: innerWidth, ...Object.fromEntries(["claude","antigravity","codex","cursor"].map(id => {
+        const c = document.querySelector('#limits article.lab[data-lab=' + id + ']');
+        return [id, { text: c.innerText, dots: [...c.querySelectorAll('svg.chart path[stroke-dasharray="0.5 4.5"]')].map(p => p.getAttribute('d')) }];
+      })) })`));
+      // U2_SHOTS=<dir>: each card, before the assertions, so the "before" run (U2_BASE) records the defects it then fails on.
+      const snapCard = async (id: string, file: string) => {
+        if (!process.env.U2_SHOTS) return;
+        await Bun.sleep(300);
+        const r = JSON.parse(await b.evaluate(`JSON.stringify((() => { const r = document.querySelector('#limits article.lab[data-lab=${id}]').getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height }; })())`));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+        await Bun.write(join(process.env.U2_SHOTS, `repair-${file}-${width}.png`), Buffer.from(shot.data, "base64"));
+      };
+      for (const id of ["claude", "antigravity", "codex", "cursor"]) await snapCard(id, id === "claude" ? "claude-pool" : id);
+      if (process.env.U2_SHOTS) {
+        await b.evaluate(`${card("claude")}.querySelectorAll('.acct-switch .chip')[1].click(); true`);
+        await until(b, CLAUDE_VIEW, (m) => m.pressed?.[1] === "true");
+        await snapCard("claude", "claude-account-a");
+        await b.evaluate(`${card("claude")}.querySelectorAll('.acct-switch .chip')[0].click(); true`);
+        await until(b, CLAUDE_VIEW, (m) => m.pressed?.[0] === "true");
+      }
+      // A "before" capture run serves older browser files: it records them and asserts nothing.
+      if (process.env.U2_BASE) continue;
+      expect(v.scroll).toBeLessThanOrEqual(v.inner);
+      // F3: the pool names each account's own pace and coverage.
+      expect(v.claude.text).toContain("Rough estimate, weekly limit, both accounts");
+      expect(v.claude.text).toContain("1%/h together");
+      expect(v.claude.text).toContain("a: 0.2%/h over 23 h (70 readings); b: 0.8%/h over 1.1 h (4 readings); straight lines, blind to the time of day");
+      // F4: the compact pool still says its weekly state, why there is no line, and what it needs; the five-hour has its own.
+      expect(v.antigravity.text).toContain("Usual week, weekly limit");
+      expect(v.antigravity.text).toContain("No reading in the last 30 minutes");
+      expect(v.antigravity.text).toContain("No rough estimate either: its current level is unknown");
+      expect(v.antigravity.text).toContain("The usual week returns with a reading newer than 30 minutes.");
+      expect(v.antigravity.text).toContain("Rough estimate, five-hour limit");
+      // Codex: its own rough line, named rough.
+      expect(v.codex.text).toContain("Rough estimate, weekly limit");
+      expect(v.codex.dots.length).toBe(1);
+      // F2: the monthly line runs 240 h, past the chart's last date: drawn to the edge, stats from the full line.
+      expect(v.cursor.dots.length).toBe(1);
+      expect((v.cursor.dots[0].match(/[ML]/g) || []).length).toBe(2);
+      expect(v.cursor.text).toContain("Rough estimate");
+      expect(v.cursor.text).toMatch(/16% left by \w{3} \d\d:\d\d/);
+      // Fable: account a's own rough Fable summary, not the weekly one.
+      await b.evaluate(`${card("claude")}.querySelectorAll('.acct-switch .chip')[1].click(); true`);
+      const a = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[1] === "true");
+      expect(a.text).toContain("Rough estimate, Fable weekly limit");
+      expect(a.text).toMatch(/Based on 0.1%\/h over 20 h, 60 readings/);
+    }
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 60_000);
+// #300 review round 2, B2: a failed forecast-history read is said as such on both compact Antigravity pools (weekly and
+// five-hour) and on Codex and Grok Build, with when it failed and that the next refresh retries; the meters stay. An
+// older server (no forecast and no error) keeps its own words. Both at 1440 and 390 px.
+test.skipIf(!chrome)("U2 repair: failed forecast history vs an older server, Antigravity pools and Codex at 1440 and 390 px", async () => {
+  const H = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  // Gemini has 6 h of readings (its chart is drawn); the other pool is new, its weekly limit used up and its five-hour
+  // limit off until the weekly one refreshes. The failure must not hide either state.
+  const pools = [{ id: "gemini", label: "Gemini models", models: [], weekly: { left_pct: 70, refreshes_at: iso(now + 100 * H) },
+    five_hour: { left_pct: 70, refreshes_at: iso(now + 3 * H) } },
+  { id: "other", label: "Other models", models: [], weekly: { left_pct: 0, refreshes_at: iso(now + 50 * H) }, five_hour: { left_pct: null, refreshes_at: null, off: "weekly" } }];
+  const file = { read_at: iso(now - 60_000), attempted_at: iso(now - 60_000), last_error: null, pools,
+    history: { gemini: { weekly: Array.from({ length: 7 }, (_, i) => ({ hour: iso(now - (6 - i) * H), read_at: iso(now - (6 - i) * H - 60_000), pct: 24 + i,
+      window: "7d", reset_at: iso(now + 100 * H) })), five_hour: [] }, other: { weekly: [], five_hour: [] } } };
+  const failed = { error: "Forecast history unavailable", failed_at: iso(now) };
+  const cases = [
+    ["failed", serveOverview(true, undefined, () => null, undefined, { ...file, forecast_error: failed },
+      { codex: { forecasts: undefined, forecasts_error: failed }, cursor: { forecasts: undefined, forecasts_error: failed } })],
+    ["older", serveOverview(true, undefined, () => null, undefined, file, { codex: { forecasts: undefined }, cursor: { forecasts: undefined } })],
+  ] as const;
+  const b = shared;
+  const card = (id: string) => `document.querySelector('#limits article.lab[data-lab=${id}]')`;
+  try {
+    for (const [name, server] of cases) for (const width of [1440, 390]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      await until(b, `JSON.stringify({ ok: !!(${card("antigravity")}?.querySelectorAll('.agy-pool').length === 2 && ${card("codex")}?.querySelector('svg.chart')) })`, (m) => m.ok);
+      if (process.env.U2_SHOTS) for (const id of ["antigravity", "codex"]) {
+        await Bun.sleep(300);
+        const r = JSON.parse(await b.evaluate(`JSON.stringify((() => { const r = ${card(id)}.getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height }; })())`));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+        await Bun.write(join(process.env.U2_SHOTS, `history-${name}-${id}-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      if (process.env.U2_BASE) continue;
+      const v = JSON.parse(await b.evaluate(`JSON.stringify({ scroll: document.documentElement.scrollWidth, inner: innerWidth,
+        agy: ${card("antigravity")}.innerText, codex: ${card("codex")}.innerText, cursor: ${card("cursor")}.innerText,
+        pools: [...${card("antigravity")}.querySelectorAll('.agy-pool')].map(p => p.innerText),
+        gemChart: !!${card("antigravity")}.querySelector('.agy-pool svg.chart') })`));
+      expect(v.scroll).toBeLessThanOrEqual(v.inner);
+      // The meters stay current either way.
+      expect(v.pools[0]).toContain("70%");
+      expect(v.pools[1]).toContain("0%");
+      expect(v.pools[1]).toContain("Off until the weekly limit refreshes");
+      expect(v.gemChart).toBe(true);
+      expect(v.codex).toContain("36%");
+      if (name === "failed") {
+        // Each forecast item says the history did not load; the card says when, and the retry, exactly once. No blanket
+        // claim that the meters are current (a reset may have passed, or the meter may be an older value).
+        expect(v.pools[0].match(/forecast history did not load/gi)?.length).toBe(2);
+        expect(v.pools[1].match(/forecast history did not load/gi)?.length).toBe(1);
+        expect(v.agy.match(/\d\d:\d\d; the next refresh/g)?.length).toBe(1);
+        expect(v.agy.match(/tries again/g)?.length).toBe(1);
+        expect(v.agy).toMatch(/The forecast history did not load at \d\d:\d\d; the next refresh, within a minute, tries again\./);
+        expect(v.agy).not.toContain("meters above are current");
+        expect(v.agy).not.toContain("appears after 2 h");
+        expect(v.agy).not.toContain("sends no usual-week line");
+        for (const t of [v.codex, v.cursor]) {
+          expect(t).toMatch(/forecast history did not load at \d\d:\d\d; the next refresh, within a minute, tries again/i);
+          expect(t).not.toContain("sends no usual-week line");
+        }
+      } else {
+        // One pool has its chart, so the card's "after 2 h" line (all pools compact) is not shown either.
+        expect(v.agy).not.toContain("appears after 2 h");
+        expect(v.agy).not.toContain("did not load");
+        for (const t of [v.agy, v.codex, v.cursor]) expect(t).toMatch(/sends no usual-week line/i);
+      }
+      // Keyboard: sixty Tab presses from the top never stop inside the failure or forecast words (text, not controls).
+      await b.evaluate(`document.activeElement?.blur(); window.scrollTo(0, 0); true`);
+      const stops: string[] = [];
+      for (let i = 0; i < 60; i++) {
+        await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        stops.push(await b.evaluate(`(() => { const e = document.activeElement; return (e.closest('article.lab')?.dataset.lab || '-') + ':' + (e.closest('.no-chart, .meter-forecasts') ? 'text' : e.tagName); })()`));
+      }
+      expect(stops.some(s => s.endsWith(":text"))).toBe(false);
+    }
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    for (const [, server] of cases) server.stop(true);
+  }
+}, 60_000);
 // Cut D: one loader for the whole data region. A span choice dims every card under one pill (only after 200 ms); a slow
 // reply that arrives after a newer choice is dropped, the newer content stays, and focus stays on the control used.
 for (const width of [1440, 390])
@@ -2597,6 +2810,60 @@ test.skipIf(!chrome)("after the browser rebinds Codex to its weekly window, the 
     expect(v.text).toContain("Usual week, 5-hour limit");
     expect(v.text).toContain("No reading since its reset");
   } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
+}, 30_000);
+
+// #300 lead verification: Grok Build's allowances are all 30 days long. When the binding one ("Grok, Composer & Auto")
+// resets, the page rebinds to "All models" (same length, other reset). A served line names the reset it was made for:
+// the old allowance's line is not drawn for the new one; a line made for the new one (the server rebound too) is.
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`Grok Build rebinds between two 30-day allowances: only the shown allowance's line is drawn, at ${width} px`, async () => {
+  const stamp = Date.now(), iso = (t: number) => new Date(t).toISOString();
+  const oldReset = stamp - 1_000, newReset = stamp + 11 * 24 * HOUR_MS, observed = stamp - 60_000;
+  const rough = (until: number) => ({ method: "recent-pace", origin: stamp, points: [{ t: stamp, v: 23 }, { t: until, v: 40 }],
+    stop: { at: until, why: "horizon" }, rate_per_hour: 0.07, lookback_hours: 24, span_hours: 20, readings: 120, anchor: "fresh" });
+  const abstain = { method: "hour-of-week", points: null, cause: "short-history", reason: "needs two earlier weeks of readings; has 6 days",
+    last_at: iso(observed), history_days: 6, hour_weeks: 0, next: "8 more days of readings", measured: { scored_at: null, reason: "this meter was not in the last weekly check" } };
+  const grok = (made: number) => ({ cursor: { pct: 60, window: "30d", kind: "monthly", observed_at: iso(observed), resets_at: iso(oldReset),
+    windows: [{ id: "totalPercentUsed", kind: "monthly", pct: 23, window: "30d", resets_at: iso(newReset) },
+      { id: "autoPercentUsed", kind: "monthly", pct: 60, window: "30d", resets_at: iso(oldReset) },
+      { id: "apiPercentUsed", kind: "monthly", pct: 0, window: "30d", resets_at: iso(newReset) }],
+    // A day of "All models" readings, as the server records once it binds.
+    history: Array.from({ length: 24 }, (_, i) => ({ hour: iso(stamp - (24 - i) * HOUR_MS), read_at: iso(stamp - (24 - i) * HOUR_MS), pct: 21 + i / 12,
+      window: "30d", reset_at: iso(newReset) })),
+    forecasts: { "30d": { ...abstain, current_reset: iso(made), rough: rough(stamp + 240 * HOUR_MS) } } } });
+  const cases = [["rebound", serveOverview(true, undefined, () => null, undefined, null, grok(oldReset))],
+    ["matched", serveOverview(true, undefined, () => null, undefined, null, grok(newReset))]] as const;
+  const card = `document.querySelector('#limits article[data-lab=cursor]')`;
+  try {
+    await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+    for (const [name, server] of cases) {
+      await shared.goto(`http://127.0.0.1:${server.port}/`);
+      const v = await until(shared, `JSON.stringify({ text: ${card}?.innerText, dots: ${card} ? ${card}.querySelectorAll('svg.chart path[stroke-dasharray="0.5 4.5"]').length : -1,
+        scroll: document.documentElement.scrollWidth, inner: innerWidth })`, (m) => m.text?.includes("77%"));
+      if (process.env.U2_SHOTS) {
+        await Bun.sleep(300);
+        const r = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const r = ${card}.getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height }; })())`));
+        const shot = await shared.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+        await Bun.write(join(process.env.U2_SHOTS, `grok-${name}-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      if (process.env.U2_BASE) continue;
+      expect(v.scroll).toBeLessThanOrEqual(v.inner);
+      // The page shows "All models" (77% left), never the reset allowance's 40% left.
+      expect(v.text).not.toContain("40%\nleft");
+      if (name === "rebound") {
+        expect(v.dots).toBe(0);
+        expect(v.text).toContain("The line was made for another allowance of this length, which has since reset; the next refresh, within a minute, redoes it for this one");
+        expect(v.text).not.toContain("Rough estimate");
+      } else {
+        expect(v.dots).toBe(1);
+        expect(v.text).toContain("Rough estimate");
+        expect(v.text).not.toContain("another allowance");
+      }
+    }
+  } finally {
+    await shared.send("Page.navigate", { url: "about:blank" });
+    for (const [, server] of cases) server.stop(true);
+  }
 }, 30_000);
 
 test.skipIf(!chrome)("a limit whose readings are not recorded says Not tracked; an off Antigravity five-hour limit says Off", async () => {
