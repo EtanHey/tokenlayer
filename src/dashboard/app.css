@@ -367,7 +367,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .fable-seg.bar { max-width: none; margin: 0; }
 .fable-seg.bar i { border-radius: 3px; background: var(--accent); }
 .fable-seg.bar.low i { background: var(--warning); }
-.fable-seg.unknown { background: repeating-linear-gradient(135deg, var(--hair-strong) 0 3px, transparent 3px 6px);
+.fable-seg.out { background: repeating-linear-gradient(135deg, var(--hair-strong) 0 3px, transparent 3px 6px);
   box-shadow: inset 0 0 0 1px var(--hair-strong); }
 .fable-parts { list-style: none; margin: 10px 0 0; padding: 0; display: grid; row-gap: 8px; }
 .fable-parts li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; font-size: 13.5px; }
@@ -377,6 +377,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .fable-val.none { color: var(--ink-2); }
 .fable-sub { grid-column: 1 / -1; color: var(--ink-2); font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
 .fable-sub .stale { color: var(--ink); }
+.fable-units { margin: 10px 0 0; color: var(--ink-3); font-size: 13px; }
 .fable-sub svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; color: var(--warning); }
 
 /* ---------- designed sections below the reference structure ---------- */

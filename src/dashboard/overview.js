@@ -167,25 +167,31 @@
 
   /**
    * Fable with every account together. Each account has its own Fable allowance, and the hub reports it as that
-   * account's 7d_oi utilization. So each account counts as its own "% left of 100%", the same figure as its own tile,
-   * and the known total is out of 100% per account read. The hub has no entitlement signal: an account with no Fable
-   * reading, or none since its reset, is unknown. It is left out of the total and named, never counted as zero or as full.
-   * An old reading still counts and is named, as in the weekly pool.
+   * account's 7d_oi utilization, so each account counts as its own "% left of 100%", the same figure as its own tile.
+   * The total is in those per-account points: the hub sends no allowance sizes, so it is not a weighted amount.
+   * Only current contributions count: a fresh reading, or a held one (proven unchanged: no Fable request since it).
+   * kind "dated": a stale reading, kept as last-known usage with its age, out of the total.
+   * kind "disabled": the account is disabled, so not available now; its last reading is kept, out of the total.
+   * kind "unknown": no Fable reading, or none since its reset. The hub has no entitlement signal, so this is never
+   * read as zero, full or "not on this account".
+   * firstReset names the earliest known future reset; complete is false when any account's next reset is unknown.
    */
   function fablePool(accounts, now) {
     const parts = accounts.map((a) => {
       const m = a.fable || { state: "none", pct: null };
-      const reset = ms(m.reset_at);
-      if (m.pct !== null && m.pct !== undefined)
-        return { label: a.label, credential: a.credential, left: r1(Math.max(0, 100 - m.pct)), state: m.state, reset, age_s: m.age_s, why: null, held: heldWords(m) };
-      return { label: a.label, credential: a.credential, left: null, state: m.state, reset, age_s: null,
-        why: m.state === "reset-since" ? "No reading since its reset" : "No Fable reading yet" };
+      const reset = ms(m.reset_at), read = m.pct !== null && m.pct !== undefined;
+      const last = read ? r1(Math.max(0, 100 - m.pct)) : null;
+      const kind = a.status === "disabled" || a.disabled === true ? "disabled"
+        : !read ? "unknown" : m.state === "stale" ? "dated" : "current";
+      return { label: a.label, credential: a.credential, kind, left: kind === "current" ? last : null, last, state: m.state, reset,
+        age_s: read ? m.age_s : null, held: kind === "current" ? heldWords(m) : null,
+        why: read ? null : m.state === "reset-since" ? "No reading since its reset" : "No Fable reading yet" };
     });
-    const known = parts.filter((p) => p.left !== null);
-    const first = known.filter((p) => Number.isFinite(p.reset) && p.reset > now).sort((a, b) => a.reset - b.reset)[0];
-    return { left: known.length ? r1(known.reduce((s, p) => s + p.left, 0)) : null, cap: 100 * known.length, of: 100 * parts.length,
-      known: known.length, total: parts.length, parts, missing: parts.filter((p) => p.left === null).map((p) => p.label),
-      stale: known.filter((p) => p.state === "stale").map((p) => p.label), firstReset: first ? { label: first.label, at: first.reset } : null };
+    const current = parts.filter((p) => p.kind === "current");
+    const future = parts.filter((p) => Number.isFinite(p.reset) && p.reset > now).sort((a, b) => a.reset - b.reset);
+    return { left: current.length ? r1(current.reduce((s, p) => s + p.left, 0)) : null, cap: 100 * current.length, of: 100 * parts.length,
+      current: current.length, total: parts.length, parts, excluded: parts.filter((p) => p.kind !== "current").map((p) => p.label),
+      firstReset: future.length ? { label: future[0].label, at: future[0].reset, complete: future.length === parts.length } : null };
   }
 
   /** Why one account's pace is not known, in words. */
@@ -1480,34 +1486,43 @@
       <p class="agy-when">${when}</p></div>`;
   }
   /**
-   * The pooled Fable tile: the known total, then one bar segment and one row per account in its own units (% left of its
-   * own allowance). An unknown account is a hatched segment and a "Not read" row, never an empty (0%) one.
+   * The pooled Fable tile: the current total, then one bar segment and one row per account in its own units (% left of
+   * its own allowance). A row keeps the account's reset beside its held or stale evidence. Anything out of the total
+   * (dated, disabled, unread) is a hatched segment with its reason, never an empty (0%) one.
    */
   function fablePoolTile(label, p, now) {
     const head = `<span class="agy-label">${esc(label)}</span>`;
-    const pieces = p.parts.map((x) => x.left === null
-      ? `<span class="fable-seg unknown"></span>`
+    const ago = (x) => span((x.age_s || 0) * 1000);
+    const resetLine = (x) => Number.isFinite(x.reset) ? (x.reset > now ? `resets ${fullDay(x.reset)} · in ${span(x.reset - now)}` : `reset ${fullDay(x.reset)}`) : "reset time unknown";
+    const VALUE = { dated: "Not current", disabled: "Disabled", unknown: "Not read" };
+    const pieces = p.parts.map((x) => x.kind !== "current"
+      ? `<span class="fable-seg out ${x.kind}"></span>`
       : `<span class="fable-seg bar${x.left <= 15 ? " low" : ""}"><i data-w="${Math.max(0, Math.min(100, x.left))}"></i></span>`).join("");
-    const aria = p.parts.map((x) => `${x.label} ${x.left === null ? "not read" : r0(x.left) + "% left"}`).join(", ");
+    const aria = p.parts.map((x) => `${x.label} ${x.kind === "current" ? r0(x.left) + "% left" : VALUE[x.kind].toLowerCase()}`).join(", ");
     const rows = p.parts.map((x) => {
-      const value = x.left === null ? `<span class="fable-val none">Not read</span>` : `<span class="fable-val${x.left <= 15 ? " low" : ""}">${r0(x.left)}% left</span>`;
-      const sub = x.left === null ? `${x.why}, so not in the total`
-        : x.state === "stale" ? null
-        : x.held ? x.held
-        : Number.isFinite(x.reset) ? (x.reset > now ? `resets ${fullDay(x.reset)} · in ${span(x.reset - now)}` : `reset ${fullDay(x.reset)}`) : "reset time unknown";
-      const subHtml = sub === null ? `<span class="stale">${ICON.clock}read ${esc(span((x.age_s || 0) * 1000))} ago</span>` : esc(sub);
-      return `<li><span class="fable-who">${esc(x.label)}</span>${value}<span class="fable-sub">${subHtml}</span></li>`;
+      const value = x.kind === "current" ? `<span class="fable-val${x.left <= 15 ? " low" : ""}">${r0(x.left)}% left</span>`
+        : `<span class="fable-val none">${VALUE[x.kind]}</span>`;
+      const subs = x.kind === "current" ? [esc(resetLine(x)), ...(x.held ? [esc(x.held)] : [])]
+        : x.kind === "dated" ? [`<span class="stale">${ICON.clock}Last read ${esc(ago(x))} ago: ${r0(x.last)}% left then. It may be out of date, so it is not in the total</span>`, esc(resetLine(x))]
+        : x.kind === "disabled" ? [esc("Account disabled, so not in the total" + (x.last === null ? "" : `; last reading ${r0(x.last)}% left, read ${ago(x)} ago`)),
+          ...(Number.isFinite(x.reset) ? [esc(resetLine(x))] : [])]
+        : [esc(x.state === "reset-since" && Number.isFinite(x.reset) ? `${x.why} ${fullDay(x.reset)}, so not in the total` : `${x.why}, so not in the total`)];
+      return `<li><span class="fable-who">${esc(x.label)}</span>${value}${subs.map((t) => `<span class="fable-sub">${t}</span>`).join("")}</li>`;
     }).join("");
     const split = `<div class="fable-split" role="img" aria-label="${esc(label)} by account: ${esc(aria)}">${pieces}</div>`;
-    const list = `<ul class="fable-parts">${rows}</ul>`;
+    const tail = `<ul class="fable-parts">${rows}</ul><p class="fable-units">Each account's own Fable allowance counts as 100%, whatever its size.</p>`;
+    const all = p.total === 2 ? "either account" : "any account";
     if (p.left === null)
       return `<div class="agy-meter fable-pool">${head}<div class="figure"><span class="big none">No reading</span></div>` +
-        `${split}<p class="agy-when">nothing read on ${p.total === 2 ? "either account" : "any account"}</p>${list}</div>`;
-    const of = p.known === p.total ? `left of ${p.cap}%` : `left of ${p.cap}% known`;
-    const when = p.known < p.total ? `Known for ${p.known} of ${p.total} accounts`
-      : p.firstReset ? `${p.firstReset.label} resets first, ${fullDay(p.firstReset.at)} · in ${span(p.firstReset.at - now)}` : "no account reset known";
+        `${split}<p class="agy-when">${p.parts.some((x) => x.kind !== "unknown") ? `nothing current on ${all}` : `nothing read on ${all}`}</p>${tail}</div>`;
+    const of = p.current === p.total ? `left of ${p.cap}%` : `left of ${p.cap}% current`;
+    const f = p.firstReset;
+    const when = p.current < p.total ? `Current on ${p.current} of ${p.total} accounts`
+      : !f ? "no reset time known"
+      : f.complete ? `${f.label} resets first, ${fullDay(f.at)} · in ${span(f.at - now)}`
+      : `Earliest known reset: ${f.label}, ${fullDay(f.at)} · in ${span(f.at - now)}`;
     return `<div class="agy-meter fable-pool">${head}<div class="figure"><span class="big">${r0(p.left)}%</span><span class="of">${of}</span></div>` +
-      `${split}<p class="agy-when">${esc(when)}</p>${list}</div>`;
+      `${split}<p class="agy-when">${esc(when)}</p>${tail}</div>`;
   }
   const meters = (tiles) => `<div class="agy-meters">${tiles.join("")}</div>`;
   /** The stats row. Usual week (default): where the line ends, the reset, what it learned from, then the recent pace.
@@ -1686,10 +1701,12 @@
     const acct = model.acct, read = ms(acct.read_at);
     identityControl(section, "claude", acct.account_handle);
     const shown = shownLab(accountLab(model, rng), served(weeklyOf(model), fc.error), rng, undefined, "weekly limit");
-    const fable = acct.fable && (acct.fable.pct !== null || acct.role === "fable") ? acct.fable : { quiet: "Not on this account" };
-    // Fable's own line and error, never the weekly one; a Fable limit the account does not have is shown as off.
+    // The hub sends no Fable entitlement signal: an unread Fable meter is unread, never "not on this account".
+    const fable = acct.fable || { state: "none", pct: null };
+    const unread = fable.pct === null || fable.pct === undefined;
+    // Fable's own line and error, never the weekly one; an unread meter has no prediction and says why.
     const others = [meterForecast("Fable weekly limit", served(forecastOf(model, "fable"), fc.error), 100, now,
-      fable.quiet ? { off: fable.quiet } : null)];
+      unread ? { missing: fable.state === "reset-since" ? "no Fable reading since its reset" : "no Fable reading on this account yet" } : null)];
     section.insertAdjacentHTML("beforeend", `<p class="acct-meta">${esc(servesWords(acct, data.routing, data.accounts))} · ` +
       `${Number.isFinite(read) ? "read " + esc(span(now - read)) + " ago" : "never read"}</p>` +
       meters([meterTile("Weekly limit", acct.weekly, now), meterTile("Fable weekly limit", fable, now),

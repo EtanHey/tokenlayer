@@ -48,8 +48,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     //   Agents and Tokens per hour chart grammar at 2 widths
     // + DB1 repair: Spend's chart grammar, coverage cues and keyboard reading at 2 widths
     // + U2 meters: a missing agy window filled from the transfer, at 2 widths
-    // + U2 pooled Fable: Both accounts' Fable tile in each state at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b91 pass\b/);
+    // + U2 pooled Fable: Both accounts' Fable tile in five states (both, unread, zero + reset, stale + held, disabled) at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b95 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
