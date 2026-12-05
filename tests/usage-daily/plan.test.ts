@@ -158,3 +158,93 @@ describe("Agent SDK runs that named no app leave T3 under the same guard", () =>
       `${DAY} claude/agent-sdk tokenlayer/claude-opus-5-5 180 rollup`, `${DAY} t3/t3-code tokenlayer/claude-opus-5-5 120 rollup`]);
   });
 });
+
+describe("#307 R1-1: each label that already stood apart keeps every counter, whatever another label gains", () => {
+  // One machine/day/project/model bucket holding native T3 Antigravity, the generic legacy T3 row, an Agent SDK run and a
+  // T3-stamped Claude run. An empty model is a real shared bucket (native Antigravity records none).
+  const t3 = (n: number, patch: Patch = {}) => row(n, patch);
+  const sdk = (n: number, patch: Patch = {}) => row(n, { harness: "claude", client: "agent-sdk", ...patch });
+  const stamped = (n: number, patch: Patch = {}) => row(n, { client: "t3-stamped", ...patch });
+
+  for (const counter of DAILY_COUNTERS) {
+    test(`Agent SDK growth cannot fund a native Antigravity loss in ${counter}`, () => {
+      const stored = [agy(100), t3(100)];
+      const { plan, after } = run(stored, [agy(100, { [counter]: 50 }), sdk(100, { [counter]: 150 })]);
+      expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+      expect(after).toEqual(stored);
+    });
+  }
+
+  test("a native row that disappears cannot be replaced by Agent SDK growth", () => {
+    const stored = [agy(100), t3(100)];
+    const { plan, after } = run(stored, [sdk(200)]);
+    expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+    expect(after).toEqual(stored);
+  });
+
+  test("the reverse: native growth cannot fund an Agent SDK loss, nor an Agent SDK row vanishing", () => {
+    for (const computed of [[sdk(50), agy(150)], [agy(200)]]) {
+      const stored = [sdk(100), t3(100)];
+      const { plan, after } = run(stored, computed);
+      expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+      expect(after).toEqual(stored);
+    }
+  });
+
+  test("a T3-stamped loss cannot be funded by Agent SDK growth, nor the reverse", () => {
+    for (const [stored, computed] of [[[stamped(100), t3(100)], [stamped(50), sdk(150)]], [[sdk(100), t3(100)], [sdk(50), stamped(150)]]]) {
+      const { plan, after } = run(stored!, computed!);
+      expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+      expect(after).toEqual(stored);
+    }
+  });
+
+  test("the generic legacy row may shrink into new labels while every separated label holds or grows, and a retry is stable", () => {
+    const stored = [agy(100), sdk(100), t3(300)];
+    const computed = [agy(120), sdk(150), stamped(100), t3(130)];
+    const { plan, after } = run(stored, computed);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual([
+      `${DAY} antigravity/t3-code tokenlayer/- 120 rollup`, `${DAY} claude/agent-sdk tokenlayer/- 150 rollup`,
+      `${DAY} t3/t3-code tokenlayer/- 130 rollup`, `${DAY} t3/t3-stamped tokenlayer/- 100 rollup`]);
+    expect(labels(run(after, computed).after)).toEqual(labels(after));
+  });
+
+  test("another project's growth cannot fund this family's loss", () => {
+    const stored = [t3(300)];
+    const { plan, after } = run(stored, [sdk(100), sdk(200, { project: "brainlayer" })]);
+    expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+    expect(vectors(after)).toEqual({ ...vectors(stored), ...vectors([sdk(200, { project: "brainlayer" })]) });
+  });
+
+  test("mixed sources: a backfill-written legacy row beside rollup-written native rows holds the family on every retry", () => {
+    let state = [agy(100), t3(100, { source: "backfill" })];
+    for (let retry = 0; retry < 3; retry++) {
+      const { plan, after } = run(state, [agy(100), sdk(100)]);
+      expect(plan.held.map(h => h.reason)).toEqual(["unverified-source"]);
+      expect(after).toEqual(state);
+      state = after;
+    }
+  });
+});
+
+describe("#307 R1-2: a T3-stamped Claude run moves out of the legacy T3 row under the same guard", () => {
+  const legacy = (n: number, patch: Patch = {}) => row(n, { model: "claude-opus-5-5", ...patch });
+  const stamped = (n: number, patch: Patch = {}) => row(n, { client: "t3-stamped", model: "claude-opus-5-5", ...patch });
+
+  test("a rollup-written legacy row moves to t3-stamped with every counter", () => {
+    const stored = [legacy(300)];
+    const { plan, after } = run(stored, [stamped(300)]);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual([`${DAY} t3/t3-stamped tokenlayer/claude-opus-5-5 300 rollup`]);
+  });
+
+  test("a legacy row under the old shipper's harness claude moves too, and a backfill-written one is kept as stored", () => {
+    expect(labels(run([legacy(300, { harness: "claude" })], [stamped(300, { harness: "claude" })]).after))
+      .toEqual([`${DAY} claude/t3-stamped tokenlayer/claude-opus-5-5 300 rollup`]);
+    const stored = [legacy(300, { harness: "claude", source: "backfill" })];
+    const { plan, after } = run(stored, [stamped(300, { harness: "claude" })]);
+    expect(after).toEqual(stored);
+    expect(plan.held.map(h => h.reason)).toEqual(["unverified-source"]);
+  });
+});

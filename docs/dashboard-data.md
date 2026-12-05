@@ -75,7 +75,11 @@ cache entry. Its response:
   For `t3-code`, the recorded Claude, Codex or Antigravity harness identifies the agent. A generic `t3` harness uses the
   recorded Claude or GPT model family if recognized. T3 tokens without agent attribution count under Other and are
   reported in `unattributed_t3_tokens`. This uses existing daily rows and needs no backfill or schema change.
-- `locations[]` lists Terminal, In T3, Desktop app, Headless, Cloud and Unknown when present, by recorded client.
+- `locations[]` lists Terminal, In T3, T3 or Agent SDK, Desktop app, Headless, Cloud and Unknown when present, by recorded
+  client. Each carries two separate facts, null when not recorded: `launched_by`, the app that started the run when its own
+  stamp survives in the daily row (T3 Code, Codex Desktop, Claude cloud), and `ran_as` (`interactive` or `headless`), the
+  mode the agent's own entrypoint/originator marker reports, with `ran_as_source: "agent marker"`. T3 or Agent SDK holds
+  older Claude `t3-code` rows that folded T3-stamped and plain Agent SDK runs together, so neither launcher is claimed.
   Headless includes `claude -p`, the Claude Agent SDK, `codex exec` and the Codex SDK. The location split counts all T3
   tokens together, including tokens without agent attribution.
 - `families[]` lists GPT, Opus, Sonnet, Haiku, Unknown models and Fable when present. For compatibility, the API also

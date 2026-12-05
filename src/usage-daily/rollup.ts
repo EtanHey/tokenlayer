@@ -163,6 +163,7 @@ export function buildRollupSQL(
            ) AS harness,
            multiIf(
                fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 'sdk-ts', 'agent-sdk',
+               fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 't3-code', 't3-stamped',
                fh.harness = 't3', 't3-code',
                fh.harness = 'antigravity', 'agy',
                fh.harness = 'claude-cloud', 'claude-cloud',

@@ -12,9 +12,11 @@
 // its recomputed rows are published (so the native twin never counts twice), and the hold is reported. Every other key,
 // on the same day or not, is published as usual.
 //
-// The same guard covers Claude Agent SDK runs that named no app (entrypoint sdk-ts): they used to roll up as harness
-// `t3`, client `t3-code`, and now roll up as harness `claude`, client `agent-sdk`. Their family is the same T3 family,
-// keyed without the client, and agent-sdk rows count as its new-label part.
+// The same guard covers the two Claude labels that left the legacy row: Agent SDK runs that named no app (entrypoint
+// sdk-ts, now `claude / agent-sdk`) and runs T3 stamped itself (entrypoint t3-code, now client `t3-stamped`). Before,
+// both rolled up as client `t3-code` under harness `t3` (or `claude`, from the old shipper). The family is keyed without
+// the client. Besides the family-wide check, every label that already stood apart (native Antigravity, agent-sdk,
+// t3-stamped) is checked on its own, so one label's growth can never fund another's loss or disappearance.
 import { counterDrops, dailyRowKey, isActiveDailyRow, type UsageDailyRow } from "./types";
 
 export type HoldReason = "unverified-source" | "near-expiry" | "would-lower";
@@ -44,12 +46,16 @@ export type RollupPlan = {
   held: HeldGroup[];
 };
 
-/** A row under one of the labels that left the generic T3 row: native T3 Antigravity, or an Agent SDK run. */
+/** The legacy generic T3 row: client `t3-code` under harness `t3`, or `claude` from the old shipper. */
+const isGeneric = (r: UsageDailyRow) => r.client === "t3-code" && (r.harness === "t3" || r.harness === "claude");
+/** A row under one of the labels that left the generic T3 row: native T3 Antigravity, an Agent SDK run, a T3 stamp. */
 const isNewLabel = (r: UsageDailyRow) =>
-  (r.client === "t3-code" && r.harness === "antigravity") || (r.client === "agent-sdk" && r.harness === "claude");
+  (r.client === "t3-code" && r.harness === "antigravity") || (r.client === "agent-sdk" && r.harness === "claude")
+  || (r.client === "t3-stamped" && (r.harness === "t3" || r.harness === "claude"));
+const labelOf = (r: UsageDailyRow) => `${r.harness}/${r.client}`;
 /** The T3 family a row belongs to, or null outside the generic T3 row and the labels that left it. */
 function familyOf(r: UsageDailyRow): string | null {
-  if (!isNewLabel(r) && !(r.client === "t3-code" && r.harness === "t3")) return null;
+  if (!isNewLabel(r) && !isGeneric(r)) return null;
   return `${r.machine}\0${r.day}\0${r.project}\0${r.model}`;
 }
 
@@ -65,17 +71,18 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   }
   const byFamily = (rows: readonly UsageDailyRow[], f: string) => rows.filter((r) => familyOf(r) === f);
 
-  // No counter may drop for the family, nor for its native part alone (generic T3 growth must not fund a native loss).
-  const native = (rows: readonly UsageDailyRow[]) => rows.filter(isNewLabel);
+  // No counter may drop for the family, nor for any label that already stood apart, each on its own: generic T3 growth
+  // must not fund a native loss, and neither may another separated label's growth (#307 R1-1).
+  const separated = (rows: readonly UsageDailyRow[]) => rows.filter(isNewLabel);
   const lowers = (old: readonly UsageDailyRow[], next: readonly UsageDailyRow[]) =>
-    counterDrops(old, next, () => "").length > 0 || counterDrops(native(old), native(next), () => "").length > 0;
+    counterDrops(old, next, () => "").length > 0 || counterDrops(separated(old), separated(next), labelOf).length > 0;
 
   const held = new Map<string, HeldGroup>();
   for (const f of [...touched].sort()) {
     const old = byFamily(stored, f), next = byFamily(input.computed, f);
     const sample = old[0] ?? next[0]!;
     const reason: HoldReason | null =
-      old.some((r) => r.harness === "t3" && r.source !== "rollup") ? "unverified-source"
+      old.some((r) => isGeneric(r) && r.source !== "rollup") ? "unverified-source"
         : old.length > 0 && sample.day < input.retainedFromDay ? "near-expiry"
           : lowers(old, next) ? "would-lower"
             : null;

@@ -140,7 +140,8 @@ describe("resolveClient mapping rules", () => {
     // `sdk-ts` is the Claude Agent SDK's own default: any TypeScript SDK app writes it, so it names no launcher.
     // T3 Code stamps `t3-code` itself (CLAUDE_CODE_ENTRYPOINT), and only that stamp says T3.
     expect(resolveClient("claude", "sdk-ts", "")).toBe("agent-sdk");
-    expect(resolveClient("claude", "t3-code", "")).toBe("t3-code");
+    // T3's own stamp gets its own client, so a daily row can say T3 was recorded rather than inferred (#307 R1-2).
+    expect(resolveClient("claude", "t3-code", "")).toBe("t3-stamped");
     expect(resolveClient("claude", "", "")).toBe("other");
     expect(resolveClient("claude", "unknown-ep", "")).toBe("other");
 
@@ -153,7 +154,7 @@ describe("resolveClient mapping rules", () => {
     expect(resolveClient("codex", "", "")).toBe("other");
 
     expect(resolveClient("t3", "", "")).toBe("t3-code");
-    expect(resolveClient("t3", "t3-code", "")).toBe("t3-code");
+    expect(resolveClient("t3", "t3-code", "")).toBe("t3-stamped");
     // The shipper still files sdk-ts Claude transcripts under harness t3; the recorded entrypoint decides the client.
     expect(resolveClient("t3", "sdk-ts", "")).toBe("agent-sdk");
     expect(resolveClient("t3", "cli", "codex-tui")).toBe("t3-code");
@@ -401,7 +402,8 @@ describe("aggregateLocalRoots across harnesses", () => {
       expect(byKey.get(`${d1}|claude|agent-sdk|tokenlayer|claude-fable-5-2`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 7, output_tokens: 11, cache_read_tokens: 200, cache_creation_tokens: 40,
       });
-      expect(byKey.get(`${d1}|t3|t3-code|tokenlayer|claude-opus-5-5`)).toMatchObject({
+      expect(byKey.get(`${d1}|t3|t3-code|tokenlayer|claude-opus-5-5`)).toBeUndefined();
+      expect(byKey.get(`${d1}|t3|t3-stamped|tokenlayer|claude-opus-5-5`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 3, output_tokens: 9,
       });
       expect(byKey.get(`${d1}|t3|t3-code|brainlayer|gpt-6.1-sol`)).toMatchObject({
@@ -441,6 +443,7 @@ describe("aggregateLocalRoots across harnesses", () => {
       expect(clientMonthly.map(r => r.client)).toContain("claude-code-scripted");
       expect(clientMonthly.map(r => r.client)).toContain("t3-code");
       expect(clientMonthly.map(r => r.client)).toContain("agent-sdk");
+      expect(clientMonthly.map(r => r.client)).toContain("t3-stamped");
       expect(clientMonthly.map(r => r.client)).toContain("codex-cli");
       expect(clientMonthly.map(r => r.client)).toContain("codex-desktop");
       expect(clientMonthly.map(r => r.client)).toContain("agy");

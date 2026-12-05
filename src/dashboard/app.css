@@ -510,8 +510,13 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .l-desktop { --spend-color: var(--spend-desktop); }
 .l-cloud { --spend-color: var(--spend-cloud); }
 .l-headless { --spend-color: var(--spend-headless); }
+.l-t3-or-sdk { --spend-color: var(--spend-t3); }
 :is(.sw, .track i, .stack i):is(.a-claude, .a-codex, .a-antigravity, .a-other,
   .l-terminal, .l-t3, .l-desktop, .l-headless, .l-cloud, .l-unknown) { background: var(--spend-color); }
+/* T3 or Agent SDK: T3's shade, washed out and outlined, so a launcher that was never recorded never reads as In T3. */
+:is(.sw, .track i, .stack i).l-t3-or-sdk {
+  background: color-mix(in srgb, var(--spend-t3) 32%, transparent); box-shadow: inset 0 0 0 1px var(--spend-t3);
+}
 /* A hatch thinner than 4 px would read as a dashed line, so thin headless segments use solid fill. */
 :is(.sw, .track i, .stack i).l-headless:not(.thin) {
   background: repeating-linear-gradient(135deg, var(--spend-headless) 0 2px, #5e492a 2px 4px);

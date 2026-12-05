@@ -59,7 +59,8 @@ test("the Spend query preserves harnesses with the same T3 client, project and m
   const rows = await ch.client.queryJSON<SpendQueryRow>(spendRowsSQL(today, today, "day"));
   const spend = spendAll(rows.filter(r => r.project === "t3-fixture"), meta, "week");
   expect(spend.rows[0]).toMatchObject({
-    tokens: 51, agents: { claude: 11, codex: 17, other: 23 }, locations: { t3: 51 },
+    // Only the Codex row proves T3 (its originator); legacy Claude and agent-less t3-code rows are T3 or Agent SDK.
+    tokens: 51, agents: { claude: 11, codex: 17, other: 23 }, locations: { t3: 17, "t3-or-sdk": 34 },
   });
   expect(spend.unattributed_t3_tokens).toBe(23);
 });

@@ -950,16 +950,21 @@
     return peak ? { value: shortTokens(peak.tokens), when: `${s.bucket === "day" ? "on" : "in"} ${stripWhen(s, peak)}` } : null;
   }
   /** By where it ran: a place either names the app that launched it (T3 Code, Codex Desktop stamp their own names) or
-   * says only how the agent ran. The note names the second kind, so Terminal and Headless never read as "launched from
-   * a terminal by hand": a cmuxlayer pane or a script leaves no mark. HTML (code spans); empty when nothing needs it. */
+   * only reports the mode the agent recorded for itself. The note names the second kind, so Terminal and Headless never
+   * read as "launched from a terminal by hand": a cmuxlayer pane or a script leaves no mark, and an app can override the
+   * agent's marker. Older Claude rows that cannot tell T3 from another SDK app say so. HTML (code spans); "" if none. */
   const HOW_ONLY = { terminal: "Terminal", headless: "Headless" };
   function locationNote(groups) {
     const howOnly = groups.filter((g) => g.launched_by == null && HOW_ONLY[g.key]).map((g) => HOW_ONLY[g.key]);
-    if (!howOnly.length) return "";
-    const said = `${howOnly.join(" and ")} ${howOnly.length > 1 ? "say" : "says"} how it ran, not what launched it, which is not recorded.`;
-    return howOnly.includes("Headless")
-      ? `${said} Headless includes <code>claude -p</code>, Agent SDK apps that do not name themselves, <code>codex exec</code> and the Codex SDK.`
-      : said;
+    const out = [];
+    if (howOnly.length) {
+      out.push(`${howOnly.join(" and ")} ${howOnly.length > 1 ? "are" : "is"} the mode the agent itself recorded, not what launched it, which is not recorded.`);
+      if (howOnly.includes("Headless"))
+        out.push("Headless includes <code>claude -p</code>, Agent SDK apps that do not name themselves, <code>codex exec</code> and the Codex SDK.");
+    }
+    if (groups.some((g) => g.key === "t3-or-sdk"))
+      out.push("T3 or Agent SDK: older Claude rows kept no record of whether T3 or another Agent SDK app launched them.");
+    return out.join(" ");
   }
   /** The words under the strip: how to read it, and which bars are part periods (still filling, or cut by the span's start). */
   function stripCaption(s, model, grouping) {
