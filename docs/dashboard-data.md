@@ -14,6 +14,12 @@ Its response contains:
 - `as_of`, `window`, `limits`: reference clock, linear burn window and freshness thresholds.
 - `accounts[]`: short label, hashed credential, status, routing role, effective model catalog,
   `read_at`, `stale`, and `weekly`/`fable` meters (`pct`, `reset_at`, `observed_at`, `state`, `words`).
+  The page's Both accounts view adds the Fable meters in the browser, with no API change. Each account counts as
+  its own percentage left of its own Fable allowance (the hub's per-account `7d_oi` utilization), so the known total
+  is out of 100% per account read. The hub sends no Fable entitlement signal, so `state: "none"` (no Fable reading)
+  and `"reset-since"` (no reading since its reset) are unknown. They stay out of the total and are named. They are
+  never counted as 0% or as full. A genuine 100% used is 0% left and counts. Stale and held readings count. Each
+  account keeps its own reset time.
 - `routing`: saved mode, spill setting and applied state. Effective catalogs in each account are the
   models actually available; a saved role alone does not establish successful routing. Roles are
   `fable`/`other` only in partition mode; drain/off report `all models (by priority)`.

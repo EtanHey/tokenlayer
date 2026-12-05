@@ -165,6 +165,29 @@
     return { used: counted ? r1(used) : null, cap: 100 * counted, stale, resetSince, missing, caveats };
   }
 
+  /**
+   * Fable with every account together. Each account has its own Fable allowance, and the hub reports it as that
+   * account's 7d_oi utilization. So each account counts as its own "% left of 100%", the same figure as its own tile,
+   * and the known total is out of 100% per account read. The hub has no entitlement signal: an account with no Fable
+   * reading, or none since its reset, is unknown. It is left out of the total and named, never counted as zero or as full.
+   * An old reading still counts and is named, as in the weekly pool.
+   */
+  function fablePool(accounts, now) {
+    const parts = accounts.map((a) => {
+      const m = a.fable || { state: "none", pct: null };
+      const reset = ms(m.reset_at);
+      if (m.pct !== null && m.pct !== undefined)
+        return { label: a.label, credential: a.credential, left: r1(Math.max(0, 100 - m.pct)), state: m.state, reset, age_s: m.age_s, why: null, held: heldWords(m) };
+      return { label: a.label, credential: a.credential, left: null, state: m.state, reset, age_s: null,
+        why: m.state === "reset-since" ? "No reading since its reset" : "No Fable reading yet" };
+    });
+    const known = parts.filter((p) => p.left !== null);
+    const first = known.filter((p) => Number.isFinite(p.reset) && p.reset > now).sort((a, b) => a.reset - b.reset)[0];
+    return { left: known.length ? r1(known.reduce((s, p) => s + p.left, 0)) : null, cap: 100 * known.length, of: 100 * parts.length,
+      known: known.length, total: parts.length, parts, missing: parts.filter((p) => p.left === null).map((p) => p.label),
+      stale: known.filter((p) => p.state === "stale").map((p) => p.label), firstReset: first ? { label: first.label, at: first.reset } : null };
+  }
+
   /** Why one account's pace is not known, in words. */
   function paceWhy(acct, b, minSpan = 15) {
     const m = acct.weekly || {};
@@ -1051,7 +1074,7 @@
     AGENT_SPANS, SPEND_SPANS, SPEND_SOURCES, SPEND_BY, HUB_SPANS, hubSpan, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption,
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
     stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
-    accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
+    accountModel, poolHeadline, fablePool, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
     VIEWS, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys };
@@ -1409,6 +1432,36 @@
       <div class="bar agy-bar${left / cap <= 0.15 ? " low" : ""}" role="img" aria-label="${esc(label)}: ${r0(left)}% ${of}"><i data-w="${Math.max(0, Math.min(100, left / cap * 100))}"></i></div>
       <p class="agy-when">${when}</p></div>`;
   }
+  /**
+   * The pooled Fable tile: the known total, then one bar segment and one row per account in its own units (% left of its
+   * own allowance). An unknown account is a hatched segment and a "Not read" row, never an empty (0%) one.
+   */
+  function fablePoolTile(label, p, now) {
+    const head = `<span class="agy-label">${esc(label)}</span>`;
+    const pieces = p.parts.map((x) => x.left === null
+      ? `<span class="fable-seg unknown"></span>`
+      : `<span class="fable-seg bar${x.left <= 15 ? " low" : ""}"><i data-w="${Math.max(0, Math.min(100, x.left))}"></i></span>`).join("");
+    const aria = p.parts.map((x) => `${x.label} ${x.left === null ? "not read" : r0(x.left) + "% left"}`).join(", ");
+    const rows = p.parts.map((x) => {
+      const value = x.left === null ? `<span class="fable-val none">Not read</span>` : `<span class="fable-val${x.left <= 15 ? " low" : ""}">${r0(x.left)}% left</span>`;
+      const sub = x.left === null ? `${x.why}, so not in the total`
+        : x.state === "stale" ? null
+        : x.held ? x.held
+        : Number.isFinite(x.reset) ? (x.reset > now ? `resets ${fullDay(x.reset)} · in ${span(x.reset - now)}` : `reset ${fullDay(x.reset)}`) : "reset time unknown";
+      const subHtml = sub === null ? `<span class="stale">${ICON.clock}read ${esc(span((x.age_s || 0) * 1000))} ago</span>` : esc(sub);
+      return `<li><span class="fable-who">${esc(x.label)}</span>${value}<span class="fable-sub">${subHtml}</span></li>`;
+    }).join("");
+    const split = `<div class="fable-split" role="img" aria-label="${esc(label)} by account: ${esc(aria)}">${pieces}</div>`;
+    const list = `<ul class="fable-parts">${rows}</ul>`;
+    if (p.left === null)
+      return `<div class="agy-meter fable-pool">${head}<div class="figure"><span class="big none">No reading</span></div>` +
+        `${split}<p class="agy-when">nothing read on ${p.total === 2 ? "either account" : "any account"}</p>${list}</div>`;
+    const of = p.known === p.total ? `left of ${p.cap}%` : `left of ${p.cap}% known`;
+    const when = p.known < p.total ? `Known for ${p.known} of ${p.total} accounts`
+      : p.firstReset ? `${p.firstReset.label} resets first, ${fullDay(p.firstReset.at)} · in ${span(p.firstReset.at - now)}` : "no account reset known";
+    return `<div class="agy-meter fable-pool">${head}<div class="figure"><span class="big">${r0(p.left)}%</span><span class="of">${of}</span></div>` +
+      `${split}<p class="agy-when">${esc(when)}</p>${list}</div>`;
+  }
   const meters = (tiles) => `<div class="agy-meters">${tiles.join("")}</div>`;
   /** The stats row. Usual week (default): where the line ends, the reset, what it learned from, then the recent pace.
    * Recent pace: the earlier stats, unchanged. A stat that can only say "Unknown" is left out of a compact card. */
@@ -1575,7 +1628,8 @@
         .sort((a, b) => a.z - b.z)[0];
       const when = first ? `${first.m.acct.label} resets first, ${fullDay(first.z)} · in ${span(first.z - now)}` : "no account reset known";
       section.insertAdjacentHTML("beforeend", meters([meterTile(`Weekly limit, ${poolWord.toLowerCase()}`,
-        { pct: lab.used, state: lab.used === null ? "none" : "fresh", reset_at: null, when }, now, lab.cap)]) + figNote +
+        { pct: lab.used, state: lab.used === null ? "none" : "fresh", reset_at: null, when }, now, lab.cap),
+        fablePoolTile(`Fable weekly limit, ${poolWord.toLowerCase()}`, fablePool(lab.models.map((m) => m.acct), now), now)]) + figNote +
         `<dl class="stats">${statsHtml(shown)}</dl>` +
         ([...(lab.caveats || []), ...(lab.notes || [])].length ? `<p class="lab-note">${esc([...(lab.caveats || []), ...(lab.notes || [])].join("; "))}.</p>` : ""));
       appendChart(section, shown, rng, { id: "claude", aria: "Claude: pool percent left, recorded and predicted", legend: "Pool" });

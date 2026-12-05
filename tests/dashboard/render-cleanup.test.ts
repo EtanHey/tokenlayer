@@ -47,7 +47,7 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + DB1: the shared title row and span picker at 2 widths, the held-read segment mark with ?threads=, and the
     //   Agents and Tokens per hour chart grammar at 2 widths
     // + DB1 repair: Spend's chart grammar, coverage cues and keyboard reading at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b84 pass\b/);
+    expect(child.stderr.toString()).toMatch(/\b90 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

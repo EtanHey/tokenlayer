@@ -1188,7 +1188,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       // first: Claude's pooled weekly; Codex its weekly and 5-hour (the 5-hour a genuine 0% used, so 100% left); Grok Build
       // its three monthly pools, named by what T3 Code says each covers; Antigravity's T3 reading its one weekly pool.
       expect(m.tableGone).toBe(true);
-      expect(m.tiles).toEqual({ claude: ["Weekly limit, both accounts"], codex: ["Weekly limit", "5-hour limit"],
+      expect(m.tiles).toEqual({ claude: ["Weekly limit, both accounts", "Fable weekly limit, both accounts"], codex: ["Weekly limit", "5-hour limit"],
         cursor: ["Monthly limit, all models", "Monthly limit, Grok, Composer & Auto", "Monthly limit, other models"], antigravity: ["Weekly limit"] });
       for (const id of ["codex", "cursor", "antigravity"]) expect(m.tiles[id].join(" ")).not.toMatch(/Fable/);
       // Tiles that share a row read across at one height (at 390 px they stack one per row).
@@ -1206,6 +1206,9 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(claude).toContain("106%"); // 80% and 14% used: 20 + 86 left
       expect(claude).toContain("left of 200%");
       expect(claude).toMatch(/a resets first, \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 4 d/);
+      // Pooled Fable through the real handler: each account's own Fable left (20% used on both), out of 100% each.
+      expect(claude).toContain("160%\nleft of 200%");
+      expect(claude).toMatch(/a\n80% left\nresets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 4 d[^\n]*\nb\n80% left\nreset time unknown/);
       // The usual week is the default view: its line, what it learned from, and the recent pace kept beside it.
       for (const label of ["Usual week", "Next reset", "Learned from", "Recent pace, last 3 h", "Predicted from the usual week"]) expect(claude).toContain(label);
       expect(claude).not.toContain("Pool empty");
@@ -1464,6 +1467,59 @@ for (const width of [390, 1440])
       expect(back.scroll).toBeLessThanOrEqual(back.width);
     } finally {
       await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+// U2 pooled Fable: Both accounts shows the known Fable left, one segment and one row per account in the account's own
+// units. An unread account is unknown (hatched, "Not read", out of the total), a used-up one is a genuine 0%, and a
+// reset since the last reading is never promised as full. Choosing an account still shows its own Fable tile.
+const FABLE_POOL = `JSON.stringify({ text: ${CLAUDE}.querySelector('.fable-pool')?.innerText ?? null,
+  segs: [...${CLAUDE}.querySelectorAll('.fable-pool .fable-seg')].map(e => e.classList.contains('unknown') ? 'unknown' : e.querySelector('i').style.width),
+  aria: ${CLAUDE}.querySelector('.fable-split')?.getAttribute('aria-label') ?? null,
+  scroll: document.documentElement.scrollWidth, width: innerWidth })`;
+const FABLE_SCENES: Record<string, (body: any) => void> = {
+  both: () => {},
+  partial: (body) => { body.accounts[1].fable = { ...body.accounts[1].fable, state: "none", pct: null, words: "No reading yet" }; },
+  "zero-reset": (body) => {
+    body.accounts[0].fable = { ...body.accounts[0].fable, pct: 100, status: "rejected" };
+    body.accounts[1].fable = { ...body.accounts[1].fable, state: "reset-since", pct: null, reset_at: new Date(now - 2 * 3600_000).toISOString() };
+  },
+};
+for (const scene of Object.keys(FABLE_SCENES)) for (const width of [1440, 390])
+  test.skipIf(!chrome)(`Both accounts shows the pooled Fable left (${scene}) at ${width} px`, async () => {
+    const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject: FABLE_SCENES[scene] });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const m = await until(b, `${CLAUDE}?.querySelector('.acct-switch') && ${CLAUDE}.querySelector('svg.chart path') ? ${FABLE_POOL} : "{}"`, (x) => "text" in x);
+      if (process.env.D2_SHOTS) {
+        const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: r.y + (await b.evaluate("scrollY")), width, height: r.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `fable-pool-${scene}-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(m.scroll).toBeLessThanOrEqual(m.width);
+      if (scene === "both") {
+        expect(m.text).toMatch(/^Fable weekly limit, both accounts\n160%\nleft of 200%\n+a resets first, [^\n]+\n+a\n80% left\nresets [^\n]+\nb\n80% left\nreset time unknown$/);
+        expect(m.segs).toEqual(["80%", "80%"]);
+        // The same account, chosen on its own: its own Fable tile shows the same 80% left it contributes.
+        await b.evaluate(`${CLAUDE}.querySelector('.chip[data-name="a"]').click(); true`);
+        const a = await until(b, `JSON.stringify({ tiles: [...${CLAUDE}.querySelectorAll('.agy-meter')].map(e => e.innerText) })`, (x) => x.tiles?.[0]?.startsWith("Weekly limit\n"));
+        expect(a.tiles[1]).toMatch(/^Fable weekly limit\n80%\nleft/);
+        await b.evaluate(`${CLAUDE}.querySelector('.chip[data-acct=pool]').click(); true`);
+        expect((await until(b, FABLE_POOL, (x) => !!x.text)).segs).toEqual(["80%", "80%"]);
+      } else if (scene === "partial") {
+        // Only what is known, and what is missing: never b as 0%, never a total out of 200%.
+        expect(m.text).toMatch(/^Fable weekly limit, both accounts\n80%\nleft of 100% known\n+Known for 1 of 2 accounts\n+a\n80% left\nresets [^\n]+\nb\nNot read\nNo Fable reading yet, so not in the total$/);
+        expect(m.segs).toEqual(["80%", "unknown"]);
+        expect(m.aria).toBe("Fable weekly limit, both accounts by account: a 80% left, b not read");
+      } else {
+        expect(m.text).toMatch(/^Fable weekly limit, both accounts\n0%\nleft of 100% known\n+Known for 1 of 2 accounts\n+a\n0% left\nresets [^\n]+\nb\nNot read\nNo reading since its reset, so not in the total$/);
+        expect(m.segs).toEqual(["0%", "unknown"]);
+      }
+    } finally {
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);
     }
