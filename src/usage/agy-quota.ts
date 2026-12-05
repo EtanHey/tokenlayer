@@ -88,6 +88,8 @@ type AgyRunReceipt = {
   exit_code: number | null;
   signal: NodeJS.Signals | null;
   error: AgyErrorCode | null;
+  /** The whole answer had arrived and the CLI was still up after the settle time, so it was stopped. */
+  stopped_after_answer?: true;
 };
 
 const newReceipt = (): AgyRunReceipt => ({
@@ -95,9 +97,15 @@ const newReceipt = (): AgyRunReceipt => ({
   exit_code: null, signal: null, error: null,
 });
 
-export type ReadOptions = { bin?: string; args?: string[]; cwd?: string; timeoutMs?: number; now?: () => number };
+export type ReadOptions = { bin?: string; args?: string[]; cwd?: string; timeoutMs?: number; settleMs?: number; now?: () => number };
 const MAX_STDOUT_BYTES = 256 * 1024;
 const REAP_GRACE_MS = 1000;
+/** After stdout holds a complete answer, how long the CLI gets to exit on its own. The installed receipts show the CLI
+ * still running at the 30 s deadline after it had written about 2 KB, the size of a full answer; the receipts keep byte
+ * counts only, so whether those bytes were a complete answer is inferred, not recorded. When the CLI is still up after
+ * this time, or at the deadline, the whole of stdout is parsed once more and kept only if it is one complete SUCCESS
+ * answer (whitespace around it allowed, nothing else); the group is then stopped. A failing exit first still fails. */
+const SETTLE_MS = 3000;
 
 /** The scheduler uses the normal signed-in CLI. A private process group bounds cleanup even if a child inherits stdout. */
 export async function readAgyUsage(o: ReadOptions = {}, receipt = newReceipt()): Promise<AgyQuota> {
@@ -127,16 +135,29 @@ export async function readAgyUsage(o: ReadOptions = {}, receipt = newReceipt()):
     try { process.kill(-child.pid, "SIGKILL"); } catch {}
   };
   return new Promise((resolve, reject) => {
-    let reapTimer: ReturnType<typeof setTimeout> | undefined;
-    let finished = false;
+    let reapTimer: ReturnType<typeof setTimeout> | undefined, settleTimer: ReturnType<typeof setTimeout> | undefined;
+    let finished = false, answer: AgyQuota | undefined, endsInBrace = false;
+    /** All of stdout so far, if it is exactly one complete SUCCESS answer. */
+    const complete = () => { try { return parseAgyUsage(Buffer.concat(chunks).toString("utf8"), readAt); } catch { return undefined; } };
+    /** Keep a complete answer from a CLI that has not exited: its exit status cannot be known, so the group is stopped. */
+    const keep = (q: AgyQuota) => {
+      answer = q;
+      receipt.stopped_after_answer = true;
+      stopGroup();
+      stdout.destroy();
+      child.unref();
+      finish(null, null);
+    };
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       clearTimeout(reapTimer);
+      clearTimeout(settleTimer);
       receipt.elapsed_ms = elapsed();
       receipt.exit_code = code !== null && code >= 0 ? code : null;
       receipt.signal = signal ?? null;
+      if (answer) return resolve(answer);
       if (failure || code !== 0 || signal != null) return reject(failure ?? new AgyError("garbled"));
       try { resolve(parseAgyUsage(Buffer.concat(chunks).toString("utf8"), readAt)); }
       catch (error) { reject(error); }
@@ -149,7 +170,12 @@ export async function readAgyUsage(o: ReadOptions = {}, receipt = newReceipt()):
       stdout.destroy();
       child.unref();
     };
-    const timer = setTimeout(() => abort("timeout"), o.timeoutMs ?? 30_000);
+    // The deadline is the hard wall: a complete answer already in hand is kept, anything else is a timeout.
+    const timer = setTimeout(() => {
+      if (finished || reapTimer !== undefined) return;
+      const q = complete();
+      if (q) keep(q); else abort("timeout");
+    }, o.timeoutMs ?? 30_000);
     child.once("spawn", () => {
       receipt.spawn = "ok";
       receipt.pid = child.pid ?? null;
@@ -160,8 +186,18 @@ export async function readAgyUsage(o: ReadOptions = {}, receipt = newReceipt()):
     stdout.on("data", (chunk: Buffer) => {
       receipt.first_byte_ms ??= elapsed();
       receipt.stdout_bytes += chunk.length;
-      if (receipt.stdout_bytes > MAX_STDOUT_BYTES) abort("garbled");
-      else chunks.push(chunk);
+      if (receipt.stdout_bytes > MAX_STDOUT_BYTES) return abort("garbled");
+      chunks.push(chunk);
+      // Any new byte restarts the settle wait, and the answer is judged again from all of stdout when it ends.
+      clearTimeout(settleTimer);
+      settleTimer = undefined;
+      for (let i = chunk.length - 1; i >= 0; i--) if (!/\s/.test(String.fromCharCode(chunk[i]!))) { endsInBrace = chunk[i] === 0x7d; break; }
+      if (!endsInBrace || !complete()) return;
+      settleTimer = setTimeout(() => {
+        if (finished || reapTimer !== undefined) return;
+        const q = complete();
+        if (q) keep(q);
+      }, o.settleMs ?? SETTLE_MS);
     });
     child.once("close", finish);
   });

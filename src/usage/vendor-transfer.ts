@@ -31,6 +31,12 @@ type Pool = {id:typeof ANTIGRAVITY_POOLS[number]; pct:number; resets_at:string|n
 export function poolWindows<W extends {id:unknown}>(windows: W[], ids: readonly string[] = ANTIGRAVITY_POOLS): Pool[] {
   return ids.flatMap(id => windows.find(w => w.id === id) ?? []) as unknown as Pool[];
 }
+/** Antigravity: each pool's first (binding) window, then its other named window (5h/7d) when it has one. A reader
+ * that keeps only the first window per pool (older dashboards) still sees exactly the binding meters. */
+export function poolMeters<W extends {id:unknown; window?:unknown}>(windows: W[]): Pool[] {
+  return poolWindows(windows).flatMap(f => [f, ...windows.filter(w => w.id === f.id && w.window !== f.window
+    && /^(5h|7d)$/.test(String(w.window))).slice(0, 1) as unknown as Pool[]]);
+}
 type Meter = {id:string; kind:WindowKind|null; pct:number; window:string|null; resets_at:string|null};
 /** One meter per allowlisted id, in allowlist order (Antigravity: its pools), first readable occurrence wins; a meter
  * without a readable percentage (see meter) is dropped, never guessed. */
@@ -41,7 +47,7 @@ export function providerWindows(raw: unknown, id: typeof VENDOR_IDS[number]): Po
     const m = meter(v);
     return m.pct === null ? [] : [{id:v.id, ...(pools ? {} : {kind:windowKind(v.kind)}), ...m}];
   });
-  return poolWindows(out, pools ? ANTIGRAVITY_POOLS : WINDOW_IDS[id]) as Pool[] | Meter[];
+  return (pools ? poolMeters(out) : poolWindows(out, WINDOW_IDS[id])) as Pool[] | Meter[];
 }
 export const antigravityWindows = (raw: unknown) => providerWindows(raw, 'antigravity');
 function row(v: unknown, id: typeof VENDOR_IDS[number]) {
