@@ -185,8 +185,10 @@ History stores only the binding allowance's readings, by length, so a vendor win
 allowance's own (`resets_at` on the vendor entry, after the reader re-chooses the binding at its clock), never the first
 listed window of that length. Each vendor line carries `current_reset`, the reset it was made for. A non-binding length
 shared by allowances that reset more than a minute apart has no line at all (`cause: "ambiguous-allowance"`,
-`current_reset: null`): the readings cannot say whose they were. The page draws a line only when `current_reset` is the
-reset of the meter it shows, after its own rebind; otherwise it says the line was made for another allowance. With no
+`current_reset: null`): the readings cannot say whose they were. The page draws a line only when `current_reset` is
+exactly the reset of the meter it shows, after its own rebind (no minute's grace: two allowances of one length can
+reset seconds apart, and one's line is never relabelled as the other's); otherwise it says the line was made for
+another allowance, or, when the meter shows no reset, that it cannot tell whose the line is. With no
 known current level, no known reset ahead, or under an hour of readings it abstains.
 It is not scored and the page draws it only when the usual week has no line, dotted and named "Rough estimate".
 
@@ -259,7 +261,9 @@ can still get it.
 - `kiro` is retired (2026-12-04): it keeps its id so a client indexing four ids keeps working, and is always
   `{ used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [], retired: true }`.
 - Codex and Grok Build add `windows`: every limit the provider reports (Codex `primary` 5-hour, `secondary`
-  weekly, `individual` monthly credit; Grok Build `totalPercentUsed`, `autoPercentUsed`, `apiPercentUsed`, monthly).
+  weekly, `individual` monthly credit; Grok Build `totalPercentUsed`, `autoPercentUsed`, `apiPercentUsed`, each with the
+  billing cycle's own `window` length, while `kind` is always `monthly`). Every id stays, even where the card folds the
+  plan total into its one allowance's meter.
   Each window's `used_pct` is null once past its own `resets_at`, and null for every window when the lab is stale.
   All three new fields are additive; schema stays 1.
 

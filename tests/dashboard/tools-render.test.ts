@@ -1362,6 +1362,54 @@ for (const width of [390, 1440])
       server.stop(true);
     }
   }, 30_000);
+// Grok Build's allowances (owner shape): T3 Code sent the plan total and Grok, Composer & Auto with the same exact reading,
+// cycle and reset, and no third-party allowance. The card shows one weekly figure; the breakdown, opened, names every
+// allowance with its own figure and reset and says the third-party one was not reported. D2_SHOTS captures the card
+// closed and open before any assertion, so a base checkout's card is captured too.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Usage limits cards: Grok Build shows one figure for a plan total that repeats its sole allowance, at ${width} px`, async () => {
+    const at = (ms: number) => new Date(now + ms).toISOString(), H = 3600_000, pct = 59.60996749729144;
+    const server = serveOverview(true, undefined, () => null, undefined, null, {
+      cursor: { name: "Grok Build", pct, window: "7d", kind: "monthly", resets_at: at(3 * 24 * H), observed_at: at(-60_000), stale: false, stale_reason: null,
+        windows: ["totalPercentUsed", "autoPercentUsed"].map(id => ({ id, kind: "monthly", window: "7d", pct, resets_at: at(3 * 24 * H) })) },
+    });
+    const b = shared;
+    const read = `(g => g && JSON.stringify({ cells: [...g.querySelectorAll('.agy-meter')].map(c => c.innerText.replace(/\\s+/g, ' ').trim()),
+      summary: g.querySelector('.allowances summary')?.innerText.trim() ?? null, open: g.querySelector('.allowances')?.open ?? null,
+      rows: [...g.querySelectorAll('.allowance')].map(r => [r.querySelector('dt').innerText.trim(), r.querySelector('dd').innerText.replace(/\\s+/g, ' ').trim()]),
+      note: g.querySelector('.allowances-note')?.innerText.trim() ?? null, rect: g.getBoundingClientRect().toJSON(),
+      wide: [...g.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).length }))(document.querySelector('#limits article.lab[data-lab=cursor]'))`;
+    const shoot = async (name: string, r: any) => {
+      if (!process.env.D2_SHOTS) return;
+      const y = r.y + (await b.evaluate("scrollY"));
+      const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y, width, height: r.height, scale: 1 } });
+      await Bun.write(join(process.env.D2_SHOTS, `grok-${name}-${width}.png`), Buffer.from(shot.data, "base64"));
+    };
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const closed = await until(b, read, (x) => !!x?.cells?.length);
+      await shoot("closed", closed.rect);
+      await b.evaluate(`document.querySelector('#limits article.lab[data-lab=cursor] .allowances summary')?.click()`);
+      const open = await until(b, read, (x) => x?.open === true || x?.summary === null);
+      await shoot("open", open.rect);
+      expect(closed.cells).toEqual([expect.stringMatching(/^Weekly limit, Grok, Composer & Auto 40% left resets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in [23] d/)]);
+      expect(closed.summary).toBe("Allowances (2 of 3 reported)");
+      expect(closed.open).toBe(false);
+      expect(open.note).toBe("The plan total reads the same as Grok, Composer & Auto, so the meter shows it once.");
+      expect(open.rows.map(([n, v]: string[]) => [n, v.replace(/resets .*?, 7-day cycle/, "resets <t>, 7-day cycle")])).toEqual([
+        ["All models (plan total)", "40.39% left resets <t>, 7-day cycle"], ["Grok, Composer & Auto", "40.39% left resets <t>, 7-day cycle"],
+        ["Other models", "Not reported Grok Build sent no reading for it"]]);
+      expect(open.wide).toBe(0);
+      expect(await b.evaluate("document.documentElement.scrollWidth")).toBeLessThanOrEqual(width);
+      // Keyboard: the summary takes focus and keeps its stable focus key across the minute's re-render.
+      await b.evaluate(`document.querySelector('#limits article.lab[data-lab=cursor] .allowances summary').focus()`);
+      expect(await b.evaluate(`document.activeElement.dataset.focus`)).toBe("allowances:cursor");
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
 // The Claude overview's as_of is the fixture clock `now`; the page draws vendors at its own later wall time. A Codex 5-hour
 // window that resets 1 ms after as_of has reset by the time the page draws: card and table cells agree on that, and the
 // weekly 92% stays current, so a stale summary cannot hide the cell's mistake.
