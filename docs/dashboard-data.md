@@ -245,7 +245,9 @@ can still get it.
 - `kiro` is retired (2026-12-04): it keeps its id so a client indexing four ids keeps working, and is always
   `{ used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [], retired: true }`.
 - Codex and Grok Build add `windows`: every limit the provider reports (Codex `primary` 5-hour, `secondary`
-  weekly, `individual` monthly credit; Grok Build `totalPercentUsed`, `autoPercentUsed`, `apiPercentUsed`, monthly).
+  weekly, `individual` monthly credit; Grok Build `totalPercentUsed`, `autoPercentUsed`, `apiPercentUsed`, each with the
+  billing cycle's own `window` length, while `kind` is always `monthly`). Every id stays, even where the card folds the
+  plan total into its one allowance's meter.
   Each window's `used_pct` is null once past its own `resets_at`, and null for every window when the lab is stale.
   All three new fields are additive; schema stays 1.
 
