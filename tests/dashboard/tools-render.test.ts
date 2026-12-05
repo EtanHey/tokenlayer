@@ -4106,12 +4106,22 @@ test.skipIf(!chrome)(`a held account's line runs from its real reading to Now, m
           clip: { x: 0, y: r.y + (await b.evaluate("scrollY")) - 10, width, height: r.height + 20, scale: 1 } });
         await Bun.write(join(process.env.D2_SHOTS, `held-hover-${width}.png`), Buffer.from(shot.data, "base64"));
       }
-      // Drain rate: the same stretch is a proven 0 %/h.
-      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
-      await b.evaluate(`document.querySelector('#show-mode [data-mode=drain]').click(); true`);
-      const drain = await until(b, HELD, (x) => !!x.d);
-      expect(Math.abs(drain.d[2] - drain.now)).toBeLessThan(0.6);
     }
+    await b.evaluate(`document.querySelector('#show-mode [data-mode=drain]').click(); true`);
+    const drain = await until(b, HELD, (x) => !!x.d);
+    expect(Math.abs(drain.d[2] - drain.now)).toBeLessThan(0.6);
+    // Dispatch on the chart's real hit target. A quarter hour before the observation is
+    // after the last possible hourly midpoint, even when recorded samples exist.
+    const hoverDrain = (hoursAfter: number) => b.evaluate(`(() => {
+      const svg = ${CLAUDE}.querySelector('svg.chart'), rect = svg.getBoundingClientRect();
+      const hit = svg.querySelector('rect[fill="transparent"]');
+      const x = ${drain.d[0]} + ${hoursAfter} * (${drain.d[2]} - ${drain.d[0]}) / 18;
+      hit.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse',
+        clientX: rect.left + x * rect.width / svg.viewBox.baseVal.width }));
+      return ${CLAUDE}.querySelector('.tip.on')?.textContent ?? '';
+    })()`);
+    expect(await hoverDrain(1)).toContain("held, no requests since");
+    expect(await hoverDrain(-0.25)).toBe("");
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);

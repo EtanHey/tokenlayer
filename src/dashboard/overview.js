@@ -1705,7 +1705,7 @@
       const {px, t, gap} = position(e);
       const past = series.rec.length && t <= series.rec[series.rec.length - 1].t;
       if (gap) { showGap(gap, px); return; }
-      const onHeld = !past && held && held.length > 1 && t <= held[held.length - 1].t;
+      const onHeld = !past && held && held.length > 1 && t >= held[0].t && t <= held[held.length - 1].t;
       const v = past ? valueAt(series.rec, t, "after") : onHeld ? held[0].v : valueAt(series.proj, t, "after");
       if (v === null) { clearTip(); return; }
       tip.classList.remove("gap-tip");
