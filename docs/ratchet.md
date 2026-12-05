@@ -2,6 +2,23 @@ Add a schema-1 row to `ratchet/rows.json`. Commands exit nonzero on failure; num
 
 PR CI archives the exact base SHA's `ratchet/` and benchmark into a separate temporary directory. Its table, policy guard, and measurement scripts judge the candidate source. Editing the PR's judge/measurement files cannot disable that gate. Row removal, looser ceilings/regression bands, command/metric/runner/direction/kind changes, and changed provenance require **both** the `ratchet-change` label and the exact `ratchet-change: <id> <field>=<JSON value> ...` line printed by the guard in the PR body (`ratchet-change: <id> removed` for removal). Label/body edits rerun CI. Ordinary improvements need no exception.
 
+The measured source tree is exported with `git archive --output` into a separate
+scratch directory, then extracted from disk. Archive size is not bounded by
+Node's stdout buffer. Both Git and tar failures fail the job; the transport,
+measured checkout and workflow's trusted judge directory are removed on exit.
+No assets or tracked source paths are excluded, and the measured commit's own
+Git index, bytes, symlinks and executable modes are retained.
+
+For the first PR against the buffered judge at `b866396`, the workflow uses
+isolated Python (`-I`) to migrate only the archive/export operation in the
+archived trusted table. SHA-256 pins cover the complete input and result; all
+other table bytes and every base policy, guard, runner and threshold remain
+unchanged. An unknown buffered table is refused. Once base adopts the disk
+transport, it runs unchanged. The workflow never imports a candidate migration
+helper. `python3 scripts/test-ratchet-archive.py` exercises the actual CI shell
+with an oversized fixture in both states, fault cleanup, source parity and
+policy rejection; its dependency-free fixture stubs only `bun install`.
+
 First-adoption boundary: base `e1cd4224f3d6adc84f46c899cf043f5702104667` predates this guard. Only that SHA runs its own trusted legacy measurements and then the new candidate judge; that reviewed bootstrap cannot prove the new guard's trust until merged. Every later base must supply the guard; there is no generic fallback. Workflow changes still require review; the lead must separately require this check in branch protection.
 
 Bun and ClickHouse on PATH are required. Unit-test count must be at least main's passing count, so removed/skipped tests reduce it. Integration tests must execute without skips.
