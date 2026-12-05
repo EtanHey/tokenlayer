@@ -13,7 +13,7 @@ import { RESET_TOLERANCE_MS, roughPath } from "../forecast/rough";
 import { liveClaudeHistory } from "../forecast/history";
 import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
-  paceSQL, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
+  paceSQL, PACE_LOOKBACKS, lookbackKey, paceWindowWords, type PaceLookback, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
   SESSION_KEEP_DAYS, isSpan, bucketSQL, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
 import { SPEND_ALL_SPANS, SPEND_BUCKET, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendAllSpan, type SpendMeta,
@@ -322,7 +322,7 @@ export function createHandler(o: {
         }
         if (u.pathname === "/api/overview") {
           const window = u.searchParams.get("window") ?? "3h";
-          if (!["1h", "3h", "6h"].includes(window)) return json({ error: "Invalid window" }, 400);
+          if (!Object.hasOwn(PACE_LOOKBACKS, window)) return json({ error: "Invalid window" }, 400);
           // Agents per Mac and Spend by project ask for their own span; each span is its own cache entry.
           const agentSpan = u.searchParams.get("agents") ?? "7d", spendSpan = u.searchParams.get("spend") ?? "week";
           if (!isSpan(Object.keys(AGENT_SPANS) as AgentSpan[], agentSpan) || !isSpan(SPEND_SPANS, spendSpan))
@@ -331,7 +331,7 @@ export function createHandler(o: {
           const sig = stateSignature();
           if (sig !== overviewState) { overviewCache.clear(); overviewState = sig; }
           return await cached(`${window}|${agentSpan}|${spendSpan}`, 20_000,
-            () => overview(Number(window[0]), false, { agents: agentSpan, spend: spendSpan }), overviewCache);
+            () => overview(PACE_LOOKBACKS[window as PaceLookback], false, { agents: agentSpan, spend: spendSpan }), overviewCache);
         }
         if (u.pathname === "/api/spend") {
           // Spend by project across every app, from the durable daily history (src/dashboard/spend.ts).
@@ -568,8 +568,8 @@ export function createHandler(o: {
         ...(lean ? { key: c.email ?? c.id } : {}) };
     }) ?? null;
     const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
-    return { as_of: new Date(now).toISOString(), pace_span: `${windowHours}h`, window: windowHours === 3 ? PACE_WINDOW
-        : `straight line through the last ${windowHours * 60} min of hub readings`, limits: LIMITS,
+    return { as_of: new Date(now).toISOString(), pace_span: lookbackKey(windowHours), window: windowHours === 3 ? PACE_WINDOW
+        : paceWindowWords(windowHours), limits: LIMITS,
       routing: { mode: state.mode, spill: state.nonFableSpill, applied: state.applied },
       accounts: current ?? { error: "Account source unavailable" },
       burn: current === null || rows === null ? { error: "Burn source unavailable" } : current.map(c => ({ label: c.label, credential: c.credential,

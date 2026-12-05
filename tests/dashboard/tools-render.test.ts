@@ -937,7 +937,9 @@ const spendFixture = spendApps(israelDay(now), now);
 function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null,
   vendorRows: Record<string, object> = {}, opts: { noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
-    inject?: (body: any) => void; identity?: boolean; agents?: object[]; spend?: (sql: string) => unknown } = {}) {
+    inject?: (body: any) => void; identity?: boolean; agents?: object[]; spend?: (sql: string) => unknown;
+    /** The recent pace's raw readings for one lookback's query (default: the same two hours for every lookback). */
+    paceRows?: (sql: string) => object[] | null } = {}) {
   const dir = mkdtempSync(tmpdir() + "/dash-ov-");
   dirs.push(dir);
   writeFileSync(dir + "/state.json", JSON.stringify({ ...state(), mode: "partition", fableAccount: "a" }));
@@ -1012,7 +1014,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
       const spend = (opts.spend ?? spendFixture)(sql);
       if (spend) return spend as any;
       if (sql.includes("tokenlayer.proxy_usage") && sql.includes(" AS available")) return seasonal as any;
-      if (sql.includes("ARRAY JOIN")) return [...pace("a", 0.778), ...pace("b", 0.118)] as any;
+      if (sql.includes("ARRAY JOIN")) return (opts.paceRows?.(sql) ?? [...pace("a", 0.778), ...pace("b", 0.118)]) as any;
       if (sql.includes("AS read_at")) return hist as any;
       if (sql.includes("ship_heartbeat")) return [{ machine: "m4", last_beat: now - 20_000, result: "ok", error_class: "", now }] as any;
       if (sql.includes("running_now")) return [{ machine: "m1", running_now: 3, last_hour: 9, last_day: 40, last_event: now },
@@ -1240,6 +1242,10 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       // orc #8: a lab without history is a compact card with one plain line and no chart.
       expect(m.labs[1].text).toContain("No chart: tokenlayer keeps no Codex history yet, only this reading.");
       expect(await b.evaluate(`document.querySelectorAll('#limits article.lab[data-lab=codex] svg.chart').length`)).toBe(0);
+      // The usual week shows no lookback picker; the recent pace (the same 3 h answer, no read) shows it.
+      expect(await b.evaluate(`document.querySelector('#burn-group').hidden`)).toBe(true);
+      await b.evaluate(`document.querySelector('#forecast-view [data-view=pace]').click()`);
+      expect(await b.evaluate(`document.querySelector('#burn-group').hidden`)).toBe(false);
       // R-236 #5: when 6 h fails the cards keep the 3 h data and the picker offers a way back.
       await b.evaluate(`document.querySelector('#burn-window button[data-window="6h"]').click()`);
       const failed = await until(b, `JSON.stringify({ status: document.querySelector('#burn-feedback [role=status]').textContent,
@@ -1251,6 +1257,8 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(failed.pressed).toBe("6h");
       await b.evaluate(`document.querySelector('#burn-feedback button').click()`);
       expect(await b.evaluate(`document.querySelector('#burn-window [aria-pressed=true]').dataset.window`)).toBe("3h");
+      await b.evaluate(`document.querySelector('#forecast-view [data-view=usual]').click()`);
+      expect(await b.evaluate(`JSON.stringify([document.querySelector('#burn-group').hidden, location.search])`)).toBe(JSON.stringify([true, ""]));
       // A lab tab shows only that lab's card.
       await b.evaluate(`document.querySelector('.tab[data-lab=cursor]').click()`);
       const shown = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#limits article.lab')].filter(a => !a.hidden).map(a => a.dataset.lab))`));
@@ -1702,6 +1710,101 @@ test.skipIf(!chrome)("U2 repair: failed forecast history vs an older server, Ant
     for (const [, server] of cases) server.stop(true);
   }
 }, 60_000);
+// U2 forecast controls: the usual week shows only its own controls; the recent pace offers 1 h to 7 d, each a real read of
+// that much history. The fixture's week: account a reset 68 h ago (readings before it belong to the old cycle and never
+// count), account b's readings begin 30 h ago. Neither fills 7 d, and the card says how much each pace really used.
+const weekPace = (sql: string) => {
+  if (!sql.includes("INTERVAL 168 HOUR")) return null;
+  const H = 3600_000, at = (h: number) => now - h * H, sec = (t: number) => String(Math.floor(t / 1000));
+  const aNext = now + 100 * H, aLast = aNext - 168 * H, bNext = now + 130 * H;
+  const row = (id: string, t: number, u: number, reset: number) => ({ credential: labelHash(id), window: "weekly", at: t, u, reset: sec(reset) });
+  return [...[150, 120, 90, 70].map((h, i) => row("a", at(h), 0.6 + i * 0.1, aLast)),
+    ...Array.from({ length: 61 }, (_, i) => row("a", at(60 - i), 0.2 + i * 0.01, aNext)).map((r, i, all) => i === all.length - 1 ? { ...r, at: now - 60_000 } : r),
+    ...Array.from({ length: 31 }, (_, i) => row("b", at(30 - i), 0.08 + i * 0.002, bNext)).map((r, i, all) => i === all.length - 1 ? { ...r, at: now - 60_000 } : r)];
+};
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`the usual week shows no lookback; the recent pace reads 1 h to 7 d for real, kept in the address, at ${width} px`, async () => {
+  const reads: string[] = [];
+  const fetch = overviewHandler(false, undefined, () => null, undefined, null, {}, { paceRows: weekPace });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
+    const u = new URL(r.url);
+    if (u.pathname === "/api/overview") reads.push(u.searchParams.get("window") ?? "");
+    return fetch(r);
+  } });
+  const b = shared;
+  const STATE = `JSON.stringify({ busy: document.querySelector('#limits-region').getAttribute('aria-busy'),
+    view: document.querySelector('#forecast-view [aria-pressed=true]')?.dataset.view,
+    pressed: document.querySelector('#burn-window [aria-pressed=true]')?.dataset.window,
+    hidden: document.querySelector('#burn-group')?.hidden ?? "no such group",
+    groupH: document.querySelector('#burn-window').closest('.ctl-group').getBoundingClientRect().height,
+    search: location.search, focus: document.activeElement?.dataset?.window ?? document.activeElement?.dataset?.view ?? null,
+    scroll: document.documentElement.scrollWidth, inner: innerWidth,
+    stats: ${CLAUDE}?.querySelector('dl.stats')?.innerText ?? "" })`;
+  const shot = async (name: string) => {
+    if (!process.env.D2_SHOTS) return;
+    const top = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('.controls').getBoundingClientRect())`));
+    const end = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.querySelector('dl.stats').getBoundingClientRect())`));
+    const y = await b.evaluate("scrollY");
+    const pic = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+      clip: { x: 0, y: top.y + y - 8, width, height: end.bottom - top.y + 16, scale: 1 } });
+    await Bun.write(join(process.env.D2_SHOTS, `forecast-controls-${width}-${name}.png`), Buffer.from(pic.data, "base64"));
+  };
+  const settle = (ok: (m: any) => boolean) => until(b, `${CLAUDE}?.querySelector('dl.stats') ? ${STATE} : "{}"`, (m) => m.busy !== "true" && !!m.stats && ok(m));
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    // The default: the usual week, with no lookback picker (nothing there changes it) and one 3 h read.
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    const usual = await settle((m) => m.view === "usual");
+    await shot("usual");
+    expect(usual).toMatchObject({ view: "usual", hidden: true, groupH: 0, search: "" });
+    expect(reads).toEqual(["3h"]);
+    // The recent pace at its default lookback is the same answer: no read, and the picker appears.
+    await b.evaluate(`document.querySelector('#forecast-view [data-view=pace]').click(); true`);
+    const pace3 = await settle((m) => m.view === "pace" && m.stats.includes("Recent pace, last 3 h"));
+    await shot("pace");
+    expect(pace3).toMatchObject({ hidden: false, pressed: "3h", search: "?forecast=pace" });
+    expect(pace3.groupH).toBeGreaterThan(0);
+    expect(reads).toEqual(["3h"]);
+    // 7 d is a read of a week of readings, from the keyboard: focus stays on 7d.
+    await b.evaluate(`(() => { const x = document.querySelector('#burn-window [data-window="7d"]'); x.focus(); x.click(); return true; })()`);
+    const week = await settle((m) => m.stats.includes("Recent pace, last 7 d"));
+    await shot("7d");
+    expect(reads).toEqual(["3h", "7d"]);
+    expect(week).toMatchObject({ pressed: "7d", focus: "7d", search: "?forecast=pace&pace=7d" });
+    // Neither account fills the week: each says how much its pace really used, never "7 d".
+    expect(week.stats).toMatch(/a: 2 d 11 h of readings, since its reset/);
+    expect(week.stats).toMatch(/b: 29 h of readings, starting \w{3} \d\d:\d\d/);
+    expect(week.scroll).toBeLessThanOrEqual(week.inner);
+    // One account on its own: its pace says the same of itself.
+    await b.evaluate(`${CLAUDE}.querySelector('.acct-switch [data-name="a"]').click(); true`);
+    const one = await settle((m) => !m.stats.includes("b: "));
+    await shot("7d-account");
+    expect(one.stats).toMatch(/2 d 11 h of readings, since its reset/);
+    await b.evaluate(`${CLAUDE}.querySelector('.acct-switch [data-acct="pool"]').click(); true`);
+    // Back to the usual week: a 3 h read, the picker hidden, the chosen lookback kept for the way back.
+    await b.evaluate(`document.querySelector('#forecast-view [data-view=usual]').click(); true`);
+    const back = await settle((m) => m.view === "usual" && m.stats.includes("Recent pace, last 3 h"));
+    expect(back).toMatchObject({ hidden: true, search: "?pace=7d" });
+    expect(reads).toEqual(["3h", "7d", "3h"]);
+    // A reload of each address restores what it named.
+    await b.goto(`http://127.0.0.1:${server.port}/?pace=7d`);
+    expect(await settle((m) => m.view === "usual")).toMatchObject({ hidden: true, search: "?pace=7d" });
+    await b.evaluate(`document.querySelector('#forecast-view [data-view=pace]').click(); true`);
+    expect(await settle((m) => m.stats.includes("Recent pace, last 7 d"))).toMatchObject({ pressed: "7d", search: "?pace=7d&forecast=pace" });
+    await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=24h`);
+    const day = await settle((m) => m.stats.includes("Recent pace, last 24 h"));
+    expect(day).toMatchObject({ view: "pace", hidden: false, pressed: "24h" });
+    expect(reads.slice(-1)).toEqual(["24h"]);
+    // A lookback that fails keeps the cards and the address on the one shown; Back returns to it.
+    await b.evaluate(`document.querySelector('#burn-window [data-window="6h"]').click(); true`);
+    await until(b, `JSON.stringify({ s: document.querySelector('#burn-feedback [role=status]').textContent })`, (m) => m.s.startsWith("Could not"));
+    await b.evaluate(`document.querySelector('#burn-feedback button').click(); true`);
+    expect(await settle((m) => m.pressed === "24h")).toMatchObject({ search: "?forecast=pace&pace=24h", focus: "24h" });
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 60_000);
 // Cut D: one loader for the whole data region. A span choice dims every card under one pill (only after 200 ms); a slow
 // reply that arrives after a newer choice is dropped, the newer content stays, and focus stays on the control used.
 for (const width of [1440, 390])
@@ -1722,7 +1825,8 @@ test.skipIf(!chrome)(`one loader dims every card while a span loads, and a late 
     claude: ${CLAUDE}.innerText })`;
   try {
     await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
-    await b.goto(`http://127.0.0.1:${server.port}/`);
+    // The lookback picker belongs to the recent pace.
+    await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace`);
     await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${REGION} : "{}"`, (m) => !!m.pressed);
     // The recording keeps its 1440 px frames only.
     const frame = width === 1440 ? recordFrame : async (_b: unknown, _name: string) => {};
@@ -2936,7 +3040,7 @@ const busyAgents = () => {
   return ["m1", "m4"].flatMap((machine, k) => Array.from({ length: 24 * 7 }, (_, i) => ({ machine, hour: top - (24 * 7 - 1 - i) * 3600,
     agents: Math.round(4 + 3 * Math.sin(i / 4 + k) + (i % 24 > 9 && i % 24 < 20 ? 6 : 0)) + (i === 24 * 5 + 14 - k ? 12 : 0) })));
 };
-const SPAN_PICKERS = { "/": ["#burn-window", ["1h", "3h", "6h"]], "/agents": ["#agents-span", ["7d", "30d"]],
+const SPAN_PICKERS = { "/": ["#burn-window", ["1h", "3h", "6h", "24h", "7d"]], "/agents": ["#agents-span", ["7d", "30d"]],
   "/spend": ["#spend-span", ["This week", "Last week", "30d", "90d", "All"]] } as const;
 const CHROME = `JSON.stringify((() => {
   const q = (s) => document.querySelector(s), r = (e) => e.getBoundingClientRect();

@@ -1,7 +1,7 @@
 import { israelClock } from "../../src/dashboard/israel-time";
 import { recentDay } from "../support/recent-day";
 import { describe, expect, test } from "bun:test";
-import { agents, duration, labeller, meter, outlook, pace, shortLabel, spend, resetGain, history, type Quota }
+import { agents, duration, labeller, meter, outlook, pace, paceSQL, PACE_LOOKBACKS, shortLabel, spend, resetGain, history, type Quota }
   from "../../src/dashboard/overview";
 
 const MIN = 60_000, HOUR = 3_600_000;
@@ -100,6 +100,44 @@ describe("pace and outlook: linear over the last hour of hub readings", () => {
   test("a used-up account comes back at its reset", () => {
     const m = meter(q(1, 1, 5, "rejected"), now);
     expect(outlook(m, pace([], m, now, 1), now).words).toBe(`Used up. It comes back at its reset, ${israelClock(new Date(now + 5 * HOUR))}`);
+  });
+});
+
+describe("long lookbacks: the pace says how much history it really used", () => {
+  const s = (agoH: number, pct: number, r: number) => ({ at: now - agoH * HOUR, pct, reset: r });
+  const next = Math.floor((now + 127 * HOUR) / 1000) * 1000, last = next - 168 * HOUR;
+  test("a 7 d lookback that crosses a reset uses only the readings since it, and says so", () => {
+    const m = meter(q(0.41, 0, 127), now);
+    const p = pace([s(150, 80, last), s(100, 95, last), s(40, 1, next), s(20, 21, next)], m, now, 168);
+    expect(p.lookback_hours).toBe(168);
+    expect(p.per_hour).toBe(1); // 1 -> 41 over the 40 h since the reset, never the 150 h before it
+    expect(p.cut).toBe("reset");
+    expect(p.since).toBe(new Date(now - 40 * HOUR).toISOString());
+    expect(p.span_min).toBe(40 * 60);
+    expect(p.words).toBe("Using 1% an hour over the last 40 h, since its reset (3 readings)");
+    expect(p.window).toBe("straight line through the last 7 days of hub readings");
+  });
+  test("readings that begin inside the lookback are named, never stretched to the full 7 d", () => {
+    const m = meter(q(0.3, 0, 127), now);
+    const p = pace([s(30, 10, next), s(10, 20, next)], m, now, 168);
+    expect(p.cut).toBeNull();
+    expect(p.data_from).toBe(new Date(now - 30 * HOUR).toISOString());
+    expect(p.span_min).toBe(30 * 60);
+    expect(p.per_hour).toBeCloseTo(0.7, 5);
+  });
+  test("a short lookback keeps its words", () => {
+    const m = meter(q(0.6, 0, 50), now);
+    const p = pace([{ at: now - 60 * MIN, pct: 50, reset: next }], m, now, 1);
+    expect(p.window).toBe("straight line through the last 60 min of hub readings");
+    expect(p.lookback_hours).toBe(1);
+  });
+  test("every lookback the page offers is a query; others are refused", () => {
+    for (const h of [1, 3, 6, 24, 168]) expect(paceSQL(h)).toContain(`INTERVAL ${h} HOUR`);
+    // A week of raw readings is bounded to the last reading in each minute (resets kept apart), never truncated.
+    expect(paceSQL(168)).toContain("toStartOfMinute(ts)");
+    expect(paceSQL(168)).not.toContain("LIMIT");
+    for (const h of [2, 48, 720]) expect(() => paceSQL(h)).toThrow();
+    expect(PACE_LOOKBACKS).toEqual({ "1h": 1, "3h": 3, "6h": 6, "24h": 24, "7d": 168 });
   });
 });
 

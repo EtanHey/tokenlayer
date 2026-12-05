@@ -125,11 +125,24 @@ export type Sample = { at: number; pct: number; reset: number };
 export type Pace = {
   window: string; readings: number; span_min: number;
   per_hour: number | null; empty_at: string | null; words: string;
+  /** The lookback asked for. `span_min` is how much of it the line really stands on. */
+  lookback_hours: number;
+  /** The line's first reading, and why it starts after the lookback's start: a reset, a drop, or null (readings start there). */
+  since: string | null; cut: "reset" | "drop" | null;
+  /** The earliest reading on record inside the lookback, whichever cycle it belongs to. */
+  data_from: string | null;
 };
+/** The lookbacks the page offers for the recent pace, in hours. Anything else is refused, never rounded to one. */
+export const PACE_LOOKBACKS = { "1h": 1, "3h": 3, "6h": 6, "24h": 24, "7d": 168 } as const;
+export type PaceLookback = keyof typeof PACE_LOOKBACKS;
+export const lookbackKey = (hours: number) =>
+  (Object.entries(PACE_LOOKBACKS).find(([, h]) => h === hours)?.[0] ?? `${hours}h`) as PaceLookback;
+/** "60 min" up to 6 h (the page's original words), then "24 h" and "7 days". */
+const lookbackWords = (hours: number) => hours <= 6 ? `${hours * 60} min` : hours % 24 === 0 && hours > 24 ? `${hours / 24} days` : `${hours} h`;
+export const paceWindowWords = (hours: number) => `straight line through the last ${lookbackWords(hours)} of hub readings`;
 /** Same rule as src/usage/projection.ts: a straight line over the chosen window, restarted after a reset or a drop. */
 export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3): Pace {
-  const windowMin = windowHours * 60;
-  const from = now - windowMin * MIN;
+  const from = now - windowHours * HOUR;
   const s = samples.filter(x => x.at >= from && x.at <= now && Number.isFinite(x.pct));
   const observed = toMs(m.observed_at), reset = toMs(m.reset_at);
   if (m.pct !== null && observed <= now && observed >= from && !s.some(x => x.at === observed))
@@ -144,19 +157,24 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
   }
   const first = s[start], last = s.at(-1);
   const span = first && last ? last.at - first.at : 0;
-  const base = { window: `straight line through the last ${windowMin} min of hub readings`, readings: s.length - start, span_min: Math.round(span / MIN) };
+  // Restarted inside the lookback: say where from, so a week's pace is never a shorter cycle's under a longer name.
+  const cut = start === 0 ? null : s[start]!.reset !== s[start - 1]!.reset ? "reset" as const : "drop" as const;
+  const base = { window: paceWindowWords(windowHours), readings: s.length - start, span_min: Math.round(span / MIN),
+    lookback_hours: windowHours, since: first ? iso(first.at) : null, cut, data_from: s[0] ? iso(s[0].at) : null };
   if (m.state === "none" || m.state === "reset-since")
     return { ...base, per_hour: null, empty_at: null, words: "No pace: no reading in this cycle yet" };
   if (span < LIMITS.paceMinSpanMin * MIN)
     return { ...base, per_hour: null, empty_at: null, words:
-      `Not enough readings in the last ${windowMin} min to tell the pace ` +
+      `Not enough readings in the last ${lookbackWords(windowHours)} to tell the pace ` +
       `(needs ${LIMITS.paceMinSpanMin} min, has ${base.span_min} min)` };
   const perHour = (last!.pct - first!.pct) / (span / HOUR);
+  const over = base.span_min < 120 ? `${base.span_min} min` : duration(span);
+  const why = cut === "reset" ? ", since its reset" : cut === "drop" ? ", since its level dropped" : "";
   if (perHour <= 0)
-    return { ...base, per_hour: 0, empty_at: null, words: `Flat over the last ${base.span_min} min` };
+    return { ...base, per_hour: 0, empty_at: null, words: `Flat over the last ${over}${why}` };
   const empty = last!.at === observed ? observed + (Math.max(0, 100 - m.pct!) / perHour) * HOUR : NaN;
   return { ...base, per_hour: round1(perHour), empty_at: iso(empty),
-    words: `Using ${round1(perHour)}% an hour over the last ${base.span_min} min (${base.readings} readings)` };
+    words: `Using ${round1(perHour)}% an hour over the last ${over}${why} (${base.readings} readings)` };
 }
 
 export type Outlook = {
@@ -185,16 +203,25 @@ export function outlook(m: Meter, p: Pace, now: number): Outlook {
 
 /** Keep the last observation at each timestamp, including resets within a minute. */
 export function paceSQL(hours = 3) {
-  // 24 h is never a page window; it backs the chart tooltip's second pace.
-  if (![1, 3, 6, 24].includes(hours)) throw Error("Invalid burn window");
-  return `SELECT credential, w.1 AS window, toUnixTimestamp64Milli(ts) AS at,
- argMax(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS u,
- argMax(ratelimit[w.3], ingested_at) AS reset
- FROM tokenlayer.proxy_usage
+  // 24 h also backs the chart tooltip's second pace.
+  if (!(Object.values(PACE_LOOKBACKS) as number[]).includes(hours)) throw Error("Invalid burn window");
+  const meters = `FROM tokenlayer.proxy_usage
  ARRAY JOIN [('weekly', 'anthropic-ratelimit-unified-7d-utilization', 'anthropic-ratelimit-unified-7d-reset'),
  ('fable', 'anthropic-ratelimit-unified-7d_oi-utilization', 'anthropic-ratelimit-unified-7d_oi-reset')] AS w
  WHERE ts >= now64(3) - INTERVAL ${hours} HOUR AND ts <= now64(3)
- AND provider = 'claude' AND mapContains(ratelimit, w.2)
+ AND provider = 'claude' AND mapContains(ratelimit, w.2)`;
+  // A week of every request is too many rows to send: the last reading in each minute, kept apart per reported reset so
+  // a reset inside a minute still restarts the line. The whole week arrives (no LIMIT); a read that cannot finish fails.
+  if (hours > 24) return `SELECT credential, window, toUnixTimestamp64Milli(max(ts)) AS at,
+ argMax(v, tuple(ts, ingested_at)) AS u, reset
+ FROM (SELECT credential, w.1 AS window, ts, ingested_at, toFloat64OrNull(ratelimit[w.2]) AS v, ratelimit[w.3] AS reset
+ ${meters})
+ GROUP BY credential, window, toStartOfMinute(ts), reset ORDER BY credential, window, at
+ SETTINGS max_execution_time=10`;
+  return `SELECT credential, w.1 AS window, toUnixTimestamp64Milli(ts) AS at,
+ argMax(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS u,
+ argMax(ratelimit[w.3], ingested_at) AS reset
+ ${meters}
  GROUP BY credential, window, ts ORDER BY credential, window, at
  SETTINGS max_execution_time=5`;
 }
