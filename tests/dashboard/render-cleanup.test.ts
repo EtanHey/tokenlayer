@@ -47,8 +47,11 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + DB1: the shared title row and span picker at 2 widths, the held-read segment mark with ?threads=, and the
     //   Agents and Tokens per hour chart grammar at 2 widths
     // + DB1 repair: Spend's chart grammar, coverage cues and keyboard reading at 2 widths
+    // + U2 #300 repair: pool basis, Fable, compact Antigravity, Codex and a clipped monthly line, both widths in one test
+    // + U2 #300 round 2: failed forecast history vs an older server on Antigravity, Codex and Grok Build, both widths
+    // + #300 lead verification: Grok Build's rebind between two 30-day allowances at 2 widths
     // + U2 meters: a missing agy window filled from the transfer, at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b85 pass\b/);
+    expect(child.stderr.toString()).toMatch(/\b89 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

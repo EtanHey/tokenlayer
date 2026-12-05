@@ -4,6 +4,7 @@ import { ANTIGRAVITY_POOLS, VENDOR_IDS, poolWindows } from '../usage/vendor-tran
 import { readVendorSnapshot } from './vendors';
 import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
 import { AGY_FRESH_MINUTES, FRESH_MINUTES, historyFrom, seasonalPath, type Observation } from '../forecast/seasonal';
+import { RESET_TOLERANCE_MS, roughPath } from '../forecast/rough';
 import { groupObservations, vendorLiveSQL, vendorObservation, type VendorRow } from '../forecast/history';
 import { measuredFor, readScores } from '../forecast/scores';
 
@@ -18,6 +19,8 @@ const agyIds = AGY_POOLS.flatMap(([pool]) => AGY_WINDOWS.map(([, window]) => agy
 const seriesIds = [...ids, ...ANTIGRAVITY_POOLS.map(poolKey), ...agyIds];
 type AgyRead = () => Promise<AgyFile | null>;
 const noAgy: AgyRead = async () => null;
+/** A window shared by allowances that reset at different times: whose meter a line would be cannot be known. */
+const AMBIGUOUS: unique symbol = Symbol('ambiguous-allowance');
 type Snapshot = Awaited<ReturnType<typeof readVendorSnapshot>>;
 type Pool = ReturnType<typeof poolWindows>[number];
 type Row = {vendor:string; observed_at:string; pct:number; window:string|null; reset_at:string|null};
@@ -161,17 +164,44 @@ export async function vendorReadings(ch:Pick<ClickHouse,'queryJSON'>, now = Date
 /** The hour-of-week line for one series and window, from that window's own readings only, with its own measured
  * error. The same basis the weekly check replays (`seasonalPath` over `forecastBasis`). */
 export function vendorForecast(readings: Map<string, Observation[]> | null, key: string, window: string | null,
-  scores: ReturnType<typeof readScores>, now = Date.now()) {
+  scores: ReturnType<typeof readScores>, now = Date.now(), currentReset?: number | null | typeof AMBIGUOUS) {
   const id = `${key}/${window ?? 'other'}`;
-  return { ...seasonalPath(readings?.get(id) ?? [], now, { claude: false, horizonHours: 240,
-    freshMinutes: key.startsWith('antigravity') ? AGY_FRESH_MINUTES : FRESH_MINUTES }), measured: measuredFor(scores, id) };
+  const rows = readings?.get(id) ?? [];
+  const opts = { claude: false, horizonHours: 240, freshMinutes: key.startsWith('antigravity') ? AGY_FRESH_MINUTES : FRESH_MINUTES };
+  // Vendors are read on a timer, so a missing recent reading is never proof of idle: no held anchor here.
+  const measured = measuredFor(scores, id);
+  // Several allowances of this length reset at different times, and the stored readings (the binding allowance's, by
+  // length only) do not say whose they were: no line is said to be this meter's.
+  if (currentReset === AMBIGUOUS) {
+    const reason = 'several allowances of this length reset at different times, and the recorded readings do not say which one they came from';
+    return { method: 'hour-of-week' as const, points: null, cause: 'ambiguous-allowance' as const, reason, last_at: null, history_days: 0, hour_weeks: 0,
+      next: 'this allowance to be the binding one', current_reset: null,
+      rough: { method: 'recent-pace' as const, points: null, cause: 'ambiguous-allowance' as const, reason }, measured };
+  }
+  // The rough line must be in, and stop by, the reset the current snapshot shows for this same window. `current_reset`
+  // names that reset, so the page can tell whether the meter it shows (after its own rebind) is the one forecast.
+  return { ...seasonalPath(rows, now, opts), rough: roughPath(rows, now, { ...opts, ...(currentReset === undefined ? {} : { current: { reset: currentReset } }) }),
+    ...(currentReset === undefined ? {} : { current_reset: currentReset === null ? null : new Date(currentReset).toISOString() }), measured };
 }
 /** Codex and Grok Build: a line per window the feed reports, so the browser draws the one it binds at its own clock. */
-const windowForecasts = (readings: Map<string, Observation[]> | null, id: string, r: {window: string|null; windows?: unknown},
+const windowForecasts = (readings: Map<string, Observation[]> | null, id: string, r: {window: string|null; resets_at?: unknown; windows?: unknown},
   scores: ReturnType<typeof readScores>, now: number) => {
-  const windows = new Set<string|null>([r.window, ...(Array.isArray(r.windows) ? r.windows.map((w: any) => w?.window ?? null) : [])]);
-  return Object.fromEntries([...windows].map(w => [w ?? 'other', vendorForecast(readings, id, w, scores, now)]));
+  const listed = Array.isArray(r.windows) ? r.windows as {window?: string|null; resets_at?: unknown}[] : [];
+  const windows = new Set<string|null>([r.window, ...listed.map(w => w?.window ?? null)]);
+  return Object.fromEntries([...windows].map(w => [w ?? 'other', vendorForecast(readings, id, w, scores, now, currentFor(r, listed, w))]));
 };
+/** The reset of the meter a window's line is for. The binding window's is the binding allowance's own (whose readings
+ * history stores). Another window is one allowance only when every allowance of that length resets together. */
+function currentFor(r: {window: string|null; resets_at?: unknown}, listed: {window?: string|null; resets_at?: unknown}[], w: string|null) {
+  if (w === r.window) return resetOf(r.resets_at);
+  const resets = [...new Set(listed.filter(x => (x?.window ?? null) === w).map(x => resetOf(x.resets_at)))];
+  if (resets.length === 1) return resets[0]!;
+  return resets.every(t => t !== null) && Math.max(...resets as number[]) - Math.min(...resets as number[]) <= RESET_TOLERANCE_MS
+    ? Math.min(...resets as number[]) : AMBIGUOUS;
+}
+/** A snapshot's reset time in ms, or null when it shows none. */
+const resetOf = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : null; };
+const FORECAST_UNAVAILABLE = 'Forecast history unavailable';
 
 /** GETs only read history; a failed history query must not hide the latest snapshot. */
 export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<Snapshot> = readVendorSnapshot,
@@ -191,16 +221,18 @@ export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, re
   const scored = scores();
   // The default prediction for each agy meter, from its own recorded series.
   const agyForecast = () => file && readings ? Object.fromEntries(file.pools.map(p => [p.id, Object.fromEntries(AGY_WINDOWS.map(([meter, window]) =>
-    [meter, vendorForecast(readings, agyKey(p.id, window), window, scored, now)]))])) : undefined;
+    [meter, vendorForecast(readings, agyKey(p.id, window), window, scored, now, resetOf(p[meter]?.refreshes_at))]))])) : undefined;
+  // The readings were asked for and the read failed: say so (and when), not "no line" or "an older server".
+  const failed = readings === null && !('error' in snapshot && !file) ? {error:FORECAST_UNAVAILABLE, failed_at:new Date(now).toISOString()} : null;
   const agy_quota = file ? {...file, history:agyHistory(history, unavailable),
     ...(coverage ? {history_coverage:agyHistory(coverage, undefined)} : {}),
-    ...(readings ? {forecast:agyForecast()} : {})} : null;
+    ...(readings ? {forecast:agyForecast()} : failed ? {forecast_error:failed} : {})} : null;
   const agyPart = agy_quota ? {agy_quota} : {};
   if ('error' in snapshot) return {error:'Vendor snapshot unavailable', ...agyPart};
   return {...snapshot,vendors:Object.fromEntries(ids.map(id => [id,{...snapshot.vendors[id],
     history:history ? history[id] : unavailable,
     history_coverage:coverage?.[id],
-    ...(readings ? {forecasts:windowForecasts(readings, id, snapshot.vendors[id], scored, now)} : {}),
+    ...(readings ? {forecasts:windowForecasts(readings, id, snapshot.vendors[id], scored, now)} : failed ? {forecasts_error:failed} : {}),
     ...(id === 'antigravity' ? {pool_history:Object.fromEntries(ANTIGRAVITY_POOLS.map(pool =>
       [pool, history ? history[poolKey(pool)] : unavailable])),
       pool_history_coverage:coverage && Object.fromEntries(ANTIGRAVITY_POOLS.map(pool => [pool, coverage[poolKey(pool)]]))

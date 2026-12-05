@@ -41,9 +41,13 @@ type Rows = ReturnType<typeof claudeRows>;
 /** What ClickHouse holds at `at`: readings taken and ingested by then (the dashboard's queries filter the same way). */
 const asOf = (rows: Rows, at: number) => rows.filter(r => r.at <= at && r.available <= at);
 
-function handler(rows: Rows, now: number, o: { failSeasonal?: boolean } = {}) {
+function handler(rows: Rows, now: number, o: { failSeasonal?: boolean; hubReset?: number } = {}) {
   writeFileSync(dir + "/state.json", JSON.stringify(state()));
-  return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: fakeHub() as any,
+  const hub = fakeHub();
+  // The hub's current reset for both meters (the rough line must be in, and bounded by, that cycle).
+  if (o.hubReset) for (const c of hub.obs) Object.assign(c.quota!.signals!, { "Anthropic-Ratelimit-Unified-7d-Reset": String(o.hubReset / 1000),
+    "Anthropic-Ratelimit-Unified-7d_oi-Reset": String(o.hubReset / 1000) });
+  return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: hub as any,
     path: dir + "/state.json", events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
     forecastScores: () => ({ scores, last: { at: scoredAt, ok: true } }),
     ch: { queryJSON: async (sql: string) => {
@@ -142,4 +146,19 @@ test("served and replayed: Codex's line per window, from that window's own readi
   // The 5-hour window's own readings are 19 days old: no line, and no error borrowed from the weekly one.
   expect(f["5h"]).toMatchObject({ points: null, reason: "no reading in the last 10 minutes" });
   expect(f["5h"].measured).toEqual({ scored_at: null, reason: "this meter was not in the last weekly check" });
+});
+
+test("U2: the served line carries a rough recent-pace line beside it, and a stale meter says why with its history", async () => {
+  const fresh = (await overview(claudeRows(), origin, { hubReset: origin + 40 * HOUR })).forecast.accounts.find((x: any) => x.credential === A);
+  expect(fresh.weekly.rough).toMatchObject({ method: "recent-pace", anchor: "fresh", lookback_hours: 24 });
+  expect(fresh.weekly.rough.points[0]).toEqual(fresh.weekly.points[0]);
+  const idle = await overview(claudeRows({ lastAt: origin - 2 * HOUR }), origin, { hubReset: origin + 40 * HOUR });
+  const a = idle.forecast.accounts.find((x: any) => x.credential === A);
+  expect(a.weekly).toMatchObject({ points: null, cause: "stale", next: "a reading newer than 10 minutes" });
+  expect(Date.parse(a.weekly.last_at)).toBeLessThanOrEqual(origin - 2 * HOUR);
+  expect(a.weekly.history_days).toBeGreaterThan(25);
+  // No hub proof of idleness in this fixture: the current level is unknown, so no rough line either.
+  expect(a.weekly.rough).toMatchObject({ points: null, cause: "stale" });
+  const b = idle.forecast.accounts.find((x: any) => x.credential === B);
+  expect(b.weekly.rough).toMatchObject({ points: null, cause: "no-readings" });
 });

@@ -128,14 +128,32 @@ export type SeasonalPath = {
   /** Days of this meter's readings in the window before the origin. */
   history_days: number;
 };
-export type SeasonalResult = SeasonalPath | { method: "hour-of-week"; points: null; reason: string; history_days: number };
+/** Why there is no line, in one word the page can branch on. */
+export type Cause = "no-readings" | "stale" | "unknown-reset" | "past-reset" | "short-history" | "sparse-hour";
+export type SeasonalAbstain = { method: "hour-of-week"; points: null; reason: string; cause: Cause; history_days: number;
+  /** The newest reading known at the origin (ISO), or null. */
+  last_at: string | null;
+  /** Earlier weeks with a usable reading pair at the origin's hour (the usual week needs MIN_WEEKS). */
+  hour_weeks: number;
+  /** The evidence that would let the line be drawn, in plain words. */
+  next: string };
+export type SeasonalResult = SeasonalPath | SeasonalAbstain;
 
+const CAUSE: Record<Abstain, Cause> = { "no readings": "no-readings", stale: "stale", "unknown reset": "unknown-reset", "past reset": "past-reset" };
 const why = (a: Abstain, freshMinutes: number) => ({
   "no readings": "no readings yet",
   stale: `no reading in the last ${freshMinutes} minutes`,
   "unknown reset": "its reset time is not reported",
   "past reset": "no reading since its reset",
 })[a];
+const nextFor = (c: Cause, freshMinutes: number, days: number) => ({
+  "no-readings": "a first reading",
+  stale: `a reading newer than ${freshMinutes} minutes`,
+  "unknown-reset": "a reading that reports its reset time",
+  "past-reset": "a reading after its reset",
+  "short-history": `${Math.max(0.1, Math.round((MIN_WEEKS * 7 - days) * 10) / 10)} more days of readings`,
+  "sparse-hour": `readings at this hour in ${MIN_WEEKS} earlier weeks`,
+})[c];
 
 /**
  * The dashboard's prediction for one meter at `now`: `forecastBasis` at origin `now`, over the weekly check's window,
@@ -149,7 +167,14 @@ export function seasonalPath(rows: Observation[], now: number,
   const b = forecastBasis(own, now, o);
   const firstAt = b.visible[0]?.at;
   const history_days = firstAt === undefined ? 0 : Math.max(0, Math.floor((now - firstAt) / DAY * 10) / 10);
-  if ("abstain" in b) return { method: "hour-of-week", points: null, reason: why(b.abstain, o.freshMinutes), history_days };
+  const last_at = b.visible.length ? new Date(b.visible.at(-1)!.at).toISOString() : null;
+  const abstain = (cause: Cause, reason: string, hour_weeks: number): SeasonalAbstain =>
+    ({ method: "hour-of-week", points: null, reason, cause, history_days, last_at, hour_weeks, next: nextFor(cause, o.freshMinutes, history_days) });
+  if ("abstain" in b) {
+    // Coverage at this hour from what is on record, so a stale or reset meter still says how much history it has.
+    const weeks = b.visible.length ? seasonSupport(grid(episodes(b.visible, o.claude), Math.floor(now / HOUR) * HOUR), 1)[0]!.weeks : 0;
+    return abstain(CAUSE[b.abstain], why(b.abstain, o.freshMinutes), weeks);
+  }
   const { anchor, reset, slots } = b.basis;
   const tick = Math.floor(now / HOUR) * HOUR;
   const support = seasonSupport(slots, o.horizonHours);
@@ -169,8 +194,8 @@ export function seasonalPath(rows: Observation[], now: number,
     }
     out.push({ t: end, v: seasonalAt(rates, anchor.pct, now, end)! });
   }
-  if (out.length < 2) return { method: "hour-of-week", points: null, history_days,
-    reason: history_days < 14 ? `needs two earlier weeks of readings; has ${history_days} days`
-      : "this hour had too few readings in earlier weeks" };
+  if (out.length < 2) return history_days < MIN_WEEKS * 7
+    ? abstain("short-history", `needs two earlier weeks of readings; has ${history_days} days`, support[0]?.weeks ?? 0)
+    : abstain("sparse-hour", "this hour had too few readings in earlier weeks", support[0]?.weeks ?? 0);
   return { method: "hour-of-week", origin: now, points: out, stop, weeks: { min, max }, history_days };
 }
