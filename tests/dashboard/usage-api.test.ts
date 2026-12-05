@@ -70,7 +70,9 @@ test("labs: live readings with fixed pool ids; a missing or stale reading is nul
   expect(u.labs[0]).toEqual({ id: "codex", name: "Codex", used_pct: 97, resets_at: at(now + 60 * H), read_at: at(now - 120_000),
     stale: false, source: "live", pools: [] });
   expect(u.labs[1]).toMatchObject({ id: "cursor", used_pct: null, stale: true, source: null, read_at: at(now - 11 * 60_000) });
-  expect(u.labs[2].pools).toEqual([{ id: "gemini", used_pct: 0, resets_at: null }, { id: "other", used_pct: 40, resets_at: at(now + 3 * H) }]);
+  // Windows without a 5h/7d name keep the pool value but fill neither named slot.
+  expect(u.labs[2].pools).toEqual([{ id: "gemini", used_pct: 0, resets_at: null, weekly: { used_pct: null, resets_at: null }, five_hour: { used_pct: null, resets_at: null } },
+    { id: "other", used_pct: 40, resets_at: at(now + 3 * H), weekly: { used_pct: null, resets_at: null }, five_hour: { used_pct: null, resets_at: null } }]);
   // Kiro is retired but keeps its fixed id, always null, so a client indexing the four ids keeps working.
   expect(u.labs[3]).toEqual({ id: "kiro", name: "Kiro", used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [], retired: true });
 });
@@ -118,8 +120,8 @@ test("accounts with the same label keep their own resets and run-out", () => {
 test("a live pool past its reset reports no percentage", () => {
   const u = usageSummary(base({ vendors: { antigravity: { pct: 37, resets_at: at(now + 20 * H), observed_at: at(now - 120_000), stale: false,
     windows: [{ id: "gemini", pct: 91, resets_at: at(now - 60_000) }, { id: "other", pct: 37, resets_at: at(now + 20 * H) }] } } }));
-  expect(u.labs[2].pools).toEqual([{ id: "gemini", used_pct: null, resets_at: at(now - 60_000) },
-    { id: "other", used_pct: 37, resets_at: at(now + 20 * H) }]);
+  expect(u.labs[2].pools).toEqual([{ id: "gemini", used_pct: null, resets_at: at(now - 60_000), weekly: { used_pct: null, resets_at: null }, five_hour: { used_pct: null, resets_at: null } },
+    { id: "other", used_pct: 37, resets_at: at(now + 20 * H), weekly: { used_pct: null, resets_at: null }, five_hour: { used_pct: null, resets_at: null } }]);
 });
 
 // R-261b: one clock. The snapshot reader judged the lab fresh a moment before a reset that `now` has passed.
@@ -250,4 +252,32 @@ test("Antigravity keeps the other numeric window when the weekly meter is unrepo
   expect(usageSummary(base({ agy })).labs[2]).toMatchObject({ source: "live", used_pct: 100, pools: [{
     id: "other", weekly: { used_pct: null, resets_at: null }, five_hour: { used_pct: 100, resets_at: null },
   }] });
+});
+
+// Review #302 B3: the transfer now carries both of a pool's windows (binding first). Through the real writer, envelope
+// and snapshot reader, /api/usage keeps one row per fixed pool id with the binding value, and exposes both windows.
+test("both-window transfer reaches /api/usage as one row per pool, for new and old writers", async () => {
+  const { vendorReading } = await import("../../src/usage/vendors");
+  const { envelope, poolWindows } = await import("../../src/usage/vendor-transfer");
+  const { readVendorSnapshot } = await import("../../src/dashboard/vendors");
+  const w = (id: string, pct: number, mins: number, h: number) => ({ id, kind: mins === 300 ? "session" : "weekly",
+    usedPercent: pct, windowDurationMins: mins, resetsAt: at(now + h * H) });
+  const cache = { driver: "antigravity", instanceId: "antigravity", usageLimits: { checkedAt: at(now - 30_000), windows: [
+    w("gemini-weekly", 80, 10080, 50), w("gemini-5h", 20, 300, 3), w("3p-weekly", 10, 10080, 90), w("3p-5h", 90, 300, 2)] } };
+  const reading = vendorReading(cache, now);
+  const summary = async (antigravity: unknown) => {
+    const sent = JSON.stringify(envelope({ antigravity }, now));
+    const snap = await readVendorSnapshot(async () => ({ text: sent, mtimeMs: now }), now);
+    return usageSummary(base({ vendors: (snap as { vendors: UsageInput["vendors"] }).vendors })).labs[2];
+  };
+  const fresh = await summary(reading);
+  expect(fresh.pools.map(p => p.id)).toEqual(["gemini", "other"]);
+  expect(fresh.pools).toEqual([
+    { id: "gemini", used_pct: 80, resets_at: at(now + 50 * H), weekly: { used_pct: 80, resets_at: at(now + 50 * H) }, five_hour: { used_pct: 20, resets_at: at(now + 3 * H) } },
+    { id: "other", used_pct: 90, resets_at: at(now + 2 * H), weekly: { used_pct: 10, resets_at: at(now + 90 * H) }, five_hour: { used_pct: 90, resets_at: at(now + 2 * H) } }]);
+  expect(fresh).toMatchObject({ used_pct: 90, source: "live", stale: false });
+  // An older writer sent only the binding window per pool: same ids and values, the missing sibling is null.
+  const old = await summary({ ...reading, windows: poolWindows(reading.windows) });
+  expect(old.pools.map(p => [p.id, p.used_pct, p.resets_at])).toEqual(fresh.pools.map(p => [p.id, p.used_pct, p.resets_at]));
+  expect(old.pools[0]).toMatchObject({ five_hour: { used_pct: null, resets_at: null } });
 });

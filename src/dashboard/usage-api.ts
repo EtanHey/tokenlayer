@@ -1,5 +1,5 @@
 import type { ResetEntry } from "../fable/reset-ledger";
-import type { AgyFile, AgyWindow } from "../usage/agy-quota";
+import type { AgyFile } from "../usage/agy-quota";
 import { VENDOR_LIMITS, VENDOR_NAMES } from "./vendors";
 
 /** GET /api/usage: one small, stable read for menu-bar apps (BrainBar), from the same readings the pages use.
@@ -76,23 +76,54 @@ const poolOf = (id: string, weekly: Window, five_hour: Window) => {
   return { id, used_pct: tight?.used_pct ?? null, resets_at: tight?.resets_at ?? null, weekly, five_hour };
 };
 
-/** agy's two pools, each with its weekly and five-hour window. A window past its refresh time is null (not read since).
- * A window blocked by the weekly limit drops its off status once that limit refreshes. */
-function agyLab(agy: AgyFile | null | undefined, now: number) {
+/** The M4 transfer's Antigravity windows (T3 Code's own agy read) while that row is current: not marked stale, read at
+ * most 10 minutes ago and not over a minute ahead, a percentage in 0–100 and a 5h or 7d window (overview.js
+ * `transferMeters`). */
+function transferWindows(v: Vendor | undefined, now: number) {
+  const obs = Date.parse(v?.observed_at ?? "");
+  if (!v || v.stale || !Array.isArray(v.windows) || !(obs <= now + 60_000) || now - obs > 10 * 60_000) return { obs, windows: [] };
+  return { obs, windows: v.windows.filter(w => num(w.pct) !== null && w.pct >= 0 && w.pct <= 100 && (w.window === "5h" || w.window === "7d")) };
+}
+
+/** Both of agy's pools, each window taken from the same source the card picks (overview.js `agyState` / `pick`):
+ * agy's own window while its read is under 30 minutes old and the window has a number (0 included) or an explicit off;
+ * else the transfer's current window for that pool and window, when it is newer than agy's read or agy has nothing for
+ * the window. A window past its refresh, an aged agy window and a window no source has are null: the summary reports
+ * only current readings (the card shows an aged one with its age, and never counts it either). Each window keeps its
+ * read time, so the pool and the lab carry the time and reset of the window that binds them. Null when there is no agy
+ * file, or no window of either source is current. */
+function agyLab(agy: AgyFile | null | undefined, v: Vendor | undefined, now: number) {
   const read = Date.parse(agy?.read_at ?? "");
-  if (!agy || !Number.isFinite(read) || read > now + 60_000 || now - read > AGY_FRESH_MS) return null;
+  if (!agy || !Number.isFinite(read)) return null;
+  const fresh = read <= now + 60_000 && now - read <= AGY_FRESH_MS && agy.pools.length > 0;
   const past = (at: string | null) => at !== null && Date.parse(at) <= now;
-  const win = (m: AgyWindow, weeklyReset: string | null = null): Window => {
-    const reset = iso(m.refreshes_at);
-    const off = "off" in m && !(m.off === "weekly" && past(weeklyReset)) ? m.off : null;
-    return { used_pct: m.left_pct === null || past(reset) ? null : used(m.left_pct), resets_at: reset,
-      ...(off ? { off } : {}) };
+  const t = transferWindows(v, now);
+  type Picked = Window & { at: number };
+  const none = (resets_at: string | null = null): Picked => ({ used_pct: null, resets_at, at: NaN });
+  const pick = (id: string, p: AgyFile["pools"][number] | undefined, key: "weekly" | "five_hour"): Picked => {
+    const m = p?.[key];
+    const reset = m ? iso(m.refreshes_at) : null;
+    const off = m && "off" in m && !(m.off === "weekly" && past(iso(p!.weekly.refreshes_at))) ? m.off : null;
+    const usable = !!m && (off !== null || (m.left_pct !== null && !past(reset)));
+    const sent = t.windows.find(w => w.id === id && w.window === (key === "weekly" ? "7d" : "5h"));
+    const current = sent && !past(iso(sent.resets_at));
+    if (usable && fresh) return { used_pct: off ? null : used(m!.left_pct!), resets_at: reset, ...(off ? { off } : {}), at: read };
+    if (current && (!usable || !(t.obs <= read))) return { used_pct: sent!.pct, resets_at: iso(sent!.resets_at), at: t.obs };
+    // agy's own window that is aged, unreported or past its refresh; a reset transfer window; or nothing at all.
+    return m ? none(reset) : sent && !(t.obs <= read) ? none(iso(sent.resets_at)) : none();
   };
-  const pools = agy.pools.filter(p => (POOLS as readonly string[]).includes(p.id))
-    .map(p => poolOf(p.id, win(p.weekly), win(p.five_hour, iso(p.weekly.refreshes_at))));
-  const tight = tightest(pools);
+  const pools = POOLS.flatMap(id => {
+    const p = agy.pools.find(x => x.id === id);
+    if (!p && !t.windows.some(w => w.id === id)) return [];
+    const weekly = pick(id, p, "weekly"), five_hour = pick(id, p, "five_hour");
+    const bind = tightest([five_hour, weekly]); // on a tie the five-hour window speaks, as before
+    const bare = ({ at: _, ...w }: Picked): Window => w;
+    return [{ row: { id, used_pct: bind?.used_pct ?? null, resets_at: bind?.resets_at ?? null, weekly: bare(weekly), five_hour: bare(five_hour) },
+      at: bind?.at ?? NaN }];
+  });
+  const tight = tightest(pools.map(p => ({ ...p, used_pct: p.row.used_pct, resets_at: p.row.resets_at })));
   return tight ? { id: "antigravity" as const, used_pct: tight.used_pct, resets_at: tight.resets_at,
-    read_at: new Date(read).toISOString(), stale: false, source: "live" as const, pools } : null;
+    read_at: new Date(tight.at).toISOString(), stale: false, source: "live" as const, pools: pools.map(p => p.row) } : null;
 }
 
 /** The tightest pool that still holds a current value; null when none does. */
@@ -113,17 +144,27 @@ function limitWindows(id: typeof LABS[number], v: Vendor | undefined, live: bool
 
 function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["hand"], now: number, agy?: AgyFile | null) {
   if (id in RETIRED) return { id, used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [], retired: true };
-  const automatic = id === "antigravity" ? agyLab(agy, now) : null;
+  const automatic = id === "antigravity" ? agyLab(agy, v, now) : null;
   if (automatic) return automatic;
   // Every verdict uses ONE clock, `now` (the response's as_of): the snapshot reader judged freshness a moment earlier,
   // so a reset that fell between the two reads is re-checked here (R-261b).
   const past = (at: string | null) => at !== null && Date.parse(at) <= now;
   if (v && v.stale === false && num(v.pct) !== null) {
     const read_at = iso(v.observed_at);
-    // A pool past its own reset has not been read since: its old percentage is not current (overview.js does the same).
-    const pools = (v.windows ?? []).filter(w => (POOLS as readonly string[]).includes(w.id)).map(w => {
-      const reset = iso(w.resets_at);
-      return { id: w.id, used_pct: past(reset) ? null : num(w.pct), resets_at: reset };
+    // One pool per fixed id. The transfer may carry both of a pool's windows (binding first); each goes to its own slot,
+    // and the pool's value is its tighter window still current, as in agy's branch. A window past its own reset has
+    // not been read since: its old percentage is not current (overview.js does the same).
+    const shown = (w: NonNullable<Vendor["windows"]>[number] | undefined): Window => {
+      const reset = iso(w?.resets_at);
+      return { used_pct: !w || past(reset) ? null : num(w.pct), resets_at: w ? reset : null };
+    };
+    const pools = POOLS.flatMap(id => {
+      const own = (v.windows ?? []).filter(w => w.id === id);
+      if (!own.length) return [];
+      const tight = tightest(own.map(shown));
+      // With nothing current the pool keeps its binding window's own (passed) reset, as before.
+      return [{ id, used_pct: tight?.used_pct ?? null, resets_at: tight ? tight.resets_at : iso(own[0].resets_at),
+        weekly: shown(own.find(w => w.window === "7d")), five_hour: shown(own.find(w => w.window === "5h")) }];
     });
     if (pools.length) {
       const tight = tightest(pools);

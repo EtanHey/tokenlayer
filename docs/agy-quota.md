@@ -11,9 +11,18 @@ starting an interactive session or sending a prompt.
 2. It runs `agy usage --json` in a private process group with a 30-second deadline and a 256 KiB stdout limit.
    It discards stderr and stops the group on a deadline, overflow or CLI exit. On abort it allows up to one
    additional second for the killed process to close.
-3. It requires a successful exit and a `SUCCESS` response to the `usage` command. It accepts the Gemini and
-   Claude/GPT pools and their known weekly and five-hour bucket IDs. It retains model names from the CLI's
-   explicitly labelled model list when available.
+   Once stdout holds a complete `SUCCESS` answer, the CLI gets three more seconds to exit. If it is still
+   running then, or when the 30-second deadline arrives, the reader parses all of stdout again. It keeps the
+   reading only if stdout is exactly one complete answer (surrounding whitespace allowed). It then stops the
+   group and records `stopped_after_answer` in the receipt. Any byte written after the answer restarts the
+   check. A failing exit before then still fails, and stdout that is not one complete answer at the deadline
+   is a timeout.
+   Why: receipts from 4 December show 14 of 20 timeouts with about 2 KB of stdout, the size of a full answer,
+   that arrived 10–21 s in, with the CLI still running at 30 s. Receipts record byte counts only, so whether
+   those bytes were complete answers is inferred, not recorded.
+3. It requires a successful exit, or a complete answer kept as in step 2, and a `SUCCESS` response to the `usage`
+   command. It accepts the Gemini and Claude/GPT pools and their known weekly and five-hour bucket IDs. It retains
+   model names from the CLI's explicitly labelled model list when available.
 
 A numeric zero means the quota is exhausted. An omitted bucket or fraction is unreported. A reset timestamp
 at the Unix epoch or an omitted timestamp leaves the reset unknown. An explicit disabled flag takes precedence
@@ -45,12 +54,21 @@ CLI payloads and diagnostics stay out of the receipt.
 
 - The usage limits card shows the pool's reported models and meters. A window past its reset shows "Refreshed"
   until the next reading. A disabled window shows its reported status. An unreported window shows "Not reported".
-  When the reading is over 30 minutes old or no run has succeeded, the card falls back to the hand reading.
+  Every pool always shows both named windows. While the reading is under 30 minutes old, each window it gives a
+  number (0 included) or a disabled status comes from it. A window it did not report, or one past its refresh,
+  comes from the M4 transfer's current reading of that window (T3 Code's own agy read) when there is one. After
+  30 minutes, each window comes from that transfer reading when it is newer, and otherwise from agy's last
+  reading marked with its age; it never counts as current.
+  A window past its refresh time shows "Refreshed"; one no source has read says so. A full window whose refresh
+  is exactly one window after the read is shown as not started. The card head names the last good read, its
+  age, and the latest attempt when it failed. The hand reading shows only when it is newer than every
+  automatic source.
 - The history collector records numeric meters as used percentages (100 − left), dated at the CLI read time.
   It skips disabled and unreported meters.
 - `GET /api/vendors` carries the saved reading and per-pool history under `agy_quota`.
-- `GET /api/usage` uses a current Antigravity reading as `source: "live"`. An unreported window has null
-  usage and reset values. A disabled window also has an `off` reason.
+- `GET /api/usage` picks each window from the same source as the card, as `source: "live"`, and reports only
+  current values: an aged window is null. Its `read_at` is the read time of the window that binds the lab. A
+  window with no current source has null usage and reset values. A disabled window also has an `off` reason.
 
 ## Install (the lead, on the M1)
 
