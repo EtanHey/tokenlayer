@@ -22,9 +22,21 @@ Before has no breakdown, so its "open" capture is the same card.
 | Before | ![before 1440](before-open-1440.png) | ![before 390](before-open-390.png) |
 | After | ![after 1440](after-open-1440.png) | ![after 390](after-open-390.png) |
 
-## Screenshot diffs (ImageMagick `compare -fuzz 2%`, red = changed)
+## Screenshot diffs (red = changed)
+
+Before and after have different heights, so each pair is first padded to a shared canvas (top-left, page background
+`srgb(8,8,8)`) and then compared with ImageMagick: `magick compare -metric AE` for 0% and `-fuzz 2%` for 2%.
+`diff-*.png` are the original 2% diffs from the first capture commit and are kept as they were.
 
 | | 1440 px | 390 px |
 |---|---|---|
-| Closed | ![diff closed 1440](diff-closed-1440.png) | ![diff closed 390](diff-closed-390.png) |
-| Open | ![diff open 1440](diff-open-1440.png) | ![diff open 390](diff-open-390.png) |
+| Closed, 0% | ![diff0 closed 1440](diff0-closed-1440.png) | ![diff0 closed 390](diff0-closed-390.png) |
+| Closed, 2% | ![diff2 closed 1440](diff2-closed-1440.png) | ![diff2 closed 390](diff2-closed-390.png) |
+| Open, 0% | ![diff0 open 1440](diff0-open-1440.png) | ![diff0 open 390](diff0-open-390.png) |
+| Open, 2% | ![diff2 open 1440](diff2-open-1440.png) | ![diff2 open 390](diff2-open-390.png) |
+
+## Disclosure recording
+
+`disclosure-1440.gif`: the same synthetic fixture served at PR head b15a936 (render test helper, no Chrome run), recorded
+in the T3 browser at 1440×900. Click opens the native disclosure, Enter closes it, Space opens it again; the summary
+keeps focus key `allowances:cursor`. No motion is added: the panel appears and disappears instantly.
