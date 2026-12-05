@@ -1100,9 +1100,10 @@
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
     AGENT_SPANS, SPEND_SPANS, SPEND_SOURCES, SPEND_BY, HUB_SPANS, hubSpan, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption,
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
-    stripModel, stripCaption, stripPeak, locationNote, peakPill, foldProjects, starred, SPEND_SPECIAL,
+    stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
+    locationNote,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
     VIEWS, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys };
 
