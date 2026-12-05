@@ -14,6 +14,16 @@ Its response contains:
 - `as_of`, `window`, `limits`: reference clock, linear burn window and freshness thresholds.
 - `accounts[]`: short label, hashed credential, status, routing role, effective model catalog,
   `read_at`, `stale`, and `weekly`/`fable` meters (`pct`, `reset_at`, `observed_at`, `state`, `words`).
+  The page's Both accounts view adds the Fable meters in the browser, with no API change. Each account counts as
+  its own percentage left of its own Fable allowance (the hub's per-account `7d_oi` utilization). The total is in those
+  per-account points, out of 100% per current account; the hub sends no allowance sizes, so it is not a weighted
+  amount, and the tile says so. Only current readings count: `fresh`, or `held` (no Fable request since the reading).
+  A `stale` reading is shown as dated last-known usage with its age, out of the total. An account whose `status` is
+  `disabled` is shown as disabled with its last reading, out of the total. The hub sends no Fable entitlement signal,
+  so `state: "none"` (no Fable reading) and `"reset-since"` (no reading since its reset) are unknown: out of the total,
+  named, never counted as 0% or as full, and never shown as "not on this account" on the account's own view either.
+  A genuine 100% used is 0% left and counts. Each account's row keeps its own reset beside its held or stale
+  evidence; the tile names a reset "first" only when every account's next reset is known, else the "earliest known".
 - `routing`: saved mode, spill setting and applied state. Effective catalogs in each account are the
   models actually available; a saved role alone does not establish successful routing. Roles are
   `fable`/`other` only in partition mode; drain/off report `all models (by priority)`.
