@@ -1506,6 +1506,12 @@
   }
   /** The usual-week line served for one meter, or why there is none. */
   const served = (f, error) => f || { points: null, reason: error || "not enough history to predict yet" };
+  /** Why a vendor meter has no line: its history read failed (and when, and when it tries again), or the server is older. */
+  const forecastMissing = (failed) => {
+    const at = failed && Date.parse(failed.failed_at);
+    return failed ? `the forecast history did not load${Number.isFinite(at) ? ` at ${hm(at)}` : ""}; the next refresh, within a minute, tries again`
+      : "this server sends no usual-week line";
+  };
   const claudeForecast = () => {
     const fc = ui.data && ui.data.forecast;
     return { accounts: fc && Array.isArray(fc.accounts) ? fc.accounts : [], error: fc ? (fc.error ? "forecast history did not load" : null) : "this server sends no usual-week line" };
@@ -1664,11 +1670,12 @@
   /** Antigravity read from agy: per pool, its models, its two meters, then (with 2 h of readings) the weekly line. */
   function agyBody(body, lab, rng) {
     const forecast = ui.vendors && ui.vendors.agy_quota && ui.vendors.agy_quota.forecast;
+    const failed = !forecast && ui.vendors && ui.vendors.agy_quota && ui.vendors.agy_quota.forecast_error;
     for (const pool of sorted(lab.pools, (p) => ({ left: p.used === null ? Infinity : 1 - p.used / 100, reset: Number.isFinite(p.weekly.reset) ? p.weekly.reset : Infinity, runway: Infinity }))) {
       const section = document.createElement("section");
       section.className = "vendor-pool agy-pool";
       section.dataset.name = pool.name.toLowerCase();
-      const own = (meter) => served(forecast && forecast[pool.poolId] && forecast[pool.poolId][meter], forecast ? null : "this server sends no usual-week line");
+      const own = (meter) => served(forecast && forecast[pool.poolId] && forecast[pool.poolId][meter], forecast ? null : forecastMissing(failed));
       const shown = shownLab(pool.chart, own("weekly"), rng, undefined, "weekly limit");
       // The five-hour limit's own line and error; off while agy shows it as off.
       const five = meterForecast("five-hour limit", own("five_hour"), 100, rng.now, pool.five.off ? { off: AGY_OFF[pool.five.off] || AGY_OFF.unknown } : null);
@@ -1685,8 +1692,10 @@
       section.insertAdjacentHTML("beforeend", meterForecastsHtml([...weekly, five]));
       body.appendChild(section);
     }
-    // One quiet line for the whole card, not one per pool, while the recorded lines fill.
-    if (lab.pools.length && lab.pools.every((p) => p.chart.compact))
+    // One quiet line for the whole card, not one per pool: the failed read with its retry, or (only after a good read)
+    // that the recorded lines are still filling.
+    if (failed) body.insertAdjacentHTML("beforeend", `<p class="no-chart">${esc(forecastMissing(failed).replace(/^t/, "T"))}. The meters above are current.</p>`);
+    else if (lab.pools.length && lab.pools.every((p) => p.chart.compact))
       body.insertAdjacentHTML("beforeend", `<p class="no-chart">The recorded weekly line per pool appears after 2 h of automatic readings.</p>`);
   }
   function appendHandMeter(section, pool) {
@@ -1734,7 +1743,7 @@
     // The line for the window this card binds now (the browser may have moved on from an expired one), never another's.
     const bound = limits.find((l) => l.window === lab.window && l.m.pct === lab.used) || (limits.length === 1 ? limits[0] : null);
     const f = r && r.forecasts ? r.forecasts[lab.window || "other"] : null;
-    const shown = shownLab(lab, served(f, r && r.forecasts ? "no readings recorded for this limit yet" : "this server sends no usual-week line"), rng,
+    const shown = shownLab(lab, served(f, r && r.forecasts ? "no readings recorded for this limit yet" : forecastMissing(r && r.forecasts_error)), rng,
       undefined, bound ? bound.head.charAt(0).toLowerCase() + bound.head.slice(1) : "tightest limit");
     body.insertAdjacentHTML("beforeend", `<dl class="stats">${statsHtml(shown)}</dl>`);
     appendChart(body, shown, rng, { id: lab.id, aria: `${lab.name}: percent left, recorded and predicted`, legend: limits.length > 1 ? "Tightest limit" : limits[0].head.replace(/ limit.*/, "") });

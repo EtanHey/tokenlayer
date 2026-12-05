@@ -19,6 +19,13 @@ still available as the second view (`?forecast=pace`) until two more full weekly
   its basis names each account's own pace, span and readings. A line running past the chart's last date is cut at the
   edge; its summary still describes the whole line. With neither line, the card says why each is missing. An
   Antigravity pool too new for a chart still states its weekly forecast state beside the five-hour one.
+- **Rough line and the current reset**: a rough line is drawn only from readings of the reset cycle the card's current
+  reading is in (its reset within a minute of the recorded one), and never past the earlier of the two resets. Readings
+  from another cycle give no line and say it needs readings from this one. Claude's pool stops at the first account's
+  reset.
+- **History did not load**: when the forecast history read fails, Antigravity, Codex and Grok Build keep their current
+  meters and say the forecast history did not load, at what time, and that the next refresh (every minute) tries again.
+  That is distinct from too little history and from an older server that sends no line.
 - **Accuracy**: the meter's own last measured error from the weekly check, with the date, then one row per horizon
   with its sample size and completed cycles. Fewer than 30 checks or 2 completed cycles is labelled a thin sample. A meter that was not
   scored says so. Claude's pooled total is never given an accuracy number; each account has its own.

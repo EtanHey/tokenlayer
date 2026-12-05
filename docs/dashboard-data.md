@@ -149,7 +149,10 @@ prediction_coverage, paired, paired_mae, pace1_mae, pace3_mae, pace6_mae, pace_m
 `{scored_at:null, reason}` when it was not scored. The pooled total is never scored. A failed history read gives
 `forecast: {error: "Forecast history unavailable"}`. `/api/vendors` adds `forecasts` per vendor entry, one line per window
 the feed reports (keyed by window, so the page draws the window it binds at its own clock), and
-`agy_quota.forecast[pool][weekly|five_hour]`. Every earlier field is unchanged, so older clients read the same response.
+`agy_quota.forecast[pool][weekly|five_hour]`. When the vendor history read fails, those are absent and
+`forecasts_error` / `agy_quota.forecast_error` say so: `{error: "Forecast history unavailable", failed_at}`; the current
+meter values are still served. Absent with no error is an older server. Every earlier field is unchanged, so older
+clients read the same response.
 
 U2 adds, to every abstaining meter: `cause` (`no-readings`, `stale`, `unknown-reset`, `past-reset`, `short-history`,
 `sparse-hour`), `last_at` (the newest reading known at the origin, or null), `hour_weeks` (earlier weeks with a usable
@@ -159,7 +162,12 @@ why:"full"|"reset"|"horizon"}, rate_per_hour, lookback_hours, span_hours, readin
 `{method:"recent-pace", points:null, cause, reason}`. It is a straight line at the meter's average pace over the last
 24 h of its current reset cycle, never across a reset or drop, from a fresh reading or (Claude only) a held one the hub
 proved unchanged since. The held proof counts only when the hub's reading matches the history's last one in time, value
-and reset (within a minute); an unknown or different reset abstains as `stale`. With no known current level, no known reset ahead, or under an hour of readings it abstains.
+and reset (within a minute); an unknown or different reset abstains as `stale`. Every rough line is also checked
+against the reset the card's current reading shows for the same account, pool and window (the hub's reading for Claude
+weekly and Fable, the snapshot's `resets_at` per window for Codex and Grok Build, each pool meter's `refreshes_at` for
+Antigravity): a current reset more than a minute from the recorded one abstains as `reset-mismatch`, none as
+`unknown-reset`, one already passed as `past-reset`; within the minute, the line stops by the earlier of the two. With no
+known current level, no known reset ahead, or under an hour of readings it abstains.
 It is not scored and the page draws it only when the usual week has no line, dotted and named "Rough estimate".
 
 The line is computed from the readings the weekly check replays (`src/forecast/history.ts`, `forecastBasis` in

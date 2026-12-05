@@ -7,7 +7,7 @@ import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
 import { FRESH_MINUTES, seasonalPath, type Observation as Reading } from "../forecast/seasonal";
-import { roughPath } from "../forecast/rough";
+import { RESET_TOLERANCE_MS, roughPath } from "../forecast/rough";
 import { liveClaudeHistory } from "../forecast/history";
 import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
@@ -593,7 +593,8 @@ export function createHandler(o: {
             const opts = { claude: true, freshMinutes: FRESH_MINUTES, horizonHours: 240 };
             return [window, { ...seasonalPath(rows, now, opts),
               // The rough line beside it. Held means the hub proved no request since the reading this history ends on.
-              rough: roughPath(rows, now, { ...opts, held: heldAt(c[window], rows) }),
+              // Bounded by, and only valid in, the reset cycle the hub reports for this same account and meter now.
+              rough: roughPath(rows, now, { ...opts, held: heldAt(c[window], rows), current: { reset: Number.isFinite(toMs(c[window].reset_at)) ? toMs(c[window].reset_at) : null } }),
               measured: measuredFor(scores, `claude/${window}/${c.credential}`) }];
           })) })) };
       })() }),
@@ -750,5 +751,5 @@ export function heldAt(m: { state: string; observed_at: string | null; pct: numb
   // Same reading (time and value) AND the same reset: a proof about another reset cycle authorizes nothing here.
   // Reset headers are whole seconds and can differ by a second between requests; anything further is another reset.
   return m.state === "held" && !!last && m.pct !== null && Math.abs(last.at - observed) <= 60_000 && Math.abs(last.pct - m.pct) < 0.1 &&
-    Number.isFinite(reset) && last.reset !== null && Math.abs(last.reset - reset) <= 60_000;
+    Number.isFinite(reset) && last.reset !== null && Math.abs(last.reset - reset) <= RESET_TOLERANCE_MS;
 }

@@ -9,7 +9,9 @@ export const ROUGH_LOOKBACK_HOURS = 24;
 /** The fewest minutes between the pace's first and last points. */
 export const ROUGH_MIN_SPAN_MIN = 60;
 
-export type RoughCause = "no-readings" | "stale" | "unknown-reset" | "past-reset" | "short-span";
+/** Two reports of one reset may differ by header rounding; further apart, they are different reset cycles. */
+export const RESET_TOLERANCE_MS = 60_000;
+export type RoughCause = "no-readings" | "stale" | "unknown-reset" | "past-reset" | "short-span" | "reset-mismatch";
 export type RoughPath = {
   method: "recent-pace";
   origin: number;
@@ -30,7 +32,10 @@ export type RoughResult = RoughPath | { method: "recent-pace"; points: null; cau
 const clamp = (pct: number) => Math.max(0, Math.min(100, pct));
 
 export function roughPath(rows: Observation[], now: number,
-  o: { claude: boolean; freshMinutes: number; horizonHours: number; held?: boolean; lookbackHours?: number }): RoughResult {
+  o: { claude: boolean; freshMinutes: number; horizonHours: number; held?: boolean; lookbackHours?: number;
+    /** The reset the card's current reading shows for this same meter. Given, it must confirm the recorded cycle and
+     * bounds the line; null means the current reading reports none, so the cycle cannot be confirmed. */
+    current?: { reset: number | null } }): RoughResult {
   const no = (cause: RoughCause, reason: string): RoughResult => ({ method: "recent-pace", points: null, cause, reason });
   const visible = rows.filter(r => r.available <= now && r.at <= now && Number.isFinite(r.pct)).sort((a, b) => a.at - b.at);
   const anchor = visible.at(-1);
@@ -38,6 +43,16 @@ export function roughPath(rows: Observation[], now: number,
   const reset = activeReset(anchor);
   if (reset === null) return no("unknown-reset", "its reset time is not reported, so no line is drawn across it");
   if (reset <= now) return no("past-reset", "no reading since its reset");
+  let bound = reset;
+  if (o.current) {
+    const cur = o.current.reset;
+    if (cur === null || !Number.isFinite(cur)) return no("unknown-reset", "the current reading reports no reset time, so the recorded cycle cannot be confirmed");
+    if (cur <= now) return no("past-reset", "no reading since its reset");
+    if (Math.abs(cur - reset) > RESET_TOLERANCE_MS)
+      return no("reset-mismatch", "the recorded readings belong to a different reset cycle than the current reading; it needs readings from this cycle");
+    // Header rounding: never draw past the earlier of the two reports.
+    bound = Math.min(reset, cur);
+  }
   const fresh = now - anchor.at <= o.freshMinutes * MIN;
   if (!fresh && !o.held) return no("stale", "its current level is unknown: the last reading is old and use since then is not ruled out");
   const lookback = o.lookbackHours ?? ROUGH_LOOKBACK_HOURS;
@@ -57,8 +72,8 @@ export function roughPath(rows: Observation[], now: number,
   const rate = Math.max(0, (anchor.pct - first.pct) / (span / HOUR));
   const v0 = clamp(anchor.pct), horizon = now + o.horizonHours * HOUR;
   const full = rate > 0 ? now + (100 - v0) / rate * HOUR : Infinity;
-  const stopAt = Math.min(full, reset, horizon);
-  const stop = { at: stopAt, why: stopAt === full ? "full" as const : stopAt === reset ? "reset" as const : "horizon" as const };
+  const stopAt = Math.min(full, bound, horizon);
+  const stop = { at: stopAt, why: stopAt === full ? "full" as const : stopAt === bound ? "reset" as const : "horizon" as const };
   return { method: "recent-pace", origin: now, points: [{ t: now, v: v0 }, { t: stopAt, v: clamp(v0 + rate * (stopAt - now) / HOUR) }],
     stop, rate_per_hour: Math.round(rate * 1000) / 1000, lookback_hours: lookback, span_hours: Math.round(span / HOUR * 10) / 10,
     readings: cycle.length, anchor: fresh ? "fresh" : "held" };

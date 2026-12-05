@@ -1621,6 +1621,73 @@ test.skipIf(!chrome)("U2 repair: pool basis, Fable, compact Antigravity, Codex a
     server.stop(true);
   }
 }, 60_000);
+// #300 review round 2, B2: a failed forecast-history read is said as such on both compact Antigravity pools (weekly and
+// five-hour) and on Codex and Grok Build, with when it failed and that the next refresh retries; the meters stay. An
+// older server (no forecast and no error) keeps its own words. Both at 1440 and 390 px.
+test.skipIf(!chrome)("U2 repair: failed forecast history vs an older server, Antigravity pools and Codex at 1440 and 390 px", async () => {
+  const H = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const pools = [["gemini", "Gemini models", 70], ["other", "Other models", 40]].map(([id, label, left]) => ({ id, label, models: [],
+    weekly: { left_pct: left, refreshes_at: iso(now + 100 * H) }, five_hour: { left_pct: left, refreshes_at: iso(now + 3 * H) } }));
+  const file = { read_at: iso(now - 60_000), attempted_at: iso(now - 60_000), last_error: null, pools,
+    history: Object.fromEntries(pools.map(p => [p.id, { weekly: [], five_hour: [] }])) };
+  const failed = { error: "Forecast history unavailable", failed_at: iso(now) };
+  const cases = [
+    ["failed", serveOverview(true, undefined, () => null, undefined, { ...file, forecast_error: failed },
+      { codex: { forecasts: undefined, forecasts_error: failed }, cursor: { forecasts: undefined, forecasts_error: failed } })],
+    ["older", serveOverview(true, undefined, () => null, undefined, file, { codex: { forecasts: undefined }, cursor: { forecasts: undefined } })],
+  ] as const;
+  const b = shared;
+  const card = (id: string) => `document.querySelector('#limits article.lab[data-lab=${id}]')`;
+  try {
+    for (const [name, server] of cases) for (const width of [1440, 390]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      await until(b, `JSON.stringify({ ok: !!(${card("antigravity")}?.querySelectorAll('.agy-pool').length === 2 && ${card("codex")}?.querySelector('svg.chart')) })`, (m) => m.ok);
+      if (process.env.U2_SHOTS) for (const id of ["antigravity", "codex"]) {
+        await Bun.sleep(300);
+        const r = JSON.parse(await b.evaluate(`JSON.stringify((() => { const r = ${card(id)}.getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height }; })())`));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+        await Bun.write(join(process.env.U2_SHOTS, `history-${name}-${id}-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      if (process.env.U2_BASE) continue;
+      const v = JSON.parse(await b.evaluate(`JSON.stringify({ scroll: document.documentElement.scrollWidth, inner: innerWidth,
+        agy: ${card("antigravity")}.innerText, codex: ${card("codex")}.innerText, cursor: ${card("cursor")}.innerText,
+        pools: [...${card("antigravity")}.querySelectorAll('.agy-pool')].map(p => p.innerText) })`));
+      expect(v.scroll).toBeLessThanOrEqual(v.inner);
+      // The meters stay current either way.
+      expect(v.pools[0]).toContain("70%");
+      expect(v.pools[1]).toContain("40%");
+      expect(v.codex).toContain("36%");
+      if (name === "failed") {
+        // Each pool's weekly and five-hour summary names the failed read and when; so does the card, once, with the retry.
+        for (const p of v.pools) expect(p.match(/forecast history did not load at \d\d:\d\d/gi)?.length).toBe(2);
+        expect(v.agy).toMatch(/The forecast history did not load at \d\d:\d\d; the next refresh, within a minute, tries again\. The meters above are current\./);
+        expect(v.agy).not.toContain("appears after 2 h");
+        expect(v.agy).not.toContain("sends no usual-week line");
+        for (const t of [v.codex, v.cursor]) {
+          expect(t).toMatch(/forecast history did not load at \d\d:\d\d; the next refresh, within a minute, tries again/i);
+          expect(t).not.toContain("sends no usual-week line");
+        }
+      } else {
+        expect(v.agy).toContain("appears after 2 h");
+        expect(v.agy).not.toContain("did not load");
+        for (const t of [v.agy, v.codex, v.cursor]) expect(t).toMatch(/sends no usual-week line/i);
+      }
+      // Keyboard: sixty Tab presses from the top never stop inside the failure or forecast words (text, not controls).
+      await b.evaluate(`document.activeElement?.blur(); window.scrollTo(0, 0); true`);
+      const stops: string[] = [];
+      for (let i = 0; i < 60; i++) {
+        await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        stops.push(await b.evaluate(`(() => { const e = document.activeElement; return (e.closest('article.lab')?.dataset.lab || '-') + ':' + (e.closest('.no-chart, .meter-forecasts') ? 'text' : e.tagName); })()`));
+      }
+      expect(stops.some(s => s.endsWith(":text"))).toBe(false);
+    }
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    for (const [, server] of cases) server.stop(true);
+  }
+}, 60_000);
 // Cut D: one loader for the whole data region. A span choice dims every card under one pill (only after 200 ms); a slow
 // reply that arrives after a newer choice is dropped, the newer content stays, and focus stays on the control used.
 for (const width of [1440, 390])

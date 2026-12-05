@@ -92,3 +92,29 @@ test("the usual week's abstention carries its cause, the last reading, the histo
   expect(short.next).toBe("9.1 more days of readings");
   expect(seasonalPath([], now, o)).toMatchObject({ points: null, cause: "no-readings", last_at: null, next: "a first reading" });
 });
+
+// #300 review round 2, B1: the current meter's own reset bounds the rough line, fresh or held.
+test("the current reading's reset bounds the line; a different cycle or an unknown current reset abstains", () => {
+  const rows = steady(now - 10 * HOUR, now - 3 * MIN); // history reset: `reset` (Friday 00:00)
+  const at = (current: number | null, held = false, r = rows) => roughPath(r, now, { ...o, held, current: { reset: current } });
+  // Same reset: unchanged.
+  const same = at(reset);
+  if (!same.points) throw Error(same.reason);
+  expect(same.stop.at).toBeLessThanOrEqual(reset);
+  // The current reading resets an hour from now while the history says Friday: another cycle, no line.
+  expect(at(now + HOUR)).toMatchObject({ points: null, cause: "reset-mismatch" });
+  expect(at(now + HOUR, true, steady(now - 10 * HOUR, now - 2 * HOUR))).toMatchObject({ points: null, cause: "reset-mismatch" });
+  // Inside the 60 s normalization tolerance, either direction: the line never passes the earlier of the two.
+  const near = steady(now - 10 * HOUR, now - 3 * MIN).map(x => ({ ...x, reset: now + 5 * HOUR }));
+  for (const d of [-60_000, -59_000, -1_000, 1_000, 60_000]) {
+    const r = at(now + 5 * HOUR + d, false, near);
+    if (!r.points) throw Error(r.reason);
+    expect(r.stop.at).toBeLessThanOrEqual(Math.min(now + 5 * HOUR, now + 5 * HOUR + d));
+    expect(r.points.at(-1)!.t).toBe(r.stop.at);
+  }
+  expect(at(now + 5 * HOUR - 60_001, false, near)).toMatchObject({ points: null, cause: "reset-mismatch" });
+  expect(at(now + 5 * HOUR + 60_001, false, near)).toMatchObject({ points: null, cause: "reset-mismatch" });
+  // Unknown or passed current reset: no cycle to confirm.
+  expect(at(null)).toMatchObject({ points: null, cause: "unknown-reset" });
+  expect(at(now - MIN)).toMatchObject({ points: null, cause: "past-reset" });
+});

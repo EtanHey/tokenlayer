@@ -161,19 +161,26 @@ export async function vendorReadings(ch:Pick<ClickHouse,'queryJSON'>, now = Date
 /** The hour-of-week line for one series and window, from that window's own readings only, with its own measured
  * error. The same basis the weekly check replays (`seasonalPath` over `forecastBasis`). */
 export function vendorForecast(readings: Map<string, Observation[]> | null, key: string, window: string | null,
-  scores: ReturnType<typeof readScores>, now = Date.now()) {
+  scores: ReturnType<typeof readScores>, now = Date.now(), currentReset?: number | null) {
   const id = `${key}/${window ?? 'other'}`;
   const rows = readings?.get(id) ?? [];
   const opts = { claude: false, horizonHours: 240, freshMinutes: key.startsWith('antigravity') ? AGY_FRESH_MINUTES : FRESH_MINUTES };
   // Vendors are read on a timer, so a missing recent reading is never proof of idle: no held anchor here.
-  return { ...seasonalPath(rows, now, opts), rough: roughPath(rows, now, opts), measured: measuredFor(scores, id) };
+  // The rough line must be in, and stop by, the reset the current snapshot shows for this same window.
+  return { ...seasonalPath(rows, now, opts), rough: roughPath(rows, now, { ...opts, ...(currentReset === undefined ? {} : { current: { reset: currentReset } }) }),
+    measured: measuredFor(scores, id) };
 }
 /** Codex and Grok Build: a line per window the feed reports, so the browser draws the one it binds at its own clock. */
-const windowForecasts = (readings: Map<string, Observation[]> | null, id: string, r: {window: string|null; windows?: unknown},
+const windowForecasts = (readings: Map<string, Observation[]> | null, id: string, r: {window: string|null; resets_at?: unknown; windows?: unknown},
   scores: ReturnType<typeof readScores>, now: number) => {
-  const windows = new Set<string|null>([r.window, ...(Array.isArray(r.windows) ? r.windows.map((w: any) => w?.window ?? null) : [])]);
-  return Object.fromEntries([...windows].map(w => [w ?? 'other', vendorForecast(readings, id, w, scores, now)]));
+  const listed = Array.isArray(r.windows) ? r.windows as {window?: string|null; resets_at?: unknown}[] : [];
+  const windows = new Set<string|null>([r.window, ...listed.map(w => w?.window ?? null)]);
+  return Object.fromEntries([...windows].map(w => [w ?? 'other', vendorForecast(readings, id, w, scores, now,
+    resetOf(listed.find(x => (x?.window ?? null) === w)?.resets_at ?? (w === r.window ? r.resets_at : null)))]));
 };
+/** A snapshot's reset time in ms, or null when it shows none. */
+const resetOf = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : null; };
+const FORECAST_UNAVAILABLE = 'Forecast history unavailable';
 
 /** GETs only read history; a failed history query must not hide the latest snapshot. */
 export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<Snapshot> = readVendorSnapshot,
@@ -193,16 +200,18 @@ export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, re
   const scored = scores();
   // The default prediction for each agy meter, from its own recorded series.
   const agyForecast = () => file && readings ? Object.fromEntries(file.pools.map(p => [p.id, Object.fromEntries(AGY_WINDOWS.map(([meter, window]) =>
-    [meter, vendorForecast(readings, agyKey(p.id, window), window, scored, now)]))])) : undefined;
+    [meter, vendorForecast(readings, agyKey(p.id, window), window, scored, now, resetOf(p[meter]?.refreshes_at))]))])) : undefined;
+  // The readings were asked for and the read failed: say so (and when), not "no line" or "an older server".
+  const failed = readings === null && !('error' in snapshot && !file) ? {error:FORECAST_UNAVAILABLE, failed_at:new Date(now).toISOString()} : null;
   const agy_quota = file ? {...file, history:agyHistory(history, unavailable),
     ...(coverage ? {history_coverage:agyHistory(coverage, undefined)} : {}),
-    ...(readings ? {forecast:agyForecast()} : {})} : null;
+    ...(readings ? {forecast:agyForecast()} : failed ? {forecast_error:failed} : {})} : null;
   const agyPart = agy_quota ? {agy_quota} : {};
   if ('error' in snapshot) return {error:'Vendor snapshot unavailable', ...agyPart};
   return {...snapshot,vendors:Object.fromEntries(ids.map(id => [id,{...snapshot.vendors[id],
     history:history ? history[id] : unavailable,
     history_coverage:coverage?.[id],
-    ...(readings ? {forecasts:windowForecasts(readings, id, snapshot.vendors[id], scored, now)} : {}),
+    ...(readings ? {forecasts:windowForecasts(readings, id, snapshot.vendors[id], scored, now)} : failed ? {forecasts_error:failed} : {}),
     ...(id === 'antigravity' ? {pool_history:Object.fromEntries(ANTIGRAVITY_POOLS.map(pool =>
       [pool, history ? history[poolKey(pool)] : unavailable])),
       pool_history_coverage:coverage && Object.fromEntries(ANTIGRAVITY_POOLS.map(pool => [pool, coverage[poolKey(pool)]]))

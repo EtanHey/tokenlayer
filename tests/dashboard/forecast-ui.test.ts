@@ -176,3 +176,17 @@ test("U2: no usual week and no rough line: the card says what limits each", () =
   const s = TL.usualStats({ ...stale, rough: { method: "recent-pace", points: null, cause: "stale", reason: "its current level is unknown: the last reading is old and use since then is not ruled out" } }, 100, now);
   expect(s.roughWhy).toBe("its current level is unknown: the last reading is old and use since then is not ruled out");
 });
+
+// #300 review round 2, B1: two accounts resetting at different times. The pool stops at the earlier reset (each account's
+// line is already bounded by its own current reset on the server) and only the account resetting there gives its share back.
+test("U2: the combined Claude rough line stops at the first account's reset, never past it", () => {
+  const a = rough(60, 1, 3, "reset"), b = rough(20, 0.5, 50, "reset");
+  const pool = TL.sumForecasts([a, b], now, ["a", "b"]);
+  expect(Math.max(...pool.points.map((p: any) => p.t))).toBe(now + 3 * H);
+  expect(pool.stop).toEqual({ at: now + 3 * H, why: "reset" });
+  expect(pool.points.at(-1)).toEqual({ t: now + 3 * H, v: 63 + 21.5 });
+  expect(pool.gain).toBe(63);
+  expect(TL.roughStats(pool, 200, now).outlook.sub).toBe(TL.dayHm(now + 3 * H) + ", if the last 24 h pace holds");
+  // Swapped order: same answer.
+  expect(TL.sumForecasts([b, a], now, ["b", "a"]).stop).toEqual({ at: now + 3 * H, why: "reset" });
+});
