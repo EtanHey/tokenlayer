@@ -165,6 +165,35 @@
     return { used: counted ? r1(used) : null, cap: 100 * counted, stale, resetSince, missing, caveats };
   }
 
+  /**
+   * Fable with every account together. Each account has its own Fable allowance, and the hub reports it as that
+   * account's 7d_oi utilization, so each account counts as its own "% left of 100%", the same figure as its own tile.
+   * The total is in those per-account points: the hub sends no allowance sizes, so it is not a weighted amount.
+   * Only current contributions count: a fresh reading, or a held one (proven unchanged: no Fable request since it).
+   * kind "dated": a stale reading, kept as last-known usage with its age, out of the total.
+   * kind "disabled": the account is disabled, so not available now; its last reading is kept, out of the total.
+   * kind "unknown": no Fable reading, or none since its reset. The hub has no entitlement signal, so this is never
+   * read as zero, full or "not on this account".
+   * firstReset names the earliest known future reset; complete is false when any account's next reset is unknown.
+   */
+  function fablePool(accounts, now) {
+    const parts = accounts.map((a) => {
+      const m = a.fable || { state: "none", pct: null };
+      const reset = ms(m.reset_at), read = m.pct !== null && m.pct !== undefined;
+      const last = read ? r1(Math.max(0, 100 - m.pct)) : null;
+      const kind = a.status === "disabled" || a.disabled === true ? "disabled"
+        : !read ? "unknown" : m.state === "stale" ? "dated" : "current";
+      return { label: a.label, credential: a.credential, kind, left: kind === "current" ? last : null, last, state: m.state, reset,
+        age_s: read ? m.age_s : null, held: kind === "current" ? heldWords(m) : null,
+        why: read ? null : m.state === "reset-since" ? "No reading since its reset" : "No Fable reading yet" };
+    });
+    const current = parts.filter((p) => p.kind === "current");
+    const future = parts.filter((p) => Number.isFinite(p.reset) && p.reset > now).sort((a, b) => a.reset - b.reset);
+    return { left: current.length ? r1(current.reduce((s, p) => s + p.left, 0)) : null, cap: 100 * current.length, of: 100 * parts.length,
+      current: current.length, total: parts.length, parts, excluded: parts.filter((p) => p.kind !== "current").map((p) => p.label),
+      firstReset: future.length ? { label: future[0].label, at: future[0].reset, complete: future.length === parts.length } : null };
+  }
+
   /** Why one account's pace is not known, in words. */
   function paceWhy(acct, b, minSpan = 15) {
     const m = acct.weekly || {};
@@ -861,7 +890,7 @@
   const SPEND_BY = {
     agent: { key: "agents", caption: "by agent", totals: "agent" },
     location: { key: "locations", caption: "by where it ran", totals: "location" },
-    model: { key: "families", caption: "by model family", totals: "model family" },
+    model: { key: "models", caption: "by model", totals: "model" },
   };
   /** The span the hub source can show for a span asked for: the longer spans fall back to its longest, 30 days. */
   const hubSpan = (span) => HUB_SPANS.includes(span) ? span : "30d";
@@ -936,7 +965,8 @@
     return bucket === "day" ? p.wd : bucket === "week" ? `${p.d} ${p.mon.slice(0, 3)}` : p.mon.slice(0, 3);
   }
   /** The parts of a split ({key: tokens}) in `order` ([{key, name}]), the ones with tokens only. */
-  const splitParts = (split, order) => order.map(({ key, name }) => ({ key, name, count: Number(split?.[key]) || 0 })).filter(p => p.count > 0);
+  const splitParts = (split, order) => order.map(({ key, name }) => ({ key, name,
+    count: split && Object.prototype.hasOwnProperty.call(split, key) ? Number(split[key]) || 0 : 0 })).filter(p => p.count > 0);
   const spendEmpty = (spanId) => spanId === "lastweek" ? "No requests recorded last week."
     : spanId === "30d" ? "No requests recorded in the last 30 days." : "No requests recorded yet this week.";
 
@@ -978,7 +1008,8 @@
       for (const x of drawn) x.thin = px * x.count / shown < 4;
       const top = p.tokens <= 0 ? null : mode === "share" || i === peakAt ? shortTokens(p.tokens) : null;
       return { start: p.start, from: p.from, tokens: p.tokens, px: Math.round(px * 100) / 100, parts: drawn, top, peak: i === peakAt,
-        part: !!(p.in_progress || p.clipped), in_progress: !!p.in_progress, clipped: !!p.clipped, pre: !!p.before_records, future: !!p.future };
+        part: !!(p.in_progress || p.clipped), in_progress: !!p.in_progress, clipped: !!p.clipped, pre: !!p.before_records, future: !!p.future,
+        uncovered: p.uncovered || [] };
     });
     const axis = mode === "share" ? ["100%", "50%", "0%"] : peakTokens > 0 ? [shortTokens(peakTokens), shortTokens(peakTokens / 2), "0"] : [];
     return { mode, peakAt, cols, axis };
@@ -989,6 +1020,23 @@
   function stripPeak(s, model) {
     const peak = model.mode === "share" ? null : model.cols[model.peakAt];
     return peak ? { value: shortTokens(peak.tokens), when: `${s.bucket === "day" ? "on" : "in"} ${stripWhen(s, peak)}` } : null;
+  }
+  /** By where it ran: a place either names the app that launched it (T3 Code, Codex Desktop stamp their own names) or
+   * only reports the mode the agent recorded for itself. The note names the second kind, so Terminal and Headless never
+   * read as "launched from a terminal by hand": a cmuxlayer pane or a script leaves no mark, and an app can override the
+   * agent's marker. Older Claude rows that cannot tell T3 from another SDK app say so. HTML (code spans); "" if none. */
+  const HOW_ONLY = { terminal: "Terminal", headless: "Headless" };
+  function locationNote(groups) {
+    const howOnly = groups.filter((g) => g.launched_by == null && HOW_ONLY[g.key]).map((g) => HOW_ONLY[g.key]);
+    const out = [];
+    if (howOnly.length) {
+      out.push(`${howOnly.join(" and ")} ${howOnly.length > 1 ? "are" : "is"} the mode the agent itself recorded, not what launched it, which is not recorded.`);
+      if (howOnly.includes("Headless"))
+        out.push("Headless includes <code>claude -p</code>, Agent SDK apps that do not name themselves, <code>codex exec</code> and the Codex SDK.");
+    }
+    if (groups.some((g) => g.key === "t3-or-sdk"))
+      out.push("T3 or Agent SDK: older Claude rows kept no record of whether T3 or another Agent SDK app launched them.");
+    return out.join(" ");
   }
   /** The words under the strip: how to read it, and which bars are part periods (still filling, or cut by the span's start). */
   function stripCaption(s, model, grouping) {
@@ -1004,7 +1052,66 @@
     if (filling.length) words.push(`In progress: ${filling.join(", ")}.`);
     if (clipped.length) words.push(`Clipped start: ${clipped.join(", ")}.`);
     if (model.cols.some((c) => c.pre) && s.first_day) words.push(`No records before ${dayOf(s.first_day)}.`);
+    const missing = coverageWords(s, [...new Set(model.cols.flatMap((c) => c.uncovered))]);
+    if (missing) words.push(`Dotted underline: ${missing[0].toLowerCase() + missing.slice(1)}`);
     return words.join(" ");
+  }
+  /** Which agents a bar lacks records for, and since when: "No Claude records before Wed 15 Apr." (absent, not zero). */
+  function coverageWords(s, keys) {
+    const gaps = (s.coverage || []).filter((c) => keys.includes(c.key));
+    return gaps.length ? gaps.map((c) => `No ${c.name} records before ${dayOf(c.first_day)}`).join("; ") + "." : "";
+  }
+  const monthLong = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", month: "long", year: "numeric" });
+  /** A bar's calendar dates in Israel time, as its readout says them: the day with its weekday and year, a week's first and
+   * last day with the year, a month's full name and year (a cut start adds "from" and its first day), and ", so far"
+   * while it is still filling. */
+  function periodWords(bucket, p) {
+    const from = p.clipped ? p.from : p.start;
+    const w = bucket === "day" ? `${dayOf(p.start)} ${p.start.slice(0, 4)}`
+      : bucket === "week" ? `${dayOf(from)} to ${dayOf(p.end)} ${p.end.slice(0, 4)}`
+        : monthLong.format(new Date(Date.parse(p.start + "T12:00:00Z"))) + (p.clipped ? `, from ${dayOf(p.from)}` : "");
+    return w + (p.in_progress ? ", so far" : "");
+  }
+  /** The span's own dates (first and last day, with the year), the fixed scope of every legend and project readout. */
+  const spanWords = (s) => s.from === s.to ? `${dayOf(s.from)} ${s.from.slice(0, 4)}` : `${dayOf(s.from)} ${s.from.slice(0, 4) === s.to.slice(0, 4) ? "" : s.from.slice(0, 4) + " "}to ${dayOf(s.to)} ${s.to.slice(0, 4)}`;
+  /** Exact tokens and their share of the whole they sit in: "6,371,558 tokens, 1.9% of this day's tokens". */
+  function shareWords(count, whole, of) {
+    // 100% is said only for the whole: near it the share keeps a decimal, and closer still it says "over 99.9%".
+    const share = whole > 0 && count > 0 ? 100 * count / whole : 0;
+    const pct = share === 0 ? "0%" : count >= whole ? "100%" : share >= 99.95 ? "over 99.9%" : share >= 99.5 ? share.toFixed(1) + "%"
+      : share >= 10 ? r0(share) + "%" : share >= 0.1 ? share.toFixed(1) + "%" : "under 0.1%";
+    return `${Math.round(count).toLocaleString("en")} tokens, ${pct} of ${of}`;
+  }
+  /**
+   * One bar's readout as data (no DOM). `k` is the index of the part read, among every part of the bar (tiny ones too, which
+   * draw as nothing); null reads the whole bar, listing every part. The words carry the bar's dates, the part's exact
+   * tokens and share, and any agent the bar has no records for.
+   */
+  function barReadout(s, model, i, k, parts) {
+    const c = model.cols[i], p = s.periods[i], per = { day: "day", week: "week", month: "month" }[s.bucket];
+    const when = periodWords(s.bucket, p);
+    if (c.pre) return { when, n: `Before the records start (${dayOf(s.first_day)}): nothing could be recorded.` };
+    if (c.future) return { when, n: "Still to come." };
+    const note = coverageWords(s, c.uncovered);
+    if (!p.tokens) return { when, n: "No usage recorded.", note };
+    const x = k === null ? null : parts[k];
+    if (!x) return { when, n: `${Math.round(p.tokens).toLocaleString("en")} tokens in all`, note,
+      list: parts.map((y) => ({ key: y.key, name: y.name, v: tokenWords(y.count) })) };
+    const drawn = c.parts.some((y) => y.key === x.key);
+    return { when, what: x.name, key: x.key, n: shareWords(x.count, p.tokens, `this ${per}'s tokens`),
+      step: `${k + 1} of ${parts.length}${drawn ? "" : ", too small to draw at this scale"}`, note };
+  }
+  /** By model's colours: each id takes its family's colour, a little darker for each id after the first in that family;
+   * a row with no model id is drawn hollow, apart from ids with no known family. */
+  function modelClasses(order) {
+    const out = new Map();
+    let family = null, n = 0;
+    for (const o of order) {
+      if (o.family !== family) { family = o.family; n = 0; }
+      out.set(o.key, o.family + (n ? " m-s" + Math.min(3, n) : ""));
+      n++;
+    }
+    return (k) => out.get(k) || "other";
   }
   /** Bucket rows: they sit at the bottom of the list, as on the hub view. */
   const SPEND_SPECIAL = { "(other)": "Other folders", "(no folder recorded)": "No folder recorded", "(no session id)": "No session id" };
@@ -1174,8 +1281,10 @@
     AGENT_SPANS, SPEND_SPANS, SPEND_SOURCES, SPEND_BY, HUB_SPANS, hubSpan, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption,
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
     stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
-    accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
+    coverageWords, periodWords, spanWords, shareWords, barReadout, modelClasses,
+    accountModel, poolHeadline, fablePool, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
+    locationNote,
     refreshWords, agyRefreshWords, newerAgy, keepAgy, usableAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
     VIEWS, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys, whyWords, roughStats };
 
@@ -1554,6 +1663,46 @@
       <div class="bar agy-bar${left / cap <= 0.15 ? " low" : ""}" role="img" aria-label="${esc(label)}: ${r0(left)}% ${of}"><i data-w="${Math.max(0, Math.min(100, left / cap * 100))}"></i></div>
       <p class="agy-when">${when}</p></div>`;
   }
+  /**
+   * The pooled Fable tile: the current total, then one bar segment and one row per account in its own units (% left of
+   * its own allowance). A row keeps the account's reset beside its held or stale evidence. Anything out of the total
+   * (dated, disabled, unread) is a hatched segment with its reason, never an empty (0%) one.
+   */
+  function fablePoolTile(label, p, now) {
+    const head = `<span class="agy-label">${esc(label)}</span>`;
+    const ago = (x) => span((x.age_s || 0) * 1000);
+    const resetLine = (x) => Number.isFinite(x.reset) ? (x.reset > now ? `resets ${fullDay(x.reset)} · in ${span(x.reset - now)}` : `reset ${fullDay(x.reset)}`) : "reset time unknown";
+    const VALUE = { dated: "Not current", disabled: "Disabled", unknown: "Not read" };
+    const pieces = p.parts.map((x) => x.kind !== "current"
+      ? `<span class="fable-seg out ${x.kind}"></span>`
+      : `<span class="fable-seg bar${x.left <= 15 ? " low" : ""}"><i data-w="${Math.max(0, Math.min(100, x.left))}"></i></span>`).join("");
+    const aria = p.parts.map((x) => `${x.label} ${x.kind === "current" ? r0(x.left) + "% left" : VALUE[x.kind].toLowerCase()}`).join(", ");
+    const rows = p.parts.map((x) => {
+      const value = x.kind === "current" ? `<span class="fable-val${x.left <= 15 ? " low" : ""}">${r0(x.left)}% left</span>`
+        : `<span class="fable-val none">${VALUE[x.kind]}</span>`;
+      const subs = x.kind === "current" ? [esc(resetLine(x)), ...(x.held ? [esc(x.held)] : [])]
+        : x.kind === "dated" ? [`<span class="stale">${ICON.clock}Last read ${esc(ago(x))} ago: ${r0(x.last)}% left then. It may be out of date, so it is not in the total</span>`, esc(resetLine(x))]
+        : x.kind === "disabled" ? [esc("Account disabled, so not in the total" + (x.last === null ? "" : `; last reading ${r0(x.last)}% left, read ${ago(x)} ago`)),
+          ...(Number.isFinite(x.reset) ? [esc(resetLine(x))] : [])]
+        : x.state === "reset-since" && Number.isFinite(x.reset) ? [esc(`${x.why} ${fullDay(x.reset)}, so not in the total`)]
+        : [esc(`${x.why}, so not in the total`), ...(x.reset > now ? [esc(resetLine(x))] : [])];
+      return `<li><span class="fable-who">${esc(x.label)}</span>${value}${subs.map((t) => `<span class="fable-sub">${t}</span>`).join("")}</li>`;
+    }).join("");
+    const split = `<div class="fable-split" role="img" aria-label="${esc(label)} by account: ${esc(aria)}">${pieces}</div>`;
+    const tail = `<ul class="fable-parts">${rows}</ul><p class="fable-units">Each account's own Fable allowance counts as 100%, whatever its size.</p>`;
+    const all = p.total === 2 ? "either account" : "any account";
+    if (p.left === null)
+      return `<div class="agy-meter fable-pool">${head}<div class="figure"><span class="big none">No reading</span></div>` +
+        `${split}<p class="agy-when">${p.parts.some((x) => x.kind !== "unknown") ? `nothing current on ${all}` : `nothing read on ${all}`}</p>${tail}</div>`;
+    const of = p.current === p.total ? `left of ${p.cap}%` : `left of ${p.cap}% current`;
+    const f = p.firstReset;
+    const when = p.current < p.total ? `Current on ${p.current} of ${p.total} accounts`
+      : !f ? "no reset time known"
+      : f.complete ? `${f.label} resets first, ${fullDay(f.at)} · in ${span(f.at - now)}`
+      : `Earliest known reset: ${f.label}, ${fullDay(f.at)} · in ${span(f.at - now)}`;
+    return `<div class="agy-meter fable-pool">${head}<div class="figure"><span class="big">${r0(p.left)}%</span><span class="of">${of}</span></div>` +
+      `${split}<p class="agy-when">${esc(when)}</p>${tail}</div>`;
+  }
   const meters = (tiles) => `<div class="agy-meters">${tiles.join("")}</div>`;
   /** The stats row. Usual week (default): where the line ends, the reset, what it learned from, then the recent pace.
    * Recent pace: the earlier stats, unchanged. A stat that can only say "Unknown" is left out of a compact card. */
@@ -1799,7 +1948,8 @@
         .sort((a, b) => a.z - b.z)[0];
       const when = first ? `${first.m.acct.label} resets first, ${fullDay(first.z)} · in ${span(first.z - now)}` : "no account reset known";
       section.insertAdjacentHTML("beforeend", meters([meterTile(`Weekly limit, ${poolWord.toLowerCase()}`,
-        { pct: lab.used, state: lab.used === null ? "none" : "fresh", reset_at: null, when }, now, lab.cap)]) + figNote +
+        { pct: lab.used, state: lab.used === null ? "none" : "fresh", reset_at: null, when }, now, lab.cap),
+        fablePoolTile(`Fable weekly limit, ${poolWord.toLowerCase()}`, fablePool(lab.models.map((m) => m.acct), now), now)]) + figNote +
         `<dl class="stats">${statsHtml(shown)}</dl>` +
         ([...(lab.caveats || []), ...(lab.notes || [])].length ? `<p class="lab-note">${esc([...(lab.caveats || []), ...(lab.notes || [])].join("; "))}.</p>` : ""));
       appendChart(section, shown, rng, { id: "claude", aria: "Claude: pool percent left, recorded and predicted", legend: "Pool" });
@@ -1809,10 +1959,12 @@
     const acct = model.acct, read = ms(acct.read_at);
     identityControl(section, "claude", acct.account_handle);
     const shown = shownLab(accountLab(model, rng), served(weeklyOf(model), fc.error), rng, undefined, "weekly limit");
-    const fable = acct.fable && (acct.fable.pct !== null || acct.role === "fable") ? acct.fable : { quiet: "Not on this account" };
-    // Fable's own line and error, never the weekly one; a Fable limit the account does not have is shown as off.
+    // The hub sends no Fable entitlement signal: an unread Fable meter is unread, never "not on this account".
+    const fable = acct.fable || { state: "none", pct: null };
+    const unread = fable.pct === null || fable.pct === undefined;
+    // Fable's own line and error, never the weekly one; an unread meter has no prediction and says why.
     const others = [meterForecast("Fable weekly limit", served(forecastOf(model, "fable"), fc.error), 100, now,
-      fable.quiet ? { off: fable.quiet } : null)];
+      unread ? { missing: fable.state === "reset-since" ? "no Fable reading since its reset" : "no Fable reading on this account yet" } : null)];
     section.insertAdjacentHTML("beforeend", `<p class="acct-meta">${esc(servesWords(acct, data.routing, data.accounts))} · ` +
       `${Number.isFinite(read) ? "read " + esc(span(now - read)) + " ago" : "never read"}</p>` +
       meters([meterTile("Weekly limit", acct.weekly, now), meterTile("Fable weekly limit", fable, now),
@@ -2183,31 +2335,247 @@
 
   /** The strip read by pointer or keyboard, as every other chart: ←/→ (Home/End) step a cursor across the columns, the
    * pointer follows the column under it, and one line by the column says its period, both cuts and its tokens. */
-  function inspectStrip(host, model) {
+  // ---------- immediate readouts (no native title delay): bar parts, project parts and legend entries ----------
+  // One readout at a time: opening one closes whichever was open (a tapped bar's readout stays until then).
+  let closeReadout = null;
+  let outsideWatched = false;
+  const takeReadout = (close) => {
+    if (closeReadout && closeReadout !== close) closeReadout();
+    closeReadout = close;
+    if (outsideWatched) return;
+    // A tap or click anywhere else closes it too (one listener for the page, added with the first readout).
+    outsideWatched = true;
+    document.addEventListener("pointerdown", (e) => {
+      if (closeReadout && !e.target.closest?.("#spend-strip .strip, #spend-rows .row.apps, .spend-totals .tot, .tip.on")) { closeReadout(); closeReadout = null; }
+    });
+  };
+  /** A readout's markup: the dates, then what (with its swatch) and how much, a step count, the full list, any note. */
+  function readoutHTML(r, cls) {
+    return `<span class="r-when">${esc(r.when)}</span>` +
+      (r.what ? `<span class="r-what"><i class="sw ${cls(r.key)}" aria-hidden="true"></i><b>${esc(r.what)}</b></span>` : "") +
+      (r.n ? `<span class="r-n">${esc(r.n)}</span>` : "") +
+      (r.list ? `<span class="r-list">${r.list.map((x) => `<span class="r-row"><i class="sw ${cls(x.key)}" aria-hidden="true"></i>` +
+        `<span class="r-k">${esc(x.name)}</span><span class="r-v">${esc(x.v)}</span></span>`).join("")}</span>` : "") +
+      (r.step ? `<span class="r-step">${esc(r.step)}</span>` : "") + (r.note ? `<span class="r-note">${esc(r.note)}</span>` : "");
+  }
+  /**
+   * Places `tip` (absolutely positioned in `box`) by the anchor rect `a`: centred on it across, inside both the box and the
+   * viewport; on the `prefer`red side of it when that side has room, else on the roomier side, never over the anchor. A
+   * readout taller than either side's room gets that room as its height, so it never runs off the screen.
+   */
+  function placeTip(tip, box, a, prefer) {
+    tip.style.maxHeight = "";
+    const b = box.getBoundingClientRect(), w = tip.offsetWidth, edge = 4, gap = 6;
+    const vw = document.documentElement.clientWidth || innerWidth, vh = innerHeight;
+    const lo = Math.max(0, edge - b.left), hi = Math.min(b.width, vw - edge - b.left) - w;
+    tip.style.left = Math.max(lo, Math.min(hi, a.left - b.left + a.width / 2 - w / 2)) + "px";
+    let h = tip.offsetHeight;
+    const room = { above: a.top - gap - edge, below: vh - a.bottom - gap - edge };
+    const other = prefer === "above" ? "below" : "above";
+    const side = room[prefer] >= h || room[prefer] >= room[other] ? prefer : other;
+    // Too tall for either side: the readout is pinned. It takes the room it has, keeps the exact count, share and date
+    // in a header that stays in view at any scroll, scrolls the rest (wheel, finger, or keys once Tab reaches it), and
+    // says there is more; the chart under it does not move.
+    tip.classList.remove("pinned");
+    tip.removeAttribute("tabindex");
+    if (h > room[side]) {
+      tip.classList.add("pinned");
+      tip.tabIndex = 0;
+      if (!tip.querySelector(":scope > .r-head")) {
+        const head = document.createElement("span");
+        head.className = "r-head";
+        head.append(...[tip.querySelector(":scope > .r-n"), tip.querySelector(":scope > .r-when")].filter(Boolean));
+        tip.prepend(head);
+      }
+      if (!tip.querySelector(":scope > .r-more"))
+        tip.insertAdjacentHTML("beforeend", `<span class="r-more">More below. Scroll here, or press Tab to reach it.</span>`);
+      tip.style.maxHeight = Math.max(72, Math.min(room[side], innerHeight - 2 * edge)) + "px";
+      tip.scrollTop = 0;
+      h = tip.offsetHeight;
+    }
+    tip.style.bottom = "auto";
+    tip.style.top = (side === "above" ? a.top - gap - h : a.bottom + gap) - b.top + "px";
+  }
+  /**
+   * Wires a readout to the element it reads (`ownerOf()`): a pinned readout is the next Tab stop after it (Shift+Tab or
+   * Escape go back), and moving the pointer or focus between the two keeps it open. Nothing is ever focused unasked.
+   */
+  function linkTip(tip, ownerOf, hide) {
+    const inTip = (n) => !!n && tip.contains(n);
+    const pinned = () => tip.classList.contains("on") && tip.classList.contains("pinned");
+    tip.addEventListener("keydown", (e) => {
+      const owner = ownerOf();
+      if (!owner) return;
+      if (e.key === "Escape" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); owner.focus({ preventScroll: true }); return; }
+      if (e.key !== "Tab") return;
+      // Tab goes on from the owner, as it would have without the readout in between.
+      const stops = [...document.querySelectorAll('a[href], button:not([disabled]), input, select, [tabindex="0"]')].filter((x) => x !== tip && x.offsetParent);
+      const next = stops[stops.indexOf(owner) + 1];
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+    tip.addEventListener("blur", (e) => { if (e.relatedTarget !== ownerOf() && !inTip(e.relatedTarget)) hide(); });
+    tip.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "touch") return;
+      const owner = ownerOf();
+      if (owner && (owner.contains(e.relatedTarget) || document.activeElement === owner || inTip(document.activeElement))) return;
+      hide();
+    });
+    return {
+      inTip,
+      /** Call from the owner's keydown: Tab moves into a pinned readout. */
+      tabInto(e) { if (e.key === "Tab" && !e.shiftKey && pinned()) { e.preventDefault(); tip.focus({ preventScroll: true }); return true; } return false; },
+    };
+  }
+  /**
+   * The strip's readouts. A pointer reads the part under it at once (the whole bar off its parts); a tap reads it, and each
+   * further tap on the same bar steps to its next part, tiny ones included, then back to the whole bar. The keyboard keeps
+   * Left/Right (and Home/End) for bars and adds Up/Down for each bar's parts, Escape back to the whole bar. Tiny parts are
+   * never grown to be hit: their readout says they are too small to draw.
+   */
+  function inspectStrip(host, model, s, all, cls) {
     const plot = host.querySelector(".strip"), tip = host.querySelector(".strip-tip"), cols = [...plot.querySelectorAll(".col")];
     if (!cols.length) return;
-    const n = cols.length, start = model.cols.findLastIndex((c) => !c.future);
-    let key = null;
-    const show = (i) => {
-      cols.forEach((c, k) => c.classList.toggle("on", k === i));
-      tip.textContent = cols[i].dataset.tip;
+    const n = cols.length, start = Math.max(0, model.cols.findLastIndex((c) => !c.future));
+    let key = null, at = null;
+    const show = (i, k) => {
+      takeReadout(hide);
+      at = { i, k };
+      cols.forEach((c, j) => c.classList.toggle("on", j === i));
+      for (const seg of plot.querySelectorAll(".stack i.on")) seg.classList.remove("on");
+      const seg = k === null ? null : cols[i].querySelector(`.stack i[data-k="${k}"]`);
+      if (seg) seg.classList.add("on");
+      plot.classList.toggle("picking", k !== null);
+      tip.innerHTML = readoutHTML(barReadout(s, model, i, k, all[i]), cls);
       tip.classList.add("on");
-      const box = host.querySelector(".strip-plot").getBoundingClientRect(), r = cols[i].getBoundingClientRect();
-      const x = r.left - box.left + r.width / 2, w = tip.offsetWidth;
-      tip.style.left = Math.max(0, Math.min(box.width - w, x - w / 2)) + "px";
+      // Across: the bar read. Up and down: the whole plot, so the readout never covers any bar.
+      const plotBox = host.querySelector(".strip-plot"), p = plotBox.getBoundingClientRect(), c = cols[i].getBoundingClientRect();
+      placeTip(tip, plotBox, { left: c.left, width: c.width, top: p.top, bottom: p.bottom }, "above");
     };
-    const hide = () => { cols.forEach((c) => c.classList.remove("on")); tip.classList.remove("on"); };
-    plot.addEventListener("focus", () => { key ??= Math.max(0, start); show(key); });
-    plot.addEventListener("blur", hide);
+    const hide = () => { at = null; cols.forEach((c) => c.classList.remove("on")); plot.classList.remove("picking");
+      for (const seg of plot.querySelectorAll(".stack i.on")) seg.classList.remove("on"); tip.classList.remove("on"); };
+    const hit = (e) => { const c = e.target.closest?.(".col"), seg = e.target.closest?.(".stack i[data-k]");
+      return c ? { i: cols.indexOf(c), k: seg ? Number(seg.dataset.k) : null } : null; };
+    const link = linkTip(tip, () => plot, () => hide());
+    plot.addEventListener("focus", () => { key ??= { i: start, k: null }; if (!at || at.i !== key.i || at.k !== key.k || !tip.classList.contains("on")) show(key.i, key.k); });
+    plot.addEventListener("blur", (e) => { if (!link.inTip(e.relatedTarget)) hide(); });
     plot.addEventListener("keydown", (e) => {
-      const i = key ?? Math.max(0, start), to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[e.key];
-      if (to === undefined) return;
+      if (link.tabInto(e)) return;
+      const cur = key ?? { i: start, k: null }, parts = all[cur.i].length;
+      const to = { ArrowLeft: { i: cur.i - 1, k: null }, ArrowRight: { i: cur.i + 1, k: null }, Home: { i: 0, k: null }, End: { i: n - 1, k: null },
+        ArrowUp: { i: cur.i, k: parts ? Math.min(parts - 1, cur.k === null ? 0 : cur.k + 1) : null },
+        ArrowDown: { i: cur.i, k: cur.k ? cur.k - 1 : null }, Escape: { i: cur.i, k: null } }[e.key];
+      if (!to) return;
       e.preventDefault();
-      key = Math.max(0, Math.min(n - 1, to));
-      show(key);
+      key = { i: Math.max(0, Math.min(n - 1, to.i)), k: to.k };
+      show(key.i, key.k);
     });
-    plot.addEventListener("pointermove", (e) => { const c = e.target.closest?.(".col"); if (c) show(cols.indexOf(c)); });
-    plot.addEventListener("pointerleave", () => { if (document.activeElement === plot && key !== null) show(key); else hide(); });
+    plot.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch") return; // a finger reads on tap, below
+      const h = hit(e);
+      if (h && (!at || at.i !== h.i || at.k !== h.k)) show(h.i, h.k);
+    });
+    plot.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "touch") return;
+      const h = hit(e);
+      if (!h) return;
+      const parts = all[h.i].length;
+      const k = at && at.i === h.i && parts ? (at.k === null ? 0 : at.k + 1 < parts ? at.k + 1 : null) : h.k;
+      key = { i: h.i, k };
+      show(h.i, k);
+    });
+    plot.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "touch" || link.inTip(e.relatedTarget)) return; // a tapped readout stays until the next tap
+      if (document.activeElement === plot && key !== null) show(key.i, key.k); else hide();
+    });
+  }
+  /**
+   * Project bars: the same readouts, over the span's fixed dates. The whole row height reads the part under the pointer's
+   * x, so a 6 px bar is easy to hit; a tap steps through the project's parts; a focused bar steps them with Left/Right.
+   */
+  function inspectRows(host, s, rows, parts, cls, groupName) {
+    const tip = host.querySelector(".rows-tip"), when = spanWords(s);
+    const read = (r, k) => {
+      const row = rows[r], name = SPECIAL[row.project] || row.project, x = k === null ? null : parts[r][k];
+      if (!x) return { when, what: null, n: `${name}: ${Math.round(row.tokens).toLocaleString("en")} tokens in all`,
+        list: parts[r].map((y) => ({ key: y.key, name: y.name, v: tokenWords(y.count) })) };
+      const drawn = !!host.querySelector(`.track[data-r="${r}"] i[data-k="${k}"]`);
+      return { when, what: x.name, key: x.key, n: `${name}: ${shareWords(x.count, row.tokens, "its tokens")}`,
+        step: `${k + 1} of ${parts[r].length}${drawn ? "" : ", too small to draw at this scale"}` };
+    };
+    let at = null;
+    const show = (r, k) => {
+      takeReadout(hide);
+      at = { r, k };
+      for (const on of host.querySelectorAll(".track i.on, .row.apps.on")) on.classList.remove("on");
+      const track = host.querySelector(`.track[data-r="${r}"]`), seg = k === null ? null : track.querySelector(`i[data-k="${k}"]`);
+      track.closest(".row").classList.add("on");
+      if (seg) seg.classList.add("on");
+      tip.innerHTML = readoutHTML(read(r, k), cls);
+      tip.classList.add("on");
+      placeTip(tip, host, (seg || track).getBoundingClientRect(), "below");
+    };
+    const hide = () => { at = null; for (const on of host.querySelectorAll(".track i.on, .row.apps.on")) on.classList.remove("on"); tip.classList.remove("on"); };
+    // The part under x: the nearest drawn part across the bar, so the pointer need not land on the 6 px bar itself.
+    const hit = (e) => {
+      const row = e.target.closest?.(".row.apps:not(.more)"), track = row && row.querySelector(".track");
+      if (!track) return null;
+      const segs = [...track.querySelectorAll("i[data-k]")], r = Number(track.dataset.r);
+      const seg = segs.find((x) => { const b = x.getBoundingClientRect(); return e.clientX >= b.left - 1 && e.clientX <= b.right + 1; });
+      return { r, k: seg ? Number(seg.dataset.k) : null };
+    };
+    const link = linkTip(tip, () => at ? host.querySelector(`.track[data-r="${at.r}"]`) : null, () => hide());
+    host.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch" || link.inTip(e.target)) return;
+      const h = hit(e);
+      if (!h) { if (at && !host.contains(document.activeElement)) hide(); return; }
+      if (!at || at.r !== h.r || at.k !== h.k) show(h.r, h.k);
+    });
+    host.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") hide(); });
+    host.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "touch" || link.inTip(e.target)) return;
+      const h = hit(e);
+      if (!h) { hide(); return; }
+      const count = parts[h.r].length;
+      show(h.r, at && at.r === h.r && count ? (at.k === null ? 0 : at.k + 1 < count ? at.k + 1 : null) : h.k);
+    });
+    for (const track of host.querySelectorAll(".track[data-r]")) {
+      const r = Number(track.dataset.r);
+      // The same tap that picks a part also focuses the bar: keep the part it picked. Plain keyboard entry reads the bar.
+      track.addEventListener("focus", () => { if (!at || at.r !== r) show(r, null); });
+      track.addEventListener("blur", (e) => { if (!link.inTip(e.relatedTarget)) hide(); });
+      track.addEventListener("keydown", (e) => {
+        if (link.tabInto(e)) return;
+        const count = parts[r].length, k = at && at.r === r ? at.k : null;
+        const to = { ArrowRight: k === null ? 0 : Math.min(count - 1, k + 1), ArrowLeft: k ? k - 1 : null, Home: 0, End: count - 1, Escape: null }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        show(r, count ? to : null);
+      });
+    }
+  }
+  /** Legend entries read at once on hover, focus or tap, with the span's dates as their fixed scope. */
+  function inspectLegend(host, s, items, cls, groupName) {
+    const tip = host.querySelector(".legend-tip"), box = host.querySelector(".spend-totals"), when = spanWords(s);
+    const show = (el) => {
+      takeReadout(hide);
+      const g = items[Number(el.dataset.legend)];
+      tip.innerHTML = readoutHTML({ when, what: g.name, key: g.key, n: shareWords(g.tokens, s.total.tokens, "the span's tokens"),
+        step: `${usd(g.cost)} at API prices${g.unpriced_tokens ? `, ${Math.round(g.unpriced_tokens).toLocaleString("en")} tokens with no list price` : ""}`,
+        note: g.note }, (k) => g.sw ?? cls(k));
+      tip.classList.add("on");
+      placeTip(tip, box, el.getBoundingClientRect(), "below");
+    };
+    let owner = null;
+    const hide = () => tip.classList.remove("on");
+    const link = linkTip(tip, () => owner, hide);
+    for (const el of box.querySelectorAll(".tot[data-legend]")) {
+      const open = () => { owner = el; show(el); };
+      el.addEventListener("pointerenter", open);
+      el.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch" && document.activeElement !== el && !link.inTip(e.relatedTarget)) hide(); });
+      el.addEventListener("focus", () => { if (owner !== el || !tip.classList.contains("on")) open(); });
+      el.addEventListener("blur", (e) => { if (!link.inTip(e.relatedTarget)) hide(); });
+      el.addEventListener("keydown", (e) => link.tabInto(e));
+    }
   }
 
   /** Daily history: totals that double as the legend, a time strip, then one
@@ -2233,26 +2601,34 @@
     const byAgent = ui.by === "agent", byModel = ui.by === "model";
     const { key, caption: grouping, totals: groupName } = SPEND_BY[ui.by];
     const order = s[key];
-    const cls = (k) => byAgent ? "a-" + k : byModel ? k : "l-" + k;
+    const modelCls = byModel ? modelClasses(order) : null;
+    const cls = (k) => byAgent ? "a-" + k : byModel ? modelCls(k) : "l-" + k;
     // A sliver under 0.25% of the widest bar draws as a 2 px dot beside a 2 px gap: noise, not data. It stays in the
     // tooltip; a row's biggest part always draws, so a small project still shows its main group.
-    const part = ({ key: k, count }, max, top) => count !== top && 100 * count / max < 0.25 ? ""
-      : `<i class="${cls(k)}" data-w="${(100 * count / max).toFixed(2)}"></i>`;
-    // Totals double as the legend. On a phone small model families still fold into one "N more" entry.
+    const part = ({ key: k, count }, max, top, j) => count !== top && 100 * count / max < 0.25 ? ""
+      : `<i class="${cls(k)}" data-k="${j}" data-w="${(100 * count / max).toFixed(2)}"></i>`;
+    // Totals double as the legend. On a phone small models still fold into one "N more" entry, which opens them.
     const minor = (g) => g.tokens < 0.01 * s.total.tokens;
     const folded = byModel ? order.filter(minor) : [];
     // Reuse the inline provider marks above (T3 Code MIT paths and BrainBar's Antigravity mark).
     const mark = (k) => byAgent ? `<span class="tot-mark ${cls(k)}">${markSvg(k)}</span>`
-      : `<i class="sw ${k ? cls(k) : "more"}" aria-hidden="true"></i>`;
-    const tot = (g, extra = "") => `<div class="tot${extra}" role="listitem" title="${esc(g.name)}: ${esc(tokens(g.tokens))} tokens, ${esc(usd(g.cost))} at API prices${g.unpriced_tokens ? `, ${esc(tokens(g.unpriced_tokens))} unpriced` : ""}">` +
+      : `<i class="sw ${cls(k)}" aria-hidden="true"></i>`;
+    // Each entry reads at once (hover, focus or tap), with exact tokens over the span's own dates; no native title.
+    const coverageOf = (k) => byAgent ? coverageWords(s, [k]) : "";
+    const items = order.map((g) => ({ ...g, note: coverageOf(g.key) }));
+    const tot = (g, j, extra = "") => `<div class="tot${extra}" role="listitem" tabindex="0" data-legend="${j}">` +
       `${mark(g.key)}<span class="n">${esc(g.name)}</span><span class="t">${esc(tokens(g.tokens))}</span>` +
       `<span class="c">${esc(usd(g.cost))}</span></div>`;
-    const moreTot = folded.length > 1 ? tot({ name: `${folded.length} more families`, tokens: folded.reduce((n, g) => n + g.tokens, 0),
-      cost: folded.some((g) => g.cost !== null) ? folded.reduce((n, g) => n + (g.cost || 0), 0) : null, unpriced_tokens: folded.reduce((n, g) => n + g.unpriced_tokens, 0) }, " fold") : "";
+    const moreTot = folded.length > 1 ? `<button type="button" class="tot fold" id="spend-legend-more" aria-expanded="false">` +
+      `<i class="sw more" aria-hidden="true"></i><span class="n">${folded.length} more models</span>` +
+      `<span class="t">${esc(tokens(folded.reduce((n, g) => n + g.tokens, 0)))}</span>` +
+      `<span class="c">${esc(usd(folded.some((g) => g.cost !== null) ? folded.reduce((n, g) => n + (g.cost || 0), 0) : null))}</span></button>` : "";
     const totals = `<div class="spend-totals" role="list" aria-label="Tokens and cost per ${groupName}">` +
-      order.map((g) => tot(g, folded.length > 1 && minor(g) ? " minor" : "")).join("") + moreTot + `</div>`;
+      items.map((g, j) => tot(g, j, folded.length > 1 && minor(g) ? " minor" : "")).join("") + moreTot +
+      `<div class="tip legend-tip" role="status"></div></div>`;
     // One column per day, week or month, using the same groups as the totals and projects.
     const model = stripModel(s, order, key);
+    const all = s.periods.map((p) => splitParts(p[key], order)); // every part of each bar, tiny ones too
     const per = s.bucket === "day" ? "day" : s.bucket === "week" ? "week" : "month";
     const last = model.cols.length - 1;
     const cols = model.cols.map((c, i) => {
@@ -2269,38 +2645,48 @@
       const p = il(Date.parse(c.start + "T12:00:00Z"));
       const second = c.in_progress ? "so far" : s.bucket === "day" ? `${p.d} ${p.mon.slice(0, 3)}`
         : s.bucket === "month" && (i === 0 || c.start.slice(5, 7) === "01") ? c.start.slice(0, 4) : "";
-      const state = [c.in_progress && "so-far", c.clipped && "clipped", c.pre && "pre", c.future && "future", c.peak && "peak"].filter(Boolean).join(" ");
+      const state = [c.in_progress && "so-far", c.clipped && "clipped", c.pre && "pre", c.future && "future", c.peak && "peak",
+        c.uncovered.length && c.tokens && "uncovered"].filter(Boolean).join(" ");
       return `<div class="col${state ? " " + state : ""}" data-tip="${esc(tip)}"><div class="col-bars">` +
         (c.top ? `<span class="col-total${c.peak ? "" : " minor"}">${esc(c.top)}</span>` : "") +
         `<div class="stack" data-px="${c.px}">` +
-        c.parts.map((x) => `<i class="${cls(x.key)}${x.thin ? " thin" : ""}" data-g="${x.count}"></i>`).join("") +
+        c.parts.map((x) => `<i class="${cls(x.key)}${x.thin ? " thin" : ""}" data-k="${all[i].findIndex((y) => y.key === x.key)}" data-g="${x.count}"></i>`).join("") +
         `</div></div><span class="col-lab${alt}">${esc(stripLabel(c.start, s.bucket))}<small>${second ? esc(second) : "&nbsp;"}</small></span></div>`;
     }).join("");
     const caption = stripCaption(s, model, grouping);
     const note = byAgent && s.unattributed_t3_tokens
       ? `${tokens(s.unattributed_t3_tokens)} T3 tokens had no recorded agent and are counted under Other.`
-      : ui.by === "location" && order.some(g => g.key === "headless")
-        ? "Headless includes <code>claude -p</code>, the Claude Agent SDK, <code>codex exec</code>, and the Codex SDK." : "";
+      : ui.by === "location" ? locationNote(order) : "";
     const peak = stripPeak(s, model);
     // The left scale says what a height means: tokens against the peak, or a share of each column (never tokens there).
     const what = model.mode === "share" ? `Each ${per}'s tokens as shares, split ${grouping}` : `Tokens per ${per}, split ${grouping}`;
     const axis = `<div class="strip-axis ${model.mode}" aria-hidden="true">${model.axis.map((v, k) => `<span class="y${k}">${esc(v)}</span>`).join("")}</div>`;
     strip.innerHTML = totals + (peak ? `<div class="strip-head"><span class="peak-pill">Peak <b>${esc(peak.value)}</b> ${esc(peak.when)}</span></div>` : "") +
-      `<div class="strip-plot">${axis}<div class="strip ${model.mode}${s.periods.length > 8 ? " dense" : ""}" role="img" tabindex="0" aria-label="${esc(what)}. ${esc(caption)} Use the arrow keys to read each bar.">${cols}</div><div class="tip strip-tip" role="status"></div></div>` +
+      `<div class="strip-plot">${axis}<div class="strip ${model.mode}${s.periods.length > 8 ? " dense" : ""}" role="img" tabindex="0" aria-label="${esc(what)}. ${esc(caption)} Left and right read each bar; up and down read its parts.">${cols}</div><div class="tip strip-tip" role="status"></div></div>` +
       `<p class="strip-cap">${esc(caption)}</p>` + (note ? `<p class="spend-note split-note">${note}</p>` : "");
-    inspectStrip(strip, model);
+    inspectStrip(strip, model, s, all, cls);
+    inspectLegend(strip, s, items, cls, groupName);
+    const legendMore = $("spend-legend-more");
+    if (legendMore) legendMore.addEventListener("click", () => {
+      const open = legendMore.getAttribute("aria-expanded") !== "true";
+      legendMore.setAttribute("aria-expanded", String(open));
+      strip.querySelector(".spend-totals").classList.toggle("open", open);
+      legendMore.querySelector(".n").textContent = open ? "Fewer models" : `${folded.length} more models`;
+    });
     // Projects: the ones with 1% of the span or more, biggest first, then the two bucket rows; the rest fold into one row.
     const max = Math.max(...s.rows.map((r) => r.tokens), 1);
     const { shown, rest } = foldProjects(s.rows, s.total.tokens, ui.spendExpanded);
     const anyStar = shown.some(starred); // only rows on screen; expanding re-renders
-    const row = (r) => {
-      const parts = splitParts(r[key], order);
+    const rowParts = shown.map((r) => splitParts(r[key], order));
+    const row = (r, j) => {
+      const parts = rowParts[j];
       const details = [`${tokens(r.tokens)} tokens`, parts.map((x) => `${tokens(x.count)} on ${x.name}`).join(", "),
         `${usd(r.cost)} at API prices`, r.unpriced_tokens ? `${tokens(r.unpriced_tokens)} tokens with no list price` : ""].filter(Boolean).join(", ");
       const mark = starred(r) ? `<span class="star" aria-hidden="true">*</span>` : "";
-      return `<div class="row apps" title="${esc(SPECIAL[r.project] || r.project)}: ${esc(details)}">
+      // The bar is the row's one stop for the keyboard: Left/Right read its parts, and its label says them all.
+      return `<div class="row apps">
         <span class="p${SPECIAL[r.project] ? " other" : ""}">${esc(SPECIAL[r.project] || r.project)}</span>
-        <span class="track" aria-hidden="true">${parts.map((x) => part(x, max, Math.max(...parts.map((y) => y.count)))).join("")}</span>
+        <span class="track" data-r="${j}" tabindex="0" role="img" aria-label="${esc(SPECIAL[r.project] || r.project)}: ${esc(details)}">${parts.map((x, k) => part(x, max, Math.max(...parts.map((y) => y.count)), k)).join("")}</span>
         <span class="v">${esc(tokens(r.tokens))}</span><span class="q">${esc(usd(r.cost))}${mark}</span></div>`;
     };
     const restTokens = rest.reduce((n, r) => n + r.tokens, 0);
@@ -2326,12 +2712,13 @@
       `Daily totals from both Macs' session files, by Israel day${s.span === "all" && s.first_day ? `, from ${esc(dayOf(s.first_day))}, the oldest file still on either Mac` : ""}.`,
     ].filter(Boolean);
     host.innerHTML = `<div class="spend-head apps"><span>Project</span><span></span><span>Tokens</span><span><span class="wide-only">Cost at API prices</span><span class="phone-only">API cost</span></span></div>` +
-      shown.map(row).join("") + restRow + notes.map((n) => `<p class="spend-note">${n}</p>`).join("");
+      shown.map(row).join("") + restRow + notes.map((n) => `<p class="spend-note">${n}</p>`).join("") + `<div class="tip rows-tip" role="status"></div>`;
     for (const segment of host.querySelectorAll("[data-w]")) segment.style.width = segment.dataset.w + "%";
     for (const stack of strip.querySelectorAll("[data-px]")) stack.style.height = stack.dataset.px + "px";
     for (const seg of strip.querySelectorAll("[data-g]")) seg.style.flexGrow = seg.dataset.g;
     // A hatched part narrower than 4 px would read as dashes, which mean "no readings" here: draw it solid.
     for (const seg of host.querySelectorAll(".track i")) if (seg.getBoundingClientRect().width < 4) seg.classList.add("thin");
+    inspectRows(host, s, shown, rowParts, cls, groupName);
     const more = $("spend-more");
     if (more) more.addEventListener("click", () => { ui.spendExpanded = !ui.spendExpanded; renderSpendApps(s); });
   }

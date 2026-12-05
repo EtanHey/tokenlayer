@@ -1,7 +1,7 @@
 // Spend across every app (src/dashboard/spend.ts, prices.ts): span → Israel days, the app and family splits add up to
 // each row, cost per token type at list price, and unpriced models counted without a cost. Dates are relative to today.
 import { expect, test } from "bun:test";
-import { addDays, appOf, bucketStarts, familyOf, mondayOf, spendAll, spendDays, spendRowsSQL, SPEND_ALL_SPANS,
+import { addDays, appOf, bucketStarts, familyOf, mondayOf, spendAll, spendDays, spendMetaSQL, spendRowsSQL, SPEND_ALL_SPANS,
   type SpendQueryRow } from "../../src/dashboard/spend";
 import { costOf, priceFor, PRICES } from "../../src/dashboard/prices";
 import { spendApps } from "./fixtures/spend-apps";
@@ -92,7 +92,9 @@ test("Spend groups T3 tokens by recorded agent and lets where they ran be counte
   ];
   const spend = spendAll(rows, { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
   const agents = { claude: 1347, codex: 2700, antigravity: 4096, other: 24624 };
-  const locations = { terminal: 192, t3: 63, desktop: 2048, headless: 768, cloud: 1024, unknown: 28672 };
+  // Legacy t3-code rows keep T3 only where the agent itself proves it (Codex originator, native Antigravity path); a
+  // Claude or agent-less legacy row may be a collapsed sdk-ts run, so it is "T3 or Agent SDK" (#307 R1-2).
+  const locations = { terminal: 192, t3: 4, "t3-or-sdk": 59, desktop: 2048, headless: 768, cloud: 1024, unknown: 28672 };
   const totals = (groups: { key: string; tokens: number }[]) => Object.fromEntries(groups.map(g => [g.key, g.tokens]));
   expect(spend).toMatchObject({ unattributed_t3_tokens: 48, total: { tokens: 32767 } });
   expect(totals(spend.agents)).toEqual(agents);
@@ -101,6 +103,39 @@ test("Spend groups T3 tokens by recorded agent and lets where they ran be counte
   expect(spend.periods.find(p => p.start === today)).toMatchObject({ agents, locations });
   expect(spend.apps.reduce((n, g) => n + g.tokens, 0)).toBe(spend.total.tokens);
   expect(spendRowsSQL(today, today, "day")).toContain("GROUP BY period, project, client, harness, model");
+});
+
+test("where it ran keeps what launched it apart from how it ran; an Agent SDK run that names no app is not T3", () => {
+  const row = (client: string, harness: string, input: number): SpendQueryRow =>
+    ({ period: today, project: "tokenlayer", client, harness, model: "claude-opus-5-5", input,
+      output: 0, cache_read: 0, cache_write: 0, reasoning: 0, messages: 1 });
+  // The rollup writes `agent-sdk` for entrypoint sdk-ts: Claude ran through the Agent SDK, and no app named itself.
+  // `t3-stamped`: the transcript itself says entrypoint t3-code. A legacy `t3-code` Claude row may be either.
+  const spend = spendAll([row("agent-sdk", "claude", 5), row("t3-code", "t3", 7), row("claude-code", "claude", 11),
+    row("t3-stamped", "t3", 13)], { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  const totals = (groups: { key: string; tokens: number }[]) => Object.fromEntries(groups.map(g => [g.key, g.tokens]));
+  expect(totals(spend.agents)).toEqual({ claude: 36, codex: 0, antigravity: 0, other: 0 });
+  expect(totals(spend.locations)).toEqual({ terminal: 11, t3: 13, "t3-or-sdk": 7, headless: 5 });
+  expect(spend.apps.find(a => a.key === "agent-sdk")).toMatchObject({ name: "Claude Agent SDK app", tokens: 5 });
+  expect(spend.unattributed_t3_tokens).toBe(0);
+  // Launcher and mode are separate facts, each from its own evidence (#307 R1-3). `ran_as` is only what the agent's own
+  // entrypoint/originator marker reports (`ran_as_source`); a launcher stamp (T3 Code, Codex Desktop) says nothing
+  // about the mode, so those are null. A legacy T3-or-SDK row has neither.
+  const facets = Object.fromEntries(spend.locations.map(l => [l.key, [l.launched_by, l.ran_as, l.ran_as_source]]));
+  expect(facets).toEqual({ terminal: [null, "interactive", "agent marker"], t3: ["T3 Code", null, null],
+    "t3-or-sdk": [null, null, null], headless: [null, "headless", "agent marker"] });
+  const all = spendAll([row("codex-desktop", "codex", 1), row("claude-cloud", "claude-cloud", 1), row("agy", "antigravity", 1)],
+    { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  expect(Object.fromEntries(all.locations.map(l => [l.key, [l.launched_by, l.ran_as]])))
+    .toEqual({ desktop: ["Codex Desktop", null], cloud: ["Claude cloud", null], unknown: [null, null] });
+  // T3 Antigravity (native path) and a Codex T3 run (originator) keep T3 as recorded launchers.
+  const named = spendAll([row("t3-code", "antigravity", 1), row("t3-code", "codex", 2)],
+    { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  expect(totals(named.locations)).toEqual({ t3: 3 });
+  // A generic daily row may come from the old sdk-ts backfill even when its model says GPT.
+  const legacy = spendAll([{ ...row("t3-code", "t3", 2), model: "gpt-6.1-sol" }],
+    { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  expect(legacy.locations).toMatchObject([{ key: "t3-or-sdk", tokens: 2, launched_by: null, ran_as: null }]);
 });
 
 test("T3 Antigravity counts as Antigravity in T3, keeps its model unknown, and legacy unlabelled T3 rows stay Other", () => {
@@ -112,7 +147,7 @@ test("T3 Antigravity counts as Antigravity in T3, keeps its model unknown, and l
     { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
   const totals = (groups: { key: string; tokens: number }[]) => Object.fromEntries(groups.map(g => [g.key, g.tokens]));
   expect(totals(spend.agents)).toEqual({ claude: 0, codex: 0, antigravity: 1000, other: 7 });
-  expect(totals(spend.locations)).toEqual({ t3: 1007 });
+  expect(totals(spend.locations)).toEqual({ t3: 1000, "t3-or-sdk": 7 });
   expect(totals(spend.families)).toEqual({ other: 1007 });
   expect(spend.unattributed_t3_tokens).toBe(7);
   expect(spend.unpriced).toEqual([{ model: "(no model recorded)", tokens: 1007 }]);
@@ -206,4 +241,70 @@ test("each bar says when the span only partly covers it: today's bar is in progr
   const months = view("all").periods;
   expect(months.every(p => p.tokens > 0)).toBe(true);
   expect(Math.max(...months.map(p => p.tokens)) / months[1]!.tokens).toBeGreaterThan(20);
+});
+
+// Spend-owner-segments: exact model ids behind every family, a row with no model id kept apart, and each agent's own
+// records start, so a bar from before it says the agent was not recorded rather than showing zero.
+import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segments";
+const segView = (span: typeof SPEND_ALL_SPANS[number]) => {
+  const seg = spendSegments(today, Date.now());
+  const meta = seg("usage_daily first_day")![0] as any;
+  const { from, to } = spendDays(span, today, meta.first_day);
+  const bucket = span === "all" ? "month" : span === "30d" || span === "90d" ? "week" : "day";
+  return spendAll(seg(spendRowsSQL(from, to, bucket)) as SpendQueryRow[], meta, span);
+};
+
+test("By model carries exact model ids that add up to every bar, project and the span total", () => {
+  for (const span of SPEND_ALL_SPANS) {
+    const s = segView(span);
+    const sum = (split: object) => Object.values(split).reduce((n: number, v) => n + Number(v), 0);
+    expect(s.models.reduce((n, m) => n + m.tokens, 0)).toBe(s.total.tokens);
+    for (const p of s.periods) expect(sum(p.models)).toBe(p.tokens);
+    for (const r of s.rows) expect(sum(r.models)).toBe(r.tokens);
+    // Ids as recorded, grouped by family in bar order (GPT first), the row with no id last and named apart from
+    // an id the page has no family for (kiro-credit stays its own id under Unknown models).
+    const keys = s.models.map(m => m.key);
+    if (span === "week" || span === "lastweek") {
+      expect(keys).toEqual(["gpt-5.4", LONG_GPT, "gpt-5.4-mini", "claude-opus-5-5", "claude-haiku-5-5", "kiro-credit", ""]);
+      expect(s.models.at(-1)).toMatchObject({ key: "", name: "No model recorded", family: "none", cost: null });
+      expect(s.models.find(m => m.key === "kiro-credit")).toMatchObject({ name: "kiro-credit", family: "other" });
+    }
+    expect(s.models.find(m => m.key === LONG_GPT)).toMatchObject({ name: LONG_GPT, family: "gpt" });
+  }
+});
+
+test("a bar from before an agent's own records start says so, and none after it does", () => {
+  const all = segView("all"), claudeFirst = claudeFirstDay(today);
+  expect(all.coverage).toEqual([{ key: "claude", name: "Claude", first_day: claudeFirst }]);
+  for (const p of all.periods) expect(p.uncovered).toEqual(p.from < claudeFirst ? ["claude"] : []);
+  // The month Claude starts inside is partly covered; its Claude tokens are real, the days before are unrecorded.
+  const startMonth = all.periods.find(p => p.start === claudeFirst.slice(0, 8) + "01")!;
+  expect(startMonth.uncovered).toEqual(["claude"]);
+  expect(startMonth.agents.claude).toBeGreaterThan(0);
+  // A span that begins after Claude's start has nothing to flag.
+  expect(segView("week").coverage).toEqual([]);
+  expect(segView("week").periods.every(p => p.uncovered.length === 0)).toBe(true);
+  // The meta query reads every agent's start in the same single statement, and the spans with no per-agent data
+  // (an older server answer) stay unflagged.
+  expect(spendMetaSQL).toMatch(/AS agent_first/);
+  const old = spendAll([], { today, now: Date.now(), first_day: addDays(today, -200), updated: Date.now() }, "all");
+  expect(old.coverage).toEqual([]);
+});
+
+// #304 review R1-4: exact model ids are arbitrary strings; ids that are also Object.prototype names keep their own counts.
+test("model ids named like Object.prototype members keep exact counts in every split", () => {
+  const ids = ["__proto__", "constructor", "toString", "hasOwnProperty", "gpt-5.4"];
+  const rows = ids.map((model) => ({ period: today, project: "tokenlayer", client: "t3-code", harness: "t3", model,
+    input: 100, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, messages: 1 }));
+  const s = spendAll(rows, { today, now: Date.now(), first_day: today, updated: Date.now() }, "week");
+  expect(s.total.tokens).toBe(500);
+  expect(s.models.map((m) => [m.key, m.tokens]).sort()).toEqual(ids.map((k) => [k, 100]).sort());
+  const period = s.periods.find((p) => p.start === today)!;
+  for (const split of [s.rows[0]!.models, period.models]) {
+    expect(Object.keys(split).sort()).toEqual([...ids].sort());
+    for (const id of ids) expect(Object.getOwnPropertyDescriptor(split, id)?.value).toBe(100);
+  }
+  // And after the JSON round trip the page reads: every id is its own key with its own number.
+  const wire = JSON.parse(JSON.stringify(period.models));
+  expect(ids.map((id) => Object.hasOwn(wire, id) && wire[id])).toEqual(ids.map(() => 100));
 });
