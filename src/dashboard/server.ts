@@ -2,7 +2,7 @@ import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity"
 import { quotaError } from "../fable/recovery";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
-import { readAgyFile } from "../usage/agy-quota";
+import { readAgyFile, refreshAgy, type AgyRefresh } from "../usage/agy-quota";
 import { usageSummary } from "./usage-api";
 import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
@@ -120,6 +120,8 @@ export function createHandler(o: {
   handReading?: () => ReturnType<typeof readHandReading>;
   /** agy usage --json, read on this Mac every 10 minutes (docs/agy-quota.md); tests inject a fixture. */
   agyQuota?: () => ReturnType<typeof readAgyFile>;
+  /** Refresh usage for Antigravity: one locked agy usage --json run (docs/agy-quota.md); tests inject a fixture. */
+  agyRefresh?: () => Promise<AgyRefresh>;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
@@ -136,6 +138,8 @@ export function createHandler(o: {
   let usageLast: { at: number; body: string } | null = null;
   let usageRead: Promise<{ at: number; body: string }> | null = null;
   let overviewState = "";
+  /** The Antigravity refresh in progress: overlapping clicks, from any tab, share it. */
+  let agyRefreshing: Promise<AgyRefresh> | null = null;
   /** The state file's identity: a rename-on-save changes the inode and mtime; a missing file reads as "none". */
   const stateSignature = () => { try { const st = statSync(path); return `${st.ino}:${st.mtimeMs}:${st.size}`; } catch { return "none"; } };
   const t3Threads = o.t3Threads ?? t3ThreadSource();
@@ -197,7 +201,7 @@ export function createHandler(o: {
     return { state: publicState(s), requested: s.requested, applied: s.applied,
       reason: s.reason, events: history(), coverage, routing: s.policy };
   }
-  return async function handle(r: Request): Promise<Response> {
+  return async function handle(r: Request, server?: { timeout(r: Request, seconds: number): void }): Promise<Response> {
     const login = r.headers.get("Tailscale-User-Login") ?? "";
     function jsonHeaders() {
       return new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store",
@@ -241,6 +245,25 @@ export function createHandler(o: {
           const email = await (o.vendorIdentity ?? readVendorIdentity)(body.provider, body.handle);
           return email && await selected() ? json({ status: "available", email }) : unavailable();
         } catch { return unavailable(); }
+      }
+      if (u.pathname === "/api/refresh") {
+        const body: unknown = await r.json().catch(() => null);
+        if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).join() !== "provider" ||
+          (body as { provider: unknown }).provider !== "antigravity")
+          return json({ error: "Refresh usage reads Antigravity only." }, 400);
+        // agy can take up to its 30 s deadline, longer than Bun's 10 s idle limit for a silent response.
+        server?.timeout(r, 60);
+        const joined = agyRefreshing !== null;
+        agyRefreshing ??= (o.agyRefresh ?? (() => refreshAgy()))().finally(() => {
+          agyRefreshing = null;
+          // The next read of either route goes back to the file this run wrote.
+          cache.drop(key => JSON.parse(key)[1] === "/api/vendors");
+          usageLast = null;
+        });
+        try {
+          const result = await agyRefreshing;
+          return json({ ...result, joined: joined ? "click" : result.joined });
+        } catch { return json({ error: "Refresh usage could not run." }, 503); }
       }
       if (RETIRED_POSTS.has(u.pathname)) return json({ error: "This dashboard action has been retired." }, 410);
       if (u.pathname === "/api/fable-split") {

@@ -410,7 +410,29 @@ section errors are cached alongside the current readings. If a whole read throws
 response retains its original source timestamps and is marked `X-Tokenlayer-Data-Stale: refresh-failed`.
 The server waits five seconds before retrying a failed refresh when it has a fallback. Dashboard
 routing writes clear the overview cache for every login and window when they persist state.
-Routing state, account readback, recommendation and writes stay uncached.
+Routing state, account readback, recommendation and writes stay uncached. A finished Refresh usage
+(`POST /api/refresh`, below) drops every login's vendors copy and the `/api/usage` copy.
+
+## Refresh usage (`POST /api/refresh`)
+
+The Antigravity card's **Refresh usage** button asks agy for its quota now. It is the scheduled
+collector's own run (docs/agy-quota.md): `agy usage --json` under the same lock, 30-second deadline,
+receipt and atomic file write. It sends no prompt and changes no sign-in. The POST goes through the
+same login, `Origin` and CSRF checks as every dashboard write, and its body must be exactly
+`{"provider":"antigravity"}`; any other body is a 400. The server lifts Bun's 10-second idle limit to
+60 seconds for this request only.
+
+The answer: `provider`, `outcome` (`read`, `failed` or `busy`), `joined`, `requested_at`,
+`attempted_at`, `read_at` (the newest good reading) and `error` (the collector's fixed code).
+Overlapping clicks from any tab share one run; the later ones answer with `joined: "click"`. When the
+scheduled job holds the lock, the request waits up to 35 seconds for that run and reports its result
+as `joined: "scheduled"` without starting agy again; if it is still running then, the outcome is
+`busy`. A failure keeps the last good reading, which the card names with its time. Only `read` is a
+new reading. The card keeps focus on the button, the chosen pace, collapsed cards and account masks
+across the refresh, and a page read that started before the refresh never puts the older agy reading
+back (the later `attempted_at` wins).
+
+Claude, Codex and Grok Build have no Refresh usage button yet; see the PR for what each source can do.
 
 ## Antigravity hand readings
 

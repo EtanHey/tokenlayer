@@ -50,6 +50,14 @@ A receipt contains the spawn status, PID, elapsed time, time to first stdout byt
 signal, and a fixed reader error code. The log reports a compact summary and flags a failed receipt write.
 CLI payloads and diagnostics stay out of the receipt.
 
+## Refresh usage
+
+The usage limits card's **Refresh usage** button runs this same collector once on request
+(`refreshAgy`, `POST /api/refresh`, docs/dashboard-data.md). It takes the same lock and writes the same
+file and receipt. When the scheduled run holds the lock, the request waits for that run and reports
+what it saved rather than starting agy a second time. The receipt does not record which of the two
+started a run.
+
 ## Where it shows
 
 - The usage limits card shows the pool's reported models and meters. A window past its reset shows "Refreshed"

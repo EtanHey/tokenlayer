@@ -676,6 +676,23 @@
       st: { nextReset: { gain: null, value: "Unknown", sub: null }, poolEmpty: { value: "Unknown" } } }, why };
   }
 
+  /** The Antigravity card's Refresh usage line. `r` is {state, at, result}: result is POST /api/refresh's answer, or null
+   * when the dashboard did not answer. Only outcome "read" is a new reading; every other line names the reading still shown. */
+  function agyRefreshWords(r) {
+    if (!r) return null;
+    if (r.state === "running") return { busy: true, failed: false, words: "agy can take up to 30 s to answer." };
+    const x = r.result, read = ms(x && x.read_at);
+    const shown = Number.isFinite(read) ? `The card still shows the ${hm(read)} read.` : "No earlier reading to show.";
+    if (!x) return { busy: false, failed: true, words: `Refresh at ${hm(r.at)} did not reach agy: the dashboard did not answer. The card shows the earlier reading.` };
+    if (x.outcome === "read")
+      return { busy: false, failed: false, words: `Refreshed: agy read ${hm(read)}` + (x.joined === "scheduled" ? ", by the scheduled read that was already running" : "") };
+    if (x.outcome === "busy") return { busy: false, failed: true, words: `Refresh at ${hm(r.at)} did not run: another agy read was still running. ${shown}` };
+    const tried = ms(x.attempted_at);
+    return { busy: false, failed: true, words: `Refresh at ${hm(Number.isFinite(tried) ? tried : r.at)} failed: ${AGY_FAILED[x.error] || AGY_FAILED.garbled}. ${shown}` };
+  }
+  /** Of two agy readings, the later attempt; a response with no reading at all is kept as it is. */
+  const newerAgy = (a, b) => (a && b && ms(a.attempted_at) > ms(b.attempted_at) ? a : b);
+
   function vendorLab(id, name, v, rng, paceHours = 3) {
     const auto = id === "antigravity" ? agyState(v?.agy_quota, v && !v.error ? v.vendors?.antigravity : null, rng, paceHours, v?.refresh_failed) : { lab: null, why: null };
     const reading = v?.hand_reading;
@@ -1091,7 +1108,7 @@
     stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
-    refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
+    refreshWords, agyRefreshWords, newerAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
     VIEWS, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys };
 
   const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
@@ -1113,13 +1130,16 @@
     warn: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8z"/><path d="M8 6.6v2.9"/><path d="M8 11.4v.1"/></svg>',
     clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>',
     up: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>',
+    refresh: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4"/><path d="M12.5 1.8v2.6H9.9"/></svg>',
   };
   const LABS = [["claude", "Claude", "--claude"], ...VENDOR_IDS];
   // The pace window of the numbers on screen.
   const ui = { data: null, vendors: null, mode: "remaining", window: "3h", lab: "all", offset: 0, charts: [],
     collapsed: {}, openGapCharts: new Set(), search: "", sort: "default", failure: null, lastOk: NaN,
     // Claude's card: "pool" (every account added up, the default) or one account's credential key, never its label.
-    claudeView: "pool" };
+    claudeView: "pool",
+    // Refresh usage, per provider: {state: "running" | "done", at, result}. Survives every re-render.
+    refresh: {} };
   // Agents per Mac and Spend by project: the span asked for (from the address); the numbers on screen carry their own.
   const pageSpan = PAGE_SPANS[PAGE] || null;
   const address = () => root.location || { search: "", pathname: "/", hash: "" };
@@ -1581,6 +1601,39 @@
       if (e.key === "Escape" && open) { e.preventDefault(); hide(); button.focus({ preventScroll: true }); }
     });
   }
+  // Refresh usage: a real read from the provider's own passive source, Antigravity's agy usage --json for now.
+  function refreshControl(parent, provider) {
+    const note = agyRefreshWords(ui.refresh[provider]);
+    const line = document.createElement("div");
+    line.className = "refresh-line";
+    const busy = !!(note && note.busy);
+    line.innerHTML = `<button type="button" class="btn ghost refresh-usage" data-focus="refresh:${provider}" aria-describedby="refresh-${provider}"` +
+      `${busy ? ' aria-busy="true" aria-disabled="true"' : ""}>${ICON.refresh}<span>${busy ? "Reading…" : "Refresh usage"}</span></button>` +
+      `<span class="refresh-note${note && note.failed ? " stale" : ""}" id="refresh-${provider}">` +
+      (note ? (note.failed ? ICON.clock : "") + esc(note.words) : "Asks agy for its quota now. Sends no prompt.") + `</span>`;
+    line.querySelector("button").addEventListener("click", () => refreshProvider(provider));
+    parent.append(line);
+  }
+  async function refreshProvider(provider) {
+    if (ui.refresh[provider] && ui.refresh[provider].state === "running") return;
+    ui.refresh[provider] = { state: "running", at: Date.now() };
+    renderAll();
+    announce("Reading Antigravity usage from agy.");
+    let result = null;
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 75e3);
+    try {
+      const response = await fetch("/api/refresh", { method: "POST", credentials: "same-origin", cache: "no-store", signal: ctl.signal,
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content },
+        body: JSON.stringify({ provider }) });
+      result = response.ok ? await response.json() : null;
+    } catch {} finally { clearTimeout(timer); }
+    // The server has dropped its copy, so this read carries what agy saved. Only Antigravity's part is taken from it.
+    const v = result ? await loadVendors(false) : null;
+    if (v && v.body && !v.body.error) ui.vendors = { ...(ui.vendors || {}), agy_quota: newerAgy(ui.vendors && ui.vendors.agy_quota, v.body.agy_quota) };
+    ui.refresh[provider] = { state: "done", at: Date.now(), result };
+    renderAll();
+    announce(agyRefreshWords(ui.refresh[provider]).words);
+  }
   if (PAGE === "usage") {
     document.addEventListener("visibilitychange", () => { if (document.hidden) clearIdentities(); });
     root.addEventListener("pagehide", clearIdentities);
@@ -1762,6 +1815,7 @@
       const row = ui.vendors && ui.vendors.vendors && ui.vendors.vendors[lab.id];
       identityControl(body, lab.id, row?.account_handle);
     }
+    if (lab.id === "antigravity") refreshControl(body, lab.id);
     if (lab.error) body.insertAdjacentHTML("beforeend", `<p class="problem">${esc(lab.error)}</p>`);
     else if (lab.id === "claude") claudeBody(body, lab, rng, data);
     else if (lab.auto) agyBody(body, lab, rng);
@@ -2246,9 +2300,11 @@
       // A failed refresh keeps the last response. Each meter still checks its age and reset.
       const gotVendors = v?.body?.vendors && !v.body.error;
       const refresh_failed = !gotVendors || v.stale === "refresh-failed";
-      const snapshot = gotVendors && (!refresh_failed || !ui.vendors?.vendors) ? v.body : ui.vendors;
+      const prior = ui.vendors, snapshot = gotVendors && (!refresh_failed || !ui.vendors?.vendors) ? v.body : ui.vendors;
       const hand = v?.body ?? {};
       ui.vendors = { ...snapshot, ...("hand_reading" in hand ? { hand_reading: hand.hand_reading } : {}), refresh_failed };
+      // A page read that left before a Refresh usage answered must not put the older agy reading back.
+      if (snapshot) ui.vendors.agy_quota = newerAgy(prior && prior.agy_quota, snapshot.agy_quota ?? null);
       if (refresh_failed) what.push(VENDOR_IDS.map(([, name]) => name).join(", ").replace(/, ([^,]*)$/, " and $1"));
     }
     ui.failure = what.length ? { at: Date.now(), what } : null;
