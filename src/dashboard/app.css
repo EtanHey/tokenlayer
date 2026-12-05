@@ -808,6 +808,57 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .strip:focus { outline: none; }
 .strip:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.6); outline-offset: 4px; }
 .strip-tip { top: 0; white-space: normal; max-width: min(100%, 360px); }
+/* Spend's readouts: they appear at once (no title delay) and say the dates, the exact part, its tokens and share. A
+   part being read gets a ring and its bar's other parts step back; a part too small to draw is never grown, the
+   readout says so. Pointer reads repeat tens of times a minute, so nothing here moves. */
+#spend-strip, #spend-rows, .spend-totals { position: relative; }
+.legend-tip, .rows-tip { top: 0; z-index: 4; white-space: normal; max-width: min(100%, 340px); }
+/* The strip's readout sits over the plot's top edge, above the bars, so it never covers the part it reads. */
+.strip-plot .strip-tip { top: auto; bottom: calc(100% - 8px); z-index: 4; }
+:is(.strip-tip, .legend-tip, .rows-tip) { overflow: hidden; align-content: start; display: grid; gap: 2px; padding: 7px 10px 8px; border-radius: 9px; transition: none; background: #1c1c1c; }
+:is(.strip-tip, .legend-tip, .rows-tip):not(.on) { visibility: hidden; }
+/* Pinned: a readout taller than the room beside its part. It scrolls in place (wheel, finger, or keys once Tab reaches
+   it), leads with the exact count and share, and says there is more; the page and the chart do not move. */
+:is(.strip-tip, .legend-tip, .rows-tip).pinned { pointer-events: auto; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding-bottom: 0; }
+.tip.pinned .r-head { display: grid; gap: 2px; position: sticky; top: 0; z-index: 1; margin: -7px -10px 0; padding: 7px 10px 4px;
+  background: #1c1c1c; box-shadow: 0 8px 10px -6px #1c1c1c; }
+.tip.pinned .r-head .r-n { font-weight: 600; }
+.tip.pinned .r-more { order: 9; position: sticky; bottom: 0; margin: 2px -10px 0; padding: 6px 10px 7px; background: #1c1c1c;
+  box-shadow: 0 -8px 10px -6px #1c1c1c; color: var(--ink-3); font-size: 12px; font-weight: 400; }
+.tip.pinned:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.6); outline-offset: 2px; }
+.r-when { color: var(--ink-2); font-size: 12px; font-weight: 400; }
+.r-what { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.r-what b { font-weight: 600; overflow-wrap: anywhere; }
+.r-n { font-weight: 400; }
+.r-step, .r-note { color: var(--ink-3); font-size: 12px; font-weight: 400; }
+.r-note { color: var(--warning); }
+.r-list { display: grid; gap: 1px; margin-top: 3px; font-weight: 400; }
+.r-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; column-gap: 7px; align-items: center; }
+.r-row .r-k { overflow-wrap: anywhere; color: var(--ink-2); }
+.r-row .r-v { text-align: right; }
+.strip.picking .col.on .stack i:not(.on) { opacity: 0.4; }
+.strip.picking .col.so-far.on .stack i:not(.on) { opacity: 0.2; }
+.strip .stack i.on { box-shadow: 0 0 0 1.5px var(--ink); position: relative; z-index: 1; }
+.row.apps .track { position: relative; }
+.row.apps.on .track i:not(.on) { opacity: 0.45; }
+.row.apps.on .track:not(:has(i.on)) i { opacity: 1; }
+.row.apps .track i.on { box-shadow: 0 0 0 1.5px var(--ink); }
+.row.apps .track:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.6); outline-offset: 4px; border-radius: 4px; }
+.tot[data-legend] { cursor: default; border-radius: 6px; }
+.tot[data-legend]:focus-visible { outline-offset: 4px; }
+/* An agent the history has no records for before some day: a dotted amber line under each bar it touches. */
+.strip .col.uncovered .stack::after { content: ""; position: absolute; left: 0; right: 0; bottom: -5px; border-bottom: 2px dotted var(--warning); }
+/* By model: each exact id in its family's colour, a step darker per id after the family's first; no model id is hollow. */
+:is(.sw, .track i, .stack i).m-s1 { filter: brightness(0.78); }
+:is(.sw, .track i, .stack i).m-s2 { filter: brightness(0.62); }
+:is(.sw, .track i, .stack i).m-s3 { filter: brightness(0.5); }
+:is(.sw, .track i, .stack i).none { background: transparent; box-shadow: inset 0 0 0 1.5px var(--other-model); }
+:is(.track i, .stack i).none.thin { background: var(--other-model); opacity: 0.5; box-shadow: none; }
+/* A long model id wraps inside its own entry rather than widening the row (only By model has ids that long). */
+.tot { max-width: 100%; }
+.tot .n { overflow-wrap: break-word; min-width: 0; }
+button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; }
+.spend-totals.open .tot.minor { display: inline-grid; }
 .strip .col-lab { margin-top: 6px; color: var(--ink-3); font-size: 11.5px; line-height: 14px; text-align: center; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .strip .col-lab small { display: block; font-size: 10.5px; }
 .strip .col:last-child .col-lab { overflow: visible; }

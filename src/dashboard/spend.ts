@@ -37,6 +37,7 @@ export const FAMILIES = [
   { key: "haiku", name: "Haiku" }, { key: "other", name: "Unknown models" }, { key: "fable", name: "Fable" },
 ] as const;
 export type FamilyKey = typeof FAMILIES[number]["key"];
+const FAMILY_RANK = Object.fromEntries(FAMILIES.map((f, i) => [f.key, i])) as Record<FamilyKey, number>;
 export function familyOf(model: string): FamilyKey {
   const m = /^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(model);
   if (m) return m[1]!.toLowerCase() as FamilyKey;
@@ -117,10 +118,25 @@ export function bucketStarts(from: string, to: string, bucket: "day" | "week" | 
 }
 
 // ---------- SQL ----------
+// Where each agent's own records start: the first Israel day with its tokens, by the same client/harness/model rule the
+// view uses (CLIENT_GROUPS and t3Agent). A later start than the history's says that agent was not recorded before it;
+// it never says the agent was unused.
+const TOKENS = "(input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens) > 0";
+const AGENT_RULE = {
+  claude: `client IN ('claude-code', 'claude-code-scripted', 'claude-cloud') OR (client = 't3-code' AND (harness = 'claude' OR (harness = 't3' AND match(model, '^claude-'))))`,
+  codex: `client IN ('codex-cli', 'codex-scripted', 'codex-desktop') OR (client = 't3-code' AND (harness = 'codex' OR (harness = 't3' AND match(model, '^(gpt-|codex-|o[0-9])'))))`,
+  antigravity: `client = 'agy' OR (client = 't3-code' AND harness = 'antigravity')`,
+} as const;
+// One scan for all three, as "claude|codex|antigravity" ('' where an agent has no tokens yet).
+const AGENT_FIRST_SQL = `(SELECT concat(${Object.values(AGENT_RULE).map(rule =>
+  `if(countIf(${TOKENS} AND (${rule})) = 0, '', toString(minIf(day, ${TOKENS} AND (${rule}))))`).join(", '|', ")})
+ FROM tokenlayer.usage_daily FINAL) AS agent_first`;
+export const COVERED_AGENTS = Object.keys(AGENT_RULE) as (keyof typeof AGENT_RULE)[];
 /** ClickHouse's clock as an Israel date, where the history begins, and its newest change. */
 export const spendMetaSQL = `SELECT toString(toDate(now64(3), 'Asia/Jerusalem')) AS today, toUnixTimestamp64Milli(now64(3)) AS now,
  (SELECT if(count() = 0, '', toString(min(day))) FROM tokenlayer.usage_daily FINAL WHERE messages > 0 OR sessions > 0) AS first_day,
- (SELECT toUnixTimestamp64Milli(max(updated_at)) FROM tokenlayer.usage_daily) AS updated
+ (SELECT toUnixTimestamp64Milli(max(updated_at)) FROM tokenlayer.usage_daily) AS updated,
+ ${AGENT_FIRST_SQL}
  SETTINGS max_execution_time=5`;
 const BUCKET_SQL = { day: "day", week: "toMonday(day)", month: "toStartOfMonth(day)" } as const;
 /** Token sums per bar x project x client x harness x model over [from, to] (Israel days). Tombstones drop out. */
@@ -139,10 +155,12 @@ export function spendRowsSQL(from: string, to: string, bucket: "day" | "week" | 
 // ---------- shaping ----------
 export type SpendQueryRow = { period: string; project: string; client: string; harness: string; model: string; input: unknown; output: unknown;
   cache_read: unknown; cache_write: unknown; reasoning: unknown; messages: unknown };
-export type SpendMeta = { today: string; now: unknown; first_day: string; updated: unknown };
+export type SpendMeta = { today: string; now: unknown; first_day: string; updated: unknown; agent_first?: unknown };
 type Split<K extends string> = Partial<Record<K, number>>;
 type Money = { tokens: number; cost: number; unpriced_tokens: number };
-type SpendSplits = { apps: Split<AppKey>; families: Split<FamilyKey>; agents: Split<AgentKey>; locations: Split<LocationKey> };
+/** `models` is keyed by the exact model id as recorded ("" when the row has none). */
+type SpendSplits = { apps: Split<AppKey>; families: Split<FamilyKey>; agents: Split<AgentKey>; locations: Split<LocationKey>;
+  models: Split<string> };
 export type SpendProject = Money & SpendSplits & { project: string; messages: number };
 
 /** A history older than this with no change says the 15-minute rollup may have stopped. Quiet hours change nothing, so
@@ -150,11 +168,15 @@ export type SpendProject = Money & SpendSplits & { project: string; messages: nu
 export const HISTORY_STALE_HOURS = 6;
 const SPECIAL_PROJECT: Record<string, string> = { "": "(no folder recorded)" };
 const NO_MODEL = "(no model recorded)";
+/** The By model view's name for a row with no model id: kept apart from ids the page has no family for. */
+export const NO_MODEL_NAME = "No model recorded";
 
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const add = <K extends string>(split: Split<K>, key: K, n: number) => { split[key] = (split[key] ?? 0) + n; };
 const money = (): Money => ({ tokens: 0, cost: 0, unpriced_tokens: 0 });
-const splits = (): SpendSplits => ({ apps: {}, families: {}, agents: {}, locations: {} });
+// Model ids are arbitrary strings (an id could be "constructor" or "__proto__"), so their split has no prototype: every
+// id is an own key with its own count, and JSON carries each one as written.
+const splits = (): SpendSplits => ({ apps: {}, families: {}, agents: {}, locations: {}, models: Object.create(null) as Split<string> });
 function groupMoney<K extends string>(groups: Map<K, Money>, key: K): Money {
   const existing = groups.get(key);
   if (existing) return existing;
@@ -177,7 +199,7 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
   const bucket = SPEND_BUCKET[span];
   const total = { ...money(), messages: 0, reasoning: 0 };
   const apps = new Map<AppKey, Money>(), families = new Map<FamilyKey, Money>();
-  const agents = new Map<AgentKey, Money>(), locations = new Map<LocationKey, Money>();
+  const agents = new Map<AgentKey, Money>(), locations = new Map<LocationKey, Money>(), models = new Map<string, Money>();
   let unattributed_t3_tokens = 0;
   const projects = new Map<string, SpendProject>(), unpriced = new Map<string, number>();
   // This week's strip runs to Sunday (the days still to come stay empty), so its bars keep one width all week.
@@ -187,11 +209,18 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
   // Coverage is the records' own start (`first_day`), never where the first tokens fall: a bar wholly before it is
   // `before_records` (nothing could be recorded, which is not zero use), and this week's days to come are `future`.
   const counted = firstDay && firstDay > from ? firstDay : from;
+  // An agent whose own records start after the history's: bars from before that day lack it, which is not zero use.
+  const agentFirst = String(meta.agent_first ?? "").split("|");
+  const coverage = COVERED_AGENTS.map((key, i) => ({ key, name: AGENTS.find(a => a.key === key)!.name, first_day: agentFirst[i] ?? "" }))
+    .filter(c => isDay(c.first_day) && firstDay !== null && c.first_day > firstDay && c.first_day > from)
+    .map(c => ({ key: c.key, name: c.name, first_day: c.first_day }));
   const periods = new Map(bucketStarts(from, stripTo, bucket).map(start => {
     const end = bucketEnd(start, bucket), before_records = firstDay !== null && end < firstDay;
     const clipped = !before_records && start < counted;
     return [start, { start, end, from: clipped ? counted : start, in_progress: start <= today && today <= end, clipped,
-      before_records, future: start > today, tokens: 0, ...splits() }];
+      before_records, future: start > today, tokens: 0,
+      uncovered: before_records || start > today ? [] : coverage.filter(c => c.first_day > (clipped ? counted : start)).map(c => c.key),
+      ...splits() }];
   }));
   for (const r of rows) {
     const t = { input: num(r.input), output: num(r.output), cacheRead: num(r.cache_read), cacheWrite: num(r.cache_write) };
@@ -207,7 +236,7 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     const p = projects.get(name) ?? { project: name, ...money(), messages: 0, ...splits() };
     projects.set(name, p);
     for (const m of [total, p, groupMoney(apps, app), groupMoney(families, family),
-      groupMoney(agents, agent), groupMoney(locations, location)]) {
+      groupMoney(agents, agent), groupMoney(locations, location), groupMoney(models, r.model)]) {
       m.tokens += tokens; m.cost += cost; m.unpriced_tokens += missing;
     }
     total.messages += num(r.messages); total.reasoning += num(r.reasoning); p.messages += num(r.messages);
@@ -216,7 +245,7 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     if (bar) bar.tokens += tokens;
     for (const split of bar ? [p, bar] : [p]) {
       add(split.apps, app, tokens); add(split.families, family, tokens);
-      add(split.agents, agent, tokens); add(split.locations, location, tokens);
+      add(split.agents, agent, tokens); add(split.locations, location, tokens); add(split.models, r.model, tokens);
     }
   }
   const out = <T extends Money>(m: T) => ({ ...m, cost: m.tokens > m.unpriced_tokens ? cents(m.cost) : null });
@@ -236,6 +265,11 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     unattributed_t3_tokens,
     apps: APPS.filter(a => apps.has(a.key)).map(a => ({ key: a.key, name: a.name, ...out(apps.get(a.key)!) })),
     families: FAMILIES.filter(f => families.has(f.key)).map(f => ({ key: f.key, name: f.name, ...out(families.get(f.key)!) })),
+    // Exact model ids, grouped by family in bar order and biggest first inside each; a row with no id comes last.
+    models: [...models].map(([key, m]) => ({ key, name: key || NO_MODEL_NAME, family: key ? familyOf(key) : "none" as const, ...out(m) }))
+      .sort((x, y) => (x.key ? 0 : 1) - (y.key ? 0 : 1) || FAMILY_RANK[x.family as FamilyKey] - FAMILY_RANK[y.family as FamilyKey]
+        || y.tokens - x.tokens || x.key.localeCompare(y.key)),
+    coverage,
     periods: [...periods.values()],
     rows: [...projects.values()].sort((x, y) => y.tokens - x.tokens || x.project.localeCompare(y.project)).map(out),
     unpriced: [...unpriced].map(([model, tokens]) => ({ model, tokens })).sort((x, y) => y.tokens - x.tokens),
