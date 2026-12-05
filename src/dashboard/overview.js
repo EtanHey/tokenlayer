@@ -304,9 +304,11 @@
     else firstEmpty = { value: "None before reset", sub: windowLabel };
 
     const known = view.filter((x) => x.b && x.b.per_hour !== null && x.b.per_hour !== undefined);
+    // A long lookback some account's readings do not fill says so, per account.
+    const short = known.map((x) => [x.acct.label, paceCoverage(x.b)]).filter(([, w]) => w).map(([l, w]) => `${l}: ${w}`);
     const burn = known.length ? { value: r1(known.reduce((a, x) => a + x.b.per_hour, 0)) + "%/h",
-      sub: known.length === view.length ? (view.length === 1 ? "one account" : view.length === 2 ? "both accounts together" : "all accounts together")
-        : whys(view.filter((x) => !known.includes(x))) }
+      sub: [known.length === view.length ? (view.length === 1 ? "one account" : view.length === 2 ? "both accounts together" : "all accounts together")
+        : whys(view.filter((x) => !known.includes(x))), ...short].join("; ") }
       : { value: "Unknown", sub: whys(view) };
     return { poolEmpty, firstEmpty, nextReset, burn };
   }
@@ -532,13 +534,15 @@
 
   // ---------- the chart's one-line tooltip ----------
   /** "Wed 18:19 · 48% left · projected · 49% at the 24 h pace". `v24` null on a projected point: that pace is unavailable. */
-  function tipText(t, v, past, drainMode, v24, predicted) {
+  function tipText(t, v, past, drainMode, v24, predicted, second = true) {
     const word = drainMode ? "%/h drain" : "% left";
     let text = `${dayHm(t)} · ${r0(v * 10) / 10 === r0(v) ? r0(v) : r1(v)}${word}`;
     if (past) return text;
     // The usual-week line has no second pace to compare: it says what it is instead.
     if (predicted) return text + " · " + predicted;
     text += " · projected";
+    // At the 24 h lookback the line already is the 24 h pace.
+    if (!second) return text;
     return text + (v24 === null || v24 === undefined ? " · 24 h pace unavailable"
       : ` · ${drainMode ? r1(v24) : r0(v24)}${drainMode ? "%/h" : "%"} at the 24 h pace`);
   }
@@ -696,7 +700,12 @@
       : points.length < 2 ? `no readings in the last ${hours} h`
       : elapsed < 15*MIN ? (elapsed > 0 ? `only ${Math.round(elapsed/MIN)} min of readings (needs 15)`
         : "no intervals of at most 2 h without a reset") : null;
-    return { per: reason ? null : used/(elapsed/H), reason, back };
+    return { per: reason ? null : used/(elapsed/H), reason, back, elapsed };
+  }
+  /** A vendor pace's basis: the lookback when its readings fill it, else how much of a long one they really cover. */
+  function vendorCoverage(p, hours) {
+    const label = lookbackLabel(hours);
+    return hours >= 24 && p && p.elapsed < hours * H * 0.9 ? `${span(p.elapsed)} of readings in the last ${label}` : `observed over the last ${label}`;
   }
   const ANTIGRAVITY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]];
   const handWindowLabel = (window) => window === "7d" ? "Weekly" : "5-hour";
@@ -925,7 +934,7 @@
     // Pool and First empty hang on the pace beside them: after a gap they say only "Unknown"; Pace says when it is back.
     const afterGap = !issue && !failed && pace.back !== null;
     const per = reason ? null : pace.per;
-    const per24 = !failed && reading ? vendorPace(samples,obs,24,gaps).per : null;
+    const per24 = !failed && reading && paceHours !== 24 ? vendorPace(samples,obs,24,gaps).per : null;
     const period = r && /^(\d+)d$/.exec(r.window || "");
     const repeat = period ? Number(period[1])*D : NaN;
     const start = reading ? {t:obs,v:r.pct} : null;
@@ -935,13 +944,13 @@
     const empty = run && run.pts.find(q=>q.v>=100);
     const exhaustion = reading && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:Number.isFinite(reset) && reset>rng.now && (!empty || empty.t>=reset) ? "None before reset"
       : empty ? (empty.t<=rng.now ? "Empty now" : span(empty.t-rng.now)) : "Over 14 days",
-      sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${paceHours} h pace` : `at the last ${paceHours} h pace`}
+      sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${lookbackLabel(paceHours)} pace` : `at the last ${lookbackLabel(paceHours)} pace`}
       : afterGap ? { value: "Unknown", sub: null } : unknown;
     const d = drain(rec.pts, rng.T0, obs, gaps), dp = p ? drain(p.pts,obs,rng.T1) : [];
     return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r?.window, kind: r?.kind, read: obs,
       reset: reading ? reset : NaN, stale: !!issue, why,
       st: { poolEmpty: exhaustion, firstEmpty: exhaustion,
-        burn: per === null ? unknown : {value:r1(per)+"%/h",sub:`observed over the last ${paceHours} h`},
+        burn: per === null ? unknown : {value:r1(per)+"%/h",sub:vendorCoverage(pace, paceHours)},
         nextReset: reading && Number.isFinite(reset) ? { gain: "+" + r0(r.pct) + "%", value: dayHm(reset),
           sub: reset > rng.now ? `in ${span(reset - rng.now)}${reading ? ", at today's level" : ""}` : "passed" }
           : { gain: null, value: "Unknown", sub: "no reset time" } },
@@ -1207,6 +1216,28 @@
   // The server sends each meter's own line (% used, from its latest reading to its reset or its last supported hour) and
   // that meter's own measured error from the weekly check. Nothing here invents a line: no data, no dashes.
   const VIEWS = { usual: { label: "Usual week" }, pace: { label: "Recent pace" } };
+  // The recent pace's lookback: how far back the readings its straight line stands on reach (?pace=, default 3 h). It is
+  // not the chart's dates (the range beside it). The usual week has none: it always reads the default.
+  const PACE_LOOKBACKS = { "1h": { hours: 1, label: "1 h" }, "3h": { hours: 3, label: "3 h" }, "6h": { hours: 6, label: "6 h" },
+    "24h": { hours: 24, label: "24 h" }, "7d": { hours: 168, label: "7 d" } };
+  const lookbackHours = (key) => (PACE_LOOKBACKS[key] || PACE_LOOKBACKS["3h"]).hours;
+  /** "7 d" for a key or a number of hours; anything else as given. */
+  function lookbackLabel(x) {
+    if (PACE_LOOKBACKS[x]) return PACE_LOOKBACKS[x].label;
+    const hit = Object.values(PACE_LOOKBACKS).find((l) => l.hours === x);
+    return hit ? hit.label : typeof x === "number" ? `${x} h` : String(x);
+  }
+  /** How much of a long lookback a Claude pace really stands on, when that is short of it: a reset or a drop restarts the
+   * line, and readings may begin inside the lookback. Null when it fills its lookback, or for the short lookbacks. */
+  function paceCoverage(b) {
+    if (!b || b.per_hour === null || b.per_hour === undefined || !(b.lookback_hours >= 24) || !Number.isFinite(b.span_min)) return null;
+    if (b.span_min >= b.lookback_hours * 60 * 0.9) return null;
+    const since = ms(b.since), got = `${span(b.span_min * MIN)} of readings`;
+    if (b.cut === "reset") return `${got}, since its reset`;
+    if (b.cut === "drop") return `${got}, since its level dropped`;
+    if (!Number.isFinite(since)) return got;
+    return `${got}, ${ms(b.data_from) === since ? "starting" : "from"} ${dayHm(since)}`;
+  }
   const HORIZON_WORDS = { "6h": "6 h ahead", "24h": "24 h ahead", reset: "at the reset" };
   const count = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
   /** One meter's measured error: a dated head, one row per horizon (thin samples said plainly), and a caveat. */
@@ -1331,7 +1362,7 @@
     const reset = ms(acct.weekly.reset_at);
     const nextReset = Number.isFinite(reset) && reset > now ? { gain: b && b.next_reset && b.next_reset.pct !== null ? "+" + r0(b.next_reset.pct) + "%" : null,
       value: dayHm(reset), sub: `in ${span(reset - now)}` } : { gain: null, value: "Unknown", sub: acct.weekly.state === "reset-since" ? "passed; no reading since" : "no reset time reported" };
-    const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: "this account" }
+    const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: paceCoverage(b) || "this account" }
       : { value: "Unknown", sub: paceWhy(acct, b) };
     const st = { poolEmpty: { value: rw.value, sub: rw.sub }, firstEmpty: { value: rw.value, sub: rw.sub }, nextReset, burn: burnStat };
     const hours = w ? new Set(w.rec.pts.map((p) => Math.floor(p.t / H))).size : 0;
@@ -1363,7 +1394,7 @@
     readingGaps, gapWords, segments, vendorPace,
     locationNote,
     refreshWords, agyRefreshWords, newerAgy, keepAgy, usableAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
-    VIEWS, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys, whyWords, roughStats };
+    VIEWS, PACE_LOOKBACKS, lookbackHours, lookbackLabel, paceCoverage, vendorCoverage, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys, whyWords, roughStats };
 
   const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
   if (!["usage", "agents", "spend"].includes(PAGE) || !document.getElementById) return;
@@ -1402,6 +1433,10 @@
   ui.span = pageSpan ? spanFromURL(address().search, pageSpan.spans, pageSpan.fallback) : null;
   // Usage limits: which prediction the cards draw (?forecast=pace for the recent pace; the usual week is the default).
   ui.view = PAGE === "usage" ? spanFromURL(address().search, VIEWS, "usual", "forecast") : "usual";
+  // The lookback asked for (kept while the usual week is shown, for the way back); `ui.window` is the one on screen.
+  ui.lookback = PAGE === "usage" ? spanFromURL(address().search, PACE_LOOKBACKS, "3h", "pace") : "3h";
+  // The lookback to come back to from the usual week: the last one shown, never one that failed to load.
+  ui.keptLookback = ui.lookback;
   ui.macs = PAGE === "agents" ? spanFromURL(address().search, MAC_VIEWS, "each", "macs") : "each";
   // Spend: which source (?source=, default daily history) and how its bars split (?by=, default by agent; the hub view always
   // splits by model). A hub address asking for a span the hub cannot reach shows its longest, 30 days.
@@ -1437,7 +1472,7 @@
     const a = address();
     if (root.history) root.history.replaceState(null, "", a.pathname + spanQuery(a.search, key, value, fallback) + a.hash);
   };
-  const wlabel = () => ui.window.replace("h", " h");
+  const wlabel = () => lookbackLabel(ui.window);
   const paceWords = () => `at the last ${wlabel()} pace`;
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
@@ -1644,7 +1679,7 @@
       if (v === null) { clearTip(); return; }
       tip.classList.remove("gap-tip");
       const alt = drainMode ? cfg.drain.proj24 : cfg.remaining.proj24;
-      tip.textContent = tipText(t, v, past, drainMode, !past && alt && alt.length ? valueAt(alt, t, "after") : null, cfg.predicted);
+      tip.textContent = tipText(t, v, past, drainMode, !past && alt && alt.length ? valueAt(alt, t, "after") : null, cfg.predicted, cfg.second);
       cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
       pin.setAttribute("cx", px); pin.setAttribute("cy", y(v)); pin.setAttribute("opacity", 1);
       const left = px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12;
@@ -1791,7 +1826,8 @@
     if (ui.view === "usual" && lab.usual) {
       const u = lab.usual.stats, head = u.rough ? "Rough estimate" : "Usual week";
       return stat(lab.usual.meter ? `${head}, ${lab.usual.meter}` : head, esc(u.outlook.value), u.outlook.sub) + (!lab.compact || st.nextReset.value !== "Unknown" || lab.poolId ? resetStat : "") +
-        (u.basis ? stat(u.rough ? "Based on" : "Learned from", esc(u.basis.value), u.basis.sub) : "") + (!lab.compact || st.burn.value !== "Unknown" ? pace : "");
+        // The usual week's own basis only: a recent-pace stat here would name a lookback this view has no control for (#309 B1).
+        (u.basis ? stat(u.rough ? "Based on" : "Learned from", esc(u.basis.value), u.basis.sub) : "");
     }
     const known = ([, x]) => !lab.compact || (x && x.value !== "Unknown");
     const firsts = lab.runwayStat ? [["Runway", st.poolEmpty]] : lab.id === "claude" ? [["Pool empty", st.poolEmpty], ["First empty", st.firstEmpty]]
@@ -1817,7 +1853,7 @@
           : `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>${usual ? "Predicted from the usual week" : `Projected at the last ${esc(wlabel())} pace`}</span>`}</div>`);
       ui.charts.push({ wrap, cfg: { id: o.id, color: `--${o.color || lab.id}`, T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap || 100,
         steps: lab.steps || [], remaining: lab.chart.remaining, drain: lab.chart.drain, drainCap: lab.chart.drainCap, gaps: lab.chart.gaps,
-        note: lab.note, predicted: rough ? "rough estimate" : usual ? "usual week" : null, rough } });
+        note: lab.note, predicted: rough ? "rough estimate" : usual ? "usual week" : null, rough, second: ui.window !== "24h" } });
     }
     if (usual && lab.usual) container.insertAdjacentHTML("beforeend", fallbackHtml(lab.usual.stats));
     if (usual && lab.usual && lab.usual.rows) container.insertAdjacentHTML("beforeend", accuracyHtml(lab.usual.rows));
@@ -2827,7 +2863,7 @@
    * (`at`), so a card and its cells never disagree about a reset. */
   function labsFor(rng, shown = Date.now()) {
     return [ui.data ? claudeLab(ui.data, rng, paceWords()) : { id: "claude", name: "Claude", count: 0, error: ui.failure ? "Claude's readings did not load. Refresh to try again." : "Reading…" },
-      ...LABS.slice(1).map(([id, name]) => ({ ...vendorLab(id, name, ui.vendors, {...rng, now:shown}, Number(ui.window.replace("h",""))), at: shown }))];
+      ...LABS.slice(1).map(([id, name]) => ({ ...vendorLab(id, name, ui.vendors, {...rng, now:shown}, lookbackHours(ui.window)), at: shown }))];
   }
   function renderUsage(data, now) {
     const rng = range(now);
@@ -2874,7 +2910,7 @@
   async function readPage(key, refresh, signal) {
     const started = ++readSeq;
     clearIdentities();
-    const [source, span] = PAGE === "spend" ? key.split(":") : [null, key];
+    const [source, span] = PAGE === "spend" ? key.split(":") : [null, PAGE === "usage" ? usageSpan(key) : key];
     const path = PAGE === "usage" ? "/api/overview?window=" + span
       : PAGE === "agents" ? "/api/overview?agents=" + span
       : source === "hub" ? "/api/overview?spend=" + span : "/api/spend?span=" + span;
@@ -2890,12 +2926,16 @@
       : spendKey(spend?.source || "hub", spend?.span);
     const sectionError = PAGE === "agents" ? data?.agents?.error : PAGE === "spend" ? spend?.error : data?.burn?.error;
     const switching = shown !== null && shown !== key;
-    const usable = data && responseKey === key && (!sectionError || (PAGE === "usage" && !switching));
+    const usable = data && responseKey === (PAGE === "usage" ? usageSpan(key) : key) && (!sectionError || (PAGE === "usage" && !switching));
     if (switching && (!usable || stale === "refresh-failed")) return false;
     const what = [];
     if (usable) {
       ui.data = data;
-      if (PAGE === "usage") ui.window = responseKey;
+      if (PAGE === "usage") {
+        ui.window = responseKey;
+        ui.view = usageView(key);
+        if (ui.view === "pace") ui.keptLookback = key;
+      }
       ui.lastOk = Number.isFinite(ms(data.as_of)) ? ms(data.as_of) : Date.now();
     }
     if (!usable || stale === "refresh-failed") what.push(missed());
@@ -2920,18 +2960,34 @@
     return !!usable;
   }
 
+  // Usage limits: one picker key per thing the cards can show, "usual" or a recent-pace lookback ("24h"). The usual week
+  // reads the default 3 h answer for the pace beside it; its rough fallback has its own fixed 24 h basis, said on the card.
+  const usageKey = (view, lookback) => view === "usual" ? "usual" : lookback;
+  const usageSpan = (key) => key === "usual" ? "3h" : key;
+  const usageView = (key) => key === "usual" ? "usual" : "pace";
+  /** The pressed prediction and lookback, the address, and the lookback group shown only for the recent pace. */
+  function syncUsage(key) {
+    const view = usageView(key);
+    press("forecast-view", view, "view");
+    keepInAddress("forecast", view, "usual");
+    ui.lookback = view === "pace" ? key : ui.keptLookback;
+    keepInAddress("pace", ui.lookback, "3h");
+    press(spanGroup, ui.lookback, "window");
+    const group = $("burn-group");
+    if (group) group.hidden = view !== "pace";
+  }
   const spanGroup = PAGE === "usage" ? "burn-window" : PAGE + "-span";
   const spanFor = (key) => PAGE === "spend" ? key.split(":")[1] : key;
   const picker = root.spanPicker({
-    initial: PAGE === "usage" ? ui.window : PAGE === "agents" ? ui.span : spendKey(ui.source, ui.span),
+    initial: PAGE === "usage" ? usageKey(ui.view, ui.lookback) : PAGE === "agents" ? ui.span : spendKey(ui.source, ui.span),
     label(key) {
       const span = spanFor(key);
-      return PAGE === "usage" ? span.replace("h", " h") + " pace"
+      return PAGE === "usage" ? (key === "usual" ? VIEWS.usual.label : lookbackLabel(key) + " pace")
         : PAGE === "agents" ? AGENT_SPANS[span].label
         : SPEND_SPANS[span].label + (key.startsWith("hub:") ? " (live hub)" : " (daily history)");
     },
     sync(key) {
-      if (PAGE === "usage") { press(spanGroup, key, "window"); return; }
+      if (PAGE === "usage") { syncUsage(key); return; }
       if (PAGE === "spend") {
         const [source] = key.split(":");
         if (source !== ui.source) keepInAddress("source", source, "apps");
@@ -2942,7 +2998,16 @@
       ui.span = span;
       syncPageControls();
     },
-    focus: (key) => buttons(spanGroup).find((button) => (button.dataset.value ?? button.dataset.window) === spanFor(key))?.focus({ preventScroll: true }),
+    focus: (key) => (PAGE === "usage" && key === "usual" ? buttons("forecast-view").find((b) => b.dataset.view === "usual")
+      : buttons(spanGroup).find((button) => (button.dataset.value ?? button.dataset.window) === spanFor(key)))?.focus({ preventScroll: true }),
+    // Usual week and the 3 h recent pace read the same answer: switching between them draws again without a read.
+    reuse: PAGE === "usage" ? (key, shown) => {
+      if (!ui.data || usageSpan(key) !== usageSpan(shown)) return false;
+      ui.view = usageView(key);
+      if (ui.view === "pace") ui.keptLookback = key;
+      renderAll();
+      return true;
+    } : null,
     read: readPage,
     show: showPage,
     feedback: $((PAGE === "usage" ? "burn" : PAGE) + "-feedback"),
@@ -2996,15 +3061,9 @@
     });
     $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; applyFilter(); });
     $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
-    // The usual week (default) or the recent pace: both are already loaded, so switching draws again without a read.
-    press("forecast-view", ui.view, "view");
-    for (const b of document.querySelectorAll("#forecast-view button")) b.addEventListener("click", () => {
-      if (ui.view === b.dataset.view) return;
-      ui.view = b.dataset.view;
-      press("forecast-view", ui.view, "view");
-      keepInAddress("forecast", ui.view, "usual");
-      renderAll();
-    });
+    // The usual week (default) or the recent pace at its lookback: a new read only when the lookback's answer differs.
+    for (const b of document.querySelectorAll("#forecast-view button")) b.addEventListener("click", () =>
+      picker.select(usageKey(b.dataset.view, ui.lookback)));
   }
   if (pageSpan) {
     // Spend's source is a new read; on the hub, a span it cannot reach becomes its longest.

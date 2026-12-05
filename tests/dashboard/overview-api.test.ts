@@ -80,7 +80,7 @@ test("overview window validation, aggregate shape and effective catalogs", async
   const hub = fakeHub();
   hub.rules.a = ["claude-opus-5-5", "claude-sonnet-5-5"];
   const h = handler(hub);
-  for (const window of ["1h", "3h", "6h"]) {
+  for (const window of ["1h", "3h", "6h", "24h", "7d"]) {
     const r = await get(h, "/api/overview?window=" + window);
     expect(r.status).toBe(200);
     const body = await r.json();
@@ -95,7 +95,9 @@ test("overview window validation, aggregate shape and effective catalogs", async
     expect(body.history).toBeArray();
     expect(body.spend.window).toBe("current ISO week (Asia/Jerusalem)");
   }
-  for (const window of ["0h", "24h", "3", "3h' OR 1=1"]) {
+  // The week is asked for as a week of readings, never as the 24 h read relabelled.
+  expect(queries.some(q => q.includes("INTERVAL 168 HOUR") && q.includes("ARRAY JOIN"))).toBe(true);
+  for (const window of ["0h", "2h", "168h", "30d", "3", "3h' OR 1=1"]) {
     expect((await get(h, "/api/overview?window=" + encodeURIComponent(window))).status).toBe(400);
   }
   expect((await get(h, "/api/overview", "")).status).toBe(403);
@@ -162,7 +164,7 @@ test("overview burn carries a 24 h pace beside the chosen window, and a failed 2
   for (const b of body.burn) for (const w of ["weekly", "fable"]) {
     expect(b[w].pace_24h).toHaveProperty("per_hour");
     expect(b[w].pace_24h).toHaveProperty("run_out");
-    expect(b[w].pace_24h.window).toBe("straight line through the last 1440 min of hub readings");
+    expect(b[w].pace_24h.window).toBe("straight line through the last 24 h of hub readings");
   }
   const partial = await (await get(handler(fakeHub(), {failSQL: "INTERVAL 24 HOUR"}), "/api/overview")).json();
   expect(partial.burn).toHaveLength(2);

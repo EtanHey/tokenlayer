@@ -1,7 +1,9 @@
 // A picker owns the requested key and the last displayed response independently.
 // `segment(key)`, when given, is the picker button for a key: while a picked span loads, that one segment carries
 // data-loading (its ring shows after 200 ms, in CSS), and only that one.
-globalThis.spanPicker = function spanPicker({ initial, label, sync, focus, read, show, feedback, targets, refreshButton, segment }) {
+// `reuse(key, shown)`, when given, may draw `key` from the answer already shown (two keys that read the same thing) and
+// return true; that key is then shown with no read.
+globalThis.spanPicker = function spanPicker({ initial, label, sync, focus, read, show, feedback, targets, refreshButton, segment, reuse }) {
   const status = feedback.querySelector("[role=status]");
   const back = feedback.querySelector("button");
   let selected = initial, shown = null, active = null, failed = false, spinning = null;
@@ -77,7 +79,10 @@ globalThis.spanPicker = function spanPicker({ initial, label, sync, focus, read,
     failed = false;
     sync(key);
     if (key === shown && !retry) paint("", false);
-    else void load(false, true);
+    else if (!retry && shown !== null && reuse?.(key, shown)) {
+      shown = key;
+      paint("", false);
+    } else void load(false, true);
   }
 
   back.addEventListener("click", () => {

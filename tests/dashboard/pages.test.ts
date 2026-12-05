@@ -66,8 +66,9 @@ test("the pace control says it is the past window, and Future usage is gone", ()
   expect(html).not.toContain("Future usage");
   expect(html).not.toContain('id="future"');
   expect(html).not.toContain("Same as now");
-  expect(html).toContain('<span class="ctl-label" id="burn-label">Pace from the last</span>');
-  expect(html).toMatch(/<div class="seg span-seg" role="group" aria-labelledby="burn-label" id="burn-window">.*>1h<.*>3h<.*>6h</);
+  // The lookback belongs to the recent pace only: the default usual week never shows it.
+  expect(html).toContain('<span class="ctl-group" id="burn-group" hidden><span class="ctl-label" id="burn-label">Pace over</span>');
+  expect(html).toMatch(/<div class="seg span-seg" role="group" aria-labelledby="burn-label" id="burn-window">.*>1h<.*>3h<.*>6h<.*>24h<.*>7d</);
   // The assumption the old control stood for is in the projected line's own label.
   expect(readFileSync("src/dashboard/overview.js", "utf8")).toContain("Projected at the last ${esc(wlabel())} pace");
 });
