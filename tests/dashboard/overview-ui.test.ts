@@ -442,3 +442,30 @@ test("each pool's window falls to a current transfer window when agy's is missin
   const old = { ...row("gemini", "7d"), observed_at: iso(now - 11 * 60_000) };
   expect(TL.vendorLab("antigravity", "Antigravity", { agy_quota: file, vendors: { antigravity: old } }, rng).pools[0].weekly.via).toBeUndefined();
 });
+
+// Owner 5 Dec 08:26: a single account at 0% left, last read Fri 14:14, held (no request since), reset Sunday. The line
+// stopped at the reading and left an empty stretch to Now. The held run carries the level from the real reading to Now.
+test("a held account's chart carries its level from the real reading to Now, bounded by its reset and the chart's end", () => {
+  const obs = now - 18 * H, reset = now + 19 * H, T0 = now - 8 * D, T1 = now + 6 * D;
+  const a = account("etanface", "b", 100, 0);
+  a.weekly = { ...a.weekly, state: "held", pct: 100, observed_at: iso(obs), reset_at: iso(reset), age_s: 18 * 3600,
+    words: "Unchanged since Fri 14:14 IST: no Claude request has gone through tokenlayer to this account since then" };
+  const rows = [3, 2, 1].map((h) => ({ credential: "b", hour: iso(obs - h * H - H), read_at: iso(obs - h * H), pct: 100 - h, reset_at: iso(reset) }))
+    .concat([{ credential: "b", hour: iso(obs - H / 2), read_at: iso(obs), pct: 100, reset_at: iso(reset) }]);
+  const lab = (m: any, rng: any) => TL.accountLab(TL.accountModel(m, burnOf(null, 100), rows, rng.T1), rng);
+  const held = lab(a, { T0, T1, now });
+  // The recorded line still ends on the real reading: its time is not moved to Now.
+  expect(held.chart.remaining.rec.at(-1)).toEqual({ t: obs, v: 0 });
+  expect(held.chart.remaining.held).toEqual([{ t: obs, v: 0 }, { t: now, v: 0 }]);
+  // No request reached the account while held: its drain there is a proven 0 %/h.
+  expect(held.chart.drain.held).toEqual([{ t: obs, v: 0 }, { t: now, v: 0 }]);
+  // Bounded by the reset (a client clock past it) and by the chart's end (an earlier week on screen).
+  expect(lab(a, { T0, T1, now: reset + H }).chart.remaining.held.at(-1).t).toBe(reset);
+  expect(lab(a, { T0: T0 - 14 * D, T1: obs + H, now }).chart.remaining.held.at(-1).t).toBe(obs + H);
+  // A stale or fresh reading is never held: an unproven stretch stays empty.
+  expect(lab({ ...a, weekly: { ...a.weekly, state: "stale" } }, { T0, T1, now }).chart.remaining.held).toBeNull();
+  expect(lab({ ...a, weekly: { ...a.weekly, state: "fresh" } }, { T0, T1, now }).chart.remaining.held).toBeNull();
+  // The tooltip names a held point for what it is.
+  expect(TL.heldTip(now - H, 0, obs, false)).toBe(`${TL.dayHm(now - H)} · 0% left · held, unchanged since ${TL.dayHm(obs)}`);
+  expect(TL.heldTip(now - H, 0, obs, true)).toBe(`${TL.dayHm(now - H)} · 0%/h drain · held, no requests since ${TL.dayHm(obs)}`);
+});
