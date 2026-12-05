@@ -2024,7 +2024,7 @@
     // A tap or click anywhere else closes it too (one listener for the page, added with the first readout).
     outsideWatched = true;
     document.addEventListener("pointerdown", (e) => {
-      if (closeReadout && !e.target.closest?.("#spend-strip .strip, #spend-rows .row.apps, .spend-totals .tot")) { closeReadout(); closeReadout = null; }
+      if (closeReadout && !e.target.closest?.("#spend-strip .strip, #spend-rows .row.apps, .spend-totals .tot, .tip.on")) { closeReadout(); closeReadout = null; }
     });
   };
   /** A readout's markup: the dates, then what (with its swatch) and how much, a step count, the full list, any note. */
@@ -2051,9 +2051,58 @@
     const room = { above: a.top - gap - edge, below: vh - a.bottom - gap - edge };
     const other = prefer === "above" ? "below" : "above";
     const side = room[prefer] >= h || room[prefer] >= room[other] ? prefer : other;
-    if (h > room[side]) { tip.style.maxHeight = Math.max(40, room[side]) + "px"; h = tip.offsetHeight; }
+    // Too tall for either side: the readout is pinned. It takes the room it has, keeps the exact count, share and date
+    // in a header that stays in view at any scroll, scrolls the rest (wheel, finger, or keys once Tab reaches it), and
+    // says there is more; the chart under it does not move.
+    tip.classList.remove("pinned");
+    tip.removeAttribute("tabindex");
+    if (h > room[side]) {
+      tip.classList.add("pinned");
+      tip.tabIndex = 0;
+      if (!tip.querySelector(":scope > .r-head")) {
+        const head = document.createElement("span");
+        head.className = "r-head";
+        head.append(...[tip.querySelector(":scope > .r-n"), tip.querySelector(":scope > .r-when")].filter(Boolean));
+        tip.prepend(head);
+      }
+      if (!tip.querySelector(":scope > .r-more"))
+        tip.insertAdjacentHTML("beforeend", `<span class="r-more">More below. Scroll here, or press Tab to reach it.</span>`);
+      tip.style.maxHeight = Math.max(72, Math.min(room[side], innerHeight - 2 * edge)) + "px";
+      tip.scrollTop = 0;
+      h = tip.offsetHeight;
+    }
     tip.style.bottom = "auto";
     tip.style.top = (side === "above" ? a.top - gap - h : a.bottom + gap) - b.top + "px";
+  }
+  /**
+   * Wires a readout to the element it reads (`ownerOf()`): a pinned readout is the next Tab stop after it (Shift+Tab or
+   * Escape go back), and moving the pointer or focus between the two keeps it open. Nothing is ever focused unasked.
+   */
+  function linkTip(tip, ownerOf, hide) {
+    const inTip = (n) => !!n && tip.contains(n);
+    const pinned = () => tip.classList.contains("on") && tip.classList.contains("pinned");
+    tip.addEventListener("keydown", (e) => {
+      const owner = ownerOf();
+      if (!owner) return;
+      if (e.key === "Escape" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); owner.focus({ preventScroll: true }); return; }
+      if (e.key !== "Tab") return;
+      // Tab goes on from the owner, as it would have without the readout in between.
+      const stops = [...document.querySelectorAll('a[href], button:not([disabled]), input, select, [tabindex="0"]')].filter((x) => x !== tip && x.offsetParent);
+      const next = stops[stops.indexOf(owner) + 1];
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+    tip.addEventListener("blur", (e) => { if (e.relatedTarget !== ownerOf() && !inTip(e.relatedTarget)) hide(); });
+    tip.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "touch") return;
+      const owner = ownerOf();
+      if (owner && (owner.contains(e.relatedTarget) || document.activeElement === owner || inTip(document.activeElement))) return;
+      hide();
+    });
+    return {
+      inTip,
+      /** Call from the owner's keydown: Tab moves into a pinned readout. */
+      tabInto(e) { if (e.key === "Tab" && !e.shiftKey && pinned()) { e.preventDefault(); tip.focus({ preventScroll: true }); return true; } return false; },
+    };
   }
   /**
    * The strip's readouts. A pointer reads the part under it at once (the whole bar off its parts); a tap reads it, and each
@@ -2084,9 +2133,11 @@
       for (const seg of plot.querySelectorAll(".stack i.on")) seg.classList.remove("on"); tip.classList.remove("on"); };
     const hit = (e) => { const c = e.target.closest?.(".col"), seg = e.target.closest?.(".stack i[data-k]");
       return c ? { i: cols.indexOf(c), k: seg ? Number(seg.dataset.k) : null } : null; };
-    plot.addEventListener("focus", () => { key ??= { i: start, k: null }; show(key.i, key.k); });
-    plot.addEventListener("blur", hide);
+    const link = linkTip(tip, () => plot, () => hide());
+    plot.addEventListener("focus", () => { key ??= { i: start, k: null }; if (!at || at.i !== key.i || at.k !== key.k || !tip.classList.contains("on")) show(key.i, key.k); });
+    plot.addEventListener("blur", (e) => { if (!link.inTip(e.relatedTarget)) hide(); });
     plot.addEventListener("keydown", (e) => {
+      if (link.tabInto(e)) return;
       const cur = key ?? { i: start, k: null }, parts = all[cur.i].length;
       const to = { ArrowLeft: { i: cur.i - 1, k: null }, ArrowRight: { i: cur.i + 1, k: null }, Home: { i: 0, k: null }, End: { i: n - 1, k: null },
         ArrowUp: { i: cur.i, k: parts ? Math.min(parts - 1, cur.k === null ? 0 : cur.k + 1) : null },
@@ -2111,7 +2162,7 @@
       show(h.i, k);
     });
     plot.addEventListener("pointerleave", (e) => {
-      if (e.pointerType === "touch") return; // a tapped readout stays until the next tap
+      if (e.pointerType === "touch" || link.inTip(e.relatedTarget)) return; // a tapped readout stays until the next tap
       if (document.activeElement === plot && key !== null) show(key.i, key.k); else hide();
     });
   }
@@ -2150,15 +2201,16 @@
       const seg = segs.find((x) => { const b = x.getBoundingClientRect(); return e.clientX >= b.left - 1 && e.clientX <= b.right + 1; });
       return { r, k: seg ? Number(seg.dataset.k) : null };
     };
+    const link = linkTip(tip, () => at ? host.querySelector(`.track[data-r="${at.r}"]`) : null, () => hide());
     host.addEventListener("pointermove", (e) => {
-      if (e.pointerType === "touch") return;
+      if (e.pointerType === "touch" || link.inTip(e.target)) return;
       const h = hit(e);
       if (!h) { if (at && !host.contains(document.activeElement)) hide(); return; }
       if (!at || at.r !== h.r || at.k !== h.k) show(h.r, h.k);
     });
     host.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") hide(); });
     host.addEventListener("pointerdown", (e) => {
-      if (e.pointerType !== "touch") return;
+      if (e.pointerType !== "touch" || link.inTip(e.target)) return;
       const h = hit(e);
       if (!h) { hide(); return; }
       const count = parts[h.r].length;
@@ -2168,8 +2220,9 @@
       const r = Number(track.dataset.r);
       // The same tap that picks a part also focuses the bar: keep the part it picked. Plain keyboard entry reads the bar.
       track.addEventListener("focus", () => { if (!at || at.r !== r) show(r, null); });
-      track.addEventListener("blur", hide);
+      track.addEventListener("blur", (e) => { if (!link.inTip(e.relatedTarget)) hide(); });
       track.addEventListener("keydown", (e) => {
+        if (link.tabInto(e)) return;
         const count = parts[r].length, k = at && at.r === r ? at.k : null;
         const to = { ArrowRight: k === null ? 0 : Math.min(count - 1, k + 1), ArrowLeft: k ? k - 1 : null, Home: 0, End: count - 1, Escape: null }[e.key];
         if (to === undefined) return;
@@ -2190,12 +2243,16 @@
       tip.classList.add("on");
       placeTip(tip, box, el.getBoundingClientRect(), "below");
     };
+    let owner = null;
     const hide = () => tip.classList.remove("on");
+    const link = linkTip(tip, () => owner, hide);
     for (const el of box.querySelectorAll(".tot[data-legend]")) {
-      el.addEventListener("pointerenter", () => show(el));
-      el.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch" && document.activeElement !== el) hide(); });
-      el.addEventListener("focus", () => show(el));
-      el.addEventListener("blur", hide);
+      const open = () => { owner = el; show(el); };
+      el.addEventListener("pointerenter", open);
+      el.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch" && document.activeElement !== el && !link.inTip(e.relatedTarget)) hide(); });
+      el.addEventListener("focus", () => { if (owner !== el || !tip.classList.contains("on")) open(); });
+      el.addEventListener("blur", (e) => { if (!link.inTip(e.relatedTarget)) hide(); });
+      el.addEventListener("keydown", (e) => link.tabInto(e));
     }
   }
 

@@ -3220,3 +3220,178 @@ for (const width of [1440, 390])
       server.stop(true);
     }
   }, 60_000);
+
+// #304 review R2-1: a readout taller than the room beside its part must still let its exact count, share, date and full
+// name be read, by pointer, keyboard and touch, without moving the page, the chart or the selection. The review's stress
+// cases: a 388-character model id (synthetic, not a production claim) and a bar of 42 parts. Visibility is measured on
+// the readout's lines themselves (inside the readout's visible box and the viewport), not on the readout's rectangle.
+const HUGE_ID = "gpt-5.3-" + "extended-context-preview-".repeat(15) + "final";
+const stressed = (today: string, mode: "long" | "many") => {
+  const seg = spendSegments(today, now);
+  return (sql: string) => {
+    const out = seg(sql);
+    if (!Array.isArray(out) || sql.includes("first_day")) return out;
+    if (mode === "long") return out.map((r: any) => r.model === LONG_GPT ? { ...r, model: HUGE_ID } : r);
+    const extra = out.filter((r: any) => r.model === "gpt-5.4").flatMap((r: any) =>
+      Array.from({ length: 35 }, (_, i) => ({ ...r, model: `review-model-${i}`, input: 11, output: 12, cache_read: 13 })));
+    return [...out, ...extra];
+  };
+};
+const SEEN = `JSON.stringify((() => {
+  const tip = document.querySelector('.tip.on');
+  if (!tip) return { open: false };
+  const t = tip.getBoundingClientRect(), top = Math.max(0, t.top + tip.clientTop), bottom = Math.min(innerHeight, t.top + tip.clientTop + tip.clientHeight);
+  const seen = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= top - 0.5 && r.bottom <= bottom + 0.5; };
+  const rows = [...tip.querySelectorAll('.r-row')];
+  return { open: true, cls: tip.className, pinned: tip.classList.contains('pinned'), scroll: tip.scrollTop, more: tip.scrollHeight - tip.clientHeight,
+    onScreen: t.top >= -0.5 && t.bottom <= innerHeight + 0.5,
+    when: seen(tip.querySelector('.r-when')), n: seen(tip.querySelector('.r-n')), name: ((e) => { if (!e) return null; const r = e.getBoundingClientRect(); return e.scrollWidth <= e.clientWidth + 1 && r.bottom <= bottom + 0.5 && r.bottom >= top + 12; })(tip.querySelector('.r-what b')),
+    nameText: tip.querySelector('.r-what b')?.textContent ?? null, nText: tip.querySelector('.r-n')?.textContent ?? null,
+    lastRow: rows.length ? seen(rows.at(-1)) : null, rows: rows.length,
+    focusedTip: document.activeElement === tip, pageY: scrollY,
+    active: ((a) => !a || a === document.body ? "none" : a === tip ? "tip" : a.classList.contains('strip') ? "strip" : a.classList.contains('track') ? "track" : a.classList.contains('tot') ? "legend" : a.tagName)(document.activeElement),
+    nameBox: (() => { const e = tip.querySelector('.r-what b'); if (!e) return null; const r = e.getBoundingClientRect(); return [Math.round(r.top - top), Math.round(r.bottom - top), Math.round(bottom - top)]; })(),
+    segOn: document.querySelector('#spend-strip .stack i.on')?.dataset.k ?? null, rowOn: document.querySelector('#spend-rows .track i.on')?.dataset.k ?? null,
+    heights: [...document.querySelectorAll('#spend-strip .strip .stack')].map(x => Math.round(x.getBoundingClientRect().height)) };
+})())`;
+for (const width of [1440, 390])
+  test.skipIf(!chrome)(`Spend readouts too tall for their room stay readable by pointer, keyboard and touch, at ${width} px`, async () => {
+    const today = israelDay(now);
+    const long = serveOverview(true, undefined, undefined, undefined, null, {}, { spend: stressed(today, "long") });
+    const many = serveOverview(true, undefined, undefined, undefined, null, {}, { spend: stressed(today, "many") });
+    const b = shared;
+    const got: Record<string, unknown> = {}, want: Record<string, unknown> = {};
+    const check = (name: string, value: unknown, expected: unknown) => { got[name] = value; want[name] = expected; };
+    const key = async (k: string, code: number, shift = false) => {
+      await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code, modifiers: shift ? 8 : 0 });
+      await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code, modifiers: shift ? 8 : 0 });
+    };
+    const at = async (sel: string) => JSON.parse(await b.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+      return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top, bottom: r.bottom }); })()`));
+    // Puts `sel` in the middle of the 420 px viewport, so neither side has room for a tall readout.
+    const centre = async (sel: string) => { await b.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+      scrollBy(0, r.top + r.height / 2 - innerHeight / 2); return true; })()`); };
+    const seen = async () => JSON.parse(await b.evaluate(SEEN));
+    const shot = async (name: string) => {
+      if (!process.env.SEG_SHOTS) return;
+      const s = await b.send("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(process.env.SEG_SHOTS, `seg-${name}-${width}.png`), Buffer.from(s.data, "base64"));
+    };
+    const wheel = async (x: number, y: number) => { for (let i = 0; i < 12; i++) await b.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: 120 }); };
+    const ready = `document.querySelector('#spend-strip .strip .col .stack i') ? JSON.stringify({ ok: true }) : "{}"`;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 420, deviceScaleFactor: 1, mobile: width < 600 });
+      // 1. Keyboard on the strip: the long id's part. Count and share show at once; Tab reaches the readout, which scrolls
+      //    to the end of the name; Shift+Tab goes back to the strip with the part still selected.
+      await b.goto(`http://127.0.0.1:${long.port}/spend?span=lastweek&by=model`);
+      await until(b, ready, (x) => x.ok);
+      await centre("#spend-strip .strip-plot");
+      const page0 = (await seen()).pageY ?? JSON.parse(await b.evaluate(`JSON.stringify(scrollY)`));
+      const heights0 = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('#spend-strip .strip .stack')].map(x => Math.round(x.getBoundingClientRect().height)))`));
+      await b.evaluate(`document.querySelector('#spend-strip .strip').focus({ preventScroll: true }); true`);
+      await key("Home", 36); await key("ArrowUp", 38); await key("ArrowUp", 38);
+      const k0 = await until(b, SEEN, (x) => x.nameText === HUGE_ID);
+      await shot("pinned-strip-keyboard");
+      check("strip/keyboard: count and share at once", [k0.n, /^[\d,]+ tokens, [\d.]+% of this day's tokens$/.test(k0.nText)], [true, true]);
+      check("strip/keyboard: date at once", k0.when, true);
+      check("strip/keyboard: readout on screen", k0.onScreen, true);
+      check("strip/keyboard: pinned and scrollable", [k0.pinned, k0.more > 0], [true, true]);
+      await key("Tab", 9);
+      const k1 = await seen();
+      check("strip/keyboard: Tab reaches the readout", k1.focusedTip, true);
+      await key("End", 35);
+      const k2 = await until(b, SEEN, (x) => x.more > 0 && x.scroll >= x.more - 1);
+      check("strip/keyboard: the full name can be read, count, share and date still in view", [k2.name, k2.n, k2.when], [true, true, true]);
+      check("strip/keyboard: selection kept while reading", k2.segOn, k0.segOn);
+      await key("Tab", 9, true);
+      const k3 = await seen();
+      check("strip/keyboard: Shift+Tab returns to the strip", [k3.active, k3.segOn], ["strip", k0.segOn]);
+      check("strip: page and bars did not move", [k3.pageY, k3.heights], [page0, heights0]);
+      await b.evaluate(`document.activeElement.blur(); true`);
+      // 2. Pointer: hover the same part; count shows at once; the pointer moves onto the readout and the wheel scrolls it.
+      const part = await at(`#spend-strip .strip .col:nth-child(1) .stack i[data-k="${k0.segOn}"]`);
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: part.x, y: part.y });
+      const p0 = await until(b, SEEN, (x) => x.nameText === HUGE_ID);
+      check("strip/pointer: count at once, nothing focused", [p0.n, p0.active], [true, "none"]);
+      const tipBox = await at(".tip.on");
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tipBox.x, y: tipBox.y });
+      await wheel(tipBox.x, tipBox.y);
+      const p1 = await until(b, SEEN, (x) => (x.more > 0 && x.scroll >= x.more - 1) || x.open === false);
+      check("strip/pointer: readout stays open and scrolls to the full name, count still in view", [p1.open, p1.name, p1.n], [true, true, true]);
+      check("strip/pointer: page did not move", p1.pageY, page0);
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+      // 3. Touch: tap the part, then swipe the readout itself.
+      await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      try {
+        // Coarse-pointer styles change the layout above the chart, so the touch case takes its own resting page position.
+        await centre("#spend-strip .strip-plot");
+        const tpage = JSON.parse(await b.evaluate(`JSON.stringify(scrollY)`));
+        const tpart = await at(`#spend-strip .strip .col:nth-child(1) .stack i[data-k="${k0.segOn}"]`);
+        await b.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: tpart.x, y: tpart.y }] });
+        await b.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        const t0 = await until(b, SEEN, (x) => x.nameText === HUGE_ID);
+        await shot("pinned-strip-touch");
+        check("strip/touch: count at once, page still", [t0.n, t0.pageY], [true, tpage]);
+        const tt = await at(".tip.on");
+        await b.send("Input.synthesizeScrollGesture", { x: Math.round(tt.x), y: Math.round(tt.bottom - 12), yDistance: -600, gestureSourceType: "touch", speed: 2000 });
+        const t1 = await until(b, SEEN, (x) => (x.more > 0 && x.scroll >= x.more - 1) || x.open === false);
+        check("strip/touch: swipe scrolls the readout to the full name, count still in view", [t1.open, t1.name, t1.n], [true, true, true]);
+        check("strip/touch: page did not move", t1.pageY, tpage);
+      } finally {
+        await b.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      }
+      // 4. A project bar (voicelayer, the long id only) and the long id's legend entry, by keyboard.
+      await b.goto(`http://127.0.0.1:${long.port}/spend?span=lastweek&by=model`);
+      await until(b, ready, (x) => x.ok);
+      const track = `#spend-rows .track:has(i[data-k="0"].m-s1)`;
+      await centre(track);
+      await b.evaluate(`document.querySelector(${JSON.stringify(track)}).focus({ preventScroll: true }); true`);
+      await key("ArrowRight", 39);
+      const r0 = await until(b, SEEN, (x) => x.nameText === HUGE_ID);
+      await shot("pinned-project-keyboard");
+      check("project: count at once", [r0.n, r0.nText], [true, "voicelayer: 42,000,000 tokens, 100% of its tokens"]);
+      check("project: pinned", r0.pinned, true);
+      await key("Tab", 9); await key("End", 35);
+      const r1 = await until(b, SEEN, (x) => x.more > 0 && x.scroll >= x.more - 1);
+      check("project: Tab then End shows the full name, count still in view", [r1.focusedTip, r1.name, r1.n, r1.rowOn], [true, true, true, "0"]);
+      await key("Escape", 27);
+      check("project: Escape returns to the bar", (await seen()).active, "track");
+      await b.evaluate(`document.activeElement.blur(); true`);
+      const legend = `#spend-strip .spend-totals .tot[data-legend="1"]`;
+      await centre(legend);
+      await b.evaluate(`document.querySelector(${JSON.stringify(legend)}).focus({ preventScroll: true }); true`);
+      const l0 = await until(b, SEEN, (x) => x.nameText === HUGE_ID);
+      await shot("pinned-legend-keyboard");
+      check("legend: count at once", [l0.n, /^[\d,]+ tokens, [\d.]+% of the span's tokens$/.test(l0.nText)], [true, true]);
+      await key("Tab", 9); await key("End", 35);
+      const l1 = await until(b, SEEN, (x) => x.more > 0 && x.scroll >= x.more - 1);
+      check("legend: Tab then End shows the full name, count still in view", [l1.name, l1.n], [true, true]);
+      await b.evaluate(`document.activeElement.blur(); true`);
+      // 5. The 42-part bar's whole readout: its total shows at once and its last part can be scrolled to.
+      await b.goto(`http://127.0.0.1:${many.port}/spend?span=lastweek&by=model`);
+      await until(b, ready, (x) => x.ok);
+      await centre("#spend-strip .strip-plot");
+      await b.evaluate(`document.querySelector('#spend-strip .strip').focus({ preventScroll: true }); true`);
+      await key("Home", 36);
+      const m0 = await until(b, SEEN, (x) => x.rows > 0);
+      await shot("pinned-many-keyboard");
+      check("42 parts: listed, total at once", [m0.rows, m0.n], [42, true]);
+      await key("Tab", 9); await key("End", 35);
+      const m1 = await until(b, SEEN, (x) => x.more > 0 && x.scroll >= x.more - 1);
+      check("42 parts: last part reachable, total and date still in view", [m1.lastRow, m1.n, m1.when], [true, true, true]);
+      await b.evaluate(`document.activeElement.blur(); true`);
+      // 6. With room, an ordinary hover still opens a plain readout at once: not pinned, not focusable, nothing to scroll.
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${long.port}/spend?span=lastweek&by=model`);
+      await until(b, ready, (x) => x.ok);
+      await centre("#spend-strip .strip-plot");
+      const plain = await at(`#spend-strip .strip .col:nth-child(1) .stack i[data-k="0"]`);
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: plain.x, y: plain.y });
+      const h0 = JSON.parse(await b.evaluate(SEEN));
+      check("room: hover opens a plain readout in the same frame", [h0.open, h0.pinned, h0.more, h0.n, h0.when, h0.active], [true, false, 0, true, true, "none"]);
+    } finally {
+      await b.send("Page.navigate", { url: "about:blank" });
+      long.stop(true); many.stop(true);
+    }
+    expect(got).toEqual(want);
+  }, 90_000);
