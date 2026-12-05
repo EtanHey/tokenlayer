@@ -71,8 +71,13 @@ export function main(path) {
   try {
     const measuredCommit = git(['rev-parse', '--verify', `${measureRef}^{commit}`], { encoding: 'utf8' }).trim();
     const sourceRepo = git(['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
-    const archive = git(['archive', measuredCommit]);
-    if (spawnSync('tar', ['-x', '-C', scratch], { input: archive }).status !== 0) throw Error('extract base failed');
+    const transport = mkdtempSync(join(scratchRoot, 'tokenlayer-archive-'));
+    try {
+      const archive = join(transport, 'base.tar');
+      git(['archive', `--output=${archive}`, measuredCommit]);
+      const extraction = spawnSync('tar', ['-x', '-f', archive, '-C', scratch]);
+      if (extraction.error || extraction.status !== 0) throw Error('extract base failed');
+    } finally { rmSync(transport, { recursive: true, force: true }); }
     // An archive under ignored .local must not discover the candidate's Git context.
     // Load the exact measured index without checkout, filters, or source-byte edits.
     git(['init', '--quiet', '--template=', scratch]);
