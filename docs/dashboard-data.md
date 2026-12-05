@@ -457,13 +457,20 @@ as `joined: "scheduled"` without starting agy again; if it is still running then
 A read of `/api/vendors` or `/api/usage` that started before a refresh finished still answers its own
 caller, but it never refills either server copy and no request that arrives after the refresh joins it.
 
-The card then reloads the vendors read, past the browser's HTTP cache. It says "Refreshed" only when
-that reload carried agy's new reading. If agy read but the reload failed, the card says so and names
-the dated reading it still shows. If the POST's answer never arrives, the card says it is not known
-whether agy read; it never sends a second request on its own. A page read that started before that
-reload cannot replace the reading it brought, whether it carries an older file or none; a page read
-that starts later is the server's current answer and can clear it. The card keeps focus on the
-button, the chosen pace, collapsed cards and account masks across the refresh.
+The card then reloads the vendors read, past the browser's HTTP cache. Page reads and that reload
+share one order, by when each started: the card's agy reading comes from the newest response that
+carried one, whichever answers first, and an absent file in a later response clears it. So a page
+read that started before the reload cannot put an older file back or clear the new one, and a reload
+that answers after a later page read cannot bring back a file that read found gone.
+
+It says "Refreshed" only when the card took a usable reading (pools and a read time) from this
+reload, as recent as the read agy reported; an equal or earlier read time is fine when the card holds
+that very file. Otherwise it says why and what the card shows: the reload failed, the dashboard has
+no agy reading now, the dashboard answered with an earlier reading, or a later page read had already
+updated the card. With no reading on the card it says "No earlier reading is displayed." If the
+POST's answer never arrives, the card says it is not known whether agy read; it never sends a second
+request on its own. The card keeps focus on the button, the chosen pace, collapsed cards and account
+masks across the refresh.
 
 Claude, Codex and Grok Build have no Refresh usage button yet; see the PR for what each source can do.
 

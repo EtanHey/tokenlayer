@@ -676,32 +676,46 @@
       st: { nextReset: { gain: null, value: "Unknown", sub: null }, poolEmpty: { value: "Unknown" } } }, why };
   }
 
-  /** The Antigravity card's Refresh usage line. `r` is {state, at, result, failure, applied, shown}: `at` is the click,
-   * `result` POST /api/refresh's answer, `failure` {lost} when no answer came back or {status} for an error answer,
-   * `applied` whether the card then loaded the new reading, `shown` the read time of the reading on the card.
-   * Only a read the card loaded is called refreshed; every other line names the reading still shown. */
+  /** Why a Refresh usage readback did not put agy's new reading on the card. */
+  const READBACK = {
+    failed: "the card could not load that reading",
+    absent: "the dashboard has no agy reading now",
+    older: "the dashboard answered with an earlier agy reading",
+    replaced: "a page read that started later had already updated the card",
+  };
+  /** The Antigravity card's Refresh usage line. `r` is {state, at, result, failure, applied, readback, shown}: `at` is
+   * the click, `result` POST /api/refresh's answer, `failure` {lost} when no answer came back or {status} for an error
+   * answer, `applied` whether the card took a usable reading from this refresh's own readback, `readback` why not
+   * (a READBACK key), `shown` the read time of the reading on the card (null or omitted: none is displayed).
+   * Only a reading the card took is called refreshed; every other line names the reading the card shows. */
   function agyRefreshWords(r) {
     if (!r) return null;
     if (r.state === "running") return { busy: true, failed: false, words: "agy can take up to 30 s to answer." };
-    const x = r.result, read = ms(x && x.read_at), shownAt = Number.isFinite(r.shown) ? r.shown : read;
-    const shown = Number.isFinite(shownAt) ? `The card still shows the ${hm(shownAt)} read.` : "The card has no earlier reading.";
+    const x = r.result, read = ms(x && x.read_at), has = Number.isFinite(r.shown);
+    const still = has ? `The card still shows the ${hm(r.shown)} read.` : "No earlier reading is displayed.";
     const fail = (words) => ({ busy: false, failed: true, words });
     if (!x) return fail(r.failure && r.failure.status
-      ? `Refresh at ${hm(r.at)} could not complete on the dashboard (HTTP ${r.failure.status}). ${shown}`
-      : `Refresh at ${hm(r.at)}: no answer came back, so whether agy read is not known. ${shown}`);
-    if (x.outcome === "read" && r.applied === false) return fail(`agy read at ${hm(read)}, but the card could not load that reading. ${shown}`);
+      ? `Refresh at ${hm(r.at)} could not complete on the dashboard (HTTP ${r.failure.status}). ${still}`
+      : `Refresh at ${hm(r.at)}: no answer came back, so whether agy read is not known. ${still}`);
+    if (x.outcome === "read" && r.applied !== true) {
+      const why = READBACK[r.readback] || READBACK.failed, moved = r.readback === "older" || r.readback === "replaced";
+      return fail(`agy read at ${hm(read)}, but ${why}. ${moved && has ? `The card shows the ${hm(r.shown)} read.` : still}`);
+    }
     if (x.outcome === "read")
-      return { busy: false, failed: false, words: `Refreshed: agy read ${hm(read)}` + (x.joined === "scheduled" ? ", by the scheduled read that was already running" : "") };
-    if (x.outcome === "busy") return fail(`Refresh at ${hm(r.at)} did not run: another agy read was still running. ${shown}`);
+      return { busy: false, failed: false, words: `Refreshed: agy read ${hm(has ? r.shown : read)}` + (x.joined === "scheduled" ? ", by the scheduled read that was already running" : "") };
+    if (x.outcome === "busy") return fail(`Refresh at ${hm(r.at)} did not run: another agy read was still running. ${still}`);
     const tried = ms(x.attempted_at);
-    return fail(`Refresh at ${hm(Number.isFinite(tried) ? tried : r.at)} failed: ${AGY_FAILED[x.error] || AGY_FAILED.garbled}. ${shown}`);
+    return fail(`Refresh at ${hm(Number.isFinite(tried) ? tried : r.at)} failed: ${AGY_FAILED[x.error] || AGY_FAILED.garbled}. ${still}`);
   }
   /** Of two agy readings, the later attempt; a response with no reading at all is kept as it is. */
   const newerAgy = (a, b) => (a && b && ms(a.attempted_at) > ms(b.attempted_at) ? a : b);
-  /** The agy reading a page read leaves on the card. `started` orders page reads; `applied` is the order number of the
-   * newest Refresh usage readback the card shows. A read that started before it keeps the card's reading, whatever it
-   * carries (an older file, or none); a later read is the server's current answer, an absent file included. */
-  const keepAgy = (current, incoming, started, applied) => (started < applied ? current : newerAgy(current, incoming));
+  /** The agy reading a response leaves on the card. Page reads and Refresh usage readbacks share one order (`readSeq`);
+   * `at` is the number of the newest response the card has taken for this field. A response that started before it
+   * keeps the card's reading, whatever it carries (an older file, or none); a later one is the server's current
+   * answer, an absent file included. */
+  const keepAgy = (current, incoming, started, at) => (started < at ? current : newerAgy(current, incoming));
+  /** A reading with at least one pool and a read time: something the card can show as current numbers. */
+  const usableAgy = (q) => !!q && Number.isFinite(ms(q.read_at)) && Array.isArray(q.pools) && q.pools.length > 0;
 
   function vendorLab(id, name, v, rng, paceHours = 3) {
     const auto = id === "antigravity" ? agyState(v?.agy_quota, v && !v.error ? v.vendors?.antigravity : null, rng, paceHours, v?.refresh_failed) : { lab: null, why: null };
@@ -1162,7 +1176,7 @@
     stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
-    refreshWords, agyRefreshWords, newerAgy, keepAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
+    refreshWords, agyRefreshWords, newerAgy, keepAgy, usableAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
     VIEWS, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys, whyWords, roughStats };
 
   const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
@@ -1192,8 +1206,8 @@
     collapsed: {}, openGapCharts: new Set(), search: "", sort: "default", failure: null, lastOk: NaN,
     // Claude's card: "pool" (every account added up, the default) or one account's credential key, never its label.
     claudeView: "pool",
-    // The order number of the newest Refresh usage readback on the card (see keepAgy).
-    agyApplied: 0,
+    // The order number of the newest response the Antigravity reading came from (see keepAgy).
+    agyAt: 0,
     // Refresh usage, per provider: {state: "running" | "done", at, result}. Survives every re-render.
     refresh: {} };
   // Agents per Mac and Spend by project: the span asked for (from the address); the numbers on screen carry their own.
@@ -1716,20 +1730,25 @@
     } catch { failure = { lost: true }; } finally { clearTimeout(timer); }
     if (result && typeof result !== "object") { result = null; failure = { lost: true }; }
     // The server has dropped its copies, so this read carries what agy saved. Only Antigravity's part is taken from it.
-    let applied = null;
+    // It is ordered with page reads: a page read that started later and answered first stays (absence included).
+    let applied = null, readback = null;
     if (result) {
       const seq = ++readSeq;
       const v = await loadVendors(false, undefined, uncached);
       const q = v && v.body && !v.body.error ? v.body.agy_quota : undefined;
-      if (q !== undefined) {
-        ui.vendors = { ...(ui.vendors || {}), agy_quota: keepAgy(ui.vendors && ui.vendors.agy_quota, q, seq, ui.agyApplied) };
-        ui.agyApplied = Math.max(ui.agyApplied, seq);
+      if (q === undefined) readback = "failed";
+      else if (seq < ui.agyAt) readback = "replaced";
+      else {
+        const card = keepAgy(ui.vendors && ui.vendors.agy_quota, q ?? null, seq, ui.agyAt);
+        ui.vendors = { ...(ui.vendors || {}), agy_quota: card };
+        ui.agyAt = seq;
+        // Refreshed only when the card holds this readback's own usable reading, from agy's read or later.
+        readback = card !== q ? "older" : !usableAgy(q) ? "absent" : ms(q.read_at) < ms(result.read_at) ? "older" : null;
       }
-      const now = ui.vendors && ui.vendors.agy_quota;
-      applied = q !== undefined && !(ms(now && now.read_at) < ms(result.read_at));
+      applied = readback === null;
     }
     const kept = ui.vendors && ui.vendors.agy_quota;
-    ui.refresh[provider] = { state: "done", at, result, failure, applied, shown: ms(kept && kept.read_at) };
+    ui.refresh[provider] = { state: "done", at, result, failure, applied, readback, shown: usableAgy(kept) ? ms(kept.read_at) : null };
     renderAll();
     announce(agyRefreshWords(ui.refresh[provider]).words);
   }
@@ -2420,8 +2439,13 @@
       const prior = ui.vendors, snapshot = gotVendors && (!refresh_failed || !ui.vendors?.vendors) ? v.body : ui.vendors;
       const hand = v?.body ?? {};
       ui.vendors = { ...snapshot, ...("hand_reading" in hand ? { hand_reading: hand.hand_reading } : {}), refresh_failed };
-      // A page read that left before a Refresh usage answered must not put the older agy reading back.
-      if (snapshot) ui.vendors.agy_quota = keepAgy(prior && prior.agy_quota, snapshot.agy_quota ?? null, started ?? Infinity, ui.agyApplied);
+      // The agy reading follows the newest response that carried one, page read or Refresh usage readback alike:
+      // a page read that left before the card's current reading came cannot put an older file back, or clear it.
+      if (snapshot && snapshot === v.body) {
+        const order = started ?? ++readSeq;
+        ui.vendors.agy_quota = keepAgy(prior && prior.agy_quota, snapshot.agy_quota ?? null, order, ui.agyAt);
+        ui.agyAt = Math.max(ui.agyAt, order);
+      }
       if (refresh_failed) what.push(VENDOR_IDS.map(([, name]) => name).join(", ").replace(/, ([^,]*)$/, " and $1"));
     }
     ui.failure = what.length ? { at: Date.now(), what } : null;
