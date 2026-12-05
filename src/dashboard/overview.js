@@ -442,13 +442,14 @@
       m: lab.stale || lab.used === null ? { pct: null, state: "not-current" } : { pct: lab.used, reset_at, state: "fresh" } }];
   }
   /** The tile the card's tightest-limit statistics and forecast belong to: the allowance the card binds, by its length,
-   * exact reading and reset. Equal readings of one length are told apart by reset, as the server binds them (to the later
-   * one): the tile whose reset is the card's, or with no reset when the card has none; else the first equal tile. */
+   * exact reading and reset. Equal readings of one length are ordered as the server's bindingWindow orders them: the later
+   * reset first, a missing reset last, ties in reported order. Never "within a minute": a tile resetting 30 s earlier is
+   * another allowance. */
   function boundLimit(lab, limits) {
-    const equal = limits.filter((l) => l.window === lab.window && l.m.pct === lab.used);
-    const at = (l) => ms(l.m.reset_at);
-    const same = (l) => Number.isFinite(lab.reset) ? Math.abs(at(l) - lab.reset) <= MIN : !Number.isFinite(at(l));
-    return equal.find(same) || equal[0] || (limits.length === 1 ? limits[0] : null);
+    const at = (l) => ms(l.m.reset_at) || 0;
+    const equal = limits.filter((l) => l.window === lab.window && l.m.pct === lab.used)
+      .map((l, i) => [l, i]).sort(([a, i], [b, j]) => at(b) - at(a) || i - j).map(([l]) => l);
+    return equal[0] || (limits.length === 1 ? limits[0] : null);
   }
   /** The chart legend's name for the drawn line: the one limit's period; with several, the tightest one, and for Grok Build
    * which allowance that is (two allowances of one length can bind in turn). */

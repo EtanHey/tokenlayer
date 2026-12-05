@@ -183,3 +183,29 @@ test("B1: the chart legend names the bound allowance when two are shown; one lim
   const folded = await served([meter("totalPercentUsed", OWNER), meter("autoPercentUsed", OWNER)]);
   expect(TL.chartLegend(folded.lab, folded.limits, folded.bound)).toBe("Weekly");
 });
+
+// #310 R1 lead verification: resets under a minute apart. The server's bindingWindow orders equal readings by the later
+// reset, exactly, whatever order T3 lists them in; the card must bind that same allowance, never the earlier one that
+// happens to sit within a minute of the card's reset.
+{
+  const exact = now + 72 * H, early = exact - 30_000;
+  const cases: [string, unknown[], string, string[]][] = [
+    ["total first, total 30 s earlier", [meter("totalPercentUsed", OWNER, { resetsAt: iso(early) }), meter("autoPercentUsed", OWNER, { resetsAt: iso(exact) })],
+      "Weekly limit, Grok, Composer & Auto", ["autoPercentUsed"]],
+    ["auto first, auto 30 s earlier", [meter("autoPercentUsed", OWNER, { resetsAt: iso(early) }), meter("totalPercentUsed", OWNER, { resetsAt: iso(exact) })],
+      "Weekly limit, all models", ["totalPercentUsed"]],
+    ["total first, auto 30 s earlier", [meter("totalPercentUsed", OWNER, { resetsAt: iso(exact) }), meter("autoPercentUsed", OWNER, { resetsAt: iso(early) })],
+      "Weekly limit, all models", ["totalPercentUsed"]],
+    ["auto first, total 30 s earlier", [meter("autoPercentUsed", OWNER, { resetsAt: iso(exact) }), meter("totalPercentUsed", OWNER, { resetsAt: iso(early) })],
+      "Weekly limit, Grok, Composer & Auto", ["autoPercentUsed"]],
+  ];
+  for (const [why, windows, head, ids] of cases) test(`B1 sub-minute tie (${why}): the later reset binds, never the tile 30 s earlier`, async () => {
+    const { v, lab, limits, bound, f } = await served(windows);
+    expect([why, api({ vendors: v.vendors }).resets_at]).toEqual([why, iso(exact)]);
+    expect([why, lab.reset]).toEqual([why, exact]);
+    expect([why, limits.length]).toEqual([why, 2]);
+    expect([why, named(bound)]).toEqual([why, [head, ids]]);
+    expect([why, TL.chartLegend(lab, limits, bound)]).toEqual([why, `Tightest limit, ${head.replace(/^Weekly limit, /, "")}`]);
+    expect([why, f?.cause]).not.toEqual([why, "rebound"]);
+  });
+}
