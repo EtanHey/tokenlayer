@@ -51,8 +51,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + U2 #300 round 2: failed forecast history vs an older server on Antigravity, Codex and Grok Build, both widths
     // + #300 lead verification: Grok Build's rebind between two 30-day allowances at 2 widths
     // + U2 meters: a missing agy window filled from the transfer, at 2 widths
-    // + U2 pooled Fable: Both accounts' Fable tile in five states (both, unread, zero + reset, stale + held, disabled) at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b99 pass\b/);
+    // + U2 pooled Fable: Both accounts' Fable tile in six states (both, one or both unread, zero + reset, stale + held, disabled) at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b101 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);

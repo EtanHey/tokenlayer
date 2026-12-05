@@ -1558,7 +1558,8 @@
         : x.kind === "dated" ? [`<span class="stale">${ICON.clock}Last read ${esc(ago(x))} ago: ${r0(x.last)}% left then. It may be out of date, so it is not in the total</span>`, esc(resetLine(x))]
         : x.kind === "disabled" ? [esc("Account disabled, so not in the total" + (x.last === null ? "" : `; last reading ${r0(x.last)}% left, read ${ago(x)} ago`)),
           ...(Number.isFinite(x.reset) ? [esc(resetLine(x))] : [])]
-        : [esc(x.state === "reset-since" && Number.isFinite(x.reset) ? `${x.why} ${fullDay(x.reset)}, so not in the total` : `${x.why}, so not in the total`)];
+        : x.state === "reset-since" && Number.isFinite(x.reset) ? [esc(`${x.why} ${fullDay(x.reset)}, so not in the total`)]
+        : [esc(`${x.why}, so not in the total`), ...(x.reset > now ? [esc(resetLine(x))] : [])];
       return `<li><span class="fable-who">${esc(x.label)}</span>${value}${subs.map((t) => `<span class="fable-sub">${t}</span>`).join("")}</li>`;
     }).join("");
     const split = `<div class="fable-split" role="img" aria-label="${esc(label)} by account: ${esc(aria)}">${pieces}</div>`;

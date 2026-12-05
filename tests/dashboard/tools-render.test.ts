@@ -1491,7 +1491,12 @@ const UNITS = "Each account's own Fable allowance counts as 100%, whatever its s
 const ago = (h: number) => new Date(now - h * 3600_000).toISOString();
 const FABLE_SCENES: Record<string, (body: any) => void> = {
   both: () => {},
-  partial: (body) => { body.accounts[1].fable = { ...body.accounts[1].fable, state: "none", pct: null, words: "No reading yet" }; },
+  partial: (body) => { body.accounts[1].fable = { ...body.accounts[1].fable, state: "none", pct: null, words: "No reading yet", reset_at: ago(-26) }; },
+  unread: (body) => {
+    for (const [i, account] of body.accounts.entries()) {
+      account.fable = { ...account.fable, state: "none", pct: null, words: "No reading yet", reset_at: ago(i === 0 ? -19 : -26) };
+    }
+  },
   "zero-reset": (body) => {
     body.accounts[0].fable = { ...body.accounts[0].fable, pct: 100, status: "rejected" };
     body.accounts[1].fable = { ...body.accounts[1].fable, state: "reset-since", pct: null, reset_at: ago(2) };
@@ -1534,7 +1539,7 @@ for (const scene of Object.keys(FABLE_SCENES)) for (const width of [1440, 390])
         expect((await until(b, FABLE_POOL, (x) => !!x.text)).segs).toEqual(["80%", "80%"]);
       } else if (scene === "partial") {
         // Only what is current, and what is missing: never b as 0%, never a total out of 200%.
-        expect(text).toMatch(/^Fable weekly limit, both accounts\n80%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\n80% left\nresets [^\n]+\nb\nNot read\nNo Fable reading yet, so not in the total$/);
+        expect(text).toMatch(/^Fable weekly limit, both accounts\n80%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\n80% left\nresets [^\n]+\nb\nNot read\nNo Fable reading yet, so not in the total\nresets [^\n]+ · in 26 h$/);
         expect(m.segs).toEqual(["80%", "unknown"]);
         expect(m.aria).toBe("Fable weekly limit, both accounts by account: a 80% left, b not read");
         // b on its own: unread, not denied. No "Not on this account", no forecast "Off".
@@ -1543,6 +1548,9 @@ for (const scene of Object.keys(FABLE_SCENES)) for (const width of [1440, 390])
         expect(own.tiles[1]).toMatch(/^Fable weekly limit\nNo reading\n+nothing read yet$/);
         expect(own.text).not.toContain("Not on this account");
         expect(own.text).toContain("Usual week, Fable weekly limit\nNo prediction No Fable reading on this account yet");
+      } else if (scene === "unread") {
+        expect(text).toMatch(/^Fable weekly limit, both accounts\nNo reading\n+nothing read on either account\n+a\nNot read\nNo Fable reading yet, so not in the total\nresets [^\n]+ · in 19 h\nb\nNot read\nNo Fable reading yet, so not in the total\nresets [^\n]+ · in 26 h$/);
+        expect(m.segs).toEqual(["unknown", "unknown"]);
       } else if (scene === "zero-reset") {
         expect(text).toMatch(/^Fable weekly limit, both accounts\n0%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\n0% left\nresets [^\n]+\nb\nNot read\nNo reading since its reset \w{3} \d{1,2} \w{3}, \d\d:\d\d, so not in the total$/);
         expect(m.segs).toEqual(["0%", "unknown"]);
