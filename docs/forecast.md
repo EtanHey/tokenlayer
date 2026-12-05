@@ -11,6 +11,25 @@ still available as the second view (`?forecast=pace`) until two more full weekly
 
 - **Usual week**: where the line ends (at the reset, or where support runs out) and the reset.
 - **Learned from**: the days of history used and how many earlier weeks support each hour.
+- **No usual-week line**: the card says why (no recent reading, too little history, this hour too thin, reset unknown or
+  passed), the last reading, the history on record and what would bring the line back. When the meter's current level is
+  known and it has at least an hour of readings in this reset cycle, the card instead draws a dotted **Rough estimate**
+  at its last 24 h pace, says what it is based on, and that the weekly check does not score it. It never takes the
+  usual week's name, legend or accuracy rows. Claude's pool draws a rough line only when every account has one, and
+  its basis names each account's own pace, span and readings. A line running past the chart's last date is cut at the
+  edge; its summary still describes the whole line. With neither line, the card says why each is missing. An
+  Antigravity pool too new for a chart still states its weekly forecast state beside the five-hour one.
+- **Rough line and the current reset**: a rough line is drawn only from readings of the reset cycle the card's current
+  reading is in (its reset within a minute of the recorded one), and never past the earlier of the two resets. Readings
+  from another cycle give no line and say it needs readings from this one. Claude's pool stops at the first account's
+  reset.
+- **History did not load**: when the forecast history read fails, Antigravity, Codex and Grok Build keep their current
+  meters (and an Antigravity meter's off state and chart) and say the forecast history did not load. The time and that
+  the next refresh (every minute) tries again are said once per card. That is distinct from too little history and from
+  an older server that sends no line.
+- **Allowances of the same length** (Grok Build's are all 30 days): a line is drawn only for the allowance the card
+  shows. When the binding allowance resets and the card moves to another, the old allowance's line is not drawn for it;
+  the card says so until the next refresh makes one for the new allowance.
 - **Accuracy**: the meter's own last measured error from the weekly check, with the date, then one row per horizon
   with its sample size and completed cycles. Fewer than 30 checks or 2 completed cycles is labelled a thin sample. A meter that was not
   scored says so. Claude's pooled total is never given an accuracy number; each account has its own.

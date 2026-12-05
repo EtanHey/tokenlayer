@@ -93,3 +93,100 @@ test("a line that stops for want of history says up to when, in plain words", ()
   expect(s.outlook.sub.startsWith("not enough history past ")).toBe(true);
   expect(TL.usualStats(null, 100, now).outlook.sub).toBe("not enough history to predict yet");
 });
+
+// U2-forecast: a meter the usual week cannot predict shows a rough line marked rough, or says why and what it needs.
+const rough = (v0: number, perHour: number, hours: number, why = "reset") => ({ method: "recent-pace", origin: now,
+  points: [{ t: now, v: v0 }, { t: now + hours * H, v: v0 + perHour * hours }], stop: { at: now + hours * H, why },
+  rate_per_hour: perHour, lookback_hours: 24, span_hours: 18.4, readings: 96, anchor: "held" });
+const stale = { method: "hour-of-week", points: null, cause: "stale", reason: "no reading in the last 10 minutes",
+  last_at: new Date(now - 2 * H).toISOString(), history_days: 27.4, hour_weeks: 3, next: "a reading newer than 10 minutes" };
+
+test("U2: no usual week but a rough line: its stats say rough, its basis and that the usual week is missing and why", () => {
+  const s = TL.usualStats({ ...stale, rough: rough(40, 1, 20) }, 100, now);
+  expect(s.rough).toBe(true);
+  expect(s.outlook.value).toBe("40% left at the reset");
+  expect(s.outlook.sub).toContain("if the last 24 h pace holds");
+  expect(s.basis).toEqual({ value: "1%/h over 18 h", sub: "96 readings, unchanged since the last; a straight line, blind to the time of day" });
+  expect(s.why).toBe(`No reading in the last 10 minutes; last read ${TL.dayHm(now - 2 * H)}; 27 days on record, 3 earlier weeks at this hour`);
+  expect(s.need).toBe("a reading newer than 10 minutes");
+  // Neither line: the reason, the last reading, the history on record, and what it needs.
+  const none = TL.usualStats({ ...stale, rough: { method: "recent-pace", points: null, cause: "stale", reason: "x" } }, 100, now);
+  expect(none.outlook.value).toBe("No prediction yet");
+  expect(none.outlook.sub).toContain("27 days on record");
+  expect(none.need).toBe("a reading newer than 10 minutes");
+  expect(none.rough).toBeUndefined();
+});
+
+test("U2: the drawn line is the rough one, carries no measured error, and never becomes a usual-week line", () => {
+  const lab = { cap: 100, steps: [], chart: { remaining: { rec: [], proj: [], proj24: null }, drain: { rec: [], proj: [], proj24: null }, drainCap: 2 } };
+  const rng = { now, T0: now - 48 * H, T1: now + 72 * H };
+  const measured = { scored_at: new Date(now).toISOString(), horizons: {} };
+  const shown = TL.usualLab(lab, { ...stale, measured, rough: rough(40, 1, 20) }, rng);
+  expect(shown.usual.rough).toBe(true);
+  expect(shown.usual.rows).toBeNull();
+  expect(shown.usual.words).toBeNull();
+  expect(shown.chart.remaining.proj.at(-1)).toEqual({ t: now + 20 * H, v: 40 });
+  // With a usual-week line the rough one is never drawn.
+  const usual = TL.usualLab(lab, { ...line(40, 1, 20), measured, rough: rough(40, 3, 20) }, rng);
+  expect(usual.usual.rough).toBe(false);
+  expect(usual.chart.remaining.proj.at(-1)!.v).toBe(40);
+  expect(usual.usual.rows).not.toBeNull();
+  // Another limit's rough summary says so and has no accuracy rows.
+  const other = TL.meterForecast("Fable weekly limit", { ...stale, measured, rough: rough(10, 0.5, 10) }, 100, now, null);
+  expect(other).toMatchObject({ rough: true, rows: null, need: "a reading newer than 10 minutes" });
+});
+
+test("U2: rough lines pool to a rough line; a usual-week line and a rough one never mix", () => {
+  const pooled = TL.sumForecasts([rough(40, 1, 20), rough(20, 2, 10, "full")], now);
+  expect(pooled.method).toBe("recent-pace");
+  expect(pooled.points.at(-1)).toEqual({ t: now + 10 * H, v: 50 + 40 });
+  // The pool's line ends where one account fills, which is not the pool running out.
+  expect(pooled.stop.why).toBe("first-full");
+  expect(TL.roughStats(pooled, 200, now).outlook.sub).toBe("when the first account runs out, if the last 24 h pace holds");
+  expect(pooled.rate_per_hour).toBe(3);
+  expect(TL.sumForecasts([line(40, 1, 20), null], now)).toBeNull();
+});
+
+// #300 review F2: a rough line ending past the chart's last date is clipped there, with the edge interpolated.
+test("U2: a rough line longer than the chart is cut at the chart's edge, not dropped; its stats keep the full line", () => {
+  const lab = { cap: 100, steps: [], chart: { remaining: { rec: [], proj: [], proj24: null }, drain: { rec: [], proj: [], proj24: null }, drainCap: 2 } };
+  const r = rough(20, 0.4, 200, "full");
+  const shown = TL.usualLab(lab, { ...stale, rough: r }, { now, T0: now - 48 * H, T1: now + 144 * H });
+  const proj = shown.chart.remaining.proj;
+  expect(proj.length).toBe(2);
+  expect(proj.at(-1).t).toBe(now + 144 * H);
+  expect(proj.at(-1).v).toBeCloseTo(100 - (20 + 0.4 * 144), 6);
+  expect(shown.usual.stats.outlook.value).toBe("Runs out " + TL.dayHm(now + 200 * H));
+  // A seasonal line is cut the same way.
+  const s = TL.usualLab(lab, line(20, 0.4, 200), { now, T0: now - 48 * H, T1: now + 144.5 * H });
+  expect(s.chart.remaining.proj.at(-1).t).toBe(now + 144.5 * H);
+});
+
+// #300 review F3: a pooled rough basis names each account's own rate, span and readings, never one shared window.
+test("U2: the pooled rough basis keeps each account's own coverage", () => {
+  const a = { ...rough(0, 1.002, 30), span_hours: 23, readings: 2 }, b = { ...rough(10, 9.524, 9), span_hours: 1.1, readings: 2 };
+  const pool = TL.sumForecasts([a, b], now, ["a", "b"]);
+  const basis = TL.roughStats(pool, 200, now).basis;
+  expect(basis.value).toBe("10.5%/h together");
+  expect(basis.sub).toBe("a: 1%/h over 23 h (2 readings); b: 9.5%/h over 1.1 h (2 readings); straight lines, blind to the time of day");
+});
+
+// #300 review informational: when neither line is available, both reasons are said, the rough one plainly.
+test("U2: no usual week and no rough line: the card says what limits each", () => {
+  const s = TL.usualStats({ ...stale, rough: { method: "recent-pace", points: null, cause: "stale", reason: "its current level is unknown: the last reading is old and use since then is not ruled out" } }, 100, now);
+  expect(s.roughWhy).toBe("its current level is unknown: the last reading is old and use since then is not ruled out");
+});
+
+// #300 review round 2, B1: two accounts resetting at different times. The pool stops at the earlier reset (each account's
+// line is already bounded by its own current reset on the server) and only the account resetting there gives its share back.
+test("U2: the combined Claude rough line stops at the first account's reset, never past it", () => {
+  const a = rough(60, 1, 3, "reset"), b = rough(20, 0.5, 50, "reset");
+  const pool = TL.sumForecasts([a, b], now, ["a", "b"]);
+  expect(Math.max(...pool.points.map((p: any) => p.t))).toBe(now + 3 * H);
+  expect(pool.stop).toEqual({ at: now + 3 * H, why: "reset" });
+  expect(pool.points.at(-1)).toEqual({ t: now + 3 * H, v: 63 + 21.5 });
+  expect(pool.gain).toBe(63);
+  expect(TL.roughStats(pool, 200, now).outlook.sub).toBe(TL.dayHm(now + 3 * H) + ", if the last 24 h pace holds");
+  // Swapped order: same answer.
+  expect(TL.sumForecasts([b, a], now, ["b", "a"]).stop).toEqual({ at: now + 3 * H, why: "reset" });
+});
