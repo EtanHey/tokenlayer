@@ -2028,7 +2028,12 @@ for (const width of [390, 1440])
       await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
       await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       const ran = await until(b, SPEND_APPS, (m) => m.pressed?.[2] === "By where it ran");
-      expect(ran.totals).toEqual(["Terminal", "In T3", "Desktop app", "Headless", "Unknown"]);
+      expect(ran.totals).toEqual(["Terminal", "In T3", "T3 or Agent SDK", "Desktop app", "Headless", "Unknown"]);
+      // Terminal and Headless are the mode the agent recorded; what launched them (a shell, cmuxlayer, a script) is not
+      // recorded. Older Claude T3 rows that cannot tell T3 from another SDK app say so (#307 R1-2, R1-3).
+      expect(ran.attribution).toBe("Terminal and Headless are the mode the agent itself recorded, not what launched it, which is not recorded. "
+        + "Headless includes claude -p, Agent SDK apps that do not name themselves, codex exec and the Codex SDK. "
+        + "T3 or Agent SDK: older Claude rows kept no record of whether T3 or another Agent SDK app launched them.");
       expect(ran.marks).toBe(0);
       expect(ran.copy).not.toMatch(/scripted|T3 Code/i);
       expect(ran.firstParts).toContain("l-t3");

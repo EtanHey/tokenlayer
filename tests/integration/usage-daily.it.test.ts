@@ -94,7 +94,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
       }),
     ].join("\n") + "\n");
 
-    // Late harness file: starts undecided (ships as claude / client other), then gets sdk-ts (reships as t3 / client t3-code)
+    // Late harness file: starts undecided (ships as claude / client other), then gets sdk-ts (reships as t3; rolls up as claude / client agent-sdk, launcher not recorded)
     const lateFile = join(claudeSlug, "late.jsonl");
     writeFileSync(lateFile, [
       JSON.stringify({
@@ -120,7 +120,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
       }),
     ].join("\n") + "\n");
 
-    // Claude entrypoint: t3-code -> fixed parse.ts ships as harness t3, client t3-code
+    // Claude entrypoint: t3-code -> fixed parse.ts ships as harness t3; T3's own stamp rolls up as client t3-stamped
     writeFileSync(join(claudeSlug, "t3-code.jsonl"), [
       JSON.stringify({
         type: "assistant", entrypoint: "t3-code", sessionId: "s-t3c",
@@ -247,7 +247,9 @@ test("usage_daily rollup matches session_events and local backfill across harnes
       { day: d2, machine: "m1", harness: "codex", client: "codex-desktop", msgs: 1, inp: 20, out: 17, cr: 0, cw: 0, reas: 0 },
       { day: d2, machine: "m1", harness: "codex", client: "codex-scripted", msgs: 1, inp: 20, out: 13, cr: 0, cw: 0, reas: 0 },
       { day: d2, machine: "m1", harness: "codex", client: "other", msgs: 1, inp: 20, out: 19, cr: 0, cw: 0, reas: 0 },
-      { day: d2, machine: "m1", harness: "t3", client: "t3-code", msgs: 2, inp: 54, out: 58, cr: 260, cw: 1, reas: 10 },
+      // Codex originator "T3 Code" keeps t3-code; the Claude file T3 stamped itself is t3-stamped (#307 R1-2).
+      { day: d2, machine: "m1", harness: "t3", client: "t3-code", msgs: 1, inp: 50, out: 50, cr: 250, cw: 0, reas: 10 },
+      { day: d2, machine: "m1", harness: "t3", client: "t3-stamped", msgs: 1, inp: 4, out: 8, cr: 10, cw: 1, reas: 0 },
     ]);
 
     // Rerun inserts NOTHING (0 rows in usage_daily and 0 new rows in usage_daily_runs)
@@ -259,7 +261,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
     expect(Number((await ch.client.exec("SELECT count() FROM tokenlayer.usage_daily_runs")).trim())).toBe(runsBefore);
 
     // Historical session_events row shipped before parse.ts fix (harness='claude', raw entrypoint='t3-code'):
-    // rollup keeps harness='claude' for session_events parity AND classifies client='t3-code'!
+    // rollup keeps harness='claude' for session_events parity AND classifies client='t3-stamped' (T3's own stamp)!
     const legacyT3Raw = JSON.stringify({
       type: "assistant", entrypoint: "t3-code", sessionId: "s-legacy-t3",
       cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: afterMidnightIso,
@@ -276,14 +278,14 @@ test("usage_daily rollup matches session_events and local backfill across harnes
     }]);
     await rollupDaily(ch.client, { days: 7 });
     const legacyRows = (await ch.client.queryJSON<Record<string, unknown>>(
-      `SELECT * FROM tokenlayer.usage_daily FINAL WHERE day = '${d2}' AND harness = 'claude' AND client = 't3-code' AND messages > 0`,
+      `SELECT * FROM tokenlayer.usage_daily FINAL WHERE day = '${d2}' AND harness = 'claude' AND client = 't3-stamped' AND messages > 0`,
     )).map(pickMetrics);
     expect(legacyRows).toEqual([{
-      day: d2, machine: "m1", harness: "claude", client: "t3-code", project: "tokenlayer", model: "claude-opus-5-5",
+      day: d2, machine: "m1", harness: "claude", client: "t3-stamped", project: "tokenlayer", model: "claude-opus-5-5",
       sessions: 1, messages: 1, input_tokens: 9, output_tokens: 21, cache_read_tokens: 0, cache_creation_tokens: 0, reasoning_tokens: 0, source_paths: 1,
     }]);
 
-    // Late harness update: lateFile gets entrypoint: sdk-ts -> reships as t3 / t3-code; rollup must move it cleanly without doubling!
+    // Late harness update: lateFile gets entrypoint: sdk-ts -> reships as t3, rolls up as claude / agent-sdk; rollup must move it cleanly without doubling!
     writeFileSync(lateFile, [
       JSON.stringify({
         type: "assistant", sessionId: "s-late", timestamp: afterMidnightIso,
@@ -305,13 +307,14 @@ test("usage_daily rollup matches session_events and local backfill across harnes
     expect(r3.rowsWritten).toBeGreaterThan(0);
 
     const afterLate = (await ch.client.queryJSON<Record<string, unknown>>(
-      "SELECT * FROM tokenlayer.usage_daily FINAL WHERE (messages > 0 OR sessions > 0) AND NOT (harness = 'claude' AND client = 't3-code') ORDER BY day, machine, harness, client, project, model",
+      "SELECT * FROM tokenlayer.usage_daily FINAL WHERE (messages > 0 OR sessions > 0) AND NOT (harness = 'claude' AND client = 't3-stamped') ORDER BY day, machine, harness, client, project, model",
     )).map(pickMetrics);
     const localAfterLate = (await aggregateLocalRoots({ machine: "m1", roots })).rows.map(r => pickMetrics(r as unknown as Record<string, unknown>));
     expect(afterLate).toEqual(localAfterLate);
     // The vanished (d2, m1, claude, other, tokenlayer, claude-sonnet-5-5) key must NOT survive!
     expect(afterLate.find(r => r.day === d2 && r.harness === "claude" && r.client === "other" && r.model === "claude-sonnet-5-5")).toBeUndefined();
-    expect(afterLate.find(r => r.day === d2 && r.harness === "t3" && r.client === "t3-code" && r.model === "claude-sonnet-5-5")).toMatchObject({
+    expect(afterLate.find(r => r.day === d2 && r.harness === "t3" && r.model === "claude-sonnet-5-5")).toBeUndefined();
+    expect(afterLate.find(r => r.day === d2 && r.harness === "claude" && r.client === "agent-sdk" && r.model === "claude-sonnet-5-5")).toMatchObject({
       messages: 2, input_tokens: 10, output_tokens: 15, cache_read_tokens: 50, cache_creation_tokens: 7,
     });
   } finally {
@@ -565,7 +568,7 @@ test("MF1: backfill skips existing machine-days by default, --replace supersedes
     const afterReplace = await ch.client.queryJSON<{ harness: string; client: string; source: string; output_tokens: string | number }>(
       `SELECT harness, client, source, output_tokens FROM tokenlayer.usage_daily FINAL WHERE day = '${d40}' AND messages > 0 ORDER BY harness`,
     );
-    expect(afterReplace).toEqual([{ harness: "t3", client: "t3-code", source: "backfill", output_tokens: 100 }]);
+    expect(afterReplace).toEqual([{ harness: "t3", client: "t3-stamped", source: "backfill", output_tokens: 100 }]);
 
     // 3. Lower total refusal: add a second harness (codex, 390 tokens) on d40 so d40 total = 500, plus d41 = 100;
     //    local files have d40 = 110 (LOWER!) and d41 = 210 (higher). Without --allow-lower, refuses atomically!
@@ -611,7 +614,7 @@ test("MF1: backfill skips existing machine-days by default, --replace supersedes
     const d40After = await ch.client.queryJSON<{ harness: string; client: string; output_tokens: string | number }>(
       `SELECT harness, client, output_tokens FROM tokenlayer.usage_daily FINAL WHERE day = '${d40}' AND messages > 0 ORDER BY harness`,
     );
-    expect(d40After).toEqual([{ harness: "t3", client: "t3-code", output_tokens: 100 }]);
+    expect(d40After).toEqual([{ harness: "t3", client: "t3-stamped", output_tokens: 100 }]);
     const d41After = await ch.client.queryJSON<{ output_tokens: string | number }>(
       `SELECT output_tokens FROM tokenlayer.usage_daily FINAL WHERE day = '${d41}' AND messages > 0`,
     );
@@ -743,7 +746,7 @@ test("T3 Antigravity rows replace their legacy unlabelled rows in rollup and bac
     const claudeSlug = join(dir, "claude", "-Users-example-Gits-tokenlayer");
     mkdirSync(claudeSlug, { recursive: true });
     const claudeLine = (id: string, ts: string) => JSON.stringify({
-      type: "assistant", entrypoint: "sdk-ts", sessionId: `s-${id}`, cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: ts,
+      type: "assistant", entrypoint: "t3-code", sessionId: `s-${id}`, cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: ts,
       message: { id, role: "assistant", model: "claude-opus-5-5", usage: { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
     });
     const roots = [{ kind: "claude" as const, dir: join(dir, "claude") }, { kind: "t3-antigravity" as const, dir: t3AgyRoot }];
@@ -782,7 +785,7 @@ test("T3 Antigravity rows replace their legacy unlabelled rows in rollup and bac
     expect(await active()).toEqual([
       { day: old, harness: "antigravity", client: "t3-code", project: "voicelayer", model: "", input: 2000, source: "backfill" },
       { day: live, harness: "antigravity", client: "t3-code", project: "voicelayer", model: "", input: 1000, source: "rollup" },
-      { day: live, harness: "t3", client: "t3-code", project: "tokenlayer", model: "claude-opus-5-5", input: 5, source: "rollup" },
+      { day: live, harness: "t3", client: "t3-stamped", project: "tokenlayer", model: "claude-opus-5-5", input: 5, source: "rollup" },
     ]);
 
     // Idempotent: a second rollup and a second backfill --replace change nothing.

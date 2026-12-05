@@ -1,7 +1,8 @@
 // A made-up daily history for Spend across every app, relative to today (the fixed-date audit): ~200 days in three eras,
 // Codex CLI first, then Claude Code, then T3 Code for the last 60 days, growing about 50x from the oldest month to the
 // newest (so the early months are small, as in the real history), and today's month only part done. One worktree twin
-// (cmuxlayer.wt) folds into its repo, and orchestrator alone has a few % unpriced. Public repo names only; no real numbers.
+// (cmuxlayer.wt) folds into its repo, and orchestrator alone has a few % unpriced. T3 Claude rows in the last 31 days
+// carry T3's own stamp (`t3-stamped`); older ones are legacy `t3-code` rows that cannot tell T3 from another SDK app. Public repo names only; no real numbers.
 // `spendApps` returns a fake ClickHouse for the two spend queries: it reads the day range and bar from the SQL it is given.
 import { addDays, bucketOf } from "../../../src/dashboard/spend";
 
@@ -15,11 +16,11 @@ const M = 1e6;
 function day(w: number, n: number) {
   const t3era = n < 60, codexEra = n > 130, k = w * (1 + ((n * 7) % 5) / 10) * Math.exp(-n / 38);
   const row = (client: string, model: string, input: number, output: number, cacheRead: number, cacheWrite: number) =>
-    ({ client, model, harness: client === "t3-code" ? "t3" : client === "agy" ? "antigravity" : client.split("-")[0],
+    ({ client, model, harness: client.startsWith("t3-") ? "t3" : client === "agy" ? "antigravity" : client.split("-")[0],
       input: Math.round(input * k * M), output: Math.round(output * k * M), cache_read: Math.round(cacheRead * k * M),
       cache_write: Math.round(cacheWrite * k * M), reasoning: Math.round(output * k * M / 5), messages: Math.round(40 * k) });
   return t3era
-    ? [row("t3-code", "claude-opus-5-5", 0.02, 1.5, 70, 2), row("t3-code", "gpt-6.1-sol", 1, 0.3, 30, 0),
+    ? [row(n < 31 ? "t3-stamped" : "t3-code", "claude-opus-5-5", 0.02, 1.5, 70, 2), row("t3-code", "gpt-6.1-sol", 1, 0.3, 30, 0),
       row("claude-code", "claude-opus-5-5", 0.01, 0.2, 8, 0.3), row("codex-scripted", "gpt-6.1-sol", 0.2, 0.05, 3, 0),
       ...(n % 9 === 0 ? [row("t3-code", "", 0.02, 0.01, 0.8, 0), row("agy", "", 0.01, 0.005, 0.2, 0)] : []),
       ...(n % 4 === 0 ? [row("claude-code-scripted", "claude-haiku-5-5", 0.01, 0.1, 2, 0.2)] : [])]
