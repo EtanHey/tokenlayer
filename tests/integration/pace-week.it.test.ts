@@ -67,7 +67,13 @@ test("random weeks: the reduced read gives pace() exactly what every reading giv
   const now = Number(clock.now);
   // A small deterministic generator, so a failure names a reproducible seed.
   let seed = 20261205;
-  const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const rand = () => {
+    // xorshift32, as used by the ship-rewrite property tests.
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 2 ** 32;
+  };
   const credentials: string[] = [], last = new Map<string, number | null>(), resets = new Map<string, number>(), observed = new Map<string, number>();
   const rows: ReturnType<typeof row>[] = [];
   const twins = new Set<ReturnType<typeof row>>(); // readings re-ingested later at an existing timestamp

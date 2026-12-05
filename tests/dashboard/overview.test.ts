@@ -167,8 +167,9 @@ describe("long lookbacks: the pace says how much history it really used", () => 
     expect(pace(reduce(every, now - 3.5 * HOUR), other, now, 168).readings).toBe(6);
   });
   test("the 7 d read splits runs at each live reading's timestamp, and refuses a malformed mark", () => {
-    const sql = paceSQL(168, [{ credential: "0123456789abcdef", weekly: 1764900000123, fable: null }]);
-    expect(sql).toContain("('0123456789abcdef', 'weekly', toInt64(1764900000123))");
+    const observedAt = Date.now();
+    const sql = paceSQL(168, [{ credential: "0123456789abcdef", weekly: observedAt, fable: null }]);
+    expect(sql).toContain(`('0123456789abcdef', 'weekly', toInt64(${observedAt}))`);
     expect(sql).not.toContain("'fable', toInt64");
     expect(sql).toContain("OR mark = 1 OR lagInFrame(mark) OVER s = 1");
     expect(paceSQL(168)).toContain("toUInt8(0) AS mark");
