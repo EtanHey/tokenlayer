@@ -1196,7 +1196,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       // first: Claude's pooled weekly; Codex its weekly and 5-hour (the 5-hour a genuine 0% used, so 100% left); Grok Build
       // its three monthly pools, named by what T3 Code says each covers; Antigravity's T3 reading its one weekly pool.
       expect(m.tableGone).toBe(true);
-      expect(m.tiles).toEqual({ claude: ["Weekly limit, both accounts"], codex: ["Weekly limit", "5-hour limit"],
+      expect(m.tiles).toEqual({ claude: ["Weekly limit, both accounts", "Fable weekly limit, both accounts"], codex: ["Weekly limit", "5-hour limit"],
         cursor: ["Monthly limit, all models", "Monthly limit, Grok, Composer & Auto", "Monthly limit, other models"], antigravity: ["Weekly limit"] });
       for (const id of ["codex", "cursor", "antigravity"]) expect(m.tiles[id].join(" ")).not.toMatch(/Fable/);
       // Tiles that share a row read across at one height (at 390 px they stack one per row).
@@ -1214,6 +1214,9 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(claude).toContain("106%"); // 80% and 14% used: 20 + 86 left
       expect(claude).toContain("left of 200%");
       expect(claude).toMatch(/a resets first, \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 4 d/);
+      // Pooled Fable through the real handler: each account's own Fable left (20% used on both), out of 100% each.
+      expect(claude).toContain("160%\nleft of 200%");
+      expect(claude).toMatch(/a\n80% left\nresets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 4 d[^\n]*\nb\n80% left\nreset time unknown/);
       // The usual week is the default view: its line and what it learned from. No recent-pace stat (#309 B1).
       for (const label of ["Usual week", "Next reset", "Learned from", "Predicted from the usual week"]) expect(claude).toContain(label);
       expect(claude).not.toContain("Recent pace");
@@ -1235,7 +1238,9 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect({ scroll: m.scroll, wide: m.wide, spill: m.spill }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
       // Hover a predicted point (desktop: the phone emulation has no mouse): one line of text saying it is the usual week.
       if (width >= 600) {
-      const box = JSON.parse(await b.evaluate(`JSON.stringify(document.querySelector('#limits article.lab[data-lab=claude] svg.chart').getBoundingClientRect())`));
+      // The pooled Fable tile makes the Claude card taller: bring the chart into the 900 px viewport before hovering it.
+      const box = JSON.parse(await b.evaluate(`(() => { const c = document.querySelector('#limits article.lab[data-lab=claude] svg.chart');
+        c.scrollIntoView({ block: "center" }); return JSON.stringify(c.getBoundingClientRect()); })()`));
       await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.8, y: box.y + box.height / 2 });
       await Bun.sleep(150);
       const tip = await b.evaluate(`document.querySelector('#limits article.lab[data-lab=claude] .tip').textContent`);
@@ -1479,6 +1484,96 @@ for (const width of [390, 1440])
       expect(back.scroll).toBeLessThanOrEqual(back.width);
     } finally {
       await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+// U2 pooled Fable: Both accounts shows the current Fable left, one segment and one row per account in the account's own
+// units (each account's own allowance is 100%). Only fresh or held readings count. A stale reading is dated, a disabled
+// account is not available, an unread one is unknown: each keeps its row and reason, as a hatched segment, out of the
+// total. A used-up account is a genuine 0%. Each row keeps its own reset beside its held/stale evidence, and a reset is
+// named first only when every account's reset is known. The individual view never denies an unread Fable limit.
+const FABLE_POOL = `JSON.stringify({ text: ${CLAUDE}.querySelector('.fable-pool')?.innerText ?? null,
+  segs: [...${CLAUDE}.querySelectorAll('.fable-pool .fable-seg')].map(e => e.querySelector('i') ? e.querySelector('i').style.width : [...e.classList].at(-1)),
+  aria: ${CLAUDE}.querySelector('.fable-split')?.getAttribute('aria-label') ?? null,
+  scroll: document.documentElement.scrollWidth, width: innerWidth })`;
+const UNITS = "Each account's own Fable allowance counts as 100%, whatever its size.";
+const ago = (h: number) => new Date(now - h * 3600_000).toISOString();
+const FABLE_SCENES: Record<string, (body: any) => void> = {
+  both: () => {},
+  partial: (body) => { body.accounts[1].fable = { ...body.accounts[1].fable, state: "none", pct: null, words: "No reading yet", reset_at: ago(-26) }; },
+  unread: (body) => {
+    for (const [i, account] of body.accounts.entries()) {
+      account.fable = { ...account.fable, state: "none", pct: null, words: "No reading yet", reset_at: ago(i === 0 ? -19 : -26) };
+    }
+  },
+  "zero-reset": (body) => {
+    body.accounts[0].fable = { ...body.accounts[0].fable, pct: 100, status: "rejected" };
+    body.accounts[1].fable = { ...body.accounts[1].fable, state: "reset-since", pct: null, reset_at: ago(2) };
+  },
+  // B1 + B2: a stale reading beside a held one with its own reset.
+  "stale-held": (body) => {
+    body.accounts[0].fable = { ...body.accounts[0].fable, state: "stale", observed_at: ago(2), age_s: 7200, words: "Last read 2 h ago. It may be out of date" };
+    body.accounts[1].fable = { ...body.accounts[1].fable, state: "held", pct: 30, observed_at: ago(1.5), age_s: 5400, reset_at: ago(-50),
+      words: "Unchanged since 00:30: no Fable request has gone through tokenlayer to this account since then" };
+  },
+  // B3: a disabled account with a fresh reading.
+  disabled: (body) => { body.accounts[1].status = "disabled"; },
+};
+for (const scene of Object.keys(FABLE_SCENES)) for (const width of [1440, 390])
+  test.skipIf(!chrome)(`Both accounts shows the pooled Fable left (${scene}) at ${width} px`, async () => {
+    const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject: FABLE_SCENES[scene] });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const m = await until(b, `${CLAUDE}?.querySelector('.acct-switch') && ${CLAUDE}.querySelector('svg.chart path') ? ${FABLE_POOL} : "{}"`, (x) => "text" in x);
+      if (process.env.D2_SHOTS) {
+        const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: r.y + (await b.evaluate("scrollY")), width, height: r.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `fable-pool-${scene}-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(m.scroll).toBeLessThanOrEqual(m.width);
+      expect(m.text.endsWith("\n" + UNITS)).toBe(true);
+      const text = m.text.slice(0, -UNITS.length).trimEnd();
+      if (scene === "both") {
+        // b's reset is unknown, so a's is only the earliest known, never "a resets first".
+        expect(text).toMatch(/^Fable weekly limit, both accounts\n160%\nleft of 200%\n+Earliest known reset: a, [^\n]+\n+a\n80% left\nresets [^\n]+\nb\n80% left\nreset time unknown$/);
+        expect(m.segs).toEqual(["80%", "80%"]);
+        // The same account, chosen on its own: its own Fable tile shows the same 80% left it contributes.
+        await b.evaluate(`${CLAUDE}.querySelector('.chip[data-name="a"]').click(); true`);
+        const a = await until(b, `JSON.stringify({ tiles: [...${CLAUDE}.querySelectorAll('.agy-meter')].map(e => e.innerText) })`, (x) => x.tiles?.[0]?.startsWith("Weekly limit\n"));
+        expect(a.tiles[1]).toMatch(/^Fable weekly limit\n80%\nleft/);
+        await b.evaluate(`${CLAUDE}.querySelector('.chip[data-acct=pool]').click(); true`);
+        expect((await until(b, FABLE_POOL, (x) => !!x.text)).segs).toEqual(["80%", "80%"]);
+      } else if (scene === "partial") {
+        // Only what is current, and what is missing: never b as 0%, never a total out of 200%.
+        expect(text).toMatch(/^Fable weekly limit, both accounts\n80%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\n80% left\nresets [^\n]+\nb\nNot read\nNo Fable reading yet, so not in the total\nresets [^\n]+ · in 26 h$/);
+        expect(m.segs).toEqual(["80%", "unknown"]);
+        expect(m.aria).toBe("Fable weekly limit, both accounts by account: a 80% left, b not read");
+        // b on its own: unread, not denied. No "Not on this account", no forecast "Off".
+        await b.evaluate(`${CLAUDE}.querySelector('.chip[data-name="b"]').click(); true`);
+        const own = await until(b, `JSON.stringify({ text: ${CLAUDE}.innerText, tiles: [...${CLAUDE}.querySelectorAll('.agy-meter')].map(e => e.innerText) })`, (x) => x.tiles?.[0]?.startsWith("Weekly limit\n"));
+        expect(own.tiles[1]).toMatch(/^Fable weekly limit\nNo reading\n+nothing read yet$/);
+        expect(own.text).not.toContain("Not on this account");
+        expect(own.text).toContain("Usual week, Fable weekly limit\nNo prediction No Fable reading on this account yet");
+      } else if (scene === "unread") {
+        expect(text).toMatch(/^Fable weekly limit, both accounts\nNo reading\n+nothing read on either account\n+a\nNot read\nNo Fable reading yet, so not in the total\nresets [^\n]+ · in 19 h\nb\nNot read\nNo Fable reading yet, so not in the total\nresets [^\n]+ · in 26 h$/);
+        expect(m.segs).toEqual(["unknown", "unknown"]);
+      } else if (scene === "zero-reset") {
+        expect(text).toMatch(/^Fable weekly limit, both accounts\n0%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\n0% left\nresets [^\n]+\nb\nNot read\nNo reading since its reset \w{3} \d{1,2} \w{3}, \d\d:\d\d, so not in the total$/);
+        expect(m.segs).toEqual(["0%", "unknown"]);
+      } else if (scene === "stale-held") {
+        // The stale reading is dated and out of the total; the held one counts, with its reset AND its held evidence.
+        expect(text).toMatch(/^Fable weekly limit, both accounts\n70%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\nNot current\nLast read 2 h ago: 80% left then\. It may be out of date, so it is not in the total\nresets [^\n]+ · in 4 d[^\n]*\nb\n70% left\nresets [^\n]+ · in 2 d 2 h\nUnchanged since 00:30: no Fable request has gone through tokenlayer to this account since then$/);
+        expect(m.segs).toEqual(["dated", "70%"]);
+      } else {
+        expect(text).toMatch(/^Fable weekly limit, both accounts\n80%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\n80% left\nresets [^\n]+\nb\nDisabled\nAccount disabled, so not in the total; last reading 80% left, read [^\n]+ ago$/);
+        expect(m.segs).toEqual(["80%", "disabled"]);
+        expect(m.aria).toBe("Fable weekly limit, both accounts by account: a 80% left, b disabled");
+      }
+    } finally {
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);
     }

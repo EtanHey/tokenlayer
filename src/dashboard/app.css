@@ -366,6 +366,25 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .agy-when .stale svg { width: 13px; height: 13px; color: var(--warning); vertical-align: -2px; margin-right: 4px; }
 .bar { height: 4px; border-radius: 2px; background: #262626; margin: 6px 0 5px; max-width: 120px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
+/* Pooled Fable: one segment per account, each that account's own Fable left. An unread account is hatched, so it never
+   reads as an empty (0%) allowance; a used-up one is an empty track. Rows give each account's figure in the same units. */
+.fable-split { display: flex; gap: 4px; margin: 8px 0 6px; }
+.fable-seg { flex: 1 1 0; min-width: 0; height: 6px; border-radius: 3px; }
+.fable-seg.bar { max-width: none; margin: 0; }
+.fable-seg.bar i { border-radius: 3px; background: var(--accent); }
+.fable-seg.bar.low i { background: var(--warning); }
+.fable-seg.out { background: repeating-linear-gradient(135deg, var(--hair-strong) 0 3px, transparent 3px 6px);
+  box-shadow: inset 0 0 0 1px var(--hair-strong); }
+.fable-parts { list-style: none; margin: 10px 0 0; padding: 0; display: grid; row-gap: 8px; }
+.fable-parts li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; font-size: 13.5px; }
+.fable-who { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fable-val { font-variant-numeric: tabular-nums; color: var(--ink); }
+.fable-val.low { color: var(--warning); }
+.fable-val.none { color: var(--ink-2); }
+.fable-sub { grid-column: 1 / -1; color: var(--ink-2); font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
+.fable-sub .stale { color: var(--ink); }
+.fable-units { margin: 10px 0 0; color: var(--ink-3); font-size: 13px; }
+.fable-sub svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; color: var(--warning); }
 
 /* ---------- designed sections below the reference structure ---------- */
 .panel { padding: 22px 26px 22px; }
