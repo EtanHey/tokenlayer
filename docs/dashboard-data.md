@@ -453,7 +453,44 @@ section errors are cached alongside the current readings. If a whole read throws
 response retains its original source timestamps and is marked `X-Tokenlayer-Data-Stale: refresh-failed`.
 The server waits five seconds before retrying a failed refresh when it has a fallback. Dashboard
 routing writes clear the overview cache for every login and window when they persist state.
-Routing state, account readback, recommendation and writes stay uncached.
+Routing state, account readback, recommendation and writes stay uncached. A finished Refresh usage
+(`POST /api/refresh`, below) drops every login's vendors copy and the `/api/usage` copy.
+
+## Refresh usage (`POST /api/refresh`)
+
+The Antigravity card's **Refresh usage** button asks agy for its quota now. It is the scheduled
+collector's own run (docs/agy-quota.md): `agy usage --json` under the same lock, 30-second deadline,
+receipt and atomic file write. It sends no prompt and changes no sign-in. The POST goes through the
+same login, `Origin` and CSRF checks as every dashboard write, and its body must be exactly
+`{"provider":"antigravity"}`; any other body is a 400. The server lifts Bun's 10-second idle limit to
+60 seconds for this request only.
+
+The answer: `provider`, `outcome` (`read`, `failed` or `busy`), `joined`, `requested_at`,
+`attempted_at`, `read_at` (the newest good reading) and `error` (the collector's fixed code).
+Overlapping clicks from any tab share one run; the later ones answer with `joined: "click"`. When the
+scheduled job holds the lock, the request waits up to 35 seconds for that run and reports its result
+as `joined: "scheduled"` without starting agy again; if it is still running then, the outcome is
+`busy`. A failure keeps the last good reading, which the card names with its time.
+
+A read of `/api/vendors` or `/api/usage` that started before a refresh finished still answers its own
+caller, but it never refills either server copy and no request that arrives after the refresh joins it.
+
+The card then reloads the vendors read, past the browser's HTTP cache. Page reads and that reload
+share one order, by when each started: the card's agy reading comes from the newest response that
+carried one, whichever answers first, and an absent file in a later response clears it. So a page
+read that started before the reload cannot put an older file back or clear the new one, and a reload
+that answers after a later page read cannot bring back a file that read found gone.
+
+It says "Refreshed" only when the card took a usable reading (pools and a read time) from this
+reload, as recent as the read agy reported; an equal or earlier read time is fine when the card holds
+that very file. Otherwise it says why and what the card shows: the reload failed, the dashboard has
+no agy reading now, the dashboard answered with an earlier reading, or a later page read had already
+updated the card. With no reading on the card it says "No earlier reading is displayed." If the
+POST's answer never arrives, the card says it is not known whether agy read; it never sends a second
+request on its own. The card keeps focus on the button, the chosen pace, collapsed cards and account
+masks across the refresh.
+
+Claude, Codex and Grok Build have no Refresh usage button yet; see the PR for what each source can do.
 
 ## Antigravity hand readings
 

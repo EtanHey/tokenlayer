@@ -952,3 +952,16 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .identity-value:empty { display: none; }
 @media (max-width: 760px) { .identity-value:not(:empty) { flex-basis: 100%; order: 1; } }
 @media (pointer: coarse) { .identity-line .identity-toggle { min-height: 44px; min-width: 44px; } }
+
+/* Refresh usage: the same quiet ghost button as Reveal; its icon turns like the page Refresh while agy answers.
+   A failed or skipped refresh uses the card head's clock-and-warning words, so a stale reading always looks the same. */
+.refresh-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: -6px 0 14px; color: var(--ink-2); font-size: 13.5px; }
+.refresh-usage { min-height: 30px; padding: 4px 10px; gap: 6px; font-size: inherit; }
+.refresh-usage svg { width: 14px; height: 14px; }
+.refresh-usage[aria-busy="true"] { cursor: progress; }
+.refresh-usage[aria-busy="true"] svg { opacity: 1; color: var(--ink); animation: seg-spin 750ms linear infinite; }
+.refresh-note { min-width: 0; font-variant-numeric: tabular-nums; }
+.refresh-note.stale { color: var(--ink); }
+.refresh-note.stale svg { width: 13px; height: 13px; color: var(--warning); vertical-align: -2px; margin-right: 5px; }
+@media (pointer: coarse) { .refresh-usage { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .refresh-usage[aria-busy="true"] svg { animation: none; opacity: 0.4; } }

@@ -1,0 +1,66 @@
+// Refresh usage for Antigravity: one requested read through the scheduled collector (src/usage/agy-quota.ts).
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readAgyFile, refreshAgy, runOnce, withLock } from "../../src/usage/agy-quota";
+
+const FAKE = join(import.meta.dir, "../fixtures/agy/fake-agy-refresh.ts");
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), "tl-agy-refresh-"));
+  dirs.push(dir);
+  const count = join(dir, "spawns");
+  const agy = (mode: "full" | "exit", delayMs = 0) => ({ dir, bin: process.execPath, args: [FAKE, mode, count, String(delayMs)] });
+  const spawns = () => existsSync(count) ? readFileSync(count, "utf8").trim().split("\n").length : 0;
+  return { dir, agy, spawns };
+}
+
+test("a refresh reads agy once and saves both pools with all four windows", async () => {
+  const { dir, agy, spawns } = setup();
+  const before = Date.now();
+  const r = await refreshAgy(agy("full"));
+  expect(r).toMatchObject({ provider: "antigravity", outcome: "read", joined: null, error: null });
+  expect(Date.parse(r.read_at!)).toBeGreaterThanOrEqual(before - 1000);
+  expect(spawns()).toBe(1);
+  const file = (await readAgyFile(join(dir, "agy-quota.json")))!;
+  expect(file.pools.map(p => [p.id, p.weekly.left_pct, p.five_hour.left_pct])).toEqual([["gemini", 72.6, 41], ["other", 88, 95]]);
+  expect(file.pools.every(p => p.weekly.refreshes_at && p.five_hour.refreshes_at)).toBe(true);
+});
+
+test("a failed refresh dates the attempt and keeps the earlier reading", async () => {
+  const { dir, agy } = setup();
+  const READ = Date.now();
+  await runOnce({ ...agy("full"), now: () => READ });
+  const r = await refreshAgy({ ...agy("exit"), now: () => READ + 60_000 });
+  expect(r).toEqual({ provider: "antigravity", outcome: "failed", joined: null, requested_at: new Date(READ + 60_000).toISOString(),
+    attempted_at: new Date(READ + 60_000).toISOString(), read_at: new Date(READ).toISOString(), error: "garbled" });
+  const file = (await readAgyFile(join(dir, "agy-quota.json")))!;
+  expect(file.read_at).toBe(new Date(READ).toISOString());
+  expect(file.pools).toHaveLength(2);
+});
+
+test("a refresh during the scheduled read waits for it and reports that read, without a second agy run", async () => {
+  const { dir, agy, spawns } = setup();
+  const scheduled = runOnce(agy("full", 700));
+  while (!existsSync(join(dir, "agy-quota.lock")) || spawns() === 0) await Bun.sleep(20);
+  const r = await refreshAgy({ ...agy("full"), pollMs: 25 });
+  expect((await scheduled).error).toBeNull();
+  expect(r).toMatchObject({ outcome: "read", joined: "scheduled", error: null });
+  expect(spawns()).toBe(1);
+});
+
+test("a refresh that cannot get the lock in time says so and changes nothing", async () => {
+  const { dir, agy, spawns } = setup();
+  const READ = Date.now();
+  await runOnce({ ...agy("full"), now: () => READ });
+  let release!: () => void;
+  const held = withLock(dir, () => new Promise<void>(resolve => { release = resolve; }));
+  while (!release) await Bun.sleep(5);
+  const r = await refreshAgy({ ...agy("full"), waitMs: 150, pollMs: 25 });
+  release();
+  await held;
+  expect(r).toMatchObject({ outcome: "busy", joined: null, error: "busy", read_at: new Date(READ).toISOString() });
+  expect(spawns()).toBe(1);
+});

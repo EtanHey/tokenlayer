@@ -2,7 +2,7 @@ import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity"
 import { quotaError } from "../fable/recovery";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
-import { readAgyFile } from "../usage/agy-quota";
+import { readAgyFile, refreshAgy, type AgyRefresh } from "../usage/agy-quota";
 import { usageSummary } from "./usage-api";
 import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
@@ -121,6 +121,8 @@ export function createHandler(o: {
   handReading?: () => ReturnType<typeof readHandReading>;
   /** agy usage --json, read on this Mac every 10 minutes (docs/agy-quota.md); tests inject a fixture. */
   agyQuota?: () => ReturnType<typeof readAgyFile>;
+  /** Refresh usage for Antigravity: one locked agy usage --json run (docs/agy-quota.md); tests inject a fixture. */
+  agyRefresh?: () => Promise<AgyRefresh>;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
@@ -135,8 +137,13 @@ export function createHandler(o: {
   const cache = readCache();
   const overviewCache = readCache();
   let usageLast: { at: number; body: string } | null = null;
-  let usageRead: Promise<{ at: number; body: string }> | null = null;
+  /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
+   * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
+  let usageRead: { gen: number; read: Promise<{ at: number; body: string }> } | null = null;
+  let usageGen = 0;
   let overviewState = "";
+  /** The Antigravity refresh in progress: overlapping clicks, from any tab, share it. */
+  let agyRefreshing: Promise<AgyRefresh> | null = null;
   /** The state file's identity: a rename-on-save changes the inode and mtime; a missing file reads as "none". */
   const stateSignature = () => { try { const st = statSync(path); return `${st.ino}:${st.mtimeMs}:${st.size}`; } catch { return "none"; } };
   const t3Threads = o.t3Threads ?? t3ThreadSource();
@@ -198,7 +205,7 @@ export function createHandler(o: {
     return { state: publicState(s), requested: s.requested, applied: s.applied,
       reason: s.reason, events: history(), coverage, routing: s.policy };
   }
-  return async function handle(r: Request): Promise<Response> {
+  return async function handle(r: Request, server?: { timeout(r: Request, seconds: number): void }): Promise<Response> {
     const login = r.headers.get("Tailscale-User-Login") ?? "";
     function jsonHeaders() {
       return new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store",
@@ -242,6 +249,26 @@ export function createHandler(o: {
           const email = await (o.vendorIdentity ?? readVendorIdentity)(body.provider, body.handle);
           return email && await selected() ? json({ status: "available", email }) : unavailable();
         } catch { return unavailable(); }
+      }
+      if (u.pathname === "/api/refresh") {
+        const body: unknown = await r.json().catch(() => null);
+        if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).join() !== "provider" ||
+          (body as { provider: unknown }).provider !== "antigravity")
+          return json({ error: "Refresh usage reads Antigravity only." }, 400);
+        // agy can take up to its 30 s deadline, longer than Bun's 10 s idle limit for a silent response.
+        server?.timeout(r, 60);
+        const joined = agyRefreshing !== null;
+        agyRefreshing ??= (o.agyRefresh ?? (() => refreshAgy()))().finally(() => {
+          agyRefreshing = null;
+          // The next read of either route goes back to the file this run wrote.
+          cache.drop(key => JSON.parse(key)[1] === "/api/vendors");
+          usageGen++;
+          usageLast = null;
+        });
+        try {
+          const result = await agyRefreshing;
+          return json({ ...result, joined: joined ? "click" : result.joined });
+        } catch { return json({ error: "Refresh usage could not run." }, 503); }
       }
       if (RETIRED_POSTS.has(u.pathname)) return json({ error: "This dashboard action has been retired." }, 410);
       if (u.pathname === "/api/fable-split") {
@@ -349,17 +376,26 @@ export function createHandler(o: {
           // old body after a failed read: a failure is a 503, so no consumer is handed yesterday's numbers as current.
           const force = r.headers.get("X-Tokenlayer-Refresh") === "1";
           if (!usageLast || force || Date.now() - usageLast.at >= 20_000) {
-            usageRead ??= (async () => {
-              const [ov, snap, hand, agy] = await Promise.all([overview(24, true),
-                (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)(),
-                (o.agyQuota ?? readAgyFile)()]);
-              const ledger = readResets(load().resets, Date.parse(ov.as_of));
-              return { at: Date.now(), body: JSON.stringify(usageSummary({ now: Date.parse(ov.as_of),
-                accounts: Array.isArray(ov.accounts) ? ov.accounts : null, burn: Array.isArray(ov.burn) ? ov.burn : null,
-                resets: (key: string) => ledger?.[key], routing: ov.routing,
-                vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand, agy })) };
-            })().finally(() => { usageRead = null; });
-            try { usageLast = await usageRead; }
+            if (usageRead?.gen !== usageGen) {
+              const read = (async () => {
+                const [ov, snap, hand, agy] = await Promise.all([overview(24, true),
+                  (o.vendors ?? o.vendorSnapshot ?? readVendorSnapshot)(), (o.handReading ?? readHandReading)(),
+                  (o.agyQuota ?? readAgyFile)()]);
+                const ledger = readResets(load().resets, Date.parse(ov.as_of));
+                return { at: Date.now(), body: JSON.stringify(usageSummary({ now: Date.parse(ov.as_of),
+                  accounts: Array.isArray(ov.accounts) ? ov.accounts : null, burn: Array.isArray(ov.burn) ? ov.burn : null,
+                  resets: (key: string) => ledger?.[key], routing: ov.routing,
+                  vendors: ("vendors" in snap ? snap.vendors : null) ?? null, hand, agy })) };
+              })();
+              const mine = usageRead = { gen: usageGen, read };
+              read.finally(() => { if (usageRead === mine) usageRead = null; }).catch(() => {});
+            }
+            const mine = usageRead!;
+            try {
+              const done = await mine.read;
+              if (mine.gen !== usageGen) return textBody(done.body)(r, jsonHeaders());
+              usageLast = done;
+            }
             catch { return json({ error: "Usage source unavailable" }, 503); }
           }
           return textBody(usageLast.body)(r, jsonHeaders());
