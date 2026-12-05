@@ -70,6 +70,7 @@ test("random weeks: the reduced read gives pace() exactly what every reading giv
   const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   const credentials: string[] = [], last = new Map<string, number | null>(), resets = new Map<string, number>(), observed = new Map<string, number>();
   const rows: ReturnType<typeof row>[] = [];
+  const twins = new Set<ReturnType<typeof row>>(); // readings re-ingested later at an existing timestamp
   for (let k = 0; k < 24; k++) {
     const c = (0x1000000000000000n + BigInt(k)).toString(16); // a hex id, so the read takes its marks
     credentials.push(c);
@@ -94,20 +95,23 @@ test("random weeks: the reduced read gives pace() exactly what every reading giv
         const u = odd < 0.02 ? "" : odd < 0.03 ? "1.5" : (level / 100).toFixed(2);
         rows.push(row(c, { at: Math.floor(t), u, reset, meter: m }));
         // The same timestamp re-ingested later with another level: the later ingestion wins in both reads.
-        if (rand() < 0.03) rows.push(row(c, { at: Math.floor(t), u: (Math.min(100, level + 1) / 100).toFixed(2), reset, meter: m, later: 5000 }));
+        if (rand() < 0.03) {
+          const twin = row(c, { at: Math.floor(t), u: (Math.min(100, level + 1) / 100).toFixed(2), reset, meter: m, later: 5000 });
+          rows.push(twin); twins.add(twin);
+        }
         if (u !== "" && u !== "1.5") lastU = level / 100;
       }
       last.set(`${c}/${m}`, lastU);
       resets.set(`${c}/${m}`, reset);
       // The live reading: half the meters at a stored usable reading's own timestamp (often inside a run of identical
       // readings), the rest at a timestamp nothing was stored at, carrying the level of the reading before it.
-      const usable = rows.filter(r => r.credential === c && (PREFIX[m] + "utilization") in r.ratelimit && !r.later &&
+      const usable = rows.filter(r => r.credential === c && (PREFIX[m] + "utilization") in r.ratelimit && !twins.has(r) &&
         /^0\.\d\d$|^1\.00$/.test(r.ratelimit[PREFIX[m] + "utilization"]));
       if (usable.length) {
         const pick = usable[Math.floor(rand() * usable.length)]!, at = Date.parse(pick.ts.replace(" ", "T") + "Z");
         const stored = rand() < 0.5;
         // A re-ingested twin at the same timestamp wins in both reads: take the winning level.
-        const twin = rows.find(r => r.credential === c && r.ts === pick.ts && r.later && (PREFIX[m] + "utilization") in r.ratelimit);
+        const twin = rows.find(r => r.credential === c && r.ts === pick.ts && twins.has(r) && (PREFIX[m] + "utilization") in r.ratelimit);
         const u = Number((twin ?? pick).ratelimit[PREFIX[m] + "utilization"]);
         observed.set(`${c}/${m}`, stored ? at : at + 1);
         last.set(`${c}/${m}`, u);
