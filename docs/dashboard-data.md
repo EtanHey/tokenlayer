@@ -203,12 +203,18 @@ can still get it.
   both of a pool's windows; each fills its own slot (`weekly` for 7 d, `five_hour` for 5 h; a slot it lacks is
   `{ used_pct: null, resets_at: null }`). The pool's `used_pct` is its tighter current window. With none current the
   pool is null and keeps its binding window's passed reset, as before.
-- Antigravity read from `agy usage --json` on the M1 (docs/agy-quota.md) comes first while that reading is at
-  most 30 minutes old: `source: "live"`, `read_at` is the CLI's read time, and each pool carries `weekly` and
-  `five_hour`. Each has a null percentage once past its own reset. An unreported meter has null usage and reset.
-  The pool's `used_pct` is its tighter current window. A disabled window has `off: "weekly"` when agy gives
-  weekly exhaustion as the reason, or `off: "unknown"` for another reason. A window blocked by the weekly limit
-  drops `off` once the weekly reset passes. The hand reading's pools carry the same two windows.
+- Antigravity read from `agy usage --json` on the M1 (docs/agy-quota.md) comes first, window by window, with the
+  same choice as the card (overview.js `agyState`). agy's own window counts while its reading is at most 30 minutes
+  old and the window has a number (0 included) or a disabled status. A window agy did not report, one past its
+  refresh, and every window once agy's reading is older take the M4 transfer's current reading of that pool and
+  window when there is one (not marked stale, at most 10 minutes old, reset still ahead). Otherwise the window is
+  null: an aged reading is never offered as current. `source: "live"`; the pool's `used_pct` and `resets_at` are its
+  tighter current window, and the lab's `read_at` is the read time of the window that binds it (agy's or the
+  transfer's). A disabled window has `off: "weekly"` when agy gives weekly exhaustion as the reason, or
+  `off: "unknown"` for another reason. A window blocked by the weekly limit drops `off` once the weekly reset passes.
+  When no window of either source is current, the transfer rules above and then the hand reading apply, as before.
+  The card then shows agy's aged windows with their age and counts none of them, so a hand reading older than that
+  aged read gives the summary a value the card does not show. The hand reading's pools carry the same two windows.
 - `claude` is null when the hub can't be read; the labs list always has its four fixed ids, in that order.
 - `name` is what a person sees: `cursor` is "Grok Build". The id stays `cursor` (cache, history, older clients).
 - `kiro` is retired (2026-12-04): it keeps its id so a client indexing four ids keeps working, and is always

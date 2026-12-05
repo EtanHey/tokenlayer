@@ -54,9 +54,11 @@ CLI payloads and diagnostics stay out of the receipt.
 
 - The usage limits card shows the pool's reported models and meters. A window past its reset shows "Refreshed"
   until the next reading. A disabled window shows its reported status. An unreported window shows "Not reported".
-  Every pool always shows both named windows. While the reading is under 30 minutes old they come from it.
-  After that, each window comes from the M4 transfer's current reading of that window (T3 Code's own agy read)
-  when it is newer, and otherwise from agy's last reading marked with its age; it never counts as current.
+  Every pool always shows both named windows. While the reading is under 30 minutes old, each window it gives a
+  number (0 included) or a disabled status comes from it. A window it did not report, or one past its refresh,
+  comes from the M4 transfer's current reading of that window (T3 Code's own agy read) when there is one. After
+  30 minutes, each window comes from that transfer reading when it is newer, and otherwise from agy's last
+  reading marked with its age; it never counts as current.
   A window past its refresh time shows "Refreshed"; one no source has read says so. A full window whose refresh
   is exactly one window after the read is shown as not started. The card head names the last good read, its
   age, and the latest attempt when it failed. The hand reading shows only when it is newer than every
@@ -64,8 +66,9 @@ CLI payloads and diagnostics stay out of the receipt.
 - The history collector records numeric meters as used percentages (100 − left), dated at the CLI read time.
   It skips disabled and unreported meters.
 - `GET /api/vendors` carries the saved reading and per-pool history under `agy_quota`.
-- `GET /api/usage` uses a current Antigravity reading as `source: "live"`. An unreported window has null
-  usage and reset values. A disabled window also has an `off` reason.
+- `GET /api/usage` picks each window from the same source as the card, as `source: "live"`, and reports only
+  current values: an aged window is null. Its `read_at` is the read time of the window that binds the lab. A
+  window with no current source has null usage and reset values. A disabled window also has an `off` reason.
 
 ## Install (the lead, on the M1)
 
