@@ -121,7 +121,8 @@ export function meterRequestsSQL(cutoffs: MeterRequestCutoff[], now: number): st
  GROUP BY credential SETTINGS max_execution_time=5`;
 }
 
-export type Sample = { at: number; pct: number; reset: number };
+/** `n`: how many readings this sample stands for (a run of equal readings sent as its ends); 1 when absent. */
+export type Sample = { at: number; pct: number; reset: number; n?: number };
 export type Pace = {
   window: string; readings: number; span_min: number;
   per_hour: number | null; empty_at: string | null; words: string;
@@ -132,6 +133,13 @@ export type Pace = {
   /** The earliest reading on record inside the lookback, whichever cycle it belongs to. */
   data_from: string | null;
 };
+/** The most rows a 7 d pace read may return (two per run of identical readings); more is a failed read. */
+export const PACE_ROW_BOUND = 200_000;
+/** A pace read's rows, or a thrown error when a bounded read hit its bound: a cut-off week is never used as a week. */
+export function paceRowsWithin<T>(rows: T[], hours: number): T[] {
+  if (hours > 24 && rows.length > PACE_ROW_BOUND) throw Error("Pace history exceeded its bound");
+  return rows;
+}
 /** The lookbacks the page offers for the recent pace, in hours. Anything else is refused, never rounded to one. */
 export const PACE_LOOKBACKS = { "1h": 1, "3h": 3, "6h": 6, "24h": 24, "7d": 168 } as const;
 export type PaceLookback = keyof typeof PACE_LOOKBACKS;
@@ -159,7 +167,8 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
   const span = first && last ? last.at - first.at : 0;
   // Restarted inside the lookback: say where from, so a week's pace is never a shorter cycle's under a longer name.
   const cut = start === 0 ? null : s[start]!.reset !== s[start - 1]!.reset ? "reset" as const : "drop" as const;
-  const base = { window: paceWindowWords(windowHours), readings: s.length - start, span_min: Math.round(span / MIN),
+  const readings = s.slice(start).reduce((a, x) => a + (x.n ?? 1), 0);
+  const base = { window: paceWindowWords(windowHours), readings, span_min: Math.round(span / MIN),
     lookback_hours: windowHours, since: first ? iso(first.at) : null, cut, data_from: s[0] ? iso(s[0].at) : null };
   if (m.state === "none" || m.state === "reset-since")
     return { ...base, per_hour: null, empty_at: null, words: "No pace: no reading in this cycle yet" };
@@ -210,13 +219,27 @@ export function paceSQL(hours = 3) {
  ('fable', 'anthropic-ratelimit-unified-7d_oi-utilization', 'anthropic-ratelimit-unified-7d_oi-reset')] AS w
  WHERE ts >= now64(3) - INTERVAL ${hours} HOUR AND ts <= now64(3)
  AND provider = 'claude' AND mapContains(ratelimit, w.2)`;
-  // A week of every request is too many rows to send: the last reading in each minute, kept apart per reported reset so
-  // a reset inside a minute still restarts the line. The whole week arrives (no LIMIT); a read that cannot finish fails.
-  if (hours > 24) return `SELECT credential, window, toUnixTimestamp64Milli(max(ts)) AS at,
- argMax(v, tuple(ts, ingested_at)) AS u, reset
- FROM (SELECT credential, w.1 AS window, ts, ingested_at, toFloat64OrNull(ratelimit[w.2]) AS v, ratelimit[w.3] AS reset
- ${meters})
- GROUP BY credential, window, toStartOfMinute(ts), reset ORDER BY credential, window, at
+  // A week of every request is too many rows to send, and sampling by time would hide a drop that restarts the line.
+  // Instead each run of identical consecutive readings (same level, same reset) is sent as its first and last reading,
+  // the last carrying how many it stands for (`n`). pace() restarts only where a reading differs from the one before it,
+  // so the runs' ends give exactly the rate, restart, span and reading count of every reading. Only readings pace() can
+  // use (a level from 0 to 100%) take part. More than PACE_ROW_BOUND rows is an error, never a shorter week.
+  if (hours > 24) return `SELECT credential, meter AS window, toUnixTimestamp64Milli(p.1) AS at, u, reset, p.2 AS n
+ FROM (SELECT credential, meter, run, any(u) AS u, any(reset) AS reset, min(ts) AS first, max(ts) AS last, count() AS c
+ FROM (SELECT credential, meter, ts, u, reset,
+ sum(head) OVER (PARTITION BY credential, meter ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run
+ FROM (SELECT credential, meter, ts, u, reset,
+ toUInt64(row_number() OVER s = 1 OR u != lagInFrame(u) OVER s OR reset != lagInFrame(reset) OVER s) AS head
+ FROM (SELECT credential, meter, ts, assumeNotNull(v) AS u, reset
+ FROM (SELECT credential, w.1 AS meter, ts, argMax(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS v,
+ argMax(ratelimit[w.3], ingested_at) AS reset
+ ${meters}
+ GROUP BY credential, meter, ts)
+ WHERE v IS NOT NULL AND v >= 0 AND v <= 1)
+ WINDOW s AS (PARTITION BY credential, meter ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)))
+ GROUP BY credential, meter, run)
+ ARRAY JOIN if(c = 1, [(first, toUInt64(1))], [(first, toUInt64(1)), (last, toUInt64(c - 1))]) AS p
+ ORDER BY credential, window, at LIMIT ${PACE_ROW_BOUND + 1}
  SETTINGS max_execution_time=10`;
   return `SELECT credential, w.1 AS window, toUnixTimestamp64Milli(ts) AS at,
  argMax(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS u,
@@ -257,10 +280,10 @@ export function resetGain(m: Meter, p: Pace, now: number) {
     projected: p.per_hour !== null };
 }
 
-export function samplesFrom(rows: { credential: string; window: string; at: unknown; u: unknown; reset: unknown }[],
+export function samplesFrom(rows: { credential: string; window: string; at: unknown; u: unknown; reset: unknown; n?: unknown }[],
   credential: string, window: "weekly" | "fable"): Sample[] {
   return rows.filter(r => r.credential === credential && r.window === window && r.u !== null)
-    .map(r => ({ at: Number(r.at), pct: Number(r.u) * 100, reset: toMs(r.reset) }))
+    .map(r => ({ at: Number(r.at), pct: Number(r.u) * 100, reset: toMs(r.reset), ...(r.n === undefined ? {} : { n: Number(r.n) }) }))
     .filter(x => Number.isFinite(x.at) && Number.isFinite(x.pct) && x.pct >= 0 && x.pct <= 100);
 }
 

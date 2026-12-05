@@ -1,7 +1,7 @@
 import { israelClock } from "../../src/dashboard/israel-time";
 import { recentDay } from "../support/recent-day";
 import { describe, expect, test } from "bun:test";
-import { agents, duration, labeller, meter, outlook, pace, paceSQL, PACE_LOOKBACKS, shortLabel, spend, resetGain, history, type Quota }
+import { agents, duration, labeller, meter, outlook, pace, paceSQL, paceRowsWithin, PACE_ROW_BOUND, PACE_LOOKBACKS, samplesFrom, shortLabel, spend, resetGain, history, type Quota }
   from "../../src/dashboard/overview";
 
 const MIN = 60_000, HOUR = 3_600_000;
@@ -125,6 +125,21 @@ describe("long lookbacks: the pace says how much history it really used", () => 
     expect(p.span_min).toBe(30 * 60);
     expect(p.per_hour).toBeCloseTo(0.7, 5);
   });
+  test("a run's ends carry how many readings they stand for: the count and rate equal every reading's", () => {
+    const m = meter(q(0.3, 0, 127), now);
+    const every = [s(30, 10, next), s(25, 10, next), s(20, 10, next), s(15, 10, next), s(10, 20, next)];
+    const ends = [s(30, 10, next), { ...s(15, 10, next), n: 3 }, s(10, 20, next)];
+    expect(pace(ends, m, now, 168)).toEqual(pace(every, m, now, 168));
+    expect(pace(ends, m, now, 168).readings).toBe(6); // five stored readings and the live one
+    const rows = [{ credential: "c", window: "weekly", at: now - HOUR, u: "0.1", reset: String(next / 1000), n: "4" }];
+    expect(samplesFrom(rows, "c", "weekly")[0].n).toBe(4);
+    expect("n" in samplesFrom(rows.map(({ n, ...r }) => r), "c", "weekly")[0]).toBe(false);
+  });
+  test("a 7 d read that reached its bound is an error, never a shorter week", () => {
+    expect(() => paceRowsWithin(new Array(PACE_ROW_BOUND + 1), 168)).toThrow("bound");
+    expect(paceRowsWithin(new Array(PACE_ROW_BOUND), 168).length).toBe(PACE_ROW_BOUND);
+    expect(paceRowsWithin(new Array(PACE_ROW_BOUND + 1), 3).length).toBe(PACE_ROW_BOUND + 1); // short reads have no bound
+  });
   test("a short lookback keeps its words", () => {
     const m = meter(q(0.6, 0, 50), now);
     const p = pace([{ at: now - 60 * MIN, pct: 50, reset: next }], m, now, 1);
@@ -133,9 +148,11 @@ describe("long lookbacks: the pace says how much history it really used", () => 
   });
   test("every lookback the page offers is a query; others are refused", () => {
     for (const h of [1, 3, 6, 24, 168]) expect(paceSQL(h)).toContain(`INTERVAL ${h} HOUR`);
-    // A week of raw readings is bounded to the last reading in each minute (resets kept apart), never truncated.
-    expect(paceSQL(168)).toContain("toStartOfMinute(ts)");
-    expect(paceSQL(168)).not.toContain("LIMIT");
+    // A week is sent as the ends of each run of identical readings (never sampled by time), bounded one past the bound.
+    expect(paceSQL(168)).not.toContain("toStartOfMinute");
+    expect(paceSQL(168)).toContain("lagInFrame(u)");
+    expect(paceSQL(168)).toContain(`LIMIT ${PACE_ROW_BOUND + 1}`);
+    expect(paceSQL(3)).not.toContain("LIMIT");
     for (const h of [2, 48, 720]) expect(() => paceSQL(h)).toThrow();
     expect(PACE_LOOKBACKS).toEqual({ "1h": 1, "3h": 3, "6h": 6, "24h": 24, "7d": 168 });
   });

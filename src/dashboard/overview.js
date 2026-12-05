@@ -1554,7 +1554,8 @@
     if (ui.view === "usual" && lab.usual) {
       const u = lab.usual.stats, head = u.rough ? "Rough estimate" : "Usual week";
       return stat(lab.usual.meter ? `${head}, ${lab.usual.meter}` : head, esc(u.outlook.value), u.outlook.sub) + (!lab.compact || st.nextReset.value !== "Unknown" || lab.poolId ? resetStat : "") +
-        (u.basis ? stat(u.rough ? "Based on" : "Learned from", esc(u.basis.value), u.basis.sub) : "") + (!lab.compact || st.burn.value !== "Unknown" ? pace : "");
+        // The usual week's own basis only: a recent-pace stat here would name a lookback this view has no control for (#309 B1).
+        (u.basis ? stat(u.rough ? "Based on" : "Learned from", esc(u.basis.value), u.basis.sub) : "");
     }
     const known = ([, x]) => !lab.compact || (x && x.value !== "Unknown");
     const firsts = lab.runwayStat ? [["Runway", st.poolEmpty]] : lab.id === "claude" ? [["Pool empty", st.poolEmpty], ["First empty", st.firstEmpty]]

@@ -5,9 +5,12 @@ They perform reads only. The page that reads them (`src/dashboard/page.ts`, `ove
 described in its PR; it calls only these GETs plus `/api/vendors` (or `/api/tools` until that exists).
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
-`pace_span` in the response echoes the window it answered. Each window reads that much hub history; `7d` reads the
-whole week as the last reading in each minute (a reset inside a minute is kept apart), with no row limit, so a read
-that cannot finish fails instead of returning a shorter week.
+`pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
+run of identical consecutive readings (same level, same reset) as its first and last reading, the last carrying `n`, how
+many readings it stands for. The pace restarts only where a reading differs from the one before it, so this gives the
+same rate, restart, span and reading count as every reading, including a drop or a reset inside one minute. The read
+is bounded to 200,000 rows (`PACE_ROW_BOUND`) and 10 s; a week over either bound fails ("Burn source unavailable")
+instead of returning a shorter week.
 Two optional spans serve the Agents and Spend pages: `agents=7d|30d` (default `7d`) and `spend=week|lastweek|30d`
 (default `week`). An unknown span is a 400 (`{"error":"Invalid span"}`); the pages read `?span=` from their own address
 and fall back to the default before asking. Each window × agents × spend combination is its own cache entry, and every

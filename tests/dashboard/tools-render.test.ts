@@ -1213,8 +1213,9 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(claude).toContain("106%"); // 80% and 14% used: 20 + 86 left
       expect(claude).toContain("left of 200%");
       expect(claude).toMatch(/a resets first, \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 4 d/);
-      // The usual week is the default view: its line, what it learned from, and the recent pace kept beside it.
-      for (const label of ["Usual week", "Next reset", "Learned from", "Recent pace, last 3 h", "Predicted from the usual week"]) expect(claude).toContain(label);
+      // The usual week is the default view: its line and what it learned from. No recent-pace stat (#309 B1).
+      for (const label of ["Usual week", "Next reset", "Learned from", "Predicted from the usual week"]) expect(claude).toContain(label);
+      expect(claude).not.toContain("Recent pace");
       expect(claude).not.toContain("Pool empty");
       // The pooled total has no accuracy of its own; no other meter's error is lent to it.
       expect(m.accuracy[0]).toBe("Accuracy is measured for each account on its own; choose an account to see its record.");
@@ -1757,6 +1758,9 @@ test.skipIf(!chrome)(`the usual week shows no lookback; the recent pace reads 1 
     const usual = await settle((m) => m.view === "usual");
     await shot("usual");
     expect(usual).toMatchObject({ view: "usual", hidden: true, groupH: 0, search: "" });
+    // #309 review B1: no recent-pace stat either. The usual week's own basis stays ("Learned from").
+    expect(usual.stats).not.toContain("Recent pace");
+    expect(usual.stats).toContain("Learned from");
     expect(reads).toEqual(["3h"]);
     // The recent pace at its default lookback is the same answer: no read, and the picker appears.
     await b.evaluate(`document.querySelector('#forecast-view [data-view=pace]').click(); true`);
@@ -1783,8 +1787,9 @@ test.skipIf(!chrome)(`the usual week shows no lookback; the recent pace reads 1 
     await b.evaluate(`${CLAUDE}.querySelector('.acct-switch [data-acct="pool"]').click(); true`);
     // Back to the usual week: a 3 h read, the picker hidden, the chosen lookback kept for the way back.
     await b.evaluate(`document.querySelector('#forecast-view [data-view=usual]').click(); true`);
-    const back = await settle((m) => m.view === "usual" && m.stats.includes("Recent pace, last 3 h"));
+    const back = await settle((m) => m.view === "usual" && !m.stats.includes("Recent pace"));
     expect(back).toMatchObject({ hidden: true, search: "?pace=7d" });
+    expect(back.stats).toContain("Learned from");
     expect(reads).toEqual(["3h", "7d", "3h"]);
     // A reload of each address restores what it named.
     await b.goto(`http://127.0.0.1:${server.port}/?pace=7d`);

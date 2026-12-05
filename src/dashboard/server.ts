@@ -13,7 +13,7 @@ import { RESET_TOLERANCE_MS, roughPath } from "../forecast/rough";
 import { liveClaudeHistory } from "../forecast/history";
 import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
-  paceSQL, PACE_LOOKBACKS, lookbackKey, paceWindowWords, type PaceLookback, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
+  paceSQL, paceRowsWithin, PACE_LOOKBACKS, lookbackKey, paceWindowWords, type PaceLookback, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
   SESSION_KEEP_DAYS, isSpan, bucketSQL, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
 import { SPEND_ALL_SPANS, SPEND_BUCKET, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendAllSpan, type SpendMeta,
@@ -534,7 +534,7 @@ export function createHandler(o: {
     const pace24 = o.ch.queryJSON<any>(paceSQL(24)).catch(() => null);
     const [accountReads, rows, rows24, recorded, agentData, spent, clock] = await Promise.all([
       accountData().catch(() => null),
-      windowHours === 24 ? pace24 : o.ch.queryJSON<any>(paceSQL(windowHours)).catch(() => null), pace24,
+      windowHours === 24 ? pace24 : o.ch.queryJSON<any>(paceSQL(windowHours)).then(r => paceRowsWithin(r, windowHours)).catch(() => null), pace24,
       lean ? null : o.ch.queryJSON<any>(historySQL).catch(() => null), lean ? null : macs(true, spans.agents).catch(() => null),
       lean ? null : o.ch.queryJSON<any>(spendSpanSQL(spans.spend)).catch(() => null),
       lean ? o.ch.queryJSON<any>(clockSQL).catch(() => null) : null,

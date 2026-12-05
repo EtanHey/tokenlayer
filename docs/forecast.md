@@ -8,7 +8,7 @@ meter with less than two weeks of history shows no line, says why, and shows no 
 still available as the second view (`?forecast=pace`) until two more full weekly checks confirm the result.
 
 The header shows only the controls that change the view on screen. The usual week has no pace lookback, so its picker
-is hidden there; the pace stat beside it reads the default 3 h, and its rough fallback names its own 24 h basis. In
+is hidden there, and so is any recent-pace stat; its rough fallback names its own 24 h basis ("Based on …"). In
 **Recent pace**, "Pace over" picks how much history the straight line stands on: 1h, 3h, 6h, 24h or 7d (`?pace=`,
 default 3h). That is not the chart's dates, which the range beside it shows. A 24 h or 7 d pace that restarted at a
 reset, or whose readings begin inside the lookback, says how much it really used ("2 d 11 h of readings, since its
