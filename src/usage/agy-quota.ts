@@ -349,6 +349,40 @@ export async function runOnce(o: ReadOptions & { dir?: string } = {}, report?: (
   }
 }
 
+/** What one Refresh usage request got. `joined: "scheduled"`: another read (the schedule's) held the lock, so this
+ * request waited for it and reports what it saved, without starting agy a second time. `busy`: that read was still
+ * running when the wait ended. `read_at` is always the newest good reading; it predates the request unless outcome is
+ * "read". */
+export type AgyRefresh = {
+  provider: "antigravity";
+  outcome: "read" | "failed" | "busy";
+  joined: "scheduled" | null;
+  requested_at: string;
+  attempted_at: string | null;
+  read_at: string | null;
+  error: AgyErrorCode | null;
+};
+/** How long a request waits on a read already running: its 30 s deadline, the 1 s reap and the file writes. */
+const JOIN_WAIT_MS = 35_000;
+
+/** One requested read: the scheduled run itself (same lock, deadline, receipt and atomic write), never a model request. */
+export async function refreshAgy(o: ReadOptions & { dir?: string; waitMs?: number; pollMs?: number } = {}): Promise<AgyRefresh> {
+  const dir = o.dir ?? agyDir(), now = o.now ?? Date.now, requested = now();
+  const report = (f: AgyFile | null, joined: AgyRefresh["joined"]): AgyRefresh => ({
+    provider: "antigravity", outcome: f?.last_error ? "failed" : "read", joined, requested_at: new Date(requested).toISOString(),
+    attempted_at: f?.attempted_at ?? null, read_at: f?.read_at ?? null, error: f?.last_error ?? null,
+  });
+  const ran = await runOnce(o);
+  if (ran.error !== "busy") return report(ran.file, null);
+  const lock = join(dir, "agy-quota.lock"), until = performance.now() + (o.waitMs ?? JOIN_WAIT_MS);
+  const held = () => stat(lock).then(() => true, () => false);
+  while (performance.now() < until && await held()) await new Promise(r => setTimeout(r, o.pollMs ?? 250));
+  const f = await readAgyFile(agyFile(dir));
+  // Only an attempt that finished after this request counts as its answer.
+  if (!await held() && f && Date.parse(f.attempted_at) >= requested) return report(f, "scheduled");
+  return { ...report(f, null), outcome: "busy", attempted_at: f?.attempted_at ?? null, error: "busy" };
+}
+
 if (import.meta.main) {
   const stamp = () => new Date().toISOString();
   let receipt = "";
