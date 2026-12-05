@@ -52,7 +52,10 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + #300 lead verification: Grok Build's rebind between two 30-day allowances at 2 widths
     // + U2 meters: a missing agy window filled from the transfer, at 2 widths
     // + U2 pooled Fable: Both accounts' Fable tile in six states (both, one or both unread, zero + reset, stale + held, disabled) at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b101 pass\b/);
+    // + Spend-owner-segments: every coloured part read at once (pointer, tap, keyboard, legend, project bars) at 2 widths
+    // + #304 R1: readouts inside the viewport at its edges, and a tapped project part kept through focus, at 2 widths
+    // + #304 R2: a readout too tall for its room pinned, scrollable and readable by pointer, keyboard and touch, at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b107 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
