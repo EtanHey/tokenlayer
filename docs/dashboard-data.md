@@ -14,6 +14,16 @@ Its response contains:
 - `as_of`, `window`, `limits`: reference clock, linear burn window and freshness thresholds.
 - `accounts[]`: short label, hashed credential, status, routing role, effective model catalog,
   `read_at`, `stale`, and `weekly`/`fable` meters (`pct`, `reset_at`, `observed_at`, `state`, `words`).
+  The page's Both accounts view adds the Fable meters in the browser, with no API change. Each account counts as
+  its own percentage left of its own Fable allowance (the hub's per-account `7d_oi` utilization). The total is in those
+  per-account points, out of 100% per current account; the hub sends no allowance sizes, so it is not a weighted
+  amount, and the tile says so. Only current readings count: `fresh`, or `held` (no Fable request since the reading).
+  A `stale` reading is shown as dated last-known usage with its age, out of the total. An account whose `status` is
+  `disabled` is shown as disabled with its last reading, out of the total. The hub sends no Fable entitlement signal,
+  so `state: "none"` (no Fable reading) and `"reset-since"` (no reading since its reset) are unknown: out of the total,
+  named, never counted as 0% or as full, and never shown as "not on this account" on the account's own view either.
+  A genuine 100% used is 0% left and counts. Each account's row keeps its own reset beside its held or stale
+  evidence; the tile names a reset "first" only when every account's next reset is known, else the "earliest known".
 - `routing`: saved mode, spill setting and applied state. Effective catalogs in each account are the
   models actually available; a saved role alone does not establish successful routing. Roles are
   `fable`/`other` only in partition mode; drain/off report `all models (by priority)`.
@@ -75,9 +85,13 @@ cache entry. Its response:
   For `t3-code`, the recorded Claude, Codex or Antigravity harness identifies the agent. A generic `t3` harness uses the
   recorded Claude or GPT model family if recognized. T3 tokens without agent attribution count under Other and are
   reported in `unattributed_t3_tokens`. This uses existing daily rows and needs no backfill or schema change.
-- `locations[]` lists Terminal, In T3, Desktop app, Headless, Cloud and Unknown when present, by recorded client.
-  Headless includes `claude -p`, the Claude Agent SDK, `codex exec` and the Codex SDK. The location split counts all T3
-  tokens together, including tokens without agent attribution.
+- `locations[]` lists Terminal, In T3, T3 or Agent SDK, Desktop app, Headless, Cloud and Unknown when present, by recorded
+  client. Each carries two separate facts, null when not recorded: `launched_by`, the app that started the run when its own
+  stamp survives in the daily row (T3 Code, Codex Desktop, Claude cloud), and `ran_as` (`interactive` or `headless`), the
+  mode the agent's own entrypoint/originator marker reports, with `ran_as_source: "agent marker"`. T3 or Agent SDK holds
+  legacy Claude or generic `t3-code` rows that could also come from a plain Agent SDK run. A GPT model ID on a generic
+  row identifies the model family and leaves the launcher unknown.
+  Headless includes `claude -p`, the Claude Agent SDK, `codex exec` and the Codex SDK. Each row contributes its tokens to one location.
 - `families[]` lists GPT, Opus, Sonnet, Haiku, Unknown models and Fable when present. For compatibility, the API also
   continues to return the legacy `apps[]` totals by `usage_daily.client`. Each total has `key`, `name`, `tokens`,
   `cost` and `unpriced_tokens`.

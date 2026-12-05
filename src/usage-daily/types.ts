@@ -10,6 +10,8 @@ export type UsageClient =
   | "codex-scripted"
   | "codex-desktop"
   | "t3-code"
+  | "agent-sdk"
+  | "t3-stamped"
   | "agy"
   | "kiro"
   | "other";
@@ -61,8 +63,19 @@ export type ClientMonthRow = {
 /**
  * Pure client classification shared by backfill (TS) and rollup (identical SQL twin).
  * Never guesses: unknown or missing entrypoints/originators map to `other`.
+ *
+ * A client is the launching app only when that app stamps its own name: T3 Code sets `CLAUDE_CODE_ENTRYPOINT=t3-code`
+ * and Codex originator `T3 Code`; Codex Desktop names itself. `sdk-ts` is the Claude Agent SDK's own default, written
+ * by any TypeScript SDK app (T3 Code wrote it too before it stamped itself), so it is `agent-sdk`: Claude ran headless
+ * through the SDK, and what launched it is not recorded. The shipper still files sdk-ts transcripts under harness `t3`.
+ *
+ * A Claude transcript that carries T3's own stamp is `t3-stamped`, not `t3-code`: daily rows written before this split
+ * folded sdk-ts into `t3-code`, so a Claude `t3-code` row can no longer prove T3 launched it, and a new client keeps the
+ * proven rows apart from it. Codex (`T3 Code` originator) and native T3 Antigravity keep `t3-code`; each proves T3.
  */
 export function resolveClient(harness: string, entrypoint: string, originator: string): UsageClient {
+  if (entrypoint === "sdk-ts" && (harness === "t3" || harness === "claude")) return "agent-sdk";
+  if (entrypoint === "t3-code" && (harness === "t3" || harness === "claude")) return "t3-stamped";
   if (harness === "t3") return "t3-code";
   if (harness === "antigravity") return "agy";
   if (harness === "claude-cloud") return "claude-cloud";
@@ -70,7 +83,7 @@ export function resolveClient(harness: string, entrypoint: string, originator: s
   if (harness === "claude") {
     if (entrypoint === "cli") return "claude-code";
     if (entrypoint === "sdk-cli") return "claude-code-scripted";
-    if (entrypoint === "sdk-ts" || entrypoint === "t3-code") return "t3-code";
+    if (entrypoint === "t3-code") return "t3-code";
     return "other";
   }
   if (harness === "codex") {

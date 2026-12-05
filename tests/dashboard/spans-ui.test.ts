@@ -345,3 +345,19 @@ test("DB1 Spend scale: tokens on the shorter spans, shares on 90 days and All, a
     expect(TL.stripPeak(s, m)).toBeNull();
   }
 });
+
+test("By where it ran says which places name their launcher and which only say how it ran", () => {
+  const g = (key: string, launched_by: string | null, ran_as: string | null) => ({ key, launched_by, ran_as });
+  // Terminal and Headless are the mode the agent's own record reports; what launched it (a shell, cmuxlayer, a script,
+  // or an app that overrides the marker) is not recorded.
+  const note = TL.locationNote([g("terminal", null, "interactive"), g("t3", "T3 Code", null), g("headless", null, "headless")]);
+  expect(note).toContain("Terminal and Headless are the mode the agent itself recorded, not what launched it");
+  expect(note).toContain("Agent SDK apps that do not name themselves");
+  expect(TL.locationNote([g("terminal", null, "interactive")]))
+    .toBe("Terminal is the mode the agent itself recorded, not what launched it, which is not recorded.");
+  // Older Claude rows that cannot tell T3 from another Agent SDK app say so (#307 R1-2).
+  expect(TL.locationNote([g("t3-or-sdk", null, null)]))
+    .toBe("T3 or Agent SDK: older Claude rows kept no record of whether T3 or another Agent SDK app launched them.");
+  // Only places whose app stamps its own name: nothing to qualify.
+  expect(TL.locationNote([g("t3", "T3 Code", null), g("desktop", "Codex Desktop", null)])).toBe("");
+});
