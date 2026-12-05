@@ -345,3 +345,14 @@ test("DB1 Spend scale: tokens on the shorter spans, shares on 90 days and All, a
     expect(TL.stripPeak(s, m)).toBeNull();
   }
 });
+
+test("By where it ran says which places name their launcher and which only say how it ran", () => {
+  const g = (key: string, launched_by: string | null, ran_as: string | null) => ({ key, launched_by, ran_as });
+  // Terminal and Headless record how the agent ran; what launched it (a shell, cmuxlayer, a script) is not recorded.
+  const note = TL.locationNote([g("terminal", null, "interactive"), g("t3", "T3 Code", "app"), g("headless", null, "headless")]);
+  expect(note).toContain("Terminal and Headless say how it ran, not what launched it");
+  expect(note).toContain("Agent SDK apps that do not name themselves");
+  expect(TL.locationNote([g("terminal", null, "interactive")])).toBe("Terminal says how it ran, not what launched it, which is not recorded.");
+  // Only places whose app stamps its own name: nothing to qualify.
+  expect(TL.locationNote([g("t3", "T3 Code", "app"), g("desktop", "Codex Desktop", "app")])).toBe("");
+});

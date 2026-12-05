@@ -949,6 +949,18 @@
     const peak = model.mode === "share" ? null : model.cols[model.peakAt];
     return peak ? { value: shortTokens(peak.tokens), when: `${s.bucket === "day" ? "on" : "in"} ${stripWhen(s, peak)}` } : null;
   }
+  /** By where it ran: a place either names the app that launched it (T3 Code, Codex Desktop stamp their own names) or
+   * says only how the agent ran. The note names the second kind, so Terminal and Headless never read as "launched from
+   * a terminal by hand": a cmuxlayer pane or a script leaves no mark. HTML (code spans); empty when nothing needs it. */
+  const HOW_ONLY = { terminal: "Terminal", headless: "Headless" };
+  function locationNote(groups) {
+    const howOnly = groups.filter((g) => g.launched_by == null && HOW_ONLY[g.key]).map((g) => HOW_ONLY[g.key]);
+    if (!howOnly.length) return "";
+    const said = `${howOnly.join(" and ")} ${howOnly.length > 1 ? "say" : "says"} how it ran, not what launched it, which is not recorded.`;
+    return howOnly.includes("Headless")
+      ? `${said} Headless includes <code>claude -p</code>, Agent SDK apps that do not name themselves, <code>codex exec</code> and the Codex SDK.`
+      : said;
+  }
   /** The words under the strip: how to read it, and which bars are part periods (still filling, or cut by the span's start). */
   function stripCaption(s, model, grouping) {
     const per = { day: "day", week: "week", month: "month" }[s.bucket];
@@ -1088,7 +1100,7 @@
   root.TL = { il, hm, dayHm, dayDate, fullDay, midnight, span, esc, recorded, projection, valueAt, sumLines,
     AGENT_SPANS, SPEND_SPANS, SPEND_SOURCES, SPEND_BY, HUB_SPANS, hubSpan, MAC_VIEWS, spanFromURL, spanQuery, agentsCaption,
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
-    stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
+    stripModel, stripCaption, stripPeak, locationNote, peakPill, foldProjects, starred, SPEND_SPECIAL,
     accountModel, poolHeadline, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     refreshWords, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
@@ -2094,8 +2106,7 @@
     const caption = stripCaption(s, model, grouping);
     const note = byAgent && s.unattributed_t3_tokens
       ? `${tokens(s.unattributed_t3_tokens)} T3 tokens had no recorded agent and are counted under Other.`
-      : ui.by === "location" && order.some(g => g.key === "headless")
-        ? "Headless includes <code>claude -p</code>, the Claude Agent SDK, <code>codex exec</code>, and the Codex SDK." : "";
+      : ui.by === "location" ? locationNote(order) : "";
     const peak = stripPeak(s, model);
     // The left scale says what a height means: tokens against the peak, or a share of each column (never tokens there).
     const what = model.mode === "share" ? `Each ${per}'s tokens as shares, split ${grouping}` : `Tokens per ${per}, split ${grouping}`;

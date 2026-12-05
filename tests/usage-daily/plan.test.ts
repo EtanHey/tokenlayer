@@ -128,3 +128,33 @@ test("generic T3 growth cannot fund a drop in a family's stored native part", ()
   expect(after).toEqual(stored);
   expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
 });
+
+describe("Agent SDK runs that named no app leave T3 under the same guard", () => {
+  // Entrypoint sdk-ts used to roll up as t3/t3-code; it now rolls up as claude/agent-sdk (launcher not recorded).
+  const t3 = (n: number, patch: Patch = {}) => row(n, { model: "claude-opus-5-5", ...patch });
+  const sdk = (n: number, patch: Patch = {}) => row(n, { harness: "claude", client: "agent-sdk", model: "claude-opus-5-5", ...patch });
+
+  test("a legacy row the rollup wrote moves to agent-sdk with every counter, and a retry changes nothing", () => {
+    const stored = [t3(300)];
+    const { plan, after } = run(stored, [sdk(300)]);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual([`${DAY} claude/agent-sdk tokenlayer/claude-opus-5-5 300 rollup`]);
+    expect(vectors(after)).toEqual(vectors(stored));
+    expect(labels(run(after, [sdk(300)]).after)).toEqual(labels(after));
+  });
+
+  test("a backfill-written legacy row is kept and its agent-sdk twin is not added, so nothing counts twice", () => {
+    const stored = [t3(100, { source: "backfill" })];
+    const { plan, after } = run(stored, [sdk(100)]);
+    expect(after).toEqual(stored);
+    expect(plan.held).toEqual([{ machine: "m1", day: DAY, client: "t3-code", project: "tokenlayer", model: "claude-opus-5-5", reason: "unverified-source" }]);
+  });
+
+  test("a stamped T3 run beside it keeps its T3 row, and only the unnamed part moves", () => {
+    const stored = [t3(300)];
+    const { plan, after } = run(stored, [t3(120), sdk(180)]);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual([
+      `${DAY} claude/agent-sdk tokenlayer/claude-opus-5-5 180 rollup`, `${DAY} t3/t3-code tokenlayer/claude-opus-5-5 120 rollup`]);
+  });
+});

@@ -19,6 +19,7 @@ export const APPS = [
   { key: "claude-code-scripted", name: "Claude Code scripted" },
   { key: "claude-cloud", name: "Claude cloud" },
   { key: "t3-code", name: "T3 Code" },
+  { key: "agent-sdk", name: "Claude Agent SDK app" },
   { key: "codex-cli", name: "Codex CLI" },
   { key: "codex-scripted", name: "Codex scripted" },
   { key: "codex-desktop", name: "Codex Desktop" },
@@ -47,16 +48,25 @@ const AGENTS = [
   { key: "claude", name: "Claude" }, { key: "codex", name: "Codex" },
   { key: "antigravity", name: "Antigravity" }, { key: "other", name: "Other" },
 ] as const;
+/** Where it ran, as two separate facts: `launched_by` is the app that started the run when that app stamps its own
+ * name into the transcript (null: not recorded), and `ran_as` is how the agent ran (null: not recorded). Terminal and
+ * Headless say only how: a shell, cmuxlayer pane or script that started them leaves no mark, so a cmuxlayer-launched
+ * `claude -p` is Headless with its launcher not recorded until a launch record names it. */
 const LOCATIONS = [
-  { key: "terminal", name: "Terminal" }, { key: "t3", name: "In T3" },
-  { key: "desktop", name: "Desktop app" }, { key: "headless", name: "Headless" },
-  { key: "cloud", name: "Cloud" }, { key: "unknown", name: "Unknown" },
-] as const;
+  { key: "terminal", name: "Terminal", launched_by: null, ran_as: "interactive" },
+  { key: "t3", name: "In T3", launched_by: "T3 Code", ran_as: "app" },
+  { key: "desktop", name: "Desktop app", launched_by: "Codex Desktop", ran_as: "app" },
+  { key: "headless", name: "Headless", launched_by: null, ran_as: "headless" },
+  { key: "cloud", name: "Cloud", launched_by: "Claude cloud", ran_as: "cloud" },
+  { key: "unknown", name: "Unknown", launched_by: null, ran_as: null },
+] as const satisfies readonly { key: string; name: string; launched_by: string | null; ran_as: string | null }[];
 type AgentKey = typeof AGENTS[number]["key"];
 type LocationKey = typeof LOCATIONS[number]["key"];
 const CLIENT_GROUPS = {
   "claude-code": ["claude", "terminal"],
   "claude-code-scripted": ["claude", "headless"],
+  // Entrypoint sdk-ts: Claude ran through the Agent SDK and no app named itself, so it is not counted as T3.
+  "agent-sdk": ["claude", "headless"],
   "claude-cloud": ["claude", "cloud"],
   "codex-cli": ["codex", "terminal"],
   "codex-scripted": ["codex", "headless"],

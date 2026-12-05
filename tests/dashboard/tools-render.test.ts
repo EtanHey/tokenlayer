@@ -1706,6 +1706,9 @@ for (const width of [390, 1440])
       await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       const ran = await until(b, SPEND_APPS, (m) => m.pressed?.[2] === "By where it ran");
       expect(ran.totals).toEqual(["Terminal", "In T3", "Desktop app", "Headless", "Unknown"]);
+      // Terminal and Headless say how it ran; what launched them (a shell, cmuxlayer, a script) is not recorded.
+      expect(ran.attribution).toBe("Terminal and Headless say how it ran, not what launched it, which is not recorded. "
+        + "Headless includes claude -p, Agent SDK apps that do not name themselves, codex exec and the Codex SDK.");
       expect(ran.marks).toBe(0);
       expect(ran.copy).not.toMatch(/scripted|T3 Code/i);
       expect(ran.firstParts).toContain("l-t3");

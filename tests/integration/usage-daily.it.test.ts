@@ -94,7 +94,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
       }),
     ].join("\n") + "\n");
 
-    // Late harness file: starts undecided (ships as claude / client other), then gets sdk-ts (reships as t3 / client t3-code)
+    // Late harness file: starts undecided (ships as claude / client other), then gets sdk-ts (reships as t3; rolls up as claude / client agent-sdk, launcher not recorded)
     const lateFile = join(claudeSlug, "late.jsonl");
     writeFileSync(lateFile, [
       JSON.stringify({
@@ -283,7 +283,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
       sessions: 1, messages: 1, input_tokens: 9, output_tokens: 21, cache_read_tokens: 0, cache_creation_tokens: 0, reasoning_tokens: 0, source_paths: 1,
     }]);
 
-    // Late harness update: lateFile gets entrypoint: sdk-ts -> reships as t3 / t3-code; rollup must move it cleanly without doubling!
+    // Late harness update: lateFile gets entrypoint: sdk-ts -> reships as t3, rolls up as claude / agent-sdk; rollup must move it cleanly without doubling!
     writeFileSync(lateFile, [
       JSON.stringify({
         type: "assistant", sessionId: "s-late", timestamp: afterMidnightIso,
@@ -311,7 +311,8 @@ test("usage_daily rollup matches session_events and local backfill across harnes
     expect(afterLate).toEqual(localAfterLate);
     // The vanished (d2, m1, claude, other, tokenlayer, claude-sonnet-5-5) key must NOT survive!
     expect(afterLate.find(r => r.day === d2 && r.harness === "claude" && r.client === "other" && r.model === "claude-sonnet-5-5")).toBeUndefined();
-    expect(afterLate.find(r => r.day === d2 && r.harness === "t3" && r.client === "t3-code" && r.model === "claude-sonnet-5-5")).toMatchObject({
+    expect(afterLate.find(r => r.day === d2 && r.harness === "t3" && r.model === "claude-sonnet-5-5")).toBeUndefined();
+    expect(afterLate.find(r => r.day === d2 && r.harness === "claude" && r.client === "agent-sdk" && r.model === "claude-sonnet-5-5")).toMatchObject({
       messages: 2, input_tokens: 10, output_tokens: 15, cache_read_tokens: 50, cache_creation_tokens: 7,
     });
   } finally {
@@ -743,7 +744,7 @@ test("T3 Antigravity rows replace their legacy unlabelled rows in rollup and bac
     const claudeSlug = join(dir, "claude", "-Users-example-Gits-tokenlayer");
     mkdirSync(claudeSlug, { recursive: true });
     const claudeLine = (id: string, ts: string) => JSON.stringify({
-      type: "assistant", entrypoint: "sdk-ts", sessionId: `s-${id}`, cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: ts,
+      type: "assistant", entrypoint: "t3-code", sessionId: `s-${id}`, cwd: `${FIXTURE_HOME}/Gits/tokenlayer`, timestamp: ts,
       message: { id, role: "assistant", model: "claude-opus-5-5", usage: { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
     });
     const roots = [{ kind: "claude" as const, dir: join(dir, "claude") }, { kind: "t3-antigravity" as const, dir: t3AgyRoot }];

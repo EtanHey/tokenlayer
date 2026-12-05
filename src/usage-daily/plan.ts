@@ -11,6 +11,10 @@
 // Otherwise the family is held: its stored rows stay exactly as they are (still counted, under their old labels), none of
 // its recomputed rows are published (so the native twin never counts twice), and the hold is reported. Every other key,
 // on the same day or not, is published as usual.
+//
+// The same guard covers Claude Agent SDK runs that named no app (entrypoint sdk-ts): they used to roll up as harness
+// `t3`, client `t3-code`, and now roll up as harness `claude`, client `agent-sdk`. Their family is the same T3 family,
+// keyed without the client, and agent-sdk rows count as its new-label part.
 import { counterDrops, dailyRowKey, isActiveDailyRow, type UsageDailyRow } from "./types";
 
 export type HoldReason = "unverified-source" | "near-expiry" | "would-lower";
@@ -40,10 +44,13 @@ export type RollupPlan = {
   held: HeldGroup[];
 };
 
-/** The T3 family a row belongs to, or null outside T3's generic/native Antigravity pair. */
+/** A row under one of the labels that left the generic T3 row: native T3 Antigravity, or an Agent SDK run. */
+const isNewLabel = (r: UsageDailyRow) =>
+  (r.client === "t3-code" && r.harness === "antigravity") || (r.client === "agent-sdk" && r.harness === "claude");
+/** The T3 family a row belongs to, or null outside the generic T3 row and the labels that left it. */
 function familyOf(r: UsageDailyRow): string | null {
-  if (r.client !== "t3-code" || (r.harness !== "t3" && r.harness !== "antigravity")) return null;
-  return `${r.machine}\0${r.day}\0${r.client}\0${r.project}\0${r.model}`;
+  if (!isNewLabel(r) && !(r.client === "t3-code" && r.harness === "t3")) return null;
+  return `${r.machine}\0${r.day}\0${r.project}\0${r.model}`;
 }
 
 export function planRollupWrites(input: RollupPlanInput): RollupPlan {
@@ -51,7 +58,7 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   // Families the new label touches: a native row recomputed now, or one stored by an earlier run.
   const touched = new Set<string>();
   for (const r of [...input.computed, ...stored]) {
-    if (r.harness === "antigravity") {
+    if (isNewLabel(r)) {
       const f = familyOf(r);
       if (f) touched.add(f);
     }
@@ -59,7 +66,7 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   const byFamily = (rows: readonly UsageDailyRow[], f: string) => rows.filter((r) => familyOf(r) === f);
 
   // No counter may drop for the family, nor for its native part alone (generic T3 growth must not fund a native loss).
-  const native = (rows: readonly UsageDailyRow[]) => rows.filter((r) => r.harness === "antigravity");
+  const native = (rows: readonly UsageDailyRow[]) => rows.filter(isNewLabel);
   const lowers = (old: readonly UsageDailyRow[], next: readonly UsageDailyRow[]) =>
     counterDrops(old, next, () => "").length > 0 || counterDrops(native(old), native(next), () => "").length > 0;
 

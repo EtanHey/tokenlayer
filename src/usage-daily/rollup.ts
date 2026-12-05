@@ -139,7 +139,7 @@ export function buildRollupSQL(
            ) AS entrypoint
     FROM tokenlayer.session_events AS e
     WHERE e.ts > toDateTime64(0, 3, 'UTC')
-      AND e.harness = 'claude'
+      AND e.harness IN ('claude', 't3')
       AND e.type IN ('user', 'assistant')${eMachineClause}${pathFilter}
     GROUP BY e.machine, e.path
 ), codex_orig AS (
@@ -156,8 +156,13 @@ export function buildRollupSQL(
     GROUP BY e.machine, e.path
 ), file_meta AS (
     SELECT fh.machine AS machine, fh.path AS path,
-           if(fh.harness = 't3' AND match(fh.path, '${T3_ANTIGRAVITY_PATH_SQL}'), 'antigravity', fh.harness) AS harness,
            multiIf(
+               fh.harness = 't3' AND match(fh.path, '${T3_ANTIGRAVITY_PATH_SQL}'), 'antigravity',
+               fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 'sdk-ts', 'claude',
+               fh.harness
+           ) AS harness,
+           multiIf(
+               fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 'sdk-ts', 'agent-sdk',
                fh.harness = 't3', 't3-code',
                fh.harness = 'antigravity', 'agy',
                fh.harness = 'claude-cloud', 'claude-cloud',
@@ -165,7 +170,7 @@ export function buildRollupSQL(
                fh.harness = 'claude', multiIf(
                    coalesce(ce.entrypoint, '') = 'cli', 'claude-code',
                    coalesce(ce.entrypoint, '') = 'sdk-cli', 'claude-code-scripted',
-                   coalesce(ce.entrypoint, '') IN ('sdk-ts', 't3-code'), 't3-code',
+                   coalesce(ce.entrypoint, '') = 't3-code', 't3-code',
                    'other'
                ),
                fh.harness = 'codex', multiIf(
