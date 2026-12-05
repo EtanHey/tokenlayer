@@ -7,6 +7,14 @@ same hour in at least two earlier weeks. If an hour has no such support, the lin
 meter with less than two weeks of history shows no line, says why, and shows no flat substitute. **Recent pace** is
 still available as the second view (`?forecast=pace`) until two more full weekly checks confirm the result.
 
+The header shows only the controls that change the view on screen. The usual week has no pace lookback, so its picker
+is hidden there; the pace stat beside it reads the default 3 h, and its rough fallback names its own 24 h basis. In
+**Recent pace**, "Pace over" picks how much history the straight line stands on: 1h, 3h, 6h, 24h or 7d (`?pace=`,
+default 3h). That is not the chart's dates, which the range beside it shows. A 24 h or 7 d pace that restarted at a
+reset, or whose readings begin inside the lookback, says how much it really used ("2 d 11 h of readings, since its
+reset"). The chosen lookback survives a reload and comes back after a visit to the usual week; a lookback that fails
+to load leaves the shown one in place, with a way back.
+
 ## What the cards show
 
 - **Usual week**: where the line ends (at the reset, or where support runs out) and the reset.
