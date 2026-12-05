@@ -340,6 +340,11 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .accuracy ul { margin: 2px 0 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
 .accuracy li b { font-weight: 500; color: var(--ink); }
 .accuracy .n { white-space: nowrap; }
+/* Why the usual week is not drawn and what brings it back. A rough line's note carries the same dotted rule it is drawn
+   with, so the eye ties the caveat to the line. */
+.fc-why { margin: 8px 0 0; color: var(--ink-2); font-size: 13px; max-width: 72ch; }
+.fc-why.rough { padding-left: 10px; background: linear-gradient(var(--accent) 50%, transparent 0) left top / 2px 5px repeat-y; }
+.meter-forecasts .fc-why { margin-top: 4px; }
 /* The card's other limits, each with its own usual-week line, or why it has none, or Off. */
 .meter-forecasts { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--hair); display: grid; gap: 12px; }
 .meter-forecasts dt { color: var(--ink-2); font-size: 13.5px; margin-bottom: 2px; }
