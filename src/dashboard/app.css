@@ -85,7 +85,7 @@ button, input, select { font: inherit; color: inherit; }
 .side-foot { margin-top: auto; padding: 10px; color: var(--ink-3); font-size: 13px; line-height: 1.5; }
 
 main { padding: 40px 48px 64px 32px; min-width: 0; }
-.wrap { max-width: 1480px; }
+.wrap { --page-width: 1480px; max-width: var(--page-width); }
 .wrap.narrow { max-width: 1180px; }
 /* Every page's wrap is one width, so the title row and its button sit still from page to page at any width;
    Agents and Spend narrow their content, not their title row. */
@@ -150,6 +150,11 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
    row; as it narrows each group wraps whole (the labs, then Remaining/Drain, then the prediction with its pace lookback,
    then the dates, which keep to the right). The status line under the bar is its gutter, so the bar adds no margin. */
 #usage-view { max-width: none; }
+#usage-view > :not(.usage-bar) { max-width: var(--page-width); }
+@media (min-width: 1200px) {
+  .usage-bar .tab { gap: 5px; padding-inline: 8px; }
+  .usage-bar .seg button { padding-inline: 8px; }
+}
 .usage-bar { gap: 10px 18px; margin-bottom: 0; }
 .usage-bar .tabs { margin: 0; flex: 0 1 auto; min-width: 0; }
 .ctl-label { color: var(--ink-2); margin-left: 6px; line-height: 34px; }
