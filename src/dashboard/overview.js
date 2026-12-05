@@ -1788,13 +1788,14 @@
       : `the forecast history did not load${Number.isFinite(at) ? ` at ${hm(at)}` : ""}; the next refresh, within a minute, tries again`;
   };
   /** A vendor line names the reset of the meter it was made for. The page may have rebound since (that allowance reset):
-   * a line for another allowance, or for one it cannot name, is not this meter's. Older servers name none. */
+   * a line for another allowance, or for one it cannot name, is not this meter's. Older servers name none.
+   * The reset must match exactly: two allowances of one length can reset seconds apart, and each line is one's own. */
   function forecastFor(f, bound) {
     // No current reset (the server already gave no rough line for it) or an older server: as served.
     if (!f || !("current_reset" in f) || f.current_reset === null) return f;
     const made = ms(f.current_reset), shown = bound && bound.m ? ms(bound.m.reset_at) : NaN;
-    if (Number.isFinite(made) && Number.isFinite(shown) && Math.abs(made - shown) <= MIN) return f;
-    return { points: null, cause: "rebound", reason: bound
+    if (Number.isFinite(made) && made === shown) return f;
+    return { points: null, cause: "rebound", reason: Number.isFinite(shown)
       ? "the line was made for another allowance of this length, which has since reset; the next refresh, within a minute, redoes it for this one"
       : "it cannot tell which of this card's allowances the line was made for" };
   }
