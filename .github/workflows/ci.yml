@@ -72,6 +72,7 @@ jobs:
         run: |
           bun test ./ratchet/baseline-context.test.ts
           python3 scripts/test-ratchet-trusted-workflow.py
+          python3 scripts/test-ratchet-archive.py
       - name: Ratchet (trusted base versus this PR)
         id: ratchet
         env:
@@ -85,6 +86,8 @@ jobs:
           mkdir -p .local
           export TMPDIR="$PWD/.local"
           trusted=$(mktemp -d "$PWD/.local/trusted-XXXXXX")
+          trap 'rm -rf -- "$trusted"' EXIT
+          trap 'exit 1' HUP INT TERM
           git archive "$RATCHET_BASE_REF" ratchet scripts/bench-redact.ts src/lib/local-clickhouse.ts src/lib/egress.ts tests/fixtures src/lib/clickhouse.ts src/lib/redact.ts | tar -x -C "$trusted"
           if test -f "$trusted/ratchet/guard.mjs"; then
             # The old judge can run the new, disclosed row command. After
@@ -93,6 +96,27 @@ jobs:
             if ! test -f "$RATCHET_SUITE_RUNNER"; then
               export RATCHET_SUITE_RUNNER="$PWD/ratchet/ci-unit-suite.mjs"
             fi
+            # First-PR migration: change only the exact known buffered archive operation.
+            # No candidate helper/import is executed; every other judge byte stays from base.
+            TRUSTED="$trusted" python3 -I - <<'PYARCHIVE'
+          import hashlib
+          import os
+          from pathlib import Path
+          table = Path(os.environ['TRUSTED']) / 'ratchet/table.mjs'
+          source = table.read_bytes()
+          before = b"    const archive = git(['archive', measuredCommit]);\n    if (spawnSync('tar', ['-x', '-C', scratch], { input: archive }).status !== 0) throw Error('extract base failed');"
+          after = b"    const transport = mkdtempSync(join(scratchRoot, 'tokenlayer-archive-'));\n    try {\n      const archive = join(transport, 'base.tar');\n      git(['archive', `--output=${archive}`, measuredCommit]);\n      const extraction = spawnSync('tar', ['-x', '-f', archive, '-C', scratch]);\n      if (extraction.error || extraction.status !== 0) throw Error('extract base failed');\n    } finally { rmSync(transport, { recursive: true, force: true }); }"
+          digest = hashlib.sha256(source).hexdigest()
+          if digest == '55d0f3c1a37364ef46a1d0f872188366c71426424a0789476e819098e7d62420':
+              if source.count(before) != 1:
+                  raise SystemExit('trusted archive migration: operation mismatch')
+              migrated = source.replace(before, after)
+              if hashlib.sha256(migrated).hexdigest() != '8179205f575ea7cc8b080d92f7966a2ba19cc0f86647d88059ed83c98e3f7895':
+                  raise SystemExit('trusted archive migration: result mismatch')
+              table.write_bytes(migrated)
+          elif before in source:
+              raise SystemExit('trusted archive migration: unknown buffered judge; review required')
+          PYARCHIVE
             node "$trusted/ratchet/table.mjs" ratchet/rows.json
           else
             # Permit changed rows, but require the complete reviewed judge import closure.
