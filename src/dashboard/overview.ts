@@ -153,9 +153,20 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
   const from = now - windowHours * HOUR;
   const s = samples.filter(x => x.at >= from && x.at <= now && Number.isFinite(x.pct));
   const observed = toMs(m.observed_at), reset = toMs(m.reset_at);
-  if (m.pct !== null && observed <= now && observed >= from && !s.some(x => x.at === observed))
-    s.push({ at: observed, pct: m.pct, reset });
   s.sort((a, b) => a.at - b.at);
+  // A run of identical readings comes as its two ends, the later one standing for the readings between them (n > 1).
+  // A live reading inside that gap with the run's level and reset is one of those readings, already counted. One that
+  // differs from the run cannot be one of them (it would have split the run), so it still counts as a new reading.
+  const inRun = (i: number) => {
+    const a = s[i - 1], b = s[i];
+    return !!a && !!b && (b.n ?? 1) > 1 && a.at < observed && observed < b.at && a.pct === b.pct && a.reset === b.reset
+      && round1(b.pct) === m.pct && b.reset === reset;
+  };
+  if (m.pct !== null && observed <= now && observed >= from && !s.some(x => x.at === observed)
+    && !inRun(s.findIndex(x => x.at > observed))) {
+    s.push({ at: observed, pct: m.pct, reset });
+    s.sort((a, b) => a.at - b.at);
+  }
   // Overlapping requests interleave readings either side of a 1% tick (13, 14, 13, 14), so a one-point dip is
   // header noise. Restart only on a reset change or a drop of two points or more below this line's high.
   let start = 0, high = s[0]?.pct ?? 0;
