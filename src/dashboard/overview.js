@@ -3086,12 +3086,6 @@
     $("range-prev").addEventListener("click", () => { ui.offset -= 7; renderAll(); });
     $("range-next").addEventListener("click", () => { ui.offset += 7; renderAll(); });
     $("range-today").addEventListener("click", () => { if (ui.offset) { ui.offset = 0; renderAll(); } });
-    // Accounts: to the Claude card's account switch (the account table it once led to is now inside the cards).
-    $("jump-accounts").addEventListener("click", () => {
-      const claude = $("limits").querySelector('article[data-lab="claude"]:not([hidden])');
-      (claude || $("limits-region")).scrollIntoView({ block: "start" });
-      claude?.querySelector(".acct-switch [aria-pressed=true]")?.focus({ preventScroll: true });
-    });
     $("acct-search").addEventListener("input", (e) => { ui.search = e.target.value; applyFilter(); });
     $("acct-sort").addEventListener("change", (e) => { ui.sort = e.target.value; renderAll(); });
     // The usual week (default) or the recent pace at its lookback: a new read only when the lookback's answer differs.

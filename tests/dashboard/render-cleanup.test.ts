@@ -58,7 +58,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + U2 forecast controls: no lookback in the usual week, real 1 h to 7 d reads in the address, at 2 widths
     // + Grok allowance breakdown at desktop and phone widths
     // + a held account's line from its reading to Now at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b113 pass\b/);
+    // + Usage limits' controls on one row where they fit, wrapping by group, at 3 widths
+    expect(child.stderr.toString()).toMatch(/\b116 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
