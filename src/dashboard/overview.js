@@ -534,6 +534,20 @@
 
   // ---------- the chart's one-line tooltip ----------
   /** "Wed 18:19 · 48% left · projected · 49% at the 24 h pace". `v24` null on a projected point: that pace is unavailable. */
+  /**
+   * A held meter (the hub proved no request reached the account since its reading) keeps that level until now. The run
+   * starts on the real reading and ends at now, its reset or the chart's end, whichever is first; % used. Null otherwise.
+   */
+  function heldRun(m, now, T1) {
+    const from = ms(m && m.observed_at), reset = ms(m && m.reset_at);
+    if (!m || m.state !== "held" || m.pct === null || !Number.isFinite(from)) return null;
+    const to = Math.min(now, T1, Number.isFinite(reset) ? reset : Infinity);
+    return to > from ? [{ t: from, v: m.pct }, { t: to, v: m.pct }] : null;
+  }
+  /** The tooltip over a held run: the level, and since when it is known to be unchanged. */
+  const heldTip = (t, v, since, drainMode) => drainMode ? `${dayHm(t)} · 0%/h drain · held, no requests since ${dayHm(since)}`
+    : `${dayHm(t)} · ${r0(v)}% left · held, unchanged since ${dayHm(since)}`;
+
   function tipText(t, v, past, drainMode, v24, predicted, second = true) {
     const word = drainMode ? "%/h drain" : "% left";
     let text = `${dayHm(t)} · ${r0(v * 10) / 10 === r0(v) ? r0(v) : r1(v)}${word}`;
@@ -1372,8 +1386,11 @@
     if (!w) return base;
     const recUsed = w.rec.pts, projUsed = w.proj ? w.proj.pts : [];
     const dRec = drain(recUsed, rng.T0, w.last ? w.last.t : now), dProj = projUsed.length ? drain(projUsed, projUsed[0].t, rng.T1) : [];
-    return { ...base, chart: { remaining: { rec: toLeft(recUsed, 100), proj: toLeft(projUsed, 100), proj24: w.proj24 ? toLeft(w.proj24.pts, 100) : null },
-      drain: { rec: dRec, proj: dProj, proj24: w.proj24 ? drain(w.proj24.pts, w.proj24.pts[0].t, rng.T1) : null },
+    const held = heldRun(w.meter, now, rng.T1);
+    return { ...base, chart: { remaining: { rec: toLeft(recUsed, 100), proj: toLeft(projUsed, 100), proj24: w.proj24 ? toLeft(w.proj24.pts, 100) : null,
+      held: held ? toLeft(held, 100) : null },
+      drain: { rec: dRec, proj: dProj, proj24: w.proj24 ? drain(w.proj24.pts, w.proj24.pts[0].t, rng.T1) : null,
+        held: held ? held.map(({ t }) => ({ t, v: 0 })) : null },
       drainCap: Math.max(2, Math.ceil(Math.max(0, ...dRec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
   }
   /** Sort keys for a card or an account: share left (0..1), next reset, runway; unknown sorts last. */
@@ -1390,7 +1407,7 @@
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
     stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
     coverageWords, periodWords, spanWords, shareWords, barReadout, modelClasses,
-    accountModel, poolHeadline, fablePool, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, boundLimit, chartLegend, forecastFor, allowanceRows, allowancesHtml, drain, runway, heldWords, tipText, timedJSON,
+    accountModel, poolHeadline, fablePool, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, boundLimit, chartLegend, forecastFor, allowanceRows, allowancesHtml, drain, runway, heldWords, heldRun, heldTip, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     locationNote,
     refreshWords, agyRefreshWords, newerAgy, keepAgy, usableAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
@@ -1590,6 +1607,11 @@
     if (projSegments.length && !cfg.rough) svgEl("path", { d: area(projSegments), fill: `url(#gp-${cfg.id})` }, plot);
     if (recSegments.length) svgEl("path", { d: area(recSegments), fill: `url(#g-${cfg.id})` }, plot);
     if (recSegments.length) svgEl("path", { d: line(recSegments), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, plot);
+    // Held: the level the hub proved unchanged since the last reading (in Drain, its proven 0 %/h), carried to Now. A quieter solid line with no fill,
+    // so it reads as continuity, never as a reading or a prediction; the real reading keeps its dot at its own time.
+    const held = series.held;
+    if (held && held.length > 1) svgEl("path", { class: "held-run", d: path(held), fill: "none", stroke: color, "stroke-width": 2, "stroke-opacity": 0.45,
+      "stroke-linecap": "round" }, plot);
     if (projSegments.length) svgEl("path", { d: line(projSegments), fill: "none", stroke: color, "stroke-width": 2, "stroke-dasharray": cfg.rough ? "0.5 4.5" : "5 5",
       "stroke-linejoin": "round", "stroke-linecap": cfg.rough ? "round" : "butt" }, plot);
     // An observation shared by two gaps has a segment of its own. A move-only path cannot show that reading.
@@ -1638,6 +1660,14 @@
         if (st.observed) svgEl("title", {}, label).textContent = "Observed usage drop; exact reset time unknown";
       }
     }
+    // The held run is named on the chart where it has room, and ends in a hollow ring: a carried level, not a reading.
+    if (held && held.length > 1) {
+      const x0 = x(Math.max(held[0].t, cfg.T0)), x1 = x(held[held.length - 1].t), hy = y(held[0].v);
+      const label = labels.text("Held");
+      label.setAttribute("class", "held-label");
+      if (!labels.place(label, (x0 + x1) / 2, hy - 8, x0 + 6, x1 - 8)) label.remove();
+      svgEl("circle", { class: "held-end", cx: x1, cy: hy, r: 3.5, fill: surface, stroke: color, "stroke-width": 1.5 }, svg);
+    }
     const last = series.rec[series.rec.length - 1];
     if (last && last.t >= cfg.T0 && last.t <= cfg.T1)
       svgEl("circle", { cx: x(last.t), cy: y(last.v), r: 4, fill: color, stroke: surface, "stroke-width": 2 }, svg);
@@ -1675,11 +1705,13 @@
       const {px, t, gap} = position(e);
       const past = series.rec.length && t <= series.rec[series.rec.length - 1].t;
       if (gap) { showGap(gap, px); return; }
-      const v = past ? valueAt(series.rec, t, "after") : valueAt(series.proj, t, "after");
+      const onHeld = !past && held && held.length > 1 && t >= held[0].t && t <= held[held.length - 1].t;
+      const v = past ? valueAt(series.rec, t, "after") : onHeld ? held[0].v : valueAt(series.proj, t, "after");
       if (v === null) { clearTip(); return; }
       tip.classList.remove("gap-tip");
       const alt = drainMode ? cfg.drain.proj24 : cfg.remaining.proj24;
-      tip.textContent = tipText(t, v, past, drainMode, !past && alt && alt.length ? valueAt(alt, t, "after") : null, cfg.predicted, cfg.second);
+      tip.textContent = onHeld ? heldTip(t, v, held[0].t, drainMode)
+        : tipText(t, v, past, drainMode, !past && alt && alt.length ? valueAt(alt, t, "after") : null, cfg.predicted, cfg.second);
       cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
       pin.setAttribute("cx", px); pin.setAttribute("cy", y(v)); pin.setAttribute("opacity", 1);
       const left = px + 12 + tip.offsetWidth > W ? px - 12 - tip.offsetWidth : px + 12;
@@ -1848,6 +1880,7 @@
       container.appendChild(wrap);
       container.insertAdjacentHTML("beforeend", `<div class="legend"><span class="name">${esc(o.legend)}</span>
         <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
+        ${lab.chart.remaining.held ? `<span class="k held-key"><svg width="16" height="4" aria-hidden="true"><line x1="1" y1="2" x2="15" y2="2" stroke="var(--accent)" stroke-width="2" stroke-opacity="0.45" stroke-linecap="round"/></svg>Held since ${esc(dayHm(lab.chart.remaining.held[0].t))}, no requests</span>` : ""}
         ${usual && !(lab.usual && lab.usual.line) ? "" // no dashed line is drawn, so the legend names none
           : rough ? `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="1" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-dasharray="0.5 4.5"/></svg>Rough estimate at the last ${esc(String(lab.usual.line.lookback_hours))} h pace</span>`
           : `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>${usual ? "Predicted from the usual week" : `Projected at the last ${esc(wlabel())} pace`}</span>`}</div>`);

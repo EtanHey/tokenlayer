@@ -3981,3 +3981,95 @@ test.skipIf(!chrome)("Antigravity agy-gap: a missing agy window takes the transf
     server.stop(true);
   }
 }, 30_000);
+
+// Owner 5 Dec 08:26, first screenshot: account b at 0% left, last read 18 h ago and held since (no request through
+// tokenlayer), reset in 19 h. The recorded line stopped on the reading and left an empty stretch to Now.
+const heldB = (body: any) => {
+  const b = body.accounts[1], obs = now - 18 * 3600_000, reset = new Date(now + 19 * 3600_000).toISOString();
+  b.weekly = { ...b.weekly, state: "held", pct: 100, status: "rejected", observed_at: new Date(obs).toISOString(), reset_at: reset, age_s: 18 * 3600,
+    words: "Unchanged since 14:14: no Claude request has gone through tokenlayer to this account since then" };
+  b.read_at = b.weekly.observed_at;
+  const mine = body.history.filter((r: any) => r.credential === b.credential && Date.parse(r.read_at) < obs);
+  // Its week ran down to empty before the reading, and the usual week has nothing to predict from it (as in the screenshot).
+  body.history = [...body.history.filter((r: any) => r.credential !== b.credential),
+    ...mine.map((r: any, i: number) => ({ ...r, pct: Math.max(0, 100 - (mine.length - i) * 3), reset_at: reset })),
+    { ...mine.at(-1), hour: new Date(Math.floor(obs / 3600_000) * 3600_000).toISOString(), read_at: b.weekly.observed_at, pct: 100, reset_at: reset }];
+  const f = body.forecast.accounts.find((a: any) => a.credential === b.credential) ?? body.forecast.accounts[1];
+  f.weekly = { method: "hour-of-week", points: null, cause: "stale", reason: "no reading in the last 10 minutes", last_at: b.weekly.observed_at,
+    history_days: 30, hour_weeks: 0, next: "a reading newer than 10 minutes", measured: f.weekly?.measured,
+    rough: { method: "recent-pace", points: null, cause: "stale", reason: "only one reading in the last 24 h of this reset cycle" } };
+};
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`a held account's line runs from its real reading to Now, marked held, at ${width} px`, async () => {
+  const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject: heldB });
+  const b = shared;
+  const HELD = `JSON.stringify((() => {
+    const card = ${CLAUDE}, svg = card.querySelector('svg.chart'), run = svg && svg.querySelector('path.held-run');
+    const dot = svg && [...svg.querySelectorAll(':scope > circle')].find(c => c.getAttribute('r') === '4');
+    const nowLine = svg && [...svg.querySelectorAll(':scope > line')].find(l => l.getAttribute('stroke') === 'rgba(255,255,255,0.24)');
+    const d = run ? run.getAttribute('d').match(/-?[\\d.]+/g).map(Number) : null;
+    return { selected: card.querySelector('.acct-switch [aria-pressed=true]')?.textContent, d,
+      dot: dot ? [+dot.getAttribute('cx'), +dot.getAttribute('cy')] : null, now: nowLine ? +nowLine.getAttribute('x1') : null,
+      legend: card.querySelector('.legend')?.innerText ?? "", text: card.innerText, label: !!svg?.querySelector('text.held-label'),
+      ring: (c => c ? [+c.getAttribute('cx'), +c.getAttribute('cy')] : null)(svg?.querySelector('circle.held-end')),
+      scroll: document.documentElement.scrollWidth, inner: innerWidth };
+  })())`;
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await until(b, `${CLAUDE}?.querySelector('.acct-switch') && ${CLAUDE}.querySelector('svg.chart path') ? "{\\"ok\\":1}" : "{}"`, (m) => m.ok);
+    await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[2].click(); true`);
+    const m = await until(b, HELD, (x) => x.selected === "b" && !!x.dot && x.now !== null);
+    if (process.env.D2_SHOTS) {
+      const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+      const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+        clip: { x: 0, y: r.y + (await b.evaluate("scrollY")), width, height: r.height, scale: 1 } });
+      await Bun.write(join(process.env.D2_SHOTS, `held-${width}.png`), Buffer.from(shot.data, "base64"));
+    }
+    expect(m.text).toContain("Unchanged since 14:14");
+    expect(m.d).not.toBeNull();
+    // From the real reading's dot (its own time, not moved) to the Now line, at 0% left.
+    expect(m.d.length).toBe(4);
+    expect(Math.abs(m.d[0] - m.dot[0])).toBeLessThan(0.6);
+    expect(Math.abs(m.d[1] - m.dot[1])).toBeLessThan(0.6);
+    expect(Math.abs(m.d[2] - m.now)).toBeLessThan(0.6);
+    expect(m.d[3]).toBe(m.d[1]);
+    expect(m.legend).toMatch(/Held since \w{3} \d\d:\d\d, no requests/);
+    // Named on the chart, and ended by a hollow ring at Now (a carried level), apart from the filled reading dot.
+    expect(m.label).toBe(width === 1440); // on a phone 18 h is too narrow for the word; the ring and legend carry it
+    expect(m.ring && Math.abs(m.ring[0] - m.now) < 0.6 && m.ring[1] === m.d[3]).toBe(true);
+    expect(m.scroll).toBeLessThanOrEqual(m.inner);
+    if (width === 1440) {
+      // Hover halfway along the held stretch: the tooltip says held, and since when.
+      const at = JSON.parse(await b.evaluate(`JSON.stringify((() => { const s = ${CLAUDE}.querySelector('svg.chart'), r = s.getBoundingClientRect();
+        return { x: r.left + (${(m.d[0] + m.d[2]) / 2}) * r.width / s.viewBox.baseVal.width, y: r.top + r.height / 2 }; })())`));
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+      const tip = await until(b, `JSON.stringify({ t: ${CLAUDE}.querySelector('.tip.on')?.textContent ?? "" })`, (x) => !!x.t);
+      expect(tip.t).toMatch(/· 0% left · held, unchanged since \w{3} \d\d:\d\d$/);
+      if (process.env.D2_SHOTS) {
+        const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.querySelector('.chart-wrap').getBoundingClientRect())`));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: r.y + (await b.evaluate("scrollY")) - 10, width, height: r.height + 20, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `held-hover-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+    }
+    await b.evaluate(`document.querySelector('#show-mode [data-mode=drain]').click(); true`);
+    const drain = await until(b, HELD, (x) => !!x.d);
+    expect(Math.abs(drain.d[2] - drain.now)).toBeLessThan(0.6);
+    // Dispatch on the chart's real hit target. A quarter hour before the observation is
+    // after the last possible hourly midpoint, even when recorded samples exist.
+    const hoverDrain = (hoursAfter: number) => b.evaluate(`(() => {
+      const svg = ${CLAUDE}.querySelector('svg.chart'), rect = svg.getBoundingClientRect();
+      const hit = svg.querySelector('rect[fill="transparent"]');
+      const x = ${drain.d[0]} + ${hoursAfter} * (${drain.d[2]} - ${drain.d[0]}) / 18;
+      hit.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse',
+        clientX: rect.left + x * rect.width / svg.viewBox.baseVal.width }));
+      return ${CLAUDE}.querySelector('.tip.on')?.textContent ?? '';
+    })()`);
+    expect(await hoverDrain(1)).toContain("held, no requests since");
+    expect(await hoverDrain(-0.25)).toBe("");
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
