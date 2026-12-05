@@ -562,15 +562,22 @@ export function createHandler(o: {
     // A source failure is explicit in its section, never a fabricated successful empty aggregate.
     // Do not return dependency exception text: it can contain private paths, addresses or query details.
     const state = load();
+    const observations = o.hub.observations();
     const accountData = async () => {
-      const obs = await o.hub.observations();
+      const obs = await observations;
       const label = labeller(obs.map(c => c.email));
       return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: lean ? [] : await o.hub.catalog(c.id) })));
     };
+    // A week's read is split at each live reading's timestamp, so it waits for the readings; shorter reads send every row.
+    const marks = async () => windowHours <= 24 ? [] : (await observations).map(c => {
+      const at = (v: unknown) => Number.isSafeInteger(toMs(v)) ? toMs(v) : null;
+      return { credential: labelHash(c.auth_index), weekly: at(c.quota?.observed_at), fable: at(c.model_quotas?.[FABLE_MODEL]?.observed_at) };
+    }).filter(c => c.credential);
     const pace24 = o.ch.queryJSON<any>(paceSQL(24)).catch(() => null);
     const [accountReads, rows, rows24, recorded, agentData, spent, clock] = await Promise.all([
       accountData().catch(() => null),
-      windowHours === 24 ? pace24 : o.ch.queryJSON<any>(paceSQL(windowHours)).then(r => paceRowsWithin(r, windowHours)).catch(() => null), pace24,
+      windowHours === 24 ? pace24 : marks().then(m => o.ch.queryJSON<any>(paceSQL(windowHours, m)))
+        .then(r => paceRowsWithin(r, windowHours)).catch(() => null), pace24,
       lean ? null : o.ch.queryJSON<any>(historySQL).catch(() => null), lean ? null : macs(true, spans.agents).catch(() => null),
       lean ? null : o.ch.queryJSON<any>(spendSpanSQL(spans.spend)).catch(() => null),
       lean ? o.ch.queryJSON<any>(clockSQL).catch(() => null) : null,

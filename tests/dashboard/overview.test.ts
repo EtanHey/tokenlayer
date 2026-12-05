@@ -135,19 +135,46 @@ describe("long lookbacks: the pace says how much history it really used", () => 
     expect(samplesFrom(rows, "c", "weekly")[0].n).toBe(4);
     expect("n" in samplesFrom(rows.map(({ n, ...r }) => r), "c", "weekly")[0]).toBe(false);
   });
-  test("a live reading already inside a run's hidden middle is counted once, as every reading counts it", () => {
-    // R2 review: four 20% readings at -5/-4/-3/-2 h, then 21%; the live reading is the stored -3 h one, which the
-    // run's ends (-5 h, and -2 h standing for three) leave out of the rows.
+  test("a live reading at a stored run reading's timestamp is counted once; at an empty timestamp it is added", () => {
+    // R2 review and lead replay: 20% at -5/-4/-3/-2 h, then 21%. The 7 d read splits runs at each live reading's
+    // timestamp (paceSQL marks), so these rows mirror its output: whether a reading was stored there is data, not a guess.
     const r = Math.floor((now + 6 * HOUR) / 1000) * 1000, at = (h: number, pct: number) => ({ at: now - h * HOUR, pct, reset: r });
     const every = [at(5, 20), at(4, 20), at(3, 20), at(2, 20), at(0.01, 21)];
-    const ends = [at(5, 20), { ...at(2, 20), n: 3 }, at(0.01, 21)];
-    const live = meter({ utilization: 0.2, status: "allowed", reset: String(r / 1000), observed_at: new Date(now - 3 * HOUR).toISOString() }, now);
-    expect(pace(ends, live, now, 168)).toEqual(pace(every, live, now, 168));
-    expect(pace(ends, live, now, 168).readings).toBe(5);
-    // A live reading inside the run that differs from it cannot be one of its stored readings: it still counts.
-    const other = meter({ utilization: 0.21, status: "allowed", reset: String(r / 1000), observed_at: new Date(now - 3.5 * HOUR).toISOString() }, now);
-    expect(pace(ends, other, now, 168).readings).toBe(6);
-    expect(pace(ends, other, now, 168)).toEqual(pace(every, other, now, 168));
+    const reduce = (rows: typeof every, mark: number) => {
+      const out: (typeof every[0] & { n: number })[] = [];
+      for (let i = 0; i < rows.length;) {
+        let j = i + 1;
+        while (j < rows.length && rows[j].pct === rows[i].pct && rows[j].reset === rows[i].reset && rows[j].at !== mark && rows[j - 1].at !== mark) j++;
+        out.push({ ...rows[i], n: 1 });
+        if (j - i > 1) out.push({ ...rows[j - 1], n: j - i - 1 });
+        i = j;
+      }
+      return out;
+    };
+    const live = (h: number, u: number) => meter({ utilization: u, status: "allowed", reset: String(r / 1000), observed_at: new Date(now - h * HOUR).toISOString() }, now);
+    // Present: the -3 h reading is stored, so it is its own row and the live reading is not added again.
+    const present = live(3, 0.2);
+    expect(reduce(every, now - 3 * HOUR).some(x => x.at === now - 3 * HOUR)).toBe(true);
+    expect(pace(reduce(every, now - 3 * HOUR), present, now, 168)).toEqual(pace(every, present, now, 168));
+    expect(pace(reduce(every, now - 3 * HOUR), present, now, 168).readings).toBe(5);
+    // Absent, same value: nothing was stored at -3.5 h, so it is a sixth reading, as every reading counts it.
+    const absent = live(3.5, 0.2);
+    expect(pace(reduce(every, now - 3.5 * HOUR), absent, now, 168)).toEqual(pace(every, absent, now, 168));
+    expect(pace(reduce(every, now - 3.5 * HOUR), absent, now, 168).readings).toBe(6);
+    // Absent, differing value: also added.
+    const other = live(3.5, 0.21);
+    expect(pace(reduce(every, now - 3.5 * HOUR), other, now, 168)).toEqual(pace(every, other, now, 168));
+    expect(pace(reduce(every, now - 3.5 * HOUR), other, now, 168).readings).toBe(6);
+  });
+  test("the 7 d read splits runs at each live reading's timestamp, and refuses a malformed mark", () => {
+    const sql = paceSQL(168, [{ credential: "0123456789abcdef", weekly: 1764900000123, fable: null }]);
+    expect(sql).toContain("('0123456789abcdef', 'weekly', toInt64(1764900000123))");
+    expect(sql).not.toContain("'fable', toInt64");
+    expect(sql).toContain("OR mark = 1 OR lagInFrame(mark) OVER s = 1");
+    expect(paceSQL(168)).toContain("toUInt8(0) AS mark");
+    expect(() => paceSQL(168, [{ credential: "x' OR 1=1", weekly: 1, fable: null }])).toThrow("Invalid pace mark");
+    expect(() => paceSQL(168, [{ credential: "0123456789abcdef", weekly: 1.5, fable: null }])).toThrow("Invalid pace mark");
+    expect(paceSQL(3, [{ credential: "0123456789abcdef", weekly: 1, fable: null }])).not.toContain("mark");
   });
   test("a 7 d read that reached its bound is an error, never a shorter week", () => {
     expect(() => paceRowsWithin(new Array(PACE_ROW_BOUND + 1), 168)).toThrow("bound");

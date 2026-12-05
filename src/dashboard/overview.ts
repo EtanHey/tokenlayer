@@ -153,20 +153,11 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
   const from = now - windowHours * HOUR;
   const s = samples.filter(x => x.at >= from && x.at <= now && Number.isFinite(x.pct));
   const observed = toMs(m.observed_at), reset = toMs(m.reset_at);
-  s.sort((a, b) => a.at - b.at);
-  // A run of identical readings comes as its two ends, the later one standing for the readings between them (n > 1).
-  // A live reading inside that gap with the run's level and reset is one of those readings, already counted. One that
-  // differs from the run cannot be one of them (it would have split the run), so it still counts as a new reading.
-  const inRun = (i: number) => {
-    const a = s[i - 1], b = s[i];
-    return !!a && !!b && (b.n ?? 1) > 1 && a.at < observed && observed < b.at && a.pct === b.pct && a.reset === b.reset
-      && round1(b.pct) === m.pct && b.reset === reset;
-  };
-  if (m.pct !== null && observed <= now && observed >= from && !s.some(x => x.at === observed)
-    && !inRun(s.findIndex(x => x.at > observed))) {
+  // A 7 d read splits its runs at each live reading's own timestamp (paceSQL's marks), so a stored reading at that
+  // moment is always a row here: the live reading is added only when no reading was stored at its timestamp.
+  if (m.pct !== null && observed <= now && observed >= from && !s.some(x => x.at === observed))
     s.push({ at: observed, pct: m.pct, reset });
-    s.sort((a, b) => a.at - b.at);
-  }
+  s.sort((a, b) => a.at - b.at);
   // Overlapping requests interleave readings either side of a 1% tick (13, 14, 13, 14), so a one-point dip is
   // header noise. Restart only on a reset change or a drop of two points or more below this line's high.
   let start = 0, high = s[0]?.pct ?? 0;
@@ -221,8 +212,10 @@ export function outlook(m: Meter, p: Pace, now: number): Outlook {
     words: `Lasts until its reset (${clock(reset)}) at this pace, about ${atReset}% used by then` };
 }
 
+/** A live reading's timestamp per meter, so the 7 d read can say whether a reading was stored at that moment. */
+export type PaceMark = { credential: string; weekly: number | null; fable: number | null };
 /** Keep the last observation at each timestamp, including resets within a minute. */
-export function paceSQL(hours = 3) {
+export function paceSQL(hours = 3, marks: PaceMark[] = []) {
   // 24 h also backs the chart tooltip's second pace.
   if (!(Object.values(PACE_LOOKBACKS) as number[]).includes(hours)) throw Error("Invalid burn window");
   const meters = `FROM tokenlayer.proxy_usage
@@ -235,13 +228,22 @@ export function paceSQL(hours = 3) {
   // the last carrying how many it stands for (`n`). pace() restarts only where a reading differs from the one before it,
   // so the runs' ends give exactly the rate, restart, span and reading count of every reading. Only readings pace() can
   // use (a level from 0 to 100%) take part. More than PACE_ROW_BOUND rows is an error, never a shorter week.
-  if (hours > 24) return `SELECT credential, meter AS window, toUnixTimestamp64Milli(p.1) AS at, u, reset, p.2 AS n
+  // A run is also split around each live reading's timestamp (`marks`): a stored reading at that moment is sent as its
+  // own row, so pace() knows exactly whether the live reading is already stored, never guessing it from a run's ends.
+  if (hours > 24) {
+    if (marks.some(c => !/^[a-f0-9]{16}$/.test(c.credential) || [c.weekly, c.fable].some(at => at !== null && !Number.isSafeInteger(at))))
+      throw Error("Invalid pace mark");
+    const tuples = marks.flatMap(c => (["weekly", "fable"] as const).filter(w => c[w] !== null)
+      .map(w => `('${c.credential}', '${w}', toInt64(${c[w]}))`));
+    const mark = tuples.length ? `has([${tuples.join(", ")}], (credential, meter, toUnixTimestamp64Milli(ts)))` : "0";
+    return `SELECT credential, meter AS window, toUnixTimestamp64Milli(p.1) AS at, u, reset, p.2 AS n
  FROM (SELECT credential, meter, run, any(u) AS u, any(reset) AS reset, min(ts) AS first, max(ts) AS last, count() AS c
  FROM (SELECT credential, meter, ts, u, reset,
  sum(head) OVER (PARTITION BY credential, meter ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run
  FROM (SELECT credential, meter, ts, u, reset,
- toUInt64(row_number() OVER s = 1 OR u != lagInFrame(u) OVER s OR reset != lagInFrame(reset) OVER s) AS head
- FROM (SELECT credential, meter, ts, assumeNotNull(v) AS u, reset
+ toUInt64(row_number() OVER s = 1 OR u != lagInFrame(u) OVER s OR reset != lagInFrame(reset) OVER s
+ OR mark = 1 OR lagInFrame(mark) OVER s = 1) AS head
+ FROM (SELECT credential, meter, ts, assumeNotNull(v) AS u, reset, toUInt8(${mark}) AS mark
  FROM (SELECT credential, w.1 AS meter, ts, argMax(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS v,
  argMax(ratelimit[w.3], ingested_at) AS reset
  ${meters}
@@ -252,6 +254,7 @@ export function paceSQL(hours = 3) {
  ARRAY JOIN if(c = 1, [(first, toUInt64(1))], [(first, toUInt64(1)), (last, toUInt64(c - 1))]) AS p
  ORDER BY credential, window, at LIMIT ${PACE_ROW_BOUND + 1}
  SETTINGS max_execution_time=10`;
+  }
   return `SELECT credential, w.1 AS window, toUnixTimestamp64Milli(ts) AS at,
  argMax(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS u,
  argMax(ratelimit[w.3], ingested_at) AS reset

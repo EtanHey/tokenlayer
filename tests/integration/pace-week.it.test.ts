@@ -5,7 +5,12 @@
 import { afterAll, expect } from "bun:test";
 import { applySchema } from "../../src/lib/schema";
 import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
-import { meter, pace, paceSQL, samplesFrom, PACE_ROW_BOUND } from "../../src/dashboard/overview";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { meter, pace, paceSQL, samplesFrom, PACE_ROW_BOUND, type PaceMark } from "../../src/dashboard/overview";
+import { createHandler } from "../../src/dashboard/server";
+import { labelHash } from "../../src/lib/hash";
+import { fakeHub, state } from "../fable/fixtures";
 import { beforeAll, test } from "../support/clickhouse-gate";
 
 let ch: LocalClickHouse;
@@ -23,13 +28,17 @@ const row = (credential: string, r: Reading) => ({ ts: fmt(r.at), execution_id: 
 /** The same week, every reading: the short-lookback query shape over 168 hours. */
 const rawWeek = () => paceSQL(24).replace("INTERVAL 24 HOUR", "INTERVAL 168 HOUR");
 
-async function compare(credentials: string[], now: number, current: (c: string, m: "weekly" | "fable") => number | null, reset: (c: string, m: "weekly" | "fable") => number) {
-  const [week, raw] = await Promise.all([ch.client.queryJSON<any>(paceSQL(168)), ch.client.queryJSON<any>(rawWeek())]);
+async function compare(credentials: string[], now: number, current: (c: string, m: "weekly" | "fable") => number | null,
+  reset: (c: string, m: "weekly" | "fable") => number, observedAt: (c: string, m: "weekly" | "fable") => number = () => now - 30_000) {
+  // The live reading's timestamps, as the server sends them (marks only take hex credential ids).
+  const marks: PaceMark[] = credentials.filter(c => /^[a-f0-9]{16}$/.test(c))
+    .map(c => ({ credential: c, weekly: observedAt(c, "weekly"), fable: observedAt(c, "fable") }));
+  const [week, raw] = await Promise.all([ch.client.queryJSON<any>(paceSQL(168, marks)), ch.client.queryJSON<any>(rawWeek())]);
   const out: { credential: string; meter: string; week: any; raw: any }[] = [];
   for (const c of credentials) for (const m of ["weekly", "fable"] as const) {
     const u = current(c, m);
     const q = meter({ utilization: u, status: "allowed", reset: String(Math.floor(reset(c, m) / 1000)),
-      observed_at: u === null ? null : new Date(now - 30_000).toISOString() }, now);
+      observed_at: u === null ? null : new Date(observedAt(c, m)).toISOString() }, now);
     out.push({ credential: c, meter: m, week: pace(samplesFrom(week, c, m), q, now, 168), raw: pace(samplesFrom(raw, c, m), q, now, 168) });
   }
   return { out, weekRows: week.length, rawRows: raw.length };
@@ -59,10 +68,10 @@ test("random weeks: the reduced read gives pace() exactly what every reading giv
   // A small deterministic generator, so a failure names a reproducible seed.
   let seed = 20261205;
   const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-  const credentials: string[] = [], last = new Map<string, number | null>(), resets = new Map<string, number>();
+  const credentials: string[] = [], last = new Map<string, number | null>(), resets = new Map<string, number>(), observed = new Map<string, number>();
   const rows: ReturnType<typeof row>[] = [];
   for (let k = 0; k < 24; k++) {
-    const c = `random-${k}`;
+    const c = (0x1000000000000000n + BigInt(k)).toString(16); // a hex id, so the read takes its marks
     credentials.push(c);
     // Every fourth account only climbs inside one cycle: its pace never restarts.
     const quiet = k % 4 === 0;
@@ -90,10 +99,25 @@ test("random weeks: the reduced read gives pace() exactly what every reading giv
       }
       last.set(`${c}/${m}`, lastU);
       resets.set(`${c}/${m}`, reset);
+      // The live reading: half the meters at a stored usable reading's own timestamp (often inside a run of identical
+      // readings), the rest at a timestamp nothing was stored at, carrying the level of the reading before it.
+      const usable = rows.filter(r => r.credential === c && (PREFIX[m] + "utilization") in r.ratelimit && !r.later &&
+        /^0\.\d\d$|^1\.00$/.test(r.ratelimit[PREFIX[m] + "utilization"]));
+      if (usable.length) {
+        const pick = usable[Math.floor(rand() * usable.length)]!, at = Date.parse(pick.ts.replace(" ", "T") + "Z");
+        const stored = rand() < 0.5;
+        // A re-ingested twin at the same timestamp wins in both reads: take the winning level.
+        const twin = rows.find(r => r.credential === c && r.ts === pick.ts && r.later && (PREFIX[m] + "utilization") in r.ratelimit);
+        const u = Number((twin ?? pick).ratelimit[PREFIX[m] + "utilization"]);
+        observed.set(`${c}/${m}`, stored ? at : at + 1);
+        last.set(`${c}/${m}`, u);
+        resets.set(`${c}/${m}`, Number(pick.ratelimit[PREFIX[m] + "reset"]) * 1000);
+      }
     }
   }
   for (let i = 0; i < rows.length; i += 5000) await ch.client.insert("proxy_usage", rows.slice(i, i + 5000));
-  const { out, weekRows, rawRows } = await compare(credentials, now, (c, m) => last.get(`${c}/${m}`) ?? null, (c, m) => resets.get(`${c}/${m}`)!);
+  const { out, weekRows, rawRows } = await compare(credentials, now, (c, m) => last.get(`${c}/${m}`) ?? null, (c, m) => resets.get(`${c}/${m}`)!,
+    (c, m) => observed.get(`${c}/${m}`) ?? now - 30_000);
   const cuts = new Set(out.map(x => x.raw.cut));
   // The generator reached every kind of restart, and the reduced read sent fewer rows.
   expect([...cuts].sort()).toEqual(["drop", "reset", null].sort() as any);
@@ -101,3 +125,60 @@ test("random weeks: the reduced read gives pace() exactly what every reading giv
   for (const x of out) expect({ c: x.credential, m: x.meter, pace: x.week }).toEqual({ c: x.credential, m: x.meter, pace: x.raw });
   console.log(`[pace-week] ${out.length} meters, raw ${rawRows} rows, reduced ${weekRows} rows, bound ${PACE_ROW_BOUND}`);
 }, 60_000);
+
+// Lead replay (#309 R2): whether a reading was stored at the live reading's timestamp is read from the data. Same-value
+// readings at -5/-4/-3/-2 h, then 21%: a live 20% at -3 h is stored (5 readings), at -3.5 h it is not (6 readings).
+const runWeek = (now: number, c: string, reset: number) => [
+  { at: now - 5 * H, u: "0.20" }, { at: now - 4 * H, u: "0.20" }, { at: now - 3 * H, u: "0.20" },
+  { at: now - 2 * H, u: "0.20" }, { at: now - 36_000, u: "0.21" },
+].flatMap(r => [row(c, { ...r, reset }), row(c, { ...r, reset, meter: "fable" })]);
+
+test("a live reading at a stored run reading's timestamp counts once; at an empty one it is added, as every reading says", async () => {
+  const [clock] = await ch.client.queryJSON<any>("SELECT toUnixTimestamp64Milli(now64(3)) AS now");
+  const now = Number(clock.now), next = Math.floor((now + 6 * H) / 1000) * 1000;
+  const present = "00000000000000a1", absent = "00000000000000a2";
+  await ch.client.insert("proxy_usage", [...runWeek(now, present, next), ...runWeek(now, absent, next)]);
+  const at = (c: string) => now - (c === present ? 3 : 3.5) * H;
+  const { out } = await compare([present, absent], now, () => 0.2, () => next, c => at(c));
+  for (const x of out) expect({ c: x.credential, m: x.meter, pace: x.week }).toEqual({ c: x.credential, m: x.meter, pace: x.raw });
+  expect(out.filter(x => x.credential === present).map(x => x.week.readings)).toEqual([5, 5]);
+  expect(out.filter(x => x.credential === absent).map(x => x.week.readings)).toEqual([6, 6]);
+  // Without its mark the same read would hide the stored -3 h reading inside the run, and count the live one again.
+  const unmarked = await ch.client.queryJSON<any>(paceSQL(168));
+  expect(samplesFrom(unmarked, present, "weekly").some(s => s.at === at(present))).toBe(false);
+});
+
+test("the dashboard's 7 d pace (/api/overview?window=7d) counts the same readings as every stored reading", async () => {
+  const [clock] = await ch.client.queryJSON<any>("SELECT toUnixTimestamp64Milli(now64(3)) AS now");
+  const now = Number(clock.now), next = Math.floor((now + 6 * H) / 1000) * 1000;
+  // fakeHub's accounts are "a" and "b": "a" is live at a stored reading's timestamp, "b" at an empty one.
+  const hub = fakeHub(), id = (x: string) => labelHash(x);
+  await ch.client.insert("proxy_usage", [...runWeek(now, id("a"), next), ...runWeek(now, id("b"), next)]);
+  for (const [o, h] of [[hub.obs[0]!, 3], [hub.obs[1]!, 3.5]] as const) {
+    const q = { observed_at: new Date(now - h * H).toISOString(), signals: {
+      "anthropic-ratelimit-unified-7d-utilization": "0.2", "anthropic-ratelimit-unified-7d-status": "allowed",
+      "anthropic-ratelimit-unified-7d-reset": String(next / 1000),
+      "anthropic-ratelimit-unified-7d_oi-utilization": "0.2", "anthropic-ratelimit-unified-7d_oi-status": "allowed",
+      "anthropic-ratelimit-unified-7d_oi-reset": String(next / 1000) } };
+    o.quota = q as any; o.model_quotas = { "claude-fable-5-2": q } as any;
+  }
+  const dir = mkdtempSync(tmpdir() + "/pace-week-api-");
+  try {
+    writeFileSync(dir + "/state", JSON.stringify(state()));
+    const handler = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "test", path: dir + "/state", hub: hub as any, ch: ch.client });
+    const res = await handler(new Request("https://dash.test/api/overview?window=7d", { headers: { "Tailscale-User-Login": "owner" } }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const raw = await ch.client.queryJSON<any>(rawWeek());
+    for (const [x, readings] of [["a", 5], ["b", 6]] as const) {
+      const b = body.burn.find((r: any) => r.credential === id(x));
+      const account = body.accounts.find((r: any) => r.credential === id(x));
+      for (const w of ["weekly", "fable"] as const) {
+        const every = pace(samplesFrom(raw, id(x), w), account[w], Date.parse(body.as_of), 168);
+        expect({ x, w, readings: b[w].readings, span: b[w].span_min, rate: b[w].per_hour, cut: b[w].cut, from: b[w].data_from })
+          .toEqual({ x, w, readings, span: every.span_min, rate: every.per_hour, cut: every.cut, from: every.data_from });
+        expect(b[w].words).toContain(`(${readings} readings)`);
+      }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

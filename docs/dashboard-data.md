@@ -8,8 +8,10 @@ described in its PR; it calls only these GETs plus `/api/vendors` (or `/api/tool
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
 run of identical consecutive readings (same level, same reset) as its first and last reading, the last carrying `n`, how
 many readings it stands for. The pace restarts only where a reading differs from the one before it, so this gives the
-same rate, restart, span and reading count as every reading, including a drop or a reset inside one minute. The read
-is bounded to 200,000 rows (`PACE_ROW_BOUND`) and 10 s; a week over either bound fails ("Burn source unavailable")
+same rate, restart, span and reading count as every reading, including a drop or a reset inside one minute. A `7d`
+read waits for the hub's live readings and also splits runs at each live reading's own timestamp, so a reading stored
+at that moment is always its own row: the live reading is added to the count only when nothing was stored at its
+timestamp, never judged from a run's ends. The read is bounded to 200,000 rows (`PACE_ROW_BOUND`) and 10 s; a week over either bound fails ("Burn source unavailable")
 instead of returning a shorter week.
 Two optional spans serve the Agents and Spend pages: `agents=7d|30d` (default `7d`) and `spend=week|lastweek|30d`
 (default `week`). An unknown span is a 400 (`{"error":"Invalid span"}`); the pages read `?span=` from their own address
