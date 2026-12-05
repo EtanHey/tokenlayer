@@ -39,5 +39,7 @@ export function readCache() {
     return slot.inFlight;
   }
   // Pending refreshes can finish for their callers, but no longer populate the cache.
-  return { get, clear: () => entries.clear() };
+  /** Forget the copies whose key matches, so the next read goes to the source (an in-flight read no longer fills them). */
+  const drop = (match: (key: string) => boolean) => { for (const key of [...entries.keys()]) if (match(key)) entries.delete(key); };
+  return { get, clear: () => entries.clear(), drop };
 }
