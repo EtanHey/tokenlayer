@@ -35,7 +35,7 @@ to load leaves the shown one in place, with a way back.
   meters (and an Antigravity meter's off state and chart) and say the forecast history did not load. The time and that
   the next refresh (every minute) tries again are said once per card. That is distinct from too little history and from
   an older server that sends no line.
-- **Allowances of the same length** (Grok Build's are all 30 days): a line is drawn only for the allowance the card
+- **Allowances of the same length** (Grok Build's all share its billing cycle): a line is drawn only for the allowance the card
   shows. When the binding allowance resets and the card moves to another, the old allowance's line is not drawn for it;
   the card says so until the next refresh makes one for the new allowance.
 - **Accuracy**: the meter's own last measured error from the weekly check, with the date, then one row per horizon

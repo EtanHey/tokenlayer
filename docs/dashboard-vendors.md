@@ -80,6 +80,25 @@ names the period ("46% left this month"). A window past its own reset says
 reading that is not current keeps its other columns with "No reading, not
 current".
 
+A limit's period comes from its reported length first: T3 Code labels every
+Grok Build billing cycle `monthly`, so a 7-day cycle is "Weekly", a 14-day one
+"14-day", and only a 28 to 31 day cycle "Monthly". The kind is used only when no
+length was sent.
+
+Grok Build's allowances (T3 Code's optional `totalPercentUsed`,
+`autoPercentUsed`, `apiPercentUsed`): when the plan total and Grok, Composer &
+Auto carry the same exact reading, cycle length, kind and known reset, and no
+third-party allowance is reported, the total is that one allowance's figure,
+so the card shows one meter ("Weekly limit, Grok, Composer & Auto") standing
+for both ids. Equal rounded percentages are not enough; a differing or missing
+reset, a different cycle, or a reported third-party allowance keeps every
+meter separate. Under the meters an "Allowances (n of 3 reported)" disclosure
+lists each allowance by name with its own figure (two decimals), reset and
+cycle, or "Not reported" for one T3 Code did not send (never a zero), or "Not
+current" / "No reading since its reset". Its open state survives the minute's
+re-render. `/api/vendors` and `/api/usage` keep every window with its own id
+and exact value; the forecast binds the same window as before.
+
 Proof: fail-first module test failed before implementation. The targeted usage
 and dashboard suites pass with stubbed SSH and isolated temporary files; no
 live M1, dashboard, launchd, hub or ClickHouse operations were performed.

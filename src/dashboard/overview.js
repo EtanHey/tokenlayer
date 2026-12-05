@@ -374,50 +374,127 @@
     if (/usage unavailable|no reading/i.test(why)) return "No usage reading available";
     return why.charAt(0).toUpperCase() + why.slice(1);
   }
-  /** A limit's period, from what the provider reports: its kind, else its length ("5h", "7d", "30d", "monthly").
-   * A billing cycle of 28 to 31 days is a month. Unknown is null, never a guess. */
+  /** A limit's period, from what the provider reports: its length ("5h", "7d", "14d", "43199m") when it has one, else
+   * its kind ("monthly"). The length wins: T3 Code calls every Grok Build billing cycle "monthly", whatever it lasts. A
+   * cycle of 28 to 31 days is a month. Unknown is null, never a guess. */
   function period(w) {
     const kind = w && w.kind, win = w && w.window ? String(w.window) : "";
-    const days = /^(\d+)d$/.exec(win), hours = /^(\d+)h$/.exec(win);
-    if (win === "5h") return "5h";
-    if (kind === "weekly" || win === "7d" || win === "weekly") return "week";
-    if (kind === "monthly" || win === "monthly" || (days && +days[1] >= 28 && +days[1] <= 31)) return "month";
-    if (win === "daily" || win === "1d" || win === "24h") return "day";
-    if (hours) return hours[1] + "h";
-    return kind === "session" ? "session" : null;
+    const n = /^(\d+)([mhd])$/.exec(win), mins = n ? +n[1] * { m: 1, h: 60, d: 1440 }[n[2]] : NaN;
+    if (mins > 0) {
+      if (mins === 300) return "5h";
+      if (mins === 10080) return "week";
+      if (mins >= 28 * 1440 - 60 && mins <= 31 * 1440 + 60) return "month";
+      if (mins === 1440) return "day";
+      return mins % 1440 === 0 ? mins / 1440 + "d" : mins % 60 === 0 ? mins / 60 + "h" : null;
+    }
+    if (kind === "weekly" || win === "weekly") return "week";
+    if (kind === "monthly" || win === "monthly") return "month";
+    if (win === "daily") return "day";
+    return kind === "session" || win === "session" ? "session" : null;
   }
   const PERIOD_NAMES = { "5h": "5-hour", week: "Weekly", month: "Monthly", day: "Daily", session: "Session" };
   /** What a window covers beyond its period, for the providers with more than one limit of the same length. Grok Build's
    * pools as T3 Code describes them: the whole plan; Grok, Composer and Auto; third-party models. */
   const WINDOW_PARTS = { totalPercentUsed: "all models", autoPercentUsed: "Grok, Composer & Auto", apiPercentUsed: "other models" };
-  /** A limit's name, as a column head: "5-hour limit", "Weekly limit", "Monthly credit limit",
+  /** Grok Build's allowances in T3 Code's order, by the names the breakdown gives them. */
+  const ALLOWANCES = [["totalPercentUsed", "All models (plan total)"], ["autoPercentUsed", "Grok, Composer & Auto"], ["apiPercentUsed", "Other models"]];
+  /** A limit's name, as a column head: "5-hour limit", "Weekly limit", "Monthly credit limit", "14-day limit",
    * "Monthly limit, Grok, Composer & Auto". */
   function limitName(w) {
-    const p = period(w), base = PERIOD_NAMES[p] || (p ? p.replace(/h$/, "-hour") : "Usage");
+    const p = period(w), base = PERIOD_NAMES[p] || (p ? p.replace(/h$/, "-hour").replace(/d$/, "-day") : "Usage");
     if (w && w.id === "individual") return base + " credit limit";
     return base + " limit" + (w && WINDOW_PARTS[w.id] ? ", " + WINDOW_PARTS[w.id] : "");
   }
-  /** Longest period first, as Claude's and Antigravity's columns run (month, week, day, hours, session, unknown). */
+  /** Longest period first, as Claude's and Antigravity's columns run (month, days, week, day, hours, session, unknown). */
   const periodRank = (w) => {
-    const p = period(w), hours = /^(\d+)h$/.exec(p || "");
-    return p === "month" ? 0 : p === "week" ? 1 : p === "day" ? 2 : hours ? 3 + 1 / +hours[1] : p === "session" ? 4 : 5;
+    const p = period(w), n = /^(\d+)([hd])$/.exec(p || "");
+    const mins = { month: 43200, week: 10080, day: 1440, session: 0.5 }[p] ?? (n ? +n[1] * (n[2] === "d" ? 1440 : 60) : -1);
+    return -mins;
   };
-  /** The limits a provider's row shows, as [{head, short, m}], longest period first: every window Codex and Grok Build
+  /** Grok Build: the plan total equals its one reported contributing allowance (Grok, Composer & Auto) in every fact the
+   * card shows: the exact reading, the cycle's length and kind, and the same known reset. Only then is it the same figure
+   * twice. With a third-party allowance reported the total is a sum of two, so equal numbers are a coincidence. */
+  function totalIsAuto(lab, windows) {
+    if (lab.id !== "cursor") return null;
+    const of = (id) => windows.find((w) => w.id === id);
+    const total = of("totalPercentUsed"), auto = of("autoPercentUsed");
+    return total && auto && !of("apiPercentUsed") && Number.isFinite(total.pct) && total.pct === auto.pct && total.window
+      && total.window === auto.window && (total.kind ?? null) === (auto.kind ?? null) && Number.isFinite(ms(total.resets_at))
+      && ms(total.resets_at) === ms(auto.resets_at) ? total : null;
+  }
+  /** One window's state on the card: past its own reset, not current (the reading is old), or a current reading. */
+  const windowMeter = (lab, w, now) => Number.isFinite(ms(w.resets_at)) && ms(w.resets_at) <= now ? { pct: null, state: "reset-since" }
+    : lab.stale ? { pct: null, state: "not-current" } : { pct: w.pct, reset_at: w.resets_at, state: "fresh" };
+  /** The limits a provider's row shows, as [{head, short, m, ids}], longest period first: every window Codex and Grok Build
    * report, else its one binding meter. A window past its own reset has not been read since (whatever else is wrong); a
    * reading that is not current keeps its columns with no number. A reported 0% is a reading like any other. `short` is
-   * the phone label when every limit shares one period, which the group head then names. */
+   * the phone label when every limit shares one period, which the group head then names. `ids` are the reported windows
+   * the tile stands for: Grok Build's plan total that only repeats its sole allowance shares that allowance's tile. */
   function vendorLimits(lab, r, now) {
-    const windows = (lab.id === "codex" || lab.id === "cursor") && r && Array.isArray(r.windows)
+    const all = (lab.id === "codex" || lab.id === "cursor") && r && Array.isArray(r.windows)
       ? r.windows.map((w, i) => [w, i]).sort(([a, i], [b, j]) => periodRank(a) - periodRank(b) || i - j).map(([w]) => w) : [];
+    const same = totalIsAuto(lab, all), windows = all.filter((w) => w !== same);
     const one = windows.length > 1 && windows.every((w) => period(w) && period(w) === period(windows[0]) && WINDOW_PARTS[w.id]);
     if (windows.length) return windows.map((w) => ({ head: limitName(w), window: w.window ?? null,
+      ids: same && w.id === "autoPercentUsed" ? [w.id, same.id] : [w.id],
       ...(one ? { short: WINDOW_PARTS[w.id].charAt(0).toUpperCase() + WINDOW_PARTS[w.id].slice(1), period: PERIOD_NAMES[period(w)] } : {}),
-      m: Number.isFinite(ms(w.resets_at)) && ms(w.resets_at) <= now ? { pct: null, state: "reset-since" }
-        : lab.stale ? { pct: null, state: "not-current" } : { pct: w.pct, reset_at: w.resets_at, state: "fresh" } }));
+      m: windowMeter(lab, w, now) }));
     const reset_at = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
-    return [{ head: limitName({ window: lab.window, kind: lab.kind }), window: lab.window ?? null,
+    return [{ head: limitName({ window: lab.window, kind: lab.kind }), window: lab.window ?? null, ids: [],
       m: lab.stale || lab.used === null ? { pct: null, state: "not-current" } : { pct: lab.used, reset_at, state: "fresh" } }];
   }
+  /** The tile the card's tightest-limit statistics and forecast belong to: the allowance the card binds, by its length,
+   * exact reading and reset. Equal readings of one length are ordered as the server's bindingWindow orders them: the later
+   * reset first, a missing reset last, ties in reported order. Never "within a minute": a tile resetting 30 s earlier is
+   * another allowance. */
+  function boundLimit(lab, limits) {
+    const at = (l) => ms(l.m.reset_at) || 0;
+    const equal = limits.filter((l) => l.window === lab.window && l.m.pct === lab.used)
+      .map((l, i) => [l, i]).sort(([a, i], [b, j]) => at(b) - at(a) || i - j).map(([l]) => l);
+    return equal[0] || (limits.length === 1 ? limits[0] : null);
+  }
+  /** The chart legend's name for the drawn line: the one limit's period; with several, the tightest one, and for Grok Build
+   * which allowance that is (two allowances of one length can bind in turn). */
+  function chartLegend(lab, limits, bound) {
+    if (limits.length === 1) return limits[0].head.replace(/ limit.*/, "");
+    const part = lab.id === "cursor" && bound && /, (.+)$/.exec(bound.head);
+    return part ? `Tightest limit, ${part[1]}` : "Tightest limit";
+  }
+  /** Grok Build's breakdown: each allowance T3 Code can report, by name, with its own reading, reset and state. One it
+   * did not report is "not-reported", never a zero. Empty when the reading carries no allowances at all. */
+  function allowanceRows(lab, r, now) {
+    if (lab.id !== "cursor" || !r || !Array.isArray(r.windows) || !r.windows.length) return [];
+    return ALLOWANCES.map(([id, name]) => {
+      const w = r.windows.find((x) => x.id === id);
+      if (!w) return { id, name, pct: null, reset_at: null, window: null, state: "not-reported" };
+      const m = windowMeter(lab, w, now);
+      return { id, name, pct: m.pct, reset_at: w.resets_at ?? null, window: w.window ?? null, state: m.state };
+    });
+  }
+  /** "40.39%": the breakdown's precision, two decimals, so readings the tiles round alike still read apart. */
+  const pct2 = (n) => `${Math.round(n * 100) / 100}%`;
+  /** The breakdown under Grok Build's meters: a disclosure listing every allowance by name, kept open across re-renders. */
+  function allowancesHtml(lab, r, now, open = false) {
+    const list = allowanceRows(lab, r, now);
+    if (!list.length) return "";
+    const folded = vendorLimits(lab, r, now).some((l) => l.ids.length > 1);
+    const reported = list.filter((a) => a.state !== "not-reported").length;
+    const item = (a) => {
+      const z = ms(a.reset_at), reset = Number.isFinite(z) ? (z > now ? `resets ${fullDay(z)} · in ${span(z - now)}` : `reset ${fullDay(z)}`) : "reset time unknown";
+      const value = a.state === "fresh" ? `<b>${pct2(100 - a.pct)} left</b>` : `<b class="none">${a.state === "not-reported" ? "Not reported"
+        : a.state === "reset-since" ? "No reading since its reset" : "Not current"}</b>`;
+      const sub = a.state === "not-reported" ? "Grok Build sent no reading for it" : esc(reset) + (a.window ? `, ${esc(cycleWords(a.window))} cycle` : "");
+      return `<div class="allowance ${a.state}"><dt>${esc(a.name)}</dt><dd>${value} <span class="sub">${sub}</span></dd></div>`;
+    };
+    return `<details class="allowances"${open ? " open" : ""}><summary data-focus="allowances:${esc(lab.id)}">Allowances (${reported} of ${list.length} reported)</summary>
+      ${folded ? `<p class="allowances-note">The plan total reads the same as Grok, Composer &amp; Auto, so the meter shows it once.</p>` : ""}
+      <dl>${list.map(item).join("")}</dl></details>`;
+  }
+  /** A cycle's length in words: "7-day", "30-day", "5-hour". */
+  const cycleWords = (win) => {
+    const n = /^(\d+)([mhd])$/.exec(String(win)), mins = n ? +n[1] * { m: 1, h: 60, d: 1440 }[n[2]] : NaN;
+    return !(mins > 0) ? String(win) : mins % 1440 === 0 || mins > 2 * 1440 ? `${Math.round(mins / 1440)}-day` : mins % 60 === 0 ? `${mins / 60}-hour` : `${mins}-minute`;
+  };
   /** The words after a headline percentage: "left this month". */
   const windowWords = (w) => ({ "5h": "in this 5-hour window", week: "this week", month: "this month", day: "today" })[period(w)]
     || "in this window";
@@ -1313,7 +1390,7 @@
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
     stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
     coverageWords, periodWords, spanWords, shareWords, barReadout, modelClasses,
-    accountModel, poolHeadline, fablePool, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, drain, runway, heldWords, tipText, timedJSON,
+    accountModel, poolHeadline, fablePool, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, boundLimit, chartLegend, forecastFor, allowanceRows, allowancesHtml, drain, runway, heldWords, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     locationNote,
     refreshWords, agyRefreshWords, newerAgy, keepAgy, usableAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
@@ -1343,7 +1420,7 @@
   const LABS = [["claude", "Claude", "--claude"], ...VENDOR_IDS];
   // The pace window of the numbers on screen.
   const ui = { data: null, vendors: null, mode: "remaining", window: "3h", lab: "all", offset: 0, charts: [],
-    collapsed: {}, openGapCharts: new Set(), search: "", sort: "default", failure: null, lastOk: NaN,
+    collapsed: {}, openGapCharts: new Set(), openAllowances: false, search: "", sort: "default", failure: null, lastOk: NaN,
     // Claude's card: "pool" (every account added up, the default) or one account's credential key, never its label.
     claudeView: "pool",
     // The order number of the newest response the Antigravity reading came from (see keepAgy).
@@ -1793,13 +1870,14 @@
       : `the forecast history did not load${Number.isFinite(at) ? ` at ${hm(at)}` : ""}; the next refresh, within a minute, tries again`;
   };
   /** A vendor line names the reset of the meter it was made for. The page may have rebound since (that allowance reset):
-   * a line for another allowance, or for one it cannot name, is not this meter's. Older servers name none. */
+   * a line for another allowance, or for one it cannot name, is not this meter's. Older servers name none.
+   * The reset must match exactly: two allowances of one length can reset seconds apart, and each line is one's own. */
   function forecastFor(f, bound) {
     // No current reset (the server already gave no rough line for it) or an older server: as served.
     if (!f || !("current_reset" in f) || f.current_reset === null) return f;
     const made = ms(f.current_reset), shown = bound && bound.m ? ms(bound.m.reset_at) : NaN;
-    if (Number.isFinite(made) && Number.isFinite(shown) && Math.abs(made - shown) <= MIN) return f;
-    return { points: null, cause: "rebound", reason: bound
+    if (Number.isFinite(made) && made === shown) return f;
+    return { points: null, cause: "rebound", reason: Number.isFinite(shown)
       ? "the line was made for another allowance of this length, which has since reset; the next refresh, within a minute, redoes it for this one"
       : "it cannot tell which of this card's allowances the line was made for" };
   }
@@ -2085,15 +2163,17 @@
       return;
     }
     const limits = vendorLimits(lab, r, now);
-    body.insertAdjacentHTML("beforeend", meters(limits.map((l) => meterTile(l.head, l.m, now))));
+    body.insertAdjacentHTML("beforeend", meters(limits.map((l) => meterTile(l.head, l.m, now))) + allowancesHtml(lab, r, now, ui.openAllowances));
+    const breakdown = body.querySelector(".allowances");
+    if (breakdown) breakdown.addEventListener("toggle", () => { ui.openAllowances = breakdown.open; });
     if (lab.stale) return;
     // The line for the window this card binds now (the browser may have moved on from an expired one), never another's.
-    const bound = limits.find((l) => l.window === lab.window && l.m.pct === lab.used) || (limits.length === 1 ? limits[0] : null);
+    const bound = boundLimit(lab, limits);
     const f = r && r.forecasts ? forecastFor(r.forecasts[lab.window || "other"], bound) : null;
     const shown = shownLab(lab, served(f, r && r.forecasts ? "no readings recorded for this limit yet" : forecastMissing(r && r.forecasts_error)), rng,
       undefined, bound ? bound.head.charAt(0).toLowerCase() + bound.head.slice(1) : "tightest limit");
     body.insertAdjacentHTML("beforeend", `<dl class="stats">${statsHtml(shown)}</dl>`);
-    appendChart(body, shown, rng, { id: lab.id, aria: `${lab.name}: percent left, recorded and predicted`, legend: limits.length > 1 ? "Tightest limit" : limits[0].head.replace(/ limit.*/, "") });
+    appendChart(body, shown, rng, { id: lab.id, aria: `${lab.name}: percent left, recorded and predicted`, legend: chartLegend(lab, limits, bound) });
     // Only the tightest limit's readings are recorded: the other limits say so instead of borrowing its line.
     body.insertAdjacentHTML("beforeend", meterForecastsHtml(limits.filter((l) => l !== bound).map((l) =>
       meterForecast(l.head.charAt(0).toLowerCase() + l.head.slice(1), null, 100, now,

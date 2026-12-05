@@ -296,6 +296,27 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .chart-gaps summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 3px; }
 .chart-gaps ul { margin: 2px 0; padding-inline-start: 20px; line-height: 1.55; }
 @media (pointer: coarse) { .chart-gaps summary { min-height: 44px; box-sizing: border-box; align-content: center; } }
+/* Grok Build's allowances: a quiet disclosure under its meter, one row per allowance T3 Code can report. Closed it is a
+   single line; open, each allowance's name sits beside its own figure and reset, so readings that agree can be checked. */
+.allowances { max-width: 720px; margin: 10px 0 0; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.allowances + .stats { margin: 18px 0 4px; }
+.allowances summary { width: fit-content; padding: 6px 0; color: var(--ink-2); cursor: pointer; }
+.allowances summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 3px; }
+.allowances-note { margin: 2px 0 8px; color: var(--ink-2); max-width: 62ch; }
+.allowances dl { margin: 4px 0 0; border-bottom: 1px solid var(--hair); display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: 24px; }
+.allowance { display: contents; }
+.allowance dt, .allowance dd { padding: 7px 0; border-top: 1px solid var(--hair); }
+.allowance dt { color: var(--ink-2); }
+.allowance dd { margin: 0; }
+.allowance dd b { font-weight: 500; }
+.allowance dd b.none { color: var(--ink-2); font-weight: 400; }
+.allowance .sub { color: var(--ink-2); }
+@media (pointer: coarse) { .allowances summary { min-height: 44px; box-sizing: border-box; align-content: center; } }
+@media (max-width: 760px) {
+  .allowances dl { grid-template-columns: minmax(0, 1fr); }
+  .allowance dd { padding-top: 0; border-top: 0; }
+  .allowance .sub { display: block; }
+}
 
 /* ---------- card filter: search and sort above the cards ---------- */
 .list-filter { display: flex; gap: 10px; margin-bottom: 14px; }

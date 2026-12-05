@@ -56,7 +56,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + #304 R1: readouts inside the viewport at its edges, and a tapped project part kept through focus, at 2 widths
     // + #304 R2: a readout too tall for its room pinned, scrollable and readable by pointer, keyboard and touch, at 2 widths
     // + U2 forecast controls: no lookback in the usual week, real 1 h to 7 d reads in the address, at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b109 pass\b/);
+    // + Grok allowance breakdown at desktop and phone widths
+    expect(child.stderr.toString()).toMatch(/\b111 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
