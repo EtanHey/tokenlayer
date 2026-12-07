@@ -1,3 +1,4 @@
+import { claudeReading } from "../usage/claude-meter";
 // The top band of the Tokenlayer page: what is left on each Claude account, when it runs out at the current
 // pace, what its reset changes, how many agents each Mac is running, and where the week's tokens went.
 // Pure derivations and SQL only; server.ts does the I/O. Every number carries the time it was read.
@@ -74,8 +75,12 @@ export function labeller(emails: (string | undefined)[]) {
 
 export type Quota = { utilization: number | null; status: string; reset: unknown; observed_at: string | null };
 export type Meter = {
-  /** fresh: recent; held: no relevant hub requests since an older reading; stale: unproven; reset-since: its reset passed after the reading; none. */
-  state: "fresh" | "held" | "stale" | "reset-since" | "none";
+  /** fresh: recent; held: no relevant hub requests since an older reading; stale: unproven; inferred-full: reset passed; none: unread. */
+  state: "fresh" | "held" | "stale" | "reset-since" | "inferred-full" | "none";
+  basis?: "measured" | "inferred" | null;
+  inferred_from?: string | null;
+  inferred_at?: string | null;
+  source?: string;
   pct: number | null;
   status: string;
   reset_at: string | null;
@@ -83,17 +88,18 @@ export type Meter = {
   age_s: number | null;
   words: string;
 };
-export function meter(q: Quota, now: number, proof?: { requests: number | null; model: "Fable" | "Claude" }): Meter {
+export function meter(q: Quota, now: number, proof?: { requests: number | null; model: "Fable" | "Claude" }, recovery?: unknown): Meter {
+  const selected = claudeReading({utilization:q.utilization, status:q.status, reset:toMs(q.reset), observedAt:toMs(q.observed_at)}, recovery, now);
+  q = {utilization:selected.utilization, status:selected.status, reset:selected.reset, observed_at:iso(selected.observedAt!)};
   const reset = toMs(q.reset), observed = toMs(q.observed_at);
   const age = Number.isFinite(observed) ? Math.max(0, now - observed) : null;
-  const base = { status: q.status, reset_at: iso(reset), observed_at: iso(observed),
+  const base = { source:selected.source, inferred_at:selected.basis === "inferred" ? iso(now) : null, basis: selected.basis, inferred_from: iso(selected.inferred_from!), status: q.status, reset_at: iso(reset), observed_at: iso(observed),
     age_s: age === null ? null : Math.round(age / 1000) };
   if (q.utilization === null || !Number.isFinite(q.utilization) || q.utilization < 0 || q.utilization > 1 || age === null || observed > now)
     return { ...base, state: "none", pct: null, words: "No reading yet" };
-  // The 29 Nov board showed a capped reading as 100% after the reset had already refilled the account.
-  if (Number.isFinite(reset) && reset <= now)
-    return { ...base, state: "reset-since", pct: null,
-      words: `No reading since its reset at ${clock(reset)}; the next request through it will show the new level` };
+  if (selected.basis === "inferred")
+    return { ...base, state: "inferred-full", pct: 0,
+      words: `Full · inferred from its reset at ${clock(selected.inferred_from!)}` };
   const stale = age > LIMITS.quotaStaleMin * MIN;
   if (stale && proof?.requests === 0 && reset > now)
     return { ...base, state: "held", pct: round1(q.utilization * 100),
@@ -150,6 +156,9 @@ const lookbackWords = (hours: number) => hours <= 6 ? `${hours * 60} min` : hour
 export const paceWindowWords = (hours: number) => `straight line through the last ${lookbackWords(hours)} of hub readings`;
 /** Same rule as src/usage/projection.ts: a straight line over the chosen window, restarted after a reset or a drop. */
 export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3): Pace {
+  if (m.state === "inferred-full") return {window:paceWindowWords(windowHours), readings:0, span_min:0,
+    lookback_hours:windowHours, since:m.inferred_from ?? null, cut:"reset", data_from:null,
+    per_hour:null, empty_at:null, words:"No pace yet: full inferred from reset; needs readings in this cycle"};
   const from = now - windowHours * HOUR;
   const s = samples.filter(x => x.at >= from && x.at <= now && Number.isFinite(x.pct));
   const observed = toMs(m.observed_at), reset = toMs(m.reset_at);
@@ -189,13 +198,14 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
 }
 
 export type Outlook = {
-  kind: "runs-out" | "lasts" | "out" | "reset-since" | "unknown";
+  kind: "full" | "runs-out" | "lasts" | "out" | "reset-since" | "unknown";
   words: string;
   /** Percent used when the reset arrives, at this pace (only when it lasts). */
   at_reset_pct: number | null;
 };
 export function outlook(m: Meter, p: Pace, now: number): Outlook {
   const reset = toMs(m.reset_at), empty = toMs(p.empty_at);
+  if (m.state === "inferred-full") return { kind:"full", words:`Full; resets ${clock(reset)} (inferred)`, at_reset_pct:null };
   if (m.state === "none") return { kind: "unknown", words: m.words, at_reset_pct: null };
   if (m.state === "reset-since") return { kind: "reset-since", words: m.words, at_reset_pct: null };
   if (m.pct! >= 100 || m.status === "rejected")

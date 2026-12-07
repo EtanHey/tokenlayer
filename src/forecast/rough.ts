@@ -2,7 +2,7 @@
 // pace over the last day of its current reset cycle. It is not the usual week, is never scored as it, and says so.
 // It needs a known current level (a fresh reading, or a held one: proven unchanged since by zero requests), a reset
 // still ahead, and at least two readings an hour apart. It never reaches back across a reset or drop, nor past one ahead.
-import { HOUR, MIN, activeReset, episodes, type Observation } from "./seasonal";
+import { HOUR, MIN, activeReset, episodes, inferredAnchor, type InferredAnchor, type Observation } from "./seasonal";
 
 /** How far back the rough pace looks, inside the current reset cycle. */
 export const ROUGH_LOOKBACK_HOURS = 24;
@@ -25,18 +25,37 @@ export type RoughPath = {
   span_hours: number;
   readings: number;
   /** fresh: the latest reading is recent; held: proven unchanged since an older one. */
-  anchor: "fresh" | "held";
+  anchor: "fresh" | "held" | "inferred";
+  inferred_from?: number;
+  rate_read_at?: number;
 };
 export type RoughResult = RoughPath | { method: "recent-pace"; points: null; cause: RoughCause; reason: string };
 
 const clamp = (pct: number) => Math.max(0, Math.min(100, pct));
 
 export function roughPath(rows: Observation[], now: number,
-  o: { claude: boolean; freshMinutes: number; horizonHours: number; held?: boolean; lookbackHours?: number;
+  o: { claude: boolean; freshMinutes: number; horizonHours: number; held?: boolean; lookbackHours?: number; inferred?: InferredAnchor;
     /** The reset the card's current reading shows for this same meter. Given, it must confirm the recorded cycle and
      * bounds the line; null means the current reading reports none, so the cycle cannot be confirmed. */
     current?: { reset: number | null } }): RoughResult {
   const no = (cause: RoughCause, reason: string): RoughResult => ({ method: "recent-pace", points: null, cause, reason });
+  const inferred = inferredAnchor(o.inferred, now);
+  if (inferred) {
+    const prior = rows.filter(r=>r.at < inferred.at && r.at <= now && r.available <= now).sort((a,b)=>a.at-b.at);
+    const last = prior.at(-1);
+    if (!last) return no("no-readings", "full inferred from reset; no measured history for a rough pace");
+    // Only the cycle that just ended speaks for the pace: an older episode's rate is not "recent".
+    if (last.at < inferred.at - 7 * 24 * HOUR)
+      return no("stale", "full inferred from reset; the last measured pace is older than the cycle before it");
+    // Reuse one measured episode's pace, never infer use between the reset and now.
+    const previous = roughPath(prior, last.at, {...o,inferred:undefined,current:undefined,held:false});
+    if (!previous.points) return previous;
+    const full = previous.rate_per_hour > 0 ? now + 100/previous.rate_per_hour*HOUR : Infinity;
+    const end = Math.min(full,inferred.reset,now+o.horizonHours*HOUR);
+    return {...previous, origin:now, anchor:"inferred", inferred_from:inferred.at, rate_read_at:last.at,
+      points:[{t:inferred.at,v:0},{t:now,v:0},{t:end,v:clamp(previous.rate_per_hour*(end-now)/HOUR)}],
+      stop:{at:end,why:end===full?"full":end===inferred.reset?"reset":"horizon"}};
+  }
   const visible = rows.filter(r => r.available <= now && r.at <= now && Number.isFinite(r.pct)).sort((a, b) => a.at - b.at);
   const anchor = visible.at(-1);
   if (!anchor) return no("no-readings", "no readings yet");

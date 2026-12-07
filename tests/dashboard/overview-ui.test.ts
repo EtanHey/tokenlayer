@@ -13,7 +13,7 @@ const iso = (t: number) => new Date(t).toISOString();
 
 function account(label: string, credential: string, used: number, resetIn: number, role = "other") {
   const m = { state: "fresh", pct: used, status: "allowed", reset_at: iso(now + resetIn), observed_at: iso(now), age_s: 0, words: "Read just now" };
-  return { label, credential, role, priority: 50, weekly: m, fable: { ...m, pct: null, state: "none" }, read_at: iso(now), stale: false };
+  return { label, credential, role, priority: 50, weekly: m, fable: { ...m, pct: null as number | null, state: "none" }, read_at: iso(now), stale: false };
 }
 const burnOf = (per: number | null, nextPct: number | null) => ({ weekly: { per_hour: per, run_out: null, next_reset: { pct: nextPct, projected: per !== null },
   outlook: { kind: per === null ? "unknown" : "runs-out" }, pace_24h: { per_hour: per === null ? null : per / 2 } } });
@@ -468,4 +468,23 @@ test("a held account's chart carries its level from the real reading to Now, bou
   // The tooltip names a held point for what it is.
   expect(TL.heldTip(now - H, 0, obs, false)).toBe(`${TL.dayHm(now - H)} · 0% left · held, unchanged since ${TL.dayHm(obs)}`);
   expect(TL.heldTip(now - H, 0, obs, true)).toBe(`${TL.dayHm(now - H)} · 0%/h drain · held, no requests since ${TL.dayHm(obs)}`);
+});
+
+test('inferred reset draws a step to full and a separate inferred run to Now, also in the pool',()=>{
+ const at=now-2*H, next=at+7*D, a=account('fixture','a',0,next-now);
+ a.weekly={...a.weekly,state:'inferred-full',basis:'inferred',inferred_from:iso(at),inferred_at:iso(now),observed_at:iso(now-3*H)} as any;
+ const rows=[{credential:'a',hour:iso(now-3*H),read_at:iso(now-3*H),pct:100,reset_at:iso(at)}];
+ const model=TL.accountModel(a,burnOf(null,0),rows,now+7*D);
+ expect(model.lines[0].rec.pts).toContainEqual({t:at,v:0});
+ expect(model.lines[0].rec.inferred).toEqual([{t:at,v:0},{t:now,v:0}]);
+ const pool=TL.poolModel([model],now,now+7*D);
+ expect(pool.rec).toContainEqual(expect.objectContaining({t:at,v:0}));
+ expect(TL.fablePool([{...a,fable:a.weekly}],now).left).toBe(100);
+});
+
+test('Fable pool includes a measured half allowance and a full inferred account (150 of 200 left)',()=>{
+ const a=account('fixture-a','a',70,4*D),b=account('fixture-b','b',0,5*D);
+ a.fable={...a.weekly,pct:50};
+ b.fable={...b.weekly,pct:0,state:'inferred-full'};
+ expect(TL.fablePool([a,b],now)).toMatchObject({left:150,cap:200,current:2});
 });

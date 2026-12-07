@@ -1,3 +1,4 @@
+import {labelHash} from "../../src/lib/hash";
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(dir + "/state.json", JSON.stringify(state()));
 const queries: string[] = [];
 let handlerSerial = 0;
-function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state>; requestRows?: {credential: string; weekly_requests: number; fable_requests: number}[] } = {}) {
+function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state>; seasonalRows?: any[]; requestRows?: {credential: string; weekly_requests: number; fable_requests: number}[] } = {}) {
   const statePath = dir + `/state-${++handlerSerial}.json`;
   writeFileSync(statePath, JSON.stringify(options.saved ?? state()));
   return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: hub as any,
@@ -19,6 +20,7 @@ function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnTyp
     ch: { queryJSON: async (sql: string) => {
       queries.push(sql);
       if (options.failSQL && sql.includes(options.failSQL)) throw Error("private dependency detail");
+      if (sql.includes(" AS available")) return options.seasonalRows ?? [];
       if (sql.includes("AS weekly_requests")) return (options.requestRows ?? []) as any;
       if (sql.includes("ship_heartbeat"))
         return [{ machine: "m1", last_beat: now - 20_000, result: "ok", error_class: "", now },
@@ -54,7 +56,7 @@ test("GET /api/agents is read-only: a POST without the CSRF token is refused", a
 });
 
 // 29 Nov: a capped account showed 100% after its reset had refilled it.
-test("GET /api/overview: an account with no reading since its reset says so, with no percentage", async () => {
+test("GET /api/overview: an account with no reading since its reset is full inferred with a rolled reset", async () => {
   const hub = fakeHub();
   for (const c of hub.obs) {
     c.quota!.observed_at = new Date(now - 3 * 3_600_000).toISOString();
@@ -66,10 +68,10 @@ test("GET /api/overview: an account with no reading since its reset says so, wit
   expect(r.status).toBe(200);
   const body = await r.json();
   const b = body.accounts.find((a: any) => a.label === "b");
-  expect(b.weekly.state).toBe("reset-since");
-  expect(b.weekly.pct).toBeNull();
-  expect(body.burn.find((r: any) => r.label === "b").weekly.outlook.kind).toBe("reset-since");
-  expect(b.weekly.words).toStartWith("No reading since its reset at ");
+  expect(b.weekly.state).toBe("inferred-full");
+  expect(b.weekly.pct).toBe(0);
+  expect(body.burn.find((r: any) => r.label === "b").weekly.outlook.kind).toBe("full");
+  expect(b.weekly.words).toStartWith("Full · inferred from its reset at ");
   expect(body.window).toBe("straight line through the last 180 min of hub readings");
   expect(body.limits.quotaStaleMin).toBe(10);
   expect(JSON.stringify(body)).not.toContain("@"); // short labels only
@@ -222,4 +224,46 @@ test("GET /api/spend: every app from the daily history, each span its own read, 
   fail = true;
   const failed = await (await get(h, "/api/spend?span=90d")).json();
   expect(failed).toEqual({ source: "apps", span: "90d", error: "Spend source unavailable" });
+});
+
+test('newer adopted recovery meters reach overview and BrainBar while routing is OFF', async()=>{
+ const hub = fakeHub(), saved = state();
+ saved.mode = 'off';
+ saved.recovery = {};
+ for(const c of hub.obs) {
+  c.quota!.observed_at = new Date(now-3600000).toISOString();
+  saved.recovery[c.id] = {index:c.auth_index!,checkedAt:now-60000,result:'unchanged',meters:{
+   weekly:{utilization:0,reset:now+86400000,observedAt:now-60000,source:'usage'},
+   fable:{utilization:.1,reset:now+86400000,observedAt:now-60000,source:'usage'}}};
+ }
+ const h = handler(hub,{saved});
+ const overview = await (await get(h,'/api/overview')).json();
+ expect(overview.accounts).toHaveLength(2);
+ for(const a of overview.accounts) {
+  expect(a.weekly).toMatchObject({pct:0,basis:'measured',state:'fresh'});
+  expect(a.fable).toMatchObject({pct:10,basis:'measured',state:'fresh'});
+ }
+ const summary = await (await get(h,'/api/usage')).json();
+ expect(summary.claude.map((a:any)=>a.weekly)).toEqual([0,1].map(()=>expect.objectContaining({used_pct:0,left_pct:100,basis:'measured',inferred:false})));
+});
+
+test('inferred weekly and Fable forecasts survive the real GET path from full, with historical rates',async()=>{
+ const {meter:historyMeter}=await import('../forecast/fixtures');
+ const hub=fakeHub(),at=Math.floor((now-2*3600000)/1000)*1000;
+ const history=historyMeter({from:now-29*86400000,to:at-1800000,firstReset:at,everyMin:10,rate:()=>.4});
+ const rows=hub.obs.flatMap(c=>['weekly','fable'].flatMap(window=>history.map(r=>({credential:labelHash(c.auth_index),meter:window,
+  at:r.at,available:r.at,u:r.pct/100,reset:String(r.reset!/1000)}))));
+ for(const c of hub.obs){
+  c.quota!.observed_at=new Date(now-3*3600000).toISOString();
+  for(const window of ['7d','7d_oi']) Object.assign(c.quota!.signals!,{
+   [`Anthropic-Ratelimit-Unified-${window}-Reset`]:String(at/1000),[`Anthropic-Ratelimit-Unified-${window}-Utilization`]:'1'});
+ }
+ const body=await(await get(handler(hub,{seasonalRows:rows}),'/api/overview')).json();
+ for(const account of body.forecast.accounts) for(const window of ['weekly','fable']){
+  const f=account[window];
+  expect(f.points[0]).toEqual({t:at,v:0});
+  expect(f.inferred_from).toBe(at);
+  expect(f.rough.points[0]).toEqual({t:at,v:0});
+  expect(f.rough.anchor).toBe('inferred');
+ }
 });

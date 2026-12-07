@@ -600,14 +600,14 @@ export function createHandler(o: {
       return row ? Number(row[window === "weekly" ? "weekly_requests" : "fable_requests"]) : 0;
     };
     const current = accountReads?.map(({c, label, models}) => {
-      const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" });
-      const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" });
+      const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.weekly : undefined);
+      const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.fable : undefined);
       return { label, credential: labelHash(c.auth_index), status: c.status,
         ...(!lean ? {account_handle: claudeHandle(c)} : {}),
         role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
           : "all models (by priority)",
         models, priority: c.priority ?? null, weekly, fable,
-        read_at: weekly.observed_at, stale: weekly.state !== "fresh" && weekly.state !== "held",
+        read_at: weekly.observed_at, stale: weekly.state !== "fresh" && weekly.state !== "held" && weekly.state !== "inferred-full",
         ...(lean ? { key: c.email ?? c.id } : {}) };
     }) ?? null;
     const labels = new Map((current ?? []).map(c => [c.credential, c.label]));
@@ -635,8 +635,12 @@ export function createHandler(o: {
         const scores = forecastScores();
         return { method: "hour-of-week", accounts: current.map(c => ({ credential: c.credential,
           ...Object.fromEntries((["weekly", "fable"] as const).map(window => {
-            const rows = seasonal.get(`${c.credential}/${window}`) ?? [];
-            const opts = { claude: true, freshMinutes: FRESH_MINUTES, horizonHours: 240 };
+            const rows = [...(seasonal.get(`${c.credential}/${window}`) ?? [])];
+            const live = c[window], at = toMs(live.observed_at);
+            if (live.source === "usage" && live.basis === "measured" && live.pct !== null && at <= now && at > (rows.at(-1)?.at ?? -Infinity))
+              rows.push({at, available:at, pct:live.pct, reset:Number.isFinite(toMs(live.reset_at)) ? toMs(live.reset_at) : null});
+            const inferred = live.state === "inferred-full" ? {at:toMs(live.inferred_from),reset:toMs(live.reset_at)} : undefined;
+            const opts = { claude: true, freshMinutes: FRESH_MINUTES, horizonHours: 240, inferred };
             return [window, { ...seasonalPath(rows, now, opts),
               // The rough line beside it. Held means the hub proved no request since the reading this history ends on.
               // Bounded by, and only valid in, the reset cycle the hub reports for this same account and meter now.

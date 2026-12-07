@@ -27,13 +27,13 @@ test("claude rows: used percentages, roles, run-out and only current meters", ()
   expect(u.as_of).toBe(at(now));
   expect(u.claude).toEqual([
     { account: "alpha.test", role: "fable-first",
-      weekly: { used_pct: 90, resets_at: at(now + 80 * H), read_at: at(now - 60_000), stale: false },
-      fable: { used_pct: 77, resets_at: at(now + 80 * H), read_at: at(now - 60_000), stale: false },
+      weekly: { basis:"measured", inferred:false, left_pct:10, used_pct: 90, resets_at: at(now + 80 * H), read_at: at(now - 60_000), stale: false },
+      fable: { basis:"measured", inferred:false, left_pct:23, used_pct: 77, resets_at: at(now + 80 * H), read_at: at(now - 60_000), stale: false },
       run_out_at: at(now + 26 * H), resets: null },
     // A stale reading keeps its read time but never offers its old percentage as current.
     { account: "beta.test", role: "other-first",
-      weekly: { used_pct: null, resets_at: at(now + 100 * H), read_at: at(now - 9 * H), stale: true },
-      fable: { used_pct: null, resets_at: null, read_at: null, stale: true },
+      weekly: { basis:"measured", inferred:false, left_pct:null, used_pct: null, resets_at: at(now + 100 * H), read_at: at(now - 9 * H), stale: true },
+      fable: { basis:null, inferred:false, left_pct:null, used_pct: null, resets_at: null, read_at: null, stale: true },
       run_out_at: null, resets: null },
   ]);
   expect(u.routing).toEqual({ mode: "partition", applied: "ON" });

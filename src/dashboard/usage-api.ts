@@ -12,7 +12,7 @@ const RETIRED = { kiro: "Kiro" } as const;
 const POOLS = ["gemini", "other"] as const;
 const FIVE_HOURS = 5 * 3_600_000, WEEK = 7 * 86_400_000;
 
-type Meter = { pct?: number | null; reset_at?: string | null; observed_at?: string | null; state?: string } | undefined;
+type Meter = { pct?: number | null; reset_at?: string | null; observed_at?: string | null; state?: string; basis?: "measured" | "inferred" | null } | undefined;
 /** `key` is the reset ledger's key (email or credential id) and `credential` the hashed id, both from ONE hub read:
  * rows are joined by identity, never by display label (two accounts on one domain share a label). */
 type Account = { label: string; key?: string; credential?: string; role?: string; weekly?: Meter; fable?: Meter };
@@ -39,9 +39,9 @@ const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : nu
 const iso = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : null;
 
 function meter(m: Meter) {
-  // "fresh" and "held" (unchanged, with no request since) are current readings; anything else is stale.
-  const stale = m?.state !== "fresh" && m?.state !== "held";
-  return { used_pct: stale ? null : num(m?.pct), resets_at: iso(m?.reset_at), read_at: iso(m?.observed_at), stale };
+  // Inferred-full is current capacity inferred from a reset, with its original measurement time preserved.
+  const stale = m?.state !== "fresh" && m?.state !== "held" && m?.state !== "inferred-full";
+  return { basis:m?.basis ?? (m?.state === "inferred-full" ? "inferred" : m?.pct != null ? "measured" : null), inferred:m?.state === "inferred-full", left_pct:stale || num(m?.pct) === null ? null : 100 - m!.pct!, used_pct: stale ? null : num(m?.pct), resets_at: iso(m?.reset_at), read_at: iso(m?.observed_at), stale };
 }
 
 /** A count is a fact only when confirmed (as the Routing page's resetFact); after its expiry it is 0. */

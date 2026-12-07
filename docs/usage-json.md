@@ -186,3 +186,29 @@ successor rather than treating these feature measurements as its proof.
 
 Inventory: `rg -n 'usage\.json|usage_json_age_s'` (excluding ignored local files).
 Other matches document the snapshot, or refer to unrelated Jev `usage.jsonl` ledgers.
+
+### Claude capacity after a reset
+
+Each masked account also carries `left_pct` (0–100), `basis` (`measured`,
+`inferred`, or null when unread), `next_reset` (ISO), and `observed_at` (the
+actual reading time). `fable_left_pct` and `fable_basis` describe the Fable
+meter separately. The top-level `claude` object contains `left_pct_total`,
+`accounts_full`, `soonest_reset`, and a short `summary`. The total adds account
+percentage points, since account allowance sizes are not reported.
+
+The M4 writer optionally reads a sanitized recovery-meter envelope over its
+existing M1 SSH route. Only credential hashes and the fixed meter fields cross
+that new transfer. A newer validated recovery reading beats the cached hub
+header, independently for weekly and Fable. Recovery polls adopted OAuth
+accounts every five minutes in all routing modes, including OFF; unadopted,
+disabled or changed identities are not read. Missing state falls back to headers.
+
+When a known reset passes without a later reading, capacity is 100% left with
+`basis: "inferred"`; the next reset advances by whole seven-day windows. This
+keeps the original observation time and does not invent a pace sample. The
+page labels it inferred. With enough prior measured history, the usual-week
+and rough forecasts start full at that reset, carry inferred capacity flat to
+Now, then predict future use from historical rates. The inference never becomes
+a measured training sample; rough pace comes from the last measured episode. `/api/usage` preserves its existing used-percentage shape and
+adds `basis`, `inferred`, and `left_pct` to each Claude meter. Outage snapshots
+retain the validated additive fields and remain top-level `stale: true`.

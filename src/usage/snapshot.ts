@@ -1,3 +1,4 @@
+import { claudeSummary } from './claude-meter';
 import { labelHash } from '../lib/hash';
 import { redactDeep } from '../lib/redact';
 import { quotaFacts } from '../steer/quota';
@@ -124,15 +125,20 @@ export function staleSnapshot(input: unknown, now = Date.now()) {
     valid(!('observation_age_s' in a) || a.observation_age_s === null
       || (finite(a.observation_age_s) && a.observation_age_s >= 0), 'observation age');
     const extra: Record<string, unknown> = {};
-    for (const key of ['weekly_pct','fable_pct','burn_weekly_pct_per_hour','burn_fable_pct_per_hour']) {
+    for (const key of ['weekly_pct','fable_pct','left_pct','fable_left_pct','burn_weekly_pct_per_hour','burn_fable_pct_per_hour']) {
       if (!(key in a)) continue;
       const n = a[key];
       valid(n === null || (finite(n) && (!key.endsWith('_pct') || (n >= 0 && n <= 100))), 'projection number');
       extra[key] = n;
     }
     for (const key of ['weekly_resets_at','fable_resets_at','observed_at','weekly_observed_at',
-      'fable_observed_at','projected_weekly_empty_at','projected_fable_cap_at']) {
+      'fable_observed_at','projected_weekly_empty_at','projected_fable_cap_at','next_reset']) {
       if (key in a) extra[key] = date(a[key]);
+    }
+    for (const key of ['basis','fable_basis']) {
+      if (!(key in a)) continue;
+      valid(a[key] === null || a[key] === 'measured' || a[key] === 'inferred', 'capacity basis');
+      extra[key] = a[key];
     }
     for (const key of ['weekly_status','fable_status']) {
       if (!(key in a)) continue;
@@ -142,7 +148,7 @@ export function staleSnapshot(input: unknown, now = Date.now()) {
     return accountFreshness({ ...extra, label: a.label, active: a.active, five_hour: window(a.five_hour), weekly: window(a.weekly), status: a.status as string, last_status: a.last_status, priority: a.priority, disabled: a.disabled }, now);
   });
   valid(!('projection' in previous) || previous.projection === projection, 'projection method');
-  return { ...emptySnapshot, generated_at, accounts, ...('projection' in previous ? {projection} : {}) };
+  return { ...emptySnapshot, generated_at, accounts, ...('claude' in previous ? {claude:claudeSummary(accounts.map((a: any) => ({left_pct:typeof a.left_pct === 'number' ? a.left_pct : null, next_reset:typeof a.next_reset === 'string' ? a.next_reset : null, disabled:a.disabled === true, basis:typeof a.basis === 'string' ? a.basis : null, weekly_observed_at:typeof a.weekly_observed_at === 'string' ? a.weekly_observed_at : null})), now)} : {}), ...('projection' in previous ? {projection} : {}) };
 }
 export function serialize(value: unknown): string {
   return JSON.stringify(redactDeep(value)) + '\n';

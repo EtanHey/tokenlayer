@@ -1,0 +1,50 @@
+[
+  {
+    "width": 1440,
+    "view": "account",
+    "fuzz_pct": 0,
+    "changed_pixels": "24728.3 (0.0210446)"
+  },
+  {
+    "width": 1440,
+    "view": "account",
+    "fuzz_pct": 5,
+    "changed_pixels": "19428.8 (0.0165346)"
+  },
+  {
+    "width": 1440,
+    "view": "pool",
+    "fuzz_pct": 0,
+    "changed_pixels": "18937.7 (0.0163369)"
+  },
+  {
+    "width": 1440,
+    "view": "pool",
+    "fuzz_pct": 5,
+    "changed_pixels": "15654.8 (0.0135048)"
+  },
+  {
+    "width": 390,
+    "view": "account",
+    "fuzz_pct": 0,
+    "changed_pixels": "24130.1 (0.047704)"
+  },
+  {
+    "width": 390,
+    "view": "account",
+    "fuzz_pct": 5,
+    "changed_pixels": "18061.3 (0.0357062)"
+  },
+  {
+    "width": 390,
+    "view": "pool",
+    "fuzz_pct": 0,
+    "changed_pixels": "12822.1 (0.0273977)"
+  },
+  {
+    "width": 390,
+    "view": "pool",
+    "fuzz_pct": 5,
+    "changed_pixels": "11266.9 (0.0240745)"
+  }
+]

@@ -30,7 +30,7 @@ describe("meter: every reading says when it was read", () => {
     expect(held.words).toBe(`Unchanged since ${israelClock(new Date(now - 8 * HOUR))}: no Fable request has gone through tokenlayer to this account since then`);
     expect(meter(old, now, { requests: 3, model: "Fable" }).state).toBe("stale");
     expect(meter(old, now, { requests: null, model: "Fable" }).state).toBe("stale");
-    expect(meter(q(.04, 480, -1), now, { requests: 0, model: "Fable" }).state).toBe("reset-since");
+    expect(meter(q(.04, 480, -1), now, { requests: 0, model: "Fable" }).state).toBe("inferred-full");
     expect(meter(q(.04, 2, 30), now, { requests: 0, model: "Fable" }).state).toBe("fresh");
     expect(meter({...old, reset: null}, now, { requests: 0, model: "Fable" }).state).toBe("stale");
     expect(meter(old, now, { requests: 0, model: "Claude" }).words).toContain("no Claude request");
@@ -38,9 +38,9 @@ describe("meter: every reading says when it was read", () => {
   // 29 Nov: the board showed a capped account at 100% after its reset had already refilled it.
   test("no reading since its reset: never a stale 100%", () => {
     const m = meter(q(1, 300, -2, "rejected"), now);
-    expect(m.state).toBe("reset-since");
-    expect(m.pct).toBeNull();
-    expect(m.words).toBe(`No reading since its reset at ${israelClock(new Date(now - 2 * HOUR))}; the next request through it will show the new level`);
+    expect(m.state).toBe("inferred-full");
+    expect(m.pct).toBe(0);
+    expect(m.words).toBe(`Full · inferred from its reset at ${israelClock(new Date(now - 2 * HOUR))}`);
   });
   test("no reading at all", () => {
     const m = meter({ utilization: null, status: "unknown", reset: null, observed_at: null }, now);
@@ -82,7 +82,7 @@ describe("pace and outlook: linear over the last hour of hub readings", () => {
     const m = meter(q(1, 300, -2, "rejected"), now);
     const p = pace([s(50, 90, now - 2 * HOUR), s(20, 99, now - 2 * HOUR)], m, now, 1);
     expect([p.per_hour, p.empty_at]).toEqual([null, null]);
-    expect(outlook(m, p, now)).toEqual({ kind: "reset-since", at_reset_pct: null, words: m.words });
+    expect(outlook(m, p, now)).toEqual({ kind: "full", at_reset_pct: null, words: `Full; resets ${israelClock(new Date(now - 2 * HOUR + 168 * HOUR))} (inferred)` });
   });
   test("a reset inside the hour restarts the line; readings before it never count", () => {
     const m = meter(q(0.04, 0, 168), now);
@@ -260,7 +260,7 @@ test("burn supports 1h, 3h and 6h and reset gain uses the same line", () => {
     expect(outlook(m, p, now).kind).toBe("lasts");
   }
   const missing = meter(q(1, 300, -2), now);
-  expect(resetGain(missing, pace([], missing, now), now).pct).toBeNull();
+  expect(resetGain(missing, pace([], missing, now), now).pct).toBe(0);
 });
 test("history retains readings on both sides of a reset in the same hour", () => {
   const rows = history([{credential: "a", hour: now - HOUR, read_at: now - HOUR, reset: (now + HOUR) / 1000, u: 1},
