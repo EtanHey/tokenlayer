@@ -61,7 +61,7 @@
       prev = { t, v, reset_at: r.reset_at };
     }
     const obs = ms(m && m.observed_at);
-    if (m && m.pct !== null && Number.isFinite(obs) && (!prev || obs > prev.t)) {
+    if (m && m.state !== "inferred-full" && m.pct !== null && Number.isFinite(obs) && (!prev || obs > prev.t)) {
       if (prev && m.pct < prev.v && Number.isFinite(ms(prev.reset_at)) && ms(prev.reset_at) <= obs) {
         const z = ms(prev.reset_at);
         pts.push({ t: z, v: prev.v }, { t: z, v: 0 });
@@ -69,6 +69,14 @@
       }
       pts.push({ t: obs, v: m.pct });
       if (m.pct >= 100 && (!prev || prev.v < 100)) outs.push({ t: obs });
+    }
+    if (m && m.state === "inferred-full" && Number.isFinite(ms(m.inferred_from))) {
+      const at = ms(m.inferred_from), until = ms(m.inferred_at);
+      const before = pts.filter(p => p.t < at), last = before.at(-1);
+      pts.length = 0; pts.push(...before);
+      if (last) { pts.push({t:at,v:last.v}); steps.push({t:at,gain:last.v,inferred:true}); }
+      pts.push({t:at,v:0});
+      return {pts,steps,outs,inferred:[{t:at,v:0},{t:Number.isFinite(until)?until:at,v:0}]};
     }
     return { pts, steps, outs };
   }
@@ -135,7 +143,7 @@
       if (key === "fable" && acct.role !== "fable" && !hasHistory) continue;
       const rec = recorded(mine, key === "weekly" ? "pct" : "fable_pct", m);
       const last = rec.pts[rec.pts.length - 1] || null;
-      const start = m.pct === null ? null : { t: ms(m.observed_at), v: m.pct };
+      const start = m.pct === null || m.state === "inferred-full" ? null : { t: ms(m.observed_at), v: m.pct };
       const reset = ms(m.reset_at);
       lines.push({ key, meter: m, burn: b || null, rec, last,
         proj: start && b ? projection(start, b.per_hour, reset, T1) : null,
@@ -156,11 +164,12 @@
       const m = a.weekly;
       if (m && m.pct !== null && m.pct !== undefined) {
         used += m.pct; counted++;
+        if (m.state === "inferred-full") resetSince.push(a.label);
         if (m.state === "stale") stale.push({ label: a.label, age: Math.max(0, now - ms(m.observed_at)) });
       } else if (m && m.state === "reset-since") { counted++; resetSince.push(a.label); }
       else missing.push(a.label);
     }
-    const caveats = [...resetSince.map((l) => `${l} has no reading since its reset, so it is counted as full`),
+    const caveats = [...resetSince.map((l) => `${l}: 100% left · inferred from its reset`),
       ...missing.map((l) => `${l} has no reading yet, so it is not in this total`)];
     return { used: counted ? r1(used) : null, cap: 100 * counted, stale, resetSince, missing, caveats };
   }
@@ -197,6 +206,7 @@
   /** Why one account's pace is not known, in words. */
   function paceWhy(acct, b, minSpan = 15) {
     const m = acct.weekly || {};
+    if (m.state === "inferred-full") return `${acct.label}: 100% left · inferred; no measured pace yet`;
     if (m.state === "reset-since") return `${acct.label}: no reading since its reset`;
     if (m.state === "none" || m.pct === null) return `${acct.label}: no reading yet`;
     if (b && Number.isFinite(b.span_min) && b.span_min < minSpan) return `${acct.label}: only ${b.span_min} min of readings (needs ${minSpan})`;
@@ -216,7 +226,12 @@
       if (!w) return null;
       const m = w.meter, reset = ms(m.reset_at);
       let rec = w.rec.pts.slice(), start;
-      if (m.pct === null) {
+      if (m.state === "inferred-full") {
+        const at = ms(m.inferred_from);
+        if (!rec.some(p=>p.t === at && p.v === 0)) rec.push({t:at,v:0});
+        rec.push({t:now,v:0});
+        start = {t:now,v:0};
+      } else if (m.pct === null) {
         if (m.state !== "reset-since" || !Number.isFinite(reset)) return null;
         // Its reset passed after the last reading: it refilled then; nothing has been read since.
         const lastV = rec.length ? rec[rec.length - 1].v : 0;
@@ -248,7 +263,9 @@
     const cap = 100 * models.length;
     const rec = sum.filter((p) => p.t <= split), proj = sum.filter((p) => p.t >= split);
     const empty = proj.find((p) => p.t > now && p.v >= cap - 0.05);
-    return { cap, rec, proj, proj24: sum24 ? sum24.filter((p) => p.t >= split) : null, missing24, split, notes,
+    const inferredFrom = models.map(m=>m.acct.weekly).filter(m=>m.state === "inferred-full").map(m=>ms(m.inferred_from)).filter(Number.isFinite);
+    const inferred = inferredFrom.length ? rec.filter(p=>p.t >= Math.min(...inferredFrom)) : null;
+    return { cap, rec, inferred, proj, proj24: sum24 ? sum24.filter((p) => p.t >= split) : null, missing24, split, notes,
       poolEmpty: empty ? empty.t : null,
       steps: models.flatMap((m) => m.lines.find((l) => l.key === "weekly")?.rec.steps ?? []) };
   }
@@ -519,6 +536,7 @@
 
   /** Runway: how long this meter lasts at its pace, through its resets, up to `horizonDays`. */
   function runway(m, b, now, horizonDays = 14) {
+    if (m && m.state === "inferred-full") return {value:"100% left · inferred", sub:"Full; resets " + dayHm(ms(m.reset_at))};
     if (!m || m.pct === null) return { value: m && m.state === "reset-since" ? "No reading" : "Unknown", sub: m && m.state === "reset-since" ? "none since its reset" : "no reading" };
     const reset = ms(m.reset_at);
     const sub = Number.isFinite(reset) ? "Resets " + dayHm(reset) : "Reset time unknown";
@@ -530,7 +548,7 @@
   }
 
   /** Secondary line for a meter whose unchanged value is proved by the overview request count. */
-  function heldWords(m) { return m && m.state === "held" ? m.words : null; }
+  function heldWords(m) { return m && (m.state === "held" || m.state === "inferred-full") ? m.words : null; }
 
   // ---------- the chart's one-line tooltip ----------
   /** "Wed 18:19 · 48% left · projected · 49% at the 24 h pace". `v24` null on a projected point: that pace is unavailable. */
@@ -624,7 +642,7 @@
     const recUsed = pool.rec.map(({ t, v }) => ({ t, v })), projUsed = pool.proj.map(({ t, v }) => ({ t, v }));
     const dRec = drain(recUsed, rng.T0, pool.split), dProj = drain(projUsed, pool.split, rng.T1);
     return { ...out, steps,
-      chart: { remaining: { rec: toLeft(recUsed, pool.cap), proj: toLeft(projUsed, pool.cap), proj24: pool.proj24 ? toLeft(pool.proj24, pool.cap) : null },
+      chart: { remaining: { rec: toLeft(recUsed, pool.cap), inferred:pool.inferred ? toLeft(pool.inferred,pool.cap) : null, proj: toLeft(projUsed, pool.cap), proj24: pool.proj24 ? toLeft(pool.proj24, pool.cap) : null },
         drain: { rec: dRec, proj: dProj, proj24: pool.proj24 ? drain(pool.proj24, pool.split, rng.T1) : null },
         drainCap: Math.max(2, Math.ceil(Math.max(0, ...dRec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
   }
@@ -1283,6 +1301,8 @@
       return v0 === null ? null : [{ t: from, v: v0 }, ...f.points.filter((p) => p.t > from)];
     });
     if (lines.some((l) => !l)) return null;
+    const inferred = fs.map(f=>f.inferred_from).filter(Number.isFinite);
+    const inference = inferred.length ? {inferred_from:Math.min(...inferred)} : {};
     const stop = fs.reduce((a, f) => (f.stop.at < a.stop.at ? f : a)).stop;
     const points = sumLines(lines).filter((p) => p.t <= stop.at).map(({ t, v }) => ({ t, v }));
     // At the pool's first reset only the accounts resetting then give their used share back.
@@ -1290,12 +1310,12 @@
       .reduce((a, f) => a + (valueAt(f.points, stop.at, "before") ?? f.points[f.points.length - 1].v), 0) : null;
     if (points.length < 2) return null;
     // Rough lines add up to a rough line: the straight-line basis of each, never a usual-week one.
-    if (fs.every((f) => f.method === "recent-pace")) return { method: "recent-pace", points, stop: { ...stop, why: stop.why === "full" ? "first-full" : stop.why }, gain,
+    if (fs.every((f) => f.method === "recent-pace")) return { ...inference, method: "recent-pace", points, stop: { ...stop, why: stop.why === "full" ? "first-full" : stop.why }, gain,
       lookback_hours: fs[0].lookback_hours, span_hours: Math.min(...fs.map((f) => f.span_hours)), readings: fs.reduce((a, f) => a + f.readings, 0),
-      rate_per_hour: fs.reduce((a, f) => a + f.rate_per_hour, 0), anchor: fs.some((f) => f.anchor === "held") ? "held" : "fresh",
+      rate_per_hour: fs.reduce((a, f) => a + f.rate_per_hour, 0), anchor: fs.some((f) => f.anchor === "inferred") ? "inferred" : fs.some((f) => f.anchor === "held") ? "held" : "fresh",
       // Each account's pace covers its own window: kept apart, never presented as one shared span.
       parts: fs.map((f, i) => ({ label: labels && labels[i] ? labels[i] : `account ${i + 1}`, rate_per_hour: f.rate_per_hour, span_hours: f.span_hours, readings: f.readings })) };
-    return { points, stop, gain, weeks: { min: Math.min(...fs.map((f) => f.weeks.min)), max: Math.max(...fs.map((f) => f.weeks.max)) },
+    return { ...inference, points, stop, gain, weeks: { min: Math.min(...fs.map((f) => f.weeks.min)), max: Math.max(...fs.map((f) => f.weeks.max)) },
       history_days: Math.min(...fs.map((f) => f.history_days)) };
   }
   /** Why a meter has no usual-week line, with its last reading and the history on record when the server says them. */
@@ -1319,7 +1339,7 @@
     if (r.parts) return { outlook, basis: { value: `${r1(r.rate_per_hour)}%/h together`,
       sub: r.parts.map((p) => `${p.label}: ${r1(p.rate_per_hour)}%/h over ${p.span_hours >= 1 ? r1(p.span_hours) + " h" : r0(p.span_hours * 60) + " min"} (${count(p.readings, "reading")})`).join("; ") +
         "; straight lines, blind to the time of day" } };
-    return { outlook, basis: { value: `${r1(r.rate_per_hour)}%/h over ${hours}`, sub: `${count(r.readings, "reading")}${r.anchor === "held" ? ", unchanged since the last" : ""}; a straight line, blind to the time of day` } };
+    return { outlook, basis: { value: `${r1(r.rate_per_hour)}%/h over ${hours}`, sub: `${count(r.readings, "reading")}${r.anchor === "inferred" ? ", prior measured pace; full start inferred from reset" : ""}${r.anchor === "held" ? ", unchanged since the last" : ""}; a straight line, blind to the time of day` } };
   }
   /** The usual-week stats: where the line ends (or when it runs out), and what it was learned from. A meter the usual
    * week cannot predict shows its rough line's stats instead, marked rough; with neither, why and what it needs next. */
@@ -1332,7 +1352,7 @@
       : f.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(f.stop.at) + ", in a usual week" }
       : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: f.stop.why === "support" ? `not enough history past ${dayHm(end.t)}` : "as far as it predicts" };
     const weeks = f.weeks.min === f.weeks.max ? count(f.weeks.min, "earlier week") : `${f.weeks.min} to ${f.weeks.max} earlier weeks`;
-    return { outlook, basis: { value: weeks, sub: `same hour of the week, ${r0(f.history_days)} days of readings` } };
+    return { outlook, basis: { value: weeks, sub: `same hour of the week, ${r0(f.history_days)} days of readings${f.inferred_from ? "; full start inferred from reset" : ""}` } };
   }
   /** A limit's usual-week summary beside the card's main one: its own line, basis and error; why it has none; or off. */
   function meterForecast(name, f, cap, now, state) {
@@ -1356,7 +1376,7 @@
     // The drawn line: the usual week's, else (marked rough) the recent-pace estimate served beside it, else none.
     const g = f && f.points ? f : f && f.rough && f.rough.points ? f.rough : null;
     const rough = !!g && g !== f;
-    const used = g ? clipTo(g.points, rng.T1) : [];
+    const used = g ? clipTo(g.points.filter(p=>p.t >= rng.now), rng.T1) : [];
     const m = rough || measured === null ? null : measured !== undefined ? measured : f && f.measured;
     const usual = { f, line: g, rough, meter: meter || null, stats: usualStats(f, cap, rng.now), words: m === null ? null : measuredWords(m), rows: m === null ? null : measuredRows(m) };
     if (!lab.chart) return { ...lab, usual };
@@ -1387,7 +1407,7 @@
     const recUsed = w.rec.pts, projUsed = w.proj ? w.proj.pts : [];
     const dRec = drain(recUsed, rng.T0, w.last ? w.last.t : now), dProj = projUsed.length ? drain(projUsed, projUsed[0].t, rng.T1) : [];
     const held = heldRun(w.meter, now, rng.T1);
-    return { ...base, chart: { remaining: { rec: toLeft(recUsed, 100), proj: toLeft(projUsed, 100), proj24: w.proj24 ? toLeft(w.proj24.pts, 100) : null,
+    return { ...base, chart: { remaining: { rec: toLeft(recUsed, 100), inferred:w.rec.inferred ? toLeft(w.rec.inferred,100) : null, proj: toLeft(projUsed, 100), proj24: w.proj24 ? toLeft(w.proj24.pts, 100) : null,
       held: held ? toLeft(held, 100) : null },
       drain: { rec: dRec, proj: dProj, proj24: w.proj24 ? drain(w.proj24.pts, w.proj24.pts[0].t, rng.T1) : null,
         held: held ? held.map(({ t }) => ({ t, v: 0 })) : null },
@@ -1600,7 +1620,8 @@
     chartGapDetails(wrap, cfg.id, visibleGaps);
     // A gap in the readings breaks the line and its fill (segments); the projection never crosses one.
     const path = (pts) => pts.map((p, i) => (i ? "L" : "M") + x(p.t).toFixed(1) + " " + y(p.v).toFixed(1)).join("");
-    const recSegments = segments(series.rec, cfg.gaps), projSegments = segments(series.proj, cfg.gaps);
+    const inference = series.inferred;
+    const recSegments = segments(inference ? series.rec.filter(p=>p.t <= inference[0].t) : series.rec, cfg.gaps), projSegments = segments(series.proj, cfg.gaps);
     const line = (parts) => parts.map(path).join("");
     const area = (parts) => parts.map((seg) => path(seg) + `L${x(seg[seg.length - 1].t).toFixed(1)} ${y(0)}L${x(seg[0].t).toFixed(1)} ${y(0)}Z`).join("");
     // The rough estimate is dotted and unfilled: it must not read as the usual week's line.
@@ -1609,6 +1630,8 @@
     if (recSegments.length) svgEl("path", { d: line(recSegments), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, plot);
     // Held: the level the hub proved unchanged since the last reading (in Drain, its proven 0 %/h), carried to Now. A quieter solid line with no fill,
     // so it reads as continuity, never as a reading or a prediction; the real reading keeps its dot at its own time.
+    if (inference && inference.length > 1) svgEl("path", {class:"inferred-run",d:path(inference),fill:"none",stroke:color,
+      "stroke-width":2,"stroke-dasharray":"2 4","stroke-linejoin":"round"},plot);
     const held = series.held;
     if (held && held.length > 1) svgEl("path", { class: "held-run", d: path(held), fill: "none", stroke: color, "stroke-width": 2, "stroke-opacity": 0.45,
       "stroke-linecap": "round" }, plot);
@@ -1668,7 +1691,11 @@
       if (!labels.place(label, (x0 + x1) / 2, hy - 8, x0 + 6, x1 - 8)) label.remove();
       svgEl("circle", { class: "held-end", cx: x1, cy: hy, r: 3.5, fill: surface, stroke: color, "stroke-width": 1.5 }, svg);
     }
-    const last = series.rec[series.rec.length - 1];
+    if (inference && inference.length > 1) {
+      const end=inference.at(-1);
+      svgEl("circle",{class:"inferred-end",cx:x(end.t),cy:y(end.v),r:3.5,fill:surface,stroke:color,"stroke-width":1.5},svg);
+    }
+    const last = inference ? null : series.rec[series.rec.length - 1];
     if (last && last.t >= cfg.T0 && last.t <= cfg.T1)
       svgEl("circle", { cx: x(last.t), cy: y(last.v), r: 4, fill: color, stroke: surface, "stroke-width": 2 }, svg);
     if (cfg.note) {
@@ -1706,11 +1733,12 @@
       const past = series.rec.length && t <= series.rec[series.rec.length - 1].t;
       if (gap) { showGap(gap, px); return; }
       const onHeld = !past && held && held.length > 1 && t >= held[0].t && t <= held[held.length - 1].t;
-      const v = past ? valueAt(series.rec, t, "after") : onHeld ? held[0].v : valueAt(series.proj, t, "after");
+      const onInferred = inference && t >= inference[0].t && t <= inference.at(-1).t;
+      const v = onInferred ? valueAt(inference,t,"after") : past ? valueAt(series.rec, t, "after") : onHeld ? held[0].v : valueAt(series.proj, t, "after");
       if (v === null) { clearTip(); return; }
       tip.classList.remove("gap-tip");
       const alt = drainMode ? cfg.drain.proj24 : cfg.remaining.proj24;
-      tip.textContent = onHeld ? heldTip(t, v, held[0].t, drainMode)
+      tip.textContent = onInferred ? `${dayHm(t)} · ${r1(v)}% left · inferred from reset` : onHeld ? heldTip(t, v, held[0].t, drainMode)
         : tipText(t, v, past, drainMode, !past && alt && alt.length ? valueAt(alt, t, "after") : null, cfg.predicted, cfg.second);
       cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
       pin.setAttribute("cx", px); pin.setAttribute("cy", y(v)); pin.setAttribute("opacity", 1);
@@ -1799,13 +1827,14 @@
       return `<div class="agy-meter"><span class="agy-label">${esc(label)}</span><div class="figure"><span class="big none">No reading</span></div><p class="agy-when">${esc(why)}</p></div>`;
     }
     const left = cap - m.pct, z = ms(m.reset_at), of = cap === 100 ? "left" : `left of ${cap}%`;
-    const when = m.state === "stale" ? `<span class="stale">${ICON.clock}read ${esc(span((m.age_s || 0) * 1000))} ago</span>`
+    const when = m.state === "inferred-full" ? esc(m.words || "100% left · inferred from reset") + (Number.isFinite(z) ? `; resets ${esc(fullDay(z))}` : "")
+      : m.state === "stale" ? `<span class="stale">${ICON.clock}read ${esc(span((m.age_s || 0) * 1000))} ago</span>`
       : m.when ? esc(m.when)
       : heldWords(m) ? esc(heldWords(m))
       : Number.isFinite(z) ? (z > now ? `resets ${esc(fullDay(z))} · in ${esc(span(z - now))}` : `reset ${esc(fullDay(z))}`) : "reset time unknown";
     return `<div class="agy-meter"><span class="agy-label">${esc(label)}</span><div class="figure"><span class="big">${r0(left)}%</span><span class="of">${of}</span></div>
       <div class="bar agy-bar${left / cap <= 0.15 ? " low" : ""}" role="img" aria-label="${esc(label)}: ${r0(left)}% ${of}"><i data-w="${Math.max(0, Math.min(100, left / cap * 100))}"></i></div>
-      <p class="agy-when">${when}</p></div>`;
+      <p class="agy-when">${m.basis === "measured" ? "Measured · " : ""}${when}</p></div>`;
   }
   /**
    * The pooled Fable tile: the current total, then one bar segment and one row per account in its own units (% left of
@@ -1880,10 +1909,11 @@
       container.appendChild(wrap);
       container.insertAdjacentHTML("beforeend", `<div class="legend"><span class="name">${esc(o.legend)}</span>
         <span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2"/></svg>Recorded</span>
+        ${lab.chart.remaining.inferred ? `<span class="k inferred-key">Inferred since ${esc(dayHm(lab.chart.remaining.inferred[0].t))}</span>` : ""}
         ${lab.chart.remaining.held ? `<span class="k held-key"><svg width="16" height="4" aria-hidden="true"><line x1="1" y1="2" x2="15" y2="2" stroke="var(--accent)" stroke-width="2" stroke-opacity="0.45" stroke-linecap="round"/></svg>Held since ${esc(dayHm(lab.chart.remaining.held[0].t))}, no requests</span>` : ""}
         ${usual && !(lab.usual && lab.usual.line) ? "" // no dashed line is drawn, so the legend names none
           : rough ? `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="1" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-dasharray="0.5 4.5"/></svg>Rough estimate at the last ${esc(String(lab.usual.line.lookback_hours))} h pace</span>`
-          : `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>${usual ? "Predicted from the usual week" : `Projected at the last ${esc(wlabel())} pace`}</span>`}</div>`);
+          : `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>${usual ? "Predicted from the usual week" + (lab.usual?.line?.inferred_from ? " · inferred start" : "") : `Projected at the last ${esc(wlabel())} pace`}</span>`}</div>`);
       ui.charts.push({ wrap, cfg: { id: o.id, color: `--${o.color || lab.id}`, T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap || 100,
         steps: lab.steps || [], remaining: lab.chart.remaining, drain: lab.chart.drain, drainCap: lab.chart.drainCap, gaps: lab.chart.gaps,
         note: lab.note, predicted: rough ? "rough estimate" : usual ? "usual week" : null, rough, second: ui.window !== "24h" } });

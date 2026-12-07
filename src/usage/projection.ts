@@ -1,3 +1,4 @@
+import { claudeReading, claudeSummary } from './claude-meter';
 import { accountFreshness, snapshot, projection } from './snapshot';
 import { labelHash } from '../lib/hash';
 const HOUR = 3600000;
@@ -40,9 +41,19 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
   const files = (input as {files:any[]}).files;
   const accounts = base.accounts.map(account => {
     const c = files.find(c => labelHash(c.auth_index || c.id) === account.label);
-    const weekly = reading(c.quota,'7d');
-    const fable = reading(c.model_quotas?.['claude-fable-5-2'],'7d_oi');
+    const recovery = (input as any).recovery_meters?.[account.label];
+    function current(value: ReturnType<typeof reading>, raw: unknown) {
+      const selected = claudeReading({utilization:value.pct === null ? null : value.pct/100,
+        status:value.status ?? 'unknown', reset:value.resets_at ? Date.parse(value.resets_at) : null,
+        observedAt:value.observed_at ? Date.parse(value.observed_at) : null}, raw, now);
+      return {pct:selected.utilization === null ? null : round(selected.utilization*100), status:selected.status === 'unknown' ? null : selected.status,
+        resets_at:selected.reset !== null && Number.isFinite(selected.reset) ? new Date(selected.reset).toISOString() : null,
+        observed_at:selected.observedAt !== null && Number.isFinite(selected.observedAt) ? new Date(selected.observedAt).toISOString() : null, basis:selected.basis};
+    }
+    const weekly = current(reading(c.quota,'7d'), recovery?.weekly);
+    const fable = current(reading(c.model_quotas?.['claude-fable-5-2'],'7d_oi'), recovery?.fable);
     function estimate(window: 'weekly' | 'fable', value: ReturnType<typeof reading>) {
+      if ((value as typeof weekly).basis === 'inferred') return {burn:null,end:null};
       if (value.pct !== null && value.observed_at && Date.parse(value.observed_at) <= now
         && Date.parse(value.observed_at) >= now-2*HOUR
         && !history.some(s => s.label === account.label && s.window === window && s.observed_at === value.observed_at)) {
@@ -64,11 +75,14 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
         ? new Date(end).toISOString() : null};
     }
     const w = estimate('weekly',weekly), f = estimate('fable',fable);
-    return accountFreshness({...account, weekly_pct:weekly.pct, weekly_status:weekly.status, weekly_resets_at:weekly.resets_at,
+    return accountFreshness({...account,
+      left_pct:weekly.basis === null || weekly.pct === null ? null : round(100-weekly.pct), basis:weekly.basis, next_reset:weekly.resets_at,
+      fable_left_pct:fable.basis === null || fable.pct === null ? null : round(100-fable.pct), fable_basis:fable.basis,
+      weekly_pct:weekly.pct, weekly_status:weekly.status, weekly_resets_at:weekly.resets_at,
       fable_pct:fable.pct, fable_status:fable.status, fable_resets_at:fable.resets_at,
       observed_at:weekly.observed_at, weekly_observed_at:weekly.observed_at, fable_observed_at:fable.observed_at,
       burn_weekly_pct_per_hour:w.burn, burn_fable_pct_per_hour:f.burn,
       projected_weekly_empty_at:w.end, projected_fable_cap_at:f.end}, now);
   });
-  return {...base, projection, accounts, history};
+  return {...base, projection, accounts, claude:claudeSummary(accounts), history};
 }

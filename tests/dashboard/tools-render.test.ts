@@ -4126,3 +4126,56 @@ test.skipIf(!chrome)(`a held account's line runs from its real reading to Now, m
     server.stop(true);
   }
 }, 30_000);
+
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`reset capacity is inferred or measured with a future reset at ${width} px`, async()=>{
+ const b=shared;
+ const {meter,pace,outlook,resetGain}=await import('../../src/dashboard/overview');
+ const {seasonalPath}=await import('../../src/forecast/seasonal');
+ const {roughPath}=await import('../../src/forecast/rough');
+ for(const scene of ['inferred','measured']) {
+  const server=serveOverview(false,undefined,()=>null,undefined,null,{}, {inject(body:any){
+   const account=body.accounts[1], burn=body.burn.find((r:any)=>r.credential===account.credential);
+   const at=Math.floor((now-2*HOUR_MS)/1000)*1000;
+   const reading={utilization:1,status:'rejected',reset:String(at/1000),observed_at:new Date(now-3*HOUR_MS).toISOString()};
+   const recovery=scene==='measured'?{utilization:0,reset:at+168*HOUR_MS,observedAt:now-60000,source:'usage'}:undefined;
+   const m=meter(reading,now,undefined,recovery);
+   if(process.env.RESET_BASE) Object.assign(m,{state:'reset-since',pct:null,basis:null,reset_at:new Date(at).toISOString(),words:'No reading since its reset'});
+   const p=pace([],m,now);
+   account.weekly=m;account.fable=m;account.read_at=m.observed_at;
+   // The incident's last measured cycle: used up before the reset, then no header readings.
+   body.history=body.history.filter((r:any)=>r.credential!==account.credential).concat([24,12,3].map(h=>({
+    credential:account.credential,hour:new Date(now-h*HOUR_MS).toISOString(),read_at:new Date(now-h*HOUR_MS).toISOString(),pct:100,fable_pct:100,reset_at:new Date(at).toISOString()})));
+   for(const window of ['weekly','fable']) burn[window]={...p,outlook:outlook(m,p,now),next_reset:resetGain(m,p,now),pace_24h:{...p,next_reset:resetGain(m,p,now)}};
+   const forecast=body.forecast.accounts.find((r:any)=>r.credential===account.credential);
+   const rows=seasonalMeter({from:now-29*24*HOUR_MS,to:at-30*60000,firstReset:at,everyMin:10,rate:()=>.4}).map(r=>({...r,available:r.at}));
+   if(scene==='measured' && !process.env.RESET_BASE) rows.push({at:now-60000,available:now-60000,pct:0,reset:at+168*HOUR_MS});
+   const inferred=!process.env.RESET_BASE && scene==='inferred'?{at,reset:at+168*HOUR_MS}:undefined;
+   const options={claude:true,freshMinutes:10,horizonHours:240,inferred};
+   for(const window of ['weekly','fable']) forecast[window]={...seasonalPath(rows,now,options),rough:roughPath(rows,now,options)};
+  }});
+  try {
+   await b.send('Emulation.setDeviceMetricsOverride',{width,height:1100,deviceScaleFactor:1,mobile:width<600});
+   await b.goto(`http://127.0.0.1:${server.port}/`);
+   await until(b,`${CLAUDE}?.querySelector('.acct-switch') ? '{"ok":1}' : '{}'`,(m:any)=>m.ok);
+   for(const viewName of ['account','pool']) {
+    await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[${viewName==='account'?2:0}].click(); true`);
+    const view=await until(b,`JSON.stringify({text:${CLAUDE}.innerText,inferred:!!${CLAUDE}.querySelector('path.inferred-run'),predicted:${CLAUDE}.querySelectorAll('path[stroke-dasharray]').length,scroll:document.documentElement.scrollWidth,width:innerWidth})`,(m:any)=>m.text.includes(process.env.RESET_BASE?'No reading':viewName==='account'?'100%':'Both accounts'));
+    if(!process.env.RESET_BASE) {
+     expect(view.text).not.toContain('none since its reset');
+     expect(view.text).not.toContain('passed; no reading since');
+     if(scene==='inferred') {expect(view.text).toContain('inferred');expect(view.inferred).toBe(true);}
+     if(viewName==='account' && scene==='measured') expect(view.text).toContain('Measured');
+     expect(view.predicted).toBeGreaterThan(0);
+     expect(view.text).not.toContain('No prediction yet');
+    }
+    expect(view.scroll).toBeLessThanOrEqual(view.width);
+    if(process.env.D2_SHOTS){
+     const r=JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+     const shot=await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:r.y+await b.evaluate('scrollY'),width,height:r.height,scale:1}});
+     await Bun.write(join(process.env.D2_SHOTS,`reset-${process.env.RESET_BASE ? "before-" : ""}${scene}-${viewName}-${width}.png`),Buffer.from(shot.data,'base64'));
+    }
+   }
+  }finally{await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
+ }
+},30000);

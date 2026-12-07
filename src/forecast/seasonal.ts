@@ -115,7 +115,13 @@ export function forecastBasis<R extends Observation>(rows: R[], origin: number, 
   return { basis: { visible, anchor, reset, points, slots: grid(points, Math.floor(origin / HOUR) * HOUR) }, visible };
 }
 
+export type InferredAnchor = {at:number; reset:number};
+export function inferredAnchor(a: InferredAnchor | undefined, now:number) {
+  return a && Number.isSafeInteger(a.at) && a.at > 0 && a.at <= now && Number.isSafeInteger(a.reset)
+    && a.reset > now && a.reset-a.at === 168*HOUR ? a : undefined;
+}
 export type SeasonalPath = {
+  inferred_from?: number;
   method: "hour-of-week";
   /** The forecast origin (the serving time): the line starts here at the latest reading's value. */
   origin: number;
@@ -161,10 +167,18 @@ const nextFor = (c: Cause, freshMinutes: number, days: number) => ({
  * support, or `horizonHours`. At an hour tick every point equals the backtest's prediction from the same readings.
  */
 export function seasonalPath(rows: Observation[], now: number,
-  o: { claude: boolean; freshMinutes: number; horizonHours: number }): SeasonalResult {
+  o: { claude: boolean; freshMinutes: number; horizonHours: number; inferred?: InferredAnchor }): SeasonalResult {
   const from = historyFrom(now);
   const own = rows.filter(r => r.at >= from && Number.isFinite(r.pct)).sort((a, b) => a.at - b.at);
-  const b = forecastBasis(own, now, o);
+  const inferred = inferredAnchor(o.inferred, now);
+  let b = forecastBasis(own, now, o);
+  if (inferred) {
+    // Inference anchors capacity only. It never becomes a measured training interval.
+    const visible = own.filter(r => r.available <= now && r.at < inferred.at);
+    const points = episodes(visible, o.claude);
+    b = {visible, basis:{visible, anchor:{at:now,available:now,pct:0,reset:inferred.reset},reset:inferred.reset,
+      points, slots:grid(points,Math.floor(now/HOUR)*HOUR)}};
+  }
   const firstAt = b.visible[0]?.at;
   const history_days = firstAt === undefined ? 0 : Math.max(0, Math.floor((now - firstAt) / DAY * 10) / 10);
   const last_at = b.visible.length ? new Date(b.visible.at(-1)!.at).toISOString() : null;
@@ -197,5 +211,5 @@ export function seasonalPath(rows: Observation[], now: number,
   if (out.length < 2) return history_days < MIN_WEEKS * 7
     ? abstain("short-history", `needs two earlier weeks of readings; has ${history_days} days`, support[0]?.weeks ?? 0)
     : abstain("sparse-hour", "this hour had too few readings in earlier weeks", support[0]?.weeks ?? 0);
-  return { method: "hour-of-week", origin: now, points: out, stop, weeks: { min, max }, history_days };
+  return { method: "hour-of-week", origin: now, points: inferred ? [{t:inferred.at,v:0}, ...out] : out, ...(inferred ? {inferred_from:inferred.at} : {}), stop, weeks: { min, max }, history_days };
 }
