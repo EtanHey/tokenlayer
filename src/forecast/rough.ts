@@ -44,6 +44,9 @@ export function roughPath(rows: Observation[], now: number,
     const prior = rows.filter(r=>r.at < inferred.at && r.at <= now && r.available <= now).sort((a,b)=>a.at-b.at);
     const last = prior.at(-1);
     if (!last) return no("no-readings", "full inferred from reset; no measured history for a rough pace");
+    // Only the cycle that just ended speaks for the pace: an older episode's rate is not "recent".
+    if (last.at < inferred.at - 7 * 24 * HOUR)
+      return no("stale", "full inferred from reset; the last measured pace is older than the cycle before it");
     // Reuse one measured episode's pace, never infer use between the reset and now.
     const previous = roughPath(prior, last.at, {...o,inferred:undefined,current:undefined,held:false});
     if (!previous.points) return previous;

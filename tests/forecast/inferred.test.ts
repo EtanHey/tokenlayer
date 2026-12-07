@@ -25,3 +25,9 @@ test('rough estimate uses the previous measured pace from full, without counting
  expect(f.rate_per_hour).toBeCloseTo(.4,2);
  expect(f.points.at(-1)!.t).toBeLessThanOrEqual(reset);
 });
+test('rough estimate refuses a pace older than the cycle before the inferred reset',()=>{
+ const old=rows.map(r=>({...r,at:r.at-8*7*24*3600000,available:r.available-8*7*24*3600000}));
+ const f=roughPath(old,now,o);
+ expect(f.points).toBeNull();
+ expect(f).toMatchObject({cause:'stale'});
+});

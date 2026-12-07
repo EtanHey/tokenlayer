@@ -66,3 +66,19 @@ test('remote recovery program emits only hashed meter fields, including from a b
   expect(JSON.parse(await new Response(proc.stdout).text())).toEqual(expected);
  } finally {rmSync(root,{recursive:true,force:true});}
 });
+test('combined answer leaves disabled accounts out and names stale measured readings',async()=>{
+ const {claudeSummary}=await import('../../src/usage/claude-meter');
+ const s=claudeSummary([
+  {left_pct:100,next_reset:at(now+5*24*H),basis:'inferred',stale:true},
+  {left_pct:30,next_reset:at(now+4*24*H),basis:'measured',stale:false},
+  {left_pct:60,next_reset:at(now+H),basis:'measured',stale:true},
+  {left_pct:100,next_reset:at(now+2*H),basis:'inferred',disabled:true}]);
+ expect(s).toMatchObject({left_pct_total:190,accounts_full:1,stale_accounts:1,disabled_accounts:1,soonest_reset:at(now+H)});
+ expect(s.summary).toContain('100% (inferred) + 30% + 60% (stale) left');
+ expect(s.summary).toContain('1 disabled account not counted');
+});
+test('the remote hash copy skips an empty auth index like the real one',async()=>{
+ const {recoveryRemote}=await import('../../src/usage/recovery-transfer');
+ expect(labelHash('')).toBe('');
+ expect(recoveryRemote).toContain("return v?createHash");
+});

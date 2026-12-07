@@ -22,12 +22,20 @@ export function claudeReading(header: ClaudeReading, raw: unknown, now: number) 
     status:inferred ? 'allowed' : selected.status, basis:valid ? inferred ? 'inferred' as const : 'measured' as const : null,
     inferred_from:inferred ? reset! - WEEK : null};
 }
-/** Totals are account percentage points, not weighted capacity. Never-read accounts remain explicit. */
-export function claudeSummary(accounts: {left_pct: number | null; next_reset: string | null}[]) {
-  const known = accounts.filter(a => a.left_pct !== null);
+/** Totals are account percentage points, not weighted capacity. Never-read accounts remain explicit. A disabled account
+ * cannot serve, so it never counts; a measured reading past its freshness is named stale (an inferred one is never stale:
+ * it rests on the reset, not on the reading's age). */
+export function claudeSummary(accounts: {left_pct: number | null; next_reset: string | null; disabled?: boolean; basis?: string | null; stale?: boolean}[]) {
+  const usable = accounts.filter(a => a.disabled !== true);
+  const known = usable.filter(a => a.left_pct !== null);
   const soonest_reset = known.map(a => a.next_reset).filter((s):s is string => !!s).sort()[0] ?? null;
   const clock = soonest_reset ? new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(soonest_reset)) + ' IST' : 'unknown';
+  const word = (a: typeof accounts[number]) => a.left_pct === null ? 'unknown'
+    : `${a.left_pct}%${a.basis === 'inferred' ? ' (inferred)' : a.stale === true ? ' (stale)' : ''}`;
+  const disabled = accounts.length - usable.length;
   return {left_pct_total:known.length ? Math.round(known.reduce((n,a)=>n+a.left_pct!,0)*10)/10 : null,
     accounts_full:known.filter(a=>a.left_pct===100).length, soonest_reset,
-    summary:`Claude: ${accounts.map(a=>a.left_pct===null?'unknown':`${a.left_pct}%`).join(' + ')} left; next reset ${clock}`};
+    stale_accounts:known.filter(a=>a.basis !== 'inferred' && a.stale === true).length, disabled_accounts:disabled,
+    summary:`Claude: ${usable.map(word).join(' + ') || 'no usable account'} left; next reset ${clock}` +
+      (disabled ? `; ${disabled} disabled account${disabled === 1 ? '' : 's'} not counted` : '')};
 }

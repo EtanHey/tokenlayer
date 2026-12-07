@@ -18,7 +18,7 @@ export function recoveryEnvelope(state: any, now = Date.now()) {
 }
 // Self-contained remote program: no deployed companion module or new network request. State read failure is optional.
 const program = `const {createHash}=require('node:crypto');
-const labelHash=v=>createHash('sha256').update('tokenlayer:v1:'+v.trim()).digest('hex').slice(0,16);
+const labelHash=v=>{v=(v??'').trim();return v?createHash('sha256').update('tokenlayer:v1:'+v).digest('hex').slice(0,16):'';};
 ${recoveryMeter.toString()}
 ${recoveryEnvelope.toString()}
 try { await Bun.write(Bun.stdout, JSON.stringify(recoveryEnvelope(JSON.parse(require('node:fs').readFileSync(require('node:os').homedir()+'/.config/tokenlayer/fable-switch.json','utf8'))))); }
