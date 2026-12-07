@@ -148,7 +148,7 @@ export function staleSnapshot(input: unknown, now = Date.now()) {
     return accountFreshness({ ...extra, label: a.label, active: a.active, five_hour: window(a.five_hour), weekly: window(a.weekly), status: a.status as string, last_status: a.last_status, priority: a.priority, disabled: a.disabled }, now);
   });
   valid(!('projection' in previous) || previous.projection === projection, 'projection method');
-  return { ...emptySnapshot, generated_at, accounts, ...('claude' in previous ? {claude:claudeSummary(accounts.map((a: any) => ({left_pct:typeof a.left_pct === 'number' ? a.left_pct : null, next_reset:typeof a.next_reset === 'string' ? a.next_reset : null, disabled:a.disabled === true, basis:typeof a.basis === 'string' ? a.basis : null, stale:a.stale === true})))} : {}), ...('projection' in previous ? {projection} : {}) };
+  return { ...emptySnapshot, generated_at, accounts, ...('claude' in previous ? {claude:claudeSummary(accounts.map((a: any) => ({left_pct:typeof a.left_pct === 'number' ? a.left_pct : null, next_reset:typeof a.next_reset === 'string' ? a.next_reset : null, disabled:a.disabled === true, basis:typeof a.basis === 'string' ? a.basis : null, weekly_observed_at:typeof a.weekly_observed_at === 'string' ? a.weekly_observed_at : null})), now)} : {}), ...('projection' in previous ? {projection} : {}) };
 }
 export function serialize(value: unknown): string {
   return JSON.stringify(redactDeep(value)) + '\n';

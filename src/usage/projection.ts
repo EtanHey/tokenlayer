@@ -84,5 +84,5 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
       burn_weekly_pct_per_hour:w.burn, burn_fable_pct_per_hour:f.burn,
       projected_weekly_empty_at:w.end, projected_fable_cap_at:f.end}, now);
   });
-  return {...base, projection, accounts, claude:claudeSummary(accounts), history};
+  return {...base, projection, accounts, claude:claudeSummary(accounts, now), history};
 }

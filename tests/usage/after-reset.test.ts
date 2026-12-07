@@ -49,8 +49,10 @@ test('remote recovery program emits only hashed meter fields, including from a b
  const {tmpdir} = await import('node:os');
  const root=mkdtempSync(tmpdir()+'/usage-transfer-');
  try {
-  const state={baseline:{fixture:{auth_index:'fixture-index',email:'sentinel'}},recovery:{fixture:{index:'fixture-index',meters:{weekly:{
-   utilization:0,reset:now+H,observedAt:now-60000,source:'usage',private:'sentinel'}}}}};
+  const weekly={utilization:0,reset:now+H,observedAt:now-60000,source:'usage'};
+  const state={baseline:{fixture:{auth_index:'fixture-index',email:'sentinel'},empty:{auth_index:''},blank:{auth_index:'  '}},
+   recovery:{fixture:{index:'fixture-index',meters:{weekly:{...weekly,private:'sentinel'}}},
+    empty:{index:'',meters:{weekly}},blank:{index:'  ',meters:{weekly}}}};
   const expected=recoveryEnvelope(state,now);
   expect(Object.keys(expected)).toEqual([labelHash('fixture-index')]);
   expect(JSON.stringify(expected)).not.toContain('sentinel');
@@ -69,16 +71,25 @@ test('remote recovery program emits only hashed meter fields, including from a b
 test('combined answer leaves disabled accounts out and names stale measured readings',async()=>{
  const {claudeSummary}=await import('../../src/usage/claude-meter');
  const s=claudeSummary([
-  {left_pct:100,next_reset:at(now+5*24*H),basis:'inferred',stale:true},
-  {left_pct:30,next_reset:at(now+4*24*H),basis:'measured',stale:false},
-  {left_pct:60,next_reset:at(now+H),basis:'measured',stale:true},
-  {left_pct:100,next_reset:at(now+2*H),basis:'inferred',disabled:true}]);
+  {left_pct:100,next_reset:at(now+5*24*H),basis:'inferred',weekly_observed_at:at(now-3*24*H)},
+  {left_pct:30,next_reset:at(now+4*24*H),basis:'measured',weekly_observed_at:at(now-60000)},
+  {left_pct:60,next_reset:at(now+H),basis:'measured',weekly_observed_at:at(now-H)},
+  {left_pct:100,next_reset:at(now+2*H),basis:'inferred',disabled:true}],now);
  expect(s).toMatchObject({left_pct_total:190,accounts_full:1,stale_accounts:1,disabled_accounts:1,soonest_reset:at(now+H)});
  expect(s.summary).toContain('100% (inferred) + 30% + 60% (stale) left');
  expect(s.summary).toContain('1 disabled account not counted');
 });
-test('the remote hash copy skips an empty auth index like the real one',async()=>{
- const {recoveryRemote}=await import('../../src/usage/recovery-transfer');
- expect(labelHash('')).toBe('');
- expect(recoveryRemote).toContain("return v?createHash");
+test('a weekly reading an hour old is stale even when the Fable reading is a minute old (writer and outage path)',async()=>{
+ const {staleSnapshot}=await import('../../src/usage/snapshot');
+ const sig=(name:string,u:string,reset:number,obs:number)=>({observed_at:at(obs),signals:{[`anthropic-ratelimit-unified-${name}-utilization`]:u,
+  [`anthropic-ratelimit-unified-${name}-status`]:'allowed',[`anthropic-ratelimit-unified-${name}-reset`]:String(reset/1000)}});
+ const mixed=[{id:'fixture',auth_index:'fixture-index',provider:'claude',account_type:'oauth',quota:sig('7d','0.4',now+24*H,now-H),
+  model_quotas:{'claude-fable-5-2':sig('7d_oi','0.1',now+24*H,now-60000)}}];
+ const live=enrich({files:mixed},[],now);
+ expect(live.accounts[0]).toMatchObject({left_pct:60,basis:'measured',stale:false});
+ expect(live.claude).toMatchObject({stale_accounts:1});
+ expect(live.claude.summary).toContain('60% (stale)');
+ const {history:_,...published}=live;
+ const outage=staleSnapshot(JSON.parse(JSON.stringify(published)),now);
+ expect(outage.claude).toMatchObject({stale_accounts:1,left_pct_total:60});
 });

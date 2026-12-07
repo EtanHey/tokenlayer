@@ -25,7 +25,13 @@ export function claudeReading(header: ClaudeReading, raw: unknown, now: number) 
 /** Totals are account percentage points, not weighted capacity. Never-read accounts remain explicit. A disabled account
  * cannot serve, so it never counts; a measured reading past its freshness is named stale (an inferred one is never stale:
  * it rests on the reset, not on the reading's age). */
-export function claudeSummary(accounts: {left_pct: number | null; next_reset: string | null; disabled?: boolean; basis?: string | null; stale?: boolean}[]) {
+export function claudeSummary(rows: {left_pct: number | null; next_reset: string | null; disabled?: boolean; basis?: string | null; weekly_observed_at?: string | null}[],
+  now: number, staleMs = 300_000) {
+  // Staleness is the WEEKLY reading's own age: an account-wide freshness also counts a newer Fable reading.
+  const accounts = rows.map(a => {
+    const t = typeof a.weekly_observed_at === 'string' ? Date.parse(a.weekly_observed_at) : NaN;
+    return {...a, stale: a.basis === 'measured' && (!Number.isFinite(t) || t > now || now - t > staleMs)};
+  });
   const usable = accounts.filter(a => a.disabled !== true);
   const known = usable.filter(a => a.left_pct !== null);
   const soonest_reset = known.map(a => a.next_reset).filter((s):s is string => !!s).sort()[0] ?? null;
