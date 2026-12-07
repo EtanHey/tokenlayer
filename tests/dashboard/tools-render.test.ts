@@ -4179,3 +4179,60 @@ test.skipIf(!chrome)(`reset capacity is inferred or measured with a future reset
   }finally{await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
  }
 },30000);
+
+// Routing forecast regression: the same masked fixture in Both accounts and the waiting account,
+// Recent pace and Usual week. U2_BASE captures the untouched base without regrading its old behaviour.
+for (const width of [1440, 390])
+  test.skipIf(!chrome)(`fill-first forecast spillover fixture at ${width} px`, async () => {
+    const h = 3600_000;
+    const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject(body) {
+      body.routing = { mode: 'off', applied: 'off' };
+      for (const [i, a] of body.accounts.entries()) {
+        a.label = i ? 'Account B' : 'Account A'; a.role = 'all models (by priority)';
+        a.weekly = { ...a.weekly, pct: i ? 0 : 77, state: i ? 'held' : 'fresh',
+          reset_at: new Date(now + (i ? 123 : 92)*h).toISOString(), observed_at: new Date(now).toISOString() };
+        const b = body.burn.find((x:any)=>x.credential===a.credential);
+        b.weekly = { ...b.weekly, per_hour:i ? null : 1, pace_24h:{per_hour:i ? null : 1},
+          run_out:i ? null : new Date(now+23*h).toISOString(), next_reset:{pct:i ? 0 : 100,projected:true},
+          outlook:{kind:i ? 'unknown' : 'runs-out'} };
+        for(const row of body.history.filter((x:any)=>x.credential===a.credential)) row.pct=i ? 0 : Math.max(0,77-(now-Date.parse(row.read_at))/h);
+        const f=body.forecast.accounts.find((x:any)=>x.credential===a.credential).weekly;
+        Object.assign(f,{points:[{t:now,v:i ? 0 : 77},{t:now+23*h,v:i ? 0 : 100},{t:now+(i ? 123 : 92)*h,v:i ? 0 : 100}],
+          stop:{at:now+(i ? 123 : 92)*h,why:'reset'},weeks:{min:2,max:3},history_days:30});
+      }
+    } });
+    const b=shared;
+    try {
+      await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+      await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=7d`);
+      await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, m=>!!m.pressed);
+      for(const view of ['pace','usual']) for(const account of ['pool',labelHash('b')]) {
+        await b.evaluate(`document.querySelector('#forecast-view [data-view=${view}]').click(); ${CLAUDE}.querySelector('[data-acct="${account}"]').focus(); ${CLAUDE}.querySelector('[data-acct="${account}"]').click(); true`);
+        const m=JSON.parse(await b.evaluate(CLAUDE_VIEW));
+        expect(m.scroll).toBeLessThanOrEqual(m.width);
+        if(process.env.U2_BASE && view==='pace' && account!=='pool') expect(m.predicted).toBe(0);
+        else expect(m.predicted).toBeGreaterThan(0);
+        if(!process.env.U2_BASE) {
+          expect(m.text).toContain('fill-first, hub order');
+          expect(m.text).toContain('Account B waiting behind Account A');
+          expect(m.text).not.toContain('held flat');
+          if(view==='pace') {
+            expect(m.text).not.toContain('Pace unknown');
+            expect(m.text).toContain('Recent pace, last 7 d');
+            if(account!== 'pool') expect(m.text).toContain('+69%');
+          } else if(account!=='pool') {
+            expect(m.text).toContain('+0%');
+            expect(m.text).not.toContain('+69%');
+          }
+        }
+        if(process.env.D2_SHOTS) {
+          const r=JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+          const shot=await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,
+            clip:{x:0,y:r.y+await b.evaluate('scrollY'),width,height:r.height,scale:1}});
+          await Bun.write(join(process.env.D2_SHOTS,`fill-first-${view}-${account==='pool' ? 'pool' : 'idle'}-${width}.png`),Buffer.from(shot.data,'base64'));
+        }
+      }
+    } finally {
+      await b.send('Page.navigate',{url:'about:blank'}); server.stop(true);
+    }
+  },30_000);

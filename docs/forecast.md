@@ -46,6 +46,33 @@ to load leaves the shown one in place, with a way back.
   is recorded); an off limit says Off. When the page moves to another window after a reset, it shows that window's own
   line or says why there is none, never the expired window's.
 
+## Claude Recent pace and routing
+
+When Fable routing is **OFF**, Recent pace sums the accounts' known measured paces into combined demand,
+then dispatches that demand one account at a time in the dashboard's hub-list order. An exhausted account is skipped;
+a credential-wide cooling deadline defers it until recovery. A refill restores its allowance and the first available
+account in that fixed order serves again. The pool line, each account's dashed line, Runway and predicted reset gain
+use the same dispatch. A waiting account inherits pool demand when it takes over; its missing individual pace does not
+freeze the pool. The comparison at the 24 h pace dispatches the sum of known 24 h paces separately.
+
+This is labelled **“Routing: fill-first, hub order (assumed; live routing may differ)”**, a scenario rather than a
+verified request-by-request routing promise. Read-only upstream source at CLIProxyAPI
+`8bba7a77c6bcbfd993516d26606bfecaa4ff49d0` sorts available candidates by auth ID within the selected priority tier
+(`sdk/cliproxy/auth/selector.go:1037`) and fill-first picks the first (`:1234`). The management list instead sorts
+by lowercased file name (`internal/api/handlers/management/auth_files.go:171`); list order is therefore not proof of
+selector order. Session affinity and model-specific cooling can also change which account serves. This dashboard
+scenario follows supplied list order, without exposing credential IDs or making live hub calls. Both input orders
+are tested. Credential-wide cooling is included; model-specific cooling needs demand split by model family.
+
+No known pace on any account means **Pool demand unknown**, with no Recent pace line or predicted reset gain.
+A measured zero remains a valid zero-demand forecast. Account percentages are summed points, not weighted tokens;
+the hub does not report allowance sizes. Unknown current quota still prevents a pooled projection.
+
+Other routing modes keep independent account projections, labelled “Split by model family; each account projected
+on its own pace.” Usual week and its rough fallback still use independent per-account history; they explicitly say
+spillover is not included. A true pooled usual week needs uncapped hourly demand before dispatch, rather than slopes
+from already capped account paths. `usage.json`'s `projected_*` fields also remain per-account. Both are follow-ups.
+
 ## The weekly check
 
 `launchd/com.tokenlayer.forecast.plist.template` runs `src/forecast/weekly.ts` every Monday at 04:17 (M1 only,

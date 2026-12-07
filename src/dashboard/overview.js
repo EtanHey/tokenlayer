@@ -213,13 +213,45 @@
     return `${acct.label}'s pace unknown`;
   }
 
+  /** OFF/fill-first scenario in dashboard-visible hub order. Not a claim about session affinity or auth-ID order. */
+  function dispatchPool(accounts, demand, from, until) {
+    if (demand === null || !Number.isFinite(demand) || demand < 0 || !accounts.length || until <= from) return null;
+    const state = accounts.map(a => ({ ...a }));
+    const routes = Object.fromEntries(state.map(a => [a.id, { pts: [{t:from,v:a.used}], resets: [] }]));
+    const points = [{t:from,v:state.reduce((n,a)=>n+a.used,0)}];
+    let t = from, emptyAt = state.every(a=>a.used >= 100) ? from : null;
+    const push = () => {
+      for (const a of state) routes[a.id].pts.push({t,v:a.used});
+      points.push({t,v:state.reduce((n,a)=>n+a.used,0)});
+    };
+    while (t < until) {
+      const serving = state.find(a => a.enabled && a.used < 100 && !(a.cool > t));
+      const refill = Math.min(...state.map(a=>a.reset > t ? a.reset : Infinity));
+      const recovery = Math.min(...state.map(a=>a.cool > t ? a.cool : Infinity));
+      const full = serving && demand > 0 ? t+(100-serving.used)/demand*H : Infinity;
+      const next = Math.min(until,refill,recovery,full);
+      if (serving) serving.used = Math.min(100,serving.used+demand*(next-t)/H);
+      if (serving && next === full) serving.used = 100;
+      t = next; push();
+      if (emptyAt === null && state.every(a=>a.used >= 100)) emptyAt = t;
+      if (t === refill) {
+        for (const a of state) if (a.reset === t) {
+          routes[a.id].resets.push({t,gain:a.used}); a.used=0; a.reset+=7*D;
+        }
+        push();
+      }
+    }
+    return {routes,points,emptyAt};
+  }
+
   /**
    * The pool chart: every Claude account added up, out of 100% per account. Each account holds its current reading until
    * the newest reading of any account (the split), so the recorded line ends exactly at the headline; projections start
-   * there. An account whose pace is unknown is held flat (and said so). The 24 h line exists only when every account has
-   * a 24 h pace; otherwise it is null and the tooltip says so.
+   * there. OFF dispatches combined measured demand in supplied hub order (labelled scenario); other modes retain
+   * independent account paces. Unknown combined demand draws no prediction. Resets and cooling reselect the first route.
    */
-  function poolModel(models, now, T1) {
+  function poolModel(models, now, T1, routing) {
+    const fillFirst = routing && routing.mode === "off";
     const starts = [], notes = [], missing24 = [];
     for (const { acct, lines } of models) {
       const w = lines.find((l) => l.key === "weekly");
@@ -241,14 +273,14 @@
         if (now > reset) rec.push({ t: now, v: 0 });
       } else start = { t: ms(m.observed_at), v: m.pct };
       const known = w.burn && w.burn.per_hour !== null && w.burn.per_hour !== undefined;
-      if (!known && m.pct !== null && m.pct < 100) notes.push(`${acct.label}'s pace unknown, held flat`);
+      if (!fillFirst && !known && m.pct !== null && m.pct < 100) notes.push(`${acct.label}'s pace unknown, held flat`);
       const p24 = w.burn && w.burn.pace_24h && w.burn.pace_24h.per_hour !== null && w.burn.pace_24h.per_hour !== undefined
         ? w.burn.pace_24h.per_hour : null;
       if (p24 === null) missing24.push(acct.label);
-      starts.push({ acct, rec, start, reset, per: known ? w.burn.per_hour : 0, p24 });
+      starts.push({ acct, rec, start, reset, per: known ? w.burn.per_hour : null, p24 });
     }
     if (!starts.length) return null;
-    const split = Math.max(...starts.map((s) => s.start.t));
+    const split = Math.max(...starts.map((s) => s.start.t), fillFirst ? now : -Infinity);
     const full = [], full24 = [];
     for (const s of starts) {
       const rec = s.rec.slice();
@@ -256,17 +288,35 @@
       if (split > s.start.t) rec.push({ t: split, v: s.start.v });
       const from = { t: split, v: s.start.v };
       const nextReset = Number.isFinite(s.reset) && s.reset > split ? s.reset : s.reset + 7 * D;
-      full.push(rec.concat(projection(from, s.per, nextReset, T1).pts));
+      full.push(rec.concat(projection(from, s.per ?? 0, nextReset, T1).pts));
       if (!missing24.length) full24.push(rec.concat(projection(from, s.p24, nextReset, T1).pts));
     }
-    const sum = sumLines(full), sum24 = missing24.length ? null : sumLines(full24);
+    let sum = sumLines(full), sum24 = missing24.length ? null : sumLines(full24);
+    let demand = null, routed = null, routed24 = null;
+    if (fillFirst) {
+      const known = starts.filter(s=>Number.isFinite(s.per) && s.per >= 0);
+      demand = known.length ? known.reduce((n,s)=>n+s.per,0) : null;
+      const state = starts.map(s=>({id:s.acct.credential, used:s.start.v,
+        reset:Number.isFinite(s.reset) ? s.reset > split ? s.reset : s.reset+7*D : null,
+        enabled:!['disabled','error'].includes(s.acct.status), cool:ms(s.acct.cooldown_until)}));
+      routed = dispatchPool(state,demand,split,T1);
+      const known24 = starts.filter(s=>Number.isFinite(s.p24) && s.p24 >= 0);
+      routed24 = dispatchPool(state,known24.length ? known24.reduce((n,s)=>n+s.p24,0) : null,split,T1);
+      sum = [...sum.filter(p=>p.t < split), ...(routed ? routed.points : [{t:split,v:state.reduce((n,a)=>n+a.used,0)}])];
+      sum24 = routed24 ? routed24.points : null;
+      notes.push('Routing: fill-first, hub order (assumed; live routing may differ)');
+      notes.push('Recent pace follows routing; usual week projects accounts independently, without spillover');
+      const first = starts.find(s=>s.start.v < 100 && !['disabled','error'].includes(s.acct.status) && !(ms(s.acct.cooldown_until)>split));
+      for (const a of starts) if (first && starts.indexOf(a)>starts.indexOf(first)) notes.push(`${a.acct.label} waiting behind ${first.acct.label} (fill-first)`);
+      if (demand === null) notes.push('Pool demand unknown; no recent-pace projection');
+    } else if (routing) notes.push('Split by model family; each account projected on its own pace');
     const cap = 100 * models.length;
-    const rec = sum.filter((p) => p.t <= split), proj = sum.filter((p) => p.t >= split);
+    const rec = sum.filter((p) => p.t <= split), proj = fillFirst && !routed ? [] : sum.filter((p) => p.t >= split);
     const empty = proj.find((p) => p.t > now && p.v >= cap - 0.05);
     const inferredFrom = models.map(m=>m.acct.weekly).filter(m=>m.state === "inferred-full").map(m=>ms(m.inferred_from)).filter(Number.isFinite);
     const inferred = inferredFrom.length ? rec.filter(p=>p.t >= Math.min(...inferredFrom)) : null;
-    return { cap, rec, inferred, proj, proj24: sum24 ? sum24.filter((p) => p.t >= split) : null, missing24, split, notes,
-      poolEmpty: empty ? empty.t : null,
+    return { cap, rec, inferred, proj, fillFirst, demand, routes:routed ? routed.routes : null, routes24:routed24 ? routed24.routes : null, proj24: sum24 ? sum24.filter((p) => p.t >= split) : null, missing24, split, notes,
+      poolEmpty: fillFirst ? routed?.emptyAt ?? null : empty ? empty.t : null,
       steps: models.flatMap((m) => m.lines.find((l) => l.key === "weekly")?.rec.steps ?? []) };
   }
 
@@ -293,6 +343,20 @@
       : { gain: null, value: "Unknown", sub: "no reset time reported" };
     if (o.burnFailed) return { poolEmpty: { value: "Unknown", sub: failed }, firstEmpty: { value: "Unknown", sub: failed },
       nextReset, burn: { value: "Unknown", sub: failed } };
+
+    if (pool && pool.fillFirst && !o.partial) {
+      const reason = pool.demand === null ? 'Pool demand unknown' : 'derived from fill-first routing, hub order';
+      const first = pool.routes && models.map(m=>({m, p:pool.routes[m.acct.credential].pts.find(p=>p.v>=100)}))
+        .filter(x=>x.p).sort((a,b)=>a.p.t-b.p.t)[0];
+      const gain = next && pool.routes ? valueAt(pool.routes[next.acct.credential].pts,next.at,'before') : null;
+      return { poolEmpty: pool.demand === null ? {value:'Unknown',sub:reason}
+          : pool.poolEmpty ? {value:pool.poolEmpty <= now ? 'Now' : dayHm(pool.poolEmpty),sub:reason}
+          : {value:'Not by '+dayDate(T1),sub:reason},
+        firstEmpty:first ? {value:first.p.t <= now ? 'Now' : dayHm(first.p.t),sub:first.m.acct.label+'; '+reason}
+          : {value:pool.demand === null ? 'Unknown' : 'Not by '+dayDate(T1),sub:reason},
+        nextReset:{...nextReset,gain:gain === null ? null : '+'+r0(gain)+'%',sub:nextReset.sub+'; '+reason},
+        burn:{value:pool.demand === null ? 'Unknown' : r1(pool.demand)+'%/h',sub:'combined measured demand; '+reason} };
+    }
 
     let poolEmpty;
     const allOut = view.length > 0 && view.every((x) => x.kind === "out");
@@ -613,7 +677,7 @@
     const minSpan = (data.limits && data.limits.paceMinSpanMin) || 15;
     const models = accounts.map((a) => accountModel(a, burn.find((b) => b.credential === a.credential), rows, rng.T1));
     const head = poolHeadline(accounts, rng.now);
-    const pool = models.length && !head.missing.length ? poolModel(models, rng.now, rng.T1) : null;
+    const pool = models.length && !head.missing.length ? poolModel(models, rng.now, rng.T1, data.routing) : null;
     const lab = { id: "claude", name: "Claude", count: accounts.length, models, pool, cap: head.cap, used: head.used, caveats: head.caveats };
     const partial = head.missing.length ? head.missing.map((l) => `${l}: no reading yet`).join("; ") : null;
     const st = poolStats(models, pool, rng.now, rng.T1, windowLabel, { burnFailed, partial, minSpan });
@@ -632,7 +696,8 @@
       oldest: reads.length ? Math.min(...reads) : NaN, stale: !freshness.fresh || head.resetSince.length > 0 };
     if (!pool) return { ...out, steps: [], chart: { remaining: { rec: [], proj: [], proj24: null }, drain: { rec: [], proj: [], proj24: null }, drainCap: 2 } };
     const steps = [...pool.steps];
-    for (const { lines } of models) {
+    for (const { acct, lines } of models) {
+      if (pool.fillFirst) { steps.push(...(pool.routes?.[acct.credential]?.resets || [])); continue; }
       const w = lines.find((l) => l.key === "weekly");
       const known = w.burn && w.burn.per_hour !== null && w.burn.per_hour !== undefined;
       const start = w.meter.pct === null ? null : { t: pool.split, v: w.meter.pct };
@@ -1389,27 +1454,40 @@
         drainCap: Math.max(2, Math.ceil(Math.max(0, ...lab.chart.drain.rec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
   }
   /** One Claude account as its own lab: its weekly line, its pace stats, and its usual-week line. */
-  function accountLab(model, rng, f) {
+  function accountLab(model, rng, pool) {
     const { acct, burn } = model, w = model.lines.find((l) => l.key === "weekly");
     const b = burn && burn.weekly, now = rng.now;
-    const rw = runway(acct.weekly, b, now);
+    const route = pool && pool.fillFirst ? pool.routes?.[acct.credential] : null;
+    const routed = pool && pool.fillFirst;
+    const reason = pool && pool.demand === null ? 'Pool demand unknown' : 'derived from fill-first routing, hub order';
+    const empty = route && route.pts.find(p=>p.v>=100 && p.t>=now);
+    const rw = routed ? empty ? {value:empty.t <= now ? 'Empty now' : span(empty.t-now),sub:reason,at:empty.t}
+      : {value:route ? 'Not by '+dayDate(rng.T1) : 'Unknown',sub:reason} : runway(acct.weekly, b, now);
     const reset = ms(acct.weekly.reset_at);
     const nextReset = Number.isFinite(reset) && reset > now ? { gain: b && b.next_reset && b.next_reset.pct !== null ? "+" + r0(b.next_reset.pct) + "%" : null,
       value: dayHm(reset), sub: `in ${span(reset - now)}` } : { gain: null, value: "Unknown", sub: acct.weekly.state === "reset-since" ? "passed; no reading since" : "no reset time reported" };
     const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: paceCoverage(b) || "this account" }
       : { value: "Unknown", sub: paceWhy(acct, b) };
+    if (routed) {
+      burnStat.value = pool.demand === null ? 'Unknown' : r1(pool.demand)+'%/h';
+      burnStat.sub = 'combined pool demand; '+reason;
+      const gain = route && Number.isFinite(reset) ? valueAt(route.pts,reset,'before') : null;
+      nextReset.gain = gain === null ? null : '+'+r0(gain)+'%';
+      nextReset.sub += '; '+reason;
+    }
     const st = { poolEmpty: { value: rw.value, sub: rw.sub }, firstEmpty: { value: rw.value, sub: rw.sub }, nextReset, burn: burnStat };
     const hours = w ? new Set(w.rec.pts.map((p) => Math.floor(p.t / H))).size : 0;
     const base = { id: "claude", name: acct.label, count: 1, cap: 100, used: acct.weekly.pct, read: ms(acct.read_at), stale: acct.weekly.state === "stale",
-      st, runwayStat: rw, compact: !w || hours < MIN_HISTORY_HOURS ? `No chart yet: ${hours} h of history for ${acct.label}.` : null,
-      steps: w ? [...w.rec.steps, ...(w.proj ? w.proj.resets : [])] : [] };
+      st, runwayStat: rw, note:routed ? reason : null, compact: !w || hours < MIN_HISTORY_HOURS ? `No chart yet: ${hours} h of history for ${acct.label}.` : null,
+      steps: w ? [...w.rec.steps, ...(routed ? route?.resets || [] : w.proj ? w.proj.resets : [])] : [] };
     if (!w) return base;
-    const recUsed = w.rec.pts, projUsed = w.proj ? w.proj.pts : [];
+    const recUsed = w.rec.pts, projUsed = routed ? route?.pts || [] : w.proj ? w.proj.pts : [];
+    const p24 = routed ? pool.routes24?.[acct.credential]?.pts : w.proj24?.pts;
     const dRec = drain(recUsed, rng.T0, w.last ? w.last.t : now), dProj = projUsed.length ? drain(projUsed, projUsed[0].t, rng.T1) : [];
     const held = heldRun(w.meter, now, rng.T1);
-    return { ...base, chart: { remaining: { rec: toLeft(recUsed, 100), inferred:w.rec.inferred ? toLeft(w.rec.inferred,100) : null, proj: toLeft(projUsed, 100), proj24: w.proj24 ? toLeft(w.proj24.pts, 100) : null,
+    return { ...base, chart: { remaining: { rec: toLeft(recUsed, 100), inferred:w.rec.inferred ? toLeft(w.rec.inferred,100) : null, proj: toLeft(projUsed, 100), proj24: p24 ? toLeft(p24, 100) : null,
       held: held ? toLeft(held, 100) : null },
-      drain: { rec: dRec, proj: dProj, proj24: w.proj24 ? drain(w.proj24.pts, w.proj24.pts[0].t, rng.T1) : null,
+      drain: { rec: dRec, proj: dProj, proj24: p24 ? drain(p24, p24[0].t, rng.T1) : null,
         held: held ? held.map(({ t }) => ({ t, v: 0 })) : null },
       drainCap: Math.max(2, Math.ceil(Math.max(0, ...dRec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
   }
@@ -1427,7 +1505,7 @@
     agentBarStart, spendHeading, spendEmpty, spendAppsHeading, usd, stripLabel, splitParts, dayOf, tokenWords, shortTokens,
     stripModel, stripCaption, stripPeak, peakPill, foldProjects, starred, SPEND_SPECIAL,
     coverageWords, periodWords, spanWords, shareWords, barReadout, modelClasses,
-    accountModel, poolHeadline, fablePool, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, boundLimit, chartLegend, forecastFor, allowanceRows, allowancesHtml, drain, runway, heldWords, heldRun, heldTip, tipText, timedJSON,
+    dispatchPool, accountModel, poolHeadline, fablePool, poolModel, poolStats, vendorsFromTools, windowWords, limitName, vendorLimits, boundLimit, chartLegend, forecastFor, allowanceRows, allowancesHtml, drain, runway, heldWords, heldRun, heldTip, tipText, timedJSON,
     readingGaps, gapWords, segments, vendorPace,
     locationNote,
     refreshWords, agyRefreshWords, newerAgy, keepAgy, usableAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
@@ -2117,7 +2195,9 @@
       const rough = !f && lab.pool && !noRough ? sumForecasts(fs.map((x) => x.rough), lab.pool.split, lab.models.map((m) => m.acct.label))
         : !f && noRough ? { method: "recent-pace", points: null,
           reason: `${noRough.acct.label}: ${((fs[lab.models.indexOf(noRough)] || {}).rough || {}).reason || "no rough estimate served"}` } : null;
-      const shown = shownLab(lab, f || { points: null, reason: why, words: why, rough, next: miss && miss.next ? `${miss.next} for ${missing.acct.label}` : null }, rng, null, `weekly limit, ${poolWord.toLowerCase()}`);
+      const usualBase = ui.view === 'usual' && lab.pool?.fillFirst ? {...lab,
+        st:{...lab.st,nextReset:poolStats(lab.models,null,rng.now,rng.T1,wlabel()).nextReset}} : lab;
+      const shown = shownLab(usualBase, f || { points: null, reason: why, words: why, rough, next: miss && miss.next ? `${miss.next} for ${missing.acct.label}` : null }, rng, null, `weekly limit, ${poolWord.toLowerCase()}`);
       if (shown.usual && !shown.usual.rough) { shown.usual.words = "Accuracy is measured for each account on its own; choose an account to see its record."; shown.usual.rows = null; }
       const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
       // The pool has no single reset: the tile names the first account to reset.
@@ -2135,7 +2215,8 @@
     const model = lab.models.find((m) => m.acct.credential === ui.claudeView);
     const acct = model.acct, read = ms(acct.read_at);
     identityControl(section, "claude", acct.account_handle);
-    const shown = shownLab(accountLab(model, rng), served(weeklyOf(model), fc.error), rng, undefined, "weekly limit");
+    const routingNote = lab.pool?.fillFirst ? lab.notes.join("; ") : null;
+    const shown = shownLab(accountLab(model, rng, ui.view === "pace" ? lab.pool : null), served(weeklyOf(model), fc.error), rng, undefined, "weekly limit");
     // The hub sends no Fable entitlement signal: an unread Fable meter is unread, never "not on this account".
     const fable = acct.fable || { state: "none", pct: null };
     const unread = fable.pct === null || fable.pct === undefined;
@@ -2144,6 +2225,7 @@
       unread ? { missing: fable.state === "reset-since" ? "no Fable reading since its reset" : "no Fable reading on this account yet" } : null)];
     section.insertAdjacentHTML("beforeend", `<p class="acct-meta">${esc(servesWords(acct, data.routing, data.accounts))} · ` +
       `${Number.isFinite(read) ? "read " + esc(span(now - read)) + " ago" : "never read"}</p>` +
+      (routingNote ? `<p class="lab-note">${esc(routingNote)}.</p>` : "") +
       meters([meterTile("Weekly limit", acct.weekly, now), meterTile("Fable weekly limit", fable, now),
         meterTile("5-hour limit", { quiet: "Not reported by the hub" }, now)]) + `<dl class="stats">${statsHtml(shown)}</dl>`);
     appendChart(section, shown, rng, { id: `claude-${acct.credential}`, aria: `${acct.label}: weekly percent left, recorded and predicted`, legend: "Weekly" });

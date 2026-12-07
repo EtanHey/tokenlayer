@@ -267,3 +267,13 @@ test('inferred weekly and Fable forecasts survive the real GET path from full, w
   expect(f.rough.anchor).toBe('inferred');
  }
 });
+
+test('overview exposes only a credential-wide cooling deadline for the fill-first forecast', async () => {
+  const hub=fakeHub();
+  hub.obs[0]!.cooldowns=[{scope:'credential',reason:'quota',retry_at:new Date(now+2*3_600_000).toISOString(),remaining_seconds:0},
+    {scope:'model',model_key:'synthetic-model',reason:'quota',retry_at:new Date(now+9*3_600_000).toISOString(),remaining_seconds:0}];
+  const body=await (await get(handler(hub),'/api/overview')).json();
+  expect(body.accounts[0].cooldown_until).toBe(new Date(now+2*3_600_000).toISOString());
+  expect(body.accounts[1].cooldown_until).toBe('1970-01-01T00:00:00.000Z');
+  expect(JSON.stringify(body.accounts)).not.toContain('synthetic-model');
+});

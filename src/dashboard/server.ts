@@ -603,6 +603,9 @@ export function createHandler(o: {
       const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.weekly : undefined);
       const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.fable : undefined);
       return { label, credential: labelHash(c.auth_index), status: c.status,
+        // Credential-wide cooling can defer fill-first demand. Do not expose model ids or credential identities.
+        cooldown_until: new Date(Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === 'credential').map(x =>
+          Math.max(Date.parse(x.retry_at ?? '') || 0, now + (x.remaining_seconds ?? 0) * 1000)))).toISOString(),
         ...(!lean ? {account_handle: claudeHandle(c)} : {}),
         role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
           : "all models (by priority)",
