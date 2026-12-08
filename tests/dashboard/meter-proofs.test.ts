@@ -160,6 +160,14 @@ test('future vendor observation cannot infer full from a passed reset', () => {
   expect(d).toMatchObject({ pct: null, state: 'none' });
 });
 
+test('a reading a few seconds ahead of the browser clock still shows its tiles', () => {
+  // The writer's clock may run slightly ahead; vendorMeter tolerates up to a minute, so tiles must too.
+  const limits = TL.vendorLimits({ id: 'codex', stale: false }, { observed_at: iso(now + 5e3), windows: [
+    { id: 'primary', pct: 40, window: '7d', resets_at: iso(now + 24 * H) }] }, now);
+  expect(limits[0].m.state).not.toBe('not-current');
+  expect(limits[0].m.pct).toBe(40);
+});
+
 test('mutation gaps: future recovery is refused and summary fullness counts usable accounts', () => {
   const header = { utilization: 0.62, reset: now + WEEK, observedAt: now - 60_000, status: 'allowed' };
   const future = { utilization: 0.1, reset: now + WEEK, observedAt: now + 1, source: 'usage' };

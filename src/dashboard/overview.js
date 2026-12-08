@@ -504,8 +504,8 @@
   /** A passed reset refills this allowance, even if the old measurement is stale. Roll only a reported fixed
    * length: "monthly" and "session" alone do not tell us when the next reset is. Never substitute a week. */
   function windowMeter(lab, w, now, observed = lab.read) {
-    // A future observation cannot establish either a measurement or an inferred refill.
-    if (Number.isFinite(observed) && observed > now) return { pct: null, state: "not-current" };
+    // An observation more than a minute ahead (beyond clock skew, as in vendorMeter) cannot establish either a measurement or an inferred refill.
+    if (Number.isFinite(observed) && observed > now + MIN) return { pct: null, state: "not-current" };
     const reset = ms(w.resets_at);
     if (Number.isFinite(reset) && reset <= now) {
       const n = /^(\d+)([mhd])$/.exec(String(w.window || ""));
