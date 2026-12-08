@@ -166,8 +166,7 @@
         used += m.pct; counted++;
         if (m.state === "inferred-full") resetSince.push(a.label);
         if (m.state === "stale") stale.push({ label: a.label, age: Math.max(0, now - ms(m.observed_at)) });
-      } else if (m && m.state === "reset-since") { counted++; resetSince.push(a.label); }
-      else missing.push(a.label);
+      } else missing.push(a.label);
     }
     const caveats = [...resetSince.map((l) => `${l}: 100% left · inferred from its reset`),
       ...missing.map((l) => `${l} has no reading yet, so it is not in this total`)];
@@ -207,7 +206,6 @@
   function paceWhy(acct, b, minSpan = 15) {
     const m = acct.weekly || {};
     if (m.state === "inferred-full") return `${acct.label}: 100% left · inferred; no measured pace yet`;
-    if (m.state === "reset-since") return `${acct.label}: no reading since its reset`;
     if (m.state === "none" || m.pct === null) return `${acct.label}: no reading yet`;
     if (b && Number.isFinite(b.span_min) && b.span_min < minSpan) return `${acct.label}: only ${b.span_min} min of readings (needs ${minSpan})`;
     return `${acct.label}'s pace unknown`;
@@ -510,11 +508,24 @@
       && total.window === auto.window && (total.kind ?? null) === (auto.kind ?? null) && Number.isFinite(ms(total.resets_at))
       && ms(total.resets_at) === ms(auto.resets_at) ? total : null;
   }
-  /** One window's state on the card: past its own reset, not current (the reading is old), or a current reading. */
-  const windowMeter = (lab, w, now) => Number.isFinite(ms(w.resets_at)) && ms(w.resets_at) <= now ? { pct: null, state: "reset-since" }
-    : lab.stale ? { pct: null, state: "not-current" } : { pct: w.pct, reset_at: w.resets_at, state: "fresh" };
+  /** A passed reset refills this allowance, even if the old measurement is stale. Roll only a reported fixed
+   * length: "monthly" and "session" alone do not tell us when the next reset is. Never substitute a week. */
+  function windowMeter(lab, w, now) {
+    const reset = ms(w.resets_at);
+    if (Number.isFinite(reset) && reset <= now) {
+      const n = /^(\d+)([mhd])$/.exec(String(w.window || ""));
+      const length = n ? +n[1] * { m: MIN, h: H, d: D }[n[2]]
+        : { weekly: 7 * D, daily: D }[w.window] || (w.kind === "weekly" ? 7 * D : null);
+      const next = length > 0 ? reset + (Math.floor((now - reset) / length) + 1) * length : NaN;
+      const known = Number.isFinite(next) && next > now && next <= 8.64e15;
+      return { pct: 0, state: "inferred-full", basis: "inferred", reset_at: known ? new Date(next).toISOString() : null,
+        words: "100% left · inferred from reset" + (known ? "" : "; next reset unknown (window length not reported)") };
+    }
+    return lab.stale ? { pct: null, state: "not-current" }
+      : { pct: Number.isFinite(w.pct) ? Math.max(0, Math.min(100, w.pct)) : null, reset_at: w.resets_at, state: "fresh", basis: "measured", source: "vendor" };
+  }
   /** The limits a provider's row shows, as [{head, short, m, ids}], longest period first: every window Codex and Grok Build
-   * report, else its one binding meter. A window past its own reset has not been read since (whatever else is wrong); a
+   * report, else its one binding meter. A window past its own reset is full, explicitly inferred; a
    * reading that is not current keeps its columns with no number. A reported 0% is a reading like any other. `short` is
    * the phone label when every limit shares one period, which the group head then names. `ids` are the reported windows
    * the tile stands for: Grok Build's plan total that only repeats its sole allowance shares that allowance's tile. */
@@ -556,7 +567,7 @@
       const w = r.windows.find((x) => x.id === id);
       if (!w) return { id, name, pct: null, reset_at: null, window: null, state: "not-reported" };
       const m = windowMeter(lab, w, now);
-      return { id, name, pct: m.pct, reset_at: w.resets_at ?? null, window: w.window ?? null, state: m.state };
+      return { id, name, pct: m.pct, reset_at: m.state === "inferred-full" ? m.reset_at : w.resets_at ?? null, window: w.window ?? null, state: m.state, words: m.words };
     });
   }
   /** "40.39%": the breakdown's precision, two decimals, so readings the tiles round alike still read apart. */
@@ -569,9 +580,9 @@
     const reported = list.filter((a) => a.state !== "not-reported").length;
     const item = (a) => {
       const z = ms(a.reset_at), reset = Number.isFinite(z) ? (z > now ? `resets ${fullDay(z)} · in ${span(z - now)}` : `reset ${fullDay(z)}`) : "reset time unknown";
-      const value = a.state === "fresh" ? `<b>${pct2(100 - a.pct)} left</b>` : `<b class="none">${a.state === "not-reported" ? "Not reported"
-        : a.state === "reset-since" ? "No reading since its reset" : "Not current"}</b>`;
-      const sub = a.state === "not-reported" ? "Grok Build sent no reading for it" : esc(reset) + (a.window ? `, ${esc(cycleWords(a.window))} cycle` : "");
+      const value = a.state === "fresh" || a.state === "inferred-full" ? `<b>${pct2(100 - a.pct)} left</b>` : `<b class="none">${a.state === "not-reported" ? "Not reported"
+        : "Not current"}</b>`;
+      const sub = a.state === "not-reported" ? "Grok Build sent no reading for it" : (a.state === "inferred-full" ? esc(a.words) + "; " : "") + esc(reset) + (a.window ? `, ${esc(cycleWords(a.window))} cycle` : "");
       return `<div class="allowance ${a.state}"><dt>${esc(a.name)}</dt><dd>${value} <span class="sub">${sub}</span></dd></div>`;
     };
     return `<details class="allowances"${open ? " open" : ""}><summary data-focus="allowances:${esc(lab.id)}">Allowances (${reported} of ${list.length} reported)</summary>
@@ -1918,7 +1929,7 @@
       : Number.isFinite(z) ? (z > now ? `resets ${esc(fullDay(z))} · in ${esc(span(z - now))}` : `reset ${esc(fullDay(z))}`) : "reset time unknown";
     return `<div class="agy-meter"><span class="agy-label">${esc(label)}</span><div class="figure"><span class="big">${r0(left)}%</span><span class="of">${of}</span></div>
       <div class="bar agy-bar${left / cap <= 0.15 ? " low" : ""}" role="img" aria-label="${esc(label)}: ${r0(left)}% ${of}"><i data-w="${Math.max(0, Math.min(100, left / cap * 100))}"></i></div>
-      <p class="agy-when">${m.basis === "measured" ? "Measured · " : ""}${when}</p></div>`;
+      <p class="agy-when">${m.basis === "measured" && m.source !== "vendor" ? "Measured · " : ""}${when}</p></div>`;
   }
   /**
    * The pooled Fable tile: the current total, then one bar segment and one row per account in its own units (% left of

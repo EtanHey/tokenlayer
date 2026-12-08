@@ -1335,7 +1335,7 @@ async function until(b: typeof shared, expression: string, ok: (m: any) => boole
   return m;
 }
 // Cut B round 2 (cards since cut D): the limits' quiet states. Codex read a minute ago, its 5-hour window past its reset and its weekly current;
-// Grok Build's last reading 3 h old. Each keeps its columns: "none since its reset", "not current".
+// Grok Build has an expired allowance and stale measurements. Expired windows show full, explicitly inferred.
 for (const width of [390, 1440])
   test.skipIf(!chrome)(`Usage limits cards: a window past its reset and a reading not current, at ${width} px`, async () => {
     const at = (ms: number) => new Date(now + ms).toISOString(), H = 3600_000;
@@ -1345,9 +1345,10 @@ for (const width of [390, 1440])
           { id: "secondary", kind: "weekly", window: "7d", pct: 30, resets_at: at(3 * 24 * H) }] },
       cursor: { name: "Grok Build", pct: 54, window: "30d", kind: "monthly", resets_at: at(6 * 24 * H), observed_at: at(-3 * H), stale: true,
         stale_reason: "No reading for 3 h (limit 10 min)",
-        windows: ["totalPercentUsed", "autoPercentUsed", "apiPercentUsed"].map((id, i) => ({ id, kind: "monthly", window: "30d", pct: [54, 31.5, 0][i], resets_at: at(6 * 24 * H) })) },
+        windows: ["totalPercentUsed", "autoPercentUsed", "apiPercentUsed"].map((id, i) => ({ id, kind: "monthly", window: "30d", pct: [54, 31.5, 0][i], resets_at: at(i === 1 ? -31 * 24 * H : 6 * 24 * H) })) },
     });
     const b = shared;
+    const { identifier: clockScript } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${now};` });
     try {
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/`);
@@ -1355,18 +1356,28 @@ for (const width of [390, 1440])
         ['codex','cursor'].map(id => { const g = document.querySelector('#limits article.lab[data-lab=' + id + ']');
           return [id, { cells: [...g.querySelectorAll('.agy-meter')].map(c => c.innerText.replace(/\\s+/g, ' ').trim()),
             rect: g.getBoundingClientRect().toJSON() }]; }))) : "{}"`, (x) => !!x.cursor);
-      // Each limit keeps its tile and says why it has no number: "none since its reset", "not current".
-      expect(m.codex.cells).toEqual([expect.stringMatching(/^Weekly limit 70% left resets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in [23] d/),
-        "5-hour limit No reading none since its reset"]);
-      expect(m.cursor.cells).toEqual(["Monthly limit, all models", "Monthly limit, Grok, Composer & Auto", "Monthly limit, other models"]
-        .map(l => l + " Not current"));
-      expect(await b.evaluate("document.documentElement.scrollWidth")).toBeLessThanOrEqual(width);
       if (process.env.D2_SHOTS) for (const id of ["codex", "cursor"]) {
         const r = m[id].rect, y = r.y + (await b.evaluate("scrollY"));
         const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y, width, height: r.height, scale: 1 } });
         await Bun.write(join(process.env.D2_SHOTS, `states-${width}-${id}-card.png`), Buffer.from(shot.data, "base64"));
+        if (id === "cursor" && !process.env.U2_BASE) {
+          await b.evaluate("document.querySelector('#limits article.lab[data-lab=cursor] details.allowances').open = true; true");
+          await until(b, "JSON.stringify({open:document.querySelector('#limits article.lab[data-lab=cursor] details.allowances').open})", x => x.open);
+          const rect = JSON.parse(await b.evaluate("JSON.stringify(document.querySelector('#limits article.lab[data-lab=cursor]').getBoundingClientRect())"));
+          const opened = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+            clip: { x: 0, y: rect.y + await b.evaluate("scrollY"), width, height: rect.height, scale: 1 } });
+          await Bun.write(join(process.env.D2_SHOTS, `states-${width}-${id}-open.png`), Buffer.from(opened.data, "base64"));
+        }
       }
+      // The expired window refills even when its last measurement is old. Other stale windows stay unavailable.
+      expect(m.codex.cells).toEqual([expect.stringMatching(/^Weekly limit 70% left resets/),
+        expect.stringMatching(/^5-hour limit 100% left 100% left · inferred from reset; resets/)]);
+      expect(m.cursor.cells).toEqual(["Monthly limit, all models Not current",
+        expect.stringMatching(/^Monthly limit, Grok, Composer & Auto 100% left 100% left · inferred from reset; resets/),
+        "Monthly limit, other models Not current"]);
+      expect(await b.evaluate("document.documentElement.scrollWidth")).toBeLessThanOrEqual(width);
     } finally {
+      await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: clockScript });
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);
     }
@@ -1437,7 +1448,7 @@ for (const width of [390, 1440])
       const m = await until(b, `document.querySelector('#limits article.lab[data-lab=codex] .agy-meter') ? JSON.stringify({
         cells: [...document.querySelectorAll('#limits article.lab[data-lab=codex] .agy-meter')].map(c => c.innerText.replace(/\\s+/g, ' ').trim()) }) : "{}"`, (x) => !!x.cells);
       expect(m.cells).toEqual([expect.stringMatching(/^Weekly limit 8% left resets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in [23] d/),
-        "5-hour limit No reading none since its reset"]);
+        expect.stringMatching(/^5-hour limit 100% left 100% left · inferred from reset; resets/)]);
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);
@@ -2931,7 +2942,7 @@ test.skipIf(!chrome)("a binding window rebound in the browser never borrows the 
     await shared.goto(`http://127.0.0.1:${server.port}/`);
     const v = await until(shared, `JSON.stringify({text: document.querySelector('#limits article[data-lab=codex]')?.innerText})`, (m) => m.text?.includes("70%"));
     expect(v.text).toContain("70%");
-    expect(v.text).toContain("No reading");
+    expect(v.text).toContain("100% left · inferred from reset");
     expect(v.text.includes("43.7 pts")).toBe(false);
   } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
 }, 30_000);
@@ -2977,9 +2988,10 @@ test.skipIf(!chrome)("after the browser rebinds Codex to its weekly window, the 
     expect(v.text).toContain("Usual week, weekly limit");
     expect(v.text).toContain("6 h ahead: off by 2.1 pts on average");
     expect(v.text.includes("43.7")).toBe(false);
-    // The expired 5-hour window has no reading since its reset: it says so instead of drawing a line.
+    // The expired 5-hour window is full by inference; it still cannot borrow another window's forecast.
     expect(v.text).toContain("Usual week, 5-hour limit");
-    expect(v.text).toContain("No reading since its reset");
+    expect(v.text).toContain("100% left · inferred from reset");
+    expect(v.text).toContain("Only the tightest limit's readings are recorded");
   } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
 }, 30_000);
 

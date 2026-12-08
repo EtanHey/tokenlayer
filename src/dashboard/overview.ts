@@ -76,7 +76,7 @@ export function labeller(emails: (string | undefined)[]) {
 export type Quota = { utilization: number | null; status: string; reset: unknown; observed_at: string | null };
 export type Meter = {
   /** fresh: recent; held: no relevant hub requests since an older reading; stale: unproven; inferred-full: reset passed; none: unread. */
-  state: "fresh" | "held" | "stale" | "reset-since" | "inferred-full" | "none";
+  state: "fresh" | "held" | "stale" | "inferred-full" | "none";
   basis?: "measured" | "inferred" | null;
   inferred_from?: string | null;
   inferred_at?: string | null;
@@ -181,7 +181,7 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
   const readings = s.slice(start).reduce((a, x) => a + (x.n ?? 1), 0);
   const base = { window: paceWindowWords(windowHours), readings, span_min: Math.round(span / MIN),
     lookback_hours: windowHours, since: first ? iso(first.at) : null, cut, data_from: s[0] ? iso(s[0].at) : null };
-  if (m.state === "none" || m.state === "reset-since")
+  if (m.state === "none")
     return { ...base, per_hour: null, empty_at: null, words: "No pace: no reading in this cycle yet" };
   if (span < LIMITS.paceMinSpanMin * MIN)
     return { ...base, per_hour: null, empty_at: null, words:
@@ -198,7 +198,7 @@ export function pace(samples: Sample[], m: Meter, now: number, windowHours = 3):
 }
 
 export type Outlook = {
-  kind: "full" | "runs-out" | "lasts" | "out" | "reset-since" | "unknown";
+  kind: "full" | "runs-out" | "lasts" | "out" | "unknown";
   words: string;
   /** Percent used when the reset arrives, at this pace (only when it lasts). */
   at_reset_pct: number | null;
@@ -207,7 +207,6 @@ export function outlook(m: Meter, p: Pace, now: number): Outlook {
   const reset = toMs(m.reset_at), empty = toMs(p.empty_at);
   if (m.state === "inferred-full") return { kind:"full", words:`Full; resets ${clock(reset)} (inferred)`, at_reset_pct:null };
   if (m.state === "none") return { kind: "unknown", words: m.words, at_reset_pct: null };
-  if (m.state === "reset-since") return { kind: "reset-since", words: m.words, at_reset_pct: null };
   if (m.pct! >= 100 || m.status === "rejected")
     return { kind: "out", words: `Used up. It comes back at its reset, ${clock(reset)}`, at_reset_pct: null };
   if (p.per_hour === null)

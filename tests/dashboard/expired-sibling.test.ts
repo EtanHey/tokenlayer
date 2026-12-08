@@ -45,7 +45,7 @@ const page = (v: any) => {
   return { used: lab.used, stale: !!lab.stale, words: TL.windowWords(lab),
     limits: TL.vendorLimits(lab, v.vendors.codex, now).map((l: any) => [l.head, l.m.pct, l.m.state]) };
 };
-const table = [["Weekly limit", 0, "fresh"], ["5-hour limit", null, "reset-since"]];
+const table = [["Weekly limit", 0, "fresh"], ["5-hour limit", 0, "inferred-full"]];
 
 test("collection binds the current weekly window, not the expired 5-hour one", async () => {
   const v = await collect(cache);
@@ -93,7 +93,7 @@ test("source age still marks the whole reading stale, and every window expired i
   expect(v.codex.stale).toBe(true);
   const s = await snapshot(v);
   expect(s.vendors.codex.stale_reason).toBe("No reading since reset");
-  expect(page(s).limits).toEqual([["Weekly limit", null, "reset-since"], ["5-hour limit", null, "reset-since"]]);
+  expect(page(s).limits).toEqual([["Weekly limit", 0, "inferred-full"], ["5-hour limit", 0, "inferred-full"]]);
 });
 
 test("a malformed supplied reset drops that window; an absent reset is still a reading", async () => {

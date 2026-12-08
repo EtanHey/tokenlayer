@@ -241,3 +241,9 @@ The legacy Routing APIs (`/api/accounts`, `/api/state`, `/api/metrics`,
 `/api/sessions` and `/api/burn`) retain their existing account-key contracts.
 This change limits default identity exposure on the Usage page and adds its
 explicit reveal; it does not migrate those separate Routing contracts.
+
+## Dashboard windows after reset
+
+Codex and Grok Build allowance tiles show **100% left, inferred** after their reported reset passes, even when the last measurement is stale. Each fixed duration (`5h`, `7d`, `14d`, or a minute duration) rolls forward by whole windows to the first future reset. A monthly/session name alone does not define a duration: the tile still shows inferred full capacity and says that the next reset is unknown. Grok Build's allowance disclosure uses that same inferred value and next reset. Stale measured siblings whose resets have not passed still say Not current.
+
+This inference is a dashboard presentation rule. Collection/binding and the menu-bar vendor API retain their current-reading contract; the latter still returns null for expired windows. Claude's dashboard and writer use the shared weekly inference rule.

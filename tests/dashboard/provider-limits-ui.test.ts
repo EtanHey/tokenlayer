@@ -65,10 +65,10 @@ test("a window past its own reset is unread since; a stale reading keeps its col
   ];
   const fresh = { vendors: { codex: { name: "Codex", pct: 30, window: "7d", kind: "weekly", resets_at: iso(now + 3 * D), observed_at: iso(now - 60_000),
     stale: false, stale_reason: null, windows } } };
-  expect(table("codex", "Codex", fresh).limits).toEqual([["Weekly limit", 30, "fresh"], ["5-hour limit", null, "reset-since"]]);
+  expect(table("codex", "Codex", fresh).limits).toEqual([["Weekly limit", 30, "fresh"], ["5-hour limit", 0, "inferred-full"]]);
   const stale = { vendors: { codex: { ...fresh.vendors.codex, observed_at: iso(now - 3 * H), stale: true, stale_reason: "No reading for 3 h (limit 10 min)" } } };
   // A window past its reset says so even when the reading is also old; the other windows are not current.
-  expect(table("codex", "Codex", stale).limits).toEqual([["Weekly limit", null, "not-current"], ["5-hour limit", null, "reset-since"]]);
+  expect(table("codex", "Codex", stale).limits).toEqual([["Weekly limit", null, "not-current"], ["5-hour limit", 0, "inferred-full"]]);
 });
 
 test("an old single-window snapshot shows its one limit by its own length; nothing read at all is one unlabelled limit", () => {

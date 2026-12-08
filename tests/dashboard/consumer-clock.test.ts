@@ -43,10 +43,10 @@ const sent = { codex: { pct: 92, window: "5h", resets_at: iso(T + 1000), observe
 test("page: a binding window that resets after the feed read gives way to the current weekly 0%", async () => {
   const s = await snapshotAt(sent, T);
   expect(s.vendors.codex.pct).toBe(92); // the feed's own choice at T
-  expect(pageAt(s, T + 1001)).toEqual({ used: 0, stale: false, limits: [["Weekly limit", 0, "fresh"], ["5-hour limit", null, "reset-since"]] });
+  expect(pageAt(s, T + 1001)).toEqual({ used: 0, stale: false, limits: [["Weekly limit", 0, "fresh"], ["5-hour limit", 0, "inferred-full"]] });
   // Through the usage.json fallback too.
   const fallback = TL.vendorsFromTools({ m4: { generated_at: iso(T - 20_000) }, rows: rows(sent, T) }, T);
-  expect(pageAt(fallback, T + 1001)).toEqual({ used: 0, stale: false, limits: [["Weekly limit", 0, "fresh"], ["5-hour limit", null, "reset-since"]] });
+  expect(pageAt(fallback, T + 1001)).toEqual({ used: 0, stale: false, limits: [["Weekly limit", 0, "fresh"], ["5-hour limit", 0, "inferred-full"]] });
 });
 
 test("menu bar: the same snapshot read at a later as_of reports the weekly 0% as the current value", async () => {
