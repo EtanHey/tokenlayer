@@ -1,22 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, rm } from 'node:fs/promises';
+import { writeAtomic } from '../lib/atomic-write';
 import { join } from 'node:path';
-import { envelope, sendVendorBatch } from './vendor-transfer';
+import { sendVendorBatch, type VendorEnvelope } from './vendor-transfer';
 
 export const VENDOR_RETENTION_DAYS = 30;
 export const VENDOR_SNAPSHOT_BYTES = 64 * 1024;
 const BATCH = 120;
 const queuedName = /^\d{13}-[\da-f-]{36}\.json$/;
 const inboxName = /^batch-[a-zA-Z0-9]{6}$/;
-
-export async function writeAtomic(path: string, text: string, mode: number) {
-  const tmp = `${path}.${process.pid}.tmp`;
-  try {
-    await writeFile(tmp, text, {mode, flag:'wx'});
-    await chmod(tmp, mode);
-    await rename(tmp, path);
-  } finally { await rm(tmp, {force:true}); }
-}
 
 async function readBounded(path: string, limit: number) {
   const file = await open(path, 'r');
@@ -28,9 +20,8 @@ async function readBounded(path: string, limit: number) {
 }
 
 /** Save observations before attempting SSH. Empty reports still update the latest snapshot and drain the backlog. */
-export async function queueVendorTransfer(config: string, vendors: unknown, now: number, send = sendVendorBatch) {
+export async function queueVendorTransfer(config: string, snapshot: VendorEnvelope, now: number, send = sendVendorBatch) {
   const dir = join(config, 'vendor-outbox');
-  const snapshot = envelope(vendors, now);
   const latest = JSON.stringify(snapshot);
   const hasObservation = Object.values(snapshot.vendors).some(row =>
     row.observed_at !== null && (row.pct !== null || row.windows?.length));

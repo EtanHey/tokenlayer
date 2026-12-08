@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { publishM4Threads, threadSnapshot } from '../../src/usage/thread-transfer';
@@ -81,7 +81,7 @@ test('T3 read and transfer failures leave the next transfer eligible', async () 
   expect(calls).toEqual(['send failed', 'titles sent']);
 });
 
-test('the installed usage entry point saves usage through read and SSH failures, then sends a valid snapshot', async () => {
+test('the installed writer saves usage, replays queued vendors and retries titles after an SSH outage', async () => {
   const home = temp();
   for (const [source, output] of [['main', 'usage'], ['m4-main', 'threads-m4']]) {
     const build = await Bun.build({ entrypoints: [`src/usage/${source}.ts`], target: 'bun' });
@@ -90,6 +90,7 @@ test('the installed usage entry point saves usage through read and SSH failures,
   const preload = join(home, 'offline.ts');
   const usage = join(home, '.config/tokenlayer/usage.json');
   const captured = join(home, 'captured.json');
+  const vendorBatch = join(home, 'vendor-batch.jsonl');
   writeFileSync(preload, `
     import { existsSync } from 'node:fs';
     Bun.spawn = (argv, options) => {
@@ -99,7 +100,11 @@ test('the installed usage entry point saves usage through read and SSH failures,
         const receipt = Bun.write(${JSON.stringify(captured)}, options.stdin);
         return { exited: receipt.then(() => process.env.FAIL_TRANSFER ? 1 : 0), kill() {} };
       }
-      if (command.includes('vendors-m4.json')) return { exited: Promise.resolve(0), kill() {} };
+      if (command.includes('vendors-m4.json')) {
+        if (!command.includes('vendor-inbox')) throw Error('installed writer skipped queued transfer');
+        const receipt = Bun.write(${JSON.stringify(vendorBatch)}, options.stdin);
+        return { exited: receipt.then(() => process.env.FAIL_TRANSFER ? 1 : 0), kill() {} };
+      }
       if (!command.includes('/v8/management/credentials')) throw Error('unexpected command');
       return { stdout: new Blob(['{"files":[]}']).stream(), exited: Promise.resolve(0), kill() {} };
     };
@@ -115,14 +120,29 @@ test('the installed usage entry point saves usage through read and SSH failures,
 
   mkdirSync(join(home, '.t3/userdata'), { recursive: true });
   state(join(home, '.t3/userdata/statev2.sqlite'), Date.now());
+  const cache = join(home, '.t3/caches');
+  const previous = new Date(Date.now() - 60_000).toISOString();
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, 'codex.json'), JSON.stringify({
+    driver: 'codex', instanceId: 'codex', enabled: true,
+    usageLimits: { checkedAt: previous, windows: [{ id: 'primary', usedPercent: 12, windowDurationMins: 300 }] },
+  }));
   const failed = run(true);
   expect(failed.exitCode).toBe(0);
-  expect(failed.stderr.toString()).toBe('');
+  expect(failed.stderr.toString()).toBe('Vendor transfer unavailable\n');
   expect(JSON.parse(readFileSync(usage, 'utf8')).stale).toBe(false);
   expect(existsSync(captured)).toBe(true);
   expect(existsSync(marker)).toBe(false);
 
+  const outbox = join(home, '.config/tokenlayer/vendor-outbox');
+  expect(readdirSync(outbox)).toHaveLength(1);
+  rmSync(join(cache, 'codex.json'));
+
   expect(run(false).exitCode).toBe(0);
+  expect(readdirSync(outbox)).toEqual([]);
+  const batch = readFileSync(vendorBatch, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  expect(batch.map(item => item.vendors.codex.observed_at)).toEqual([null, previous]);
+  expect(batch[1].vendors.codex.pct).toBe(12);
   expect(existsSync(marker)).toBe(true);
   expect(JSON.parse(readFileSync(captured, 'utf8')).sessions.deleted).toEqual({
     threadId: 'thread:deleted', title: 'Retired sample', deleted: true,

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { vendorCollector } from '../../src/dashboard/vendor-history';
 import { queueVendorTransfer, readVendorInbox } from '../../src/usage/vendor-queue';
-import { sendVendorBatch } from '../../src/usage/vendor-transfer';
+import { envelope, sendVendorBatch } from '../../src/usage/vendor-transfer';
 
 test('replays the M4 queue into durable M1 storage after downtime and waits for a confirmed insert', async () => {
   const temp = await mkdtemp(join(tmpdir(),'vendor-queue-'));
@@ -16,9 +16,9 @@ test('replays the M4 queue into durable M1 storage after downtime and waits for 
   const offline = async () => {throw Error('offline');};
   try {
     for (const at of [now-120_000, now-60_000]) {
-      await expect(queueVendorTransfer(m4,vendor(at),at,offline)).rejects.toThrow('offline');
+      await expect(queueVendorTransfer(m4,envelope(vendor(at),at),at,offline)).rejects.toThrow('offline');
     }
-    await queueVendorTransfer(m4,vendor(now),now,bytes => sendVendorBatch(bytes, async (argv, input) => {
+    await queueVendorTransfer(m4,envelope(vendor(now),now),now,bytes => sendVendorBatch(bytes, async (argv, input) => {
       // Exercise the production receiver in a fixture directory with no SSH or installed files.
       const script = argv.at(-1)!.replace('"$HOME/.config/tokenlayer"', JSON.stringify(m1));
       const p = Bun.spawn(['/bin/sh','-c',script], {stdin:new Blob([input]), stderr:'pipe'});
@@ -58,14 +58,14 @@ test('an empty latest report drains saved observations without being queued itse
   const now = Date.now();
   const offline = async () => { throw Error('offline'); };
   try {
-    await expect(queueVendorTransfer(dir, {}, now, offline)).rejects.toThrow('offline');
+    await expect(queueVendorTransfer(dir, envelope({}, now), now, offline)).rejects.toThrow('offline');
     expect(await readdir(dir)).toEqual([]);
     const reading = {codex:{pct:0, window:'7d', observed_at:new Date(now).toISOString(), stale:false}};
-    await expect(queueVendorTransfer(dir, reading, now, offline)).rejects.toThrow('offline');
-    await expect(queueVendorTransfer(dir, {}, now + 60_000, offline)).rejects.toThrow('offline');
+    await expect(queueVendorTransfer(dir, envelope(reading, now), now, offline)).rejects.toThrow('offline');
+    await expect(queueVendorTransfer(dir, envelope({}, now + 60_000), now + 60_000, offline)).rejects.toThrow('offline');
     expect(await readdir(join(dir, 'vendor-outbox'))).toHaveLength(1);
 
-    await queueVendorTransfer(dir, {}, now + 120_000, async bytes => {
+    await queueVendorTransfer(dir, envelope({}, now + 120_000), now + 120_000, async bytes => {
       const rows = bytes.trimEnd().split('\n').map(line => JSON.parse(line));
       expect(rows.map(row => row.vendors.codex.pct)).toEqual([null, 0]);
     });

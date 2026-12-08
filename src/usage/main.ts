@@ -8,8 +8,8 @@ import { enrich, parseHistory } from './projection';
 import { emptySnapshot, serialize, staleSnapshot } from './snapshot';
 import { readVendors } from './vendors';
 import { readUse } from './use';
-import { publish, hubSSH } from './vendor-transfer';
-import { queueVendorTransfer, writeAtomic } from './vendor-queue';
+import { envelope, hubSSH, publish, sendSnapshot } from './vendor-transfer';
+import { writeAtomic } from '../lib/atomic-write';
 
 const dir = join(homedir(), '.config/tokenlayer');
 const target = join(dir, 'usage.json');
@@ -35,7 +35,15 @@ const [vendors, use] = await Promise.all([readVendors(join(homedir(), '.t3/cache
 // Counted use joins only the providers that still have a quota slot (Kiro's session history stays in the store).
 for (const v in vendors) vendors[v]!.use = use[v];
 const snapshot = {...value, vendors};
-await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644),
-  (vendors, now = Date.now()) => queueVendorTransfer(dir, vendors, now));
-// The installer places the optional publisher beside this bundle.
-try { await import(new URL('./threads-m4.js', import.meta.url).href); } catch {}
+await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644), async (vendors, at) => {
+  // The installer places the M4 publishers beside this standalone writer.
+  const companion: Partial<typeof import('./m4-main')> | null =
+    await import(new URL('./threads-m4.js', import.meta.url).href).catch(() => null);
+  try {
+    const transfer = envelope(vendors, at);
+    if (companion?.transferVendors) await companion.transferVendors(transfer, at);
+    else await sendSnapshot('vendors', JSON.stringify(transfer) + '\n');
+  } finally {
+    await companion?.publishThreads?.();
+  }
+});

@@ -65,6 +65,8 @@ export function envelope(raw: unknown, at = Date.now()) {
     VENDOR_IDS.map(id => [id, row(v[id], id)])) as Record<typeof VENDOR_IDS[number], ReturnType<typeof row>>};
 }
 
+export type VendorEnvelope = ReturnType<typeof envelope>;
+
 // All shell text is constant. Snapshot bytes go only over stdin. mktemp and mv share a directory.
 const receiver = (name: string) => `set -eu;umask 077;d="$HOME/.config/tokenlayer";mkdir -p "$d";t=$(mktemp "$d/.${name}-m4.XXXXXX");trap 'rm -f "$t"' EXIT HUP INT TERM;cat >"$t";chmod 600 "$t";mv -f "$t" "$d/${name}-m4.json"`;
 export const hubSSH = (command: string) => [...'/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 m1'.split(' '), command];
@@ -88,7 +90,7 @@ export async function sendVendorBatch(bytes: string, run: SSH = ssh) {
 }
 /** A transfer failure cannot undo or fail the completed local usage publication. */
 export async function publish(v: {vendors:unknown}, save: () => Promise<void>,
-  emit: typeof send, log: (message:string) => void = writeErr, at = Date.now()) {
+  emit: (vendors: unknown, at: number) => Promise<void>, log: (message:string) => void = writeErr, at = Date.now()) {
   await save();
   try { await emit(v.vendors, at); } catch { log('Vendor transfer unavailable'); }
 }

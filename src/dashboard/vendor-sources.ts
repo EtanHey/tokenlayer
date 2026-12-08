@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readVendors } from '../usage/vendors';
-import { writeAtomic } from '../usage/vendor-queue';
+import { writeAtomic } from '../lib/atomic-write';
 import { isHandle, readVendorProof, type IdentityProvider } from './identity';
 
 type Pair = {local: string; remote: string; same: boolean};
