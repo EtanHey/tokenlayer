@@ -52,3 +52,25 @@ test('replays the M4 queue into durable M1 storage after downtime and waits for 
     await rm(temp,{recursive:true,force:true});
   }
 });
+
+test('an empty latest report drains saved observations without being queued itself', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vendor-queue-empty-'));
+  const now = Date.now();
+  const offline = async () => { throw Error('offline'); };
+  try {
+    await expect(queueVendorTransfer(dir, {}, now, offline)).rejects.toThrow('offline');
+    expect(await readdir(dir)).toEqual([]);
+    const reading = {codex:{pct:0, window:'7d', observed_at:new Date(now).toISOString(), stale:false}};
+    await expect(queueVendorTransfer(dir, reading, now, offline)).rejects.toThrow('offline');
+    await expect(queueVendorTransfer(dir, {}, now + 60_000, offline)).rejects.toThrow('offline');
+    expect(await readdir(join(dir, 'vendor-outbox'))).toHaveLength(1);
+
+    await queueVendorTransfer(dir, {}, now + 120_000, async bytes => {
+      const rows = bytes.trimEnd().split('\n').map(line => JSON.parse(line));
+      expect(rows.map(row => row.vendors.codex.pct)).toEqual([null, 0]);
+    });
+    expect(await readdir(join(dir, 'vendor-outbox'))).toEqual([]);
+  } finally {
+    await rm(dir, {recursive:true, force:true});
+  }
+});

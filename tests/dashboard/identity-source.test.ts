@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, chmodSync, existsSync, writeFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readVendorIdentity } from '../../src/dashboard/identity';
+import { readVendorIdentity, readVendorProof } from '../../src/dashboard/identity';
 import { localVendorSource } from '../../src/dashboard/vendor-sources';
 import { accountKey } from '../../src/lib/account-handle';
 import { readVendors } from '../../src/usage/vendors';
@@ -31,7 +31,7 @@ for (const provider of ['codex','cursor'] as const) test(provider+' stable revea
     expect(handle).toMatch(/^[a-f0-9]{32}$/);
     const bundled=await Bun.build({entrypoints:[new URL('../../src/dashboard/identity.ts',import.meta.url).pathname],target:'bun',outdir:join(home,'bundle')});
     expect(bundled.success).toBe(true);
-    const deployed=(await import(bundled.outputs[0]!.path)).readVendorIdentity as typeof readVendorIdentity;
+    const deployed = await import(bundled.outputs[0]!.path) as {readVendorIdentity: typeof readVendorIdentity; readVendorProof: typeof readVendorProof};
     const switchHook=join(home,'switch.ts'), switched=join(home,'switched');
     writeFileSync(switchHook,`const fs=require('node:fs'), open=fs.openSync, file=${JSON.stringify(join(cacheDir,provider+'.json'))};
 let reads=0;
@@ -42,7 +42,7 @@ fs.openSync=function(path,...args){
   }
   return open.call(this,path,...args);
 };`);
-    const read=(switchDuringRead=false)=>deployed(provider,handle,async(remote)=>{
+    const probe=(switchDuringRead=false)=>async(remote: string)=>{
       // Run the actual production shell quoting and Bun bundle, replacing only the fixture home and executable.
       const executable=JSON.stringify(process.execPath)+(switchDuringRead?' --preload '+JSON.stringify(switchHook):'');
       const script=remote.replace('~/.bun/bin/bun',executable).replaceAll('os.homedir()',JSON.stringify(home));
@@ -50,7 +50,16 @@ fs.openSync=function(path,...args){
       const [stdout,stderr,exitCode]=await Promise.all([new Response(proc.stdout).text(),new Response(proc.stderr).text(),proc.exited]);
       expect(exitCode===0 && stderr==='').toBe(true);
       return {stdout,stderr,exitCode};
-    });
+    };
+    const read = (switchDuringRead = false) => deployed.readVendorIdentity(provider, handle, probe(switchDuringRead));
+    const challenge = 'c'.repeat(64);
+    const expected = (await readVendors(cacheDir, now, dir, challenge))[provider]!.account_proof;
+    expect(expected).toMatch(/^[a-f0-9]{32}$/);
+    expect(await deployed.readVendorProof(provider, handle, challenge, async remote => {
+      const result = await probe()(remote);
+      expect(Object.keys(JSON.parse(result.stdout))).toEqual(['proof']);
+      return result;
+    })).toBe(expected);
     expect(await read()===cache.auth.email).toBe(true);
     cache.usageLimits.checkedAt=new Date(0).toISOString(); save();
     expect(await read()===cache.auth.email).toBe(true);

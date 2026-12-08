@@ -88,7 +88,7 @@ export async function sendVendorBatch(bytes: string, run: SSH = ssh) {
 }
 /** A transfer failure cannot undo or fail the completed local usage publication. */
 export async function publish(v: {vendors:unknown}, save: () => Promise<void>,
-  emit: typeof send = send, log: (message:string) => void = writeErr, at = Date.now()) {
+  emit: typeof send, log: (message:string) => void = writeErr, at = Date.now()) {
   await save();
   try { await emit(v.vendors, at); } catch { log('Vendor transfer unavailable'); }
 }

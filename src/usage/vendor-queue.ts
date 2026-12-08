@@ -27,22 +27,33 @@ async function readBounded(path: string, limit: number) {
   } finally { await file.close(); }
 }
 
-/** Save before attempting SSH. Each invocation owns a unique file and only acknowledges sent files. */
+/** Save observations before attempting SSH. Empty reports still update the latest snapshot and drain the backlog. */
 export async function queueVendorTransfer(config: string, vendors: unknown, now: number, send = sendVendorBatch) {
   const dir = join(config, 'vendor-outbox');
-  await mkdir(dir, {recursive:true, mode:0o700});
-  const file = `${now}-${randomUUID()}.json`;
-  const latest = JSON.stringify(envelope(vendors, now));
-  await writeAtomic(join(dir, file), latest, 0o600);
+  const snapshot = envelope(vendors, now);
+  const latest = JSON.stringify(snapshot);
+  const hasObservation = Object.values(snapshot.vendors).some(row =>
+    row.observed_at !== null && (row.pct !== null || row.windows?.length));
+  const file = hasObservation ? `${now}-${randomUUID()}.json` : null;
+  if (file) {
+    await mkdir(dir, {recursive:true, mode:0o700});
+    await writeAtomic(join(dir, file), latest, 0o600);
+  }
 
   const oldest = now - VENDOR_RETENTION_DAYS * 86_400_000;
-  const names = (await readdir(dir)).filter(name => queuedName.test(name)).sort();
+  const entries = await readdir(dir).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const names = entries.filter(name => queuedName.test(name)).sort();
   const expired = names.filter(name => Number(name.slice(0, 13)) <= oldest);
   await Promise.all(expired.map(name => rm(join(dir, name), {force:true})));
   const pending = names.filter(name => name !== file && Number(name.slice(0, 13)) > oldest).slice(0, BATCH);
   const saved = await Promise.all(pending.map(name => Bun.file(join(dir, name)).text().catch(() => null)));
   await send([latest, ...saved.filter(s => s !== null)].join('\n') + '\n');
-  await Promise.all([file, ...pending.filter((_, i) => saved[i] !== null)].map(name => rm(join(dir, name), {force:true})));
+  const delivered = pending.filter((_, i) => saved[i] !== null);
+  if (file) delivered.push(file);
+  await Promise.all(delivered.map(name => rm(join(dir, name), {force:true})));
 }
 
 /** Read a bounded set of delivered files. A collector acknowledges only after ClickHouse confirms the insert. */

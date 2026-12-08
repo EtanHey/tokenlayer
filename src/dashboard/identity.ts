@@ -13,7 +13,7 @@ async function readSelectedM4(provider: IdentityProvider, handle: string, probe:
   const code = `const scope=${vendorScope.toString()}, derive=${accountHandle.toString()}, reply=${writeIdentityWireReply.toString()};
 const provider=${JSON.stringify(provider)}, handle=${JSON.stringify(handle)};
 const challenge=${JSON.stringify(challenge)};
-const answer=value=>challenge===undefined ? reply(value) : console.log(JSON.stringify({proof:value}));
+const answer=value=>reply(value,challenge===undefined ? 'email' : 'proof');
 try {
  const fs=require('node:fs'), os=require('node:os'), path=require('node:path');
  const dir=path.join(os.homedir(),'.config/tokenlayer');

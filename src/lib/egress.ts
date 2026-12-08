@@ -88,10 +88,15 @@ export function writeVerifiedRestoreReceipt(receipt: {
   process.stdout.write(`file=${safePath}\n` + sanitizeOutput(`sha256=${sha256}\nbytes=${bytes}\nrows=${rows}\nscope=${scope}\nsourceComplete=${sourceComplete}`) + '\n');
 }
 
-/** Narrow machine-data channel for the dashboard's deliberate sign-in reveal. This function's source is sent to the
+/** Narrow machine-data channel for the dashboard's sign-in reveal and meter comparison. Its source is sent to the
  * quota-source Mac and writes only to the SSH pipe consumed by the dashboard, never its diagnostic logger. Keep it
  * self-contained; the remote program has no module loader for this repo. Identity is neither registered nor logged. */
-export function writeIdentityWireReply(value: unknown): void {
+export function writeIdentityWireReply(value: unknown, mode: 'email' | 'proof' = 'email'): void {
+  if (mode === 'proof') {
+    const proof = typeof value === 'string' && /^[a-f0-9]{32}$/.test(value) ? value : null;
+    process.stdout.write(JSON.stringify({proof}));
+    return;
+  }
   const email = typeof value === 'string' && value.length <= 254 && /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(value) ? value : null;
   process.stdout.write(JSON.stringify({email}));
 }
