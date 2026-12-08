@@ -219,7 +219,7 @@
     const state = accounts.map(a => ({ ...a }));
     const routes = Object.fromEntries(state.map(a => [a.id, { pts: [{t:from,v:a.used}], resets: [] }]));
     const points = [{t:from,v:state.reduce((n,a)=>n+a.used,0)}];
-    const isEmpty = () => state.every(a=>!a.enabled || a.used >= 100 || a.cool > t);
+    const isEmpty = () => state.every(a=>!a.enabled || a.used >= 100);
     let t = from;
     let emptyAt = isEmpty() ? from : null;
     const push = () => {
@@ -310,6 +310,8 @@
       sum24 = routed24 ? routed24.points : null;
       notes.push('Routing: fill-first, hub order; session affinity and per-model cooling may differ');
       notes.push('Recent pace follows routing; usual week projects accounts independently, without spillover');
+      for (const s of starts) if (enabled(s.acct) && s.start.v < 100 && ms(s.acct.cooldown_until)>split)
+        notes.push(`${s.acct.label} cooling until ${dayHm(ms(s.acct.cooldown_until))}`);
       const first = starts.find(s=>s.start.v < 100 && enabled(s.acct) && !(ms(s.acct.cooldown_until)>split));
       for (const a of starts) if (first && enabled(a.acct) && starts.indexOf(a)>starts.indexOf(first)) notes.push(`${a.acct.label} waiting behind ${first.acct.label} (fill-first)`);
       if (demand === null) notes.push('Pool demand unknown; no recent-pace projection');
@@ -323,8 +325,8 @@
     const inferredFrom = models.map(m=>m.acct.weekly).filter(m=>m.state === "inferred-full").map(m=>ms(m.inferred_from)).filter(Number.isFinite);
     const inferred = inferredFrom.length ? rec.filter(p=>p.t >= Math.min(...inferredFrom)) : null;
     return { cap, rec, inferred, proj, fillFirst, demand, routes:routed ? routed.routes : null, routes24:routed24 ? routed24.routes : null, proj24: sum24 ? sum24.filter((p) => p.t >= split) : null, missing24, split, notes,
-      unavailable: fillFirst && starts.every(s=>!enabled(s.acct) || s.start.v >= 100 || ms(s.acct.cooldown_until)>split)
-        ? 'no account can serve: '+starts.map(s=>`${s.acct.label} ${!enabled(s.acct) ? s.acct.blocked === 'auth' ? 'signed out' : 'disabled' : ms(s.acct.cooldown_until)>split ? 'cooling until '+dayHm(ms(s.acct.cooldown_until)) : 'used up'}`).join(', ') : null,
+      unavailable: fillFirst && starts.every(s=>!enabled(s.acct) || s.start.v >= 100)
+        ? 'no account can serve: '+starts.map(s=>`${s.acct.label} ${!enabled(s.acct) ? s.acct.blocked === 'auth' ? 'signed out' : 'disabled' : 'used up'}`).join(', ') : null,
       poolEmpty: fillFirst ? routed?.emptyAt ?? null : empty ? empty.t : null,
       steps: models.flatMap((m) => m.lines.find((l) => l.key === "weekly")?.rec.steps ?? []) };
   }
@@ -355,13 +357,14 @@
 
     if (pool && pool.fillFirst && !o.partial) {
       const reason = pool.demand === null ? 'Pool demand unknown' : 'derived from fill-first routing, hub order';
+      const emptyReason = reason + pool.notes.filter(n=>n.includes(' cooling until ')).map(n=>'; '+n).join('');
       const first = pool.routes && models.map(m=>({m, p:pool.routes[m.acct.credential].pts.find(p=>p.v>=100)}))
         .filter(x=>x.p).sort((a,b)=>a.p.t-b.p.t)[0];
       const gain = next && pool.routes ? valueAt(pool.routes[next.acct.credential].pts,next.at,'before') : null;
       return { poolEmpty: pool.unavailable ? {value:'Now',sub:pool.unavailable}
-          : pool.demand === null ? {value:'Unknown',sub:reason}
-          : pool.poolEmpty ? {value:pool.poolEmpty <= now ? 'Now' : dayHm(pool.poolEmpty),sub:reason}
-          : {value:'Not by '+dayDate(T1),sub:reason},
+          : pool.demand === null ? {value:'Unknown',sub:emptyReason}
+          : pool.poolEmpty ? {value:pool.poolEmpty <= now ? 'Now' : dayHm(pool.poolEmpty),sub:emptyReason}
+          : {value:'Not by '+dayDate(T1),sub:emptyReason},
         firstEmpty:first ? {value:first.p.t <= now ? 'Now' : dayHm(first.p.t),sub:first.m.acct.label+'; '+reason}
           : {value:pool.demand === null ? 'Unknown' : 'Not by '+dayDate(T1),sub:reason},
         nextReset:{...nextReset,gain:gain === null ? null : '+'+r0(gain)+'%',sub:nextReset.sub+'; '+reason},

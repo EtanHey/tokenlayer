@@ -288,7 +288,7 @@ test('overview emits selector rank and safe blocked reason without exposing sele
  expect(body.accounts.map((a:any)=>a.blocked)).toEqual([null,null]);
  expect(JSON.stringify(body.accounts)).not.toContain('selector-');
  hub.obs[0]!.priority=2;
- hub.obs[1]!.status='error'; hub.obs[1]!.status_message='auth failed';
+ hub.obs[1]!.status='error'; hub.obs[1]!.status_message='401 unauthorized';
  body=await(await get(handler(hub),'/api/overview')).json();
  expect(body.accounts.map((a:any)=>a.route_rank)).toEqual([0,1]);
  expect(body.accounts[1].blocked).toBe('auth');
@@ -299,13 +299,14 @@ test('overview emits selector rank and safe blocked reason without exposing sele
 
 test('transient credential states and recovering non-quota errors are not permanent auth blocks', async () => {
  const hub=fakeHub();
- const c=hub.obs[0]!;
+ const c=hub.obs[0]!; c.email='account-a@example.invalid';
  for (const status of ['pending','refreshing'] as const) {
   c.status=status; c.unavailable=true;
   const body=await(await get(handler(hub),'/api/overview')).json();
   expect(body.accounts[0].blocked).toBeNull();
+  expect(body.accounts[0].account_handle).toMatch(/^[a-f0-9]{32}$/);
  }
- c.status='error'; c.status_message='temporary failure';
+ c.status='error'; c.status_message='temporary failure'; c.unavailable=true;
  c.cooldowns=[{scope:'credential',retry_at:new Date(now+3600000).toISOString(),remaining_seconds:3600}];
  let body=await(await get(handler(hub),'/api/overview')).json();
  expect(body.accounts[0].blocked).toBeNull();
@@ -320,3 +321,25 @@ test('transient credential states and recovering non-quota errors are not perman
  body=await(await get(handler(hub),'/api/overview')).json();
  expect(body.accounts[0].blocked).toBe('disabled');
 });
+
+ test('model cooldown and transient errors preserve routing eligibility and signed-in handle', async () => {
+  const hub=fakeHub(), c=hub.obs[0]!; c.email='account-a@example.invalid';
+  const read=async()=> (await(await get(handler(hub),'/api/overview')).json()).accounts[0];
+  const original=(await read()).account_handle;
+  expect(original).toMatch(/^[a-f0-9]{32}$/);
+  c.status='error'; c.status_message='upstream 503'; c.unavailable=true;
+  c.cooldowns=[{scope:'model',retry_at:new Date(now+3600000).toISOString()}];
+  let a=await read();
+  expect(a.blocked).toBeNull(); expect(a.cooldown_until).toBeNull(); expect(a.account_handle).toBe(original);
+  c.cooldowns=[{scope:'credential',retry_at:new Date(now+3600000).toISOString()}];
+  a=await read(); expect(a.blocked).toBeNull(); expect(a.cooldown_until).toBe(new Date(now+3600000).toISOString()); expect(a.account_handle).toBe(original);
+  c.cooldowns=[]; c.unavailable=false;
+  a=await read(); expect(a.blocked).toBeNull(); expect(a.account_handle).toBe(original);
+  c.unavailable=true;
+  a=await read(); expect(a.blocked).toBe('auth'); expect(a.account_handle).toBeNull();
+  for(const message of ['status 401','401 Unauthorized','invalid_grant','{"error":{"code":"unauthorized"}}']) {
+   c.status_message=message;
+   c.cooldowns=[{scope:'credential',retry_at:new Date(now+3600000).toISOString()}];
+   a=await read(); expect(a.blocked).toBe('auth'); expect(a.account_handle).toBeNull();
+  }
+ });

@@ -12,12 +12,16 @@ the general Claude forecast does not claim per-model eligibility.
   points/hour, up to 360 hours, disabled/cooling/full states and repeated resets.
   Each positive-time segment has at most one serving account, selects the first
   capable account in supplied selector order, conserves served demand, stays in
-  [0,100], and never serves blocked accounts. Zero-time steps refill only at the
+  [0,100], and never serves blocked accounts. Every reset before the horizon must appear
+  and refill to zero; the first state with every enabled account used up must
+  equal emptyAt. Zero-time steps refill only at the
   owning account's reset and record its exact pre-reset gain. Unknown demand
   produces no projection.
 - 192 two-account cold-session samples, combining three priority orders (including
   ties, account ID ascending), all disabled/cooling/excluded combinations, empty
-  tried sets and TTL 0. The test checks real `dispatchPool` output against each
+  tried sets and TTL 0. The test passes reversed management order through the
+  server's `selectorRanks` and then real `poolModel` (which orders routes by
+  those ranks), checking output against each
   sampled Pick. It also guards the model's Candidates/Pick projection text and
   the corpus SHA embedded in `ForecastBinding.tla`.
 
@@ -36,3 +40,7 @@ model's result. Run using the already-installed, pinned hub-routing toolchain
 This is sampled conformance between maintained JavaScript and a bounded model,
 not an end-to-end proof of an installed hub. `formal/hub-routing/check.py` retains
 its own broader checks and expected adverse witnesses, independently of this binding.
+
+Review-round mutation checks delete the refill block and force isEmpty to false
+in isolated VM sources; each new assertion must reject its mutant. Cooling
+retains capacity while deferring service.

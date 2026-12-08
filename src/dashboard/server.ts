@@ -59,6 +59,24 @@ export function whoWords(who: unknown, logins: string[]) {
   if (who === "proof") return "a proof run";
   return who;
 }
+/** Public credential observations omit LastError; classify only their safe status/cooldown fields. */
+function authBlocked(c: Observation, now = Date.now()) {
+  const message = (c.status_message ?? '').toLowerCase();
+  // Terminal auth failures remain blocked even if an unrelated cooldown is present.
+  if (/\b401\b|\bunauthorized\b|\binvalid_grant\b/.test(message)) return true;
+  if (c.status === 'pending' || c.status === 'refreshing' || quotaError(c)) return false;
+  const recovering = (c.cooldowns ?? []).some(x =>
+    (Date.parse(x.retry_at ?? '') || 0) > now || (x.remaining_seconds ?? 0) > 0);
+  return !!c.unavailable && !recovering;
+}
+
+/** Selector priority descending, then Go's Auth.ID byte order. Never expose IDs to clients. */
+export function selectorRanks(credentials: Pick<Observation, 'id' | 'priority'>[]) {
+  return new Map(credentials.slice()
+    .sort((a,b) => (b.priority ?? 0) - (a.priority ?? 0) || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
+    .map((c,i) => [c.id,i]));
+}
+
 export function quota(q: Observation["quota"], window: string) {
   const signals = Object.fromEntries(
     Object.entries(q?.signals ?? {}).map(function callback1([k, v]) {
@@ -182,8 +200,8 @@ export function createHandler(o: {
     return createHmac("sha256", o.secret).update(login).digest("hex");
   }
   const maskKey = o.identityKey === undefined ? o.secret : o.identityKey;
-  function claudeHandle(c: Observation) {
-    const signedIn = (c.status === "active" && !c.unavailable) || (c.status === "error" && quotaError(c));
+  function claudeHandle(c: Observation, now = Date.now()) {
+    const signedIn = !authBlocked(c, now) && ["active", "error", "pending", "refreshing"].includes(c.status ?? "");
     if (!maskKey || !c.auth_index || c.disabled || !signedIn) return null;
     return accountHandle(maskKey, ["hub-claude", c.auth_index], c.email);
   }
@@ -601,9 +619,7 @@ export function createHandler(o: {
     };
     // Selector priority descending, then Auth.ID byte order (Go string comparison).
     // Identities stay server-side; the browser only gets each credential's ordinal.
-    const routeRanks = new Map((accountReads ?? []).map(({c}) => c)
-      .sort((a,b) => (b.priority ?? 0) - (a.priority ?? 0) || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
-      .map((c,i) => [c.id,i]));
+    const routeRanks = selectorRanks((accountReads ?? []).map(({c}) => c));
     const current = accountReads?.map(({c, label, models}) => {
       const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.weekly : undefined);
       const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.fable : undefined);
@@ -612,10 +628,10 @@ export function createHandler(o: {
       return { label, credential: labelHash(c.auth_index), status: c.status,
         route_rank: routeRanks.get(c.id),
         blocked: c.disabled || c.status === 'disabled' ? 'disabled'
-          : c.status === 'error' && !quotaError(c) && cooldown <= now ? 'auth' : null,
+          : authBlocked(c, now) ? 'auth' : null,
         // Credential-wide cooling can defer fill-first demand. Do not expose model ids or credential identities.
         cooldown_until: cooldown > now ? new Date(cooldown).toISOString() : null,
-        ...(!lean ? {account_handle: claudeHandle(c)} : {}),
+        ...(!lean ? {account_handle: claudeHandle(c, now)} : {}),
         role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
           : "all models (by priority)",
         models, priority: c.priority ?? null, weekly, fable,

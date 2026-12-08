@@ -1,12 +1,47 @@
+import { selectorRanks } from '../../src/dashboard/server';
 import { createHash } from 'node:crypto';
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 const ctx:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
-const {dispatchPool}=ctx.TL, H=3600000, D=24*H, from=Math.floor(Date.now()/H)*H;
+const source=readFileSync('src/dashboard/overview.js','utf8');
+runInContext(source,ctx);
+const {dispatchPool,poolModel,accountModel}=ctx.TL, H=3600000, D=24*H, from=Math.floor(Date.now()/H)*H;
 let seed=0x5eed5;
 const rand=(n:number)=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)%n;};
+function requireResets(out:any,accounts:any[],until:number) {
+ for(const a of accounts) for(let reset=a.reset;reset<until;reset+=7*D) {
+  const points=out.routes[a.id].pts.filter((p:any)=>p.t===reset);
+  expect(points.length).toBeGreaterThanOrEqual(2);
+  expect(points.at(-1).v).toBe(0);
+  expect(out.routes[a.id].resets.some((r:any)=>r.t===reset)).toBe(true);
+ }
+}
+function requireEmptyAt(out:any,accounts:any[]) {
+ const firstEmpty=out.points.find((p:any,j:number)=>accounts.every(a=>!a.enabled||out.routes[a.id].pts[j].v>=100));
+ expect(out.emptyAt).toBe(firstEmpty?.t??null);
+}
+function mutatedDispatch(replace:(text:string)=>string) {
+ const mutated=replace(source);
+ expect(mutated).not.toBe(source);
+ const isolated:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
+ runInContext(mutated,isolated);
+ return isolated.TL.dispatchPool;
+}
+test('required-reset assertion kills removal of the entire refill block',()=>{
+ const accounts=[{id:'account-a',used:70,enabled:true,cool:null,reset:from+H}];
+ const until=from+2*H;
+ requireResets(dispatchPool(accounts,1,from,until),accounts,until);
+ const mutant=mutatedDispatch(s=>s.replace(/      if \(t === refill\) \{[\s\S]*?        push\(\);\n      \}/,''));
+ expect(()=>requireResets(mutant(accounts,1,from,until),accounts,until)).toThrow();
+});
+test('first-exhaustion assertion kills isEmpty always false',()=>{
+ const accounts=[{id:'account-a',used:98,enabled:true,cool:null,reset:from+24*H}];
+ const until=from+4*H;
+ requireEmptyAt(dispatchPool(accounts,1,from,until),accounts);
+ const mutant=mutatedDispatch(s=>s.replace(/const isEmpty = \(\) => [^;]+;/,'const isEmpty = () => false;'));
+ expect(()=>requireEmptyAt(mutant(accounts,1,from,until),accounts)).toThrow();
+});
 test('600 seeded dispatch scenarios conserve demand, follow rank and only refill at their own resets',()=>{
  for(let c=0;c<600;c++) {
   const accounts=Array.from({length:1+rand(5)},(_,i)=>({id:String(i),used:rand(101),enabled:rand(4)!==0,
@@ -35,6 +70,9 @@ test('600 seeded dispatch scenarios conserve demand, follow rank and only refill
    }
    for(let i=0;i<accounts.length;i++) if(!accounts[i]!.enabled) expect(delta[i]).toBeLessThanOrEqual(0);
   }
+  // Require each expected reset, rather than only validating reset events the implementation emits.
+  requireResets(out,accounts,until);
+  requireEmptyAt(out,accounts);
   expect(dispatchPool(accounts,null,from,until)).toBeNull();
  }
 });
@@ -49,10 +87,15 @@ test('192 cold-session samples bind forecast choice to HubRouting Candidates/Pic
  const rows=JSON.parse(corpus);
  expect(rows.length).toBe(192);
  for(const row of rows) {
-  const ordered=row.accounts.slice().sort((a:any,b:any)=>b.priority-a.priority||a.id-b.id);
-  const out=dispatchPool(ordered.map((a:any)=>({id:String(a.id),used:0,reset:from+24*H,
-   enabled:!a.disabled&&!a.excluded,cool:a.cool?from+H:null})),1,from,from+H/2);
-  const served=ordered.filter((a:any)=>out.routes[a.id].pts.at(-1).v>0);
+  const ranks=selectorRanks(row.accounts.map((a:any)=>({...a,id:String(a.id)})));
+  const models=row.accounts.slice().reverse().map((a:any)=>{
+   const acct={credential:String(a.id),label:'Account '+a.id,route_rank:ranks.get(String(a.id)),
+    blocked:a.disabled||a.excluded?'disabled':null,cooldown_until:a.cool?new Date(from+H).toISOString():null,
+    weekly:{state:'fresh',pct:0,observed_at:new Date(from).toISOString(),reset_at:new Date(from+24*H).toISOString()}};
+   return accountModel(acct,{weekly:{per_hour:0.5,pace_24h:{per_hour:0.5}}},[],from+H/2);
+  });
+  const out=poolModel(models,from,from+H/2,{mode:'off',applied:'OFF'});
+  const served=row.accounts.filter((a:any)=>out.routes[a.id].pts.at(-1).v>0);
   expect(served.map((a:any)=>a.id)).toEqual(row.pick?[row.pick]:[]);
  }
 });

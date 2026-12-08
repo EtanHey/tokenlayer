@@ -24,3 +24,43 @@ No live hub, API, LaunchAgent, ClickHouse or config access was performed.
 Published TLC receipts mask workstation paths; originals are retained privately.
 Counts, outcome classifications and source/tool hashes are unchanged.
 Pinned JVM version strings are masked where publication rules treat them as addresses.
+
+
+## Review round 1
+
+The earlier implementation treated temporary credential cooling as an empty pool.
+The cooling fixture now keeps Account A's capacity through its two-minute cooldown,
+names its recovery time, and forecasts exhaustion after it resumes. Account B is
+signed out. No controls, layout rules or motion changed. Before source behavior is
+35371fc (with only fixture coverage and the equivalent selector-rank extraction).
+The four new images are under `r1-before/` and `r1-after/`; comparison images are
+under `r1-diff/`. Capture uses the same clock and command above, adding
+`W11_COOLING=1`; baseline additionally uses `W5_BASE=1`.
+
+The server uses one auth classifier for both `blocked` and identity handles.
+Only explicit 401/unauthorized/invalid_grant or unavailable without recovery blocks
+auth; quota/transient/model-scoped cooldown states retain their handle. The public
+credential snapshot omits the hub's LastError, refresh scheduling and token-expiry
+state, so this classification is a projection of its status/message/cooldowns,
+not a certification of every installed-selector admission condition.
+
+The binding now takes reversed management order through the actual server
+`selectorRanks` function, then browser `poolModel`, which sorts by route rank.
+No sorting implementation remains in the binding test itself. The 192 TLC samples
+still exclude affinity, retry and concurrent-request state. The 600 generated
+properties require every expected reset and the exact first exhausted state.
+Two isolated VM mutants remove the refill block and force isEmpty=false; each
+must be rejected by the corresponding assertion in ordinary `bun test`.
+
+The previous forecast-binding log accidentally retained seven temporary module
+paths. Those fields are now masked as well; counts and outcomes are unchanged.
+The earlier 49/49 hub-runner receipt is retained as prior-run model evidence.
+Current checks and their exact counts are recorded in the PR body.
+
+Surface sweep: entry points checked are overview API and masked identity handle;
+client is the dashboard at 1440/390; provider is the Claude weekly pool (vendor
+meters are unchanged). Contract is ordinal route_rank and the unchanged
+dispatchPool signature. Reverse states cover model/credential cooling, recovery,
+auth/disabled blocks, full capacity and refills. Connection mode is local fixture
+handlers only; live hub is prohibited. Documentation is this receipt plus the
+formal forecast-binding scope. Installed/live proof is NOT_RUN.

@@ -158,3 +158,16 @@ test('no serving-capable account is empty Now with the account reasons, even wit
   expect(stats.poolEmpty.sub).toContain('account-b signed out');
  }
 });
+
+ test('temporary all-account cooling retains capacity, reports recovery, and empties only after recovery', () => {
+  const models=[model('account-a',98,1,92),model('account-b',0,0,123)];
+  Object.assign(models[0].acct,{blocked:null,cooldown_until:iso(now+H/30)});
+  Object.assign(models[1].acct,{blocked:'disabled'});
+  const pool=TL.poolModel(models,now,now+4*H,{mode:'off',applied:'OFF'});
+  expect(pool.unavailable).toBeNull();
+  expect(pool.poolEmpty).toBeCloseTo(now+H/30+2*H,3);
+  expect(pool.notes.join(' ')).toContain('account-a cooling until');
+  const stats=TL.poolStats(models,pool,now,now+4*H,'7d');
+  expect(stats.poolEmpty.value).not.toBe('Now');
+  expect(stats.poolEmpty.sub).toContain('account-a cooling until');
+ });
