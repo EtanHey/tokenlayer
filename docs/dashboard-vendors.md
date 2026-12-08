@@ -124,6 +124,13 @@ local observations their own `-m1` series. The existing M4 series retain their
 names. When the M4 snapshot is stale, a current local reading can use its own
 history even when the streams cannot be joined.
 
+The card then says which Mac took the reading, under its title: "Read on the M1
+while the M4 is not reporting." for a matched account, or "Read on the M1. Its
+account is not matched to the M4's, so the chart shows the M1's own readings."
+for an `-m1` series. A collapsed card adds "read on the M1" to its summary. A
+same-account M1 reading beside a fresh M4 one is the same meter and gets no
+label, so the card does not switch wording each minute.
+
 The M4 keeps undelivered sanitized snapshots for up to 30 days. Each successful
 transfer delivers the newest snapshot and up to 120 queued samples into the M1's
 private inbox. The dashboard removes delivered batches after ClickHouse

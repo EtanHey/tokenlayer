@@ -2346,8 +2346,9 @@
     if (lab.hand) return "Hand reading";
     const left = lab.used === null || lab.used === undefined ? null : lab.cap - lab.used;
     const nr = lab.st && lab.st.nextReset;
+    const row = !lab.auto && lab.id !== "claude" && ui.vendors && ui.vendors.vendors ? ui.vendors.vendors[lab.id] : null;
     return (left === null ? "No reading" : `${r0(left)}% left${lab.inferred ? " · inferred" : ""}` + (lab.cap !== 100 ? ` of ${lab.cap}%` : "")) +
-      (nr && nr.value && nr.value !== "Unknown" ? ` · next reset ${nr.value}` : "");
+      (nr && nr.value && nr.value !== "Unknown" ? ` · next reset ${nr.value}` : "") + (row && row.read_on === "m1" ? " · read on the M1" : "");
   }
   function cardFor(lab, rng, data) {
     const card = document.createElement("article");
@@ -2372,6 +2373,8 @@
     });
     if (lab.id !== "claude") {
       const row = ui.vendors && ui.vendors.vendors && ui.vendors.vendors[lab.id];
+      // Which Mac took this reading, only when it is not the usual M4 transfer: the card never switches account silently.
+      if (!lab.auto && row?.mac_note) body.insertAdjacentHTML("beforeend", `<p class="lab-note mac-note">${esc(row.mac_note)}</p>`);
       identityControl(body, lab.id, row?.account_handle);
     }
     if (lab.id === "antigravity") refreshControl(body, lab.id);

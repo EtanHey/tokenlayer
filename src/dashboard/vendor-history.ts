@@ -71,6 +71,11 @@ async function localHistoryRows(local: Snapshot, remote: Snapshot, now: number, 
   });
 }
 
+/** Which Mac a card's reading came from, said only when it is not the usual M4 transfer. */
+export const macNote = (separate: boolean) => separate
+  ? "Read on the M1. Its account is not matched to the M4's, so the chart shows the M1's own readings."
+  : 'Read on the M1 while the M4 is not reporting.';
+
 function visibleVendorSnapshot(remote: Snapshot, local: Snapshot | null, rows: Row[]): VisibleSnapshot {
   if (!local || 'error' in local || rows.length === 0) return remote;
   const out = 'error' in remote ? local : remote;
@@ -82,7 +87,9 @@ function visibleVendorSnapshot(remote: Snapshot, local: Snapshot | null, rows: R
     if (m4 && (m1.stale || (!m4.stale && (separate || (m4.observed_at ?? '') >= (m1.observed_at ?? ''))))) continue;
     if (!m1.observed_at) continue;
     const {account_handle: _localHandle, ...visible} = m1;
-    vendors[id] = {...visible, ...(!separate && m4?.account_handle ? {account_handle:m4.account_handle} : {})};
+    // A same-account M1 reading beside a fresh M4 one is the same meter: no label, so it does not flicker each minute.
+    const label = separate || !m4 || m4.stale ? {read_on:'m1' as const, mac_note:macNote(separate)} : {};
+    vendors[id] = {...visible, ...(!separate && m4?.account_handle ? {account_handle:m4.account_handle} : {}), ...label};
     const relevant = id === 'antigravity' ? [id, ...ANTIGRAVITY_POOLS.map(poolKey)] as const : [id] as const;
     for (const key of relevant) series[key] = rows.some(r => r.vendor === key) ? key : `${key}-m1`;
   }
