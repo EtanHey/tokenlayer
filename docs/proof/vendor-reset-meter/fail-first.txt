@@ -1,0 +1,60 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/dashboard/meter-proofs.test.ts:
+[tokenlayer tests] removed ambient GIT_PAGER so tests see a clean Git environment
+[tokenlayer tests] SKIPPING real-ClickHouse integration tests: no `clickhouse` binary on PATH (or TOKENLAYER_SKIP_IT=1). Skipped is not passed.
+16 | test('vendor reset boundary renders full inferred capacity in tiles and the allowance text', () => {
+17 |   for (const id of ['codex', 'cursor']) {
+18 |     const w = { id: 'autoPercentUsed', window: '5h', pct: 100, resets_at: iso(now) };
+19 |     const lab = { id, stale: true };
+20 |     const m = TL.vendorLimits(lab, { windows: [w] }, now)[0].m;
+21 |     expect(m).toMatchObject({ pct: 0, basis: 'inferred', state: 'inferred-full', reset_at: iso(now + 5 * H) });
+                   ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "basis": "inferred",
+-   "pct": 0,
+-   "reset_at": "2026-12-08T05:00:00.000Z",
+-   "state": "inferred-full",
++   "pct": null,
++   "state": "reset-since",
+  }
+
+- Expected  - 4
++ Received  + 2
+
+      at <anonymous> (<checkout>/tests/dashboard/meter-proofs.test.ts:21:15)
+(fail) vendor reset boundary renders full inferred capacity in tiles and the allowance text [0.59ms]
+33 |   for (const [window, length] of [['5h', 5 * H], ['7d', WEEK], ['14d', 336 * H], ['43199m', 43199 * 60000]] as const) {
+34 |     for (const elapsed of [0, 1, length - 1, length, 19 * length + 1]) {
+35 |       const reset = now - elapsed;
+36 |       const m = vendor(73, reset, window, true);
+37 |       const next = Date.parse(m.reset_at);
+38 |       expect(m.pct).toBe(0);
+                         ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: null
+
+      at <anonymous> (<checkout>/tests/dashboard/meter-proofs.test.ts:38:21)
+(fail) vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages [0.14ms]
+75 |     expect(w.utilization! * 100).toBeCloseTo(expectedUsed, 8);
+76 |     expect(d.basis).toBe(inferred ? 'inferred' : 'measured');
+77 |     expect(w.basis).toBe(d.basis);
+78 |     expect(d.reset_at).toBe(iso(w.reset!));
+79 |     if (inferred || !stale) {
+80 |       expect(v.pct).toBeCloseTo(expectedUsed, 8);
+                         ^
+TypeError: Expected received to be a number for 'expect'.
+      at <anonymous> (<checkout>/tests/dashboard/meter-proofs.test.ts:80:21)
+(fail) seeded dashboard / vendor / writer differential and reset properties (720 cases) [0.82ms]
+
+[tokenlayer tests] SKIPPED 0 test(s) gated by tests/support/clickhouse-gate.ts (no `clickhouse` binary on PATH (or TOKENLAYER_SKIP_IT=1)):
+[tokenlayer tests] Tests gated by skipIf(!clickhouseBinary()) are in the "skip" count only.
+
+ 0 pass
+ 3 fail
+ 8 expect() calls
+Ran 3 tests across 1 file. [24.00ms]

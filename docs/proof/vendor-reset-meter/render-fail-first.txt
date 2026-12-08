@@ -1,0 +1,56 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/dashboard/tools-render.test.ts:
+[tokenlayer tests] removed ambient GIT_PAGER so tests see a clean Git environment
+[tokenlayer tests] SKIPPING real-ClickHouse integration tests: no `clickhouse` binary on PATH (or TOKENLAYER_SKIP_IT=1). Skipped is not passed.
+1368 |             clip: { x: 0, y: rect.y + await b.evaluate("scrollY"), width, height: rect.height, scale: 1 } });
+1369 |           await Bun.write(join(process.env.D2_SHOTS, `states-${width}-${id}-open.png`), Buffer.from(opened.data, "base64"));
+1370 |         }
+1371 |       }
+1372 |       // The expired window refills even when its last measurement is old. Other stale windows stay unavailable.
+1373 |       expect(m.codex.cells).toEqual([expect.stringMatching(/^Weekly limit 70% left resets/),
+                                   ^
+error: expect(received).toEqual(expected)
+
+  [
+-   StringMatching /^Weekly limit 70% left resets/,
+-   StringMatching /^5-hour limit 100% left 100% left \u00B7 inferred from reset; resets/,
++   "Weekly limit 70% left resets Fri 11 Dec, 03:00 · in 3 d",
++   "5-hour limit No reading none since its reset",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (<checkout>/tests/dashboard/tools-render.test.ts:1373:29)
+(fail) Usage limits cards: a window past its reset and a reading not current, at 390 px [323.94ms]
+1368 |             clip: { x: 0, y: rect.y + await b.evaluate("scrollY"), width, height: rect.height, scale: 1 } });
+1369 |           await Bun.write(join(process.env.D2_SHOTS, `states-${width}-${id}-open.png`), Buffer.from(opened.data, "base64"));
+1370 |         }
+1371 |       }
+1372 |       // The expired window refills even when its last measurement is old. Other stale windows stay unavailable.
+1373 |       expect(m.codex.cells).toEqual([expect.stringMatching(/^Weekly limit 70% left resets/),
+                                   ^
+error: expect(received).toEqual(expected)
+
+  [
+-   StringMatching /^Weekly limit 70% left resets/,
+-   StringMatching /^5-hour limit 100% left 100% left \u00B7 inferred from reset; resets/,
++   "Weekly limit 70% left resets Fri 11 Dec, 03:00 · in 3 d",
++   "5-hour limit No reading none since its reset",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (<checkout>/tests/dashboard/tools-render.test.ts:1373:29)
+(fail) Usage limits cards: a window past its reset and a reading not current, at 1440 px [287.36ms]
+
+[tokenlayer tests] SKIPPED 0 test(s) gated by tests/support/clickhouse-gate.ts (no `clickhouse` binary on PATH (or TOKENLAYER_SKIP_IT=1)):
+[tokenlayer tests] Tests gated by skipIf(!clickhouseBinary()) are in the "skip" count only.
+
+ 0 pass
+ 119 filtered out
+ 2 fail
+ 2 expect() calls
+Ran 2 tests across 1 file. [1.59s]

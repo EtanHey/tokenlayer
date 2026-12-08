@@ -166,8 +166,7 @@
         used += m.pct; counted++;
         if (m.state === "inferred-full") resetSince.push(a.label);
         if (m.state === "stale") stale.push({ label: a.label, age: Math.max(0, now - ms(m.observed_at)) });
-      } else if (m && m.state === "reset-since") { counted++; resetSince.push(a.label); }
-      else missing.push(a.label);
+      } else missing.push(a.label);
     }
     const caveats = [...resetSince.map((l) => `${l}: 100% left · inferred from its reset`),
       ...missing.map((l) => `${l} has no reading yet, so it is not in this total`)];
@@ -194,7 +193,7 @@
         : !read ? "unknown" : m.state === "stale" ? "dated" : "current";
       return { label: a.label, credential: a.credential, kind, left: kind === "current" ? last : null, last, state: m.state, reset,
         age_s: read ? m.age_s : null, held: kind === "current" ? heldWords(m) : null,
-        why: read ? null : m.state === "reset-since" ? "No reading since its reset" : "No Fable reading yet" };
+        why: read ? null : "No Fable reading yet" };
     });
     const current = parts.filter((p) => p.kind === "current");
     const future = parts.filter((p) => Number.isFinite(p.reset) && p.reset > now).sort((a, b) => a.reset - b.reset);
@@ -207,7 +206,6 @@
   function paceWhy(acct, b, minSpan = 15) {
     const m = acct.weekly || {};
     if (m.state === "inferred-full") return `${acct.label}: 100% left · inferred; no measured pace yet`;
-    if (m.state === "reset-since") return `${acct.label}: no reading since its reset`;
     if (m.state === "none" || m.pct === null) return `${acct.label}: no reading yet`;
     if (b && Number.isFinite(b.span_min) && b.span_min < minSpan) return `${acct.label}: only ${b.span_min} min of readings (needs ${minSpan})`;
     return `${acct.label}'s pace unknown`;
@@ -234,15 +232,8 @@
         if (!rec.some(p=>p.t === at && p.v === 0)) rec.push({t:at,v:0});
         rec.push({t:now,v:0});
         start = {t:now,v:0};
-      } else if (m.pct === null) {
-        if (m.state !== "reset-since" || !Number.isFinite(reset)) return null;
-        // Its reset passed after the last reading: it refilled then; nothing has been read since.
-        const lastV = rec.length ? rec[rec.length - 1].v : 0;
-        if (rec.length) rec.push({ t: reset, v: lastV });
-        rec.push({ t: reset, v: 0 });
-        start = { t: Math.max(reset, now), v: 0 };
-        if (now > reset) rec.push({ t: now, v: 0 });
-      } else start = { t: ms(m.observed_at), v: m.pct };
+      } else if (m.pct === null) return null;
+      else start = { t: ms(m.observed_at), v: m.pct };
       const known = w.burn && w.burn.per_hour !== null && w.burn.per_hour !== undefined;
       if (!fillFirst && !known && m.pct !== null && m.pct < 100) notes.push(`${acct.label}'s pace unknown, held flat`);
       const p24 = w.burn && w.burn.pace_24h && w.burn.pace_24h.per_hour !== null && w.burn.pace_24h.per_hour !== undefined
@@ -318,7 +309,7 @@
         : b && b.outlook && b.outlook.kind ? b.outlook.kind : "unknown";
       return { acct, b, kind, why: paceWhy(acct, b, minSpan) };
     });
-    const unknown = view.filter((x) => x.kind === "unknown" || x.kind === "reset-since");
+    const unknown = view.filter((x) => x.kind === "unknown");
     const whys = (xs) => xs.map((x) => x.why).join("; ");
     const resets = view.map(({ acct, b }) => ({ acct, at: ms(acct.weekly.reset_at), gain: b?.next_reset?.pct ?? null,
       projected: b?.next_reset?.projected ?? false })).filter((x) => Number.isFinite(x.at) && x.at > now).sort((a, b) => a.at - b.at);
@@ -491,11 +482,26 @@
       && total.window === auto.window && (total.kind ?? null) === (auto.kind ?? null) && Number.isFinite(ms(total.resets_at))
       && ms(total.resets_at) === ms(auto.resets_at) ? total : null;
   }
-  /** One window's state on the card: past its own reset, not current (the reading is old), or a current reading. */
-  const windowMeter = (lab, w, now) => Number.isFinite(ms(w.resets_at)) && ms(w.resets_at) <= now ? { pct: null, state: "reset-since" }
-    : lab.stale ? { pct: null, state: "not-current" } : { pct: w.pct, reset_at: w.resets_at, state: "fresh" };
+  /** A passed reset refills this allowance, even if the old measurement is stale. Roll only a reported fixed
+   * length: "monthly" and "session" alone do not tell us when the next reset is. Never substitute a week. */
+  function windowMeter(lab, w, now, observed = lab.read) {
+    // An observation more than a minute ahead (beyond clock skew, as in vendorMeter) cannot establish either a measurement or an inferred refill.
+    if (Number.isFinite(observed) && observed > now + MIN) return { pct: null, state: "not-current" };
+    const reset = ms(w.resets_at);
+    if (Number.isFinite(reset) && reset <= now) {
+      const n = /^(\d+)([mhd])$/.exec(String(w.window || ""));
+      const length = n ? +n[1] * { m: MIN, h: H, d: D }[n[2]]
+        : { weekly: 7 * D, daily: D }[w.window] || (w.kind === "weekly" ? 7 * D : null);
+      const next = length > 0 ? reset + (Math.floor((now - reset) / length) + 1) * length : NaN;
+      const known = Number.isFinite(next) && next > now && next <= 8.64e15;
+      return { pct: 0, state: "inferred-full", basis: "inferred", reset_at: known ? new Date(next).toISOString() : null,
+        words: "100% left · inferred from reset" + (known ? "" : "; next reset unknown (window length not reported)") };
+    }
+    return lab.stale ? { pct: null, state: "not-current" }
+      : { pct: Number.isFinite(w.pct) ? Math.max(0, Math.min(100, w.pct)) : null, reset_at: w.resets_at, state: "fresh", basis: "measured", source: "vendor" };
+  }
   /** The limits a provider's row shows, as [{head, short, m, ids}], longest period first: every window Codex and Grok Build
-   * report, else its one binding meter. A window past its own reset has not been read since (whatever else is wrong); a
+   * report, else its one binding meter. A window past its own reset is full, explicitly inferred; a
    * reading that is not current keeps its columns with no number. A reported 0% is a reading like any other. `short` is
    * the phone label when every limit shares one period, which the group head then names. `ids` are the reported windows
    * the tile stands for: Grok Build's plan total that only repeats its sole allowance shares that allowance's tile. */
@@ -507,10 +513,10 @@
     if (windows.length) return windows.map((w) => ({ head: limitName(w), window: w.window ?? null,
       ids: same && w.id === "autoPercentUsed" ? [w.id, same.id] : [w.id],
       ...(one ? { short: WINDOW_PARTS[w.id].charAt(0).toUpperCase() + WINDOW_PARTS[w.id].slice(1), period: PERIOD_NAMES[period(w)] } : {}),
-      m: windowMeter(lab, w, now) }));
+      m: windowMeter(lab, w, now, ms(r.observed_at)) }));
     const reset_at = Number.isFinite(lab.reset) ? new Date(lab.reset).toISOString() : null;
     return [{ head: limitName({ window: lab.window, kind: lab.kind }), window: lab.window ?? null, ids: [],
-      m: lab.stale || lab.used === null ? { pct: null, state: "not-current" } : { pct: lab.used, reset_at, state: "fresh" } }];
+      m: lab.stale || lab.used === null ? { pct: null, state: "not-current" } : { pct: lab.used, reset_at, state: "fresh", basis: "measured", source: "vendor" } }];
   }
   /** The tile the card's tightest-limit statistics and forecast belong to: the allowance the card binds, by its length,
    * exact reading and reset. Equal readings of one length are ordered as the server's bindingWindow orders them: the later
@@ -518,9 +524,10 @@
    * another allowance. */
   function boundLimit(lab, limits) {
     const at = (l) => ms(l.m.reset_at) || 0;
-    const equal = limits.filter((l) => l.window === lab.window && l.m.pct === lab.used)
+    const measured = limits.filter((l) => l.m.state === "fresh" && l.m.basis === "measured");
+    const equal = measured.filter((l) => l.window === lab.window && l.m.pct === lab.used)
       .map((l, i) => [l, i]).sort(([a, i], [b, j]) => at(b) - at(a) || i - j).map(([l]) => l);
-    return equal[0] || (limits.length === 1 ? limits[0] : null);
+    return equal[0] || (measured.length === 1 && limits.length === 1 ? measured[0] : null);
   }
   /** The chart legend's name for the drawn line: the one limit's period; with several, the tightest one, and for Grok Build
    * which allowance that is (two allowances of one length can bind in turn). */
@@ -536,8 +543,8 @@
     return ALLOWANCES.map(([id, name]) => {
       const w = r.windows.find((x) => x.id === id);
       if (!w) return { id, name, pct: null, reset_at: null, window: null, state: "not-reported" };
-      const m = windowMeter(lab, w, now);
-      return { id, name, pct: m.pct, reset_at: w.resets_at ?? null, window: w.window ?? null, state: m.state };
+      const m = windowMeter(lab, w, now, ms(r.observed_at));
+      return { id, name, pct: m.pct, reset_at: m.state === "inferred-full" ? m.reset_at : w.resets_at ?? null, window: w.window ?? null, state: m.state, words: m.words };
     });
   }
   /** "40.39%": the breakdown's precision, two decimals, so readings the tiles round alike still read apart. */
@@ -550,9 +557,9 @@
     const reported = list.filter((a) => a.state !== "not-reported").length;
     const item = (a) => {
       const z = ms(a.reset_at), reset = Number.isFinite(z) ? (z > now ? `resets ${fullDay(z)} · in ${span(z - now)}` : `reset ${fullDay(z)}`) : "reset time unknown";
-      const value = a.state === "fresh" ? `<b>${pct2(100 - a.pct)} left</b>` : `<b class="none">${a.state === "not-reported" ? "Not reported"
-        : a.state === "reset-since" ? "No reading since its reset" : "Not current"}</b>`;
-      const sub = a.state === "not-reported" ? "Grok Build sent no reading for it" : esc(reset) + (a.window ? `, ${esc(cycleWords(a.window))} cycle` : "");
+      const value = a.state === "fresh" || a.state === "inferred-full" ? `<b>${pct2(100 - a.pct)} left</b>` : `<b class="none">${a.state === "not-reported" ? "Not reported"
+        : "Not current"}</b>`;
+      const sub = a.state === "not-reported" ? "Grok Build sent no reading for it" : (a.state === "inferred-full" ? esc(inferenceWords(a)) + (Number.isFinite(z) ? "; " + esc(reset) : "") : esc(reset)) + (a.window ? `, ${esc(cycleWords(a.window))} cycle` : "");
       return `<div class="allowance ${a.state}"><dt>${esc(a.name)}</dt><dd>${value} <span class="sub">${sub}</span></dd></div>`;
     };
     return `<details class="allowances"${open ? " open" : ""}><summary data-focus="allowances:${esc(lab.id)}">Allowances (${reported} of ${list.length} reported)</summary>
@@ -589,7 +596,7 @@
   /** Runway: how long this meter lasts at its pace, through its resets, up to `horizonDays`. */
   function runway(m, b, now, horizonDays = 14) {
     if (m && m.state === "inferred-full") return {value:"100% left · inferred", sub:"Full; resets " + dayHm(ms(m.reset_at))};
-    if (!m || m.pct === null) return { value: m && m.state === "reset-since" ? "No reading" : "Unknown", sub: m && m.state === "reset-since" ? "none since its reset" : "no reading" };
+    if (!m || m.pct === null) return { value: "Unknown", sub: "no reading" };
     const reset = ms(m.reset_at);
     const sub = Number.isFinite(reset) ? "Resets " + dayHm(reset) : "Reset time unknown";
     if (!b || b.per_hour === null || b.per_hour === undefined) return { value: "Pace unknown", sub };
@@ -600,6 +607,7 @@
   }
 
   /** Secondary line for a meter whose unchanged value is proved by the overview request count. */
+  const inferenceWords = (m) => (m.words || "inferred from reset").replace(/^100% left · /, "");
   function heldWords(m) { return m && (m.state === "held" || m.state === "inferred-full") ? m.words : null; }
 
   // ---------- the chart's one-line tooltip ----------
@@ -956,7 +964,12 @@
     const r = rebind(id, v && !v.error ? v.vendors?.[id] : null, rng.now);
     const refreshFailed = v?.refresh_failed;
     const windows = id === "antigravity" && Array.isArray(r?.windows) ? r.windows : [];
-    if (!windows.length) return vendorMeter(id, name, r, rng, paceHours, refreshFailed);
+    if (!windows.length) {
+      const lab = vendorMeter(id, name, r, rng, paceHours, refreshFailed);
+      const limits = vendorLimits(lab, r, rng.now);
+      return limits.every(l => l.m.state === "inferred-full")
+        ? { ...lab, used: 0, inferred: true, why: "100% left · inferred from reset; awaiting a new reading" } : lab;
+    }
     const pools = ANTIGRAVITY_POOLS.map(([pool, label]) => {
       const meter = windows.find(w => w.id === pool);
       return { ...vendorMeter(id, label, { ...r, ...meter, pct: meter?.pct ?? null, resets_at: meter?.resets_at ?? null,
@@ -1470,7 +1483,7 @@
     const resetProj = projection(start, b?.per_hour, reset, Math.max(rng.T1, reset));
     const ownGain = acct.weekly.pct >= 100 ? 100 : resetProj ? valueAt(resetProj.pts, reset, 'before') : null;
     const nextReset = Number.isFinite(reset) && reset > now ? { gain: ownGain === null ? null : '+'+r0(ownGain)+'%',
-      value: dayHm(reset), sub: `in ${span(reset - now)}`+(!routed && ownGain === null ? "; gain unknown" : "") } : { gain: null, value: "Unknown", sub: acct.weekly.state === "reset-since" ? "passed; no reading since" : "no reset time reported" };
+      value: dayHm(reset), sub: `in ${span(reset - now)}`+(!routed && ownGain === null ? "; gain unknown" : "") } : { gain: null, value: "Unknown", sub: "no reset time reported" };
     const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: paceCoverage(b) || "this account" }
       : { value: "Unknown", sub: paceWhy(acct, b) };
     if (routed) {
@@ -1906,18 +1919,18 @@
     if ((m.pct === null || m.pct === undefined) && m.state === "not-current")
       return `<div class="agy-meter off"><span class="agy-label">${esc(label)}</span><p class="agy-off">Not current</p></div>`;
     if (m.pct === null || m.pct === undefined) {
-      const why = m.state === "reset-since" ? "none since its reset" : m.state === "not-current" ? "not current" : "nothing read yet";
+      const why = m.state === "not-current" ? "not current" : "nothing read yet";
       return `<div class="agy-meter"><span class="agy-label">${esc(label)}</span><div class="figure"><span class="big none">No reading</span></div><p class="agy-when">${esc(why)}</p></div>`;
     }
     const left = cap - m.pct, z = ms(m.reset_at), of = cap === 100 ? "left" : `left of ${cap}%`;
-    const when = m.state === "inferred-full" ? esc(m.words || "100% left · inferred from reset") + (Number.isFinite(z) ? `; resets ${esc(fullDay(z))}` : "")
+    const when = m.state === "inferred-full" ? esc(inferenceWords(m)) + (Number.isFinite(z) ? `; resets ${esc(fullDay(z))}` : "")
       : m.state === "stale" ? `<span class="stale">${ICON.clock}read ${esc(span((m.age_s || 0) * 1000))} ago</span>`
       : m.when ? esc(m.when)
       : heldWords(m) ? esc(heldWords(m))
       : Number.isFinite(z) ? (z > now ? `resets ${esc(fullDay(z))} · in ${esc(span(z - now))}` : `reset ${esc(fullDay(z))}`) : "reset time unknown";
     return `<div class="agy-meter"><span class="agy-label">${esc(label)}</span><div class="figure"><span class="big">${r0(left)}%</span><span class="of">${of}</span></div>
       <div class="bar agy-bar${left / cap <= 0.15 ? " low" : ""}" role="img" aria-label="${esc(label)}: ${r0(left)}% ${of}"><i data-w="${Math.max(0, Math.min(100, left / cap * 100))}"></i></div>
-      <p class="agy-when">${m.basis === "measured" ? "Measured · " : ""}${when}</p></div>`;
+      <p class="agy-when">${m.basis === "measured" && m.source !== "vendor" ? "Measured · " : ""}${when}</p></div>`;
   }
   /**
    * The pooled Fable tile: the current total, then one bar segment and one row per account in its own units (% left of
@@ -1940,7 +1953,6 @@
         : x.kind === "dated" ? [`<span class="stale">${ICON.clock}Last read ${esc(ago(x))} ago: ${r0(x.last)}% left then. It may be out of date, so it is not in the total</span>`, esc(resetLine(x))]
         : x.kind === "disabled" ? [esc("Account disabled, so not in the total" + (x.last === null ? "" : `; last reading ${r0(x.last)}% left, read ${ago(x)} ago`)),
           ...(Number.isFinite(x.reset) ? [esc(resetLine(x))] : [])]
-        : x.state === "reset-since" && Number.isFinite(x.reset) ? [esc(`${x.why} ${fullDay(x.reset)}, so not in the total`)]
         : [esc(`${x.why}, so not in the total`), ...(x.reset > now ? [esc(resetLine(x))] : [])];
       return `<li><span class="fable-who">${esc(x.label)}</span>${value}${subs.map((t) => `<span class="fable-sub">${t}</span>`).join("")}</li>`;
     }).join("");
@@ -2225,7 +2237,7 @@
     const unread = fable.pct === null || fable.pct === undefined;
     // Fable's own line and error, never the weekly one; an unread meter has no prediction and says why.
     const others = [meterForecast("Fable weekly limit", served(forecastOf(model, "fable"), fc.error), 100, now,
-      unread ? { missing: fable.state === "reset-since" ? "no Fable reading since its reset" : "no Fable reading on this account yet" } : null)];
+      unread ? { missing: "no Fable reading on this account yet" } : null)];
     section.insertAdjacentHTML("beforeend", `<p class="acct-meta">${esc(servesWords(acct, data.routing, data.accounts))} · ` +
       `${Number.isFinite(read) ? "read " + esc(span(now - read)) + " ago" : "never read"}</p>` +
       (routingNote ? `<p class="lab-note">${esc(routingNote)}.</p>` : "") +
@@ -2325,7 +2337,7 @@
     // Only the tightest limit's readings are recorded: the other limits say so instead of borrowing its line.
     body.insertAdjacentHTML("beforeend", meterForecastsHtml(limits.filter((l) => l !== bound).map((l) =>
       meterForecast(l.head.charAt(0).toLowerCase() + l.head.slice(1), null, 100, now,
-        l.m.pct === null ? { missing: l.m.state === "reset-since" ? "no reading since its reset" : "no current reading" }
+        l.m.pct === null ? { missing: "no current reading" }
           : { untracked: "only the tightest limit's readings are recorded" }))));
   }
   /** The one line a collapsed card keeps: what is left and the next reset. */
@@ -2334,7 +2346,7 @@
     if (lab.hand) return "Hand reading";
     const left = lab.used === null || lab.used === undefined ? null : lab.cap - lab.used;
     const nr = lab.st && lab.st.nextReset;
-    return (left === null ? "No reading" : `${r0(left)}% left` + (lab.cap !== 100 ? ` of ${lab.cap}%` : "")) +
+    return (left === null ? "No reading" : `${r0(left)}% left${lab.inferred ? " · inferred" : ""}` + (lab.cap !== 100 ? ` of ${lab.cap}%` : "")) +
       (nr && nr.value && nr.value !== "Unknown" ? ` · next reset ${nr.value}` : "");
   }
   function cardFor(lab, rng, data) {
