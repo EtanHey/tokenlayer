@@ -1,0 +1,23 @@
+vendor-reset-boundary: KILLED
+vendor-one-window-only: KILLED
+vendor-roll-ceil: KILLED
+vendor-week-for-every-window: KILLED
+vendor-no-refill: KILLED
+vendor-stale-before-reset: KILLED
+vendor-unclamped: KILLED
+vendor-unknown-guessed-week: KILLED
+vendor-allowance-old-reset: KILLED
+vendor-inference-labelled-measured: KILLED
+claude-reset-boundary: KILLED
+claude-drop-week-roll: KILLED
+claude-one-week-only: KILLED
+claude-no-refill: KILLED
+recovery-older-wins: KILLED
+recovery-tie-wins: KILLED
+recovery-ignored: KILLED
+recovery-future-accepted: SURVIVED
+summary-disabled-counted: KILLED
+summary-inferred-counted-stale: KILLED
+summary-first-only: KILLED
+summary-full-count-reversed: SURVIVED
+{"complete":true,"killed":20,"survived":2,"kill_rate":0.9090909090909091,"source_unchanged":true}

@@ -1,0 +1,24 @@
+$ bun scripts/meter-mutations.ts "docs.local/w8/h-final.json"
+vendor-reset-boundary: KILLED
+vendor-one-window-only: KILLED
+vendor-roll-ceil: KILLED
+vendor-week-for-every-window: KILLED
+vendor-no-refill: KILLED
+vendor-stale-before-reset: KILLED
+vendor-unclamped: KILLED
+vendor-unknown-guessed-week: KILLED
+vendor-allowance-old-reset: KILLED
+vendor-inference-labelled-measured: KILLED
+claude-reset-boundary: KILLED
+claude-drop-week-roll: KILLED
+claude-one-week-only: KILLED
+claude-no-refill: KILLED
+recovery-older-wins: KILLED
+recovery-tie-wins: KILLED
+recovery-ignored: KILLED
+recovery-future-accepted: KILLED
+summary-disabled-counted: KILLED
+summary-inferred-counted-stale: KILLED
+summary-first-only: KILLED
+summary-full-count-reversed: KILLED
+{"complete":true,"killed":22,"survived":0,"kill_rate":1,"source_unchanged":true}

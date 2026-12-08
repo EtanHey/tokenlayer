@@ -101,3 +101,16 @@ test('seeded dashboard / vendor / writer differential and reset properties (720 
     expect(summary.stale_accounts).toBe(inferred || !stale ? 0 : rows.filter(a => !a.disabled && a.left_pct !== null).length);
   }
 });
+
+test('mutation gaps: future recovery is refused and summary fullness counts usable accounts', () => {
+  const header = { utilization: 0.62, reset: now + WEEK, observedAt: now - 60_000, status: 'allowed' };
+  const future = { utilization: 0.1, reset: now + WEEK, observedAt: now + 1, source: 'usage' };
+  expect(claudeReading(header, future, now)).toMatchObject({ utilization: 0.62, source: 'header', basis: 'measured' });
+  const rows = [
+    { left_pct: 100, next_reset: iso(now + WEEK), basis: 'inferred', weekly_observed_at: iso(now - 9 * H) },
+    { left_pct: 40, next_reset: iso(now + H), basis: 'measured', weekly_observed_at: iso(now) },
+    { left_pct: 100, next_reset: iso(now + H), basis: 'measured', weekly_observed_at: iso(now), disabled: true },
+  ];
+  expect(claudeSummary(rows, now)).toMatchObject({ accounts_full: 1, stale_accounts: 0, left_pct_total: 140, disabled_accounts: 1, soonest_reset: iso(now + H) });
+  expect(claudeSummary(rows.filter(a => a.disabled), now).left_pct_total).toBeNull();
+});

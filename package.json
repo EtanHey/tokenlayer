@@ -13,7 +13,8 @@
     "schema:repartition": "bun src/lib/session-repartition.ts",
     "drain": "bun src/drain/main.ts",
     "ship": "bun src/ship/main.ts",
-    "test:property": "TOKENLAYER_PROPERTY_N=300 bun test --path-ignore-patterns \"**/node_modules/**\" ./tests/property/ship.property.test.ts"
+    "test:property": "TOKENLAYER_PROPERTY_N=300 bun test --path-ignore-patterns \"**/node_modules/**\" ./tests/property/ship.property.test.ts",
+    "test:meter-mutations": "bun scripts/meter-mutations.ts"
   },
   "devDependencies": {
     "typescript": "^5.6.0",
