@@ -50,6 +50,22 @@ day         repo          model            sessions
 
 Days are UTC. A session that uses several models counts once under each model.
 
+## Measure the cost of reading images
+
+```sh
+./bin/tokenlayer read-cost --model claude-sonnet-5-5 --session session-id:6
+```
+
+The command reports the model's observed auth route as JSON. The route window
+defaults to 14 days and can be set with `--days`. Repeat `--session` to supply
+the image count for each session. Per-image estimates require matching
+requests for every supplied session. Dollar figures use API list prices.
+The account-wide weekly meter cannot isolate one model's share, so both weekly
+fields are null.
+
+Connection settings follow session restore. A ClickHouse failure prints an
+error object to stdout and exits with status 2.
+
 ## Restore a session
 
 The restore command is intended for either Mac with the same ClickHouse configuration.

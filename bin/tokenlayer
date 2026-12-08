@@ -19,4 +19,8 @@ if [ "$1" = "rollup-daily" ]; then
   shift
   exec bun "$(dirname "$0")/../src/usage-daily/main.ts" rollup "$@"
 fi
+if [ "$1" = "read-cost" ]; then
+  shift
+  exec bun "$(dirname "$0")/../src/read-cost/main.ts" "$@"
+fi
 exec bun "$(dirname "$0")/../src/session/main.ts" "$@"
