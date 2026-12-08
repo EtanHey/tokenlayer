@@ -1,4 +1,3 @@
-$ bun scripts/meter-mutations.ts "<worktree>/docs.local/w12-receipts/mutations-review.json"
 vendor-reset-boundary: KILLED
 vendor-one-window-only: KILLED
 vendor-roll-ceil: KILLED
@@ -11,6 +10,7 @@ vendor-allowance-old-reset: KILLED
 vendor-inference-labelled-measured: KILLED
 vendor-inferred-binds: KILLED
 vendor-future-inferred: KILLED
+vendor-future-no-skew: KILLED
 claude-reset-boundary: KILLED
 claude-drop-week-roll: KILLED
 claude-one-week-only: KILLED
@@ -23,4 +23,4 @@ summary-disabled-counted: KILLED
 summary-inferred-counted-stale: KILLED
 summary-first-only: KILLED
 summary-full-count-reversed: KILLED
-{"complete":true,"killed":24,"survived":0,"kill_rate":1,"source_unchanged":true}
+{"complete":true,"killed":25,"survived":0,"kill_rate":1,"source_unchanged":true}
