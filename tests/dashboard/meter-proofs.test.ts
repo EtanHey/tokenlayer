@@ -82,12 +82,15 @@ test('seeded independent vendor differential plus shared Claude adapter contract
     // Vendor input has already selected its upstream reading. It has no recovery channel of its own.
     const v = TL.vendorLimits({ id: 'codex', stale }, { observed_at: iso(selected.observedAt!), windows: [
       { id: 'primary', pct: selected.utilization! * 100, window: '7d', resets_at: iso(selected.reset!) }] }, now)[0].m;
+    expect(typeof d.pct).toBe('number');
     expect(d.pct).toBeCloseTo(expectedUsed, 8);
     expect(w.utilization! * 100).toBeCloseTo(expectedUsed, 8);
     expect(d.basis).toBe(inferred ? 'inferred' : 'measured');
     expect(w.basis).toBe(d.basis ?? null);
     expect(d.reset_at).toBe(iso(w.reset!));
     if (inferred || !stale) {
+      // Bun's numeric matcher throws TypeError on null; assert the contract before using it.
+      expect(typeof v.pct).toBe('number');
       expect(v.pct).toBeCloseTo(expectedUsed, 8);
       expect(v.basis).toBe(d.basis);
       expect(v.reset_at).toBe(d.reset_at);

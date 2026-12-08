@@ -1,5 +1,4 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -19,6 +18,8 @@ const mutants: [string, string, string, string][] = [
  ['vendor-unknown-guessed-week', vendor, ': { weekly: 7 * D, daily: D }[w.window] || (w.kind === "weekly" ? 7 * D : null)', ': 7 * D'],
  ['vendor-allowance-old-reset', vendor, 'pct: m.pct, reset_at: m.state === "inferred-full" ? m.reset_at : w.resets_at ?? null', 'pct: m.pct, reset_at: w.resets_at ?? null'],
  ['vendor-inference-labelled-measured', vendor, 'state: "inferred-full", basis: "inferred"', 'state: "inferred-full", basis: "measured"'],
+ ['vendor-inferred-binds', vendor, 'const measured = limits.filter((l) => l.m.state === "fresh" && l.m.basis === "measured");', 'const measured = limits;'],
+ ['vendor-future-inferred', vendor, 'Number.isFinite(observed) && observed > now', 'false'],
  ['claude-reset-boundary', claude, 'selected.reset <= now', 'selected.reset < now'],
  ['claude-drop-week-roll', claude, '(Math.floor((now-selected.reset!)/WEEK)+1)*WEEK', 'Math.floor((now-selected.reset!)/WEEK)*WEEK'],
  ['claude-one-week-only', claude, '(Math.floor((now-selected.reset!)/WEEK)+1)*WEEK', 'WEEK'],
@@ -34,7 +35,9 @@ const mutants: [string, string, string, string][] = [
 ];
 const hash = (p: string) => createHash('sha256').update(readFileSync(join(root, p))).digest('hex');
 const pins = Object.fromEntries([vendor, claude, ...tests].map(p => [p, hash(p)]));
-const scratch = mkdtempSync(join(tmpdir(), 'tl-meter-mutants-'));
+const scratchParent = join(root, 'docs.local', 'meter-mutation-scratch');
+mkdirSync(scratchParent, { recursive: true });
+const scratch = mkdtempSync(join(scratchParent, 'run-'));
 const receipt: any = { schema: 'tokenlayer.meter-mutations.v1', scope: 'isolated source copies; synthetic focused tests; not live proof',
  source_sha256: pins, tests, dispatchPool: 'NOT_RUN: w5 PR A not on main at lane admission; track after merge', results: [], complete: false };
 function checkSpace() {
@@ -49,7 +52,7 @@ async function run() {
   const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   const text = stdout + stderr, pass = Number(/\b(\d+) pass\b/.exec(text)?.[1] ?? 0), fail = Number(/\b(\d+) fail\b/.exec(text)?.[1] ?? 0);
   // A syntax/import/crash/timeout is an error, not a killed semantic mutant.
-  const errors = /SyntaxError|ReferenceError|Cannot find|Failed to resolve|Timed out|SIGKILL/.test(text);
+  const errors = /SyntaxError|ReferenceError|TypeError:|Cannot find|Failed to resolve|Timed out|SIGKILL/.test(text);
   return { exit, pass, fail, errors, text, failed_tests: [...text.matchAll(/\(fail\) (.*)/g)].map(m => m[1]!.replace(/ \[.*$/, '')) };
  } finally { clearTimeout(timer); }
 }

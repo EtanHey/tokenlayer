@@ -1,0 +1,310 @@
+{
+  "schema": "tokenlayer.meter-mutations.v1",
+  "scope": "isolated source copies; synthetic focused tests; not live proof",
+  "source_sha256": {
+    "src/dashboard/overview.js": "4fcfba46799e78f5ce7dc0642c896ca47f8da177684893a95f4cb98d5c620bf3",
+    "src/usage/claude-meter.ts": "2606de85c5a8d1cbb3cf1772dd69478f7089a0ce7e4add5e9addcb05a00707fc",
+    "tests/dashboard/meter-proofs.test.ts": "97d8bbaec96f466dde697382e9d966ec6f5f4b7f705906c8be80c2c2ce3fe58c"
+  },
+  "tests": [
+    "tests/dashboard/meter-proofs.test.ts"
+  ],
+  "dispatchPool": "NOT_RUN: w5 PR A not on main at lane admission; track after merge",
+  "results": [
+    {
+      "id": "vendor-reset-boundary",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 4,
+      "fail": 3,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)"
+      ]
+    },
+    {
+      "id": "vendor-one-window-only",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)"
+      ]
+    },
+    {
+      "id": "vendor-roll-ceil",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 4,
+      "fail": 3,
+      "failed_tests": [
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "stale partial header, newer recovery over stale header, and recovery with passed reset"
+      ]
+    },
+    {
+      "id": "vendor-week-for-every-window",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages"
+      ]
+    },
+    {
+      "id": "vendor-no-refill",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 3,
+      "fail": 4,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "stale partial header, newer recovery over stale header, and recovery with passed reset"
+      ]
+    },
+    {
+      "id": "vendor-stale-before-reset",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 4,
+      "fail": 3,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)"
+      ]
+    },
+    {
+      "id": "vendor-unclamped",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages"
+      ]
+    },
+    {
+      "id": "vendor-unknown-guessed-week",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages"
+      ]
+    },
+    {
+      "id": "vendor-allowance-old-reset",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text"
+      ]
+    },
+    {
+      "id": "vendor-inference-labelled-measured",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 3,
+      "fail": 4,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "stale partial header, newer recovery over stale header, and recovery with passed reset"
+      ]
+    },
+    {
+      "id": "vendor-inferred-binds",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "inferred tile cannot steal measured zero binding, legend or forecast"
+      ]
+    },
+    {
+      "id": "vendor-future-inferred",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "future vendor observation cannot infer full from a passed reset"
+      ]
+    },
+    {
+      "id": "claude-reset-boundary",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)"
+      ]
+    },
+    {
+      "id": "claude-drop-week-roll",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "stale partial header, newer recovery over stale header, and recovery with passed reset"
+      ]
+    },
+    {
+      "id": "claude-one-week-only",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)"
+      ]
+    },
+    {
+      "id": "claude-no-refill",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "stale partial header, newer recovery over stale header, and recovery with passed reset"
+      ]
+    },
+    {
+      "id": "recovery-older-wins",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "stale partial header, newer recovery over stale header, and recovery with passed reset"
+      ]
+    },
+    {
+      "id": "recovery-tie-wins",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)"
+      ]
+    },
+    {
+      "id": "recovery-ignored",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "stale partial header, newer recovery over stale header, and recovery with passed reset"
+      ]
+    },
+    {
+      "id": "recovery-future-accepted",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "mutation gaps: future recovery is refused and summary fullness counts usable accounts"
+      ]
+    },
+    {
+      "id": "summary-disabled-counted",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "mutation gaps: future recovery is refused and summary fullness counts usable accounts"
+      ]
+    },
+    {
+      "id": "summary-inferred-counted-stale",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "mutation gaps: future recovery is refused and summary fullness counts usable accounts"
+      ]
+    },
+    {
+      "id": "summary-first-only",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 5,
+      "fail": 2,
+      "failed_tests": [
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "mutation gaps: future recovery is refused and summary fullness counts usable accounts"
+      ]
+    },
+    {
+      "id": "summary-full-count-reversed",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 6,
+      "fail": 1,
+      "failed_tests": [
+        "mutation gaps: future recovery is refused and summary fullness counts usable accounts"
+      ]
+    }
+  ],
+  "complete": true,
+  "baseline": {
+    "exit": 0,
+    "pass": 7,
+    "fail": 0
+  },
+  "killed": 24,
+  "survived": 0,
+  "kill_rate": 1,
+  "source_unchanged": true
+}
