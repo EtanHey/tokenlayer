@@ -1,0 +1,90 @@
+[
+  {
+    "scene": "binding",
+    "width": 1440,
+    "original_dimensions": [
+      [
+        1440,
+        761
+      ],
+      [
+        1440,
+        760
+      ]
+    ],
+    "diff_canvas": [
+      1440,
+      761
+    ],
+    "absolute_error_pixels": {
+      "0": "15202 (0.0138724)",
+      "1": "15185.8 (0.0138577)"
+    }
+  },
+  {
+    "scene": "binding",
+    "width": 390,
+    "original_dimensions": [
+      [
+        390,
+        1126
+      ],
+      [
+        390,
+        1164
+      ]
+    ],
+    "diff_canvas": [
+      390,
+      1164
+    ],
+    "absolute_error_pixels": {
+      "0": "19646.3 (0.0432775)",
+      "1": "19628.6 (0.0432386)"
+    }
+  },
+  {
+    "scene": "expired",
+    "width": 1440,
+    "original_dimensions": [
+      [
+        1440,
+        349
+      ],
+      [
+        1440,
+        349
+      ]
+    ],
+    "diff_canvas": [
+      1440,
+      349
+    ],
+    "absolute_error_pixels": {
+      "0": "3587.26 (0.00713798)",
+      "1": "3580.85 (0.00712522)"
+    }
+  },
+  {
+    "scene": "expired",
+    "width": 390,
+    "original_dimensions": [
+      [
+        390,
+        537
+      ],
+      [
+        390,
+        555
+      ]
+    ],
+    "diff_canvas": [
+      390,
+      555
+    ],
+    "absolute_error_pixels": {
+      "0": "17794.3 (0.0822097)",
+      "1": "17783.3 (0.0821591)"
+    }
+  }
+]

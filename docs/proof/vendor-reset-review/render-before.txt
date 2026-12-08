@@ -1,0 +1,42 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/dashboard/tools-render.test.ts:
+[tokenlayer tests] removed ambient GIT_PAGER so tests see a clean Git environment
+[tokenlayer tests] SKIPPING real-ClickHouse integration tests: no `clickhouse` binary on PATH (or TOKENLAYER_SKIP_IT=1). Skipped is not passed.
+4299 |     }
+4300 |     for (const {scene,m,text} of results) {
+4301 |       expect(m.scroll).toBeLessThanOrEqual(width);
+4302 |       expect(m.text).not.toContain('100% left 100% left');
+4303 |       if (scene==='binding') {
+4304 |         expect(m.dots).toBe(1);
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+
+      at <anonymous> (<worktree>/tests/dashboard/tools-render.test.ts:4304:24)
+(fail) Meter review fixes: measured zero binding and all-expired copy at 1440 px [458.03ms]
+4299 |     }
+4300 |     for (const {scene,m,text} of results) {
+4301 |       expect(m.scroll).toBeLessThanOrEqual(width);
+4302 |       expect(m.text).not.toContain('100% left 100% left');
+4303 |       if (scene==='binding') {
+4304 |         expect(m.dots).toBe(1);
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+
+      at <anonymous> (<worktree>/tests/dashboard/tools-render.test.ts:4304:24)
+(fail) Meter review fixes: measured zero binding and all-expired copy at 390 px [280.27ms]
+
+[tokenlayer tests] SKIPPED 0 test(s) gated by tests/support/clickhouse-gate.ts (no `clickhouse` binary on PATH (or TOKENLAYER_SKIP_IT=1)):
+[tokenlayer tests] Tests gated by skipIf(!clickhouseBinary()) are in the "skip" count only.
+
+ 0 pass
+ 121 filtered out
+ 2 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [1.52s]

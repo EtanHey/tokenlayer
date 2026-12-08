@@ -1,4 +1,4 @@
-# Vendor reset meter proof
+# Vendor reset meter proof (historical w8 captures)
 
 Scope: fixture-only dashboard proof. No live hub, ClickHouse, config or launchd access.
 
@@ -13,10 +13,10 @@ The render fixture is the existing `Usage limits cards: a window past its reset 
 | Passed reset says No reading | Existing large figure and bar show 100% left, with inferred wording | frontend-design: keep the established quota-card typography and make the basis readable in the existing caption |
 | Breakdown uses the old reset | Breakdown uses the meter's rolled reset and inferred wording | emil-design-eng: the small details agree across tile and disclosure; no animation is needed for a clock-based correction |
 
-Legacy `reset-since` display branches remain where an older server payload or explicit fixture can still supply them. Current TypeScript Meter/Outlook unions and their unreachable branches no longer claim that state is produced.
+The w8 captures predate the review fixes in `../vendor-reset-review/README.md`. Current code removes the remaining unreachable reset-since branches and redundant captions; these older images are retained as historical proof.
 
 ## Differential contract
 
-720 deterministic seeded cases compare the dashboard Claude meter, writer claudeReading, and vendor window interpretation on their common weekly domain. Recovery selection is checked against an independent expected choice; the vendor adapter receives that selected upstream reading (it has no recovery input). The stale-measurement disagreement is rowed for lead policy review: stale measured vendor values are hidden, while Claude retains a marked stale value. Inferred values agree even when the prior measurement is stale. Summary totals exclude disabled and unknown accounts. Reset properties cover exact boundaries and many elapsed windows, including a 43,199-minute cycle.
+The original 720 iterations coupled their input dimensions; review found that the independent coverage claim was overstated. The review-fix suite uses independent seeded draws and reports distinct complete inputs and semantic tuples. Dashboard meter calls claudeReading, so that pair is a shared-implementation adapter contract, not an independent differential. Vendor window interpretation is the independent implementation on their common weekly current-measured and inferred domains. Recovery selection is checked against an independent expected choice; the vendor adapter receives that selected upstream reading (it has no recovery input). The stale-measurement disagreement is rowed for lead policy review: stale measured vendor values are hidden, while Claude retains a marked stale value. Inferred values agree even when the prior measurement is stale. Summary totals exclude disabled and unknown accounts. Reset properties cover exact boundaries and many elapsed windows, including a 43,199-minute cycle.
 
 Other surfaces discovered during the audit need separate follow-up: browser Claude poolHeadline still counts disabled weekly accounts; vendor menu-bar usageSummary still returns null for expired windows. Those disagreements and the measured-stale display policy are not claimed fixed here. Live proof and cross-vendor review belong to the lead.

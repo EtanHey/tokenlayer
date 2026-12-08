@@ -1371,9 +1371,9 @@ for (const width of [390, 1440])
       }
       // The expired window refills even when its last measurement is old. Other stale windows stay unavailable.
       expect(m.codex.cells).toEqual([expect.stringMatching(/^Weekly limit 70% left resets/),
-        expect.stringMatching(/^5-hour limit 100% left 100% left · inferred from reset; resets/)]);
+        expect.stringMatching(/^5-hour limit 100% left inferred from reset; resets/)]);
       expect(m.cursor.cells).toEqual(["Monthly limit, all models Not current",
-        expect.stringMatching(/^Monthly limit, Grok, Composer & Auto 100% left 100% left · inferred from reset; resets/),
+        expect.stringMatching(/^Monthly limit, Grok, Composer & Auto 100% left inferred from reset; resets/),
         "Monthly limit, other models Not current"]);
       expect(await b.evaluate("document.documentElement.scrollWidth")).toBeLessThanOrEqual(width);
     } finally {
@@ -1448,7 +1448,7 @@ for (const width of [390, 1440])
       const m = await until(b, `document.querySelector('#limits article.lab[data-lab=codex] .agy-meter') ? JSON.stringify({
         cells: [...document.querySelectorAll('#limits article.lab[data-lab=codex] .agy-meter')].map(c => c.innerText.replace(/\\s+/g, ' ').trim()) }) : "{}"`, (x) => !!x.cells);
       expect(m.cells).toEqual([expect.stringMatching(/^Weekly limit 8% left resets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in [23] d/),
-        expect.stringMatching(/^5-hour limit 100% left 100% left · inferred from reset; resets/)]);
+        expect.stringMatching(/^5-hour limit 100% left inferred from reset; resets/)]);
     } finally {
       await b.send("Page.navigate", { url: "about:blank" });
       server.stop(true);
@@ -1568,7 +1568,7 @@ const FABLE_SCENES: Record<string, (body: any) => void> = {
   },
   "zero-reset": (body) => {
     body.accounts[0].fable = { ...body.accounts[0].fable, pct: 100, status: "rejected" };
-    body.accounts[1].fable = { ...body.accounts[1].fable, state: "reset-since", pct: null, reset_at: ago(2) };
+    body.accounts[1].fable = { ...body.accounts[1].fable, state: "none", pct: null, reset_at: ago(2) };
   },
   // B1 + B2: a stale reading beside a held one with its own reset.
   "stale-held": (body) => {
@@ -1621,7 +1621,7 @@ for (const scene of Object.keys(FABLE_SCENES)) for (const width of [1440, 390])
         expect(text).toMatch(/^Fable weekly limit, both accounts\nNo reading\n+nothing read on either account\n+a\nNot read\nNo Fable reading yet, so not in the total\nresets [^\n]+ · in 19 h\nb\nNot read\nNo Fable reading yet, so not in the total\nresets [^\n]+ · in 26 h$/);
         expect(m.segs).toEqual(["unknown", "unknown"]);
       } else if (scene === "zero-reset") {
-        expect(text).toMatch(/^Fable weekly limit, both accounts\n0%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\n0% left\nresets [^\n]+\nb\nNot read\nNo reading since its reset \w{3} \d{1,2} \w{3}, \d\d:\d\d, so not in the total$/);
+        expect(text).toMatch(/^Fable weekly limit, both accounts\n0%\nleft of 100% current\n+Current on 1 of 2 accounts\n+a\n0% left\nresets [^\n]+\nb\nNot read\nNo Fable reading yet, so not in the total$/);
         expect(m.segs).toEqual(["0%", "unknown"]);
       } else if (scene === "stale-held") {
         // The stale reading is dated and out of the total; the held one counts, with its reset AND its held evidence.
@@ -2942,7 +2942,7 @@ test.skipIf(!chrome)("a binding window rebound in the browser never borrows the 
     await shared.goto(`http://127.0.0.1:${server.port}/`);
     const v = await until(shared, `JSON.stringify({text: document.querySelector('#limits article[data-lab=codex]')?.innerText})`, (m) => m.text?.includes("70%"));
     expect(v.text).toContain("70%");
-    expect(v.text).toContain("100% left · inferred from reset");
+    expect(v.text).toContain("inferred from reset");
     expect(v.text.includes("43.7 pts")).toBe(false);
   } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
 }, 30_000);
@@ -2990,7 +2990,7 @@ test.skipIf(!chrome)("after the browser rebinds Codex to its weekly window, the 
     expect(v.text.includes("43.7")).toBe(false);
     // The expired 5-hour window is full by inference; it still cannot borrow another window's forecast.
     expect(v.text).toContain("Usual week, 5-hour limit");
-    expect(v.text).toContain("100% left · inferred from reset");
+    expect(v.text).toContain("inferred from reset");
     expect(v.text).toContain("Only the tightest limit's readings are recorded");
   } finally { await shared.send("Page.navigate", { url: "about:blank" }); server.stop(true); }
 }, 30_000);
@@ -4255,3 +4255,69 @@ for (const width of [1440, 390])
       await b.send('Page.navigate',{url:'about:blank'}); server.stop(true);
     }
   },30_000);
+
+// r8: a rolled inferred zero must never steal a measured zero's line, even with a later reset.
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`Meter review fixes: measured zero binding and all-expired copy at ${width} px`, async () => {
+  const stamp = now, at = (delta: number) => new Date(stamp + delta).toISOString();
+  const H = HOUR_MS, card = `document.querySelector('#limits article[data-lab=cursor]')`;
+  const rows = [
+    { id: 'totalPercentUsed', window: '7d', pct: 0, resets_at: at(H) },
+    { id: 'autoPercentUsed', window: '7d', pct: 80, resets_at: at(-H) },
+    { id: 'apiPercentUsed', window: '7d', pct: 0, resets_at: at(H/2) },
+  ];
+  const f = { method: 'hour-of-week', points: null, current_reset: at(H), cause: 'short-history', reason: 'needs two earlier weeks',
+    rough: { method: 'recent-pace', origin: stamp, points: [{t:stamp,v:0},{t:stamp+H,v:10}], stop: {at:stamp+H,why:'reset'},
+      rate_per_hour: 10, lookback_hours: 24, span_hours: 20, readings: 120, anchor: 'fresh' } };
+  const servers = [
+    ['binding', serveOverview(true, undefined, () => null, undefined, null, { cursor: { pct: 0, window: '7d', resets_at: at(H),
+      observed_at: at(-60_000), stale: false, windows: rows, forecasts: {'7d':f} } })],
+    ['expired', serveOverview(true, undefined, () => null, undefined, null, { cursor: { pct: 80, window: 'session', resets_at: at(-H),
+      observed_at: at(-2*H), stale: false, windows: rows.map(w=>({...w,window:'session',resets_at:at(-H)})) } })],
+  ] as const;
+  const { identifier } = await shared.send('Page.addScriptToEvaluateOnNewDocument', { source: `Date.now = () => ${stamp};` });
+  try {
+    await shared.send('Emulation.setDeviceMetricsOverride', {width,height:1000,deviceScaleFactor:1,mobile:width<600});
+    const results: {scene:string; m:any; text:string}[] = [];
+    for (const [scene,server] of servers) {
+      await shared.goto(`http://127.0.0.1:${server.port}/`);
+      const m = await until(shared, `JSON.stringify({text:${card}?.innerText, head:${card}?.querySelector('.read')?.innerText,
+        dots:${card}?.querySelectorAll('svg.chart path[stroke-dasharray="0.5 4.5"]').length,
+        legend:${card}?.querySelector('.legend')?.innerText, rect:${card}?.getBoundingClientRect().toJSON(), scroll:document.documentElement.scrollWidth})`, x=>!!x.text?.includes('Allowances'));
+      // Wait for the actual load commit and its fade, not just the first card's DOM.
+      const settled = await until(shared, `JSON.stringify({busy:document.querySelector('#limits').closest('.busy-region')?.getAttribute('aria-busy'), opacity:getComputedStyle(document.querySelector('#limits')).opacity})`, x=>x.busy!=='true' && Number(x.opacity)===1);
+      expect(settled.busy).not.toBe('true');
+      expect(Number(settled.opacity)).toBe(1);
+      // Capture before assertions so old-source runs preserve adverse evidence too.
+      if (process.env.D2_SHOTS) {
+        const shot = await shared.send('Page.captureScreenshot', {format:'png',captureBeyondViewport:true,
+          clip:{x:0,y:m.rect.y+await shared.evaluate('scrollY'),width,height:m.rect.height,scale:1}});
+        await Bun.write(join(process.env.D2_SHOTS,`review-${scene}-${width}.png`),Buffer.from(shot.data,'base64'));
+      }
+      let text = m.text;
+      if (scene==='expired') {
+        await shared.evaluate(`${card}.querySelector('.allowances summary').click()`);
+        text = await shared.evaluate(`${card}.innerText`);
+      }
+      results.push({scene,m,text});
+    }
+    for (const {scene,m,text} of results) {
+      expect(m.scroll).toBeLessThanOrEqual(width);
+      expect(m.text).not.toContain('100% left 100% left');
+      if (scene==='binding') {
+        expect(m.dots).toBe(1);
+        expect(m.text).toContain('Tightest limit, all models');
+        expect(m.text).not.toContain('another allowance of this length');
+      } else {
+        expect(m.head).toContain('100% left · inferred from reset');
+        expect(m.head).not.toContain('No reading');
+        expect(text).toContain('next reset unknown');
+        expect(text).not.toContain('reset time unknown');
+      }
+    }
+  } finally {
+    await shared.send('Page.removeScriptToEvaluateOnNewDocument',{identifier});
+    await shared.send('Page.navigate',{url:'about:blank'});
+    for (const [,s] of servers) s.stop(true);
+  }
+},30000);

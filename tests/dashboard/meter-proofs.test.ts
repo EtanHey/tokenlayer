@@ -8,7 +8,7 @@ const context = createContext({ Intl, Date, Math, Number, String, Object, Array,
 runInContext(readFileSync('src/dashboard/overview.js', 'utf8'), context);
 const TL = context.TL;
 const H = 3600_000, WEEK = 168 * H;
-const now = Math.floor(Date.now() / H) * H;
+const now = Date.parse('2026-12-08T00:00:00Z');
 const iso = (t: number) => new Date(t).toISOString();
 const vendor = (pct: number, reset: number, window = '7d', stale = false, id = 'codex') =>
   TL.vendorLimits({ id, stale }, { windows: [{ id: 'primary', pct, window, resets_at: iso(reset) }] }, now)[0].m;
@@ -53,24 +53,35 @@ test('vendor rolls its exact window, keeps unknown reset length explicit, and cl
   expect(vendor(30, now + H, '7d', true)).toMatchObject({ pct: null, state: 'not-current' });
 });
 
-test('seeded dashboard / vendor / writer differential and reset properties (720 cases)', () => {
+test('seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)', () => {
   let seed = 7411;
   const random = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / (2 ** 32); };
+  const pick = <T>(xs: T[]) => xs[Math.floor(random() * xs.length)]!;
+  const distinct = new Set<string>(), semantic = new Set<string>();
   for (let i = 0; i < 720; i++) {
-    const used = [0, 1, Math.floor(random() * 101) / 100][i % 3]!;
-    const observedAt = now - (i % 2 ? 60_000 : 9 * H);
-    const reset = now + [0, -1, -WEEK, -23 * WEEK - H, H, WEEK][i % 6]!;
+    // Every dimension draws separately. Random age offsets make even 0/100 edge inputs distinct.
+    const used = pick([0, 1, Math.floor(random() * 101) / 100]);
+    const observedAt = now - pick([60_000, 9 * H]) - Math.floor(random() * 60_000);
+    const reset = now + pick([0, -1, -WEEK, -23 * WEEK - H, H, WEEK]);
     const header: ClaudeReading = { utilization: used, reset, observedAt, status: used === 1 ? 'rejected' : 'allowed' };
-    // Newer recovery wins; an older or tied reading never overrides the header.
-    const recovery = i % 4 ? { utilization: 0.37, reset: now + WEEK, observedAt: observedAt + [0, 1000, -1000, 0][i % 4]!, source: 'usage' } : undefined;
-    const selected = recovery && recovery.observedAt > observedAt ? recovery : header;
+    const recoveryAt = observedAt + pick([0, 1000, -1000]);
+    const recoveryReset = pick([now + WEEK, now - 1000]);
+    const recovery = pick([false, true]) ? { utilization: 0.37, reset: recoveryReset, observedAt: recoveryAt, source: 'usage' } : undefined;
+    // Independent oracle for the documented recovery admission and timestamp precedence.
+    const selected = recovery && recovery.observedAt <= now && recovery.reset > recovery.observedAt && recovery.observedAt > observedAt ? recovery : header;
+    distinct.add(JSON.stringify({ header, recovery }));
+    semantic.add(JSON.stringify({ used, staleHeader: now - observedAt > 300_000, reset,
+      recovery: recovery && { utilization: recovery.utilization, reset: recovery.reset, order: Math.sign(recovery.observedAt - observedAt) } }));
     const inferred = selected.reset! <= now;
     const expectedUsed = inferred ? 0 : selected.utilization! * 100;
+    // meter() delegates to claudeReading(): this pair is adapter-contract coverage, NOT an independent differential.
     const d = meter({ utilization: used, reset, status: header.status, observed_at: iso(observedAt) }, now, undefined, recovery);
     const w = claudeReading(header, recovery, now);
     const stale = now - selected.observedAt! > 300_000;
+    // The independently implemented vendor is the differential comparison.
     // Vendor input has already selected its upstream reading. It has no recovery channel of its own.
-    const v = vendor(selected.utilization! * 100, selected.reset!, '7d', stale);
+    const v = TL.vendorLimits({ id: 'codex', stale }, { observed_at: iso(selected.observedAt!), windows: [
+      { id: 'primary', pct: selected.utilization! * 100, window: '7d', resets_at: iso(selected.reset!) }] }, now)[0].m;
     expect(d.pct).toBeCloseTo(expectedUsed, 8);
     expect(w.utilization! * 100).toBeCloseTo(expectedUsed, 8);
     expect(d.basis).toBe(inferred ? 'inferred' : 'measured');
@@ -100,6 +111,50 @@ test('seeded dashboard / vendor / writer differential and reset properties (720 
     expect(summary.disabled_accounts).toBe(1);
     expect(summary.stale_accounts).toBe(inferred || !stale ? 0 : rows.filter(a => !a.disabled && a.left_pct !== null).length);
   }
+  expect(distinct.size).toBe(720);
+  expect(semantic.size).toBeGreaterThan(250);
+  console.log(`meter differential: ${distinct.size} distinct inputs, ${semantic.size} semantic tuples (ignoring age jitter); seed=7411; now=${iso(now)}`);
+});
+
+test('stale partial header, newer recovery over stale header, and recovery with passed reset', () => {
+  const header: ClaudeReading = { utilization: 0.42, reset: now + WEEK, observedAt: now - 9 * H, status: 'allowed' };
+  for (const [recovery, used, basis, state] of [
+    [undefined, 42, 'measured', 'stale'],
+    [{ utilization: 0.37, reset: now + WEEK, observedAt: now - 60_000, source: 'usage' }, 37, 'measured', 'fresh'],
+    [{ utilization: 0.37, reset: now - 1000, observedAt: now - 60_000, source: 'usage' }, 0, 'inferred', 'inferred-full'],
+  ] as const) {
+    const d = meter({ ...header, observed_at: iso(header.observedAt!) }, now, undefined, recovery);
+    const w = claudeReading(header, recovery, now);
+    expect(d).toMatchObject({ pct: used, basis, state });
+    expect(w.utilization! * 100).toBe(used);
+    const selected = recovery ?? header;
+    const v = vendor(selected.utilization! * 100, selected.reset!, '7d', state === 'stale');
+    expect(v).toMatchObject(state === 'stale' ? { pct: null, state: 'not-current' } : { pct: used, basis, state });
+    expect(v.reset_at ?? d.reset_at).toBe(d.reset_at);
+  }
+});
+
+test('inferred tile cannot steal measured zero binding, legend or forecast', () => {
+  const lab = { id: 'cursor', stale: false, used: 0, window: '7d' };
+  const r = { observed_at: iso(now - 60_000), windows: [
+    { id: 'totalPercentUsed', window: '7d', pct: 0, resets_at: iso(now + H) },
+    { id: 'autoPercentUsed', window: '7d', pct: 85, resets_at: iso(now - H) },
+    { id: 'apiPercentUsed', window: '7d', pct: 0, resets_at: iso(now + H / 2) },
+  ] };
+  const limits = TL.vendorLimits(lab, r, now), bound = TL.boundLimit(lab, limits);
+  expect(bound.ids).toEqual(['totalPercentUsed']);
+  expect(TL.chartLegend(lab, limits, bound)).toBe('Tightest limit, all models');
+  const forecast = { current_reset: iso(now + H), points: [{t:now,v:0},{t:now+H,v:20}], stop: {at:now+H,why:'reset'} };
+  expect(TL.forecastFor(forecast, bound)).toBe(forecast);
+  expect(TL.boundLimit(lab, [limits[1]])).toBeNull();
+});
+
+test('future vendor observation cannot infer full from a passed reset', () => {
+  const m = TL.vendorLimits({ id: 'codex', stale: false }, { observed_at: iso(now + H), windows: [
+    { id: 'primary', pct: 50, window: '7d', resets_at: iso(now - H) }] }, now)[0].m;
+  expect(m).toMatchObject({ pct: null, state: 'not-current' });
+  const d = meter({ utilization: 0.5, reset: now - H, status: 'allowed', observed_at: iso(now + H) }, now);
+  expect(d).toMatchObject({ pct: null, state: 'none' });
 });
 
 test('mutation gaps: future recovery is refused and summary fullness counts usable accounts', () => {

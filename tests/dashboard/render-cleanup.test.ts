@@ -60,7 +60,8 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
     // + a held account's line from its reading to Now at 2 widths
     // + Usage limits' controls on one row where they fit, wrapping by group, at 3 widths
     // + fill-first spillover: pool/idle account, Recent pace/Usual week, at 2 widths
-    expect(child.stderr.toString()).toMatch(/\b120 pass\b/);
+    // + r8 meter review: measured-zero binding and all-expired copy at 2 widths
+    expect(child.stderr.toString()).toMatch(/\b122 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
