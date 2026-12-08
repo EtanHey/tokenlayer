@@ -599,10 +599,23 @@ export function createHandler(o: {
       const row = requests.find(r => r.credential === credential);
       return row ? Number(row[window === "weekly" ? "weekly_requests" : "fable_requests"]) : 0;
     };
+    // Selector priority descending, then Auth.ID byte order (Go string comparison).
+    // Identities stay server-side; the browser only gets each credential's ordinal.
+    const routeRanks = new Map((accountReads ?? []).map(({c}) => c)
+      .sort((a,b) => (b.priority ?? 0) - (a.priority ?? 0) || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
+      .map((c,i) => [c.id,i]));
     const current = accountReads?.map(({c, label, models}) => {
       const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.weekly : undefined);
       const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.fable : undefined);
+      const cooldown = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === 'credential').map(x =>
+        Math.max(Date.parse(x.retry_at ?? '') || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       return { label, credential: labelHash(c.auth_index), status: c.status,
+        route_rank: routeRanks.get(c.id),
+        blocked: c.disabled || c.status === 'disabled' ? 'disabled'
+          : c.status === 'error' && quotaError(c) ? null
+          : c.status !== 'active' || c.unavailable ? 'auth' : null,
+        // Credential-wide cooling can defer fill-first demand. Do not expose model ids or credential identities.
+        cooldown_until: cooldown > now ? new Date(cooldown).toISOString() : null,
         ...(!lean ? {account_handle: claudeHandle(c)} : {}),
         role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
           : "all models (by priority)",

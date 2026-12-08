@@ -267,3 +267,32 @@ test('inferred weekly and Fable forecasts survive the real GET path from full, w
   expect(f.rough.anchor).toBe('inferred');
  }
 });
+
+test('overview exposes only a credential-wide cooling deadline for the fill-first forecast', async () => {
+  const hub=fakeHub();
+  hub.obs[0]!.cooldowns=[{scope:'credential',reason:'quota',retry_at:new Date(now+2*3_600_000).toISOString(),remaining_seconds:0},
+    {scope:'model',model_key:'synthetic-model',reason:'quota',retry_at:new Date(now+9*3_600_000).toISOString(),remaining_seconds:0}];
+  const body=await (await get(handler(hub),'/api/overview')).json();
+  expect(body.accounts[0].cooldown_until).toBe(new Date(now+2*3_600_000).toISOString());
+  expect(body.accounts[1].cooldown_until).toBeNull();
+  expect(JSON.stringify(body.accounts)).not.toContain('synthetic-model');
+});
+
+test('overview emits selector rank and safe blocked reason without exposing selector identities', async () => {
+ const hub=fakeHub();
+ hub.obs[0]!.id='selector-z'; hub.obs[1]!.id='selector-a';
+ hub.catalog=async()=>[];
+ hub.obs[0]!.status='error'; hub.obs[0]!.status_message='quota exhausted';
+ let body=await(await get(handler(hub),'/api/overview')).json();
+ expect(body.accounts.map((a:any)=>a.route_rank)).toEqual([1,0]);
+ expect(body.accounts.map((a:any)=>a.blocked)).toEqual([null,null]);
+ expect(JSON.stringify(body.accounts)).not.toContain('selector-');
+ hub.obs[0]!.priority=2;
+ hub.obs[1]!.status='error'; hub.obs[1]!.status_message='auth failed';
+ body=await(await get(handler(hub),'/api/overview')).json();
+ expect(body.accounts.map((a:any)=>a.route_rank)).toEqual([0,1]);
+ expect(body.accounts[1].blocked).toBe('auth');
+ hub.obs[0]!.disabled=true;
+ body=await(await get(handler(hub),'/api/overview')).json();
+ expect(body.accounts[0].blocked).toBe('disabled');
+});
