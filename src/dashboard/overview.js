@@ -268,13 +268,15 @@
     let demand = null, routed = null, routed24 = null;
     if (fillFirst) {
       const known = starts.filter(s=>Number.isFinite(s.per) && s.per >= 0);
-      demand = known.length ? known.reduce((n,s)=>n+s.per,0) : null;
+      const serving = starts.find(s=>enabled(s.acct) && s.start.v < 100 && !(ms(s.acct.cooldown_until)>split))
+        || starts.find(s=>enabled(s.acct) && s.start.v < 100);
+      demand = known.length && (!serving || Number.isFinite(serving.per)) ? known.reduce((n,s)=>n+s.per,0) : null;
       const state = starts.map(s=>({id:s.acct.credential, used:s.start.v,
         reset:Number.isFinite(s.reset) ? s.reset > split ? s.reset : s.reset+7*D : null,
         enabled:enabled(s.acct), cool:ms(s.acct.cooldown_until)}));
       routed = dispatchPool(state,demand,split,T1);
       const known24 = starts.filter(s=>Number.isFinite(s.p24) && s.p24 >= 0);
-      routed24 = dispatchPool(state,known24.length ? known24.reduce((n,s)=>n+s.p24,0) : null,split,T1);
+      routed24 = dispatchPool(state,known24.length && (!serving || Number.isFinite(serving.p24)) ? known24.reduce((n,s)=>n+s.p24,0) : null,split,T1);
       sum = [...sum.filter(p=>p.t < split), ...(routed ? routed.points : [{t:split,v:state.reduce((n,a)=>n+a.used,0)}])];
       sum24 = routed24 ? routed24.points : null;
       notes.push('Routing: fill-first, hub order; session affinity and per-model cooling may differ');

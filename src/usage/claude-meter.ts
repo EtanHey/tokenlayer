@@ -26,7 +26,7 @@ export function claudeReading(header: ClaudeReading, raw: unknown, now: number) 
  * cannot serve, so it never counts; a measured reading past its freshness is named stale (an inferred one is never stale:
  * it rests on the reset, not on the reading's age). */
 export function claudeSummary(rows: {left_pct: number | null; next_reset: string | null; disabled?: boolean; basis?: string | null; weekly_observed_at?: string | null}[],
-  now: number, staleMs = 300_000, forecast?: {pool_empty_at:string | null; first_empty_at:string | null}) {
+  now: number, staleMs = 300_000, forecast?: {pool_empty_at:string | null; first_empty_at:string | null; pool_demand_pct_per_hour?:number | null}) {
   // Staleness is the WEEKLY reading's own age: an account-wide freshness also counts a newer Fable reading.
   const accounts = rows.map(a => {
     const t = typeof a.weekly_observed_at === 'string' ? Date.parse(a.weekly_observed_at) : NaN;
@@ -45,5 +45,6 @@ export function claudeSummary(rows: {left_pct: number | null; next_reset: string
     stale_accounts:known.filter(a=>a.basis !== 'inferred' && a.stale === true).length, disabled_accounts:disabled,
     summary:`Claude: ${usable.map(word).join(' + ') || 'no usable account'} left; next reset ${clock}` +
       (disabled ? `; ${disabled} disabled account${disabled === 1 ? '' : 's'} not counted` : '') +
+      (forecast?.pool_demand_pct_per_hour === null ? '; pool demand unknown' : '') +
       (forecast?.pool_empty_at ? `; pool empty ${clockAt(forecast.pool_empty_at)}` : '')};
 }
