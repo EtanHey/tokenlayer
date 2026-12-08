@@ -22,6 +22,7 @@ import { spendApps } from "./fixtures/spend-apps";
 import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segments";
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
+import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -1387,6 +1388,72 @@ for (const width of [390, 1440])
       server.stop(true);
     }
   }, 30_000);
+test.skipIf(!chrome)("Usage limits cards: matched Codex refreshes keep both Mac labels quiet until the M4 is stale", async () => {
+  const { ticks, sample } = matchedCodexRefresh(now);
+  let snapshot = await sample(ticks[0]!);
+  const fetchOverview = overviewHandler();
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (new URL(request.url).pathname !== "/api/vendors") return fetchOverview(request);
+    return Response.json(snapshot, { headers: { "Cache-Control": "no-store" } });
+  } });
+  const b = shared;
+  const card = "document.querySelector('#limits article[data-lab=codex]')";
+  const status = `(card => {
+    if (!card) return "{}";
+    const body = card.querySelector(".lab-body"), summary = card.querySelector(".lab-summary");
+    return JSON.stringify({ expanded: !body.hidden, collapsed: !summary.hidden,
+      summary: summary.textContent, visibleSummary: summary.hidden ? null : summary.innerText,
+      note: body.hidden ? null : card.querySelector(".mac-note")?.innerText ?? null });
+  })(${card})`;
+  const toggle = () => b.evaluate(`${card}.querySelector(".collapse").click(); true`);
+  const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    window.usageClock = ${ticks[0]!.now};
+    Date.now = () => window.usageClock;
+    const schedule = window.setInterval.bind(window);
+    window.setInterval = (fn, delay, ...args) => {
+      if (delay === 60000) { window.tickUsageRefresh = fn; return 0; }
+      return schedule(fn, delay, ...args);
+    };
+  ` });
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    const labels = [];
+    const leftByTick = [80, 79, 78, 77, 76, 74];
+    for (const [index, tick] of ticks.entries()) {
+      if (index > 0) {
+        snapshot = await sample(tick);
+        await b.evaluate(`window.usageClock = ${tick.now}; window.tickUsageRefresh(); true`);
+      }
+      // A different percentage on every tick confirms the new response was rendered before we read either label.
+      const left = `${leftByTick[index]}% left`;
+      const refreshed = await until(b, status, (m) => m.summary?.startsWith(left));
+      expect(refreshed.summary).toStartWith(left);
+      expect(refreshed.collapsed).toBe(index > 0);
+      if (refreshed.collapsed) await toggle();
+      const expanded = JSON.parse(await b.evaluate(status));
+      expect(expanded.expanded).toBe(true);
+      await toggle();
+      const collapsed = JSON.parse(await b.evaluate(status));
+      expect(collapsed.collapsed).toBe(true);
+      expect(collapsed.visibleSummary).toStartWith(left);
+      labels.push({ tick: tick.name, note: expanded.note, summaryLabel: collapsed.visibleSummary.includes("read on the M1") });
+    }
+    expect(labels).toEqual([
+      { tick: "fresh M4 newer", note: null, summaryLabel: false },
+      { tick: "fresh M1 newer", note: null, summaryLabel: false },
+      { tick: "fresh M4 newer again", note: null, summaryLabel: false },
+      { tick: "fresh M1 newer again", note: null, summaryLabel: false },
+      { tick: "M4 stale", note: "Read on the M1 while the M4 is not reporting.", summaryLabel: true },
+      { tick: "M4 recovered", note: null, summaryLabel: false },
+    ]);
+  } finally {
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
 // PR #323: the M4's transfer is 40 min old while the M1's own cache is fresh. The branch shows the M1 reading and says which
 // Mac took it: Codex is the same account (confirmed), Grok Build's account is not confirmed, so its line is the M1's own.
 // The "before" run (U2_BASE) serves main's browser files with what main served: the stale M4 transfer only.

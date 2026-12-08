@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { vendorCollector } from '../../src/dashboard/vendor-history';
 import { readVendorSnapshot } from '../../src/dashboard/vendors';
 import { envelope } from '../../src/usage/vendor-transfer';
+import { matchedCodexRefresh } from './fixtures/vendor-mac-refresh';
 
 const minute = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -36,6 +37,27 @@ test('a fresh M4 reading is the usual source: no Mac label', async () => {
 test('a stale M4 reading of the same account falls back to the M1 and says so', async () => {
   expect(await card(30, true)).toEqual({pct:30, read_on:'m1',
     mac_note:'Read on the M1 while the M4 is not reporting.'});
+});
+
+test('matched Codex refreshes only label the M1 while the M4 is stale', async () => {
+  const { ticks, sample } = matchedCodexRefresh(now);
+  const readings = [];
+  for (const tick of ticks) {
+    const { vendors: { codex } } = await sample(tick);
+    readings.push({
+      tick: tick.name, pct: codex.pct,
+      source: 'read_on' in codex ? codex.read_on : null,
+      note: 'mac_note' in codex ? codex.mac_note : null,
+    });
+  }
+  expect(readings).toEqual([
+    { tick: 'fresh M4 newer', pct: 20, source: null, note: null },
+    { tick: 'fresh M1 newer', pct: 21, source: null, note: null },
+    { tick: 'fresh M4 newer again', pct: 22, source: null, note: null },
+    { tick: 'fresh M1 newer again', pct: 23, source: null, note: null },
+    { tick: 'M4 stale', pct: 24, source: 'm1', note: 'Read on the M1 while the M4 is not reporting.' },
+    { tick: 'M4 recovered', pct: 26, source: null, note: null },
+  ]);
 });
 
 test('an unmatched or unconfirmed account never borrows the card name silently', async () => {
