@@ -156,3 +156,11 @@ test('future vendor observation cannot infer full from a passed reset', () => {
   const d = meter({ utilization: 0.5, reset: now - H, status: 'allowed', observed_at: iso(now + H) }, now);
   expect(d).toMatchObject({ pct: null, state: 'none' });
 });
+
+test('a reading a few seconds ahead of the browser clock still shows its tiles', () => {
+  // The writer's clock may run slightly ahead; vendorMeter tolerates up to a minute, so tiles must too.
+  const limits = TL.vendorLimits({ id: 'codex', stale: false }, { observed_at: iso(now + 5e3), windows: [
+    { id: 'primary', pct: 40, window: '7d', resets_at: iso(now + 24 * H) }] }, now);
+  expect(limits[0].m.state).not.toBe('not-current');
+  expect(limits[0].m.pct).toBe(40);
+});
