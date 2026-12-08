@@ -4264,3 +4264,33 @@ for (const width of [1440, 390])
       await b.send('Page.removeScriptToEvaluateOnNewDocument',{identifier}); server.stop(true);
     }
   },30_000);
+
+for (const width of [1440,390]) test.skipIf(!chrome)(`routing blocked pool fixture at ${width} px`, async()=>{
+ const server=serveOverview(false,undefined,()=>null,undefined,null,{}, {inject(body){
+  body.routing={mode:'off',applied:'OFF'};
+  for(const [i,a] of body.accounts.entries()) {
+   a.label=i?'Account B':'Account A'; a.blocked=i?'auth':'disabled'; a.status=i?'error':'disabled';
+   if(process.env.W11_COOLING && !i) {a.blocked=null;a.status='active';a.cooldown_until=new Date(now+120000).toISOString();}
+   a.route_rank=i; a.weekly={...a.weekly,pct:0,state:'fresh',observed_at:new Date(now).toISOString(),reset_at:new Date(now+48*3600000).toISOString()};
+   body.burn.find((x:any)=>x.credential===a.credential).weekly.per_hour=1;
+  }
+ }});
+ const b=shared;
+ try {
+  await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+  await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=7d`);
+  const m=await until(b,`${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`,m=>m.text?.includes('Recent pace, last 7 d'));
+  expect(m.scroll).toBeLessThanOrEqual(m.width);
+  if(!process.env.W5_BASE) {
+   if(process.env.W11_COOLING) {
+    expect(m.text).not.toMatch(/Pool empty\s+Now/);
+    expect(m.text).toContain('Account A cooling until');
+   } else {expect(m.text).toContain('no account can serve: Account A disabled, Account B signed out');expect(m.text).toMatch(/Pool empty\s+Now/);}
+  }
+  if(process.env.D2_SHOTS) {
+   const r=JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+   const shot=await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:r.y+await b.evaluate('scrollY'),width,height:r.height,scale:1}});
+   await Bun.write(join(process.env.D2_SHOTS,`routing-blocked-${width}.png`),Buffer.from(shot.data,'base64'));
+  }
+ } finally {await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
+},30000);
