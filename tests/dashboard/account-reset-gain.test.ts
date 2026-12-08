@@ -58,3 +58,47 @@ test('independent Recent pace gains use their drawn line and abstain for an infe
  expect(known.st.nextReset.gain).toBe('+100%');
  expect(TL.accountLab(account('b',false,0),rng).st.nextReset.gain).toBe('+0%');
 });
+
+for (const ahead of [20, -24]) {
+ test(`own-pace reset gain survives chart end ${ahead} h from now`,()=>{
+  const short={...rng,T1:now+ahead*H};
+  const model=account('b',false,.5);
+  const clipped=TL.accountModel(model.acct,model.burn,[],short.T1);
+  expect(TL.accountLab(clipped,short).st.nextReset.gain).toBe('+62%');
+ });
+ test(`routed account and pool reset gains survive chart end ${ahead} h from now`,()=>{
+  const models=[account('a',false,1),account('b')],short={...rng,T1:now+ahead*H};
+  const pool=TL.poolModel(models,now,short.T1,{mode:'off',applied:'OFF'});
+  if(ahead>0) expect(pool.routes.b.pts.at(-1).t).toBe(short.T1);
+  expect(TL.accountLab(models[1],short,pool).st.nextReset.gain).toBe('+69%');
+  expect(TL.poolStats(models,pool,now,short.T1,'recent pace').nextReset.gain).toBe('+100%');
+ });
+}
+for(const routed of [false,true]) test(`used-up account has certain +100% reset gain with no pace (${routed?'routed':'own'})`,()=>{
+ const m=account('a');
+ m.acct.weekly.pct=100;
+ const model=TL.accountModel(m.acct,m.burn,[],rng.T1),models=[model,account('b')];
+ const pool=routed?TL.poolModel(models,now,rng.T1,{mode:'off',applied:'OFF'}):null;
+ expect(TL.accountLab(model,rng,pool).st.nextReset.gain).toBe('+100%');
+ expect(TL.usualLab(TL.accountLab(model,rng),{points:null,reason:'no pace'},rng).st.nextReset.gain).toBe('+100%');
+ if(routed) expect(TL.poolStats(models,pool,now,rng.T1,'recent pace').nextReset.gain).toBe('+100%');
+});
+
+test('pooled Usual week reset gain is the resetting share, not the server stat or total pool level',()=>{
+ const models=[account('a',false,1),account('b')];
+ // The idle account resets first; today's API gain is zero but its usual week reaches 60 used.
+ models[1].acct.weekly.reset_at=iso(now+30*H);
+ const pool=TL.poolModel(models,now,rng.T1,{mode:'off',applied:'OFF'});
+ const base={models,pool,cap:200,count:2,st:TL.poolStats(models,pool,now,rng.T1,'recent pace')};
+ const f=(start:number,end:number,hours:number)=>({points:[{t:now,v:start},{t:now+hours*H,v:end}],stop:{at:now+hours*H,why:'reset'},weeks:{min:2,max:3},history_days:30});
+ const sum=TL.sumForecasts([f(77,100,92),f(0,60,30)],now);
+ expect(sum.gain).toBe(60);
+ const lab=TL.usualLab(base,sum,rng);
+ expect(lab.st.nextReset.gain).toBe('+60%');
+ expect(lab.st.nextReset.sub).toContain('Account B');
+ expect(lab.st.nextReset.sub).not.toContain("today's level");
+ expect(TL.usualLab(base,{points:null,reason:'sparse'},rng).st.nextReset.gain).toBeNull();
+ expect(TL.usualLab(base,{points:null,reason:'sparse'},rng).st.nextReset.sub).toContain('gain unknown');
+ const rough={...sum,method:'recent-pace',lookback_hours:24,span_hours:24,readings:8,rate_per_hour:1};
+ expect(TL.usualLab(base,{points:null,rough},rng).st.nextReset.gain).toBe('+60%');
+});

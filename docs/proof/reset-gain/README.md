@@ -24,7 +24,7 @@ TZ=UTC IDENTITY_CLOCK=1796688000000 D2_SHOTS=<folder> \
 Set W5_BASE=1 for before (only the expected usual gain changes), and W5_INFERRED=1
 for the inferred scene. Both views are captured for the idle account; extra pool captures are retained privately.
 No layout, controls or motion changed. These images do not prove installed hub
-behavior. The pool's Usual week reset stat remains an independent follow-up.
+behavior. Review round 1 below also fixes the pool's Usual week reset stat.
 
 Independent Recent pace also derives gains from its drawn line. Inferred starts
 or unknown pace without a routed line abstain explicitly instead of using the
@@ -37,3 +37,8 @@ the inherited unknown subtitle; after correcting it, 63 focused tests and both
 2-test render runs passed, and typecheck passed. Full suite was run once per
 brief; current-head hosted full proof remains pending. Private receipts retain
 the full adverse output and superseded captures. No CodeRabbit CLI installed.
+
+Review round 1 fixes chart-window-independent reset stats, known used-up-account
+gains without pace, and pooled Usual-week gains. See [round1](round1/README.md)
+for fail-first receipts and capture reproduction. The earlier full-suite adverse
+receipt above is retained as historical evidence, not regraded.

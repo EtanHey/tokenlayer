@@ -296,7 +296,7 @@
       if (!missing24.length) full24.push(rec.concat(projection(from, s.p24, nextReset, T1).pts));
     }
     let sum = sumLines(full), sum24 = missing24.length ? null : sumLines(full24);
-    let demand = null, routed = null, routed24 = null;
+    let demand = null, routed = null, routed24 = null, resetRoutes = null;
     if (fillFirst) {
       const known = starts.filter(s=>Number.isFinite(s.per) && s.per >= 0);
       demand = known.length ? known.reduce((n,s)=>n+s.per,0) : null;
@@ -304,6 +304,9 @@
         reset:Number.isFinite(s.reset) ? s.reset > split ? s.reset : s.reset+7*D : null,
         enabled:enabled(s.acct), cool:ms(s.acct.cooldown_until)}));
       routed = dispatchPool(state,demand,split,T1);
+      // Stats describe the next reset even when the chosen chart ends before it.
+      const resetEnd = Math.max(T1, ...state.map(a=>a.reset).filter(Number.isFinite));
+      resetRoutes = (resetEnd > T1 ? dispatchPool(state,demand,split,resetEnd) : routed)?.routes ?? null;
       const known24 = starts.filter(s=>Number.isFinite(s.p24) && s.p24 >= 0);
       routed24 = dispatchPool(state,known24.length ? known24.reduce((n,s)=>n+s.p24,0) : null,split,T1);
       sum = [...sum.filter(p=>p.t < split), ...(routed ? routed.points : [{t:split,v:state.reduce((n,a)=>n+a.used,0)}])];
@@ -322,7 +325,7 @@
     const empty = proj.find((p) => p.t > now && p.v >= cap - 0.05);
     const inferredFrom = models.map(m=>m.acct.weekly).filter(m=>m.state === "inferred-full").map(m=>ms(m.inferred_from)).filter(Number.isFinite);
     const inferred = inferredFrom.length ? rec.filter(p=>p.t >= Math.min(...inferredFrom)) : null;
-    return { cap, rec, inferred, proj, fillFirst, demand, routes:routed ? routed.routes : null, routes24:routed24 ? routed24.routes : null, proj24: sum24 ? sum24.filter((p) => p.t >= split) : null, missing24, split, notes,
+    return { cap, rec, inferred, proj, fillFirst, demand, resetRoutes, routes:routed ? routed.routes : null, routes24:routed24 ? routed24.routes : null, proj24: sum24 ? sum24.filter((p) => p.t >= split) : null, missing24, split, notes,
       poolEmpty: fillFirst ? routed?.emptyAt ?? null : empty ? empty.t : null,
       steps: models.flatMap((m) => m.lines.find((l) => l.key === "weekly")?.rec.steps ?? []) };
   }
@@ -355,7 +358,8 @@
       const reason = pool.demand === null ? 'Pool demand unknown' : 'derived from fill-first routing, hub order';
       const first = pool.routes && models.map(m=>({m, p:pool.routes[m.acct.credential].pts.find(p=>p.v>=100)}))
         .filter(x=>x.p).sort((a,b)=>a.p.t-b.p.t)[0];
-      const gain = next && pool.routes ? valueAt(pool.routes[next.acct.credential].pts,next.at,'before') : null;
+      const gain = next ? next.acct.weekly.pct >= 100 ? 100
+        : valueAt(pool.resetRoutes?.[next.acct.credential]?.pts,next.at,'before') : null;
       return { poolEmpty: pool.demand === null ? {value:'Unknown',sub:reason}
           : pool.poolEmpty ? {value:pool.poolEmpty <= now ? 'Now' : dayHm(pool.poolEmpty),sub:reason}
           : {value:'Not by '+dayDate(T1),sub:reason},
@@ -1450,14 +1454,18 @@
     const rough = !!g && g !== f;
     const used = g ? clipTo(g.points.filter(p=>p.t >= rng.now), rng.T1) : [];
     const m = rough || measured === null ? null : measured !== undefined ? measured : f && f.measured;
-    // Account reset gain must describe the very same line as this view.
-    // A forecast that reached full stays there until the known reset.
+    // Reset stats use the forecast, independent of the visible chart window.
+    // For a pool only the shares resetting first return, not the entire pool level.
+    const first = lab.models?.map(({acct})=>({at:ms(acct.weekly.reset_at),label:acct.label}))
+      .filter(x=>x.at > rng.now).sort((a,b)=>a.at-b.at)[0];
+    const resetAt = first ? first.at : lab.resetAt;
     let st = lab.st;
-    if (lab.resetAt > rng.now) {
-      const gain = g ? valueAt(g.points, lab.resetAt, 'before') ??
-        (g.stop.why === 'full' && g.stop.at <= lab.resetAt ? cap : null) : null;
-      st = {...st, nextReset:{...st.nextReset, gain:gain === null ? null : '+'+r0(gain)+'%',
-        sub:`in ${span(lab.resetAt-rng.now)}`+(gain === null ? '; gain unknown' : rough ? '; derived from rough estimate' : '; derived from usual week')}};
+    if (resetAt > rng.now) {
+      const gain = lab.models ? (g?.stop.why === 'reset' && g.stop.at === resetAt ? g.gain ?? null : null)
+        : lab.used >= 100 ? 100 : g ? valueAt(g.points, resetAt, 'before') ??
+          (g.stop.why === 'full' && g.stop.at <= resetAt ? cap : null) : null;
+      st = {...st, nextReset:{...st.nextReset, value:dayHm(resetAt), gain:gain === null ? null : '+'+r0(gain)+'%',
+        sub:(first ? first.label+', ' : '')+`in ${span(resetAt-rng.now)}`+(gain === null ? '; gain unknown' : rough ? '; derived from rough estimate' : '; derived from usual week')}};
     }
     const usual = { f, line: g, rough, meter: meter || null, stats: usualStats(f, cap, rng.now), words: m === null ? null : measuredWords(m), rows: m === null ? null : measuredRows(m) };
     if (!lab.chart) return { ...lab, st, usual };
@@ -1480,14 +1488,18 @@
     const rw = routed ? empty ? {value:empty.t <= now ? 'Empty now' : span(empty.t-now),sub:reason,at:empty.t}
       : {value:route ? 'Not by '+dayDate(rng.T1) : 'Unknown',sub:reason} : runway(acct.weekly, b, now);
     const reset = ms(acct.weekly.reset_at);
-    const ownGain = w && w.proj ? valueAt(w.proj.pts, reset, 'before') : null;
+    const start = w?.proj?.pts[0] ?? (w && acct.weekly.state !== 'inferred-full' && acct.weekly.pct !== null
+      && Number.isFinite(ms(acct.weekly.observed_at)) ? {t:ms(acct.weekly.observed_at),v:acct.weekly.pct} : null);
+    const resetProj = projection(start, b?.per_hour, reset, Math.max(rng.T1, reset));
+    const ownGain = acct.weekly.pct >= 100 ? 100 : resetProj ? valueAt(resetProj.pts, reset, 'before') : null;
     const nextReset = Number.isFinite(reset) && reset > now ? { gain: ownGain === null ? null : '+'+r0(ownGain)+'%',
       value: dayHm(reset), sub: `in ${span(reset - now)}`+(!routed && ownGain === null ? "; gain unknown" : "") } : { gain: null, value: "Unknown", sub: acct.weekly.state === "reset-since" ? "passed; no reading since" : "no reset time reported" };
     const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: paceCoverage(b) || "this account" }
       : { value: "Unknown", sub: paceWhy(acct, b) };
     if (routed) {
       burnStat.sub += '; Pool demand: '+(pool.demand === null ? 'unknown' : r1(pool.demand)+'%/h')+'; '+reason;
-      const gain = route && Number.isFinite(reset) ? valueAt(route.pts,reset,'before') : null;
+      const gain = Number.isFinite(reset) && reset > now ? acct.weekly.pct >= 100 ? 100
+        : valueAt(pool.resetRoutes?.[acct.credential]?.pts,reset,'before') : null;
       nextReset.gain = gain === null ? null : '+'+r0(gain)+'%';
       nextReset.sub += '; '+reason+(gain === null ? '; gain unknown' : '');
     }
@@ -2211,9 +2223,7 @@
       const rough = !f && lab.pool && !noRough ? sumForecasts(fs.map((x) => x.rough), lab.pool.split, lab.models.map((m) => m.acct.label))
         : !f && noRough ? { method: "recent-pace", points: null,
           reason: `${noRough.acct.label}: ${((fs[lab.models.indexOf(noRough)] || {}).rough || {}).reason || "no rough estimate served"}` } : null;
-      const usualBase = ui.view === 'usual' && lab.pool?.fillFirst ? {...lab,
-        st:{...lab.st,nextReset:poolStats(lab.models,null,rng.now,rng.T1,wlabel()).nextReset}} : lab;
-      const shown = shownLab(usualBase, f || { points: null, reason: why, words: why, rough, next: miss && miss.next ? `${miss.next} for ${missing.acct.label}` : null }, rng, null, `weekly limit, ${poolWord.toLowerCase()}`);
+      const shown = shownLab(lab, f || { points: null, reason: why, words: why, rough, next: miss && miss.next ? `${miss.next} for ${missing.acct.label}` : null }, rng, null, `weekly limit, ${poolWord.toLowerCase()}`);
       if (shown.usual && !shown.usual.rough) { shown.usual.words = "Accuracy is measured for each account on its own; choose an account to see its record."; shown.usual.rows = null; }
       const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
       // The pool has no single reset: the tile names the first account to reset.
