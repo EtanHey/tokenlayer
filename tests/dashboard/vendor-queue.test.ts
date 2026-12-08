@@ -1,0 +1,54 @@
+import { expect, test } from 'bun:test';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { vendorCollector } from '../../src/dashboard/vendor-history';
+import { queueVendorTransfer, readVendorInbox } from '../../src/usage/vendor-queue';
+import { sendVendorBatch } from '../../src/usage/vendor-transfer';
+
+test('replays the M4 queue into durable M1 storage after downtime and waits for a confirmed insert', async () => {
+  const temp = await mkdtemp(join(tmpdir(),'vendor-queue-'));
+  const m1 = join(temp,'m1'), m4 = join(temp,'m4');
+  await mkdir(m1);
+  const now = Date.now(), reset = new Date(now+3_600_000).toISOString();
+  const vendor = (at: number) => ({codex:{pct:12,window:'7d',observed_at:new Date(at).toISOString(),
+    resets_at:reset,stale:false}});
+  const offline = async () => {throw Error('offline');};
+  try {
+    for (const at of [now-120_000, now-60_000]) {
+      await expect(queueVendorTransfer(m4,vendor(at),at,offline)).rejects.toThrow('offline');
+    }
+    await queueVendorTransfer(m4,vendor(now),now,bytes => sendVendorBatch(bytes, async (argv, input) => {
+      // Exercise the production receiver in a fixture directory with no SSH or installed files.
+      const script = argv.at(-1)!.replace('"$HOME/.config/tokenlayer"', JSON.stringify(m1));
+      const p = Bun.spawn(['/bin/sh','-c',script], {stdin:new Blob([input]), stderr:'pipe'});
+      const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+      expect(code).toBe(0);
+      expect(err).toBe('');
+    }));
+    expect(await readdir(join(m4,'vendor-outbox'))).toEqual([]);
+    expect((await Bun.file(join(m1,'vendors-m4.json')).json()).observed_at).toBe(new Date(now).toISOString());
+
+    const rows: {vendor: string; observed_at: string; source: string}[] = [];
+    let fail = true;
+    const ch = {
+      queryJSON:async <T>() => rows as T[],
+      insert:async (_table: string, batch: readonly unknown[]) => {
+        if (fail) throw Error('insert unavailable');
+        rows.push(...batch as typeof rows);
+      },
+    };
+    const collect = vendorCollector(ch,async () => ({error:'unavailable'}),() => now,
+      async () => null,{inbox:() => readVendorInbox(m1)});
+    await expect(collect()).rejects.toThrow('insert unavailable');
+    expect((await readVendorInbox(m1)).snapshots).toHaveLength(3);
+    fail = false;
+    await collect();
+    expect(await readdir(join(m1,'vendor-inbox'))).toEqual([]);
+    expect(rows.map(r => [r.vendor,r.source])).toEqual(Array.from({length:3},() => ['codex','m4']));
+    const times = rows.map(r => Date.parse(r.observed_at.replace(' ','T') + 'Z')).sort();
+    expect(times).toEqual([now-120_000,now-60_000,now]);
+  } finally {
+    await rm(temp,{recursive:true,force:true});
+  }
+});

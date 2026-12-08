@@ -106,34 +106,45 @@ Installed/remote delivery proof belongs to the lead after merge.
 
 ## Recorded vendor history
 
-Apply `schema/013_vendor_usage.sql` with the normal schema deployment before
-restarting the dashboard. The existing dashboard process samples the received
-snapshot at startup and every 60 seconds, even when nobody has the page open.
-There is no additional launchd job. The timer stops when the server is stopped.
+Deploy schemas 013 and 014 through the normal schema workflow before starting
+the candidate dashboard. At startup and every 60 seconds it reads both the M4
+transfer and the M1's own `~/.t3/caches` through the shared vendor reader. The
+timer runs without an open browser. The source jobs keep the provider's original
+observation timestamp. An unchanged cache yields no new reading.
 
-We use ClickHouse rather than a second local file so retention and recorded
-series share the dashboard's existing storage and query path. `vendor_usage`
-has a 30-day TTL, daily partitions and a `(vendor, observed_at)` replacement key.
-Only sanitized numbers, window names and timestamps are retained. Missing
-percentages/timestamps, readings more than 60 seconds into the future and
-readings already outside retention are not inserted. A stale reading can still
-be an honest historical observation; it keeps its original observation time.
+Both Macs' readings can extend the same recorded window. For Codex and Grok
+Build, when both snapshots have a scoped account handle, the dashboard verifies
+that the selected caches describe the same sign-in and workspace. It compares
+one-time keyed proofs over BatchMode SSH and remembers just the two installation
+handles and the result in a private local file. An M4 outage or a dashboard
+restart can reuse a confirmed pair. When comparable identity is absent, the
+same reported window and reset establish the match. A mismatch, failed
+verification with both handles present, or missing reset evidence gives the
+local observations their own `-m1` series. The existing M4 series retain their
+names. When the M4 snapshot is stale, a current local reading can use its own
+history even when the streams cannot be joined.
 
-Ticks cannot overlap within a process. Before inserting, the collector looks up
-the snapshot's keys so an unchanged file or a process restart adds nothing.
-Stable per-key insert tokens handle acknowledgement retries; ReplacingMergeTree
-and FINAL reads preserve logical uniqueness after token expiry or overlapping
-processes. TTL deletion is asynchronous; reads also enforce the 30-day cutoff.
-Collection failure logs only `Vendor history collection unavailable` and retries
-on the next minute. Readings overwritten while the dashboard is stopped can only be recovered from a separately audited source.
+The M4 keeps undelivered sanitized snapshots for up to 30 days. Each successful
+transfer delivers the newest snapshot and up to 120 queued samples into the M1's
+private inbox. The dashboard removes delivered batches after ClickHouse
+confirms the writes or has the corresponding keys already. This preserves M4
+observations taken during an M1 outage for replay after the M1 returns. Both
+directions depend on the awake Mac's T3 cache continuing to refresh.
 
-`GET /api/vendors` remains read-only: it never inserts or starts collection.
-Each vendor now also includes `history`, an ascending hourly array of
-`{hour, read_at, pct, reset_at, window}`. Both hour and read time are UTC ISO
-strings; the last observation in each hour wins. The query returns at most
-a bounded number of rows across the vendors (including clock tolerance, at most 2888 hourly buckets).
-A history read failure produces `history: {error: "Vendor history unavailable"}`
-without hiding the latest percentage or its stale warning.
+`vendor_usage` keeps 30 days with daily partitions and a
+`(vendor, observed_at)` replacement key. New observations use `source = 'm1'`
+or `'m4'`, including `'m1'` for the existing agy CLI readings. Existing
+`snapshot` and backfill provenance remain readable. Invalid observations,
+ones over a minute in the future, and ones outside retention are excluded.
+Each tick looks up the existing keys before inserting. Retry tokens and FINAL
+preserve logical uniqueness after acknowledgement loss or overlapping
+processes. Failures log only `Vendor history collection unavailable` and
+collection retries on the next minute.
+
+`GET /api/vendors` remains read-only. Each vendor's `history` contains
+`{hour, read_at, pct, reset_at, window}` in hour order, using the last
+observation per hour. A history read failure produces
+`history: {error: "Vendor history unavailable"}` alongside the latest reading.
 
 The page uses the recorded line for that vendor's current window type and
 expands the existing compact card at two distinct hourly buckets. For a fresh
@@ -144,14 +155,23 @@ two hours and intervals straddling a reset are excluded. A drop greater than
 to the prior high count as zero burn. Without a reset timestamp, the exact time
 of an observed reset is unknown.
 The existing projection and run-out display use that pace. Stale or failed history
-keeps pace/projection unknown. A window-type change starts a new series; source
-account changes are not identifiable in the snapshot. No styling changes or
-browser-side write endpoint are introduced.
+keeps pace/projection unknown. Pace and forecasts use the series that supplied
+the displayed reading.
+
+### M4-only reads
+
+The current default Codex, Grok Build and Antigravity quota caches are present
+on both Macs. A custom T3 instance or a specific account signed in only on the
+M4 is readable there only, because each machine publishes its own cache
+generations. The existing reveal operation for the M4 Codex and Grok Build
+sign-ins still reads the M4, where its private alias key and current
+authentication live. Claude response-header history and the M1 agy CLI are
+independent of the M4.
 
 ## Audited triage backfill (lead runs apply)
 
-Apply schema 014 before backfilling. Its idempotent `ADD COLUMN` gives existing
-and sampled rows `source = 'snapshot'`; imported rows use
+Apply schema 014 before backfilling. Its idempotent `ADD COLUMN` gives older
+rows `source = 'snapshot'`; imported rows use
 `triage-v1:<date>-TRIAGE-LOG.md:<line>`. There is no private free text in storage.
 
 ```sh

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, chmodSync, existsSync, writeFileSync, renameSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readVendorIdentity } from '../../src/dashboard/identity';
+import { localVendorSource } from '../../src/dashboard/vendor-sources';
 import { accountKey } from '../../src/lib/account-handle';
 import { readVendors } from '../../src/usage/vendors';
 import { envelope } from '../../src/usage/vendor-transfer';
@@ -91,4 +92,32 @@ fs.openSync=function(path,...args){
 test('source errors and malformed replies stay private',async()=>{
   for(const stdout of ['{}','not JSON','x'.repeat(1025),JSON.stringify({email:'invalid'})])
     expect(await readVendorIdentity('codex','a'.repeat(32),async()=>({stdout,exitCode:0,stderr:'private'}))).toBeNull();
+});
+
+test('a confirmed pair survives dashboard restart and a changed local sign-in needs a fresh proof', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vendor-pairs-'));
+  const cache = join(dir, 'cache');
+  try {
+    mkdirSync(cache);
+    const now = Date.now(), remote = 'a'.repeat(32);
+    const save = (name: string) => writeFileSync(join(cache, 'codex.json'), JSON.stringify({
+      driver:'codex', instanceId:'codex', status:'ready', enabled:true,
+      auth:{status:'authenticated', email:name + '@example.invalid'},
+    }));
+    save('first');
+    const pair = localVendorSource(cache, dir, async (_id, _remote, key) =>
+      (await readVendors(cache, now, dir, key)).codex!.account_proof ?? null);
+    const first = (await pair.read(now)).codex!.account_handle!;
+    expect(await pair.match('codex', first, remote)).toBe(true);
+    const disk = join(dir, 'vendor-account-pairs.json');
+    expect(statSync(disk).mode & 0o777).toBe(0o600);
+    const offline = localVendorSource(cache, dir, async () => null);
+    expect(await offline.match('codex', first, remote)).toBe(true);
+    save('second');
+    const second = (await offline.read(now)).codex!.account_handle!;
+    expect(second === first).toBe(false);
+    expect(await offline.match('codex', second, remote)).toBeNull();
+  } finally {
+    rmSync(dir, {recursive:true, force:true});
+  }
 });

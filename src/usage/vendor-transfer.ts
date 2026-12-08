@@ -80,6 +80,12 @@ export async function sendSnapshot(name: 'vendors' | 'threads', bytes: string, r
 export async function send(v: unknown, at = Date.now(), run: SSH = ssh) {
   await sendSnapshot('vendors', JSON.stringify(envelope(v, at)) + '\n', run);
 }
+
+// First line stays the existing latest snapshot. Commit the inbox file before publishing latest or acknowledging SSH.
+const receiveVendorBatch = `set -eu;umask 077;d="$HOME/.config/tokenlayer";i="$d/vendor-inbox";mkdir -p "$i";t=$(mktemp "$i/.batch-XXXXXX");l=$(mktemp "$d/.vendors-m4.XXXXXX");trap 'rm -f "$t" "$l"' EXIT HUP INT TERM;cat >"$t";head -n 1 "$t" >"$l";chmod 600 "$t" "$l";mv -f "$t" "$i/$(basename "$t" | cut -c2-)";mv -f "$l" "$d/vendors-m4.json"`;
+export async function sendVendorBatch(bytes: string, run: SSH = ssh) {
+  await run(hubSSH(receiveVendorBatch), bytes);
+}
 /** A transfer failure cannot undo or fail the completed local usage publication. */
 export async function publish(v: {vendors:unknown}, save: () => Promise<void>,
   emit: typeof send = send, log: (message:string) => void = writeErr, at = Date.now()) {

@@ -11,6 +11,7 @@ beforeAll(async () => {
   local = await startLocalClickHouse();
   await local.client.exec('CREATE DATABASE tokenlayer');
   await local.client.exec(readFileSync('schema/013_vendor_usage.sql','utf8'));
+  await local.client.exec(readFileSync('schema/014_vendor_history_source.sql','utf8'));
 },40000);
 afterAll(async () => {await local?.stop();});
 
@@ -34,6 +35,7 @@ test('real local ClickHouse: restart/replay dedupe, hourly series, null resets a
   await ch.exec(`INSERT INTO tokenlayer.vendor_usage (vendor,observed_at,pct,window)
     VALUES ('kiro',now64(3),1,NULL),('codex',now64(3)-INTERVAL 31 DAY,99,'7d')`);
   const history = await vendorHistory(ch);
+  expect(await ch.queryJSON("SELECT DISTINCT source FROM tokenlayer.vendor_usage WHERE vendor IN ('codex','cursor') AND observed_at >= now()-INTERVAL 2 HOUR")).toEqual([{source:'m4'}]);
   expect(history.codex.map(r => r.pct)).toEqual([15,20]);
   expect(history.codex[0]!.read_at).toBe(iso(now-H/2));
   expect(history.codex[0]!.hour).toBe(iso(now-H));

@@ -1,7 +1,7 @@
 import { usageRemote } from './recovery-transfer';
 import { installErrorHandlers } from '../lib/egress';
 installErrorHandlers();
-import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { enrich, parseHistory } from './projection';
@@ -9,17 +9,10 @@ import { emptySnapshot, serialize, staleSnapshot } from './snapshot';
 import { readVendors } from './vendors';
 import { readUse } from './use';
 import { publish, hubSSH } from './vendor-transfer';
+import { queueVendorTransfer, writeAtomic } from './vendor-queue';
 
 const dir = join(homedir(), '.config/tokenlayer');
 const target = join(dir, 'usage.json');
-async function writeAtomic(path: string, text: string, mode: number) {
-  const tmp = `${path}.${process.pid}.tmp`;
-  try {
-    await writeFile(tmp, text, {mode, flag: 'wx'});
-    await chmod(tmp, mode);
-    await rename(tmp, path);
-  } finally { await rm(tmp, {force:true}); }
-}
 await mkdir(dir, { recursive: true });
 let value = emptySnapshot as Omit<ReturnType<typeof enrich>, 'history'> | ReturnType<typeof staleSnapshot>;
 try {
@@ -42,6 +35,7 @@ const [vendors, use] = await Promise.all([readVendors(join(homedir(), '.t3/cache
 // Counted use joins only the providers that still have a quota slot (Kiro's session history stays in the store).
 for (const v in vendors) vendors[v]!.use = use[v];
 const snapshot = {...value, vendors};
-await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644));
+await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644),
+  (vendors, now = Date.now()) => queueVendorTransfer(dir, vendors, now));
 // The installer places the optional publisher beside this bundle.
 try { await import(new URL('./threads-m4.js', import.meta.url).href); } catch {}

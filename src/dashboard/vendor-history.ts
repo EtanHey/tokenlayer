@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto';
 import type { ClickHouse } from '../lib/clickhouse';
-import { ANTIGRAVITY_POOLS, VENDOR_IDS, poolWindows } from '../usage/vendor-transfer';
+import { ANTIGRAVITY_POOLS, VENDOR_IDS, envelope, poolWindows } from '../usage/vendor-transfer';
+import { VENDOR_RETENTION_DAYS, type readVendorInbox } from '../usage/vendor-queue';
 import { readVendorSnapshot } from './vendors';
+import type { VendorReading } from '../usage/vendors';
 import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
 import { AGY_FRESH_MINUTES, FRESH_MINUTES, historyFrom, seasonalPath, type Observation } from '../forecast/seasonal';
 import { RESET_TOLERANCE_MS, roughPath } from '../forecast/rough';
 import { groupObservations, vendorLiveSQL, vendorObservation, type VendorRow } from '../forecast/history';
 import { measuredFor, readScores } from '../forecast/scores';
 
-export const VENDOR_RETENTION_DAYS = 30;
+export { VENDOR_RETENTION_DAYS };
 // The providers with a quota reading. Kiro never had one, so it never had a recorded line either.
 const ids = VENDOR_IDS;
 const poolKey = (id: typeof ANTIGRAVITY_POOLS[number]) => `antigravity-${id}` as const;
@@ -16,16 +18,84 @@ const poolKey = (id: typeof ANTIGRAVITY_POOLS[number]) => `antigravity-${id}` as
 export const AGY_WINDOWS = [['weekly', '7d'], ['five_hour', '5h']] as const;
 const agyKey = (pool: string, window: string) => `antigravity-${pool}-${window === '7d' ? 'weekly' : '5h'}`;
 const agyIds = AGY_POOLS.flatMap(([pool]) => AGY_WINDOWS.map(([, window]) => agyKey(pool, window)));
-const seriesIds = [...ids, ...ANTIGRAVITY_POOLS.map(poolKey), ...agyIds];
+const cacheIds = [...ids, ...ANTIGRAVITY_POOLS.map(poolKey)];
+const seriesIds = [...cacheIds, ...cacheIds.map(id => `${id}-m1`), ...agyIds];
 type AgyRead = () => Promise<AgyFile | null>;
 const noAgy: AgyRead = async () => null;
 /** A window shared by allowances that reset at different times: whose meter a line would be cannot be known. */
 const AMBIGUOUS: unique symbol = Symbol('ambiguous-allowance');
 type Snapshot = Awaited<ReturnType<typeof readVendorSnapshot>>;
 type Pool = ReturnType<typeof poolWindows>[number];
-type Row = {vendor:string; observed_at:string; pct:number; window:string|null; reset_at:string|null};
+type Row = {vendor:string; observed_at:string; pct:number; window:string|null; reset_at:string|null; source?:'m1'|'m4'};
+type LocalRead = (now: number) => Promise<Record<string, VendorReading>>;
+export type AccountMatch = (vendor: 'codex'|'cursor', local: string, remote: string) => Promise<boolean | null>;
+type InboxRead = () => ReturnType<typeof readVendorInbox>;
+type CacheSeries = typeof cacheIds[number];
+type VisibleSnapshot = Snapshot & {series?: Partial<Record<CacheSeries, string>>};
+type Sources = {
+  local?: LocalRead;
+  match?: AccountMatch;
+  inbox?: InboxRead;
+  publish?: (snapshot: VisibleSnapshot) => void;
+};
 type SeriesRow = {hour:string; read_at:string; pct:number; reset_at:string|null; window:string|null};
 const date = (t:string) => t.replace('T',' ').replace('Z','');
+
+/** Keep M4's recorded series names. An unverified M1 reading has its own series. */
+async function localHistoryRows(local: Snapshot, remote: Snapshot, now: number, match?: AccountMatch): Promise<Row[]> {
+  if ('error' in local) return [];
+  const rows = vendorRows(local, now);
+  const pairs = new Map<string, boolean | null>();
+  if (!('error' in remote) && match) {
+    await Promise.all((['codex','cursor'] as const).map(async id => {
+      const m1 = local.vendors[id].account_handle, m4 = remote.vendors[id].account_handle;
+      if (m1 && m4) pairs.set(id, await match(id, m1, m4));
+    }));
+  }
+  return rows.map(row => {
+    const provider = row.vendor.startsWith('antigravity') ? 'antigravity' : row.vendor as 'codex'|'cursor';
+    const r = 'error' in remote ? undefined : remote.vendors[provider];
+    const pool = row.vendor === provider ? null : row.vendor.slice(provider.length + 1);
+    // Fallback is per allowance. A different reset, a missing reset, or a failed identity check stays separate.
+    const meters = pool ? r?.windows?.filter(w => w.id === pool) : [r, ...(r?.windows ?? [])];
+    const equalReset = row.window !== null && row.reset_at !== null && meters?.some(w =>
+      w?.window === row.window && w.resets_at && date(w.resets_at) === row.reset_at);
+    const m1 = local.vendors[provider].account_handle;
+    const pair = m1 && r?.account_handle ? pairs.get(provider) ?? null : undefined;
+    const bound = (reading: NonNullable<typeof r>) => reading.windows?.find(w =>
+      w.window === reading.window && w.resets_at === reading.resets_at && w.pct === reading.pct)?.id;
+    const a = bound(local.vendors[provider]), b = r && bound(r);
+    const distinctBindings = a && b && a !== b && r?.window === row.window;
+    const shared = !distinctBindings && (pair === true || (pair === undefined && equalReset));
+    return {...row, vendor:shared ? row.vendor : `${row.vendor}-m1`, source:'m1'};
+  });
+}
+
+function visibleVendorSnapshot(remote: Snapshot, local: Snapshot | null, rows: Row[]): VisibleSnapshot {
+  if (!local || 'error' in local || rows.length === 0) return remote;
+  const out = 'error' in remote ? local : remote;
+  const vendors = {...out.vendors};
+  const series: NonNullable<VisibleSnapshot['series']> = {};
+  for (const id of ids) {
+    const m4 = 'error' in remote ? undefined : remote.vendors[id], m1 = local.vendors[id];
+    const separate = rows.some(r => r.vendor === `${id}-m1`);
+    if (m4 && (m1.stale || (!m4.stale && (separate || (m4.observed_at ?? '') >= (m1.observed_at ?? ''))))) continue;
+    if (!m1.observed_at) continue;
+    const {account_handle: _localHandle, ...visible} = m1;
+    vendors[id] = {...visible, ...(!separate && m4?.account_handle ? {account_handle:m4.account_handle} : {})};
+    const relevant = id === 'antigravity' ? [id, ...ANTIGRAVITY_POOLS.map(poolKey)] as const : [id] as const;
+    for (const key of relevant) series[key] = rows.some(r => r.vendor === key) ? key : `${key}-m1`;
+  }
+  return {...out, vendors, series};
+}
+
+async function deliveredSnapshot(text: string, now: number) {
+  try {
+    const transfer = Date.parse(JSON.parse(text)?.observed_at ?? '');
+    if (!Number.isFinite(transfer) || transfer > now+60_000) return {error:'Vendor snapshot unavailable'} as const;
+    return readVendorSnapshot(async () => ({text, mtimeMs:transfer}), transfer);
+  } catch { return {error:'Vendor snapshot unavailable'} as const; }
+}
 
 /** Keep the observation's own clock, including old/stale observations; never date it at ingestion time. */
 export function vendorRows(snapshot:Snapshot, now = Date.now()): Row[] {
@@ -61,24 +131,35 @@ export function agyRows(file: AgyFile | null, now = Date.now()): Row[] {
 
 /** One in-flight sample per process. Durable key lookup survives restart; FINAL also collapses cross-process retries. */
 export function vendorCollector(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
-  read:() => Promise<Snapshot> = readVendorSnapshot, clock = Date.now, agy:AgyRead = noAgy) {
+  read:() => Promise<Snapshot> = readVendorSnapshot, clock = Date.now, agy:AgyRead = noAgy,
+  {local, match, inbox, publish}: Sources = {}) {
   let active:Promise<void>|undefined;
   async function sample() {
-    const [snapshot, file] = await Promise.all([read(), agy().catch(() => null)]);
-    const rows = [...vendorRows(snapshot,clock()), ...agyRows(file,clock())];
-    if (!rows.length) return;
+    const now = clock();
+    const [snapshot, file, localSnapshot, batch] = await Promise.all([read(), agy().catch(() => null),
+      local ? readVendorSnapshot(async () => ({text:JSON.stringify(envelope(await local(now), now)), mtimeMs:now}), now) : null,
+      inbox?.()]);
+    const m1 = localSnapshot ? await localHistoryRows(localSnapshot, snapshot, now, match) : [];
+    if (publish) publish(visibleVendorSnapshot(snapshot, localSnapshot, m1));
+    const delivered = await Promise.all((batch?.snapshots ?? []).map(text => deliveredSnapshot(text, now)));
+    const rows = [...[...delivered, snapshot].flatMap(s => vendorRows(s,now).map(r => ({...r, source:'m4' as const}))),
+      ...m1, ...agyRows(file,now).map(r => ({...r, source:'m1' as const}))];
+    if (!rows.length) return batch?.ack();
+    const rowKey = (row: Pick<Row,'vendor'|'observed_at'>) => `${row.vendor}/${row.observed_at}`;
+    const unique = new Map<string, Row>();
+    for (const row of rows) if (!unique.has(rowKey(row))) unique.set(rowKey(row), row);
     // Only fixed vendor names and normalized UTC timestamps enter this bounded lookup.
-    const keys = rows.map(r => `('${r.vendor}', toDateTime64('${r.observed_at}', 3, 'UTC'))`).join(',');
+    const keys = [...unique.values()].map(r => `('${r.vendor}', toDateTime64('${r.observed_at}', 3, 'UTC'))`).join(',');
     const existing = await ch.queryJSON<{vendor:string; observed_at:string}>(
       `SELECT vendor, toString(observed_at, 'UTC') AS observed_at FROM tokenlayer.vendor_usage FINAL
        WHERE (vendor, observed_at) IN (${keys}) SETTINGS max_execution_time=5`);
-    const seen = new Set(existing.map(r => `${r.vendor}/${r.observed_at}`));
-    for (const row of rows) {
-      if (seen.has(`${row.vendor}/${row.observed_at}`)) continue;
-      // Token is stable across retries; replacement key supplies durable logical dedupe after token expiry.
-      const token = createHash('sha256').update(`${row.vendor}/${row.observed_at}`).digest('hex');
-      await ch.insert('vendor_usage',[row],token);
+    for (const row of existing) unique.delete(rowKey(row));
+    if (unique.size) {
+      // Replacement keys also deduplicate a retry that has a different batch composition.
+      const token = createHash('sha256').update([...unique.keys()].sort().join('\n')).digest('hex');
+      await ch.insert('vendor_usage',[...unique.values()],token);
     }
+    await batch?.ack();
   }
   return () => active ??= sample().finally(() => {active=undefined;});
 }
@@ -113,15 +194,18 @@ type CoverageRow = {
 
 /** Keep only the two observations bracketing each outage, plus the last observation
  * per window so the browser can account for a fresh snapshot before it is collected. */
-async function vendorCoverage(ch: Pick<ClickHouse,'queryJSON'>, snapshot: Snapshot, file: AgyFile | null) {
+async function vendorCoverage(ch: Pick<ClickHouse,'queryJSON'>, snapshot: VisibleSnapshot, file: AgyFile | null) {
   const cutoffs = new Map<string, number>();
   const cutoff = (id: string, t: string | null | undefined) => {
     const at = Date.parse(t ?? '');
     if (Number.isFinite(at)) cutoffs.set(id, at);
   };
   if (!('error' in snapshot)) {
-    for (const id of ids) cutoff(id, snapshot.vendors[id].observed_at);
-    for (const pool of ANTIGRAVITY_POOLS) cutoff(poolKey(pool), snapshot.vendors.antigravity.observed_at);
+    for (const id of ids) cutoff(snapshot.series?.[id] ?? id, snapshot.vendors[id].observed_at);
+    for (const pool of ANTIGRAVITY_POOLS) {
+      const key = poolKey(pool);
+      cutoff(snapshot.series?.[key] ?? key, snapshot.vendors.antigravity.observed_at);
+    }
   }
   for (const id of agyIds) cutoff(id, file?.read_at);
   if (!cutoffs.size) return {};
@@ -204,7 +288,7 @@ const resetOf = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v
 const FORECAST_UNAVAILABLE = 'Forecast history unavailable';
 
 /** GETs only read history; a failed history query must not hide the latest snapshot. */
-export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<Snapshot> = readVendorSnapshot,
+export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<VisibleSnapshot> = readVendorSnapshot,
   agy:AgyRead = noAgy, scores:() => ReturnType<typeof readScores> = () => readScores(), clock:() => number = Date.now) {
   const [snapshot, file] = await Promise.all([read(), agy().catch(() => null)]);
   const unavailable = {error:'Vendor history unavailable'};
@@ -229,20 +313,22 @@ export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, re
     ...(readings ? {forecast:agyForecast()} : failed ? {forecast_error:failed} : {})} : null;
   const agyPart = agy_quota ? {agy_quota} : {};
   if ('error' in snapshot) return {error:'Vendor snapshot unavailable', ...agyPart};
+  const series = (id: CacheSeries) => snapshot.series?.[id] ?? id;
   return {...snapshot,vendors:Object.fromEntries(ids.map(id => [id,{...snapshot.vendors[id],
-    history:history ? history[id] : unavailable,
-    history_coverage:coverage?.[id],
-    ...(readings ? {forecasts:windowForecasts(readings, id, snapshot.vendors[id], scored, now)} : failed ? {forecasts_error:failed} : {}),
+    history:history ? history[series(id)] : unavailable,
+    history_coverage:coverage?.[series(id)],
+    ...(readings ? {forecasts:windowForecasts(readings, series(id), snapshot.vendors[id], scored, now)} : failed ? {forecasts_error:failed} : {}),
     ...(id === 'antigravity' ? {pool_history:Object.fromEntries(ANTIGRAVITY_POOLS.map(pool =>
-      [pool, history ? history[poolKey(pool)] : unavailable])),
-      pool_history_coverage:coverage && Object.fromEntries(ANTIGRAVITY_POOLS.map(pool => [pool, coverage[poolKey(pool)]]))
+      [pool, history ? history[series(poolKey(pool))] : unavailable])),
+      pool_history_coverage:coverage && Object.fromEntries(ANTIGRAVITY_POOLS.map(pool => [pool, coverage[series(poolKey(pool))]]))
     } : {})}])), ...agyPart};
 }
 
 /** The dashboard owns this timer; collection continues with no open browser. No separate launch job. */
 export function startVendorCollection(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
-  read:() => Promise<Snapshot> = readVendorSnapshot, log:(s:string) => void = () => {}, agy:AgyRead = noAgy) {
-  const collect = vendorCollector(ch,read,Date.now,agy);
+  read:() => Promise<Snapshot> = readVendorSnapshot, log:(s:string) => void = () => {}, agy:AgyRead = noAgy,
+  sources?: Sources) {
+  const collect = vendorCollector(ch,read,Date.now,agy,sources);
   const tick = () => {void collect().catch(() => log('Vendor history collection unavailable'));};
   const timer = setInterval(tick,60000);
   timer.unref();
