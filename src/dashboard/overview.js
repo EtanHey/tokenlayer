@@ -213,13 +213,15 @@
     return `${acct.label}'s pace unknown`;
   }
 
-  /** OFF/fill-first scenario in dashboard-visible hub order. Not a claim about session affinity or auth-ID order. */
+  /** Confirmed OFF/fill-first using the server-provided selector rank. Session affinity may differ. */
   function dispatchPool(accounts, demand, from, until) {
     if (demand === null || !Number.isFinite(demand) || demand < 0 || !accounts.length || until <= from) return null;
     const state = accounts.map(a => ({ ...a }));
     const routes = Object.fromEntries(state.map(a => [a.id, { pts: [{t:from,v:a.used}], resets: [] }]));
     const points = [{t:from,v:state.reduce((n,a)=>n+a.used,0)}];
-    let t = from, emptyAt = state.every(a=>a.used >= 100) ? from : null;
+    const capable = state.filter(a=>a.enabled);
+    const isEmpty = () => capable.length > 0 && capable.every(a=>a.used >= 100);
+    let t = from, emptyAt = isEmpty() ? from : null;
     const push = () => {
       for (const a of state) routes[a.id].pts.push({t,v:a.used});
       points.push({t,v:state.reduce((n,a)=>n+a.used,0)});
@@ -233,7 +235,7 @@
       if (serving) serving.used = Math.min(100,serving.used+demand*(next-t)/H);
       if (serving && next === full) serving.used = 100;
       t = next; push();
-      if (emptyAt === null && state.every(a=>a.used >= 100)) emptyAt = t;
+      if (emptyAt === null && isEmpty()) emptyAt = t;
       if (t === refill) {
         for (const a of state) if (a.reset === t) {
           routes[a.id].resets.push({t,gain:a.used}); a.used=0; a.reset+=7*D;
@@ -247,11 +249,11 @@
   /**
    * The pool chart: every Claude account added up, out of 100% per account. Each account holds its current reading until
    * the newest reading of any account (the split), so the recorded line ends exactly at the headline; projections start
-   * there. OFF dispatches combined measured demand in supplied hub order (labelled scenario); other modes retain
+   * there. Confirmed OFF dispatches combined measured demand in selector rank order; other modes retain
    * independent account paces. Unknown combined demand draws no prediction. Resets and cooling reselect the first route.
    */
   function poolModel(models, now, T1, routing) {
-    const fillFirst = routing && routing.mode === "off";
+    const fillFirst = !!routing && routing.mode === "off" && routing.applied === "OFF";
     const starts = [], notes = [], missing24 = [];
     for (const { acct, lines } of models) {
       const w = lines.find((l) => l.key === "weekly");
@@ -280,6 +282,8 @@
       starts.push({ acct, rec, start, reset, per: known ? w.burn.per_hour : null, p24 });
     }
     if (!starts.length) return null;
+    if (fillFirst) starts.sort((a,b)=>(a.acct.route_rank ?? Infinity)-(b.acct.route_rank ?? Infinity));
+    const enabled = a => a.blocked === null || (a.blocked === undefined && !['disabled','error'].includes(a.status));
     const split = Math.max(...starts.map((s) => s.start.t), fillFirst ? now : -Infinity);
     const full = [], full24 = [];
     for (const s of starts) {
@@ -298,18 +302,21 @@
       demand = known.length ? known.reduce((n,s)=>n+s.per,0) : null;
       const state = starts.map(s=>({id:s.acct.credential, used:s.start.v,
         reset:Number.isFinite(s.reset) ? s.reset > split ? s.reset : s.reset+7*D : null,
-        enabled:!['disabled','error'].includes(s.acct.status), cool:ms(s.acct.cooldown_until)}));
+        enabled:enabled(s.acct), cool:ms(s.acct.cooldown_until)}));
       routed = dispatchPool(state,demand,split,T1);
       const known24 = starts.filter(s=>Number.isFinite(s.p24) && s.p24 >= 0);
       routed24 = dispatchPool(state,known24.length ? known24.reduce((n,s)=>n+s.p24,0) : null,split,T1);
       sum = [...sum.filter(p=>p.t < split), ...(routed ? routed.points : [{t:split,v:state.reduce((n,a)=>n+a.used,0)}])];
       sum24 = routed24 ? routed24.points : null;
-      notes.push('Routing: fill-first, hub order (assumed; live routing may differ)');
+      notes.push('Routing: fill-first, hub order; session affinity and per-model cooling may differ');
       notes.push('Recent pace follows routing; usual week projects accounts independently, without spillover');
-      const first = starts.find(s=>s.start.v < 100 && !['disabled','error'].includes(s.acct.status) && !(ms(s.acct.cooldown_until)>split));
-      for (const a of starts) if (first && starts.indexOf(a)>starts.indexOf(first)) notes.push(`${a.acct.label} waiting behind ${first.acct.label} (fill-first)`);
+      const first = starts.find(s=>s.start.v < 100 && enabled(s.acct) && !(ms(s.acct.cooldown_until)>split));
+      for (const a of starts) if (first && enabled(a.acct) && starts.indexOf(a)>starts.indexOf(first)) notes.push(`${a.acct.label} waiting behind ${first.acct.label} (fill-first)`);
       if (demand === null) notes.push('Pool demand unknown; no recent-pace projection');
-    } else if (routing) notes.push('Split by model family; each account projected on its own pace');
+    } else if (routing) {
+      notes.push('Split by model family; each account projected on its own pace');
+      if (!['OFF','ON'].includes(routing.applied)) notes.push(`Routing state unconfirmed (${routing.applied ?? 'unknown'})`);
+    }
     const cap = 100 * models.length;
     const rec = sum.filter((p) => p.t <= split), proj = fillFirst && !routed ? [] : sum.filter((p) => p.t >= split);
     const empty = proj.find((p) => p.t > now && p.v >= cap - 0.05);
@@ -1469,8 +1476,7 @@
     const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: paceCoverage(b) || "this account" }
       : { value: "Unknown", sub: paceWhy(acct, b) };
     if (routed) {
-      burnStat.value = pool.demand === null ? 'Unknown' : r1(pool.demand)+'%/h';
-      burnStat.sub = 'combined pool demand; '+reason;
+      burnStat.sub += '; Pool demand: '+(pool.demand === null ? 'unknown' : r1(pool.demand)+'%/h')+'; '+reason;
       const gain = route && Number.isFinite(reset) ? valueAt(route.pts,reset,'before') : null;
       nextReset.gain = gain === null ? null : '+'+r0(gain)+'%';
       nextReset.sub += '; '+reason;

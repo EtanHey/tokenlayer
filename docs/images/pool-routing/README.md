@@ -6,7 +6,7 @@ The final PR commit contains those exact source bytes. Fixtures use the same pin
 No live hub or deployed routing proof. Usual week is an unchanged independent-account control; it does not include spillover.
 
 Diffs pad the shorter image with black to match heights, then use ImageMagick `compare -metric AE` at 0% and 5% fuzz.
-All 16 full-size screenshots were opened. The 16 diff images were inspected in contact sheets.
+Round 1 fixes refresh all eight after captures at the same clock. Each refreshed capture was opened full-size; all 16 regenerated base-to-after diffs were inspected in contact sheets. Original base captures remain unchanged. Selector ranks now come from the server; the idle account keeps its own measured pace, with pool demand in the sub-line. Usual week stays independent (+0% for Account B).
 
 | Width | View | Account | Before | After | Diff 0% | Diff 5% |
 |---|---|---|---|---|---|---|

@@ -48,21 +48,22 @@ to load leaves the shown one in place, with a way back.
 
 ## Claude Recent pace and routing
 
-When Fable routing is **OFF**, Recent pace sums the accounts' known measured paces into combined demand,
-then dispatches that demand one account at a time in the dashboard's hub-list order. An exhausted account is skipped;
+When Fable routing is requested **off** and confirmed **OFF**, Recent pace sums the accounts' known measured paces into combined demand,
+then dispatches that demand one account at a time in the selector's priority-descending, auth-ID byte order. An exhausted account is skipped;
 a credential-wide cooling deadline defers it until recovery. A refill restores its allowance and the first available
 account in that fixed order serves again. The pool line, each account's dashed line, Runway and predicted reset gain
 use the same dispatch. A waiting account inherits pool demand when it takes over; its missing individual pace does not
 freeze the pool. The comparison at the 24 h pace dispatches the sum of known 24 h paces separately.
 
-This is labelled **“Routing: fill-first, hub order (assumed; live routing may differ)”**, a scenario rather than a
-verified request-by-request routing promise. Read-only upstream source at CLIProxyAPI
+This is labelled **“Routing: fill-first, hub order”**. Read-only upstream source at CLIProxyAPI
 `8bba7a77c6bcbfd993516d26606bfecaa4ff49d0` sorts available candidates by auth ID within the selected priority tier
-(`sdk/cliproxy/auth/selector.go:1037`) and fill-first picks the first (`:1234`). The management list instead sorts
-by lowercased file name (`internal/api/handlers/management/auth_files.go:171`); list order is therefore not proof of
-selector order. Session affinity and model-specific cooling can also change which account serves. This dashboard
-scenario follows supplied list order, without exposing credential IDs or making live hub calls. Both input orders
-are tested. Credential-wide cooling is included; model-specific cooling needs demand split by model family.
+(`sdk/cliproxy/auth/selector.go:1037`) and fill-first picks the first (`:1234`). The server computes `route_rank`
+by descending priority then auth-ID byte order; only that ordinal reaches the browser. Management-list order is
+not used for dispatch. Session affinity and model-specific cooling can change which account serves; neither is
+modelled here. Credential-wide cooling is included, and quota errors recover after cooling or refill;
+disabled and auth-failed accounts stay excluded. Pool exhaustion ignores their stranded quota. Waiting notes
+exclude those blocked accounts. Each account's pace stays its own measurement; combined pool demand is stated
+separately beneath it. An unconfirmed routing state keeps independent projections and discloses its applied state.
 
 No known pace on any account means **Pool demand unknown**, with no Recent pace line or predicted reset gain.
 A measured zero remains a valid zero-demand forecast. Account percentages are summed points, not weighted tokens;

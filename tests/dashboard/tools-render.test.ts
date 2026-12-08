@@ -4186,9 +4186,9 @@ for (const width of [1440, 390])
   test.skipIf(!chrome)(`fill-first forecast spillover fixture at ${width} px`, async () => {
     const h = 3600_000;
     const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject(body) {
-      body.routing = { mode: 'off', applied: 'off' };
+      body.routing = { mode: 'off', applied: 'OFF' };
       for (const [i, a] of body.accounts.entries()) {
-        a.label = i ? 'Account B' : 'Account A'; a.role = 'all models (by priority)';
+        a.label = i ? 'Account B' : 'Account A'; a.role = 'all models (by priority)'; a.route_rank=i; a.blocked=null;
         a.weekly = { ...a.weekly, pct: i ? 0 : 77, state: i ? 'held' : 'fresh',
           reset_at: new Date(now + (i ? 123 : 92)*h).toISOString(), observed_at: new Date(now).toISOString() };
         const b = body.burn.find((x:any)=>x.credential===a.credential);
@@ -4206,8 +4206,15 @@ for (const width of [1440, 390])
       await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
       await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=7d`);
       await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, m=>!!m.pressed);
+      // Force the slower CI response order: the view picker commits only after its read resolves.
+      await b.evaluate(`{ const fetchNow=window.fetch; window.fetch=async (...args)=>{ await new Promise(r=>setTimeout(r,150)); return fetchNow(...args); }; } true`);
       for(const view of ['pace','usual']) for(const account of ['pool',labelHash('b')]) {
-        await b.evaluate(`document.querySelector('#forecast-view [data-view=${view}]').click(); ${CLAUDE}.querySelector('[data-acct="${account}"]').focus(); ${CLAUDE}.querySelector('[data-acct="${account}"]').click(); true`);
+        await b.evaluate(`document.querySelector('#forecast-view [data-view=${view}]').click(); true`);
+        const selected=await until(b, `JSON.stringify({view:document.querySelector('#forecast-view [aria-pressed="true"]')?.dataset.view,busy:document.querySelector('#limits-region')?.getAttribute('aria-busy'),text:${CLAUDE}.innerText})`,
+          m=>m.view===view && m.busy!=='true' && m.text.includes(view==='pace' ? 'Recent pace, last 7 d' : 'Usual week'));
+        expect(selected.view).toBe(view);
+        expect(selected.busy).not.toBe('true');
+        await b.evaluate(`${CLAUDE}.querySelector('[data-acct="${account}"]').focus(); ${CLAUDE}.querySelector('[data-acct="${account}"]').click(); true`);
         const m=JSON.parse(await b.evaluate(CLAUDE_VIEW));
         expect(m.scroll).toBeLessThanOrEqual(m.width);
         if(process.env.U2_BASE && view==='pace' && account!=='pool') expect(m.predicted).toBe(0);
