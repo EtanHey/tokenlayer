@@ -4189,7 +4189,7 @@ for (const width of [1440, 390])
       body.routing = { mode: 'off', applied: 'OFF' };
       for (const [i, a] of body.accounts.entries()) {
         a.label = i ? 'Account B' : 'Account A'; a.role = 'all models (by priority)'; a.route_rank=i; a.blocked=null;
-        a.weekly = { ...a.weekly, pct: i ? 0 : 77, state: i ? 'held' : 'fresh',
+        a.weekly = { ...a.weekly, pct: i ? 0 : 77, state: i ? process.env.W5_INFERRED ? 'inferred-full' : 'held' : 'fresh', inferred_from: i ? new Date(now-h).toISOString() : null,
           reset_at: new Date(now + (i ? 123 : 92)*h).toISOString(), observed_at: new Date(now).toISOString() };
         const b = body.burn.find((x:any)=>x.credential===a.credential);
         b.weekly = { ...b.weekly, per_hour:i ? null : 1, pace_24h:{per_hour:i ? null : 1},
@@ -4197,7 +4197,7 @@ for (const width of [1440, 390])
           outlook:{kind:i ? 'unknown' : 'runs-out'} };
         for(const row of body.history.filter((x:any)=>x.credential===a.credential)) row.pct=i ? 0 : Math.max(0,77-(now-Date.parse(row.read_at))/h);
         const f=body.forecast.accounts.find((x:any)=>x.credential===a.credential).weekly;
-        Object.assign(f,{points:[{t:now,v:i ? 0 : 77},{t:now+23*h,v:i ? 0 : 100},{t:now+(i ? 123 : 92)*h,v:i ? 0 : 100}],
+        Object.assign(f,{points:[{t:now,v:i ? 0 : 77},{t:now+23*h,v:i ? 60*23/123 : 100},{t:now+(i ? 123 : 92)*h,v:i ? 60 : 100}],
           stop:{at:now+(i ? 123 : 92)*h,why:'reset'},weeks:{min:2,max:3},history_days:30});
       }
     } });
@@ -4228,7 +4228,7 @@ for (const width of [1440, 390])
             expect(m.text).toContain('Recent pace, last 7 d');
             if(account!== 'pool') expect(m.text).toContain('+69%');
           } else if(account!=='pool') {
-            expect(m.text).toContain('+0%');
+            expect(m.text).toContain(process.env.W5_BASE ? '+0%' : '+60%');
             expect(m.text).not.toContain('+69%');
           }
         }

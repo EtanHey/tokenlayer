@@ -1450,11 +1450,20 @@
     const rough = !!g && g !== f;
     const used = g ? clipTo(g.points.filter(p=>p.t >= rng.now), rng.T1) : [];
     const m = rough || measured === null ? null : measured !== undefined ? measured : f && f.measured;
+    // Account reset gain must describe the very same line as this view.
+    // A forecast that reached full stays there until the known reset.
+    let st = lab.st;
+    if (lab.resetAt > rng.now) {
+      const gain = g ? valueAt(g.points, lab.resetAt, 'before') ??
+        (g.stop.why === 'full' && g.stop.at <= lab.resetAt ? cap : null) : null;
+      st = {...st, nextReset:{...st.nextReset, gain:gain === null ? null : '+'+r0(gain)+'%',
+        sub:`in ${span(lab.resetAt-rng.now)}`+(gain === null ? '; gain unknown' : rough ? '; derived from rough estimate' : '; derived from usual week')}};
+    }
     const usual = { f, line: g, rough, meter: meter || null, stats: usualStats(f, cap, rng.now), words: m === null ? null : measuredWords(m), rows: m === null ? null : measuredRows(m) };
-    if (!lab.chart) return { ...lab, usual };
+    if (!lab.chart) return { ...lab, st, usual };
     const dProj = used.length ? drain(used, used[0].t, rng.T1) : [];
     const end = used[used.length - 1];
-    return { ...lab, usual,
+    return { ...lab, st, usual,
       steps: [...(lab.steps || []).filter((s) => s.t <= rng.now), ...(g && g.stop.why === "reset" && end && end.t === g.stop.at ? [{ t: end.t, gain: g.gain ?? end.v }] : [])],
       chart: { ...lab.chart, remaining: { ...lab.chart.remaining, proj: toLeft(used, cap), proj24: null },
         drain: { ...lab.chart.drain, proj: dProj, proj24: null },
@@ -1471,19 +1480,20 @@
     const rw = routed ? empty ? {value:empty.t <= now ? 'Empty now' : span(empty.t-now),sub:reason,at:empty.t}
       : {value:route ? 'Not by '+dayDate(rng.T1) : 'Unknown',sub:reason} : runway(acct.weekly, b, now);
     const reset = ms(acct.weekly.reset_at);
-    const nextReset = Number.isFinite(reset) && reset > now ? { gain: b && b.next_reset && b.next_reset.pct !== null ? "+" + r0(b.next_reset.pct) + "%" : null,
-      value: dayHm(reset), sub: `in ${span(reset - now)}` } : { gain: null, value: "Unknown", sub: acct.weekly.state === "reset-since" ? "passed; no reading since" : "no reset time reported" };
+    const ownGain = w && w.proj ? valueAt(w.proj.pts, reset, 'before') : null;
+    const nextReset = Number.isFinite(reset) && reset > now ? { gain: ownGain === null ? null : '+'+r0(ownGain)+'%',
+      value: dayHm(reset), sub: `in ${span(reset - now)}`+(!routed && ownGain === null ? "; gain unknown" : "") } : { gain: null, value: "Unknown", sub: acct.weekly.state === "reset-since" ? "passed; no reading since" : "no reset time reported" };
     const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: paceCoverage(b) || "this account" }
       : { value: "Unknown", sub: paceWhy(acct, b) };
     if (routed) {
       burnStat.sub += '; Pool demand: '+(pool.demand === null ? 'unknown' : r1(pool.demand)+'%/h')+'; '+reason;
       const gain = route && Number.isFinite(reset) ? valueAt(route.pts,reset,'before') : null;
       nextReset.gain = gain === null ? null : '+'+r0(gain)+'%';
-      nextReset.sub += '; '+reason;
+      nextReset.sub += '; '+reason+(gain === null ? '; gain unknown' : '');
     }
     const st = { poolEmpty: { value: rw.value, sub: rw.sub }, firstEmpty: { value: rw.value, sub: rw.sub }, nextReset, burn: burnStat };
     const hours = w ? new Set(w.rec.pts.map((p) => Math.floor(p.t / H))).size : 0;
-    const base = { id: "claude", name: acct.label, count: 1, cap: 100, used: acct.weekly.pct, read: ms(acct.read_at), stale: acct.weekly.state === "stale",
+    const base = { id: "claude", name: acct.label, count: 1, cap: 100, resetAt: reset, used: acct.weekly.pct, read: ms(acct.read_at), stale: acct.weekly.state === "stale",
       st, runwayStat: rw, note:routed ? reason : null, compact: !w || hours < MIN_HISTORY_HOURS ? `No chart yet: ${hours} h of history for ${acct.label}.` : null,
       steps: w ? [...w.rec.steps, ...(routed ? route?.resets || [] : w.proj ? w.proj.resets : [])] : [] };
     if (!w) return base;
