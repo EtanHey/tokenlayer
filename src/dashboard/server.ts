@@ -612,8 +612,7 @@ export function createHandler(o: {
       return { label, credential: labelHash(c.auth_index), status: c.status,
         route_rank: routeRanks.get(c.id),
         blocked: c.disabled || c.status === 'disabled' ? 'disabled'
-          : c.status === 'error' && quotaError(c) ? null
-          : c.status !== 'active' || c.unavailable ? 'auth' : null,
+          : c.status === 'error' && !quotaError(c) && cooldown <= now ? 'auth' : null,
         // Credential-wide cooling can defer fill-first demand. Do not expose model ids or credential identities.
         cooldown_until: cooldown > now ? new Date(cooldown).toISOString() : null,
         ...(!lean ? {account_handle: claudeHandle(c)} : {}),

@@ -144,3 +144,17 @@ test('waiting labels omit blocked accounts and the account pace is not replaced 
  expect(lab.st.burn.value).toBe('Unknown');
  expect(lab.st.burn.sub).toContain('Pool demand: 1%/h');
 });
+
+test('no serving-capable account is empty Now with the account reasons, even with unknown demand', () => {
+ for(const per of [1,null]) {
+  const models=[model('account-a',0,per,92),model('account-b',0,null,123)];
+  Object.assign(models[0].acct,{status:'disabled',blocked:'disabled'});
+  Object.assign(models[1].acct,{status:'error',blocked:'auth'});
+  const pool=TL.poolModel(models,now,now+168*H,{mode:'off',applied:'OFF'});
+  const stats=TL.poolStats(models,pool,now,now+168*H,'7d');
+  expect(stats.poolEmpty.value).toBe('Now');
+  expect(stats.poolEmpty.sub).toContain('no account can serve');
+  expect(stats.poolEmpty.sub).toContain('account-a disabled');
+  expect(stats.poolEmpty.sub).toContain('account-b signed out');
+ }
+});

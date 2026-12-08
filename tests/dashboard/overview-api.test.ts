@@ -296,3 +296,27 @@ test('overview emits selector rank and safe blocked reason without exposing sele
  body=await(await get(handler(hub),'/api/overview')).json();
  expect(body.accounts[0].blocked).toBe('disabled');
 });
+
+test('transient credential states and recovering non-quota errors are not permanent auth blocks', async () => {
+ const hub=fakeHub();
+ const c=hub.obs[0]!;
+ for (const status of ['pending','refreshing'] as const) {
+  c.status=status; c.unavailable=true;
+  const body=await(await get(handler(hub),'/api/overview')).json();
+  expect(body.accounts[0].blocked).toBeNull();
+ }
+ c.status='error'; c.status_message='temporary failure';
+ c.cooldowns=[{scope:'credential',retry_at:new Date(now+3600000).toISOString(),remaining_seconds:3600}];
+ let body=await(await get(handler(hub),'/api/overview')).json();
+ expect(body.accounts[0].blocked).toBeNull();
+ expect(body.accounts[0].cooldown_until).toBe(new Date(now+3600000).toISOString());
+ c.cooldowns=[{scope:'credential',retry_at:new Date(now-1000).toISOString(),remaining_seconds:0}];
+ body=await(await get(handler(hub),'/api/overview')).json();
+ expect(body.accounts[0].blocked).toBe('auth');
+ c.status_message='quota exhausted';
+ body=await(await get(handler(hub),'/api/overview')).json();
+ expect(body.accounts[0].blocked).toBeNull();
+ c.disabled=true;
+ body=await(await get(handler(hub),'/api/overview')).json();
+ expect(body.accounts[0].blocked).toBe('disabled');
+});
