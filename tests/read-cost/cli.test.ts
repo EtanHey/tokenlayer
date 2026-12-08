@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { costOf, priceFor } from "../../src/dashboard/prices";
 
 const model = "claude-sonnet-5-5";
-const latest = "2026-12-08T12:00:00.000Z";
+const latest = new Date().toISOString();
 
 async function run(url: string, args: string[]) {
   const child = Bun.spawn(["./bin/tokenlayer", "read-cost", ...args], {

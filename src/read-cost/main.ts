@@ -1,6 +1,6 @@
 import { costOf, priceFor, type TokenCounts } from "../dashboard/prices";
 import { ClickHouse } from "../lib/clickhouse";
-import { sanitizeOutput, writeErr, writeOut } from "../lib/egress";
+import { writeErr, writeOut, writeReadCostReceipt, type ReadCostReceipt } from "../lib/egress";
 import { loadEnvFiles } from "../lib/env";
 
 const usage = "tokenlayer read-cost --model <model-id> [--session <session_id>:<images>]... [--days <N>]";
@@ -46,7 +46,7 @@ function counter(value: string | number): number {
   return n;
 }
 
-async function readCost(ch: ClickHouse, { model, days, sessions }: Options) {
+async function readCost(ch: ClickHouse, { model, days, sessions }: Options): Promise<ReadCostReceipt> {
   // parseOptions restricts identifiers to characters that are literal inside a SQL string.
   const forModel = `FROM tokenlayer.proxy_usage FINAL WHERE model = '${model}'`;
   const queryOptions = AbortSignal.timeout(15_000);
@@ -71,7 +71,7 @@ async function readCost(ch: ClickHouse, { model, days, sessions }: Options) {
   if (sample && !rates) notes.push("This model has no list price in TokenLayer.");
 
   return {
-    model: sanitizeOutput(model),
+    model,
     route,
     route_basis: { ...auth, window_days: days, last_ts: lastMs === null ? null : new Date(lastMs).toISOString() },
     tokens_per_image: sample ? sample.basis.tokens / sample.basis.images : null,
@@ -108,7 +108,10 @@ async function readSessions(ch: ClickHouse, forModel: string, sessions: Map<stri
   const images = [...sessions.values()].reduce((total, count) => total + count, 0);
   const tokens = counts.input + counts.cacheWrite + counts.cacheRead + counts.output;
   notes.push("Session tokens sum input, cache creation, cache read and output across matching model requests. USD is an API list-price estimate using the same token mix.");
-  return { counts, basis: { sessions: sessions.size, images, requests, tokens, source: "proxy_usage sessions" } };
+  return {
+    counts,
+    basis: { sessions: sessions.size, images, requests, tokens, source: "proxy_usage sessions" } satisfies NonNullable<ReadCostReceipt["tokens_per_image_basis"]>,
+  };
 }
 
 async function main(args: string[]) {
@@ -126,9 +129,7 @@ async function main(args: string[]) {
   try {
     const files = process.env.TOKENLAYER_ENV_FILES ?? "~/.config/tokenlayer/clickhouse.env";
     const ch = ClickHouse.fromEnv(loadEnvFiles(files.split(":")));
-    // The model is the only free-text input to the result. Redact it before serializing
-    // so the diagnostic redactor cannot rewrite structured token and auth counters.
-    process.stdout.write(JSON.stringify(await readCost(ch, options)) + "\n");
+    writeReadCostReceipt(await readCost(ch, options));
     return 0;
   } catch {
     writeOut('{"error":"TOKENLAYER_UNREACHABLE: could not read proxy_usage"}');
