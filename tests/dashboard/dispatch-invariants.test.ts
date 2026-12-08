@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 const ctx:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
 runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
-const {dispatchPool}=ctx.TL, H=3600000, D=24*H, from=Date.UTC(2026,11,8);
+const {dispatchPool}=ctx.TL, H=3600000, D=24*H, from=Math.floor(Date.now()/H)*H;
 let seed=0x5eed5;
 const rand=(n:number)=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
 test('600 seeded dispatch scenarios conserve demand, follow rank and only refill at their own resets',()=>{
