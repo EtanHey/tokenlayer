@@ -6,7 +6,7 @@ const ctx:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,J
 runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
 const {dispatchPool}=ctx.TL, H=3600000, D=24*H, from=Math.floor(Date.now()/H)*H;
 let seed=0x5eed5;
-const rand=(n:number)=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
+const rand=(n:number)=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)%n;};
 test('600 seeded dispatch scenarios conserve demand, follow rank and only refill at their own resets',()=>{
  for(let c=0;c<600;c++) {
   const accounts=Array.from({length:1+rand(5)},(_,i)=>({id:String(i),used:rand(101),enabled:rand(4)!==0,
