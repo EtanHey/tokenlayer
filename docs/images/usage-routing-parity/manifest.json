@@ -1,0 +1,119 @@
+{
+  "status": "fixture proof only; not live or installed proof",
+  "clock_ms": 1796686770686,
+  "before_sha": "2f08a6a",
+  "before_source_sha256": "5b492acbb3b3422da0384a5665b366e27e77aa7b348a44103a0b31fcb1747c9c",
+  "baseline": "Unchanged committed after captures from #314, whose overview source hash equals current main",
+  "viewports": [
+    1440,
+    390
+  ],
+  "surfaces": [
+    "pool recent",
+    "idle recent",
+    "pool usual",
+    "idle usual"
+  ],
+  "after": "2 render tests passed; 70 assertions; all four views per width",
+  "diffs": {
+    "fill-first-pace-idle-1440.png": {
+      "changed_pixels": "0 (0)",
+      "exit": 0,
+      "rgb_pixels_changed": 0,
+      "max_channel_delta": 0,
+      "ae_1pct": "0 (0)"
+    },
+    "fill-first-pace-idle-390.png": {
+      "changed_pixels": "0 (0)",
+      "exit": 0,
+      "rgb_pixels_changed": 0,
+      "max_channel_delta": 0,
+      "ae_1pct": "0 (0)"
+    },
+    "fill-first-pace-pool-1440.png": {
+      "changed_pixels": "3498.26 (0.00307124)",
+      "exit": 1,
+      "rgb_pixels_changed": 892057,
+      "max_channel_delta": 1,
+      "ae_1pct": "0 (0)"
+    },
+    "fill-first-pace-pool-390.png": {
+      "changed_pixels": "0 (0)",
+      "exit": 0,
+      "rgb_pixels_changed": 0,
+      "max_channel_delta": 0,
+      "ae_1pct": "0 (0)"
+    },
+    "fill-first-usual-idle-1440.png": {
+      "changed_pixels": "0 (0)",
+      "exit": 0,
+      "rgb_pixels_changed": 0,
+      "max_channel_delta": 0,
+      "ae_1pct": "0 (0)"
+    },
+    "fill-first-usual-idle-390.png": {
+      "changed_pixels": "0 (0)",
+      "exit": 0,
+      "rgb_pixels_changed": 0,
+      "max_channel_delta": 0,
+      "ae_1pct": "0 (0)"
+    },
+    "fill-first-usual-pool-1440.png": {
+      "changed_pixels": "125.578 (0.000111947)",
+      "exit": 1,
+      "rgb_pixels_changed": 26474,
+      "max_channel_delta": 2,
+      "ae_1pct": "0 (0)"
+    },
+    "fill-first-usual-pool-390.png": {
+      "changed_pixels": "109.237 (0.000222473)",
+      "exit": 1,
+      "rgb_pixels_changed": 23134,
+      "max_channel_delta": 2,
+      "ae_1pct": "0 (0)"
+    }
+  },
+  "inspection": "All eight after images and the three non-identical before images opened full-size. Other five before images pixel-identical to after. Same copy, chart geometry and controls visible. Three minor channel differences are at most 2/255; all 1% fuzz comparisons are zero. Fixture proof only.",
+  "after_source_sha256": {
+    "src/lib/pool-dispatch.ts": "eeadf8637a8bba89ee644ee4cb7af2255bda1b185fc96dfe0804511442d87990",
+    "src/dashboard/overview-source.ts": "bcc4b8d7b18895ef154fe855ff5bee92fe5c5e8ab4ac70f6dca793d1c5b4356e",
+    "src/dashboard/overview.js": "a5ba92618f6a3f6d3bbc12641319ab3e2c0d0a8a047a163f59a898e7571bef40",
+    "src/dashboard/http-text.ts": "0ccc28e032dfa03b7eb0bc20321042cab99f17911454f3031549e97fdf5535eb",
+    "src/usage/projection.ts": "8828d2a7cced0e9f2f4bcedae241189a58c8b3d0beb5e947b806ea17c4130f08",
+    "src/usage/recovery-transfer.ts": "4116c0ca7780244fb53945a9da96f6e6389ff65b5b453f45a16dd087bd7d18cc"
+  },
+  "image_sha256": {
+    "after/fill-first-pace-idle-1440.png": "d53f0b0462d5a34d162c610784718ece40dfcfdd66553e0b8d5614823dba9632",
+    "after/fill-first-pace-idle-390.png": "1b68c6a09f3fabef666226125b674cb617f7eda1bd11684e9f16295c04b49468",
+    "after/fill-first-pace-pool-1440.png": "78ebc79e8a9e8b86e5e3e777ba6177bd8b99f6050a033d9eb0bad14703318874",
+    "after/fill-first-pace-pool-390.png": "e86871059bdf92eee53787dc246c30c9d4e1382fa5e06afbcbc27ed9601a25bc",
+    "after/fill-first-usual-idle-1440.png": "161f2e66f5ce21ce718c2b41962a55db41794a12609a57caaf74972749d9b681",
+    "after/fill-first-usual-idle-390.png": "b7a14379e182cdf6f41e8028709f6a400a2f1cacb6eab2e1da161e982af9e396",
+    "after/fill-first-usual-pool-1440.png": "7d946989010a1bdae811e72985eb0c13f5e34e7247482755eadb3f30ca95b05d",
+    "after/fill-first-usual-pool-390.png": "c29a3b2294db1ff46a87ab5d778c7961a3b1ecc4d9fafc45040dc58053f6997a",
+    "before-fill-first-pace-idle-1440.png": "d53f0b0462d5a34d162c610784718ece40dfcfdd66553e0b8d5614823dba9632",
+    "before-fill-first-pace-idle-390.png": "1b68c6a09f3fabef666226125b674cb617f7eda1bd11684e9f16295c04b49468",
+    "before-fill-first-pace-pool-1440.png": "0e3f3e2a2aac384eb6acebcf711e395c99ab89fd2389eb6f836306fc1e879d88",
+    "before-fill-first-pace-pool-390.png": "e86871059bdf92eee53787dc246c30c9d4e1382fa5e06afbcbc27ed9601a25bc",
+    "before-fill-first-usual-idle-1440.png": "161f2e66f5ce21ce718c2b41962a55db41794a12609a57caaf74972749d9b681",
+    "before-fill-first-usual-idle-390.png": "b7a14379e182cdf6f41e8028709f6a400a2f1cacb6eab2e1da161e982af9e396",
+    "before-fill-first-usual-pool-1440.png": "7c2b4e2285240e4973cd6eeeeb0fd1aa74b44d344fd9d75282b264965adb6e05",
+    "before-fill-first-usual-pool-390.png": "a71ccdd2cfcb2af7d5d03ba0da32923f025df4494995fed3159fd8321d8f30ce",
+    "diff-fill-first-pace-idle-1440.png": "7773354df720326502574cebbf3a701a2636d3fd602ca8b6c97fd1753803d423",
+    "diff-fill-first-pace-idle-390.png": "ebf963ed4dbef11edd1211652092d875a82ca419697b94eefc439ee9d617c83d",
+    "diff-fill-first-pace-pool-1440.png": "7b18cd0f6be3c9fc72fafbf4767e46a16cee87497f59c11623763672b980c4ce",
+    "diff-fill-first-pace-pool-390.png": "ec54db9192b7679458763425a50b3efc8098dec90d58a891f0ea18b03401981e",
+    "diff-fill-first-usual-idle-1440.png": "28583b898b91e10e68101e97a89c4f9fc4b0d42acc910cc755340857841af4be",
+    "diff-fill-first-usual-idle-390.png": "affcb170d4ba06bb41aa9c03e18a15b0370f4d3d317138737a074c222e8111c5",
+    "diff-fill-first-usual-pool-1440.png": "aa0e289639778e23446d13fc616bfc8d87116849158201bccd6ba4fb8f1a8d4d",
+    "diff-fill-first-usual-pool-390.png": "9c424b908075b5c05aa8cb3a3519db62ff4855a740a056e1a280a2252aecc315",
+    "diff1-fill-first-pace-idle-1440.png": "f2f5f1f3d10cf0be37cb965b329da34fbc6721e5835ae58076b9d52ca803f1c4",
+    "diff1-fill-first-pace-idle-390.png": "3070f15e60b4f0f05ba2477dec79d93b91797a88633b490d4e147002afffda80",
+    "diff1-fill-first-pace-pool-1440.png": "966705392e72a02c93ee8037329a476e3242d1cf7d79f3467a529999fc757d60",
+    "diff1-fill-first-pace-pool-390.png": "b13926937474f7c63f2eac4ca360abe1ffe1a484f8f0865d0cee9c0457876cd6",
+    "diff1-fill-first-usual-idle-1440.png": "0c6b05d968accfc289bd904f4863cd6d5538f37b6ba5468cb9aadc4045c1f3cb",
+    "diff1-fill-first-usual-idle-390.png": "154575f33a2fa3c24da4308bbfb367644f59774efb6b474fcdc5cdb2074f8685",
+    "diff1-fill-first-usual-pool-1440.png": "9be434a4945005a3887ad9b8af61ddbaf0e9406d8260fc89ee92c719264df4e4",
+    "diff1-fill-first-usual-pool-390.png": "9707d8c05b0bec266882e220153a27b627a035e7ec84ee40a8ee62a9312c43c9"
+  }
+}

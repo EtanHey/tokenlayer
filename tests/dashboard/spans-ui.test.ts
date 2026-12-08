@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Dashboard v3 B, the pages' side: spans from the address (unknown → the view's default), the Routing bars drawn on the
 // page's clock by the same rule as the server's, the Agents and Spend words per span, and honest reading gaps on the lab
 // cards. routing.js and overview.js run in a vm with no DOM. All times are relative to now (date audit).
@@ -12,7 +13,7 @@ runInContext(readFileSync("src/dashboard/routing.js", "utf8"), rt);
 const RT = rt.RT;
 const tl: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout,
   clearTimeout, URLSearchParams });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), tl);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), tl);
 const TL = tl.TL;
 const H = 3_600_000, D = 24 * H, MIN = 60_000;
 const now = Math.floor(Date.now() / H) * H;

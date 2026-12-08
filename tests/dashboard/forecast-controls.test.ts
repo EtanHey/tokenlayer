@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // The recent pace's lookback (src/dashboard/overview.js), run in a vm with no DOM: the lookbacks the page offers, the
 // words that say how much history a long lookback's pace really stands on, and the chart tooltip's second pace.
 import { expect, test } from "bun:test";
@@ -5,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const H = 3_600_000, MIN = 60_000;
 const now = Math.floor(Date.now() / H) * H;

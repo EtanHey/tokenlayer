@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Render tests: the real pages and their scripts in headless Chrome at phone and desktop widths, through CDP device
 // emulation. The Routing fixture records every POST and passes it to the real handler with fake services.
 // Skips (and says so) when no Chrome/Chromium is installed;
@@ -1036,11 +1037,12 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     // U2_BASE=<dir>: serve main's browser files (base-overview.js, base-app.css) for the PR's "before" captures.
     if ((process.env.U2_BASE || process.env.W10_BASE) && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
       const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
-      return new Response(Bun.file(join((process.env.U2_BASE || process.env.W10_BASE)!, name)), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
+      const base = (process.env.U2_BASE || process.env.W10_BASE)!;
+      return new Response(name.endsWith(".css") ? Bun.file(join(base, name)) : overviewSource(await Bun.file(join(base, name)).text()), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
     }
     if (opts.identity && process.env.IDENTITY_BASE && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
       const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
-      return new Response(Bun.file("docs.local/identity/" + name), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
+      return new Response(name.endsWith(".css") ? Bun.file("docs.local/identity/" + name) : overviewSource(await Bun.file("docs.local/identity/" + name).text()), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
     }
     // Cut D: a slow 1 h reply, released by the test, proves a late reply never overwrites a newer choice.
     if (opts.slow && r.url.includes("/api/overview?window=1h")) await opts.slow;
@@ -4342,6 +4344,43 @@ test.skipIf(!chrome)(`Meter review fixes: measured zero binding and all-expired 
     for (const [,s] of servers) s.stop(true);
   }
 },30_000);
+
+// R1 fixes: hold the fixture and browser clock equal in both old/new captures.
+for (const width of [1440,390]) test.skipIf(!chrome)(`routing review cooldown and unknown serving pace at ${width} px`,async()=>{
+ const H=3600000;
+ const b=shared;
+ const pin=await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`Date.now=()=>${now};`});
+ try {
+  for(const scene of ['cooldown','unknown']) {
+   const server=serveOverview(false,undefined,()=>null,undefined,null,{}, {inject(body){
+    body.routing={mode:'off',applied:'OFF'};
+    for(const [i,a] of body.accounts.entries()) {
+     Object.assign(a,{label:i?'Account B':'Account A',route_rank:i,role:'all models (by priority)',blocked:scene==='cooldown'&&i?'disabled':null,status:scene==='cooldown'&&i?'disabled':'active',
+      cooldown_until:scene==='cooldown'&&!i?new Date(now+120000).toISOString():null,
+      weekly:{...a.weekly,pct:i?0:10,state:'fresh',observed_at:new Date(now).toISOString(),reset_at:new Date(now+160*H).toISOString()}});
+     const burn=body.burn.find((x:any)=>x.credential===a.credential);
+     Object.assign(burn.weekly,{per_hour:scene==='unknown'&&!i?null:i?0:1,pace_24h:{per_hour:scene==='unknown'&&!i?null:i?0:1},outlook:{kind:!i&&scene==='unknown'?'unknown':'runs-out'}});
+     for(const row of body.history.filter((x:any)=>x.credential===a.credential))row.pct=i?0:10;
+    }
+   }});
+   try {
+    await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+    await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=1h`);
+    const m=await until(b,`${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`,m=>!!m.pressed);
+    expect(m.scroll).toBeLessThanOrEqual(m.width);
+    if(!process.env.U2_BASE) {
+     if(scene==='unknown'){expect(m.text).toContain('Pool demand unknown');expect(m.text).not.toContain('Not by');expect(m.predicted).toBe(0);}
+     else {expect(m.text).not.toMatch(/Pool empty\s+Now/);expect(m.predicted).toBeGreaterThan(0);}
+    }
+    if(process.env.D2_SHOTS) {
+     const r=JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+     const shot=await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:r.y+await b.evaluate('scrollY'),width,height:r.height,scale:1}});
+     await Bun.write(join(process.env.D2_SHOTS,`review-${scene}-${width}.png`),Buffer.from(shot.data,'base64'));
+    }
+   }finally{await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
+  }
+ }finally{await b.send('Page.removeScriptToEvaluateOnNewDocument',{identifier:pin.identifier});}
+},30000);
 
 for (const width of [1440,390]) test.skipIf(!chrome)(`routing blocked pool fixture at ${width} px`, async()=>{
  const server=serveOverview(false,undefined,()=>null,undefined,null,{}, {inject(body){

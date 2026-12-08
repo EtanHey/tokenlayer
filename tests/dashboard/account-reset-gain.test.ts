@@ -1,8 +1,9 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 const ctx:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+runInContext(overviewSource(readFileSync('src/dashboard/overview.js','utf8')),ctx);
 const TL=ctx.TL,H=3600000,now=Math.floor(Date.now()/H)*H;
 const iso=(t:number)=>new Date(t).toISOString();
 const rng={now,T0:now-24*H,T1:now+168*H};

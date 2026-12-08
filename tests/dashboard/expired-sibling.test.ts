@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // A window past its own reset must not hide a current sibling. Codex's T3 cache, read fresh, holds an expired 92% 5-hour
 // window and a current weekly window at a genuine 0% used. Every hop must show the weekly reading as current:
 // collection (readVendors) → snapshot feed (envelope → readVendorSnapshot) and usage.json feed (toolRows →
@@ -15,7 +16,7 @@ import { toolRows } from "../../src/dashboard/tools";
 import { usageSummary } from "../../src/dashboard/usage-api";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const H = 3_600_000, D = 24 * H;
 const now = Math.floor(Date.now() / H) * H;

@@ -1,10 +1,11 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // #304 review R1-2 and R1-4, on the page script itself (overview.js in a bare VM, as the browser runs it): a share
 // says 100% only for the whole, and a part keyed by any model id (Object.prototype names too) keeps its own count.
 import { expect, test } from "bun:test";
 import vm from "node:vm";
 
 const context = vm.createContext({ Intl, Date, Map, Set });
-vm.runInContext(await Bun.file(import.meta.dir + "/../../src/dashboard/overview.js").text(), context);
+vm.runInContext(overviewSource(await Bun.file(import.meta.dir + "/../../src/dashboard/overview.js").text()), context);
 const TL = (context as any).TL;
 const pct = (count: number, whole: number) => TL.shareWords(count, whole, "the bar").replace(/^[\d,]+ tokens, | of the bar$/g, "");
 

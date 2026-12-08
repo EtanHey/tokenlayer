@@ -211,38 +211,7 @@
     return `${acct.label}'s pace unknown`;
   }
 
-  /** Confirmed OFF/fill-first using the server-provided selector rank. Session affinity may differ. */
-  function dispatchPool(accounts, demand, from, until) {
-    if (demand === null || !Number.isFinite(demand) || demand < 0 || !accounts.length || until <= from) return null;
-    const state = accounts.map(a => ({ ...a }));
-    const routes = Object.fromEntries(state.map(a => [a.id, { pts: [{t:from,v:a.used}], resets: [] }]));
-    const points = [{t:from,v:state.reduce((n,a)=>n+a.used,0)}];
-    const isEmpty = () => state.every(a=>!a.enabled || a.used >= 100);
-    let t = from;
-    let emptyAt = isEmpty() ? from : null;
-    const push = () => {
-      for (const a of state) routes[a.id].pts.push({t,v:a.used});
-      points.push({t,v:state.reduce((n,a)=>n+a.used,0)});
-    };
-    while (t < until) {
-      const serving = state.find(a => a.enabled && a.used < 100 && !(a.cool > t));
-      const refill = Math.min(...state.map(a=>a.reset > t ? a.reset : Infinity));
-      const recovery = Math.min(...state.map(a=>a.cool > t ? a.cool : Infinity));
-      const full = serving && demand > 0 ? t+(100-serving.used)/demand*H : Infinity;
-      const next = Math.min(until,refill,recovery,full);
-      if (serving) serving.used = Math.min(100,serving.used+demand*(next-t)/H);
-      if (serving && next === full) serving.used = 100;
-      t = next; push();
-      if (emptyAt === null && isEmpty()) emptyAt = t;
-      if (t === refill) {
-        for (const a of state) if (a.reset === t) {
-          routes[a.id].resets.push({t,gain:a.used}); a.used=0; a.reset+=7*D;
-        }
-        push();
-      }
-    }
-    return {routes,points,emptyAt};
-  }
+  const dispatchPool = (...args) => root.TLDispatchPool(...args);
 
   /**
    * The pool chart: every Claude account added up, out of 100% per account. Each account holds its current reading until
@@ -290,7 +259,9 @@
     let demand = null, routed = null, routed24 = null, resetRoutes = null;
     if (fillFirst) {
       const known = starts.filter(s=>Number.isFinite(s.per) && s.per >= 0);
-      demand = known.length ? known.reduce((n,s)=>n+s.per,0) : null;
+      const serving = starts.find(s=>enabled(s.acct) && s.start.v < 100 && !(ms(s.acct.cooldown_until)>split))
+        || starts.find(s=>enabled(s.acct) && s.start.v < 100);
+      demand = known.length && (!serving || Number.isFinite(serving.per)) ? known.reduce((n,s)=>n+s.per,0) : null;
       const state = starts.map(s=>({id:s.acct.credential, used:s.start.v,
         reset:Number.isFinite(s.reset) ? s.reset > split ? s.reset : s.reset+7*D : null,
         enabled:enabled(s.acct), cool:ms(s.acct.cooldown_until)}));
@@ -299,7 +270,7 @@
       const resetEnd = Math.max(T1, ...state.map(a=>a.reset).filter(Number.isFinite));
       resetRoutes = (resetEnd > T1 ? dispatchPool(state,demand,split,resetEnd) : routed)?.routes ?? null;
       const known24 = starts.filter(s=>Number.isFinite(s.p24) && s.p24 >= 0);
-      routed24 = dispatchPool(state,known24.length ? known24.reduce((n,s)=>n+s.p24,0) : null,split,T1);
+      routed24 = dispatchPool(state,known24.length && (!serving || Number.isFinite(serving.p24)) ? known24.reduce((n,s)=>n+s.p24,0) : null,split,T1);
       sum = [...sum.filter(p=>p.t < split), ...(routed ? routed.points : [{t:split,v:state.reduce((n,a)=>n+a.used,0)}])];
       sum24 = routed24 ? routed24.points : null;
       notes.push('Routing: fill-first, hub order; session affinity and per-model cooling may differ');

@@ -1,5 +1,5 @@
+import { authBlocked } from "../lib/credential-serving";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
-import { quotaError } from "../fable/recovery";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
 import { readAgyFile, refreshAgy, type AgyRefresh } from "../usage/agy-quota";
@@ -59,17 +59,6 @@ export function whoWords(who: unknown, logins: string[]) {
   if (who === "proof") return "a proof run";
   return who;
 }
-/** Public credential observations omit LastError; classify only their safe status/cooldown fields. */
-function authBlocked(c: Observation, now = Date.now()) {
-  const message = (c.status_message ?? '').toLowerCase();
-  // Terminal auth failures remain blocked even if an unrelated cooldown is present.
-  if (/\b401\b|\bunauthorized\b|\binvalid_grant\b/.test(message)) return true;
-  if (c.status === 'pending' || c.status === 'refreshing' || quotaError(c)) return false;
-  const recovering = (c.cooldowns ?? []).some(x =>
-    (Date.parse(x.retry_at ?? '') || 0) > now || (x.remaining_seconds ?? 0) > 0);
-  return !!c.unavailable && !recovering;
-}
-
 /** Selector priority descending, then Go's Auth.ID byte order. Never expose IDs to clients. */
 export function selectorRanks(credentials: Pick<Observation, 'id' | 'priority'>[]) {
   return new Map(credentials.slice()

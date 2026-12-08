@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // W1: the page's own arithmetic (src/dashboard/overview.js), run in a vm with no DOM: the Claude pool, reset steps,
 // projections, runway, drain and the stale words on the other labs.
 import { expect, test } from "bun:test";
@@ -5,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const H = 3_600_000, D = 24 * H;
 const now = Math.floor(Date.now() / H) * H; // on the hour, so the spans below are whole

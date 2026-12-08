@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Grok Build's allowances on the card (src/dashboard/overview.js in a vm, no DOM). T3 Code's Cursor reader
 // (provider-cursor usageLimits.ts) sends separate, optional totalPercentUsed, autoPercentUsed and apiPercentUsed meters,
 // all kind "monthly", with the billing cycle's own end and length. The card shows one figure where the plan total and its
@@ -17,7 +18,7 @@ import { usageSummary } from "../../src/dashboard/usage-api";
 import { readVendorsWithHistory } from "../../src/dashboard/vendor-history";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const H = 3_600_000, D = 24 * H;
 const now = Math.floor(Date.now() / H) * H;

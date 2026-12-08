@@ -1,3 +1,5 @@
+import { dispatchPool } from '../lib/pool-dispatch';
+import { authBlocked } from '../lib/credential-serving';
 import { claudeReading, claudeSummary } from './claude-meter';
 import { accountFreshness, snapshot, projection } from './snapshot';
 import { labelHash } from '../lib/hash';
@@ -82,7 +84,43 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
       fable_pct:fable.pct, fable_status:fable.status, fable_resets_at:fable.resets_at,
       observed_at:weekly.observed_at, weekly_observed_at:weekly.observed_at, fable_observed_at:fable.observed_at,
       burn_weekly_pct_per_hour:w.burn, burn_fable_pct_per_hour:f.burn,
-      projected_weekly_empty_at:w.end, projected_fable_cap_at:f.end}, now);
+      projection_basis:'own-pace' as 'routed' | 'own-pace', projected_weekly_empty_at:w.end, projected_fable_cap_at:f.end}, now);
   });
-  return {...base, projection, accounts, claude:claudeSummary(accounts, now), history};
+  const routing = (input as any).routing;
+  let pool_empty_at: string | null = null;
+  let pool_demand_pct_per_hour: number | null | undefined;
+  const ranked = accounts.map(a => ({a, rank:routing?.ranks?.[a.label]}));
+  // Rank completeness is required: a missing route must not silently become the last route.
+  const fillFirst = routing?.mode === 'off' && routing?.applied === 'OFF' && ranked.length > 0
+    && ranked.every(({rank}) => Number.isSafeInteger(rank) && rank >= 0)
+    && new Set(ranked.map(r=>r.rank)).size === ranked.length;
+  if (fillFirst) {
+    const states = ranked.sort((a,b)=>a.rank-b.rank).map(({a}) => {
+      const c = files.find(c=>labelHash(c.auth_index || c.id) === a.label);
+      const cool = Math.max(0, ...(c.cooldowns ?? []).filter((x:any)=>x.scope === 'credential').map((x:any)=>
+        Math.max(Date.parse(x.retry_at ?? '') || 0, now+(x.remaining_seconds ?? 0)*1000)));
+      return {id:a.label, used:a.weekly_pct!, reset:a.weekly_resets_at ? Date.parse(a.weekly_resets_at) : null,
+        enabled:!a.disabled && !authBlocked(c,now), cool};
+    });
+    const serving = states.find(s=>s.enabled && s.used < 100 && !((s.cool ?? 0)>now))
+      || states.find(s=>s.enabled && s.used < 100);
+    const known = accounts.filter(a=>a.burn_weekly_pct_per_hour !== null && a.burn_weekly_pct_per_hour >= 0);
+    const demand = known.length && (!serving || accounts.find(a=>a.label===serving.id)!.burn_weekly_pct_per_hour !== null)
+      ? known.reduce((n,a)=>n+a.burn_weekly_pct_per_hour!,0) : null;
+    pool_demand_pct_per_hour = demand;
+    // Match the dashboard's 7-day recent-pace horizon. Missing capacity means no routed answer.
+    const routed = accounts.every(a=>a.weekly_pct !== null && a.basis !== null)
+      ? dispatchPool(states,demand,now,now+168*HOUR) : null;
+    for (const a of accounts) {
+      a.projection_basis = 'routed';
+      const empty = routed?.routes[a.label]?.pts.find(p=>p.v >= 100);
+      a.projected_weekly_empty_at = states.find(s=>s.id === a.label)?.enabled && empty ? new Date(empty.t).toISOString() : null;
+    }
+    // Capacity is unavailable now even if an unknown pace prevents a forecast. Temporary cooling is not exhaustion.
+    pool_empty_at = states.every(s=>!s.enabled || s.used >= 100) ? new Date(now).toISOString()
+      : routed?.emptyAt !== null && routed?.emptyAt !== undefined ? new Date(routed.emptyAt).toISOString() : null;
+  }
+  const times = accounts.filter(a=>!a.disabled).map(a=>a.projected_weekly_empty_at).filter((v):v is string=>v !== null).sort();
+  const first_empty_at = times[0] ?? null;
+  return {...base, projection, accounts, claude:claudeSummary(accounts, now, undefined, {pool_empty_at,first_empty_at,...(pool_demand_pct_per_hour !== undefined ? {pool_demand_pct_per_hour} : {})}), history};
 }

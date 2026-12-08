@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Cut D: the page's usual-week arithmetic (src/dashboard/overview.js), run in a vm with no DOM: the pooled line, the
 // measured-error words, the abstaining stats and the card sort keys.
 import { expect, test } from "bun:test";
@@ -5,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const H = 3_600_000;
 const now = Math.floor(Date.now() / H) * H;
