@@ -29,6 +29,27 @@ export function formatError(error: unknown): string {
 export function writeOut(message: string): void {
   process.stdout.write(sanitizeOutput(message) + '\n');
 }
+
+export type ReadCostReceipt = {
+  model: string;
+  route: "subscription" | "metered" | "mixed" | "unknown";
+  route_basis: { oauth: number; api_key: number; other: number; window_days: number; last_ts: string | null };
+  tokens_per_image: number | null;
+  tokens_per_image_basis: { sessions: number; images: number; requests: number; tokens: number; source: "proxy_usage sessions" } | null;
+  usd_per_image: number | null;
+  weekly_pct_per_mtok: null;
+  weekly_basis: null;
+  notes: string[];
+};
+
+/** The read-cost wire schema includes numeric counters named like credentials.
+ * Sanitize string values before serialization so those counters keep their types.
+ */
+export function writeReadCostReceipt(receipt: ReadCostReceipt): void {
+  process.stdout.write(JSON.stringify(receipt, (_key, value: unknown) =>
+    typeof value === 'string' ? sanitizeOutput(value) : value) + '\n');
+}
+
 export function writeErr(message: unknown): void {
   process.stderr.write(formatError(message) + '\n');
 }
