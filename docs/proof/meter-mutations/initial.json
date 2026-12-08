@@ -1,0 +1,274 @@
+{
+  "schema": "tokenlayer.meter-mutations.v1",
+  "scope": "isolated source copies; synthetic focused tests; not live proof",
+  "source_sha256": {
+    "src/dashboard/overview.js": "26342550fb95965f14b3e0c56ac14ffc4e3d8dd31cbd138baa54ea2e1f83a4c4",
+    "src/usage/claude-meter.ts": "2606de85c5a8d1cbb3cf1772dd69478f7089a0ce7e4add5e9addcb05a00707fc",
+    "tests/dashboard/meter-proofs.test.ts": "f7cc91f7a48eded4d7650380aed98e9daa855d7236239723c664863bf082710b"
+  },
+  "tests": [
+    "tests/dashboard/meter-proofs.test.ts"
+  ],
+  "dispatchPool": "NOT_RUN: w5 PR A not on main at lane admission; track after merge",
+  "results": [
+    {
+      "id": "vendor-reset-boundary",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 0,
+      "fail": 3,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "vendor-one-window-only",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 1,
+      "fail": 2,
+      "failed_tests": [
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "vendor-roll-ceil",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 1,
+      "fail": 2,
+      "failed_tests": [
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "vendor-week-for-every-window",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 1,
+      "fail": 2,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages"
+      ]
+    },
+    {
+      "id": "vendor-no-refill",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 0,
+      "fail": 3,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "vendor-stale-before-reset",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 0,
+      "fail": 3,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "vendor-unclamped",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages"
+      ]
+    },
+    {
+      "id": "vendor-unknown-guessed-week",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages"
+      ]
+    },
+    {
+      "id": "vendor-allowance-old-reset",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text"
+      ]
+    },
+    {
+      "id": "vendor-inference-labelled-measured",
+      "path": "src/dashboard/overview.js",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 0,
+      "fail": 3,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "claude-reset-boundary",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "claude-drop-week-roll",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "claude-one-week-only",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "claude-no-refill",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "recovery-older-wins",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "recovery-tie-wins",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "recovery-ignored",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "recovery-future-accepted",
+      "path": "src/usage/claude-meter.ts",
+      "status": "SURVIVED",
+      "exit": 0,
+      "pass": 3,
+      "fail": 0,
+      "failed_tests": []
+    },
+    {
+      "id": "summary-disabled-counted",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "summary-inferred-counted-stale",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "summary-first-only",
+      "path": "src/usage/claude-meter.ts",
+      "status": "KILLED",
+      "exit": 1,
+      "pass": 2,
+      "fail": 1,
+      "failed_tests": [
+        "seeded dashboard / vendor / writer differential and reset properties (720 cases)"
+      ]
+    },
+    {
+      "id": "summary-full-count-reversed",
+      "path": "src/usage/claude-meter.ts",
+      "status": "SURVIVED",
+      "exit": 0,
+      "pass": 3,
+      "fail": 0,
+      "failed_tests": []
+    }
+  ],
+  "complete": true,
+  "baseline": {
+    "exit": 0,
+    "pass": 3,
+    "fail": 0
+  },
+  "killed": 20,
+  "survived": 2,
+  "kill_rate": 0.9090909090909091,
+  "source_unchanged": true
+}

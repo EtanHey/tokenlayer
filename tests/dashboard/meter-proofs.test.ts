@@ -82,12 +82,15 @@ test('seeded independent vendor differential plus shared Claude adapter contract
     // Vendor input has already selected its upstream reading. It has no recovery channel of its own.
     const v = TL.vendorLimits({ id: 'codex', stale }, { observed_at: iso(selected.observedAt!), windows: [
       { id: 'primary', pct: selected.utilization! * 100, window: '7d', resets_at: iso(selected.reset!) }] }, now)[0].m;
+    expect(typeof d.pct).toBe('number');
     expect(d.pct).toBeCloseTo(expectedUsed, 8);
     expect(w.utilization! * 100).toBeCloseTo(expectedUsed, 8);
     expect(d.basis).toBe(inferred ? 'inferred' : 'measured');
     expect(w.basis).toBe(d.basis ?? null);
     expect(d.reset_at).toBe(iso(w.reset!));
     if (inferred || !stale) {
+      // Bun's numeric matcher throws TypeError on null; assert the contract before using it.
+      expect(typeof v.pct).toBe('number');
       expect(v.pct).toBeCloseTo(expectedUsed, 8);
       expect(v.basis).toBe(d.basis);
       expect(v.reset_at).toBe(d.reset_at);
@@ -163,4 +166,17 @@ test('a reading a few seconds ahead of the browser clock still shows its tiles',
     { id: 'primary', pct: 40, window: '7d', resets_at: iso(now + 24 * H) }] }, now);
   expect(limits[0].m.state).not.toBe('not-current');
   expect(limits[0].m.pct).toBe(40);
+});
+
+test('mutation gaps: future recovery is refused and summary fullness counts usable accounts', () => {
+  const header = { utilization: 0.62, reset: now + WEEK, observedAt: now - 60_000, status: 'allowed' };
+  const future = { utilization: 0.1, reset: now + WEEK, observedAt: now + 1, source: 'usage' };
+  expect(claudeReading(header, future, now)).toMatchObject({ utilization: 0.62, source: 'header', basis: 'measured' });
+  const rows = [
+    { left_pct: 100, next_reset: iso(now + WEEK), basis: 'inferred', weekly_observed_at: iso(now - 9 * H) },
+    { left_pct: 40, next_reset: iso(now + H), basis: 'measured', weekly_observed_at: iso(now) },
+    { left_pct: 100, next_reset: iso(now + H), basis: 'measured', weekly_observed_at: iso(now), disabled: true },
+  ];
+  expect(claudeSummary(rows, now)).toMatchObject({ accounts_full: 1, stale_accounts: 0, left_pct_total: 140, disabled_accounts: 1, soonest_reset: iso(now + H) });
+  expect(claudeSummary(rows.filter(a => a.disabled), now).left_pct_total).toBeNull();
 });

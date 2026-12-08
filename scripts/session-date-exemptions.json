@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "a25ba82b22fbd1613af52e25b6e95954c0297a7c926a4ee47c9611aa272a3976",
+    "sha256": "3a7a038ebc820ea7a3f7b23c02e1197b15907bbc01bce01ca3c6373df233b5b0",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -439,7 +439,7 @@
   },
   {
     "path": "tests/dashboard/meter-proofs.test.ts",
-    "sha256": "ab397f2087202efa65ac23d4dbed45612f58aadf68eef257451d028a0941617e",
+    "sha256": "8fcc5358551e594d5724d7008d3f3f1b10f2faa48ef87465b56a242a4d39968c",
     "classification": "pure synthetic meter clock",
     "reason": "Pinned deterministic in-memory meter arithmetic and VM fixtures; no ClickHouse, session_events, ship pipeline or real event writes. The reference clock is independent of wall time; the audit reruns this test at +5 years."
   }

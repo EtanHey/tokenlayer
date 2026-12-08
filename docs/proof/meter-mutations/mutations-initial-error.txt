@@ -1,0 +1,4 @@
+$ bun scripts/meter-mutations.ts "<worktree>/docs.local/w12-receipts/mutations-review.json"
+vendor-reset-boundary: ERROR
+{"complete":false,"source_unchanged":true}
+error: script "test:meter-mutations" exited with code 1

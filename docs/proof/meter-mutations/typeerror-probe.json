@@ -1,0 +1,38 @@
+{
+  "schema": "tokenlayer.meter-mutations.v1",
+  "scope": "isolated source copies; synthetic focused tests; not live proof",
+  "source_sha256": {
+    "src/dashboard/overview.js": "4fcfba46799e78f5ce7dc0642c896ca47f8da177684893a95f4cb98d5c620bf3",
+    "src/usage/claude-meter.ts": "2606de85c5a8d1cbb3cf1772dd69478f7089a0ce7e4add5e9addcb05a00707fc",
+    "tests/dashboard/meter-proofs.test.ts": "97d8bbaec96f466dde697382e9d966ec6f5f4b7f705906c8be80c2c2ce3fe58c"
+  },
+  "tests": [
+    "tests/dashboard/meter-proofs.test.ts"
+  ],
+  "dispatchPool": "NOT_RUN: w5 PR A not on main at lane admission; track after merge",
+  "results": [
+    {
+      "id": "seeded-typeerror",
+      "path": "src/dashboard/overview.js",
+      "status": "ERROR",
+      "exit": 1,
+      "pass": 2,
+      "fail": 5,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)",
+        "stale partial header, newer recovery over stale header, and recovery with passed reset",
+        "inferred tile cannot steal measured zero binding, legend or forecast"
+      ]
+    }
+  ],
+  "complete": false,
+  "baseline": {
+    "exit": 0,
+    "pass": 7,
+    "fail": 0
+  },
+  "error": "Error: invalid mutation execution: seeded-typeerror\nbun test v1.4.4 (38afee6c8)\n\ntests/dashboard/meter-proofs.test.ts:\nTypeError: seeded-runtime-crash\n      at windowMeter (evalmachine.<anonymous>:509:48)\n      at <anonymous> (evalmachine.<anonymous>:535:21)\n      at map (1:11)\n      at <anonymous> (<worktree>/docs.local/meter-mutation-scratch/run-aJ0pZ2/tests/dashboard/meter-proofs.test.ts:20:18)\n(fail) vendor reset boundary renders full inferred capacity in tiles and the allowance text [0.73ms]\nTypeError: seeded-runtime-crash\n      at windowMeter (evalmachine.<anonymous>:509:48)\n      at <anonymous> (evalmachine.<anonymous>:535:21)\n      at map (1:11)\n      at vendor (<worktree>/docs.local/meter-mutation-scratch/run-aJ0pZ2/tests/dashboard/meter-proofs.test.ts:14:6)\n      at <anonymous> (<worktree>/docs.local/meter-mutation-scratch/run-aJ0pZ2/tests/dashboard/meter-proofs.test.ts:36:17)\n(fail) vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages [0.13ms]\nTypeError: seeded-runtime-crash\n      at windowMeter (evalmachine.<anonymous>:509:48)\n      at <anonymous> (evalmachine.<anonymous>:535:21)\n      at map (1:11)\n      at <anonymous> (<worktree>/docs.local/meter-mutation-scratch/run-aJ0pZ2/tests/dashboard/meter-proofs.test.ts:83:18)\n(fail) seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases) [0.59ms]\nTypeError: seeded-runtime-crash\n      at windowMeter (evalmachine.<anonymous>:509:48)\n      at <anonymous> (evalmachine.<anonymous>:535:21)\n      at map (1:11)\n      at vendor (<worktree>/docs.local/meter-mutation-scratch/run-aJ0pZ2/tests/dashboard/meter-proofs.test.ts:14:6)\n      at <anonymous> (<worktree>/docs.local/meter-mutation-scratch/run-aJ0pZ2/tests/dashboard/meter-proofs.test.ts:134:15)\n(fail) stale partial header, newer recovery over stale header, and recovery with passed reset [0.10ms]\nTypeError: seeded-runtime-crash\n      at windowMeter (evalmachine.<anonymous>:509:48)\n      at <anonymous> (evalmachine.<anonymous>:535:21)\n      at map (1:11)\n      at <anonymous> (<worktree>/docs.local/meter-mutation-scratch/run-aJ0pZ2/tests/dashboard/meter-proofs.test.ts:147:21)\n(fail) inferred tile cannot steal measured zero binding, legend or forecast [0.17ms]\n(pass) future vendor observation cannot infer full from a passed reset [0.04ms]\n(pass) mutation gaps: future recovery is refused and summary fullness counts usable accounts [0.27ms]\n\n 2 pass\n 5 fail\n 7 expect() calls\nRan 7 tests across 1 file. [15.00ms]\n",
+  "source_unchanged": true
+}

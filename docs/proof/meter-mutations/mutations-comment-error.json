@@ -1,0 +1,36 @@
+{
+  "schema": "tokenlayer.meter-mutations.v1",
+  "scope": "isolated source copies; synthetic focused tests; not live proof",
+  "source_sha256": {
+    "src/dashboard/overview.js": "4fcfba46799e78f5ce7dc0642c896ca47f8da177684893a95f4cb98d5c620bf3",
+    "src/usage/claude-meter.ts": "2606de85c5a8d1cbb3cf1772dd69478f7089a0ce7e4add5e9addcb05a00707fc",
+    "tests/dashboard/meter-proofs.test.ts": "97d8bbaec96f466dde697382e9d966ec6f5f4b7f705906c8be80c2c2ce3fe58c"
+  },
+  "tests": [
+    "tests/dashboard/meter-proofs.test.ts"
+  ],
+  "dispatchPool": "NOT_RUN: w5 PR A not on main at lane admission; track after merge",
+  "results": [
+    {
+      "id": "vendor-reset-boundary",
+      "path": "src/dashboard/overview.js",
+      "status": "ERROR",
+      "exit": 1,
+      "pass": 4,
+      "fail": 3,
+      "failed_tests": [
+        "vendor reset boundary renders full inferred capacity in tiles and the allowance text",
+        "vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages",
+        "seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases)"
+      ]
+    }
+  ],
+  "complete": false,
+  "baseline": {
+    "exit": 0,
+    "pass": 7,
+    "fail": 0
+  },
+  "error": "Error: invalid mutation execution: vendor-reset-boundary\nbun test v1.4.4 (38afee6c8)\n\ntests/dashboard/meter-proofs.test.ts:\n16 | test('vendor reset boundary renders full inferred capacity in tiles and the allowance text', () => {\n17 |   for (const id of ['codex', 'cursor']) {\n18 |     const w = { id: 'autoPercentUsed', window: '5h', pct: 100, resets_at: iso(now) };\n19 |     const lab = { id, stale: true };\n20 |     const m = TL.vendorLimits(lab, { windows: [w] }, now)[0].m;\n21 |     expect(m).toMatchObject({ pct: 0, basis: 'inferred', state: 'inferred-full', reset_at: iso(now + 5 * H) });\n                   ^\nerror: expect(received).toMatchObject(expected)\n\n  {\n-   \"basis\": \"inferred\",\n-   \"pct\": 0,\n-   \"reset_at\": \"2026-12-08T05:00:00.000Z\",\n-   \"state\": \"inferred-full\",\n+   \"pct\": null,\n+   \"state\": \"not-current\",\n  }\n\n- Expected  - 4\n+ Received  + 2\n\n      at <anonymous> (<worktree>/docs.local/meter-mutation-scratch/run-viQpom/tests/dashboard/meter-proofs.test.ts:21:15)\n(fail) vendor reset boundary renders full inferred capacity in tiles and the allowance text [0.65ms]\n33 |   for (const [window, length] of [['5h', 5 * H], ['7d', WEEK], ['14d', 336 * H], ['43199m', 43199 * 60000]] as const) {\n34 |     for (const elapsed of [0, 1, length - 1, length, 19 * length + 1]) {\n35 |       const reset = now - elapsed;\n36 |       const m = vendor(73, reset, window, true);\n37 |       const next = Date.parse(m.reset_at);\n38 |       expect(m.pct).toBe(0);\n                         ^\nerror: expect(received).toBe(expected)\n\nExpected: 0\nReceived: null\n\n      at <anonymous> (<worktree>/docs.local/meter-mutation-scratch/run-viQpom/tests/dashboard/meter-proofs.test.ts:38:21)\n(fail) vendor rolls its exact window, keeps unknown reset length explicit, and clamps measured percentages [0.15ms]\n88 |     expect(d.basis).toBe(inferred ? 'inferred' : 'measured');\n89 |     expect(w.basis).toBe(d.basis ?? null);\n90 |     expect(d.reset_at).toBe(iso(w.reset!));\n91 |     if (inferred || !stale) {\n92 |       // Bun's numeric matcher throws TypeError on null; assert the contract before using it.\n93 |       expect(typeof v.pct).toBe('number');\n                                ^\nerror: expect(received).toBe(expected)\n\nExpected: \"number\"\nReceived: \"object\"\n\n      at <anonymous> (<worktree>/docs.local/meter-mutation-scratch/run-viQpom/tests/dashboard/meter-proofs.test.ts:93:28)\n(fail) seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases) [1.87ms]\n(pass) stale partial header, newer recovery over stale header, and recovery with passed reset [0.16ms]\n(pass) inferred tile cannot steal measured zero binding, legend or forecast [0.28ms]\n(pass) future vendor observation cannot infer full from a passed reset [0.04ms]\n(pass) mutation gaps: future recovery is refused and summary fullness counts usable accounts [0.11ms]\n\n 4 pass\n 3 fail\n 145 expect() calls\nRan 7 tests across 1 file. [16.00ms]\n",
+  "source_unchanged": true
+}
