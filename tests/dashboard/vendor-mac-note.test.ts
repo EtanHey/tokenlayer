@@ -6,7 +6,7 @@ import { matchedCodexRefresh } from './fixtures/vendor-mac-refresh';
 
 const minute = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
-const now = Date.parse('2026-12-08T10:00:00Z');
+const now = Math.floor(Date.now() / 3_600_000) * 3_600_000; // relative: fixed dates need an audited exemption
 const reset = iso(now + 3 * 24 * 60 * minute);
 const remoteHandle = 'a'.repeat(32), localHandle = 'b'.repeat(32);
 
