@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Review #302 B4: GET /api/usage picks each Antigravity window from the same source as the card (overview.js), through
 // the real M4 writer, envelope, snapshot reader and schema-1 handler. Synthetic fixtures only.
 import { expect, test } from "bun:test";
@@ -9,7 +10,7 @@ import { envelope } from "../../src/usage/vendor-transfer";
 import { vendorReading } from "../../src/usage/vendors";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const M = 60_000, H = 60 * M, now = Date.now(), at = (t: number) => new Date(t).toISOString();
 const rng = { now, T0: now - 24 * H, T1: now + 72 * H };

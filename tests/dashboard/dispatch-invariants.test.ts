@@ -1,10 +1,11 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 import { selectorRanks } from '../../src/dashboard/server';
 import { createHash } from 'node:crypto';
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 const ctx:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-const source=readFileSync('src/dashboard/overview.js','utf8');
+const source=overviewSource(readFileSync('src/dashboard/overview.js','utf8'));
 runInContext(source,ctx);
 const {dispatchPool,poolModel,accountModel}=ctx.TL, H=3600000, D=24*H, from=Math.floor(Date.now()/H)*H;
 let seed=0x5eed5;
@@ -23,7 +24,7 @@ function requireEmptyAt(out:any,accounts:any[]) {
 }
 function mutatedDispatch(replace:(text:string)=>string) {
  const mutated=replace(source);
- expect(mutated).not.toBe(source);
+ expect(mutated !== source).toBe(true);
  const isolated:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
  runInContext(mutated,isolated);
  return isolated.TL.dispatchPool;
@@ -32,7 +33,7 @@ test('required-reset assertion kills removal of the entire refill block',()=>{
  const accounts=[{id:'account-a',used:70,enabled:true,cool:null,reset:from+H}];
  const until=from+2*H;
  requireResets(dispatchPool(accounts,1,from,until),accounts,until);
- const mutant=mutatedDispatch(s=>s.replace(/      if \(t === refill\) \{[\s\S]*?        push\(\);\n      \}/,''));
+ const mutant=mutatedDispatch(s=>s.replace(/if \(t === refill\) \{[\s\S]*?\n\s*push\(\);\n\s*\}/,''));
  expect(()=>requireResets(mutant(accounts,1,from,until),accounts,until)).toThrow();
 });
 test('first-exhaustion assertion kills isEmpty always false',()=>{

@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Each consumer judges a reading at its own clock, which is later than the feed's. A binding window that resets in
 // between must give way to a current sibling (page and menu bar); a future reading or file is never OK on either feed;
 // a reset the sender supplied but that does not parse is never turned into an undated live reading; and the collector
@@ -15,7 +16,7 @@ import { toolRows } from "../../src/dashboard/tools";
 import { usageSummary } from "../../src/dashboard/usage-api";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const H = 3_600_000, D = 24 * H;
 const T = Math.floor(Date.now() / H) * H;

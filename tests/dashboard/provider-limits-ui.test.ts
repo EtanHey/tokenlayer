@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Cut B in the page's own code (src/dashboard/overview.js in a vm, no DOM): the windows that crossed the transfer become
 // the provider's own limit columns, labelled by their period, with no Fable column and a reported 0% shown as a reading.
 // The chain is real: T3-shaped caches → readVendors → envelope → readVendorSnapshot → vendorLab → vendorLimits.
@@ -12,7 +13,7 @@ import { envelope } from "../../src/usage/vendor-transfer";
 import { readVendorSnapshot } from "../../src/dashboard/vendors";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const H = 3_600_000, D = 24 * H;
 const now = Math.floor(Date.now() / H) * H;

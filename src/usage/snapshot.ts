@@ -135,6 +135,10 @@ export function staleSnapshot(input: unknown, now = Date.now()) {
       'fable_observed_at','projected_weekly_empty_at','projected_fable_cap_at','next_reset']) {
       if (key in a) extra[key] = date(a[key]);
     }
+    if ('projection_basis' in a) {
+      valid(a.projection_basis === 'routed' || a.projection_basis === 'own-pace', 'projection basis');
+      extra.projection_basis = a.projection_basis;
+    }
     for (const key of ['basis','fable_basis']) {
       if (!(key in a)) continue;
       valid(a[key] === null || a[key] === 'measured' || a[key] === 'inferred', 'capacity basis');
@@ -148,7 +152,17 @@ export function staleSnapshot(input: unknown, now = Date.now()) {
     return accountFreshness({ ...extra, label: a.label, active: a.active, five_hour: window(a.five_hour), weekly: window(a.weekly), status: a.status as string, last_status: a.last_status, priority: a.priority, disabled: a.disabled }, now);
   });
   valid(!('projection' in previous) || previous.projection === projection, 'projection method');
-  return { ...emptySnapshot, generated_at, accounts, ...('claude' in previous ? {claude:claudeSummary(accounts.map((a: any) => ({left_pct:typeof a.left_pct === 'number' ? a.left_pct : null, next_reset:typeof a.next_reset === 'string' ? a.next_reset : null, disabled:a.disabled === true, basis:typeof a.basis === 'string' ? a.basis : null, weekly_observed_at:typeof a.weekly_observed_at === 'string' ? a.weekly_observed_at : null})), now)} : {}), ...('projection' in previous ? {projection} : {}) };
+  const forecast: {pool_empty_at?:string | null; first_empty_at?:string | null; pool_demand_pct_per_hour?:number | null} = {};
+  if ('claude' in previous) {
+    const c = record(previous.claude);
+    for (const key of ['pool_empty_at','first_empty_at'] as const) if (key in c) forecast[key] = date(c[key]);
+    if ('pool_demand_pct_per_hour' in c) {
+      const demand = c.pool_demand_pct_per_hour;
+      valid(demand === null || (finite(demand) && demand >= 0), 'pool demand');
+      forecast.pool_demand_pct_per_hour = demand;
+    }
+  }
+  return { ...emptySnapshot, generated_at, accounts, ...('claude' in previous ? {claude:claudeSummary(accounts.map((a: any) => ({left_pct:typeof a.left_pct === 'number' ? a.left_pct : null, next_reset:typeof a.next_reset === 'string' ? a.next_reset : null, disabled:a.disabled === true, basis:typeof a.basis === 'string' ? a.basis : null, weekly_observed_at:typeof a.weekly_observed_at === 'string' ? a.weekly_observed_at : null})), now, undefined, Object.keys(forecast).length ? {pool_empty_at:forecast.pool_empty_at ?? null,first_empty_at:forecast.first_empty_at ?? null,...('pool_demand_pct_per_hour' in forecast ? {pool_demand_pct_per_hour:forecast.pool_demand_pct_per_hour} : {})} : undefined)} : {}), ...('projection' in previous ? {projection} : {}) };
 }
 export function serialize(value: unknown): string {
   return JSON.stringify(redactDeep(value)) + '\n';

@@ -1,10 +1,11 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Refresh usage on the Antigravity card: its words, and which reading wins when a refresh and a page read cross.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const AT = Date.now();
 const at = (m: number) => new Date(AT + m * 60_000).toISOString();

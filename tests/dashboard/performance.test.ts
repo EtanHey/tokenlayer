@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -39,7 +40,7 @@ test("asset URL tracks the content and matching validators return a bodyless 304
   expect(html.headers.get("Cache-Control")).toBe("no-store");
   const path = (await html.text()).match(/src="(\/overview\.js\?v=[a-f0-9]+)"/)?.[1];
   expect(path).toBeDefined();
-  const bytes = readFileSync("src/dashboard/overview.js");
+  const bytes = Buffer.from(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")));
   const hash = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
   expect(path).toBe("/overview.js?v=" + hash(bytes));
   expect(path).not.toBe("/overview.js?v=" + hash(Buffer.concat([bytes, Buffer.from("\n")])));
@@ -218,7 +219,7 @@ test("background refresh leaves the notice hidden while a failed refresh is stil
     AbortController, setTimeout, clearTimeout, setInterval() {},
   });
   runInContext(readFileSync("src/dashboard/span-picker.js", "utf8"), ctx);
-  runInContext(readFileSync("src/dashboard/overview.js", "utf8"), ctx);
+  runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), ctx);
   await rendered.promise;
   expect(banner.hidden).toBe(true);
   stale = "refresh-failed";

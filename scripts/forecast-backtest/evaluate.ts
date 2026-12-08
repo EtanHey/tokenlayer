@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { LIMITS, pace, type Meter } from "../../src/dashboard/overview";
@@ -73,7 +74,7 @@ function vendorPace(): VendorPace {
   if (cachedVendorPace) return cachedVendorPace;
   // The dashboard already exports its pure model for VM-based tests. Load the checked-out source, without a DOM.
   const context: { TL?: { vendorPace: VendorPace } } = {};
-  runInNewContext(readFileSync(new URL("../../src/dashboard/overview.js", import.meta.url), "utf8"), context);
+  runInNewContext(overviewSource(readFileSync(new URL("../../src/dashboard/overview.js", import.meta.url), "utf8")), context);
   if (!context.TL) throw Error("Vendor pace unavailable");
   return cachedVendorPace = context.TL.vendorPace;
 }
