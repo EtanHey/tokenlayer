@@ -436,5 +436,11 @@
     "sha256": "de7ca25d02c1f2c57e66206b7dc960d0e965471fe8ab622982b34576c7e5eef5",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
+  },
+  {
+    "path": "tests/dashboard/meter-proofs.test.ts",
+    "sha256": "6ecc7b27f3260a712e7aee04faf37580cd1bbb9d5f8645475ba012d787ba779f",
+    "classification": "pure synthetic meter clock",
+    "reason": "Pinned deterministic in-memory meter arithmetic and VM fixtures; no ClickHouse, session_events, ship pipeline or real event writes. The reference clock is independent of wall time; the audit reruns this test at +5 years."
   }
 ]

@@ -1,0 +1,16 @@
+{
+  "baseline_commit": "04ef2d28ce49aa6a190c4a41825fa329c157bc06",
+  "after_source_sha256": "4fcfba46799e78f5ce7dc0642c896ca47f8da177684893a95f4cb98d5c620bf3",
+  "clock": "2026-12-08T00:00:00.000Z",
+  "viewports": [
+    1440,
+    390
+  ],
+  "scenes": [
+    "measured-zero binding with expired sibling",
+    "all expired, unknown session length"
+  ],
+  "labels": "synthetic provider names only; no account addresses",
+  "capture_status": "final load-commit/opacity-1 captures; all eight destination images and eight diff images inspected",
+  "scope": "real headless Chrome serving local fixture data; no live hub or installed-app proof"
+}

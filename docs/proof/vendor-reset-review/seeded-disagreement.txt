@@ -1,0 +1,27 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/dashboard/meter-proofs.test.ts:
+86 |     expect(w.utilization! * 100).toBeCloseTo(expectedUsed, 8);
+87 |     expect(d.basis).toBe(inferred ? 'inferred' : 'measured');
+88 |     expect(w.basis).toBe(d.basis ?? null);
+89 |     expect(d.reset_at).toBe(iso(w.reset!));
+90 |     if (inferred || !stale) {
+91 |       expect(v.pct).toBeCloseTo(expectedUsed, 8);
+                         ^
+error: expect(received).toBeCloseTo(expected, precision)
+
+Expected: 37
+Received: 38
+
+Expected precision: 8
+Expected difference: < 0.000000005
+Received difference: 1
+
+      at <anonymous> (<worktree>/docs.local/w12-receipts/red/tests/dashboard/meter-proofs.test.ts:91:21)
+(fail) seeded independent vendor differential plus shared Claude adapter contract (720 distinct cases) [0.97ms]
+
+ 0 pass
+ 5 filtered out
+ 1 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [21.00ms]

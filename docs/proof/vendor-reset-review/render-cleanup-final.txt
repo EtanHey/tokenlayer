@@ -1,0 +1,14 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/dashboard/render-cleanup.test.ts:
+[tokenlayer tests] removed ambient GIT_PAGER so tests see a clean Git environment
+[tokenlayer tests] SKIPPING real-ClickHouse integration tests: no `clickhouse` binary on PATH (or TOKENLAYER_SKIP_IT=1). Skipped is not passed.
+(pass) render harness owns Chrome scratch through process exit [51561.30ms]
+
+[tokenlayer tests] SKIPPED 0 test(s) gated by tests/support/clickhouse-gate.ts (no `clickhouse` binary on PATH (or TOKENLAYER_SKIP_IT=1)):
+[tokenlayer tests] Tests gated by skipIf(!clickhouseBinary()) are in the "skip" count only.
+
+ 1 pass
+ 0 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [51.57s]

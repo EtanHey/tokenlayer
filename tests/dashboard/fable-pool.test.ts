@@ -46,11 +46,11 @@ test("an account with no Fable reading is unknown: not zero, not full, and the t
   }
 });
 
-test("a reset since the last reading is not promised as full, and the other account's reset is only the earliest known", () => {
-  const p = TL.fablePool([account("account-a", { state: "reset-since", pct: null, resetIn: -2 * H }),
+test("an unread meter with a past reset stays unknown; the other account has the earliest known future reset", () => {
+  const p = TL.fablePool([account("account-a", { state: "none", pct: null, resetIn: -2 * H }),
     account("account-b", { state: "fresh", pct: 30, resetIn: 5 * D })], now);
   expect(p).toMatchObject({ left: 70, cap: 100, of: 200, current: 1, excluded: ["account-a"] });
-  expect(p.parts[0]).toMatchObject({ kind: "unknown", why: "No reading since its reset" });
+  expect(p.parts[0]).toMatchObject({ kind: "unknown", why: "No Fable reading yet" });
   expect(p.firstReset).toEqual({ label: "account-b", at: now + 5 * D, complete: false });
 });
 

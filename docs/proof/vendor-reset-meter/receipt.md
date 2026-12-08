@@ -1,4 +1,6 @@
-# G verification receipt
+# G verification receipt (historical w8 head)
+
+Superseded for current behavior by `../vendor-reset-review/README.md`. The original 720-iteration generator coupled dimensions through the loop index; its case label overstated independent coverage. Claude dashboard meter delegates to the writer interpretation, so that pair checks adapter contracts. The independent differential is the vendor implementation on current-measured and inferred domains; stale display policy differs. Images below remain evidence of the historical source, not current-head screenshots.
 
 - Base: 2f08a6af0d5ffb2d0ac0a1c42350d51450eedcd5. No live hub calls.
 - Fail-first meter differential/property/text: 0 pass / 3 fail on the baseline.
