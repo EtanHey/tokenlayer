@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
@@ -48,7 +49,7 @@ test('history exposes UTC hour/read timestamps in the page series shape', async 
 
 test('vendor cards grow a recorded chart and project only with enough recent observations', async () => {
   const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-  runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+  runInContext(overviewSource(readFileSync('src/dashboard/overview.js','utf8')),ctx);
   const s = await snapshot();
   if ('error' in s) throw Error('fixture');
   const r = s.vendors.codex;
@@ -94,7 +95,7 @@ test('all three vendors retain independent observation keys, and a window change
   const s = await readVendorSnapshot(async () => ({text,mtimeMs:now}),now);
   expect(vendorRows(s,now).map(r => [r.vendor,r.pct])).toEqual([['codex',0],['cursor',10],['antigravity',20]]);
   const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-  runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+  runInContext(overviewSource(readFileSync('src/dashboard/overview.js','utf8')),ctx);
   if ('error' in s) throw Error('fixture');
   s.vendors.codex.window = 'monthly';
   const history = [1,2].map(h => ({hour:iso(now-h*H),read_at:iso(now-h*H),pct:5,window:'7d',reset_at:null}));
@@ -116,7 +117,7 @@ test('dashboard sampler starts without a page request, sanitizes errors and can 
 
 test('two weeks of backfilled-shape history supplies vendor pace, projection, observed resets and run-out', () => {
   const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-  runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+  runInContext(overviewSource(readFileSync('src/dashboard/overview.js','utf8')),ctx);
   for (const id of ['codex','cursor']) {
     const history = Array.from({length:14*24},(_,i)=>({hour:iso(now-(14*24-i)*H),read_at:iso(now-(14*24-i)*H),
       pct:i%100,window:'7d',reset_at:null}));
@@ -137,7 +138,7 @@ test('two weeks of backfilled-shape history supplies vendor pace, projection, ob
 
 test('vendor projections handle empty-now, gaps, resets and selected pace windows conservatively', () => {
   const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-  runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+  runInContext(overviewSource(readFileSync('src/dashboard/overview.js','utf8')),ctx);
   const row = (h:number,pct:number,reset_at:string|null=null)=>({hour:iso(now-h*H),read_at:iso(now-h*H),pct,window:'7d',reset_at});
   const r = {pct:50,observed_at:iso(now),resets_at:null,window:'7d',stale:false,history:[row(3,10),row(2,20),row(1,40)]};
   const lab = (hours=3)=>ctx.TL.vendorLab('codex','Codex',{vendors:{codex:r}},{now,T0:now-14*24*H,T1:now+7*24*H},hours);
@@ -154,7 +155,7 @@ test('vendor projections handle empty-now, gaps, resets and selected pace window
 
 const vendorModel = (history:unknown[], extra:Record<string,unknown>={}) => {
   const ctx=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-  runInContext(readFileSync('src/dashboard/overview.js','utf8'),ctx);
+  runInContext(overviewSource(readFileSync('src/dashboard/overview.js','utf8')),ctx);
   return ctx.TL.vendorLab('cursor','Cursor',{vendors:{cursor:{pct:39,window:'7d',observed_at:iso(now),
     resets_at:iso(now+48*H),stale:false,history,...extra}}},{now,T0:now-14*24*H,T1:now+7*24*H},24);
 };

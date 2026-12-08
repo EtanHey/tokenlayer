@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 const rows = parseRows(JSON.parse(readFileSync('ratchet/rows.json', 'utf8')));
 for (const [id, main, regression, limit] of [
   ['payload-usage-bytes', 1000, 1100, 1064],
-  ['bundle-usage-bytes', 400000, 410000, 408192],
+  ['bundle-usage-bytes', 400000, 410000, 402048],
   ['ship-ingest-rows-s', 10000, 7400, 7500],
   ['sessions-between-read_rows', 10000, 30000, 10200],
   ['sessions-between-memory_usage', 10000, 10600, 10500],
@@ -20,11 +20,10 @@ for (const [id, main, regression, limit] of [
   expect(evaluate(row, limit, main)).toBe(true);
   expect(evaluate(row, null, main)).toBe(false);
 });
-// #313 temporarily raises the usage budget (20%, capped at 8192 bytes) for the after-reset Claude reading and the M1→M4 recovery transfer;
-// a tighten-back PR restores 1% once main measures it. Steer and drain stay at 1%.
+// The after-reset and routed-forecast bundles have their own baseline. Restore the original 1% / 2048-byte cap.
 test('small bundles allow 1% growth; missing baseline and malformed policies fail closed', () => {
-  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 1000)).toBe(1200);
-  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 38073)).toBeGreaterThan(44888);
+  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 1000)).toBe(1010);
+  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 50000)).toBe(50500);
   for (const id of ['bundle-steer-bytes', 'bundle-drain-bytes']) {
     expect(budget(rows.find(r => r.id === id), 1000)).toBe(1010);
   }

@@ -1,8 +1,9 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 const ctx: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync('src/dashboard/overview.js', 'utf8'), ctx);
+runInContext(overviewSource(readFileSync('src/dashboard/overview.js', 'utf8')), ctx);
 const TL = ctx.TL, H = 3600000, now = Math.floor(Date.now()/H)*H;
 const iso = (t: number) => new Date(t).toISOString();
 function model(label: string, pct: number, per: number | null, resetHours: number) {
@@ -65,7 +66,7 @@ test('all exhausted is empty now; refill and simultaneous resets stay vertical',
  expect(pool.proj.at(-1).v).toBe(1);
 });
 test('credential cooling moves demand to B, then recovers A; disabled A is skipped', () => {
- const models=[model('account-a',77,1,92),model('account-b',0,null,123)];
+ const models=[model('account-a',77,1,92),model('account-b',0,0,123)];
  models[0].acct.cooldown_until=iso(now+2*H);
  let pool=TL.poolModel(models,now,now+4*H,{mode:'off',applied:'OFF'});
  expect(pool.routes['account-a'].pts.at(-1).v).toBe(79);
@@ -89,7 +90,7 @@ test('non-OFF modes preserve independent projections; held readings start routin
 });
 
 test('quota error recovers at cooldown or reset while auth errors stay blocked', () => {
- const models=[model('account-a',77,1,92),model('account-b',0,null,123)];
+ const models=[model('account-a',77,1,92),model('account-b',0,0,123)];
  Object.assign(models[0].acct,{status:'error',blocked:null,cooldown_until:iso(now+2*H)});
  let pool=TL.poolModel(models,now,now+4*H,{mode:'off',applied:'OFF'});
  expect(pool.routes['account-a'].pts.at(-1).v).toBe(79);
@@ -144,3 +145,51 @@ test('waiting labels omit blocked accounts and the account pace is not replaced 
  expect(lab.st.burn.value).toBe('Unknown');
  expect(lab.st.burn.sub).toContain('Pool demand: 1%/h');
 });
+
+// R1: temporary cooling changes the selector, never the capacity remaining.
+test('two-minute cooling is not pool or first exhaustion', () => {
+ const models=[model('account-a',10,1,160),model('account-b',0,0,160)];
+ models[0].acct.cooldown_until=iso(now+2*60000);
+ models[1].acct.status='disabled';
+ const pool=TL.poolModel(models,now,now+100*H,{mode:'off',applied:'OFF'});
+ expect(pool.poolEmpty).toBe(now+90*H+2*60000);
+ const stats=TL.poolStats(models,pool,now,now+100*H,'7d');
+ expect(stats.poolEmpty.value).not.toBe('Now');
+ expect(stats.firstEmpty.value).not.toBe('Now');
+});
+test('unknown serving pace plus measured idle zero leaves recent and 24h demand unknown', () => {
+ const models=[model('account-a',10,null,160),model('account-b',0,0,160)];
+ const pool=TL.poolModel(models,now,now+100*H,{mode:'off',applied:'OFF'});
+ expect(pool.demand).toBeNull();
+ expect(pool.proj).toEqual([]);
+ expect(pool.proj24).toBeNull();
+ const stats=TL.poolStats(models,pool,now,now+100*H,'7d');
+ expect(stats.poolEmpty.value).toBe('Unknown');
+ expect(stats.firstEmpty.value).toBe('Unknown');
+});
+test('no serving-capable account is empty Now with the account reasons, even with unknown demand', () => {
+ for(const per of [1,null]) {
+  const models=[model('account-a',0,per,92),model('account-b',0,null,123)];
+  Object.assign(models[0].acct,{status:'disabled',blocked:'disabled'});
+  Object.assign(models[1].acct,{status:'error',blocked:'auth'});
+  const pool=TL.poolModel(models,now,now+168*H,{mode:'off',applied:'OFF'});
+  const stats=TL.poolStats(models,pool,now,now+168*H,'7d');
+  expect(stats.poolEmpty.value).toBe('Now');
+  expect(stats.poolEmpty.sub).toContain('no account can serve');
+  expect(stats.poolEmpty.sub).toContain('account-a disabled');
+  expect(stats.poolEmpty.sub).toContain('account-b signed out');
+ }
+});
+
+ test('temporary all-account cooling retains capacity, reports recovery, and empties only after recovery', () => {
+  const models=[model('account-a',98,1,92),model('account-b',0,0,123)];
+  Object.assign(models[0].acct,{blocked:null,cooldown_until:iso(now+H/30)});
+  Object.assign(models[1].acct,{blocked:'disabled'});
+  const pool=TL.poolModel(models,now,now+4*H,{mode:'off',applied:'OFF'});
+  expect(pool.unavailable).toBeNull();
+  expect(pool.poolEmpty).toBeCloseTo(now+H/30+2*H,3);
+  expect(pool.notes.join(' ')).toContain('account-a cooling until');
+  const stats=TL.poolStats(models,pool,now,now+4*H,'7d');
+  expect(stats.poolEmpty.value).not.toBe('Now');
+  expect(stats.poolEmpty.sub).toContain('account-a cooling until');
+ });

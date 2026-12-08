@@ -1,10 +1,11 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Refresh usage readback: the page's own refreshProvider, run against stub requests, says "Refreshed" only when the
 // card took a usable reading from this refresh, and orders its readback with page reads (#306 round two, R2-1..R2-3).
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
-const source = readFileSync("src/dashboard/overview.js", "utf8");
+const source = overviewSource(readFileSync("src/dashboard/overview.js", "utf8"));
 const page: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
 runInContext(source, page);
 const TL = page.TL;

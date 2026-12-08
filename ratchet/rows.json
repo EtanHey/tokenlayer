@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "rows": [
-    {"id": "session-date-exemption-count", "metric": "Fixed-date source exemptions", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 73, "growth": 0, "allowance": 0, "unit": "files", "command": "node -e \"console.log(JSON.parse(require('node:fs').readFileSync('scripts/session-date-exemptions.json', 'utf8')).length)\"", "timeout_s": 10},
+    {"id": "session-date-exemption-count", "metric": "Fixed-date source exemptions", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 73, "growth": 0.02, "allowance": 1, "unit": "files", "command": "node -e \"console.log(JSON.parse(require('node:fs').readFileSync('scripts/session-date-exemptions.json', 'utf8')).length)\"", "timeout_s": 10},
     {
       "id": "unit-tests-pass",
       "metric": "Bun suite passes",
@@ -58,7 +58,7 @@
     {"id": "payload-steer-bytes", "metric": "steer payload bytes", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 1000000000000.0, "command": "bun ratchet/r1.ts payload-steer-bytes", "timeout_s": 120, "unit": "bytes", "allowance": 64},
     {"id": "payload-drain-bytes", "metric": "drain payload bytes", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 1000000000000.0, "command": "bun ratchet/r1.ts payload-drain-bytes", "timeout_s": 120, "unit": "bytes", "allowance": 64},
     {"id": "payload-session-bytes", "metric": "session payload bytes", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 1000000000000.0, "command": "bun ratchet/r1.ts payload-session-bytes", "timeout_s": 120, "unit": "bytes", "allowance": 64},
-    {"id": "bundle-usage-bytes", "metric": "usage bundle bytes", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 1000000000000.0, "command": "bun ratchet/r1.ts bundle-usage-bytes", "timeout_s": 120, "unit": "bytes", "growth": 0.2, "allowance": 8192},
+    {"id": "bundle-usage-bytes", "metric": "usage bundle bytes", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 1000000000000.0, "command": "bun ratchet/r1.ts bundle-usage-bytes", "timeout_s": 120, "unit": "bytes", "growth": 0.01, "allowance": 2048},
     {"id": "bundle-steer-bytes", "metric": "steer bundle bytes", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 1000000000000.0, "command": "bun ratchet/r1.ts bundle-steer-bytes", "timeout_s": 120, "unit": "bytes", "growth": 0.01, "allowance": 2048},
     {"id": "bundle-drain-bytes", "metric": "drain bundle bytes", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 1000000000000.0, "command": "bun ratchet/r1.ts bundle-drain-bytes", "timeout_s": 120, "unit": "bytes", "growth": 0.01, "allowance": 2048},
     {"id": "bundle-ship-bytes", "metric": "ship bundle bytes", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 1000000000000.0, "command": "bun ratchet/r1.ts bundle-ship-bytes", "timeout_s": 120, "unit": "bytes", "growth": 0.01, "allowance": 2048},

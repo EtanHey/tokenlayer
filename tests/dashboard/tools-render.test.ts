@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Render tests: the real pages and their scripts in headless Chrome at phone and desktop widths, through CDP device
 // emulation. The Routing fixture records every POST and passes it to the real handler with fake services.
 // Skips (and says so) when no Chrome/Chromium is installed;
@@ -1034,13 +1035,14 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     if (r.method !== "GET" && !(opts.identity && new URL(r.url).pathname === "/api/identity"))
       return new Response("render test is read-only", { status: 405 });
     // U2_BASE=<dir>: serve main's browser files (base-overview.js, base-app.css) for the PR's "before" captures.
-    if (process.env.U2_BASE && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
+    if ((process.env.U2_BASE || process.env.W10_BASE) && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
       const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
-      return new Response(Bun.file(join(process.env.U2_BASE, name)), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
+      const base = (process.env.U2_BASE || process.env.W10_BASE)!;
+      return new Response(name.endsWith(".css") ? Bun.file(join(base, name)) : overviewSource(await Bun.file(join(base, name)).text()), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
     }
     if (opts.identity && process.env.IDENTITY_BASE && ["/overview.js", "/app.css"].includes(new URL(r.url).pathname)) {
       const name = new URL(r.url).pathname === "/overview.js" ? "base-overview.js" : "base-app.css";
-      return new Response(Bun.file("docs.local/identity/" + name), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
+      return new Response(name.endsWith(".css") ? Bun.file("docs.local/identity/" + name) : overviewSource(await Bun.file("docs.local/identity/" + name).text()), {headers:{"Content-Type":name.endsWith(".css") ? "text/css" : "text/javascript"}});
     }
     // Cut D: a slow 1 h reply, released by the test, proves a late reply never overwrites a newer choice.
     if (opts.slow && r.url.includes("/api/overview?window=1h")) await opts.slow;
@@ -4196,24 +4198,25 @@ test.skipIf(!chrome)(`reset capacity is inferred or measured with a future reset
 // Recent pace and Usual week. U2_BASE captures the untouched base without regrading its old behaviour.
 for (const width of [1440, 390])
   test.skipIf(!chrome)(`fill-first forecast spillover fixture at ${width} px`, async () => {
-    const h = 3600_000;
+    const h = 3600_000, bReset = process.env.W10_EARLY ? 30 : 123;
     const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject(body) {
       body.routing = { mode: 'off', applied: 'OFF' };
       for (const [i, a] of body.accounts.entries()) {
         a.label = i ? 'Account B' : 'Account A'; a.role = 'all models (by priority)'; a.route_rank=i; a.blocked=null;
-        a.weekly = { ...a.weekly, pct: i ? 0 : 77, state: i ? 'held' : 'fresh',
-          reset_at: new Date(now + (i ? 123 : 92)*h).toISOString(), observed_at: new Date(now).toISOString() };
+        a.weekly = { ...a.weekly, pct: i ? 0 : 77, state: i ? process.env.W5_INFERRED ? 'inferred-full' : 'held' : 'fresh', inferred_from: i ? new Date(now-h).toISOString() : null,
+          reset_at: new Date(now + (i ? bReset : 92)*h).toISOString(), observed_at: new Date(now).toISOString() };
         const b = body.burn.find((x:any)=>x.credential===a.credential);
         b.weekly = { ...b.weekly, per_hour:i ? null : 1, pace_24h:{per_hour:i ? null : 1},
           run_out:i ? null : new Date(now+23*h).toISOString(), next_reset:{pct:i ? 0 : 100,projected:true},
           outlook:{kind:i ? 'unknown' : 'runs-out'} };
         for(const row of body.history.filter((x:any)=>x.credential===a.credential)) row.pct=i ? 0 : Math.max(0,77-(now-Date.parse(row.read_at))/h);
         const f=body.forecast.accounts.find((x:any)=>x.credential===a.credential).weekly;
-        Object.assign(f,{points:[{t:now,v:i ? 0 : 77},{t:now+23*h,v:i ? 0 : 100},{t:now+(i ? 123 : 92)*h,v:i ? 0 : 100}],
-          stop:{at:now+(i ? 123 : 92)*h,why:'reset'},weeks:{min:2,max:3},history_days:30});
+        Object.assign(f,{points:[{t:now,v:i ? 0 : 77},{t:now+23*h,v:i ? 60*23/bReset : 100},{t:now+(i ? bReset : 92)*h,v:i ? 60 : 100}],
+          stop:{at:now+(i ? bReset : 92)*h,why:'reset'},weeks:{min:2,max:3},history_days:30});
       }
     } });
     const b=shared;
+    const {identifier}=await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`Date.now = () => ${now};`});
     try {
       await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
       await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=7d`);
@@ -4238,11 +4241,15 @@ for (const width of [1440, 390])
           if(view==='pace') {
             expect(m.text).not.toContain('Pace unknown');
             expect(m.text).toContain('Recent pace, last 7 d');
-            if(account!== 'pool') expect(m.text).toContain('+69%');
+            if(account!== 'pool') expect(m.text).toContain(process.env.W10_EARLY ? '+7%' : '+69%');
           } else if(account!=='pool') {
-            expect(m.text).toContain('+0%');
+            expect(m.text).toContain(process.env.W5_BASE ? '+0%' : '+60%');
             expect(m.text).not.toContain('+69%');
           }
+        }
+        if(process.env.W10_EARLY && view==='usual' && account==='pool' && !process.env.W10_BASE) {
+          expect(m.text).toContain('+60%');
+          expect(m.text).not.toContain("at today's level");
         }
         if(process.env.D2_SHOTS) {
           const r=JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
@@ -4250,9 +4257,25 @@ for (const width of [1440, 390])
             clip:{x:0,y:r.y+await b.evaluate('scrollY'),width,height:r.height,scale:1}});
           await Bun.write(join(process.env.D2_SHOTS,`fill-first-${view}-${account==='pool' ? 'pool' : 'idle'}-${width}.png`),Buffer.from(shot.data,'base64'));
         }
+        // Moving the chart into the past must not erase the future reset's gain.
+        await b.evaluate(`document.querySelector('#range-prev').click(); true`);
+        const prev=JSON.parse(await b.evaluate(CLAUDE_VIEW));
+        if(!process.env.W10_BASE) {
+          expect(prev.text).toContain(view==='usual' ? account==='pool' ? process.env.W10_EARLY ? '+60%' : '+100%' : '+60%'
+            : account==='pool' ? process.env.W10_EARLY ? '+7%' : '+100%' : process.env.W10_EARLY ? '+7%' : '+69%');
+          expect(prev.text).not.toContain('gain unknown');
+        }
+        if(process.env.D2_SHOTS) {
+          const r=JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+          const shot=await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,
+            clip:{x:0,y:r.y+await b.evaluate('scrollY'),width,height:r.height,scale:1}});
+          await Bun.write(join(process.env.D2_SHOTS,`fill-first-${view}-${account==='pool' ? 'pool' : 'idle'}-previous-${width}.png`),Buffer.from(shot.data,'base64'));
+        }
+        await b.evaluate(`document.querySelector('#range-today').click(); true`);
       }
     } finally {
-      await b.send('Page.navigate',{url:'about:blank'}); server.stop(true);
+      await b.send('Page.navigate',{url:'about:blank'});
+      await b.send('Page.removeScriptToEvaluateOnNewDocument',{identifier}); server.stop(true);
     }
   },30_000);
 
@@ -4320,4 +4343,71 @@ test.skipIf(!chrome)(`Meter review fixes: measured zero binding and all-expired 
     await shared.send('Page.navigate',{url:'about:blank'});
     for (const [,s] of servers) s.stop(true);
   }
+},30_000);
+
+// R1 fixes: hold the fixture and browser clock equal in both old/new captures.
+for (const width of [1440,390]) test.skipIf(!chrome)(`routing review cooldown and unknown serving pace at ${width} px`,async()=>{
+ const H=3600000;
+ const b=shared;
+ const pin=await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`Date.now=()=>${now};`});
+ try {
+  for(const scene of ['cooldown','unknown']) {
+   const server=serveOverview(false,undefined,()=>null,undefined,null,{}, {inject(body){
+    body.routing={mode:'off',applied:'OFF'};
+    for(const [i,a] of body.accounts.entries()) {
+     Object.assign(a,{label:i?'Account B':'Account A',route_rank:i,role:'all models (by priority)',blocked:scene==='cooldown'&&i?'disabled':null,status:scene==='cooldown'&&i?'disabled':'active',
+      cooldown_until:scene==='cooldown'&&!i?new Date(now+120000).toISOString():null,
+      weekly:{...a.weekly,pct:i?0:10,state:'fresh',observed_at:new Date(now).toISOString(),reset_at:new Date(now+160*H).toISOString()}});
+     const burn=body.burn.find((x:any)=>x.credential===a.credential);
+     Object.assign(burn.weekly,{per_hour:scene==='unknown'&&!i?null:i?0:1,pace_24h:{per_hour:scene==='unknown'&&!i?null:i?0:1},outlook:{kind:!i&&scene==='unknown'?'unknown':'runs-out'}});
+     for(const row of body.history.filter((x:any)=>x.credential===a.credential))row.pct=i?0:10;
+    }
+   }});
+   try {
+    await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+    await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=1h`);
+    const m=await until(b,`${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`,m=>!!m.pressed);
+    expect(m.scroll).toBeLessThanOrEqual(m.width);
+    if(!process.env.U2_BASE) {
+     if(scene==='unknown'){expect(m.text).toContain('Pool demand unknown');expect(m.text).not.toContain('Not by');expect(m.predicted).toBe(0);}
+     else {expect(m.text).not.toMatch(/Pool empty\s+Now/);expect(m.predicted).toBeGreaterThan(0);}
+    }
+    if(process.env.D2_SHOTS) {
+     const r=JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+     const shot=await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:r.y+await b.evaluate('scrollY'),width,height:r.height,scale:1}});
+     await Bun.write(join(process.env.D2_SHOTS,`review-${scene}-${width}.png`),Buffer.from(shot.data,'base64'));
+    }
+   }finally{await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
+  }
+ }finally{await b.send('Page.removeScriptToEvaluateOnNewDocument',{identifier:pin.identifier});}
+},30000);
+
+for (const width of [1440,390]) test.skipIf(!chrome)(`routing blocked pool fixture at ${width} px`, async()=>{
+ const server=serveOverview(false,undefined,()=>null,undefined,null,{}, {inject(body){
+  body.routing={mode:'off',applied:'OFF'};
+  for(const [i,a] of body.accounts.entries()) {
+   a.label=i?'Account B':'Account A'; a.blocked=i?'auth':'disabled'; a.status=i?'error':'disabled';
+   if(process.env.W11_COOLING && !i) {a.blocked=null;a.status='active';a.cooldown_until=new Date(now+120000).toISOString();}
+   a.route_rank=i; a.weekly={...a.weekly,pct:0,state:'fresh',observed_at:new Date(now).toISOString(),reset_at:new Date(now+48*3600000).toISOString()};
+   body.burn.find((x:any)=>x.credential===a.credential).weekly.per_hour=1;
+  }
+ }});
+ const b=shared;
+ try {
+  await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+  await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=7d`);
+  const m=await until(b,`${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`,m=>m.text?.includes('Recent pace, last 7 d'));
+  expect(m.scroll).toBeLessThanOrEqual(m.width);
+  if(!process.env.W5_BASE) {
+   if(process.env.W11_COOLING) {
+    expect(m.text).not.toMatch(/Pool empty\s+Now/);
+    expect(m.text).toContain('Account A cooling until');
+   } else {expect(m.text).toContain('no account can serve: Account A disabled, Account B signed out');expect(m.text).toMatch(/Pool empty\s+Now/);}
+  }
+  if(process.env.D2_SHOTS) {
+   const r=JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+   const shot=await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:r.y+await b.evaluate('scrollY'),width,height:r.height,scale:1}});
+   await Bun.write(join(process.env.D2_SHOTS,`routing-blocked-${width}.png`),Buffer.from(shot.data,'base64'));
+  }
+ } finally {await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
 },30000);

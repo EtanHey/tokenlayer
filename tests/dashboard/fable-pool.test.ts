@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // Pooled Fable: the Fable allowance with every Claude account together, in the same units as each account's own tile
 // (percent left of that account's own Fable allowance). Only current contributions count: fresh, or held (proven
 // unchanged). A stale reading is dated, a disabled account is not available, an unread one is unknown: each is shown
@@ -7,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
-runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
 const TL = context.TL;
 const H = 3_600_000, D = 24 * H;
 const now = Math.floor(Date.now() / H) * H;

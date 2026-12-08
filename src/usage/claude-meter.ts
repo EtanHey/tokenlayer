@@ -26,7 +26,7 @@ export function claudeReading(header: ClaudeReading, raw: unknown, now: number) 
  * cannot serve, so it never counts; a measured reading past its freshness is named stale (an inferred one is never stale:
  * it rests on the reset, not on the reading's age). */
 export function claudeSummary(rows: {left_pct: number | null; next_reset: string | null; disabled?: boolean; basis?: string | null; weekly_observed_at?: string | null}[],
-  now: number, staleMs = 300_000) {
+  now: number, staleMs = 300_000, forecast?: {pool_empty_at:string | null; first_empty_at:string | null; pool_demand_pct_per_hour?:number | null}) {
   // Staleness is the WEEKLY reading's own age: an account-wide freshness also counts a newer Fable reading.
   const accounts = rows.map(a => {
     const t = typeof a.weekly_observed_at === 'string' ? Date.parse(a.weekly_observed_at) : NaN;
@@ -35,13 +35,16 @@ export function claudeSummary(rows: {left_pct: number | null; next_reset: string
   const usable = accounts.filter(a => a.disabled !== true);
   const known = usable.filter(a => a.left_pct !== null);
   const soonest_reset = known.map(a => a.next_reset).filter((s):s is string => !!s).sort()[0] ?? null;
-  const clock = soonest_reset ? new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(soonest_reset)) + ' IST' : 'unknown';
+  const clockAt = (at: string) => new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(at)) + ' IST';
+  const clock = soonest_reset ? clockAt(soonest_reset) : 'unknown';
   const word = (a: typeof accounts[number]) => a.left_pct === null ? 'unknown'
     : `${a.left_pct}%${a.basis === 'inferred' ? ' (inferred)' : a.stale === true ? ' (stale)' : ''}`;
   const disabled = accounts.length - usable.length;
-  return {left_pct_total:known.length ? Math.round(known.reduce((n,a)=>n+a.left_pct!,0)*10)/10 : null,
+  return {...(forecast ?? {}), left_pct_total:known.length ? Math.round(known.reduce((n,a)=>n+a.left_pct!,0)*10)/10 : null,
     accounts_full:known.filter(a=>a.left_pct===100).length, soonest_reset,
     stale_accounts:known.filter(a=>a.basis !== 'inferred' && a.stale === true).length, disabled_accounts:disabled,
     summary:`Claude: ${usable.map(word).join(' + ') || 'no usable account'} left; next reset ${clock}` +
-      (disabled ? `; ${disabled} disabled account${disabled === 1 ? '' : 's'} not counted` : '')};
+      (disabled ? `; ${disabled} disabled account${disabled === 1 ? '' : 's'} not counted` : '') +
+      (forecast?.pool_demand_pct_per_hour === null ? '; pool demand unknown' : '') +
+      (forecast?.pool_empty_at ? `; pool empty ${clockAt(forecast.pool_empty_at)}` : '')};
 }

@@ -1,0 +1,62 @@
+[
+  {
+    "scene": "cooldown",
+    "width": 1440,
+    "before_size": [
+      1440,
+      791
+    ],
+    "after_size": [
+      1440,
+      791
+    ],
+    "changed_0": 892054,
+    "changed_5percent": 0,
+    "canvas_pixels": 1139040
+  },
+  {
+    "scene": "cooldown",
+    "width": 390,
+    "before_size": [
+      390,
+      1231
+    ],
+    "after_size": [
+      390,
+      1231
+    ],
+    "changed_0": 0,
+    "changed_5percent": 0,
+    "canvas_pixels": 480090
+  },
+  {
+    "scene": "unknown",
+    "width": 1440,
+    "before_size": [
+      1440,
+      791
+    ],
+    "after_size": [
+      1440,
+      752
+    ],
+    "changed_0": 210673,
+    "changed_5percent": 130077,
+    "canvas_pixels": 1139040
+  },
+  {
+    "scene": "unknown",
+    "width": 390,
+    "before_size": [
+      390,
+      1191
+    ],
+    "after_size": [
+      390,
+      1191
+    ],
+    "changed_0": 42798,
+    "changed_5percent": 25010,
+    "canvas_pixels": 464490
+  }
+]

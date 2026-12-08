@@ -1,3 +1,4 @@
+import { overviewSource } from "../../src/dashboard/overview-source";
 // V2-NAV: every sidebar item is a real page with its own URL, the Tokenlayer name goes home from every page, the
 // old one-page anchors land on their pages, the pace control says it is a past window, and "Future usage" is gone.
 import { expect, test } from "bun:test";
@@ -70,7 +71,7 @@ test("the pace control says it is the past window, and Future usage is gone", ()
   expect(html).toContain('<span class="ctl-group" id="burn-group" hidden><span class="ctl-label" id="burn-label">Pace over</span>');
   expect(html).toMatch(/<div class="seg span-seg" role="group" aria-labelledby="burn-label" id="burn-window">.*>1h<.*>3h<.*>6h<.*>24h<.*>7d</);
   // The assumption the old control stood for is in the projected line's own label.
-  expect(readFileSync("src/dashboard/overview.js", "utf8")).toContain("Projected at the last ${esc(wlabel())} pace");
+  expect(overviewSource(readFileSync("src/dashboard/overview.js", "utf8"))).toContain("Projected at the last ${esc(wlabel())} pace");
 });
 
 test("old one-page anchors move to their pages; any other address is left alone", () => {
@@ -95,7 +96,7 @@ test("old one-page anchors move to their pages; any other address is left alone"
 // ghost from landing/logos/kiro.svg (byte-identical to kiro.dev/icon.svg), so a retyped or swapped path fails here.
 test("every lab wears BrainBar's mark: exact paths, viewBoxes, fill rules and logo colours; no external fetch", () => {
   const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite });
-  runInContext(readFileSync("src/dashboard/overview.js", "utf8"), context);
+  runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
   const { markSvg, MARKS } = context.TL;
   const sha = (d: string) => createHash("sha256").update(d).digest("hex").slice(0, 16);
   const want: Record<string, [string, string, string]> = { // viewBox, fill rule, path hash
@@ -132,7 +133,7 @@ test("every lab wears BrainBar's mark: exact paths, viewBoxes, fill rules and lo
 });
 
 test("Antigravity is the lab name and Gemini names only its model pool", () => {
-  const overview = readFileSync("src/dashboard/overview.js", "utf8");
+  const overview = overviewSource(readFileSync("src/dashboard/overview.js", "utf8"));
   const pool = '"gemini", "Gemini models"';
   expect(overview).toContain(pool);
   expect(overview.replace(pool, "")).not.toMatch(/gemini/i);
