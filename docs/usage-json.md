@@ -241,7 +241,8 @@ burn. A null projection can also mean no exhaustion within the seven-day horizon
 `claude.first_empty_at` is the earliest known enabled account exhaustion;
 `claude.pool_empty_at` is the first time all enabled quota is exhausted, or null
 when unknown or outside the horizon. Credential cooling skips a route temporarily;
-it does not exhaust capacity. With known demand and no enabled accounts, the pool is empty now.
+it does not exhaust capacity. If every account is blocked or used up, the pool is empty now even when demand is unknown.
+Authentication failures use the same classifier as the dashboard; model cooling and temporary upstream errors do not by themselves remove account capacity.
 For confirmed routing, `claude.pool_demand_pct_per_hour` is the measured combined
 demand, or null when demand is unknown. The summary explicitly says `pool demand
 unknown`; a measured zero stays zero. This field also survives validated outage

@@ -34,4 +34,3 @@ export function dispatchPool(accounts: DispatchAccount[], demand: number | null,
     }
     return {routes,points,emptyAt};
   }
-

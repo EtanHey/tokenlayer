@@ -23,4 +23,3 @@ Render run: 2 pass / 0 fail, 70 assertions. No new render tests were added.
 | 390 | usual-idle-390 | [before](before-fill-first-usual-idle-390.png) | [after](after/fill-first-usual-idle-390.png) | [1% diff](diff1-fill-first-usual-idle-390.png) |
 | 1440 | usual-pool-1440 | [before](before-fill-first-usual-pool-1440.png) | [after](after/fill-first-usual-pool-1440.png) | [1% diff](diff1-fill-first-usual-pool-1440.png) |
 | 390 | usual-pool-390 | [before](before-fill-first-usual-pool-390.png) | [after](after/fill-first-usual-pool-390.png) | [1% diff](diff1-fill-first-usual-pool-390.png) |
-

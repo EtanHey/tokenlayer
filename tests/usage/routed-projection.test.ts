@@ -144,3 +144,24 @@ test('bundled main publishes fresh own-pace telemetry when remote routing extrac
   expect(published.claude.first_empty_at).toBe(at(now+23*H));
  } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+test('no serving-capable account publishes pool empty now even when demand is unknown',()=>{
+ const blocked=[{...files[0],disabled:true},{...files[1],status:'error',unavailable:true,status_message:'401 unauthorized'}];
+ const value=enrich({files:blocked,routing},[],now);
+ expect(value.claude.pool_empty_at).toBe(at(now));
+ expect(value.claude.first_empty_at).toBeNull();
+});
+test('writer uses the dashboard auth rule: model cooling and non-auth errors retain routing capacity',()=>{
+ for(const patch of [
+  {status:'error',status_message:'temporary upstream failure'},
+  {status:'error',unavailable:true,status_message:'model cooling',cooldowns:[{scope:'model',remaining_seconds:120}]},
+  {status:'refreshing',unavailable:true},
+ ]) {
+  const value=enrich({files:[{...files[0],...patch},{...files[1],disabled:true}],routing},history,now);
+  expect(value.accounts[0]!.projected_weekly_empty_at).toBe(at(now+23*H));
+  expect(value.claude.pool_empty_at).toBe(at(now+23*H));
+ }
+ const terminal=enrich({files:[{...files[0],status_message:'401 unauthorized',cooldowns:[{scope:'credential',remaining_seconds:120}]},{...files[1],disabled:true}],routing},history,now);
+ expect(terminal.accounts[0]!.projected_weekly_empty_at).toBeNull();
+ expect(terminal.claude.pool_empty_at).toBe(at(now));
+});

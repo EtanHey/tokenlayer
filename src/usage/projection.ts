@@ -1,5 +1,5 @@
 import { dispatchPool } from '../lib/pool-dispatch';
-import { quotaError } from '../fable/recovery';
+import { authBlocked } from '../lib/credential-serving';
 import { claudeReading, claudeSummary } from './claude-meter';
 import { accountFreshness, snapshot, projection } from './snapshot';
 import { labelHash } from '../lib/hash';
@@ -100,7 +100,7 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
       const cool = Math.max(0, ...(c.cooldowns ?? []).filter((x:any)=>x.scope === 'credential').map((x:any)=>
         Math.max(Date.parse(x.retry_at ?? '') || 0, now+(x.remaining_seconds ?? 0)*1000)));
       return {id:a.label, used:a.weekly_pct!, reset:a.weekly_resets_at ? Date.parse(a.weekly_resets_at) : null,
-        enabled:!a.disabled && ((c.status === 'active' && !c.unavailable) || (c.status === 'error' && quotaError(c))), cool};
+        enabled:!a.disabled && !authBlocked(c,now), cool};
     });
     const serving = states.find(s=>s.enabled && s.used < 100 && !((s.cool ?? 0)>now))
       || states.find(s=>s.enabled && s.used < 100);
@@ -116,7 +116,9 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
       const empty = routed?.routes[a.label]?.pts.find(p=>p.v >= 100);
       a.projected_weekly_empty_at = states.find(s=>s.id === a.label)?.enabled && empty ? new Date(empty.t).toISOString() : null;
     }
-    pool_empty_at = routed?.emptyAt !== null && routed?.emptyAt !== undefined ? new Date(routed.emptyAt).toISOString() : null;
+    // Capacity is unavailable now even if an unknown pace prevents a forecast. Temporary cooling is not exhaustion.
+    pool_empty_at = states.every(s=>!s.enabled || s.used >= 100) ? new Date(now).toISOString()
+      : routed?.emptyAt !== null && routed?.emptyAt !== undefined ? new Date(routed.emptyAt).toISOString() : null;
   }
   const times = accounts.filter(a=>!a.disabled).map(a=>a.projected_weekly_empty_at).filter((v):v is string=>v !== null).sort();
   const first_empty_at = times[0] ?? null;
