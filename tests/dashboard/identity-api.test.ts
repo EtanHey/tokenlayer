@@ -143,3 +143,17 @@ test('Reveal refuses a selection when two hub observations match the same handle
   dashboard.hub.obs.push(...structuredClone(dashboard.hub.obs));
   expect(await (await dashboard.reveal(selection)).json()).toEqual({status:'unavailable'});
 });
+
+ test('Reveal keeps a model-cooled sign-in and refuses terminal auth even with another cooldown', async () => {
+  const {hub,reveal,overview}=fixture();
+  const c=hub.obs[0]!;
+  const selection={provider:'claude',handle:(await overview()).accounts[0].account_handle};
+  c.status='error'; c.unavailable=true; c.status_message='upstream 503';
+  c.cooldowns=[{scope:'model',retry_at:new Date(Date.now()+3600000).toISOString()}];
+  expect((await(await reveal(selection)).json()).status).toBe('available');
+  c.status_message='401 unauthorized';
+  expect((await(await reveal(selection)).json()).status).toBe('unavailable');
+  c.status_message='upstream 503';
+  c.cooldowns=[];
+  expect((await(await reveal(selection)).json()).status).toBe('unavailable');
+ });
