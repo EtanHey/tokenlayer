@@ -144,3 +144,30 @@ test('waiting labels omit blocked accounts and the account pace is not replaced 
  expect(lab.st.burn.value).toBe('Unknown');
  expect(lab.st.burn.sub).toContain('Pool demand: 1%/h');
 });
+
+test('no serving-capable account is empty Now with the account reasons, even with unknown demand', () => {
+ for(const per of [1,null]) {
+  const models=[model('account-a',0,per,92),model('account-b',0,null,123)];
+  Object.assign(models[0].acct,{status:'disabled',blocked:'disabled'});
+  Object.assign(models[1].acct,{status:'error',blocked:'auth'});
+  const pool=TL.poolModel(models,now,now+168*H,{mode:'off',applied:'OFF'});
+  const stats=TL.poolStats(models,pool,now,now+168*H,'7d');
+  expect(stats.poolEmpty.value).toBe('Now');
+  expect(stats.poolEmpty.sub).toContain('no account can serve');
+  expect(stats.poolEmpty.sub).toContain('account-a disabled');
+  expect(stats.poolEmpty.sub).toContain('account-b signed out');
+ }
+});
+
+ test('temporary all-account cooling retains capacity, reports recovery, and empties only after recovery', () => {
+  const models=[model('account-a',98,1,92),model('account-b',0,0,123)];
+  Object.assign(models[0].acct,{blocked:null,cooldown_until:iso(now+H/30)});
+  Object.assign(models[1].acct,{blocked:'disabled'});
+  const pool=TL.poolModel(models,now,now+4*H,{mode:'off',applied:'OFF'});
+  expect(pool.unavailable).toBeNull();
+  expect(pool.poolEmpty).toBeCloseTo(now+H/30+2*H,3);
+  expect(pool.notes.join(' ')).toContain('account-a cooling until');
+  const stats=TL.poolStats(models,pool,now,now+4*H,'7d');
+  expect(stats.poolEmpty.value).not.toBe('Now');
+  expect(stats.poolEmpty.sub).toContain('account-a cooling until');
+ });
