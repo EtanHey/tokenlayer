@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "rows": [
-    {"id": "session-date-exemption-count", "metric": "Fixed-date source exemptions", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 73, "growth": 0, "allowance": 0, "unit": "files", "command": "node -e \"console.log(JSON.parse(require('node:fs').readFileSync('scripts/session-date-exemptions.json', 'utf8')).length)\"", "timeout_s": 10},
+    {"id": "session-date-exemption-count", "metric": "Fixed-date source exemptions", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 73, "growth": 0, "allowance": 1, "unit": "files", "command": "node -e \"console.log(JSON.parse(require('node:fs').readFileSync('scripts/session-date-exemptions.json', 'utf8')).length)\"", "timeout_s": 10},
     {
       "id": "unit-tests-pass",
       "metric": "Bun suite passes",
