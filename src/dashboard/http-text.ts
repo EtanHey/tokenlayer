@@ -1,3 +1,4 @@
+import { overviewSource } from "./overview-source";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -41,7 +42,10 @@ function asset(raw: Uint8Array<ArrayBuffer>) {
 }
 
 // The running build serves a consistent snapshot, including when a deploy replaces files on disk.
-const assets = new Map(assetPaths.map(path => [path, asset(readFileSync(new URL("." + path, import.meta.url)))]));
+const assets = new Map(assetPaths.map(path => {
+  const raw = readFileSync(new URL("." + path, import.meta.url));
+  return [path, asset(path === "/overview.js" ? Buffer.from(overviewSource(raw.toString("utf8"))) : raw)] as const;
+}));
 export function assetURL(path: AssetPath) {
   return path + "?v=" + assets.get(path)!.hash;
 }

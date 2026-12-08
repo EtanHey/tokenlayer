@@ -140,8 +140,9 @@ hashed-account observations. Duplicate observation timestamps do not add samples
 distinct observations within the last hour, requiring at least 15 minutes.
 A reset change or utilization decrease starts a new series. Positive burn projects
 `projected_weekly_empty_at` and `projected_fable_cap_at`; otherwise they are null.
-The top-level `projection` identifies this linear method. Projection uses observation
-time rather than poll time and is an estimate, not a promised exhaustion time.
+The top-level `projection` identifies this linear pace estimate. Routed weekly
+forecasts use that pace as combined demand as described below; own-pace forecasts
+use observation time rather than poll time. Both are estimates, not promised exhaustion times.
 Consumers must check `stale` and observation ages. An outage preserves validated
 published fields and marks the snapshot stale; it does not invent observations.
 
@@ -212,3 +213,39 @@ Now, then predict future use from historical rates. The inference never becomes
 a measured training sample; rough pace comes from the last measured episode. `/api/usage` preserves its existing used-percentage shape and
 adds `basis`, `inferred`, and `left_pct` to each Claude meter. Outage snapshots
 retain the validated additive fields and remain top-level `stale: true`.
+
+### Routed Claude forecasts
+
+When the hub controller confirms `mode=off` and `applied=OFF`, the writer uses
+fill-first routing for `accounts[].projected_weekly_empty_at`. Combined demand is
+the sum of known, nonnegative weekly paces over the last hour (at least 15 minutes
+of observations per measured pace). The idle account takes that demand after the
+account ahead of it empties. Its own `burn_weekly_pct_per_hour` stays unchanged.
+The shared pure dispatcher in `src/lib/pool-dispatch.ts` drives both this writer
+and the dashboard's recent-pace chart: descending hub priority, then Auth.ID byte
+order, with refills and credential cooling, over a seven-day horizon. Disabled
+and authentication-failed accounts cannot serve. Session affinity and per-model
+cooling may differ from this pool model.
+
+`accounts[].projection_basis` is `routed` for that confirmed model, otherwise
+`own-pace`. This describes the weekly forecast; `basis` still describes the
+capacity reading (`measured` or `inferred`), and the Fable cap forecast remains on
+its own measured pace. Missing route ranks fall back to own pace. Unknown demand
+or missing weekly capacity produces null routed forecasts, never invented zero
+burn. A null projection can also mean no exhaustion within the seven-day horizon.
+
+`claude.first_empty_at` is the earliest known enabled account exhaustion;
+`claude.pool_empty_at` is the first time the routed pool cannot serve (including
+credential cooling), or null when unknown or outside the horizon. Other modes
+retain own-pace account forecasts and publish no pool exhaustion estimate. When
+pool exhaustion is known, `claude.summary` appends `pool empty <Israel time> IST`.
+These additive dates and `projection_basis` survive outage fallback after strict
+validation; the summary is rebuilt, never copied from untrusted text. A snapshot
+marked `stale` still describes its last successful forecast, not a new forecast.
+
+The existing SSH credentials read also reads optional controller state on M1.
+The routing addition transfers only whitelisted mode/applied values and a map of
+credential hash to numeric selector rank; no raw controller identities, ledgers,
+account labels or error text are added. Rank derives from the same current hub
+response, not saved baseline priorities. State read failure leaves routing
+unconfirmed. No extra hub request or remote companion installation is needed.

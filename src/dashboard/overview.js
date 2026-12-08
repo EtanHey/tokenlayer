@@ -213,38 +213,7 @@
     return `${acct.label}'s pace unknown`;
   }
 
-  /** Confirmed OFF/fill-first using the server-provided selector rank. Session affinity may differ. */
-  function dispatchPool(accounts, demand, from, until) {
-    if (demand === null || !Number.isFinite(demand) || demand < 0 || !accounts.length || until <= from) return null;
-    const state = accounts.map(a => ({ ...a }));
-    const routes = Object.fromEntries(state.map(a => [a.id, { pts: [{t:from,v:a.used}], resets: [] }]));
-    const points = [{t:from,v:state.reduce((n,a)=>n+a.used,0)}];
-    const capable = state.filter(a=>a.enabled);
-    const isEmpty = () => capable.length > 0 && capable.every(a=>a.used >= 100);
-    let t = from, emptyAt = isEmpty() ? from : null;
-    const push = () => {
-      for (const a of state) routes[a.id].pts.push({t,v:a.used});
-      points.push({t,v:state.reduce((n,a)=>n+a.used,0)});
-    };
-    while (t < until) {
-      const serving = state.find(a => a.enabled && a.used < 100 && !(a.cool > t));
-      const refill = Math.min(...state.map(a=>a.reset > t ? a.reset : Infinity));
-      const recovery = Math.min(...state.map(a=>a.cool > t ? a.cool : Infinity));
-      const full = serving && demand > 0 ? t+(100-serving.used)/demand*H : Infinity;
-      const next = Math.min(until,refill,recovery,full);
-      if (serving) serving.used = Math.min(100,serving.used+demand*(next-t)/H);
-      if (serving && next === full) serving.used = 100;
-      t = next; push();
-      if (emptyAt === null && isEmpty()) emptyAt = t;
-      if (t === refill) {
-        for (const a of state) if (a.reset === t) {
-          routes[a.id].resets.push({t,gain:a.used}); a.used=0; a.reset+=7*D;
-        }
-        push();
-      }
-    }
-    return {routes,points,emptyAt};
-  }
+  const dispatchPool = (...args) => root.TLDispatchPool(...args);
 
   /**
    * The pool chart: every Claude account added up, out of 100% per account. Each account holds its current reading until
