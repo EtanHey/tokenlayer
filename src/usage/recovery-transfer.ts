@@ -32,9 +32,14 @@ ${recoveryEnvelope.toString()}
 ${routingEnvelope.toString()}
 let state={};
 try { state=JSON.parse(require('node:fs').readFileSync(require('node:os').homedir()+'/.config/tokenlayer/fable-switch.json','utf8')); } catch {}
-const meters=recoveryEnvelope(state);
+let meters={};
+try { meters=recoveryEnvelope(state); } catch {}
 const input=process.env.TOKENLAYER_USAGE_TRANSFER === '1' ? JSON.parse(await Bun.stdin.text()) : null;
-await Bun.write(Bun.stdout,JSON.stringify(input ? {...input,recovery_meters:meters,routing:routingEnvelope(state,input.files)} : meters));`;
+let output=input ? {...input,recovery_meters:meters} : meters;
+if(input) {
+  try { output={...output,routing:routingEnvelope(state,input.files)}; } catch { /* Routing is optional; keep fresh credentials and recovery meters. */ }
+}
+await Bun.write(Bun.stdout,JSON.stringify(output));`;
 export const recoveryRemote = '/opt/homebrew/bin/bun -e ' + "'" + program.replaceAll("'", "'\\''") + "'";
 // printf is a shell builtin: neither the key nor an auth header enters curl argv or the transfer.
 export const usageRemote = '. ~/.config/tokenlayer/hub.env; printf \'Authorization: Bearer %s\\n\' "$CLIPROXY_MGMT_KEY" | curl -fsS -m 10 -H @- http://127.0.0.1:8317/v8/management/credentials | TOKENLAYER_USAGE_TRANSFER=1 ' + recoveryRemote;

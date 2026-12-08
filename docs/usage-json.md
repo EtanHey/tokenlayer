@@ -219,11 +219,15 @@ retain the validated additive fields and remain top-level `stale: true`.
 When the hub controller confirms `mode=off` and `applied=OFF`, the writer uses
 fill-first routing for `accounts[].projected_weekly_empty_at`. Combined demand is
 the sum of known, nonnegative weekly paces over the last hour (at least 15 minutes
-of observations per measured pace). The idle account takes that demand after the
-account ahead of it empties. Its own `burn_weekly_pct_per_hour` stays unchanged.
+of observations per measured pace). If the account serving at the start has no
+measured pace, demand is unknown, even when an idle account has a measured zero.
+When all candidates are cooling, the first ranked enabled candidate supplies
+that pace requirement.
+The idle account takes known demand after the account ahead of it empties. Its own `burn_weekly_pct_per_hour` stays unchanged.
 The shared pure dispatcher in `src/lib/pool-dispatch.ts` drives both this writer
-and the dashboard's recent-pace chart: descending hub priority, then Auth.ID byte
-order, with refills and credential cooling, over a seven-day horizon. Disabled
+and the dashboard's recent-pace chart. The writer always uses its one-hour
+observation window; the dashboard uses the selected lookback, so they need not
+produce identical demand or dates. Both use descending hub priority, then Auth.ID byte order, with refills and credential cooling, over a seven-day horizon. Disabled
 and authentication-failed accounts cannot serve. Session affinity and per-model
 cooling may differ from this pool model.
 
@@ -235,9 +239,13 @@ or missing weekly capacity produces null routed forecasts, never invented zero
 burn. A null projection can also mean no exhaustion within the seven-day horizon.
 
 `claude.first_empty_at` is the earliest known enabled account exhaustion;
-`claude.pool_empty_at` is the first time the routed pool cannot serve (including
-credential cooling), or null when unknown or outside the horizon. Other modes
-retain own-pace account forecasts and publish no pool exhaustion estimate. When
+`claude.pool_empty_at` is the first time all enabled quota is exhausted, or null
+when unknown or outside the horizon. Credential cooling skips a route temporarily;
+it does not exhaust capacity. With known demand and no enabled accounts, the pool is empty now.
+For confirmed routing, `claude.pool_demand_pct_per_hour` is the measured combined
+demand, or null when demand is unknown. The summary explicitly says `pool demand
+unknown`; a measured zero stays zero. This field also survives validated outage
+fallback. Other modes retain own-pace account forecasts and publish no pool exhaustion estimate. When
 pool exhaustion is known, `claude.summary` appends `pool empty <Israel time> IST`.
 These additive dates and `projection_basis` survive outage fallback after strict
 validation; the summary is rebuilt, never copied from untrusted text. A snapshot
@@ -248,4 +256,6 @@ The routing addition transfers only whitelisted mode/applied values and a map of
 credential hash to numeric selector rank; no raw controller identities, ledgers,
 account labels or error text are added. Rank derives from the same current hub
 response, not saved baseline priorities. State read failure leaves routing
-unconfirmed. No extra hub request or remote companion installation is needed.
+unconfirmed. A routing extraction failure leaves the fresh credentials and recovery
+meters available for own-pace forecasts. No extra hub request or remote companion
+installation is needed.

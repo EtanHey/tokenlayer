@@ -1,5 +1,7 @@
 export type DispatchAccount = {id:string; used:number; reset:number | null; enabled:boolean; cool:number | null};
-/** Confirmed fill-first in selector rank order. Inputs use hashes, never raw identities. */
+/** Confirmed fill-first in selector rank order. Inputs use hashes, never raw identities.
+ * MUST stay self-contained: overviewSource injects this function via toString() into a classic browser script.
+ * Keep runtime helpers/constants inside this function; imports and module-scope values will not exist there. */
 export function dispatchPool(accounts: DispatchAccount[], demand: number | null, from: number, until: number) {
     const H = 3600000, D = 24 * H;
     if (demand === null || !Number.isFinite(demand) || demand < 0 || !accounts.length || until <= from) return null;
@@ -7,7 +9,7 @@ export function dispatchPool(accounts: DispatchAccount[], demand: number | null,
     const routes = Object.fromEntries(state.map(a => [a.id, { pts: [{t:from,v:a.used}], resets: [] as {t:number; gain:number}[] }]));
     const points = [{t:from,v:state.reduce((n,a)=>n+a.used,0)}];
     let t = from;
-    const isEmpty = () => state.every(a=>!a.enabled || a.used >= 100 || (a.cool ?? 0) > t);
+    const isEmpty = () => state.every(a=>!a.enabled || a.used >= 100);
     let emptyAt = isEmpty() ? from : null;
     const push = () => {
       for (const a of state) routes[a.id].pts.push({t,v:a.used});

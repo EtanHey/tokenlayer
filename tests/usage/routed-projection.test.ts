@@ -29,7 +29,7 @@ test('unknown pool demand stays unknown; unconfirmed and other modes keep own pa
 test('route ranks control handoff and reset refill, disabled capacity cannot delay pool exhaustion',()=>{
  const value = enrich({files:[files[0],{...files[1],disabled:true}],routing},history,now) as any;
  expect(value.claude.pool_empty_at).toBe(at(now+23*H));
- const reversed = enrich({files,routing:{...routing,ranks:{[labelHash('acct1')]:1,[labelHash('acct2')]:0}}},history,now) as any;
+ const reversed = enrich({files,routing:{...routing,ranks:{[labelHash('acct1')]:1,[labelHash('acct2')]:0}}},[...history,{label:labelHash('acct2'),window:'weekly',observed_at:at(now-H),pct:0,resets_at:at(now+160*H)}],now) as any;
  expect(reversed.accounts[1].projected_weekly_empty_at).toBe(at(now+100*H));
  expect(reversed.accounts[0].projected_weekly_empty_at).toBe(at(now+123*H));
  const refill = enrich({files:[file('acct1',77,now+10*H),files[1]],routing},[{...history[0]!,resets_at:at(now+10*H)}],now) as any;
@@ -99,5 +99,48 @@ test('bundled writer persists routed fields and retains them on the next offline
    expect(published.accounts[1]).toMatchObject({projection_basis:'routed',projected_weekly_empty_at:at(now+123*H)});
    expect(published.claude).toMatchObject({first_empty_at:at(now+23*H),pool_empty_at:at(now+123*H)});
   }
+ } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('two-minute cooling preserves future pool/first exhaustion in the writer',()=>{
+ const value=enrich({files:[{...files[0],cooldowns:[{scope:'credential',remaining_seconds:120}]},{...files[1],disabled:true}],routing},history,now);
+ expect(value.claude.pool_empty_at).toBe(at(now+23*H+120000));
+ expect(value.claude.first_empty_at).toBe(at(now+23*H+120000));
+});
+test('unknown serving pace and idle measured zero publish explicit unknown demand, including stale fallback',()=>{
+ const idle=[{label:labelHash('acct2'),window:'weekly' as const,observed_at:at(now-H),pct:0,resets_at:at(now+160*H)}];
+ const value=enrich({files,routing},idle,now) as any;
+ expect(value.claude.pool_demand_pct_per_hour).toBeNull();
+ expect(value.claude.pool_empty_at).toBeNull();
+ expect(value.claude.first_empty_at).toBeNull();
+ expect(value.accounts.every((a:any)=>a.projected_weekly_empty_at===null)).toBe(true);
+ expect(value.claude.summary).toContain('pool demand unknown');
+ const stale=staleSnapshot(value,now) as any;
+ expect(stale.claude.pool_demand_pct_per_hour).toBeNull();
+ expect(stale.claude.summary).toContain('pool demand unknown');
+ for(const bad of [-1,'0',Infinity]) expect(()=>staleSnapshot({...value,claude:{...value.claude,pool_demand_pct_per_hour:bad}},now)).toThrow();
+});
+test('bundled main publishes fresh own-pace telemetry when remote routing extraction throws',async()=>{
+ const {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const root=mkdtempSync(tmpdir()+'/usage-routing-throws-');
+ try {
+  const dir=root+'/.config/tokenlayer';mkdirSync(dir,{recursive:true});
+  writeFileSync(dir+'/usage-history.jsonl',history.map(s=>JSON.stringify(s)).join('\n')+'\n');
+  writeFileSync(dir+'/fable-switch.json',JSON.stringify({mode:'off',applied:'OFF'}));
+  const creds=root+'/credentials.json';writeFileSync(creds,JSON.stringify({files}));
+  writeFileSync(root+'/curl',`#!${process.execPath}\nawait Bun.stdin.text();await Bun.write(Bun.stdout,await Bun.file(${JSON.stringify(creds)}).text());`,{mode:0o755});
+  const remote=root+'/remote.ts';
+  writeFileSync(remote,`const sort=Array.prototype.sort;Array.prototype.sort=function(...args){if(new Error().stack?.includes('routingEnvelope'))throw Error('fixture routing failed');return sort.apply(this,args)};`);
+  const preload=root+'/main.ts';
+  writeFileSync(preload,`Date.now=()=>${now};const spawn=Bun.spawn;Bun.spawn=(argv,opts)=>{const cmd=argv.at(-1);if(cmd.includes('TOKENLAYER_USAGE_TRANSFER'))return spawn(['/bin/sh','-c',cmd.replace('. ~/.config/tokenlayer/hub.env;', 'true;').replace('/opt/homebrew/bin/bun -e',${JSON.stringify(process.execPath+' --preload '+remote+' -e')})],opts);return {exited:Promise.resolve(0)};};`);
+  const build=await Bun.build({entrypoints:['src/usage/main.ts'],target:'bun',outdir:root+'/bundle'});expect(build.success).toBe(true);
+  const proc=Bun.spawn([process.execPath,'--preload',preload,build.outputs[0]!.path],{stdout:'pipe',stderr:'pipe',env:{...process.env,HOME:root,PATH:root+':'+process.env.PATH}});
+  expect(await new Response(proc.stdout).text()).toBe('');expect(await new Response(proc.stderr).text()).toBe('');expect(await proc.exited).toBe(0);
+  const published=JSON.parse(readFileSync(dir+'/usage.json','utf8'));
+  expect(published.stale).toBe(false);
+  expect(published.generated_at).toBe(at(now));
+  expect(published.accounts[0]).toMatchObject({projection_basis:'own-pace',projected_weekly_empty_at:at(now+23*H)});
+  expect(published.claude.first_empty_at).toBe(at(now+23*H));
  } finally {rmSync(root,{recursive:true,force:true});}
 });
