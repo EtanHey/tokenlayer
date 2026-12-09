@@ -4605,8 +4605,8 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
     for (const routing of [{ mode: "off", applied: "OFF" }, { mode: "off", applied: "APPLYING" }]) {
       const id = labelHash("b");
       const prediction = dashboardPrediction([
-        { id: labelHash("a"), rank: 0, enabled: true, used: 80, reset: nextReset, observed: now, measured: true, rows: [] },
-        { id, rank: 1, enabled: true, used: 0, reset: nextReset, observed, measured: false, rows },
+        { id: labelHash("a"), rank: 0, enabled: true, used: 80, reset: nextReset, observed: now, measured: true, cool: null, rows: [] },
+        { id, rank: 1, enabled: true, used: 0, reset: nextReset, observed, measured: false, cool: null, rows },
       ], routing, now, true);
       expect(prediction).toMatchObject({ basis: routing.applied === "OFF" ? "routed" : "own-pace", points: null });
       expect(prediction.accounts.find(a => a.id === id)).toMatchObject({ points: null, rate: null });
