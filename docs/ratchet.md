@@ -203,3 +203,13 @@ A cancelled spare stops readiness polling on its next loop check, even when Bun'
 cached exit fields remain null. Cancellation has its own timing phase; it is not
 reported as a failed startup after the full ready deadline. Shutdown retains
 ownership of process termination and directory removal.
+
+### Vendor reading gaps
+
+The `vendor-reading-gap` row replays recorded Codex weekly observations from
+December 8, 2026 with a simulated M1 cache refresh each minute, and checks
+that the M4 outbox can replay observations after the M1 returns. The 12-minute
+ceiling covers two 5-minute Antigravity refresh intervals plus two 60-second
+collection ticks. The Codex replay compares consecutive observation times on
+the same recorded series. It checks neither host uptime nor live provider
+refresh on its own.

@@ -11,7 +11,7 @@ import type { Use } from './use';
 export const VENDOR_STALE_MS = 600_000;
 type Win = { id: string; kind?: WindowKind | null; window: string | null; pct: number; resets_at: string | null };
 export type VendorReading = { pct: number | null; window: string | null; resets_at: string | null; observed_at: string | null;
-  source: string; stale: boolean; windows: Win[]; account_handle?: string; last_error?: string; note?: string; use?: Use };
+  source: string; stale: boolean; windows: Win[]; account_handle?: string; account_proof?: string; last_error?: string; note?: string; use?: Use };
 
 const at = (v: string | null) => Date.parse(v ?? '') || 0;
 // A duration in minutes as a window name ("5h", "7d", "43199m"), else the kind; the transfer's window rule then applies.
@@ -48,7 +48,7 @@ export function vendorReading(cache: unknown, now: number): VendorReading {
 }
 
 // Per driver: a reading with numbers first, then the default instance (codex.json), then the freshest.
-export async function readVendors(dir: string, now = Date.now(), keyDir?: string) {
+export async function readVendors(dir: string, now = Date.now(), keyDir?: string, proofKey?: string) {
   const found: { driver: unknown; rank: number; r: VendorReading }[] = [];
   for (const file of (await readdir(dir).catch(() => [])).filter(f => f.endsWith('.json'))) {
     try {
@@ -67,8 +67,11 @@ export async function readVendors(dir: string, now = Date.now(), keyDir?: string
       const isDefault = file === `${c.driver}.json`;
       if (keyDir && c.driver !== 'antigravity' && isDefault) {
         const scope = vendorScope(c, c.driver);
-        const handle = scope && accountHandle(accountKey(keyDir), scope, obj(c.auth).email);
+        const email = obj(c.auth).email;
+        const handle = scope && accountHandle(accountKey(keyDir), scope, email);
         if (handle) r.account_handle = handle;
+        const proof = scope && proofKey && accountHandle(proofKey, scope, email);
+        if (proof) r.account_proof = proof;
       }
       found.push({ driver: c.driver, rank: 2 * +(r.pct !== null) + +isDefault, r });
     } catch {}

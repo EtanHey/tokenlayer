@@ -959,6 +959,8 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 }
 
 /* The card's quiet identity line: explicit, reversible, and large enough to use by touch. */
+/* Which Mac took the reading: the same quiet tone as the sign-in line it sits above, so it reads as account context. */
+.lab-note.mac-note { margin: 0; max-width: 72ch; text-wrap: pretty; }
 .identity-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 4px 0 14px; color: var(--ink-2); font-size: 13.5px; }
 .identity-line .identity-toggle { min-height: 30px; padding: 4px 10px; font-size: inherit; }
 .identity-value { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }

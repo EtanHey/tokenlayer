@@ -1,0 +1,11 @@
+{
+  "driver": "codex",
+  "instanceId": "codex",
+  "enabled": true,
+  "status": "ready",
+  "usageLimits": {
+    "windows": [
+      {"id": "primary", "kind": "weekly", "windowDurationMins": 10080, "usedPercent": 72}
+    ]
+  }
+}

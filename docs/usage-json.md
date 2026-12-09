@@ -98,9 +98,11 @@ failure, `use` is `{observed_at: null, source, last_error: "store unavailable"}`
 
 ## Private M4 thread titles
 
-After saving usage, the writer loads the adjacent `threads-m4.js` publisher. It reads the M4 T3 SQLite
-state read-only with the same immutable fallback as the dashboard. It sends up to 2,000 distinct Claude
-session bindings updated in the last seven days, newest first. The snapshot contains only `observed_at`
+After saving usage, the writer loads the adjacent `threads-m4.js` bundle for queued vendor transfers
+and private thread titles. Without this bundle the writer sends the latest vendor snapshot directly.
+After the vendor transfer attempt, the title publisher reads the M4 T3 SQLite state read-only with
+the same immutable fallback as the dashboard. It sends up to 2,000 distinct Claude session bindings
+updated in the last seven days, newest first. The snapshot contains only `observed_at`
 and the session-id map of `{threadId, title, deleted?}`. It strips control characters and caps titles
 at 200 UTF-16 code units. An empty local marker delays the next attempt until ten minutes after a
 successful transfer. Read and SSH failures leave usage publication intact and can retry on the next run.
@@ -114,7 +116,7 @@ dashboard. It does not enter ClickHouse, logs, public artifacts, `usage.json`, o
 The after-merge installer builds and stages both bundles on the M4 before restarting the writer and
 restarts the M1 dashboard on the pinned release. For a manual M4 install, build
 `src/usage/main.ts` as `usage.js` and `src/usage/m4-main.ts` as `threads-m4.js` with `bun build --target=bun`.
-Install both into `~/.config/tokenlayer/bin/` atomically, placing the title publisher first.
+Install both into `~/.config/tokenlayer/bin/` atomically, placing the transfer publisher first.
 Create the bin directory first. Render `__HOME__` and `__BUN__` (absolute Bun path)
 in `launchd/com.tokenlayer.usage.plist.template` into
 `~/Library/LaunchAgents/com.tokenlayer.usage.plist`. Create `~/Library/Logs/tokenlayer/`.

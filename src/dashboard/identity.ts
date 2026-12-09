@@ -7,10 +7,13 @@ export const isHandle = (v: unknown): v is string => typeof v === 'string' && /^
 
 /** Check the selected source and its current authenticated account twice. A benign cache replacement
  * keeps its handle. A sign-out, changed selection or expired provider status withholds the address. */
-export async function readVendorIdentity(provider: IdentityProvider, handle: string, probe = sshM4Async): Promise<string | null> {
+async function readSelectedM4(provider: IdentityProvider, handle: string, probe: typeof sshM4Async, challenge?: string) {
   if (!isHandle(handle) || !['codex','cursor'].includes(provider)) return null;
+  const mode = challenge === undefined ? 'reveal' : 'compare';
   const code = `const scope=${vendorScope.toString()}, derive=${accountHandle.toString()}, reply=${writeIdentityWireReply.toString()};
 const provider=${JSON.stringify(provider)}, handle=${JSON.stringify(handle)};
+const challenge=${JSON.stringify(challenge)};
+const answer=value=>reply(value,challenge===undefined ? 'email' : 'proof');
 try {
  const fs=require('node:fs'), os=require('node:os'), path=require('node:path');
  const dir=path.join(os.homedir(),'.config/tokenlayer');
@@ -24,16 +27,29 @@ try {
  const current=()=>{
    const c=read(path.join(os.homedir(),'.t3/caches',provider+'.json')), parts=scope(c,provider);
    const age=Date.now()-Date.parse(c.checkedAt);
-   return parts && age>=-60000 && age<=600000 && derive(key,parts,c.auth.email)===handle ? c.auth.email : null;
+   return parts && age>=-60000 && age<=600000 && derive(key,parts,c.auth.email)===handle
+     ? challenge===undefined ? c.auth.email : derive(challenge,parts,c.auth.email) : null;
  };
- const email=selected() && current();
- reply(email && selected() && current()===email ? email : null);
-} catch {reply(null);}`;
+ const value=selected() && current();
+ answer(value && selected() && current()===value ? value : null);
+} catch {answer(null);}`;
   const remote = `~/.bun/bin/bun -e '${code.replaceAll("'", "'\\''")}'`;
   try {
     const result = await probe(remote);
     if (result.exitCode !== 0 || result.stdout.length > 1024) return null;
-    const email = JSON.parse(result.stdout).email;
+    const reply = JSON.parse(result.stdout);
+    if (mode === 'compare') return isHandle(reply.proof) ? reply.proof : null;
+    const email = reply.email;
     return typeof email === 'string' && email.length <= 254 && /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email) ? email : null;
   } catch { return null; }
+}
+
+export function readVendorIdentity(provider: IdentityProvider, handle: string, probe = sshM4Async): Promise<string | null> {
+  return readSelectedM4(provider, handle, probe);
+}
+
+/** Verify the selected M4 cache and emit only a proof for this comparison. Never request a reveal to pair meters. */
+export function readVendorProof(provider: IdentityProvider, handle: string, challenge: string, probe = sshM4Async) {
+  if (!/^[0-9a-f]{64}$/.test(challenge)) return Promise.resolve(null);
+  return readSelectedM4(provider, handle, probe, challenge);
 }

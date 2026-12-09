@@ -11,6 +11,9 @@ import { fakeHub, state } from "../fable/fixtures";
 import { createHandler } from "../../src/dashboard/server";
 import { page } from "../../src/dashboard/page";
 import { readHandReading } from "../../src/dashboard/hand-reading";
+import { macNote, vendorCollector } from "../../src/dashboard/vendor-history";
+import { readVendorSnapshot } from "../../src/dashboard/vendors";
+import { envelope } from "../../src/usage/vendor-transfer";
 import type { M4Snapshot } from "../../src/dashboard/tools";
 import { labelHash } from "../../src/lib/hash";
 import { israelDay } from "../../src/usage-daily/types";
@@ -19,6 +22,7 @@ import { spendApps } from "./fixtures/spend-apps";
 import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segments";
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
+import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -1378,6 +1382,117 @@ for (const width of [390, 1440])
         expect.stringMatching(/^Monthly limit, Grok, Composer & Auto 100% left inferred from reset; resets/),
         "Monthly limit, other models Not current"]);
       expect(await b.evaluate("document.documentElement.scrollWidth")).toBeLessThanOrEqual(width);
+    } finally {
+      await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: clockScript });
+      await b.send("Page.navigate", { url: "about:blank" });
+      server.stop(true);
+    }
+  }, 30_000);
+test.skipIf(!chrome)("Usage limits cards: matched Codex refreshes keep both Mac labels quiet until the M4 is stale", async () => {
+  const { ticks, sample } = matchedCodexRefresh(now);
+  let snapshot = await sample(ticks[0]!);
+  const fetchOverview = overviewHandler();
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (new URL(request.url).pathname !== "/api/vendors") return fetchOverview(request);
+    return Response.json(snapshot, { headers: { "Cache-Control": "no-store" } });
+  } });
+  const b = shared;
+  const card = "document.querySelector('#limits article[data-lab=codex]')";
+  const status = `(card => {
+    if (!card) return "{}";
+    const body = card.querySelector(".lab-body"), summary = card.querySelector(".lab-summary");
+    return JSON.stringify({ expanded: !body.hidden, collapsed: !summary.hidden,
+      summary: summary.textContent, visibleSummary: summary.hidden ? null : summary.innerText,
+      note: body.hidden ? null : card.querySelector(".mac-note")?.innerText ?? null });
+  })(${card})`;
+  const toggle = () => b.evaluate(`${card}.querySelector(".collapse").click(); true`);
+  const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    window.usageClock = ${ticks[0]!.now};
+    Date.now = () => window.usageClock;
+    const schedule = window.setInterval.bind(window);
+    window.setInterval = (fn, delay, ...args) => {
+      if (delay === 60000) { window.tickUsageRefresh = fn; return 0; }
+      return schedule(fn, delay, ...args);
+    };
+  ` });
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await b.goto(`http://127.0.0.1:${server.port}/`);
+    const labels = [];
+    const leftByTick = [80, 79, 78, 77, 76, 74];
+    for (const [index, tick] of ticks.entries()) {
+      if (index > 0) {
+        snapshot = await sample(tick);
+        await b.evaluate(`window.usageClock = ${tick.now}; window.tickUsageRefresh(); true`);
+      }
+      // A different percentage on every tick confirms the new response was rendered before we read either label.
+      const left = `${leftByTick[index]}% left`;
+      const refreshed = await until(b, status, (m) => m.summary?.startsWith(left));
+      expect(refreshed.summary).toStartWith(left);
+      expect(refreshed.collapsed).toBe(index > 0);
+      if (refreshed.collapsed) await toggle();
+      const expanded = JSON.parse(await b.evaluate(status));
+      expect(expanded.expanded).toBe(true);
+      await toggle();
+      const collapsed = JSON.parse(await b.evaluate(status));
+      expect(collapsed.collapsed).toBe(true);
+      expect(collapsed.visibleSummary).toStartWith(left);
+      labels.push({ tick: tick.name, note: expanded.note, summaryLabel: collapsed.visibleSummary.includes("read on the M1") });
+    }
+    expect(labels).toEqual([
+      { tick: "fresh M4 newer", note: null, summaryLabel: false },
+      { tick: "fresh M1 newer", note: null, summaryLabel: false },
+      { tick: "fresh M4 newer again", note: null, summaryLabel: false },
+      { tick: "fresh M1 newer again", note: null, summaryLabel: false },
+      { tick: "M4 stale", note: "Read on the M1 while the M4 is not reporting.", summaryLabel: true },
+      { tick: "M4 recovered", note: null, summaryLabel: false },
+    ]);
+  } finally {
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 30_000);
+
+// PR #323: the M4's transfer is 40 min old while the M1's own cache is fresh. The branch shows the M1 reading and says which
+// Mac took it: Codex is the same account (confirmed), Grok Build's account is not confirmed, so its line is the M1's own.
+// The "before" run (U2_BASE) serves main's browser files with what main served: the stale M4 transfer only.
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Usage limits cards: a stale M4 transfer with a fresh M1 cache names the Mac, at ${width} px`, async () => {
+    const at = (ms: number) => new Date(now + ms).toISOString(), H = 3600_000, MIN = 60_000;
+    const m4At = now - 40 * MIN, handle = (c: string) => c.repeat(32);
+    const remote = () => readVendorSnapshot(async () => ({ mtimeMs: m4At, text: JSON.stringify(envelope({
+      codex: { pct: 12, window: "7d", observed_at: new Date(m4At).toISOString(), resets_at: at(3 * 24 * H), stale: false, account_handle: handle("a") },
+      cursor: { pct: 54, window: "30d", observed_at: new Date(m4At).toISOString(), resets_at: at(6 * 24 * H), stale: false, account_handle: handle("c") },
+    }, m4At)) }), now);
+    const local = async () => ({
+      codex: { pct: 30, window: "7d", observed_at: at(-MIN), resets_at: at(3 * 24 * H), stale: false, account_handle: handle("b"), source: "t3-cache:codex", windows: [] },
+      cursor: { pct: 61, window: "30d", observed_at: at(-MIN), resets_at: at(6 * 24 * H), stale: false, account_handle: handle("d"), source: "t3-cache:cursor", windows: [] },
+    });
+    let shown: any = await remote();
+    if (!process.env.U2_BASE) await vendorCollector({ queryJSON: async () => [] as any, insert: async () => {} }, remote, () => now, async () => null,
+      { local: local as any, match: async (id) => id === "codex" ? true : null, publish: s => { shown = s; } })();
+    const rows = Object.fromEntries(["codex", "cursor"].map(id => [id, { ...shown.vendors[id], windows: undefined }]));
+    const server = serveOverview(true, undefined, () => null, undefined, null, rows);
+    const b = shared;
+    const { identifier: clockScript } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${now};` });
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const m = await until(b, `document.querySelector('#limits article.lab[data-lab=cursor] .lab-body') ? JSON.stringify(Object.fromEntries(
+        ['codex','cursor'].map(id => { const g = document.querySelector('#limits article.lab[data-lab=' + id + ']');
+          const note = g.querySelector('.mac-note');
+          return [id, { note: note ? note.textContent : null, first: g.querySelector('.lab-body').firstElementChild.className,
+            rect: g.getBoundingClientRect().toJSON() }]; }))) : "{}"`, (x) => !!x.cursor);
+      if (process.env.D2_SHOTS) for (const id of ["codex", "cursor"]) {
+        const r = m[id].rect, y = r.y + (await b.evaluate("scrollY"));
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y, width, height: r.height, scale: 1 } });
+        await Bun.write(join(process.env.D2_SHOTS, `mac-${width}-${id}-card.png`), Buffer.from(shot.data, "base64"));
+      }
+      expect(await b.evaluate("document.documentElement.scrollWidth")).toBeLessThanOrEqual(width);
+      if (process.env.U2_BASE) return;
+      expect(m.codex).toMatchObject({ note: macNote(false), first: "lab-note mac-note" });
+      expect(m.cursor).toMatchObject({ note: macNote(true), first: "lab-note mac-note" });
     } finally {
       await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: clockScript });
       await b.send("Page.navigate", { url: "about:blank" });

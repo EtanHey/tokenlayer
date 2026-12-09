@@ -8,6 +8,8 @@ import { assetResponse, textBody } from "./http-text";
 import { readCache } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
+import { localVendorSource } from "./vendor-sources";
+import { readVendorInbox } from "../usage/vendor-queue";
 import { FRESH_MINUTES, seasonalPath, type Observation as Reading } from "../forecast/seasonal";
 import { RESET_TOLERANCE_MS, roughPath } from "../forecast/rough";
 import { liveClaudeHistory } from "../forecast/history";
@@ -720,6 +722,9 @@ export function start(page?: (token: string, view: View) => string) {
     throw Error("Dashboard identity configuration required");
   }
   const ch = ClickHouse.fromEnv(env);
+  const config = join(homedir(), ".config/tokenlayer");
+  const local = localVendorSource();
+  let current: Awaited<ReturnType<typeof readVendorSnapshot>> | undefined;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     maxRequestBodySize: 8192,
@@ -734,14 +739,18 @@ export function start(page?: (token: string, view: View) => string) {
       origin:
         env.TOKENLAYER_DASHBOARD_ORIGIN ?? "https://locals-macbook-pro.tail5ef6be.ts.net:8448",
       secret: crypto.randomUUID(),
-      identityKey: accountKey(join(homedir(), ".config/tokenlayer")),
+      identityKey: accountKey(config),
+      vendorSnapshot: async () => current ?? readVendorSnapshot(),
       hub: routingHub(env, ch),
       fableAccount: env.TOKENLAYER_FABLE_ACCOUNT,
       ch,
       page,
     }),
   });
-  const stopCollection = startVendorCollection(ch, readVendorSnapshot, writeErr, readAgyFile);
+  const stopCollection = startVendorCollection(ch, readVendorSnapshot, writeErr, readAgyFile, {
+    local:local.read, match:local.match, inbox:() => readVendorInbox(config),
+    publish:snapshot => {current = snapshot;},
+  });
   const stop = server.stop.bind(server);
   server.stop = ((...args: Parameters<typeof stop>) => { stopCollection(); return stop(...args); }) as typeof server.stop;
   return server;
