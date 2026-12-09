@@ -15,7 +15,8 @@ test('distinct observations support burn and projection; duplicate polls do not'
 test('reset boundary and decreasing utilization never project exhaustion', () => {
  const first = enrich(fixture(now-1800000,'0.8'), [], now-1800000);
  expect(enrich(fixture(now,'0.1'),first.history,now).accounts[0]!.projected_weekly_empty_at).toBeNull();
- expect(enrich(fixture(now,'0.1'),first.history,now+3*3600000).history).toHaveLength(0);
+ expect(enrich(fixture(now,'0.1'),first.history,now+3*3600000).history.map(s=>s.window)).toEqual(['weekly','weekly']);
+ expect(enrich(fixture(now,'0.1'),first.history,now+25*3600000).history).toHaveLength(0);
 });
 
 test('stale observations cannot become a fresh hour of samples', () => {

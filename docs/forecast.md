@@ -1,10 +1,10 @@
 # Usual-week forecast and its weekly check
 
-Every Usage card predicts its meter with the **usual week**, the hour-of-week model from #294
+The default Usage view predicts each account or vendor meter with the **usual week**, the hour-of-week model from #294
 (`src/forecast/seasonal.ts`, shared with `scripts/forecast-backtest/evaluate.ts`). Each hour of the week moves the
 line by that hour's typical increase. The increase is learned only from that meter's own readings, and only from the
 same hour in at least two earlier weeks. If an hour has no such support, the line stops rather than guessing. A
-meter with less than two weeks of history shows no line, says why, and shows no flat substitute. **Recent pace** is
+meter with fewer than two usable earlier weeks explains why its usual-week line is unavailable. **Recent pace** is
 still available as the second view (`?forecast=pace`) until two more full weekly checks confirm the result.
 
 The header shows only the controls that change the view on screen. The usual week has no pace lookback, so its picker
@@ -21,16 +21,16 @@ to load leaves the shown one in place, with a way back.
 - **Learned from**: the days of history used and how many earlier weeks support each hour.
 - **No usual-week line**: the card says why (no recent reading, too little history, this hour too thin, reset unknown or
   passed), the last reading, the history on record and what would bring the line back. When the meter's current level is
-  known and it has at least an hour of readings in this reset cycle, the card instead draws a dotted **Rough estimate**
-  at its last 24 h pace, says what it is based on, and that the weekly check does not score it. It never takes the
-  usual week's name, legend or accuracy rows. Claude's pool draws a rough line only when every account has one, and
-  its basis names each account's own pace, span and readings. A line running past the chart's last date is cut at the
+  known and it has readings at least 15 minutes apart in this reset cycle, the card instead draws a dotted **Rough estimate**
+  from its recent readings and says what it is based on. The fallback is unscored. Claude's account and pool
+  fallback uses the shared estimate below. The usual-week explanation gives the usable earlier-week count
+  and distinguishes missing hour slots from unknown or changed resets and pairs that cannot establish a pace. A line running past the chart's last date is cut at the
   edge; its summary still describes the whole line. With neither line, the card says why each is missing. An
   Antigravity pool too new for a chart still states its weekly forecast state beside the five-hour one.
 - **Rough line and the current reset**: a rough line is drawn only from readings of the reset cycle the card's current
   reading is in (its reset within a minute of the recorded one), and never past the earlier of the two resets. Readings
-  from another cycle give no line and say it needs readings from this one. Claude's pool stops at the first account's
-  reset.
+  from another cycle give no line and say it needs readings from this one. The shared fill-first estimate
+  includes reported refills over its seven-day horizon.
 - **History did not load**: when the forecast history read fails, Antigravity, Codex and Grok Build keep their current
   meters (and an Antigravity meter's off state and chart) and say the forecast history did not load. The time and that
   the next refresh (every minute) tries again are said once per card. That is distinct from too little history and from
@@ -69,10 +69,24 @@ No known pace on any account means **Pool demand unknown**, with no Recent pace 
 A measured zero remains a valid zero-demand forecast. Account percentages are summed points, not weighted tokens;
 the hub does not report allowance sizes. Unknown current quota still prevents a pooled projection.
 
-Other routing modes keep independent account projections, labelled “Split by model family; each account projected
-on its own pace.” Usual week and its rough fallback still use independent per-account history; they explicitly say
-spillover is not included. A true pooled usual week needs uncapped hourly demand before dispatch, rather than slopes
-from already capped account paths. `usage.json`'s `projected_*` fields also remain per-account. Both are follow-ups.
+## Shared Claude exhaustion estimate
+
+`predictClaude` in `src/forecast/claude-prediction.ts` supplies the default Claude pool estimate, each account's
+rough fallback, and the weekly exhaustion fields in `usage.json`. Both callers pass current levels, resets,
+credential cooling, selector ranks and numeric readings. Given the same inputs and clock, both return the same
+exhaustion times. The dashboard reads recent hub rows and the writer retains observations from its own collections,
+so the available readings may differ. The **Recent pace** view compares a user-selected lookback separately.
+
+The shared estimate prefers the last hour and falls back to up to 24 h. It needs two readings at least 15 minutes
+apart ending at the current reading, with a known reset and no decrease or reset change in between.
+Confirmed fill-first projects the combined measured demand through the routes. An idle waiting account supplies
+capacity without an individual pace. A missing reset leaves the date blank and keeps the line based on
+reported refills only. A measured zero on a waiting route cannot establish demand when the serving
+route is unknown. Missing current capacity or unknown demand leaves the date blank and the dashboard says why.
+
+Other routing states use the accounts' own paces. The dashboard labels a rough pooled total that holds unknown slopes
+flat until the first known reset. It gives no pooled exhaustion date in that mode. A pooled usual-week forecast
+would need uncapped hourly demand to route, while the existing usual-week model predicts individual meters.
 
 ## The weekly check
 

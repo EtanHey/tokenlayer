@@ -118,3 +118,16 @@ test("the current reading's reset bounds the line; a different cycle or an unkno
   expect(at(null)).toMatchObject({ points: null, cause: "unknown-reset" });
   expect(at(now - MIN)).toMatchObject({ points: null, cause: "past-reset" });
 });
+
+test("the recorded Codex weekly rise supports a rough line when the usual week has no usable slots", () => {
+  // Dec 8 Codex SELECT pair, 59 → 60% in 42 min 59.680 s, rebased together with its reset.
+  const latest = now - MIN;
+  const currentReset = latest + 4 * 24 * HOUR + 2 * HOUR + 2 * MIN + 46_516;
+  const rows = known([{ at: latest - 2_579_680, pct: 59, reset: currentReset },
+    { at: latest, pct: 60, reset: currentReset }]);
+  const vendor = { ...o, claude: false };
+  expect(seasonalPath(rows, now, vendor)).toMatchObject({ points: null, hour_weeks: 0 });
+  const rough = roughPath(rows, now, vendor);
+  expect(rough).toMatchObject({ method: "recent-pace", readings: 2, lookback_hours: 24 });
+  expect(rough.points?.[0]).toEqual({ t: now, v: 60 });
+});

@@ -86,7 +86,7 @@ test("overview window validation, aggregate shape and effective catalogs", async
     const r = await get(h, "/api/overview?window=" + window);
     expect(r.status).toBe(200);
     const body = await r.json();
-    expect(Object.keys(body).sort()).toEqual(["accounts", "agents", "as_of", "burn", "forecast", "history", "limits", "pace_span", "routing", "spend", "window"]);
+    expect(Object.keys(body).sort()).toEqual(["accounts", "agents", "as_of", "burn", "forecast", "history", "limits", "pace_span", "prediction", "routing", "spend", "window"]);
     expect(body.pace_span).toBe(window);
     expect(body.accounts[0].models).toEqual(["claude-fable-5-2"]);
     expect(body.accounts[0]).toHaveProperty("read_at");

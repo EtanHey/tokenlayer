@@ -218,26 +218,27 @@ retain the validated additive fields and remain top-level `stale: true`.
 
 ### Routed Claude forecasts
 
-When the hub controller confirms `mode=off` and `applied=OFF`, the writer uses
-fill-first routing for `accounts[].projected_weekly_empty_at`. Combined demand is
-the sum of known, nonnegative weekly paces over the last hour (at least 15 minutes
-of observations per measured pace). If the account serving at the start has no
-measured pace, demand is unknown, even when an idle account has a measured zero.
-When all candidates are cooling, the first ranked enabled candidate supplies
-that pace requirement.
-The idle account takes known demand after the account ahead of it empties. Its own `burn_weekly_pct_per_hour` stays unchanged.
-The shared pure dispatcher in `src/lib/pool-dispatch.ts` drives both this writer
-and the dashboard's recent-pace chart. The writer always uses its one-hour
-observation window; the dashboard uses the selected lookback, so they need not
-produce identical demand or dates. Both use descending hub priority, then Auth.ID byte order, with refills and credential cooling, over a seven-day horizon. Disabled
-and authentication-failed accounts cannot serve. Session affinity and per-model
-cooling may differ from this pool model.
+The writer and the dashboard's default Claude estimate call `predictClaude` in
+`src/forecast/claude-prediction.ts` for account and pool exhaustion. The same
+input observations, clock and routing produce the same output. The writer
+uses the last hour when it contains a measured pace, or falls back to up to 24
+hours of retained weekly readings. Fable retains its one-hour estimate.
+A weekly pace needs at least 15 minutes of distinct readings in the current
+known reset cycle. The dashboard's Recent pace picker selects a separate comparison.
+
+When the controller confirms `mode=off` and `applied=OFF`, the shared estimator
+uses `dispatchPool` with measured combined demand. Priority descends, with Auth.ID
+byte order breaking ties. Over seven days the estimate accounts for refills,
+credential cooling, and disabled or authentication-failed accounts. Waiting
+accounts serve in turn even without their own measured pace. A zero measured
+only on a waiting account leaves demand unknown if the serving account lacks a pace.
+Session affinity and per-model cooling can affect actual routing.
 
 `accounts[].projection_basis` is `routed` for that confirmed model, otherwise
 `own-pace`. This describes the weekly forecast; `basis` still describes the
 capacity reading (`measured` or `inferred`), and the Fable cap forecast remains on
 its own measured pace. Missing route ranks fall back to own pace. Unknown demand
-or missing weekly capacity produces null routed forecasts, never invented zero
+or missing weekly capacity or reset information produces null routed dates, never invented zero
 burn. A null projection can also mean no exhaustion within the seven-day horizon.
 
 `claude.first_empty_at` is the earliest known enabled account exhaustion;

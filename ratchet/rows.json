@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "rows": [
+    {"id": "pool-prediction-with-pace", "metric": "Pool prediction present when any account has a pace and current quotas are known", "kind": "unit", "runner": "ci", "direction": "pass", "ceiling": true, "command": "bun test ./tests/forecast/shared-prediction.test.ts", "timeout_s": 10},
     {"id": "vendor-reading-gap", "metric": "No vendor reading gap over 12 minutes while either Mac is collecting (Codex weekly replay)", "kind": "unit", "runner": "ci", "direction": "pass", "ceiling": true, "command": "bun test ./tests/dashboard/vendor-gap.test.ts ./tests/dashboard/vendor-queue.test.ts", "timeout_s": 10},
     {"id": "session-date-exemption-count", "metric": "Fixed-date source exemptions", "kind": "unit", "runner": "ci", "direction": "max", "ceiling": 73, "growth": 0, "allowance": 0, "unit": "files", "command": "node -e \"console.log(JSON.parse(require('node:fs').readFileSync('scripts/session-date-exemptions.json', 'utf8')).length)\"", "timeout_s": 10},
     {

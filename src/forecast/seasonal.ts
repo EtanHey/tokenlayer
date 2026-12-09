@@ -51,16 +51,20 @@ export function grid<R extends Reading>(points: Point<R>[], origin: number): (Po
 
 /** For each future hour `offset` after the origin: the mean rate (points per hour) of the same hour-of-week in earlier
  * weeks, and how many weeks it came from. A pair must stay inside one known-reset episode, 15 min or more apart. */
-export function seasonSupport(slots: (Point | null)[], length: number): { rate: number | null; weeks: number }[] {
+export function seasonSupport(slots: (Point | null)[], length: number): { rate: number | null; weeks: number; gaps: number; resets: number; short: number }[] {
   return Array.from({ length }, (_, offset) => {
     const rates: number[] = [];
-    for (let i = slots.length + offset - WEEK_HOURS; i >= 1; i -= WEEK_HOURS) {
+    let gaps = 0, resets = 0, short = 0;
+    for (let back = WEEK_HOURS; back <= WINDOW_DAYS * 24 + offset - 2; back += WEEK_HOURS) {
+      const i = slots.length + offset - back;
       if (i >= slots.length) continue; // no interval ending beyond the origin
       const a = slots[i-1], b = slots[i];
-      if (!a || !b || !a.episode.reset || a.episode !== b.episode || b.row.at - a.row.at < 15 * MIN) continue;
+      if (!a || !b) { gaps++; continue; }
+      if (!a.episode.reset || a.episode.reset !== b.episode.reset) { resets++; continue; }
+      if (a.episode !== b.episode || b.row.at - a.row.at < 15 * MIN) { short++; continue; }
       rates.push(Math.max(0, b.row.pct - a.row.pct) * HOUR / (b.row.at - a.row.at));
     }
-    return { rate: rates.length >= MIN_WEEKS ? rates.reduce((a, b) => a + b, 0) / rates.length : null, weeks: rates.length };
+    return { rate: rates.length >= MIN_WEEKS ? rates.reduce((a, b) => a + b, 0) / rates.length : null, weeks: rates.length, gaps, resets, short };
   });
 }
 export const seasonRates = (slots: (Point | null)[], length: number) => seasonSupport(slots, length).map(s => s.rate);
@@ -141,6 +145,7 @@ export type SeasonalAbstain = { method: "hour-of-week"; points: null; reason: st
   last_at: string | null;
   /** Earlier weeks with a usable reading pair at the origin's hour (the usual week needs MIN_WEEKS). */
   hour_weeks: number;
+  hour_limits?: string[];
   /** The evidence that would let the line be drawn, in plain words. */
   next: string };
 export type SeasonalResult = SeasonalPath | SeasonalAbstain;
@@ -182,12 +187,16 @@ export function seasonalPath(rows: Observation[], now: number,
   const firstAt = b.visible[0]?.at;
   const history_days = firstAt === undefined ? 0 : Math.max(0, Math.floor((now - firstAt) / DAY * 10) / 10);
   const last_at = b.visible.length ? new Date(b.visible.at(-1)!.at).toISOString() : null;
-  const abstain = (cause: Cause, reason: string, hour_weeks: number): SeasonalAbstain =>
-    ({ method: "hour-of-week", points: null, reason, cause, history_days, last_at, hour_weeks, next: nextFor(cause, o.freshMinutes, history_days) });
+  const abstain = (cause: Cause, reason: string, hour: ReturnType<typeof seasonSupport>[number]): SeasonalAbstain =>
+    ({ method: "hour-of-week", points: null, reason, cause, history_days, last_at, hour_weeks: hour.weeks,
+      hour_limits: [...(hour.gaps ? ["missing readings for one or both hours"] : []),
+        ...(hour.resets ? ["unknown or changed reset"] : []),
+        ...(hour.short ? ["readings too close together or interrupted by a drop"] : [])],
+      next: nextFor(cause, o.freshMinutes, history_days) });
   if ("abstain" in b) {
     // Coverage at this hour from what is on record, so a stale or reset meter still says how much history it has.
-    const weeks = b.visible.length ? seasonSupport(grid(episodes(b.visible, o.claude), Math.floor(now / HOUR) * HOUR), 1)[0]!.weeks : 0;
-    return abstain(CAUSE[b.abstain], why(b.abstain, o.freshMinutes), weeks);
+    const hour = seasonSupport(grid(episodes(b.visible, o.claude), Math.floor(now / HOUR) * HOUR), 1)[0]!;
+    return abstain(CAUSE[b.abstain], why(b.abstain, o.freshMinutes), hour);
   }
   const { anchor, reset, slots } = b.basis;
   const tick = Math.floor(now / HOUR) * HOUR;
@@ -209,7 +218,7 @@ export function seasonalPath(rows: Observation[], now: number,
     out.push({ t: end, v: seasonalAt(rates, anchor.pct, now, end)! });
   }
   if (out.length < 2) return history_days < MIN_WEEKS * 7
-    ? abstain("short-history", `needs two earlier weeks of readings; has ${history_days} days`, support[0]?.weeks ?? 0)
-    : abstain("sparse-hour", "this hour had too few readings in earlier weeks", support[0]?.weeks ?? 0);
+    ? abstain("short-history", `needs two earlier weeks of readings; has ${history_days} days`, support[0]!)
+    : abstain("sparse-hour", "this hour had too few readings in earlier weeks", support[0]!);
   return { method: "hour-of-week", origin: now, points: inferred ? [{t:inferred.at,v:0}, ...out] : out, ...(inferred ? {inferred_from:inferred.at} : {}), stop, weeks: { min, max }, history_days };
 }

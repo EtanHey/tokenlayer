@@ -13,6 +13,7 @@ import { readVendorInbox } from "../usage/vendor-queue";
 import { FRESH_MINUTES, seasonalPath, type Observation as Reading } from "../forecast/seasonal";
 import { RESET_TOLERANCE_MS, roughPath } from "../forecast/rough";
 import { liveClaudeHistory } from "../forecast/history";
+import { dashboardPrediction } from "./claude-prediction";
 import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
   paceSQL, paceRowsWithin, PACE_LOOKBACKS, lookbackKey, paceWindowWords, type PaceLookback, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
@@ -649,6 +650,19 @@ export function createHandler(o: {
               run_out: view24!.kind === "lasts" ? "not before reset" : p24.empty_at,
               next_reset: resetGain(m, p24, now) } }];
         })) })),
+      ...(lean || current === null ? {} : { prediction: dashboardPrediction(current.map(c => ({
+        id: c.credential,
+        rank: c.route_rank,
+        enabled: c.blocked === null,
+        cool: toMs(c.cooldown_until) || null,
+        used: c.weekly.pct,
+        reset: toMs(c.weekly.reset_at) || null,
+        observed: toMs(c.weekly.observed_at),
+        measured: c.weekly.basis === "measured",
+        rows: samplesFrom(rows24 ?? [], c.credential, "weekly").map(r => ({
+          ...r, pct: Math.round(r.pct * 10) / 10, reset: r.reset || null,
+        })),
+      })), state, now, rows24 !== null) }),
       // The default prediction: each account meter's own hour-of-week line and its own measured error (additive field).
       ...(lean ? {} : { forecast: current === null || seasonal === null ? { error: "Forecast history unavailable" } : (() => {
         const scores = forecastScores();
