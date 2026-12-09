@@ -29,3 +29,11 @@ test('an idle account with unknown reset still supplies capacity but gives no ro
   expect(dashboard.prediction.pool_empty_at).toBeNull();
   expect(writer.claude.pool_empty_at).toBeNull();
 });
+
+test('an own-pace pool line explains why it has no pooled date', async () => {
+  const { dashboard } = await replay({ unconfirmedRouting: true });
+  expect(dashboard.prediction.basis).toBe('own-pace');
+  expect(dashboard.prediction.points.length).toBeGreaterThan(1);
+  expect(dashboard.prediction.pool_empty_at).toBeNull();
+  expect(dashboard.prediction.reason).toContain('A pooled date needs confirmed fill-first routing.');
+});

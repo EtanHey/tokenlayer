@@ -74,8 +74,10 @@ the hub does not report allowance sizes. Unknown current quota still prevents a 
 `predictClaude` in `src/forecast/claude-prediction.ts` supplies the default Claude pool estimate, each account's
 rough fallback, and the weekly exhaustion fields in `usage.json`. Both callers pass current levels, resets,
 credential cooling, selector ranks and numeric readings. Given the same inputs and clock, both return the same
-exhaustion times. The dashboard reads recent hub rows and the writer retains observations from its own collections,
-so the available readings may differ. The **Recent pace** view compares a user-selected lookback separately.
+exhaustion times. The dashboard reads recent quota observations from ClickHouse. The writer reads its own
+polled observations from `usage-history.jsonl`. The readings and eligible account set can differ between the
+two callers, so live exhaustion times can differ slightly. The **Recent pace** view compares a user-selected
+lookback separately.
 
 The shared estimate prefers the last hour and falls back to up to 24 h. It needs two readings at least 15 minutes
 apart ending at the current reading, with a known reset and no decrease or reset change in between.

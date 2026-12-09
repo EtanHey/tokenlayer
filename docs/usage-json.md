@@ -220,9 +220,12 @@ retain the validated additive fields and remain top-level `stale: true`.
 
 The writer and the dashboard's default Claude estimate call `predictClaude` in
 `src/forecast/claude-prediction.ts` for account and pool exhaustion. The same
-input observations, clock and routing produce the same output. The writer
-uses the last hour when it contains a measured pace, or falls back to up to 24
-hours of retained weekly readings. Fable retains its one-hour estimate.
+input observations, clock and routing produce the same output. The dashboard
+reads quota history from ClickHouse and the writer reads its own polled
+observations from `usage-history.jsonl`. The readings and eligible account set
+can differ between callers, so live exhaustion times can differ slightly.
+The writer uses the last hour when it contains a measured pace, or falls back
+to up to 24 hours of retained weekly readings. Fable retains its one-hour estimate.
 A weekly pace needs at least 15 minutes of distinct readings in the current
 known reset cycle. The dashboard's Recent pace picker selects a separate comparison.
 

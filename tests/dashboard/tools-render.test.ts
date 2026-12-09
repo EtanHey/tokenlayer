@@ -4529,8 +4529,8 @@ for (const width of [1440,390]) test.skipIf(!chrome)(`routing blocked pool fixtu
  } finally {await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
 },30000);
 
-// The real overview handler supplies the recorded replay. The fixture server only transports its result.
-test.skipIf(!chrome)("recorded Claude replay shows the routed pool and usual-week fallback", async () => {
+// The real overview handler supplies the replay. The fixture server only transports its result.
+test.skipIf(!chrome)("Claude replay fixture shows the routed pool and usual-week fallback", async () => {
   const clock = process.env.W9_CLOCK ? Number(process.env.W9_CLOCK) : Date.now();
   const { dashboard, writer, now: at } = await replayRecordedClaude({ clock });
   const server = serveOverview(false, undefined, () => null, undefined, null, {}, {
@@ -4578,5 +4578,77 @@ test.skipIf(!chrome)("recorded Claude replay shows the routed pool and usual-wee
     await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     await b.send("Emulation.setEmulatedMedia", { features: [] });
     server.stop(true);
+  }
+}, 30_000);
+
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estimate has no line at ${width} px`, async () => {
+  const { dashboardPrediction } = await import("../../src/dashboard/claude-prediction");
+  const { meter } = await import("../../src/dashboard/overview");
+  const { roughPath } = await import("../../src/forecast/rough");
+  const reset = Math.floor((now - 2 * HOUR_MS) / 1000) * 1000;
+  const nextReset = reset + 168 * HOUR_MS;
+  const observed = reset - HOUR_MS;
+  const rows = [0, 1].map(i => ({
+    at: observed - (1 - i) * HOUR_MS, available: observed - (1 - i) * HOUR_MS, pct: 90 + i * 10, reset,
+  }));
+  const rough = roughPath(rows, now, { claude: true, freshMinutes: 10, horizonHours: 168,
+    inferred: { at: reset, reset: nextReset } });
+  expect(rough).toMatchObject({ anchor: "inferred", rate_per_hour: 10 });
+
+  const b = shared;
+  const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${now};` });
+  const views = [];
+  try {
+    await b.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    for (const routing of [{ mode: "off", applied: "OFF" }, { mode: "off", applied: "APPLYING" }]) {
+      const id = labelHash("b");
+      const prediction = dashboardPrediction([
+        { id: labelHash("a"), rank: 0, enabled: true, used: 80, reset: nextReset, observed: now, measured: true, rows: [] },
+        { id, rank: 1, enabled: true, used: 0, reset: nextReset, observed, measured: false, rows },
+      ], routing, now, true);
+      expect(prediction).toMatchObject({ basis: routing.applied === "OFF" ? "routed" : "own-pace", points: null });
+      expect(prediction.accounts.find(a => a.id === id)).toMatchObject({ points: null, rate: null });
+      const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject(body) {
+        const account = body.accounts.find((a: any) => a.credential === id);
+        account.read_at = new Date(observed).toISOString();
+        account.weekly = meter({ utilization: 1, status: "rejected", reset: String(reset / 1000),
+          observed_at: account.read_at }, now);
+        body.forecast.accounts.find((a: any) => a.credential === id).weekly =
+          { points: null, reason: "needs two earlier weeks", rough };
+        body.routing = routing;
+        body.prediction = prediction;
+      } });
+      try {
+        await b.goto(`http://127.0.0.1:${server.port}/?forecast=usual`);
+        await until(b, `JSON.stringify({ ready: !!${CLAUDE}?.querySelector(".acct-switch") &&
+          document.querySelector("#limits-region")?.getAttribute("aria-busy") !== "true" })`, m => m.ready);
+        await b.evaluate(`${CLAUDE}.querySelector('[data-acct="${id}"]').click(); true`);
+        const view = await until(b, CLAUDE_VIEW, m => m.pressed?.[2] === "true");
+        views.push(view);
+        if (process.env.CLAUDE_ROUGH_SHOTS && routing.applied === "OFF") {
+          await b.evaluate(`${CLAUDE}.scrollIntoView(); true`);
+          await until(b, `JSON.stringify({ loaded: document.fonts.status === "loaded" })`, m => m.loaded);
+          const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.querySelector(".acct-view").getBoundingClientRect())`));
+          const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+            clip: { x: 0, y: r.y + await b.evaluate("scrollY"), width, height: r.height, scale: 1 } });
+          await Bun.write(join(process.env.CLAUDE_ROUGH_SHOTS, `claude-rough-${width}.png`), Buffer.from(shot.data, "base64"));
+        }
+      } finally {
+        await b.send("Page.navigate", { url: "about:blank" });
+        server.stop(true);
+      }
+    }
+    for (const view of views) {
+      expect(view.text).toContain("Rough estimate, weekly limit");
+      expect(view.text).toContain("prior measured pace");
+      expect(view.text).not.toContain("Usual week, weekly limit\nNo prediction yet");
+      expect(view.predicted).toBeGreaterThan(0);
+      expect(view.scroll).toBeLessThanOrEqual(view.width);
+    }
+  } finally {
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await b.send("Emulation.setEmulatedMedia", { features: [] });
   }
 }, 30_000);

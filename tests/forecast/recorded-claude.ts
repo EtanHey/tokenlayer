@@ -8,10 +8,10 @@ import { fakeHub, state } from '../fable/fixtures';
 const hour = 3_600_000;
 const iso = (at: number) => new Date(at).toISOString();
 
-// SELECT replay of the active weekly Claude series on Dec 8:
-// 00:00:03.374 → 00:15:10.402 UTC, 79 → 80% used. The real reset was Fri 19:00 UTC.
-// Shift the whole episode by a constant to keep the fixture usable at any clock.
-export async function replay(override?: { shortSpan?: boolean; unknownIdleReset?: boolean; clock?: number }) {
+// Dec 8 active weekly Claude series, shifted to the fixture clock. The first reading
+// (00:00:03.374 UTC, 79% used), short-span reading (00:12:29.013 UTC, 80% used) and
+// Fri 19:00 UTC reset are recorded. The long-span reading (00:15:10.402 UTC, 80% used) is synthetic.
+export async function replay(override?: { shortSpan?: boolean; unknownIdleReset?: boolean; unconfirmedRouting?: boolean; clock?: number }) {
   const first = Math.floor((override?.clock ?? Date.now()) / 1000) * 1000 + 374;
   const now = first + (override?.shortSpan ? 745_639 : 907_028);
   const reset = first + 91 * hour - 3374;
@@ -36,11 +36,12 @@ export async function replay(override?: { shortSpan?: boolean; unknownIdleReset?
       } },
       model_quotas: {},
     }));
-    // The full sibling is a controlled input. Both active pairs are recorded (the shorter ends at 00:12:29.013).
+    // The full sibling and its later reset are synthetic.
     Object.assign(hub.obs[0]!, files[0]);
     Object.assign(hub.obs[1]!, files[1]);
     const path = join(dir, 'state.json');
-    const routing = { mode: 'off', applied: 'OFF', ranks: { [labelHash('a')]: 0, [labelHash('b')]: 1 } };
+    const routing = { mode: 'off', applied: override?.unconfirmedRouting ? 'APPLYING' : 'OFF',
+      ranks: { [labelHash('a')]: 0, [labelHash('b')]: 1 } };
     await writeFile(path, JSON.stringify({ ...state(), ...routing }));
     const samples = rows;
     const handle = createHandler({

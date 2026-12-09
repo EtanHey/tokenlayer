@@ -43,7 +43,7 @@ export function dashboardPrediction(accounts: Inputs[0], routing: Inputs[1], now
   const missingReset = accounts.some(a => a.enabled && a.reset === null);
   const missingPace = forecasts.some((a, i) => accounts[i]!.enabled && a.rate === null);
   const reason = points ? routed ? (missingReset ? 'Fill-first in hub order. Some reset times are unknown.' : 'Fill-first in hub order.')
-    : 'Estimated separately for each account.' + (missingPace ? ' The estimate holds accounts with unknown pace at their last reading.' : '')
+    : 'Estimated separately for each account. A pooled date needs confirmed fill-first routing.' + (missingPace ? ' The estimate holds accounts with unknown pace at their last reading.' : '')
     : accounts.some(a => a.enabled && a.used === null) ? 'Current quota is unknown for an eligible account'
     : !historyLoaded ? 'Recent readings did not load'
     : 'Pool demand is unknown because there are too few recent readings in the same reset cycle';

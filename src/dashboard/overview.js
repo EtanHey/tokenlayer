@@ -2250,8 +2250,9 @@
     const routingNote = lab.pool?.fillFirst ? lab.notes.join("; ") : null;
     const own = served(weeklyOf(model), fc.error);
     const predicted = data.prediction?.accounts.find((a) => a.id === acct.credential);
-    const fallback = predicted ? { ...own, rough: { ...predicted,
-      reason: predicted.points ? null : own.rough?.points ? "the shared estimate has no measured pace for this account" : own.rough?.reason || data.prediction.reason } } : own;
+    const fallback = predicted && (predicted.points || !own.rough?.points)
+      ? { ...own, rough: { ...predicted, reason: predicted.points ? null : own.rough?.reason || data.prediction.reason } }
+      : own;
     const shown = shownLab(accountLab(model, rng, ui.view === "pace" ? lab.pool : null), fallback, rng, undefined, "weekly limit");
     // The hub sends no Fable entitlement signal: an unread Fable meter is unread, never "not on this account".
     const fable = acct.fable || { state: "none", pct: null };
