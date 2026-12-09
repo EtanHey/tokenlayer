@@ -274,7 +274,7 @@
       sum = [...sum.filter(p=>p.t < split), ...(routed ? routed.points : [{t:split,v:state.reduce((n,a)=>n+a.used,0)}])];
       sum24 = routed24 ? routed24.points : null;
       notes.push('Routing: fill-first, hub order; session affinity and per-model cooling may differ');
-      notes.push('Recent pace follows routing; usual week projects accounts independently, without spillover');
+      notes.push('Recent pace comparison follows hub routing');
       for (const s of starts) if (enabled(s.acct) && s.start.v < 100 && ms(s.acct.cooldown_until)>split)
         notes.push(`${s.acct.label} cooling until ${dayHm(ms(s.acct.cooldown_until))}`);
       const first = starts.find(s=>s.start.v < 100 && enabled(s.acct) && !(ms(s.acct.cooldown_until)>split));
@@ -1391,13 +1391,24 @@
     const last = f.last_at ? ms(f.last_at) : NaN;
     const parts = [cap1(f.reason)];
     if (Number.isFinite(last) && ["stale", "past-reset", "unknown-reset"].includes(f.cause)) parts.push(`last read ${dayHm(last)}`);
-    if (f.cause === "sparse-hour" || ((f.cause === "stale" || f.cause === "past-reset" || f.cause === "unknown-reset") && f.history_days > 0))
+    if (f.hour_limits && Number.isFinite(f.hour_weeks))
+      parts.push(`${count(f.hour_weeks, "usable earlier week")} at this hour`);
+    else if (f.cause === "sparse-hour" || (Number.isFinite(f.hour_weeks) && f.history_days > 0))
       parts.push(`${r0(f.history_days)} days on record` + (Number.isFinite(f.hour_weeks) ? `, ${count(f.hour_weeks, "earlier week")} at this hour` : ""));
+    if (f.hour_limits?.length) parts.push(f.hour_limits.join("; "));
     return parts.join("; ");
   }
   /** The rough line's stats: where it ends, and the straight-line pace it stands on. */
   function roughStats(r, cap, now) {
-    const end = r.points[r.points.length - 1], full = r.stop.why === "full" ? end : null;
+    const end = r.points[r.points.length - 1];
+    if (r.method === "shared-pace") {
+      const full = ms(r.empty_at);
+      return { outlook: Number.isFinite(full)
+        ? { value: full <= now ? "Empty now" : "Runs out " + dayHm(full), sub: r.reason || "If recent demand holds" }
+        : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: r.reason || "If recent demand holds" },
+        basis: { value: `Up to ${r.lookback_hours} h of readings`, sub: "Uses the last hour when it gives a pace" } };
+    }
+    const full = r.stop.why === "full" ? end : null;
     const outlook = full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, if the last ${r.lookback_hours} h pace holds` }
       : r.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(r.stop.at) + `, if the last ${r.lookback_hours} h pace holds` }
       : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: (r.stop.why === "first-full" ? "when the first account runs out, " : "") + `if the last ${r.lookback_hours} h pace holds` };
@@ -1411,6 +1422,8 @@
    * week cannot predict shows its rough line's stats instead, marked rough; with neither, why and what it needs next. */
   function usualStats(f, cap, now) {
     if ((!f || !f.points) && f && f.rough && f.rough.points) return { ...roughStats(f.rough, cap, now), rough: true, why: whyWords(f), need: f.next || null };
+    if (f?.rough?.method === "shared-pace" && f.rough.empty_at && ms(f.rough.empty_at) <= now)
+      return { outlook: { value: "Empty now", sub: "No eligible account has quota left" }, basis: null };
     if (!f || !f.points) return { outlook: { value: "No prediction yet", sub: f && f.reason ? whyWords(f) : "not enough history to predict yet" }, basis: null,
       need: f && f.next ? f.next : null, roughWhy: f && f.rough && !f.rough.points && f.rough.reason ? f.rough.reason : null };
     const full = f.points.find((p) => p.t > now && p.v >= cap - 0.05), end = f.points[f.points.length - 1];
@@ -1448,10 +1461,10 @@
     // For a pool only the shares resetting first return, not the entire pool level.
     const first = lab.models?.map(({acct})=>({at:ms(acct.weekly.reset_at),label:acct.label}))
       .filter(x=>x.at > rng.now).sort((a,b)=>a.at-b.at)[0];
-    const resetAt = first ? first.at : lab.resetAt;
+    const resetAt = g?.reset ?? (first ? first.at : lab.resetAt);
     let st = lab.st;
     if (resetAt > rng.now) {
-      const gain = lab.models ? (g?.stop.why === 'reset' && g.stop.at === resetAt ? g.gain ?? null : null)
+      const gain = g?.method === "shared-pace" ? g.gain : lab.models ? (g?.stop.why === 'reset' && g.stop.at === resetAt ? g.gain ?? null : null)
         : lab.used >= 100 ? 100 : g ? valueAt(g.points, resetAt, 'before') ??
           (g.stop.why === 'full' && g.stop.at <= resetAt ? cap : null) : null;
       st = {...st, nextReset:{...st.nextReset, value:dayHm(resetAt), gain:gain === null ? null : '+'+r0(gain)+'%',
@@ -1462,7 +1475,8 @@
     const dProj = used.length ? drain(used, used[0].t, rng.T1) : [];
     const end = used[used.length - 1];
     return { ...lab, st, usual,
-      steps: [...(lab.steps || []).filter((s) => s.t <= rng.now), ...(g && g.stop.why === "reset" && end && end.t === g.stop.at ? [{ t: end.t, gain: g.gain ?? end.v }] : [])],
+      compact: g?.method === "shared-pace" && used.length > 1 ? null : lab.compact,
+      steps: [...(lab.steps || []).filter((s) => s.t <= rng.now), ...(g && g.stop?.why === "reset" && end && end.t === g.stop.at ? [{ t: end.t, gain: g.gain ?? end.v }] : [])],
       chart: { ...lab.chart, remaining: { ...lab.chart.remaining, proj: toLeft(used, cap), proj24: null },
         drain: { ...lab.chart.drain, proj: dProj, proj24: null },
         drainCap: Math.max(2, Math.ceil(Math.max(0, ...lab.chart.drain.rec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
@@ -2007,7 +2021,7 @@
         ${lab.chart.remaining.inferred ? `<span class="k inferred-key">Inferred since ${esc(dayHm(lab.chart.remaining.inferred[0].t))}</span>` : ""}
         ${lab.chart.remaining.held ? `<span class="k held-key"><svg width="16" height="4" aria-hidden="true"><line x1="1" y1="2" x2="15" y2="2" stroke="var(--accent)" stroke-width="2" stroke-opacity="0.45" stroke-linecap="round"/></svg>Held since ${esc(dayHm(lab.chart.remaining.held[0].t))}, no requests</span>` : ""}
         ${usual && !(lab.usual && lab.usual.line) ? "" // no dashed line is drawn, so the legend names none
-          : rough ? `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="1" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-dasharray="0.5 4.5"/></svg>Rough estimate at the last ${esc(String(lab.usual.line.lookback_hours))} h pace</span>`
+          : rough ? `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="1" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-dasharray="0.5 4.5"/></svg>Rough estimate ${lab.usual.line.method === "shared-pace" ? "from recent readings" : `at the last ${esc(String(lab.usual.line.lookback_hours))} h pace`}</span>`
           : `<span class="k"><svg width="16" height="4" aria-hidden="true"><line x1="0" y1="2" x2="16" y2="2" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/></svg>${usual ? "Predicted from the usual week" + (lab.usual?.line?.inferred_from ? " · inferred start" : "") : `Projected at the last ${esc(wlabel())} pace`}</span>`}</div>`);
       ui.charts.push({ wrap, cfg: { id: o.id, color: `--${o.color || lab.id}`, T0: rng.T0, T1: rng.T1, now: rng.now, cap: lab.cap || 100,
         steps: lab.steps || [], remaining: lab.chart.remaining, drain: lab.chart.drain, drainCap: lab.chart.drainCap, gaps: lab.chart.gaps,
@@ -2204,16 +2218,19 @@
     if (ui.claudeView === "pool") {
       const fs = lab.models.map(weeklyOf);
       const missing = lab.models.find((m, i) => !fs[i] || !fs[i].points);
-      const f = lab.pool && !missing ? sumForecasts(fs, lab.pool.split) : null;
+      const shared = data.prediction;
+      const f = !shared && lab.pool && !missing ? sumForecasts(fs, lab.pool.split) : null;
       const miss = missing && (weeklyOf(missing) || {});
-      const why = fc.error || (missing ? `${missing.acct.label}: ${miss.reason ? whyWords(miss).replace(/^./, (c) => c.toLowerCase()) : "no usual-week line"}` : "the pooled total needs every account's reading");
-      // No pooled usual week: the accounts' rough lines add up to a rough pool line, only when every account has one.
+      const why = fc.error || (missing ? `${missing.acct.label}: ${miss.reason ? whyWords(miss).replace(/^./, (c) => c.toLowerCase()) : "no usual-week line"}` : shared ? "the usual week is calculated for each account separately" : "the pooled total needs every account's reading");
+      // Older responses carried only per-account forecast lines.
       const noRough = lab.models.find((m, i) => !(fs[i] && fs[i].rough && fs[i].rough.points));
-      const rough = !f && lab.pool && !noRough ? sumForecasts(fs.map((x) => x.rough), lab.pool.split, lab.models.map((m) => m.acct.label))
+      const rough = shared || (!f && lab.pool && !noRough ? sumForecasts(fs.map((x) => x.rough), lab.pool.split, lab.models.map((m) => m.acct.label))
         : !f && noRough ? { method: "recent-pace", points: null,
-          reason: `${noRough.acct.label}: ${((fs[lab.models.indexOf(noRough)] || {}).rough || {}).reason || "no rough estimate served"}` } : null;
-      const shown = shownLab(lab, f || { points: null, reason: why, words: why, rough, next: miss && miss.next ? `${miss.next} for ${missing.acct.label}` : null }, rng, null, `weekly limit, ${poolWord.toLowerCase()}`);
-      if (shown.usual && !shown.usual.rough) { shown.usual.words = "Accuracy is measured for each account on its own; choose an account to see its record."; shown.usual.rows = null; }
+          reason: `${noRough.acct.label}: ${((fs[lab.models.indexOf(noRough)] || {}).rough || {}).reason || "no rough estimate served"}` } : null);
+      const shown = shownLab(lab, f || { points: null, reason: why, words: why, rough, next: !shared && miss && miss.next ? `${miss.next} for ${missing.acct.label}` : null }, rng, null, `weekly limit, ${poolWord.toLowerCase()}`);
+      if (shown.usual && !shown.usual.rough && !shared) { shown.usual.words = "Accuracy is measured for each account on its own; choose an account to see its record."; shown.usual.rows = null; }
+      const notes = shared && ui.view === "usual"
+        ? lab.notes.filter((n) => !n.startsWith("Pool demand unknown") && !n.startsWith("Recent pace comparison")) : lab.notes;
       const figNote = lab.freshness && !lab.freshness.fresh ? `<p class="fig-note stale">${ICON.clock}${esc(lab.freshness.words)}</p>` : "";
       // The pool has no single reset: the tile names the first account to reset.
       const first = lab.models.map((m) => ({ m, z: ms(m.acct.weekly.reset_at) })).filter((x) => Number.isFinite(x.z) && x.z > now)
@@ -2223,7 +2240,7 @@
         { pct: lab.used, state: lab.used === null ? "none" : "fresh", reset_at: null, when }, now, lab.cap),
         fablePoolTile(`Fable weekly limit, ${poolWord.toLowerCase()}`, fablePool(lab.models.map((m) => m.acct), now), now)]) + figNote +
         `<dl class="stats">${statsHtml(shown)}</dl>` +
-        ([...(lab.caveats || []), ...(lab.notes || [])].length ? `<p class="lab-note">${esc([...(lab.caveats || []), ...(lab.notes || [])].join("; "))}.</p>` : ""));
+        ([...(lab.caveats || []), ...(notes || [])].length ? `<p class="lab-note">${esc([...(lab.caveats || []), ...(notes || [])].join("; "))}.</p>` : ""));
       appendChart(section, shown, rng, { id: "claude", aria: "Claude: pool percent left, recorded and predicted", legend: "Pool" });
       return;
     }
@@ -2231,7 +2248,12 @@
     const acct = model.acct, read = ms(acct.read_at);
     identityControl(section, "claude", acct.account_handle);
     const routingNote = lab.pool?.fillFirst ? lab.notes.join("; ") : null;
-    const shown = shownLab(accountLab(model, rng, ui.view === "pace" ? lab.pool : null), served(weeklyOf(model), fc.error), rng, undefined, "weekly limit");
+    const own = served(weeklyOf(model), fc.error);
+    const predicted = data.prediction?.accounts.find((a) => a.id === acct.credential);
+    const fallback = predicted && (predicted.points || !own.rough?.points)
+      ? { ...own, rough: { ...predicted, reason: predicted.points ? null : own.rough?.reason || data.prediction.reason } }
+      : own;
+    const shown = shownLab(accountLab(model, rng, ui.view === "pace" ? lab.pool : null), fallback, rng, undefined, "weekly limit");
     // The hub sends no Fable entitlement signal: an unread Fable meter is unread, never "not on this account".
     const fable = acct.fable || { state: "none", pct: null };
     const unread = fable.pct === null || fable.pct === undefined;

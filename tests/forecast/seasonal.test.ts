@@ -102,3 +102,17 @@ test("at an hour tick, the dashboard's line equals the backtest's prediction at 
   const p = path(rows, origin) as SeasonalPath;
   for (const t of tickets) expect(p.points.find(x => x.t === t.nominal)!.v).toBe(t.forecast.seasonal!);
 });
+
+test("usable earlier weeks distinguish absent slots from a pair without reset identity", () => {
+  // The Nov 24 Codex pair was flat at 98% with no reported reset.
+  const earlier = weeksAgo(2);
+  const rows = [
+    row(earlier - (28 * MIN + 10_000), 98, null),
+    row(earlier + 31 * MIN, 98, null),
+    row(origin, 60, origin + 3 * HOUR),
+  ];
+  expect(seasonalPath(rows, origin, { claude: false, freshMinutes: FRESH_MINUTES, horizonHours: 6 })).toMatchObject({
+    points: null, hour_weeks: 0,
+    hour_limits: ["missing readings for one or both hours", "unknown or changed reset"],
+  });
+});

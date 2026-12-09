@@ -23,6 +23,7 @@ import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segmen
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
+import { replay as replayRecordedClaude } from "../forecast/recorded-claude";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -1224,11 +1225,11 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       expect(claude).toContain("160%\nleft of 200%");
       expect(claude).toMatch(/a\n80% left\nresets \w{3} \d{1,2} \w{3}, \d\d:\d\d · in 4 d[^\n]*\nb\n80% left\nreset time unknown/);
       // The usual week is the default view: its line and what it learned from. No recent-pace stat (#309 B1).
-      for (const label of ["Usual week", "Next reset", "Learned from", "Predicted from the usual week"]) expect(claude).toContain(label);
+      for (const label of ["Rough estimate", "Next reset", "Based on", "Rough estimate from recent readings"]) expect(claude).toContain(label);
       expect(claude).not.toContain("Recent pace");
       expect(claude).not.toContain("Pool empty");
       // The pooled total has no accuracy of its own; no other meter's error is lent to it.
-      expect(m.accuracy[0]).toBe("Accuracy is measured for each account on its own; choose an account to see its record.");
+      expect(claude).toContain("The rough estimate is not scored by the weekly check.");
       expect(m.labs[1].text).toContain("1 account");
       expect(m.labs[1].text).toContain("0%"); // Codex fixture: 100% used
       expect(m.labs.map((l: any) => l.text).join(" ")).not.toMatch(/ship|heartbeat|credential|\bhub\b|lane|partition/i);
@@ -1250,7 +1251,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.8, y: box.y + box.height / 2 });
       await Bun.sleep(150);
       const tip = await b.evaluate(`document.querySelector('#limits article.lab[data-lab=claude] .tip').textContent`);
-      expect(tip).toMatch(/^\w{3} \d\d:\d\d · \d+(\.\d)?% left · usual week$/);
+      expect(tip).toMatch(/^\w{3} \d\d:\d\d · \d+(\.\d)?% left · rough estimate$/);
       }
       // orc #8: a lab without history is a compact card with one plain line and no chart.
       expect(m.labs[1].text).toContain("No chart: tokenlayer keeps no Codex history yet, only this reading.");
@@ -1606,10 +1607,10 @@ for (const width of [390, 1440])
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/`);
       const pool = await until(b, `${CLAUDE}?.querySelector('.acct-switch') && ${CLAUDE}.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, (m) => !!m.pressed);
-      // Both accounts together by default, with the pooled usual-week line (both accounts have history).
+      // Both accounts together by default, with the shared rough pool line.
       expect(pool.pressed).toEqual(["true", "false", "false"]);
       expect(pool.predicted).toBeGreaterThan(0);
-      expect(pool.accuracy).toBe("Accuracy is measured for each account on its own; choose an account to see its record.");
+      expect(pool.accuracy).toBeNull();
       await b.evaluate(`${CLAUDE}.querySelector('.chip[data-acct=pool]').focus(); true`);
       if (width === 1440) await recordFrame(b, "switch-both-accounts");
       await keyPress(b, "Tab", 9);
@@ -1766,15 +1767,15 @@ test.skipIf(!chrome)("an account without two earlier weeks draws no usual-week l
     expect(pool.predicted).toBe(1);
     expect(await b.evaluate(`[...${CLAUDE}.querySelectorAll('svg.chart path[stroke-dasharray]')].map(p => p.getAttribute('stroke-dasharray')).join()`)).toBe("0.5 4.5");
     expect(pool.text).toContain("Rough estimate, weekly limit, both accounts");
-    expect(pool.text).toContain("Rough estimate at the last 24 h pace");
+    expect(pool.text).toContain("Rough estimate from recent readings");
     expect(pool.text).not.toContain("Predicted from the usual week");
     expect(pool.text).not.toContain("Usual week, weekly limit");
-    expect(pool.text).toMatch(/No usual-week line: b: needs two earlier weeks of readings; has [\d.]+ days\. The rough estimate is not scored by the weekly check\. The usual week returns with [\d.]+ more days of readings for b\./);
+    expect(pool.text).toMatch(/No usual-week line: b: needs two earlier weeks of readings; has [\d.]+ days; 0 usable earlier weeks at this hour; missing readings for one or both hours\. The rough estimate is not scored by the weekly check\./);
     await b.evaluate(`${CLAUDE}.querySelectorAll('.acct-switch .chip')[2].click(); true`);
     const bView = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[2] === "true");
     expect(bView.predicted).toBe(1);
     expect(bView.text).toContain("Rough estimate, weekly limit");
-    expect(bView.text).toMatch(/No usual-week line: needs two earlier weeks of readings; has [\d.]+ days\./);
+    expect(bView.text).toMatch(/No usual-week line: needs two earlier weeks of readings; has [\d.]+ days; 0 usable earlier weeks/);
     expect(bView.accuracy).toBeNull(); // a rough line has no measured error
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
@@ -1874,10 +1875,10 @@ test.skipIf(!chrome)("U2 repair: pool basis, Fable, compact Antigravity, Codex a
       // A "before" capture run serves older browser files: it records them and asserts nothing.
       if (process.env.U2_BASE) continue;
       expect(v.scroll).toBeLessThanOrEqual(v.inner);
-      // F3: the pool names each account's own pace and coverage.
+      // The pool labels its own-pace assumptions. Individual fallback limits keep their own pace and coverage.
       expect(v.claude.text).toContain("Rough estimate, weekly limit, both accounts");
-      expect(v.claude.text).toContain("1%/h together");
-      expect(v.claude.text).toContain("a: 0.2%/h over 23 h (70 readings); b: 0.8%/h over 1.1 h (4 readings); straight lines, blind to the time of day");
+      expect(v.claude.text).toContain("Estimated separately for each account");
+      expect(v.claude.text).toContain("Up to 24 h of readings");
       // F4: the compact pool still says its weekly state, why there is no line, and what it needs; the five-hour has its own.
       expect(v.antigravity.text).toContain("Usual week, weekly limit");
       expect(v.antigravity.text).toContain("No reading in the last 30 minutes");
@@ -2032,7 +2033,7 @@ test.skipIf(!chrome)(`the usual week shows no lookback; the recent pace reads 1 
     expect(usual).toMatchObject({ view: "usual", hidden: true, groupH: 0, search: "" });
     // #309 review B1: no recent-pace stat either. The usual week's own basis stays ("Learned from").
     expect(usual.stats).not.toContain("Recent pace");
-    expect(usual.stats).toContain("Learned from");
+    expect(usual.stats).toContain("Based on");
     expect(reads).toEqual(["3h"]);
     // The recent pace at its default lookback is the same answer: no read, and the picker appears.
     await b.evaluate(`document.querySelector('#forecast-view [data-view=pace]').click(); true`);
@@ -2061,7 +2062,7 @@ test.skipIf(!chrome)(`the usual week shows no lookback; the recent pace reads 1 
     await b.evaluate(`document.querySelector('#forecast-view [data-view=usual]').click(); true`);
     const back = await settle((m) => m.view === "usual" && !m.stats.includes("Recent pace"));
     expect(back).toMatchObject({ hidden: true, search: "?pace=7d" });
-    expect(back.stats).toContain("Learned from");
+    expect(back.stats).toContain("Based on");
     expect(reads).toEqual(["3h", "7d", "3h"]);
     // A reload of each address restores what it named.
     await b.goto(`http://127.0.0.1:${server.port}/?pace=7d`);
@@ -2153,7 +2154,7 @@ test.skipIf(!chrome)("the forecast view switch keeps Recent pace as a second vie
     await b.goto(`http://127.0.0.1:${server.port}/`);
     const usual = await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${VIEW} : "{}"`, (m) => !!m.pressed);
     expect(usual).toMatchObject({ search: "", pressed: "usual" });
-    expect(usual.legend).toContain("Predicted from the usual week");
+    expect(usual.legend).toContain("Rough estimate from recent readings");
     await b.evaluate(`document.querySelector('#forecast-view button[data-view=pace]').click(); true`);
     const pace = await until(b, VIEW, (m) => m.pressed === "pace");
     expect(pace.search).toBe("?forecast=pace");
@@ -4315,6 +4316,7 @@ for (const width of [1440, 390])
   test.skipIf(!chrome)(`fill-first forecast spillover fixture at ${width} px`, async () => {
     const h = 3600_000, bReset = process.env.W10_EARLY ? 30 : 123;
     const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject(body) {
+      delete body.prediction; // This scenario injects legacy forecast lines. The recorded replay below covers shared predictions.
       body.routing = { mode: 'off', applied: 'OFF' };
       for (const [i, a] of body.accounts.entries()) {
         a.label = i ? 'Account B' : 'Account A'; a.role = 'all models (by priority)'; a.route_rank=i; a.blocked=null;
@@ -4526,3 +4528,127 @@ for (const width of [1440,390]) test.skipIf(!chrome)(`routing blocked pool fixtu
   }
  } finally {await b.send('Page.navigate',{url:'about:blank'});server.stop(true);}
 },30000);
+
+// The real overview handler supplies the replay. The fixture server only transports its result.
+test.skipIf(!chrome)("Claude replay fixture shows the routed pool and usual-week fallback", async () => {
+  const clock = process.env.W9_CLOCK ? Number(process.env.W9_CLOCK) : Date.now();
+  const { dashboard, writer, now: at } = await replayRecordedClaude({ clock });
+  const server = serveOverview(false, undefined, () => null, undefined, null, {}, {
+    inject(body) { Object.assign(body, dashboard); },
+  });
+  const b = shared;
+  const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${at};` });
+  try {
+    for (const width of [1440, 390]) for (const theme of ["light", "dark"]) {
+      await b.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }, { name: "prefers-reduced-motion", value: "reduce" }] });
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      const pool = await until(b, `${CLAUDE}?.querySelector('.acct-switch') ? ${CLAUDE_VIEW} : "{}"`, m => !!m.pressed);
+      if (process.env.W9_SHOTS) {
+        await b.evaluate(`${CLAUDE}.scrollIntoView(); true`);
+        await until(b, `JSON.stringify({ loaded: document.fonts.status === "loaded" })`, m => m.loaded);
+        const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.getBoundingClientRect())`));
+        const height = width === 390 ? 1280 : 900;
+        expect(r.height).toBeLessThanOrEqual(height);
+        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+          clip: { x: 0, y: r.y + (await b.evaluate("scrollY")), width, height, scale: 1 } });
+        await Bun.write(join(process.env.W9_SHOTS, `${width}-${theme}.png`), Buffer.from(shot.data, "base64"));
+      }
+      // Before captures are taken from a base checkout. The assertions below are expected to fail there.
+      if (process.env.W9_CAPTURE_BASE) {
+        expect(pool.text).toContain("No prediction yet");
+        expect(pool.predicted).toBe(0);
+        continue;
+      }
+      expect(pool.scroll).toBeLessThanOrEqual(pool.width);
+      expect(pool.text).toContain("Rough estimate, weekly limit, both accounts");
+      expect(pool.text).toContain("Fill-first in hub order");
+      expect(pool.text).not.toContain("Pool demand unknown");
+      expect(pool.text).toContain("0 usable earlier weeks at this hour");
+      expect(pool.text).toContain("missing readings for one or both hours");
+      expect(pool.text).toContain(await b.evaluate(`"Runs out " + TL.dayHm(${Date.parse(writer.claude.pool_empty_at!)})`));
+      expect(pool.predicted).toBeGreaterThan(0);
+      await b.evaluate(`${CLAUDE}.querySelector('[data-acct="${labelHash("b")}"]').click(); true`);
+      const idle = await until(b, CLAUDE_VIEW, m => m.pressed?.[2] === "true");
+      expect(idle.text).toContain(await b.evaluate(`"Runs out " + TL.dayHm(${Date.parse(writer.accounts[1]!.projected_weekly_empty_at!)})`));
+      expect(idle.predicted).toBeGreaterThan(0);
+    }
+  } finally {
+    await b.send("Page.navigate", { url: "about:blank" });
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await b.send("Emulation.setEmulatedMedia", { features: [] });
+    server.stop(true);
+  }
+}, 30_000);
+
+for (const width of [1440, 390])
+test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estimate has no line at ${width} px`, async () => {
+  const { dashboardPrediction } = await import("../../src/dashboard/claude-prediction");
+  const { meter } = await import("../../src/dashboard/overview");
+  const { roughPath } = await import("../../src/forecast/rough");
+  const reset = Math.floor((now - 2 * HOUR_MS) / 1000) * 1000;
+  const nextReset = reset + 168 * HOUR_MS;
+  const observed = reset - HOUR_MS;
+  const rows = [0, 1].map(i => ({
+    at: observed - (1 - i) * HOUR_MS, available: observed - (1 - i) * HOUR_MS, pct: 90 + i * 10, reset,
+  }));
+  const rough = roughPath(rows, now, { claude: true, freshMinutes: 10, horizonHours: 168,
+    inferred: { at: reset, reset: nextReset } });
+  expect(rough).toMatchObject({ anchor: "inferred", rate_per_hour: 10 });
+
+  const b = shared;
+  const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${now};` });
+  const views = [];
+  try {
+    await b.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    for (const routing of [{ mode: "off", applied: "OFF" }, { mode: "off", applied: "APPLYING" }]) {
+      const id = labelHash("b");
+      const prediction = dashboardPrediction([
+        { id: labelHash("a"), rank: 0, enabled: true, used: 80, reset: nextReset, observed: now, measured: true, cool: null, rows: [] },
+        { id, rank: 1, enabled: true, used: 0, reset: nextReset, observed, measured: false, cool: null, rows },
+      ], routing, now, true);
+      expect(prediction).toMatchObject({ basis: routing.applied === "OFF" ? "routed" : "own-pace", points: null });
+      expect(prediction.accounts.find(a => a.id === id)).toMatchObject({ points: null, rate: null });
+      const server = serveOverview(false, undefined, () => null, undefined, null, {}, { inject(body) {
+        const account = body.accounts.find((a: any) => a.credential === id);
+        account.read_at = new Date(observed).toISOString();
+        account.weekly = meter({ utilization: 1, status: "rejected", reset: String(reset / 1000),
+          observed_at: account.read_at }, now);
+        body.forecast.accounts.find((a: any) => a.credential === id).weekly =
+          { points: null, reason: "needs two earlier weeks", rough };
+        body.routing = routing;
+        body.prediction = prediction;
+      } });
+      try {
+        await b.goto(`http://127.0.0.1:${server.port}/?forecast=usual`);
+        await until(b, `JSON.stringify({ ready: !!${CLAUDE}?.querySelector(".acct-switch") &&
+          document.querySelector("#limits-region")?.getAttribute("aria-busy") !== "true" })`, m => m.ready);
+        await b.evaluate(`${CLAUDE}.querySelector('[data-acct="${id}"]').click(); true`);
+        const view = await until(b, CLAUDE_VIEW, m => m.pressed?.[2] === "true");
+        views.push(view);
+        if (process.env.CLAUDE_ROUGH_SHOTS && routing.applied === "OFF") {
+          await b.evaluate(`${CLAUDE}.scrollIntoView(); true`);
+          await until(b, `JSON.stringify({ loaded: document.fonts.status === "loaded" })`, m => m.loaded);
+          const r = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.querySelector(".acct-view").getBoundingClientRect())`));
+          const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+            clip: { x: 0, y: r.y + await b.evaluate("scrollY"), width, height: r.height, scale: 1 } });
+          await Bun.write(join(process.env.CLAUDE_ROUGH_SHOTS, `claude-rough-${width}.png`), Buffer.from(shot.data, "base64"));
+        }
+      } finally {
+        await b.send("Page.navigate", { url: "about:blank" });
+        server.stop(true);
+      }
+    }
+    for (const view of views) {
+      expect(view.text).toContain("Rough estimate, weekly limit");
+      expect(view.text).toContain("prior measured pace");
+      expect(view.text).not.toContain("Usual week, weekly limit\nNo prediction yet");
+      expect(view.predicted).toBeGreaterThan(0);
+      expect(view.scroll).toBeLessThanOrEqual(view.width);
+    }
+  } finally {
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await b.send("Emulation.setEmulatedMedia", { features: [] });
+  }
+}, 30_000);

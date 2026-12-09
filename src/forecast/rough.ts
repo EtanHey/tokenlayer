@@ -1,7 +1,7 @@
 // The rough estimate the page shows when the usual week cannot be drawn: one straight line at the meter's own average
 // pace over the last day of its current reset cycle. It is not the usual week, is never scored as it, and says so.
 // It needs a known current level (a fresh reading, or a held one: proven unchanged since by zero requests), a reset
-// still ahead, and at least two readings an hour apart. It never reaches back across a reset or drop, nor past one ahead.
+// still ahead, and two distinct readings spread over the minimum span. It never reaches back across a reset or drop, nor past one ahead.
 import { HOUR, MIN, activeReset, episodes, inferredAnchor, type InferredAnchor, type Observation } from "./seasonal";
 
 /** How far back the rough pace looks, inside the current reset cycle. */
@@ -78,16 +78,17 @@ export function roughPath(rows: Observation[], now: number,
   const points = episodes(visible, o.claude);
   const episode = points.at(-1)!.episode;
   const cycle = points.filter(p => p.episode === episode && p.row.at >= now - lookback * HOUR).map(p => p.row);
+  const minMinutes = o.claude ? ROUGH_MIN_SPAN_MIN : 15;
   if (cycle.length < 2) {
     const count = cycle.length === 0 ? "no readings" : "only one reading";
-    return no("short-span", `${count} in the last ${lookback} h of this reset cycle; needs two at least an hour apart`);
+    return no("short-span", `${count} in the last ${lookback} h of this reset cycle; needs two at least ${minMinutes} minutes apart`);
   }
   const first = cycle[0]!;
   // A held meter's level is known up to now: the idle time since its last reading is real, flat use.
   const end = fresh ? anchor.at : now;
   const span = end - first.at;
-  if (span < ROUGH_MIN_SPAN_MIN * MIN)
-    return no("short-span", `needs readings at least ${ROUGH_MIN_SPAN_MIN} min apart in this reset cycle; has ${Math.round(span / MIN)} min`);
+  if (span < minMinutes * MIN)
+    return no("short-span", `needs readings at least ${minMinutes} min apart in this reset cycle; has ${Math.round(span / MIN)} min`);
   const rate = Math.max(0, (anchor.pct - first.pct) / (span / HOUR));
   const v0 = clamp(anchor.pct), horizon = now + o.horizonHours * HOUR;
   const full = rate > 0 ? now + (100 - v0) / rate * HOUR : Infinity;
