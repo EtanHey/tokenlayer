@@ -14,7 +14,9 @@ Timed == s.clocks # Untimed
 First == IF s.clocks[1] # s.clocks[2]
          THEN IF s.clocks[1] < s.clocks[2] THEN 1 ELSE 2
          ELSE IF s.clocks[3] <= s.clocks[4] THEN 1 ELSE 2
-\* One representative model at a time. Known caps are real for the epoch,
+\* Timed accounts have equal weekly rank through allowed_warning. For the
+\* representative model, timed caps mean a cooldown or Fable rejection only.
+\* Untimed caps include the legacy thresholds. Known caps hold for the epoch,
 \* but upstream can also refuse a candidate before the controller learns it.
 Init == s=[aCap |-> FALSE, bCap |-> FALSE, clocks |-> Untimed, kind |-> "Fable",
  allowed |-> Accounts, excluded |-> {}, binding |-> 0, phase |-> "policy",
@@ -22,10 +24,10 @@ Init == s=[aCap |-> FALSE, bCap |-> FALSE, clocks |-> Untimed, kind |-> "Fable",
 Top == IF Timed THEN First ELSE IF s.kind="Fable" /\ s.aCap THEN 2 ELSE 1
 \* The original split releases on recovery to A. With clocks either direction counts.
 ReleaseOnChange == s.previousTop # Top /\ (Timed \/ Top=1)
-Caps == {a \in Accounts: IF a=1 THEN s.aCap ELSE s.bCap}
+ModelRefusals == {a \in Accounts: IF a=1 THEN s.aCap ELSE s.bCap}
 Exclusion == ~(Spill /\ s.bCap)
 PolicyExclusions ==
- IF Timed THEN IF Caps={First} THEN {First} ELSE {}
+ IF Timed THEN IF ModelRefusals={First} THEN {First} ELSE {}
  ELSE IF s.kind="Other" /\ Exclusion THEN {1} ELSE {}
 \* Inject a hard Fable block without changing the independent allowance oracle.
 Fault == IF s.kind="Fable" /\ ExcludedFable \in Accounts THEN {ExcludedFable} ELSE {}
@@ -59,7 +61,7 @@ Spec == Init /\ [][Next]_vars
 NoFailWhileOtherAllowed == (Timed \/ s.kind="Fable") => ~(s.pc="failed" /\ s.allowed#{})
 TimedChoiceCorrect == Timed /\ s.phase="ready" =>
   LET top == s.clocks[5] IN
-    /\ s.excluded = (IF Caps={top} THEN {top} ELSE {})
+    /\ s.excluded = (IF ModelRefusals={top} THEN {top} ELSE {})
     /\ (s.pc="retry" /\ s.tried={} => Pick=(IF top \in s.excluded THEN 3-top ELSE top))
 \* Timed priority legitimately sends non-Fable to A before B is capped.
 NonFableOnlyAtCap == ~Timed /\ s.kind="Other" /\ s.phase="ready" /\ s.binding=1 => s.bCap /\ Spill

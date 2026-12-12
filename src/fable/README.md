@@ -10,14 +10,18 @@ tokenlayer fable off
 By default, with a known reset on either account, partition gives every model, including
 Fable, the same priority order by earliest projected weekly reset. A five-hour
 reset breaks ties. A matching recovery meter can supply a missing weekly
-reset. Accounts below 5% weekly remaining yield to
-healthy accounts. A rejection, credential cooldown or unavailability moves an
-account behind usable alternatives. A past reset rolls forward by whole weeks.
+reset. Reset-first drains the top account until the provider refuses it,
+Fable included. A weekly warning or a high Fable meter keeps the same order.
+Weekly exhaustion (100%), rejection, a credential cooldown or unavailability
+moves the account behind usable alternatives. A past reset rolls forward by
+whole weeks and the previous window's usage expires.
 
-Both accounts normally stay eligible so the hub can retry a refusal during
-the same request. A model cooldown, Fable cap or Fable rejection excludes
-the affected model on the top account only when the other account can take
-it. A transient refresh or a past 429 message alone leaves priority unchanged.
+Both accounts normally stay eligible. On a quota refusal the hub uses
+`request-retry` and rebinds session affinity to try the other eligible account
+within the same request, without waiting for a controller tick. A model cooldown
+or Fable rejection excludes the affected model on the top account only when
+the other account can take it. A transient refresh or a past 429 message
+alone leaves priority unchanged.
 
 With no weekly or five-hour reset, the original partition applies. Fable
 prefers the adopted account (A). Other models go to B, with spill to A

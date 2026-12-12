@@ -20,6 +20,24 @@ function setup() {
   return { s, hub, api, first, reloads: () => attempts };
 }
 
+test('weekly warning keeps A until rejection journals the switch to B before PATCH', async () => {
+  const { s, hub, api, first } = setup();
+  first('a');
+  const signals = hub.obs[0].quota!.signals!;
+  signals['Anthropic-Ratelimit-Unified-7d-Utilization'] = '0.96';
+  signals['Anthropic-Ratelimit-Unified-7d-Status'] = 'allowed_warning';
+  await executeDrain(s, api, current => { expect(current.reload).toBeUndefined(); });
+  expect(hub.calls).toHaveLength(0);
+  signals['Anthropic-Ratelimit-Unified-7d-Status'] = 'rejected';
+  let journal: typeof s.reload;
+  await executeDrain(s, { ...api, patch: async (id, fields) => {
+    expect(journal).toEqual({ from: 'a', to: 'b', retryAt: 0, failures: 0 });
+    await hub.patch(id, fields);
+  } }, current => { journal = current.reload; });
+  expect(hub.obs[1].priority).toBe(100);
+  expect(s.drainTop).toBe('b');
+});
+
 test('reset-first A to B persists the release before PATCH and retries after failed readback', async () => {
   const { s, hub, api, first, reloads } = setup();
   first('b');

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { allowed, plan } from "../../src/fable/core";
-import { labelHash } from "../../src/lib/hash";
+import { allowed, drainRank, plan } from "../../src/fable/core";
 import { models, observed, state } from "./fixtures";
 
 const hour = 3_600_000;
@@ -29,12 +28,39 @@ test("spend 49% left resetting in 23h before 95% left resetting in six days", ()
   expectTop("b");
 });
 
-test("3% left falls below the weekly floor while the other account is healthy", () => {
-  const { a, expectTop } = setup();
-  a.quota!.signals![prefix + "7d-Utilization"] = "0.95";
-  expectTop("a");
-  a.quota!.signals![prefix + "7d-Utilization"] = "0.97";
+test("96% allowed_warning keeps the earlier account first for every model until blocked", () => {
+  const { a, b, desired, expectTop } = setup();
+  const signals = a.quota!.signals!;
+  signals[prefix + "7d-Status"] = "allowed_warning";
+  b.quota!.signals![prefix + "7d-Utilization"] = "0.07";
+  for (const used of ["0.95", "0.96", "0.999"]) {
+    signals[prefix + "7d-Utilization"] = used;
+    expect(desired()).toEqual({
+      a: { priority: 100, excluded_models: null },
+      b: { priority: 50, excluded_models: null },
+    });
+  }
+  a.cooldowns = [{ scope: "credential", remaining_seconds: 60 }];
   expectTop("b");
+  a.cooldowns = [];
+  signals[prefix + "7d-Utilization"] = "1";
+  expectTop("b");
+});
+
+test("Sunday rollover puts Friday first for every model including Fable", () => {
+  const { s, a, b, now, reset } = setup();
+  // From Saturday 13:00 UTC, Sunday 02:00 is 13 hours away and Friday 19:00 is 150.
+  a.quota!.signals![prefix + "7d-Reset"] = reset(13);
+  b.quota!.signals![prefix + "7d-Reset"] = reset(150);
+  a.quota!.signals![prefix + "7d-Utilization"] = "0.96";
+  const boundary = now + 13 * hour;
+  expect(plan(s, [a, b], boundary - 1).desired.a.priority).toBe(100);
+  a.quota!.signals![prefix + "7d-Utilization"] = "1";
+  expect(drainRank(s, a, boundary)).toMatchObject({ rank: 0, reset: boundary + 168 * hour });
+  expect(plan(s, [a, b], boundary).desired).toEqual({
+    a: { priority: 50, excluded_models: null },
+    b: { priority: 100, excluded_models: null },
+  });
 });
 
 test("a fresh weekly rejection or non-allowed status overrides an earlier reset", () => {
@@ -76,7 +102,7 @@ test("an idle account with unknown quota ranks by its recovery meter reset", () 
   expectTop("b");
 });
 
-test("5h breaks a weekly tie, credential cooldown overrides it, Fable cap stays local", () => {
+test("5h breaks a weekly tie, credential cooldown overrides it, Fable refusal stays local", () => {
   const { a, b, reset, expectTop, desired, s } = setup();
   b.quota!.signals![prefix + "7d-Reset"] = reset(23);
   a.quota!.signals![prefix + "5h-Reset"] = reset(4);
@@ -88,6 +114,8 @@ test("5h breaks a weekly tie, credential cooldown overrides it, Fable cap stays 
   a.quota!.signals![prefix + "5h-Reset"] = reset(0.5);
   a.quota!.signals![prefix + "7d_oi-Utilization"] = String(s.thresholds.fableCapAt);
   expectTop("a");
+  expect(allowed(models, desired().a)).toContain(models[0]);
+  a.quota!.signals![prefix + "7d_oi-Status"] = "rejected";
   expect(allowed(models, desired().a)).not.toContain(models[0]);
   expect(allowed(models, desired().b)).toContain(models[0]);
 });

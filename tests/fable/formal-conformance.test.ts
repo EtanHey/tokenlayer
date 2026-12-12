@@ -67,6 +67,11 @@ test('timed partition follows every model reset order and journals exactly the t
    if(Number(week)) signals['Anthropic-Ratelimit-Unified-7d-Reset']=String(Math.floor(now/1000)+Number(week)*86400);
    signals['Anthropic-Ratelimit-Unified-5h-Reset']=String(Math.floor(now/1000)+Number(five)*3600);
   }
+  // The model's equal-rank case includes a warning and a nearly full Fable meter.
+  const first = obs[Number(winner)-1].quota!.signals!;
+  first['Anthropic-Ratelimit-Unified-7d-Status']='allowed_warning';
+  first['Anthropic-Ratelimit-Unified-7d-Utilization']='0.96';
+  first['Anthropic-Ratelimit-Unified-7d_oi-Utilization']='0.995';
   const {desired}=plan(s,obs,now);
   expect(desired.a).toEqual({priority:winner==='1'?100:50,excluded_models:null});
   expect(desired.b).toEqual({priority:winner==='2'?100:50,excluded_models:null});
@@ -77,7 +82,7 @@ test('timed partition follows every model reset order and journals exactly the t
 });
 
 for (const first of ['a', 'b'] as const) {
- test(`timed partition keeps both retry routes open with ${first} first except for a capped model`,()=>{
+ test(`timed partition keeps both retry routes open with ${first} first until model refusal`,()=>{
   const s=state();s.mode='partition';
   const top=observed(first), other=observed(first==='a'?'b':'a');
   const now=Date.now(), prefix='Anthropic-Ratelimit-Unified-';
@@ -89,9 +94,14 @@ for (const first of ['a', 'b'] as const) {
    expect(desired[other.id]).toEqual({priority:50,excluded_models:null});
   }
   check(null);
-  top.quota!.signals![prefix+'7d_oi-Utilization']=String(s.thresholds.fableCapAt);
+  top.quota!.signals![prefix+'7d_oi-Utilization']='0.995';
+  check(null);
+  other.quota!.signals![prefix+'7d_oi-Utilization']='0.995';
+  other.quota!.signals![prefix+'7d-Utilization']='0.96';
+  delete other.quota!.signals![prefix+'7d-Reset'];
+  top.cooldowns=[{scope:'model',model_key:models[0],remaining_seconds:60}];
   check([models[0]]);
-  top.quota!.signals![prefix+'7d_oi-Utilization']='0.2';
+  top.cooldowns=[];
   top.quota!.signals![prefix+'7d_oi-Status']='rejected';
   check([models[0]]);
   other.quota!.signals![prefix+'7d_oi-Status']='rejected';
