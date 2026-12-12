@@ -7,24 +7,31 @@ tokenlayer fable status --json
 tokenlayer fable off
 ```
 
-The controller uses partition whenever it is ON. Fable prefers the adopted
-`heyman.net` credential (A), and every other model prefers the other
-credential (B, etanface). The controller checks `TOKENLAYER_FABLE_ACCOUNT`
-first, then the saved `fableAccount`. Without either, it requires exactly one
-baseline credential with an `@heyman.net` email. Zero or multiple matches
-produce an explicit configuration error before any policy writes.
+By default, with a known reset on either account, partition gives every model, including
+Fable, the same priority order by earliest projected weekly reset. A five-hour
+reset breaks ties. A matching recovery meter can supply a missing weekly
+reset. Accounts below 5% weekly remaining yield to
+healthy accounts. A rejection, credential cooldown or unavailability moves an
+account behind usable alternatives. A past reset rolls forward by whole weeks.
 
-A starts at priority 100 and B at 50. When A is known capped for every Fable
-model, B goes first. Per-model hub cooldowns also skip the cooled route.
-Fable remains available for retry on both catalogs. For non-Fable, the
-controller lifts only the exact model exclusions on A for which B is known
-capped, cooled or unavailable. With both accounts out, both are available
-for the hub's cooldown/retry checks and B (the Fable fallback) is first
-when A is capped for all Fable. No allowance is inferred from that order.
-Unknown or stale meters are neutral and leave the usual preference in place.
+Both accounts normally stay eligible so the hub can retry a refusal during
+the same request. A model cooldown, Fable cap or Fable rejection excludes
+the affected model on the top account only when the other account can take
+it. A transient refresh or a past 429 message alone leaves priority unchanged.
+
+With no weekly or five-hour reset, the original partition applies. Fable
+prefers the adopted account (A). Other models go to B, with spill to A
+when enabled and B is capped for that model.
+
+`tokenlayer fable partition --fable-on-a` restores this split even with known resets.
+`tokenlayer fable partition --reset-first` restores the default. Plain `partition` keeps the saved choice.
+
+The controller checks `TOKENLAYER_FABLE_ACCOUNT` first, then the saved
+`fableAccount`. Without either, it requires exactly one baseline credential
+with an `@heyman.net` email before applying policy.
 
 Requested OFF survives restart and restores both credentials to normal. The
-old `drain` CLI name is an alias for enabling the fixed policy. The next ON
+old `drain` CLI name is an alias for enabling partition. The next ON
 tick replaces saved manual and drain preferences. The CLI accepts legacy
 account choice, non-Fable spill, strict, reserve and spillover flags for
 compatibility. The old planners remain for historical proof. The

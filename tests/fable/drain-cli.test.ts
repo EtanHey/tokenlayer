@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync,readdirSync} fro
 import {join} from 'node:path';
 import {fakeHub,state,models} from './fixtures';
 
-test('legacy drain CLI applies the fixed partition and toggles only fixture TTL before ON',async()=>{
+test('legacy drain CLI prefers the earlier reset despite a Fable cooldown and toggles only fixture TTL before ON',async()=>{
  mkdirSync(join(import.meta.dir,'../../.local'),{recursive:true});
  const dir=mkdtempSync(join(import.meta.dir,'../../.local/drain-cli-'));
  const hub=fakeHub(),s=state();s.mode='off';s.requested.mode='off';
@@ -30,8 +30,8 @@ test('legacy drain CLI applies the fixed partition and toggles only fixture TTL 
   const p=spawnFableCli(['drain','--account','b'],dir,server.url.origin,path);
   const [code,out,err]=await Promise.all([p.exited,new Response(p.stdout).text(),new Response(p.stderr).text()]);
   expect(err).toBe('');expect(code).toBe(0);expect(JSON.parse(out).applied).toBe('ON');
-  expect(hub.obs[1].priority).toBe(50);expect(hub.obs[0].priority).toBe(100);
-  expect(hub.rules).toEqual({a:models.slice(1),b:[]});expect(writes).toHaveLength(2);
+  expect(hub.obs[1].priority).toBe(100);expect(hub.obs[0].priority).toBe(50);
+  expect(hub.rules).toEqual({a:[],b:[models[0]]});expect(writes).toHaveLength(2);
   expect(readFileSync(config,'utf8')).toBe(before.replace('"1h"','"3599s"'));
   expect(readdirSync(dir).some(n=>n.startsWith('hub.conf.backup-'))).toBe(true);
   const after=JSON.parse(readFileSync(path,'utf8'));expect(after.requested.mode).toBe('partition');expect(after.reload).toBeUndefined();expect(after.lastReloadAttemptAt).toBeGreaterThan(0);

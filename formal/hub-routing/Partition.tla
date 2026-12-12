@@ -4,40 +4,61 @@ CONSTANT Spill, Broken, ExcludedFable
 VARIABLE s
 vars == <<s>>
 Accounts == {1,2}
-\* Epochs keep upstream allowance stable during one request/retry, as the
-\* hub retry-reset race is an existing counterexample in HubRouting.tla.
-\* Bindings survive epochs. Policy writes precede the rate-limited release.
-Init == s=[aCap |-> FALSE, bCap |-> FALSE, excluded |-> TRUE,
- fableExcluded |-> [a \in Accounts |-> FALSE], binding |-> 0, phase |-> "policy", released |-> FALSE,
- pc |-> "idle", tried |-> {}, result |-> 0]
+\* Equal account ranks. Rows give A/B weekly resets, A/B five-hour resets
+\* and the expected first account. Zero means no reset evidence.
+TimedCases == {
+  <<1,2,2,1,1>>, <<2,1,1,2,2>>, <<1,1,1,2,1>>, <<1,1,2,1,2>>,
+  <<1,1,1,1,1>>, <<0,0,1,2,1>>, <<0,0,2,1,2>> }
+Untimed == <<0,0,0,0,0>>
+Timed == s.clocks # Untimed
+First == IF s.clocks[1] # s.clocks[2]
+         THEN IF s.clocks[1] < s.clocks[2] THEN 1 ELSE 2
+         ELSE IF s.clocks[3] <= s.clocks[4] THEN 1 ELSE 2
+\* One representative model at a time. Known caps are real for the epoch,
+\* but upstream can also refuse a candidate before the controller learns it.
+Init == s=[aCap |-> FALSE, bCap |-> FALSE, clocks |-> Untimed, kind |-> "Fable",
+ allowed |-> Accounts, excluded |-> {}, binding |-> 0, phase |-> "policy",
+ pc |-> "idle", tried |-> {}]
+Caps == {a \in Accounts: IF a=1 THEN s.aCap ELSE s.bCap}
 Exclusion == ~(Spill /\ s.bCap)
-\* Policy never excludes Fable; ExcludedFable injects an F1 fault on A or B.
-FableExclusion(a) == a=ExcludedFable
-Allowed == {a \in Accounts: IF a=1 THEN ~s.aCap ELSE ~s.bCap}
+PolicyExclusions ==
+ IF Timed THEN IF Caps={First} THEN {First} ELSE {}
+ ELSE IF s.kind="Other" /\ Exclusion THEN {1} ELSE {}
+\* Inject a hard Fable block without changing the independent allowance oracle.
+Fault == IF s.kind="Fable" /\ ExcludedFable \in Accounts THEN {ExcludedFable} ELSE {}
 Policy == /\ s.phase="policy"
- /\ s'=[s EXCEPT !.excluded=Exclusion,
-   !.fableExcluded=[a \in Accounts |-> FableExclusion(a)], !.phase="release", !.released=FALSE]
+ /\ s'=[s EXCEPT !.excluded=PolicyExclusions \cup Fault, !.phase="release"]
 Release == /\ s.phase="release"
- /\ s'=[s EXCEPT !.binding=IF s.excluded /\ ~Broken THEN 0 ELSE @,
-   !.phase="ready", !.released=TRUE]
-BindOther == /\ s.phase="ready" /\ s.pc="idle"
- /\ s'=[s EXCEPT !.binding=IF ~s.bCap THEN 2
-    ELSE IF Spill /\ ~s.aCap /\ ~s.excluded THEN 1 ELSE 0]
-StartFable == /\ s.phase="ready" /\ s.pc="idle"
- /\ s'=[s EXCEPT !.pc="retry", !.tried={}, !.result=0]
-Candidates == {a \in Accounts: ~s.fableExcluded[a]} \ s.tried
-Pick == IF Candidates={} THEN 0 ELSE IF 1 \in Candidates /\ ~s.aCap THEN 1
+ /\ s'=[s EXCEPT !.binding=IF ~Broken /\ @ \in s.excluded THEN 0 ELSE @,
+    !.phase="ready"]
+Start == /\ s.phase="ready" /\ s.pc="idle"
+ /\ s'=[s EXCEPT !.pc="retry", !.tried={}]
+Candidates == Accounts \ (s.excluded \cup s.tried)
+UntimedPick == IF Candidates={} THEN 0 ELSE IF 1 \in Candidates /\ ~s.aCap THEN 1
  ELSE IF 2 \in Candidates THEN 2 ELSE 1
+Pick == IF ~Timed THEN UntimedPick
+        ELSE IF First \in Candidates THEN First
+        ELSE IF Candidates={} THEN 0 ELSE 3-First
 Retry == /\ s.pc="retry"
  /\ s'=IF Pick=0 THEN [s EXCEPT !.pc="failed"]
- ELSE IF Pick \in Allowed THEN [s EXCEPT !.pc="served", !.result=Pick]
+ ELSE IF Pick \in s.allowed THEN
+   [s EXCEPT !.pc="served", !.binding=IF s.kind="Other" THEN Pick ELSE @]
  ELSE [s EXCEPT !.tried=@ \cup {Pick}]
+\* Keep non-Fable bindings across policy changes. Reset only request state.
 Epoch == /\ s.phase="ready" /\ s.pc#"retry"
- /\ \E a,b \in BOOLEAN: s'=[s EXCEPT !.aCap=a, !.bCap=b,
-    !.phase="policy", !.released=FALSE, !.pc="idle"]
-Next == Policy \/ Release \/ BindOther \/ StartFable \/ Retry \/ Epoch
+ /\ \E caps \in SUBSET Accounts, clocks \in TimedCases \cup {Untimed},
+       kind \in {"Fable","Other"}:
+    \E allowed \in SUBSET (Accounts \ caps):
+    s'=[s EXCEPT !.aCap=(1 \in caps), !.bCap=(2 \in caps), !.clocks=clocks,
+        !.kind=kind, !.allowed=allowed, !.phase="policy", !.pc="idle", !.tried={}]
+Next == Policy \/ Release \/ Start \/ Retry \/ Epoch
 Spec == Init /\ [][Next]_vars
-NoFailWhileOtherAllowed == ~(s.pc="failed" /\ Allowed#{})
-NonFableOnlyAtCap == s.phase="ready" /\ s.binding=1 => s.bCap /\ Spill
-RecoveredAfterRelease == s.released /\ ~s.bCap => s.binding#1
+NoFailWhileOtherAllowed == (Timed \/ s.kind="Fable") => ~(s.pc="failed" /\ s.allowed#{})
+TimedChoiceCorrect == Timed /\ s.phase="ready" =>
+  LET top == s.clocks[5] IN
+    /\ s.excluded = (IF Caps={top} THEN {top} ELSE {})
+    /\ (s.pc="retry" /\ s.tried={} => Pick=(IF top \in s.excluded THEN 3-top ELSE top))
+\* Timed priority legitimately sends non-Fable to A before B is capped.
+NonFableOnlyAtCap == ~Timed /\ s.kind="Other" /\ s.phase="ready" /\ s.binding=1 => s.bCap /\ Spill
+RecoveredAfterRelease == s.kind="Other" /\ s.phase="ready" => s.binding \notin s.excluded
 =============================================================================

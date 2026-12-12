@@ -39,7 +39,7 @@ function window(s: Map<string, string>, name: string, now: number): Window {
 }
 
 /** Shared quota facts for a credential. Block codes are private to the rank adapter; the writer needs only zero/nonzero. */
-export function quotaFacts(c: Credential, now: number, check = true) {
+export function quotaFacts(c: Credential, now: number, check = true, checkWeekly = true) {
   const s = signalsOf(c), h5 = window(s, "5h", now), d7 = window(s, "7d", now), unified = window(s, "", now);
   const status = check ? (c.status ?? "").trim().toLowerCase() : "";
   // Ordered exactly like the steering reason list: first blocker wins. No display strings enter the writer.
@@ -48,6 +48,6 @@ export function quotaFacts(c: Credential, now: number, check = true) {
     : c.unavailable ? 3
     : isFuture(c.next_retry_after, now) || (c.cooldowns ?? []).some(cd =>
       isFuture(cd.retry_at, now) || (!cd.retry_at && (cd.remaining_seconds ?? 0) > 0)) ? 4
-    : d7.exhausted ? 5 : h5.exhausted ? 6 : unified.exhausted ? 7 : 0;
+    : checkWeekly && d7.exhausted ? 5 : h5.exhausted ? 6 : unified.exhausted ? 7 : 0;
   return { reset5hMs: h5.resetMs, reset7dMs: d7.resetMs, util5h: h5.util, util7d: d7.util, block };
 }

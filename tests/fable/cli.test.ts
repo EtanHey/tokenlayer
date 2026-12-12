@@ -2,16 +2,17 @@ import { spawnFableCli } from "../support/fable-cli";
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { state, fakeHub } from "./fixtures";
+import { state, fakeHub, models } from "./fixtures";
 import type { State, Fields } from "../../src/fable/core";
 
-test("real CLI refuses set; partition/off/adopt/status use API-only readbacks", async () => {
+function cliFixture() {
   const hub = fakeHub(),
     s = state(),
     dir = mkdtempSync(tmpdir() + "/fable-cli-");
   s.mode = "off";
   const path = dir + "/state";
-  writeFileSync(path, JSON.stringify(s));
+  // Start with a pre-switch state file.
+  writeFileSync(path, JSON.stringify(s, (key, value) => key === "fableSplit" ? undefined : value));
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -56,12 +57,46 @@ test("real CLI refuses set; partition/off/adopt/status use API-only readbacks", 
     return out ? JSON.parse(out) : undefined;
   };
   const stored = (): State => JSON.parse(readFileSync(path, "utf8"));
+  const close = () => {
+    server.stop(true);
+    rmSync(dir, { recursive: true });
+  };
+  return { hub, path, invoke, run, stored, close };
+}
+
+test("partition persists Fable on A across plain partition and restores reset-first", async () => {
+  const { hub, invoke, run, stored, close } = cliFixture();
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    for (const [i, c] of hub.obs.entries())
+      c.quota!.signals!["Anthropic-Ratelimit-Unified-7d-Reset"] = String(now + (i ? 3600 : 7200));
+    expect((await run("partition", "--fable-on-a")).requested.fableSplit).toBe("fable-on-a");
+    expect(hub.obs.map(c => c.priority)).toEqual([100, 50]);
+    expect(hub.rules).toEqual({ a: models.slice(1), b: [] });
+    await run("partition");
+    expect(stored().requested.fableSplit).toBe("fable-on-a");
+    expect((await run("status", "--json")).requested.fableSplit).toBe("fable-on-a");
+    expect(hub.obs.map(c => c.priority)).toEqual([100, 50]);
+    expect(hub.rules).toEqual({ a: models.slice(1), b: [] });
+    expect((await invoke("partition", "--fable-on-a", "--reset-first")).code).toBe(1);
+    await run("partition", "--reset-first");
+    expect((await run("status", "--json")).requested.fableSplit).toBe("reset-first");
+    expect(hub.obs.map(c => c.priority)).toEqual([50, 100]);
+    expect(hub.rules).toEqual({ a: [], b: [] });
+  } finally {
+    close();
+  }
+});
+
+test("real CLI refuses set; partition/off/adopt/status use API-only readbacks", async () => {
+  const { hub, path, invoke, run, stored, close } = cliFixture();
   try {
     const refused=await invoke("set", "--account", "a");
     expect(refused.code).toBe(1);expect(refused.err).toContain('fable partition');expect(hub.calls).toHaveLength(0);
     expect((await run("partition", "--account", "b")).applied).toBe("ON");
     expect(stored().requested.fableAccount).toBe("a");
     expect(stored().requested.mode).toBe("partition");
+    expect(stored().requested.fableSplit).toBe("reset-first");
     await run("partition", "--strict", "--no-spillover", "--allow-non-fable-on-fable-account");
     expect(stored().requested.strictFableAccount).toBe(false);
     expect(stored().requested.spillover).toBe("auto");
@@ -107,7 +142,6 @@ test("real CLI refuses set; partition/off/adopt/status use API-only readbacks", 
     expect(stored().baseline.b.auth_index).toBe("new-index");
     expect((await run("off")).applied).toBe("OFF");
   } finally {
-    server.stop(true);
-    rmSync(dir, { recursive: true });
+    close();
   }
 });
