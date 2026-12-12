@@ -336,13 +336,13 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
     return { ...p, applied: "UNKNOWN", reason: "account not found" };
   if (s.mode === "drain" || s.mode === "partition") {
     const x = drainRank(s, a, now), y = drainRank(s, b, now);
-    const timed = [x, y].some(r => Number.isFinite(r.reset) || Number.isFinite(r.five));
+    const timed = usesResetOrder(s, [x, y]);
     const modelCapped = (c: Observation, model: string) => {
       const fable = isFable(model) ? fableWindow(c, now) : null;
       return cooldown(c, model, now) ||
         !!fable && (fable.rejected || fable.u >= s.thresholds.fableCapAt);
     };
-    if (s.mode === "partition" && (!timed || s.fableSplit === "fable-on-a")) {
+    if (s.mode === "partition" && !timed) {
       // The original split treats non-active accounts and the weekly threshold
       // as capped. The reset ranking has different rules for both.
       const capped = (c: Observation, model: string) => {
@@ -532,6 +532,10 @@ export function drainRank(s: State, c: Observation, now = Date.now()) {
   const meter = r && r.index === c.auth_index ? r.meters?.weekly : undefined;
   return { ...weeklyRank(c, meter, now, s.thresholds.weeklyExhaustedAt, s.mode !== "drain"),
     fable: c.id === s.fableAccount || c.email === s.fableAccount };
+}
+export function usesResetOrder(s: State, ranks: ReturnType<typeof drainRank>[]) {
+  return (s.mode !== "partition" || s.fableSplit !== "fable-on-a") &&
+    ranks.some(r => Number.isFinite(r.reset) || Number.isFinite(r.five));
 }
 export function drainOrder(s: State, obs: Observation[], now = Date.now()) {
   return [...obs].sort((a, b) => {

@@ -1,0 +1,98 @@
+import { expect, test } from 'bun:test';
+import { migrate } from '../../src/fable/baseline';
+import { executeDrain, RELOAD_INTERVAL_MS, releaseBindings } from '../../src/fable/drain';
+import { fakeHub, models, state } from './fixtures';
+
+function setup() {
+  const s = state(), hub = fakeHub();
+  s.mode = 'partition';
+  s.drainTop = 'a';
+  hub.obs[0].priority = 100;
+  hub.obs[1].priority = 50;
+  let attempts = 0;
+  const api = { ...hub, reloadBindings: async () => { attempts++; } };
+  function first(id: string) {
+    const now = Math.floor(Date.now() / 1000);
+    for (const c of hub.obs) {
+      c.quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset'] = String(now + (c.id === id ? 3600 : 7200));
+    }
+  }
+  return { s, hub, api, first, reloads: () => attempts };
+}
+
+test('reset-first A to B persists the release before PATCH and retries after failed readback', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  first('b');
+  let saved = structuredClone(s);
+  await expect(executeDrain(s, {
+    ...api,
+    patch: async (id, fields) => {
+      expect(saved.reload).toEqual({ from: 'a', to: 'b', retryAt: 0, failures: 0 });
+      await hub.patch(id, fields);
+    },
+    catalog: async id => {
+      if (hub.calls.length) throw Error('readback failed');
+      return hub.catalog(id);
+    },
+  }, current => { saved = structuredClone(current); })).rejects.toThrow('readback failed');
+  expect(hub.calls).toHaveLength(2);
+  expect(saved.reload?.from).toBe('a');
+  expect(reloads()).toBe(0);
+
+  const restarted = await migrate(saved, hub);
+  await executeDrain(restarted, api, () => {});
+  expect(restarted.drainTop).toBe('b');
+  expect(restarted.reload).toBeUndefined();
+  expect(reloads()).toBe(1);
+  expect(hub.calls).toHaveLength(2);
+});
+
+test('a second reset-first flip waits for the five-minute gate', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  first('b');
+  await executeDrain(s, api, () => {});
+  expect(reloads()).toBe(1);
+  first('a');
+  await executeDrain(s, api, () => {});
+  expect(s.reload).toMatchObject({ from: 'b', to: 'a' });
+  const due = s.lastReloadAttemptAt! + RELOAD_INTERVAL_MS;
+  for (const c of hub.obs) c.quota!.observed_at = new Date(due - 1).toISOString();
+  await releaseBindings(s, api, () => {}, due - 1);
+  expect(reloads()).toBe(1);
+  await releaseBindings(s, api, () => {}, due);
+  expect(reloads()).toBe(2);
+  expect(s.lastReloadAttemptAt).toBe(due);
+  expect(s.reload).toBeUndefined();
+});
+
+for (const split of ['reset-first', 'fable-on-a'] as const) {
+  test(`${split} with unchanged top and catalogs never journals a release`, async () => {
+    const { s, hub, api, first, reloads } = setup();
+    s.fableSplit = split;
+    first('a');
+    if (split === 'fable-on-a') {
+      hub.rules.a = models.slice(1);
+      first('b');
+    }
+    await executeDrain(s, api, current => { expect(current.reload).toBeUndefined(); });
+    expect(s.drainTop).toBe('a');
+    expect(hub.calls).toHaveLength(0);
+    expect(reloads()).toBe(0);
+  });
+}
+
+test('fable-on-a keeps the release available for recovery after a cap', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  s.fableSplit = 'fable-on-a';
+  hub.rules.a = models.slice(1);
+  first('b');
+  const signals = hub.obs[0].quota!.signals!;
+  signals['Anthropic-Ratelimit-Unified-7d_oi-Utilization'] = '1';
+  await executeDrain(s, api, current => { expect(current.reload).toBeUndefined(); });
+  expect(s.drainTop).toBe('b');
+  signals['Anthropic-Ratelimit-Unified-7d_oi-Utilization'] = '0.2';
+  await executeDrain(s, api, () => {});
+  expect(s.drainTop).toBe('a');
+  expect(reloads()).toBe(1);
+  expect(s.reload).toBeUndefined();
+});

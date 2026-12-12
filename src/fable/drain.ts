@@ -1,4 +1,4 @@
-import { allowed, currentQuota, inventory, plan, quotaWindow, same, type State, type Observation } from './core';
+import { allowed, currentQuota, drainRank, inventory, plan, quotaWindow, same, usesResetOrder, type State, type Observation } from './core';
 import type { ExecutorHub } from './io';
 
 /** A reload is deferred until another account has fresh weekly allowance. */
@@ -34,7 +34,8 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   try {
   let obs=await hub.observations();
   if(!inventory(s,obs)) throw Error('credential inventory changed');
-  const p=plan(s,obs);
+  const now=Date.now();
+  const p=plan(s,obs,now);
   if(p.applied!=='ON') throw Error(p.reason);
   const top=Object.keys(p.desired).reduce((a,b)=>(p.desired[a].priority??0)>=(p.desired[b].priority??0)?a:b);
   const old=s.drainTop ?? [...obs].sort((a,b)=>(b.priority??0)-(a.priority??0))[0]?.id;
@@ -49,11 +50,13 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
       persist(s);
     }
   }
-  // F2 recovery restores A's priority, but B remains eligible for Fable.
-  // Journal before PATCH so restart/readback failure cannot strand B bindings.
-  if(s.mode==='partition' && old && old!==top &&
-     obs.some(c=>c.id===top && (c.id===s.fableAccount || c.email===s.fableAccount)) && !s.reload) {
-    s.reload={from:old,to:top,retryAt:0,failures:0}; persist(s);
+  // Reset order can move bindings either way. The legacy split releases on A recovery
+  // only, so a cap cannot consume the five-minute gate before recovery.
+  if(s.mode==='partition' && old && old!==top && !s.reload) {
+    const ranks=obs.map(c=>drainRank(s,c,now));
+    if(usesResetOrder(s,ranks) || ranks.some((r,i)=>r.fable && obs[i].id===top)) {
+      s.reload={from:old,to:top,retryAt:0,failures:0}; persist(s);
+    }
   }
   s.applied='APPLYING'; persist(s);
   for(const c of [...obs].sort((a,b)=>(p.desired[b.id].priority??0)-(p.desired[a.id].priority??0))) {

@@ -18,7 +18,10 @@ First == IF s.clocks[1] # s.clocks[2]
 \* but upstream can also refuse a candidate before the controller learns it.
 Init == s=[aCap |-> FALSE, bCap |-> FALSE, clocks |-> Untimed, kind |-> "Fable",
  allowed |-> Accounts, excluded |-> {}, binding |-> 0, phase |-> "policy",
- pc |-> "idle", tried |-> {}]
+ pc |-> "idle", tried |-> {}, previousTop |-> 1]
+Top == IF Timed THEN First ELSE IF s.kind="Fable" /\ s.aCap THEN 2 ELSE 1
+\* The original split releases on recovery to A. With clocks either direction counts.
+ReleaseOnChange == s.previousTop # Top /\ (Timed \/ Top=1)
 Caps == {a \in Accounts: IF a=1 THEN s.aCap ELSE s.bCap}
 Exclusion == ~(Spill /\ s.bCap)
 PolicyExclusions ==
@@ -29,7 +32,7 @@ Fault == IF s.kind="Fable" /\ ExcludedFable \in Accounts THEN {ExcludedFable} EL
 Policy == /\ s.phase="policy"
  /\ s'=[s EXCEPT !.excluded=PolicyExclusions \cup Fault, !.phase="release"]
 Release == /\ s.phase="release"
- /\ s'=[s EXCEPT !.binding=IF ~Broken /\ @ \in s.excluded THEN 0 ELSE @,
+ /\ s'=[s EXCEPT !.binding=IF ~Broken /\ (ReleaseOnChange \/ @ \in s.excluded) THEN 0 ELSE @,
     !.phase="ready"]
 Start == /\ s.phase="ready" /\ s.pc="idle"
  /\ s'=[s EXCEPT !.pc="retry", !.tried={}]
@@ -42,14 +45,14 @@ Pick == IF ~Timed THEN UntimedPick
 Retry == /\ s.pc="retry"
  /\ s'=IF Pick=0 THEN [s EXCEPT !.pc="failed"]
  ELSE IF Pick \in s.allowed THEN
-   [s EXCEPT !.pc="served", !.binding=IF s.kind="Other" THEN Pick ELSE @]
+   [s EXCEPT !.pc="served", !.binding=Pick]
  ELSE [s EXCEPT !.tried=@ \cup {Pick}]
-\* Keep non-Fable bindings across policy changes. Reset only request state.
+\* Keep the session binding and remember the old priority before changing clocks.
 Epoch == /\ s.phase="ready" /\ s.pc#"retry"
  /\ \E caps \in SUBSET Accounts, clocks \in TimedCases \cup {Untimed},
        kind \in {"Fable","Other"}:
     \E allowed \in SUBSET (Accounts \ caps):
-    s'=[s EXCEPT !.aCap=(1 \in caps), !.bCap=(2 \in caps), !.clocks=clocks,
+    s'=[s EXCEPT !.previousTop=Top, !.aCap=(1 \in caps), !.bCap=(2 \in caps), !.clocks=clocks,
         !.kind=kind, !.allowed=allowed, !.phase="policy", !.pc="idle", !.tried={}]
 Next == Policy \/ Release \/ Start \/ Retry \/ Epoch
 Spec == Init /\ [][Next]_vars
@@ -60,5 +63,7 @@ TimedChoiceCorrect == Timed /\ s.phase="ready" =>
     /\ (s.pc="retry" /\ s.tried={} => Pick=(IF top \in s.excluded THEN 3-top ELSE top))
 \* Timed priority legitimately sends non-Fable to A before B is capped.
 NonFableOnlyAtCap == ~Timed /\ s.kind="Other" /\ s.phase="ready" /\ s.binding=1 => s.bCap /\ Spill
-RecoveredAfterRelease == s.kind="Other" /\ s.phase="ready" => s.binding \notin s.excluded
+RecoveredAfterRelease == s.phase="ready" =>
+  /\ s.binding \notin s.excluded
+  /\ (Timed /\ s.previousTop # s.clocks[5] /\ s.pc="idle" => s.binding=0)
 =============================================================================

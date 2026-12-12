@@ -91,6 +91,9 @@ step. Runtime and model constants are checked by formal-conformance.test.ts.
 The runtime's maximum 30 s backoff is subsumed by the conservative five-minute
 attempt gate. This gate counts ambiguous failures too; rollback is part of the
 same controlled attempt. The model does not count internal watcher events.
+Because the gate is not modeled, an unconditional release on every tick would
+still pass TLC; `tests/fable/partition.test.ts` ("A recovery journals Fable
+binding release before writes and releases once") is the guard against that.
 
 The initial handover has equal priorities (old tie-break A); bounded sessions
 are cold or bound to either account. Stable-convergence checks start healthy.
@@ -155,9 +158,17 @@ a cap or rejection. Both accounts are assumed to list the model.
 clocks. Actual allowance can be smaller than the set of accounts without
 known caps. An unexpected refusal therefore exercises in-request retry.
 The model assumes a known cap remains valid through the request. It excludes
-the retry/reset race described above. A binding survives across epochs until
-policy and a successful release clear an excluded non-Fable route. This
-abstract release gives no watcher delivery or wall-clock guarantee.
+the retry/reset race described above. Both model classes can bind a session.
+The model carries that binding and the previous top across epochs. A successful
+release clears a binding on an excluded route or on any timed top change,
+even when both routes remain eligible. The original split also releases when
+A recovers. For untimed non-Fable requests the model assumes A has no Fable cap.
+
+`RecoveredAfterRelease` checks that the binding is clear before the next request
+after a timed top change and never points to an excluded account once ready.
+The runtime test checks the journal for both previous tops against every
+`TimedCases` row. This abstract release assumes success and gives no watcher
+delivery or wall-clock guarantee.
 
 Without clocks the original split still applies. `NonFableOnlyAtCap` is
 untimed only because timed priority can legitimately send non-Fable traffic
