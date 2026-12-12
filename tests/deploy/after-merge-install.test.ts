@@ -24,6 +24,20 @@ function mock(answer: (c: Call) => number | undefined = () => undefined) {
 const lines: string[] = [];
 const quiet = { log: (l: string) => lines.push(l), self: '/repo' };
 
+test('release checks the effective server, reader and writer limits after reload', () => {
+  const verify = plan(o).find(s => s.id === 'm1-clickhouse-config')!.verify;
+  for (const [name, value] of Object.entries({
+    max_server_memory_usage: 8589934592, max_server_memory_usage_to_ram_ratio: 0.25, max_concurrent_queries: 12,
+    mark_cache_size: 268435456, uncompressed_cache_size: 67108864,
+  })) expect(verify).toContain(`SELECT value FROM system.server_settings WHERE name='${name}'") == ${value} ]]`);
+  for (const [name, value] of Object.entries({
+    max_memory_usage: 2 * 1024 ** 3, max_memory_usage_for_user: 5368709120, max_concurrent_queries_for_user: 8,
+    max_threads: 2, max_bytes_before_external_group_by: 536870912, max_bytes_before_external_sort: 536870912,
+    max_bytes_ratio_before_external_sort: 0, max_temporary_data_on_disk_size_for_query: 8589934592,
+  })) expect(verify).toContain(`SELECT getSetting('${name}')") == ${value} ]]`);
+  expect(verify).toContain(`SELECT getSetting('max_memory_usage')" clickhouse-writer.env) == 0 ]]`);
+});
+
 describe('order', () => {
   test('every dependency runs before the step that needs it', () => {
     expect(orderProblems(plan(o))).toEqual([]);

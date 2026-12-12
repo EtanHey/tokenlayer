@@ -1,4 +1,10 @@
 <clickhouse>
+  <!-- Shared 32 GiB M1 Pro: budget 8 GiB for tracked allocations. RSS can be higher. -->
+  <max_server_memory_usage>8589934592</max_server_memory_usage>
+  <max_server_memory_usage_to_ram_ratio>0.25</max_server_memory_usage_to_ram_ratio>
+  <max_concurrent_queries>12</max_concurrent_queries>
+  <mark_cache_size>268435456</mark_cache_size>
+  <uncompressed_cache_size>67108864</uncompressed_cache_size>
   <listen_host>127.0.0.1</listen_host>
   <http_port>8123</http_port><tcp_port>19000</tcp_port>
   <storage_configuration><disks><default><keep_free_space_bytes>16106127360</keep_free_space_bytes></default></disks></storage_configuration>
@@ -8,23 +14,31 @@
     <log>__HOME__/Library/Logs/tokenlayer/clickhouse.log</log>
     <errorlog>__HOME__/Library/Logs/tokenlayer/clickhouse.err.log</errorlog>
   </logger>
-  <!-- reader: every query on the shared tokenlayer login (dashboard, ratchet, agents). One unbounded read of
-       v_session_events_context reached the 28.8 GiB server limit on 2026-11-19; the cap stops such a read at
-       8 GiB and its spill at 8 GiB of temp disk (callers may lower either, never lift it or set 0). Ship and
-       drain write as tokenlayer_writer, uncapped. -->
+  <!-- Reader queries share 5 GiB. The rollup SELECT sets its own writer limits. -->
   <profiles>
     <default><log_queries>0</log_queries><log_query_threads>0</log_query_threads></default>
     <reader>
       <profile>default</profile>
-      <max_memory_usage>8589934592</max_memory_usage>
-      <max_bytes_before_external_group_by>4294967296</max_bytes_before_external_group_by>
-      <max_bytes_before_external_sort>4294967296</max_bytes_before_external_sort>
+      <max_memory_usage>2147483648</max_memory_usage>
+      <max_memory_usage_for_user>5368709120</max_memory_usage_for_user>
+      <max_concurrent_queries_for_user>8</max_concurrent_queries_for_user>
+      <max_threads>2</max_threads>
+      <max_bytes_before_external_group_by>536870912</max_bytes_before_external_group_by>
+      <max_bytes_before_external_sort>536870912</max_bytes_before_external_sort>
+      <!-- 26.10 also waits for the sort ratio (default 0.5 of 5 GiB), past the 2 GiB query cap. -->
+      <max_bytes_ratio_before_external_sort>0</max_bytes_ratio_before_external_sort>
       <max_temporary_data_on_disk_size_for_query>8589934592</max_temporary_data_on_disk_size_for_query>
       <!-- Windows that follow the table order read in order instead of sorting the whole table (R5: the context
            view's 1-day token sum drops from 4.7 to 1.7 GiB). Off by default in ClickHouse 26.10. -->
       <optimize_read_in_window_order>1</optimize_read_in_window_order>
       <constraints>
-        <max_memory_usage><min>1</min><max>8589934592</max></max_memory_usage>
+        <max_memory_usage><min>1</min><max>2147483648</max></max_memory_usage>
+        <max_memory_usage_for_user><min>5368709120</min><max>5368709120</max></max_memory_usage_for_user>
+        <max_concurrent_queries_for_user><min>8</min><max>8</max></max_concurrent_queries_for_user>
+        <max_threads><min>1</min><max>2</max></max_threads>
+        <max_bytes_before_external_group_by><min>1</min><max>536870912</max></max_bytes_before_external_group_by>
+        <max_bytes_before_external_sort><min>1</min><max>536870912</max></max_bytes_before_external_sort>
+        <max_bytes_ratio_before_external_sort><min>0</min><max>0</max></max_bytes_ratio_before_external_sort>
         <max_temporary_data_on_disk_size_for_query><min>1</min><max>8589934592</max></max_temporary_data_on_disk_size_for_query>
       </constraints>
     </reader>

@@ -26,7 +26,7 @@ bun scripts/after-merge-install.ts --commit <full sha on origin/main> --apply   
 | 2 | M4 | reachable | every M4 step needs it (R2 probe options) | ssh exits 0 |
 | 3–4 | both | root checkout → sha | `setup.sh pin` must exist in the checkout (Sol §5, R10 §4 A) | HEAD = sha, on main, clean |
 | 5–6 | both | `setup.sh pin` | nothing reads `app/current` until a job is repointed (R10) | current → sha, marker |
-| 7 | M1 | `setup.sh config` | the reader profile must be live before R5's views (R4, R5, R6) | live = render; 8 GiB cap; window order; writer uncapped; no restart |
+| 7 | M1 | `setup.sh config` | the reader profile must be live before R5's views (R4, R5, R6) | live = render; 8 GiB server, 2 GiB reader query, window order, writer profile unchanged; no restart |
 | 8 | M4 | writer env | before the M4 ship restarts on the writer login (R6) | mode 600, user name |
 | 9 | M1 | schema 008a, 006, 009, 012 | the table before ship code (H1); one file each (Sol §5) | tables exist; view markers; views bind |
 | 10–11 | both | ship | before the ratchet snapshot (H1); the M4 after #192/#195 (R10) | off the checkout; new PID; ok heartbeat in 120 s |
@@ -35,6 +35,16 @@ bun scripts/after-merge-install.ts --commit <full sha on origin/main> --apply   
 | 18–19 | M4 | usage and thread-title bundles, plist → template | U2–U4; R9 (Homebrew bun); R11 §4.3 | fresh `usage.json`; no vite-plus lines |
 | 20 | M1 | ratchet-live snapshot | last, once both ships beat (H1/H2) | tree = pin; the run at load exits 0; both heartbeat rows ≤ 900 s |
 | 21–23 | both | drift-ignore spendtable, `setup.sh drift` | R11 §4 | exit 0 (M1: ClickHouse only, until its window) |
+
+## Verify the ClickHouse limits
+
+On the 32 GiB M1 Pro, step 7 checks the effective 8 GiB server ceiling, 25% RAM ratio, 12-query limit,
+256 MiB mark cache and 64 MiB uncompressed cache after `SYSTEM RELOAD CONFIG`. It also checks the
+[reader and writer settings](telemetry.md) in new sessions. Compare the PID and uptime before and after.
+Confirm that the scheduled rollup uses the new pin. Watch two 15-minute cycles for fresh daily rows, ship
+heartbeats, drain progress, dashboard latency, memory pressure and free disk. If reads repeatedly fail or
+writers stall, restore the recorded XML backup, reload and revert the pin containing the rollup SQL.
+Recheck the effective settings and freshness.
 
 ## Not in this script
 

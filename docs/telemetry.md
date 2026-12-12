@@ -246,22 +246,34 @@ LIMIT 50
 
 **Memory cap.** The `tokenlayer` login (the dashboard, the ratchet rows and every ad-hoc reader) runs under the
 `reader` profile in `config/clickhouse.xml.template`:
-- Each query is capped at 8 GiB (`max_memory_usage`). A caller may lower the cap, but may not raise it or set 0
+- The shared M1 Pro has 32 GiB of RAM. ClickHouse caps tracked memory at the smaller of 8 GiB and 25% of RAM
+  and allows up to 12 concurrent queries.
+  Mark and uncompressed caches are limited to 256 and 64 MiB. RSS may exceed tracked memory.
+- The shared reader gets 5 GiB across at most 8 queries, with two processing threads per query.
+- Each reader query is capped at 2 GiB (`max_memory_usage`). A caller may lower the cap, but may not raise it or set 0
   (ClickHouse refuses with code 452).
-- GROUP BY and ORDER BY spill to disk past 4 GiB, with at most 8 GiB of temporary disk per query. Like the memory cap, a caller may lower the temp-disk limit but not lift it or set 0 (unlimited).
+- GROUP BY and ORDER BY can spill to disk at 512 MiB, with at most 8 GiB of temporary disk per query. A caller may lower
+  these byte limits but cannot raise or disable them. ClickHouse 26.10 also waits for a ratio threshold before
+  spilling a sort. The default ratio of 0.5 would require 2.5 GiB on an idle reader, above the 2 GiB query cap.
+  Both the reader and the rollup set `max_bytes_ratio_before_external_sort=0` so the byte threshold applies alone.
 
-Ship and drain write as `tokenlayer_writer`, which stays uncapped. It has its own password in
+Ship and drain write as `tokenlayer_writer`, which has no profile-level query cap.
+The daily rollup SELECT (including dry runs) sets its own 2 GiB, two-thread, 512 MiB spill and 8 GiB temporary disk limits.
+Spilling cannot guarantee that joins, windows or aggregate states fit. A read that exceeds the memory budget
+fails with code 241. A failed rollup SELECT leaves the previous rows in place for the next 15-minute run.
+The server limits cover both logins. The writer has its own password in
 `~/.config/tokenlayer/clickhouse-writer.env` (mode 600, loaded last by their plists), so the reader's password cannot
 lift the cap. Its hash is rendered into `clickhouse.xml`; `scripts/deploy/setup.sh config` applies a template or
 password change on the M1 by `SYSTEM RELOAD CONFIG`, without restarting ClickHouse, and keeps the old file in
-`~/.config/tokenlayer/backups/`. Before the cap, one unbounded read of the context view reached the server's 28.8 GiB limit on the M1.
-The same read now fails in about 2 s with `MEMORY_LIMIT_EXCEEDED`. The reader profile also sets
+`~/.config/tokenlayer/backups/`. Before the cap, one unbounded read of the context view reached the M1 server's former
+28.8 GiB limit (90% of 32 GiB).
+Under the previous 8 GiB cap the same read failed in about 2 s with `MEMORY_LIMIT_EXCEEDED`. The reader profile also sets
 `optimize_read_in_window_order=1`, so the context view's per-file windows read in table order instead of sorting
 the whole table.
 
 The context view and `v_provider_usage_compare` keep `raw` out of every window and every `FINAL` read. Before
 2026-11-19 (R5) the planner moved the token_count JSON extraction above the window sort, so even a 1-day credited sum
-sorted all 51 GiB of `raw` and failed the cap. Live on the M1 (11.1M rows), as the reader at default threads:
+sorted all 51 GiB of `raw` and failed the cap. Historical M1 readings (11.1M rows, previous 8 GiB reader profile at default threads):
 
 | Read | Peak | Time |
 |---|---|---|
@@ -300,7 +312,7 @@ active`) and wait for `system.mutations` to show `is_done` before the next.
 
 Activity per machine / harness / project: the context view reads the archive with `FINAL` and derives attribution/usage credit.
 Rewound/abandoned branches with different content remain distinct. Legacy migration or lineage loss can increase sums.
-Under the reader cap this query peaks at 2.2 GiB (see above):
+This query previously peaked at 2.2 GiB and may now spill or fail:
 
 ```sql
 SELECT machine, harness, project, toDate(ts) AS day,
