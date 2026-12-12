@@ -18,3 +18,17 @@ Raw bytes, replacement keys, checkpoints and egress remain on the existing archi
 Append-only behavior is unverified: prefix/identity changes retain revisions through generation logic;
 the daily view counts each native session once per day/repo/model/harness/machine, across revisions.
 Apply the schema before deployment to refresh `v_sessions_daily`. This capture does not ingest app SQLite payloads.
+
+## The 30 Nov dedupe backup (dropped 12 Dec 2026)
+
+On 30 Nov the M1's duplicate Antigravity-path rows were removed from `session_events` (same
+`machine, path, byte_offset, content_hash` under more than one generation; the earliest-ingested
+copy was kept). The removed copies went to `tokenlayer_backup.session_events_agy_dupes_20261130`
+(13,432 rows, 7.05 MiB). Etan ruled on 11 Dec (page v4, row 69): drop it.
+
+Read-only check before the drop, 12 Dec 06:38 IST: 4,116 of the 13,432 lines still have their kept
+copy in the live table (1,692 `antigravity`, 2,424 `t3`). The other 9,316 are all `t3` rows from
+5–11 Nov, 31+ days old, whose kept copies the live table's retention removed as designed
+(`TTL ts + 30 days WHERE harness != 'antigravity'`). Dropping the backup therefore loses only
+session text past the 30-day retention; no `antigravity` row exists only in the backup.
+The `tokenlayer_backup` database itself stays.
