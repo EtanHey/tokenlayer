@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { allowed, plan } from "../../src/fable/core";
+import { labelHash } from "../../src/lib/hash";
+import { snapshot } from "../../src/usage/snapshot";
 import { models, observed, state } from "./fixtures";
 
 const hour = 3_600_000;
@@ -30,6 +32,8 @@ test("spend 49% left resetting in 23h before 95% left resetting in six days", ()
 
 test("3% left falls below the weekly floor while the other account is healthy", () => {
   const { a, expectTop } = setup();
+  a.quota!.signals![prefix + "7d-Utilization"] = "0.95";
+  expectTop("a");
   a.quota!.signals![prefix + "7d-Utilization"] = "0.97";
   expectTop("b");
 });
@@ -54,9 +58,6 @@ test("an idle account with unknown quota ranks by its recovery meter reset", () 
   expectTop("b");
 });
 
-import { labelHash } from "../../src/lib/hash";
-import { snapshot } from "../../src/usage/snapshot";
-
 test("active follows the earlier recovery reset even without live hub signals", () => {
   const { a, b, now } = setup();
   a.quota = null;
@@ -68,4 +69,20 @@ test("active follows the earlier recovery reset even without live hub signals", 
   expect(active()).toEqual([true, false]);
   weekly.utilization = 0.97;
   expect(active()).toEqual([false, true]);
+});
+
+test("5h breaks a weekly tie, credential cooldown overrides it, Fable cap stays local", () => {
+  const { a, b, reset, expectTop, desired, s } = setup();
+  b.quota!.signals![prefix + "7d-Reset"] = reset(23);
+  a.quota!.signals![prefix + "5h-Reset"] = reset(4);
+  b.quota!.signals![prefix + "5h-Reset"] = reset(1);
+  expectTop("b");
+  b.cooldowns = [{ scope: "credential", remaining_seconds: 60 }];
+  expectTop("a");
+  b.cooldowns = [];
+  a.quota!.signals![prefix + "5h-Reset"] = reset(0.5);
+  a.quota!.signals![prefix + "7d_oi-Utilization"] = String(s.thresholds.fableCapAt);
+  expectTop("a");
+  expect(allowed(models, desired().a)).not.toContain(models[0]);
+  expect(allowed(models, desired().b)).toContain(models[0]);
 });

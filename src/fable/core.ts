@@ -1,3 +1,4 @@
+import { compareWeekly, weeklyRank } from "../steer/weekly-order";
 import { resetLeft, type ResetEntry, type ResetMeters, type ResetUsedEvent } from "./reset-ledger";
 import type { Credential } from "../steer/types";
 import { createHash } from "node:crypto";
@@ -328,31 +329,34 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   const b = obs.find((c) => c !== a);
   if (!a || !b)
     return { ...p, applied: "UNKNOWN", reason: "account not found" };
-  if (s.mode === "drain") {
-    const ordered = drainOrder(s, obs, now);
-    for (const c of ordered) desired[c.id] = { excluded_models: null, priority: c === ordered[0] ? 100 : 50 };
-    return { ...p, applied: "ON", reason: "drain: fresh rejection last, projected weekly reset, Fable tie-break" };
-  }
-  if (s.mode === "partition") {
-    // Unknown quota is neutral, never evidence of exhaustion. Unlike drain, a stale reading that
-    // was rejected or at the threshold with its reset ahead counts as exhausted (weeklyWindow).
-    // Baseline catalogs describe potential routes; current exclusions must not feed back.
+  if (s.mode === "drain" || s.mode === "partition") {
+    const x = drainRank(s, a, now), y = drainRank(s, b, now);
+    const timed = [x, y].some(r => Number.isFinite(r.reset) || Number.isFinite(r.five));
     const capped = (c: Observation, model: string) => {
-      const week = weeklyWindow(s, c, now);
       const fable = isFable(model) ? fableWindow(c, now) : null;
-      return c.disabled || c.unavailable || c.status !== "active" ||
-        Date.parse(c.next_retry_after ?? "") > now || cooldown(c, model, now) ||
-        !!week && (week.rejected || week.u >= s.thresholds.weeklyExhaustedAt) ||
+      return (c === a ? x : y).rank > 0 || cooldown(c, model, now) ||
         !!fable && (fable.rejected || fable.u >= s.thresholds.fableCapAt);
     };
-    const nonFable = s.baseline[a.id].models.filter(m => !isFable(m));
-    const exclusions = nonFable.filter(m => !(s.nonFableSpill && capped(b, m)));
-    // Optional F2: when A is known capped, B is first for Fable without exclusions.
     const fables = s.baseline[a.id].models.filter(isFable);
-    const aCapped = fables.length > 0 && fables.every(m => capped(a, m));
-    desired[a.id] = {priority: aCapped ? 50 : 100, excluded_models: exclusions.length ? exclusions : null};
-    desired[b.id] = {priority: aCapped ? 100 : 50, excluded_models: null};
-    return {...p, applied: "ON", reason: "partition: Fable prefers A; non-Fable prefers B; unknown quota neutral"};
+    // With no reset evidence keep the existing split. Otherwise priority serves
+    // non-Fable traffic and only model-specific exceptions override that order.
+    const aFirst = timed || s.mode === "drain" ? compareWeekly(x, y) <= 0 :
+      !(fables.length && fables.every(m => capped(a, m)));
+    desired[a.id].priority = aFirst ? 100 : 50;
+    desired[b.id].priority = aFirst ? 50 : 100;
+    if (s.mode === "partition") {
+      const top = aFirst ? a : b, other = aFirst ? b : a;
+      const exclude = (c: Observation, model: string) => (desired[c.id].excluded_models ??= []).push(model);
+      for (const model of s.baseline[a.id].models) {
+        if (!isFable(model)) {
+          if ((!timed || !aFirst) && !(s.nonFableSpill && capped(b, model))) exclude(a, model);
+        } else if (timed && s.baseline[other.id].models.includes(model) &&
+            !capped(other, model) && (top === b || capped(top, model))) {
+          exclude(top, model);
+        }
+      }
+    }
+    return { ...p, applied: "ON", reason: timed ? "earliest weekly reset, then 5h reset" : "no known reset; default account preference" };
   }
   const week = weeklyWindow(s, a, now),
     fable = fableWindow(a, now);
@@ -508,25 +512,16 @@ export function currentQuota(s: State, c: Observation, now: number): Observation
   ) };
 }
 
-/** Staleness is neutral. Only a fresh, not-yet-reset weekly rejection demotes. */
 export function drainRank(s: State, c: Observation, now = Date.now()) {
   c = currentQuota(s, c, now);
-  const signals = Object.fromEntries(Object.entries(c.quota?.signals ?? {}).map(([k,v])=>[k.toLowerCase(),v]));
-  const prefix = 'anthropic-ratelimit-unified-7d-';
-  const age = now-Date.parse(c.quota?.observed_at ?? '');
-  const knownReset = Number(signals[prefix+'reset']) * 1000;
-  const reset = Number.isFinite(knownReset) && knownReset > 0 ? knownReset : c.last_weekly?.reset;
-  const projected = reset && Number.isFinite(reset)
-    ? reset + Math.max(0, Math.floor((now-reset)/(7*86400000))+1)*7*86400000 : Infinity;
-  const rejected = age >= -60000 && age <= 300000 && signals[prefix+'status']==='rejected' &&
-    !(reset && reset<=now);
-  return {rank: rejected ? 1 : 0, reset: projected,
-    fable: c.id===s.fableAccount || c.email===s.fableAccount};
+  const r = s.recovery?.[c.id];
+  const meter = r && r.index === c.auth_index ? r.meters?.weekly : undefined;
+  return { ...weeklyRank(c, meter, now, s.thresholds.weeklyExhaustedAt, s.mode !== "drain"),
+    fable: c.id === s.fableAccount || c.email === s.fableAccount };
 }
 export function drainOrder(s: State, obs: Observation[], now = Date.now()) {
-  return [...obs].sort((a,b) => {
-    const x=drainRank(s,a,now), y=drainRank(s,b,now);
-    return x.rank-y.rank || (x.reset===y.reset ? 0 : x.reset<y.reset ? -1 : 1) ||
-      Number(y.fable)-Number(x.fable) || a.id.localeCompare(b.id);
+  return [...obs].sort((a, b) => {
+    const x = drainRank(s, a, now), y = drainRank(s, b, now);
+    return compareWeekly(x, y) || Number(y.fable) - Number(x.fable) || a.id.localeCompare(b.id);
   });
 }

@@ -7,24 +7,24 @@ tokenlayer fable status --json
 tokenlayer fable off
 ```
 
-The controller uses partition whenever it is ON. Fable prefers the adopted
-`heyman.net` credential (A), and every other model prefers the other
-credential (B, etanface). The controller checks `TOKENLAYER_FABLE_ACCOUNT`
-first, then the saved `fableAccount`. Without either, it requires exactly one
-baseline credential with an `@heyman.net` email. Zero or multiple matches
-produce an explicit configuration error before any policy writes.
+While partition is ON, non-Fable requests prefer the account with the earliest
+projected weekly reset. A five-hour reset breaks ties. A matching recovery meter
+can supply a missing weekly reset. Accounts below 5% weekly remaining yield to
+healthy accounts. A rejection, credential cooldown or unavailability moves an
+account behind usable alternatives. A past reset rolls forward by whole weeks.
 
-A starts at priority 100 and B at 50. When A is known capped for every Fable
-model, B goes first. Per-model hub cooldowns also skip the cooled route.
-Fable remains available for retry on both catalogs. For non-Fable, the
-controller lifts only the exact model exclusions on A for which B is known
-capped, cooled or unavailable. With both accounts out, both are available
-for the hub's cooldown/retry checks and B (the Fable fallback) is first
-when A is capped for all Fable. No allowance is inferred from that order.
-Unknown or stale meters are neutral and leave the usual preference in place.
+Fable still prefers the adopted account (A). When the other account (B) wins
+non-Fable priority, the controller excludes Fable there while A can serve it.
+If A wins priority but hits its Fable cap, only Fable moves to B. Without any
+reset times the controller keeps the original split, with Fable on A and other
+models on B, lifting individual exclusions when B cannot serve a model.
+
+The controller checks `TOKENLAYER_FABLE_ACCOUNT` first, then the saved
+`fableAccount`. Without either, it requires exactly one baseline credential
+with an `@heyman.net` email before applying policy.
 
 Requested OFF survives restart and restores both credentials to normal. The
-old `drain` CLI name is an alias for enabling the fixed policy. The next ON
+old `drain` CLI name is an alias for enabling partition. The next ON
 tick replaces saved manual and drain preferences. The CLI accepts legacy
 account choice, non-Fable spill, strict, reserve and spillover flags for
 compatibility. The old planners remain for historical proof. The

@@ -29,7 +29,7 @@ test('drain orders reset before freshness; rejected last then Fable tie', () => 
   hub.obs[1].quota = structuredClone(hub.obs[0].quota);
   expect(plan(s,hub.obs,now).desired.a.priority).toBe(100);
 });
-test('drain ignores utilization caps, reserve and strict; always clears exclusions', async () => {
+test('drain ignores reserve and strict; always clears exclusions', async () => {
   const {s,hub}=setup(); s.strictFableAccount=true; s.reserveFraction=0;
   hub.rules.a=['claude-*']; hub.rules.b=['claude-future-*'];
   await execute(s,plan(s,hub.obs),hub,'drain',()=>{},()=>{});
@@ -45,16 +45,16 @@ test('steer cannot write even with dryRun false; launchd cannot start steer', as
   expect(xml).not.toMatch(/<key>(?:RunAtLoad|KeepAlive)<\/key>\s*<true\/>/);
 });
 
-test('only weekly evidence affects global order, including after a quota event',()=>{
+test('Fable rejection stays local, but a quota block or low weekly balance demotes',()=>{
   const {s,hub}=setup();
   hub.obs[0].model_quotas![models[0]].signals!['Anthropic-Ratelimit-Unified-7d_oi-Status']='rejected';
   expect(plan(s,hub.obs).desired.a.priority).toBe(100);
   hub.obs[0].model_quotas![models[0]].signals!['Anthropic-Ratelimit-Unified-7d_oi-Status']='allowed';
   hub.obs[0].quota_blocked=true;
-  expect(plan(s,hub.obs).desired.a.priority).toBe(100);
+  expect(plan(s,hub.obs).desired.a.priority).toBe(50);
   hub.obs[0].quota_blocked=false;
   hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Utilization']='0.99';
-  expect(plan(s,hub.obs).desired.a.priority).toBe(100);
+  expect(plan(s,hub.obs).desired.a.priority).toBe(50);
 });
 test('reload defers with no allowed alternative, then retries failure and rate-limits success', async()=>{
  const {releaseBindings,RELOAD_INTERVAL_MS}=await import('../../src/fable/drain');
