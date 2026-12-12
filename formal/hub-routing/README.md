@@ -91,6 +91,9 @@ step. Runtime and model constants are checked by formal-conformance.test.ts.
 The runtime's maximum 30 s backoff is subsumed by the conservative five-minute
 attempt gate. This gate counts ambiguous failures too; rollback is part of the
 same controlled attempt. The model does not count internal watcher events.
+Because the gate is not modeled, an unconditional release on every tick would
+still pass TLC; `tests/fable/partition.test.ts` ("A recovery journals Fable
+binding release before writes and releases once") is the guard against that.
 
 The initial handover has equal priorities (old tie-break A); bounded sessions
 are cold or bound to either account. Stable-convergence checks start healthy.

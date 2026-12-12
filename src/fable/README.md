@@ -64,7 +64,7 @@ constructs a new affinity wrapper, and
 [`sdk/cliproxy/auth/selector.go:1584-1603`](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.80/sdk/cliproxy/auth/selector.go#L1584-L1603)
 allocates `NewSessionCache(cfg.TTL)`. Thus 3600 and 3599 seconds rebuild it;
 `1h` and `3600s` do not. The model now clears bindings on a successful changed
-numeric duration. On 12 Dec 2026 at 05:59:07Z the lead manually toggled
+numeric duration. On 12 Dec at 05:59:07Z the lead manually toggled
 `"3599s"` to `"1h"` on the live hub. The watcher applied the change and the
 bound session's next request landed on the new top. This verified watcher
 delivery for that toggle. In-flight behavior and automatic controller delivery
