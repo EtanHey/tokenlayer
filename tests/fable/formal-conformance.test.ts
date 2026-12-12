@@ -1,8 +1,8 @@
 import {test,expect} from 'bun:test';
 import {readFileSync} from 'node:fs';
-import {RELOAD_INTERVAL_MS} from '../../src/fable/drain';
+import {executeDrain,RELOAD_INTERVAL_MS} from '../../src/fable/drain';
 import {MAX_REPLAN_POLLS,POLICY_POLL_MS} from '../../src/fable/schedule';
-import {state,observed,models} from './fixtures';
+import {fakeHub,state,observed,models} from './fixtures';
 import {plan} from '../../src/fable/core';
 test('runtime intervals match the model clock abstraction',()=>{
  const model=readFileSync(new URL('../../formal/hub-routing/HubRouting.tla',import.meta.url),'utf8');
@@ -50,14 +50,18 @@ test('one known weekly reset selects B without any five-hour reset', () => {
   });
 });
 
-test('timed partition follows every reset order in the model for all models',()=>{
+test('timed partition follows every model reset order and journals exactly the top changes',async()=>{
  const model=readFileSync(new URL('../../formal/hub-routing/Partition.tla',import.meta.url),'utf8');
  const cases=model.split('TimedCases == {')[1].split('}')[0];
  const rows=[...cases.matchAll(/<<(\d+),(\d+),(\d+),(\d+),(\d+)>>/g)];
  expect(rows.length).toBeGreaterThanOrEqual(7);
- const now=Date.now(), s=state();s.mode='partition';
- for(const [,weekA,weekB,fiveA,fiveB,winner] of rows) {
-  const obs=[observed('a'),observed('b')];
+ const now=Date.now();
+ for(const [,weekA,weekB,fiveA,fiveB,winner] of rows) for(const old of ['a','b']) {
+  const s=state(), hub=fakeHub(), obs=hub.obs;
+  s.mode='partition';
+  s.drainTop=old;
+  s.lastReloadAttemptAt=now; // Keep the journal visible after policy readback.
+  for(const c of obs) c.priority=c.id===old?100:50;
   for(const [i,week,five] of [[0,weekA,fiveA],[1,weekB,fiveB]] as const) {
    const signals=obs[i].quota!.signals!;
    if(Number(week)) signals['Anthropic-Ratelimit-Unified-7d-Reset']=String(Math.floor(now/1000)+Number(week)*86400);
@@ -66,6 +70,9 @@ test('timed partition follows every reset order in the model for all models',()=
   const {desired}=plan(s,obs,now);
   expect(desired.a).toEqual({priority:winner==='1'?100:50,excluded_models:null});
   expect(desired.b).toEqual({priority:winner==='2'?100:50,excluded_models:null});
+  await executeDrain(s,hub,()=>{});
+  const top=winner==='1'?'a':'b';
+  expect(s.reload).toEqual(old===top?undefined:{from:old,to:top,retryAt:0,failures:0});
  }
 });
 

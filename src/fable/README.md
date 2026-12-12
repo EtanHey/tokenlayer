@@ -42,11 +42,15 @@ return HTTP 410 after login and CSRF checks.
 Policy runs before usage recovery. The controller ticks every 30 seconds and
 can wake early from one-second management polls for quota status/reset,
 cooldown or newly observed rejection changes. The writer confirms priorities
-and catalogs through the management API. It journals an affinity release
-before shrinking a catalog or promoting a recovered Fable route, and retries
-across restarts. Existing bindings can survive until that release.
+and catalogs through the management API. Before the first PATCH it journals
+an affinity release for any catalog shrink or any change of the top account
+under reset-first ordering, in either direction. Both catalogs can stay open
+while a session remains bound to the old top. With no reset times or with
+`--fable-on-a`, a priority change still triggers release only when A recovers.
+An unchanged top and unchanged catalogs create no new obligation. A pending
+release survives failed readback and restart.
 
-When the top account changes, a durable pending release toggles ONLY the quoted
+A pending release toggles only the quoted
 `routing.session-affinity-ttl` value between `"1h"` and `"3599s"` in
 `/opt/homebrew/etc/cliproxyapi.conf` (override TOKENLAYER_HUB_CONFIG). This requires
 a normal two-space routing mapping with that scalar on its own line; unsupported
@@ -60,9 +64,11 @@ constructs a new affinity wrapper, and
 [`sdk/cliproxy/auth/selector.go:1584-1603`](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.80/sdk/cliproxy/auth/selector.go#L1584-L1603)
 allocates `NewSessionCache(cfg.TTL)`. Thus 3600 and 3599 seconds rebuild it;
 `1h` and `3600s` do not. The model now clears bindings on a successful changed
-numeric duration. Installed watcher delivery and in-flight behavior still require
-lead-owned live acceptance. No credential is disabled. Existing session hits can continue
-on their old account until the pending reload takes effect.
+numeric duration. On 12 Dec 2026 at 05:59:07Z the lead manually toggled
+`"3599s"` to `"1h"` on the live hub. The watcher applied the change and the
+bound session's next request landed on the new top. This verified watcher
+delivery for that toggle. In-flight behavior and automatic controller delivery
+still need separate live verification. No credential is disabled.
 
 Release requires another account with fresh weekly allowance. It retries on
 later ticks and across restarts. At most one controlled attempt per FIVE minutes
@@ -82,8 +88,8 @@ Failed renames remove the private temp. The entire edit holds hubupdate's `run.l
 so an active updater defers the release. A final mtime/inode/content-hash check
 also aborts before rename if another writer changed the file. Uncoordinated writers
 can still race an OS rename; filesystem compare-and-swap is not claimed.
-Only fixture configs were exercised in this lane. The lead owns actual deployment,
-legacy daemon shutdown, installed-hub acknowledgement and live acceptance.
+The controller tests use fixture configs. The lead owns deployment and live
+acceptance.
 
 Formal properties, environment-limit witnesses, exact bounds and fairness are in
 [formal/hub-routing/README.md](../../formal/hub-routing/README.md). A model/test
