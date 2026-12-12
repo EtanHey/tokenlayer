@@ -1,4 +1,3 @@
-import { compareWeekly, weeklyRank } from '../steer/weekly-order';
 import { claudeSummary } from './claude-meter';
 import { labelHash } from '../lib/hash';
 import { redactDeep } from '../lib/redact';
@@ -27,7 +26,7 @@ function valid(condition: boolean, field: string): asserts condition {
 function finite(value: unknown): value is number {
   return Number.isFinite(value);
 }
-function credentials(input: unknown): Credential[] {
+function credentials(input: unknown): (Credential & { excluded_models?: unknown })[] {
   const files = (input as {files?:unknown} | null)?.files;
   valid(Array.isArray(files), 'credentials');
   return files.map(c => {
@@ -52,6 +51,7 @@ function credentials(input: unknown): Credential[] {
   });
 }
 const knownStatus = (v: unknown) => ['allowed', 'rejected', 'unknown'].includes(v as string);
+const later = (a: number | null, b: number | null) => (a ?? Infinity) - (b ?? Infinity);
 const iso = (ms: number | null) => ms === null ? null : new Date(ms).toISOString();
 
 const quotaPrefix = 'anthropic-ratelimit-unified-';
@@ -70,22 +70,24 @@ function reading(fields: Record<string,string>, name: string, used: number | nul
 }
 
 export function snapshot(input: unknown, now = Date.now()) {
-  const meters = (input as {recovery_meters?: Record<string, {weekly?: unknown}>} | null)?.recovery_meters;
   const rows = credentials(input).filter(c => c.provider?.toLowerCase() === 'claude' && c.account_type === 'oauth').map(c => {
     const a = quotaFacts(c, now), fields = signals(c);
-    const label = labelHash(c.auth_index || c.id);
-    const order = weeklyRank(c, meters?.[label]?.weekly, now);
-    return { c, a, fields, label, order, rejected: order.rank === 2 };
+    const rejected = a.block !== 0 || c.status === 'rejected' || ['', '5h-', '7d-'].some(w => fields[`${quotaPrefix}${w}status`] === 'rejected');
+    return { c, a, fields, rejected };
   });
-  const winner = rows.filter(r => !r.rejected).sort((x, y) =>
-    compareWeekly(x.order, y.order) || (y.c.priority ?? 0) - (x.c.priority ?? 0) || x.c.id.localeCompare(y.c.id))[0];
+  const ranked = rows.filter(r => !r.rejected).sort((x, y) => (y.c.priority ?? 0) - (x.c.priority ?? 0) || later(x.a.reset7dMs, y.a.reset7dMs) || later(x.a.reset5hMs, y.a.reset5hMs) || x.c.id.localeCompare(y.c.id));
+  const winner = ranked.find(({c}) => {
+    const excluded = c.excluded_models;
+    if (!Array.isArray(excluded) || !excluded.every(m => typeof m === 'string')) return true;
+    return excluded.every(m => m.startsWith('claude-fable'));
+  }) ?? ranked[0];
   return {
     generated_at: new Date(now).toISOString(), source: 'cliproxy-hub', stale: false,
     accounts: rows.map(r => {
       const five = reading(r.fields, '5h', r.a.util5h, r.a.reset5hMs, now, r.rejected);
       const weekly = reading(r.fields, '7d', r.a.util7d, r.a.reset7dMs, now, r.rejected);
       return {
-        label: r.label,
+        label: labelHash(r.c.auth_index || r.c.id),
         active: r === winner,
         five_hour: five, weekly,
         status: r.rejected ? 'rejected' : [five, weekly].some(w => w.used_pct !== null) ? 'allowed' : 'unknown',

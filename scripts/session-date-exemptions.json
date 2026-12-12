@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "5318d6fb4bb652cc8c0b8256ecac9e4197c1d660a1097604f3c4c5878b763861",
+    "sha256": "2313427978ad1e36eee3f2211f27bc3e2a8ff5fd31f3de43f88e4ddd6a7b2a0b",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -433,7 +433,7 @@
   },
   {
     "path": "tests/usage/snapshot.test.ts",
-    "sha256": "af2f2b3f8fefa31fb565a8868825febe2a574edd71756ac75e372c2be2e7b7f6",
+    "sha256": "aa5c9085d47001168538f18dc557927e48fb4e69f0ef4f3c9981da46723bc40f",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },

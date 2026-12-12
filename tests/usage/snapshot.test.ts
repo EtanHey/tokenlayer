@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import fixture from '../fixtures/steer/credentials-live-redacted.json';
+import { enrich } from '../../src/usage/projection';
+import { routingEnvelope } from '../../src/usage/recovery-transfer';
 import { snapshot, staleSnapshot } from '../../src/usage/snapshot';
 const now = Date.parse('2026-10-28T09:00:00Z');
 test('fixture produces only safe exact account fields', () => {
@@ -9,11 +11,52 @@ test('fixture produces only safe exact account fields', () => {
   expect(result.accounts[0]).toEqual({ label: expect.stringMatching(/^[a-f0-9]{16}$/), active: true, five_hour: { used_pct: 64, resets_at: '2026-10-28T12:50:00.000Z' }, weekly: { used_pct: 10, resets_at: '2026-10-30T19:00:00.000Z' }, status: 'allowed', priority: 0, disabled: false });
   expect(JSON.stringify(result)).not.toMatch(/@|sk-|Bearer/);
 });
-test('earlier reset beats priority, blocked credentials cannot be active', () => {
+test('priority wins, blocked credentials cannot be active, ties follow rank', () => {
   const files = fixture.files.map((c, i) => ({ ...c, priority: i ? 100 : 50 }));
-  expect(snapshot({files}, now).accounts.map(c => c.active)).toEqual([true, false]);
-  files[0].disabled = true;
   expect(snapshot({files}, now).accounts.map(c => c.active)).toEqual([false, true]);
+  files[1].disabled = true;
+  expect(snapshot({files}, now).accounts.map(c => c.active)).toEqual([true, false]);
+});
+function account(id: string, priority: number, resetHours: number) {
+  return { id, provider: 'claude', account_type: 'oauth', priority,
+    quota: { observed_at: new Date(now).toISOString(), signals: {
+      'anthropic-ratelimit-unified-7d-utilization': '0.3',
+      'anthropic-ratelimit-unified-7d-reset': String(now / 1000 + resetHours * 3600),
+    } } };
+}
+const fb21 = account('fb21', 100, 1), dc7e = account('dc7e', 50, 2);
+const ordinary = ['claude-opus-4-6', 'claude-sonnet-4-6'];
+const active = (...files: unknown[]) => snapshot({files}, now).accounts.map(c => c.active);
+
+test('old partition skips the higher priority account reserved for Fable', () => {
+  expect(active({...fb21, excluded_models: ordinary}, dc7e)).toEqual([false, true]);
+  expect(active({...fb21, excluded_models: ['claude-fable-*', ordinary[0]]}, dc7e)).toEqual([false, true]);
+});
+test('reset-first priorities apply with no exclusions or only Fable exclusions', () => {
+  expect(active(dc7e, fb21)).toEqual([false, true]);
+  expect(active(dc7e, {...fb21, excluded_models: ['claude-fable-*', 'claude-fable-5-2']})).toEqual([false, true]);
+});
+test('confirmed OFF keeps the higher priority active even when another account resets first', () => {
+  const files = [account('A', 50, 1), account('B', 100, 2)];
+  const routing = routingEnvelope({mode: 'off', applied: 'OFF'}, files);
+  expect(enrich({files, routing}, [], now).accounts.map(c => c.active)).toEqual([false, true]);
+});
+test('missing weekly history and controller thresholds cannot be re-derived from the snapshot', () => {
+  expect(active({...fb21, quota: null}, dc7e)).toEqual([true, false]);
+  const nearLimit = account('A', 50, 1);
+  nearLimit.quota.signals['anthropic-ratelimit-unified-7d-utilization'] = '0.91';
+  expect(active(nearLimit, account('B', 100, 48))).toEqual([false, true]);
+});
+test('when all candidates exclude ordinary models, fall back to one non-rejected priority winner', () => {
+  const high = {...fb21, excluded_models: ordinary}, low = {...dc7e, excluded_models: ordinary};
+  expect(active(low, high)).toEqual([false, true]);
+  expect(active(low, {...fb21, disabled: true})).toEqual([true, false]);
+  expect(active({...low, disabled: true}, {...high, disabled: true})).toEqual([false, false]);
+});
+test('null and malformed exclusion lists are ignored as a whole', () => {
+  for (const excluded_models of [null, [], 'claude-opus-4-6', {}, [null], [...ordinary, 42]]) {
+    expect(active({...fb21, excluded_models}, dc7e)).toEqual([true, false]);
+  }
 });
 test('outage keeps accounts and timestamp, discards arbitrary errors', () => {
   const previous = snapshot(fixture, now);
