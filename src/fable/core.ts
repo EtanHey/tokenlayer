@@ -332,29 +332,26 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   if (s.mode === "drain" || s.mode === "partition") {
     const x = drainRank(s, a, now), y = drainRank(s, b, now);
     const timed = [x, y].some(r => Number.isFinite(r.reset) || Number.isFinite(r.five));
-    const capped = (c: Observation, model: string) => {
+    const modelCapped = (c: Observation, model: string) => {
       const fable = isFable(model) ? fableWindow(c, now) : null;
-      return (c === a ? x : y).rank > 0 || cooldown(c, model, now) ||
+      return cooldown(c, model, now) ||
         !!fable && (fable.rejected || fable.u >= s.thresholds.fableCapAt);
     };
+    const capped = (c: Observation, model: string) =>
+      (c === a ? x : y).rank > 0 || modelCapped(c, model);
     const fables = s.baseline[a.id].models.filter(isFable);
-    // With no reset evidence keep the existing split. Otherwise priority serves
-    // non-Fable traffic and only model-specific exceptions override that order.
+    // With reset evidence, priority orders every model and leaves retries open.
     const aFirst = timed || s.mode === "drain" ? compareWeekly(x, y) <= 0 :
       !(fables.length && fables.every(m => capped(a, m)));
     desired[a.id].priority = aFirst ? 100 : 50;
     desired[b.id].priority = aFirst ? 50 : 100;
     if (s.mode === "partition") {
       const top = aFirst ? a : b, other = aFirst ? b : a;
-      const exclude = (c: Observation, model: string) => (desired[c.id].excluded_models ??= []).push(model);
-      for (const model of s.baseline[a.id].models) {
-        if (!isFable(model)) {
-          if ((!timed || !aFirst) && !(s.nonFableSpill && capped(b, model))) exclude(a, model);
-        } else if (timed && s.baseline[other.id].models.includes(model) &&
-            !capped(other, model) && (top === b || capped(top, model))) {
-          exclude(top, model);
-        }
-      }
+      const target = timed ? top : a;
+      const exclusions = s.baseline[target.id].models.filter(model => timed
+        ? modelCapped(top, model) && s.baseline[other.id].models.includes(model) && !capped(other, model)
+        : !isFable(model) && !(s.nonFableSpill && capped(b, model)));
+      if (exclusions.length) desired[target.id].excluded_models = exclusions;
     }
     return { ...p, applied: "ON", reason: timed ? "earliest weekly reset, then 5h reset" : "no known reset; default account preference" };
   }

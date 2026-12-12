@@ -157,10 +157,12 @@ test('a stale hub reading that is rejected with its reset ahead keeps B capped: 
   b.model_quotas = {};
   const p = plan(s, hub.obs, now);
   expect(p.applied).toBe('ON');
+  expect(p.desired.a.priority).toBe(100);
+  expect(p.desired.b.priority).toBe(50);
   expect(p.desired.a.excluded_models).toBeNull();
   for (const m of models) expect(allowed(models, p.desired.a)).toContain(m);
 });
-test('a stale rejected hub reading whose reset has passed is a new window: B uncaps, A excludes non-Fable again', () => {
+test('after the rejected window resets, B leads and A stays eligible for retries', () => {
   const {s,hub} = setup();
   const now = Date.now();
   const b = hub.obs[1];
@@ -169,9 +171,10 @@ test('a stale rejected hub reading whose reset has passed is a new window: B unc
     'Anthropic-Ratelimit-Unified-7d-Reset': String(Math.floor((now - 3600000) / 1000)) } } as typeof b.quota;
   b.model_quotas = {};
   const p = plan(s, hub.obs, now);
-  expect(p.desired.a.excluded_models).toEqual(models.filter(m => !isFable(m)));
+  expect(p.desired.b).toEqual({priority:100,excluded_models:null});
+  expect(p.desired.a).toEqual({priority:50,excluded_models:null});
 });
-test('a stale hub reading below the threshold is still only a lower bound: no spill', () => {
+test('a stale reading below the threshold keeps B first and A eligible for retries', () => {
   const {s,hub} = setup();
   const now = Date.now();
   const b = hub.obs[1];
@@ -179,5 +182,7 @@ test('a stale hub reading below the threshold is still only a lower bound: no sp
     'Anthropic-Ratelimit-Unified-7d-Utilization': '0.4', 'Anthropic-Ratelimit-Unified-7d-Status': 'allowed',
     'Anthropic-Ratelimit-Unified-7d-Reset': String(Math.floor((now + 67 * 3600000) / 1000)) } } as typeof b.quota;
   b.model_quotas = {};
-  expect(plan(s, hub.obs, now).desired.a.excluded_models).toEqual(models.filter(m => !isFable(m)));
+  const p = plan(s, hub.obs, now);
+  expect(p.desired.b).toEqual({priority:100,excluded_models:null});
+  expect(p.desired.a).toEqual({priority:50,excluded_models:null});
 });

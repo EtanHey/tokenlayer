@@ -31,7 +31,7 @@ test('legacy drain CLI prefers the earlier reset despite a Fable cooldown and to
   const [code,out,err]=await Promise.all([p.exited,new Response(p.stdout).text(),new Response(p.stderr).text()]);
   expect(err).toBe('');expect(code).toBe(0);expect(JSON.parse(out).applied).toBe('ON');
   expect(hub.obs[1].priority).toBe(100);expect(hub.obs[0].priority).toBe(50);
-  expect(hub.rules).toEqual({a:models.slice(1),b:[models[0]]});expect(writes).toHaveLength(2);
+  expect(hub.rules).toEqual({a:[],b:[models[0]]});expect(writes).toHaveLength(2);
   expect(readFileSync(config,'utf8')).toBe(before.replace('"1h"','"3599s"'));
   expect(readdirSync(dir).some(n=>n.startsWith('hub.conf.backup-'))).toBe(true);
   const after=JSON.parse(readFileSync(path,'utf8'));expect(after.requested.mode).toBe('partition');expect(after.reload).toBeUndefined();expect(after.lastReloadAttemptAt).toBeGreaterThan(0);

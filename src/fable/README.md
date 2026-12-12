@@ -7,17 +7,21 @@ tokenlayer fable status --json
 tokenlayer fable off
 ```
 
-While partition is ON, non-Fable requests prefer the account with the earliest
-projected weekly reset. A five-hour reset breaks ties. A matching recovery meter
-can supply a missing weekly reset. Accounts below 5% weekly remaining yield to
+With a known reset on either account, partition gives every model, including
+Fable, the same priority order by earliest projected weekly reset. A five-hour
+reset breaks ties. A matching recovery meter can supply a missing weekly
+reset. Accounts below 5% weekly remaining yield to
 healthy accounts. A rejection, credential cooldown or unavailability moves an
 account behind usable alternatives. A past reset rolls forward by whole weeks.
 
-Fable still prefers the adopted account (A). When the other account (B) wins
-non-Fable priority, the controller excludes Fable there while A can serve it.
-If A wins priority but hits its Fable cap, only Fable moves to B. Without any
-reset times the controller keeps the original split, with Fable on A and other
-models on B, lifting individual exclusions when B cannot serve a model.
+Both accounts normally stay eligible so the hub can retry a refusal during
+the same request. A model cooldown, Fable cap or Fable rejection excludes
+the affected model on the top account only when the other account can take
+it. A transient refresh or a past 429 message alone leaves priority unchanged.
+
+With no weekly or five-hour reset, the original partition applies. Fable
+prefers the adopted account (A). Other models go to B, with spill to A
+when enabled and B is capped for that model.
 
 The controller checks `TOKENLAYER_FABLE_ACCOUNT` first, then the saved
 `fableAccount`. Without either, it requires exactly one baseline credential

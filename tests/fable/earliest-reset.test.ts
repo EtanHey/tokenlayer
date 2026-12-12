@@ -46,6 +46,25 @@ test("a fresh weekly rejection or non-allowed status overrides an earlier reset"
   }
 });
 
+test("refreshing or pending leaves the earliest account on top", () => {
+  const { a, expectTop } = setup();
+  for (const status of ["refreshing", "pending"]) {
+    a.status = status;
+    expectTop("a");
+  }
+  a.status = "error";
+  expectTop("b");
+});
+
+test("a stale 429 message stops demoting an idle account when its retry time expires", () => {
+  const { a, now, expectTop } = setup();
+  a.status_message = "429 rate limited";
+  a.next_retry_after = new Date(now + hour).toISOString();
+  expectTop("b");
+  a.next_retry_after = new Date(now - hour).toISOString();
+  expectTop("a");
+});
+
 test("an idle account with unknown quota ranks by its recovery meter reset", () => {
   const { s, a, now, expectTop } = setup();
   a.quota = null;

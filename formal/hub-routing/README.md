@@ -1,4 +1,4 @@
-# Hub routing: Current witnesses and weekly-only Target
+# Hub routing: Current witnesses, drain and partition
 
 This is MODEL_ONLY. The controller reads passive quota observations and writes
 global priority. The hub selects by affinity, then priority, skipping disabled,
@@ -50,11 +50,24 @@ compositional projections, not an unlimited-session production theorem.
 | ReleaseSafety | A successful or failed reload leaves request pc, flight, tried set and model cooling unchanged. |
 | ReloadRateLimit / BoundedReplanLag | At least five abstract minute ticks between attempts; observed changes replan within two logical polling ticks. |
 
-Ordering uses **weekly only**: only fresh rejection before its reset demotes;
-staleness is neutral. Last observed reset advances by seven days after rollover,
-then the Fable account breaks ties. OrderingCases is a shared executable table
-checked by TLC and read by the TypeScript conformance test. A Fable-only rejection or model cooldown never lowers
-an account globally. A 429 cools only the serving account/model. Cold-choice
+The drain model's `OrderingCases` table covers the weekly projection of
+`weeklyRank`. TLC and the TypeScript test share those cases. Runtime ranking
+also considers the following inputs.
+
+- Healthy accounts precede those below 5% weekly remaining, then blocked
+  accounts. Blocks include exhaustion, fresh weekly rejection or another
+  disallowed weekly status, `quota_blocked`, disabled or unavailable accounts,
+  non-active status (except unknown, pending and refreshing), live credential
+  cooldown or retry time, and five-hour or unified exhaustion or rejection.
+  A 429 message alone has no effect. Model cooldowns and the Fable-specific
+  reading affect only that model.
+- A matching recovery meter can supply a missing weekly reset. Partition can
+  retain an older weekly rejection until reset. Drain drops stale rejection.
+  Past weekly resets advance by whole weeks and their old usage expires.
+- Within a rank, earlier projected weekly reset wins, then earlier five-hour
+  reset, then the adopted account A. Missing times sort last.
+
+Cold-choice
 monitoring captures binding existence BEFORE dispatch; it does not recompute
 eligibility after a later cooldown change. The clean-selection property excludes
 cooling/disabled accounts from its eligible set, as the actual selector does.
@@ -128,23 +141,44 @@ projection within this model; runtime handles arbitrarily many periods.
 
 ## Partition policy (MODEL_ONLY)
 
-`Partition.tla` checks Fable retry eligibility (`NoFailWhileOtherAllowed`),
-non-Fable admission on A only at B's cap with spill enabled
-(`NonFableOnlyAtCap`), and binding cleanup after the release phase
-(`RecoveredAfterRelease`). The no-spill control passes; disabling release must
-violate RecoveredAfterRelease. Fable exclusions are per account, applied by policy and removed from retry
-candidates as hard blocks. The oracle remains quota-only: injecting an exclusion
-on either A or B must violate NoFailWhileOtherAllowed. The reviewer's mutant-a
-(disable non-Fable exclusions and try B first) must violate NonFableOnlyAtCap;
-it does not itself exclude Fable, so Fable availability should still pass.
-Run the eight `partition-*` cases through check.py
-with the existing pinned Java/JAR. TLC runs locally; no CI tool acquisition is
-introduced.
+`Partition.tla` models one request with stable allowance, two accounts and
+one representative model (Fable or other). At equal healthy account ranks,
+`TimedCases` orders both model classes by weekly reset, then five-hour reset,
+then A. The runtime conformance test reads those same rows. Zero in both
+weekly columns represents missing weekly evidence. With either clock known,
+only a capped model on the first account can be excluded, and only when the
+other account is uncapped. `TimedChoiceCorrect` checks the exclusion set and
+first cold dispatch. Caps stand for known model cooldowns and, for Fable,
+a cap or rejection. Both accounts are assumed to list the model.
 
-Allowance is stable during a representative request/retry epoch. Bindings
-survive epochs; policy precedes release. Release is an abstract successful,
-possibly deferred phase; it does not prove watcher delivery or a wall-clock
-bound. The existing retry/reset race remains an adverse environment witness.
-The runtime conformance test covers the B-cap/spill truth table. This is model
-and local-fixture evidence; installed hub routing and restart are lead-owned
-acceptance after merge.
+`NoFailWhileOtherAllowed` covers both classes with clocks and Fable without
+clocks. Actual allowance can be smaller than the set of accounts without
+known caps. An unexpected refusal therefore exercises in-request retry.
+The model assumes a known cap remains valid through the request. It excludes
+the retry/reset race described above. A binding survives across epochs until
+policy and a successful release clear an excluded non-Fable route. This
+abstract release gives no watcher delivery or wall-clock guarantee.
+
+Without clocks the original split still applies. `NonFableOnlyAtCap` is
+untimed only because timed priority can legitimately send non-Fable traffic
+to A before B is capped. The runtime fixtures also cover both spill settings,
+each account first, Fable caps and rejection, and model cooldowns.
+
+Run the following cases with repeated `--case` arguments to the pinned
+`check.py` command above. A violation is expected only in a fault injection.
+
+| Configuration | Expected result |
+|---|---|
+| partition-NoFailWhileOtherAllowed | Pass |
+| partition-TimedChoiceCorrect | Pass |
+| partition-NonFableOnlyAtCap | Pass |
+| partition-RecoveredAfterRelease | Pass |
+| partition-no-spill | Pass |
+| partition-broken-release | Violates RecoveredAfterRelease |
+| partition-fable-excluded-a | Violates NoFailWhileOtherAllowed |
+| partition-fable-excluded-b | Violates NoFailWhileOtherAllowed |
+| partition-mutant-a | Violates NonFableOnlyAtCap |
+
+The Fable faults inject a hard exclusion without changing actual allowance.
+The last mutant removes the untimed non-Fable exclusion and tries B first.
+Installed routing and restart require separate live acceptance.

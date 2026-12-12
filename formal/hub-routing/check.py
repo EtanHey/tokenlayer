@@ -109,7 +109,7 @@ def main():
               ("mutant-rate",True,"midretry","ReloadRateLimit",True,"violation"),
               ("mutant-release-flight",True,"midretry","ReleaseSafety",True,"violation")]
     cases += [("partition-"+p,True,"partition",p,True,"pass") for p in
-              ["NoFailWhileOtherAllowed", "NonFableOnlyAtCap", "RecoveredAfterRelease"]]
+              ["NoFailWhileOtherAllowed", "TimedChoiceCorrect", "NonFableOnlyAtCap", "RecoveredAfterRelease"]]
     cases += [("partition-no-spill",True,"partition","NonFableOnlyAtCap",False,"pass"),
               ("partition-broken-release",True,"partition","RecoveredAfterRelease",True,"violation"),
               ("partition-fable-excluded-a",True,"partition","NoFailWhileOtherAllowed",True,"violation"),
@@ -154,8 +154,8 @@ def main():
             # Exact semantic mutations in R-228 mutant-a.diff (line numbers moved).
             for old,new in [
                 (r'Exclusion == ~(Spill /\ s.bCap)', 'Exclusion == FALSE'),
-                (r'Pick == IF Candidates={} THEN 0 ELSE IF 1 \in Candidates /\ ~s.aCap THEN 1',
-                 r'Pick == IF Candidates={} THEN 0 ELSE IF 2 \in Candidates THEN 2')]:
+                (r'UntimedPick == IF Candidates={} THEN 0 ELSE IF 1 \in Candidates /\ ~s.aCap THEN 1',
+                 r'UntimedPick == IF Candidates={} THEN 0 ELSE IF 2 \in Candidates THEN 2')]:
                 assert model.count(old)==1, 'MUTANT_DRIFT'
                 model=model.replace(old,new)
         (case/'HubRouting.tla').write_text(model)

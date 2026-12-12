@@ -6,7 +6,6 @@ const WEEK = 7 * 86400000;
 const prefix = "anthropic-ratelimit-unified-";
 type Account = Credential & {
   quota_blocked?: boolean;
-  status_message?: string;
   last_weekly?: { u: number; reset: number; status: string; observed_at: string };
 };
 
@@ -35,8 +34,9 @@ export function weeklyRank(c: Account, meter: unknown, now: number, limit = 0.95
   // A Fable-only cooldown must not sideline Opus or Sonnet.
   const credential = { ...c, cooldowns: c.cooldowns?.filter(cd => cd.scope !== "model") };
   const facts = quotaFacts(credential, now, true, false); // Weekly evidence was reconciled above.
-  const blocked = c.quota_blocked || /\b429\b/.test(c.status_message ?? "") || rejected ||
-    (c.status && !["active", "unknown"].includes(c.status)) ||
+  // A past 429 can outlive its retry window. Only live retry evidence blocks.
+  const blocked = c.quota_blocked || rejected ||
+    (c.status && !["active", "unknown", "pending", "refreshing"].includes(c.status)) ||
     facts.block !== 0 || (current && used >= 1);
   return { rank: blocked ? 2 : current && used > limit ? 1 : 0,
     reset: projected, five: facts.reset5hMs ?? Infinity };
