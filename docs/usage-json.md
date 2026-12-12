@@ -18,15 +18,15 @@ emails and headers are excluded. All persisted strings pass through `redactDeep`
 Fractions become percentages; absent windows remain null. A known reset at or
 before the collection time becomes `{used_pct:0,resets_at:null,rolled_over:true}`
 for either window, unless the account or quota status is rejected. No new reset
-time is fabricated. Status is rejected for blocked accounts, allowed with utilization or rollover,
-otherwise unknown. Model-only cooldowns do not block the entire account.
+time is fabricated. Status is rejected when steer blocks the account or a quota
+status rejects it, allowed with utilization or rollover, otherwise unknown.
 Stale projection preserves the rollover marker and remains marked stale.
 Snapshot freshness describes collection time; unexpired utilization still comes
 from passive last-response headers, not a new upstream usage probe.
-Active follows the earliest projected weekly reset among healthy accounts,
-using a recovery meter when the hub lacks a reading. Accounts below 5% remaining
-yield to healthier accounts. Five-hour reset, hub priority and credential ID break
-ties. A stale winner is cleared without nominating another account.
+Active means highest priority among healthy accounts, then earliest weekly reset,
+five-hour reset and credential ID, matching steer's tie order, provided the account
+has a fresh observation. A stale winner is cleared; another account is not nominated
+as a routing recommendation.
 
 Each published account adds `stale`, `observation_age_s` and `last_status`.
 `ACCOUNT_STALE_MS` is five minutes: five 60-second writer cycles and twenty

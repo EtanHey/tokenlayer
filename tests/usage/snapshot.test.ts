@@ -9,11 +9,11 @@ test('fixture produces only safe exact account fields', () => {
   expect(result.accounts[0]).toEqual({ label: expect.stringMatching(/^[a-f0-9]{16}$/), active: true, five_hour: { used_pct: 64, resets_at: '2026-10-28T12:50:00.000Z' }, weekly: { used_pct: 10, resets_at: '2026-10-30T19:00:00.000Z' }, status: 'allowed', priority: 0, disabled: false });
   expect(JSON.stringify(result)).not.toMatch(/@|sk-|Bearer/);
 });
-test('earlier reset beats priority, blocked credentials cannot be active', () => {
+test('priority wins, blocked credentials cannot be active, ties follow rank', () => {
   const files = fixture.files.map((c, i) => ({ ...c, priority: i ? 100 : 50 }));
-  expect(snapshot({files}, now).accounts.map(c => c.active)).toEqual([true, false]);
-  files[0].disabled = true;
   expect(snapshot({files}, now).accounts.map(c => c.active)).toEqual([false, true]);
+  files[1].disabled = true;
+  expect(snapshot({files}, now).accounts.map(c => c.active)).toEqual([true, false]);
 });
 test('outage keeps accounts and timestamp, discards arbitrary errors', () => {
   const previous = snapshot(fixture, now);
