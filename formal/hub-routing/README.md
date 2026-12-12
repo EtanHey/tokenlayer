@@ -54,8 +54,9 @@ The drain model's `OrderingCases` table covers the weekly projection of
 `weeklyRank`. TLC and the TypeScript test share those cases. Runtime ranking
 also considers the following inputs.
 
-- Healthy accounts precede those below 5% weekly remaining, then blocked
-  accounts. Blocks include exhaustion, fresh weekly rejection or another
+- With a reset clock, all unblocked accounts rank equally until refusal,
+  including weekly warnings above 95% usage. Blocks include exhaustion
+  at 100%, fresh weekly rejection or another
   disallowed weekly status, `quota_blocked`, disabled or unavailable accounts,
   non-active status (except unknown, pending and refreshing), live credential
   cooldown or retry time, and five-hour or unified exhaustion or rejection.
@@ -149,10 +150,12 @@ one representative model (Fable or other). At equal healthy account ranks,
 `TimedCases` orders both model classes by weekly reset, then five-hour reset,
 then A. The runtime conformance test reads those same rows. Zero in both
 weekly columns represents missing weekly evidence. With either clock known,
-only a capped model on the first account can be excluded, and only when the
-other account is uncapped. `TimedChoiceCorrect` checks the exclusion set and
-first cold dispatch. Caps stand for known model cooldowns and, for Fable,
-a cap or rejection. Both accounts are assumed to list the model.
+only a known model refusal on the first account can trigger exclusion, and
+only if the other account can take the model. `TimedChoiceCorrect` checks
+the exclusion set and first cold dispatch. Timed refusal means a model
+cooldown or a Fable rejection. A high Fable meter alone counts as uncapped.
+The untimed split retains its meter thresholds. Both accounts are assumed
+to list the model.
 
 `NoFailWhileOtherAllowed` covers both classes with clocks and Fable without
 clocks. Actual allowance can be smaller than the set of accounts without

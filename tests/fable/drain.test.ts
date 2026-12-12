@@ -45,7 +45,7 @@ test('steer cannot write even with dryRun false; launchd cannot start steer', as
   expect(xml).not.toMatch(/<key>(?:RunAtLoad|KeepAlive)<\/key>\s*<true\/>/);
 });
 
-test('Fable rejection stays local, but a quota block or low weekly balance demotes',()=>{
+test('drain keeps a low weekly balance first until a quota block or exhaustion',()=>{
   const {s,hub}=setup();
   hub.obs[0].model_quotas![models[0]].signals!['Anthropic-Ratelimit-Unified-7d_oi-Status']='rejected';
   expect(plan(s,hub.obs).desired.a.priority).toBe(100);
@@ -54,7 +54,15 @@ test('Fable rejection stays local, but a quota block or low weekly balance demot
   expect(plan(s,hub.obs).desired.a.priority).toBe(50);
   hub.obs[0].quota_blocked=false;
   hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Utilization']='0.99';
+  expect(plan(s,hub.obs).desired.a.priority).toBe(100);
+  hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Utilization']='1';
   expect(plan(s,hub.obs).desired.a.priority).toBe(50);
+});
+test('drain without reset times keeps the legacy weekly threshold',()=>{
+  const s=state(), hub=fakeHub();
+  s.mode='drain';
+  hub.obs[0].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Utilization']='0.96';
+  expect(plan(s,hub.obs).desired.b.priority).toBe(100);
 });
 test('reload defers with no allowed alternative, then retries failure and rate-limits success', async()=>{
  const {releaseBindings,RELOAD_INTERVAL_MS}=await import('../../src/fable/drain');

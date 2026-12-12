@@ -340,7 +340,7 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
     const modelCapped = (c: Observation, model: string) => {
       const fable = isFable(model) ? fableWindow(c, now) : null;
       return cooldown(c, model, now) ||
-        !!fable && (fable.rejected || fable.u >= s.thresholds.fableCapAt);
+        !!fable && (fable.rejected || (!timed && fable.u >= s.thresholds.fableCapAt));
     };
     if (s.mode === "partition" && !timed) {
       // The original split treats non-active accounts and the weekly threshold
@@ -367,7 +367,8 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
       const otherRank = aFirst ? y : x;
       const exclusions = s.baseline[top.id].models.filter(model =>
         modelCapped(top, model) && s.baseline[other.id].models.includes(model) &&
-        otherRank.rank === 0 && !modelCapped(other, model));
+        // A clockless alternate can still serve at low balance (rank 1). Only rank 2 is blocked.
+        otherRank.rank < 2 && !modelCapped(other, model));
       if (exclusions.length) desired[top.id].excluded_models = exclusions;
     }
     return { ...p, applied: "ON", reason: timed ? "earliest weekly reset, then 5h reset" : "no known reset; default account preference" };
@@ -530,8 +531,12 @@ export function drainRank(s: State, c: Observation, now = Date.now()) {
   c = currentQuota(s, c, now);
   const r = s.recovery?.[c.id];
   const meter = r && r.index === c.auth_index ? r.meters?.weekly : undefined;
-  return { ...weeklyRank(c, meter, now, s.thresholds.weeklyExhaustedAt, s.mode !== "drain"),
+  const result = { ...weeklyRank(c, meter, now, s.thresholds.weeklyExhaustedAt, s.mode !== "drain"),
     fable: c.id === s.fableAccount || c.email === s.fableAccount };
+  // Ignore the low-balance tier when ordering by reset. Without a clock, keep the legacy order.
+  if ((s.mode === "partition" || s.mode === "drain") && result.rank === 1 && usesResetOrder(s, [result]))
+    result.rank = 0;
+  return result;
 }
 export function usesResetOrder(s: State, ranks: ReturnType<typeof drainRank>[]) {
   return (s.mode !== "partition" || s.fableSplit !== "fable-on-a") &&
