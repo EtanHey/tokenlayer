@@ -433,7 +433,7 @@
   },
   {
     "path": "tests/usage/snapshot.test.ts",
-    "sha256": "de7ca25d02c1f2c57e66206b7dc960d0e965471fe8ab622982b34576c7e5eef5",
+    "sha256": "aa5c9085d47001168538f18dc557927e48fb4e69f0ef4f3c9981da46723bc40f",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },

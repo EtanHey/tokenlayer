@@ -23,10 +23,16 @@ status rejects it, allowed with utilization or rollover, otherwise unknown.
 Stale projection preserves the rollover marker and remains marked stale.
 Snapshot freshness describes collection time; unexpired utilization still comes
 from passive last-response headers, not a new upstream usage probe.
-Active means highest priority among healthy accounts, then earliest weekly reset,
-five-hour reset and credential ID, matching steer's tie order, provided the account
-has a fresh observation. A stale winner is cleared; another account is not nominated
-as a routing recommendation.
+
+`active` marks the account the hub picks for an ordinary (non-Fable) request.
+The highest applied priority wins among non-rejected accounts that do not exclude
+ordinary models. Weekly reset, five-hour reset and credential ID break ties in
+that order. Only an array of strings counts as `excluded_models`. Any entry outside
+`claude-fable*` excludes the account from the ordinary choice. If all candidates
+exclude ordinary models, the same priority and tie rules apply across all
+non-rejected accounts. A stale winner is cleared without selecting a replacement.
+The controller may route Fable separately, and session affinity can keep a running
+session on its previous account.
 
 Each published account adds `stale`, `observation_age_s` and `last_status`.
 `ACCOUNT_STALE_MS` is five minutes: five 60-second writer cycles and twenty
