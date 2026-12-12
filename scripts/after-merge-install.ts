@@ -267,8 +267,9 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     // ── The other M1 jobs on the checkout ──
     launchJob(o, 'm1', 'drain', { title: 'drain on the pinned release (writer login)', from: 'R10 §4 B, R6', after: ['m1-ship'] }),
     launchJob(o, 'm1', 'fable', {
-      title: 'fable daemon restarted on F3/F4 code; switch stays OFF', from: 'F3, F4, R10 §4 B, Sol §5', after: ['m1-pin'],
-      health: { mac: 'm1', script: 'grep -q \'"applied":"OFF"\' <<<"$("$CUR/bin/tokenlayer" fable status --json)"', checks: 'fable status --json reads applied OFF (never turned ON here)' },
+      title: 'fable daemon restarted on F3/F4 code; the saved switch is kept', from: 'F3, F4, R10 §4 B, Sol §5', after: ['m1-pin'],
+      // The installer never changes the switch; it checks the daemon applied the saved request (off → OFF, partition → ON).
+      health: { mac: 'm1', script: `bun -e 'const s = JSON.parse(await Bun.stdin.text()); process.exit(s.applied === (s.requested?.mode === "off" ? "OFF" : "ON") ? 0 : 1)' <<<"$("$CUR/bin/tokenlayer" fable status --json)"`, checks: 'fable status --json: applied matches the saved request (never switched here)' },
     }),
     launchJob(o, 'm1', 'dashboard', {
       title: 'dashboard restarted on D1 code; burn reads proxy_usage', from: 'D1, R10 §4 B, Sol §5', after: ['m1-schema'],

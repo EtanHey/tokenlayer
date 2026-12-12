@@ -30,7 +30,7 @@ bun scripts/after-merge-install.ts --commit <full sha on origin/main> --apply   
 | 8 | M4 | writer env | before the M4 ship restarts on the writer login (R6) | mode 600, user name |
 | 9 | M1 | schema 008a, 006, 009, 012 | the table before ship code (H1); one file each (Sol §5) | tables exist; view markers; views bind |
 | 10–11 | both | ship | before the ratchet snapshot (H1); the M4 after #192/#195 (R10) | off the checkout; new PID; ok heartbeat in 120 s |
-| 12–15 | M1 | drain, fable, dashboard, hubupdate | R10 §4 B; F3/F4; D1 | new PID; fable OFF; `/api/burn` rows |
+| 12–15 | M1 | drain, fable, dashboard, hubupdate | R10 §4 B; F3/F4; D1 | new PID; fable applied = its saved request (never switched here); `/api/burn` rows |
 | 16–17 | both | jev bundle | J2 | built = installed; a run exits 0 |
 | 18–19 | M4 | usage and thread-title bundles, plist → template | U2–U4; R9 (Homebrew bun); R11 §4.3 | fresh `usage.json`; no vite-plus lines |
 | 20 | M1 | ratchet-live snapshot | last, once both ships beat (H1/H2) | tree = pin; the run at load exits 0; both heartbeat rows ≤ 900 s |
