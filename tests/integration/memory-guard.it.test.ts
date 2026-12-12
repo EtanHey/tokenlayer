@@ -24,7 +24,8 @@ test('reader cap and writer user apply by config reload, without a restart', asy
   const [http, tcp] = ports.map(p => p.port); ports.forEach(p => p.stop(true));
   const final = clickhouseConfig(root)
     .replace('<http_port>8123', `<http_port>${http}`).replace('<tcp_port>19000', `<tcp_port>${tcp}`);
-  const stage1 = final.replace(/(<tokenlayer>[\s\S]*?<profile>)reader(<\/profile>)/, '$1default$2');
+  const stage1 = final.replace('<max_concurrent_queries>12', '<max_concurrent_queries>0')
+    .replace(/(<tokenlayer>[\s\S]*?<profile>)reader(<\/profile>)/, '$1default$2');
   expect(stage1).not.toBe(final);
   writeFileSync(join(config, 'clickhouse.xml'), stage1);
   const proc = startServer(Bun.which('clickhouse') ?? 'clickhouse', root);
@@ -41,14 +42,36 @@ test('reader cap and writer user apply by config reload, without a restart', asy
     }
     expect(ready).toBe(true);
     const cap = (ch: ClickHouse) => ch.exec("SELECT getSetting('max_memory_usage')").then(s => Number(s.trim()));
+    const server = (name: string) => reader.exec(`SELECT value FROM system.server_settings WHERE name='${name}'`).then(Number);
+    expect(await server('max_concurrent_queries')).toBe(0);
     expect(await cap(reader)).toBe(0);
     expect(await cap(writer)).toBe(0);
 
     writeFileSync(join(config, 'clickhouse.xml'), final);
     await writer.exec('SYSTEM RELOAD CONFIG');
     expect(proc.exitCode).toBe(null);
-    expect(await cap(reader)).toBe(8 * GiB);
-    expect(await reader.exec("SELECT getSetting('max_bytes_before_external_sort')").then(Number)).toBe(4 * GiB);
+    expect(await server('max_concurrent_queries')).toBe(12);
+    expect(await server('max_server_memory_usage_to_ram_ratio')).toBe(0.25);
+    // Smaller CI hosts can hit the RAM ratio before the absolute ceiling.
+    const limit = await server('max_server_memory_usage');
+    expect(limit).toBeGreaterThan(0);
+    expect(limit).toBeLessThanOrEqual(8 * GiB);
+    expect(await server('mark_cache_size')).toBe(GiB / 4);
+    expect(await server('uncompressed_cache_size')).toBe(GiB / 16);
+    expect(await cap(reader)).toBe(2 * GiB);
+    expect(await reader.exec("SELECT getSetting('max_bytes_ratio_before_external_sort')").then(Number)).toBe(0);
+    expect(await reader.exec("SELECT getSetting('max_temporary_data_on_disk_size_for_query')").then(Number)).toBe(8 * GiB);
+    expect(await reader.exec("SELECT getSetting('max_bytes_before_external_sort')").then(Number)).toBe(GiB / 2);
+    expect(await reader.exec("SELECT getSetting('max_bytes_before_external_group_by')").then(Number)).toBe(GiB / 2);
+    expect(await reader.exec("SELECT getSetting('max_memory_usage_for_user')").then(Number)).toBe(5 * GiB);
+    expect(await reader.exec("SELECT getSetting('max_threads')").then(Number)).toBe(2);
+    expect(await reader.exec("SELECT getSetting('max_concurrent_queries_for_user')").then(Number)).toBe(8);
+    for (const override of [`max_memory_usage=${2 * GiB + 1}`, 'max_threads=3', 'max_bytes_ratio_before_external_sort=0.5', 'max_memory_usage_for_user=0',
+      'max_concurrent_queries_for_user=0', 'max_memory_usage_for_user=5368709121', 'max_concurrent_queries_for_user=9',
+      'max_bytes_before_external_sort=536870913', 'max_bytes_before_external_group_by=536870913',
+      'max_bytes_before_external_sort=0', 'max_bytes_before_external_group_by=0']) {
+      await expect(reader.exec('SELECT 1 SETTINGS ' + override)).rejects.toThrow('exception 452');
+    }
     expect(await cap(writer)).toBe(0);
     // A caller can lower the cap but not lift it, and 0 (unlimited) is refused.
     expect(await reader.exec("SELECT getSetting('max_memory_usage') SETTINGS max_memory_usage=1000000").then(Number)).toBe(1e6);
@@ -101,7 +124,7 @@ test('the writer password moves off the reader password by config reload, withou
     expect(proc.pid).toBe(pid);
     await expect(readerAsWriter.exec('SELECT 1')).rejects.toThrow('exception 516');
     expect(await writer.exec("SELECT getSetting('max_memory_usage')").then(Number)).toBe(0);
-    expect(await reader.exec("SELECT getSetting('max_memory_usage')").then(Number)).toBe(8 * GiB);
+    expect(await reader.exec("SELECT getSetting('max_memory_usage')").then(Number)).toBe(2 * GiB);
     // The old file is kept, private; the new one is private too.
     const backups = readdirSync(join(config, 'backups')).filter(n => n.startsWith('clickhouse.xml.'));
     expect(backups).toHaveLength(1);

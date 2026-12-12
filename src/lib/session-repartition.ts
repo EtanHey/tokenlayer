@@ -64,7 +64,7 @@ export const KILL_CONFIRM_MS = 60_000;
 export const CONTROL_TIMEOUT_MS = 5_000;
 /**
  * A session line averages about 5.5 KB. With default blocks (65k rows per read thread, 256 MiB insert squashing) a
- * local copy of 464 MiB peaked at 4.85 GiB of memory (the hub login caps a query at 8 GiB); these bounds held it to
+ * local copy of 464 MiB peaked at 4.85 GiB of memory (the reader cap was then 8 GiB); these bounds held it to
  * 884 MiB at about 0.6x the time of OPTIMIZE FINAL on the same parts (receipt R12). Dedup tokens
  * stay off so the copy does not fill the shippers' insert-dedup window.
  */

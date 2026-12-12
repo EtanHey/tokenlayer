@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { clickhouseConfig, configureClient, render } from '../../scripts/deploy/deploy';
+import { buildRollupSQL } from '../../src/usage-daily/rollup';
 import { parseEnv } from '../../src/lib/env';
 
 const GiB = 1024 ** 3;
@@ -15,19 +16,39 @@ const block = (tag: string, within = xml) => within.match(new RegExp(`<${tag}>([
 const profiles = block('profiles');
 const users = block('users');
 
-test('the shared read user runs under the reader profile: 8 GiB per query, spills at 4 GiB, 8 GiB of temp disk, windows read in order', () => {
+test('server caps apply outside the profiles', () => {
+  const server = xml.split('<profiles>')[0]!;
+  expect(block('max_server_memory_usage', server)).toBe(String(8 * GiB));
+  expect(block('max_server_memory_usage_to_ram_ratio', server)).toBe('0.25');
+  expect(block('max_concurrent_queries', server)).toBe('12');
+  expect(block('mark_cache_size', server)).toBe(String(GiB / 4));
+  expect(block('uncompressed_cache_size', server)).toBe(String(GiB / 16));
+});
+
+test('writer rollup and dry run both bound the expensive SELECT', () => {
+  for (const readonly of [true, false]) {
+    const sql = buildRollupSQL({ readonly });
+    expect(sql).toContain(`max_threads=2, max_memory_usage=${2 * GiB}`);
+    expect(sql).toContain('max_bytes_before_external_group_by=536870912, max_bytes_before_external_sort=536870912');
+    expect(sql).toContain('max_temporary_data_on_disk_size_for_query=8589934592');
+    expect(sql).toContain('max_bytes_ratio_before_external_sort=0');
+    expect(sql.includes('readonly=1')).toBe(readonly);
+  }
+});
+
+test('reader shares 5 GiB, 2 GiB per query, spills at 512 MiB, windows read in order', () => {
   expect(block('profile', block('tokenlayer', users))).toBe('reader');
   const reader = block('reader', profiles);
   expect(reader).toContain('<profile>default</profile>');
-  expect(reader).toContain(`<max_memory_usage>${8 * GiB}</max_memory_usage>`);
-  expect(reader).toContain(`<max_bytes_before_external_group_by>${4 * GiB}</max_bytes_before_external_group_by>`);
-  expect(reader).toContain(`<max_bytes_before_external_sort>${4 * GiB}</max_bytes_before_external_sort>`);
+  expect(reader).toContain(`<max_memory_usage>${2 * GiB}</max_memory_usage>`);
+  expect(reader).toContain(`<max_bytes_before_external_group_by>${GiB / 2}</max_bytes_before_external_group_by>`);
+  expect(reader).toContain(`<max_bytes_before_external_sort>${GiB / 2}</max_bytes_before_external_sort>`);
   expect(reader).toContain(`<max_temporary_data_on_disk_size_for_query>${8 * GiB}</max_temporary_data_on_disk_size_for_query>`);
   // Windows that follow the table order (v_session_events_context's stream windows) read in order instead of
   // sorting the whole table: the 1-day token sum drops from 4.7 to 1.7 GiB (R5).
   expect(reader).toContain('<optimize_read_in_window_order>1</optimize_read_in_window_order>');
   // A caller may lower the cap, never raise it or set 0 (unlimited).
-  expect(block('max_memory_usage', block('constraints', reader))).toBe(`<min>1</min><max>${8 * GiB}</max>`);
+  expect(block('max_memory_usage', block('constraints', reader))).toBe(`<min>1</min><max>${2 * GiB}</max>`);
   // Same for temp disk: 0 would be unlimited spill onto the M1's disk (security pre-review S1).
   expect(block('max_temporary_data_on_disk_size_for_query', block('constraints', reader))).toBe(`<min>1</min><max>${8 * GiB}</max>`);
 });

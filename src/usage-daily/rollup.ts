@@ -72,7 +72,12 @@ export function buildRollupSQL(
 ): string {
   const machineClause = opts.machine ? ` AND machine = '${assertValidMachine(opts.machine)}'` : "";
   const eMachineClause = opts.machine ? ` AND e.machine = '${assertValidMachine(opts.machine)}'` : "";
-  const settings = opts.readonly ? "SETTINGS readonly=1, max_execution_time=60" : "SETTINGS max_execution_time=60";
+  // Scheduled runs use the writer, which does not inherit the reader safeguards.
+  const GiB = 1024 ** 3;
+  const settings = "SETTINGS " + (opts.readonly ? "readonly=1, " : "") +
+    `max_execution_time=60, max_threads=2, max_memory_usage=${2 * GiB}, ` +
+    `max_bytes_before_external_group_by=${GiB / 2}, max_bytes_before_external_sort=${GiB / 2}, ` +
+    `max_bytes_ratio_before_external_sort=0, max_temporary_data_on_disk_size_for_query=${8 * GiB}`;
 
   let activeCte = "";
   let pathFilter = "";
