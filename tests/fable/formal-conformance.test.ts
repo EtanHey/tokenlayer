@@ -39,6 +39,17 @@ test('untimed partition model and runtime agree for every B-cap/spill combinatio
  }
 });
 
+test('one known weekly reset selects B without any five-hour reset', () => {
+  const s = state(), now = Date.now();
+  s.mode = 'partition';
+  const a = observed('a'), b = observed('b');
+  b.quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset'] = String(Math.floor(now / 1000) + 3600);
+  expect(plan(s, [a, b], now).desired).toEqual({
+    a: { priority: 50, excluded_models: null },
+    b: { priority: 100, excluded_models: null },
+  });
+});
+
 test('timed partition follows every reset order in the model for all models',()=>{
  const model=readFileSync(new URL('../../formal/hub-routing/Partition.tla',import.meta.url),'utf8');
  const cases=model.split('TimedCases == {')[1].split('}')[0];

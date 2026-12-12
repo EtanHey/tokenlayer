@@ -13,7 +13,7 @@ test('restart preserves persisted partition intent', async () => {
 
 import { defaults, plan, allowed, isFable } from '../../src/fable/core';
 import { execute } from '../../src/fable/io';
-import { models } from './fixtures';
+import { models, observed } from './fixtures';
 function setup() {
   const s = state(); s.mode = 'partition';
   return {s, hub: fakeHub()};
@@ -21,6 +21,54 @@ function setup() {
 const weekCap = (hub: ReturnType<typeof fakeHub>, value: string) => {
   hub.obs[1].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Utilization'] = value;
 };
+
+// Fixed cap expectations from main (3545af5). A's cap affects Fable priority,
+// B's cap affects non-Fable spill. Neither depends on reset ordering.
+for (const split of ['reset-first', 'fable-on-a'] as const) {
+  test(`partition matches main's split and cap rules (${split})`, () => {
+    const now = Date.now(), prefix = 'Anthropic-Ratelimit-Unified-';
+    const variants = (id: string) => {
+      const rows = ['unknown', 'active', 'pending', 'refreshing', undefined].map(status => {
+        const c = observed(id);
+        c.status = status;
+        c.quota = null;
+        c.model_quotas = {};
+        return { c, capped: status !== 'active' };
+      });
+      for (const [signal, value, capped] of [
+        ['5h-Status', 'rejected', false], ['Status', 'rejected', false],
+        ['7d-Utilization', '0.95', true], ['7d-Status', 'rejected', true],
+      ] as const) {
+        const c = observed(id);
+        c.quota!.signals![prefix + signal] = value;
+        rows.push({ c, capped });
+      }
+      return rows;
+    };
+    const s = state();
+    s.mode = 'partition';
+    s.fableSplit = split;
+    if (split === 'fable-on-a') {
+      // Supply a known reset even for quota-less rows.
+      s.recovery = { b: { index: 'b', checkedAt: now, result: 'checked', meters: {
+        weekly: { utilization: 0.2, reset: now + 3600000, observedAt: now, source: 'usage' },
+      } } };
+    }
+    const aCases = variants('a'), bCases = variants('b');
+    for (const a of aCases) for (const b of bCases) for (const spill of [false, true]) {
+      s.nonFableSpill = spill;
+      expect(plan(s, [a.c, b.c], now)).toEqual({
+        applied: 'ON', exceptions: {},
+        reason: 'partition: Fable prefers A; non-Fable prefers B; unknown quota neutral',
+        desired: {
+          a: { priority: a.capped ? 50 : 100, excluded_models: spill && b.capped ? null : models.slice(1) },
+          b: { priority: a.capped ? 100 : 50, excluded_models: null },
+        },
+      });
+    }
+  });
+}
+
 test('steady partition reserves A for Fable and never excludes Fable on either account', () => {
   const {s,hub} = setup();
   expect(defaults().nonFableSpill).toBe(true);
