@@ -24,6 +24,8 @@ while (args.length) {
   if (
     ![
       "--non-fable-spill",
+      "--fable-on-a",
+      "--reset-first",
       "--no-non-fable-spill",
       "--json",
       "--credential",
@@ -52,6 +54,8 @@ while (args.length) {
     k.startsWith("--no-") ||
       [
         "--non-fable-spill",
+        "--fable-on-a",
+        "--reset-first",
         "--json",
         "--allow-non-fable-on-fable-account",
         "--protect-fable-reserve",
@@ -65,6 +69,15 @@ while (args.length) {
       ? "true"
       : (args.shift() ?? ""),
   );
+}
+if (flags.has("--fable-on-a") && flags.has("--reset-first")) {
+  writeErr("choose only one of --fable-on-a and --reset-first");
+  process.exit(1);
+}
+const split = flags.has("--fable-on-a") ? "fable-on-a" : flags.has("--reset-first") ? "reset-first" : undefined;
+if (split && command !== "partition") {
+  writeErr("use --fable-on-a or --reset-first with fable partition");
+  process.exit(1);
 }
 if(command==='set') {
   writeErr('fable set is retired; use tokenlayer fable partition');
@@ -92,6 +105,7 @@ async function tick() {
     if (command === "off" || command === "partition" || command === "drain" || command === "run") {
       if (flags.has("--weekly-exhausted-at") || flags.has("--fable-cap-at"))
         throw Error("thresholds are plan-only");
+      if (split) s.fableSplit = split;
       try {
         s = await applyRouting(s, command === "drain" ? "partition" : command, hub, {
           account: env.TOKENLAYER_FABLE_ACCOUNT, ch,

@@ -7,7 +7,7 @@ tokenlayer fable status --json
 tokenlayer fable off
 ```
 
-With a known reset on either account, partition gives every model, including
+By default, with a known reset on either account, partition gives every model, including
 Fable, the same priority order by earliest projected weekly reset. A five-hour
 reset breaks ties. A matching recovery meter can supply a missing weekly
 reset. Accounts below 5% weekly remaining yield to
@@ -22,6 +22,9 @@ it. A transient refresh or a past 429 message alone leaves priority unchanged.
 With no weekly or five-hour reset, the original partition applies. Fable
 prefers the adopted account (A). Other models go to B, with spill to A
 when enabled and B is capped for that model.
+
+`tokenlayer fable partition --fable-on-a` restores this split even with known resets.
+`tokenlayer fable partition --reset-first` restores the default. Plain `partition` keeps the saved choice.
 
 The controller checks `TOKENLAYER_FABLE_ACCOUNT` first, then the saved
 `fableAccount`. Without either, it requires exactly one baseline credential

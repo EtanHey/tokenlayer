@@ -44,6 +44,7 @@ export type Intent = {
   mode: "off" | "manual" | "auto" | "drain" | "partition";
   nonFableSpill: boolean;
   fableAccount: string;
+  fableSplit: "reset-first" | "fable-on-a";
   strictFableAccount: boolean;
   spillover: boolean | "auto";
   fableReserveOnA: boolean;
@@ -92,6 +93,7 @@ export function intent(s: Intent): Intent {
     mode,
     nonFableSpill,
     fableAccount,
+    fableSplit = "reset-first",
     strictFableAccount,
     spillover,
     fableReserveOnA,
@@ -103,6 +105,7 @@ export function intent(s: Intent): Intent {
     mode,
     nonFableSpill,
     fableAccount,
+    fableSplit,
     strictFableAccount,
     spillover,
     fableReserveOnA,
@@ -116,6 +119,7 @@ export const defaults = (): State => {
     mode: "partition",
     nonFableSpill: true,
     fableAccount: "",
+    fableSplit: "reset-first",
     strictFableAccount: false,
     spillover: "auto",
     fableReserveOnA: true,
@@ -143,6 +147,7 @@ export function controllerIntent(s: State, account?: string, enable = false) {
   Object.assign(s, defaultsForIntent, {
     mode: !enable && (s.requested?.mode === "off" || s.mode === "off") ? "off" : "partition",
     fableAccount: account || s.fableAccount || (preferred.length === 1 ? preferred[0].email : ""),
+    fableSplit: s.fableSplit ?? s.requested?.fableSplit ?? defaultsForIntent.fableSplit,
   });
   s.requested = intent(s);
 }
@@ -337,21 +342,33 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
       return cooldown(c, model, now) ||
         !!fable && (fable.rejected || fable.u >= s.thresholds.fableCapAt);
     };
-    const capped = (c: Observation, model: string) =>
-      (c === a ? x : y).rank > 0 || modelCapped(c, model);
-    const fables = s.baseline[a.id].models.filter(isFable);
-    // With reset evidence, priority orders every model and leaves retries open.
-    const aFirst = timed || s.mode === "drain" ? compareWeekly(x, y) <= 0 :
-      !(fables.length && fables.every(m => capped(a, m)));
+    if (s.mode === "partition" && (!timed || s.fableSplit === "fable-on-a")) {
+      // The original split treats non-active accounts and the weekly threshold
+      // as capped. The reset ranking has different rules for both.
+      const capped = (c: Observation, model: string) => {
+        const week = weeklyWindow(s, c, now);
+        return c.disabled || c.unavailable || c.status !== "active" ||
+          Date.parse(c.next_retry_after ?? "") > now || modelCapped(c, model) ||
+          !!week && (week.rejected || week.u >= s.thresholds.weeklyExhaustedAt);
+      };
+      const models = s.baseline[a.id].models;
+      const exclusions = models.filter(m => !isFable(m) && !(s.nonFableSpill && capped(b, m)));
+      const fables = models.filter(isFable);
+      const aCapped = fables.length > 0 && fables.every(m => capped(a, m));
+      desired[a.id] = { priority: aCapped ? 50 : 100, excluded_models: exclusions.length ? exclusions : null };
+      desired[b.id].priority = aCapped ? 100 : 50;
+      return { ...p, applied: "ON", reason: "partition: Fable prefers A; non-Fable prefers B; unknown quota neutral" };
+    }
+    const aFirst = compareWeekly(x, y) <= 0;
     desired[a.id].priority = aFirst ? 100 : 50;
     desired[b.id].priority = aFirst ? 50 : 100;
     if (s.mode === "partition") {
       const top = aFirst ? a : b, other = aFirst ? b : a;
-      const target = timed ? top : a;
-      const exclusions = s.baseline[target.id].models.filter(model => timed
-        ? modelCapped(top, model) && s.baseline[other.id].models.includes(model) && !capped(other, model)
-        : !isFable(model) && !(s.nonFableSpill && capped(b, model)));
-      if (exclusions.length) desired[target.id].excluded_models = exclusions;
+      const otherRank = aFirst ? y : x;
+      const exclusions = s.baseline[top.id].models.filter(model =>
+        modelCapped(top, model) && s.baseline[other.id].models.includes(model) &&
+        otherRank.rank === 0 && !modelCapped(other, model));
+      if (exclusions.length) desired[top.id].excluded_models = exclusions;
     }
     return { ...p, applied: "ON", reason: timed ? "earliest weekly reset, then 5h reset" : "no known reset; default account preference" };
   }
