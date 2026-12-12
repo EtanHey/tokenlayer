@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { allowed, plan } from "../../src/fable/core";
 import { labelHash } from "../../src/lib/hash";
+import { snapshot } from "../../src/usage/snapshot";
 import { models, observed, state } from "./fixtures";
 
 const hour = 3_600_000;
@@ -74,6 +75,19 @@ test("an idle account with unknown quota ranks by its recovery meter reset", () 
   expectTop("a");
   s.recovery.a.index = "different";
   expectTop("b");
+});
+
+test("active follows the earlier recovery reset even without live hub signals", () => {
+  const { a, b, now } = setup();
+  a.quota = null;
+  a.model_quotas = {};
+  const files = [a, b].map(c => ({ ...c, provider: "claude", account_type: "oauth" }));
+  const weekly = { utilization: 0.51, reset: now + 23 * hour, observedAt: now, source: "usage" };
+  const recovery_meters = { [labelHash(a.auth_index!)]: { weekly } };
+  const active = () => snapshot({ files, recovery_meters }, now).accounts.map(c => c.active);
+  expect(active()).toEqual([true, false]);
+  weekly.utilization = 0.97;
+  expect(active()).toEqual([false, true]);
 });
 
 test("5h breaks a weekly tie, credential cooldown overrides it, Fable cap stays local", () => {
