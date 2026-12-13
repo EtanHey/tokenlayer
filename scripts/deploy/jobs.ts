@@ -200,6 +200,7 @@ if (import.meta.main) {
     if (!jobs[args[0]].machines.includes(machine)) throw Error(`${args[0]} runs on ${jobs[args[0]].machines.join(' and ')} only`);
     await installJob(args[0], machine);
   } else if (action === 'install' && jobs[args[0]]) {
-    throw Error(`${args[0]} is installed by setup.sh ${jobs[args[0]].setup}`);
+    const setup = jobs[args[0]].setup!;
+    throw Error(setup.startsWith('the lead') ? `${args[0]} is installed by ${setup}` : `${args[0]} is installed by setup.sh ${setup}`);
   } else throw Error(`usage: jobs.ts drift [m1|m4] | install <${Object.keys(jobs).filter(j => !jobs[j].setup).join('|')}> [m1|m4]`);
 }

@@ -143,6 +143,7 @@ test('setup.sh <job> refuses before a pin, and hub/ship jobs point at their own 
   expect(fable.status).not.toBe(0);
   expect(fable.stderr).toContain('no pinned release');
   expect(run('ship', 'm4').stderr).toContain('installed by setup.sh ship');
+  expect(run('m4-hub-watchdog', 'm4').stderr).toContain('m4-hub-watchdog is installed by the lead (see src/watchdog/README.md)');
   expect(run('usage', 'm1').stderr).toContain('usage runs on m4 only');
   for (const dir of ['Library/LaunchAgents', 'Library/Logs', '.config']) expect(existsSync(`${root}/${dir}`)).toBe(false); // bun's own cache aside, nothing written
 });

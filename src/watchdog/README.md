@@ -98,8 +98,9 @@ absolute Bun path. Supply `__HUB_URL__` (HTTPS `/v1/models` endpoint) and
 `launchd/com.tokenlayer.m4-hub-watchdog.plist.template`, installing the result as
 `~/Library/LaunchAgents/com.tokenlayer.m4-hub-watchdog.plist`.
 Create `~/Library/Logs/tokenlayer` before loading the agent.
-The Bun path was verified read-only from the M4's existing usage agent
-during implementation: `$HOME/.local/share/vite-plus/bin/bun` (resolve `$HOME` before substitution).
+Use Homebrew Bun, `/opt/homebrew/bin/bun`, the same path the deploy renderer pins.
+Never use `~/.local/share/vite-plus/bin/bun`: that is a vite-plus shim, not Bun, and
+`setup.sh drift` reports a watchdog built on it as drift.
 Load in the logged-in user's GUI domain, without sudo. KeepAlive makes launchd
 restart a failed loop with a 60-second throttle; the state preserves its budget.
 To disable, the lead boots out this agent from that GUI domain, preserving logs/state.
