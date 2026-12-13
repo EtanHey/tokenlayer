@@ -28,7 +28,8 @@ test("under Bun the resolver uses the running executable", async () => {
   expect(bunPath()).toBe(process.execPath);
 });
 
-function runFixture(commands: string[], setup: (cwd: string) => void) {
+function runFixture(commands: string[], setup: (cwd: string) => void,
+  path = 'join(process.argv[1], "early") + ":" + join(process.argv[1], "bin") + ":" + process.argv[1]') {
   mkdirSync(".local", { recursive: true });
   const cwd = mkdtempSync(resolve(".local/bun-row-"));
   try {
@@ -37,7 +38,8 @@ function runFixture(commands: string[], setup: (cwd: string) => void) {
     setup(cwd);
     const rows = commands.map((command, id) => ({ id: String(id), runner: "ci", command, direction: "pass", timeout_s: 5 }));
     const script = `import { runRows } from "./ratchet/run-rows.mjs";
-      process.env.PATH = "early:bin:" + process.argv[1];
+      import { join } from "node:path";
+      process.env.PATH = ${path};
       console.log(JSON.stringify(runRows(${JSON.stringify(rows)}, process.argv[1])));`;
     return Bun.spawnSync(["node", "--input-type=module", "-e", script, cwd]);
   } finally {
@@ -56,11 +58,21 @@ test("only the vp shim is available: Bun fails, suite counts skip and independen
   expect(run.stderr.toString()).toContain("suite failed; no retry");
 });
 
-test("relative PATH entries use the row cwd and Bun is resolved once per run", () => {
+test("Bun is resolved once per run", () => {
   const run = runFixture(["bun --version", "bun --version"], cwd => {
     mkdirSync(join(cwd, "early"));
-    writeFileSync(join(cwd, "bin/bun"), "#!/bin/sh\n/bin/ln -sf /bin/false early/bun\n", { mode: 0o755 });
+    writeFileSync(join(cwd, "bin/bun"), "#!/bin/sh\n/bin/ln -sf /usr/bin/false early/bun\n", { mode: 0o755 });
   });
   expect(run.exitCode).toBe(0);
   expect(JSON.parse(run.stdout.toString())).toEqual({ 0: true, 1: true });
+});
+
+test("relative PATH entries are skipped, so a measured tree cannot supply its own bun", () => {
+  const run = runFixture(["bun --version"], cwd => {
+    mkdirSync(join(cwd, "early"));
+    symlinkSync("/usr/bin/false", join(cwd, "early/bun"));
+    writeFileSync(join(cwd, "bin/bun"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }, '"early:" + join(process.argv[1], "bin") + ":" + process.argv[1]');
+  expect(run.exitCode).toBe(0);
+  expect(JSON.parse(run.stdout.toString())).toEqual({ 0: true });
 });

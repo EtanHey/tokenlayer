@@ -10,7 +10,7 @@ export function runRows(rows, cwd, skipped = new Set()) {
   const ciRows = rows.filter(r => r.runner === 'ci');
   let bun, bunError;
   if (ciRows.some(row => row.command.startsWith('bun '))) {
-    try { bun = bunPath(cwd); }
+    try { bun = bunPath(); }
     catch (error) { bunError = error.message; }
   }
   const runId = randomUUID();

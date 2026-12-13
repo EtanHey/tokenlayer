@@ -21,7 +21,7 @@ policy rejection; its dependency-free fixture stubs only `bun install`.
 
 First-adoption boundary: base `e1cd4224f3d6adc84f46c899cf043f5702104667` predates this guard. Only that SHA runs its own trusted legacy measurements and then the new candidate judge; that reviewed bootstrap cannot prove the new guard's trust until merged. Every later base must supply the guard; there is no generic fallback. Workflow changes still require review; the lead must separately require this check in branch protection.
 
-Bun and ClickHouse on PATH are required. Under Node, the runner looks up Bun once per batch of rows that includes direct `bun` commands. It resolves relative PATH entries from the row's working directory and skips any `bun` linked to the vite-plus executable `vp`. If no usable Bun remains, direct Bun rows report missing measurements and independent rows still run. The baseline install still requires Bun before measurements begin.
+Bun and ClickHouse on PATH are required. Under Node, the runner looks up Bun once per batch of rows that includes direct `bun` commands. It skips relative and empty PATH entries, so a tree under measurement can never supply its own `bun`, and it skips any `bun` linked to the vite-plus executable `vp`. If no usable Bun remains, direct Bun rows report missing measurements and independent rows still run. The baseline install still requires Bun before measurements begin.
 
 Unit-test count must be at least main's passing count, so removed/skipped tests reduce it. Integration tests must execute without skips.
 
