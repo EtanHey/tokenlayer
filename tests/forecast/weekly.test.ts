@@ -43,7 +43,7 @@ test("a weekly run scores each meter on its own history and writes only aggregat
   expect(read.scores!.scored_at).toBe(new Date(now).toISOString());
   expect(read.scores!.cutoff).toBe(new Date(Math.floor(now / HOUR) * HOUR).toISOString());
   const a = measuredFor(read, `claude/weekly/${A}`);
-  expect(a.qualified).toBe(true);
+  expect(a.qualified).toBe(false); // Weekly replay estimates first arrival, even for Claude.
   expect(a.horizons!["6h"].n).toBeGreaterThan(100);
   expect(a.horizons!["6h"].mae).not.toBeNull();
   expect(a.horizons!["24h"].n).toBeGreaterThan(30);

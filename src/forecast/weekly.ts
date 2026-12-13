@@ -40,7 +40,7 @@ export async function exportHistory(ch: Query, cutoff: number) {
   const add = (key: string, provider: Series["provider"], meter: string, qualified: boolean, rows: Row[]) =>
     groups.set(key, { provider, meter, qualified, rows });
   for (const [key, rows] of groupObservations(claude, r => `claude/${r.meter}/${r.credential}`, r => claudeObservation(r, cutoff)))
-    add(key, "claude", key.split("/")[1]!, true, rows);
+    add(key, "claude", key.split("/")[1]!, false, rows); // claudeSQL estimates first receipt after replays.
   const meters = new Map<string, ReturnType<typeof vendorMeter>>();
   for (const [key, rows] of groupObservations(vendors, r => {
     const m = vendorMeter(r.vendor, r.window);

@@ -1,7 +1,7 @@
 // The forecast's readings, one reader for the weekly check (src/forecast/weekly.ts) and the dashboard (server.ts,
 // vendor-history.ts): the same table columns, the same validity rules and the same conversion into observations.
-// The weekly check reads every raw reading. The dashboard, which forecasts only at the present, reads a lossless
-// subset (see `liveOnly`), so both learn from the same readings at the same origin.
+// The weekly check estimates historical arrival times. The dashboard reads a lossless subset of the readings
+// actually received by its frozen origin (see `liveOnly`).
 import { MIN, historyFrom, type Observation } from "./seasonal";
 
 /**
@@ -24,28 +24,35 @@ const liveOnly = (inner: string, by: string, v: string, reset: string) => `SELEC
 const resetMs = (col: string) => `multiIf(toFloat64OrNull(toString(${col})) > 1e11, toFloat64OrNull(toString(${col})),
  toFloat64OrNull(toString(${col})) > 0, toFloat64OrNull(toString(${col})) * 1000, NULL)`;
 
-const claudeInner = (from: number, cutoff: number, knownBy: number, since?: number) => `SELECT credential, w.1 AS meter, toUnixTimestamp64Milli(ts) AS at,
- argMin(toFloat64OrNull(ratelimit[w.2]), ingested_at) AS u, argMin(ratelimit[w.3], ingested_at) AS reset,
- toUnixTimestamp64Milli(min(ingested_at)) AS available
+// ReplacingMergeTree discards the first ingested_at on replay. Estimate historical availability from
+// request time, latency and one default drain interval (src/drain/main.ts). A backlog can take longer.
+const claudeInner = (from: number, cutoff: number, mode: "live" | "replay", since?: number) => {
+  const arrival = mode === "live" ? "ingested_at" : "addMilliseconds(ts, latency_ms + 15000)";
+  const knownBy = mode === "live" ? cutoff - 1 : cutoff;
+  const order = mode === "live" ? arrival : `tuple(${arrival}, execution_id)`;
+  return `SELECT credential, w.1 AS meter, toUnixTimestamp64Milli(ts) AS at,
+ argMin(toFloat64OrNull(ratelimit[w.2]), ${order}) AS u, argMin(ratelimit[w.3], ${order}) AS reset,
+ toUnixTimestamp64Milli(min(${arrival})) AS available
  FROM tokenlayer.proxy_usage
  ARRAY JOIN [('weekly', 'anthropic-ratelimit-unified-7d-utilization', 'anthropic-ratelimit-unified-7d-reset'),
  ('fable', 'anthropic-ratelimit-unified-7d_oi-utilization', 'anthropic-ratelimit-unified-7d_oi-reset')] AS w
  WHERE ts >= fromUnixTimestamp64Milli(${from}) AND ts < fromUnixTimestamp64Milli(${cutoff})
- AND ingested_at <= fromUnixTimestamp64Milli(${knownBy})
+ AND ${arrival} <= fromUnixTimestamp64Milli(${knownBy})
  AND provider = 'claude' AND mapContains(ratelimit, w.2)${since === undefined ? "" : `
  AND ingested_at >= fromUnixTimestamp64Milli(${since})`}
  GROUP BY credential, meter, ts`;
-/** Every Claude reading in [from, cutoff), at its own clock, with its earliest receipt (when it was known). */
-export const claudeSQL = (from: number, cutoff: number) => `${claudeInner(from, cutoff, cutoff)}
+};
+/** Weekly replay includes estimated arrivals through the cutoff, even after replacement merges. */
+export const claudeSQL = (from: number, cutoff: number) => `${claudeInner(from, cutoff, "replay")}
  ORDER BY credential, meter, at SETTINGS max_execution_time=60`;
 /** The dashboard's Claude readings: the valid ones only, then `liveOnly`. */
-export const claudeLiveSQL = (from: number, cutoff: number) => `${liveOnly(`SELECT * FROM (${claudeInner(from, cutoff, cutoff - 1)})
+export const claudeLiveSQL = (from: number, cutoff: number) => `${liveOnly(`SELECT * FROM (${claudeInner(from, cutoff, "live")})
  WHERE u IS NOT NULL AND isFinite(u) AND u >= 0 AND u * 100 <= 100 AND match(credential, '^[a-f0-9]{16}$')`,
  "credential, meter", "u", resetMs("reset"))}
  ORDER BY credential, meter, at SETTINGS max_execution_time=10`;
 
 /** Claude readings in [from, cutoff) ingested since `since`, every one (the dashboard's top-up between full reads). */
-export const claudeTailSQL = (from: number, since: number, cutoff: number) => `${claudeInner(from, cutoff, cutoff - 1, since)}
+export const claudeTailSQL = (from: number, since: number, cutoff: number) => `${claudeInner(from, cutoff, "live", since)}
  ORDER BY credential, meter, at SETTINGS max_execution_time=10`;
 
 const vendorInner = (from: number, cutoff: number) => `SELECT vendor, window, toUnixTimestamp64Milli(observed_at) AS at,
