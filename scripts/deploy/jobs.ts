@@ -31,6 +31,10 @@ export const jobs: Record<string, Job> = {
   forecast: { machines: ['m1'], optional: true },
   hubupdate: { machines: ['m1'] },
   jev: { machines: ['m1', 'm4'] },
+  'm4-hub-watchdog': {
+    machines: ['m4'], optional: true, setup: 'the lead (see src/watchdog/README.md)',
+    site: { HUB_URL: 'TOKENLAYER_WATCHDOG_HUB_URL', TAILSCALE_PEER: 'TOKENLAYER_WATCHDOG_PEER', ORC_OUTBOX: 'TOKENLAYER_WATCHDOG_OUTBOX' },
+  },
   'ratchet-live': { machines: ['m1'], repo: '.config/tokenlayer/ratchet-live', site: { OUTBOX: 'TOKENLAYER_RATCHET_OUTBOX' } },
   ship: { machines: ['m1', 'm4'], setup: 'ship m1 | ship m4 <url>' },
   steer: { machines: ['m1'], optional: true },
@@ -112,6 +116,27 @@ export function diffPlist(live: unknown, repo: unknown, path = '', env = false):
   return [`${path}: differs${show(live) && show(repo) ? ` (live ${show(live)}, template ${show(repo)})` : ''}`];
 }
 
+// Golems adoption replaces argv[0] and appends the app id. Only expect that pair
+// when the bundle records the exact program the template would have run.
+function expectedForLauncher(home: string, live: any, expected: any, parse: Parse) {
+  const launcher = live?.ProgramArguments?.[0];
+  const dir = join(home, 'Library/Application Support/Golems/Jobs.noindex') + '/';
+  if (typeof launcher !== 'string' || !launcher.startsWith(dir)
+    || !/^[^/]+\.app\/Contents\/MacOS\/JobLauncher$/.test(launcher.slice(dir.length))) return expected;
+  const id = `${expected.Label}.app`;
+  const args = expected.ProgramArguments;
+  if (!Array.isArray(args) || typeof args[0] !== 'string' || !Array.isArray(live.AssociatedBundleIdentifiers)
+    || !live.AssociatedBundleIdentifiers.includes(id)) return expected;
+  try {
+    const info = parse(readFileSync(join(launcher, '../../Info.plist'), 'utf8'));
+    if (info.CFBundleIdentifier !== id || info.JobLauncherProgram !== args[0]) return expected;
+  } catch {
+    return expected; // Missing or unreadable metadata leaves both differences visible.
+  }
+  const ids = expected.AssociatedBundleIdentifiers ?? [];
+  return { ...expected, ProgramArguments: [launcher, ...args.slice(1)], AssociatedBundleIdentifiers: ids.includes(id) ? ids : [...ids, id] };
+}
+
 type DriftOptions = { home?: string; machine: Machine; parse?: Parse; site?: (key: string) => string | undefined; clickhouse?: string };
 /** Compare every installed com.tokenlayer.* plist with what the repo renders for this Mac. Read-only. */
 export function drift(o: DriftOptions) {
@@ -135,7 +160,8 @@ export function drift(o: DriftOptions) {
       let expected;
       try { expected = renderJob(job, { home, machine: o.machine, parse, site: o.site, clickhouse: o.clickhouse }); }
       catch (err) { fail(`DRIFT ${job}: cannot render (${(err as Error).message})`); continue; }
-      const diff = diffPlist(parse(readFileSync(plistPath(home, job), 'utf8')), parse(expected));
+      const live = parse(readFileSync(plistPath(home, job), 'utf8'));
+      const diff = diffPlist(live, expectedForLauncher(home, live, parse(expected), parse));
       if (diff.length) fail(`DRIFT ${job}:`, ...diff.map(d => `        ${d}`));
       else lines.push(`ok    ${job}`);
     }
@@ -174,6 +200,7 @@ if (import.meta.main) {
     if (!jobs[args[0]].machines.includes(machine)) throw Error(`${args[0]} runs on ${jobs[args[0]].machines.join(' and ')} only`);
     await installJob(args[0], machine);
   } else if (action === 'install' && jobs[args[0]]) {
-    throw Error(`${args[0]} is installed by setup.sh ${jobs[args[0]].setup}`);
+    const setup = jobs[args[0]].setup!;
+    throw Error(setup.startsWith('the lead') ? `${args[0]} is installed by ${setup}` : `${args[0]} is installed by setup.sh ${setup}`);
   } else throw Error(`usage: jobs.ts drift [m1|m4] | install <${Object.keys(jobs).filter(j => !jobs[j].setup).join('|')}> [m1|m4]`);
 }

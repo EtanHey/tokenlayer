@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, onTestFinished, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { clickhouseBinary, diffPlist, drift, jobs, renderJob } from '../../scripts/deploy/jobs';
@@ -143,6 +143,7 @@ test('setup.sh <job> refuses before a pin, and hub/ship jobs point at their own 
   expect(fable.status).not.toBe(0);
   expect(fable.stderr).toContain('no pinned release');
   expect(run('ship', 'm4').stderr).toContain('installed by setup.sh ship');
+  expect(run('m4-hub-watchdog', 'm4').stderr).toContain('m4-hub-watchdog is installed by the lead (see src/watchdog/README.md)');
   expect(run('usage', 'm1').stderr).toContain('usage runs on m4 only');
   for (const dir of ['Library/LaunchAgents', 'Library/Logs', '.config']) expect(existsSync(`${root}/${dir}`)).toBe(false); // bun's own cache aside, nothing written
 });
@@ -151,4 +152,64 @@ test('the default ClickHouse binary is the one setup.sh hub downloads and verifi
   const ch = /CH="\$HOME\/([^"]+)"/.exec(readFileSync('scripts/deploy/setup.sh', 'utf8'))![1];
   expect(clickhouseBinary(home)).toBe(`${home}/${ch}`);
   expect(renderJob('clickhouse', { home, machine: 'm1' })).toContain(`<string>${home}/${ch}</string>`);
+});
+
+function driftFixture() {
+  const root = mkdtempSync(`${process.cwd()}/.local/adoption-`);
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const agents = `${root}/Library/LaunchAgents`;
+  mkdirSync(agents, { recursive: true });
+  const options = { home: root, machine: 'm4' as const, parse };
+  const jev = renderJob('jev', options);
+  const app = `${root}/Library/Application Support/Golems/Jobs.noindex/Jev (TokenLayer).app/Contents`;
+  mkdirSync(`${app}/MacOS`, { recursive: true });
+  const launcher = `${app}/MacOS/JobLauncher`;
+  const id = 'com.tokenlayer.jev.app';
+  const bun = '/opt/homebrew/bin/bun';
+  const adopted = jev.replace(bun, launcher).replace('<key>Label', `<key>AssociatedBundleIdentifiers</key><array><string>${id}</string></array><key>Label`);
+  const info = (target = bun, bundle = id) => writeFileSync(`${app}/Info.plist`, `<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>${bundle}</string><key>JobLauncherProgram</key><string>${target}</string></dict></plist>`);
+  const check = (xml: string) => {
+    writeFileSync(`${agents}/com.tokenlayer.jev.plist`, xml);
+    return drift(options).lines.filter(line => !line.endsWith(': not installed'));
+  };
+  return { root, agents, jev, adopted, info, check, bun, id };
+}
+
+test('drift accepts a Golems job app with matching association and original program', () => {
+  const f = driftFixture();
+  f.info();
+  expect(f.check(f.adopted)).toEqual(['ok    jev']);
+});
+
+test('drift still compares trailing arguments and scheduling after adoption', () => {
+  const f = driftFixture();
+  f.info();
+  const lines = f.check(f.adopted.replaceAll('/bin/jev.js', '/bin/other.js').replace('>60<', '>30<'));
+  expect(lines.map(line => line.trim().split(':')[0])).toEqual(['DRIFT jev', 'ProgramArguments[1]', 'StartInterval']);
+});
+
+test('drift rejects mismatched or missing app metadata, extra associations and a changed direct program', () => {
+  const f = driftFixture();
+  expect(f.check(f.adopted)).toContain('DRIFT jev:');
+  f.info('/other/bun');
+  expect(f.check(f.adopted)).toContain('DRIFT jev:');
+  f.info(f.bun, 'wrong.app');
+  expect(f.check(f.adopted)).toContain('DRIFT jev:');
+  f.info();
+  expect(f.check(f.adopted.replace(f.id, 'wrong.app'))).toContain('DRIFT jev:');
+  expect(f.check(f.adopted.replace(f.id, `${f.id}</string><string>extra.app`))).toContain('DRIFT jev:');
+  expect(f.check(f.jev.replace(f.bun, '/other/bun'))).toContain('DRIFT jev:');
+});
+
+test('drift compares an installed M4 watchdog with its template and site settings', () => {
+  const f = driftFixture();
+  const xml = readFileSync('launchd/com.tokenlayer.m4-hub-watchdog.plist.template', 'utf8')
+    .replaceAll('__HOME__', f.root).replace('__BUN__', f.bun).replace('__HUB_URL__', 'https://example.invalid')
+    .replace('__TAILSCALE_PEER__', 'example').replace('__ORC_OUTBOX__', '/tmp/example.md');
+  const file = `${f.agents}/com.tokenlayer.m4-hub-watchdog.plist`;
+  writeFileSync(file, xml);
+  expect(f.check(f.jev)).toContain('ok    m4-hub-watchdog');
+  writeFileSync(file, xml.replace('>60<', '>45<'));
+  expect(f.check(f.jev)).toContain('DRIFT m4-hub-watchdog:');
 });
