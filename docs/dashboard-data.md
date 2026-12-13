@@ -53,9 +53,10 @@ Its response contains:
   `from` and `to` in epoch milliseconds. The hourly aggregate counts requests even without quota
   headers. “No traffic through the hub” requires zero requests for that account and stops at the
   latest stored Claude request across all accounts. This assumes requests arrive roughly in time
-  order. The drain replays the oldest batch first, but a late request can briefly leave its hour
-  marked idle until the next refresh after it arrives. Later gaps, empty history and requests
-  without readings show “No readings”. Stale meters and failed history reads supply no idle bands.
+  order. The drain replays the oldest batch first, but a late request’s hour can stay marked idle
+  until the first refresh after ClickHouse stores the request. Repeated insert failures can keep
+  the batch in the drain’s spool indefinitely. Later gaps, empty history and requests without
+  readings show “No readings”. Stale meters and failed history reads supply no idle bands.
   Adjacent hours of the same kind share a band. Idle stretches under two hours keep their details
   in the tooltip and the “Gaps” list. “No combined readings” runs from the earliest current
   account week to the first pool total, clipped to the visible range.
