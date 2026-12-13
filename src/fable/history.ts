@@ -50,7 +50,7 @@ export function routingActivity(ch: Pick<ClickHouse, "queryJSON">) {
     const rows=await ch.queryJSON<{credential:string; bound:number; rejected:string}>(`
 SELECT credential, countIf(session_id != '') AS bound,
  toString(maxIf(toUnixTimestamp64Milli(ts), status_code = 429)) AS rejected
-FROM tokenlayer.proxy_usage WHERE ts > now() - INTERVAL 5 MINUTE
+FROM tokenlayer.proxy_usage FINAL WHERE ts > now() - INTERVAL 5 MINUTE
 GROUP BY credential`, AbortSignal.timeout(5000));
     const bound: string[]=[], rejected: Record<string,number>={};
     for(const c of obs) {
