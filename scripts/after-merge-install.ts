@@ -555,8 +555,10 @@ if (import.meta.main) {
   let sha: string;
   try { sha = resolveCommit(self, input); } catch (err) { console.error(`${(err as Error).message}\n${usage}`); process.exit(2); }
   // Step 3 can update the checkout, but Bun has already loaded this installer.
-  const target = spawnSync('git', ['-C', self, 'cat-file', 'blob', `${sha}:scripts/after-merge-install.ts`]);
-  if (target.status !== 0 || !readFileSync(import.meta.path).equals(target.stdout)) {
+  const script = 'scripts/after-merge-install.ts';
+  const target = spawnSync('git', ['-C', self, 'rev-parse', `${sha}:${script}`]);
+  const running = spawnSync('git', ['-C', self, 'hash-object', '--path', script, import.meta.path]);
+  if (target.status !== 0 || running.status !== 0 || !running.stdout.equals(target.stdout)) {
     console.error(`Installer does not match the target. Run git -C ~/Gits/tokenlayer merge --ff-only ${sha} first; to roll back to an older commit, use scripts/deploy/setup.sh use ${sha} (docs/pinned-installs.md).`);
     process.exit(2);
   }

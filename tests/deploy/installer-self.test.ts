@@ -1,10 +1,14 @@
 import { expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-for (const stale of [true, false]) {
-  test(stale ? 'stale installer refuses before any dry-run probe' : 'identical installer proceeds across different commits', () => {
+for (const [name, stale, crlf] of [
+  ['stale installer refuses before any dry-run probe', true, false],
+  ['identical installer proceeds across different commits', false, false],
+  ['installer proceeds after Git converts LF to CRLF', false, true],
+] as const) {
+  test(name, () => {
     mkdirSync('.local', { recursive: true });
     const cwd = mkdtempSync(join(process.cwd(), '.local/installer-'));
     try {
@@ -21,6 +25,14 @@ for (const stale of [true, false]) {
       git('commit', '-qam', 'target', '--allow-empty');
       const sha = git('rev-parse', 'HEAD');
       git('checkout', '-q', 'HEAD^');
+
+      if (crlf) {
+        git('config', 'core.autocrlf', 'true');
+        rmSync(file);
+        git('checkout', '--', script);
+        expect(readFileSync(file, 'utf8')).toContain('\r\n');
+        expect(git('show', `${sha}:${script}`)).not.toContain('\r\n');
+      }
 
       // Both local and remote probes stop at these stand-ins.
       for (const tool of ['bash', 'ssh']) writeFileSync(join(cwd, tool), '#!/bin/sh\ntouch "$HOME/probed"\n', { mode: 0o755 });
