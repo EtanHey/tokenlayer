@@ -1,0 +1,194 @@
+import { expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { plan, prelude, quote, run } from '../../scripts/after-merge-install';
+import { repoint } from '../../scripts/deploy/pin';
+
+const options = { sha: 'a'.repeat(40), stamp: new Date().toISOString().replace(/[-:]|\.\d+/g, ''), clickhouse: 'unused' };
+const step = (id: string) => plan(options).find(s => s.id === id)!;
+
+// Run the actual step shell in a disposable home. Advance a virtual clock on each sleep.
+function check(id: string, setup: string, body = step(id).verify) {
+  const home = mkdtempSync(join(tmpdir(), 'installer-'));
+  try {
+    // Send Bun commands through the fixture function on Linux too. Leave the usage plist value intact.
+    const commands = body.replace(/\/opt\/homebrew\/bin\/bun(?= -e | "\$APP\/)/g, 'bun');
+    const script = `${prelude(step(id).mac, options)}
+      elapsed=0; BEFORE=41; APPLIED=1
+      sleep() { elapsed=$((elapsed + $1)); (( elapsed <= 90 )) || exit 99; }
+      launchctl() { exit 98; }
+      chq() { exit 97; }
+      bun() { ${quote(process.execPath)} "$@"; }
+      mkdir -p "$LA" "$APP/scripts/deploy" "$HOME/Library/Logs/tokenlayer"
+      ${setup}
+      ${commands}`;
+    const r = spawnSync('/bin/bash', ['-c', script], { encoding: 'utf8', env: { HOME: home } });
+    expect(r.stderr).toBe('');
+    return r.status;
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+test('schema applies and checks both first-ingest objects before the lag reader, leaving them on rollback', () => {
+  const schema = step('m1-schema');
+  expect(schema.apply.at(-1)).toContain('010a_session_first_ingest');
+  for (const name of ['session_first_ingest', 'mv_session_first_ingest'])
+    expect(schema.verify).toContain(`EXISTS TABLE tokenlayer.${name}`);
+  expect(step('m1-ratchet-live').after).toContain(schema.id);
+  expect(schema.rollback).toContain('010a');
+  expect(schema.rollback).not.toMatch(/\bDROP\s+(TABLE|VIEW)/i);
+});
+
+// Top-level fields only. The nested coalition state must never count as the service state.
+function drain(sample: string, applied = 1) {
+  return check('m1-drain', `
+    APPLIED=${applied}
+    echo "<string>$CUR/src/drain/main.ts</string>" > "$LA/com.tokenlayer.drain.plist"
+    launchctl() {
+      local state=running runs=1 pid=42 result="last exit code = 0"
+      ${sample}
+      cat <<PRINT
+gui/501/com.tokenlayer.drain = {
+	state = $state
+	program = $CUR/bin/tokenlayer usage recorder
+	runs = $runs
+	pid = $pid
+	$result
+	resource coalition = {
+		state = running
+	}
+}
+PRINT
+    }`);
+}
+
+// Reconstruct the reported xpcproxy case with synthetic IDs. Only the first print has a PID.
+const spawning = `
+  state=waiting
+  if (( elapsed > 0 )); then pid=; fi
+  if (( elapsed >= 45 )); then state=xpcproxy; runs=2; fi`;
+
+test('a clean drain spawning again after 45 s passes even when every running sample was missed', () => {
+  expect(drain(spawning)).toBe(0);
+  expect(drain(spawning + '; pid=$((42 + elapsed))')).toBe(0);
+});
+test('KeepAlive rejects a stalled spawn, a failed run and an unchanged PID', () => {
+  expect(drain(spawning + '; runs=1')).toBe(1);
+  expect(drain(spawning + '; pid=41')).toBe(1);
+  expect(drain(spawning + '; result="last exit code = (never exited)"')).toBe(1);
+  expect(drain(spawning + '; result="last exit code = 1"')).toBe(1);
+  for (const code of ['1', '78: EX_CONFIG'])
+    expect(drain(`if (( elapsed >= 10 )); then runs=2; result="last exit code = ${code}"; fi`)).toBe(1);
+  expect(drain('pid=41')).toBe(1);
+});
+test('a long-lived job can have no previous exit and a skipped restart can keep its PID', () => {
+  expect(drain('result="last exit code = (never exited)"')).toBe(0);
+  expect(drain('pid=41', 0)).toBe(0);
+});
+test('KeepAlive ignores a stale failure until the run count advances', () => {
+  expect(drain('result="last exit code = 1"')).toBe(0);
+  expect(drain('result="last exit code = 1"; if (( elapsed >= 10 )); then runs=2; fi')).toBe(1);
+});
+test('KeepAlive requires the first replacement PID to still be running after ten seconds', () => {
+  expect(drain('runs=$((1 + elapsed / 10)); pid=$((41 + runs)); result=')).toBe(1);
+});
+test('KeepAlive rejects a terminating signal on a later run even without an exit code', () => {
+  expect(drain(`
+    runs=$((1 + elapsed / 10)); pid=$((41 + runs))
+    if (( runs > 1 )); then result="last terminating signal = Abort trap: 6"; fi`)).toBe(1);
+  // A later clean spawn must not hide the signal, even if launchd omitted the PID.
+  expect(drain(spawning + '; if (( elapsed == 45 )); then result="last terminating signal = Abort trap: 6"; fi')).toBe(1);
+});
+
+test('usage ignores pre-reload bytes but catches a new shim failure even outside the last five lines', () => {
+  const usage = step('m4-usage-plist');
+  const verify = (line: string, rotate = false) => check(usage.id, `
+    plutil() { echo /opt/homebrew/bin/bun; }
+    lf() { echo 0; }
+    # GNU stat in CI uses different format codes from the Macs.
+    if [[ $OSTYPE == linux* ]]; then
+      stat() { command stat -c "\${2//%z/%s}" "$3"; }
+    fi
+    log=$HOME/Library/Logs/tokenlayer/usage.log
+    echo 'vp: old error' > "$log"
+    BEFORE=$(${usage.capture})
+    ${rotate ? 'mv "$log" "$log.old"' : ''}
+    echo ${quote(line)} >> "$log"`);
+  expect(verify('fresh')).toBe(0);
+  expect(verify('vp: new error\n1\n2\n3\n4\n5')).toBe(1);
+  expect(verify('vp: new log after rotation', true)).toBe(1);
+});
+
+test('ClickHouse settings can converge on the last retry but a persistent mismatch fails', () => {
+  const verify = (ready: number) => check('m1-clickhouse-config', `
+    bun() { :; }
+    stat() { echo 600; }
+    chq() {
+      [[ $elapsed -ge ${ready} ]] || { echo pending; return; }
+      case "$1" in
+        *max_memory_usage_for_user*) echo 5368709120 ;;
+        *max_memory_usage*) [[ -n \${2:-} ]] && echo 0 || echo ${2 * 1024 ** 3} ;;
+        *max_concurrent_queries_for_user*) echo 8 ;;
+        *max_threads*) echo 2 ;;
+        *max_bytes_before_external*) echo 536870912 ;;
+        *max_bytes_ratio*) echo 0 ;;
+        *max_server_memory_usage_to_ram_ratio*) echo 0.25 ;;
+        *max_temporary*|*max_server_memory_usage*) echo 8589934592 ;;
+        *max_concurrent_queries*) echo 12 ;;
+        *mark_cache_size*) echo 268435456 ;;
+        *uncompressed_cache_size*) echo 67108864 ;;
+        *optimize_read*) echo true ;;
+        *uptime*) echo 60 ;;
+        *) return 1 ;;
+      esac
+    }`);
+  expect(verify(30)).toBe(0);
+  expect(verify(31)).toBe(1);
+});
+
+test('repoint rewrites mixed checkout and exact release paths, preserving unrelated strings', () => {
+  const root = '/h/.config/tokenlayer/app';
+  const old = root + '/' + 'B'.repeat(40);
+  const xml = (...paths: string[]) => paths.map(p => `<string>${p}</string>`).join('');
+  const keep = [old + '0', old + '-copy/src', '/other' + old, root + '/current'];
+  expect(repoint(xml('/repo/src', old, old + '/bin/job', ...keep), '/repo', root + '/current'))
+    .toEqual(xml(root + '/current/src', root + '/current', root + '/current/bin/job', ...keep));
+});
+
+test('a release-pinned ship gets backed up, repointed, linted and reloaded even with an old success marker', async () => {
+  const ship = step('m4-ship');
+  const setup = `
+    cp scripts/deploy/pin.ts "$APP/scripts/deploy/"
+    echo 'export function replaceService() { console.log("reload") }' > "$APP/scripts/deploy/launchd.ts"
+    p="$LA/com.tokenlayer.ship.plist"
+    echo "<string>$TL/app/${'b'.repeat(40)}/src/ship/main.ts</string>" > "$p"
+    echo "<string>$CUR/bin/job</string>" >> "$p"
+    plutil() { [[ $1 == -lint ]] && grep -Fq "$CUR/" "$2" && echo lint; }
+    launchctl() { printf '\\tstate = running\\n\\tpid = 42\\n\\tprogram = %s/bin/job\\n' "$CUR"; }`;
+  expect(check(ship.id, setup, ship.verify)).toBe(1);
+  let probe = '';
+  await run({ ...options, apply: false, self: '/repo', log() {}, exec: async (_, script, kind, id) => {
+    if (kind === 'probe' && id === ship.id && script.includes('$MARK/')) probe = script;
+    return { code: 0, out: '' };
+  } });
+  expect(probe).toContain('$MARK/m4-ship');
+  expect(check(ship.id, setup + '\nmkdir -p "$MARK"; touch "$MARK/m4-ship"', probe)).toBe(1);
+  expect(check(ship.id, setup, `
+    { ${ship.apply.join('\n')}
+    } > "$HOME/actions"
+    grep -Fq '/app/${'b'.repeat(40)}/' "$B/com.tokenlayer.ship.plist"
+    [[ $(tail -2 "$HOME/actions") == $'lint\\nreload' ]]
+    ${ship.verify}`)).toBe(0);
+});
+
+test('M1 scheduled jobs follow the pin, with no forced run and no installation of an absent forecast', () => {
+  for (const name of ['agy-quota', 'forecast', 'usage-daily']) {
+    const id = 'm1-' + name;
+    expect(step('m1-drift').after).toContain(id);
+    expect(step(id).apply.join('\n')).toContain('repoint');
+    expect(step(id).apply.join('\n')).not.toContain('kickstart');
+  }
+  expect(check('m1-forecast', '', step('m1-forecast').done)).toBe(0);
+  expect(check('m1-forecast', '')).toBe(0);
+});

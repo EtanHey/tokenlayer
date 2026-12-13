@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { clickhouseBinary, diffPlist, drift, jobs, renderJob } from '../../scripts/deploy/jobs';
+import { repoint } from '../../scripts/deploy/pin';
 
 // Fixtures are the live plists of 19 Nov (M1 and M4) with the home folder as __HOME__, secrets and
 // private paths replaced, and the two intentional changes applied: jobs run app/current (#196), and
@@ -106,6 +107,13 @@ test('drift: clean jobs pass; changed, missing and unmanaged jobs fail; ignored 
   const agents = `${root}/Library/LaunchAgents`;
   for (const job of ['jev', 'ship', 'usage']) writeFileSync(`${agents}/com.tokenlayer.${job}.plist`, renderJob(job, { home: root, machine: 'm4' }));
   expect(drift(options)).toEqual({ drifted: false, lines: ['ok    jev', 'ok    ship', 'ok    usage'] });
+
+  const ship = `${agents}/com.tokenlayer.ship.plist`;
+  const pinned = readFileSync(ship, 'utf8').replaceAll('/app/current', '/app/' + 'b'.repeat(40));
+  writeFileSync(ship, pinned);
+  expect(drift(options).lines).toContain('DRIFT ship:');
+  writeFileSync(ship, repoint(pinned, `${root}/Gits/tokenlayer`, `${root}/.config/tokenlayer/app/current`));
+  expect(drift(options).drifted).toBe(false);
 
   writeFileSync(`${agents}/com.tokenlayer.usage.plist`, renderJob('usage', { home: root, machine: 'm4' }).replace('/opt/homebrew/bin/bun', `${root}/.local/share/vite-plus/bin/bun`));
   writeFileSync(`${agents}/com.tokenlayer.spendtable.plist`, '<plist version="1.0"><dict><key>Label</key><string>com.tokenlayer.spendtable</string></dict></plist>');

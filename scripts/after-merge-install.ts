@@ -26,6 +26,8 @@ export type Step = {
   after: string[];
   /** Read-only. Exit 0: already in place, so apply is skipped (the check still runs). */
   done?: string;
+  /** A previously successful restart is only reusable while the plist still follows the pin. */
+  markerValid?: string;
   /** Read-only. Its output is handed to verify and rollback as $BEFORE (a PID, a run count, the old pin). */
   capture?: string;
   apply: string[];
@@ -82,8 +84,39 @@ export function prelude(mac: Mac, o: Options) {
     'lf() { launchctl print "$D/$1" 2>/dev/null | sed -n "s/^\t$2 = //p" | head -1 || true; }',
     // Wait up to $1 seconds for a condition.
     'within() { local n=$1; shift; for ((i = 0; i < n; i += 5)); do "$@" && return 0; sleep 5; done; "$@"; }',
-    // A KeepAlive job came back on another PID than $2.
-    'new_pid() { local p; p=$(lf $1 pid); [[ -n $p && $p != "$2" ]]; }',
+    // Sample all fields together: drain can exit between two prints. Compare runs within this
+    // observation window because bootout/bootstrap resets the count. Ignore nested state fields.
+    `keepalive_ok() {
+  local t snapshot pid runs state code signaled first_runs= seen_pid= seen_at=
+  for ((t=0; t<=60; t+=5)); do
+    (( t == 0 )) || sleep 5
+    snapshot=$(launchctl print "$D/$1" 2>/dev/null) || continue
+    [[ $snapshot == *"$CUR/"* ]] || continue
+    IFS='|' read -r pid runs state code signaled <<<"$(awk -F ' = ' '
+      $1 == "\\tpid" { pid=$2 }
+      $1 == "\\truns" { runs=$2 }
+      $1 == "\\tstate" { state=$2 }
+      $1 == "\\tlast exit code" { code=$2 }
+      $1 == "\\tlast terminating signal" { signaled=1 }
+      END { print pid "|" runs "|" state "|" code "|" signaled }
+    ' <<<"$snapshot")"
+    if [[ -z $seen_pid && $pid =~ ^[1-9][0-9]*$ && ( $APPLIED == 0 || $pid != "$BEFORE" ) ]]; then
+      seen_pid=$pid
+      seen_at=$t
+    fi
+    # The last exit can predate the restart. Only judge it once another run has started.
+    if [[ $runs =~ ^[0-9]+$ ]]; then
+      [[ -n $first_runs ]] || first_runs=$runs
+      if (( runs > first_runs )); then
+        if [[ -n $signaled || ( -n $code && $code != 0 && $code != "(never exited)" ) ]]; then return 1; fi
+        if [[ -n $seen_pid && $state == xpcproxy && $code == 0 ]]; then return 0; fi
+      fi
+    fi
+    if [[ -n $seen_pid && $pid == "$seen_pid" && $state == running ]] && (( t - seen_at >= 10 )); then return 0; fi
+  done
+  return 1
+}`,
+    'plist_stale() { grep -Eq "<string>($REPO|$TL/app/[[:xdigit:]]{40})(/|</string>)" "$1"; }',
     // An interval job ran again since $2 runs (kickstart keeps the count) and exited 0.
     'fresh_runs() { [[ $(lf $1 runs) -gt ${2:-0} && $(lf $1 "last exit code") == 0 ]]; }',
     // A reloaded job (bootout + bootstrap resets the count) finished a run with exit 0.
@@ -96,33 +129,32 @@ export function prelude(mac: Mac, o: Options) {
   ].join('\n');
 }
 
-/** A KeepAlive or interval job: move its plist off the checkout (R10 repoint) or, once moved, restart it on the new pin. */
-function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { from: string; title: string; after: string[] }, interval = false): Step {
+/** Repoint checkout and fixed release paths. Only KeepAlive jobs need an explicit restart on a pin flip. */
+function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { from: string; title: string; after: string[] }, mode: 'keepalive' | 'interval' | 'optional' = 'keepalive'): Step {
   const label = job(name);
+  const interval = mode !== 'keepalive';
+  const plist = `"$LA/${label}.plist"`;
+  const absent = mode === 'optional' ? `[[ ! -e ${plist} ]]` : undefined;
+  const current = `[[ -r ${plist} ]] && grep -Fq "<string>$CUR/" ${plist} && ! plist_stale ${plist}`;
   const reload = `/opt/homebrew/bin/bun -e "import { replaceService } from '$APP/scripts/deploy/launchd.ts'; await replaceService('${label}', '$LA/${label}.plist')"`;
   return {
     id: `${mac}-${name}`,
     mac,
+    done: absent,
+    markerValid: current,
     capture: interval ? `echo $(lf ${label} runs)` : `echo $(lf ${label} pid)`,
     apply: [
       'mkdir -m 700 -p "$B"',
-      `cp -p "$LA/${label}.plist" "$B/"`,
-      `if grep -q "<string>$REPO" "$LA/${label}.plist"; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint "$LA/${label}.plist"; plutil -lint "$LA/${label}.plist"; ${reload}; ` +
+      `cp -p ${plist} "$B/"`,
+      `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; ` +
         (interval ? 'fi' : `else launchctl kickstart -k "$D/${label}"; fi`),
     ],
-    verify: [
-      `! grep -q "<string>$REPO" "$LA/${label}.plist"`,
-      `grep -q "$CUR/" <<<"$(launchctl print "$D/${label}")"`,
-      // A KeepAlive job must come back on a new PID and stay up; an interval job has no PID between runs.
-      // A rerun that skipped the apply restarted nothing, so it only needs the job running.
-      ...(interval ? [] : [
-        `{ [[ $APPLIED == 0 ]] || within 30 new_pid ${label} "$BEFORE"; }`,
-        'sleep 10',
-        `[[ $(lf ${label} state) == running ]]`,
-      ]),
+    verify: (absent ? `${absent} && exit 0\n` : '') + [
+      current,
+      interval ? `grep -Fq "$CUR/" <<<"$(launchctl print "$D/${label}")"` : `keepalive_ok ${label}`,
     ].join(' && '),
-    checks: `plist off the checkout, launchd runs app/current${interval ? '' : ', new PID still running after 10 s'}`,
-    rollback: `cp -p "$B/${label}.plist" "$LA/" && launchctl bootout "$D/${label}"; launchctl bootstrap "$D" "$LA/${label}.plist"   # back on the checkout`,
+    checks: `${absent ? 'if installed, ' : ''}plist and launchd use app/current${interval ? '' : ', new PID after restart, running or cleanly respawning within 60 s'}`,
+    rollback: `cp -p "$B/${label}.plist" "$LA/" && launchctl bootout "$D/${label}"; launchctl bootstrap "$D" "$LA/${label}.plist"   # restore previous paths`,
     ...extra,
   };
 }
@@ -217,9 +249,7 @@ export function plan(o: Options): Step[] {
 import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === readFileSync(process.env.HOME + '/.config/tokenlayer/clickhouse.xml', 'utf8') ? 0 : 1)")`,
       capture: 'chq "SELECT uptime()"',
       apply: ['"$APP/scripts/deploy/setup.sh" config'],
-      verify: [
-        `(cd "$APP" && /opt/homebrew/bin/bun -e "import { clickhouseConfig } from './scripts/deploy/deploy.ts'; import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === readFileSync(process.env.HOME + '/.config/tokenlayer/clickhouse.xml', 'utf8') ? 0 : 1)")`,
+      verify: 'settings_ok() {\n' + [
         `[[ $(chq "SELECT getSetting('max_memory_usage')") == ${2 * 1024 ** 3} ]]`,
         '[[ $(chq "SELECT getSetting(\'max_memory_usage_for_user\')") == 5368709120 ]]',
         '[[ $(chq "SELECT getSetting(\'max_concurrent_queries_for_user\')") == 8 ]]',
@@ -235,10 +265,14 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         '[[ $(chq "SELECT value FROM system.server_settings WHERE name=\'uncompressed_cache_size\'") == 67108864 ]]',
         '[[ $(chq "SELECT getSetting(\'optimize_read_in_window_order\')") == true ]]',
         '[[ $(chq "SELECT getSetting(\'max_memory_usage\')" clickhouse-writer.env) == 0 ]]',
+      ].join(' &&\n') + '\n}\n' + [
+        `(cd "$APP" && /opt/homebrew/bin/bun -e "import { clickhouseConfig } from './scripts/deploy/deploy.ts'; import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === readFileSync(process.env.HOME + '/.config/tokenlayer/clickhouse.xml', 'utf8') ? 0 : 1)")`,
+        'within 30 settings_ok',
         '[[ $(stat -f %Lp "$TL/clickhouse-writer.env") == 600 ]]',
         '(( $(chq "SELECT uptime()") >= ${BEFORE:-0} ))',
       ].join(' && '),
-      checks: 'live file = render; 8 GiB server, 2 GiB reader query, window-order read, writer profile unchanged; writer env 600; no restart (uptime grew)',
+      checks: 'live file = render; within 30 s: 8 GiB server, 2 GiB reader query, window-order read, writer profile unchanged; writer env 600; no restart (uptime grew)',
       rollback: 'cp -p "$(ls -t ~/.config/tokenlayer/backups/clickhouse.xml.* | head -1)" ~/.config/tokenlayer/clickhouse.xml && (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" -q "SYSTEM RELOAD CONFIG")',
     },
     {
@@ -249,23 +283,24 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       checks: 'clickhouse-writer.env mode 600, user tokenlayer_writer (value of the password never read)', rollback: 'nothing reads it until the M4 ship restarts; leave it',
     },
     {
-      id: 'm1-schema', mac: 'm1', title: 'tables 008a and 012, views 006 and 009 (one file each, as tokenlayer)', from: 'J2 (#175 008a), R5 (#181), C1 (#187), R7 (#191), H1 (#200 012), Sol §5', after: ['m1-clickhouse-config'],
+      id: 'm1-schema', mac: 'm1', title: 'tables 008a, 010a (with its materialized view) and 012, views 006 and 009 (one file each, as tokenlayer)', from: 'J2 (#175 008a), R5 (#181), C1 (#187), R7 (#191), R2 (010a), H1 (#200 012), Sol §5', after: ['m1-clickhouse-config'],
       apply: [
         'mkdir -m 700 -p "$B"',
         'chq "SHOW CREATE TABLE tokenlayer.v_session_events_context FORMAT TSVRaw" > "$B/006.sql"',
         'chq "SHOW CREATE TABLE tokenlayer.v_provider_usage_compare FORMAT TSVRaw" > "$B/009.sql"',
         // Single files, not schema:apply: that re-runs every file and migrateSessionSchema (Sol §5).
-        'for f in 008a_systemone_calls 006_session_context 009_provider_usage_compare 012_ship_heartbeat; do ( set +x; set -a; . "$TL/clickhouse.env"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --queries-file "$APP/schema/$f.sql" ); echo "applied $f"; done',
+        'for f in 008a_systemone_calls 006_session_context 009_provider_usage_compare 010a_session_first_ingest 012_ship_heartbeat; do ( set +x; set -a; . "$TL/clickhouse.env"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --queries-file "$APP/schema/$f.sql" ); echo "applied $f"; done',
       ],
       verify: [
         '[[ $(chq "EXISTS TABLE tokenlayer.systemone_calls") == 1 && $(chq "EXISTS TABLE tokenlayer.ship_heartbeat") == 1 ]]',
+        '[[ $(chq "EXISTS TABLE tokenlayer.session_first_ingest") == 1 && $(chq "EXISTS TABLE tokenlayer.mv_session_first_ingest") == 1 ]]',
         'v9=$(chq "SHOW CREATE TABLE tokenlayer.v_provider_usage_compare FORMAT TSVRaw")',
         'grep -q raw_has_created_at <<<"$v9" && grep -q 7d-utilization <<<"$v9" && grep -q typesafe <<<"$v9"',
         'grep -q token_total <<<"$(chq "SHOW CREATE TABLE tokenlayer.v_session_events_context FORMAT TSVRaw")"',
         'chq "SELECT * FROM tokenlayer.v_provider_usage_compare LIMIT 0" && chq "SELECT * FROM tokenlayer.v_session_events_context LIMIT 0"',
       ].join(' && '),
-      checks: 'both tables exist; 009 has R7 columns, C1 peaks from proxy_usage and J2 typesafe; 006 reads token_total; both views bind',
-      rollback: 'for v in 006 009; do sed "1s/^CREATE VIEW/CREATE OR REPLACE VIEW/" "$B/$v.sql" | (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --multiquery); done   # 008a/012 stay (new tables; dropping data is Etan\'s call)',
+      checks: 'all three tables and the first-ingest materialized view exist; 009 has R7 columns, C1 peaks from proxy_usage and J2 typesafe; 006 reads token_total; both views bind',
+      rollback: 'for v in 006 009; do sed "1s/^CREATE VIEW/CREATE OR REPLACE VIEW/" "$B/$v.sql" | (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --multiquery); done   # 008a/010a/012 and the 010a materialized view stay (new objects; dropping data is Etan\'s call)',
     },
     // ── Ship code on both Macs after the heartbeat table, before the ratchet snapshot (H1's order) ──
     launchJob(o, 'm1', 'ship', {
@@ -294,7 +329,10 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         checks: '/api/burn answers 200 with rows',
       },
     }),
-    launchJob(o, 'm1', 'hubupdate', { title: 'hubupdate on the pinned release (no run at load)', from: 'R10 §4 B', after: ['m1-pin'] }, true),
+    launchJob(o, 'm1', 'hubupdate', { title: 'hubupdate on the pinned release (no run at load)', from: 'R10 §4 B', after: ['m1-pin'] }, 'interval'),
+    launchJob(o, 'm1', 'agy-quota', { title: 'agy quota collector on the pinned release', from: 'docs/agy-quota.md', after: ['m1-pin'] }, 'interval'),
+    launchJob(o, 'm1', 'forecast', { title: 'weekly forecast on the pinned release if installed', from: 'docs/forecast.md', after: ['m1-pin'] }, 'optional'),
+    launchJob(o, 'm1', 'usage-daily', { title: 'scheduled rollup on the pinned release', from: 'docs/after-merge-install.md', after: ['m1-schema'] }, 'interval'),
     ...(o.clickhouseWindow ? [launchJob(o, 'm1', 'clickhouse', {
       title: 'ClickHouse server on the pinned release (restarts it: approved window only)', from: 'R10 §4 B (window only)', after: ['m1-dashboard', 'm1-drain', 'm4-ship'],
       health: { mac: 'm1', script: 'within 60 ping_ok && within 120 beat_ok m1', checks: '/ping ok, then heartbeats land again' },
@@ -314,9 +352,18 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     {
       id: 'm4-usage-plist', mac: 'm4', title: 'usage plist back to its template: /opt/homebrew/bin/bun, not the vite-plus shim', from: 'R9 (after merge), R11 §4.3', after: ['m4-usage-bundle'],
       done: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]]',
-      capture: 'echo $(lf com.tokenlayer.usage runs)',
+      capture: 'log="$HOME/Library/Logs/tokenlayer/usage.log"; if [[ -f $log ]]; then stat -f "%i %z" "$log"; else echo "0 0"; fi',
       apply: ['mkdir -m 700 -p "$B"', 'cp -p "$LA/com.tokenlayer.usage.plist" "$B/"', '"$APP/scripts/deploy/setup.sh" usage'],
-      verify: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]] && within 90 ran_ok com.tokenlayer.usage && ! grep -q "^vp:" <<<"$(tail -n 5 "$HOME/Library/Logs/tokenlayer/usage.log")"',
+      verify: `[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]]
+within 90 ran_ok com.tokenlayer.usage
+log="$HOME/Library/Logs/tokenlayer/usage.log"
+if [[ -f $log ]]; then
+  read -r inode offset <<<"$BEFORE"
+  [[ $offset =~ ^[0-9]+$ ]] || exit 1
+  # A replaced or truncated file starts at byte zero. tail -c +N counts from one.
+  [[ $(stat -f %i "$log") == "$inode" && $(stat -f %z "$log") -ge $offset ]] || offset=0
+  tail -c "+$((offset + 1))" "$log" | awk '/^vp:/ { bad=1 } END { exit bad }'
+fi`,
       checks: 'ProgramArguments[0] is Homebrew bun; a run after the reload exits 0; no new vite-plus lines in usage.log',
       rollback: 'cp -p "$B/com.tokenlayer.usage.plist" "$LA/" && launchctl bootout "$D/com.tokenlayer.usage"; launchctl bootstrap "$D" "$LA/com.tokenlayer.usage.plist"',
     },
@@ -351,7 +398,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     ...(['m1', 'm4'] as const).map((mac): Step => ({
       id: `${mac}-drift`, mac, title: 'setup.sh drift reads 0', from: 'R10 §4, R11 §3–4',
       after: mac === 'm1'
-        ? ['m1-ship', 'm1-drain', 'm1-fable', 'm1-dashboard', 'm1-hubupdate', 'm1-jev-bundle', 'm1-ratchet-live', 'm1-drift-ignore', 'm1-m4-titles', ...(o.clickhouseWindow ? ['m1-clickhouse'] : [])]
+        ? ['m1-ship', 'm1-drain', 'm1-fable', 'm1-dashboard', 'm1-hubupdate', 'm1-agy-quota', 'm1-forecast', 'm1-usage-daily', 'm1-jev-bundle', 'm1-ratchet-live', 'm1-drift-ignore', 'm1-m4-titles', ...(o.clickhouseWindow ? ['m1-clickhouse'] : [])]
         : ['m4-ship', 'm4-jev-bundle', 'm4-usage-plist'],
       apply: [],
       verify: drift(mac, !o.clickhouseWindow && mac === 'm1'),
@@ -421,7 +468,7 @@ free=$(df -g / | awk 'NR==2{print $4}')
   try {
     for (const [i, s] of steps.entries()) {
       log(`\n[${i + 1}/${steps.length}] ${s.mac} ${s.id}: ${s.title}\n      from: ${s.from}`);
-      const marker = `[[ -f "$MARK/${s.id}" ]]`;
+      const marker = `[[ -f "$MARK/${s.id}" ]]` + (s.markerValid ? ` && ${s.markerValid}` : '');
       const isDone = await o.exec(s.mac, script(s.mac, s.done ? `${marker} || { ${s.done}; }` : marker), 'probe', s.id);
       const already = isDone.code === 0;
       if (s.capture) {

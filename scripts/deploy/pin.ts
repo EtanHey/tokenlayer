@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 // Daemons run from ~/.config/tokenlayer/app/current, a symlink to app/<sha>: a copy of the tree at one commit.
 // A checkout or pull in a git repo never changes a running job; installing and rolling back are a symlink flip.
@@ -91,17 +91,19 @@ export function useRelease(o: { root: string; sha: string } & Deps) {
   restart(o.labels, o.kickstart);
 }
 
-/** Point every plist <string> that is the checkout, or a path inside it, at the pinned app. */
+/** Move checkout and direct release paths (including WorkingDirectory itself) to app/current. */
 export function repoint(xml: string, checkout: string, app: string) {
   const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const from = escape(checkout);
+  const releases = escape(dirname(app)) + '/';
   let hits = 0;
   const out = xml.replace(/<string>([^<]*)<\/string>/g, (whole, value: string) => {
-    if (value !== from && !value.startsWith(`${from}/`)) return whole;
+    const release = value.startsWith(releases) && /^[0-9a-f]{40}(?:\/|$)/i.test(value.slice(releases.length));
+    if (!release && value !== from && !value.startsWith(`${from}/`)) return whole;
     hits++;
-    return `<string>${escape(app)}${value.slice(from.length)}</string>`;
+    return `<string>${escape(app)}${value.slice(release ? releases.length + 40 : from.length)}</string>`;
   });
-  if (!hits) throw Error(`no checkout path ${checkout} in plist`);
+  if (!hits) throw Error(`no checkout path ${checkout} or release path in plist`);
   return out;
 }
 
@@ -126,7 +128,7 @@ if (import.meta.main) {
   if (action === 'install' && target) console.log(`installed ${await installRelease({ repo: resolve(import.meta.dir, '../..'), rev: target, root, labels: labels(), allowUnmerged })}`);
   else if (action === 'use' && target) useRelease({ root, sha: target, labels: labels() });
   else if (action === 'repoint' && target && rest.length <= 1) {
-    // Rewrite one installed plist from the checkout to the pinned app; the caller lints and reloads it.
+    // The caller lints and reloads the rewritten plist.
     writeFileSync(target, repoint(readFileSync(target, 'utf8'), rest[0] ?? join(homedir(), 'Gits/tokenlayer'), appCurrent()));
   } else if (action !== 'status') throw Error(usage);
   status(root);
