@@ -99,7 +99,7 @@ export function prelude(mac: Mac, o: Options) {
 /** A KeepAlive or interval job: move its plist off the checkout (R10 repoint) or, once moved, restart it on the new pin. */
 function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { from: string; title: string; after: string[] }, interval = false): Step {
   const label = job(name);
-  const reload = `bun -e "import { replaceService } from '$APP/scripts/deploy/launchd.ts'; await replaceService('${label}', '$LA/${label}.plist')"`;
+  const reload = `/opt/homebrew/bin/bun -e "import { replaceService } from '$APP/scripts/deploy/launchd.ts'; await replaceService('${label}', '$LA/${label}.plist')"`;
   return {
     id: `${mac}-${name}`,
     mac,
@@ -107,7 +107,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
     apply: [
       'mkdir -m 700 -p "$B"',
       `cp -p "$LA/${label}.plist" "$B/"`,
-      `if grep -q "<string>$REPO" "$LA/${label}.plist"; then bun "$APP/scripts/deploy/pin.ts" repoint "$LA/${label}.plist"; plutil -lint "$LA/${label}.plist"; ${reload}; ` +
+      `if grep -q "<string>$REPO" "$LA/${label}.plist"; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint "$LA/${label}.plist"; plutil -lint "$LA/${label}.plist"; ${reload}; ` +
         (interval ? 'fi' : `else launchctl kickstart -k "$D/${label}"; fi`),
     ],
     verify: [
@@ -139,9 +139,9 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
     capture: `echo $(lf ${label} runs)`,
     apply: [
       'mkdir -m 700 -p "$B"',
-      `(cd "$APP" && bun build ${entry} --target=bun --outfile "$TL/bin/.${name}.js.new")`,
+      `(cd "$APP" && /opt/homebrew/bin/bun build ${entry} --target=bun --outfile "$TL/bin/.${name}.js.new")`,
       ...(withTitles ? [
-        '(cd "$APP" && bun build src/usage/m4-main.ts --target=bun --outfile "$TL/bin/.threads-m4.js.new")',
+        '(cd "$APP" && /opt/homebrew/bin/bun build src/usage/m4-main.ts --target=bun --outfile "$TL/bin/.threads-m4.js.new")',
         `if [[ -f "${titles}" ]]; then cp -p "${titles}" "$B/threads-m4.js"; fi`,
         `mv -f "$TL/bin/.threads-m4.js.new" "${titles}"`,
       ] : []),
@@ -213,12 +213,12 @@ export function plan(o: Options): Step[] {
     // ── ClickHouse (M1): config before views (R5's views fit the cap only with the reader profile), tables before code ──
     {
       id: 'm1-clickhouse-config', mac: 'm1', title: 'clickhouse.xml from the template: reader cap, writer login, window-order read', from: 'R4, R5 §4, R6 (setup.sh config), Sol §5', after: ['m1-pin'],
-      done: `[[ -d $APP ]] || exit 3; (cd "$APP" && bun -e "import { clickhouseConfig } from './scripts/deploy/deploy.ts'; import { spawnSync } from 'node:child_process';
+      done: `[[ -d $APP ]] || exit 3; (cd "$APP" && /opt/homebrew/bin/bun -e "import { clickhouseConfig } from './scripts/deploy/deploy.ts'; import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === readFileSync(process.env.HOME + '/.config/tokenlayer/clickhouse.xml', 'utf8') ? 0 : 1)")`,
       capture: 'chq "SELECT uptime()"',
       apply: ['"$APP/scripts/deploy/setup.sh" config'],
       verify: [
-        `(cd "$APP" && bun -e "import { clickhouseConfig } from './scripts/deploy/deploy.ts'; import { spawnSync } from 'node:child_process';
+        `(cd "$APP" && /opt/homebrew/bin/bun -e "import { clickhouseConfig } from './scripts/deploy/deploy.ts'; import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === readFileSync(process.env.HOME + '/.config/tokenlayer/clickhouse.xml', 'utf8') ? 0 : 1)")`,
         `[[ $(chq "SELECT getSetting('max_memory_usage')") == ${2 * 1024 ** 3} ]]`,
         '[[ $(chq "SELECT getSetting(\'max_memory_usage_for_user\')") == 5368709120 ]]',
@@ -281,7 +281,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     launchJob(o, 'm1', 'fable', {
       title: 'fable daemon restarted on F3/F4 code; the saved switch is kept', from: 'F3, F4, R10 §4 B, Sol §5', after: ['m1-pin'],
       // The installer never changes the switch; it checks the daemon applied the saved request (off → OFF, partition → ON).
-      health: { mac: 'm1', script: `bun -e 'const s = JSON.parse(await Bun.stdin.text()); process.exit(s.applied === (s.requested?.mode === "off" ? "OFF" : "ON") ? 0 : 1)' <<<"$("$CUR/bin/tokenlayer" fable status --json)"`, checks: 'fable status --json: applied matches the saved request (never switched here)' },
+      health: { mac: 'm1', script: `/opt/homebrew/bin/bun -e 'const s = JSON.parse(await Bun.stdin.text()); process.exit(s.applied === (s.requested?.mode === "off" ? "OFF" : "ON") ? 0 : 1)' <<<"$("$CUR/bin/tokenlayer" fable status --json)"`, checks: 'fable status --json: applied matches the saved request (never switched here)' },
     }),
     launchJob(o, 'm1', 'dashboard', {
       title: 'dashboard restarted on D1 code; burn reads proxy_usage', from: 'D1, R10 §4 B, Sol §5', after: ['m1-schema'],
@@ -290,7 +290,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         // The allowed login is a site value in the plist; it is sent as the header, never printed.
         script: '( set +x; p=$(plutil -extract EnvironmentVariables.TOKENLAYER_DASHBOARD_PORT raw "$LA/com.tokenlayer.dashboard.plist" 2>/dev/null || echo 8448); ' +
           'login=$(plutil -extract EnvironmentVariables.TOKENLAYER_DASHBOARD_LOGINS raw "$LA/com.tokenlayer.dashboard.plist" | cut -d, -f1 | tr -d " "); ' +
-          'n=$(curl -fsS -m 15 -H "Tailscale-User-Login: $login" "http://127.0.0.1:$p/api/burn" | bun -e "const r = JSON.parse(await Bun.stdin.text()); console.log(Array.isArray(r) ? r.length : (r.rows ?? []).length)"); echo "burn rows $n"; (( n > 0 )) )',
+          'n=$(curl -fsS -m 15 -H "Tailscale-User-Login: $login" "http://127.0.0.1:$p/api/burn" | /opt/homebrew/bin/bun -e "const r = JSON.parse(await Bun.stdin.text()); console.log(Array.isArray(r) ? r.length : (r.rows ?? []).length)"); echo "burn rows $n"; (( n > 0 )) )',
         checks: '/api/burn answers 200 with rows',
       },
     }),
@@ -304,7 +304,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     bundle(o, 'm4', 'jev', 'src/jev/main.ts', { title: 'jev drain bundle (M4)', from: 'J2, Sol §5', after: ['m4-pin', 'm1-schema'] }),
     {
       ...bundle(o, 'm4', 'usage', 'src/usage/main.ts', { title: 'usage bundle (U2–U4 vendors and counted use)', from: 'U2, U3, U4, Sol §5', after: ['m4-pin'] }),
-      verify: '[[ -s $TL/bin/threads-m4.js ]] && { [[ $APPLIED == 0 ]] || within 90 fresh_runs com.tokenlayer.usage "$BEFORE"; } && bun -e "import { readFileSync } from \'node:fs\'; const u = JSON.parse(readFileSync(process.env.HOME + \'/.config/tokenlayer/usage.json\', \'utf8\')); const age = (Date.now() - Date.parse(u.generated_at)) / 1000; console.log(\'usage.json age\', age); process.exit(age < 120 && !u.stale && u.vendors ? 0 : 1)"',
+      verify: '[[ -s $TL/bin/threads-m4.js ]] && { [[ $APPLIED == 0 ]] || within 90 fresh_runs com.tokenlayer.usage "$BEFORE"; } && /opt/homebrew/bin/bun -e "import { readFileSync } from \'node:fs\'; const u = JSON.parse(readFileSync(process.env.HOME + \'/.config/tokenlayer/usage.json\', \'utf8\')); const age = (Date.now() - Date.parse(u.generated_at)) / 1000; console.log(\'usage.json age\', age); process.exit(age < 120 && !u.stale && u.vendors ? 0 : 1)"',
       checks: 'the usage and M4 titles bundles are installed, and a run after install writes fresh usage.json with vendors',
     },
     {
@@ -335,7 +335,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       verify: [
         'diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null',
         'within 300 ran_ok com.tokenlayer.ratchet-live',
-        'for r in ship_heartbeat_age_s_m1 ship_heartbeat_age_s_m4; do v=$(cd "$TL/ratchet-live" && bun ratchet/live.ts $r); echo "$r $v"; [[ $v == skip ]] || awk -v v="$v" "BEGIN { exit !(v <= 900) }"; done',
+        'for r in ship_heartbeat_age_s_m1 ship_heartbeat_age_s_m4; do v=$(cd "$TL/ratchet-live" && /opt/homebrew/bin/bun ratchet/live.ts $r); echo "$r $v"; [[ $v == skip ]] || awk -v v="$v" "BEGIN { exit !(v <= 900) }"; done',
       ].join(' && '),
       checks: 'snapshot = the pinned tree; its run at load exits 0; both heartbeat rows read ≤ 900 s, not MISSING',
       rollback: 'rm -rf ~/.config/tokenlayer/ratchet-live && mv "$B/ratchet-live" ~/.config/tokenlayer/ratchet-live && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"',

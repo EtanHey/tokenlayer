@@ -26,7 +26,7 @@ const canonical = (v: any): string => v && typeof v === "object" && !Array.isArr
   });
   const manifest=join(work,"input.json"), out=join(work,"projection");
   writeFileSync(manifest,JSON.stringify({version:1,scope:"pinned-selected-fork-packets-only",sources}),{mode:0o600});
-  const proc=Bun.spawnSync(["bun",resolve("src/metadata/main.ts"),manifest,out]);
+  const proc=Bun.spawnSync([process.execPath,resolve("src/metadata/main.ts"),manifest,out]);
   expect(proc.exitCode).toBe(2);
   const result=JSON.parse(readFileSync(join(out,"manifest.json"),"utf8"));
   expect(result.status).toBe("UNRESOLVED"); expect(result.complete).toBe(false);

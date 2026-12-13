@@ -34,7 +34,7 @@ test("forced-failing run posts one line, a repeat posts nothing, recovery posts 
   writeFileSync(outbox, "# temp outbox copy\n");
   const values = (jev: number) => Object.fromEntries(liveRows(rows).map((r) => [r.id, r.id === "jev_unreconciled_24h" ? jev : r.direction === "min" ? r.ceiling : 0]));
   const run = (jev: number) => {
-    const p = Bun.spawnSync(["bun", "ratchet/live-schedule.ts"], {
+    const p = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], {
       env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values(jev)) },
     });
     expect(p.exitCode, p.stderr.toString()).toBe(0);
@@ -49,7 +49,7 @@ test("forced-failing run posts one line, a repeat posts nothing, recovery posts 
 });
 
 test("refuses to run without an explicit outbox", () => {
-  const p = Bun.spawnSync(["bun", "ratchet/live-schedule.ts"], { env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: "" } });
+  const p = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], { env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: "" } });
   expect(p.exitCode).not.toBe(0);
   expect(p.stderr.toString()).toContain("TOKENLAYER_RATCHET_OUTBOX");
 });

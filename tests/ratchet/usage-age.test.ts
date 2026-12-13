@@ -49,7 +49,7 @@ test("just after a wake the pre-sleep snapshot is skipped until the writer has r
 test("the row's own command on the M1 skips when the M4 cannot be reached", () => {
   mkdirSync(".local", { recursive: true });
   const home = realpathSync(mkdtempSync(".local/usage-age-"));
-  const run = Bun.spawnSync(["bash", "-c", "bun ratchet/live.ts usage_json_age_s"], {
+  const run = Bun.spawnSync([process.execPath, "ratchet/live.ts", "usage_json_age_s"], {
     env: { ...process.env, HOME: home, TOKENLAYER_USAGE_HOST: "r2-unreachable.invalid" }, timeout: 25_000,
   });
   expect({ exit: run.exitCode, out: run.stdout.toString().trim().split("\n").pop() }).toEqual({ exit: 0, out: "skip" });

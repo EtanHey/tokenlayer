@@ -23,7 +23,7 @@ describe("schema:repartition flags (S8: malformed numbers refuse instead of turn
 
   test("the CLI refuses a malformed floor before it connects", () => {
     // An unreachable server: the old CLI reached it with a NaN floor and failed on the connection instead.
-    const run = Bun.spawnSync(["bun", join(import.meta.dir, "../../src/lib/session-repartition.ts"), "--floor-gib", "30G"], {
+    const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/lib/session-repartition.ts"), "--floor-gib", "30G"], {
       env: { ...process.env, CLICKHOUSE_URL: "http://127.0.0.1:9", CLICKHOUSE_USER: "nobody", CLICKHOUSE_PASSWORD: "" },
       stdout: "pipe", stderr: "pipe", timeout: 30_000,
     });

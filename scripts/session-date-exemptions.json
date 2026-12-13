@@ -337,7 +337,7 @@
   },
   {
     "path": "tests/metadata/gemini-export.test.ts",
-    "sha256": "68a28bf1f6f51799db8c105133724d02b38f899d0384cbe95f6df6c45591d0ea",
+    "sha256": "94b2a0b79d84d1ab17af1ac0f1ac7fa04ae03facae5b2afb88953f7da8b2a28e",
     "classification": "TTL-exempt fixture",
     "reason": "Pure metadata projection and malformed-calendar parsing; never reaches session storage or shipper replay."
   },
@@ -367,13 +367,13 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "14d0ba563af5a80d76056cf349274c734a994edb93278f3fdfdd632e834b95f3",
+    "sha256": "9d0684c42a35661b0649fbe4b55a3aff10db98405f759dfe2825962fd658148d",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },
   {
     "path": "tests/ratchet/usage-age.test.ts",
-    "sha256": "f020fb15db7e5f31293bb6ee5c02a7ae915be2c981e91b93418d05a661786eb2",
+    "sha256": "190d36a76978f663f71146de84826d9a576a340c8345f6314acf619b2723c6ad",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },

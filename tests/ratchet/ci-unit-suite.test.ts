@@ -51,7 +51,7 @@ test("parallel shards and the serial phase preserve Bun's inventory and propagat
     writeFileSync(join(cwd, "outside.test.ts"), "throw Error('file outside test root ran');\n");
     commit();
     const serialReport = join(root, "serial.xml");
-    expect(run(["bun", "test", "--reporter=junit", `--reporter-outfile=${serialReport}`]).exitCode).toBe(0);
+    expect(run([process.execPath, "test", "--reporter=junit", `--reporter-outfile=${serialReport}`]).exitCode).toBe(0);
     for (const index of indices) rmSync(join(cwd, `marker-${index}`));
 
     // Mark each shard only after real Bun exits. Each isolated file checks
