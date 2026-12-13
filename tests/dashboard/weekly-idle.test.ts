@@ -4,8 +4,8 @@ import { recommend } from "../../src/dashboard/server";
 import * as overview from "../../src/dashboard/overview";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
-import { defaults, usable } from "../../src/fable/core";
-import { models, observed } from "../fable/fixtures";
+import { defaults } from "../../src/fable/core";
+import { models } from "../fable/fixtures";
 
 const { history, historySQL, meter, weeklyGaps } = overview;
 const H = 3600_000, now = Math.floor(Date.now() / H) * H;
@@ -53,22 +53,6 @@ test("reset-first advice keeps the served account even at the old weekly and Fab
   top.weekly.status = "rejected";
   expect(arrangement([top, account("b", .2, .1)], now).keepOff).toBe(true);
   expect(recommend(top, {}, now).reason).toContain("weekly cap reached");
-});
-
-test("reset-first usability requires refusal evidence before treating a low balance as out", () => {
-  const s = defaults(), c = observed("a", .96, .995);
-  const active = (model: string) => usable(s, c, model);
-  expect(models.map(active)).toEqual([true, true, true]);
-  c.next_retry_after = iso(Date.now() + H);
-  expect(active(models[1])).toBe(false);
-  c.next_retry_after = iso(Date.now() - H);
-  c.cooldowns = [{ scope: "model", model_key: models[0], remaining_seconds: 60 }];
-  expect(models.map(active)).toEqual([false, true, true]);
-  c.cooldowns = [];
-  c.quota!.signals!["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
-  expect(active(models[1])).toBe(false);
-  expect(usable(s, observed("a", 1), models[1])).toBe(false);
-  expect(usable(s, observed("a", .5, 1), models[0])).toBe(false);
 });
 
 test("a low balance does not take a serving lane out before refusal", () => {

@@ -292,10 +292,6 @@ export function usable(
   c = currentQuota(s, c, now);
   const week = weeklyWindow(s, c, now);
   const fable = fableWindow(c, now);
-  // The legacy manual planner still uses its configured reserves. Reset-first serves through warnings.
-  const resetFirst = s.mode === "drain" || (s.mode === "partition" && s.fableSplit !== "fable-on-a");
-  if (resetFirst && (c.quota_blocked || Date.parse(c.next_retry_after ?? "") > now ||
-      (week && "estimated" in week && week.estimated === "exhausted"))) return false;
   return (
     !!c.catalog?.includes(model) &&
     c.status === "active" &&
@@ -304,9 +300,9 @@ export function usable(
     !cooldown(c, model, now) &&
     !!week &&
     !week.rejected &&
-    week.u < (resetFirst ? 1 : s.thresholds.weeklyExhaustedAt) &&
+    week.u < s.thresholds.weeklyExhaustedAt &&
     (!isFable(model) ||
-      (!!fable && !fable.rejected && fable.u < (resetFirst ? 1 : s.thresholds.fableCapAt)))
+      (!!fable && !fable.rejected && fable.u < s.thresholds.fableCapAt))
   );
 }
 export function spillEnabled(s: State, account: string) {
