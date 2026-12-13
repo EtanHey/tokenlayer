@@ -57,7 +57,7 @@ for (const [scenario, top, next, active, incomplete] of [
  ['ordinary excluded', ['claude-fable-5'], ['claude-opus-6'], [false,true], false],
  ['Fable excluded', ['claude-sonnet-5'], ['claude-opus-6'], [true,false], false],
  ['all excluded', ['claude-fable-5'], ['claude-fable-5'], [true,false], false],
- ['one HTTP failure', null, ['claude-opus-6'], [false,true], true],
+ ['one HTTP failure', null, ['claude-opus-6'], [true,false], true],
  ['invalid catalogs', ['claude-sonnet-5',42], [], [true,false], true],
 ] as const) test('bundled credentials and effective catalogs: '+scenario,async()=>{
  const {mkdtempSync,writeFileSync,rmSync} = await import('node:fs');

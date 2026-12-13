@@ -47,9 +47,10 @@ or a model name the writer has never seen, excludes the account from the ordinar
 choice. The writer uses the effective catalog without reading global settings.
 
 Top-level `catalog_incomplete` is true if any Claude OAuth catalog is unavailable,
-empty or malformed. Fresh quota readings still publish. Confirmed ordinary accounts
-take precedence over unknown ones. If none qualify, an unknown account with no
-ordinary exclusion wins in priority order. An outage preserves the previous flag
+empty or malformed. Fresh quota readings still publish. An account whose catalog could
+not be read counts as unknown, not ineligible: the hub still routes to it, so it keeps
+its place in priority order (only a catalog that lacks every ordinary model, or an
+ordinary exclusion, removes an account). An outage preserves the previous flag
 and treats older snapshots without it as incomplete.
 If all candidates exclude ordinary models, the same priority and tie rules
 apply across all non-rejected accounts. A stale winner is cleared without selecting a replacement.

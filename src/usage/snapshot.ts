@@ -90,7 +90,8 @@ export function snapshot(input: unknown, now = Date.now()) {
       return !pattern || fableOnly(pattern);
     });
   });
-  const winner = eligible.find(r => r.c.ordinary === true) ?? eligible[0] ?? ranked[0];
+  // An unread catalog (ordinary null) is unknown, not ineligible: the hub still routes to the top account.
+  const winner = eligible[0] ?? ranked[0];
   return {
     catalog_incomplete: rows.some(r => typeof r.c.ordinary !== 'boolean'),
     generated_at: new Date(now).toISOString(), source: 'cliproxy-hub', stale: false,
