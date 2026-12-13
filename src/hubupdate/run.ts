@@ -1,7 +1,6 @@
-import { chmodSync, closeSync, constants, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { dlopen, FFIType } from "bun:ffi";
 import { connect } from "node:net";
 import { kegState, versionPattern, versions } from "./core";
 import { gate, type GateDeps, type GateResult } from "./gate";
@@ -9,8 +8,8 @@ import { command, CommandError, describeProbe, failure, probeOk, READ_LIMITS, re
 import type { Target } from "./target";
 export { probeOk } from "./probe";
 
-/** Takes the run lock at `path`; returns its release function, or undefined when another run holds it. */
-export type Lock = (path: string) => (() => void) | undefined;
+import { flockLock, type Lock } from "../lib/flock";
+export { flockLock, type Lock } from "../lib/flock";
 /** Connect to 127.0.0.1:port and hang up. Only "refused" proves that nothing listens. */
 export type Connect = (port: number) => Promise<"open" | "refused" | "unknown">;
 export const tcpConnect: Connect = port => new Promise(resolve => {
@@ -71,22 +70,6 @@ const UPDATE_LIMITS = [120_000];
  */
 const LINK_LIMITS = [120_000];
 
-const LOCK_EX = 2, LOCK_NB = 4, LOCK_UN = 8;
-let libc: { flock: (fd: number, op: number) => number } | undefined;
-function flock(fd: number, op: number): number {
-  libc ??= dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols as unknown as typeof libc;
-  return libc!.flock(fd, op);
-}
-/**
- * A kernel flock: acquisition is atomic, the kernel drops it when the holder dies (so there is no stale lock to
- * reclaim and PID reuse cannot fake a holder), and only the holder can release it. The file is never deleted.
- */
-export const flockLock: Lock = path => {
-  let fd: number; try { fd = openSync(path, constants.O_RDWR | constants.O_CREAT, 0o600); } catch { return undefined; }
-  if (flock(fd, LOCK_EX | LOCK_NB) !== 0) { closeSync(fd); return undefined; }
-  try { ftruncateSync(fd, 0); writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + "\n", 0); } catch { /* holder note only */ }
-  return () => { flock(fd, LOCK_UN); closeSync(fd); };
-};
 
 const enabledFile = (path: string) => { try { return readFileSync(path, "utf8").trim() === "enabled"; } catch { return false; } };
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");

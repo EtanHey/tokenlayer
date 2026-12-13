@@ -8,7 +8,7 @@ installErrorHandlers();
 //   CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD, CLICKHOUSE_DB,
 //   TOKENLAYER_DRAIN_INTERVAL_MS (default 15000), TOKENLAYER_STATE_DIR (default ~/.local/state/tokenlayer/drain)
 import { mkdirSync } from "node:fs";
-import { flockLock } from "../hubupdate/run";
+import { flockLock } from "../lib/flock";
 import { join } from "node:path";
 import { ClickHouse, fixed } from "../lib/clickhouse";
 import { expandHome, loadEnvFiles } from "../lib/env";
