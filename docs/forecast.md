@@ -101,6 +101,11 @@ would need uncapped hourly demand to route, while the existing usual-week model 
 3. Writes `~/.config/tokenlayer/forecast/scores.json` (mode 600, atomic rename) and appends one line to
    `runs.jsonl`.
 
+The check uses the earliest stored `ingested_at` for each Claude reading. When ClickHouse merges a replay
+with the original row, only the later receipt survives. The reading can then appear to have arrived later
+than it did, never earlier. The weekly check can be slightly pessimistic because it may miss a reading
+the dashboard had at the time.
+
 The score file (version 2) holds only aggregates per meter key and horizon: eligible origins (target time passed),
 origins with an observed target, origins with a prediction, matched predictions (`n`) and their MAE, target and
 prediction coverage, and, on the paired targets where every model predicted, the hour-of-week MAE beside each recent
