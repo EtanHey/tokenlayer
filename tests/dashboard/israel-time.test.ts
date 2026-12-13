@@ -42,7 +42,7 @@ for (const { season, at, zone, stamp, day } of SEASONS) {
   });
   test(`recommend() reason names the ${season} weekly reset as Fri 21:00 ${zone}`, () => {
     const r = recommend({ email: "a", weekly: { utilization: 1, stale: false, reset: at }, fable: { utilization: .5, stale: false } },
-      {}, Date.parse(at) - 86400_000);
+      Date.parse(at) - 86400_000);
     expect(r.reason).toContain(`(resets Fri 21:00 ${zone})`);
   });
 }

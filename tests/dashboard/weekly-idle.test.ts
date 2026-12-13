@@ -4,7 +4,6 @@ import { recommend } from "../../src/dashboard/server";
 import * as overview from "../../src/dashboard/overview";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
-import { defaults } from "../../src/fable/core";
 import { models } from "../fable/fixtures";
 
 const { history, historySQL, meter, weeklyGaps } = overview;
@@ -32,6 +31,20 @@ test("only zero-request hours in this account's current week are idle", () => {
   ]);
 });
 
+test("a fresh meter with empty stored history cannot prove idle time", () => {
+  expect(weeklyGaps([], "a", weekly, now)).toEqual([{ from: now - 8 * H, to: now, idle: false }]);
+});
+
+test("a drain backlog ends idle time at the latest stored request, even on another account without headers", () => {
+  const last = { ...row(3, null, "b"), read_at: String(now - 2.5 * H) };
+  const rows = [last, row(7, .4), row(5, .6, "b")];
+  expect(weeklyGaps(rows, "a", weekly, now)).toEqual([
+    { from: now - 8 * H, to: now - 7 * H, idle: true },
+    { from: now - 6 * H, to: Number(last.read_at), idle: true },
+    { from: Number(last.read_at), to: now, idle: false },
+  ]);
+});
+
 test("failed history, stale meters and unknown counts cannot prove inactivity", () => {
   expect(weeklyGaps(null, "a", weekly, now)).toEqual([]);
   expect(weeklyGaps([row(2, .9)], "a", { ...weekly, state: "stale" }, now)).toEqual([]);
@@ -45,14 +58,14 @@ const account = (email: string, w: number, f: number) => ({
 
 test("reset-first advice keeps the served account even at the old weekly and Fable limits", () => {
   const top = { ...account("a", .96, .995), priority: 100 };
-  expect(recommend(top, defaults().thresholds, now).verdict).toBe("wait");
+  expect(recommend(top, now).verdict).toBe("wait");
   expect(arrangement([top, account("b", .2, .1)], now)).toMatchObject({ keepOff: false, account: "a" });
   const cooling = { ...top, next_retry_after: iso(now + H) };
   expect(arrangement([cooling, account("b", .2, .1)], now).reason).toContain("cooldown");
   expect(arrangement([cooling, account("b", .2, .1)], now + 2 * H).keepOff).toBe(false);
   top.weekly.status = "rejected";
   expect(arrangement([top, account("b", .2, .1)], now).keepOff).toBe(true);
-  expect(recommend(top, {}, now).reason).toContain("weekly cap reached");
+  expect(recommend(top, now).reason).toContain("weekly cap reached");
 });
 
 test("a low balance does not take a serving lane out before refusal", () => {

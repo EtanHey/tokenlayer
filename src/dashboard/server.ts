@@ -778,7 +778,7 @@ export function parseTime(value: unknown): number {
   if (/^\d+(\.\d+)?$/.test(text)) return Number(text) * 1000;
   return Date.parse(/(Z|[+-]\d\d:\d\d)$/.test(text) ? text : text.replace(" ", "T") + "Z");
 }
-export function recommend(c: any, _legacyThresholds?: unknown, now = Date.now()) {
+export function recommend(c: any, now = Date.now()) {
   const f = c.fable.utilization === null ? null : c.fable.utilization * 0.5;
   const refill = meterCapped(c.fable) && !(parseTime(c.fable.reset) <= now);
   const hours = (parseTime(c.weekly.reset) - now) / 3600000;
