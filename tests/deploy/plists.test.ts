@@ -11,6 +11,7 @@ const home = '/Users/synthetic';
 const repo = `${home}/Gits/tokenlayer`;
 const values = { HOME: home, REPO: repo, BUN: '/opt/homebrew/Cellar/bun/1.4.4_1/bin/bun', CLICKHOUSE: `${home}/.local/bin/clickhouse-d1-26.10.2.103` };
 Object.assign(values, { OUTBOX: `${home}/outbox.md`, LOGINS: 'synthetic@github', ORIGIN: 'https://synthetic.invalid:8448' });
+Object.assign(values, { HUB_URL: 'https://example.invalid/v1/models', TAILSCALE_PEER: 'example', ORC_OUTBOX: `${home}/outbox.md` });
 const parse = (xml: string) => {
   const result = spawnSync('python3', ['-c', 'import json,plistlib,sys;json.dump(plistlib.loads(sys.stdin.buffer.read()),sys.stdout)'], { input: xml, encoding: 'utf8' });
   expect(result.status).toBe(0);
@@ -20,6 +21,7 @@ for (const machine of ['m1', 'm4']) test(`${machine}: every rendered plist avoid
   for (const file of readdirSync('launchd').filter(f => f.includes('.plist'))) {
     const xml = render(readFileSync(`launchd/${file}`, 'utf8'), { ...values, MACHINE: machine });
     expect(xml).not.toContain('/Cellar/');
+    expect(xml).not.toMatch(/__[A-Z_]+__/);
     const plist = parse(xml);
     if (plist.Label === 'com.tokenlayer.ship') expect(plist.EnvironmentVariables.TOKENLAYER_MACHINE).toBe(machine);
     const agent = plist.Label.replace('com.tokenlayer.', '') as keyof typeof names;

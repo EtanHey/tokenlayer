@@ -18,7 +18,7 @@ function run(command: string[], env = process.env) {
   if (r.status !== 0) throw Error(`deploy command failed: ${command[0]}`);
 }
 export function render(template: string, values: Record<string, string>): string {
-  const xml = template.replace(/__([A-Z]+)__/g, (_, name: string) => {
+  const xml = template.replace(/__([A-Z]+(?:_[A-Z]+)*)__/g, (_, name: string) => {
     // execPath resolves Homebrew symlinks into the upgrade-sensitive Cellar.
     const value = name === 'BUN' ? '/opt/homebrew/bin/bun' : values[name];
     if (value === undefined) throw Error(`unresolved placeholder ${name}`);
