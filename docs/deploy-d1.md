@@ -120,6 +120,7 @@ bun scripts/deploy/render.ts m1 .local/launchd-m1 "$HOME/.local/bin/clickhouse-d
 plutil -lint .local/launchd-m1/com.tokenlayer.clickhouse.plist .local/launchd-m1/com.tokenlayer.drain.plist .local/launchd-m1/com.tokenlayer.ship.plist
 # Stop dependents first; an already absent service is normal. Stop on any other error.
 launchctl bootout "gui/$(id -u)/com.tokenlayer.ship"
+# A bare drain bootout can stop a pass mid-insert; `setup.sh ship m1` waits for it (docs/after-merge-install.md).
 launchctl bootout "gui/$(id -u)/com.tokenlayer.drain"
 launchctl bootout "gui/$(id -u)/com.tokenlayer.clickhouse"
 cp .local/launchd-m1/com.tokenlayer.clickhouse.plist "$HOME/Library/LaunchAgents/com.tokenlayer.clickhouse.plist"

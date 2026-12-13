@@ -21,7 +21,9 @@ The install takes four steps:
 1. `git archive <sha>` into `app/.staging-<sha>-<pid>`.
 2. `bun install --production --frozen-lockfile` in that copy.
 3. Write the `.tokenlayer-commit` marker and rename the copy to `app/<sha>`.
-4. Flip `current` atomically, then `launchctl kickstart -k` each label given after `--restart`.
+4. Flip `current` atomically, then restart each label given after `--restart`. Through `setup.sh pin`/`use`,
+   `com.tokenlayer.drain` gets SIGTERM and a wait for its pass to end (see `docs/after-merge-install.md`);
+   every other label, and drain when `pin.ts --restart` is run directly, gets `launchctl kickstart -k`.
 
 If any step fails, the staging copy is removed and `current` is left as it was. Installing a commit that is
 already installed only flips the symlink.
@@ -46,6 +48,9 @@ plutil -lint ~/Library/LaunchAgents/com.tokenlayer.<job>.plist
 launchctl bootout gui/$(id -u)/com.tokenlayer.<job>
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tokenlayer.<job>.plist
 ```
+
+For `<job>` = drain, a bare `bootout` can stop a pass mid-insert. Use `setup.sh ship m1`, which waits for the
+pass and holds drain's spool lock through the reload, or reload drain only when its log shows it idle.
 
 `repoint` rewrites every plist string that names `~/Gits/tokenlayer`, a direct release directory
 `~/.config/tokenlayer/app/<40-hex-sha>`, or a path inside either. It refuses a plist with no matches.
