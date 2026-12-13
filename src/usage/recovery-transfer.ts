@@ -16,12 +16,16 @@ export function recoveryEnvelope(state: any, now = Date.now()) {
   }
   return result;
 }
+type Route = { id: string; priority?: number | null };
+export function compareRoutes(a: Route, b: Route) {
+  return (b.priority ?? 0) - (a.priority ?? 0) || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id));
+}
 /** Rank the same current credential read as the snapshot. No raw IDs enter the routing transfer. */
 export function routingEnvelope(state: any, files: any[]) {
   const mode = ['off','manual','auto','drain','partition'].includes(state?.mode) ? state.mode : null;
   const applied = ['OFF','APPLYING','ON','ON_WAIT_AT_CAP','DEGRADED','UNKNOWN'].includes(state?.applied) ? state.applied : null;
   const ranked = files.filter(c=>c.provider?.toLowerCase() === 'claude' && c.account_type === 'oauth' && typeof c.id === 'string')
-    .sort((a,b)=>(b.priority ?? 0)-(a.priority ?? 0) || Buffer.compare(Buffer.from(a.id),Buffer.from(b.id)));
+    .sort(compareRoutes);
   return {mode,applied,ranks:Object.fromEntries(ranked.map((c,i)=>[labelHash(c.auth_index || c.id),i]).filter(([hash])=>hash))};
 }
 // Self-contained remote program: optional local state, no deployed companion module or extra hub request.
@@ -29,6 +33,7 @@ const program = `const {createHash}=require('node:crypto');
 const labelHash=v=>{v=(v??'').trim();return v?createHash('sha256').update('tokenlayer:v1:'+v).digest('hex').slice(0,16):'';};
 ${recoveryMeter.toString()}
 ${recoveryEnvelope.toString()}
+${compareRoutes.toString()}
 ${routingEnvelope.toString()}
 let state={};
 try { state=JSON.parse(require('node:fs').readFileSync(require('node:os').homedir()+'/.config/tokenlayer/fable-switch.json','utf8')); } catch {}
