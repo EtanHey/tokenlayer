@@ -34,11 +34,10 @@ scripts/deploy/setup.sh use <full-sha> [--restart com.tokenlayer.ship ...]
 
 `use` refuses any commit without a complete `app/<sha>`. Old releases stay until someone deletes them.
 
-## Move a job off the checkout (once per job)
+## Move a job to app/current (once per job)
 
-A kickstart does not re-read a plist, so the first move needs a reload. Repoint the live plist: it changes only
-the checkout paths, so the switch carries no other change. Since R11 the templates render every live plist, so
-`setup.sh drift` is clean right after the repoint (see below).
+A kickstart does not re-read a plist, so the first move needs a reload. Back up the live plist,
+repoint its paths, lint it and reload the job. Check the result with `setup.sh drift` (see below).
 
 ```sh
 cp ~/Library/LaunchAgents/com.tokenlayer.<job>.plist ~/.config/tokenlayer/backups/
@@ -48,8 +47,9 @@ launchctl bootout gui/$(id -u)/com.tokenlayer.<job>
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tokenlayer.<job>.plist
 ```
 
-`repoint` rewrites every plist string that is `~/Gits/tokenlayer` or a path inside it. It refuses a plist that has
-none. `setup.sh hub` and `setup.sh ship` render new plists against `app/current` and refuse to run before a `pin`.
+`repoint` rewrites every plist string that names `~/Gits/tokenlayer`, a direct release directory
+`~/.config/tokenlayer/app/<40-hex-sha>`, or a path inside either. It refuses a plist with no matches.
+`setup.sh hub` and `setup.sh ship` render new plists against `app/current` and refuse to run before a `pin`.
 
 ## Every job from the repo, and drift
 
