@@ -273,7 +273,7 @@ export function paceSQL(hours = 3, marks: PaceMark[] = []) {
 }
 
 /** Hour-end readings, grouped by reset so a reset within an hour is retained. `fu` is the Fable meter, null in an hour without one. */
-export const historySQL = `SELECT credential, toUnixTimestamp(toStartOfHour(ts)) * 1000 AS hour,
+export const historySQL = `SELECT credential, toUnixTimestamp(toStartOfHour(ts)) * 1000 AS hour, count() AS requests,
  ratelimit['anthropic-ratelimit-unified-7d-reset'] AS reset,
  argMax(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d-utilization']), tuple(ts, ingested_at)) AS u,
  argMaxIf(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d_oi-utilization']), tuple(ts, ingested_at),
@@ -281,17 +281,43 @@ export const historySQL = `SELECT credential, toUnixTimestamp(toStartOfHour(ts))
  toUnixTimestamp64Milli(max(ts)) AS read_at
  FROM tokenlayer.proxy_usage
  WHERE ts >= now64(3) - INTERVAL 8 DAY AND ts <= now64(3) AND provider = 'claude'
- AND mapContains(ratelimit, 'anthropic-ratelimit-unified-7d-utilization')
- GROUP BY credential, hour, reset ORDER BY credential, hour, read_at
+ GROUP BY credential, hour, reset, isNotNull(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d-utilization']))
+ ORDER BY credential, hour, read_at
  SETTINGS max_execution_time=5`;
-export function history(rows: {credential: string; hour: unknown; reset: unknown; u: unknown; fu?: unknown; read_at: unknown}[]) {
+type HistoryRow = { credential: string; hour: unknown; reset: unknown; u: unknown; fu?: unknown; read_at: unknown; requests?: unknown };
+/** A successful sparse count covers every Claude request, even responses without quota headers.
+ * Keep those separate in SQL so a later headerless request cannot move a reading's timestamp. */
+export function weeklyGaps(rows: HistoryRow[] | null, credential: string, weekly: Meter, now: number) {
+  const gaps: { from: number; to: number; idle: boolean }[] = [];
+  const reset = toMs(weekly.reset_at);
+  if (!rows || !credential || !(reset > now) || weekly.state === "stale" || weekly.state === "none") return gaps;
+  const counts = new Map<number, number>(), readings = new Set<number>();
+  for (const r of rows) {
+    if (r.credential !== credential) continue;
+    const hour = Number(r.hour), n = Number(r.requests);
+    if (!Number.isSafeInteger(hour) || !Number.isSafeInteger(n) || n <= 0) return [];
+    counts.set(hour, (counts.get(hour) ?? 0) + n);
+    if (r.u !== null) readings.add(hour);
+  }
+  // The hub's latest reading can reach the page before the drain stores it.
+  readings.add(Math.floor(toMs(weekly.observed_at) / HOUR) * HOUR);
+  const start = reset - 168 * HOUR;
+  for (let hour = Math.floor(start / HOUR) * HOUR; hour + HOUR <= now; hour += HOUR) {
+    if (readings.has(hour)) continue;
+    const idle = (counts.get(hour) ?? 0) === 0, last = gaps.at(-1);
+    if (last && last.to === hour && last.idle === idle) last.to += HOUR;
+    else gaps.push({ from: Math.max(start, hour), to: hour + HOUR, idle });
+  }
+  return gaps;
+}
+export function history(rows: HistoryRow[]) {
   const previous = new Map<string, string | null>();
-  return rows.map(r => {
+  return rows.filter(r => r.u !== null).map(r => {
     const reset = iso(toMs(r.reset));
     const changed = previous.has(r.credential) && previous.get(r.credential) !== reset;
     previous.set(r.credential, reset);
     return { credential: r.credential, hour: iso(Number(r.hour)), read_at: iso(Number(r.read_at)),
-      pct: r.u === null ? null : round1(Number(r.u) * 100),
+      pct: round1(Number(r.u) * 100),
       fable_pct: r.fu === null || r.fu === undefined || r.fu === "" ? null : round1(Number(r.fu) * 100),
       reset_at: reset, reset_point: changed };
   });

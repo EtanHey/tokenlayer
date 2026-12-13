@@ -414,8 +414,6 @@ function accountCell(labels) {
 /** "Tue 1 Dec 01:12": a reading's time with its day, never a numeric day/month that reads both ways. */
 const readWhen = (t) => dayLong(t) + " " + hm(t);
 /* ---------------- the automatic rule, what the hub does now, and resets as facts ---------------- */
-// The controller's own limits (src/fable/core.ts defaults().thresholds): weekly at 95% and Fable at 99% count as out.
-const WEEKLY_OUT = 0.95, FABLE_OUT = 0.99;
 /** The rule, one line: the controller runs it by itself (BRIEF-V9 § fixed rule). */
 function ruleLine(fableLabel, otherLabel, off = false) {
   return (off ? "When on: " : "Automatic: ") + "Fable goes to " + fableLabel + " first, everything else to " + otherLabel + " first. When one runs out, the other takes over.";
@@ -483,13 +481,16 @@ function lanesNow(accounts, fableAccount, labelOf) {
 /** A meter the planner would act on: present and current. A stale reading is neutral (#254's planner ignores it); a held
  * one (the account was idle, so the reading is true until its reset) counts. */
 const current = (m) => !!m && m.utilization !== null && m.utilization !== undefined && !(m.stale === true && !m.held);
-const atCap = (m, cap) => current(m) && (m.status === "rejected" || Number(m.utilization) >= cap);
+const atCap = (m, now) => current(m) && !(toMs(m.reset) <= now) &&
+  (String(m.status).toLowerCase() === "rejected" || Number(m.utilization) >= 1);
 /** What blocks account `a` for one model now, from current evidence only: [{ wide, cause, until }]. `wide` is true when
  * it blocks the whole lane (status, a credential cooldown, the weekly cap, or for Fable its own meter), false for a
  * cooldown on that one model. `until` is NaN when nothing says. */
 function blockers(a, model, now) {
   const out = [];
   if (a.status && a.status !== "active") out.push({ wide: true, cause: "account", until: NaN });
+  const retry = toMs(a.next_retry_after);
+  if (a.quota_blocked || retry > now) out.push({ wide: true, cause: "account", until: retry });
   for (const c of a.cooldowns ?? []) {
     const t = toMs(c.retry_at);
     if (!(t > now) && !(Number(c.remaining_seconds) > 0)) continue;
@@ -497,8 +498,8 @@ function blockers(a, model, now) {
     if (!wide && c.model_key !== model) continue;
     out.push({ wide, cause: wide ? "account" : "model", until: t > now ? t : NaN });
   }
-  if (atCap(a.weekly, WEEKLY_OUT)) out.push({ wide: true, cause: "account", until: toMs(a.weekly.reset) });
-  if (isFable(model) && atCap(a.fable, FABLE_OUT)) out.push({ wide: true, cause: "fable", until: toMs(a.fable.reset) });
+  if (atCap(a.weekly, now)) out.push({ wide: true, cause: "account", until: toMs(a.weekly.reset) });
+  if (isFable(model) && atCap(a.fable, now)) out.push({ wide: true, cause: "fable", until: toMs(a.fable.reset) });
   return out;
 }
 /** The time every one of these blocks clears, or NaN when one has no time (or it is not ahead). */

@@ -17,9 +17,8 @@ test('auto waits with resets and spills only after confirmed zero', () => {
 });
 test('arrangement accounts for both meters', () => {
   expect(arrangement([c('h',1,1), c('e',.46,.39)]).keepOff).toBe(true);
-  const friday = arrangement([c('h',0,0), c('e',.95,.95)]);
-  expect(friday.keepOff).toBe(true);
-  expect(friday.account).toBe('e');
+  expect(arrangement([c('h',0,0), c('e',.95,.99)]).keepOff).toBe(false);
+  expect(arrangement([c('h',0,0), c('e',.95,1)]).keepOff).toBe(true);
   expect(arrangement([c('h',0,0), c('e',0,0)]).keepOff).toBe(false);
 });
 test('outside use requires positive delta and zero observed requests', () => {
@@ -36,7 +35,7 @@ test('arrangement pins account and reason for today, Friday, Sunday and stale da
   const today = arrangement([c('h', 1, 1), c('e', .46, .39)]);
   expect(today.account).toBe('h');
   expect(today.reason).toContain('until h resets');
-  const friday = arrangement([c('h', 0, 0), c('e', .95, .95)]);
+  const friday = arrangement([c('h', 0, 0), c('e', 1, .95)]);
   expect(friday.account).toBe('e');
   expect(friday.reason).toContain('until e resets');
   const sunday = arrangement([c('h', 0, 0), c('e', 0, 0)]);

@@ -943,7 +943,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 const spendFixture = spendApps(israelDay(now), now);
 function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null,
-  vendorRows: Record<string, object> = {}, opts: { noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
+  vendorRows: Record<string, object> = {}, opts: { idleStart?: boolean; noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
     inject?: (body: any) => void; identity?: boolean; agents?: object[]; spend?: (sql: string) => unknown;
     /** The recent pace's raw readings for one lookback's query (default: the same two hours for every lookback). */
     paceRows?: (sql: string) => object[] | null } = {}) {
@@ -965,7 +965,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
     at: now - (110 - i * 10) * 60_000, u: u0 + i * 0.002, reset: reset(id === "a" ? 100 : 130) }));
   const hist = ["a", "b"].flatMap((c) => Array.from({ length: 48 }, (_, i) => {
     const hour = Math.floor(now / 3600_000) * 3600_000 - (47 - i) * 3600_000;
-    return { credential: labelHash(c), hour, reset: reset(c === "a" ? 100 : 130), u: (c === "a" ? 0.5 : 0.02) + i * 0.003,
+    return { credential: labelHash(c), hour, requests: 1, reset: reset(c === "a" ? 100 : 130), u: (c === "a" ? 0.5 : 0.02) + i * 0.003,
       fu: c === "a" ? 0.3 + i * 0.002 : null, read_at: Math.min(now - 60_000, hour + 1800_000) };
   }));
   // Cut D: 30 days of readings per Claude account (a synthetic weekly rhythm), so the usual-week line has two earlier
@@ -1022,7 +1022,8 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
       if (spend) return spend as any;
       if (sql.includes("tokenlayer.proxy_usage") && sql.includes(" AS available")) return seasonal as any;
       if (sql.includes("ARRAY JOIN")) return (opts.paceRows?.(sql) ?? [...pace("a", 0.778), ...pace("b", 0.118)]) as any;
-      if (sql.includes("AS read_at")) return hist as any;
+      if (sql.includes("AS read_at")) return (opts.idleStart
+        ? hist.filter(r => r.credential !== labelHash("a") || r.hour >= now - 12 * 3600_000) : hist) as any;
       if (sql.includes("ship_heartbeat")) return [{ machine: "m4", last_beat: now - 20_000, result: "ok", error_class: "", now }] as any;
       if (sql.includes("running_now")) return [{ machine: "m1", running_now: 3, last_hour: 9, last_day: 40, last_event: now },
         { machine: "m4", running_now: 5, last_hour: 11, last_day: 60, last_event: now }] as any;
@@ -3347,6 +3348,26 @@ const db1Shot = async (b: typeof shared, name: string) => {
   const shot = await b.send("Page.captureScreenshot", { format: "png" });
   await Bun.write(join(dir, name), Buffer.from(shot.data, "base64"));
 };
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Claude weekly idle band at ${width} px`, async () => {
+    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { idleStart: true });
+    const b = shared;
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: width < 600 ? 1870 : 1120, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      await until(b, `${CLAUDE}?.querySelector('.acct-switch') ? ${CLAUDE_VIEW} : "{}"`, m => !!m.pressed);
+      await b.evaluate(`${CLAUDE}.querySelector('.chip[data-acct="${labelHash("a")}"]').click(); true`);
+      const view = await until(b, CLAUDE_VIEW, m => m.pressed?.[1] === "true");
+      await b.send("Runtime.evaluate", { expression: "Promise.all(document.getElementById('limits').getAnimations().map(a => a.finished))", awaitPromise: true });
+      await db1Shot(b, `idle-${width}.png`);
+      expect(view.scroll).toBeLessThanOrEqual(width);
+      expect(await b.evaluate(`${CLAUDE}.querySelector('svg.chart .band-label')?.textContent`)).toBe("No traffic through the hub");
+      expect(await b.evaluate(`${CLAUDE}.querySelector('.chart-gaps li')?.textContent`)).toContain("No traffic through the hub");
+      const band = JSON.parse(await b.evaluate(`JSON.stringify(${CLAUDE}.querySelector('.hub-idle').getBoundingClientRect())`));
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: band.x + band.width / 2, y: band.y + 20 });
+      expect(await b.evaluate(`${CLAUDE}.querySelector('.tip.on')?.textContent`)).toContain("No traffic through the hub");
+    } finally { server.stop(true); }
+  });
 for (const width of [1440, 390])
   test.skipIf(!chrome)(`DB1: every page shares one title row and one span picker, at ${width} px`, async () => {
     const server = serveOverview(true, undefined, undefined, undefined, null, {}, { agents: busyAgents() });
