@@ -28,6 +28,21 @@ const fb21 = account('fb21', 100, 1), dc7e = account('dc7e', 50, 2);
 const ordinary = ['claude-opus-4-6', 'claude-sonnet-4-6'];
 const active = (...files: unknown[]) => snapshot({files}, now).accounts.map(c => c.active);
 
+test('unset priorities follow Auth.ID byte order even when the other account resets first', () => {
+  const files = [{...account('a', 0, 1), priority: null}, {...account('Z', 0, 2), priority: null}];
+  const routing = routingEnvelope({mode: 'off', applied: 'OFF'}, files);
+  const accounts = enrich({files, routing}, [], now).accounts;
+  expect(accounts.map(c => routing.ranks[c.label])).toEqual([1, 0]);
+  expect(accounts.map(c => c.active)).toEqual([false, true]);
+});
+test('equal resets and priorities use byte order, independent of locale', () => {
+  expect(active(account('a', 50, 1), account('Z', 50, 1))).toEqual([false, true]);
+});
+test('exclusions ignore blanks and match trimmed Fable patterns regardless of case', () => {
+  const excluded_models = ['', '  ', ' Claude-Fable-*\t'];
+  expect(active({...fb21, excluded_models}, dc7e)).toEqual([true, false]);
+  expect(active({...fb21, excluded_models: [...excluded_models, ' Claude-Opus-* ']}, dc7e)).toEqual([false, true]);
+});
 test('old partition skips the higher priority account reserved for Fable', () => {
   expect(active({...fb21, excluded_models: ordinary}, dc7e)).toEqual([false, true]);
   expect(active({...fb21, excluded_models: ['claude-fable-*', ordinary[0]]}, dc7e)).toEqual([false, true]);

@@ -29,11 +29,13 @@ from passive last-response headers, not a new upstream usage probe.
 
 `active` marks the account the hub picks for an ordinary (non-Fable) request.
 The highest applied priority wins among non-rejected accounts that do not exclude
-ordinary models. Weekly reset, five-hour reset and credential ID break ties in
-that order. Only an array of strings counts as `excluded_models`. Any entry outside
-`claude-fable*` excludes the account from the ordinary choice. If all candidates
-exclude ordinary models, the same priority and tie rules apply across all
-non-rejected accounts. A stale winner is cleared without selecting a replacement.
+ordinary models. Ties use ascending credential ID (`Auth.ID`) byte order.
+Only an array of strings counts as `excluded_models`. The writer trims each
+pattern, lowercases it and ignores empty patterns. Any remaining pattern outside
+`claude-fable*` excludes the account from the ordinary choice. The snapshot
+does not apply the hub's global `oauth-excluded-models` setting.
+If all candidates exclude ordinary models, the same priority and tie rules
+apply across all non-rejected accounts. A stale winner is cleared without selecting a replacement.
 The controller may route Fable separately, and session affinity can keep a running
 session on its previous account.
 
