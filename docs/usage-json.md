@@ -1,10 +1,11 @@
 # Keyless usage snapshot (M4)
 
 The launch agent runs `src/usage/main.ts` every 60 seconds. BatchMode SSH to `m1`
-sources the management key on M1 and performs a read-only credentials GET. The key
+sources the management key on M1 and reads credentials and Claude OAuth catalogs. The key
 never enters the M4 environment or filesystem. Remote stderr and exception text
-are discarded. The remote shell builtin printf pipes the Authorization header to
-curl with `-H @-`; the key never appears in curl argv and no header file is created. The only published error is `hub unavailable`.
+are discarded. The remote shell builtin printf pipes the key to Bun over stdin.
+Bun sets the Authorization header in memory and refuses redirects. No key appears
+in argv or a header file. The only published hub error is `hub unavailable`.
 
 `~/.config/tokenlayer/usage.json` contains Claude OAuth accounts plus a `vendors` block (below). Labels are
 `labelHash(auth_index || id)` from `src/lib/hash.ts`: 16 hex characters using the
@@ -30,17 +31,26 @@ from passive last-response headers, not a new upstream usage probe.
 `active` marks the account the hub picks for an ordinary (non-Fable) request.
 The highest applied priority wins among non-rejected accounts that do not exclude
 ordinary models. Ties use ascending credential ID (`Auth.ID`) byte order.
-Only an array of strings counts as `excluded_models`. The writer trims each
+The credentials list currently omits `excluded_models`. In the same SSH session,
+the writer reads `GET /v8/management/credentials/models?name=<encoded Auth.ID>`
+once per Claude OAuth account in parallel, with a three-second timeout per request.
+Only a yes/no/unknown result accompanies each credential back to the writer.
+A catalog qualifies if it contains at least one `claude-` model outside `claude-fable-`.
+This checks ordinary availability in general, not support for a specific model.
+
+When the list also supplies `excluded_models`, only an array of strings counts. The writer trims each
 pattern, lowercases it and ignores empty patterns, as the hub does; only `*` is a
 wildcard. A pattern is Fable-only when a piece of it between wildcards contains
 `fable`, because every model it can match then contains `fable` and no ordinary
 Claude model does. Any other pattern, including an ambiguous one such as `*able-5-2`
 or a model name the writer has never seen, excludes the account from the ordinary
-choice. The snapshot does not apply the hub's global `oauth-excluded-models` setting.
-The hub's `GET /v8/management/credentials` list does not carry `excluded_models`
-today (checked on the installed hub), so this rule only acts once that field arrives;
-until then every account reads as unrestricted here, while the controller reads the
-effective per-account catalogs itself.
+choice. The writer uses the effective catalog without reading global settings.
+
+Top-level `catalog_incomplete` is true if any Claude OAuth catalog is unavailable,
+empty or malformed. Fresh quota readings still publish. Confirmed ordinary accounts
+take precedence over unknown ones. If none qualify, an unknown account with no
+ordinary exclusion wins in priority order. An outage preserves the previous flag
+and treats older snapshots without it as incomplete.
 If all candidates exclude ordinary models, the same priority and tie rules
 apply across all non-rejected accounts. A stale winner is cleared without selecting a replacement.
 The controller may route Fable separately, and session affinity can keep a running
@@ -282,5 +292,5 @@ credential hash to numeric selector rank; no raw controller identities, ledgers,
 account labels or error text are added. Rank derives from the same current hub
 response, not saved baseline priorities. State read failure leaves routing
 unconfirmed. A routing extraction failure leaves the fresh credentials and recovery
-meters available for own-pace forecasts. No extra hub request or remote companion
-installation is needed.
+meters available for own-pace forecasts. The catalog reads need no remote companion
+installation.

@@ -53,27 +53,51 @@ test('routing transfer ranks current priorities then Auth.ID bytes and emits onl
   [labelHash('z')]:0,[labelHash('Z')]:1,[labelHash('a')]:2}});
  expect(routingEnvelope({mode:'private sentinel',applied:'private sentinel'},credentials)).toMatchObject({mode:null,applied:null});
 });
-test('bundled remote credentials pipeline reads once and attaches sanitized routing without leaking header',async()=>{
+for (const [scenario, top, next, active, incomplete] of [
+ ['ordinary excluded', ['claude-fable-5'], ['claude-opus-6'], [false,true], false],
+ ['Fable excluded', ['claude-sonnet-5'], ['claude-opus-6'], [true,false], false],
+ ['all excluded', ['claude-fable-5'], ['claude-fable-5'], [true,false], false],
+ ['one HTTP failure', null, ['claude-opus-6'], [false,true], true],
+ ['invalid catalogs', ['claude-sonnet-5',42], [], [true,false], true],
+] as const) test('bundled credentials and effective catalogs: '+scenario,async()=>{
  const {mkdtempSync,writeFileSync,rmSync} = await import('node:fs');
  const {tmpdir} = await import('node:os');
  const root=mkdtempSync(tmpdir()+'/usage-routed-');
+ const id='top +&.json', calls:string[]=[];
+ const input=[{...files[0],id,priority:100},files[1],{...files[1],provider:'other',id:'ignore'}];
+ const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
+  const url=new URL(req.url);
+  if(req.headers.get('authorization')!=='Bearer fixture-key')return new Response(null,{status:401});
+  if(url.pathname==='/v8/management/credentials'){calls.push('list');return Response.json({files:input});}
+  const name=url.searchParams.get('name')!;
+  calls.push(name);
+  const models=name===id?top:next;
+  if(url.pathname!=='/v8/management/credentials/models'||!models)return new Response('private sentinel',{status:503});
+  return Response.json({models:models.map(id=>({id}))});
+ }});
  try {
   const state={mode:'off',applied:'OFF',email:'private sentinel'};
   const statePath=root+'/state.json';writeFileSync(statePath,JSON.stringify(state));
-  const credentials=root+'/credentials.json';writeFileSync(credentials,JSON.stringify({files}));
   const preload=root+'/preload.ts';writeFileSync(preload,`const fs=require('node:fs');const read=fs.readFileSync;fs.readFileSync=(path,...args)=>String(path).endsWith('/fable-switch.json')?read(${JSON.stringify(statePath)},...args):read(path,...args);`);
-  const curl=root+'/curl';writeFileSync(curl,`#!${process.execPath}\nconst header=await Bun.stdin.text();if(header!=='Authorization: Bearer fixture-key\\n')process.exit(1);await Bun.write(Bun.stdout,await Bun.file(${JSON.stringify(credentials)}).text());`,{mode:0o755});
   const built=await Bun.build({entrypoints:['src/usage/recovery-transfer.ts'],target:'bun',outdir:root+'/bundle'});
   expect(built.success).toBe(true);
   const {usageRemote}=await import(built.outputs[0]!.path);
-  const command=usageRemote.replace('. ~/.config/tokenlayer/hub.env;', 'CLIPROXY_MGMT_KEY=fixture-key;')
+  const command=usageRemote.replace('. ~/.config/tokenlayer/hub.env;', ':;')
+   .replace('127.0.0.1:8317',server.url.host)
    .replace('/opt/homebrew/bin/bun -e',`'${process.execPath}' --preload '${preload}' -e`);
-  const proc=Bun.spawn(['/bin/sh','-c',command],{stdout:'pipe',stderr:'pipe',env:{...process.env,PATH:root+':'+process.env.PATH}});
+  expect(command).not.toMatch(/8317\/v8|hub\.env|fixture-key/);
+  const proc=Bun.spawn(['/bin/sh','-c',command],{stdout:'pipe',stderr:'pipe',
+   env:{HOME:root,PATH:process.env.PATH,CLIPROXY_MGMT_KEY:'fixture-key'}});
   const stdout=await new Response(proc.stdout).text(), stderr=await new Response(proc.stderr).text();
   expect(stderr).toBe('');expect(await proc.exited).toBe(0);
-  expect(JSON.parse(stdout)).toMatchObject({files,routing});
-  expect(stdout).not.toContain('private sentinel');expect(stdout).not.toContain('fixture-key');
- } finally {rmSync(root,{recursive:true,force:true});}
+  const result=JSON.parse(stdout), value=enrich(result,[],now);
+  expect(value.accounts.map(a=>a.active)).toEqual([...active]);
+  expect(value).toMatchObject({stale:false,catalog_incomplete:incomplete});
+  expect(staleSnapshot(value,now)).toMatchObject({catalog_incomplete:incomplete});
+  expect(result.routing).toEqual(routing);
+  expect(calls.sort()).toEqual(['list',id,'acct2'].sort());
+  expect(stdout).not.toMatch(/private sentinel|fixture-key|claude-(opus|sonnet|fable)/);
+ } finally {server.stop(true);rmSync(root,{recursive:true,force:true});}
 });
 test('bundled writer persists routed fields and retains them on the next offline run',async()=>{
  const {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} = await import('node:fs');
@@ -128,10 +152,9 @@ test('bundled main publishes fresh own-pace telemetry when remote routing extrac
   const dir=root+'/.config/tokenlayer';mkdirSync(dir,{recursive:true});
   writeFileSync(dir+'/usage-history.jsonl',history.map(s=>JSON.stringify(s)).join('\n')+'\n');
   writeFileSync(dir+'/fable-switch.json',JSON.stringify({mode:'off',applied:'OFF'}));
-  const creds=root+'/credentials.json';writeFileSync(creds,JSON.stringify({files}));
-  writeFileSync(root+'/curl',`#!${process.execPath}\nawait Bun.stdin.text();await Bun.write(Bun.stdout,await Bun.file(${JSON.stringify(creds)}).text());`,{mode:0o755});
   const remote=root+'/remote.ts';
-  writeFileSync(remote,`const sort=Array.prototype.sort;Array.prototype.sort=function(...args){if(new Error().stack?.includes('routingEnvelope'))throw Error('fixture routing failed');return sort.apply(this,args)};`);
+  writeFileSync(remote,`globalThis.fetch=async()=>Response.json(${JSON.stringify({files})});
+    const sort=Array.prototype.sort;Array.prototype.sort=function(...args){if(new Error().stack?.includes('routingEnvelope'))throw Error('fixture routing failed');return sort.apply(this,args)};`);
   const preload=root+'/main.ts';
   writeFileSync(preload,`Date.now=()=>${now};const spawn=Bun.spawn;Bun.spawn=(argv,opts)=>{const cmd=argv.at(-1);if(cmd.includes('TOKENLAYER_USAGE_TRANSFER'))return spawn(['/bin/sh','-c',cmd.replace('. ~/.config/tokenlayer/hub.env;', 'true;').replace('/opt/homebrew/bin/bun -e',${JSON.stringify(process.execPath+' --preload '+remote+' -e')})],opts);return {exited:Promise.resolve(0)};};`);
   const build=await Bun.build({entrypoints:['src/usage/main.ts'],target:'bun',outdir:root+'/bundle'});expect(build.success).toBe(true);
