@@ -557,7 +557,7 @@ if (import.meta.main) {
   // Step 3 can update the checkout, but Bun has already loaded this installer.
   const target = spawnSync('git', ['-C', self, 'cat-file', 'blob', `${sha}:scripts/after-merge-install.ts`]);
   if (target.status !== 0 || !readFileSync(import.meta.path).equals(target.stdout)) {
-    console.error(`Installer does not match the target. Run git -C ~/Gits/tokenlayer merge --ff-only ${sha} first.`);
+    console.error(`Installer does not match the target. Run git -C ~/Gits/tokenlayer merge --ff-only ${sha} first; to roll back to an older commit, use scripts/deploy/setup.sh use ${sha} (docs/pinned-installs.md).`);
     process.exit(2);
   }
   const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
