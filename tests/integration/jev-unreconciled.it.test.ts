@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { childEnv } from "../support/child-process";
 import { applySchema } from "../../src/lib/schema";
 import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 import { drainOnce } from "../../src/jev/drain";
@@ -36,7 +37,7 @@ describe.skipIf(!clickhouseBinary())("ratchet row jev_unreconciled_24h → real 
   const measure = () => {
     const run = Bun.spawnSync(["bash", "-c", row!.command], {
       cwd: join(import.meta.dir, "../.."),
-      env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}`, HOME: join(dir, "home"), CLICKHOUSE_URL: ch.client.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", CLICKHOUSE_DB: "tokenlayer" },
+      env: childEnv({ HOME: join(dir, "home"), CLICKHOUSE_URL: ch.client.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", CLICKHOUSE_DB: "tokenlayer" }),
     });
     expect({ exit: run.exitCode, stderr: run.stderr.toString().slice(-500) }).toEqual({ exit: 0, stderr: "" });
     return Number(run.stdout.toString().trim().split("\n").pop());

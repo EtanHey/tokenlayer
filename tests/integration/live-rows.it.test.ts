@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { childEnv } from "../support/child-process";
 import { applySchema } from "../../src/lib/schema";
 import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 import { LIVE_QUERY_SQL } from "../../ratchet/live-sql";
@@ -41,7 +42,7 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
   const measure = (id: string) => {
     const run = Bun.spawnSync(["bash", "-c", row(id).command], {
       cwd: join(import.meta.dir, "../.."),
-      env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}`, HOME: home, CLICKHOUSE_URL: ch.client.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", CLICKHOUSE_DB: "tokenlayer" },
+      env: childEnv({ HOME: home, CLICKHOUSE_URL: ch.client.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", CLICKHOUSE_DB: "tokenlayer" }),
     });
     expect({ exit: run.exitCode, stderr: run.stderr.toString().slice(-500) }).toEqual({ exit: 0, stderr: "" });
     return Number(run.stdout.toString().trim().split("\n").pop());
