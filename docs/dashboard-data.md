@@ -51,8 +51,11 @@ Its response contains:
   in that hour, null when the hour has none), reset time and `reset_point`. Gaps remain gaps; no readings are invented.
   Each Claude account's `weekly_gaps` lists intervals without a reading in the current week, with
   `from` and `to` in epoch milliseconds. The hourly aggregate counts requests even without quota
-  headers. Only zero requests earns the “No traffic through the hub” label. A positive count
-  without a reading shows “No readings”. Stale meters and failed history reads supply no idle bands.
+  headers. “No traffic through the hub” requires zero requests for that account and stops at the
+  latest stored Claude request across all accounts. Later gaps, empty history and requests without
+  readings show “No readings”. Stale meters and failed history reads supply no idle bands.
+  Adjacent hours of the same kind share a band. Idle stretches under two hours keep their details
+  in the tooltip and list. “No combined readings” marks the time before the first pool total.
 - `agents`: per-Mac current, hourly and daily distinct session counts, one bar per bucket, heartbeat age and freshness.
   A session is running if it emitted an event in the last five minutes. `span` (`7d`, `30d`) and `kept_days` (30, the
   session_events TTL) sit beside `macs`. Each Mac's `hours[]` holds one count per bar of `bucket_hours`, from

@@ -22,39 +22,39 @@ function account(weekly: any = {}, fable: any = {}) {
 }
 test("separate refill/rescue, mixed-case rejection, stale and unknown reset guidance", () => {
   expect(
-    recommend(account({}, { utilization: 1, status: "REJECTED", stale: false }), {}, now).reason,
+    recommend(account({}, { utilization: 1, status: "REJECTED", stale: false }), now).reason,
   ).toContain("(a)");
-  const rescue = recommend(account({ status: "REJECTED", utilization: 1 }), {}, now);
+  const rescue = recommend(account({ status: "REJECTED", utilization: 1 }), now);
   expect(rescue.reason).toContain("(b)");
   expect(rescue.reason).toContain("refund unknown, check Settings > Usage");
   expect(rescue.verdict).toBe("consider");
-  expect(recommend(account({ reset: "invalid", status: "rejected" }), {}, now).reason).toContain(
+  expect(recommend(account({ reset: "invalid", status: "rejected" }), now).reason).toContain(
     "could not be parsed",
   );
   expect(
-    recommend(account({ reset: String((now + 30 * 3600000) / 1000), status: "rejected" }), {}, now).reason,
+    recommend(account({ reset: String((now + 30 * 3600000) / 1000), status: "rejected" }), now).reason,
   ).toContain("Under 36 h");
-  expect(recommend(account({ stale: true, status: "rejected", reset: "invalid" }), {}, now).verdict)
+  expect(recommend(account({ stale: true, status: "rejected", reset: "invalid" }), now).verdict)
     .toBe("UNKNOWN");
-  expect(recommend(account({}, { stale: false }), {}, now).verdict).toBe("wait");
+  expect(recommend(account({}, { stale: false }), now).verdict).toBe("wait");
 });
 test("a capped account's stale reading still names rule (b) until its reset", () => {
   // r5: one account's weekly was rejected, so it served no traffic and its reading went stale.
   const capped = recommend(account({ stale: true, status: "rejected", utilization: 1 },
-    { utilization: 0.4, status: "allowed", stale: true }), {}, now);
+    { utilization: 0.4, status: "allowed", stale: true }), now);
   expect(capped.verdict).toBe("consider");
   expect(capped.reason).toContain("weekly cap reached");
   expect(capped.reason).toContain("(b)");
   expect(capped.reason).not.toContain("Observations stale");
   // Nothing to refund: never "consider", never "0% of week".
   const empty = recommend(account({ stale: true, status: "rejected", utilization: 1 },
-    { utilization: 0, status: "allowed", stale: true }), {}, now);
+    { utilization: 0, status: "allowed", stale: true }), now);
   expect(empty.verdict).toBe("wait");
   expect(empty.reason).toContain("a reset refunds nothing now");
   expect(empty.reason).not.toContain("0% of week");
   // The reading's window has ended: the cap no longer proves anything.
   const ended = recommend(account({ stale: true, status: "rejected", utilization: 1,
-    reset: new Date(now - 3600000).toISOString() }), {}, now);
+    reset: new Date(now - 3600000).toISOString() }), now);
   expect(ended.verdict).toBe("UNKNOWN");
   expect(ended.reason).not.toContain("weekly cap reached");
   expect(ended.reason).toContain("reset has passed");

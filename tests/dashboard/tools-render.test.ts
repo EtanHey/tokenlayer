@@ -943,7 +943,7 @@ test.skipIf(!chrome)("the harness reads an old anchor link only once its own pag
 const spendFixture = spendApps(israelDay(now), now);
 function overviewHandler(withVendorHistory = false, antigravity?: object, vendorFailure: () => "throw" | "snapshot" | null = () => null,
   handReading?: NonNullable<Awaited<ReturnType<typeof readHandReading>>>, agyQuota: object | null = null,
-  vendorRows: Record<string, object> = {}, opts: { idleStart?: boolean; noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
+  vendorRows: Record<string, object> = {}, opts: { idleStart?: boolean; backlog?: boolean; noSeasonal?: boolean; slow?: Promise<unknown>; removed?: () => string[];
     inject?: (body: any) => void; identity?: boolean; agents?: object[]; spend?: (sql: string) => unknown;
     /** The recent pace's raw readings for one lookback's query (default: the same two hours for every lookback). */
     paceRows?: (sql: string) => object[] | null } = {}) {
@@ -1022,6 +1022,10 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
       if (spend) return spend as any;
       if (sql.includes("tokenlayer.proxy_usage") && sql.includes(" AS available")) return seasonal as any;
       if (sql.includes("ARRAY JOIN")) return (opts.paceRows?.(sql) ?? [...pace("a", 0.778), ...pace("b", 0.118)]) as any;
+      if (sql.includes("AS read_at") && opts.backlog) return hist.filter(r => {
+        const ago = Math.floor((now - r.hour) / 3600_000);
+        return ago >= 4 && (r.credential !== labelHash("a") || (ago <= 16 && ago !== 9));
+      }) as any;
       if (sql.includes("AS read_at")) return (opts.idleStart
         ? hist.filter(r => r.credential !== labelHash("a") || r.hour >= now - 12 * 3600_000) : hist) as any;
       if (sql.includes("ship_heartbeat")) return [{ machine: "m4", last_beat: now - 20_000, result: "ok", error_class: "", now }] as any;
@@ -3348,6 +3352,38 @@ const db1Shot = async (b: typeof shared, name: string) => {
   const shot = await b.send("Page.captureScreenshot", { format: "png" });
   await Bun.write(join(dir, name), Buffer.from(shot.data, "base64"));
 };
+for (const width of [390, 1440])
+  test.skipIf(!chrome)(`Claude weekly gaps during a drain backlog at ${width} px`, async () => {
+    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { backlog: true });
+    const b = shared;
+    const capture = async (name: string) => {
+      await b.send("Runtime.evaluate", { expression: "Promise.all(document.getElementById('limits').getAnimations().map(a => a.finished))", awaitPromise: true });
+      await db1Shot(b, `${name}-${width}.png`);
+      return JSON.parse(await b.evaluate(`JSON.stringify({
+        labels: [...${CLAUDE}.querySelectorAll('.band-label')].map(el => el.textContent),
+        idle: ${CLAUDE}.querySelectorAll('.hub-idle').length,
+        gaps: [...${CLAUDE}.querySelectorAll('.chart-gaps li')].map(el => el.textContent),
+        scroll: document.documentElement.scrollWidth
+      })`));
+    };
+    try {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: width < 600 ? 1870 : 1120, deviceScaleFactor: 1, mobile: width < 600 });
+      await b.goto(`http://127.0.0.1:${server.port}/`);
+      await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, m => m.pressed?.[0] === "true");
+      const pool = await capture("pool");
+      await b.evaluate(`${CLAUDE}.querySelector('.chip[data-acct="${labelHash("a")}"]').click(); true`);
+      await until(b, CLAUDE_VIEW, m => m.pressed?.[1] === "true");
+      const single = await capture("account");
+      expect(pool.labels).toEqual(["No combined readings"]);
+      expect(pool.gaps[0]).toContain("No combined readings");
+      expect(pool.idle).toBe(0);
+      expect(single.idle).toBe(2); // One long stretch plus an isolated hour, both in the disclosure.
+      expect(single.labels.filter((s: string) => s === "No traffic through the hub")).toHaveLength(1);
+      expect(single.gaps).toEqual([expect.stringContaining("No traffic"), expect.stringContaining("No traffic"),
+        expect.stringContaining("No readings")]);
+      expect(Math.max(pool.scroll, single.scroll)).toBeLessThanOrEqual(width);
+    } finally { server.stop(true); }
+  });
 for (const width of [390, 1440])
   test.skipIf(!chrome)(`Claude weekly idle band at ${width} px`, async () => {
     const server = serveOverview(true, undefined, undefined, undefined, null, {}, { idleStart: true });

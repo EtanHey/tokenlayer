@@ -292,7 +292,12 @@ export function weeklyGaps(rows: HistoryRow[] | null, credential: string, weekly
   const reset = toMs(weekly.reset_at);
   if (!rows || !credential || !(reset > now) || weekly.state === "stale" || weekly.state === "none") return gaps;
   const counts = new Map<number, number>(), readings = new Set<number>();
+  // read_at is max(ts) for each group, including headerless requests on other accounts.
+  // A fresh hub meter alone cannot establish how far the drain has caught up.
+  let storedThrough = -Infinity;
   for (const r of rows) {
+    const at = Number(r.read_at);
+    if (Number.isSafeInteger(at) && at <= now) storedThrough = Math.max(storedThrough, at);
     if (r.credential !== credential) continue;
     const hour = Number(r.hour), n = Number(r.requests);
     if (!Number.isSafeInteger(hour) || !Number.isSafeInteger(n) || n <= 0) return [];
@@ -302,11 +307,18 @@ export function weeklyGaps(rows: HistoryRow[] | null, credential: string, weekly
   // The hub's latest reading can reach the page before the drain stores it.
   readings.add(Math.floor(toMs(weekly.observed_at) / HOUR) * HOUR);
   const start = reset - 168 * HOUR;
+  function append(from: number, to: number, idle: boolean) {
+    if (from >= to) return;
+    const last = gaps.at(-1);
+    if (last && last.to === from && last.idle === idle) last.to = to;
+    else gaps.push({ from, to, idle });
+  }
   for (let hour = Math.floor(start / HOUR) * HOUR; hour + HOUR <= now; hour += HOUR) {
     if (readings.has(hour)) continue;
-    const idle = (counts.get(hour) ?? 0) === 0, last = gaps.at(-1);
-    if (last && last.to === hour && last.idle === idle) last.to += HOUR;
-    else gaps.push({ from: Math.max(start, hour), to: hour + HOUR, idle });
+    const from = Math.max(start, hour), to = hour + HOUR;
+    const idleUntil = counts.has(hour) ? from : Math.max(from, Math.min(to, storedThrough));
+    append(from, idleUntil, true);
+    append(idleUntil, to, false);
   }
   return gaps;
 }

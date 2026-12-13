@@ -701,9 +701,13 @@
       if (p) steps.push(...p.resets);
     }
     const recUsed = pool.rec.map(({ t, v }) => ({ t, v })), projUsed = pool.proj.map(({ t, v }) => ({ t, v }));
+    // The pool starts when every account has a level. Earlier individual readings may still exist.
+    const first = recUsed[0]?.t;
+    const gaps = models.length > 1 && first > rng.T0
+      ? [{ from: rng.T0, to: first, label: "No combined readings" }] : [];
     const dRec = drain(recUsed, rng.T0, pool.split), dProj = drain(projUsed, pool.split, rng.T1);
     return { ...out, steps,
-      chart: { remaining: { rec: toLeft(recUsed, pool.cap), inferred:pool.inferred ? toLeft(pool.inferred,pool.cap) : null, proj: toLeft(projUsed, pool.cap), proj24: pool.proj24 ? toLeft(pool.proj24, pool.cap) : null },
+      chart: { gaps, remaining: { rec: toLeft(recUsed, pool.cap), inferred:pool.inferred ? toLeft(pool.inferred,pool.cap) : null, proj: toLeft(projUsed, pool.cap), proj24: pool.proj24 ? toLeft(pool.proj24, pool.cap) : null },
         drain: { rec: dRec, proj: dProj, proj24: pool.proj24 ? drain(pool.proj24, pool.split, rng.T1) : null },
         drainCap: Math.max(2, Math.ceil(Math.max(0, ...dRec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
   }
@@ -1661,7 +1665,7 @@
   }
 
   const idleLabel = "No traffic through the hub";
-  const gapDescription = g => g.idle ? `${idleLabel} · ${fullDay(g.from)} to ${fullDay(g.to)}` : "No readings " + exactGapWords(g);
+  const gapDescription = g => g.idle ? `${idleLabel} · ${fullDay(g.from)} to ${fullDay(g.to)}` : (g.label || "No readings") + " " + exactGapWords(g);
   function chartGapDetails(wrap, id, gaps) {
     let details = wrap.querySelector(".chart-gaps");
     if (!gaps.length) {
@@ -1680,7 +1684,7 @@
     details.querySelector("summary").textContent = (gaps.some(g => g.idle) ? "Traffic and readings" : "Reading gaps") + " (" + gaps.length + ")";
     details.querySelector("ul").replaceChildren(...gaps.map(gap => {
       const item = document.createElement("li");
-      item.textContent = gap.idle === undefined ? exactGapWords(gap) : gapDescription(gap);
+      item.textContent = gap.idle === undefined && !gap.label ? exactGapWords(gap) : gapDescription(gap);
       return item;
     }));
   }
@@ -1768,7 +1772,9 @@
     // Reserve all labels that fit inside their bands before placing any outside.
     const overflow = [];
     for (const {g, gx, gw} of bands) {
-      const label = labels.text(g.idle ? idleLabel : "No readings " + gapWords(g, cfg.now));
+      // Keep isolated idle hours in the plot, tooltip and disclosure without stacking repeated labels.
+      if (g.idle && g.to - g.from < 2 * H) continue;
+      const label = labels.text(g.label || (g.idle ? idleLabel : "No readings " + gapWords(g, cfg.now)));
       label.setAttribute("class", "band-label");
       const cx = gx + gw / 2;
       if (!labels.place(label, cx, m.t + 15, gx + 5, gx + gw - 5)) overflow.push({label, cx, g});
@@ -1780,7 +1786,7 @@
         return [m.t - 7, m.t - 26, m.t - 45].some(row => labels.place(label, anchor, row));
       };
       if (place()) continue;
-      label.textContent = g.idle ? "Hub idle" : "No readings";
+      label.textContent = g.label || (g.idle ? "Hub idle" : "No readings");
       if (!place()) label.remove();
     }
     // Every account reset is a step, labelled with what it gives back.
