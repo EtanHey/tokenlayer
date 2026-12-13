@@ -93,3 +93,17 @@ test('partial present signals stay unknown rather than absent', () => {
   const data = snapshot({files:[{id:'partial',provider:'claude',account_type:'oauth',quota:{signals:{'anthropic-ratelimit-unified-5h-status':'allowed'}}}]},now);
   expect(data.accounts[0]!.five_hour).toEqual({used_pct:null,resets_at:null});
 });
+test('a Fable-only refusal keeps the account active for ordinary requests, like the controller', () => {
+  const fableRefused = (base: ReturnType<typeof account>) => ({ ...base, quota: { ...base.quota, signals: { ...base.quota.signals,
+    'anthropic-ratelimit-unified-status': 'rejected',
+    'anthropic-ratelimit-unified-representative-claim': 'seven_day_oi',
+    'anthropic-ratelimit-unified-7d-status': 'allowed',
+    'anthropic-ratelimit-unified-7d_oi-status': 'rejected',
+  } } });
+  expect(active(fableRefused(fb21), dc7e)).toEqual([true, false]);
+  // A real weekly refusal still takes the account out.
+  const weeklyRefused = { ...fb21, quota: { ...fb21.quota, signals: { ...fb21.quota.signals,
+    'anthropic-ratelimit-unified-status': 'rejected', 'anthropic-ratelimit-unified-representative-claim': 'seven_day',
+    'anthropic-ratelimit-unified-7d-status': 'rejected' } } };
+  expect(active(weeklyRefused, dc7e)).toEqual([false, true]);
+});
