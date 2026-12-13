@@ -1,4 +1,4 @@
-import { compareRoutes } from './recovery-transfer';
+import { claude, compareRoutes } from './recovery-transfer';
 import { claudeSummary } from './claude-meter';
 import { labelHash } from '../lib/hash';
 import { redactDeep } from '../lib/redact';
@@ -27,7 +27,7 @@ function valid(condition: boolean, field: string): asserts condition {
 function finite(value: unknown): value is number {
   return Number.isFinite(value);
 }
-function credentials(input: unknown): (Credential & { excluded_models?: unknown })[] {
+function credentials(input: unknown): (Credential & { excluded_models?: unknown; ordinary?: unknown })[] {
   const files = (input as {files?:unknown} | null)?.files;
   valid(Array.isArray(files), 'credentials');
   return files.map(c => {
@@ -75,21 +75,25 @@ function reading(fields: Record<string,string>, name: string, used: number | nul
 const fableOnly = (pattern: string) => pattern.split('*').some(piece => piece.includes('fable'));
 
 export function snapshot(input: unknown, now = Date.now()) {
-  const rows = credentials(input).filter(c => c.provider?.toLowerCase() === 'claude' && c.account_type === 'oauth').map(c => {
+  const rows = credentials(input).filter(claude).map(c => {
     const a = quotaFacts(c, now), fields = signals(c);
     const rejected = a.block !== 0 || c.status === 'rejected' || ['5h-', '7d-'].some(w => fields[`${quotaPrefix}${w}status`] === 'rejected');
     return { c, a, fields, rejected };
   });
   const ranked = rows.filter(r => !r.rejected).sort((x, y) => compareRoutes(x.c, y.c));
-  const winner = ranked.find(({c}) => {
+  const eligible = ranked.filter(({c}) => {
+    if (c.ordinary === false) return false;
     const excluded = c.excluded_models;
     if (!Array.isArray(excluded) || !excluded.every(m => typeof m === 'string')) return true;
     return excluded.every(m => {
       const pattern = m.trim().toLowerCase();
       return !pattern || fableOnly(pattern);
     });
-  }) ?? ranked[0];
+  });
+  // An unread catalog (ordinary null) is unknown, not ineligible: the hub still routes to the top account.
+  const winner = eligible[0] ?? ranked[0];
   return {
+    catalog_incomplete: rows.some(r => typeof r.c.ordinary !== 'boolean'),
     generated_at: new Date(now).toISOString(), source: 'cliproxy-hub', stale: false,
     accounts: rows.map(r => {
       const five = reading(r.fields, '5h', r.a.util5h, r.a.reset5hMs, now, r.rejected);
@@ -178,7 +182,9 @@ export function staleSnapshot(input: unknown, now = Date.now()) {
       hasForecast = true;
     }
   }
-  return { ...emptySnapshot, generated_at, accounts, ...('claude' in previous ? {claude:claudeSummary(accounts.map((a: any) => ({left_pct:typeof a.left_pct === 'number' ? a.left_pct : null, next_reset:typeof a.next_reset === 'string' ? a.next_reset : null, disabled:a.disabled === true, basis:typeof a.basis === 'string' ? a.basis : null, weekly_observed_at:typeof a.weekly_observed_at === 'string' ? a.weekly_observed_at : null})), now, undefined, hasForecast ? forecast : undefined)} : {}), ...('projection' in previous ? {projection:previous.projection as string} : {}) };
+  return { ...emptySnapshot, generated_at, accounts, catalog_incomplete: previous.catalog_incomplete !== false,
+    ...('claude' in previous ? {claude:claudeSummary(accounts.map(a => ({left_pct:null, next_reset:null, ...a})), now, undefined, hasForecast ? forecast : undefined)} : {}),
+    ...('projection' in previous ? {projection:previous.projection as string} : {}) };
 }
 export function serialize(value: unknown): string {
   return JSON.stringify(redactDeep(value)) + '\n';

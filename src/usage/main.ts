@@ -14,7 +14,7 @@ import { writeAtomic } from '../lib/atomic-write';
 const dir = join(homedir(), '.config/tokenlayer');
 const target = join(dir, 'usage.json');
 await mkdir(dir, { recursive: true });
-let value = emptySnapshot as Omit<ReturnType<typeof enrich>, 'history'> | ReturnType<typeof staleSnapshot>;
+let value: typeof emptySnapshot | Omit<ReturnType<typeof enrich>, 'history'> | ReturnType<typeof staleSnapshot> = emptySnapshot;
 try {
   const proc = Bun.spawn(hubSSH(usageRemote), {stdout:'pipe', stderr:'ignore', timeout:25000});
   const body = await new Response(proc.stdout).text();
