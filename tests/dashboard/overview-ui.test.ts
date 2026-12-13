@@ -106,6 +106,25 @@ const paceOf = (label: string, per: number | null, kind: string, o: any = {}) =>
     pace_24h: o.p24 === undefined ? { per_hour: per } : o.p24 } });
 const overview = (accounts: any[], burn: any, history: any = []) => ({ as_of: iso(now), accounts, burn, history, limits: { paceMinSpanMin: 15 } });
 
+test("the combined gap starts at the earliest current account week or the visible start, whichever is later", () => {
+  const a = acctAt("a", 20, 0, "fresh", 6 * D), b = acctAt("b", 30, 0, "fresh", 4 * D);
+  const rows = [a, b].map(({ credential, weekly }) => ({ credential, hour: iso(now - 8 * H),
+    read_at: iso(now - 8 * H), pct: 10, reset_at: weekly.reset_at }));
+  const gaps = (T0: number) => TL.claudeLab(overview([a, b], [], rows), { ...rng, T0 }, WIN).chart.gaps;
+  const gap = { from: now - 3 * D, to: now - 8 * H, label: "No combined readings" };
+  expect(gaps(rng.T0)).toEqual([gap]);
+  expect(gaps(now - D)).toEqual([{ ...gap, from: now - D }]);
+  expect(gaps(gap.to)).toEqual([]);
+  b.weekly.reset_at = iso(now - H);
+  expect(gaps(rng.T0)).toEqual([{ ...gap, from: now - D }]);
+  a.weekly.reset_at = iso(now + 7 * D - 2 * H);
+  expect(gaps(rng.T0)).toEqual([]); // The pool already had readings when the week began.
+  b.weekly.reset_at = iso(now + D);
+  b.weekly.state = "stale";
+  a.weekly.reset_at = "";
+  expect(gaps(rng.T0)).toEqual([]); // Neither account has a reliable week start.
+});
+
 test("R-236 #1: the headline is the sum of the current meters, whatever their read times", () => {
   const a = acctAt("a", 80, 9 * MIN), b = acctAt("b", 14, 0);
   expect(TL.poolHeadline([a, b], now)).toMatchObject({ used: 94, cap: 200 });

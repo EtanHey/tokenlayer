@@ -3362,6 +3362,7 @@ for (const width of [390, 1440])
       return JSON.parse(await b.evaluate(`JSON.stringify({
         labels: [...${CLAUDE}.querySelectorAll('.band-label')].map(el => el.textContent),
         idle: ${CLAUDE}.querySelectorAll('.hub-idle').length,
+        heading: ${CLAUDE}.querySelector('.chart-gaps summary')?.textContent,
         gaps: [...${CLAUDE}.querySelectorAll('.chart-gaps li')].map(el => el.textContent),
         scroll: document.documentElement.scrollWidth
       })`));
@@ -3374,6 +3375,7 @@ for (const width of [390, 1440])
       await b.evaluate(`${CLAUDE}.querySelector('.chip[data-acct="${labelHash("a")}"]').click(); true`);
       await until(b, CLAUDE_VIEW, m => m.pressed?.[1] === "true");
       const single = await capture("account");
+      expect([pool.heading, single.heading]).toEqual(["Gaps (1)", "Gaps (3)"]);
       expect(pool.labels).toEqual(["No combined readings"]);
       expect(pool.gaps[0]).toContain("No combined readings");
       expect(pool.idle).toBe(0);
