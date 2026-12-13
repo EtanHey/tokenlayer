@@ -23,9 +23,17 @@ or Fable rejection excludes the affected model on the top account only when
 the other account can take it. A transient refresh or a past 429 message
 alone leaves priority unchanged.
 
+The unified status represents one quota window. A Fable claim or a rejected
+`7d_oi` alongside an allowed `7d` scopes the refusal to Fable unless the claim
+names a shared window. An explicit weekly or five-hour refusal still blocks
+the account. Reset-first uses the newest fresh Fable status from the account
+or Fable model snapshot, so later ordinary traffic cannot erase that refusal
+by omitting the Fable headers. A refusal needs no utilization reading.
+
 With no weekly or five-hour reset, the original partition applies. Fable
 prefers the adopted account (A). Other models go to B, with spill to A
-when enabled and B is capped for that model.
+when enabled and B is capped for that model. If B's baseline catalog lacks
+a model, A keeps it even with spill disabled. This also holds for `--fable-on-a`.
 
 `tokenlayer fable partition --fable-on-a` restores this split even with known resets.
 `tokenlayer fable partition --reset-first` restores the default. Plain `partition` keeps the saved choice.

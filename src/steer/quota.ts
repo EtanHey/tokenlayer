@@ -2,10 +2,28 @@ import type { Credential } from "./types";
 
 const PREFIX = "anthropic-ratelimit-unified-";
 
-function signalsOf(c: Credential): Map<string, string> {
+function signalsOf(q: Credential["quota"]): Map<string, string> {
   const out = new Map<string, string>();
-  for (const [k, v] of Object.entries(c.quota?.signals ?? {})) out.set(k.toLowerCase(), String(v).trim());
+  for (const [k, v] of Object.entries(q?.signals ?? {})) out.set(k.toLowerCase(), String(v).trim().toLowerCase());
   return out;
+}
+
+/** A representative status describes one window. Shared windows still block independently. */
+function representsFable(s: Map<string, string>) {
+  const claim = s.get(PREFIX + "representative-claim");
+  if (claim === "7d_oi" || claim === "seven_day_oi" || claim === "seven_day_fable") return true;
+  if (claim === "5h" || claim === "five_hour" || claim === "7d" || claim === "seven_day") return false;
+  const week = s.get(PREFIX + "7d-status");
+  return (week === "allowed" || week === "allowed_warning") && s.get(PREFIX + "7d_oi-status") === "rejected";
+}
+
+/** A refusal needs no utilization reading. An ordinary response need not carry this window. */
+export function fableStatus(q: Credential["quota"], now: number) {
+  const s = signalsOf(q);
+  const scoped = representsFable(s);
+  const status = s.get(PREFIX + "7d_oi-status") ?? (scoped ? s.get(PREFIX + "status") : undefined);
+  const reset = num(s.get(PREFIX + "7d_oi-reset")) ?? (scoped ? num(s.get(PREFIX + "reset")) : null);
+  return reset !== null && reset * 1000 <= now ? undefined : status;
 }
 
 function num(v: string | undefined): number | null {
@@ -40,7 +58,7 @@ function window(s: Map<string, string>, name: string, now: number): Window {
 
 /** Shared quota facts for a credential. Block codes are private to the rank adapter; the writer needs only zero/nonzero. */
 export function quotaFacts(c: Credential, now: number, check = true, checkWeekly = true) {
-  const s = signalsOf(c), h5 = window(s, "5h", now), d7 = window(s, "7d", now), unified = window(s, "", now);
+  const s = signalsOf(c.quota), h5 = window(s, "5h", now), d7 = window(s, "7d", now), unified = window(s, "", now);
   const status = check ? (c.status ?? "").trim().toLowerCase() : "";
   // Ordered exactly like the steering reason list: first blocker wins. No display strings enter the writer.
   const block = !check ? 0 : c.disabled || status === "disabled" ? 1
@@ -48,6 +66,6 @@ export function quotaFacts(c: Credential, now: number, check = true, checkWeekly
     : c.unavailable ? 3
     : isFuture(c.next_retry_after, now) || (c.cooldowns ?? []).some(cd =>
       isFuture(cd.retry_at, now) || (!cd.retry_at && (cd.remaining_seconds ?? 0) > 0)) ? 4
-    : checkWeekly && d7.exhausted ? 5 : h5.exhausted ? 6 : unified.exhausted ? 7 : 0;
+    : checkWeekly && d7.exhausted ? 5 : h5.exhausted ? 6 : unified.exhausted && !representsFable(s) ? 7 : 0;
   return { reset5hMs: h5.resetMs, reset7dMs: d7.resetMs, util5h: h5.util, util7d: d7.util, block };
 }

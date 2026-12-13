@@ -119,3 +119,59 @@ test("5h breaks a weekly tie, credential cooldown overrides it, Fable refusal st
   expect(allowed(models, desired().a)).not.toContain(models[0]);
   expect(allowed(models, desired().b)).toContain(models[0]);
 });
+
+test("a scoped refusal on the credential alone keeps ordinary traffic first, even without utilization", () => {
+  const { a, desired, reset } = setup();
+  a.model_quotas = {};
+  const signals = a.quota!.signals!;
+  delete signals[prefix + "7d_oi-Utilization"];
+  signals[prefix + "7d-Status"] = "allowed_warning";
+  signals[prefix + "7d_oi-Status"] = "rejected";
+  signals[prefix + "7d_oi-Reset"] = reset(1);
+  signals[prefix + "Status"] = "rejected";
+  for (const claim of ["7d_oi", "seven_day_oi", "seven_day_fable", ""]) {
+    signals[prefix + "Representative-Claim"] = claim;
+    expect(desired().a).toEqual({ priority: 100, excluded_models: [models[0]] });
+  }
+});
+
+test("a representative Fable refusal survives a subsequent ordinary response until fresh Fable allowance", () => {
+  const { a, desired, now } = setup();
+  const q = a.model_quotas![models[0]];
+  q.observed_at = new Date(now - 1000).toISOString();
+  delete q.signals![prefix + "7d_oi-Status"];
+  q.signals![prefix + "Representative-Claim"] = "seven_day_oi";
+  q.signals![prefix + "Status"] = "rejected";
+  expect(desired().a).toEqual({ priority: 100, excluded_models: [models[0]] });
+  a.quota = { observed_at: new Date(now).toISOString(), signals: {
+    [prefix + "7d-Reset"]: q.signals![prefix + "7d-Reset"],
+    [prefix + "7d-Status"]: "allowed", [prefix + "Status"]: "allowed",
+  } };
+  expect(desired().a).toEqual({ priority: 100, excluded_models: [models[0]] });
+  a.quota.signals![prefix + "7d_oi-Status"] = "allowed";
+  expect(desired().a).toEqual({ priority: 100, excluded_models: null });
+});
+
+test("explicit shared refusals still demote an account even alongside a Fable rejection", () => {
+  const { a, expectTop } = setup();
+  const signals = a.quota!.signals!;
+  signals[prefix + "7d_oi-Status"] = "rejected";
+  signals[prefix + "Status"] = "rejected";
+  for (const claim of ["five_hour", "seven_day"]) {
+    signals[prefix + "Representative-Claim"] = claim;
+    expectTop("b");
+  }
+  signals[prefix + "Representative-Claim"] = "seven_day_oi";
+  for (const window of ["7d", "5h"]) {
+    signals[prefix + window + "-Status"] = "rejected";
+    expectTop("b");
+    signals[prefix + window + "-Status"] = "allowed";
+  }
+});
+
+test("forced Fable-on-A also preserves a model absent from B's baseline", () => {
+  const { s, desired } = setup();
+  s.fableSplit = "fable-on-a";
+  s.baseline.b.models = [models[0], models[1]];
+  expect(desired().a.excluded_models).toEqual([models[1]]);
+});

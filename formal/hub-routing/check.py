@@ -114,6 +114,7 @@ def main():
               ("partition-broken-release",True,"partition","RecoveredAfterRelease",True,"violation"),
               ("partition-fable-excluded-a",True,"partition","NoFailWhileOtherAllowed",True,"violation"),
               ("partition-fable-excluded-b",True,"partition","NoFailWhileOtherAllowed",True,"violation"),
+              ("partition-missing-catalog",True,"partition","NoFailWhileOtherAllowed",True,"violation"),
               ("partition-mutant-a",True,"partition","NonFableOnlyAtCap",True,"violation")]
     if args.case:
         unknown=set(args.case)-{c[0] for c in cases}
@@ -139,6 +140,7 @@ def main():
         if scenario=="rejected":
             model=(run/"RejectedDisable.tla").read_text()
         changes={
+          "partition-missing-catalog": (r'2 \in s.listed /\ Exclusion', 'Exclusion'),
           "mutant-cooling": ('~s.cool[a][s.kind] /\\ a \\notin s.tried', 'TRUE /\\ a \\notin s.tried'),
           "mutant-rate": ('/\\ s.reloadPending /\\ s.rate=0', '/\\ s.reloadPending'),
           "mutant-release-flight": ('!.pc=@]','!.pc="rejected"]'),

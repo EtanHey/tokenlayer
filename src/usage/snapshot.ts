@@ -72,7 +72,7 @@ function reading(fields: Record<string,string>, name: string, used: number | nul
 export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(c => c.provider?.toLowerCase() === 'claude' && c.account_type === 'oauth').map(c => {
     const a = quotaFacts(c, now), fields = signals(c);
-    const rejected = a.block !== 0 || c.status === 'rejected' || ['', '5h-', '7d-'].some(w => fields[`${quotaPrefix}${w}status`] === 'rejected');
+    const rejected = a.block !== 0 || c.status === 'rejected' || ['5h-', '7d-'].some(w => fields[`${quotaPrefix}${w}status`] === 'rejected');
     return { c, a, fields, rejected };
   });
   const ranked = rows.filter(r => !r.rejected).sort((x, y) => (y.c.priority ?? 0) - (x.c.priority ?? 0) || later(x.a.reset7dMs, y.a.reset7dMs) || later(x.a.reset5hMs, y.a.reset5hMs) || x.c.id.localeCompare(y.c.id));
