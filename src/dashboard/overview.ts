@@ -120,7 +120,7 @@ export function meterRequestsSQL(cutoffs: MeterRequestCutoff[], now: number): st
   return `SELECT credential,
  countIf(toUnixTimestamp64Milli(ts) > cutoff.2) AS weekly_requests,
  countIf(toUnixTimestamp64Milli(ts) > cutoff.3 AND startsWith(model, 'claude-fable-')) AS fable_requests
- FROM tokenlayer.proxy_usage
+ FROM tokenlayer.proxy_usage FINAL
  INNER JOIN (SELECT arrayJoin([${tuples}]) AS cutoff, cutoff.1 AS credential) AS readings USING credential
  WHERE ts >= fromUnixTimestamp64Milli(${now - REQUEST_LOOKBACK_MS})
  AND ts <= fromUnixTimestamp64Milli(${now}) AND provider = 'claude'
@@ -279,7 +279,7 @@ export const historySQL = `SELECT credential, toUnixTimestamp(toStartOfHour(ts))
  argMaxIf(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d_oi-utilization']), tuple(ts, ingested_at),
  mapContains(ratelimit, 'anthropic-ratelimit-unified-7d_oi-utilization')) AS fu,
  toUnixTimestamp64Milli(max(ts)) AS read_at
- FROM tokenlayer.proxy_usage
+ FROM tokenlayer.proxy_usage FINAL
  WHERE ts >= now64(3) - INTERVAL 8 DAY AND ts <= now64(3) AND provider = 'claude'
  GROUP BY credential, hour, reset, isNotNull(toFloat64OrNull(ratelimit['anthropic-ratelimit-unified-7d-utilization']))
  ORDER BY credential, hour, read_at
