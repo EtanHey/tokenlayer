@@ -62,7 +62,7 @@ exec {real_tar} "$@"\n''',
 
     git('init', '-q', '--template=')
     for path in ('ratchet/table.mjs', 'ratchet/guard.mjs', 'ratchet/run-rows.mjs',
-                 'ratchet/paired.mjs', 'ratchet/ci-unit-suite.mjs', 'scripts/bench-redact.ts',
+                 'ratchet/bun-path.mjs', 'ratchet/paired.mjs', 'ratchet/ci-unit-suite.mjs', 'scripts/bench-redact.ts',
                  'src/lib/local-clickhouse.ts', 'src/lib/egress.ts', 'src/lib/clickhouse.ts', 'src/lib/redact.ts'):
         put(path, (REPO / path).read_bytes())
     put('ratchet/table.mjs', old_table)

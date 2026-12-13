@@ -1,3 +1,4 @@
+import { bunPath } from './bun-path.mjs';
 // Minimal fleet producer: pass = exit zero; numeric = finite last stdout line.
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -24,8 +25,9 @@ export function runRows(rows, cwd, skipped = new Set()) {
       const started = Date.now();
       const directSuite = row.command === 'bun test';
       const suite = directSuite || row.command === 'exec node "$RATCHET_SUITE_RUNNER"';
-      const run = spawnSync('bash', ['-c', directSuite ? `bun test --reporter=junit --reporter-outfile='${unitJunit}'` : row.command.replace(/^bun ratchet\/r1\.ts /, `bun '${fileURLToPath(new URL('./r1.ts', import.meta.url))}' `).replace(/^node ratchet\/measure\.mjs /, `node '${fileURLToPath(new URL('./measure.mjs', import.meta.url))}' `)], {
-        cwd, env: { ...process.env, RATCHET_RUN_ID: runId, TOKENLAYER_CH_TIMING_LABEL: resolve(cwd) === process.cwd() ? 'candidate' : 'base', RATCHET_UNIT_OUTPUT: unitOutput, RATCHET_UNIT_JUNIT: unitJunit, RATCHET_SUITE_RUNNER: fileURLToPath(new URL('./ci-unit-suite.mjs', import.meta.url)), REDACT_MODULE: `${cwd}/src/lib/redact.ts` }, encoding: 'utf8', timeout: row.timeout_s * 1000, maxBuffer: 16 * 1024 * 1024,
+      const command = directSuite ? `bun test --reporter=junit --reporter-outfile='${unitJunit}'` : row.command.replace(/^bun ratchet\/r1\.ts /, `bun '${fileURLToPath(new URL('./r1.ts', import.meta.url))}' `).replace(/^node ratchet\/measure\.mjs /, `node '${fileURLToPath(new URL('./measure.mjs', import.meta.url))}' `);
+      const run = spawnSync('bash', ['-c', command.replace(/^bun /, '"$RATCHET_BUN" ')], {
+        cwd, env: { ...process.env, RATCHET_BUN: bunPath(), RATCHET_RUN_ID: runId, TOKENLAYER_CH_TIMING_LABEL: resolve(cwd) === process.cwd() ? 'candidate' : 'base', RATCHET_UNIT_OUTPUT: unitOutput, RATCHET_UNIT_JUNIT: unitJunit, RATCHET_SUITE_RUNNER: fileURLToPath(new URL('./ci-unit-suite.mjs', import.meta.url)), REDACT_MODULE: `${cwd}/src/lib/redact.ts` }, encoding: 'utf8', timeout: row.timeout_s * 1000, maxBuffer: 16 * 1024 * 1024,
       });
       if (suite) suiteFailed = run.status !== 0;
       if (directSuite && run.status === 0) writeFileSync(unitOutput, (run.stdout ?? '') + (run.stderr ?? ''));

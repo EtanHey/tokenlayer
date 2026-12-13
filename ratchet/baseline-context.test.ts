@@ -21,7 +21,7 @@ test('baseline owns its measured Git index and ignore policy, including symlink 
     writeFileSync(join(dir, 'src/forced'), 'tracked despite ignore\n');
     symlinkSync('tracked', join(dir, 'src/link'));
     writeFileSync(join(dir, 'package.json'), '{"name":"baseline-context","dependencies":{}}');
-    expect(spawnSync('bun', ['install'], { cwd: dir }).status).toBe(0);
+    expect(spawnSync(process.execPath, ['install'], { cwd: dir }).status).toBe(0);
     // Actual Git operations, not canned row measurements. The same assertions
     // execute in the candidate and in table's freshly archived baseline.
     writeFileSync(join(dir, 'probe.mjs'), `

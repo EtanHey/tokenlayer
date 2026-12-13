@@ -37,13 +37,13 @@
   },
   {
     "path": "ratchet/r1.ts",
-    "sha256": "b5aba53aaedc232c6fbfa2a76719f580af6e09b8ae898b9abe0db9b24faa3220",
+    "sha256": "a5116441279b526461089fb9742dcf6057f260639241fa28e22f61c3d131892f",
     "classification": "TTL-exempt fixture",
     "reason": "Frozen corpus and golden query dates are preserved with their pinned fixture hash. measure() owns a throwaway ClickHouse, applies production schema, then removes only that local session_events TTL before inserting; its runtime receipt test checks all 50000 rows through OPTIMIZE FINAL."
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "58209a99491b742a312a8696b743e3bf3bb89e0abc888ab6059e319a19b1b10a",
+    "sha256": "2313427978ad1e36eee3f2211f27bc3e2a8ff5fd31f3de43f88e4ddd6a7b2a0b",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },

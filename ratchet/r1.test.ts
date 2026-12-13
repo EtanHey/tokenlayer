@@ -46,7 +46,7 @@ test('CLI enforces synthetic payload, bundle, read_rows, disk, parts and insert-
     writeFileSync(join(dir, 'ratchet/rows.json'), JSON.stringify({ schema: 1, rows: cases.map((r, i) => ({ ...r, command: `node -e 'console.log(JSON.parse(require("fs").readFileSync("values.json"))[${i}])'` })) }));
     writeFileSync(join(dir, 'values.json'), JSON.stringify(values));
     writeFileSync(join(dir, 'package.json'), '{"name":"r1-synthetic","dependencies":{}}');
-    for (const cmd of [['bun', 'install'], ['git', 'init', '-q'], ['git', 'add', '.'], ['git', '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'base']]) expect(run(cmd).status).toBe(0);
+    for (const cmd of [[process.execPath, 'install'], ['git', 'init', '-q'], ['git', 'add', '.'], ['git', '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'base']]) expect(run(cmd).status).toBe(0);
     const judge = ['node', resolve('ratchet/table.mjs'), 'ratchet/rows.json'];
     expect(run(judge).status).toBe(0);
     for (const [i, value] of [1100, 410000, 30000, 10300, 3, 13975].entries()) {
@@ -117,7 +117,7 @@ import { queryMetrics } from './r1';
   const runId = dir.split('/').pop()!;
   cpSync('src', join(dir, 'src'), { recursive: true, filter: path => path !== join('src', 'admit') });
   cpSync('schema', join(dir, 'schema'), { recursive: true });
-  const result = spawnSync('bun', [resolve('ratchet/r1.ts'), 'payload-usage-bytes'], {
+  const result = spawnSync(process.execPath, [resolve('ratchet/r1.ts'), 'payload-usage-bytes'], {
     cwd: dir, encoding: 'utf8', timeout: 120000, env: { ...process.env, RATCHET_RUN_ID: runId },
   });
   expect({ status: result.status, error: result.status ? result.stderr : '' }).toEqual({ status: 0, error: '' });
