@@ -1,4 +1,4 @@
-import { allowed, currentQuota, drainRank, inventory, plan, quotaWindow, same, usesResetOrder, type State, type Observation } from './core';
+import { allowed, currentQuota, drainRank, inventory, plan, quotaWindow, same, usesResetOrder, type State, type Observation, type Plan } from './core';
 import type { ExecutorHub } from './io';
 
 /** A reload is deferred until another account has fresh weekly allowance. */
@@ -11,12 +11,26 @@ function covers(c: Observation, now: number) {
 }
 /** Five minutes avoids repeated global cache churn during noisy quota changes. */
 export const RELOAD_INTERVAL_MS = 5 * 60_000;
+function planTop({desired}: Plan) {
+  return Object.keys(desired).reduce((a,b)=>(desired[a].priority??0)>=(desired[b].priority??0)?a:b);
+}
 /** Retry deferred reloads across ticks/restarts; no credential status writes exist. */
-export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:State)=>void, now=Date.now()) {
+export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:State)=>void, now=Date.now(), confirmed?: Plan) {
   const pending=s.reload;
   if(!pending || now < Math.max(pending.retryAt, (s.lastReloadAttemptAt ?? -Infinity)+RELOAD_INTERVAL_MS)) return;
   const obs=(await hub.observations()).map(c=>currentQuota(s,c,now));
   if(!inventory(s,obs)) throw Error('credential inventory changed');
+  if(s.mode==='partition') {
+    const policy=confirmed ?? plan(s,obs,now);
+    if(policy.applied!=='ON') return;
+    // Sessions may have bound to an interim top. A still-excluded model,
+    // however, needs coverage on the other account even if its source leads.
+    const top=planTop(policy);
+    if(!policy.desired[top].excluded_models?.length) {
+      pending.from=obs.find(c=>c.id!==top)!.id;
+      pending.to=top;
+    }
+  }
   if(!obs.some(c=>c.id!==pending.from && covers(c,now))) return;
   if(!hub.reloadBindings) throw Error('reload API unavailable');
   s.lastReloadAttemptAt=now; persist(s);
@@ -37,7 +51,7 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   const now=Date.now();
   const p=plan(s,obs,now);
   if(p.applied!=='ON') throw Error(p.reason);
-  const top=Object.keys(p.desired).reduce((a,b)=>(p.desired[a].priority??0)>=(p.desired[b].priority??0)?a:b);
+  const top=planTop(p);
   const old=s.drainTop ?? [...obs].sort((a,b)=>(b.priority??0)-(a.priority??0))[0]?.id;
   // Journal every shrink BEFORE its write. A crash or failed readback must not lose
   // the release obligation; repeated ticks preserve a pending, rate-limited release.
@@ -46,7 +60,8 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
     const expected = allowed(s.baseline[c.id].models, p.desired[c.id]);
     if (s.mode==='partition' && catalogs[c.id].some(m => !s.baseline[c.id].models.includes(m))) throw Error('catalog changed');
     if (catalogs[c.id].some(m => !expected.includes(m))) {
-      s.reload = {from:c.id,to:obs.find(x=>x.id!==c.id)!.id,retryAt:0,failures:0};
+      const {retryAt=0, failures=0}=s.reload ?? {};
+      s.reload = {from:c.id,to:obs.find(x=>x.id!==c.id)!.id,retryAt,failures};
       persist(s);
     }
   }
@@ -76,7 +91,7 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
     persist(s);
   }
   if(s.mode==='drain' && s.reload?.from===top) {delete s.reload;persist(s);}
-  await releaseBindings(s,hub,persist);
+  await releaseBindings(s,hub,persist,Date.now(),p);
   s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=s.reload ? `${s.mode} active; affinity refresh pending` : p.reason; persist(s);
   } catch(error) {
     s.applied='DEGRADED';

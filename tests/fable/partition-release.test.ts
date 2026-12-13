@@ -83,6 +83,91 @@ test('a second reset-first flip waits for the five-minute gate', async () => {
   expect(s.reload).toBeUndefined();
 });
 
+test('a gated A to B to A releases bindings acquired on B even if B is now unavailable', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  s.lastReloadAttemptAt = Date.now();
+  const due = s.lastReloadAttemptAt + RELOAD_INTERVAL_MS;
+  first('b');
+  await executeDrain(s, api, () => {});
+  expect(s.drainTop).toBe('b');
+  expect(s.reload).toMatchObject({ from: 'a', to: 'b' });
+
+  hub.obs[1].status = 'error';
+  await executeDrain(s, api, () => {});
+  expect(s.drainTop).toBe('a');
+  const restarted = await migrate(structuredClone(s), hub);
+  hub.obs[0].quota!.observed_at = new Date(due - 1).toISOString();
+  await releaseBindings(restarted, api, () => {}, due - 1);
+  expect(reloads()).toBe(0);
+  let journal: typeof s.reload;
+  await releaseBindings(restarted, api, current => {
+    if (current.reload) journal = structuredClone(current.reload);
+  }, due);
+  expect(reloads()).toBe(1);
+  expect(journal).toMatchObject({ from: 'b', to: 'a' });
+  expect(restarted.reload).toBeUndefined();
+});
+
+test('a pending Fable exclusion follows the restored full catalog and current top on retry', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  first('b');
+  await executeDrain(s, api, () => {});
+  const signals = hub.obs[1].quota!.signals!;
+  signals['Anthropic-Ratelimit-Unified-7d_oi-Status'] = 'rejected';
+  await executeDrain(s, api, () => {});
+  expect(hub.rules.b).toEqual([models[0]]);
+  expect(s.reload).toMatchObject({ from: 'b', to: 'a' });
+  // Only A can take Fable. B's weekly allowance cannot authorize the release.
+  hub.obs[0].quota!.observed_at = new Date(Date.now() - RELOAD_INTERVAL_MS - 1).toISOString();
+  s.lastReloadAttemptAt = Date.now() - RELOAD_INTERVAL_MS;
+  await executeDrain(s, api, () => {});
+  expect(reloads()).toBe(1);
+
+  signals['Anthropic-Ratelimit-Unified-7d_oi-Status'] = 'allowed';
+  hub.obs[0].status = 'error';
+  await executeDrain(s, { ...api, reloadBindings: async () => { throw Error('retry'); } }, () => {});
+  expect(hub.rules.b).toEqual([]);
+  expect(s.drainTop).toBe('b');
+  const failed = s.lastReloadAttemptAt!;
+  expect(s.reload).toEqual({ from: 'a', to: 'b', failures: 1, retryAt: failed + 1000 });
+  await releaseBindings(s, api, () => {}, failed + 1000);
+  expect(reloads()).toBe(1);
+  hub.obs[1].quota!.observed_at = new Date(failed + RELOAD_INTERVAL_MS).toISOString();
+  await releaseBindings(s, api, () => {}, failed + RELOAD_INTERVAL_MS);
+  expect(reloads()).toBe(2);
+});
+
+test('a catalog shrink after a failed top switch retains the retry history before PATCH', async () => {
+  const { s, hub, api, first } = setup();
+  first('b');
+  await executeDrain(s, { ...api, reloadBindings: async () => { throw Error('retry'); } }, () => {});
+  const retryAt = s.lastReloadAttemptAt! + 1000;
+  expect(s.reload).toEqual({ from: 'a', to: 'b', failures: 1, retryAt });
+  hub.obs[1].cooldowns = [{ scope: 'model', model_key: models[0], remaining_seconds: 60 }];
+  let journal: typeof s.reload;
+  await executeDrain(s, { ...api, patch: async (id, fields) => {
+    expect(journal).toEqual({ from: 'b', to: 'a', failures: 1, retryAt });
+    await hub.patch(id, fields);
+  } }, current => { journal = structuredClone(current.reload); });
+  expect(hub.rules.b).toEqual([models[0]]);
+});
+
+test('the firing tick checks the newly applied top even if the old target still covers', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  s.lastReloadAttemptAt = Date.now();
+  first('b');
+  await executeDrain(s, api, () => {});
+  first('a');
+  hub.obs[0].quota!.observed_at = new Date(Date.now() - RELOAD_INTERVAL_MS - 1).toISOString();
+  s.lastReloadAttemptAt -= RELOAD_INTERVAL_MS;
+  await executeDrain(s, api, () => {});
+  expect(s.drainTop).toBe('a');
+  expect(reloads()).toBe(0);
+  hub.obs[0].quota!.observed_at = new Date().toISOString();
+  await executeDrain(s, api, () => {});
+  expect(reloads()).toBe(1);
+});
+
 for (const split of ['reset-first', 'fable-on-a'] as const) {
   test(`${split} with unchanged top and catalogs never journals a release`, async () => {
     const { s, hub, api, first, reloads } = setup();
