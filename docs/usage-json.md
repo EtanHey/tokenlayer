@@ -31,9 +31,16 @@ from passive last-response headers, not a new upstream usage probe.
 The highest applied priority wins among non-rejected accounts that do not exclude
 ordinary models. Ties use ascending credential ID (`Auth.ID`) byte order.
 Only an array of strings counts as `excluded_models`. The writer trims each
-pattern, lowercases it and ignores empty patterns. Any remaining pattern outside
-`claude-fable*` excludes the account from the ordinary choice. The snapshot
-does not apply the hub's global `oauth-excluded-models` setting.
+pattern, lowercases it and ignores empty patterns, as the hub does; only `*` is a
+wildcard. A pattern is Fable-only when a piece of it between wildcards contains
+`fable`, because every model it can match then contains `fable` and no ordinary
+Claude model does. Any other pattern, including an ambiguous one such as `*able-5-2`
+or a model name the writer has never seen, excludes the account from the ordinary
+choice. The snapshot does not apply the hub's global `oauth-excluded-models` setting.
+The hub's `GET /v8/management/credentials` list does not carry `excluded_models`
+today (checked on the installed hub), so this rule only acts once that field arrives;
+until then every account reads as unrestricted here, while the controller reads the
+effective per-account catalogs itself.
 If all candidates exclude ordinary models, the same priority and tie rules
 apply across all non-rejected accounts. A stale winner is cleared without selecting a replacement.
 The controller may route Fable separately, and session affinity can keep a running

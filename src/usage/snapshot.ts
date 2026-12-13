@@ -69,6 +69,11 @@ function reading(fields: Record<string,string>, name: string, used: number | nul
   return { used_pct: used === null ? null : used * 100, resets_at: iso(reset) };
 }
 
+// Ordinary Claude model names never contain "fable", so a pattern is Fable-only exactly when a literal
+// piece of it (between wildcards) contains "fable": every name it can match then contains it too. No model
+// list to keep in sync; an unknown pattern counts as excluding ordinary models (the conservative side).
+const fableOnly = (pattern: string) => pattern.split('*').some(piece => piece.includes('fable'));
+
 export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(c => c.provider?.toLowerCase() === 'claude' && c.account_type === 'oauth').map(c => {
     const a = quotaFacts(c, now), fields = signals(c);
@@ -81,7 +86,7 @@ export function snapshot(input: unknown, now = Date.now()) {
     if (!Array.isArray(excluded) || !excluded.every(m => typeof m === 'string')) return true;
     return excluded.every(m => {
       const pattern = m.trim().toLowerCase();
-      return !pattern || pattern.startsWith('claude-fable');
+      return !pattern || fableOnly(pattern);
     });
   }) ?? ranked[0];
   return {
