@@ -82,10 +82,16 @@ bound session's next request landed on the new top. This verified watcher
 delivery for that toggle. In-flight behavior and automatic controller delivery
 still need separate live verification. No credential is disabled.
 
-At release time the controller checks the current plan's top for fresh weekly
-allowance. Even if the top changed back, sessions could have bound to the
-interim top. For a pending catalog shrink that still excludes models on the
-top account, the controller checks the other account's weekly allowance instead.
+A partition tick uses the plan it confirmed by readback. A standalone retry
+recomputes the plan and waits unless it is ON. Both use fresh observations
+to check weekly allowance. If the top excludes no models, the controller
+checks the current top, even after a flip back, because sessions could have
+bound to the interim top. If the top excludes any model, the controller keeps
+the journaled direction and checks the destination, whether a catalog shrink
+or a top change created the entry. For example, when B regains the lead and
+excludes Fable again, the global reload waits for fresh allowance on A.
+That can delay moving other sessions to B, but only A can take Fable.
+
 The controller retries on later ticks and across restarts. It limits global
 binding churn to one controlled attempt every five minutes, including ambiguous
 failures. Failure backoff grows 1–30 s but cannot bypass that five-minute gate.

@@ -180,6 +180,12 @@ delivery or wall-clock guarantee. It has no pending direction across epochs.
 `tests/fable/partition-release.test.ts` checks which account must cover a
 deferred release when the top or model eligibility changes before the gate opens.
 
+`HubRouting.tla:102–103` keeps a release pending and sets `releaseFrom` to
+the previous top on every top change. With two accounts, `ReloadRelease`
+(lines 182–183) therefore checks coverage on the current top, matching the
+runtime's full-catalog rule. `NewController` leaves exclusions empty, so this
+model does not cover the runtime's excluded-top case.
+
 Without clocks the original split still applies. `NonFableOnlyAtCap` is
 untimed only because timed priority can legitimately send non-Fable traffic
 to A before B is capped. An untimed A binding also qualifies if only A lists

@@ -199,3 +199,56 @@ test('fable-on-a keeps the release available for recovery after a cap', async ()
   expect(reloads()).toBe(1);
   expect(s.reload).toBeUndefined();
 });
+
+test('a flip back to B renews the Fable exclusion and waits for fresh coverage on A', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  first('b');
+  hub.obs[1].quota!.signals!['Anthropic-Ratelimit-Unified-7d_oi-Status'] = 'rejected';
+  await executeDrain(s, api, () => {});
+  expect(reloads()).toBe(1);
+  first('a');
+  await executeDrain(s, api, () => {});
+  expect(s.reload).toMatchObject({ from: 'b', to: 'a' });
+
+  expect(s.drainTop).toBe('a');
+  expect(hub.rules.b).toEqual([]);
+  first('b');
+  hub.obs[0].quota!.observed_at = new Date(Date.now() - RELOAD_INTERVAL_MS - 1).toISOString();
+  s.lastReloadAttemptAt = Date.now() - RELOAD_INTERVAL_MS;
+  await executeDrain(s, api, () => {});
+  expect(s.drainTop).toBe('b');
+  expect(hub.rules.b).toEqual([models[0]]);
+  expect(s.reload).toMatchObject({ from: 'b', to: 'a' });
+  expect(reloads()).toBe(1);
+  hub.obs[0].quota!.observed_at = new Date().toISOString();
+  await executeDrain(s, api, () => {});
+  expect(reloads()).toBe(2);
+  expect(s.reload).toBeUndefined();
+});
+
+test('a reset change after readback does not redirect release to an unapplied top', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  first('b');
+  let journal: typeof s.reload;
+  await executeDrain(s, { ...api, catalog: async id => {
+    const catalog = await hub.catalog(id);
+    if (hub.calls.length) first('a');
+    return catalog;
+  } }, current => {
+    if (current.lastReloadAttemptAt && current.reload) journal = structuredClone(current.reload);
+  });
+  expect(s.drainTop).toBe('b');
+  expect(journal).toMatchObject({ from: 'a', to: 'b' });
+  expect(reloads()).toBe(1);
+});
+
+test('standalone release preserves the journal when the partition plan is unknown', async () => {
+  const { s, api, reloads } = setup();
+  s.fableAccount = 'missing';
+  const pending = { from: 'a', to: 'b', retryAt: 0, failures: 0 };
+  s.reload = { ...pending };
+  await releaseBindings(s, api, () => {});
+  expect(reloads()).toBe(0);
+  expect(s.lastReloadAttemptAt).toBeUndefined();
+  expect(s.reload).toEqual(pending);
+});
