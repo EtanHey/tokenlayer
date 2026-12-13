@@ -1,12 +1,13 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { basename, delimiter, resolve } from 'node:path';
+import { basename, delimiter, isAbsolute, join } from 'node:path';
 
 // vite-plus links bun to vp. Keep PATH order for real installations and CI fixtures.
+// Relative and empty PATH entries are skipped: a tree under measurement must never supply its own bun.
 export function bunPath() {
   if (process.versions.bun) return process.execPath;
   for (const dir of (process.env.PATH ?? '').split(delimiter)) {
-    if (!dir) continue;
-    const file = resolve(dir, 'bun');
+    if (!dir || !isAbsolute(dir)) continue;
+    const file = join(dir, 'bun');
     try {
       accessSync(file, constants.X_OK);
       if (statSync(file).isFile() && basename(realpathSync(file)) !== 'vp') return file;
