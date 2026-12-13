@@ -62,7 +62,8 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   not a guarantee for arbitrary unlabeled secrets, encoded payloads or unknown credential formats.
 - An insert counts as acknowledged only when ClickHouse confirms it: `wait_end_of_query=1`, no
   `X-ClickHouse-Exception-Code` header and no exception in the body. HTTP 200 alone is not trusted.
-- Known gap: if the process dies between the HTTP pop and the spool fsync, that page is lost (milliseconds wide).
+- Known gap: a crash or SIGKILL between the destructive HTTP pop and the spool fsync loses that page.
+  SIGTERM lets drain finish the current pass before exiting.
 - If a Redis-protocol subscriber is attached to the hub's usage channel, CLIProxyAPI publishes to it *instead of*
   queueing (`internal/redisqueue/queue.go` `Enqueue`). Nothing in this setup subscribes; keep it that way.
 

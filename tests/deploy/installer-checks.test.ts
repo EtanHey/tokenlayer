@@ -40,6 +40,39 @@ test('schema applies and checks both first-ingest objects before the lag reader,
   expect(schema.rollback).not.toMatch(/\bDROP\s+(TABLE|VIEW)/i);
 });
 
+function restartDrain(exitAt: number, replacement = '', stale = false) {
+  const job = step('m1-drain');
+  return check(job.id, `
+    ${exitAt > 30 ? `trap '[[ $elapsed == 30 && $(cat "$HOME/actions") == term ]] || exit 96' EXIT` : ''}
+    echo "<string>$${stale ? 'REPO' : 'CUR'}/src/drain/main.ts</string>" > "$LA/com.tokenlayer.drain.plist"
+    launchctl() {
+      case "$*" in
+        "kill SIGTERM $D/com.tokenlayer.drain") echo term >> "$HOME/actions" ;;
+        "print $D/com.tokenlayer.drain")
+          if (( elapsed < ${exitAt} )); then printf '\\tpid = 41\\n'
+          elif [[ -n '${replacement}' ]]; then printf '\\tpid = ${replacement}\\n'; fi ;;
+        "kickstart $D/com.tokenlayer.drain") echo "start $elapsed" >> "$HOME/actions" ;;
+        *) exit 98 ;;
+      esac
+    }
+    plutil() { :; }
+    bun() { if [[ $1 == -e ]]; then echo "reload $elapsed" >> "$HOME/actions"; fi; }
+  `, job.apply.join('\n') + `
+    [[ $(cat "$HOME/actions") == "term
+${stale ? 'reload' : 'start'} ${exitAt}" ]]`);
+}
+
+test('drain waits for SIGTERM exit before a non-killing start or plist reload', () => {
+  expect(restartDrain(10)).toBe(0);
+  expect(restartDrain(30)).toBe(0);
+  expect(restartDrain(5, '42')).toBe(0);
+  expect(restartDrain(10, '', true)).toBe(0);
+});
+
+test('drain stops the install after 30 seconds instead of killing a slow pass', () => {
+  expect(restartDrain(35)).toBe(1);
+});
+
 // Top-level fields only. The nested coalition state must never count as the service state.
 function drain(sample: string, applied = 1) {
   return check('m1-drain', `

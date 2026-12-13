@@ -132,6 +132,8 @@ export function prelude(mac: Mac, o: Options) {
 /** Repoint checkout and fixed release paths. Only KeepAlive jobs need an explicit restart on a pin flip. */
 function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { from: string; title: string; after: string[] }, mode: 'keepalive' | 'interval' | 'optional' = 'keepalive'): Step {
   const label = job(name);
+  const drain = name === 'drain';
+  const restart = `launchctl kickstart${drain ? '' : ' -k'} "$D/${label}"`;
   const interval = mode !== 'keepalive';
   const plist = `"$LA/${label}.plist"`;
   const absent = mode === 'optional' ? `[[ ! -e ${plist} ]]` : undefined;
@@ -146,8 +148,21 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
     apply: [
       'mkdir -m 700 -p "$B"',
       `cp -p ${plist} "$B/"`,
+      // Drain's queue GET is destructive. Let the old pass fsync before either restart path.
+      ...(drain ? [`drain_exited() {
+  local pid
+  pid=$(launchctl print "$D/${label}" | sed -n "s/^\tpid = //p") || return 1
+  [[ $pid != "$BEFORE" ]]
+}
+if [[ -n $BEFORE ]] && ! drain_exited; then
+  launchctl kill SIGTERM "$D/${label}" || drain_exited
+  if ! within 30 drain_exited; then
+    echo "Drain exit unconfirmed after 30 seconds. Leaving it running. Check launchd and retry the install."
+    exit 1
+  fi
+fi`] : []),
       `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; ` +
-        (interval ? 'fi' : `else launchctl kickstart -k "$D/${label}"; fi`),
+        (interval ? 'fi' : `else ${restart}; fi`),
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
       current,
