@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { readHandReading } from "../../src/dashboard/hand-reading";
 import { createHandler } from "../../src/dashboard/server";
 import { fakeHub } from "../fable/fixtures";
@@ -14,8 +14,9 @@ test("the hand-reading command replaces a private file and rejects invalid write
   const offsetAt = new Date(at.getTime() + 2 * 3_600_000).toISOString().replace("Z", "+02:00");
   const args = ["--at", offsetAt, "--gemini-weekly", "100", "--gemini-5h", "30.5",
     "--other-weekly", "50", "--other-5h", "100", "--other-weekly-resets", reset.toISOString()];
+  // Keep testing the shell wrapper, but resolve its exec bun to the test runner before any PATH shim.
   const cli = (...args: string[]) => Bun.spawnSync(["sh", "bin/tokenlayer", "hand-reading", "antigravity", ...args],
-    { env: { ...process.env, HOME: home } });
+    { env: { ...process.env, HOME: home, PATH: `${dirname(process.execPath)}:${process.env.PATH}` } });
   try {
     expect(await readHandReading(file)).toBeNull();
     const first = cli(...args);

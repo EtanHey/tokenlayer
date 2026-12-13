@@ -1,7 +1,7 @@
 import { traceFileTiming } from "../support/file-timing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { applySchema } from "../../src/lib/schema";
 import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 // @ts-expect-error untyped ratchet judge
@@ -29,7 +29,7 @@ describe.skipIf(!clickhouseBinary())("ship heartbeat â†’ real local ClickHouse â
   /** The live row's own command, as the M1's 15-minute job runs it; HOME is empty so no real credentials are read. */
   const measure = (id: string, extra: Record<string, string> = {}) => {
     const run = Bun.spawnSync(["bash", "-c", row(id).command], {
-      cwd: repo, env: { ...process.env, HOME: dir, ...chEnv(), ...extra }, timeout: 25_000,
+      cwd: repo, env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}`, HOME: dir, ...chEnv(), ...extra }, timeout: 25_000,
     });
     return { exit: run.exitCode, out: run.stdout.toString().trim().split("\n").pop() ?? "" };
   };
