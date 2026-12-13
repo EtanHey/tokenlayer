@@ -40,25 +40,21 @@ test('schema applies and checks both first-ingest objects before the lag reader,
   expect(schema.rollback).not.toMatch(/\bDROP\s+(TABLE|VIEW)/i);
 });
 
-// Reconstruct the reported xpcproxy sample with synthetic IDs. Only the first print has a PID
-// during a respawn. The nested coalition state must never count as the service state.
-function drain(state: string, exit: string, pid = 42, advancing = true, applied = 1) {
+// Top-level fields only. The nested coalition state must never count as the service state.
+function drain(sample: string, applied = 1) {
   return check('m1-drain', `
     APPLIED=${applied}
     echo "<string>$CUR/src/drain/main.ts</string>" > "$LA/com.tokenlayer.drain.plist"
     launchctl() {
-      local state=${quote(state)} runs=1 pid=${pid}
-      if [[ $state == xpcproxy && $elapsed -gt 0 ]]; then pid=; fi
-      if (( elapsed >= 45 )); then runs=${advancing ? 2 : 1}
-      elif [[ $state == xpcproxy ]]; then state="waiting"
-      fi
+      local state=running runs=1 pid=42 result="last exit code = 0"
+      ${sample}
       cat <<PRINT
 gui/501/com.tokenlayer.drain = {
 	state = $state
 	program = $CUR/bin/tokenlayer usage recorder
 	runs = $runs
 	pid = $pid
-	last exit code = ${exit}
+	$result
 	resource coalition = {
 		state = running
 	}
@@ -67,21 +63,42 @@ PRINT
     }`);
 }
 
+// Reconstruct the reported xpcproxy case with synthetic IDs. Only the first print has a PID.
+const spawning = `
+  state=waiting
+  if (( elapsed > 0 )); then pid=; fi
+  if (( elapsed >= 45 )); then state=xpcproxy; runs=2; fi`;
+
 test('a clean drain spawning again after 45 s passes even when every running sample was missed', () => {
-  expect(drain('xpcproxy', '0')).toBe(0);
+  expect(drain(spawning)).toBe(0);
+  expect(drain(spawning + '; pid=$((42 + elapsed))')).toBe(0);
 });
 test('KeepAlive rejects a stalled spawn, a failed run and an unchanged PID', () => {
-  expect(drain('xpcproxy', '0', 42, false)).toBe(1);
-  expect(drain('xpcproxy', '0', 41)).toBe(1);
-  expect(drain('xpcproxy', '(never exited)')).toBe(1);
-  expect(drain('xpcproxy', '1')).toBe(1);
-  expect(drain('running', '1')).toBe(1);
-  expect(drain('running', '78: EX_CONFIG')).toBe(1);
-  expect(drain('running', '0', 41)).toBe(1);
+  expect(drain(spawning + '; runs=1')).toBe(1);
+  expect(drain(spawning + '; pid=41')).toBe(1);
+  expect(drain(spawning + '; result="last exit code = (never exited)"')).toBe(1);
+  expect(drain(spawning + '; result="last exit code = 1"')).toBe(1);
+  for (const code of ['1', '78: EX_CONFIG'])
+    expect(drain(`if (( elapsed >= 10 )); then runs=2; result="last exit code = ${code}"; fi`)).toBe(1);
+  expect(drain('pid=41')).toBe(1);
 });
 test('a long-lived job can have no previous exit and a skipped restart can keep its PID', () => {
-  expect(drain('running', '(never exited)')).toBe(0);
-  expect(drain('running', '0', 41, false, 0)).toBe(0);
+  expect(drain('result="last exit code = (never exited)"')).toBe(0);
+  expect(drain('pid=41', 0)).toBe(0);
+});
+test('KeepAlive ignores a stale failure until the run count advances', () => {
+  expect(drain('result="last exit code = 1"')).toBe(0);
+  expect(drain('result="last exit code = 1"; if (( elapsed >= 10 )); then runs=2; fi')).toBe(1);
+});
+test('KeepAlive requires the first replacement PID to still be running after ten seconds', () => {
+  expect(drain('runs=$((1 + elapsed / 10)); pid=$((41 + runs)); result=')).toBe(1);
+});
+test('KeepAlive rejects a terminating signal on a later run even without an exit code', () => {
+  expect(drain(`
+    runs=$((1 + elapsed / 10)); pid=$((41 + runs))
+    if (( runs > 1 )); then result="last terminating signal = Abort trap: 6"; fi`)).toBe(1);
+  // A later clean spawn must not hide the signal, even if launchd omitted the PID.
+  expect(drain(spawning + '; if (( elapsed == 45 )); then result="last terminating signal = Abort trap: 6"; fi')).toBe(1);
 });
 
 test('usage ignores pre-reload bytes but catches a new shim failure even outside the last five lines', () => {

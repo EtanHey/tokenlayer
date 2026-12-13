@@ -49,10 +49,15 @@ paths to `app/current`. It lints the result and reloads the service. Scheduled j
 normal launch policy. The step numbers above assume the default run. An approved ClickHouse
 window adds a server step after the scheduled jobs.
 
+If a step fails after repointing a plist, a rerun backs up and restores the already-repointed
+plist on rollback. To recover the original checkout or fixed release path, use the first run's
+backup in `~/.config/tokenlayer/backups/after-merge-<stamp>/`.
+
 For KeepAlive jobs, the installer samples launchd every five seconds for up to a minute. After a
-restart it must see a new PID. It accepts a running job after ten seconds or a job spawning again
-(`xpcproxy`) with a zero last exit code and an increasing run count. This covers a drain that
-finishes between samples. A nonzero exit, a stuck spawn or a missing new PID fails the check.
+restart it must see a new PID. That same PID must still be running ten seconds later. A drain
+that finishes between samples can also pass while spawning again (`xpcproxy`) if the run count
+has increased and the last exit code is zero. The first sample can report an old failure.
+Once the run count advances, a nonzero exit or a terminating signal fails the check.
 
 ## Verify the ClickHouse limits
 

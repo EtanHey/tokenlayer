@@ -87,26 +87,32 @@ export function prelude(mac: Mac, o: Options) {
     // Sample all fields together: drain can exit between two prints. Compare runs within this
     // observation window because bootout/bootstrap resets the count. Ignore nested state fields.
     `keepalive_ok() {
-  local t snapshot pid runs state code first_runs= seen_at=
+  local t snapshot pid runs state code signaled first_runs= seen_pid= seen_at=
   for ((t=0; t<=60; t+=5)); do
     (( t == 0 )) || sleep 5
     snapshot=$(launchctl print "$D/$1" 2>/dev/null) || continue
     [[ $snapshot == *"$CUR/"* ]] || continue
-    IFS='|' read -r pid runs state code <<<"$(awk -F ' = ' '
+    IFS='|' read -r pid runs state code signaled <<<"$(awk -F ' = ' '
       $1 == "\\tpid" { pid=$2 }
       $1 == "\\truns" { runs=$2 }
       $1 == "\\tstate" { state=$2 }
       $1 == "\\tlast exit code" { code=$2 }
-      END { print pid "|" runs "|" state "|" code }
+      $1 == "\\tlast terminating signal" { signaled=1 }
+      END { print pid "|" runs "|" state "|" code "|" signaled }
     ' <<<"$snapshot")"
-    if [[ -n $code && $code != 0 && $code != "(never exited)" ]]; then return 1; fi
-    if [[ -z $first_runs && $runs =~ ^[0-9]+$ ]]; then first_runs=$runs; fi
-    if [[ $pid =~ ^[1-9][0-9]*$ && ( $APPLIED == 0 || $pid != "$BEFORE" ) ]]; then
-      [[ -n $seen_at ]] || seen_at=$t
-      if [[ $state == running ]] && (( t - seen_at >= 10 )); then return 0; fi
+    if [[ -z $seen_pid && $pid =~ ^[1-9][0-9]*$ && ( $APPLIED == 0 || $pid != "$BEFORE" ) ]]; then
+      seen_pid=$pid
+      seen_at=$t
     fi
-    if [[ -n $seen_at && $state == xpcproxy && $code == 0 && -n $first_runs && $runs =~ ^[0-9]+$ ]] &&
-       (( runs > first_runs )); then return 0; fi
+    # The last exit can predate the restart. Only judge it once another run has started.
+    if [[ $runs =~ ^[0-9]+$ ]]; then
+      [[ -n $first_runs ]] || first_runs=$runs
+      if (( runs > first_runs )); then
+        if [[ -n $signaled || ( -n $code && $code != 0 && $code != "(never exited)" ) ]]; then return 1; fi
+        if [[ -n $seen_pid && $state == xpcproxy && $code == 0 ]]; then return 0; fi
+      fi
+    fi
+    if [[ -n $seen_pid && $pid == "$seen_pid" && $state == running ]] && (( t - seen_at >= 10 )); then return 0; fi
   done
   return 1
 }`,
