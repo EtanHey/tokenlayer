@@ -7,6 +7,8 @@ installErrorHandlers();
 //   CLIPROXY_MGMT_KEY, TOKENLAYER_HUB_URL (default http://127.0.0.1:8317), TOKENLAYER_HUB (default m1),
 //   CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD, CLICKHOUSE_DB,
 //   TOKENLAYER_DRAIN_INTERVAL_MS (default 15000), TOKENLAYER_STATE_DIR (default ~/.local/state/tokenlayer/drain)
+import { mkdirSync } from "node:fs";
+import { flockLock } from "../lib/flock";
 import { join } from "node:path";
 import { ClickHouse, fixed } from "../lib/clickhouse";
 import { expandHome, loadEnvFiles } from "../lib/env";
@@ -22,12 +24,21 @@ if (!mgmtKey) {
   process.exit(2);
 }
 
+const dir = expandHome(env.TOKENLAYER_STATE_DIR ?? join("~/.local/state/tokenlayer", "drain"));
+mkdirSync(dir, { recursive: true, mode: 0o700 });
+const release = flockLock(join(dir, "drain.lock"));
+if (!release) {
+  writeErr("tokenlayer-drain: cannot lock spool; check for another drain process or directory permissions");
+  process.exit(1);
+}
+process.once("exit", release);
+
 const opts = {
   hubUrl: env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317",
   mgmtKey,
   hub: env.TOKENLAYER_HUB ?? "m1",
   clickhouse: fixed(ClickHouse.fromEnv(env)),
-  spool: new Spool(expandHome(env.TOKENLAYER_STATE_DIR ?? join("~/.local/state/tokenlayer", "drain"))),
+  spool: new Spool(dir),
   onInsertError: (err: unknown) => writeErr(`tokenlayer-drain: insert failed, spooled: ${(err as Error).message}`),
 };
 const intervalMs = Number(env.TOKENLAYER_DRAIN_INTERVAL_MS ?? 15_000);

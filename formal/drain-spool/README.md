@@ -67,6 +67,7 @@ An exit of zero means the expected outcomes below matched, including failures.
 | Generated pop, commit, ack, error | Each `MissingCut` violation witnesses the corresponding Bun snapshot in `Cuts`. |
 
 Two one-row pages bound a finite input. One writer runs both flushes.
+The polling drain and `--once` enforce this assumption with an exclusive `flock` on `drain.lock` beside the spool.
 `WF_s(Recover)` eventually ends crashes and insert failures. `WF_s(Drive)`
 lets enabled poll, append, insert, reply and rewrite steps progress.
 Drainage covers every durably appended batch, including retries. An empty
