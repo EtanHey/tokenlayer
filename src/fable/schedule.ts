@@ -19,7 +19,7 @@ export async function policyThenReconcile<T>(policy:()=>Promise<T>, recover:()=>
 /** Compare policy inputs, not traffic timestamps or running countdowns. */
 export function policyFingerprint(obs: import('./core').Observation[], rejected?: Record<string,number>) {
  const meter=(q: import('./core').Observation['quota'])=>Object.entries(q?.signals??{})
-   .filter(([k])=>/-(status|reset)$/i.test(k)).sort(([a],[b])=>a.localeCompare(b));
+   .filter(([k])=>/-(status|reset|representative-claim)$/i.test(k)).sort(([a],[b])=>a.localeCompare(b));
  return JSON.stringify([obs.map(c=>[c.id,meter(c.quota),Object.entries(c.model_quotas??{}).sort(([a],[b])=>a.localeCompare(b)).map(([k,q])=>[k,meter(q)]),
    c.cooldowns?.map(x=>[x.scope,x.model_key,x.reason]).sort(), c.quota_blocked,c.unavailable,c.disabled,c.status]).sort(),rejected]);
 }

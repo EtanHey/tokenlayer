@@ -59,7 +59,7 @@ also considers the following inputs.
   at 100%, fresh weekly rejection or another
   disallowed weekly status, `quota_blocked`, disabled or unavailable accounts,
   non-active status (except unknown, pending and refreshing), live credential
-  cooldown or retry time, and five-hour or unified exhaustion or rejection.
+  cooldown or retry time, and five-hour or shared unified exhaustion or rejection.
   A 429 message alone has no effect. Model cooldowns and the Fable-specific
   reading affect only that model.
 - A matching recovery meter can supply a missing weekly reset. Partition can
@@ -154,12 +154,16 @@ only a known model refusal on the first account can trigger exclusion, and
 only if the other account can take the model. `TimedChoiceCorrect` checks
 the exclusion set and first cold dispatch. Timed refusal means a model
 cooldown or a Fable rejection. A high Fable meter alone counts as uncapped.
-The untimed split retains its meter thresholds. Both accounts are assumed
-to list the model.
+The untimed split retains its meter thresholds. Both accounts list the model
+except in the untimed non-Fable cases where B may lack it. The model treats
+a Fable-only representative rejection as a model cap at equal weekly rank.
+The runtime conformance test exercises the header interpretation in both orders.
 
-`NoFailWhileOtherAllowed` covers both classes with clocks and Fable without
-clocks. Actual allowance can be smaller than the set of accounts without
-known caps. An unexpected refusal therefore exercises in-request retry.
+`NoFailWhileOtherAllowed` covers both classes with clocks, Fable without
+clocks, and untimed non-Fable requests when B lacks the model or a known B
+cap allows spill. When B lists the model and spill is inactive, an unexpected
+B refusal can still fail until the split changes. Actual allowance can be
+smaller than the set of accounts without known caps, exercising in-request retry.
 The model assumes a known cap remains valid through the request. It excludes
 the retry/reset race described above. Both model classes can bind a session.
 The model carries that binding and the previous top across epochs. A successful
@@ -175,7 +179,8 @@ delivery or wall-clock guarantee.
 
 Without clocks the original split still applies. `NonFableOnlyAtCap` is
 untimed only because timed priority can legitimately send non-Fable traffic
-to A before B is capped. The runtime fixtures also cover both spill settings,
+to A before B is capped. An untimed A binding also qualifies if only A lists
+the model, regardless of spill. The runtime fixtures cover both spill settings,
 each account first, Fable caps and rejection, and model cooldowns.
 
 Run the following cases with repeated `--case` arguments to the pinned
@@ -191,8 +196,10 @@ Run the following cases with repeated `--case` arguments to the pinned
 | partition-broken-release | Violates RecoveredAfterRelease |
 | partition-fable-excluded-a | Violates NoFailWhileOtherAllowed |
 | partition-fable-excluded-b | Violates NoFailWhileOtherAllowed |
+| partition-missing-catalog | Violates NoFailWhileOtherAllowed |
 | partition-mutant-a | Violates NonFableOnlyAtCap |
 
 The Fable faults inject a hard exclusion without changing actual allowance.
-The last mutant removes the untimed non-Fable exclusion and tries B first.
+The catalog mutant excludes A even when B lacks the model. The last mutant
+removes the untimed non-Fable exclusion and tries B first.
 Installed routing and restart require separate live acceptance.

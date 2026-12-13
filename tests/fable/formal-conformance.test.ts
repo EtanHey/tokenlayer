@@ -27,16 +27,19 @@ test('runtime ordering reads the model shared ordering cases, including both unk
   expect(plan(s,obs,now).desired[Number(winner)===1?'a':'b'].priority).toBe(100);
  }
 });
-test('untimed partition model and runtime agree for every B-cap/spill combination',()=>{
+test('untimed partition keeps A as the last route when B lacks a model, with either spill setting',()=>{
  const model=readFileSync(new URL('../../formal/hub-routing/Partition.tla',import.meta.url),'utf8');
  expect(model).toContain('Exclusion == ~(Spill /\\ s.bCap)');
  for(const spill of [false,true]) for(const capped of [false,true]) {
   const s=state();s.mode='partition';s.nonFableSpill=spill;
   const obs=[observed('a'),observed('b',capped?1:0.2)];
+  s.baseline.b.models = [models[0],models[2]];
+  obs[1].catalog = [...s.baseline.b.models];
   const p=plan(s,obs);
-  expect(!!p.desired.a.excluded_models?.includes('claude-opus-5-5')).toBe(!(spill&&capped));
+  expect(p.desired.a.excluded_models).toEqual(spill&&capped ? null : [models[2]]);
   expect(p.desired.b.excluded_models).toBeNull();
  }
+ expect(model).toContain('s.kind="Other" /\\ 2 \\in s.listed /\\ Exclusion');
 });
 
 test('one known weekly reset selects B without any five-hour reset', () => {
@@ -103,6 +106,8 @@ for (const first of ['a', 'b'] as const) {
   check([models[0]]);
   top.cooldowns=[];
   top.quota!.signals![prefix+'7d_oi-Status']='rejected';
+  top.quota!.signals![prefix+'Representative-Claim']='seven_day_oi';
+  top.quota!.signals![prefix+'Status']='rejected';
   check([models[0]]);
   other.quota!.signals![prefix+'7d_oi-Status']='rejected';
   check(null);

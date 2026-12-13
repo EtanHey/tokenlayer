@@ -28,3 +28,14 @@ test('catalog-change throw still runs recovery and persists DEGRADED',async()=>{
  await expect(policyThenReconcile(()=>executeDrain(s,{...hub,catalog:async()=>['changed']},()=>{saved=s.applied}),async()=>{recovered++})).rejects.toThrow('catalog');
  expect(recovered).toBe(1);expect(saved).toBe('DEGRADED');expect(s.reason).toContain('catalog');
 });
+
+test('a change in representative refusal scope wakes the controller', async () => {
+ const {policyFingerprint}=await import('../../src/fable/schedule');
+ const {observed}=await import('./fixtures');
+ const c=observed('a'), signals=c.quota!.signals!;
+ signals['Anthropic-Ratelimit-Unified-Status']='rejected';
+ signals['Anthropic-Ratelimit-Unified-Representative-Claim']='seven_day_oi';
+ const before=policyFingerprint([c]);
+ signals['Anthropic-Ratelimit-Unified-Representative-Claim']='seven_day';
+ expect(policyFingerprint([c])).not.toBe(before);
+});
