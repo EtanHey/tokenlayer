@@ -55,10 +55,24 @@ plist on rollback. To recover the original checkout or fixed release path, use t
 backup in `~/.config/tokenlayer/backups/after-merge-<stamp>/`.
 
 Before restarting drain, the installer sends `launchctl kill SIGTERM` to let the current pass
-finish spooling. It waits up to 30 seconds for the captured PID to disappear or change.
-If it cannot confirm exit, the install stops. Check launchd and retry after the pass finishes.
-A pin flip uses `launchctl kickstart` without `-k`, so a KeepAlive replacement can keep running.
-A stale plist still requires a reload after the wait.
+finish spooling. A pin flip uses plain `launchctl kickstart` once that PID disappears or changes.
+A KeepAlive replacement can keep running. The same applies to `setup.sh pin` and `setup.sh use`
+with `--restart com.tokenlayer.drain`.
+
+A stale plist, drain rollback and `setup.sh ship m1` require a reload. Each replacement PID
+also gets SIGTERM. Once no PID is running, the installer holds drain's spool lock through
+`bootout` so a late respawn cannot pop another page. It releases the lock before `bootstrap`.
+All passes share one 30-second wait. If the signal fails or the wait expires, check launchd
+and retry after the pass finishes. Use the standard drain template and an absolute or
+`~/` state directory so drain and the installer use the same lock.
+
+Two lower-level operations still lack this protection. Direct `pin.ts --restart` uses
+`kickstart -k` for every label, so use the setup wrapper for drain. `setup.sh hub` pauses both
+writers around database setup through `withPausedSidecars`, outside the job installer.
+That helper owns teardown and restoration together. An earlier PID check cannot prevent a
+respawn, and holding the lock across the whole command would block the restored drain.
+Its `bootout` can still force an active pass to exit. Reserve hub setup for a maintenance
+window with drain already unloaded.
 
 For KeepAlive jobs, the installer samples launchd every five seconds for up to a minute. After a
 restart it must see a new PID. That same PID must still be running ten seconds later. A drain

@@ -133,7 +133,7 @@ export function prelude(mac: Mac, o: Options) {
 function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { from: string; title: string; after: string[] }, mode: 'keepalive' | 'interval' | 'optional' = 'keepalive'): Step {
   const label = job(name);
   const drain = name === 'drain';
-  const restart = `launchctl kickstart${drain ? '' : ' -k'} "$D/${label}"`;
+  const restart = `launchctl kickstart -k "$D/${label}"`;
   const interval = mode !== 'keepalive';
   const plist = `"$LA/${label}.plist"`;
   const absent = mode === 'optional' ? `[[ ! -e ${plist} ]]` : undefined;
@@ -148,20 +148,8 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
     apply: [
       'mkdir -m 700 -p "$B"',
       `cp -p ${plist} "$B/"`,
-      // Drain's queue GET is destructive. Let the old pass fsync before either restart path.
-      ...(drain ? [`drain_exited() {
-  local pid
-  pid=$(launchctl print "$D/${label}" | sed -n "s/^\tpid = //p") || return 1
-  [[ $pid != "$BEFORE" ]]
-}
-if [[ -n $BEFORE ]] && ! drain_exited; then
-  launchctl kill SIGTERM "$D/${label}" || drain_exited
-  if ! within 30 drain_exited; then
-    echo "Drain exit unconfirmed after 30 seconds. Leaving it running. Check launchd and retry the install."
-    exit 1
-  fi
-fi`] : []),
-      `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; ` +
+      drain ? `if plist_stale ${plist}; then action=repoint; else action=restart; fi; /opt/homebrew/bin/bun "$APP/scripts/deploy/jobs.ts" drain "$action"` :
+        `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; ` +
         (interval ? 'fi' : `else ${restart}; fi`),
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
@@ -169,7 +157,8 @@ fi`] : []),
       interval ? `grep -Fq "$CUR/" <<<"$(launchctl print "$D/${label}")"` : `keepalive_ok ${label}`,
     ].join(' && '),
     checks: `${absent ? 'if installed, ' : ''}plist and launchd use app/current${interval ? '' : ', new PID after restart, running or cleanly respawning within 60 s'}`,
-    rollback: `cp -p "$B/${label}.plist" "$LA/" && launchctl bootout "$D/${label}"; launchctl bootstrap "$D" "$LA/${label}.plist"   # restore previous paths`,
+    rollback: drain ? `cp -p "$B/${label}.plist" "$LA/" && /opt/homebrew/bin/bun "$TL/app/${o.sha}/scripts/deploy/jobs.ts" drain reload` :
+      `cp -p "$B/${label}.plist" "$LA/" && launchctl bootout "$D/${label}"; launchctl bootstrap "$D" "$LA/${label}.plist"   # restore previous paths`,
     ...extra,
   };
 }

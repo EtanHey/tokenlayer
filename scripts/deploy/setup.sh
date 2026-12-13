@@ -23,10 +23,24 @@ for binary in "${required[@]}"; do
 done
 # Daemons run ~/.config/tokenlayer/app/current, never this checkout (docs/pinned-installs.md).
 # pin <sha>: git archive that commit to app/<sha>, bun install --production, flip current; use <sha>: roll back.
-if [[ ${1:-} == pin ]]; then
-  exec "$BUN" "$REPO/scripts/deploy/pin.ts" install "${@:2}"
-elif [[ ${1:-} == use ]]; then
-  exec "$BUN" "$REPO/scripts/deploy/pin.ts" use "${@:2}"
+if [[ ${1:-} == pin || ${1:-} == use ]]; then
+  action=$1
+  if [[ $action == pin ]]; then action=install; fi
+  # Keep drain out of pin.ts's forced restarts. Validate and flip the pin first.
+  args=("$action")
+  labels=false
+  drain=false
+  for arg in "${@:2}"; do
+    if [[ $labels == true && $arg == com.tokenlayer.drain ]]; then
+      drain=true
+    else
+      args+=("$arg")
+    fi
+    if [[ $arg == --restart ]]; then labels=true; fi
+  done
+  "$BUN" "$REPO/scripts/deploy/pin.ts" "${args[@]}"
+  if [[ $drain == true ]]; then exec "$BUN" "$REPO/scripts/deploy/jobs.ts" drain restart; fi
+  exit 0
 fi
 # drift [m1|m4]: read-only; each live com.tokenlayer.* plist vs what this tree renders; exit 1 on any difference.
 # <job> [m1|m4]: render, lint and reload one job (hub and ship install clickhouse, drain and ship).
