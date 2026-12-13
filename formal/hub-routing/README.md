@@ -54,9 +54,10 @@ The drain model's `OrderingCases` table covers the weekly projection of
 `weeklyRank`. TLC and the TypeScript test share those cases. Runtime ranking
 also considers the following inputs.
 
-- With a reset clock, all unblocked accounts rank equally until refusal,
-  including weekly warnings above 95% usage. Blocks include exhaustion
-  at 100%, fresh weekly rejection or another
+- Each account with its own reset clock keeps the best rank until blocked,
+  including weekly warnings above 95% usage. An account without a clock of
+  its own drops a rank above 95% even if its peer has a clock. Blocks include
+  exhaustion at 100%, fresh weekly rejection or another
   disallowed weekly status, `quota_blocked`, disabled or unavailable accounts,
   non-active status (except unknown, pending and refreshing), live credential
   cooldown or retry time, and five-hour or shared unified exhaustion or rejection.
@@ -92,8 +93,8 @@ step. Runtime and model constants are checked by formal-conformance.test.ts.
 The runtime's maximum 30 s backoff is subsumed by the conservative five-minute
 attempt gate. This gate counts ambiguous failures too; rollback is part of the
 same controlled attempt. The model does not count internal watcher events.
-Because the gate is not modeled, an unconditional release on every tick would
-still pass TLC; `tests/fable/partition.test.ts` ("A recovery journals Fable
+The partition model omits the gate, so an unconditional partition release
+on every tick would still pass TLC. `tests/fable/partition.test.ts` ("A recovery journals Fable
 binding release before writes and releases once") is the guard against that.
 
 The initial handover has equal priorities (old tie-break A); bounded sessions
@@ -175,7 +176,9 @@ A recovers. For untimed non-Fable requests the model assumes A has no Fable cap.
 after a timed top change and never points to an excluded account once ready.
 The runtime test checks the journal for both previous tops against every
 `TimedCases` row. This abstract release assumes success and gives no watcher
-delivery or wall-clock guarantee.
+delivery or wall-clock guarantee. It has no pending direction across epochs.
+`tests/fable/partition-release.test.ts` checks which account must cover a
+deferred release when the top or model eligibility changes before the gate opens.
 
 Without clocks the original split still applies. `NonFableOnlyAtCap` is
 untimed only because timed priority can legitimately send non-Fable traffic

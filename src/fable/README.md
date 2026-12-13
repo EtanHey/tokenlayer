@@ -82,10 +82,13 @@ bound session's next request landed on the new top. This verified watcher
 delivery for that toggle. In-flight behavior and automatic controller delivery
 still need separate live verification. No credential is disabled.
 
-Release requires another account with fresh weekly allowance. It retries on
-later ticks and across restarts. At most one controlled attempt per FIVE minutes
-limits global binding churn from noisy observations; an ambiguous failed attempt
-counts too. Failure backoff grows 1–30 s but cannot bypass that five-minute gate.
+At release time the controller checks the current plan's top for fresh weekly
+allowance. Even if the top changed back, sessions could have bound to the
+interim top. For a pending catalog shrink that still excludes models on the
+top account, the controller checks the other account's weekly allowance instead.
+The controller retries on later ticks and across restarts. It limits global
+binding churn to one controlled attempt every five minutes, including ambiguous
+failures. Failure backoff grows 1–30 s but cannot bypass that five-minute gate.
 Status says affinity refresh pending while a deferred/failed release remains.
 proxy_usage session attribution is only a lagged diagnostic inference, not an
 inventory or precondition for a global flush.
