@@ -54,6 +54,12 @@ If a step fails after repointing a plist, a rerun backs up and restores the alre
 plist on rollback. To recover the original checkout or fixed release path, use the first run's
 backup in `~/.config/tokenlayer/backups/after-merge-<stamp>/`.
 
+Before restarting drain, the installer sends `launchctl kill SIGTERM` to let the current pass
+finish spooling. It waits up to 30 seconds for the captured PID to disappear or change.
+If it cannot confirm exit, the install stops. Check launchd and retry after the pass finishes.
+A pin flip uses `launchctl kickstart` without `-k`, so a KeepAlive replacement can keep running.
+A stale plist still requires a reload after the wait.
+
 For KeepAlive jobs, the installer samples launchd every five seconds for up to a minute. After a
 restart it must see a new PID. That same PID must still be running ten seconds later. A drain
 that finishes between samples can also pass while spawning again (`xpcproxy`) if the run count
