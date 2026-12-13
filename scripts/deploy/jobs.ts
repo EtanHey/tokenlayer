@@ -2,10 +2,11 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseEnv } from '../../src/lib/env';
+import { expandHome, loadEnvFiles, parseEnv } from '../../src/lib/env';
+import { flockLock } from '../../src/lib/flock';
 import { render } from './deploy';
 import { replaceService } from './launchd';
-import { appCurrent } from './pin';
+import { appCurrent, repoint } from './pin';
 
 // Every tokenlayer launchd job, the Macs it runs on, and the values its template needs, so that
 // `setup.sh <job>` (or hub / ship) reproduces the live plist and `setup.sh drift` can prove it.
@@ -168,6 +169,57 @@ export function drift(o: DriftOptions) {
   }
   return { drifted, lines };
 }
+const drainLabel = 'com.tokenlayer.drain';
+const service = `gui/${process.getuid!()}/${drainLabel}`;
+const ctl = (args: string[]) => spawnSync('launchctl', args, { encoding: 'utf8' });
+function drainPid() {
+  const r = ctl(['print', service]);
+  if (r.status === 113) return ''; // service absent on first install
+  if (r.status !== 0) throw Error('Cannot inspect drain. Check launchd and retry the install.');
+  return /^\tpid = (\d+)$/m.exec(r.stdout)?.[1] ?? '';
+}
+
+// Pin flips can keep a replacement PID. Bootout must wait for it too. Hold drain's
+// spool lock through teardown so a late KeepAlive spawn cannot start another pop.
+async function restartDrain(action: 'restart' | 'reload' | 'repoint', home = homedir()) {
+  const target = plistPath(home, 'drain');
+  let lock: string | undefined;
+  if (action !== 'restart') {
+    const files = ['hub', 'clickhouse', 'clickhouse-writer'].map(name => join(home, '.config/tokenlayer', name + '.env'));
+    const dir = expandHome(loadEnvFiles(files, {}).TOKENLAYER_STATE_DIR ?? join(home, '.local/state/tokenlayer/drain'));
+    if (!dir.startsWith('/')) throw Error('Cannot safely reload drain with a relative state directory');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    lock = join(dir, 'drain.lock');
+  }
+  const deadline = Date.now() + 30_000;
+  let signaled = '';
+  let release: (() => void) | undefined;
+  for (;;) {
+    const pid = drainPid();
+    if (!lock && (!pid || signaled && pid !== signaled)) {
+      if (ctl(['kickstart', service]).status !== 0) throw Error('Drain kickstart failed. Check launchd and retry the install.');
+      return;
+    }
+    if (!pid && lock && (release = flockLock(lock))) break;
+    if (Date.now() >= deadline) throw Error('Drain exit unconfirmed after 30 seconds. Check launchd and retry the install.');
+    if (pid && pid !== signaled) {
+      if (ctl(['kill', 'SIGTERM', service]).status !== 0 && drainPid() === pid)
+        throw Error('launchctl kill SIGTERM failed for drain. Check launchd and retry the install.');
+      signaled = pid;
+    } else await Bun.sleep(250);
+  }
+  try {
+    if (action === 'repoint') {
+      writeFileSync(target, repoint(readFileSync(target, 'utf8'), join(home, 'Gits/tokenlayer'), appCurrent(home)));
+      if (spawnSync('plutil', ['-lint', target]).status !== 0) throw Error('Drain plist lint failed');
+    }
+    await replaceService(drainLabel, target, args => {
+      if (args[0] === 'bootstrap') { release?.(); release = undefined; }
+      return ctl(args);
+    });
+  } finally { release?.(); }
+}
+
 /** setup.sh <job>: render, lint and reload one job. Jobs that run the pinned app need a pin first. */
 export async function installJob(job: string, machine: Machine, clickhouse = '', home = homedir()) {
   const xml = renderJob(job, { home, machine, clickhouse });
@@ -178,7 +230,8 @@ export async function installJob(job: string, machine: Machine, clickhouse = '',
   const target = plistPath(home, job);
   writeFileSync(target, xml);
   if (spawnSync('plutil', ['-lint', target], { stdio: 'inherit' }).status !== 0) throw Error(`plutil -lint ${target} failed`);
-  await replaceService(`com.tokenlayer.${job}`, target);
+  if (job === 'drain') await restartDrain('reload', home);
+  else await replaceService(`com.tokenlayer.${job}`, target);
 }
 
 export function thisMachine(home = homedir()): Machine {
@@ -190,6 +243,10 @@ export function thisMachine(home = homedir()): Machine {
 
 if (import.meta.main) {
   const [action, ...args] = process.argv.slice(2);
+  if (action === 'drain' && (args[0] === 'restart' || args[0] === 'reload' || args[0] === 'repoint')) {
+    await restartDrain(args[0]);
+    process.exit(0);
+  }
   const machine = (args.find(a => a === 'm1' || a === 'm4') as Machine | undefined) ?? thisMachine();
   if (action === 'drift') {
     const result = drift({ machine });

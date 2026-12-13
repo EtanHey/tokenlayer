@@ -43,20 +43,34 @@ test('schema applies and checks both first-ingest objects before the lag reader,
 function restartDrain(exitAt: number, replacement = '', stale = false) {
   const job = step('m1-drain');
   return check(job.id, `
-    ${exitAt > 30 ? `trap '[[ $elapsed == 30 && $(cat "$HOME/actions") == term ]] || exit 96' EXIT` : ''}
+    ${exitAt > 30 ? `trap '[[ $(cat "$HOME/time") == 30000 && $(cat "$HOME/actions") == term ]] || exit 96' EXIT` : ''}
     echo "<string>$${stale ? 'REPO' : 'CUR'}/src/drain/main.ts</string>" > "$LA/com.tokenlayer.drain.plist"
-    launchctl() {
-      case "$*" in
-        "kill SIGTERM $D/com.tokenlayer.drain") echo term >> "$HOME/actions" ;;
-        "print $D/com.tokenlayer.drain")
-          if (( elapsed < ${exitAt} )); then printf '\\tpid = 41\\n'
-          elif [[ -n '${replacement}' ]]; then printf '\\tpid = ${replacement}\\n'; fi ;;
-        "kickstart $D/com.tokenlayer.drain") echo "start $elapsed" >> "$HOME/actions" ;;
-        *) exit 98 ;;
-      esac
-    }
-    plutil() { :; }
-    bun() { if [[ $1 == -e ]]; then echo "reload $elapsed" >> "$HOME/actions"; fi; }
+    ln -s "$PWD/scripts/deploy/jobs.ts" "$APP/scripts/deploy/jobs.ts"
+    echo 0 > "$HOME/time"
+    cat > "$HOME/clock.ts" <<'CLOCK'
+let t = 0;
+Date.now = () => t;
+Bun.sleep = async ms => { t += ms; require('fs').writeFileSync(import.meta.dir + '/time', String(t)); };
+CLOCK
+    cat > "$HOME/launchctl" <<'CTL'
+#!/bin/bash
+elapsed=$(( $(cat "$HOME/time") / 1000 ))
+case "$1" in
+  kill) [[ $2 == SIGTERM ]] || exit 98; echo term >> "$HOME/actions" ;;
+  print)
+    [[ ! -f $HOME/unloaded ]] || exit 113
+    if (( elapsed < ${exitAt} )); then printf '\\tpid = 41\\n'
+    elif [[ -n '${replacement}' ]]; then printf '\\tpid = ${replacement}\\n'; fi ;;
+  kickstart) [[ $2 != -k ]] || exit 98; echo "start $elapsed" >> "$HOME/actions" ;;
+  bootout) touch "$HOME/unloaded" ;;
+  bootstrap) echo "reload $elapsed" >> "$HOME/actions" ;;
+  *) exit 98 ;;
+esac
+CTL
+    printf '#!/bin/bash\\nexit 0\\n' > "$HOME/plutil"
+    chmod +x "$HOME/launchctl" "$HOME/plutil"
+    export PATH="$HOME:/usr/bin:/bin"
+    bun() { ${quote(process.execPath)} --preload "$HOME/clock.ts" "$@" 2>&1; }
   `, job.apply.join('\n') + `
     [[ $(cat "$HOME/actions") == "term
 ${stale ? 'reload' : 'start'} ${exitAt}" ]]`);
@@ -67,7 +81,7 @@ test('drain waits for SIGTERM exit before a non-killing start or plist reload', 
   expect(restartDrain(30)).toBe(0);
   expect(restartDrain(5, '42')).toBe(0);
   expect(restartDrain(10, '', true)).toBe(0);
-});
+}, 15000);
 
 test('drain stops the install after 30 seconds instead of killing a slow pass', () => {
   expect(restartDrain(35)).toBe(1);
