@@ -35,7 +35,7 @@ test('CI report-only row measures and displays regression, gated row still fails
     writeFileSync(join(dir, 'ratchet/rows.json'), JSON.stringify({ schema: 1, rows: [policy] }));
     writeFileSync(join(dir, 'value'), '10');
     writeFileSync(join(dir, 'package.json'), '{"name":"report-probe","dependencies":{}}');
-    for (const cmd of [['bun', 'install'], ['git', 'init', '-q'], ['git', 'add', '.'], ['git', '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'baseline']]) expect(run(cmd).status).toBe(0);
+    for (const cmd of [[process.execPath, 'install'], ['git', 'init', '-q'], ['git', 'add', '.'], ['git', '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'baseline']]) expect(run(cmd).status).toBe(0);
     writeFileSync(join(dir, 'value'), '90');
     const table = ['node', resolve('ratchet/table.mjs'), 'ratchet/rows.json'];
     const report = run(table);

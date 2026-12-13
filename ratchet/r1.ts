@@ -40,7 +40,7 @@ async function measure(ingestOnly = false) {
     out['payload-usage-bytes'] = Buffer.byteLength(serialize(snapshot(fixture('steer/credentials-live-redacted.json'), stamp)));
     const hasAdmit = existsSync(resolve('src/admit/main.ts'));
     if (hasAdmit) {
-      const admit = Bun.spawnSync(['bun', resolve('src/admit/main.ts'), '--kind', 'lead', '--active-leads', '0', '--now', new Date(stamp).toISOString(), '--file', resolve(import.meta.dir, '../tests/fixtures/admit/producer-five.json')]);
+      const admit = Bun.spawnSync([process.execPath, resolve('src/admit/main.ts'), '--kind', 'lead', '--active-leads', '0', '--now', new Date(stamp).toISOString(), '--file', resolve(import.meta.dir, '../tests/fixtures/admit/producer-five.json')]);
       if (admit.exitCode !== 0 || !JSON.parse(admit.stdout.toString()).admit) throw Error('admit fixture failed');
       out['payload-admit-bytes'] = admit.stdout.length;
     }

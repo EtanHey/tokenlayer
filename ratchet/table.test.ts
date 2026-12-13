@@ -34,7 +34,7 @@ test('CLI exits nonzero on regression and ceiling breach, zero when unchanged', 
     }] }));
     writeFileSync(join(dir, 'value'), '12');
     writeFileSync(join(dir, 'package.json'), '{"name":"ratchet-fixture","dependencies":{}}');
-    command(['bun', 'install']);
+    command([process.execPath, 'install']);
     command(['git', 'add', '.']);
     command(['git', 'commit', '-qm', 'baseline']);
     for (const [value, status] of [['12', 0], ['11', 1], ['9', 1], ['missing', 1]] as const) {
@@ -150,7 +150,7 @@ test('2b CLI: the PR that fixes a red pass row on main exits 0 and says main is 
       id: 'suite', direction: 'pass', ceiling: true, kind: 'unit', runner: 'ci', metric: 'suite passes', command: 'test -f ok', timeout_s: 5,
     }] }));
     writeFileSync(join(dir, 'package.json'), '{"name":"ratchet-fixture","dependencies":{}}');
-    command(['bun', 'install']);
+    command([process.execPath, 'install']);
     command(['git', 'add', '.']);
     command(['git', 'commit', '-qm', 'main is red: no ok file']);
     expect(run().status).toBe(1); // the candidate is red too
@@ -184,7 +184,7 @@ test('2b CLI: a red unit suite on main does not block the PR that fixes it; its 
       { id: 'unit-tests-count', direction: 'min', ceiling: 1, maxRegression: 0, kind: 'unit', runner: 'ci', metric: 'passing tests', command: 'node ratchet/measure.mjs unit', timeout_s: 60 },
     ] }));
     writeFileSync(join(dir, 'package.json'), '{"name":"ratchet-fixture","dependencies":{}}');
-    command(['bun', 'install']);
+    command([process.execPath, 'install']);
     command(['git', 'add', '.']);
     command(['git', 'commit', '-qm', 'main is red: the suite fails without ok']);
     expect(run().status).toBe(1); // the PR is red too

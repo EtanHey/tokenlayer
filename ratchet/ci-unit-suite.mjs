@@ -1,3 +1,4 @@
+import { bunPath } from './bun-path.mjs';
 // Discover in an independent checkout, then run the parallel shards and the
 // serial phase in separate checkouts so each owns its .local files.
 import { execFile, execFileSync } from 'node:child_process';
@@ -29,7 +30,7 @@ async function discoverFiles(cwd, report) {
   // every discovered file, even empty files or files containing only skips.
   // The impossible name filter keeps test bodies out of this unsharded scan.
   try {
-    await exec('bun', ['test', '--no-orphans', '--test-name-pattern=(?!)', '--pass-with-no-tests',
+    await exec(bunPath(), ['test', '--no-orphans', '--test-name-pattern=(?!)', '--pass-with-no-tests',
       `--timings=${report}`, '--update-timings'], { cwd, timeout: PHASE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
   } catch (error) {
     throw Error(`unit file discovery failed: ${error.stderr || error.message}`);
@@ -66,7 +67,7 @@ function verifyCoverage(phase, reports, expected) {
 async function runPhase(cwd, label, traceName, report, args) {
   const started = Date.now();
   try {
-    const { stderr } = await exec('bun', ['test', '--no-orphans', '--reporter=junit', `--reporter-outfile=${report}`, ...args],
+    const { stderr } = await exec(bunPath(), ['test', '--no-orphans', '--reporter=junit', `--reporter-outfile=${report}`, ...args],
       { cwd, timeout: PHASE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
     const pass = Number([...stderr.matchAll(/^ *(\d+) pass$/gm)].at(-1)?.[1]);
     const suites = readFileSync(report, 'utf8').match(/^<testsuites\b[^>]*>([\s\S]*)<\/testsuites>\s*$/m)?.[1];

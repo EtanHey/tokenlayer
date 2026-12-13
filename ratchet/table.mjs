@@ -1,3 +1,4 @@
+import { bunPath } from './bun-path.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, appendFileSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -92,7 +93,7 @@ export function main(path) {
     let baseline = {};
     const skippedOnMain = new Set();
     if (baseRows.some(r => r.runner === 'ci')) {
-      const install = spawnSync('bun', ['install', '--frozen-lockfile'], { cwd: scratch, encoding: 'utf8' });
+      const install = spawnSync(bunPath(), ['install', '--frozen-lockfile'], { cwd: scratch, encoding: 'utf8' });
       if (install.status !== 0) throw Error('baseline install failed');
       baseline = runRows(regular.filter(r => r.id !== 'redactor-throughput-mbps'), scratch, skippedOnMain);
     }
