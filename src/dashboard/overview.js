@@ -703,8 +703,12 @@
     const recUsed = pool.rec.map(({ t, v }) => ({ t, v })), projUsed = pool.proj.map(({ t, v }) => ({ t, v }));
     // The pool starts when every account has a level. Earlier individual readings may still exist.
     const first = recUsed[0]?.t;
-    const gaps = models.length > 1 && first > rng.T0
-      ? [{ from: rng.T0, to: first, label: "No combined readings" }] : [];
+    // Match weeklyGaps: only current account weeks can contribute a leading gap.
+    const resets = accounts.filter(a => a.weekly.state !== "stale" && a.weekly.state !== "none")
+      .map(a => ms(a.weekly.reset_at)).filter(reset => reset > rng.now);
+    const from = Math.max(rng.T0, Math.min(...resets) - 7 * D);
+    const gaps = models.length > 1 && first > from
+      ? [{ from, to: first, label: "No combined readings" }] : [];
     const dRec = drain(recUsed, rng.T0, pool.split), dProj = drain(projUsed, pool.split, rng.T1);
     return { ...out, steps,
       chart: { gaps, remaining: { rec: toLeft(recUsed, pool.cap), inferred:pool.inferred ? toLeft(pool.inferred,pool.cap) : null, proj: toLeft(projUsed, pool.cap), proj24: pool.proj24 ? toLeft(pool.proj24, pool.cap) : null },
@@ -1681,7 +1685,7 @@
       details.querySelector("summary").dataset.focus = "gaps:" + id;
       wrap.appendChild(details);
     }
-    details.querySelector("summary").textContent = (gaps.some(g => g.idle) ? "Traffic and readings" : "Reading gaps") + " (" + gaps.length + ")";
+    details.querySelector("summary").textContent = `Gaps (${gaps.length})`;
     details.querySelector("ul").replaceChildren(...gaps.map(gap => {
       const item = document.createElement("li");
       item.textContent = gap.idle === undefined && !gap.label ? exactGapWords(gap) : gapDescription(gap);
