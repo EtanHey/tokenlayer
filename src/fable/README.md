@@ -84,7 +84,7 @@ still need separate live verification. No credential is disabled.
 
 A partition tick uses the plan it confirmed by readback. A standalone retry
 recomputes the plan and waits unless it is ON. Both use fresh observations
-to check weekly allowance. If the top has a full catalog, the controller
+to check weekly allowance. If the top excludes no models, the controller
 checks the current top, even after a flip back, because sessions could have
 bound to the interim top. If the top excludes any model, the controller keeps
 the journaled direction and checks the destination, whether a catalog shrink
