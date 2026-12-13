@@ -49,6 +49,10 @@ Its response contains:
 - `history[]`: hour-end weekly readings over eight days, grouped by quota reset so changes within
   an hour survive. Rows carry credential, label, hour, read time, percentage, `fable_pct` (the Fable meter
   in that hour, null when the hour has none), reset time and `reset_point`. Gaps remain gaps; no readings are invented.
+  Each Claude account's `weekly_gaps` lists intervals without a reading in the current week, with
+  `from` and `to` in epoch milliseconds. The hourly aggregate counts requests even without quota
+  headers. Only zero requests earns the “No traffic through the hub” label. A positive count
+  without a reading shows “No readings”. Stale meters and failed history reads supply no idle bands.
 - `agents`: per-Mac current, hourly and daily distinct session counts, one bar per bucket, heartbeat age and freshness.
   A session is running if it emitted an event in the last five minutes. `span` (`7d`, `30d`) and `kept_days` (30, the
   session_events TTL) sit beside `macs`. Each Mac's `hours[]` holds one count per bar of `bucket_hours`, from

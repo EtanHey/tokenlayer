@@ -16,12 +16,12 @@ import { liveClaudeHistory } from "../forecast/history";
 import { dashboardPrediction } from "./claude-prediction";
 import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
-  paceSQL, paceRowsWithin, PACE_LOOKBACKS, lookbackKey, paceWindowWords, type PaceLookback, historySQL, history as quotaHistory, spendSpanSQL, spend, meter, pace, outlook, resetGain,
+  paceSQL, paceRowsWithin, PACE_LOOKBACKS, lookbackKey, paceWindowWords, type PaceLookback, historySQL, history as quotaHistory, weeklyGaps, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
   SESSION_KEEP_DAYS, isSpan, bucketSQL, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
 import { SPEND_ALL_SPANS, SPEND_BUCKET, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendAllSpan, type SpendMeta,
   type SpendQueryRow } from "./spend";
-import { arrangement, cappedUntil, outsideDelta, sessionsSQL, weeklyCapped } from "./advice";
+import { arrangement, cappedUntil, outsideDelta, sessionsSQL, meterCapped } from "./advice";
 import { israelClock } from "./israel-time";
 import { viewFor, type View } from "./page";
 import { spillEnabled } from "../fable/core";
@@ -428,7 +428,7 @@ export function createHandler(o: {
         if (u.pathname === "/api/recommendation") {
           const current = await accounts(true);
           return json({ arrangement: arrangement(current),
-            recommendations: current.map(c => recommend(c, load().thresholds)) });
+            recommendations: current.map(c => recommend(c)) });
         }
       }
       if (!["GET", "POST"].includes(r.method))
@@ -525,6 +525,8 @@ export function createHandler(o: {
         label: label(c.email),
         status: c.status,
         cooldowns: c.cooldowns,
+        next_retry_after: c.next_retry_after,
+        quota_blocked: c.quota_blocked,
         weekly,
         fable,
         catalog: await o.hub.catalog(c.id),
@@ -623,7 +625,7 @@ export function createHandler(o: {
           : authBlocked(c, now) ? 'auth' : null,
         // Credential-wide cooling can defer fill-first demand. Do not expose model ids or credential identities.
         cooldown_until: cooldown > now ? new Date(cooldown).toISOString() : null,
-        ...(!lean ? {account_handle: claudeHandle(c, now)} : {}),
+        ...(!lean ? { account_handle: claudeHandle(c, now), weekly_gaps: weeklyGaps(recorded, labelHash(c.auth_index), weekly, now) } : {}),
         role: state.mode === "partition" ? ((c.email ?? c.id) === state.fableAccount ? "fable" : "other")
           : "all models (by priority)",
         models, priority: c.priority ?? null, weekly, fable,
@@ -776,16 +778,14 @@ export function parseTime(value: unknown): number {
   if (/^\d+(\.\d+)?$/.test(text)) return Number(text) * 1000;
   return Date.parse(/(Z|[+-]\d\d:\d\d)$/.test(text) ? text : text.replace(" ", "T") + "Z");
 }
-export function recommend(c: any, thresholds: any = {}, now = Date.now()) {
+export function recommend(c: any, _legacyThresholds?: unknown, now = Date.now()) {
   const f = c.fable.utilization === null ? null : c.fable.utilization * 0.5;
-  const refill =
-    String(c.fable.status).toLowerCase() === "rejected" ||
-    c.fable.utilization >= (thresholds.fableCapAt ?? 0.95);
+  const refill = meterCapped(c.fable) && !(parseTime(c.fable.reset) <= now);
   const hours = (parseTime(c.weekly.reset) - now) / 3600000;
-  const capped = cappedUntil(c.weekly, thresholds.weeklyExhaustedAt, now);
+  const capped = cappedUntil(c.weekly, now);
   // A capped account serves no traffic, so its reading goes stale; the cap still holds until its reset.
-  const ended = !capped && weeklyCapped(c.weekly, thresholds.weeklyExhaustedAt) && hours <= 0;
-  const rescue = capped !== null || (!ended && weeklyCapped(c.weekly, thresholds.weeklyExhaustedAt));
+  const ended = meterCapped(c.weekly) && hours <= 0;
+  const rescue = !ended && meterCapped(c.weekly);
   const timing = Number.isFinite(hours)
     ? `${Math.max(0, Math.round(hours))} h to natural reset. ` +
       (hours < 36

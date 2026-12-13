@@ -1,30 +1,37 @@
 import { modelTokenSums } from "./model-tokens";
 import { israelClock } from "./israel-time";
+import type { Credential } from "../steer/types";
 type Meter = { utilization: number | null; stale: boolean; reset: unknown; status?: string };
-type Account = { email?: string; status?: string; weekly: Meter; fable: Meter;
+type Account = Pick<Credential, "status" | "priority" | "cooldowns" | "next_retry_after"> & {
+  email?: string; weekly: Meter; fable: Meter; quota_blocked?: boolean;
   resets?: { left: number | null } };
 function resetAt(reset: unknown) {
   const text = String(reset ?? "");
   return /^\d+(\.\d+)?$/.test(text) ? Number(text) * 1000 : reset == null ? NaN : Date.parse(text);
 }
-export function weeklyCapped(weekly: Meter, exhaustedAt = .95) {
-  return String(weekly.status).toLowerCase() === "rejected" ||
-    (weekly.utilization !== null && weekly.utilization >= exhaustedAt);
+export function meterCapped(m: Meter) {
+  return String(m.status).toLowerCase() === "rejected" ||
+    (m.utilization !== null && m.utilization >= 1);
 }
 /** A capped weekly reading stays true until its reset, even after it goes stale (a capped account
  * serves no traffic, so nothing refreshes it). Returns the reset time, or null. */
-export function cappedUntil(weekly: Meter, exhaustedAt = .95, now = Date.now()) {
+export function cappedUntil(weekly: Meter, now = Date.now()) {
   const at = resetAt(weekly.reset);
-  return weeklyCapped(weekly, exhaustedAt) && at > now ? at : null;
+  return meterCapped(weekly) && at > now ? at : null;
 }
 export function arrangement(accounts: Account[], now = Date.now()) {
+  const cooling = accounts.find(c => c.quota_blocked || resetAt(c.next_retry_after) > now ||
+    c.cooldowns?.some(cd => (cd.scope === "credential" || cd.model_key?.startsWith("claude-fable-")) &&
+      (resetAt(cd.retry_at) > now || (cd.remaining_seconds ?? 0) > 0)));
+  if (cooling) return { keepOff: true, account: cooling.email ?? null, why: "inactive" as const,
+    reason: `Wait for the provider cooldown on ${cooling.email ?? "this account"} before splitting.` };
   const usable = accounts.filter(c => c.status === "active" && !c.weekly.stale && !c.fable.stale &&
     c.weekly.utilization !== null && c.fable.utilization !== null &&
-    c.weekly.utilization < .95 && c.fable.utilization < .99);
+    !meterCapped(c.weekly) && !meterCapped(c.fable));
   const score = (c: Account) =>
     (1 - c.fable.utilization!) * (1 - c.weekly.utilization!) + (c.resets?.left ?? 0) * .1 +
     Math.max(0, Date.parse(String(c.weekly.reset)) - now) / 3600000 / 10000;
-  const ranked = [...usable].sort((a,b) => score(b) - score(a));
+  const ranked = [...usable].sort((a,b) => (b.priority ?? 0) - (a.priority ?? 0) || score(b) - score(a));
   const keepOff = usable.length < 2;
   const next = accounts.find(c => !usable.includes(c));
   const account = keepOff ? next?.email ?? ranked[0]?.email ?? null : ranked[0]?.email ?? null;
@@ -32,7 +39,7 @@ export function arrangement(accounts: Account[], now = Date.now()) {
   const when = reset ? new Date(/^\d+$/.test(String(reset)) ? Number(reset) * 1000 : String(reset)) : null;
   const time = when && Number.isFinite(when.getTime()) ? israelClock(when) : "its weekly reset";
   // A capped account's stale reading still proves when it comes back: wait for that reset.
-  const stale = next && cappedUntil(next.weekly, undefined, now) === null &&
+  const stale = next && cappedUntil(next.weekly, now) === null &&
     (next.status !== "active" || next.weekly.stale || next.fable.stale ||
     next.weekly.utilization === null || next.fable.utilization === null);
   // `why` is what the page words from: "stale" (no current reading), "inactive" (not active on the hub), "room".
@@ -42,7 +49,9 @@ export function arrangement(accounts: Account[], now = Date.now()) {
     ? `Keep OFF until ${account ?? "the other account"} resets ${time}, ` +
       `then Fable → ${account ?? "recheck Usage"}. ` +
       "Both accounts need usable weekly and Fable room before splitting."
-    : `Fable → ${account}. Best combined Fable and weekly room, considering resets left and weekly reset time.` };
+    : (ranked[0]?.priority ?? 0) > (ranked[1]?.priority ?? 0)
+      ? `Fable → ${account}. The hub still gives this account first priority.`
+      : `Fable → ${account}. Best combined Fable and weekly room, considering resets left and weekly reset time.` };
 }
 export function outsideDelta(before: number | null, after: number | null, requests: number) {
   return requests === 0 && before !== null && after !== null && after > before ? (after - before) * 100 : null;

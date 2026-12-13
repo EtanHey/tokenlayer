@@ -291,6 +291,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .chart .held-label { font-weight: 400; }
 /* No readings here: the same dashed band as Routing's "Records start" (one pattern for "no data" on both pages). */
 .chart .no-records { fill: none; stroke: #2a2a2a; stroke-dasharray: 3 4; }
+.chart .hub-idle { fill: var(--ink-3); fill-opacity: 0.14; }
 .legend { display: flex; gap: 20px; align-items: center; color: var(--ink-2); font-size: 13px; margin: 2px 0 0; flex-wrap: wrap; }
 .legend .k { display: inline-flex; align-items: center; gap: 8px; }
 .legend .name { color: var(--ink); font-weight: 500; margin-right: 8px; }

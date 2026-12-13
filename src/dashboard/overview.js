@@ -53,7 +53,7 @@
           steps.push({ t: z, gain: prev.v });
           prev = { t: z, v: 0, reset_at: r.reset_at };
         }
-        // No reading between two hours means nothing went through the account: hold, then rise within the read hour.
+        // Hold to the next read hour. The account chart breaks this line at gaps in the hourly history.
         if (Number.isFinite(hour) && hour > prev.t) pts.push({ t: hour, v: prev.v });
       }
       pts.push({ t, v });
@@ -1509,15 +1509,16 @@
     }
     const st = { poolEmpty: { value: rw.value, sub: rw.sub }, firstEmpty: { value: rw.value, sub: rw.sub }, nextReset, burn: burnStat };
     const hours = w ? new Set(w.rec.pts.map((p) => Math.floor(p.t / H))).size : 0;
+    const gaps = acct.weekly_gaps || [];
     const base = { id: "claude", name: acct.label, count: 1, cap: 100, resetAt: reset, used: acct.weekly.pct, read: ms(acct.read_at), stale: acct.weekly.state === "stale",
-      st, runwayStat: rw, note:routed ? reason : null, compact: !w || hours < MIN_HISTORY_HOURS ? `No chart yet: ${hours} h of history for ${acct.label}.` : null,
+      st, runwayStat: rw, note:routed ? reason : null, compact: !w || (hours < MIN_HISTORY_HOURS && !gaps.length) ? `No chart yet: ${hours} h of history for ${acct.label}.` : null,
       steps: w ? [...w.rec.steps, ...(routed ? route?.resets || [] : w.proj ? w.proj.resets : [])] : [] };
     if (!w) return base;
     const recUsed = w.rec.pts, projUsed = routed ? route?.pts || [] : w.proj ? w.proj.pts : [];
     const p24 = routed ? pool.routes24?.[acct.credential]?.pts : w.proj24?.pts;
-    const dRec = drain(recUsed, rng.T0, w.last ? w.last.t : now), dProj = projUsed.length ? drain(projUsed, projUsed[0].t, rng.T1) : [];
+    const dRec = drain(recUsed, rng.T0, w.last ? w.last.t : now, gaps), dProj = projUsed.length ? drain(projUsed, projUsed[0].t, rng.T1) : [];
     const held = heldRun(w.meter, now, rng.T1);
-    return { ...base, chart: { remaining: { rec: toLeft(recUsed, 100), inferred:w.rec.inferred ? toLeft(w.rec.inferred,100) : null, proj: toLeft(projUsed, 100), proj24: p24 ? toLeft(p24, 100) : null,
+    return { ...base, chart: { gaps, remaining: { rec: toLeft(recUsed, 100), inferred:w.rec.inferred ? toLeft(w.rec.inferred,100) : null, proj: toLeft(projUsed, 100), proj24: p24 ? toLeft(p24, 100) : null,
       held: held ? toLeft(held, 100) : null },
       drain: { rec: dRec, proj: dProj, proj24: p24 ? drain(p24, p24[0].t, rng.T1) : null,
         held: held ? held.map(({ t }) => ({ t, v: 0 })) : null },
@@ -1659,6 +1660,8 @@
     else ui.openGapCharts.delete(id);
   }
 
+  const idleLabel = "No traffic through the hub";
+  const gapDescription = g => g.idle ? `${idleLabel} · ${fullDay(g.from)} to ${fullDay(g.to)}` : "No readings " + exactGapWords(g);
   function chartGapDetails(wrap, id, gaps) {
     let details = wrap.querySelector(".chart-gaps");
     if (!gaps.length) {
@@ -1674,10 +1677,10 @@
       details.querySelector("summary").dataset.focus = "gaps:" + id;
       wrap.appendChild(details);
     }
-    details.querySelector("summary").textContent = "Reading gaps (" + gaps.length + ")";
+    details.querySelector("summary").textContent = (gaps.some(g => g.idle) ? "Traffic and readings" : "Reading gaps") + " (" + gaps.length + ")";
     details.querySelector("ul").replaceChildren(...gaps.map(gap => {
       const item = document.createElement("li");
-      item.textContent = exactGapWords(gap);
+      item.textContent = gap.idle === undefined ? exactGapWords(gap) : gapDescription(gap);
       return item;
     }));
   }
@@ -1724,7 +1727,7 @@
     const showNow = cfg.now >= cfg.T0 && cfg.now <= cfg.T1;
     const bands = visibleGaps.map(g => {
       const gx = x(Math.max(g.from, cfg.T0)), gw = x(Math.min(g.to, cfg.T1)) - gx;
-      svgEl("rect", { class: "no-records", x: gx, y: m.t, width: Math.max(1, gw), height: y(0) - m.t, rx: 3 }, plot);
+      svgEl("rect", { class: g.idle ? "hub-idle" : "no-records", x: gx, y: m.t, width: Math.max(1, gw), height: y(0) - m.t, rx: 3 }, plot);
       return {g, gx, gw};
     });
     chartGapDetails(wrap, cfg.id, visibleGaps);
@@ -1765,19 +1768,19 @@
     // Reserve all labels that fit inside their bands before placing any outside.
     const overflow = [];
     for (const {g, gx, gw} of bands) {
-      const label = labels.text("No readings " + gapWords(g, cfg.now));
+      const label = labels.text(g.idle ? idleLabel : "No readings " + gapWords(g, cfg.now));
       label.setAttribute("class", "band-label");
       const cx = gx + gw / 2;
-      if (!labels.place(label, cx, m.t + 15, gx + 5, gx + gw - 5)) overflow.push({label, cx});
+      if (!labels.place(label, cx, m.t + 15, gx + 5, gx + gw - 5)) overflow.push({label, cx, g});
     }
-    for (const {label, cx} of overflow) {
+    for (const {label, cx, g} of overflow) {
       const place = () => {
         const half = label.getComputedTextLength() / 2 + 2;
         const anchor = Math.max(m.l + half, Math.min(W - m.r - half, cx));
         return [m.t - 7, m.t - 26, m.t - 45].some(row => labels.place(label, anchor, row));
       };
       if (place()) continue;
-      label.textContent = "No readings";
+      label.textContent = g.idle ? "Hub idle" : "No readings";
       if (!place()) label.remove();
     }
     // Every account reset is a step, labelled with what it gives back.
@@ -1825,7 +1828,7 @@
     if (summary) summary.onclick = clearTip;
     const showGap = (gap, px) => {
       tip.classList.add("gap-tip", "on");
-      tip.textContent = "No readings " + exactGapWords(gap);
+      tip.textContent = gapDescription(gap);
       cross.setAttribute("x1", px); cross.setAttribute("x2", px);
       cross.setAttribute("opacity", 1); pin.setAttribute("opacity", 0);
       const width = tip.offsetWidth;
