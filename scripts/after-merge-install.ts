@@ -554,6 +554,12 @@ if (import.meta.main) {
   // Validated and resolved here, before any script is built or run (the dry run included): it goes into bash on both Macs.
   let sha: string;
   try { sha = resolveCommit(self, input); } catch (err) { console.error(`${(err as Error).message}\n${usage}`); process.exit(2); }
+  // Step 3 can update the checkout, but Bun has already loaded this installer.
+  const target = spawnSync('git', ['-C', self, 'cat-file', 'blob', `${sha}:scripts/after-merge-install.ts`]);
+  if (target.status !== 0 || !readFileSync(import.meta.path).equals(target.stdout)) {
+    console.error(`Installer does not match the target. Run git -C ~/Gits/tokenlayer merge --ff-only ${sha} first.`);
+    process.exit(2);
+  }
   const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
   const outcome = await run({ sha, stamp, apply: args.includes('--apply'), clickhouseWindow: args.includes('--clickhouse-window'), clickhouse: clickhouseFromSetup(self), exec: realExec, self });
   process.exit(outcome.ok ? 0 : 1);

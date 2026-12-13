@@ -9,6 +9,7 @@ bun scripts/after-merge-install.ts --commit <full sha on origin/main> --apply   
 ```
 
 - `--commit` takes only a full or short lowercase hex SHA. It is resolved to the full commit with `git rev-parse --verify <sha>^{commit}` before any script is built, the dry run included; anything else exits 2 having run nothing. The SHA, the stamp and the ClickHouse path enter the bash on both Macs single-quoted.
+- Both modes compare the running installer file byte for byte with the target commit before any probe or lock. If they differ, the command exits 2. On a clean M1 checkout on `main`, run `git -C ~/Gits/tokenlayer merge --ff-only <full sha>` and retry the dry run. Step 3 runs too late to replace the code Bun already loaded. For the first upgrade from an installer without this check, fast-forward before starting.
 - It runs from the M1. M1 steps run locally. M4 steps run over `ssh macbook-pro` with `BatchMode=yes` and `ConnectTimeout=5`, and the M4 must answer before anything changes.
 - `--apply` holds the M1 heavy-job lock (`~/.m1-heavy.lock`) for the whole run: it reads `.next`, needs `df -g /` ≥ 40, and releases the lock on success and on failure.
 - Each step does four things:
