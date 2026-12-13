@@ -38,10 +38,13 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 
 - The usage queue is destructive on read and keeps items for `redis-usage-queue-retention-seconds` (300 on the hub),
   so the drain polls every 15 s and pages with `?count=1000` until a short page.
+- The polling drain and `--once` hold an exclusive lock on `drain.lock` beside the spool for the entire run.
+  A second drain exits before reading the spool or popping a page. The kernel releases the lock on process death.
 - Every popped page is fsynced to `~/.local/state/tokenlayer/drain/spool.ndjson` before any insert. A batch leaves the
-  spool only after ClickHouse confirms the insert (below). Each batch carries a fixed `insert_deduplication_token`, and the table has
-  `non_replicated_deduplication_window`, so a retry after an ambiguous failure inserts nothing twice.
-- Items that cannot be mapped go to `rejects.ndjson` with identity fields redacted. Nothing is dropped silently.
+  spool only after ClickHouse confirms the insert (below). A crash between pop and fsync can lose the page.
+  Each batch reuses its `insert_deduplication_token`. A retry after an ambiguous failure can insert duplicates
+  once the token leaves ClickHouse’s `non_replicated_deduplication_window`.
+- Items that cannot be mapped go to `rejects.ndjson` with identity fields redacted.
 - Malformed pages retain only a byte count and SHA-256 receipt through the ordinary reject deep redactor.
   Raw bodies are never retained, including non-array JSON and encoded strings.
 - Drain proxy_usage rows and their spool preserve telemetry text and public rate-limit
@@ -62,7 +65,6 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   not a guarantee for arbitrary unlabeled secrets, encoded payloads or unknown credential formats.
 - An insert counts as acknowledged only when ClickHouse confirms it: `wait_end_of_query=1`, no
   `X-ClickHouse-Exception-Code` header and no exception in the body. HTTP 200 alone is not trusted.
-- Known gap: if the process dies between the HTTP pop and the spool fsync, that page is lost (milliseconds wide).
 - If a Redis-protocol subscriber is attached to the hub's usage channel, CLIProxyAPI publishes to it *instead of*
   queueing (`internal/redisqueue/queue.go` `Enqueue`). Nothing in this setup subscribes; keep it that way.
 
