@@ -90,13 +90,13 @@ test("unreadable input is a non-consumable error and CLI setup errors use safe r
   const result=await project(r.manifest,r.out);
   expect(result.consumption).toBe("NONE"); expect(result.errors).toContain("INPUT_OR_PARENT_MISSING");
   const bad=join(r.dir,"malformed"); writeFileSync(bad,"SECRET_NOT_JSON");
-  const p=Bun.spawnSync(["bun",resolve("src/metadata/main.ts"),bad,join(r.dir,"other")]);
+  const p=Bun.spawnSync([process.execPath,resolve("src/metadata/main.ts"),bad,join(r.dir,"other")]);
   expect(p.exitCode).toBe(1); expect(p.stderr.toString()).toContain("MANIFEST_INVALID");
   expect(p.stderr.toString()).not.toContain("SECRET_NOT_JSON");
 });
 test("a killed real CLI leaves no final manifest; rows alone never authorize consumption", async () => {
   const r=input(50000,{maxOutputRows:50000});
-  const child=Bun.spawn(["bun",resolve("src/metadata/main.ts"),r.manifest,r.out],{stdout:"pipe",stderr:"pipe"});
+  const child=Bun.spawn([process.execPath,resolve("src/metadata/main.ts"),r.manifest,r.out],{stdout:"pipe",stderr:"pipe"});
   const deadline=Date.now()+3000;
   try {
     while (!existsSync(join(r.out,"metadata.ndjson")) && child.exitCode===null && Date.now()<deadline) await Bun.sleep(2);

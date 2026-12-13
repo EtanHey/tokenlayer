@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 const tempDirs = new Set<string>();
 afterEach(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
@@ -8,6 +8,7 @@ import { rmSync, existsSync, mkdtempSync, readFileSync, writeFileSync, statSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
+import * as output from "../../src/metadata/output";
 import { buildMemberPin } from "../../src/metadata/build-member-pin";
 import { hash, RECORD_CAP } from "../../src/metadata/stream";
 import { project } from "../../src/metadata/run";
@@ -69,7 +70,7 @@ for (const mode of ["corrupt","truncated","trailing"] as const) test(`real zstd 
   const s=statSync(f.path); Object.assign(f.m.physicalIdentity,{size:s.size,mtimeMs:s.mtimeMs,ctimeMs:s.ctimeMs});
   f.m.identity.physicalRepresentationHash=hash(readFileSync(f.path)); f.m.limits.compressedBytes=s.size; f.save();
   await reject(f,"MEMBER_DECODE_FAILED");
-  const p=Bun.spawnSync(["bun",resolve("src/metadata/build-member-pin.ts"),f.manifest,f.out+"cli"]);
+  const p=Bun.spawnSync([process.execPath,resolve("src/metadata/build-member-pin.ts"),f.manifest,f.out+"cli"]);
   expect(p.exitCode).toBe(1);expect(p.stderr.toString()).toBe("REJECTED:MEMBER_DECODE_FAILED\n");
   expect(p.stdout.toString()).toBe("");
 });
@@ -94,7 +95,15 @@ test("wrong physical/decoded pins, admission pins, identity and coordinates fail
 test("terminal non-LF is explicitly invalid, never completion",async()=>{const f=fixture(raw.trimEnd());await reject(f,"MEMBER_TERMINAL_NON_LF");});
 test("physical preflight reserves 20GiB plus pending and the full output cap",async()=>{
   const f=fixture();f.m.limits.outputBytes=128*1024**3;f.save();
-  await reject(f,"MEMBER_PREFLIGHT_SPACE");expect(existsSync(f.out)).toBe(false);
+  const required = 20 * 1024 ** 3 + 24 * 1024 ** 2 + f.m.limits.outputBytes;
+  const free = spyOn(output, "physicalFree").mockReturnValue(required - 1);
+  try {
+    await reject(f,"MEMBER_PREFLIGHT_SPACE");
+    expect(existsSync(f.out)).toBe(false);
+    free.mockReturnValue(required);
+    await buildMemberPin(f.manifest, f.out);
+    expect(existsSync(join(f.out, "manifest.json"))).toBe(true);
+  } finally { free.mockRestore(); }
 });
 test("wall timeout interrupts a real active zstd decode with provisional bytes",async()=>{
   const f=fixture(raw.repeat(100000));Object.assign(f.m.limits,{rows:100000,millis:200,outputBytes:64*1024**2});f.save();
@@ -128,7 +137,7 @@ test("nofollow, fresh output and repository ignore guards",async()=>{
 test("CLI source swap and SIGKILL leave no completion",async()=>{
   for(const mode of ["swap","kill"]) {
     const text=JSON.stringify({body:randomBytes(4*1024*1024).toString("hex")})+"\n", f=fixture(text);
-    const p=Bun.spawn(["bun",resolve("src/metadata/build-member-pin.ts"),f.manifest,f.out],{stdout:"pipe",stderr:"pipe"});
+    const p=Bun.spawn([process.execPath,resolve("src/metadata/build-member-pin.ts"),f.manifest,f.out],{stdout:"pipe",stderr:"pipe"});
     try {
       const deadline=Date.now()+5000;
       while(!existsSync(join(f.out,"decoded.ndjson")) && p.exitCode===null && Date.now()<deadline) await Bun.sleep(1);

@@ -35,7 +35,9 @@ test('real ClickHouse free_space and unreserved_space exclude keep_free_space ex
       expect(Number(disk.keep_free_space)).toBe(keepFreeSpaceBytes);
       // ClickHouse saturates at zero when the reserve exceeds the filesystem's free space.
       expect(Math.abs(Math.max(0, realFree - keepFreeSpaceBytes) - Number(disk.free_space))).toBeLessThan(16 * 1024 ** 2);
-      expect(Number(disk.unreserved_space)).toBe(Number(disk.free_space));
+      // ClickHouse samples these separately. Allow 1 MiB of concurrent writes
+      // between reads, far below the GiB-scale reserve being checked.
+      expect(Math.abs(Number(disk.unreserved_space) - Number(disk.free_space))).toBeLessThanOrEqual(1024 ** 2);
       console.info(JSON.stringify({ version: await local.client.exec('SELECT version()'), ...disk, realFree }));
       const ch = new BackfillClient(local.client.config);
       await expectBudgetDecision(ch, 1, () => checkSpace(ch, 1), 2);
