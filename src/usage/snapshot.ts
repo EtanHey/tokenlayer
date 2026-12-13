@@ -1,4 +1,3 @@
-import { matches } from '../fable/core';
 import { compareRoutes } from './recovery-transfer';
 import { claudeSummary } from './claude-meter';
 import { labelHash } from '../lib/hash';
@@ -70,23 +69,10 @@ function reading(fields: Record<string,string>, name: string, used: number | nul
   return { used_pct: used === null ? null : used * 100, resets_at: iso(reset) };
 }
 
-// Credentials omit the catalog. Include ordinary Claude aliases and their
-// pinned releases from the attested inventory in fable/baseline.ts.
-const releases: Record<string, string> = {
-  'claude-3-5-haiku': '20241022',
-  'claude-3-7-sonnet': '20250219',
-  'claude-haiku-4-5': '20251001',
-  'claude-opus-4-1': '20250805',
-  'claude-opus-4': '20250514',
-  'claude-opus-4-5': '20251101',
-  'claude-sonnet-4': '20250514',
-  'claude-sonnet-4-5': '20250929',
-};
-const ordinaryModels = [
-  ...Object.entries(releases).flatMap(([alias, release]) => [alias, `${alias}-${release}`]),
-  'claude-haiku-5-5', 'claude-opus-4-6', 'claude-opus-4-7', 'claude-opus-4-8',
-  'claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-sonnet-5-5',
-];
+// Ordinary Claude model names never contain "fable", so a pattern is Fable-only exactly when a literal
+// piece of it (between wildcards) contains "fable": every name it can match then contains it too. No model
+// list to keep in sync; an unknown pattern counts as excluding ordinary models (the conservative side).
+const fableOnly = (pattern: string) => pattern.split('*').some(piece => piece.includes('fable'));
 
 export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(c => c.provider?.toLowerCase() === 'claude' && c.account_type === 'oauth').map(c => {
@@ -100,7 +86,7 @@ export function snapshot(input: unknown, now = Date.now()) {
     if (!Array.isArray(excluded) || !excluded.every(m => typeof m === 'string')) return true;
     return excluded.every(m => {
       const pattern = m.trim().toLowerCase();
-      return !pattern || !ordinaryModels.some(model => matches(pattern, model));
+      return !pattern || fableOnly(pattern);
     });
   }) ?? ranked[0];
   return {
