@@ -3,8 +3,8 @@
 <plist version="1.0"><dict>
   <key>Label</key><string>com.tokenlayer.modelcheck</string>
   <key>ProgramArguments</key><array>
-    <string>__HOME__/.bun/bin/bun</string><string>src/modelcheck/main.ts</string>
-    <string>--inbox</string><string>__INBOX__</string>
+    <string>__BUN__</string><string>src/modelcheck/main.ts</string>
+    <string>--inbox</string><string>__OUTBOX__</string>
   </array>
   <key>WorkingDirectory</key><string>__REPO__</string>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>__HOME__/.bun/bin:__HOME__/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
