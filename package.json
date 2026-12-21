@@ -8,6 +8,7 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "steer": "bun src/steer/main.ts",
+    "modelcheck": "bun src/modelcheck/main.ts",
     "schema:apply": "bun src/lib/schema.ts",
     "schema:drop-scratch": "bun src/lib/drop-scratch.ts",
     "schema:repartition": "bun src/lib/session-repartition.ts",
