@@ -55,7 +55,7 @@
   },
   {
     "path": "src/dashboard/prices.ts",
-    "sha256": "432bd0e7011ff6ca34ae70713d25c44c9b3d2ba225e5ea62b80a41a3b1901222",
+    "sha256": "43e679c0bb363e2856b709487434209dbe8f79a663dd30d3ab60623be5fc8134",
     "classification": "docs/provenance",
     "reason": "Price-list provenance: the date each vendor list price was checked and the date of the source it was read from; not an event timestamp, and the file reads no table."
   },
