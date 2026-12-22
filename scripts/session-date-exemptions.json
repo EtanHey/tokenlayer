@@ -442,11 +442,5 @@
     "sha256": "8fcc5358551e594d5724d7008d3f3f1b10f2faa48ef87465b56a242a4d39968c",
     "classification": "pure synthetic meter clock",
     "reason": "Pinned deterministic in-memory meter arithmetic and VM fixtures; no ClickHouse, session_events, ship pipeline or real event writes. The reference clock is independent of wall time; the audit reruns this test at +5 years."
-  },
-  {
-    "path": "tests/modelcheck.test.ts",
-    "sha256": "4cbe633ee239f38aeb0864d097286274fa12b791085b48d1aecf5238819082be",
-    "classification": "TTL-exempt fixture",
-    "reason": "Fixed winter midnight in Jerusalem tests alarm deduplication using temporary files only."
   }
 ]

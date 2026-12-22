@@ -11,7 +11,7 @@ const manifest = {
   providers: { claudeAgent: { models: [{ slug: "claude-haiku-4-5", status: "legacy", aliases: ["haiku"] }] } },
 };
 const key = "fixture-private-value";
-function fixture() {
+function fixture(now = new Date()) {
   const dir = mkdtempSync(tmpdir() + "/modelcheck-");
   const target = hubTarget(dir);
   target.envFile = dir + "/fixture";
@@ -20,7 +20,7 @@ function fixture() {
   const lines: string[] = [];
   const options = {
     target, inbox, state: dir, log: (line: string) => lines.push(line),
-    now: new Date("2026-12-21T21:59Z"), latest: () => tag, installed: () => older,
+    now, latest: () => tag, installed: () => older,
     get: async (url: string, headers: HeadersInit) => {
       if (!url.endsWith("/v1/models")) return Response.json(manifest);
       if (new Headers(headers).get("authorization") !== "Bearer " + key) return new Response(key, { status: 401 });
@@ -33,7 +33,13 @@ function fixture() {
 
 test("numeric nightly order and a gap shared by both tags, once per Jerusalem day and set", async () => {
   expect(newest([tag, older])).toBe(tag);
-  using f = fixture();
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" });
+  const after = new Date();
+  after.setUTCSeconds(0, 0);
+  const today = day.format(after);
+  while (day.format(after) === today) after.setUTCMinutes(after.getUTCMinutes() + 1);
+  const before = new Date(after.getTime() - 60_000);
+  using f = fixture(before);
   expect(await check(f.options)).toBe(1);
   expect(await check(f.options)).toBe(1);
   expect(f.alarm()).toContain("MODEL GAP: claude-opus-5-6");
@@ -44,7 +50,7 @@ test("numeric nightly order and a gap shared by both tags, once per Jerusalem da
   f.options.get = async url => Response.json(url.endsWith("/models") ? { data: [] } : manifest);
   expect(await check(f.options)).toBe(1);
   expect(f.alarm()).toContain("claude-haiku-4-5");
-  f.options.now = new Date("2026-12-21T22:00Z");
+  f.options.now = after;
   expect(await check(f.options)).toBe(1);
   expect(f.alarm().match(/### /g)).toHaveLength(3);
 });
