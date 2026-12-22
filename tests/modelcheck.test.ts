@@ -8,7 +8,7 @@ const tag = "v0.1.18-nightly.20261221.10";
 const older = "v0.1.18-nightly.20261221.9";
 const manifest = {
   currentModels: { claudeAgent: ["claude-opus-5-6"] },
-  providers: { claudeAgent: { models: [{ slug: "claude-haiku-4-5", status: "legacy", aliases: ["haiku"] }] } },
+  providers: { claudeAgent: { models: [{ slug: "claude-sonnet-4-5", status: "legacy", aliases: ["sonnet"] }] } },
 };
 const key = "fixture-private-value";
 function fixture(now = new Date()) {
@@ -24,7 +24,7 @@ function fixture(now = new Date()) {
     get: async (url: string, headers: HeadersInit) => {
       if (!url.endsWith("/v1/models")) return Response.json(manifest);
       if (new Headers(headers).get("authorization") !== "Bearer " + key) return new Response(key, { status: 401 });
-      return Response.json({ data: [{ id: "claude-haiku-4-5" }] });
+      return Response.json({ data: [{ id: "claude-sonnet-4-5" }] });
     },
   };
   return { options, lines, alarm: () => existsSync(inbox) ? readFileSync(inbox, "utf8") : "",
@@ -49,7 +49,7 @@ test("numeric nightly order and a gap shared by both tags, once per Jerusalem da
   expect(f.alarm().match(/### /g)).toHaveLength(1);
   f.options.get = async url => Response.json(url.endsWith("/models") ? { data: [] } : manifest);
   expect(await check(f.options)).toBe(1);
-  expect(f.alarm()).toContain("claude-haiku-4-5");
+  expect(f.alarm()).toContain("claude-sonnet-4-5");
   f.options.now = after;
   expect(await check(f.options)).toBe(1);
   expect(f.alarm().match(/### /g)).toHaveLength(3);
@@ -58,9 +58,44 @@ test("numeric nightly order and a gap shared by both tags, once per Jerusalem da
 test("all canonical models covered, no alarm for aliases", async () => {
   using f = fixture();
   f.options.get = async url => Response.json(url.endsWith("/models")
-    ? { data: [{ id: "claude-opus-5-6" }, { id: "claude-haiku-4-5" }] } : manifest);
+    ? { data: [{ id: "claude-opus-5-6" }, { id: "claude-sonnet-4-5" }] } : manifest);
   expect(await check(f.options)).toBe(0);
   expect(f.alarm()).toBe("");
+});
+
+function shortNames(...available: string[]) {
+  const models = [{ slug: "claude-haiku-4-5" }, { slug: "claude-opus-4-5" }];
+  return async (url: string) => Response.json(url.endsWith("/models")
+    ? { data: available.map(id => ({ id })) }
+    : { ...manifest, providers: { claudeAgent: { models } } });
+}
+
+test("known gaps stay visible on both source lines without touching the inbox", async () => {
+  using f = fixture();
+  f.options.get = shortNames("claude-opus-5-6");
+  expect(await check(f.options)).toBe(0);
+  expect(existsSync(f.options.inbox)).toBe(false);
+  expect(f.lines).toHaveLength(2);
+  for (const line of f.lines) expect(line).toContain("known missing claude-haiku-4-5, claude-opus-4-5");
+});
+
+test("only new gaps appear in the alarm alongside known gaps in the log", async () => {
+  using f = fixture();
+  f.options.get = shortNames();
+  expect(await check(f.options)).toBe(1);
+  expect(f.lines[0]).toContain("known missing claude-haiku-4-5, claude-opus-4-5");
+  expect(f.alarm()).toContain("MODEL GAP: claude-opus-5-6");
+  expect(f.alarm()).not.toMatch(/claude-(haiku|opus)-4-5/);
+});
+
+test("a restored short name gets one removal notice across both sources", async () => {
+  using f = fixture();
+  f.options.get = shortNames("claude-opus-5-6", "claude-opus-4-5");
+  expect(await check(f.options)).toBe(0);
+  expect(f.lines.filter(line => line.includes("can be removed"))).toEqual([
+    "claude-opus-4-5 is listed by the hub. Its known gap entry can be removed.",
+  ]);
+  expect(existsSync(f.options.inbox)).toBe(false);
 });
 
 test("unreadable sources alarm separately once and never echo credentials", async () => {

@@ -10,6 +10,10 @@ const repo = "pingdotgg/t3code";
 const nightly = /^v\d+\.\d+\.\d+-nightly\.(\d{8})\.(\d+)$/;
 const plist = "/Applications/T3 Code (Nightly).app/Contents/Info.plist";
 const home = homedir();
+const knownGaps = new Map([
+  ["claude-haiku-4-5", "The hub lists only the dated ID, and no scheduled role uses the short name."],
+  ["claude-opus-4-5", "The hub lists only the dated ID, and no scheduled role uses the short name."],
+]);
 
 export function newest(tags: string[]) {
   // Compare the build date and sequence, even across release number changes.
@@ -68,6 +72,9 @@ export async function check(o: Options) {
     o.log("hub /v1/models unreadable");
   }
 
+  for (const id of knownGaps.keys()) {
+    if (hub?.has(id)) o.log(id + " is listed by the hub. Its known gap entry can be removed.");
+  }
   for (const source of ["latest", "installed"] as const) {
     let label: string = source;
     try {
@@ -90,10 +97,12 @@ export async function check(o: Options) {
       for (const id of ids) if (typeof id !== "string" || !/^claude-[\w.-]+$/.test(id)) throw Error();
       if (!hub) { o.log(label + " unchecked (hub unreadable)"); continue; }
       const diff = [...ids].filter(id => !hub.has(id)).sort();
-      const line = label + (diff.length ? " missing " + diff.join(", ") : " ok");
-      o.log(line);
-      if (diff.length) gaps.push(line);
-      for (const id of diff) missing.add(id);
+      const known = diff.filter(id => knownGaps.has(id));
+      const fresh = diff.filter(id => !knownGaps.has(id));
+      const line = label + (fresh.length ? " missing " + fresh.join(", ") : " ok");
+      o.log(line + (known.length ? " (known missing " + known.join(", ") + ")" : ""));
+      if (fresh.length) gaps.push(line);
+      for (const id of fresh) missing.add(id);
     } catch {
       errors.push(label);
       o.log(label + " unreadable");

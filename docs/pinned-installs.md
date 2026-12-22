@@ -87,7 +87,8 @@ shown only when it is a number, a boolean, a path or a bare `--flag` (so `--pass
 ### Optional hourly model check on M1
 
 Modelcheck compares the Claude models in the latest and installed T3 nightlies with the hub's
-`/v1/models` catalog. It alerts once per distinct set of missing models per Jerusalem calendar day.
+`/v1/models` catalog. It alerts once per distinct set of unexpected gaps per Jerusalem calendar day.
+It logs missing `claude-haiku-4-5` and `claude-opus-4-5` short names without alerting and flags each exception for removal when the hub lists that name.
 Replace `<path>` with the outbox file path. Later installs reuse the value from the installed plist.
 
 ```sh
