@@ -175,6 +175,8 @@ test("model ids match exactly (a Claude date suffix aside), and every price name
   expect(priceFor("claude-opus-5-20990101")).toEqual(priceFor("claude-opus-5")); // a dated Claude id takes its base price
   expect(priceFor("claude-opus-5")!.input).toBe(5); // never claude-opus-5-5's price
   expect(priceFor("claude-opus-5-5")!.input).toBe(4);
+  expect(priceFor("claude-opus-5-6")).toMatchObject({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+  expect(priceFor("claude-sonnet-5-6")).toMatchObject({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 });
   for (const unknown of ["", "auto", "gpt-reserve", "gpt-5.3-codex-spark", "codex-auto-review", "gpt-daybreak-blue-latest", "gpt-6.1-sol-mini"])
     expect(priceFor(unknown)).toBeNull();
   for (const p of PRICES) {

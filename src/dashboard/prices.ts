@@ -11,8 +11,8 @@
 // - `cacheWrite: null`: the vendor lists no separate write price for that model; written tokens are billed as input.
 //
 // Where the figures come from: T3 Code prices its usage page from LiteLLM's model_prices_and_context_window.json, which
-// cites the vendors' pages; every figure below matches that file's first-party entry (read 2 Dec 2026) and was checked
-// against the vendor page named in `source` on the date in `checked`. No Gemini model appears in tokenlayer's history
+// cites the vendors' pages; every figure below except the Claude 5.6 rows matches that file's first-party entry (read
+// 2 Dec 2026), and all were checked against the vendor page named in `source` on the date in `checked`. No Gemini model appears in tokenlayer's history
 // (agy records no model id), so no Google prices are listed; agy tokens show as unpriced.
 
 export type Rates = { input: number; output: number; cacheRead: number; cacheWrite: number | null };
@@ -20,12 +20,13 @@ export type Price = Rates & { model: string; vendor: "anthropic" | "openai"; sou
 
 const ANTHROPIC = "https://platform.claude.com/docs/en/about-claude/pricing";
 const OPENAI = "https://developers.openai.com/api/docs/pricing";
-const CHECKED = "2026-12-02";
+const ANTHROPIC_CHECKED = "2026-12-22";
+const OPENAI_CHECKED = "2026-12-02";
 
 const a = (model: string, input: number, output: number, cacheRead: number, cacheWrite: number): Price =>
-  ({ model, vendor: "anthropic", input, output, cacheRead, cacheWrite, source: ANTHROPIC, checked: CHECKED });
+  ({ model, vendor: "anthropic", input, output, cacheRead, cacheWrite, source: ANTHROPIC, checked: ANTHROPIC_CHECKED });
 const o = (model: string, input: number, output: number, cacheRead: number, cacheWrite: number | null, source = OPENAI): Price =>
-  ({ model, vendor: "openai", input, output, cacheRead, cacheWrite, source, checked: CHECKED });
+  ({ model, vendor: "openai", input, output, cacheRead, cacheWrite, source, checked: OPENAI_CHECKED });
 
 /** One entry per model id. A Claude id may carry a date suffix ("claude-haiku-4-5-20251001"); nothing else matches loosely. */
 export const PRICES: readonly Price[] = [
@@ -34,11 +35,13 @@ export const PRICES: readonly Price[] = [
   a("claude-fable-5-2", 8, 40, 0.2, 10),
   a("claude-fable-5-1", 10, 50, 0.25, 12.5),
   a("claude-fable-5", 10, 50, 1, 12.5),
+  a("claude-opus-5-6", 4, 20, 0.2, 5),
   a("claude-opus-5-5", 4, 20, 0.2, 5),
   a("claude-opus-5", 5, 25, 0.5, 6.25),
   a("claude-opus-4-8", 5, 25, 0.5, 6.25),
   a("claude-opus-4-7", 5, 25, 0.5, 6.25),
   a("claude-opus-4-6", 5, 25, 0.5, 6.25),
+  a("claude-sonnet-5-6", 2, 10, 0.1, 2.5),
   a("claude-sonnet-5-5", 2, 10, 0.1, 2.5),
   a("claude-sonnet-5", 2, 10, 0.2, 2.5),
   a("claude-sonnet-4-6", 3, 15, 0.3, 3.75),
@@ -80,6 +83,6 @@ export function costOf(t: TokenCounts, p: Rates): number {
 
 /** The sources the page cites under the cost column: one line per vendor, with the date checked. */
 export const PRICE_SOURCES = [
-  { vendor: "Anthropic", url: ANTHROPIC, checked: CHECKED },
-  { vendor: "OpenAI", url: OPENAI, checked: CHECKED },
+  { vendor: "Anthropic", url: ANTHROPIC, checked: ANTHROPIC_CHECKED },
+  { vendor: "OpenAI", url: OPENAI, checked: OPENAI_CHECKED },
 ] as const;
