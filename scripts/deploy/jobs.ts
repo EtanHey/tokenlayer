@@ -36,6 +36,8 @@ export const jobs: Record<string, Job> = {
     machines: ['m4'], optional: true, setup: 'the lead (see src/watchdog/README.md)',
     site: { HUB_URL: 'TOKENLAYER_WATCHDOG_HUB_URL', TAILSCALE_PEER: 'TOKENLAYER_WATCHDOG_PEER', ORC_OUTBOX: 'TOKENLAYER_WATCHDOG_OUTBOX' },
   },
+  // The hourly T3 model check is optional until installed on the M1.
+  modelcheck: { machines: ['m1'], optional: true, site: { OUTBOX: 'TOKENLAYER_MODELCHECK_OUTBOX' } },
   'ratchet-live': { machines: ['m1'], repo: '.config/tokenlayer/ratchet-live', site: { OUTBOX: 'TOKENLAYER_RATCHET_OUTBOX' } },
   ship: { machines: ['m1', 'm4'], setup: 'ship m1 | ship m4 <url>' },
   steer: { machines: ['m1'], optional: true },

@@ -65,7 +65,7 @@ serves all of these:
 |---|---|
 | `setup.sh hub` | clickhouse (M1; also writes its config and applies the schema) |
 | `setup.sh ship m1` / `ship m4 <url>` | drain (M1) and ship (both) |
-| `setup.sh <job>` | dashboard, fable, hubupdate, ratchet-live (M1); jev (both); usage (M4) |
+| `setup.sh <job>` | dashboard, fable, hubupdate, modelcheck, ratchet-live (M1); jev (both); usage (M4) |
 
 Each renders the template, runs `plutil -lint`, then boots the job out and in. Values that stay out of this public
 repo (the dashboard's `TOKENLAYER_DASHBOARD_LOGINS` and `TOKENLAYER_DASHBOARD_ORIGIN`, ratchet-live's `TOKENLAYER_RATCHET_OUTBOX`) come from the
@@ -83,3 +83,14 @@ tree renders: key order, whitespace and comments are ignored, and every value mu
 output is safe to log: nothing under `EnvironmentVariables` is ever printed, only key names; elsewhere a value is
 shown only when it is a number, a boolean, a path or a bare `--flag` (so `--password=…` and other words in
 `ProgramArguments` read as `differs` with no value); a dict or array on one side only is listed key by key. A label that is deliberately not from this repo goes in `~/.config/tokenlayer/drift-ignore`, one per line.
+
+### Optional hourly model check on M1
+
+Modelcheck compares the Claude models in the latest and installed T3 nightlies with the hub's
+`/v1/models` catalog. It alerts once per distinct set of unexpected gaps per Jerusalem calendar day.
+It logs missing `claude-haiku-4-5` and `claude-opus-4-5` short names without alerting and flags each exception for removal when the hub lists that name.
+Replace `<path>` with the outbox file path. Later installs reuse the value from the installed plist.
+
+```sh
+TOKENLAYER_MODELCHECK_OUTBOX=<path> scripts/deploy/setup.sh modelcheck
+```

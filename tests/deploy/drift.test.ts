@@ -34,6 +34,27 @@ test('every job a Mac runs has a fixture, and every fixture a job', () => {
   }
 });
 
+test('m1 modelcheck keeps the installed outbox when rendered again without a site value', () => {
+  const root = mkdtempSync(`${process.cwd()}/.local/modelcheck-`);
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const options = { home: root, machine: 'm1' as const, parse };
+  const outbox = `${home}/model alerts.md`;
+  const key = 'TOKENLAYER_MODELCHECK_OUTBOX';
+  const xml = renderJob('modelcheck', { ...options, site: name => name === key ? outbox : undefined });
+  const plist = parse(xml);
+  expect(plist.ProgramArguments.slice(-2)).toEqual(['--inbox', outbox]);
+  expect(plist.EnvironmentVariables[key]).toBe(outbox);
+  mkdirSync(`${root}/Library/LaunchAgents`, { recursive: true });
+  writeFileSync(`${root}/Library/LaunchAgents/com.tokenlayer.modelcheck.plist`, xml);
+  const previous = process.env[key];
+  try {
+    delete process.env[key];
+    expect(renderJob('modelcheck', options)).toBe(xml);
+  } finally {
+    if (previous !== undefined) process.env[key] = previous;
+  }
+});
+
 test('a site value missing from env and the installed plist is refused, never guessed', () => {
   expect(() => renderJob('dashboard', { home, machine: 'm1', site: () => undefined })).toThrow('TOKENLAYER_DASHBOARD_LOGINS');
 });

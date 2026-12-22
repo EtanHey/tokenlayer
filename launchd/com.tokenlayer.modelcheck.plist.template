@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.tokenlayer.modelcheck</string>
+  <key>ProgramArguments</key><array>
+    <string>__BUN__</string><string>src/modelcheck/main.ts</string>
+    <string>--inbox</string><string>__OUTBOX__</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>__HOME__/.bun/bin:__HOME__/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- The installer reads this back on re-render. The checker uses the inbox argument. -->
+    <key>TOKENLAYER_MODELCHECK_OUTBOX</key><string>__OUTBOX__</string>
+  </dict>
+  <key>StartInterval</key><integer>3600</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/tokenlayer/modelcheck.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/tokenlayer/modelcheck.log</string>
+</dict></plist>
