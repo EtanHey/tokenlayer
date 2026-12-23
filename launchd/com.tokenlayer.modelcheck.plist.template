@@ -12,7 +12,7 @@
     <!-- The installer reads this back on re-render. The checker uses the inbox argument. -->
     <key>TOKENLAYER_MODELCHECK_OUTBOX</key><string>__OUTBOX__</string>
   </dict>
-  <key>StartInterval</key><integer>3600</integer>
+  <key>StartInterval</key><integer>900</integer>
   <key>ProcessType</key><string>Background</string>
   <key>StandardOutPath</key><string>__HOME__/Library/Logs/tokenlayer/modelcheck.log</string>
   <key>StandardErrorPath</key><string>__HOME__/Library/Logs/tokenlayer/modelcheck.log</string>

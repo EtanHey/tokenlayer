@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { hubTarget, type Target } from "../hubupdate/target";
 import { loadEnvFiles } from "../lib/env";
 import { sanitizeOutput, writeOut } from "../lib/egress";
+import { troubles, type Trouble } from "./accounts";
 
 const repo = "pingdotgg/t3code";
 const nightly = /^v\d+\.\d+\.\d+-nightly\.(\d{8})\.(\d+)$/;
@@ -72,6 +73,19 @@ export async function check(o: Options) {
     o.log("hub /v1/models unreadable");
   }
 
+  let accounts: Trouble[] = [];
+  try {
+    const key = loadEnvFiles([o.target.envFile], {})[o.target.mgmtKeyVar];
+    if (!key) throw Error();
+    const res = await o.get(o.target.hubUrl + "/v8/management/credentials", { Authorization: "Bearer " + key });
+    if (!res.ok) throw Error();
+    accounts = troubles(((await res.json()) as { files: Parameters<typeof troubles>[0] }).files, o.now.getTime());
+    o.log(accounts.length ? accounts.map(a => a.title).join("; ") : "hub accounts ok");
+  } catch {
+    errors.push("hub accounts");
+    o.log("hub accounts unreadable");
+  }
+
   for (const id of knownGaps.keys()) {
     if (hub?.has(id)) o.log(id + " is listed by the hub. Its known gap entry can be removed.");
   }
@@ -112,12 +126,13 @@ export async function check(o: Options) {
     const ids = [...missing].sort().join(", ");
     if (ids) alarm(o, ids, "MODEL GAP: " + ids,
       [...gaps, "The hub refuses these models until its catalog lists them."]);
+    for (const a of accounts) alarm(o, a.id, a.title, a.details);
     if (errors.length) alarm(o, "unreadable", "UNREADABLE", ["Could not read " + errors.join(", ")]);
   } catch {
     o.log("alarm or state write failed");
     return 2;
   }
-  return errors.length ? 2 : missing.size ? 1 : 0;
+  return errors.length ? 2 : missing.size || accounts.length ? 1 : 0;
 }
 
 if (import.meta.main) {
