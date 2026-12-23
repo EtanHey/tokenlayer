@@ -146,16 +146,17 @@ test("an account the hub cannot renew alarms once a day, without its email or er
   using f = fixture();
   f.options.get = covered;
   const id = "claude-person@example.com";
+  const expired = minutesAgo(f.options.now, 1290);
   f.options.accounts = [account("ok", f.options.now, 1), account(id, f.options.now, 1300, {
     priority: 100, status: "error", unavailable: true, requires_sign_in: true,
-    status_message: "unauthorized (refresh token invalid)", access_token_expires_at: "2026-12-22T21:11:09Z",
+    status_message: "unauthorized (refresh token invalid)", access_token_expires_at: expired,
   })];
   const run = () => check({ ...f.routed, now: f.options.now });
   expect(await run()).toBe(1);
   expect(await run()).toBe(1);
   expect(f.alarm().match(/### /g)).toHaveLength(1);
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash(id));
-  expect(f.alarm()).toContain("2026-12-22T21:11:09");
+  expect(f.alarm()).toContain(expired.slice(0, 19));
   expect(f.alarm()).not.toMatch(/STALE|person@|refresh token/);
 });
 
