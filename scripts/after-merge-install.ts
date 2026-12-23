@@ -460,7 +460,43 @@ export async function run(o: RunOptions): Promise<Outcome> {
   const lock = await o.exec('m1', reservation + '[[ -d ~/.m1-heavy.lock ]] && echo held || echo free; df -g / | awk \'NR==2{print "df " $4}\'', 'probe', 'lock');
   let lockStatus = lock.out.replace(/\n/g, ', ');
   if (o.apply) {
-    const releaseMarker = 'rmdir ~/.m1-heavy.lock/tokenlayer-install.run';
+    // A watchdog kill must never leave files in heavy-run's non-recursively removed slot.
+    const markerCommand = (action: 'take' | 'release') => `python3 -IB - "$GOLEMS_HEAVY_SUITE_HELD" ~/.golems/current/scripts/hooks ~/.m1-heavy.lock/owner ~/.m1-heavy.tokenlayer-install.run ${action} 2>/dev/null <<'PYTHON'
+import fcntl, os, sys
+_, pid, hooks, owner_path, marker, action = sys.argv
+sys.path.insert(0, hooks)
+from proc_identity import start_token
+birth = start_token(int(pid))
+if not birth:
+    sys.exit(1)
+identity = f"pid={pid}\\npid_start={birth}\\n"
+with open(owner_path) as owner:
+    lines = owner.read().splitlines()
+for key, value in (("lane", "tokenlayer-install"), ("pid", pid), ("pid_start", birth)):
+    if [line for line in lines if line.startswith(key + "=")] != [key + "=" + value]:
+        sys.exit(1)
+
+# Serialize stale replacement and release. A waiter may have opened an inode
+# that the previous holder unlinked before unlocking it, so recheck the path.
+flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if action == "take" else 0)
+while True:
+    with os.fdopen(os.open(marker, flags, 0o600), "r+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        if not os.path.exists(marker) or not os.path.samefile(stream.fileno(), marker):
+            continue
+        ours = stream.read() == identity.encode()
+        if action == "release":
+            if ours:
+                os.unlink(marker)
+        elif ours:
+            sys.exit(4)
+        else:
+            stream.seek(0)
+            stream.write(identity.encode())
+            stream.truncate()
+        break
+PYTHON`;
+    const releaseMarker = markerCommand('release');
     const releaseSlot = `echo "${LANE} released $(date +%H:%M)" >> ~/.m1-heavy.log; rmdir ~/.m1-heavy.lock`;
     const take = await o.exec('m1', `held=$GOLEMS_HEAVY_SUITE_HELD
 is_ancestor() {
@@ -473,31 +509,16 @@ is_ancestor() {
   done
   return 1
 }
-matches_owner() {
-  # Use the same native birth clock as heavy-run, including Darwin microseconds.
-  python3 -IB - "$held" ~/.golems/current/scripts/hooks ~/.m1-heavy.lock/owner 2>/dev/null <<'PYTHON'
-import sys
-sys.path.insert(0, sys.argv[2])
-from proc_identity import start_token
-birth = start_token(int(sys.argv[1]))
-if not birth:
-    sys.exit(1)
-with open(sys.argv[3]) as owner:
-    lines = owner.read().splitlines()
-for key, value in (("lane", "tokenlayer-install"), ("pid", sys.argv[1]), ("pid_start", birth)):
-    if [line for line in lines if line.startswith(key + "=")] != [key + "=" + value]:
-        sys.exit(1)
-PYTHON
+take_marker() {
+  ${markerCommand('take')}
 }
 adopted=0
 if [[ $held =~ ^[1-9][0-9]*$ && -d ~/.m1-heavy.lock && -f ~/.m1-heavy.lock/owner ]] &&
-   kill -0 "$held" 2>/dev/null && is_ancestor && matches_owner; then
-  mkdir ~/.m1-heavy.lock/tokenlayer-install.run 2>/dev/null || {
-    echo "another install already runs in this slot"; exit 4
-  }
+   kill -0 "$held" 2>/dev/null && is_ancestor && take_marker; then
   adopted=1
   echo adopted
 else
+  if [[ $? == 4 ]]; then echo "another install already runs in this slot"; exit 4; fi
   next=$(cat ~/.m1-heavy.next 2>/dev/null || true)
   if [[ -n $next && $next != *${LANE}* ]]; then echo "reserved for: $next"; exit 3; fi
   mkdir ~/.m1-heavy.lock 2>/dev/null || { echo "held by another lane"; exit 4; }
