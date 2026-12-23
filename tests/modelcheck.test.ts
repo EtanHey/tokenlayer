@@ -81,6 +81,13 @@ function shortNames(...available: string[]) {
     : { ...manifest, providers: { claudeAgent: { models } } });
 }
 
+test("both short names listed alongside all current models leave the inbox untouched", async () => {
+  using f = fixture();
+  f.options.get = shortNames("claude-opus-5-6", "claude-haiku-4-5", "claude-opus-4-5");
+  expect(await check(f.routed)).toBe(0);
+  expect(existsSync(f.options.inbox)).toBe(false);
+});
+
 test.each([
   ["claude-haiku-4-5", "claude-opus-4-5"],
   ["claude-opus-4-5", "claude-haiku-4-5"],
