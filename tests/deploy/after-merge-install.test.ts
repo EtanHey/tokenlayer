@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { drift, orderProblems, plan, prelude, quote, resolveCommit, run, type Exec, type Kind, type Mac, type Options } from '../../scripts/after-merge-install';
@@ -170,6 +170,74 @@ describe('dry run', () => {
 
 describe('apply', () => {
   const applied = (calls: Call[]) => [...new Set(calls.filter(c => c.kind === 'apply' && c.id !== 'lock' && !c.script.includes('touch "$MARK/')).map(c => c.id))];
+
+  // Only the lock scripts run in Bash, against a disposable HOME. Record even failed mkdir/rmdir attempts.
+  async function lockRun(owner: string | undefined, held?: string, free = 40) {
+    const home = mkdtempSync(join(tmpdir(), 'installer-lock-'));
+    const lock = join(home, '.m1-heavy.lock');
+    const steps = mock();
+    const log: string[] = [];
+    const trace = join(home, 'operations');
+    writeFileSync(trace, '');
+    try {
+      if (owner) {
+        mkdirSync(lock);
+        writeFileSync(join(lock, 'owner'), owner);
+      }
+      const exec: Exec = async (mac, script, kind, id) => {
+        if (id !== 'lock') return steps.exec(mac, script, kind, id);
+        expect(mac).toBe('m1');
+        const shell = spawnSync('/bin/bash', ['-c', `
+df() { echo header; echo "disk 100 60 ${free}"; }
+mkdir() { echo mkdir >> "$HOME/operations"; command mkdir "$@"; }
+rmdir() { echo rmdir >> "$HOME/operations"; command rmdir "$@"; }
+${script}`], {
+          encoding: 'utf8',
+          env: { HOME: home, PATH: '/bin:/usr/bin', GOLEMS_HEAVY_SUITE_HELD: held },
+        });
+        return { code: shell.status ?? 1, out: (shell.stdout + shell.stderr).trim() };
+      };
+      const result = await run({ ...o, self: '/repo', apply: true, exec, log: line => log.push(line) });
+      const operations = readFileSync(trace, 'utf8').split('\n').filter(Boolean);
+      return { ok: result.ok, log: log.join('\n'), operations, remains: existsSync(lock), steps: steps.calls.length };
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  const pid = String(process.pid);
+  const owner = `lane=tokenlayer-install\npid=${pid}\n`;
+  test('adopts a live heavy-run install slot and runs steps without touching the lock', async () => {
+    const result = await lockRun(owner, pid);
+    expect(result.ok).toBe(true);
+    expect(result.steps).toBeGreaterThan(0);
+    expect(result.log).toContain('M1 heavy lock: adopted from heavy-run (lane tokenlayer-install)');
+    expect(result.operations).toEqual([]);
+    expect(result.remains).toBe(true);
+  });
+
+  test('adopted slot still refuses 39 GiB and leaves release to heavy-run', async () => {
+    const result = await lockRun(owner, pid, 39);
+    expect(result.log).toContain('df -g / reads 39, under 40');
+    expect(result).toMatchObject({ ok: false, steps: 0, operations: [], remains: true });
+  });
+
+  test('mismatched, foreign, dead or unclaimed owners still block the installer', async () => {
+    for (const result of [
+      await lockRun(owner, String(process.ppid)),
+      await lockRun(owner.replace('tokenlayer-install', 'other'), pid),
+      await lockRun('lane=tokenlayer-install\npid=99999999\n', '99999999'),
+      await lockRun(owner),
+    ]) {
+      expect(result.log).toContain('held by another lane');
+      expect(result).toMatchObject({ ok: false, steps: 0, operations: ['mkdir'], remains: true });
+    }
+  });
+
+  test('without heavy-run the installer takes and releases its own slot', async () => {
+    expect(await lockRun(undefined)).toMatchObject({ ok: true, operations: ['mkdir', 'rmdir'], remains: false });
+    expect(await lockRun(undefined, undefined, 39)).toMatchObject({ ok: false, steps: 0, operations: ['mkdir', 'rmdir'], remains: false });
+  });
 
   test('the generated apply script gates free disk at 40 GiB, not 44', async () => {
     const { calls, exec } = mock();

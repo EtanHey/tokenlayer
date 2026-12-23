@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // After the Friday stack merges: every install step on both Macs, in the order the receipts need, for one commit on
 // main. Dry run by default: it reads state and prints every step, command, check and rollback, and changes nothing.
-//   bun scripts/after-merge-install.ts --commit <full or short hex sha on origin/main> [--apply] [--clickhouse-window]
+//   heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --commit <full or short hex sha on origin/main> [--apply] [--clickhouse-window]
 // --apply runs the steps on the M1 (here) and the M4 (ssh macbook-pro). Each step skips when it is already in place,
 // checks itself after it runs, and the first failure stops the run and prints the rollback for every step it changed.
 // docs/after-merge-install.md lists where each step and its order come from. R12's repartition is not here: own window.
@@ -452,23 +452,48 @@ export async function run(o: RunOptions): Promise<Outcome> {
   const changed: Step[] = [];
   const before: Record<string, string> = {};
   let failed: Step | undefined;
-  let locked = false;
+  let ownsLock = false;
 
   log(`${o.apply ? 'APPLY' : 'DRY RUN (read-only: nothing below is changed)'} for ${o.sha}, ${steps.length} steps`);
   // The M1 heavy-job lock covers pins, bundle builds and restarts on the M1 (orc's rule); the M4 needs none.
   const lock = await o.exec('m1', 'cat ~/.m1-heavy.next 2>/dev/null; [[ -d ~/.m1-heavy.lock ]] && echo held || echo free; df -g / | awk \'NR==2{print "df " $4}\'', 'probe', 'lock');
-  log(`M1 heavy lock: ${lock.out.replace(/\n/g, ', ')}`);
+  let lockStatus = lock.out.replace(/\n/g, ', ');
   if (o.apply) {
     const take = await o.exec('m1', `next=$(cat ~/.m1-heavy.next 2>/dev/null || true)
 if [[ -n $next && $next != *${LANE}* ]]; then echo "reserved for: $next"; exit 3; fi
-mkdir ~/.m1-heavy.lock 2>/dev/null || { echo "held by another lane"; exit 4; }
-echo "${LANE} took $(date +%H:%M)" >> ~/.m1-heavy.log
+held=$GOLEMS_HEAVY_SUITE_HELD
+adopted=0
+if [[ $held =~ ^[1-9][0-9]*$ && -d ~/.m1-heavy.lock && -f ~/.m1-heavy.lock/owner ]] &&
+   awk -v pid="$held" '
+     /^lane=/ { lanes++; lane = $0 }
+     /^pid=/  { pids++; holder = $0 }
+     END { exit !(lanes == 1 && lane == "lane=tokenlayer-install" && pids == 1 && holder == "pid=" pid) }
+   ' ~/.m1-heavy.lock/owner 2>/dev/null && kill -0 "$held" 2>/dev/null; then
+  adopted=1
+  echo adopted
+else
+  mkdir ~/.m1-heavy.lock 2>/dev/null || { echo "held by another lane"; exit 4; }
+  echo "${LANE} took $(date +%H:%M)" >> ~/.m1-heavy.log
+fi
 [[ -z $next ]] || : > ~/.m1-heavy.next
 free=$(df -g / | awk 'NR==2{print $4}')
-(( free >= 40 )) || { echo "${LANE} released $(date +%H:%M)" >> ~/.m1-heavy.log; rmdir ~/.m1-heavy.lock; echo "df -g / reads $free, under 40"; exit 5; }`, 'apply', 'lock');
-    if (take.code !== 0) { log(`STOP: cannot take the M1 heavy lock (${take.out}). Nothing changed.`); return { ok: false, changed, before }; }
-    locked = true;
+(( free >= 40 )) || {
+  if (( ! adopted )); then
+    echo "${LANE} released $(date +%H:%M)" >> ~/.m1-heavy.log
+    rmdir ~/.m1-heavy.lock
+  fi
+  echo "df -g / reads $free, under 40"; exit 5
+}`, 'apply', 'lock');
+    const adopted = /^adopted(?:\n|$)/.test(take.out);
+    if (adopted) lockStatus = 'adopted from heavy-run (lane tokenlayer-install)';
+    if (take.code !== 0) {
+      log(`M1 heavy lock: ${lockStatus}`);
+      log(`STOP: cannot take the M1 heavy lock (${take.out.replace(/^adopted\n/, '')}). Nothing changed.`);
+      return { ok: false, changed, before };
+    }
+    ownsLock = !adopted;
   }
+  log(`M1 heavy lock: ${lockStatus}`);
   try {
     for (const [i, s] of steps.entries()) {
       log(`\n[${i + 1}/${steps.length}] ${s.mac} ${s.id}: ${s.title}\n      from: ${s.from}`);
@@ -512,7 +537,7 @@ free=$(df -g / | awk 'NR==2{print $4}')
       log(`      ok: ${s.checks}`);
     }
   } finally {
-    if (locked) await o.exec('m1', `echo "${LANE} released $(date +%H:%M)" >> ~/.m1-heavy.log; rmdir ~/.m1-heavy.lock`, 'apply', 'lock');
+    if (ownsLock) await o.exec('m1', `echo "${LANE} released $(date +%H:%M)" >> ~/.m1-heavy.log; rmdir ~/.m1-heavy.lock`, 'apply', 'lock');
   }
   if (failed) {
     log(`\nSTOPPED at ${failed.mac} ${failed.id}. Nothing after it ran. Rollback for what this run changed, newest first:`);

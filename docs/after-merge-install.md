@@ -5,13 +5,13 @@ One script installs a merged commit on both Macs, in the order the receipts need
 ```sh
 git fetch origin
 bun scripts/after-merge-install.ts --commit <full sha on origin/main>            # dry run: reads, prints, changes nothing
-bun scripts/after-merge-install.ts --commit <full sha on origin/main> --apply    # runs it
+heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --commit <sha> --apply
 ```
 
 - `--commit` takes only a full or short lowercase hex SHA. It is resolved to the full commit with `git rev-parse --verify <sha>^{commit}` before any script is built, the dry run included; anything else exits 2 having run nothing. The SHA, the stamp and the ClickHouse path enter the bash on both Macs single-quoted.
 - Both modes compare the running installer’s Git blob ID with the target commit’s installer blob ID before any probe or lock. Git applies the checkout’s conversion rules, so CRLF from `core.autocrlf=true` matches the original LF content. If the IDs differ, the command exits 2. On a clean M1 checkout on `main`, run `git -C ~/Gits/tokenlayer merge --ff-only <full sha>` and retry the dry run. Step 3 runs too late to replace the code Bun already loaded. For the first upgrade from an installer without this check, fast-forward before starting. An older target (a rollback) is refused the same way and a fast-forward cannot fix it: roll back with `scripts/deploy/setup.sh use <full sha>` ([pinned installs](pinned-installs.md#roll-back)).
 - It runs from the M1. M1 steps run locally. M4 steps run over `ssh macbook-pro` with `BatchMode=yes` and `ConnectTimeout=5`, and the M4 must answer before anything changes.
-- `--apply` holds the M1 heavy-job lock (`~/.m1-heavy.lock`) for the whole run: it reads `.next`, needs `df -g /` ≥ 40, and releases the lock on success and on failure.
+- Use `heavy-run` so the M1 install waits its turn in the FIFO queue and reuses the live wrapper’s slot. The wrapper releases it on exit. A standalone apply takes and releases its own lock. Both paths check `.next` and require at least 40 GiB free on `/`.
 - Each step does four things:
   - **Skips** when it is already in place, by its own check or by the marker `~/.config/tokenlayer/after-merge/<sha>/<step>` that a passing step writes.
   - **Checks itself** after it runs. A rerun checks job health again and can keep the same PID when it skips a restart.
