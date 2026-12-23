@@ -84,11 +84,16 @@ output is safe to log: nothing under `EnvironmentVariables` is ever printed, onl
 shown only when it is a number, a boolean, a path or a bare `--flag` (so `--password=…` and other words in
 `ProgramArguments` read as `differs` with no value); a dict or array on one side only is listed key by key. A label that is deliberately not from this repo goes in `~/.config/tokenlayer/drift-ignore`, one per line.
 
-### Optional hourly model check on M1
+### Optional model and account check on M1
 
 Modelcheck compares the Claude models in the latest and installed T3 nightlies with the hub's
 `/v1/models` catalog. It alerts once per distinct set of unexpected gaps per Jerusalem calendar day.
 It logs missing `claude-haiku-4-5` and `claude-opus-4-5` short names without alerting and flags each exception for removal when the hub lists that name.
+Every 15 minutes it also reads the hub's accounts and alerts, once a day per account and reason, when:
+- the provider refuses an account and it needs a new sign-in (any provider);
+- a Claude account has had no reading for 30 minutes while another Claude account is in use. A quiet account
+  that routing does not use can trigger this too: readings come only from served requests.
+
 Replace `<path>` with the outbox file path. Later installs reuse the value from the installed plist.
 
 ```sh

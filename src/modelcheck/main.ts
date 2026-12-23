@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { hubTarget, type Target } from "../hubupdate/target";
 import { loadEnvFiles } from "../lib/env";
 import { sanitizeOutput, writeOut } from "../lib/egress";
+import { troubles, type Trouble } from "./accounts";
 
 const repo = "pingdotgg/t3code";
 const nightly = /^v\d+\.\d+\.\d+-nightly\.(\d{8})\.(\d+)$/;
@@ -41,16 +42,19 @@ type Options = {
   get: (url: string, headers: HeadersInit) => Promise<Response>;
 };
 
-function alarm(o: Options, id: string, title: string, details: string[]) {
+/** Posts when at least one of the ids is new that day. */
+function alarm(o: Options, ids: string[], title: string, details: string[]) {
   const zone = { timeZone: "Asia/Jerusalem" };
   const day = o.now.toLocaleDateString("sv-SE", zone);
   const time = o.now.toLocaleTimeString("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" });
   mkdirSync(o.state, { recursive: true });
   const file = o.state + "/" + day;
-  if (existsSync(file) && readFileSync(file, "utf8").split("\n").includes(id)) return;
+  const seen = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
+  const fresh = ids.filter(id => !seen.includes(id));
+  if (!fresh.length) return;
   const heading = "### hub-modelcheck -> @orc @t3code-lead (" + time + " IST) " + title;
   appendFileSync(o.inbox, sanitizeOutput(["", heading, ...details, ""].join("\n")));
-  appendFileSync(file, id + "\n");
+  appendFileSync(file, fresh.join("\n") + "\n");
 }
 
 export async function check(o: Options) {
@@ -70,6 +74,24 @@ export async function check(o: Options) {
   } catch {
     errors.push("hub /v1/models");
     o.log("hub /v1/models unreadable");
+  }
+
+  let accounts: Trouble[] = [];
+  try {
+    const key = loadEnvFiles([o.target.envFile], {})[o.target.mgmtKeyVar];
+    if (!key) throw Error();
+    const res = await o.get(o.target.hubUrl + "/v8/management/credentials", { Authorization: "Bearer " + key });
+    if (!res.ok) throw Error();
+    const { files } = await res.json() as { files: unknown[] };
+    const { found, malformed } = troubles(files, o.now.getTime());
+    accounts = found;
+    if (malformed) errors.push("hub accounts");
+    const lines = found.map(a => a.title);
+    if (malformed) lines.push(malformed + " hub accounts unreadable");
+    o.log(lines.join("; ") || "hub accounts ok");
+  } catch {
+    errors.push("hub accounts");
+    o.log("hub accounts unreadable");
   }
 
   for (const id of knownGaps.keys()) {
@@ -110,14 +132,17 @@ export async function check(o: Options) {
   }
   try {
     const ids = [...missing].sort().join(", ");
-    if (ids) alarm(o, ids, "MODEL GAP: " + ids,
+    if (ids) alarm(o, [ids], "MODEL GAP: " + ids,
       [...gaps, "The hub refuses these models until its catalog lists them."]);
-    if (errors.length) alarm(o, "unreadable", "UNREADABLE", ["Could not read " + errors.join(", ")]);
+    for (const a of accounts) alarm(o, [a.id], a.title, a.details);
+    // One id per source without its nightly tag, so a source that fails later the same day still alarms.
+    const sources = errors.map(e => "unreadable " + e.replace(/ v\d.*$/, ""));
+    if (errors.length) alarm(o, sources, "UNREADABLE", ["Could not read " + errors.join(", ")]);
   } catch {
     o.log("alarm or state write failed");
     return 2;
   }
-  return errors.length ? 2 : missing.size ? 1 : 0;
+  return errors.length ? 2 : missing.size || accounts.length ? 1 : 0;
 }
 
 if (import.meta.main) {
