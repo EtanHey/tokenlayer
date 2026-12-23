@@ -81,33 +81,15 @@ function shortNames(...available: string[]) {
     : { ...manifest, providers: { claudeAgent: { models } } });
 }
 
-test("known gaps stay visible on both source lines without touching the inbox", async () => {
+test.each([
+  ["claude-haiku-4-5", "claude-opus-4-5"],
+  ["claude-opus-4-5", "claude-haiku-4-5"],
+])("MODEL GAP when the hub drops %s", async (missing, available) => {
   using f = fixture();
-  f.options.get = shortNames("claude-opus-5-6");
-  expect(await check({ ...f.routed, now: f.options.now })).toBe(0);
-  expect(existsSync(f.options.inbox)).toBe(false);
-  const sources = f.lines.filter(line => line !== "hub accounts ok");
-  expect(sources).toHaveLength(2);
-  for (const line of sources) expect(line).toContain("known missing claude-haiku-4-5, claude-opus-4-5");
-});
-
-test("only new gaps appear in the alarm alongside known gaps in the log", async () => {
-  using f = fixture();
-  f.options.get = shortNames();
-  expect(await check({ ...f.routed, now: f.options.now })).toBe(1);
-  expect(f.lines[1]).toContain("known missing claude-haiku-4-5, claude-opus-4-5");
-  expect(f.alarm()).toContain("MODEL GAP: claude-opus-5-6");
-  expect(f.alarm()).not.toMatch(/claude-(haiku|opus)-4-5/);
-});
-
-test("a restored short name gets one removal notice across both sources", async () => {
-  using f = fixture();
-  f.options.get = shortNames("claude-opus-5-6", "claude-opus-4-5");
-  expect(await check({ ...f.routed, now: f.options.now })).toBe(0);
-  expect(f.lines.filter(line => line.includes("can be removed"))).toEqual([
-    "claude-opus-4-5 is listed by the hub. Its known gap entry can be removed.",
-  ]);
-  expect(existsSync(f.options.inbox)).toBe(false);
+  f.options.get = shortNames("claude-opus-5-6", available);
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("MODEL GAP: " + missing);
+  expect(f.alarm()).not.toContain(available);
 });
 
 test("unreadable sources alarm separately once and never echo credentials", async () => {
