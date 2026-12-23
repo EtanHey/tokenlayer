@@ -89,7 +89,7 @@ shown only when it is a number, a boolean, a path or a bare `--flag` (so `--pass
 Modelcheck compares the Claude models in the latest and installed T3 nightlies with the hub's
 `/v1/models` catalog. It alerts once per distinct set of unexpected gaps per Jerusalem calendar day.
 It logs missing `claude-haiku-4-5` and `claude-opus-4-5` short names without alerting and flags each exception for removal when the hub lists that name.
-Every 15 minutes it also reads the hub's accounts and alerts, once per account per day, when:
+Every 15 minutes it also reads the hub's accounts and alerts, once a day per account and reason, when:
 - the provider refuses an account and it needs a new sign-in (any provider);
 - a Claude account has had no reading for 30 minutes while another Claude account is in use. A quiet account
   that routing does not use can trigger this too: readings come only from served requests.

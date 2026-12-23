@@ -189,3 +189,46 @@ test("unreadable accounts alarm without echoing the management key", async () =>
   expect(f.alarm()).toContain("hub accounts");
   expect(f.lines.join("") + f.alarm()).not.toContain(mgmt);
 });
+
+test("one malformed account is reported without hiding the others", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  f.options.accounts = [account("bad", f.options.now, 1, { requires_sign_in: true }), null as never, { id: 5 }];
+  expect(await check(f.routed)).toBe(2);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("bad"));
+  expect(f.alarm()).toContain("Could not read hub accounts");
+});
+
+test("an unknown provider name is never copied out", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  f.options.accounts = [account("bad", f.options.now, 1, { provider: "secretvalue", requires_sign_in: true })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: other " + labelHash("bad"));
+  expect(f.lines.join("") + f.alarm()).not.toContain("secretvalue");
+});
+
+test("a missing reading counts from when the hub loaded the account, and a future one is not activity", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  const run = async (...accounts: object[]) => { f.options.accounts = accounts; return check(f.routed); };
+  expect(await run(account("a", now, 120), account("b", now, -60))).toBe(0);
+  expect(await run(account("a", now, 0, { quota: null, adopted_at: minutesAgo(now, 10) }), account("b", now, 1))).toBe(0);
+  expect(await run(account("a", now, 0, { quota: null, adopted_at: minutesAgo(now, 60) }), account("b", now, 1))).toBe(1);
+  expect(f.alarm()).toContain("No reading for 60 minutes");
+  expect(await run(account("c", now, 0, { quota: null }), account("b", now, 1))).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT STALE: claude " + labelHash("c"));
+});
+
+test("a source that becomes unreadable later the same day still alarms", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  f.routed.get = async url => url.endsWith("/credentials") ? new Response("", { status: 500 }) : covered(url);
+  expect(await check(f.routed)).toBe(2);
+  f.routed.get = async url => url.startsWith(f.options.target.hubUrl) ? new Response("", { status: 500 }) : covered(url);
+  expect(await check(f.routed)).toBe(2);
+  expect(await check(f.routed)).toBe(2);
+  expect(f.alarm().match(/### /g)).toHaveLength(2);
+  expect(f.alarm()).toContain("hub /v1/models");
+});
