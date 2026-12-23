@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -172,54 +172,112 @@ describe('apply', () => {
   const applied = (calls: Call[]) => [...new Set(calls.filter(c => c.kind === 'apply' && c.id !== 'lock' && !c.script.includes('touch "$MARK/')).map(c => c.id))];
 
   // Only the lock scripts run in Bash, against a disposable HOME. Record even failed mkdir/rmdir attempts.
-  async function lockRun(owner: string | undefined, held?: string, free = 40) {
+  async function lockRun(owner: string | undefined, held?: string, free = 40, fixture: { next?: string; busy?: boolean; fail?: boolean } = {}) {
     const home = mkdtempSync(join(tmpdir(), 'installer-lock-'));
     const lock = join(home, '.m1-heavy.lock');
-    const steps = mock();
+    const marker = join(lock, 'tokenlayer-install.run');
+    const next = join(home, '.m1-heavy.next');
+    const steps = mock(c => fixture.fail && c.kind === 'verify' ? 1 : undefined);
+    let takeCode: number | null | undefined;
     const log: string[] = [];
     const trace = join(home, 'operations');
     writeFileSync(trace, '');
     try {
+      const hooks = join(home, '.golems/current/scripts/hooks');
+      mkdirSync(hooks, { recursive: true });
+      writeFileSync(join(hooks, 'proc_identity.py'), 'def start_token(pid): return "fixture-" + str(pid)');
+      if (fixture.next) writeFileSync(next, fixture.next);
       if (owner) {
         mkdirSync(lock);
         writeFileSync(join(lock, 'owner'), owner);
+        if (fixture.busy) mkdirSync(marker);
       }
       const exec: Exec = async (mac, script, kind, id) => {
         if (id !== 'lock') return steps.exec(mac, script, kind, id);
         expect(mac).toBe('m1');
         const shell = spawnSync('/bin/bash', ['-c', `
 df() { echo header; echo "disk 100 60 ${free}"; }
-mkdir() { echo mkdir >> "$HOME/operations"; command mkdir "$@"; }
-rmdir() { echo rmdir >> "$HOME/operations"; command rmdir "$@"; }
+mkdir() { if [[ "$1" == */tokenlayer-install.run ]]; then echo mkdir-marker; else echo mkdir; fi >> "$HOME/operations"; command mkdir "$@"; }
+rmdir() { if [[ "$1" == */tokenlayer-install.run ]]; then echo rmdir-marker; else echo rmdir; fi >> "$HOME/operations"; command rmdir "$@"; }
 ${script}`], {
           encoding: 'utf8',
           env: { HOME: home, PATH: '/bin:/usr/bin', GOLEMS_HEAVY_SUITE_HELD: held },
         });
+        if (kind === 'apply' && takeCode === undefined) takeCode = shell.status;
         return { code: shell.status ?? 1, out: (shell.stdout + shell.stderr).trim() };
       };
       const result = await run({ ...o, self: '/repo', apply: true, exec, log: line => log.push(line) });
       const operations = readFileSync(trace, 'utf8').split('\n').filter(Boolean);
-      return { ok: result.ok, log: log.join('\n'), operations, remains: existsSync(lock), steps: steps.calls.length };
+      return { takeCode, marker: existsSync(marker), next: existsSync(next) ? readFileSync(next, 'utf8') : undefined, ok: result.ok, log: log.join('\n'), operations, remains: existsSync(lock), steps: steps.calls.length };
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
   }
 
   const pid = String(process.pid);
-  const owner = `lane=tokenlayer-install\npid=${pid}\n`;
-  test('adopts a live heavy-run install slot and runs steps without touching the lock', async () => {
+  const owner = `lane=tokenlayer-install\npid=${pid}\npid_start=fixture-${pid}\n`;
+  test('adopts a live heavy-run install slot and runs steps without removing the slot', async () => {
     const result = await lockRun(owner, pid);
     expect(result.ok).toBe(true);
     expect(result.steps).toBeGreaterThan(0);
     expect(result.log).toContain('M1 heavy lock: adopted from heavy-run (lane tokenlayer-install)');
-    expect(result.operations).toEqual([]);
+    expect(result.operations).toEqual(['mkdir-marker', 'rmdir-marker']);
+    expect(result.marker).toBe(false);
     expect(result.remains).toBe(true);
   });
 
   test('adopted slot still refuses 39 GiB and leaves release to heavy-run', async () => {
     const result = await lockRun(owner, pid, 39);
     expect(result.log).toContain('df -g / reads 39, under 40');
-    expect(result).toMatchObject({ ok: false, steps: 0, operations: [], remains: true });
+    expect(result).toMatchObject({ ok: false, steps: 0, operations: ['mkdir-marker', 'rmdir-marker'], marker: false, remains: true });
+  });
+
+  for (const next of ['tokenlayer-install', 'other-lane', 'tokenlayer-after-merge']) {
+    test(`adoption ignores and preserves .next for ${next}`, async () => {
+      const result = await lockRun(owner, pid, 40, { next });
+      expect(result).toMatchObject({ ok: true, next, remains: true });
+      expect(result.steps).toBeGreaterThan(0);
+    });
+  }
+
+  test('standalone respects a foreign reservation and consumes its own', async () => {
+    const next = 'other-lane';
+    expect(await lockRun(undefined, undefined, 40, { next })).toMatchObject({
+      ok: false, takeCode: 3, steps: 0, operations: [], next,
+    });
+    expect(await lockRun(undefined, undefined, 40, { next: 'tokenlayer-after-merge' }))
+      .toMatchObject({ ok: true, next: '' });
+  });
+
+  test('a second adopted installer leaves the first marker alone', async () => {
+    const result = await lockRun(owner, pid, 40, { busy: true });
+    expect(result.log).toContain('another install already runs in this slot');
+    expect(result).toMatchObject({ ok: false, marker: true, steps: 0, remains: true });
+  });
+
+  test('failed verification releases only the adopted installer marker', async () => {
+    expect(await lockRun(owner, pid, 40, { fail: true })).toMatchObject({
+      ok: false, marker: false, remains: true, operations: ['mkdir-marker', 'rmdir-marker'],
+    });
+  });
+
+  test('a live non-ancestor cannot lend its slot', async () => {
+    const child = spawn('/bin/sleep', ['30']);
+    try {
+      const other = String(child.pid!);
+      process.kill(child.pid!, 0);
+      const result = await lockRun(owner.replaceAll(pid, other), other);
+      expect(result.log).toContain('held by another lane');
+      expect(result).toMatchObject({ ok: false, steps: 0, remains: true });
+    } finally {
+      child.kill();
+    }
+  });
+
+  test('a reused ancestor pid with a stale birth token cannot lend its slot', async () => {
+    const result = await lockRun(owner.replace('fixture-', 'old-'), pid);
+    expect(result.log).toContain('held by another lane');
+    expect(result).toMatchObject({ ok: false, steps: 0, remains: true });
   });
 
   test('mismatched, foreign, dead or unclaimed owners still block the installer', async () => {
