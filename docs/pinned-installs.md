@@ -6,6 +6,14 @@ tokenlayer's launchd jobs run from `~/.config/tokenlayer/app/current`, not from 
 
 ## Install a commit
 
+For the [after-merge install](after-merge-install.md) on both Macs, run this from the M1 so the installer queues for the shared heavy slot and reuses it through the last check.
+
+```sh
+heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --commit <sha> --apply
+```
+
+### Pin a single Mac
+
 From any checkout that has the commit (fetch first; the checkout's branch is never changed):
 
 ```sh

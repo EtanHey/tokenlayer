@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // After the Friday stack merges: every install step on both Macs, in the order the receipts need, for one commit on
 // main. Dry run by default: it reads state and prints every step, command, check and rollback, and changes nothing.
-//   bun scripts/after-merge-install.ts --commit <full or short hex sha on origin/main> [--apply] [--clickhouse-window]
+//   heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --commit <full or short hex sha on origin/main> [--apply] [--clickhouse-window]
 // --apply runs the steps on the M1 (here) and the M4 (ssh macbook-pro). Each step skips when it is already in place,
 // checks itself after it runs, and the first failure stops the run and prints the rollback for every step it changed.
 // docs/after-merge-install.md lists where each step and its order come from. R12's repartition is not here: own window.
@@ -452,23 +452,98 @@ export async function run(o: RunOptions): Promise<Outcome> {
   const changed: Step[] = [];
   const before: Record<string, string> = {};
   let failed: Step | undefined;
-  let locked = false;
+  let releaseLock: string | undefined;
 
   log(`${o.apply ? 'APPLY' : 'DRY RUN (read-only: nothing below is changed)'} for ${o.sha}, ${steps.length} steps`);
   // The M1 heavy-job lock covers pins, bundle builds and restarts on the M1 (orc's rule); the M4 needs none.
-  const lock = await o.exec('m1', 'cat ~/.m1-heavy.next 2>/dev/null; [[ -d ~/.m1-heavy.lock ]] && echo held || echo free; df -g / | awk \'NR==2{print "df " $4}\'', 'probe', 'lock');
-  log(`M1 heavy lock: ${lock.out.replace(/\n/g, ', ')}`);
+  const reservation = o.apply ? '' : 'cat ~/.m1-heavy.next 2>/dev/null; ';
+  const lock = await o.exec('m1', reservation + '[[ -d ~/.m1-heavy.lock ]] && echo held || echo free; df -g / | awk \'NR==2{print "df " $4}\'', 'probe', 'lock');
+  let lockStatus = lock.out.replace(/\n/g, ', ');
   if (o.apply) {
-    const take = await o.exec('m1', `next=$(cat ~/.m1-heavy.next 2>/dev/null || true)
-if [[ -n $next && $next != *${LANE}* ]]; then echo "reserved for: $next"; exit 3; fi
-mkdir ~/.m1-heavy.lock 2>/dev/null || { echo "held by another lane"; exit 4; }
-echo "${LANE} took $(date +%H:%M)" >> ~/.m1-heavy.log
-[[ -z $next ]] || : > ~/.m1-heavy.next
+    // A watchdog kill must never leave files in heavy-run's non-recursively removed slot.
+    const markerCommand = (action: 'take' | 'release') => `python3 -IB - "$GOLEMS_HEAVY_SUITE_HELD" ~/.golems/current/scripts/hooks ~/.m1-heavy.lock/owner ~/.m1-heavy.tokenlayer-install.run ${action} 2>/dev/null <<'PYTHON'
+import fcntl, os, sys
+_, pid, hooks, owner_path, marker, action = sys.argv
+sys.path.insert(0, hooks)
+from proc_identity import start_token
+birth = start_token(int(pid))
+if not birth:
+    sys.exit(1)
+identity = f"pid={pid}\\npid_start={birth}\\n"
+with open(owner_path) as owner:
+    lines = owner.read().splitlines()
+for key, value in (("lane", "tokenlayer-install"), ("pid", pid), ("pid_start", birth)):
+    if [line for line in lines if line.startswith(key + "=")] != [key + "=" + value]:
+        sys.exit(1)
+
+# Serialize stale replacement and release. A waiter may have opened an inode
+# that the previous holder unlinked before unlocking it, so recheck the path.
+flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if action == "take" else 0)
+while True:
+    with os.fdopen(os.open(marker, flags, 0o600), "r+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        if not os.path.exists(marker) or not os.path.samefile(stream.fileno(), marker):
+            continue
+        ours = stream.read() == identity.encode()
+        if action == "release":
+            if ours:
+                os.unlink(marker)
+        elif ours:
+            sys.exit(4)
+        else:
+            stream.seek(0)
+            stream.write(identity.encode())
+            stream.truncate()
+        break
+PYTHON`;
+    const releaseMarker = markerCommand('release');
+    const releaseSlot = `echo "${LANE} released $(date +%H:%M)" >> ~/.m1-heavy.log; rmdir ~/.m1-heavy.lock`;
+    const take = await o.exec('m1', `held=$GOLEMS_HEAVY_SUITE_HELD
+is_ancestor() {
+  local current=$$
+  while (( current > 1 )); do
+    current=$(ps -o ppid= -p "$current") || return 1
+    [[ $current =~ ^[[:space:]]*([1-9][0-9]*)[[:space:]]*$ ]] || return 1
+    current=\${BASH_REMATCH[1]}
+    if [[ $current == "$held" ]]; then return 0; fi
+  done
+  return 1
+}
+take_marker() {
+  ${markerCommand('take')}
+}
+adopted=0
+if [[ $held =~ ^[1-9][0-9]*$ && -d ~/.m1-heavy.lock && -f ~/.m1-heavy.lock/owner ]] &&
+   kill -0 "$held" 2>/dev/null && is_ancestor && take_marker; then
+  adopted=1
+  echo adopted
+else
+  if [[ $? == 4 ]]; then echo "another install already runs in this slot"; exit 4; fi
+  next=$(cat ~/.m1-heavy.next 2>/dev/null || true)
+  if [[ -n $next && $next != *${LANE}* ]]; then echo "reserved for: $next"; exit 3; fi
+  mkdir ~/.m1-heavy.lock 2>/dev/null || { echo "held by another lane"; exit 4; }
+  echo "${LANE} took $(date +%H:%M)" >> ~/.m1-heavy.log
+  [[ -z $next ]] || : > ~/.m1-heavy.next
+fi
 free=$(df -g / | awk 'NR==2{print $4}')
-(( free >= 40 )) || { echo "${LANE} released $(date +%H:%M)" >> ~/.m1-heavy.log; rmdir ~/.m1-heavy.lock; echo "df -g / reads $free, under 40"; exit 5; }`, 'apply', 'lock');
-    if (take.code !== 0) { log(`STOP: cannot take the M1 heavy lock (${take.out}). Nothing changed.`); return { ok: false, changed, before }; }
-    locked = true;
+(( free >= 40 )) || {
+  if (( adopted )); then
+    ${releaseMarker}
+  else
+    ${releaseSlot}
+  fi
+  echo "df -g / reads $free, under 40"; exit 5
+}`, 'apply', 'lock');
+    const adopted = /^adopted(?:\n|$)/.test(take.out);
+    if (adopted) lockStatus = 'adopted from heavy-run (lane tokenlayer-install)';
+    if (take.code !== 0) {
+      log(`M1 heavy lock: ${lockStatus}`);
+      log(`STOP: cannot take the M1 heavy lock (${take.out.replace(/^adopted\n/, '')}). Nothing changed.`);
+      return { ok: false, changed, before };
+    }
+    releaseLock = adopted ? releaseMarker : releaseSlot;
   }
+  log(`M1 heavy lock: ${lockStatus}`);
   try {
     for (const [i, s] of steps.entries()) {
       log(`\n[${i + 1}/${steps.length}] ${s.mac} ${s.id}: ${s.title}\n      from: ${s.from}`);
@@ -512,7 +587,7 @@ free=$(df -g / | awk 'NR==2{print $4}')
       log(`      ok: ${s.checks}`);
     }
   } finally {
-    if (locked) await o.exec('m1', `echo "${LANE} released $(date +%H:%M)" >> ~/.m1-heavy.log; rmdir ~/.m1-heavy.lock`, 'apply', 'lock');
+    if (releaseLock) await o.exec('m1', releaseLock, 'apply', 'lock');
   }
   if (failed) {
     log(`\nSTOPPED at ${failed.mac} ${failed.id}. Nothing after it ran. Rollback for what this run changed, newest first:`);
