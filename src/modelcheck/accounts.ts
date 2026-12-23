@@ -26,13 +26,18 @@ export function troubles(files: unknown[], now: number): { found: Trouble[]; mal
     const seen = date(f.quota?.observed_at);
     return now - (Number.isFinite(seen) ? seen : date(f.adopted_at));
   };
-  const reading = (f: Account) => Math.abs(now - date(f.quota?.observed_at)) <= 5 * 60_000;
+  // A request served after this check started reads as slightly in the future; anything later is a bad date.
+  const reading = (f: Account) => {
+    const ago = now - date(f.quota?.observed_at);
+    return ago > -60_000 && ago <= 5 * 60_000;
+  };
   const found: Trouble[] = [];
   for (const f of live) {
     const name = (providers.includes(f.provider) ? f.provider : "other") + " " + labelHash(f.auth_index || f.id);
     const priority = "Hub priority " + (Number.isFinite(f.priority) ? f.priority : 0) + ".";
     // Older hubs have no requires_sign_in; they only report the refusal.
-    if (f.requires_sign_in === true || (f.status === "error" && /\b401\b|unauthorized/i.test(String(f.status_message ?? "")))) {
+    const message = typeof f.status_message === "string" ? f.status_message : "";
+    if (f.requires_sign_in === true || (f.status === "error" && /\b401\b|unauthorized/i.test(message))) {
       const expiry = date(f.access_token_expires_at);
       found.push({ id: "sign-in " + name, title: "ACCOUNT NEEDS SIGN-IN: " + name, details: [
         "The provider refuses this account, so the hub sends it no requests. " + priority,

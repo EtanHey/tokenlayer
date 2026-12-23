@@ -193,7 +193,8 @@ test("unreadable accounts alarm without echoing the management key", async () =>
 test("one malformed account is reported without hiding the others", async () => {
   using f = fixture();
   f.options.get = covered;
-  f.options.accounts = [account("bad", f.options.now, 1, { requires_sign_in: true }), null as never, { id: 5 }];
+  f.options.accounts = [account("bad", f.options.now, 1, { requires_sign_in: true }), null as never, { id: 5 },
+    account("odd", f.options.now, 1, { status: "error", status_message: { toString: null } })];
   expect(await check(f.routed)).toBe(2);
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("bad"));
   expect(f.alarm()).toContain("Could not read hub accounts");
@@ -214,6 +215,7 @@ test("a missing reading counts from when the hub loaded the account, and a futur
   const now = f.options.now;
   const run = async (...accounts: object[]) => { f.options.accounts = accounts; return check(f.routed); };
   expect(await run(account("a", now, 120), account("b", now, -60))).toBe(0);
+  expect(await run(account("a", now, 120), account("b", now, -1))).toBe(0);
   expect(await run(account("a", now, 0, { quota: null, adopted_at: minutesAgo(now, 10) }), account("b", now, 1))).toBe(0);
   expect(await run(account("a", now, 0, { quota: null, adopted_at: minutesAgo(now, 60) }), account("b", now, 1))).toBe(1);
   expect(f.alarm()).toContain("No reading for 60 minutes");
