@@ -371,8 +371,9 @@ A table created before R12 is monthly. On monthly partitions, TTL merges rewrite
 hourly to remove one hour's rows. They never delete rows in a part over 1 GiB, and parts written
 before migration 011 carry no TTL information until they merge. Move it with
 `bun run schema:repartition` in an announced window (`--dry-run` first, which sends SELECTs only and
-reports under `deletion` the rows the run keeps, the expired rows it deletes for good, and a low
-estimate of the bytes that frees;
+reports under `deletion` the rows the run keeps, the expired rows it deletes for good, the bytes that
+frees as an estimate (`freedBytes`), and the bytes certain to go, in parts that keep no row
+(`certainFreedBytes`);
 `--floor-gib`, default 30; `--max-parts` to stop early; `--disk-multiplier`, default 3). A flag that is
 not a plain number refuses before connecting. It does the following:
 1. Refuses, changing nothing, unless both Macs' running shippers load a client that sets
@@ -381,8 +382,11 @@ not a plain number refuses before connecting. It does the following:
    over 100 days for ever), and free disk (`df`, which is `free_space + keep_free_space`) covers
    the floor plus a 2 GiB kill margin plus the most demanding part: 1.1 times the rows it keeps
    (their copies stay until the part drops) plus 3 times its largest kept day. Expired rows are never
-   copied, so they need no disk. A day's size is its kept rows' share of the part by source-line bytes
-   or by rows, whichever is larger. If merges keep replacing parts while they are sized, it stops and
+   copied, so they need no disk. A day's size is an estimate: its kept rows' share of the part by
+   source-line bytes or by rows, whichever is larger. Neither is a share of compressed bytes, so kept
+   rows that compress worse than the expired ones take more disk than asked for. The watchdog in step 2
+   then kills the copy and the part stays; rerun with more free disk. The dry run's `worstNeedBytes`
+   is the free disk needed if every part that keeps a row kept all its bytes, in one day. If merges keep replacing parts while they are sized, it stops and
    asks for a rerun. It then exchanges in an empty daily table built from
    `schema/004` and migration 011, and keeps the old one as `session_events_monthly`, with merges
    stopped. Shippers keep writing to the daily table. During the copy the daily table fsyncs inserted
@@ -408,7 +412,9 @@ Ctrl-C (or SIGTERM) kills the running copy on the server before the command exit
 exits at once. A run refuses to start while any `r12-` query still runs (a killed client's copy):
 wait for it or `KILL QUERY WHERE startsWith(query_id, 'r12-') SYNC`. `SYSTEM STOP MERGES` on the
 archive does not survive a ClickHouse restart, so rerun promptly after one. The key check leaves out
-rows due to expire within the hour: they are copied but not verified. To back out mid-window,
+rows due to expire within the hour: they are copied but not verified, because the daily table may
+already have dropped them. A part that has rows but shows none when it is scanned for the copy
+therefore stops the run, with nothing dropped. To back out mid-window,
 Ctrl-C the command and confirm `SELECT query_id FROM system.processes WHERE startsWith(query_id, 'r12-')`
 is empty, then run the statements in `BACK_OUT_SQL` (`src/lib/session-repartition.ts`): exchange
 the tables back, rename the daily table to `session_events_daily_backed_out`, `SYSTEM START MERGES`

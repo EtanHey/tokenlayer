@@ -443,7 +443,7 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     const big = await biggest();
     const plan = await repartitionSessionEvents(ch.client, { floorBytes: 0, dryRun: true });
     // The seed holds 6 kept rows (both versions of recent-a) and 1 expired one.
-    expect(plan.deletion).toEqual({ keptRows: 11, deletedRows: 3001, freedBytes: expect.any(Number) });
+    expect(plan.deletion).toEqual({ keptRows: 11, deletedRows: 3001, freedBytes: expect.any(Number), certainFreedBytes: 0 }); // every part keeps something
     expect(plan.deletion!.freedBytes).toBeGreaterThan(0.98 * big.bytes);
     expect(plan.deletion!.freedBytes).toBeLessThan(await partBytes("session_events"));
     expect(plan.actions!.join("\n")).toMatch(/keep 11 rows and delete 3001 expired rows/);
@@ -467,6 +467,82 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     expect(plan.remaining.map(p => p.part)).not.toContain("202001_1_9_1");
     await expect(repartitionSessionEvents(stale(Infinity), { floorBytes: 0 })).rejects.toThrow(/202001_1_9_1.*rerun/);
     expect(await tables()).toEqual([{ name: "session_events", partition_key: "toYYYYMM(ts)" }]);
+  }, 60_000);
+
+  repartitionCase("K7: when the kept rows take more disk than estimated, the watchdog stops the copy, nothing is lost and a rerun finishes", async () => {
+    // One day, lines of equal length: 99% expired and repetitive, 1% kept and incompressible. Both shares say 1%, but
+    // the kept rows hold most of the part's compressed bytes. Their paths sort first, so their copies land early.
+    await freshMonthly(() => ch.client.exec(
+      `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, line_bytes, ts, ingested_at, raw)
+       SELECT 'm4', if(number < 1000, 'antigravity', 'claude'), if(number < 1000, concat('a-kept-', leftPad(toString(number), 6, '0')), 'gone'), 'g1', number,
+         toString(number), 2000, toStartOfDay(now64(3, 'UTC')) - INTERVAL 45 DAY, now64(3, 'UTC') - INTERVAL 1 HOUR,
+         if(number < 1000, randomPrintableASCII(2000), repeat('x', 2000))
+       FROM numbers(100000) SETTINGS max_insert_threads = 1, max_threads = 1`));
+    const kept = async (table: string, final = "") => (await ch.client.exec(
+      `SELECT count(), sum(sipHash64(path, byte_offset, content_hash, ts, ingested_at, raw)) FROM tokenlayer.${table} ${final} WHERE harness = 'antigravity'`)).trim();
+    const before = await kept("session_events");
+    expect(before).toStartWith("1000\t");
+    const { bytes } = await biggest();
+    // Real bytes on disk, outdated parts included, so free disk falls as the copy lands.
+    const onDisk = async () => Number(await ch.client.exec(
+      "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'tokenlayer' AND startsWith(table, 'session_events')"));
+    const start = await onDisk(), floorBytes = 2 ** 40;
+    const options = { floorBytes, killMarginBytes: 0, settleMs: 0, watchMs: 100, freeBytes: async () => floorBytes + bytes / 5 + start - await onDisk() };
+    expect((await repartitionSessionEvents(ch.client, { ...options, dryRun: true })).refusal).toBeUndefined(); // the estimate admits it
+    const killed = await repartitionSessionEvents(ch.client, { ...options, extraCopySettings: { ...SLOW_COPY, min_insert_block_size_rows: 100 } });
+    expect(killed.state).toBe("partial");
+    expect(killed.stopped).toMatch(/fell under.*killed it/);
+    expect(await runningCopies(ch)).toBe(0);
+    expect(await liveCount()).toBeGreaterThan(0); // part of the copy had landed
+    expect(await archiveCount()).toBe(100_000);
+    expect(await kept("session_events_monthly")).toBe(before);
+    const done = await repartitionSessionEvents(ch.client, { floorBytes: 0 });
+    expect(done.state).toBe("done"); // the run's own check: 0 kept keys missing before the part drops
+    expect(done.copied[0].kept).toBe(1000);
+    expect(await kept("session_events", "FINAL")).toBe(before);
+    expect(Number(await ch.client.exec("SELECT count() FROM tokenlayer.session_events FINAL"))).toBe(1000);
+  }, 60_000);
+
+  repartitionCase("K8: the dry run separates what is certain from what is estimated", async () => {
+    await mostlyExpired(3000, 5);
+    const mixed = await biggest();
+    await mostlyExpired(4000, 0);
+    const gone = await biggest();
+    expect(gone.name).not.toBe(mixed.name);
+    const plan = await repartitionSessionEvents(ch.client, { floorBytes: 1000, killMarginBytes: 100, dryRun: true });
+    // Certain: only the part that keeps no rows. Estimated on top: the mixed part's expired share.
+    expect(plan.deletion!.certainFreedBytes).toBe(gone.bytes);
+    expect(plan.deletion!.freedBytes).toBeGreaterThan(gone.bytes);
+    // Worst: the largest part that keeps any row keeps all its bytes, in one day.
+    expect(plan.worstNeedBytes! / (1100 + 4.1 * mixed.bytes)).toBeCloseTo(1, 6);
+    expect(plan.worstNeedBytes!).toBeGreaterThan(plan.needBytes);
+    expect(plan.actions!.join("\n")).toMatch(/estimate/);
+    expect(plan.actions!.join("\n")).not.toMatch(/at least/);
+  }, 60_000);
+
+  repartitionCase("K9: a part with rows that the copy's scan does not find stops the run, and is not dropped", async () => {
+    // Rows that expire in 30 minutes: still kept, but the check before the drop leaves out the next hour.
+    await freshMonthly(() => insert(ch, "session_events", [row("expires-soon", "claude", "now64(3, 'UTC') - INTERVAL 30 DAY + INTERVAL 30 MINUTE")]));
+    const blind = new Proxy(ch.client, {
+      get(target, prop, receiver) {
+        if (prop !== "queryJSON") return Reflect.get(target, prop, receiver);
+        return async (sql: string, o?: { signal?: AbortSignal }) =>
+          /_part AS part/.test(sql) && /WHERE _part = '/.test(sql) ? [] : target.queryJSON(sql, o);
+      },
+    });
+    await expect(repartitionSessionEvents(blind, { floorBytes: 0 })).rejects.toThrow(/found none.*nothing was dropped/);
+    expect(await archiveCount()).toBe(1);
+    expect((await repartitionSessionEvents(ch.client, { floorBytes: 0 })).state).toBe("done");
+    expect(await finalRows()).toEqual([{ path: "expires-soon", harness: "claude" }]);
+  }, 60_000);
+
+  repartitionCase("K10: a partial report lists the remaining parts in the order the next run copies them", async () => {
+    await mostlyExpired(3000, 5);
+    const first = await repartitionSessionEvents(ch.client, { floorBytes: 0, maxParts: 1 });
+    expect(first.remaining.length).toBeGreaterThan(1);
+    const rest = await repartitionSessionEvents(ch.client, { floorBytes: 0 });
+    expect(rest.state).toBe("done");
+    expect(first.remaining.map(p => p.part)).toEqual(rest.copied.map(p => p.part));
   }, 60_000);
 
   repartitionCase("S6: the watchdog kills at the floor plus a margin, before the floor itself breaks", async () => {

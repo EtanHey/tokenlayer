@@ -15,8 +15,9 @@ import { SCHEMA_DIR } from "./schema";
  *   1. Refuse, changing nothing, unless both Macs' shippers run a client that can write more than 100 days in one
  *      insert (shipper-ready.ts), and free disk covers the floor and the watchdog's margin plus the most demanding
  *      part: COPY_GROWTH times its kept rows (their copies stay until it drops) plus DAY_AMPLIFICATION times its
- *      largest kept day. Expired rows are never copied, so they need no disk. A day's size is its kept rows' share of
- *      the part's bytes, by source-line bytes or rows, whichever is larger. Create
+ *      largest kept day. Expired rows are never copied, so they need no disk. A day's size is an estimate: its kept
+ *      rows' share of the part's bytes, by source-line bytes or rows, whichever is larger. Kept rows that compress
+ *      worse than the expired ones take more; step 2's watchdog then stops the copy and the part stays. Create
  *      session_events_daily_next from schema/004 with migration 011's TTL, then EXCHANGE it with the live table and
  *      rename the old one to session_events_monthly. Shippers keep inserting; from here they write daily parts.
  *   2. With the archive's merges stopped and the live table in WINDOW_SETTINGS, for each archive part, the one that
@@ -150,8 +151,17 @@ export type RepartitionReport = {
   /** Dry run: what a real run would do next, and why it would refuse. */
   actions?: string[];
   refusal?: string;
-  /** Dry run: rows the run keeps, expired rows it deletes for good, and the disk those free (a low estimate). */
-  deletion?: { keptRows: number; deletedRows: number; freedBytes: number };
+  /**
+   * Dry run: needBytes if the estimate is as wrong as it can be. Each part that keeps any row is taken to keep all its
+   * bytes, and its worst day to be the whole part: a day's rows are some of the part's rows, so they cannot hold more
+   * of its bytes than it has. As good as COPY_GROWTH and DAY_AMPLIFICATION are, which are measured.
+   */
+  worstNeedBytes?: number;
+  /**
+   * Dry run: rows the run keeps, and expired rows it deletes for good. `freedBytes` estimates the disk those free (see
+   * sizeDays) and can be too high or too low; `certainFreedBytes` counts only the parts that keep no row, which go whole.
+   */
+  deletion?: { keptRows: number; deletedRows: number; freedBytes: number; certainFreedBytes: number };
 };
 export type RepartitionOptions = {
   /** Free disk that must remain throughout the copy. Default 30 GiB (the M1's floor). */
@@ -222,7 +232,7 @@ export type DaySize = { day: string; rows: number; lineBytes: number; bytes: num
  * Each kept day's share of a part's `bytes` on disk; `expired` rows count towards the part, not towards any day. Session
  * text is most of the disk and its size varies by day (live, one day held 14.5% of a part's rows and 21.2% of its line
  * bytes), so a day counts as the larger of its share of line_bytes (the source line's size) and of rows (the per-row
- * columns).
+ * columns). Neither is a share of compressed bytes: rows that compress worse than the rest of the part take more than this.
  */
 export function sizeDays(bytes: number, days: { day: string; rows: number; lineBytes: number }[], expired = { rows: 0, lineBytes: 0 }): DaySize[] {
   const rows = days.reduce((a, d) => a + d.rows, expired.rows), lineBytes = days.reduce((a, d) => a + d.lineBytes, expired.lineBytes);
@@ -380,15 +390,19 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
     if (!source) return { state: "already-daily", freeBytes: freeNow, floorBytes, needBytes: floorBytes, copied, remaining: [] };
     const plan = await leastFirst(db, source);
     const sum = (f: (p: PartPlan) => number) => plan.reduce((a, p) => a + f(p), 0);
-    // Kept bytes are estimated high, so what the expired rows free is estimated low.
-    const deletion = { keptRows: sum(p => p.keptRows), deletedRows: sum(p => p.rows - p.keptRows), freedBytes: sum(p => p.bytes - p.keptBytes) };
+    const deletion = {
+      keptRows: sum(p => p.keptRows), deletedRows: sum(p => p.rows - p.keptRows),
+      freedBytes: sum(p => p.bytes - p.keptBytes), certainFreedBytes: sum(p => (p.keptRows ? 0 : p.bytes)),
+    };
+    const worstNeedBytes = need(plan.map(p => (p.keptRows ? { ...p, keptBytes: p.bytes, maxDayBytes: p.bytes } : p)));
     const actions = [
       ...(source === "session_events" ? ["create session_events_daily_next with 011's TTL", "EXCHANGE it with session_events"] : []),
       ...(source !== "session_events_monthly" ? [`RENAME the monthly table to session_events_monthly`] : []),
       "SYSTEM STOP MERGES session_events_monthly",
       `MODIFY SETTING ${Object.entries(WINDOW_SETTINGS).map(([n, v]) => `${n} = ${v}`).join(", ")} on session_events until done`,
       `copy ${plan.length} parts one day at a time, the least disk need first, then DROP each`,
-      `keep ${deletion.keptRows} rows and delete ${deletion.deletedRows} expired rows for good, freeing at least about ${gib(deletion.freedBytes)} GiB`,
+      `keep ${deletion.keptRows} rows and delete ${deletion.deletedRows} expired rows for good, freeing an estimated ${gib(deletion.freedBytes)} GiB (${gib(deletion.certainFreedBytes)} GiB of it certain: parts that keep no row)`,
+      `the free disk asked for, ${gib(need(plan))} GiB, is an estimate; if kept rows compress worse than expired ones it can take up to ${gib(worstNeedBytes)} GiB, and a copy that runs short is killed with its part kept`,
       "DROP the empty archive",
     ];
     const big = largest(plan);
@@ -397,7 +411,7 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
       ...(big && freeNow < need(plan) ? [`free ${gib(freeNow)} GiB is under the ${gib(need(plan))} GiB that the ${gib(floorBytes)} GiB floor plus ${needText(big)}`] : []),
       ...shippers.map(s => `shipper not ready: ${s}`),
     ].join("; ") || undefined;
-    return { state: "dry-run", freeBytes: freeNow, floorBytes, needBytes: need(plan), copied, remaining: plan, actions, deletion, ...(refusal ? { refusal } : {}) };
+    return { state: "dry-run", freeBytes: freeNow, floorBytes, needBytes: need(plan), worstNeedBytes, copied, remaining: plan, actions, deletion, ...(refusal ? { refusal } : {}) };
   }
 
   // Step 1 (or its crash leftovers).
@@ -455,6 +469,8 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
     const started = Date.now();
     const cutoff = await cutoffNow(ch);
     const scanned = (await partRows(ch, "session_events_monthly", cutoff, p.part)).get(p.part);
+    // Without its rows every day would be skipped, and the check before the drop leaves out rows that expire within the hour.
+    if (!scanned && p.rows > 0) throw new Error(`part ${p.part} has ${p.rows} rows but the scan found none; nothing was dropped. Rerun to resume`);
     const days = sizeDays(p.bytes, scanned?.days ?? [], scanned?.expired);
     // Days with kept rows still to copy: a rerun skips days an earlier run's copy already landed.
     const todo: DaySize[] = [];
@@ -515,7 +531,7 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
        AND positionCaseInsensitive(query, 'session_events') > 0`);
     if (old.length) stopped = `session_events inserts are still running (${old.map(o => o.query_id).join(", ")}); rerun once they end`;
   }
-  remaining = await parts(ch, "session_events_monthly");
+  remaining = await leastFirst(ch, "session_events_monthly");
   if (remaining.length || stopped) {
     return { state: "partial", freeBytes: await free(), floorBytes, needBytes: need(remaining), copied, remaining, ...(stopped ? { stopped } : {}) };
   }
