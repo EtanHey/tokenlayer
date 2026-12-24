@@ -101,6 +101,7 @@ Every 15 minutes it also reads the hub's accounts and alerts, once a day per acc
 - the provider refuses an account and it needs a new sign-in (any provider);
 - a Claude account has had no reading for 30 minutes while another Claude account is in use. A quiet account
   that routing does not use can trigger this too: readings come only from served requests.
+  An account whose last reading says its week is used up is left out until its weekly reset passes.
 
 Replace `<path>` with the outbox file path. Later installs reuse the value from the installed plist.
 

@@ -56,6 +56,12 @@ function window(s: Map<string, string>, name: string, now: number): Window {
   return { resetMs, util, exhausted };
 }
 
+/** The last reading says the week is used up and its reset is still ahead. */
+export function weekFull(q: Credential["quota"], now: number) {
+  const week = window(signalsOf(q), "7d", now);
+  return week.exhausted && week.resetMs !== null;
+}
+
 /** Shared quota facts for a credential. Block codes are private to the rank adapter; the writer needs only zero/nonzero. */
 export function quotaFacts(c: Credential, now: number, check = true, checkWeekly = true) {
   const s = signalsOf(c.quota), h5 = window(s, "5h", now), d7 = window(s, "7d", now), unified = window(s, "", now);
