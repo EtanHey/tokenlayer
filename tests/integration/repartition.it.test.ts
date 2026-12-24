@@ -366,6 +366,109 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
 
   const lowWhileCopying = (low: () => Promise<number>) => async () => (await runningCopies(ch)) ? low() : 2 ** 50;
 
+  // ---- A part is sized by the rows its copy will write ----
+  /** One insert (one part) at a single instant 45 days ago: `expired` claude rows, then `kept` Antigravity rows, `text` random bytes each. */
+  const mostlyExpired = (expired: number, kept: number, text = 2000) => ch.client.exec(
+    `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, line_bytes, ts, ingested_at, raw)
+     SELECT 'm4', if(number < ${expired}, 'claude', 'antigravity'), concat(if(number < ${expired}, 'gone-', 'kept-'), leftPad(toString(number), 6, '0')), 'g1', number,
+       toString(number), ${text}, toStartOfDay(now64(3, 'UTC')) - INTERVAL 45 DAY, now64(3, 'UTC') - INTERVAL 1 HOUR, randomPrintableASCII(${text})
+     FROM numbers(${expired + kept}) SETTINGS max_insert_threads = 1, max_threads = 1`);
+  const biggest = async () => {
+    const [p] = await ch.client.queryJSON<{ name: string; bytes: string; rows: string }>(`SELECT name, toString(bytes_on_disk) AS bytes, toString(rows) AS rows
+      FROM system.parts WHERE database = 'tokenlayer' AND table = 'session_events' AND active ORDER BY bytes_on_disk DESC LIMIT 1`);
+    return { name: p.name, bytes: Number(p.bytes), rows: Number(p.rows) };
+  };
+  const keptPaths = (from: number, n: number) =>
+    Array.from({ length: n }, (_, i) => ({ path: `kept-${String(from + i).padStart(6, "0")}`, harness: "antigravity" }));
+
+  repartitionCase("K1: a part that is nearly all expired needs disk for its kept rows only, and every kept row arrives", async () => {
+    await mostlyExpired(3000, 5);
+    const big = await biggest();
+    expect(big.rows).toBe(3005);
+    const floorBytes = 2 ** 40;
+    // Half the part: sized by all its rows it would need 4.1 times its bytes (1.1 x the part + 3 x its one day).
+    const options = { floorBytes, killMarginBytes: 0, settleMs: 0, freeBytes: async () => floorBytes + big.bytes / 2 };
+    expect((await repartitionSessionEvents(ch.client, { ...options, dryRun: true })).refusal).toBeUndefined();
+    expect((await repartitionSessionEvents(ch.client, options)).state).toBe("done");
+    // The seed's Antigravity, 1970 and in-window rows, and the big part's own kept rows.
+    expect(await finalRows()).toEqual([...expected, ...keptPaths(3000, 5)].sort((a, b) => (a.path < b.path ? -1 : 1)));
+  }, 60_000);
+
+  repartitionCase("K2: a part whose kept rows do not fit is refused and nothing changes", async () => {
+    await mostlyExpired(1500, 1500);
+    const big = await biggest();
+    const floorBytes = 2 ** 40;
+    // Room for the kept half once, not for the merges of its day.
+    const options = { floorBytes, killMarginBytes: 0, settleMs: 0, freeBytes: async () => floorBytes + big.bytes * 0.6 };
+    await expect(repartitionSessionEvents(ch.client, options)).rejects.toThrow(new RegExp(`${big.name}.*nothing changed`));
+    expect(await tables()).toEqual([{ name: "session_events", partition_key: "toYYYYMM(ts)" }]);
+    expect(await liveCount()).toBe(3007);
+    // 1.1 + 3 times the kept half, not 4.1 times the part.
+    const { needBytes } = await repartitionSessionEvents(ch.client, { ...options, dryRun: true });
+    expect((needBytes - floorBytes) / big.bytes).toBeGreaterThan(2);
+    expect((needBytes - floorBytes) / big.bytes).toBeLessThan(2.2);
+  }, 60_000);
+
+  repartitionCase("K3: a rerun after a kill passes the same gate, sized by kept rows", async () => {
+    await freshMonthly(() => mostlyExpired(20_000, 50, 400));
+    const { bytes } = await biggest();
+    const floorBytes = 2 ** 40;
+    const room = async () => floorBytes + bytes / 2;
+    const options = { floorBytes, killMarginBytes: 0, settleMs: 0, watchMs: 100 };
+    const killed = await repartitionSessionEvents(ch.client, {
+      ...options, extraCopySettings: SLOW_COPY, freeBytes: async () => (await runningCopies(ch)) ? 0 : room(),
+    });
+    expect(killed.state).toBe("partial");
+    expect(killed.stopped).toMatch(/killed it/);
+    expect(await archiveCount()).toBe(20_050);
+    // Kept rows that do not fit still stop a resumed run before it copies anything.
+    const short = await repartitionSessionEvents(ch.client, { ...options, freeBytes: async () => floorBytes + bytes / 1000 });
+    expect(short.stopped).toMatch(/1 days left to copy/);
+    expect(await archiveCount()).toBe(20_050);
+    expect((await repartitionSessionEvents(ch.client, { ...options, freeBytes: room })).state).toBe("done");
+    expect(await finalRows()).toEqual(keptPaths(20_000, 50));
+  }, 60_000);
+
+  repartitionCase("K4: the part that needs the least disk goes first, so a fully expired one frees its disk before any copy", async () => {
+    await mostlyExpired(3000, 0);
+    const big = await biggest();
+    const report = await repartitionSessionEvents(ch.client, { floorBytes: 0, maxParts: 1 });
+    expect(report.copied.map(p => p.part)).toEqual([big.name]);
+    expect(report.copied[0].kept).toBe(0);
+    expect(await liveCount()).toBe(0);
+  }, 60_000);
+
+  repartitionCase("K5: the dry run says how many rows the run keeps and deletes, and the disk that frees", async () => {
+    await mostlyExpired(3000, 5);
+    const big = await biggest();
+    const plan = await repartitionSessionEvents(ch.client, { floorBytes: 0, dryRun: true });
+    // The seed holds 6 kept rows (both versions of recent-a) and 1 expired one.
+    expect(plan.deletion).toEqual({ keptRows: 11, deletedRows: 3001, freedBytes: expect.any(Number) });
+    expect(plan.deletion!.freedBytes).toBeGreaterThan(0.98 * big.bytes);
+    expect(plan.deletion!.freedBytes).toBeLessThan(await partBytes("session_events"));
+    expect(plan.actions!.join("\n")).toMatch(/keep 11 rows and delete 3001 expired rows/);
+  }, 60_000);
+
+  repartitionCase("K6: a part merged away while the plan is read is sized again, never taken for fully expired", async () => {
+    /** The first `n` part lists still name a part a merge has just replaced, so the row scan finds none of its rows. */
+    const stale = (n: number) => {
+      let lists = 0;
+      return new Proxy(ch.client, {
+        get(target, prop, receiver) {
+          if (prop !== "queryJSON") return Reflect.get(target, prop, receiver);
+          return async (sql: string, o?: { signal?: AbortSignal }) => {
+            const rows = await target.queryJSON(sql, o);
+            return /FROM system\.parts/.test(sql) && lists++ < n ? [...rows, { partition: "202001", part: "202001_1_9_1", bytes: String(2 ** 33), rows: "10" }] : rows;
+          };
+        },
+      });
+    };
+    const plan = await repartitionSessionEvents(stale(1), { floorBytes: 0, dryRun: true });
+    expect(plan.remaining.map(p => p.part)).not.toContain("202001_1_9_1");
+    await expect(repartitionSessionEvents(stale(Infinity), { floorBytes: 0 })).rejects.toThrow(/202001_1_9_1.*rerun/);
+    expect(await tables()).toEqual([{ name: "session_events", partition_key: "toYYYYMM(ts)" }]);
+  }, 60_000);
+
   repartitionCase("S6: the watchdog kills at the floor plus a margin, before the floor itself breaks", async () => {
     await freshMonthly(() => bulk(ch, 20_000)); // only the slow part, so a low read always lands during its copy
     const floorBytes = 2 ** 40;

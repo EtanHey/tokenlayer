@@ -370,22 +370,26 @@ TTL merge, which never touches a part over the 1 GiB cap. Ship inserts set
 A table created before R12 is monthly. On monthly partitions, TTL merges rewrite a part up to
 hourly to remove one hour's rows. They never delete rows in a part over 1 GiB, and parts written
 before migration 011 carry no TTL information until they merge. Move it with
-`bun run schema:repartition` in an announced window (`--dry-run` first, which sends SELECTs only;
+`bun run schema:repartition` in an announced window (`--dry-run` first, which sends SELECTs only and
+reports under `deletion` the rows the run keeps, the expired rows it deletes for good, and a low
+estimate of the bytes that frees;
 `--floor-gib`, default 30; `--max-parts` to stop early; `--disk-multiplier`, default 3). A flag that is
 not a plain number refuses before connecting. It does the following:
 1. Refuses, changing nothing, unless both Macs' running shippers load a client that sets
    `max_partitions_per_insert_block = 0` (it reads launchd on this Mac and, over ssh, on the M4
    (`TOKENLAYER_M4_HOST`, default `macbook-pro`); an older shipper would retry a batch spanning
    over 100 days for ever), and free disk (`df`, which is `free_space + keep_free_space`) covers
-   the floor plus a 2 GiB kill margin plus the most demanding part: 1.1 times the part (its copied
-   days stay until the part drops) plus 3 times its largest day. A day's size is its share of the
-   part by source-line bytes or by rows, whichever is larger. It then exchanges in an empty daily table built from
+   the floor plus a 2 GiB kill margin plus the most demanding part: 1.1 times the rows it keeps
+   (their copies stay until the part drops) plus 3 times its largest kept day. Expired rows are never
+   copied, so they need no disk. A day's size is its kept rows' share of the part by source-line bytes
+   or by rows, whichever is larger. If merges keep replacing parts while they are sized, it stops and
+   asks for a rerun. It then exchanges in an empty daily table built from
    `schema/004` and migration 011, and keeps the old one as `session_events_monthly`, with merges
    stopped. Shippers keep writing to the daily table. During the copy the daily table fsyncs inserted
    and merged parts and keeps outdated parts 10 s (`old_parts_lifetime`); step 3 resets both.
-2. For each archive part, smallest first: it skips days whose kept keys the live table already
-   holds at the same or a newer version (a rerun after a kill), and waits until free disk covers
-   step 1's test for the days left (a resumed run is held to it too). Then one UTC day at a time:
+2. For each archive part, the one that needs the least disk first (so fully expired parts free theirs
+   before any copy): it skips days whose kept keys the live table already holds at the same or a
+   newer version (a rerun after a kill), and waits until free disk covers step 1's test for the days left (a resumed run is held to it too). Then one UTC day at a time:
    it waits until free disk minus 3 times the day clears the floor plus the margin, then inserts
    the day's kept rows under a `query_id` starting `r12-`, every version as it is. A watchdog
    reads free disk every second and `KILL QUERY`s the copy once it falls under the floor plus
