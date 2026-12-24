@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { plan, prelude, quote, run } from '../../scripts/after-merge-install';
@@ -229,47 +229,92 @@ test('a release-pinned ship gets backed up, repointed, linted and reloaded even 
     ${ship.verify}`)).toBe(0);
 });
 
-test('M1 scheduled jobs follow the pin, with no forced run and no installation of an absent forecast', () => {
-  for (const name of ['agy-quota', 'forecast', 'usage-daily']) {
-    const id = 'm1-' + name;
-    expect(step('m1-drift').after).toContain(id);
-    expect(step(id).apply.join('\n')).toContain('repoint');
-    expect(step(id).apply.join('\n')).not.toContain('kickstart');
-  }
-  expect(check('m1-forecast', '', step('m1-forecast').done)).toBe(0);
-  expect(check('m1-forecast', '')).toBe(0);
-});
-
-test('modelcheck is rendered from its template when that changed, reloaded either way, and skipped where not installed', () => {
-  const job = step('m1-modelcheck');
-  // A fake setup.sh: drift exits 1 for the ClickHouse job, as it does outside a window.
-  const setup = (interval: number, loaded = '$CUR') => `
-    p="$LA/com.tokenlayer.modelcheck.plist"
-    echo "<string>$CUR</string><integer>${interval}</integer>" > "$p"
+// A fake setup.sh and launchd for one scheduled job. Its drift exits 1 for the ClickHouse job, as it does outside a window.
+const scheduled = (name: string, interval?: number, loaded = '$CUR') => `
+    ${interval ? `echo "<string>$CUR/bin/job</string><integer>${interval}</integer>" > "$LA/com.tokenlayer.${name}.plist"` : ''}
     cat > "$APP/scripts/deploy/setup.sh" <<'SETUP'
 #!/bin/bash
-p="$HOME/Library/LaunchAgents/com.tokenlayer.modelcheck.plist"
+p="$HOME/Library/LaunchAgents/com.tokenlayer.${name}.plist"
 echo "$*" >> "$HOME/actions"
 if [[ $1 == drift ]]; then
-  if grep -q '<integer>900<' "$p"; then echo 'ok    modelcheck'; else echo 'DRIFT modelcheck:'; fi
+  if grep -q '<integer>900<' "$p"; then echo 'ok    ${name}'; else echo 'DRIFT ${name}:'; fi
   echo 'DRIFT clickhouse:'; exit 1
 fi
-echo "<string>$HOME/.config/tokenlayer/app/current</string><integer>900</integer>" > "$p"
+echo "<string>$HOME/.config/tokenlayer/app/current/bin/job</string><integer>900</integer>" > "$p"
 SETUP
     chmod +x "$APP/scripts/deploy/setup.sh"
     echo 'export function replaceService(label) { console.log("reload " + label) }' > "$APP/scripts/deploy/launchd.ts"
-    launchctl() { printf '\\tworking directory = %s\\n' "${loaded}"; }`;
-  expect(check(job.id, setup(3600))).toBe(1);
-  expect(check(job.id, setup(900, '$REPO'))).toBe(1);
-  expect(check(job.id, setup(3600), `
-    ${job.apply.join('\n')}
-    grep -q '<integer>3600<' "$B/com.tokenlayer.modelcheck.plist"
-    grep -qx 'modelcheck m1' "$HOME/actions"
-    ${job.verify}`)).toBe(0);
-  expect(check(job.id, setup(900), `
-    [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.modelcheck' ]]
-    ! grep -qx 'modelcheck m1' "$HOME/actions"
-    ${job.verify}`)).toBe(0);
-  expect(check(job.id, '', job.done)).toBe(0);
-  expect(check(job.id, '')).toBe(0);
+    launchctl() { printf '\\tprogram = %s/bin/job\\n' "${loaded}"; }`;
+
+for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelcheck'])
+  test(`${name} is rendered from its template when that changed, only reloaded when it matches, and never kickstarted`, () => {
+    const job = step(`m1-${name}`);
+    expect(check(job.id, scheduled(name, 3600))).toBe(1);
+    expect(check(job.id, scheduled(name, 900, '$REPO'))).toBe(1);
+    expect(check(job.id, scheduled(name, 3600), `
+      ${job.apply.join('\n')}
+      grep -q '<integer>3600<' "$B/com.tokenlayer.${name}.plist"
+      grep -qx '${name} m1' "$HOME/actions"
+      ${job.verify}`)).toBe(0);
+    expect(check(job.id, scheduled(name, 900), `
+      # macOS bash 3.2 does not stop on a failed [[ ]], and no bash stops on a failed "!", so exit by hand.
+      [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]] || exit 95
+      ! grep -qx '${name} m1' "$HOME/actions" || exit 94
+      ${job.verify}`)).toBe(0);
+    expect(job.apply.join('\n')).not.toContain('kickstart');
+  });
+
+for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelcheck'])
+  test(`${name} is not reloaded while it is running, because a reload would kill that run`, () => {
+    const job = step(`m1-${name}`);
+    const launchd = (pid: string) => `${scheduled(name, 900)}
+      launchctl() { printf '\\tprogram = %s/bin/job\\n${pid}' "$CUR"; }`;
+    expect(check(job.id, launchd('\\tpid = 4242\\n'), `
+      out=$(${job.apply.join('\n')})
+      [[ $out != *'reload com.tokenlayer.${name}'* && $out == *'com.tokenlayer.${name} is running'* ]] || exit 95
+      ! grep -qx '${name} m1' "$HOME/actions" || exit 94
+      ${job.verify}`)).toBe(0);
+    expect(check(job.id, launchd(''), `
+      [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]]`)).toBe(0);
+  });
+
+for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelcheck'])
+  test(`${name} is left alone and its step fails when the drift scan stops before naming any job`, () => {
+    const job = step(`m1-${name}`);
+    // One malformed plist makes plutil throw, so jobs.ts exits 1 without a line for any job. This job's own plist matches.
+    expect(check(job.id, `${scheduled(name, 900)}
+      cat > "$APP/scripts/deploy/setup.sh" <<'SETUP'
+#!/bin/bash
+echo "$*" >> "$HOME/actions"
+if [[ $1 == drift ]]; then echo 'error: plutil: Unexpected character at line 1' >&2; exit 1; fi
+SETUP
+      launchctl() { printf '\\tprogram = %s/bin/job\\n\\tpid = 4242\\n' "$CUR"; }`, `
+      set +e; out=$(set -e; { ${job.apply.join('\n')}
+      } 2>&1); rc=$?; set -e
+      ! grep -qx '${name} m1' "$HOME/actions" || exit 94
+      [[ $out != *reload* ]] || exit 95
+      [[ $rc != 0 && $out == *'no drift result for ${name}'* ]] || exit 96`)).toBe(0);
+  });
+
+test('an optional job that is not installed is skipped, never created', () => {
+  for (const name of ['forecast', 'modelcheck']) {
+    const job = step(`m1-${name}`);
+    expect(check(job.id, '', job.done)).toBe(0);
+    expect(check(job.id, '')).toBe(0);
+  }
+});
+
+test('a required job that is not installed stops the run at its own step, before anything is rendered', () => {
+  for (const name of ['hubupdate', 'agy-quota', 'usage-daily']) {
+    const job = step(`m1-${name}`);
+    expect(job.done).toBeUndefined();
+    expect(check(job.id, scheduled(name), `
+      set +e; (set -e; ${job.apply.join('\n')}) 2>/dev/null; rc=$?; set -e
+      [[ $rc != 0 && ! -e "$LA/com.tokenlayer.${name}.plist" ]]`)).toBe(0);
+    expect(check(job.id, `${scheduled(name)}\nexec 2>/dev/null`)).toBe(1);
+  }
+});
+
+test('the hubupdate template has no run at load, so a render or reload never starts an update', () => {
+  expect(readFileSync('launchd/com.tokenlayer.hubupdate.plist.template', 'utf8')).not.toContain('RunAtLoad');
 });

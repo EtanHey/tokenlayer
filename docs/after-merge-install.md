@@ -32,8 +32,7 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
 | 9 | M1 | schema 008a, 006, 009, 010a, 012 | prepare first-ingest storage and heartbeats before ship and ratchet-live | tables and materialized view exist, view markers match and both views bind |
 | 10–11 | both | ship | before the ratchet snapshot (H1) | KeepAlive check and an ok heartbeat in 120 s |
 | 12–14 | M1 | drain, fable, dashboard | R10 §4 B, F3/F4, D1 | KeepAlive check, saved fable request applied, `/api/burn` returns rows |
-| 15–18 | M1 | hubupdate, agy-quota, forecast if installed, usage-daily | scheduled jobs follow the pin | launchd points at `app/current` |
-| 19 | M1 | modelcheck if installed | its plist is rendered again when the template changed, with the installed outbox; the other jobs only follow the pin | drift reads `ok modelcheck`, launchd uses `app/current` |
+| 15–19 | M1 | hubupdate, agy-quota, forecast if installed, usage-daily, modelcheck if installed | scheduled jobs follow the pin and [their templates](#scheduled-jobs-follow-their-templates) | drift reads `ok <job>`, launchd uses `app/current` |
 | 20–21 | both | jev bundle | J2 | installed bundle matches the build and a run exits 0 |
 | 22–24 | both | M4 usage and title bundles, title delivery to M1, M4 usage plist | U2–U4, R9, R11 §4.3 | fresh usage and titles, Homebrew bun, no new `vp:` lines after reload |
 | 25 | M1 | ratchet-live snapshot | once both ships beat (H1/H2) | tree matches the pin, load exits 0 and both heartbeat rows are ≤ 900 s |
@@ -44,12 +43,33 @@ and `mv_session_first_ingest` before the lag reader runs. Rollback leaves the ne
 Only Etan decides whether to drop them. Allow a [full hour of live data](ratchet.md#first-ingest-storage-r2)
 after initial creation before using the lag measurement.
 
+## Scheduled jobs follow their templates
+
+Steps 15–19 back up the installed plist and compare it with its template in the new pin:
+
+- **It differs:** `setup.sh <job> m1` renders, lints and reloads it. Modelcheck keeps the outbox from the
+  installed plist; the other four have no value of their own to keep.
+- **It matches:** the job is only reloaded, once per installed commit. A reload runs agy-quota and usage-daily
+  straight away (`RunAtLoad`); hubupdate, forecast and modelcheck wait for their schedule. A job that is running
+  at that moment is left alone, and the step prints `<label> is running: reload skipped`.
+- **It is not installed:** forecast and modelcheck are skipped, never created. A missing hubupdate, agy-quota or
+  usage-daily stops the run.
+- **The comparison gives no result for the job** (for example, another plist is malformed and stops the scan): the
+  job is left alone and the run stops with `no drift result for <job>`.
+
+When the plist differs, `setup.sh` reloads the job even if it is running, which ends that run. If that cuts off a
+hub upgrade, hubupdate's next run [recovers it](../src/hubupdate/README.md) and can record that hub version as failed.
+
+The always-running jobs (ship, drain, fable, dashboard) only follow the pin. After a change to one of their
+templates, `setup.sh drift` stops the run until that job is installed by hand
+([pinned installs](pinned-installs.md#every-job-from-the-repo-and-drift)).
+
 ## Check launchd jobs under load
 
-The installer backs up each managed plist before moving checkout and direct `app/<40-hex-sha>`
-paths to `app/current`. It lints the result and reloads the service. Scheduled jobs keep their
-normal launch policy. The step numbers above assume the default run. An approved ClickHouse
-window adds a server step after the scheduled jobs.
+For the always-running jobs, the installer backs up each plist before moving checkout and direct
+`app/<40-hex-sha>` paths to `app/current`. It lints the result and reloads the service. The step
+numbers above assume the default run. An approved ClickHouse window adds a server step after the
+scheduled jobs.
 
 If a step fails after repointing a plist, a rerun backs up and restores the already-repointed
 plist on rollback. To recover the original checkout or fixed release path, use the first run's
