@@ -366,6 +366,307 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
 
   const lowWhileCopying = (low: () => Promise<number>) => async () => (await runningCopies(ch)) ? low() : 2 ** 50;
 
+  // ---- A part is sized by the rows its copy will write ----
+  /** One insert (one part) at a single instant 45 days ago: `expired` claude rows, then `kept` Antigravity rows, `text` random bytes each. */
+  const mostlyExpired = (expired: number, kept: number, text = 2000) => ch.client.exec(
+    `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, line_bytes, ts, ingested_at, raw)
+     SELECT 'm4', if(number < ${expired}, 'claude', 'antigravity'), concat(if(number < ${expired}, 'gone-', 'kept-'), leftPad(toString(number), 6, '0')), 'g1', number,
+       toString(number), ${text}, toStartOfDay(now64(3, 'UTC')) - INTERVAL 45 DAY, now64(3, 'UTC') - INTERVAL 1 HOUR, randomPrintableASCII(${text})
+     FROM numbers(${expired + kept}) SETTINGS max_insert_threads = 1, max_threads = 1`);
+  const biggest = async () => {
+    const [p] = await ch.client.queryJSON<{ name: string; bytes: string; rows: string }>(`SELECT name, toString(bytes_on_disk) AS bytes, toString(rows) AS rows
+      FROM system.parts WHERE database = 'tokenlayer' AND table = 'session_events' AND active ORDER BY bytes_on_disk DESC LIMIT 1`);
+    return { name: p.name, bytes: Number(p.bytes), rows: Number(p.rows) };
+  };
+  /**
+   * The client with its copies made endless: each reads its rows by joining them to an infinite stream of numbers on
+   * byte_offset, and rows from `holdFrom` on wait for a number that never comes. So the rows before `holdFrom` land, the
+   * others cannot, and only a KILL ends the INSERT, however fast or slow the machine is. `onCopy` may replace its answer.
+   */
+  const endlessCopies = (holdFrom: number, onCopy: (running: Promise<string>) => Promise<string> = running => running) => new Proxy(ch.client, {
+    get(target, prop, receiver) {
+      if (prop !== "exec") return Reflect.get(target, prop, receiver);
+      return (sql: string, o?: { queryId?: string; signal?: AbortSignal }) => {
+        if (!o?.queryId?.startsWith("r12-")) return target.exec(sql, o);
+        const m = /^(INSERT INTO \S+ \(.*?\)) SELECT (.*?) FROM (\S+ WHERE [\s\S]*?)\n\s*SETTINGS ([\s\S]*)$/.exec(sql);
+        if (!m) throw new Error("test proxy could not make the copy endless");
+        const [, into, cols, from, settings] = m;
+        return onCopy(target.exec(`${into} SELECT ${cols} FROM system.numbers AS n INNER JOIN (SELECT ${cols} FROM ${from}) AS a
+          ON n.number = if(a.byte_offset < ${holdFrom}, a.byte_offset, bitShiftLeft(toUInt64(1), 60) + a.byte_offset)
+          SETTINGS ${settings}, join_algorithm = 'hash', query_plan_join_swap_table = 'false',
+            max_joined_block_size_rows = 64, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0`, o)); // or the join holds back its few rows
+      };
+    },
+  });
+  const keptPaths = (from: number, n: number) =>
+    Array.from({ length: n }, (_, i) => ({ path: `kept-${String(from + i).padStart(6, "0")}`, harness: "antigravity" }));
+
+  repartitionCase("K1: a part that is nearly all expired needs disk for its kept rows only, and every kept row arrives", async () => {
+    await mostlyExpired(3000, 5);
+    const big = await biggest();
+    expect(big.rows).toBe(3005);
+    const floorBytes = 2 ** 40;
+    // Half the part: sized by all its rows it would need 4.1 times its bytes (1.1 x the part + 3 x its one day).
+    const options = { floorBytes, killMarginBytes: 0, settleMs: 0, freeBytes: async () => floorBytes + big.bytes / 2 };
+    expect((await repartitionSessionEvents(ch.client, { ...options, dryRun: true })).refusal).toBeUndefined();
+    expect((await repartitionSessionEvents(ch.client, options)).state).toBe("done");
+    // The seed's Antigravity, 1970 and in-window rows, and the big part's own kept rows.
+    expect(await finalRows()).toEqual([...expected, ...keptPaths(3000, 5)].sort((a, b) => (a.path < b.path ? -1 : 1)));
+  }, 60_000);
+
+  repartitionCase("K2: a part whose kept rows do not fit is refused and nothing changes", async () => {
+    await mostlyExpired(1500, 1500);
+    const big = await biggest();
+    const floorBytes = 2 ** 40;
+    // Room for the kept half once, not for the merges of its day.
+    const options = { floorBytes, killMarginBytes: 0, settleMs: 0, freeBytes: async () => floorBytes + big.bytes * 0.6 };
+    await expect(repartitionSessionEvents(ch.client, options)).rejects.toThrow(new RegExp(`${big.name}.*nothing changed`));
+    expect(await tables()).toEqual([{ name: "session_events", partition_key: "toYYYYMM(ts)" }]);
+    expect(await liveCount()).toBe(3007);
+    // 1.1 + 3 times the kept half, not 4.1 times the part.
+    const { needBytes } = await repartitionSessionEvents(ch.client, { ...options, dryRun: true });
+    expect((needBytes - floorBytes) / big.bytes).toBeGreaterThan(2);
+    expect((needBytes - floorBytes) / big.bytes).toBeLessThan(2.2);
+  }, 60_000);
+
+  repartitionCase("K3: a rerun after a kill passes the same gate, sized by kept rows", async () => {
+    await freshMonthly(() => mostlyExpired(20_000, 50, 400));
+    const { bytes } = await biggest();
+    const floorBytes = 2 ** 40;
+    const room = async () => floorBytes + bytes / 2;
+    const options = { floorBytes, killMarginBytes: 0, settleMs: 0, watchMs: 100 };
+    const killed = await repartitionSessionEvents(endlessCopies(0), {
+      ...options, freeBytes: async () => (await runningCopies(ch)) ? 0 : room(),
+    });
+    expect(killed.state).toBe("partial");
+    expect(killed.stopped).toMatch(/killed it/);
+    expect(await archiveCount()).toBe(20_050);
+    // Kept rows that do not fit still stop a resumed run before it copies anything.
+    const short = await repartitionSessionEvents(ch.client, { ...options, freeBytes: async () => floorBytes + bytes / 1000 });
+    expect(short.stopped).toMatch(/1 days left to copy/);
+    expect(await archiveCount()).toBe(20_050);
+    expect((await repartitionSessionEvents(ch.client, { ...options, freeBytes: room })).state).toBe("done");
+    expect(await finalRows()).toEqual(keptPaths(20_000, 50));
+  }, 60_000);
+
+  repartitionCase("K4: the part that needs the least disk goes first, so a fully expired one frees its disk before any copy", async () => {
+    await mostlyExpired(3000, 0);
+    const big = await biggest();
+    const report = await repartitionSessionEvents(ch.client, { floorBytes: 0, maxParts: 1 });
+    expect(report.copied.map(p => p.part)).toEqual([big.name]);
+    expect(report.copied[0].kept).toBe(0);
+    expect(await liveCount()).toBe(0);
+  }, 60_000);
+
+  repartitionCase("K5: the dry run says how many rows the run keeps and deletes, and the disk that frees", async () => {
+    await mostlyExpired(3000, 5);
+    const big = await biggest();
+    const plan = await repartitionSessionEvents(ch.client, { floorBytes: 0, dryRun: true });
+    // The seed holds 6 kept rows (both versions of recent-a) and 1 expired one.
+    expect(plan.deletion).toEqual({ keptRows: 11, deletedRows: 3001, freedBytes: expect.any(Number), certainFreedBytes: 0 }); // every part keeps something
+    expect(plan.deletion!.freedBytes).toBeGreaterThan(0.98 * big.bytes);
+    expect(plan.deletion!.freedBytes).toBeLessThan(await partBytes("session_events"));
+    expect(plan.actions!.join("\n")).toMatch(/keep 11 rows and delete 3001 expired rows/);
+  }, 60_000);
+
+  repartitionCase("K6: a part merged away while the plan is read is sized again, never taken for fully expired", async () => {
+    /** The first `n` part lists still name a part a merge has just replaced, so the row scan finds none of its rows. */
+    const stale = (n: number) => {
+      let lists = 0;
+      return new Proxy(ch.client, {
+        get(target, prop, receiver) {
+          if (prop !== "queryJSON") return Reflect.get(target, prop, receiver);
+          return async (sql: string, o?: { signal?: AbortSignal }) => {
+            const rows = await target.queryJSON(sql, o);
+            return /FROM system\.parts/.test(sql) && lists++ < n ? [...rows, { partition: "202001", part: "202001_1_9_1", bytes: String(2 ** 33), rows: "10" }] : rows;
+          };
+        },
+      });
+    };
+    const plan = await repartitionSessionEvents(stale(1), { floorBytes: 0, dryRun: true });
+    expect(plan.remaining.map(p => p.part)).not.toContain("202001_1_9_1");
+    await expect(repartitionSessionEvents(stale(Infinity), { floorBytes: 0 })).rejects.toThrow(/202001_1_9_1.*rerun/);
+    expect(await tables()).toEqual([{ name: "session_events", partition_key: "toYYYYMM(ts)" }]);
+  }, 60_000);
+
+  repartitionCase("K7: when the kept rows take more disk than estimated, the watchdog stops the copy, nothing is lost and a rerun finishes", async () => {
+    // One day, lines of equal length: 99% expired and repetitive, 1% kept and incompressible. Both shares say 1%, but
+    // the kept rows hold most of the part's compressed bytes.
+    await freshMonthly(() => ch.client.exec(
+      `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, line_bytes, ts, ingested_at, raw)
+       SELECT 'm4', if(number % 100 = 0, 'antigravity', 'claude'), 'skewed', 'g1', number,
+         toString(number), 2000, toStartOfDay(now64(3, 'UTC')) - INTERVAL 45 DAY, now64(3, 'UTC') - INTERVAL 1 HOUR,
+         if(number % 100 = 0, randomPrintableASCII(2000), repeat('x', 2000))
+       FROM numbers(100000) SETTINGS max_insert_threads = 1, max_threads = 1`));
+    const kept = async (table: string, final = "") => (await ch.client.exec(
+      `SELECT count(), sum(sipHash64(path, byte_offset, content_hash, ts, ingested_at, raw)) FROM tokenlayer.${table} ${final} WHERE harness = 'antigravity'`)).trim();
+    const before = await kept("session_events");
+    expect(before).toStartWith("1000\t");
+    const { bytes } = await biggest();
+    // Real bytes on disk, outdated parts included, so free disk falls as the copy lands.
+    const onDisk = async () => Number(await ch.client.exec(
+      "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'tokenlayer' AND startsWith(table, 'session_events')"));
+    const start = await onDisk(), floorBytes = 2 ** 40;
+    const options = { floorBytes, killMarginBytes: 0, settleMs: 0, watchMs: 100, freeBytes: async () => floorBytes + bytes / 10 + start - await onDisk() };
+    expect((await repartitionSessionEvents(ch.client, { ...options, dryRun: true })).refusal).toBeUndefined(); // the estimate admits it
+    // Half the kept rows land, in parts of about 50; the other half cannot, so the copy is still open whenever the low
+    // reading comes, and only the watchdog can end it.
+    const killed = await repartitionSessionEvents(endlessCopies(50_000), {
+      ...options, extraCopySettings: { max_threads: 1, min_insert_block_size_rows: 50, min_insert_block_size_bytes: 50_000 },
+    });
+    expect(killed.state).toBe("partial");
+    expect(killed.stopped).toMatch(/fell under.*killed it/);
+    expect(killed.stopped).not.toMatch(/already finished/); // the kill ended it
+    expect(await runningCopies(ch)).toBe(0);
+    const landed = await liveCount();
+    expect(landed).toBeGreaterThan(0); // part of the copy had landed, and only part
+    expect(landed).toBeLessThan(1000);
+    expect(await archiveCount()).toBe(100_000);
+    expect(await kept("session_events_monthly")).toBe(before);
+    const done = await repartitionSessionEvents(ch.client, { floorBytes: 0 });
+    expect(done.state).toBe("done"); // the run's own check: 0 kept keys missing before the part drops
+    expect(done.copied[0].kept).toBe(1000);
+    expect(await kept("session_events", "FINAL")).toBe(before);
+    expect(Number(await ch.client.exec("SELECT count() FROM tokenlayer.session_events FINAL"))).toBe(1000);
+  }, 60_000);
+
+  repartitionCase("K8: the dry run separates what is certain from what is estimated", async () => {
+    await mostlyExpired(3000, 5);
+    const mixed = await biggest();
+    await mostlyExpired(4000, 0);
+    const gone = await biggest();
+    expect(gone.name).not.toBe(mixed.name);
+    const plan = await repartitionSessionEvents(ch.client, { floorBytes: 1000, killMarginBytes: 100, dryRun: true });
+    // Certain: only the part that keeps no rows. Estimated on top: the mixed part's expired share.
+    expect(plan.deletion!.certainFreedBytes).toBe(gone.bytes);
+    expect(plan.deletion!.freedBytes).toBeGreaterThan(gone.bytes);
+    // Worst: the largest part that keeps any row keeps all its bytes, in one day.
+    expect(plan.worstNeedBytes! / (1100 + 4.1 * mixed.bytes)).toBeCloseTo(1, 6);
+    expect(plan.worstNeedBytes!).toBeGreaterThan(plan.needBytes);
+    expect(plan.actions!.join("\n")).toMatch(/estimate/);
+    expect(plan.actions!.join("\n")).not.toMatch(/at least/);
+  }, 60_000);
+
+  repartitionCase("K9: a part with rows that the copy's scan does not find stops the run, and is not dropped", async () => {
+    // Rows that expire in 30 minutes: still kept, but the check before the drop leaves out the next hour.
+    await freshMonthly(() => insert(ch, "session_events", [row("expires-soon", "claude", "now64(3, 'UTC') - INTERVAL 30 DAY + INTERVAL 30 MINUTE")]));
+    const blind = new Proxy(ch.client, {
+      get(target, prop, receiver) {
+        if (prop !== "queryJSON") return Reflect.get(target, prop, receiver);
+        return async (sql: string, o?: { signal?: AbortSignal }) =>
+          /_part AS part/.test(sql) && /WHERE _part = '/.test(sql) ? [] : target.queryJSON(sql, o);
+      },
+    });
+    await expect(repartitionSessionEvents(blind, { floorBytes: 0 })).rejects.toThrow(/found none.*nothing was dropped/);
+    expect(await archiveCount()).toBe(1);
+    expect((await repartitionSessionEvents(ch.client, { floorBytes: 0 })).state).toBe("done");
+    expect(await finalRows()).toEqual([{ path: "expires-soon", harness: "claude" }]);
+  }, 60_000);
+
+  repartitionCase("K10: a partial report lists the remaining parts in the order the next run copies them", async () => {
+    await mostlyExpired(3000, 5);
+    const first = await repartitionSessionEvents(ch.client, { floorBytes: 0, maxParts: 1 });
+    expect(first.remaining.length).toBeGreaterThan(1);
+    const rest = await repartitionSessionEvents(ch.client, { floorBytes: 0 });
+    expect(rest.state).toBe("done");
+    expect(first.remaining.map(p => p.part)).toEqual(rest.copied.map(p => p.part));
+  }, 60_000);
+
+  // ---- Panel review of #367 ----
+  const detached = async (table: string) => (await ch.client.queryJSON<{ name: string }>(
+    `SELECT name FROM system.detached_parts WHERE database = 'tokenlayer' AND table = '${table}' ORDER BY name`)).map(r => r.name);
+  const partOf = async (table: string, path: string) =>
+    (await ch.client.exec(`SELECT DISTINCT _part FROM tokenlayer.${table} WHERE path = '${path}'`)).trim();
+  const outcomeOf = (run: Promise<repartition.RepartitionReport>) => run.then(r => `state ${r.state}`, e => String(e));
+
+  repartitionCase("P1: a detached archive part stops a resumed run, so its kept rows are not deleted with the table", async () => {
+    expect((await repartitionSessionEvents(ch.client, { floorBytes: 0, maxParts: 0 })).state).toBe("partial"); // swap only
+    await ch.client.exec(`ALTER TABLE tokenlayer.session_events_monthly DETACH PART '${await partOf("session_events_monthly", "undated")}'`);
+    const [name] = await detached("session_events_monthly");
+    const outcome = await outcomeOf(repartitionSessionEvents(ch.client, { floorBytes: 0 }));
+    // Taken together, so a run that loses the part shows it: state done, and nothing left in detached/.
+    expect({ outcome, detached: await detached("session_events_monthly") }).toEqual({
+      outcome: expect.stringMatching(/1 detached part of session_events_monthly.*would delete/), detached: [name],
+    });
+    expect((await repartitionSessionEvents(ch.client, { floorBytes: 0, dryRun: true })).refusal).toMatch(/1 detached part of session_events_monthly/);
+    await ch.client.exec(`ALTER TABLE tokenlayer.session_events_monthly ATTACH PART '${name}'`);
+    expect((await repartitionSessionEvents(ch.client, { floorBytes: 0 })).state).toBe("done");
+    expect(await finalRows()).toEqual(expected);
+  }, 60_000);
+
+  repartitionCase("P1: a detached part of the monthly table refuses before the exchange and changes nothing", async () => {
+    await ch.client.exec(`ALTER TABLE tokenlayer.session_events DETACH PART '${await partOf("session_events", "undated")}'`);
+    expect((await repartitionSessionEvents(ch.client, { floorBytes: 0, dryRun: true })).refusal).toMatch(/1 detached part of session_events\b.*would delete/);
+    expect(await outcomeOf(repartitionSessionEvents(ch.client, { floorBytes: 0 }))).toMatch(/1 detached part of session_events\b.*nothing changed/);
+    expect(await tables()).toEqual([{ name: "session_events", partition_key: "toYYYYMM(ts)" }]);
+    expect(await detached("session_events")).toHaveLength(1);
+  }, 60_000);
+
+  repartitionCase("P1: a part detached during the run keeps the archive table", async () => {
+    // The last part's DROP detaches it instead, as if it had left the active set on its own while the run went on.
+    const detaching = new Proxy(ch.client, {
+      get(target, prop, receiver) {
+        if (prop !== "exec") return Reflect.get(target, prop, receiver);
+        return async (sql: string, o?: { queryId?: string; signal?: AbortSignal }) => {
+          const last = / DROP PART '/.test(sql) && Number(await target.exec(
+            "SELECT count() FROM system.parts WHERE database = 'tokenlayer' AND table = 'session_events_monthly' AND active AND rows > 0")) === 1;
+          return target.exec(last ? sql.replace(" DROP PART ", " DETACH PART ") : sql, o);
+        };
+      },
+    });
+    const outcome = await outcomeOf(repartitionSessionEvents(detaching, { floorBytes: 0 }));
+    expect({ outcome, detached: (await detached("session_events_monthly")).length }).toEqual({
+      outcome: expect.stringMatching(/1 detached part of session_events_monthly.*archive table is kept/), detached: 1,
+    });
+  }, 60_000);
+
+  repartitionCase("P2: a copy whose request fails on the client is killed on the server before the run throws", async () => {
+    await freshMonthly(() => bulk(ch, 20_000));
+    // The server's INSERT cannot end by itself; only the client's request is lost, once the server runs it.
+    const cutOff = endlessCopies(10_000, async running => {
+      running.catch(() => {});
+      if (!await untilCopyRuns(ch)) throw new Error("the copy never ran");
+      throw new Error("socket closed unexpectedly");
+    });
+    try {
+      const outcome = await outcomeOf(repartitionSessionEvents(cutOff, { floorBytes: 0, watchMs: 100 }));
+      expect({ outcome, running: await runningCopies(ch) }).toEqual({ outcome: expect.stringMatching(/socket closed unexpectedly/), running: 0 });
+    } finally {
+      await ch.client.exec("KILL QUERY WHERE startsWith(query_id, 'r12-') SYNC").catch(() => {}); // 26.11 throws when none runs
+    }
+    expect(await archiveCount()).toBe(20_000);
+    expect(await liveCount()).toBeLessThan(20_000);
+  }, 60_000);
+
+  repartitionCase("P4: only the copy turns off fetch's idle timeout, which would cut off a day that copies in silence for over 5 minutes", async () => {
+    const sent: { copy: boolean; timeout: unknown }[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = Object.assign((input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) => {
+      sent.push({ copy: String(input).includes("query_id=r12-"), timeout: init?.timeout });
+      return realFetch(input, init);
+    }, { preconnect: realFetch.preconnect });
+    try {
+      expect((await repartitionSessionEvents(ch.client, { floorBytes: 0 })).state).toBe("done");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    const timeouts = (copy: boolean) => [...new Set(sent.filter(s => s.copy === copy).map(s => s.timeout))];
+    expect({ copies: timeouts(true), others: timeouts(false) }).toEqual({ copies: [false], others: [undefined] });
+  }, 60_000);
+
+  repartitionCase("P3: a rerun after a crash between the archive's drop and the reset clears the window settings", async () => {
+    expect((await repartitionSessionEvents(ch.client, { floorBytes: 0 })).state).toBe("done");
+    const engine = async () => (await ch.client.exec("SELECT engine_full FROM system.tables WHERE database = 'tokenlayer' AND name = 'session_events'")).trim();
+    const clean = await engine();
+    await ch.client.exec("ALTER TABLE tokenlayer.session_events MODIFY SETTING old_parts_lifetime = 10, fsync_after_insert = 1, min_compressed_bytes_to_fsync_after_merge = 1");
+    expect(await engine()).toMatch(/old_parts_lifetime = 10/);
+    const dry = await repartitionSessionEvents(ch.client, { floorBytes: 0, dryRun: true });
+    expect(dry.actions?.join("\n")).toMatch(/RESET SETTING old_parts_lifetime/);
+    expect(await engine()).toMatch(/old_parts_lifetime = 10/); // the dry run changed nothing
+    expect((await repartitionSessionEvents(ch.client, { floorBytes: 0 })).state).toBe("already-daily");
+    expect(await engine()).toBe(clean);
+  }, 60_000);
+
   repartitionCase("S6: the watchdog kills at the floor plus a margin, before the floor itself breaks", async () => {
     await freshMonthly(() => bulk(ch, 20_000)); // only the slow part, so a low read always lands during its copy
     const floorBytes = 2 ** 40;
@@ -453,6 +754,8 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
       { name: "session_events", partition_key: "toYYYYMM(ts)" },
       { name: "session_events_daily_backed_out", partition_key: "toYYYYMMDD(ts)" },
     ]);
+    // Before the first day: no insert that resolved the daily table before the back-out is still running.
+    expect(await ch.client.queryJSON(repartition.SESSION_INSERTS_SQL)).toEqual([]);
     const days = await ch.client.queryJSON<{ day: string; bytes: string }>(repartition.COPY_BACK_DAYS_SQL);
     expect(days.length).toBeGreaterThan(0);
     for (const { day } of days) {

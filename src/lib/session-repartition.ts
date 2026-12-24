@@ -14,12 +14,16 @@ import { SCHEMA_DIR } from "./schema";
  * Order, all resumable from what the database shows:
  *   1. Refuse, changing nothing, unless both Macs' shippers run a client that can write more than 100 days in one
  *      insert (shipper-ready.ts), and free disk covers the floor and the watchdog's margin plus the most demanding
- *      part: COPY_GROWTH times the part (its copied days stay until it drops) plus DAY_AMPLIFICATION times its largest
- *      day. A day's size is its share of the part's bytes, by source-line bytes or rows, whichever is larger. Create
+ *      part: COPY_GROWTH times its kept rows (their copies stay until it drops) plus DAY_AMPLIFICATION times its
+ *      largest kept day. Expired rows are never copied, so they need no disk. A day's size is an estimate: its kept
+ *      rows' share of the part's bytes, by source-line bytes or rows, whichever is larger. Kept rows that compress
+ *      worse than the expired ones take more; step 2's watchdog stops the copy, and the part stays, if it sees free
+ *      disk run low during the INSERT. Create
  *      session_events_daily_next from schema/004 with migration 011's TTL, then EXCHANGE it with the live table and
  *      rename the old one to session_events_monthly. Shippers keep inserting; from here they write daily parts.
- *   2. With the archive's merges stopped and the live table in WINDOW_SETTINGS, for each archive part, smallest
- *      first: find the days not yet in the live table at the same or a newer version (a rerun after a kill), and wait
+ *   2. With the archive's merges stopped and the live table in WINDOW_SETTINGS, for each archive part, the one that
+ *      needs the least disk first (so fully expired parts free theirs before any copy): find the days
+ *      not yet in the live table at the same or a newer version (a rerun after a kill), and wait
  *      until free disk covers what those days need (step 1's test, on fresh runs and resumes alike). Then one day at a
  *      time: wait until free disk covers DAY_AMPLIFICATION times the day above the floor and margin, then INSERT the
  *      day's kept rows under their own query_id while a watchdog KILLs that query once free disk falls under the floor
@@ -30,6 +34,8 @@ import { SCHEMA_DIR } from "./schema";
  *      the monthly table would keep. Duplicate versions collapse as each day's parts merge (FINAL reads already do).
  *      Until a part is copied, views show only the days of it already copied.
  *   3. Hold the archive while any relevant INSERT runs; refresh its parts after the writers finish, then drop it only when empty.
+ * Detached parts of the monthly table refuse the run before step 1, before step 2 and before that last drop: no copy
+ * reads them, and DROP TABLE deletes them with the table.
  *
  * `dryRun` sends SELECTs only, in every state. An abort signal (Ctrl-C) kills the running copy on the server before
  * the call rejects; a copy left running by a killed client makes the next run refuse until it ends.
@@ -86,11 +92,16 @@ export const BACKED_OUT = "tokenlayer.session_events_daily_backed_out";
  * Runbook back-out: the monthly archive goes live again with the merges this run stopped on it restarted, and the
  * daily table is renamed to BACKED_OUT without its window settings. Stop the CLI first, and confirm no `r12-` query runs.
  * BACKED_OUT is then the only copy of the days already copied (their archive parts were dropped) and of every row
- * shipped during the window: copy it back day by day with copyBackSQL before dropping it.
+ * shipped during the window: copy it back day by day with copyBackSQL before dropping it. Before the first day, run
+ * SESSION_INSERTS_SQL until it returns nothing once: an insert that resolved the daily table before the EXCHANGE still
+ * commits into BACKED_OUT, and one that lands between a day's check and its drop would be lost.
  */
 export const BACK_OUT_SQL = [
   `EXCHANGE TABLES ${LIVE} AND ${ARCHIVE}`, `RENAME TABLE ${ARCHIVE} TO ${BACKED_OUT}`, `SYSTEM START MERGES ${LIVE}`, RESET_WINDOW_SETTINGS(BACKED_OUT),
 ];
+/** Running inserts into session_events under any of its names, this run's copies aside. Step 3 and the back-out wait for them. */
+export const SESSION_INSERTS_SQL = `SELECT query_id FROM system.processes WHERE query_kind = 'Insert' AND NOT startsWith(query_id, '${COPY_QUERY_PREFIX}')
+  AND positionCaseInsensitive(query, 'session_events') > 0`;
 /** schema/004's stored columns (no MATERIALIZED, ALIAS or EPHEMERAL), in its order. */
 export function storedColumns004(): string[] {
   const ddl = readFileSync(join(SCHEMA_DIR, "004_session_events.sql"), "utf8");
@@ -104,7 +115,8 @@ export function storedColumns004(): string[] {
 export const COPY_BACK_DAYS_SQL = `SELECT partition_id AS day, toString(sum(bytes_on_disk)) AS bytes FROM system.parts
   WHERE database = 'tokenlayer' AND table = '${BACKED_OUT.split(".")[1]}' AND active GROUP BY day ORDER BY day`;
 /**
- * The back-out copy-back of one UTC day (`day` as YYYYMMDD), run after BACK_OUT_SQL, in order:
+ * The back-out copy-back of one UTC day (`day` as YYYYMMDD), run after BACK_OUT_SQL and once SESSION_INSERTS_SQL has
+ * returned nothing, in order:
  *   1. only when `df` free is at least the floor + KILL_MARGIN + DAY_AMPLIFICATION x the day's bytes (COPY_BACK_DAYS_SQL),
  *      INSERT the day into the restored live table (watch df meanwhile; KILL QUERY it if df nears the floor);
  *   2. a check that must read 0: keys of the day whose newest version the live table lacks;
@@ -125,7 +137,11 @@ export function copyBackSQL(day: string): { insert: string; check: string; drop:
   };
 }
 
-export type PartPlan = { partition: string; part: string; bytes: number; rows: number; maxDayBytes: number };
+/**
+ * One archive part. `keptRows` are the rows its copy writes (every version), `keptBytes` their estimated share of
+ * `bytes`, and `maxDayBytes` the largest kept day's; the other rows have expired and go when the part drops.
+ */
+export type PartPlan = { partition: string; part: string; bytes: number; rows: number; keptRows: number; keptBytes: number; maxDayBytes: number };
 export type CopiedPart = PartPlan & { kept: number; days: number; skippedDays: number; seconds: number };
 export type RepartitionReport = {
   state: "dry-run" | "already-daily" | "partial" | "done";
@@ -133,8 +149,8 @@ export type RepartitionReport = {
   floorBytes: number;
   /**
    * Free disk the most demanding remaining part needs to finish without the floor breaking: the floor and the
-   * watchdog's margin, plus its copied days (COPY_GROWTH times the part, kept until the part drops), plus
-   * DAY_AMPLIFICATION times its largest day.
+   * watchdog's margin, plus its copied days (COPY_GROWTH times its kept rows, there until the part drops), plus
+   * DAY_AMPLIFICATION times its largest kept day.
    */
   needBytes: number;
   copied: CopiedPart[];
@@ -144,6 +160,18 @@ export type RepartitionReport = {
   /** Dry run: what a real run would do next, and why it would refuse. */
   actions?: string[];
   refusal?: string;
+  /**
+   * Dry run: needBytes with whole parts instead of shares. Each part that keeps any row is taken to keep all its bytes,
+   * and its worst day to be the whole part: a day's rows are some of the part's rows, so they cannot hold more of its
+   * bytes than it has. Still an estimate, not a limit: COPY_GROWTH and DAY_AMPLIFICATION are measured, and a copy can
+   * exceed them.
+   */
+  worstNeedBytes?: number;
+  /**
+   * Dry run: rows the run keeps, and expired rows it deletes for good. `freedBytes` estimates the disk those free (see
+   * sizeDays) and can be too high or too low; `certainFreedBytes` counts only the parts that keep no row, which go whole.
+   */
+  deletion?: { keptRows: number; deletedRows: number; freedBytes: number; certainFreedBytes: number };
 };
 export type RepartitionOptions = {
   /** Free disk that must remain throughout the copy. Default 30 GiB (the M1's floor). */
@@ -211,37 +239,80 @@ async function tableKeys(ch: ClickHouse): Promise<Map<string, string>> {
 
 export type DaySize = { day: string; rows: number; lineBytes: number; bytes: number };
 /**
- * Each day's share of a part's `bytes` on disk. Session text is most of the disk and its size varies by day (live, one
- * day held 14.5% of a part's rows and 21.2% of its line bytes), so a day counts as the larger of its share of
- * line_bytes (the source line's size) and of rows (the per-row columns).
+ * Each kept day's share of a part's `bytes` on disk; `expired` rows count towards the part, not towards any day. Session
+ * text is most of the disk and its size varies by day (live, one day held 14.5% of a part's rows and 21.2% of its line
+ * bytes), so a day counts as the larger of its share of line_bytes (the source line's size) and of rows (the per-row
+ * columns). Neither is a share of compressed bytes: rows that compress worse than the rest of the part take more than this.
  */
-export function sizeDays(bytes: number, days: { day: string; rows: number; lineBytes: number }[]): DaySize[] {
-  const rows = days.reduce((a, d) => a + d.rows, 0), lineBytes = days.reduce((a, d) => a + d.lineBytes, 0);
+export function sizeDays(bytes: number, days: { day: string; rows: number; lineBytes: number }[], expired = { rows: 0, lineBytes: 0 }): DaySize[] {
+  const rows = days.reduce((a, d) => a + d.rows, expired.rows), lineBytes = days.reduce((a, d) => a + d.lineBytes, expired.lineBytes);
   return days.map(d => ({ ...d, bytes: Math.ceil(bytes * Math.max(d.rows / Math.max(1, rows), lineBytes > 0 ? d.lineBytes / lineBytes : 0)) }));
 }
+/** The disk `days` of a part take once copied, before COPY_GROWTH: never more than the part itself. */
+const daysBytes = (bytes: number, days: DaySize[]) => Math.min(bytes, days.reduce((a, d) => a + d.bytes, 0));
 
-async function dayRows(ch: ClickHouse, table: string, part?: string) {
+type PartRows = { days: { day: string; rows: number; lineBytes: number }[]; expired: { rows: number; lineBytes: number } };
+/** Per part, the rows kept at the SQL time `at` by UTC day, and all its expired rows together. */
+async function partRows(ch: ClickHouse, table: string, at: string, part?: string): Promise<Map<string, PartRows>> {
   const rows = await ch.queryJSON<{ part: string; day: string; rows: string; line_bytes: string }>(
-    `SELECT _part AS part, toString(toYYYYMMDD(ts)) AS day, toString(count()) AS rows, toString(sum(line_bytes)) AS line_bytes
+    `SELECT _part AS part, if(${keptRowsSQL(at)}, toString(toYYYYMMDD(ts)), 'expired') AS day, toString(count()) AS rows, toString(sum(line_bytes)) AS line_bytes
      FROM tokenlayer.${table} ${part ? `WHERE _part = '${part}'` : ""} GROUP BY part, day ORDER BY part, day`);
-  const byPart = new Map<string, { day: string; rows: number; lineBytes: number }[]>();
+  const byPart = new Map<string, PartRows>();
   for (const r of rows) {
-    if (!/^\d{8}$/.test(r.day)) throw new Error(`unexpected day ${r.day} in ${r.part}`);
-    byPart.set(r.part, [...byPart.get(r.part) ?? [], { day: r.day, rows: Number(r.rows), lineBytes: Number(r.line_bytes) }]);
+    const p = byPart.get(r.part) ?? { days: [], expired: { rows: 0, lineBytes: 0 } };
+    byPart.set(r.part, p);
+    const size = { rows: Number(r.rows), lineBytes: Number(r.line_bytes) };
+    if (r.day === "expired") p.expired = size;
+    else if (/^\d{8}$/.test(r.day)) p.days.push({ day: r.day, ...size });
+    else throw new Error(`unexpected day ${r.day} in ${r.part}`);
   }
   return byPart;
 }
 
+/** Reads of the part list and its rows before giving up on their agreeing. */
+const PART_READS = 5;
+/**
+ * The active parts, sized by the rows kept now. The list and the row scan are two queries, so a merge between them
+ * leaves a listed part without rows; taken as it is, that part would look fully expired and need no disk. Read both again.
+ */
 async function parts(ch: ClickHouse, table: string): Promise<PartPlan[]> {
-  const rows = await ch.queryJSON<{ partition: string; part: string; bytes: string; rows: string }>(
-    `SELECT partition_id AS partition, name AS part, toString(bytes_on_disk) AS bytes, toString(rows) AS rows
-     FROM system.parts WHERE database = 'tokenlayer' AND table = '${table}' AND active ORDER BY bytes_on_disk, name`);
-  const days = await dayRows(ch, table);
-  return rows.map(r => {
-    const bytes = Number(r.bytes);
-    const maxDayBytes = Math.max(0, ...sizeDays(bytes, days.get(r.part) ?? []).map(d => d.bytes));
-    return { partition: r.partition, part: r.part, bytes, rows: Number(r.rows), maxDayBytes };
-  });
+  for (let read = 1; ; read++) {
+    const listed = await ch.queryJSON<{ partition: string; part: string; bytes: string; rows: string }>(
+      `SELECT partition_id AS partition, name AS part, toString(bytes_on_disk) AS bytes, toString(rows) AS rows
+       FROM system.parts WHERE database = 'tokenlayer' AND table = '${table}' AND active ORDER BY bytes_on_disk DESC, name`);
+    const scanned = await partRows(ch, table, await cutoffNow(ch));
+    const gone = listed.filter(r => Number(r.rows) > 0 && !scanned.has(r.part));
+    if (!gone.length) {
+      return listed.map(r => {
+        const bytes = Number(r.bytes), { days, expired } = scanned.get(r.part) ?? { days: [], expired: undefined };
+        const sized = sizeDays(bytes, days, expired);
+        return {
+          partition: r.partition, part: r.part, bytes, rows: Number(r.rows), keptRows: days.reduce((a, d) => a + d.rows, 0),
+          keptBytes: daysBytes(bytes, sized), maxDayBytes: Math.max(0, ...sized.map(d => d.bytes)),
+        };
+      });
+    }
+    if (read >= PART_READS) {
+      throw new Error(`parts of ${table} kept changing while they were sized (${gone.map(r => r.part).join(", ")} had no rows in the scan, ${read} reads); nothing was copied from them. Wait for merges to settle, then rerun`);
+    }
+    await Bun.sleep(100);
+  }
+}
+
+/**
+ * Why `table` may not be dropped, when it has detached parts (one found broken after a crash, or detached by hand): the
+ * copy reads active parts only, and DROP TABLE deletes detached/ with the rest. Undefined when there are none.
+ */
+async function detachedProblem(ch: ClickHouse, table: string): Promise<string | undefined> {
+  const names = (await ch.exec(`SELECT name FROM system.detached_parts WHERE database = 'tokenlayer' AND table = '${table}'`)).split("\n").filter(Boolean);
+  if (!names.length) return undefined;
+  return `${names.length} detached part${names.length > 1 ? "s" : ""} of ${table}: this run does not copy them, and finishing it would delete them with the table. ` +
+    "See system.detached_parts; ATTACH the ones to keep (or DROP DETACHED PART), then rerun";
+}
+/** Names of the WINDOW_SETTINGS `table` still carries (a run that died before its reset). */
+async function windowSettingsLeft(ch: ClickHouse, table: string): Promise<string[]> {
+  const engine = await ch.exec(`SELECT engine_full FROM system.tables WHERE database = 'tokenlayer' AND name = '${table}'`);
+  return Object.entries(WINDOW_SETTINGS).filter(([n, v]) => new RegExp(`\\b${n} = ${v}\\b`).test(engine)).map(([n]) => n);
 }
 
 /** Migration 011's session_events statements (settings, then TTL), aimed at `table`. */
@@ -269,6 +340,8 @@ async function copyColumns(ch: ClickHouse): Promise<string> {
 async function utcNow(ch: ClickHouse): Promise<string> {
   return (await ch.exec("SELECT toString(now('UTC'))")).trim();
 }
+/** The server's time now, as the SQL literal keptRowsSQL takes. */
+const cutoffNow = async (ch: ClickHouse) => `toDateTime('${await utcNow(ch)}', 'UTC')`;
 
 /** Copies still running on the server, from this login (a killed client's INSERT … SELECT keeps running). */
 async function runningCopies(ch: ClickHouse): Promise<string[]> {
@@ -312,10 +385,12 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
   const signal = options.signal;
   const rawFree = (signal?: AbortSignal) => (options.freeBytes ?? diskFreeBytes)(db, signal);
   const free = () => boundedControl(rawFree, controlTimeoutMs, signal);
-  const partNeed = (p: PartPlan) => COPY_GROWTH * p.bytes + k * p.maxDayBytes;
+  const partNeed = (p: PartPlan) => COPY_GROWTH * p.keptBytes + k * p.maxDayBytes;
+  // Copy order: the least disk first, and among equals (fully expired parts need none) the one that frees the most.
+  const leastFirst = async (c: ClickHouse, table: string) => (await parts(c, table)).sort((a, b) => partNeed(a) - partNeed(b) || b.bytes - a.bytes);
   const need = (plan: PartPlan[]) => floorBytes + margin + Math.max(0, ...plan.map(partNeed));
   const largest = (plan: PartPlan[]) => plan.reduce<PartPlan | undefined>((a, p) => (!a || partNeed(p) > partNeed(a) ? p : a), undefined);
-  const needText = (p: PartPlan) => `the ${gib(margin)} GiB kill margin and the part ${p.part} need (${COPY_GROWTH} x ${gib(p.bytes)} GiB, plus ${k} x its largest day of ${gib(p.maxDayBytes)} GiB)`;
+  const needText = (p: PartPlan) => `the ${gib(margin)} GiB kill margin and the part ${p.part} need (${COPY_GROWTH} x the ${gib(p.keptBytes)} GiB it keeps of ${gib(p.bytes)} GiB, plus ${k} x its largest kept day of ${gib(p.maxDayBytes)} GiB)`;
   const abortIfAsked = () => { if (signal?.aborted) throw new Error("aborted before the next step; nothing is running on the server. Rerun to resume"); };
   const runStarted = Date.now();
   const runId = `${COPY_QUERY_PREFIX}${runStarted.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -338,23 +413,37 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
       : monthly(keys.get("session_events_daily_next")) ? "session_events_daily_next"
       : keys.has("session_events_monthly") ? "session_events_monthly" : undefined;
     const freeNow = await free();
-    if (!source) return { state: "already-daily", freeBytes: freeNow, floorBytes, needBytes: floorBytes, copied, remaining: [] };
-    const plan = await parts(db, source);
+    if (!source) {
+      const left = await windowSettingsLeft(db, "session_events");
+      return { state: "already-daily", freeBytes: freeNow, floorBytes, needBytes: floorBytes, copied, remaining: [],
+        ...(left.length ? { actions: [`RESET SETTING ${left.join(", ")} on session_events, left by an earlier run`] } : {}) };
+    }
+    const plan = await leastFirst(db, source);
+    const sum = (f: (p: PartPlan) => number) => plan.reduce((a, p) => a + f(p), 0);
+    const deletion = {
+      keptRows: sum(p => p.keptRows), deletedRows: sum(p => p.rows - p.keptRows),
+      freedBytes: sum(p => p.bytes - p.keptBytes), certainFreedBytes: sum(p => (p.keptRows ? 0 : p.bytes)),
+    };
+    const worstNeedBytes = need(plan.map(p => (p.keptRows ? { ...p, keptBytes: p.bytes, maxDayBytes: p.bytes } : p)));
     const actions = [
       ...(source === "session_events" ? ["create session_events_daily_next with 011's TTL", "EXCHANGE it with session_events"] : []),
       ...(source !== "session_events_monthly" ? [`RENAME the monthly table to session_events_monthly`] : []),
       "SYSTEM STOP MERGES session_events_monthly",
       `MODIFY SETTING ${Object.entries(WINDOW_SETTINGS).map(([n, v]) => `${n} = ${v}`).join(", ")} on session_events until done`,
-      `copy ${plan.length} parts one day at a time, smallest first, then DROP each`,
+      `copy ${plan.length} parts one day at a time, the least disk need first, then DROP each`,
+      `keep ${deletion.keptRows} rows and delete ${deletion.deletedRows} expired rows for good, freeing an estimated ${gib(deletion.freedBytes)} GiB (${gib(deletion.certainFreedBytes)} GiB of it certain: parts that keep no row)`,
+      `the free disk asked for, ${gib(need(plan))} GiB, is an estimate; kept rows that compress worse than expired ones take more (whole-part estimate: ${gib(worstNeedBytes)} GiB). A copy is killed, and its part kept, when free disk is seen low during its INSERT`,
       "DROP the empty archive",
     ];
     const big = largest(plan);
     const shippers = source === "session_events" ? await shipperCheck() : [];
+    const detached = await detachedProblem(db, source);
     const refusal = [
+      ...(detached ? [detached] : []),
       ...(big && freeNow < need(plan) ? [`free ${gib(freeNow)} GiB is under the ${gib(need(plan))} GiB that the ${gib(floorBytes)} GiB floor plus ${needText(big)}`] : []),
       ...shippers.map(s => `shipper not ready: ${s}`),
     ].join("; ") || undefined;
-    return { state: "dry-run", freeBytes: freeNow, floorBytes, needBytes: need(plan), copied, remaining: plan, actions, ...(refusal ? { refusal } : {}) };
+    return { state: "dry-run", freeBytes: freeNow, floorBytes, needBytes: need(plan), worstNeedBytes, copied, remaining: plan, actions, deletion, ...(refusal ? { refusal } : {}) };
   }
 
   // Step 1 (or its crash leftovers).
@@ -362,6 +451,8 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
     const plan = await parts(ch, "session_events");
     const freeNow = await free();
     if (keys.has("session_events_monthly")) throw new Error("session_events is monthly but session_events_monthly exists; inspect before retrying");
+    const detached = await detachedProblem(ch, "session_events");
+    if (detached) throw new Error(`${detached}; nothing changed`);
     const big = largest(plan);
     if (big && freeNow < need(plan)) {
       throw new Error(`disk floor: free ${gib(freeNow)} GiB is under the ${gib(need(plan))} GiB that the ${gib(floorBytes)} GiB floor ` +
@@ -391,16 +482,24 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
   }
   if (keys.has("session_events_daily_next")) throw new Error("session_events_daily_next left over next to a daily session_events; inspect before retrying");
   if (!keys.has("session_events_monthly")) {
+    // A run that died between the archive's drop and its reset leaves the window settings on the live table.
+    const left = await windowSettingsLeft(ch, "session_events");
+    if (left.length) {
+      await ch.exec(`ALTER TABLE ${LIVE} RESET SETTING ${left.join(", ")}`);
+      log(`reset ${left.join(", ")} on ${LIVE}, left by an earlier run`);
+    }
     return { state: "already-daily", freeBytes: await free(), floorBytes, needBytes: floorBytes, copied, remaining: [] };
   }
   if (!monthly(keys.get("session_events_monthly"))) throw new Error("session_events_monthly is not monthly; inspect before retrying");
+  const detachedBefore = await detachedProblem(ch, "session_events_monthly");
+  if (detachedBefore) throw new Error(`${detachedBefore}; nothing was copied by this run`);
   // Parts must hold still while they are copied and dropped one by one; the archive's TTL merges would also rewrite them.
   // In memory only: a server restart starts them again, so rerun promptly after one.
   await ch.exec(`SYSTEM STOP MERGES ${ARCHIVE}`);
 
   // Step 2.
   await ch.exec(`ALTER TABLE ${LIVE} MODIFY SETTING ${Object.entries(WINDOW_SETTINGS).map(([n, v]) => `${n} = ${v}`).join(", ")}`);
-  let remaining = await parts(ch, "session_events_monthly");
+  let remaining = await leastFirst(ch, "session_events_monthly");
   const columns = await copyColumns(ch);
   const settings = Object.entries({ ...COPY_SETTINGS, ...options.extraCopySettings }).map(([name, v]) => `${name} = ${v}`).join(", ");
   let stopped: string | undefined;
@@ -410,9 +509,12 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
     const p = remaining[0];
     if (!/^\d{6}$/.test(p.partition) || !/^\w+$/.test(p.part)) throw new Error(`unexpected archive part ${p.part}`);
     const started = Date.now();
-    const cutoff = `toDateTime('${await utcNow(ch)}', 'UTC')`;
-    const days = sizeDays(p.bytes, (await dayRows(ch, "session_events_monthly", p.part)).get(p.part) ?? []);
-    // Days still to copy: a rerun skips days an earlier run's copy already landed (or with nothing kept).
+    const cutoff = await cutoffNow(ch);
+    const scanned = (await partRows(ch, "session_events_monthly", cutoff, p.part)).get(p.part);
+    // Without its rows every day would be skipped, and the check before the drop leaves out rows that expire within the hour.
+    if (!scanned && p.rows > 0) throw new Error(`part ${p.part} has ${p.rows} rows but the scan found none; nothing was dropped. Rerun to resume`);
+    const days = sizeDays(p.bytes, scanned?.days ?? [], scanned?.expired);
+    // Days with kept rows still to copy: a rerun skips days an earlier run's copy already landed.
     const todo: DaySize[] = [];
     for (const d of days) {
       abortIfAsked();
@@ -422,7 +524,7 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
     const skippedDays = days.length - todo.length;
     // The up-front test again, for what is left of this part: it also holds a resumed run, which skips step 1.
     const todoNeed = todo.length
-      ? floorBytes + margin + COPY_GROWTH * Math.min(p.bytes, todo.reduce((a, d) => a + d.bytes, 0)) + k * Math.max(...todo.map(d => d.bytes)) : 0;
+      ? floorBytes + margin + COPY_GROWTH * daysBytes(p.bytes, todo) + k * Math.max(...todo.map(d => d.bytes)) : 0;
     const settled = async (needBytes: number, what: string) => {
       let freeNow = await free();
       if (freeNow < needBytes) log(`  waiting up to ${settleMs / 1000} s for free disk: ${gib(freeNow)} GiB, ${what} needs ${gib(needBytes)}`);
@@ -456,8 +558,8 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
     await ch.exec(`ALTER TABLE ${ARCHIVE} DROP PART '${p.part}'`);
     const done = { ...p, kept: check.kept, days: days.length, skippedDays, seconds: (Date.now() - started) / 1000 };
     copied.push(done);
-    log(`copied ${p.part}: ${p.rows} rows (${gib(p.bytes)} GiB, ${days.length} days, ${skippedDays} already in) → ${done.kept} kept keys in ${done.seconds.toFixed(1)} s`);
-    remaining = await parts(ch, "session_events_monthly");
+    log(`copied ${p.part}: ${p.rows} rows (${gib(p.bytes)} GiB, ${days.length} days with kept rows, ${skippedDays} already in) → ${done.kept} kept keys in ${done.seconds.toFixed(1)} s`);
+    remaining = await leastFirst(ch, "session_events_monthly");
   }
   if (stopped) log(`stop: ${stopped}`);
 
@@ -466,16 +568,16 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
   // admitted during preflight, and a resumed run has no durable swap timestamp. Once none remain, refresh
   // parts below; any writer that resolved the old table has now committed (or failed).
   if (!remaining.length && !stopped) {
-    const old = await ch.queryJSON<{ query_id: string }>(
-      `SELECT query_id FROM system.processes WHERE query_kind = 'Insert' AND NOT startsWith(query_id, '${COPY_QUERY_PREFIX}')
-       AND positionCaseInsensitive(query, 'session_events') > 0`);
+    const old = await ch.queryJSON<{ query_id: string }>(SESSION_INSERTS_SQL);
     if (old.length) stopped = `session_events inserts are still running (${old.map(o => o.query_id).join(", ")}); rerun once they end`;
   }
-  remaining = await parts(ch, "session_events_monthly");
+  remaining = await leastFirst(ch, "session_events_monthly");
   if (remaining.length || stopped) {
     return { state: "partial", freeBytes: await free(), floorBytes, needBytes: need(remaining), copied, remaining, ...(stopped ? { stopped } : {}) };
   }
   if ((await ch.exec(`SELECT count() FROM ${ARCHIVE}`)).trim() !== "0") throw new Error("session_events_monthly has no active parts but still counts rows; inspect");
+  const detachedAfter = await detachedProblem(ch, "session_events_monthly");
+  if (detachedAfter) throw new Error(`${detachedAfter}; every active part is copied, and the archive table is kept`);
   await ch.exec(`DROP TABLE ${ARCHIVE} SYNC`);
   await ch.exec(RESET_WINDOW_SETTINGS(LIVE));
   log("done: the monthly archive is empty and dropped");
@@ -509,8 +611,9 @@ async function boundedControl<T>(request: (signal: AbortSignal) => Promise<T>, t
 
 /**
  * Run one copy under `queryId` and watch it. KILL it on the server when free disk falls under `killBelow`, when free
- * disk cannot be read FAILED_READS_TO_KILL times in a row, or when `signal` aborts; rows it already wrote stay, and the
- * archive part is kept, so a rerun copies the day again. A KILL is confirmed: it is re-issued until the INSERT has
+ * disk cannot be read FAILED_READS_TO_KILL times in a row, or when `signal` aborts; also when its request fails, since a
+ * lost connection does not end an INSERT on the server, and that failure is then thrown. Rows it already wrote stay, and
+ * the archive part is kept, so a rerun copies the day again. A KILL is confirmed: it is re-issued until the INSERT has
  * ended and system.processes no longer lists it (a KILL sent before the query is listed does nothing). Returns why it
  * was killed, or undefined when it finished; throws when the kill cannot be confirmed within `killConfirmMs`.
  */
@@ -520,7 +623,8 @@ export async function copyWatched(ch: ClickHouse, sql: string, queryId: string,
   const controlMs = o.controlTimeoutMs ?? CONTROL_TIMEOUT_MS;
   let reason: string | undefined;
   let ended = false, failure: unknown;
-  const insert = ch.exec(sql, { queryId }).then(() => {}, error => { failure = error; }).finally(() => { ended = true; });
+  // No idle timeout: a day may copy for longer than fetch waits in silence, and this loop is what watches it.
+  const insert = ch.exec(sql, { queryId, timeout: false }).then(() => {}, error => { failure = error; }).finally(() => { ended = true; });
   let onAbort = () => {};
   const aborted = new Promise<void>(resolve => { onAbort = () => { reason ??= "aborted"; resolve(); }; });
   o.signal?.addEventListener("abort", onAbort, { once: true });
@@ -539,9 +643,11 @@ export async function copyWatched(ch: ClickHouse, sql: string, queryId: string,
         }
       }
     }
-    if (reason) {
+    // A failed request says nothing about the server's INSERT: with no one watching the disk any more, make sure it is gone.
+    const why = reason ?? (failure ? `the request of ${queryId} failed (${String(failure).slice(0, 160)})` : undefined);
+    if (why) {
       const deadline = Date.now() + o.killConfirmMs;
-      const unconfirmed = () => new Error(`${reason}, but the kill of ${queryId} is not confirmed after ${o.killConfirmMs / 1000} s: it may still be writing. ` +
+      const unconfirmed = () => new Error(`${why}, but the kill of ${queryId} is not confirmed after ${o.killConfirmMs / 1000} s: it may still be writing. ` +
         `Run KILL QUERY WHERE query_id = '${queryId}' SYNC, watch df, and rerun only once system.processes no longer lists it`);
       // Cleanup must continue after the caller aborts. Each control has its own signal,
       // bounded by BOTH the per-request timeout and the overall confirmation deadline.
