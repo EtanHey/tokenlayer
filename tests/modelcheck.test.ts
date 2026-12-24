@@ -171,6 +171,28 @@ test("a stale account alarms only past 30 minutes and while another Claude accou
   expect(f.alarm()).toContain("ACCOUNT STALE: claude " + labelHash("a"));
 });
 
+test("a silent account whose week is used up is not stale until its reset passes", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  const week = (status: string, used: string, resetIn: number | null) => ({ quota: { observed_at: minutesAgo(now, 45), signals: {
+    "Anthropic-Ratelimit-Unified-7d-Status": status, "Anthropic-Ratelimit-Unified-7d-Utilization": used,
+    ...(resetIn === null ? {} : { "Anthropic-Ratelimit-Unified-7d-Reset": String(Math.floor(now.getTime() / 1000) + resetIn * 60) }),
+  } } });
+  const run = async (extra: object) => { f.options.accounts = [account("a", now, 45, extra), account("b", now, 1)]; return check(f.routed); };
+  expect(await run(week("rejected", "1", 600))).toBe(0);
+  expect(await run(week("allowed_warning", "1.0", 600))).toBe(0);
+  expect(f.alarm()).toBe("");
+  expect(await run(week("rejected", "1", -1))).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT STALE: claude " + labelHash("a"));
+  // Room left in the week, or no reset to wait for, is still a real silence.
+  expect(await run(week("allowed", "0.99", 600))).toBe(1);
+  expect(await run(week("rejected", "1", null))).toBe(1);
+  // A full week never hides a refused sign-in.
+  expect(await run({ ...week("rejected", "1", 600), requires_sign_in: true })).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("a"));
+});
+
 test("unreadable accounts alarm without echoing the management key", async () => {
   using f = fixture();
   f.options.get = covered;

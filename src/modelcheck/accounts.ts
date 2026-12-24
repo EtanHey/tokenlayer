@@ -1,4 +1,6 @@
 import { labelHash } from "../lib/hash";
+import { weekFull } from "../steer/quota";
+import type { Credential } from "../steer/types";
 import { claude } from "../usage/recovery-transfer";
 
 export const STALE_MS = 30 * 60_000;
@@ -6,7 +8,7 @@ const providers = ["claude", "codex", "antigravity", "copilot", "devin", "gemini
 type Account = {
   id: string; provider: string; auth_index?: string; account_type?: string; disabled?: boolean; priority?: number | null;
   status?: string; status_message?: unknown; requires_sign_in?: boolean; access_token_expires_at?: unknown;
-  adopted_at?: unknown; quota?: { observed_at?: unknown } | null;
+  adopted_at?: unknown; quota?: Credential["quota"];
 };
 export type Trouble = { id: string; title: string; details: string[] };
 
@@ -49,7 +51,8 @@ export function troubles(files: unknown[], now: number): { found: Trouble[]; mal
     // Quota is read from served requests, so silence means trouble only while another Claude account is being read.
     const busy = live.some(o => o !== f && claude(o) && reading(o));
     // Negated, so an account with no usable date at all counts as stale too.
-    if (claude(f) && busy && !(age(f) <= STALE_MS)) {
+    // Routing sends nothing to an account whose week is used up, so its silence is expected until the reset.
+    if (claude(f) && busy && !(age(f) <= STALE_MS) && !weekFull(f.quota, now)) {
       const silence = Number.isFinite(age(f)) ? "No reading for " + Math.floor(age(f) / 60_000) + " minutes" : "No reading";
       found.push({ id: "stale " + name, title: "ACCOUNT STALE: " + name, details: [
         silence + " while another Claude account is in use. " + priority,
