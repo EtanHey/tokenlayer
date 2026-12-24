@@ -143,7 +143,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
   const interval = mode !== 'keepalive';
   const plist = `"$LA/${label}.plist"`;
   const absent = mode === 'optional' ? `[[ ! -e ${plist} ]]` : undefined;
-  const current = interval ?`drift_ok ${name}` : `[[ -r ${plist} ]] && grep -Fq "<string>$CUR/" ${plist} && ! plist_stale ${plist}`;
+  const current = interval ? `drift_ok ${name}` : `[[ -r ${plist} ]] && grep -Fq "<string>$CUR/" ${plist} && ! plist_stale ${plist}`;
   const reload = `/opt/homebrew/bin/bun -e "import { replaceService } from '$APP/scripts/deploy/launchd.ts'; await replaceService('${label}', '$LA/${label}.plist')"`;
   return {
     id: `${mac}-${name}`,
