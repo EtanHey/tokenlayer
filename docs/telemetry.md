@@ -384,10 +384,14 @@ not a plain number refuses before connecting. It does the following:
    (their copies stay until the part drops) plus 3 times its largest kept day. Expired rows are never
    copied, so they need no disk. A day's size is an estimate: its kept rows' share of the part by
    source-line bytes or by rows, whichever is larger. Neither is a share of compressed bytes, so kept
-   rows that compress worse than the expired ones take more disk than asked for. The watchdog in step 2
-   then kills the copy and the part stays; rerun with more free disk. The dry run's `worstNeedBytes`
-   is the free disk needed if every part that keeps a row kept all its bytes, in one day. If merges keep replacing parts while they are sized, it stops and
-   asks for a rerun. It then exchanges in an empty daily table built from
+   rows that compress worse than the expired ones take more disk than asked for. If the watchdog in
+   step 2 sees free disk run low during the insert, it kills the copy and the part stays; rerun with
+   more free disk. The dry run's `worstNeedBytes` is a whole-part estimate: the same sum with every
+   part that keeps a row counted in full, in one day. It is not a limit, because the two multipliers
+   are measured and a copy can exceed them. If merges keep replacing parts while they are sized, it
+   stops and asks for a rerun. It also refuses while `system.detached_parts` lists anything for the
+   monthly table, here, before step 2 and before the last drop in step 3: the copy does not read
+   detached parts, and dropping the table deletes them. Attach the ones to keep, then rerun. It then exchanges in an empty daily table built from
    `schema/004` and migration 011, and keeps the old one as `session_events_monthly`, with merges
    stopped. Shippers keep writing to the daily table. During the copy the daily table fsyncs inserted
    and merged parts and keeps outdated parts 10 s (`old_parts_lifetime`); step 3 resets both.
@@ -402,11 +406,16 @@ not a plain number refuses before connecting. It does the following:
    confirmed within 60 s. Disk, KILL and process requests each have a cancellable 5 s deadline;
    a timed-out disk request counts as a failed read, and Ctrl-C interrupts a pending read.
    Confirmation requests also fit within the remaining 60 s budget. The copy itself has no
-   control-request deadline. The run then stops `partial` and the archive part stays. Once every day is in and every kept key checks out, it drops that archive part.
+   control-request deadline, and turns off the idle timeout of Bun's fetch, which would cut off a
+   day that copies for more than 5 to 6 minutes. The run then stops `partial` and the archive part stays. Once every day is in and every kept key checks out, it drops that archive part.
    Duplicate versions collapse as each day's parts merge.
 3. Holds the archive while any relevant session INSERT is active, including writers admitted
    during preflight and on resumed runs. Once none remain, refreshes the part list and drops
-   the archive only if it is still empty; late committed parts are copied on resume.
+   the archive only if it is still empty; late committed parts are copied on resume. Then it resets
+   the daily table's window settings; if it dies before that, a rerun does it and reports `already-daily`.
+
+If the copy's own request fails (a lost connection), the server may still be running the insert, so
+the run kills it and confirms that, as the watchdog does, before it stops with the error.
 
 Ctrl-C (or SIGTERM) kills the running copy on the server before the command exits; a second Ctrl-C
 exits at once. A run refuses to start while any `r12-` query still runs (a killed client's copy):
@@ -419,8 +428,10 @@ Ctrl-C the command and confirm `SELECT query_id FROM system.processes WHERE star
 is empty, then run the statements in `BACK_OUT_SQL` (`src/lib/session-repartition.ts`): exchange
 the tables back, rename the daily table to `session_events_daily_backed_out`, `SYSTEM START MERGES`
 on the restored table, and reset the daily table's window settings. The backed-out table is the
-only copy of the days already copied and of the rows shipped during the window: copy it back day
-by day with `copyBackSQL(day)` (insert, a check that must read 0, then drop that day), each day
+only copy of the days already copied and of the rows shipped during the window. Before the first day,
+run `SESSION_INSERTS_SQL` until it returns nothing once: an insert that started before the exchange
+still writes to the backed-out table, and its rows would be lost if they landed between a day's check
+and its drop. Then copy it back day by day with `copyBackSQL(day)` (insert, a check that must read 0, then drop that day), each day
 only while `df` free is at least the floor + 2 GiB + 3 times the day's bytes (`COPY_BACK_DAYS_SQL`),
 then drop the empty table. Never drop it before that.
 
