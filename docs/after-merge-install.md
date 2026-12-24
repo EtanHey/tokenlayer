@@ -50,12 +50,13 @@ Steps 15–19 back up the installed plist and compare it with its template in th
 - **It differs:** `setup.sh <job> m1` renders, lints and reloads it. Modelcheck keeps the outbox from the
   installed plist; the other four have no value of their own to keep.
 - **It matches:** the job is only reloaded, once per installed commit. A reload runs agy-quota and usage-daily
-  straight away (`RunAtLoad`); hubupdate, forecast and modelcheck wait for their schedule.
+  straight away (`RunAtLoad`); hubupdate, forecast and modelcheck wait for their schedule. A job that is running
+  at that moment is left alone, and the step prints `<label> is running: reload skipped`.
 - **It is not installed:** forecast and modelcheck are skipped, never created. A missing hubupdate, agy-quota or
   usage-daily stops the run.
 
-A reload ends a run in progress. If that cuts off a hub upgrade, hubupdate's next run
-[recovers it](../src/hubupdate/README.md).
+When the plist differs, `setup.sh` reloads the job even if it is running, which ends that run. If that cuts off a
+hub upgrade, hubupdate's next run [recovers it](../src/hubupdate/README.md) and can record that hub version as failed.
 
 The always-running jobs (ship, drain, fable, dashboard) only follow the pin. After a change to one of their
 templates, `setup.sh drift` stops the run until that job is installed by hand

@@ -257,10 +257,25 @@ for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelc
       grep -qx '${name} m1' "$HOME/actions"
       ${job.verify}`)).toBe(0);
     expect(check(job.id, scheduled(name, 900), `
-      [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]]
-      ! grep -qx '${name} m1' "$HOME/actions"
+      # macOS bash 3.2 does not stop on a failed [[ ]], and no bash stops on a failed "!", so exit by hand.
+      [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]] || exit 95
+      ! grep -qx '${name} m1' "$HOME/actions" || exit 94
       ${job.verify}`)).toBe(0);
     expect(job.apply.join('\n')).not.toContain('kickstart');
+  });
+
+for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelcheck'])
+  test(`${name} is not reloaded while it is running, because a reload would kill that run`, () => {
+    const job = step(`m1-${name}`);
+    const launchd = (pid: string) => `${scheduled(name, 900)}
+      launchctl() { printf '\\tprogram = %s/bin/job\\n${pid}' "$CUR"; }`;
+    expect(check(job.id, launchd('\\tpid = 4242\\n'), `
+      out=$(${job.apply.join('\n')})
+      [[ $out != *'reload com.tokenlayer.${name}'* && $out == *'com.tokenlayer.${name} is running'* ]] || exit 95
+      ! grep -qx '${name} m1' "$HOME/actions" || exit 94
+      ${job.verify}`)).toBe(0);
+    expect(check(job.id, launchd(''), `
+      [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]]`)).toBe(0);
   });
 
 test('an optional job that is not installed is skipped, never created', () => {

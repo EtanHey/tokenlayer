@@ -156,7 +156,8 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
       `cp -p ${plist} "$B/"`,
       drain ? `if plist_stale ${plist}; then action=repoint; else action=restart; fi; /opt/homebrew/bin/bun "$APP/scripts/deploy/jobs.ts" drain "$action"` :
         // setup.sh reloads what it renders. Reload an unchanged plist too: an earlier run may have stopped before its reload.
-        interval ? `if drift_ok ${name}; then ${reload}; else "$APP/scripts/deploy/setup.sh" ${name} ${mac}; fi` :
+        // But not while the job is running: the bootout would kill that run (for hubupdate, perhaps mid-upgrade).
+        interval ? `if ! drift_ok ${name}; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; elif [[ -n $(lf ${label} pid) ]]; then echo "${label} is running: reload skipped"; else ${reload}; fi` :
         `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; else ${restart}; fi`,
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
