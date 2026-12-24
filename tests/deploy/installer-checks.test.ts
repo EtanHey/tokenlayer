@@ -278,6 +278,24 @@ for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelc
       [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]]`)).toBe(0);
   });
 
+for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelcheck'])
+  test(`${name} is left alone and its step fails when the drift scan stops before naming any job`, () => {
+    const job = step(`m1-${name}`);
+    // One malformed plist makes plutil throw, so jobs.ts exits 1 without a line for any job. This job's own plist matches.
+    expect(check(job.id, `${scheduled(name, 900)}
+      cat > "$APP/scripts/deploy/setup.sh" <<'SETUP'
+#!/bin/bash
+echo "$*" >> "$HOME/actions"
+if [[ $1 == drift ]]; then echo 'error: plutil: Unexpected character at line 1' >&2; exit 1; fi
+SETUP
+      launchctl() { printf '\\tprogram = %s/bin/job\\n\\tpid = 4242\\n' "$CUR"; }`, `
+      set +e; out=$(set -e; { ${job.apply.join('\n')}
+      } 2>&1); rc=$?; set -e
+      ! grep -qx '${name} m1' "$HOME/actions" || exit 94
+      [[ $out != *reload* ]] || exit 95
+      [[ $rc != 0 && $out == *'no drift result for ${name}'* ]] || exit 96`)).toBe(0);
+  });
+
 test('an optional job that is not installed is skipped, never created', () => {
   for (const name of ['forecast', 'modelcheck']) {
     const job = step(`m1-${name}`);

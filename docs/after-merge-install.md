@@ -54,6 +54,8 @@ Steps 15–19 back up the installed plist and compare it with its template in th
   at that moment is left alone, and the step prints `<label> is running: reload skipped`.
 - **It is not installed:** forecast and modelcheck are skipped, never created. A missing hubupdate, agy-quota or
   usage-daily stops the run.
+- **The comparison gives no result for the job** (for example, another plist is malformed and stops the scan): the
+  job is left alone and the run stops with `no drift result for <job>`.
 
 When the plist differs, `setup.sh` reloads the job even if it is running, which ends that run. If that cuts off a
 hub upgrade, hubupdate's next run [recovers it](../src/hubupdate/README.md) and can record that hub version as failed.

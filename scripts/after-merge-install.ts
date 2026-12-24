@@ -119,6 +119,8 @@ export function prelude(mac: Mac, o: Options) {
     'plist_stale() { grep -Eq "<string>($REPO|$TL/app/[[:xdigit:]]{40})(/|</string>)" "$1"; }',
     // Job $1's live plist is what the pinned tree renders (or drift-ignore lists it). Drift on other jobs does not count here.
     'drift_ok() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); grep -Eq "^(ok|--) +$1(:|$)" <<<"$out"; }',
+    // Job $1's own result in that scan: ok, -- (ignored) or DRIFT. Empty when the scan stopped before naming the job.
+    'drift_state() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); sed -nE "s/^(ok|--|DRIFT) +$1(:.*)?$/\\1/p" <<<"$out"; }',
     // An interval job ran again since $2 runs (kickstart keeps the count) and exited 0.
     'fresh_runs() { [[ $(lf $1 runs) -gt ${2:-0} && $(lf $1 "last exit code") == 0 ]]; }',
     // A reloaded job (bootout + bootstrap resets the count) finished a run with exit 0.
@@ -157,7 +159,8 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
       drain ? `if plist_stale ${plist}; then action=repoint; else action=restart; fi; /opt/homebrew/bin/bun "$APP/scripts/deploy/jobs.ts" drain "$action"` :
         // setup.sh reloads what it renders. Reload an unchanged plist too: an earlier run may have stopped before its reload.
         // But not while the job is running: the bootout would kill that run (for hubupdate, perhaps mid-upgrade).
-        interval ? `if ! drift_ok ${name}; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; elif [[ -n $(lf ${label} pid) ]]; then echo "${label} is running: reload skipped"; else ${reload}; fi` :
+        // A scan that failed before naming this job says nothing about its plist: stop, never render on a guess.
+        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; elif [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; elif [[ -n $(lf ${label} pid) ]]; then echo "${label} is running: reload skipped"; else ${reload}; fi` :
         `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; else ${restart}; fi`,
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
