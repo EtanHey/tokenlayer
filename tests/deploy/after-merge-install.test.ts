@@ -87,6 +87,12 @@ describe('order', () => {
     expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain('m1-m4-titles');
   });
 
+  test('the M1 modelcheck job follows its template after the pin and before drift reads it', () => {
+    expect(at('m1-modelcheck')).toBeGreaterThan(at('m1-pin'));
+    expect(at('m1-modelcheck')).toBeLessThan(at('m1-drift'));
+    expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain('m1-modelcheck');
+  });
+
   test('the ClickHouse job is repointed only in an approved window, and only after the writers moved', () => {
     expect(ids()).not.toContain('m1-clickhouse');
     const w = { ...o, clickhouseWindow: true };

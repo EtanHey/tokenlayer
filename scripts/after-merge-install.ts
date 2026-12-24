@@ -117,6 +117,8 @@ export function prelude(mac: Mac, o: Options) {
   return 1
 }`,
     'plist_stale() { grep -Eq "<string>($REPO|$TL/app/[[:xdigit:]]{40})(/|</string>)" "$1"; }',
+    // Job $1's live plist is what the pinned tree renders (or drift-ignore lists it). Drift on other jobs does not count here.
+    'drift_ok() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); grep -Eq "^(ok|--) +$1(:|$)" <<<"$out"; }',
     // An interval job ran again since $2 runs (kickstart keeps the count) and exited 0.
     'fresh_runs() { [[ $(lf $1 runs) -gt ${2:-0} && $(lf $1 "last exit code") == 0 ]]; }',
     // A reloaded job (bootout + bootstrap resets the count) finished a run with exit 0.
@@ -129,15 +131,19 @@ export function prelude(mac: Mac, o: Options) {
   ].join('\n');
 }
 
-/** Repoint checkout and fixed release paths. Only KeepAlive jobs need an explicit restart on a pin flip. */
-function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { from: string; title: string; after: string[] }, mode: 'keepalive' | 'interval' | 'optional' = 'keepalive'): Step {
+/**
+ * Repoint checkout and fixed release paths. Only KeepAlive jobs need an explicit restart on a pin flip.
+ * rendered: an optional job whose plist is rendered again from its template whenever the two differ, not only repointed.
+ */
+function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { from: string; title: string; after: string[] }, mode: 'keepalive' | 'interval' | 'optional' | 'rendered' = 'keepalive'): Step {
   const label = job(name);
   const drain = name === 'drain';
   const restart = `launchctl kickstart -k "$D/${label}"`;
   const interval = mode !== 'keepalive';
   const plist = `"$LA/${label}.plist"`;
-  const absent = mode === 'optional' ? `[[ ! -e ${plist} ]]` : undefined;
-  const current = `[[ -r ${plist} ]] && grep -Fq "<string>$CUR/" ${plist} && ! plist_stale ${plist}`;
+  const rendered = mode === 'rendered';
+  const absent = mode === 'optional' || rendered ? `[[ ! -e ${plist} ]]` : undefined;
+  const current = rendered ? `drift_ok ${name}` : `[[ -r ${plist} ]] && grep -Fq "<string>$CUR/" ${plist} && ! plist_stale ${plist}`;
   const reload = `/opt/homebrew/bin/bun -e "import { replaceService } from '$APP/scripts/deploy/launchd.ts'; await replaceService('${label}', '$LA/${label}.plist')"`;
   return {
     id: `${mac}-${name}`,
@@ -149,14 +155,17 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
       'mkdir -m 700 -p "$B"',
       `cp -p ${plist} "$B/"`,
       drain ? `if plist_stale ${plist}; then action=repoint; else action=restart; fi; /opt/homebrew/bin/bun "$APP/scripts/deploy/jobs.ts" drain "$action"` :
+        // setup.sh reloads what it renders. Reload an unchanged plist too: an earlier run may have stopped before its reload.
+        rendered ? `if drift_ok ${name}; then ${reload}; else "$APP/scripts/deploy/setup.sh" ${name} ${mac}; fi` :
         `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; ` +
         (interval ? 'fi' : `else ${restart}; fi`),
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
       current,
-      interval ? `grep -Fq "$CUR/" <<<"$(launchctl print "$D/${label}")"` : `keepalive_ok ${label}`,
+      // A rendered job names the pin only as its working directory, with no path after it.
+      interval ? `grep -Fq "$CUR${rendered ? '' : '/'}" <<<"$(launchctl print "$D/${label}")"` : `keepalive_ok ${label}`,
     ].join(' && '),
-    checks: `${absent ? 'if installed, ' : ''}plist and launchd use app/current${interval ? '' : ', new PID after restart, running or cleanly respawning within 60 s'}`,
+    checks: `${absent ? 'if installed, ' : ''}${rendered ? 'plist matches its template and launchd uses' : 'plist and launchd use'} app/current${interval ? '' : ', new PID after restart, running or cleanly respawning within 60 s'}`,
     rollback: drain ? `cp -p "$B/${label}.plist" "$LA/" && /opt/homebrew/bin/bun "$TL/app/${o.sha}/scripts/deploy/jobs.ts" drain reload` :
       `cp -p "$B/${label}.plist" "$LA/" && launchctl bootout "$D/${label}"; launchctl bootstrap "$D" "$LA/${label}.plist"   # restore previous paths`,
     ...extra,
@@ -337,6 +346,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     launchJob(o, 'm1', 'agy-quota', { title: 'agy quota collector on the pinned release', from: 'docs/agy-quota.md', after: ['m1-pin'] }, 'interval'),
     launchJob(o, 'm1', 'forecast', { title: 'weekly forecast on the pinned release if installed', from: 'docs/forecast.md', after: ['m1-pin'] }, 'optional'),
     launchJob(o, 'm1', 'usage-daily', { title: 'scheduled rollup on the pinned release', from: 'docs/after-merge-install.md', after: ['m1-schema'] }, 'interval'),
+    launchJob(o, 'm1', 'modelcheck', { title: 'model and account check rendered from its template if installed (keeps its outbox)', from: 'docs/pinned-installs.md', after: ['m1-pin'] }, 'rendered'),
     ...(o.clickhouseWindow ? [launchJob(o, 'm1', 'clickhouse', {
       title: 'ClickHouse server on the pinned release (restarts it: approved window only)', from: 'R10 §4 B (window only)', after: ['m1-dashboard', 'm1-drain', 'm4-ship'],
       health: { mac: 'm1', script: 'within 60 ping_ok && within 120 beat_ok m1', checks: '/ping ok, then heartbeats land again' },
@@ -402,7 +412,7 @@ fi`,
     ...(['m1', 'm4'] as const).map((mac): Step => ({
       id: `${mac}-drift`, mac, title: 'setup.sh drift reads 0', from: 'R10 §4, R11 §3–4',
       after: mac === 'm1'
-        ? ['m1-ship', 'm1-drain', 'm1-fable', 'm1-dashboard', 'm1-hubupdate', 'm1-agy-quota', 'm1-forecast', 'm1-usage-daily', 'm1-jev-bundle', 'm1-ratchet-live', 'm1-drift-ignore', 'm1-m4-titles', ...(o.clickhouseWindow ? ['m1-clickhouse'] : [])]
+        ? ['m1-ship', 'm1-drain', 'm1-fable', 'm1-dashboard', 'm1-hubupdate', 'm1-agy-quota', 'm1-forecast', 'm1-usage-daily', 'm1-modelcheck', 'm1-jev-bundle', 'm1-ratchet-live', 'm1-drift-ignore', 'm1-m4-titles', ...(o.clickhouseWindow ? ['m1-clickhouse'] : [])]
         : ['m4-ship', 'm4-jev-bundle', 'm4-usage-plist'],
       apply: [],
       verify: drift(mac, !o.clickhouseWindow && mac === 'm1'),

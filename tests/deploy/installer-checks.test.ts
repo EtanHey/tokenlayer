@@ -239,3 +239,37 @@ test('M1 scheduled jobs follow the pin, with no forced run and no installation o
   expect(check('m1-forecast', '', step('m1-forecast').done)).toBe(0);
   expect(check('m1-forecast', '')).toBe(0);
 });
+
+test('modelcheck is rendered from its template when that changed, reloaded either way, and skipped where not installed', () => {
+  const job = step('m1-modelcheck');
+  // A fake setup.sh: drift exits 1 for the ClickHouse job, as it does outside a window.
+  const setup = (interval: number, loaded = '$CUR') => `
+    p="$LA/com.tokenlayer.modelcheck.plist"
+    echo "<string>$CUR</string><integer>${interval}</integer>" > "$p"
+    cat > "$APP/scripts/deploy/setup.sh" <<'SETUP'
+#!/bin/bash
+p="$HOME/Library/LaunchAgents/com.tokenlayer.modelcheck.plist"
+echo "$*" >> "$HOME/actions"
+if [[ $1 == drift ]]; then
+  if grep -q '<integer>900<' "$p"; then echo 'ok    modelcheck'; else echo 'DRIFT modelcheck:'; fi
+  echo 'DRIFT clickhouse:'; exit 1
+fi
+echo "<string>$HOME/.config/tokenlayer/app/current</string><integer>900</integer>" > "$p"
+SETUP
+    chmod +x "$APP/scripts/deploy/setup.sh"
+    echo 'export function replaceService(label) { console.log("reload " + label) }' > "$APP/scripts/deploy/launchd.ts"
+    launchctl() { printf '\\tworking directory = %s\\n' "${loaded}"; }`;
+  expect(check(job.id, setup(3600))).toBe(1);
+  expect(check(job.id, setup(900, '$REPO'))).toBe(1);
+  expect(check(job.id, setup(3600), `
+    ${job.apply.join('\n')}
+    grep -q '<integer>3600<' "$B/com.tokenlayer.modelcheck.plist"
+    grep -qx 'modelcheck m1' "$HOME/actions"
+    ${job.verify}`)).toBe(0);
+  expect(check(job.id, setup(900), `
+    [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.modelcheck' ]]
+    ! grep -qx 'modelcheck m1' "$HOME/actions"
+    ${job.verify}`)).toBe(0);
+  expect(check(job.id, '', job.done)).toBe(0);
+  expect(check(job.id, '')).toBe(0);
+});
