@@ -33,10 +33,11 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
 | 10–11 | both | ship | before the ratchet snapshot (H1) | KeepAlive check and an ok heartbeat in 120 s |
 | 12–14 | M1 | drain, fable, dashboard | R10 §4 B, F3/F4, D1 | KeepAlive check, saved fable request applied, `/api/burn` returns rows |
 | 15–18 | M1 | hubupdate, agy-quota, forecast if installed, usage-daily | scheduled jobs follow the pin | launchd points at `app/current` |
-| 19–20 | both | jev bundle | J2 | installed bundle matches the build and a run exits 0 |
-| 21–23 | both | M4 usage and title bundles, title delivery to M1, M4 usage plist | U2–U4, R9, R11 §4.3 | fresh usage and titles, Homebrew bun, no new `vp:` lines after reload |
-| 24 | M1 | ratchet-live snapshot | once both ships beat (H1/H2) | tree matches the pin, load exits 0 and both heartbeat rows are ≤ 900 s |
-| 25–27 | both | drift-ignore spendtable, `setup.sh drift` | R11 §4 | exit 0 (M1 allows ClickHouse drift until its window) |
+| 19 | M1 | modelcheck if installed | its plist is rendered again when the template changed, with the installed outbox; the other jobs only follow the pin | drift reads `ok modelcheck`, launchd uses `app/current` |
+| 20–21 | both | jev bundle | J2 | installed bundle matches the build and a run exits 0 |
+| 22–24 | both | M4 usage and title bundles, title delivery to M1, M4 usage plist | U2–U4, R9, R11 §4.3 | fresh usage and titles, Homebrew bun, no new `vp:` lines after reload |
+| 25 | M1 | ratchet-live snapshot | once both ships beat (H1/H2) | tree matches the pin, load exits 0 and both heartbeat rows are ≤ 900 s |
+| 26–28 | both | drift-ignore spendtable, `setup.sh drift` | R11 §4 | exit 0 (M1 allows ClickHouse drift until its window) |
 
 Step 9 applies [010a](../schema/010a_session_first_ingest.sql) and checks both `session_first_ingest`
 and `mv_session_first_ingest` before the lag reader runs. Rollback leaves the new objects in place.
