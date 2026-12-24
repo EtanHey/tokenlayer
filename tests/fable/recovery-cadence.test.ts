@@ -11,11 +11,13 @@ const [fable, opus, sonnet] = models;
 /** Two adopted accounts behind a fake hub whose credential list, like the real one, carries no catalog. */
 function pair() {
   const hub = fakeHub();
-  let s = state(), saved = "", time = now, refused = false;
-  const used: Record<string, number> = { a: 100, b: 20 };
+  let s = state(), saved = "", time = now, refused = false, onClear = (_id: string) => {};
+  const used: Record<string, number> = { a: 100, b: 20 }, fableUsed: Record<string, number> = {};
+  const five: Record<string, unknown> = {};
   const reads: { id: string; at: number }[] = [], clears: { id: string; at: number }[] = [];
   const cool = (id: string, model = opus, retry_at = reset) => {
     const c = hub.obs.find(x => x.id === id)!, full = observed(id, 1).quota!;
+    full.observed_at = new Date(time).toISOString();
     full.signals!["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
     c.cooldowns = [...c.cooldowns!, { scope: "model", model_key: model, reason: "quota", retry_at }];
     c.model_quotas = { ...c.model_quotas, [model]: full };
@@ -29,19 +31,21 @@ function pair() {
     if (path === "/routing/cooldown/reset") {
       clears.push({ id, at: time });
       hub.obs.find(c => c.id === id)!.cooldowns = [];
+      onClear(id);
       return {};
     }
     expect(path).toBe("/requests/api-call");
     reads.push({ id, at: time });
     if (refused) return { status_code: 429, body: "" };
-    return { status_code: 200, body: JSON.stringify({ five_hour: null, limits: [
+    return { status_code: 200, body: JSON.stringify({ five_hour: five[id] ?? null, limits: [
       { kind: "weekly_all", percent: used[id], resets_at: reset, scope: null },
+      ...(id in fableUsed ? [{ kind: "weekly_scoped", percent: fableUsed[id], resets_at: reset, scope: { model: { display_name: "Fable" } } }] : []),
     ] }) };
   } };
   const tick = () => reconcile(s, api, () => { saved = JSON.stringify(s); }, () => time);
   return {
-    hub, used, clears, cool, get s() { return s; }, get time() { return time; },
-    set refused(v: boolean) { refused = v; },
+    hub, used, fableUsed, five, clears, cool, get s() { return s; }, get time() { return time; },
+    set refused(v: boolean) { refused = v; }, set onClear(v: (id: string) => void) { onClear = v; },
     restart() { s = JSON.parse(saved); },
     /** The daemon's own rhythm: one reconcile per policy tick. */
     async run(ms: number) { for (const end = time + ms; time < end;) { time += POLICY_TICK_MS; await tick(); } },
@@ -72,6 +76,7 @@ test("another account can serve the cooled model: still five minutes", async () 
   expect(f.clears).toEqual([]);
 });
 
+const fiveHour = (utilization: number, ms: number) => ({ utilization, resets_at: new Date(now + ms).toISOString() });
 const peers: [string, (f: ReturnType<typeof pair>, b: Observation) => unknown][] = [
   ["missing from the list", f => f.hub.obs.pop()],
   ["cooled for the same model", f => { f.used.b = 60; f.cool("b"); }],
@@ -89,6 +94,10 @@ const peers: [string, (f: ReturnType<typeof pair>, b: Observation) => unknown][]
   ["barred from the model by the routing policy", f => { f.s.policy = { exceptions: {}, desired: {
     a: { excluded_models: null, priority: 100 }, b: { excluded_models: [opus], priority: 50 } } }; }],
   ["out of its weekly limit, though not cooled yet", f => { f.used.b = 100; }],
+  ["out of its five-hour limit, though not cooled yet", f => { f.five.b = fiveHour(100, hour); }],
+  ["read with a malformed five-hour window", f => { f.five.b = { utilization: "20", resets_at: reset }; }],
+  ["held back by the hub until later", (_, b) => { b.next_retry_after = reset; }],
+  ["held back until an unreadable time", (_, b) => { b.next_retry_after = "soon"; }],
 ];
 for (const [name, change] of peers) test(`the only other account is ${name}: checked every minute`, async () => {
   const f = pair(); f.cool("a"); change(f, f.hub.obs[1]);
@@ -142,4 +151,91 @@ test("a cooldown the daemon may not clear does not speed up the check", async ()
   f.cool("a", opus, new Date(now + 50 * minute).toISOString()); f.cool("b", fable, new Date(now + 50 * minute).toISOString());
   await f.run(40 * minute);
   expect(new Set(f.gaps("a"))).toEqual(new Set([300]));
+});
+
+test("a peer out of its five-hour limit cannot serve: the refilled account is cleared within a minute, across a restart", async () => {
+  for (const restart of [false, true]) {
+    const f = pair(); f.cool("a"); f.five.b = fiveHour(100, 4 * hour);
+    await f.run(10.5 * minute); expect(f.clears).toEqual([]);
+    if (restart) f.restart();
+    f.used.a = 2;
+    const refilled = f.time;
+    await f.run(10 * minute);
+    expect(f.clears.map(c => c.id)).toEqual(["a"]);
+    expect((f.clears[0].at - refilled) / second).toBeLessThanOrEqual(60);
+  }
+});
+
+test("once the peer's five-hour window ends, the ordinary five minutes return without a new reading of it", async () => {
+  const f = pair(); f.cool("a"); f.used.a = 60; f.five.b = fiveHour(100, 12 * minute);
+  await f.run(12 * minute);
+  expect(new Set(f.gaps("a"))).toEqual(new Set([60]));
+  const fast = f.gaps("a").length;
+  await f.run(30 * minute);
+  expect(new Set(f.gaps("a").slice(fast + 1))).toEqual(new Set([300]));
+  // The peer's own reads stay five minutes apart: the window ended between two of them.
+  expect(new Set(f.gaps("b"))).toEqual(new Set([300]));
+});
+
+test("a five-hour reading missing from older state, or with room, leaves the peer able to serve", async () => {
+  const old = pair(); old.cool("a"); old.used.a = 60;
+  await old.run(minute); delete old.s.recovery!.b.five; old.s.recovery!.b.checkedAt = old.time + hour;
+  await old.run(8 * minute); expect(old.gaps("a")).toEqual([300]);
+  const room = pair(); room.cool("a"); room.used.a = 60; room.five.b = fiveHour(99, 4 * hour);
+  await room.run(hour); expect(room.gaps("a")).toEqual(Array(11).fill(300));
+});
+
+test("the five-hour reading stays out of the meters that detect and record resets", async () => {
+  const f = pair(); f.five.b = fiveHour(100, hour);
+  await f.run(minute);
+  expect(f.s.recovery!.b.five).toEqual({ utilization: 1, reset: Math.floor((now + hour) / second) * second });
+  expect(Object.keys(f.s.recovery!.b.meters!).sort()).toEqual(["fable", "weekly"]);
+  f.five.b = fiveHour(0, 6 * hour); // The largest drop there is.
+  await f.run(10 * minute);
+  expect(f.s.recovery!.b.five!.utilization).toBe(0);
+  expect(f.s.resets!.b.lastUsedAt).toBeUndefined();
+});
+
+for (const [name, next] of [["no", undefined], ["an empty", ""], ["a past", new Date(now - minute).toISOString()]] as const)
+  test(`a peer with ${name} hold time can serve: still five minutes`, async () => {
+    const f = pair(); f.cool("a"); f.used.a = 60; f.hub.obs[1].next_retry_after = next;
+    await f.run(hour); expect(f.gaps("a")).toEqual(Array(11).fill(300));
+  });
+
+test("a peer out of Fable only: Fable is checked every minute, another model every five", async () => {
+  for (const [model, gap] of [[fable, 60], [opus, 300]] as const) {
+    const f = pair(); f.cool("a", model); f.fableUsed.b = 100;
+    await f.run(20 * minute); expect(new Set(f.gaps("a"))).toEqual(new Set([gap]));
+  }
+});
+
+test("an account cooled as a whole: every minute while one of its models has no other account, else every five", async () => {
+  for (const alone of [true, false]) {
+    const f = pair(); f.used.b = 60;
+    f.hub.obs[0].cooldowns = [{ scope: "credential", reason: "quota", retry_at: reset }];
+    if (alone) f.cool("b", sonnet);
+    await f.run(20 * minute); expect(new Set(f.gaps("a"))).toEqual(new Set([alone ? 60 : 300]));
+  }
+});
+
+for (const when of ["at once", "a tick later"]) test(`clears that a new refusal follows ${when} come at 0, 5 and 10 minutes, then checks stay five minutes apart`, async () => {
+  const f = pair(); f.used.b = 100; f.cool("a"); f.cool("b"); f.used.a = 2;
+  if (when === "at once") f.onClear = id => f.cool(id);
+  const a = f.hub.obs[0];
+  for (let i = 0; i < 80; i++) {
+    if (!a.cooldowns!.length) f.cool("a");
+    await f.run(POLICY_TICK_MS);
+  }
+  expect(f.clears.map(c => (c.at - f.clears[0].at) / minute)).toEqual([0, 5, 10]);
+  expect(new Set(f.gaps("a"))).toEqual(new Set([300]));
+});
+
+test("a refusal already used for one clear is not checked fast: only a new one can be cleared", async () => {
+  const f = pair(); f.used.b = 100; f.cool("a"); f.cool("b"); f.used.a = 2;
+  const same = structuredClone(f.hub.obs[0].cooldowns);
+  f.onClear = () => { f.hub.obs[0].cooldowns = same; };
+  await f.run(30 * minute);
+  expect(f.clears).toHaveLength(1); expect(new Set(f.gaps("a"))).toEqual(new Set([300]));
+  f.onClear = () => {}; f.hub.obs[0].cooldowns = []; f.cool("a");
+  await f.run(1.5 * minute); expect(f.clears).toHaveLength(2);
 });

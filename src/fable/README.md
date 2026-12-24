@@ -213,11 +213,22 @@ the hub then serves again in about a minute, a minute and a half at most when th
 controller ticks normally. Another account can serve a model when it is adopted,
 active and available, its adopted catalog has the model, the routing policy does
 not exclude it there, no cooldown covers it, and its own usage read from the last
-ten minutes is under 100%. Anything missing or malformed counts as unable to serve.
+ten minutes is under 100% for the week and for a five-hour window that has not
+ended (and for Fable's own limit, when the model is Fable). Anything missing or
+malformed counts as unable to serve, except that state saved before the five-hour
+reading was kept, or a read that names no such window, says nothing against it.
+
+After a clear attempt, whatever came of it, the next check of that account waits
+the ordinary five minutes. A weekly window allows three attempts, and the fast
+checks stop once they are spent. They also stop while the hub repeats a refusal
+that an attempt already used, because only a new one can be cleared.
+
 Failed usage reads in a row double the wait: about two, then four, then five
-minutes. The next good read ends that. The most the provider is asked is 66 reads
-an hour per account (the limit is 55 seconds, so 60 at the normal 30-second tick),
-12 an hour once it keeps refusing, and 12 an hour in the ordinary case.
+minutes. The next good read ends that. The most this controller asks the provider
+is 66 reads an hour per account (the limit is 55 seconds, so 60 at the normal
+30-second tick), 12 an hour once it keeps refusing, and 12 an hour in the ordinary
+case. The ratchet row `hub_refuses_with_room` reads on its own, every 15 minutes:
+up to 4 more an hour for each account that holds a lasting quota cooldown.
 `reconcile` runs one pass with the same cadence. `status` and `plan` do not poll.
 
 The controller compares consecutive fresh, same-source samples with the same

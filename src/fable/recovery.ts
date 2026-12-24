@@ -8,6 +8,8 @@ export const USAGE_CHECK_MS = 5 * 60_000;
  * a minute reads on every second pass; at a full minute, a pass a few milliseconds early would wait for a third.
  */
 const STRANDED_CHECK_MS = 55_000;
+/** Clears tried per account in one weekly window. */
+const MAX_ATTEMPTS = 3;
 
 interface RecoveryHub {
   request(method: string, path: string, body?: unknown): Promise<unknown>;
@@ -58,10 +60,13 @@ function fableShare(shares: unknown, index: number, utilization: number) {
   const allowance = fraction(match.allowance_percent_of_weekly);
   return used ?? (allowance === undefined ? undefined : utilization * allowance);
 }
+/** The provider's answer behind a cooldown. */
+const refusal = (c: Observation, x: NonNullable<Observation["cooldowns"]>[number]) =>
+  x.scope === "model" ? c.model_quotas?.[x.model_key!] : c.quota;
 function recovered(c: Observation, meters: Meter[], superseded: string[]) {
   if (meters.some(m => m.utilization >= 0.95)) return false;
   return c.cooldowns!.every(cooldown => {
-    const q = cooldown.scope === "model" ? c.model_quotas?.[cooldown.model_key!] : c.quota;
+    const q = refusal(c, cooldown);
     if (!q || superseded.includes(quotaKey(q))) return false;
     const sig = Object.fromEntries(Object.entries(q.signals ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
     const exhausted = ["7d", "7d_oi"].filter(m => {
@@ -95,7 +100,7 @@ function candidate(s: State, c: Observation, now: number) {
 /** Known to be able to serve the model now. Anything missing or malformed is a no. */
 function serves(s: State, c: Observation, model: string, now: number) {
   if (!adopted(s, c) || c.status !== "active" || c.disabled !== false || c.unavailable !== false ||
-      Date.parse(c.next_retry_after ?? "") > now || !Array.isArray(c.cooldowns)) return false;
+      c.next_retry_after && !(Date.parse(c.next_retry_after) <= now) || !Array.isArray(c.cooldowns)) return false;
   // The credential list carries no catalog: use the adopted one, less what the routing policy excludes.
   const fields = s.policy?.desired?.[c.id] ?? { excluded_models: null, priority: null };
   if (!allowed(s.baseline[c.id].models, fields).includes(model)) return false;
@@ -107,19 +112,28 @@ function serves(s: State, c: Observation, model: string, now: number) {
   // Full by its own last usage read, even if the hub has not met the refusal yet.
   const r = s.recovery?.[c.id], weekly = r?.index === c.auth_index ? r?.meters?.weekly : undefined;
   if (!weekly || now - weekly.observedAt > 2 * USAGE_CHECK_MS) return false;
-  const full = (m: ResetMeter | undefined) => !!m && m.reset > now && m.utilization >= 1;
-  return !full(weekly) && !(isFable(model) && full(r!.meters!.fable));
+  const full = (m: Window | undefined) => !!m && m.reset > now && m.utilization >= 1;
+  return r!.five !== null && !full(r!.five) && !full(weekly) && !(isFable(model) && full(r!.meters!.fable));
 }
 /** A cooldown this controller may clear holds a model that no other account can serve. */
 function stranded(s: State, c: Observation, observations: Observation[], now: number) {
   if (!candidate(s, c, now)) return false;
+  const r = s.recovery?.[c.id];
+  if (r && r.index === c.auth_index) {
+    // No clear can come yet: this week's attempts are spent, or one already used this very refusal.
+    const tried = r.directAttempts;
+    if (tried && tried.count >= MAX_ATTEMPTS && tried.reset === r.meters?.weekly?.reset) return false;
+    if (c.cooldowns!.some(x => r.superseded?.includes(quotaKey(refusal(c, x))))) return false;
+  }
   const models = c.cooldowns!.some(x => x.scope === "credential")
     ? s.baseline[c.id].models : c.cooldowns!.map(x => x.model_key!);
   return models.some(model => !observations.some(x => x.id !== c.id && serves(s, x, model, now)));
 }
 /** Time between usage reads of one account. Reads that fail in a row double a short wait, up to the ordinary one. */
 function checkEvery(prior: RecoveryCheck, isStranded: boolean) {
-  if (!isStranded) return USAGE_CHECK_MS;
+  // Ordinary after an attempt too, whatever came of it: a provider that shows room before it accepts requests
+  // must not use up the week's attempts in two minutes.
+  if (!isStranded || ["attempted", "cleared", "unconfirmed"].includes(prior.result)) return USAGE_CHECK_MS;
   // State saved before failures were counted says only that the last check went wrong.
   const failures = prior.failures ?? (prior.result === "unknown" ? Infinity : 0);
   return Math.min(STRANDED_CHECK_MS * 2 ** failures, USAGE_CHECK_MS);
@@ -242,6 +256,7 @@ export async function reconcile(
     entry.checkedAt = new Date(checkedAt).toISOString();
     (s.resets ??= {})[account] = entry;
     r.meters = current;
+    r.five = body.five_hour == null ? undefined : usage.five;
     r.result = "unchanged";
     persist();
     flushResetEvent(s, persist, emit);
@@ -254,7 +269,7 @@ export async function reconcile(
           body.five_hour != null && (!five || five.reset <= clock() || five.utilization >= 1)) throw Error();
       const directCount = r.directAttempts?.reset === week.reset ? r.directAttempts.count : 0;
       let eligible: boolean;
-      if (meters) eligible = directCount < 3 && recovered(c, meters, r.superseded ?? []);
+      if (meters) eligible = directCount < MAX_ATTEMPTS &&recovered(c, meters, r.superseded ?? []);
       else {
         if (!before) throw Error();
         const dropped = week.reset === before.reset && before.utilization >= 0.9 && before.utilization - week.utilization >= 0.5;

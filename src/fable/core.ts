@@ -13,6 +13,9 @@ export type RecoveryCheck = {
   urgent?: boolean; // Legacy diagnostic from the former variable cadence.
   failures?: number; // Usage reads failed in a row. Absent on state saved before it was counted.
   meters?: ResetMeters;
+  // The last usage read's five-hour window: null when unreadable, absent when none ran or on older state.
+  // Kept out of `meters`, which detect and record resets.
+  five?: { utilization: number; reset: number } | null;
   result: "checked" | "unknown" | "unchanged" | "stale" | "attempted" | "cleared" | "unconfirmed";
   attempted?: { reset: number; utilization: number; outcome: "attempted" | "cleared" | "unconfirmed" };
   directAttempts?: { reset: number; count: number };
