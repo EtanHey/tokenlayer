@@ -11,6 +11,7 @@ export type RecoveryCheck = {
   index: string;
   checkedAt: number;
   urgent?: boolean; // Legacy diagnostic from the former variable cadence.
+  failures?: number; // Usage reads failed in a row. Absent on state saved before it was counted.
   meters?: ResetMeters;
   result: "checked" | "unknown" | "unchanged" | "stale" | "attempted" | "cleared" | "unconfirmed";
   attempted?: { reset: number; utilization: number; outcome: "attempted" | "cleared" | "unconfirmed" };

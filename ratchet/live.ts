@@ -8,6 +8,8 @@ import { LIVE_QUERY_SQL, liveRatioSQL, shipperLagSQL } from './live-sql';
 import { readUsageAge } from './usage-age';
 import { HEARTBEAT_MACHINES, readHeartbeatAge, readHeartbeatFailing, type HeartbeatMachine } from './heartbeat-age';
 import { burnSQL, burnVerdict, parsePoints, readReserve } from './burn';
+import { readHubRefusals } from './hub-refusals';
+import { Hub } from '../src/fable/io';
 const env = loadEnvFiles(['~/.config/tokenlayer/hub.env', '~/.config/tokenlayer/clickhouse.env']);
 const ch = ClickHouse.fromEnv(env);
 const id = process.argv[2];
@@ -39,6 +41,13 @@ if (id === 'claude_burn_2h') {
   // One JSON line, like claude_burn_2h, so the posted line says which error classes; 'skip' holds the state.
   const m = await readHeartbeatFailing(machine, (sql) => ch.queryJSON(sql));
   console.log(m === 'skip' ? 'skip' : JSON.stringify(m));
+  process.exit(0);
+} else if (id === 'hub_refuses_with_room') {
+  if (!env.CLIPROXY_MGMT_KEY) throw Error('management credential unavailable');
+  // One JSON line, so the posted line names the models; 'skip' (reason on stderr) holds the state.
+  const m = await readHubRefusals(new Hub(env.TOKENLAYER_HUB_URL ?? 'http://127.0.0.1:8317', env.CLIPROXY_MGMT_KEY));
+  if ('skip' in m) console.error(`${id}: ${m.skip}`);
+  console.log('skip' in m ? 'skip' : JSON.stringify(m));
   process.exit(0);
 } else if (id?.startsWith('hub_mgmt_latency_')) {
   if (!env.CLIPROXY_MGMT_KEY) throw Error('management credential unavailable');

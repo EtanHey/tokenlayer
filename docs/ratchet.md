@@ -74,6 +74,18 @@ target (alarm under 0.5%/h for 2 h or over 2%/h for 1 h); target = (45% of the w
 reset Sat 03:00 IST`. A probe judges against its own threshold by printing `{"value", "threshold", "say"}` as its last
 line; `threshold: null` means report only. A probe that judges two sides adds `"fail"`, which decides the row.
 
+`hub_refuses_with_room` catches the hub refusing a model although an account has room, as after an early weekly reset
+that nothing cleared. Value: Claude account and model pairs in a quota cooldown while a live usage read shows room.
+Ceiling 0. It reads the hub's own credential list and never the switch daemon's state file, because a dead daemon is
+one of the failures it is for. It reads usage once for each account that holds such a cooldown, and not at all when
+none does. A cooldown that ends within 10 minutes, another reason than quota, and a disabled account do not count; a
+cooldown of the whole account counts once. "Room" means the five-hour window, the shared week and any other
+account-wide limit are all under 99% (the provider reports whole percents, and the switch calls 99% spent). A model
+with its own weekly limit (Fable) needs room there too, and that limit never holds back another model. An unreadable
+cooldown or usage read prints `skip` with the reason on stderr, unless another account already proves a refusal. An
+unreadable credential list fails the probe. The posted line names the models, never the account. One run can fall
+between an early reset and the daemon's clear about a minute later: it then posts one FAIL and clears on the next run.
+
 Install from a merged tree (the job runs from a snapshot, so a worktree cleanup cannot break it). Set `OUTBOX` to the orc outbox file first; its path stays out of this public repo:
 
 ```sh

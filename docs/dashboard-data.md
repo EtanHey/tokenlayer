@@ -405,7 +405,8 @@ run. Unknown or stale readings leave the configured preference in place.
 a kind read as `unknown`. At expiry the response reports zero without
 changing the stored balance. Null means the count is unknown.
 
-About every five minutes a successful usage evaluation stamps `checkedAt`.
+About every five minutes a successful usage evaluation stamps `checkedAt`
+(about every minute while no account can serve a cooled model).
 A large same-window meter drop to near zero can identify use of a Fable or
 weekly reset. The controller uses the prior Fable share of weekly usage
 reported by the provider and the ledger's known kind to resolve ambiguous
