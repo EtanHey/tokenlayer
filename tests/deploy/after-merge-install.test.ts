@@ -87,11 +87,14 @@ describe('order', () => {
     expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain('m1-m4-titles');
   });
 
-  test('the M1 modelcheck job follows its template after the pin and before drift reads it', () => {
-    expect(at('m1-modelcheck')).toBeGreaterThan(at('m1-pin'));
-    expect(at('m1-modelcheck')).toBeLessThan(at('m1-drift'));
-    expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain('m1-modelcheck');
-  });
+  for (const name of ['hubupdate', 'agy-quota', 'forecast', 'usage-daily', 'modelcheck'])
+    test(`the M1 ${name} job follows its template after the pin and before drift reads it`, () => {
+      const id = `m1-${name}`;
+      expect(at(id)).toBeGreaterThan(at('m1-pin'));
+      expect(at(id)).toBeLessThan(at('m1-drift'));
+      expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain(id);
+      expect(plan(o).find(s => s.id === id)!.apply.join('\n')).toContain(`"$APP/scripts/deploy/setup.sh" ${name} m1`);
+    });
 
   test('the ClickHouse job is repointed only in an approved window, and only after the writers moved', () => {
     expect(ids()).not.toContain('m1-clickhouse');
