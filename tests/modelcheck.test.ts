@@ -186,11 +186,33 @@ test("a silent account whose week is used up is not stale until its reset passes
   expect(await run(week("rejected", "1", -1))).toBe(1);
   expect(f.alarm()).toContain("ACCOUNT STALE: claude " + labelHash("a"));
   // Room left in the week, or no reset to wait for, is still a real silence.
-  expect(await run(week("allowed", "0.99", 600))).toBe(1);
+  expect(await run(week("allowed", "0.98", 600))).toBe(1);
   expect(await run(week("rejected", "1", null))).toBe(1);
   // A full week never hides a refused sign-in.
   expect(await run({ ...week("rejected", "1", 600), requires_sign_in: true })).toBe(1);
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("a"));
+});
+
+// The hub keeps the last served reading, so a used-up week reads 0.99 allowed_warning and never rejected.
+test.each([
+  ["99% used, reset ahead", "0.99", 2 * 86_400, 0],
+  ["99% used, reset passed", "0.99", -60, 1],
+  ["98% used, reset ahead", "0.98", 2 * 86_400, 1],
+])("a silent account at its last served reading: %s", async (_name, used, resetIn, alarms) => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  const reset = String(Math.floor(now.getTime() / 1000) + resetIn);
+  f.options.accounts = [account("a", now, 31, { quota: { observed_at: minutesAgo(now, 31), signals: {
+    "anthropic-ratelimit-unified-7d-status": "allowed_warning",
+    "anthropic-ratelimit-unified-7d-utilization": used,
+    "anthropic-ratelimit-unified-7d-reset": reset,
+    "anthropic-ratelimit-unified-representative-claim": "seven_day",
+    "anthropic-ratelimit-unified-status": "allowed_warning",
+    "anthropic-ratelimit-unified-reset": reset,
+  } } }), account("b", now, 1)];
+  expect(await check(f.routed)).toBe(alarms);
+  expect(f.alarm().includes("ACCOUNT STALE: claude " + labelHash("a"))).toBe(alarms === 1);
 });
 
 test("unreadable accounts alarm without echoing the management key", async () => {

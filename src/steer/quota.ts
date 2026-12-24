@@ -56,10 +56,13 @@ function window(s: Map<string, string>, name: string, now: number): Window {
   return { resetMs, util, exhausted };
 }
 
-/** The last reading says the week is used up and its reset is still ahead. */
+/**
+ * The last reading says the week is used up and its reset is still ahead. The hub keeps the last served reading,
+ * which stops at 0.99 before the refusal. Steering keeps using `exhausted`, so it still routes at 0.99.
+ */
 export function weekFull(q: Credential["quota"], now: number) {
   const week = window(signalsOf(q), "7d", now);
-  return week.exhausted && week.resetMs !== null;
+  return week.resetMs !== null && (week.exhausted || (week.util !== null && week.util >= 0.99));
 }
 
 /** Shared quota facts for a credential. Block codes are private to the rank adapter; the writer needs only zero/nonzero. */

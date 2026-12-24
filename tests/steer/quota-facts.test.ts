@@ -22,6 +22,13 @@ for(const [reason,c] of cases)test('quota facts preserve steering diagnostics an
   expect(facts.block===0).toBe(view.healthy);
   expect(Object.keys(facts)).not.toContain('reason');
 });
+test('steering still routes to a week at 0.99 allowed_warning',()=>{
+  const c=make({}, {'anthropic-ratelimit-unified-7d-status':'allowed_warning','anthropic-ratelimit-unified-7d-utilization':'0.99',
+    'anthropic-ratelimit-unified-representative-claim':'seven_day','anthropic-ratelimit-unified-status':'allowed_warning',
+    'anthropic-ratelimit-unified-reset':reset});
+  expect(quotaFacts(c,now)).toMatchObject({block:0,util7d:0.99});
+  expect(assess(c,now)).toMatchObject({healthy:true,reason:''});
+});
 test('non-native assessments still skip native blocker checks',()=>{
   for(const [provider,account_type,kind,reason] of [['codex','oauth','other','not claude'],['claude','api_key','api_key','api key']]){
     const c=make({provider,account_type,status:7 as never,cooldowns:{} as never});
