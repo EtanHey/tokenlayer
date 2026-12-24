@@ -11,6 +11,10 @@ export const ENDS_SOON_MS = 10 * 60_000;
 /** The provider reports whole percents; 99% is also where the switch calls a limit spent. */
 const FULL = 0.99;
 const ACCOUNT = 'the whole account';
+/** The hub's labels for a quota cooldown: of one model, and of the whole account. */
+const QUOTA = ['quota', 'credential_quota'];
+/** The line is posted, so a key that is not plainly a model name is not repeated. */
+const printable = (pair: string) => pair === ACCOUNT || /^claude-[a-z0-9.-]+$/.test(pair) ? pair : 'an unrecognised model';
 
 const slug = (text: string) => `-${text.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-`;
 
@@ -31,25 +35,28 @@ export async function readHubRefusals(hub: Pick<Hub, 'observations' | 'request'>
   const held: string[] = [];
   let unreadable = 0, read = 0;
   for (const c of accounts) {
-    try {
-      if (!Array.isArray(c.cooldowns)) throw Error('cooldowns unreadable');
-      const pairs = new Set<string>();
-      for (const x of c.cooldowns.filter(x => x.reason === 'quota')) {
-        const until = Date.parse(x.retry_at ?? '');
-        if (!Number.isFinite(until) || (x.scope !== 'credential' && !(x.scope === 'model' && x.model_key))) throw Error('cooldown unreadable');
-        if (until - clock() > ENDS_SOON_MS) pairs.add(x.scope === 'model' ? x.model_key! : ACCOUNT);
-      }
-      if (!pairs.size) continue;
+    const pairs = new Set<string>();
+    let readable = Array.isArray(c.cooldowns);
+    for (const x of readable ? c.cooldowns! : []) {
+      // Without a reason nobody can tell whether it is a quota cooldown. Any other stated reason is not this row's.
+      if (typeof x?.reason !== 'string' || !x.reason) { readable = false; continue; }
+      if (!QUOTA.includes(x.reason)) continue;
+      const until = Date.parse(x.retry_at ?? '');
+      if (!Number.isFinite(until) || (x.scope !== 'credential' && !(x.scope === 'model' && x.model_key))) readable = false;
+      else if (until - clock() > ENDS_SOON_MS) pairs.add(x.scope === 'model' ? x.model_key! : ACCOUNT);
+    }
+    if (pairs.size) try {
       if (!c.auth_index) throw Error('account unreadable');
       read++;
       const body = await requestUsage(hub, c.auth_index), now = clock();
       held.push(...[...pairs].filter(pair => !full(body, pair, now)));
-    } catch { unreadable++; }
+    } catch { readable = false; }
+    if (!readable) unreadable++;
   }
   // A proven refusal stands whatever else could not be read; without one, an unread account is not a zero.
   if (!held.length && unreadable) return { skip: `cooldown or usage unreadable for ${unreadable} of ${accounts.length} accounts` };
   const say = held.length
-    ? `the hub refuses ${held.length} account and model pair${held.length > 1 ? 's' : ''} that ha${held.length > 1 ? 've' : 's'} room (${[...new Set(held)].join(', ')}); the switch daemon should have cleared ${held.length > 1 ? 'them' : 'it'} within about a minute and a half`
+    ? `the hub holds ${held.length} account and model pair${held.length > 1 ? 's' : ''} in a quota cooldown although a usage read shows room (${[...new Set(held.map(printable))].join(', ')})`
     : `no quota cooldown on an account with room (${read} account${read === 1 ? '' : 's'} with a lasting cooldown)`;
   return { value: held.length, threshold: 0, say };
 }

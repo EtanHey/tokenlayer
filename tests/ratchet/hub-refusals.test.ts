@@ -78,8 +78,27 @@ test("each account is read once and every pair counts", async () => {
   const r = await row([account("a", quota(opus), quota(sonnet), quota(opus)), account("b", quota(opus))], { a: usage({}), b: usage({}) });
   expect(r.value).toBe(3); expect(reads.sort()).toEqual(["a", "b"]);
 });
-test("a cooldown of the whole account counts once", async () => {
-  expect((await row([account("a", { scope: "credential", reason: "quota", retry_at: later() })], { a: usage({}) })).value).toBe(1);
+test("a cooldown of the whole account counts once, under the hub's own label for it", async () => {
+  const whole = { scope: "credential", reason: "credential_quota", retry_at: later() };
+  const r = await row([account("a", whole)], { a: usage({}) });
+  expect(r.value).toBe(1); expect(r.say).toContain("the whole account");
+  expect((await row([account("a", whole)], { a: usage({ week: 100 }) })).value).toBe(0);
+  // The hub says plain "quota" for a whole account it holds no per-model state for.
+  expect((await row([account("a", { ...whole, reason: "quota" })], { a: usage({}) })).value).toBe(1);
+});
+for (const [name, reason] of [["no", undefined], ["an empty", ""], ["a non-text", 7]] as const) test(`a cooldown with ${name} reason is unreadable, not ignored`, async () => {
+  const odd = { ...quota(sonnet), reason };
+  const r = await row([account("a", odd)]);
+  expect(r).toMatchObject({ exit: 0, last: "skip" }); expect(r.err).toContain(ID); expect(reads).toEqual([]);
+  // It hides neither a proven refusal on the same account nor its own unreadable state behind a zero.
+  expect((await row([account("a", odd, quota(opus))], { a: usage({}) })).value).toBe(1);
+  expect((await row([account("a", odd, quota(opus))], { a: usage({ week: 100 }) })).last).toBe("skip");
+});
+test("the line prints a model name only when it looks like one, and promises no clear", async () => {
+  const r = await row([account("a", quota("private@mail.example"), quota("claude-private@mail.example"), quota("Claude-Private"), quota(opus))], { a: usage({}) });
+  expect(r.value).toBe(4);
+  expect(r.say).toContain(`(an unrecognised model, ${opus})`);
+  expect(r.say).not.toMatch(/daemon|should|within/);
 });
 test("Fable's own limit holds only Fable; a full shared week holds Fable too", async () => {
   const both = [account("a", quota(fable), quota(opus))];

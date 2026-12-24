@@ -78,13 +78,18 @@ line; `threshold: null` means report only. A probe that judges two sides adds `"
 that nothing cleared. Value: Claude account and model pairs in a quota cooldown while a live usage read shows room.
 Ceiling 0. It reads the hub's own credential list and never the switch daemon's state file, because a dead daemon is
 one of the failures it is for. It reads usage once for each account that holds such a cooldown, and not at all when
-none does. A cooldown that ends within 10 minutes, another reason than quota, and a disabled account do not count; a
-cooldown of the whole account counts once. "Room" means the five-hour window, the shared week and any other
+none does. A cooldown that ends within 10 minutes, a stated reason other than quota, and a disabled account do not
+count; a cooldown of the whole account (the hub calls it `credential_quota`) counts once. "Room" means the five-hour window, the shared week and any other
 account-wide limit are all under 99% (the provider reports whole percents, and the switch calls 99% spent). A model
 with its own weekly limit (Fable) needs room there too, and that limit never holds back another model. An unreadable
-cooldown or usage read prints `skip` with the reason on stderr, unless another account already proves a refusal. An
-unreadable credential list fails the probe. The posted line names the models, never the account. One run can fall
-between an early reset and the daemon's clear about a minute later: it then posts one FAIL and clears on the next run.
+cooldown (one without a reason included) or usage read prints `skip` with the reason on stderr, unless another reading
+already proves a refusal. An unreadable credential list fails the probe. The posted line names the models, never the
+account; a key that does not look like a Claude model name is printed as `an unrecognised model`.
+
+A red row says what was seen, not that the switch daemon failed. The daemon clears only a plain `quota` hold with at
+least an hour left, once the limit that caused it is back at 50% or less, three times a week at most. Anything else stays
+red until the hold ends or someone acts: 51% to 98% used, 10 to 60 minutes left, or a `credential_quota` block. One run
+can also fall between an early reset and the daemon's clear: it then posts one FAIL and clears on the next run.
 
 Install from a merged tree (the job runs from a snapshot, so a worktree cleanup cannot break it). Set `OUTBOX` to the orc outbox file first; its path stays out of this public repo:
 
