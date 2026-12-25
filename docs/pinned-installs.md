@@ -131,10 +131,12 @@ Modelcheck compares the Claude models in the latest and installed T3 nightlies w
 `/v1/models` catalog. It alerts once per Jerusalem calendar day for each distinct set of missing
 model IDs, including the short names `claude-haiku-4-5` and `claude-opus-4-5`.
 Every 15 minutes it also reads the hub's accounts and alerts, once a day per account and reason, when:
-- the provider refuses an account and it needs a new sign-in (any provider);
+- the provider refuses an account and it needs a new sign-in (any provider). While only the renewal is refused, the
+  post says until when its sign-in still works;
 - a Claude account has had no reading for 30 minutes while another Claude account is in use. A quiet account
   that routing does not use can trigger this too: readings come only from served requests.
   An account whose last reading says 99% or more of its week is used counts as full and is left out until its weekly reset passes.
+  A restarted hub has no readings, so then the week last read by the Fable controller (`fable-switch.json`) decides.
 
 Once a day, at its first run from 07:30 Israel time, the same job posts the Codex threads of the last 24 hours that
 ran past 40 turns or 2 working hours over their whole life (`src/modelcheck/codex-long.ts`). A turn is one prompt with

@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
+import { statePath } from "../fable/storage";
 import { hubTarget, type Target } from "../hubupdate/target";
 import { loadEnvFiles } from "../lib/env";
 import { sanitizeOutput, writeOut } from "../lib/egress";
-import { troubles, type Trouble } from "./accounts";
+import { storedFull, troubles, type Trouble } from "./accounts";
 import { dailyCodexLong, readLive } from "./codex-long";
 
 const repo = "pingdotgg/t3code";
@@ -35,6 +36,8 @@ function installed() {
 
 type Options = {
   target: Target; inbox: string; state: string; now: Date; log: (message: string) => void;
+  /** The Fable controller's state file. */
+  stored: string;
   latest: () => string; installed: () => string | undefined;
   get: (url: string, headers: HeadersInit) => Promise<Response>;
 };
@@ -80,7 +83,11 @@ export async function check(o: Options) {
     const res = await o.get(o.target.hubUrl + "/v8/management/credentials", { Authorization: "Bearer " + key });
     if (!res.ok) throw Error();
     const { files } = await res.json() as { files: unknown[] };
-    const { found, malformed } = troubles(files, o.now.getTime());
+    const now = o.now.getTime();
+    let full = new Set<string>();
+    // Without the file, only the hub's own readings count.
+    try { full = storedFull(JSON.parse(readFileSync(o.stored, "utf8")), now); } catch {}
+    const { found, malformed } = troubles(files, now, full);
     accounts = found;
     if (malformed) errors.push("hub accounts");
     const lines = found.map(a => a.title);
@@ -154,7 +161,7 @@ if (import.meta.main) {
   const now = new Date(), inbox = args.inbox;
   const state = args.state ?? home + "/.local/state/tokenlayer/modelcheck";
   process.exitCode = await check({
-    target: hubTarget(), now, log: writeOut, latest, installed, inbox, state,
+    target: hubTarget(), now, log: writeOut, latest, installed, inbox, state, stored: statePath(),
     get: (url, headers) => fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(20000) }),
   });
   // Its own job on the same schedule: it handles its own failures and never changes the exit code above.
