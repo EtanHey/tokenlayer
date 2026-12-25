@@ -90,14 +90,16 @@ test("plain legacy checkpoint and journal keep the same replacement keys after c
  writeFileSync(p,Buffer.concat([bytes,Buffer.from('{}\n')]));unlinkSync(p+".zst");
  expect((await shipOnce(o)).lines).toBe(1);expect(rows.at(-1)?.generation).toBe(cp.generation);
 });
-test.each(["corrupt","truncated"])("%s zst is isolated, reports path/reason without content, and leaves no checkpoint",async(kind)=>{
- const o=options(kind),p=join(o.roots[0].dir,"bad.jsonl.zst");
+// The redactor may hide part of a path that reads like a secret's name, and a random temp folder can hold PWD or KEY.
+// The second folder always does, so the expected path must be the redacted one.
+test.each([["corrupt","corrupt"],["truncated","PWD.Truncated-rollouts-of-one-day"]])("%s zst is isolated, reports path/reason without content, and leaves no checkpoint",async(kind,folder)=>{
+ const o=options(folder),p=join(o.roots[0].dir,"bad.jsonl.zst");
  const packed=Bun.zstdCompressSync(Buffer.concat([bytes,Buffer.alloc(200000,120)]));
  writeFileSync(p,kind==="corrupt"?Buffer.from("SYNTHETIC_PRIVATE_CONTENT"):packed.subarray(0,packed.length-3));
  const start=rows.length; const error=await shipOnce(o).then(()=>null,e=>e);
  expect(error).toBeInstanceOf(AggregateError);
  expect(rows.length).toBe(start);expect(loadState(o.statePath).files[p.slice(0,-4)]).toBeUndefined();
- expect(error.errors[0].message).toContain(p);expect(error.errors[0].message).toContain("zstd decode failed");
+ expect(error.errors[0].message).toStartWith(`${redactText(p)}: zstd decode failed`);
  expect(error.errors[0].message).not.toContain("SYNTHETIC_PRIVATE_CONTENT");
 });
 test("backfill since uses compressed mtime and cap counts decoded bytes",async()=>{
