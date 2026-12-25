@@ -73,6 +73,16 @@ No quiet hours. Its posts read in words, times in Israel time with IST/IDT:
 target (alarm under 0.5%/h for 2 h or over 2%/h for 1 h); target = (45% of the week left − 8% reserve) / 37 h until the
 reset Sat 03:00 IST`. A probe judges against its own threshold by printing `{"value", "threshold", "say"}` as its last
 line; `threshold: null` means report only. A probe that judges two sides adds `"fail"`, which decides the row.
+Without `threshold` and `fail` the row's own ceiling judges, and `say` follows `value <v>, threshold <limit>; ` in the post.
+
+`ch_live_query_p95_ms` says what else was going on while it was timed (`ratchet/live-moment.ts`), for example
+`FAIL ch_live_query_p95_ms: value 271.4, threshold ≤ 250 ms; load 19.2; at most 2 merges at once (3.4 GB); at most 3
+other queries at once, the longest 12.4 s (Insert)`. It reads the Mac's 1-minute load, `system.merges` and
+`system.processes` before the first of the 20 runs, between runs and after the last, never during one, and prints the
+most seen at any reading. Its own queries share a query id prefix and are left out; query text is never read. A failed
+reading leaves the number alone and is named: `merges not read (no right)`, `(timed out)` or `(failed)`, or
+`(read 18 of 21 times)`. Something that starts and ends inside one run is not seen. Green runs keep their number and
+line in the job's log, to compare a red one with.
 
 `hub_refuses_with_room` catches the hub refusing a model although an account has room, as after an early weekly reset
 that nothing cleared. Value: Claude account and model pairs in a quota cooldown while a live usage read shows room.

@@ -9,6 +9,7 @@ import { readUsageAge } from './usage-age';
 import { HEARTBEAT_MACHINES, readHeartbeatAge, readHeartbeatFailing, type HeartbeatMachine } from './heartbeat-age';
 import { burnSQL, burnVerdict, parsePoints, readReserve } from './burn';
 import { readHubRefusals } from './hub-refusals';
+import { LiveMoment } from './live-moment';
 import { Hub } from '../src/fable/io';
 const env = loadEnvFiles(['~/.config/tokenlayer/hub.env', '~/.config/tokenlayer/clickhouse.env']);
 const ch = ClickHouse.fromEnv(env);
@@ -66,9 +67,16 @@ if (id === 'claude_burn_2h') {
 } else if (id === 'jev_unreconciled_24h') {
   value = await scalar(unreconciledSQL());
 } else if (id === 'ch_live_query_p95_ms') {
+  const own = `ratchet-live-${crypto.randomUUID()}-`, moment = new LiveMoment(ch, own);
   const times: number[] = [];
-  for (let i = 0; i < 20; i++) { const start = performance.now(); await ch.exec(LIVE_QUERY_SQL); times.push(performance.now() - start); }
-  value = times.sort((a, b) => a - b)[18]!;
+  await moment.read();
+  for (let i = 0; i < 20; i++) {
+    const start = performance.now(); await ch.exec(LIVE_QUERY_SQL, { queryId: `${own}run-${i}` }); times.push(performance.now() - start);
+    await moment.read();
+  }
+  // One JSON line, so the posted line says what else was going on; no `threshold`, so the row's own ceiling judges.
+  console.log(JSON.stringify({ value: times.sort((a, b) => a - b)[18]!, say: moment.say() }));
+  process.exit(0);
 } else {
   value = await scalar(liveRatioSQL(id ?? ''));
 }

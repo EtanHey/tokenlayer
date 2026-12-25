@@ -39,13 +39,14 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
     if (events.length) await ch.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, session_id, generation, byte_offset, content_hash, ts, ingested_at) VALUES ${events.map(value).join(", ")}`);
   };
   /** The row's own command against the local server; HOME is empty so no real credentials are read. */
-  const measure = (id: string) => {
+  const measure = (id: string) => Number(lastLine(id));
+  const lastLine = (id: string) => {
     const run = Bun.spawnSync(["bash", "-c", row(id).command], {
       cwd: join(import.meta.dir, "../.."),
       env: childEnv({ HOME: home, CLICKHOUSE_URL: ch.client.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", CLICKHOUSE_DB: "tokenlayer" }),
     });
     expect({ exit: run.exitCode, stderr: run.stderr.toString().slice(-500) }).toEqual({ exit: 0, stderr: "" });
-    return Number(run.stdout.toString().trim().split("\n").pop());
+    return run.stdout.toString().trim().split("\n").pop()!;
   };
   const live = (machine: string, n: number, lag: number) => range(n, (i) => ({ machine, path: `${machine}-live`, offset: i, tsAgo: 30 * 60 - i * 30, ingestAgo: 30 * 60 - i * 30 - lag }));
 
@@ -104,6 +105,18 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
     const plain = "SELECT session_id, count() FROM tokenlayer.session_events FINAL WHERE ts>now()-INTERVAL 1 DAY GROUP BY session_id";
     expect(await answer(LIVE_QUERY_SQL)).toEqual(["s0\t10", "s1\t10", "s2\t10", "s3\t10", "s4\t10"]);
     expect(await answer(LIVE_QUERY_SQL)).toEqual(await answer(plain));
-    expect(Number.isFinite(measure("ch_live_query_p95_ms"))).toBe(true);
   });
+
+  test("the live query's line counts what else runs on the server, and never the probe's own queries", async () => {
+    await reset(live("m1", 40, 5));
+    const probe = () => JSON.parse(lastLine("ch_live_query_p95_ms")) as { value: number; say: string };
+    const quiet = probe();
+    expect(quiet.value).toBeGreaterThan(0);
+    expect(quiet.say).toMatch(/^load \d+\.\d; (no merges|at most \d+ merges? at once \(\d+ MB\)); no other queries$/);
+    const other = ch.client.exec("SELECT sleepEachRow(0.5) FROM numbers(60) SETTINGS max_block_size=1, function_sleep_max_microseconds_per_block=0", { queryId: "someone-else" }).catch(() => "");
+    while ((await ch.client.exec("SELECT count() FROM system.processes WHERE query_id='someone-else'")).trim() !== "1") await Bun.sleep(20);
+    expect(probe().say).toMatch(/; at most 1 other query at once, the longest (under 0\.1|\d+\.\d) s \(Select\)$/);
+    await ch.client.exec("KILL QUERY WHERE query_id='someone-else' SYNC");
+    await other;
+  }, 40_000);
 });

@@ -13,6 +13,7 @@ export type Row = { id: string; command: string; runner: string; direction: 'min
  * A probe may judge against its own threshold: `threshold` replaces the row's ceiling, null = report only (never
  * fails), and `say` replaces the posted value/threshold with plain words. A probe that judges two sides
  * (claude_burn_2h: under-run on 2 h, over-run on 1 h) prints `fail`, which decides the row outright.
+ * With neither `threshold` nor `fail` the row's ceiling judges, and `say` follows the value/threshold instead.
  */
 export type Measured = { value: number | null | 'skip'; threshold?: number | null; say?: string; fail?: boolean };
 export type Result = Measured & { row: Row; override?: boolean };
@@ -26,16 +27,16 @@ export function plan(results: Result[], previous: State, now: Date) {
   const state: State = {}, lines: string[] = [], reports: Record<string, string> = {};
   for (const { row, value, override, threshold, say, fail } of results) {
     if (value === 'skip') { if (previous[row.id]) state[row.id] = previous[row.id]!; continue; }
-    if (say) reports[row.id] = say;
+    const shown = value === null ? 'MISSING' : String(Number(value.toFixed(3)));
+    const limit = `${row.direction === 'min' ? '≥' : '≤'} ${row.ceiling}${row.unit ? ` ${row.unit}` : ''}`;
+    const text = say && (threshold !== undefined || fail !== undefined) ? say : `value ${shown}, threshold ${limit}${say ? `; ${say}` : ''}`;
+    if (say) reports[row.id] = text;
     const judged = threshold == null ? row : { ...row, ceiling: threshold };
     const status = typeof fail === 'boolean' && value !== null ? (fail ? 'fail' : 'pass')
       : threshold === null || (value !== null && evaluate(judged, value)) ? 'pass' : 'fail';
     state[row.id] = status;
     if (status === (previous[row.id] ?? 'pass')) continue;
-    if (say) { lines.push(`### tokenlayer-ratchet → @tokenlayer-lead @orc — ${stamp} ${status === 'fail' ? 'FAIL' : 'cleared'} ${row.id}: ${say}${override ? ' (override)' : ''}`); continue; }
-    const shown = value === null ? 'MISSING' : String(Number(value.toFixed(3)));
-    const limit = `${row.direction === 'min' ? '≥' : '≤'} ${row.ceiling}${row.unit ? ` ${row.unit}` : ''}`;
-    lines.push(`### tokenlayer-ratchet → @tokenlayer-lead @orc — ${stamp} ${status === 'fail' ? 'FAIL' : 'cleared'} ${row.id}: value ${shown}, threshold ${limit}${override ? ' (override)' : ''}`);
+    lines.push(`### tokenlayer-ratchet → @tokenlayer-lead @orc — ${stamp} ${status === 'fail' ? 'FAIL' : 'cleared'} ${row.id}: ${text}${override ? ' (override)' : ''}`);
   }
   return Object.keys(reports).length ? { lines, state, reports } : { lines, state };
 }
@@ -46,7 +47,7 @@ function measure(row: Row, repo: string): Measured {
   if (run.exitCode === 0 && last === 'skip') { console.error(`${row.id}: skipped, state held`); return { value: 'skip' }; }
   if (run.exitCode === 0 && last.startsWith('{')) {
     const m = JSON.parse(last) as Measured;
-    if (typeof m.value === 'number' && Number.isFinite(m.value) && (m.threshold === null || typeof m.threshold === 'number') && typeof m.say === 'string'
+    if (typeof m.value === 'number' && Number.isFinite(m.value) && (m.threshold == null || typeof m.threshold === 'number') && typeof m.say === 'string'
       && (m.fail === undefined || typeof m.fail === 'boolean')) return m;
   }
   // Only the exit status is logged: probe errors may carry connection details.
