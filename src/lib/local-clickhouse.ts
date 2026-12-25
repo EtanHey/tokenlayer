@@ -127,6 +127,7 @@ function childExited(proc: ReturnType<typeof Bun.spawn>, phase: string): boolean
 }
 
 /** Shared OS evidence for teardown and tests: Z leaders are inert even if final threads remain.
+ * X (dead) is a reaped process that Linux is still removing.
  * Sleeping/D-state leaders and unavailable state never count as zombie exit evidence.
  */
 export function readZombieLeader(pid: number): { zombie: boolean; threads: string } {
@@ -135,7 +136,7 @@ export function readZombieLeader(pid: number): { zombie: boolean; threads: strin
   try {
     if (process.platform === "linux") {
       const status = readFileSync(`/proc/${pid}/status`, "utf8");
-      zombie = /^State:\s+Z(?:\s|$)/m.test(status);
+      zombie = /^State:\s+[ZX](?:\s|$)/m.test(status);
       threads = /^Threads:\s+(\d+)/m.exec(status)?.[1] ?? "unknown";
     } else if (process.platform === "darwin") {
       const result = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], {
