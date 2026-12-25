@@ -3,15 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { printedPid } from "../support/printed-pid";
+import { processGone } from "../support/process-gone";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "state-lock-")); mkdirSync(join(dir, "real")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A process that takes the lock of `path`, says so, and then runs `then`. */
-const holder = (path: string, then = "") => Bun.spawn([process.execPath, "-e",
+const holder = (path: string, then = "", env: Record<string, string | undefined> = process.env) => Bun.spawn([process.execPath, "-e",
   `import { lockState } from "./src/lib/state-lock"; lockState("test", ${JSON.stringify(path)}, "Wait."); ${then}`],
-  { cwd: join(import.meta.dir, "../.."), stdout: "pipe", stderr: "pipe", timeout: 8_000, killSignal: "SIGKILL" });
+  { env, cwd: join(import.meta.dir, "../.."), stdout: "pipe", stderr: "pipe", timeout: 8_000, killSignal: "SIGKILL" });
 
 test("two names for one state file meet the same lock", async () => {
   symlinkSync(join(dir, "real"), join(dir, "alias"));
@@ -25,15 +26,18 @@ test("two names for one state file meet the same lock", async () => {
 }, 10_000);
 
 test("a killed holder's lock is free at once, also while a program it started still runs", async () => {
-  const first = holder(join(dir, "real/state.json"), `console.log(Bun.spawn(["sleep", "8"], { stdout: "ignore" }).pid); setInterval(() => {}, 1000);`);
+  const first = holder(join(dir, "real/state.json"), `console.log(Bun.spawn(["sleep", "8"], { stdout: "ignore" }).pid); setInterval(() => {}, 1000);`,
+    // CI's `bun test --no-orphans` passes this on, and on Linux the sleep then dies with its parent. launchd sets no such flag.
+    { ...process.env, BUN_FEATURE_FLAG_NO_ORPHANS: undefined });
   let printed: Uint8Array | undefined;
   try { printed = (await first.stdout.getReader().read()).value; }
   finally { first.kill("SIGKILL"); await first.exited; }
   const orphan = printedPid(new TextDecoder().decode(printed)); // Throws before anything is signalled.
   try {
-    process.kill(orphan, 0); // Still there, as the shipper's zstd can be.
-    expect(await holder(join(dir, "real/state.json")).exited).toBe(0);
-  } finally { process.kill(orphan, "SIGKILL"); }
+    const next = await holder(join(dir, "real/state.json")).exited;
+    expect(processGone(orphan)).toBe(false); // Still running after the lock was taken, as the shipper's zstd can be.
+    expect(next).toBe(0);
+  } finally { try { process.kill(orphan, "SIGKILL"); } catch { /* already gone: the check above says so */ } }
 }, 10_000);
 
 test("a child that printed no process number is an error, never a number to signal", () => {
