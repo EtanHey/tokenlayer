@@ -54,10 +54,10 @@ export async function applySchema(ch: ClickHouse, dir = SCHEMA_DIR): Promise<str
       if (f === "011_session_retention.sql" && await retentionStatementApplied(ch, statement)) continue;
       await ch.exec(statement);
     }
-    // Rows from before the view, once: a repeat finds the mark of the first fill and reads nothing.
-    if (f === SESSION_FOLDERS_SCHEMA) await fillSessionFolders(ch);
   }
   await migrateSessionSchema(ch);
+  // Rows from before the view, once: a repeat finds the mark of the first fill and reads nothing. Last, because it can refuse.
+  if (files.includes(SESSION_FOLDERS_SCHEMA)) await fillSessionFolders(ch);
   return files;
 }
 

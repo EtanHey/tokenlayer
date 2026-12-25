@@ -39,7 +39,10 @@ test('schema applies and checks both first-ingest objects before the lag reader,
     expect(schema.verify).toContain(`EXISTS TABLE tokenlayer.${name}`);
   expect(step('m1-ratchet-live').after).toContain(schema.id);
   expect(schema.rollback).toContain('010a');
-  expect(schema.rollback).not.toMatch(/\bDROP\s+(TABLE|VIEW)/i);
+  // The one thing to drop: 016's view, if it makes the shippers' inserts fail. It holds no rows.
+  const off = 'DROP VIEW tokenlayer.mv_session_folder_days';
+  expect(schema.rollback).toContain(off);
+  expect(schema.rollback.replace(off, '')).not.toMatch(/\bDROP\s+(TABLE|VIEW)/i);
   // The dashboard reads 016's table, so it is created and filled first.
   expect(schema.apply.some(line => line.includes('"$APP/src/lib/session-folders.ts"'))).toBe(true);
   const ids = plan(options).map(s => s.id);

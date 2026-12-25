@@ -362,7 +362,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         'chq "SELECT * FROM tokenlayer.v_provider_usage_compare LIMIT 0" && chq "SELECT * FROM tokenlayer.v_session_events_context LIMIT 0"',
       ].join(' && '),
       checks: 'all four tables and both materialized views exist, and session_folder_days is filled; 009 has R7 columns, C1 peaks from proxy_usage and J2 typesafe; 006 reads token_total and carries the repo rule for both T3 worktree layouts; both views bind',
-      rollback: 'for v in 006 009; do sed "1s/^CREATE VIEW/CREATE OR REPLACE VIEW/" "$B/$v.sql" | (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --multiquery); done   # 006.sql holds the old repo rule itself, so tokenlayer_repo_v2 can stay: nothing reads it. 008a/010a/012/016 and the 010a and 016 materialized views stay (new objects; dropping data is Etan\'s call)',
+      rollback: 'for v in 006 009; do sed "1s/^CREATE VIEW/CREATE OR REPLACE VIEW/" "$B/$v.sql" | (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --multiquery); done   # 006.sql holds the old repo rule itself, so tokenlayer_repo_v2 can stay: nothing reads it. 008a/010a/012/016 and the 010a and 016 materialized views stay (new objects; dropping data is Etan\'s call). Only if inserts into session_events fail in mv_session_folder_days: DROP VIEW tokenlayer.mv_session_folder_days. It loses no source data, and the dashboard goes back to the full read; schema:folders brings it back',
     },
     // ── Ship code on both Macs after the heartbeat table, before the ratchet snapshot (H1's order) ──
     launchJob(o, 'm1', 'ship', {

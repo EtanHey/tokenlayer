@@ -536,8 +536,9 @@ export function spendSpanSQL(span: SpendSpan) {
   // session_folder_days (schema/016) knows every folder a session's events have, sometimes one more (a replaced row's), so
   // one folder there is the only one there can be. The other sessions read session_events, once, for where they moved:
   //  - sessions with more than one folder;
-  //  - sessions whose newest event may have expired: session_events might hold none, and then no folder is recorded;
-  //  - every session, until the table is filled (or once its view is gone): slower, never a different answer.
+  //  - sessions whose newest event may have expired: session_events might hold none, and then no folder is recorded.
+  // Until the table is filled (or once its view is gone) session_events itself says which sessions have one folder, as it
+  // did before there was a table: slower, never a different answer.
   // A day's row overlaps the window exactly when one of its events is inside: every window is longer than a day, so it
   // cannot fall between a day's first and last event.
   return `WITH ${FOLDERS_READY_SQL} AS ready, req AS (
@@ -546,17 +547,23 @@ export function spendSpanSQL(span: SpendSpan) {
  ), sessions AS (
  -- Bounded context includes the two days before the window. Shipper project rolls worktrees into their repo.
  SELECT session_id, any(folder) AS only,
- ready AND uniqExact(folder) = 1 AND max(last_ts) >= now64(3) - INTERVAL ${SESSION_RETENTION_DAYS - 1} DAY AS settled
- FROM tokenlayer.session_folder_days
- WHERE session_id != '' AND day >= toDate(${w.from}, 'UTC') AND first_ts ${w.end} AND last_ts >= ${w.from}
- GROUP BY session_id
+ uniqExact(folder) = 1 AND (NOT ready OR max(last_ts) >= now64(3) - INTERVAL ${SESSION_RETENTION_DAYS - 1} DAY) AS settled
+ FROM (
+ SELECT session_id, folder, last_ts FROM tokenlayer.session_folder_days
+ WHERE ready AND session_id != '' AND day >= toDate(${w.from}, 'UTC') AND first_ts ${w.end} AND last_ts >= ${w.from}
+ UNION ALL
+ SELECT session_id, if(project != '', project, '(other)') AS folder, max(ts) AS last_ts FROM tokenlayer.session_events
+ WHERE NOT ready AND ts >= ${w.from} AND ts ${w.end} AND session_id != '' AND (cwd != '' OR project != '')
+ AND session_id IN (SELECT session_id FROM tokenlayer.proxy_usage WHERE ${w.requests} AND provider = 'claude')
+ GROUP BY session_id, folder
+ ) GROUP BY session_id
  ), moves AS (
  -- Do not bucket by minute: X → Y → X can happen within the same minute.
  SELECT session_id, ts AS at, argMax(if(project != '', project, '(other)'), tuple(ingested_at, byte_offset, content_hash)) AS folder
  FROM tokenlayer.session_events
  WHERE ts >= ${w.from} AND ts ${w.end} AND session_id != '' AND (cwd != '' OR project != '')
  AND session_id IN (SELECT session_id FROM tokenlayer.proxy_usage WHERE ${w.requests} AND provider = 'claude'
- AND (NOT ready OR session_id IN (SELECT session_id FROM sessions WHERE NOT settled)))
+ AND session_id IN (SELECT session_id FROM sessions WHERE NOT settled))
  GROUP BY session_id, ts
  ), changes AS (
  -- Only where the folder changes. The first one counts from the beginning of time: a request before the session's first

@@ -447,7 +447,8 @@ run `SESSION_INSERTS_SQL` until it returns nothing once: an insert that started 
 still writes to the backed-out table, and its rows would be lost if they landed between a day's check
 and its drop. Then copy it back day by day with `copyBackSQL(day)` (insert, a check that must read 0, then drop that day), each day
 only while `df` free is at least the floor + 2 GiB + 3 times the day's bytes (`COPY_BACK_DAYS_SQL`),
-then drop the empty table. Never drop it before that.
+then drop the empty table. Never drop it before that. If `schema:folders` refused during the window, run it again now
+([why](#which-folder-a-session-worked-in-session_folder_days)).
 
 Rerunning resumes from what the database shows. Until a part is copied, views show only the days
 of it already copied. Before R12, this retention was applied in two separate steps:
@@ -481,11 +482,14 @@ read from `session_events`, once, for the moments it moved.
   old folder behind. That sends the session to the exact read: more time, the same answer.
 - **First fill.** `bun run schema:folders` (part of `schema:apply` and of the installer) creates the table and view, waits for
   inserts that began before the view, then reads the last 35 days of `session_events` once and marks the table as filled for
-  that view. Running it again reads nothing.
+  that view. Running it again reads nothing. It refuses while a [repartition](#session-text-retention) is unfinished
+  (`session_events_monthly` or `session_events_daily_next` exists): finish it or back it out, then run it.
 - **Not filled, or the view is gone:** the page reads `session_events` for every session, as it did before. Slower, the same
   answer. **No table at all:** the section says its source is unavailable and shows no number.
 - **Switch it off** (for example if the view ever stopped an insert): `DROP VIEW tokenlayer.mv_session_folder_days`. The page goes
   back to the full read by itself. `bun run schema:folders` switches it on again and fills what was missed.
+- **Never `DETACH` the view.** Attached again it still counts as filled, although it missed every insert in between. Drop it, then
+  run `bun run schema:folders`.
 - **Doubt about its content:** switch it off and on again; the fill adds whatever is missing.
 - **Do not change `project` in place** (`ALTER TABLE … UPDATE`) or attach parts that never passed through an insert: the view does
   not see either. Switch it off and on again afterwards.

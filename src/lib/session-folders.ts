@@ -11,7 +11,8 @@ const TABLE = "tokenlayer.session_folder_days";
 const VIEW_ID = "(SELECT toString(uuid) FROM system.tables WHERE database = 'tokenlayer' AND name = 'mv_session_folder_days')";
 /**
  * 1 when the table knows every folder session_events has: its view exists and the fill completed for that very view.
- * A dropped, detached or recreated view (inserts may have passed it by) reads 0 until the next fill.
+ * A dropped or recreated view (inserts may have passed it by) reads 0 until the next fill. Never DETACH the view: attached
+ * again it keeps its uuid and reads 1, although it missed every insert in between. Drop it, then fill.
  */
 export const FOLDERS_READY_SQL = `(SELECT count() > 0 FROM ${TABLE} WHERE day = toDate(0) AND session_id = '' AND folder = ${VIEW_ID})`;
 
@@ -31,6 +32,16 @@ export function fillFoldersSQL(): string {
 const INSERTS_SQL = `SELECT query_id FROM system.processes WHERE query_kind = 'Insert' AND positionCaseInsensitive(query, 'session_events') > 0`;
 
 /**
+ * While session-repartition.ts moves the days (its archive's two names), session_events holds only some of them, and a
+ * back-out would bring the others back without an insert, past the view. A fill from then must not count as complete.
+ */
+async function refuseMidRepartition(ch: ClickHouse): Promise<void> {
+  const [archive] = await ch.queryJSON<{ name: string }>(`SELECT name FROM system.tables
+    WHERE database = 'tokenlayer' AND name IN ('session_events_monthly', 'session_events_daily_next')`);
+  if (archive) throw new Error(`session folders not filled: tokenlayer.${archive.name} exists, so schema:repartition has not finished. Finish it or back it out, then run schema:folders. The page keeps its full read until then`);
+}
+
+/**
  * Fill the table from the rows already in session_events, once per view. Order matters: the view exists first, so every
  * later insert reaches the table by itself; an insert that began before the view does not, so those are waited out
  * before the fill reads. Overlap is harmless (minimum and maximum). Until the last line the page keeps its full read.
@@ -40,6 +51,7 @@ export async function fillSessionFolders(ch: ClickHouse, o: { waitMs?: number; p
   const [state] = await ch.queryJSON<{ view: string | null; ready: number }>(`SELECT ${VIEW_ID} AS view, ${FOLDERS_READY_SQL} AS ready`);
   if (!state?.view) throw new Error(`mv_session_folder_days is missing; apply schema/${SESSION_FOLDERS_SCHEMA} first`);
   if (Number(state.ready)) return "already filled";
+  await refuseMidRepartition(ch);
   const running = async () => (await ch.queryJSON<{ query_id: string }>(INSERTS_SQL)).map(r => r.query_id);
   let before = await running();
   for (const deadline = Date.now() + (o.waitMs ?? 120_000); before.length;) {
@@ -51,6 +63,7 @@ export async function fillSessionFolders(ch: ClickHouse, o: { waitMs?: number; p
     before = before.filter(id => now.has(id));
   }
   await ch.exec(fillFoldersSQL(), { timeout: false });
+  await refuseMidRepartition(ch); // The swap may have come before the fill's read.
   await ch.exec(`INSERT INTO ${TABLE} (day, session_id, folder) VALUES (toDate(0), '', '${state.view}')`);
   return "filled";
 }

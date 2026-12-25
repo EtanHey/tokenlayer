@@ -175,6 +175,13 @@ test("the read goes through session_events at most once", async () => {
     // The full read goes through them three times (600,000). Room for the requests and the small table, not for a second pass.
     expect(Number(read!.read_rows), span).toBeLessThan(rows * 1.1);
   }
+
+  // Switched off, the read costs what the full read costs: only sessions that moved (10 of 200) are grouped event by event.
+  // Event by event, all 200 would be 150,000 groups; the 10 are 7,500.
+  await ch.exec("DROP VIEW tokenlayer.mv_session_folder_days");
+  expect(await ready(ch)).toBe(0);
+  for (const sql of [spendFullReadSQL("30d"), spendSpanSQL("30d")]) await ch.exec(`${sql}, max_rows_to_group_by=20000, group_by_overflow_mode='throw'`);
+  await expectSame(ch, "switched off");
 }, 60_000);
 
 test("no row the shippers can send makes the view fail, and a retry after a failure still reaches the table", async () => {
@@ -282,6 +289,44 @@ test("the view keeps working through the monthly to daily swap, its copy and a b
   expect(await folders(ch, "after")).toEqual(["C", "D"]);
   expect(await ready(ch)).toBe(1); // The same view all along: no new fill.
   await expectSame(ch, "daily");
+}, 60_000);
+
+test("no fill while the monthly archive holds rows: a back-out would bring back folders the table never saw", async () => {
+  const ch = await server(), now = Date.now();
+  const ddl = readFileSync(new URL("../../schema/004_session_events.sql", import.meta.url), "utf8");
+  await ch.exec("DROP TABLE tokenlayer.session_events SYNC");
+  await ch.exec(ddl.replace("PARTITION BY toYYYYMMDD(ts)", "PARTITION BY toYYYYMM(ts)").replace(/,\s*ttl_only_drop_parts = 1/, ""));
+  // A store from before 016: neither the table nor its view.
+  await ch.exec("DROP VIEW tokenlayer.mv_session_folder_days");
+  await ch.exec("DROP TABLE tokenlayer.session_folder_days SYNC");
+  await ch.insert("session_events", [event("back", now - 2 * D, "A")]);
+  await ch.insert("proxy_usage", [request("back", now - D), request("back", now - MIN), request("other", now - MIN)]);
+
+  // The swap starts after the fill's first look: the fill reads the daily table only, so it must not count as complete.
+  const swap = () => repartitionSessionEvents(ch, { floorBytes: 0, killMarginBytes: 0, shipperCheck: async () => [], maxParts: 0 });
+  const racing: ClickHouse = Object.create(ch, { exec: { value: async (...args: Parameters<ClickHouse["exec"]>) => {
+    if (args[0].startsWith("INSERT INTO tokenlayer.session_folder_days SELECT")) expect((await swap()).state).toBe("partial");
+    return ch.exec(...args);
+  } } });
+  await expect(applySessionFolders(racing)).rejects.toThrow("session_events_monthly");
+  expect(await ready(ch)).toBe(0);
+
+  await ch.insert("session_events", [event("back", now - 2 * MIN, "B")]);
+  await expect(applySessionFolders(ch)).rejects.toThrow("session_events_monthly");
+  // A run that died between the exchange and the rename leaves the archive under its first name.
+  await ch.exec("RENAME TABLE tokenlayer.session_events_monthly TO tokenlayer.session_events_daily_next");
+  await expect(applySchema(ch)).rejects.toThrow("session_events_daily_next");
+  await ch.exec("RENAME TABLE tokenlayer.session_events_daily_next TO tokenlayer.session_events_monthly");
+  expect(await ready(ch)).toBe(0);
+
+  for (const sql of BACK_OUT_SQL) await ch.exec(sql);
+  await expectSame(ch, "backed out");
+  expect(await applySessionFolders(ch)).toBe("filled");
+  // The daily table's days pass through the view as they are copied back.
+  for (const { day } of await ch.queryJSON<{ day: string }>(COPY_BACK_DAYS_SQL)) await ch.exec(copyBackSQL(day).insert);
+  expect(await folders(ch, "back")).toEqual(["A", "B"]);
+  await expectSame(ch, "backed out and filled");
+  expect(await spent(ch)).toMatchObject({ A: 1, B: 1 });
 }, 60_000);
 
 test("the small table outlives the longest look-back, whatever the server's time zone", () => {
