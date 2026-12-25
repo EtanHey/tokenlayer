@@ -185,15 +185,23 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
  */
 const ROLLUP = `"$D/${job('usage-daily')}"`;
 const STOP_ROLLUP = `launchctl disable ${ROLLUP}; launchctl bootout ${ROLLUP} 2>/dev/null`;
-const KEEP_ROLLUP_STOPPED = `echo "Keep ${job('usage-daily')} stopped until the pinned release has tokenlayer_repo_v2 in src/lib/repo.ts: an older one counts moved tokens twice. The next install starts it again; by hand: launchctl enable $D/${job('usage-daily')} && ~/Gits/tokenlayer/scripts/deploy/setup.sh usage-daily"`;
+// A command that fails proves nothing, so each check needs its list to be read first. `print` stays as a second look in
+// this login's domain: over ssh, `list` can show another one.
+const ROLLUP_DISABLED = `grep -Eq '"${job('usage-daily')}" => (disabled|true)'`;
+const ROLLUP_ENABLED = `off=$(launchctl print-disabled "$D") && ! ${ROLLUP_DISABLED} <<<"$off"`;
+const ROLLUP_STAYS_AWAY = `off=$(launchctl print-disabled "$D") && ${ROLLUP_DISABLED} <<<"$off" && jobs=$(launchctl list) && ! grep -Fq ${job('usage-daily')} <<<"$jobs" && ! launchctl print ${ROLLUP} >/dev/null 2>&1`;
+const KEEP_ROLLUP_STOPPED =`echo "Keep ${job('usage-daily')} stopped until the pinned release has tokenlayer_repo_v2 in src/lib/repo.ts: an older one counts moved tokens twice. The next install starts it again; by hand: launchctl enable $D/${job('usage-daily')} && ~/Gits/tokenlayer/scripts/deploy/setup.sh usage-daily"`;
 
 /** The scheduled rollup. This installer's commit knows the newer layout, so it may start a job that a rollback stopped. */
 function rollupJob(o: Options): Step {
   const s = launchJob(o, 'm1', 'usage-daily', { title: 'scheduled rollup on the pinned release', from: 'docs/after-merge-install.md', after: ['m1-schema'] }, 'interval');
   return {
     ...s,
-    markerValid: `${s.markerValid} && launchctl print ${ROLLUP} >/dev/null 2>&1`,
+    // Loaded is not enough: a job that is also disabled is gone after the next login.
+    markerValid: `${s.markerValid} && launchctl print ${ROLLUP} >/dev/null 2>&1 && ${ROLLUP_ENABLED}`,
     apply: [`launchctl enable ${ROLLUP}`, ...s.apply],
+    verify: `${s.verify} && ${ROLLUP_ENABLED}`,
+    checks: `${s.checks}; launchd does not list it as disabled`,
     rollback: `${STOP_ROLLUP}; cp -p "$B/${job('usage-daily')}.plist" "$LA/"; ${KEEP_ROLLUP_STOPPED}`,
   };
 }
@@ -281,7 +289,7 @@ export function plan(o: Options): Step[] {
       verify: '[[ $(readlink "$CUR") == "$S" && $(cat "$APP/.tokenlayer-commit") == "$S" ]]', checks: 'current → <sha>, marker matches',
       // Only the M1 runs the rollup.
       rollback: mac === 'm4' ? '[[ $BEFORE == none ]] || ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE' :
-        `[[ $BEFORE == none ]] || { ${STOP_ROLLUP}; if launchctl print ${ROLLUP} >/dev/null 2>&1; then echo "${job('usage-daily')} is still loaded, so the pin was left alone. Run this line again."; else ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE; ${KEEP_ROLLUP_STOPPED}; fi; }`,
+        `[[ $BEFORE == none ]] || { ${STOP_ROLLUP}; if ${ROLLUP_STAYS_AWAY}; then ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE; ${KEEP_ROLLUP_STOPPED}; else echo "launchd does not confirm that ${job('usage-daily')} is both disabled and gone, so the pin was left alone. Run this line again."; fi; }`,
     })),
     // ── ClickHouse (M1): config before views (R5's views fit the cap only with the reader profile), tables before code ──
     {

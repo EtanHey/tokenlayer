@@ -53,6 +53,14 @@ launchctl disable gui/$(id -u)/com.tokenlayer.usage-daily
 launchctl bootout gui/$(id -u)/com.tokenlayer.usage-daily
 ```
 
+Go on only when this prints `disabled and gone`. If it prints nothing, stop the job again:
+
+```sh
+off=$(launchctl print-disabled gui/$(id -u)) && grep -Eq '"com.tokenlayer.usage-daily" => (disabled|true)' <<<"$off" &&
+  jobs=$(launchctl list) && ! grep -Fq com.tokenlayer.usage-daily <<<"$jobs" &&
+  ! launchctl print gui/$(id -u)/com.tokenlayer.usage-daily >/dev/null 2>&1 && echo 'disabled and gone'
+```
+
 Then go back, on either Mac:
 
 ```sh

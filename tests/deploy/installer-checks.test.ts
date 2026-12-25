@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -74,11 +74,36 @@ test('schema check refuses a live rule or view that still files newer T3 worktre
   expect(verify('repo-a repo-b (other)', newer.replaceAll('(?:[Gg]its', '([^/]+'))).toBe(1);
 });
 
+/** Writes a stand-in launchctl to $1. It knows the rollup job (`$HOME/loaded`, `$HOME/disabled`); each command in `broken` fails and does nothing. */
+const launchd = (broken: string[] = []) => `cat > "$1" <<'CTL'
+#!/bin/bash
+echo "$1" >> "$HOME/calls"
+label=com.tokenlayer.usage-daily
+[[ ' ${broken.join(' ')} ' != *" $1 "* ]] || exit 1
+case $1 in
+  list) printf 'PID\\tStatus\\tLabel\\n'; [[ ! -e $HOME/loaded ]] || printf -- '-\\t0\\t%s\\n' $label; exit 0 ;;
+  print-disabled)
+    printf '\\tdisabled services = {\\n\\t\\t"com.tokenlayer.drain" => enabled\\n'
+    [[ ! -e $HOME/disabled ]] || printf '\\t\\t"%s" => disabled\\n' $label
+    [[ ! -e $HOME/enabled ]] || printf '\\t\\t"%s" => enabled\\n' $label
+    printf '\\t}\\n'; exit 0 ;;
+esac
+[[ $* == *$label* ]] || exit 0
+case $1 in
+  disable) rm -f "$HOME/enabled"; touch "$HOME/disabled" ;;
+  enable) rm -f "$HOME/disabled"; touch "$HOME/enabled" ;;
+  print) [[ -e $HOME/loaded ]] || exit 113; printf '\\tprogram = %s/bin/job\\n' "$HOME/.config/tokenlayer/app/current" ;;
+  bootout) [[ -e $HOME/loaded ]] || exit 3; rm "$HOME/loaded" ;;
+  bootstrap) [[ ! -e $HOME/disabled ]] || exit 5; touch "$HOME/loaded" ;;
+esac
+CTL
+chmod +x "$1"`;
+
 /**
  * Run the M1 rollback lines a stopped install really prints, newest first, against a stand-in launchd whose rollup job is
  * loaded. `$HOME/bad` records every moment that job is loaded while an older release is pinned.
  */
-async function printedRollback(failAt: string, stuck = false) {
+async function printedRollback(failAt: string, broken: string[] = []) {
   const lines: string[] = [], old = 'b'.repeat(40);
   await run({
     ...options, self: '/repo', apply: true, log: l => lines.push(l),
@@ -96,23 +121,14 @@ async function printedRollback(failAt: string, stuck = false) {
       mkdir -p "$HOME/bin" "$HOME/Library/LaunchAgents" "$HOME/Gits/tokenlayer/scripts/deploy" "$HOME/.config/tokenlayer/backups/after-merge-${options.stamp}"
       echo '<plist/>' | tee "$HOME/.config/tokenlayer/backups/after-merge-${options.stamp}/com.tokenlayer.usage-daily.plist" > "$HOME/Library/LaunchAgents/com.tokenlayer.usage-daily.plist"
       touch "$HOME/loaded"; echo ${options.sha} > "$HOME/current"
-      cat > "$HOME/bin/launchctl" <<'CTL'
-#!/bin/bash
-[[ $* == *com.tokenlayer.usage-daily* ]] || exit 0
-case $1 in
-  disable) touch "$HOME/disabled" ;;
-  enable) rm -f "$HOME/disabled" ;;
-  print) [[ -e $HOME/loaded ]] || exit 113 ;;
-  bootout) [[ -e $HOME/loaded && -z '${stuck ? 1 : ''}' ]] || exit 3; rm "$HOME/loaded" ;;
-  bootstrap) [[ ! -e $HOME/disabled ]] || exit 5; touch "$HOME/loaded" ;;
-esac
-CTL
+      set -- "$HOME/bin/launchctl"
+      ${launchd(broken)}
       cat > "$HOME/Gits/tokenlayer/scripts/deploy/setup.sh" <<'SETUP'
 #!/bin/bash
 [[ $1 == use && $# == 2 ]] || exit 2
 echo "$2" > "$HOME/current"
 SETUP
-      chmod +x "$HOME/bin/launchctl" "$HOME/Gits/tokenlayer/scripts/deploy/setup.sh"
+      chmod +x "$HOME/Gits/tokenlayer/scripts/deploy/setup.sh"
       export PATH="$HOME/bin:$PATH"
       see() { if [[ -e $HOME/loaded && $(cat "$HOME/current") == ${old} ]]; then echo "$1" >> "$HOME/bad"; fi; }
       ${own.map(l => `{ ${l}\n}\nsee step`).join('\n')}
@@ -136,11 +152,14 @@ for (const failAt of ['m1-schema', 'm1-usage-daily', 'm1-modelcheck'])
     expect(r.said).toContain('launchctl enable');
   });
 
-test('the printed rollback does not go back while the rollup job is still loaded', async () => {
-  const r = await printedRollback('m1-schema', true);
-  expect(r.current).toBe(options.sha);
-  expect(r.said).toContain('still loaded');
-});
+// Going back needs both facts, each from a command that worked: the job is disabled, and it is gone.
+for (const broken of [['disable'], ['bootout'], ['list'], ['print-disabled'], ['bootout', 'print']])
+  test(`the printed rollback does not go back when launchctl ${broken.join(' and ')} fails`, async () => {
+    const r = await printedRollback('m1-schema', broken);
+    expect(r.current).toBe(options.sha);
+    expect(r.bad).toEqual([]);
+    expect(r.said).toContain('the pin was left alone');
+  });
 
 test('no other rollback flips the pin or starts the rollup job', () => {
   for (const s of plan({ ...options, clickhouseWindow: true })) {
@@ -149,16 +168,36 @@ test('no other rollback flips the pin or starts the rollup job', () => {
   }
 });
 
-test('the next install starts a rollup job that a rollback stopped, even if this commit was installed before', () => {
+describe('the next install and a rollup job that a rollback stopped, even if this commit was installed before', () => {
   const job = step('m1-usage-daily');
-  const fake = `
-    launchctl() { echo "$1" >> "$HOME/calls"; [[ $1 != print ]] || [[ -e $HOME/loaded ]]; }
-    drift_ok() { true; }; drift_state() { echo ok; }; bun() { echo reload >> "$HOME/calls"; }
-    touch "$LA/com.tokenlayer.usage-daily.plist"`;
-  expect(check(job.id, fake, `(${job.markerValid})`)).not.toBe(0);
-  expect(check(job.id, `${fake}\n touch "$HOME/loaded"`, `(${job.markerValid})`)).toBe(0);
-  expect(check(job.id, fake, `${job.apply.join('\n')}
-    [[ $(grep -v print "$HOME/calls" | tr '\\n' ' ') == "enable reload " ]]`)).toBe(0);
+  const fake = (state: string, broken: string[] = []) => `
+    set -- "$HOME/launchctl"
+    ${launchd(broken)}
+    launchctl() { "$HOME/launchctl" "$@"; }
+    drift_ok() { true; }; drift_state() { echo ok; }; bun() { echo reload >> "$HOME/calls"; launchctl bootstrap "$D" com.tokenlayer.usage-daily; }
+    touch "$LA/com.tokenlayer.usage-daily.plist" ${state}`;
+  const loaded = '"$HOME/loaded"', disabled = '"$HOME/disabled"';
+  const skipped = (state: string, broken?: string[]) => check(job.id, fake(state, broken), `(${job.markerValid})`) === 0;
+  const passes = (state: string, broken?: string[]) => check(job.id, fake(state, broken)) === 0;
+
+  test('a stopped job is enabled, started and then passes', () => {
+    expect(skipped(disabled)).toBe(false);
+    expect(check(job.id, fake(disabled), `${job.apply.join('\n')}
+      [[ $(grep -Ev 'print|bootstrap' "$HOME/calls" | tr '\\n' ' ') == "enable reload " ]] || exit 95
+      ${job.verify}`)).toBe(0);
+  });
+  test('a loaded, enabled job is skipped and passes', () => {
+    for (const state of [loaded, `${loaded} "$HOME/enabled"`]) {
+      expect(skipped(state)).toBe(true);
+      expect(passes(state)).toBe(true);
+    }
+  });
+  test('a job that is loaded but disabled is not skipped', () => expect(skipped(`${loaded} ${disabled}`)).toBe(false));
+  test('a job that is loaded but disabled does not pass', () => expect(passes(`${loaded} ${disabled}`)).toBe(false));
+  test('without the disabled list the step is neither skipped nor passed', () => {
+    expect(skipped(loaded, ['print-disabled'])).toBe(false);
+    expect(passes(loaded, ['print-disabled'])).toBe(false);
+  });
 });
 
 function restartDrain(exitAt: number, replacement = '', stale = false) {
