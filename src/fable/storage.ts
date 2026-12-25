@@ -6,6 +6,7 @@ import {
   closeSync,
   fsyncSync,
   appendFileSync,
+  rmSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -13,17 +14,25 @@ import type { State } from "./core";
 export const statePath = () =>
   process.env.TOKENLAYER_FABLE_STATE ??
   join(homedir(), ".config/tokenlayer/fable-switch.json");
+/** Caller holds the lock, so `<state>.tmp` has one user: a file or link found there is a leftover. */
 export function save(s: State, path = statePath()) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = path + "." + process.pid + ".tmp";
+  const tmp = path + ".tmp";
+  rmSync(tmp, { force: true });
   const fd = openSync(tmp, "wx", 0o600);
+  let open = true;
   try {
     writeFileSync(fd, JSON.stringify(s));
     fsyncSync(fd);
-  } finally {
+    open = false;
     closeSync(fd);
+    renameSync(tmp, path);
+  } catch (error) {
+    // The first error is the one to report, whatever the clean-up meets.
+    try { if (open) closeSync(fd); } catch {}
+    try { rmSync(tmp, { force: true }); } catch {}
+    throw error;
   }
-  renameSync(tmp, path);
   const dir = openSync(dirname(path), "r");
   try {
     fsyncSync(dir);

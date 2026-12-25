@@ -1,6 +1,6 @@
 import { recordLimit } from '../../src/ship/record-limit';
 import { MAX_SERIALIZED_BATCH_BYTES } from '../../src/lib/row-size';
-import { existsSync, mkdirSync, openSync, closeSync, unlinkSync, readFileSync, statSync, realpathSync, fsyncSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, closeSync, unlinkSync, readFileSync, statSync, realpathSync, fsyncSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ClickHouse, fixed } from '../../src/lib/clickhouse';
@@ -92,7 +92,7 @@ export async function runImport(manifestPath: string, ch: ClickHouse, options: {
         return loadState(path);
     };
     try {
-        writeSync(fd, JSON.stringify({pid:process.pid, manifest:hash, started:new Date().toISOString()}));
+        writeFileSync(fd, JSON.stringify({pid:process.pid, manifest:hash, started:new Date().toISOString()}));
         fsyncSync(fd);
         lockFd = undefined; // Never retry a close that may already have closed the descriptor.
         closeSync(fd);

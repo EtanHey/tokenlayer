@@ -1,4 +1,4 @@
-import { closeSync, createReadStream, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, statfsSync, writeSync } from 'node:fs';
+import { closeSync, createReadStream, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, statfsSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 export const STATE_CAP = 64 * 1024 ** 2;
@@ -45,7 +45,7 @@ export class AuditLog {
         if (realpathSync(audit) !== audit || (lstatSync(audit).mode & 0o077)) throw Error('unsafe audit directory');
         syncDir(dirname(this.path)); // Persist a newly created audit directory before replacing active history.
         const fd = openSync(next, 'w', 0o600);
-        try { writeSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+        try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
         // Link the old inode before replacing it. Never append to a linked active inode:
         // after a crash before rename, reconcile rotates it again before any append.
         linkSync(this.path, join(audit, `${basename(this.path, '.ndjson')}.${randomUUID()}.ndjson`));
@@ -58,7 +58,7 @@ export class AuditLog {
         if (this.shared() || this.size() + Buffer.byteLength(bytes) > this.cap) throw Error('active history log requires reconciliation/rotation');
         localHeadroom(dirname(this.path), Buffer.byteLength(bytes) + 4096, this.localSpace);
         const fd = openSync(this.path, 'a', 0o600);
-        try { writeSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+        try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
         syncDir(dirname(this.path));
     }
     receipt(record: unknown) {

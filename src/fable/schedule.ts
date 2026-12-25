@@ -12,9 +12,18 @@ export async function waitForPolicyChange(previous: string, read:()=>Promise<str
  return previous;
 }
 
-/** Recovery always runs after policy, including failed reads or writes. */
-export async function policyThenReconcile<T>(policy:()=>Promise<T>, recover:()=>Promise<void>): Promise<T> {
- try { return await policy(); } finally { await recover(); }
+/**
+ * Recovery always runs after policy, including failed reads or writes. It learns of the failure. If both fail, the
+ * policy's error is the one thrown and `also` gets the other.
+ */
+export async function policyThenReconcile<T>(policy:()=>Promise<T>, recover:(failed:boolean)=>Promise<void>, also:(error:unknown)=>void): Promise<T> {
+ let result: T;
+ try { result=await policy(); } catch(error) {
+  try { await recover(true); } catch(second) { also(second); }
+  throw error;
+ }
+ await recover(false);
+ return result;
 }
 /** Compare policy inputs, not traffic timestamps or running countdowns. */
 export function policyFingerprint(obs: import('./core').Observation[], rejected?: Record<string,number>) {

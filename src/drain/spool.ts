@@ -1,6 +1,7 @@
 import { redactDeep } from "../lib/redact";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { replaceFileSync } from "../lib/atomic-write";
 import { sha256Hex } from "../lib/hash";
 
 export type SpoolBatch = { token: string; rows: unknown[] };
@@ -36,8 +37,10 @@ export class Spool {
       }
     }
     if (torn.length) {
-      for (const line of torn) this.reject({ reason: "torn spool line", line });
+      // Rewrite first: while that does not fit, recording them would add them to the rejects again on every pass.
+      // A kill or a failed reject after it costs the text of the torn lines, never a batch.
       this.rewrite(out);
+      for (const line of torn) this.reject({ reason: "torn spool line", line });
     }
     return out;
   }
@@ -50,14 +53,29 @@ export class Spool {
   append(rows: unknown[]): string {
     const payload = JSON.stringify(rows);
     const token = sha256Hex(`${Date.now()}:${process.pid}:${Math.random()}:${payload}`);
-    const fd = openSync(this.file, "a", 0o600);
+    this.appendLine(this.file, JSON.stringify({ token, rows }));
+    return token;
+  }
+
+  /** Durably add one whole line. When it does not fit, throw and leave the lines before it as they were. */
+  private appendLine(file: string, line: string): void {
+    const fd = openSync(file, "a+", 0o600);
     try {
-      writeSync(fd, `${JSON.stringify({ token, rows })}\n`);
-      fsyncSync(fd);
+      const { size } = fstatSync(fd);
+      const last = Buffer.alloc(1);
+      // A killed run can leave a piece without its newline. End it here, or it swallows this line too.
+      const torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+      try {
+        writeFileSync(fd, `${torn ? "\n" : ""}${line}\n`);
+      } catch (error) {
+        // Take the piece out again: on a full disk the next page needs its room.
+        try { ftruncateSync(fd, size); } catch { /* the next append ends the piece */ }
+        throw error;
+      }
+      fsyncSync(fd); // Outside the inner try: the line is whole, so a failure here must not remove it.
     } finally {
       closeSync(fd);
     }
-    return token;
   }
 
   /** Send batches oldest-first; stop at the first failure. Returns the number of batches sent. */
@@ -76,22 +94,10 @@ export class Spool {
   }
 
   reject(entry: Record<string, unknown>): void {
-    const fd = openSync(this.rejectsFile, "a", 0o600);
-    try {
-      writeSync(fd, `${JSON.stringify({ at: new Date().toISOString(), ...(redactDeep(entry) as Record<string, unknown>) })}\n`);
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
+    this.appendLine(this.rejectsFile, JSON.stringify({ at: new Date().toISOString(), ...(redactDeep(entry) as Record<string, unknown>) }));
   }
 
   private rewrite(batches: SpoolBatch[]): void {
-    const tmp = `${this.file}.tmp`;
-    const fd = openSync(tmp, "w", 0o600);
-    try {
-      writeSync(fd, batches.map((b) => `${JSON.stringify(b)}\n`).join(""));
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, this.file);
+    replaceFileSync(this.file, batches.map((b) => `${JSON.stringify(b)}\n`).join(""), 0o600);
   }
 }

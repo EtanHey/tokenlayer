@@ -37,23 +37,28 @@ export async function readAnswer(hub: Pick<AnswerHub, "request">): Promise<numbe
   return code as number || 429;
 }
 
+/** Why `holdUpgrades` refuses. Fixed texts, so they may be shown and logged. */
+const HOLDS = { running: "a hub upgrade is running", unfinished: "a hub upgrade is unfinished", unreadable: "upgrade state unreadable" };
+/** Every error text of `holdUpgrades` for a caller with this `refusal`. */
+export const holdTexts = (refusal: string) => Object.values(HOLDS).map(why => `${refusal}: ${why}`);
 /**
  * Keep hub upgrades out while the hub's config file changes: an upgrade compares that file before and after, and a
- * difference makes it roll back and stop for a person. Holds the upgrade's own run lock, and refuses while an earlier
- * upgrade is unfinished or its state cannot be read.
+ * difference makes it roll back and stop for a person; an unfinished one later puts its saved copy back, which undoes
+ * the change. Holds the upgrade's own run lock, and refuses while an earlier upgrade is unfinished or its state cannot
+ * be read. `refusal` opens the error text: what did not happen.
  */
-export function holdUpgrades(lockPath: string, lock: Lock = flockLock): () => void {
-  const release = lock(lockPath);
-  if (!release) throw Error("hub answer kept: a hub upgrade is running");
+export function holdUpgrades(lockPath: string, refusal: string, lock: Lock = flockLock): () => void {
+  const refuse = (why: keyof typeof HOLDS) => Error(`${refusal}: ${HOLDS[why]}`), release = lock(lockPath);
+  if (!release) throw refuse("running");
   try {
     let text: string | undefined;
     try { text = readFileSync(join(dirname(lockPath), "state.json"), "utf8"); }
-    catch (error) { if ((error as { code?: string }).code !== "ENOENT") throw Error("hub answer kept: upgrade state unreadable"); }
+    catch (error) { if ((error as { code?: string }).code !== "ENOENT") throw refuse("unreadable"); }
     if (text !== undefined) {
       let state: unknown;
       try { state = JSON.parse(text); } catch { /* Refused below. */ }
-      if (!state || typeof state !== "object" || Array.isArray(state)) throw Error("hub answer kept: upgrade state unreadable");
-      if ((state as { journal?: unknown }).journal) throw Error("hub answer kept: a hub upgrade is unfinished");
+      if (!state || typeof state !== "object" || Array.isArray(state)) throw refuse("unreadable");
+      if ((state as { journal?: unknown }).journal) throw refuse("unfinished");
     }
     return release;
   } catch (error) { release(); throw error; }
@@ -65,7 +70,7 @@ export function holdUpgrades(lockPath: string, lock: Lock = flockLock): () => vo
  */
 export async function settleAnswer(hub: AnswerHub, lockPath: string, now = Date.now, lock?: Lock): Promise<{ from: number; to: Answer } | undefined> {
   if (await wrong(hub, now) === undefined) return undefined;
-  const release = holdUpgrades(lockPath, lock);
+  const release = holdUpgrades(lockPath, "hub answer kept", lock);
   try {
     // Read again under the lock: the first look may be older than the wait for it.
     const change = await wrong(hub, now);

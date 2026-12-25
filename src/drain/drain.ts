@@ -44,6 +44,24 @@ async function fetchPage(opts: DrainOptions, count: number): Promise<unknown[]> 
   return body;
 }
 
+/**
+ * The hub has already given this page away, so one write that fails must not cost the rest of it: the good rows go
+ * first, then each reject on its own. Throws at the end when something could not be written.
+ */
+function keepPage(spool: Spool, rows: unknown[], rejects: Record<string, unknown>[]): void {
+  const failed: string[] = [];
+  const why = (err: unknown) => (err as Error).message;
+  if (rows.length) {
+    try { spool.append(rows); } catch (err) { failed.push(`spool write failed for ${rows.length} usage rows: ${why(err)}`); }
+  }
+  let unrecorded = 0, first = "";
+  for (const reject of rejects) {
+    try { spool.reject(reject); } catch (err) { if (!unrecorded++) first = why(err); }
+  }
+  if (unrecorded) failed.push(`rejects write failed for ${unrecorded} of ${rejects.length} items: ${first}`);
+  if (failed.length) throw new Error(failed.join("; "));
+}
+
 /** Flush the spool, pop the usage queue until it is empty, spool what was popped, flush again. */
 export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   fixed(opts.clickhouse);
@@ -67,16 +85,17 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   for (let page = 0; page < maxPages; page++) {
     const items = await fetchPage(opts, pageSize);
     result.drained += items.length;
-    const rows = [];
+    const rows: unknown[] = [];
+    const rejects: Record<string, unknown>[] = [];
     for (const item of items) {
       try {
         rows.push(mapUsageRecord(item, { hub: opts.hub }));
       } catch (err) {
         result.rejected++;
-        opts.spool.reject({ reason: redactText((err as Error).message), item: redactDeep(item, { extraKeys: SECRET_FIELDS }) });
+        rejects.push({ reason: redactText((err as Error).message), item: redactDeep(item, { extraKeys: SECRET_FIELDS }) });
       }
     }
-    if (rows.length) opts.spool.append(rows);
+    keepPage(opts.spool, rows, rejects);
     if (items.length < pageSize) break;
   }
 

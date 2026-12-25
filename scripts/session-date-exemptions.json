@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "5309baa21ccac7292c5d27e62e9015cb62ad13d3a49585279b600b64993741aa",
+    "sha256": "87ac87460ce50991aceb4b24d42dba7e99398db97c77009d48fedde861545a53",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -175,7 +175,7 @@
   },
   {
     "path": "tests/fable/reload.test.ts",
-    "sha256": "1ce7c7ed681280db54c798462160155d99efeb4257866d48b364a2f6dec54708",
+    "sha256": "0ddbb06167fd29a9f4546d8638333dfb54c4949bb9344f2827a99a98b8fd16cd",
     "classification": "TTL-exempt fixture",
     "reason": "Backup file NAMES used as lexical fixtures for the pruning pattern; reload.ts never compares a backup stamp to a clock (its only clock use names the new backup), and nothing touches session storage."
   },

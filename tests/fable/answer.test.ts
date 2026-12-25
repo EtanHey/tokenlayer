@@ -71,12 +71,12 @@ test("accounts or setting unreadable: the setting is left alone", async () => {
 });
 test("no write while an upgrade runs, has a journal open, or its state cannot be read", async () => {
   const h = hub([signIn("a"), usedUp("b", 9)]), upgrade = flockLock(lock)!;
-  await expect(settle(h)).rejects.toThrow("a hub upgrade is running"); upgrade();
+  await expect(settle(h)).rejects.toThrow("hub answer kept: a hub upgrade is running"); upgrade();
   const say = (text: string) => writeFileSync(join(dir, "state.json"), text);
-  say(JSON.stringify({ journal: { step: "swap" } })); await expect(settle(h)).rejects.toThrow("a hub upgrade is unfinished");
-  for (const text of ["", "{", "[]", "null", '"x"']) { say(text); await expect(settle(h)).rejects.toThrow("upgrade state unreadable"); }
+  say(JSON.stringify({ journal: { step: "swap" } })); await expect(settle(h)).rejects.toThrow("hub answer kept: a hub upgrade is unfinished");
+  for (const text of ["", "{", "[]", "null", '"x"']) { say(text); await expect(settle(h)).rejects.toThrow("hub answer kept: upgrade state unreadable"); }
   rmSync(join(dir, "state.json")); writeFileSync(join(dir, "state.json"), "{}", { mode: 0o000 });
-  await expect(settle(h)).rejects.toThrow("upgrade state unreadable");
+  await expect(settle(h)).rejects.toThrow("hub answer kept: upgrade state unreadable");
   expect(h.writes).toEqual([]);
   rmSync(join(dir, "state.json")); say(JSON.stringify({ halted: null, journal: null })); await settle(h); expect(h.code).toBe(401);
 });
