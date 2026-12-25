@@ -97,9 +97,12 @@ function createExitObserver() {
   };
 }
 
+/** Whether Bun saw the process end. One ended by a signal keeps `exitCode` null, so `exitCode` alone takes it for alive. */
+const ended = (proc: ReturnType<typeof Bun.spawn>) => proc.exitCode !== null || proc.signalCode != null;
+
 const reportedZombies = new WeakSet<object>();
 function childExited(proc: ReturnType<typeof Bun.spawn>, phase: string): boolean {
-  if (proc.exitCode !== null || proc.signalCode != null) return true;
+  if (ended(proc)) return true;
   try { process.kill(proc.pid, 0); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
@@ -327,7 +330,8 @@ export async function startLocalClickHouse(options: LocalClickHouseOptions = {},
     // A taken spare is the caller's own server now: stopPrewarmedLocalClickHouse no longer touches it.
     const taken = spareOf.get(local)!;
     prewarm.starting.delete(taken);
-    if (taken.proc.exitCode === null) return local;
+    // Bun kills every child of the process, spares too, when a test times out: a dead one is never handed over.
+    if (!ended(taken.proc)) return local;
     removeLocalClickHouseDirectory(taken.dir);
     return cold();
   }, cold);
@@ -401,9 +405,9 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
         throw new Error("pre-warmed local clickhouse was stopped before use");
       }
       // A different server can answer on a port claimed between allocation and spawn.
-      if (proc.exitCode !== null || Date.now() > deadline) {
+      if (ended(proc) || Date.now() > deadline) {
         if (timing) recordPhase(proc.pid, "startup failed", spawned, dir);
-        const exitedEarly = proc.exitCode !== null;
+        const exitedEarly = ended(proc);
         proc.kill("SIGKILL");
         await waitForChildExit(proc, dir, "startup cleanup");
         if (spare && (spare.cancelled || !prewarm.starting.has(spare))) throw new Error("pre-warmed local clickhouse was stopped before use");
@@ -425,7 +429,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
       try {
         const ready = readFileSync(join(dir, "server.log"), "utf8").includes("Application: Ready for connections.");
         const res = await fetch(`${url}/ping`, { signal: AbortSignal.timeout(1000) });
-        if (ready && res.ok && proc.exitCode === null) {
+        if (ready && res.ok && !ended(proc)) {
           if (timing) recordPhase(proc.pid, "ready", spawned, dir);
           const config = { url, user: "default", password: "", database: "tokenlayer" };
           const client = timing ? new TimedLocalClickHouse(config, proc.pid) : new ClickHouse(config);
