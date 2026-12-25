@@ -1,5 +1,6 @@
 import { intent, plan, allowed, same, type State } from "./core";
 import { migrate } from "./baseline";
+import { onReason } from "./drain";
 import { observe, type ExecutorHub } from "./io";
 import { offReadback } from "./off";
 
@@ -15,7 +16,7 @@ export async function status(s: State, hub: ExecutorHub, configure?: (s: State) 
       (c.priority ?? null) === p.desired[c.id].priority
     ));
     s.applied = confirmed && !s.pending ? p.applied : s.pending ? "APPLYING" : "UNKNOWN";
-    s.reason = confirmed || p.applied === "UNKNOWN" ? p.reason : "routing not confirmed";
+    s.reason = s.applied === "ON" ? onReason(s, p) : confirmed || p.applied === "UNKNOWN" ? p.reason : "routing not confirmed";
     s.policy = { desired: p.desired, exceptions: p.exceptions, reserve: p.reserve };
   } catch {
     s.applied = "UNKNOWN";

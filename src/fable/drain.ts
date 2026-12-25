@@ -1,5 +1,6 @@
 import { allowed, currentQuota, drainRank, inventory, plan, quotaWindow, same, usesResetOrder, type State, type Observation, type Plan } from './core';
 import type { ExecutorHub } from './io';
+import { reloadHolds } from './reload';
 
 /** A reload is deferred until another account has fresh weekly allowance. */
 function covers(c: Observation, now: number) {
@@ -14,6 +15,9 @@ export const RELOAD_INTERVAL_MS = 5 * 60_000;
 function planTop({desired}: Plan) {
   return Object.keys(desired).reduce((a,b)=>(desired[a].priority??0)>=(desired[b].priority??0)?a:b);
 }
+/** The reason of a routing that is ON: the plan's own, or the reload it still owes and what holds that back. */
+export const onReason = (s: State, p: Plan) => !s.reload ? p.reason :
+  `${s.mode} active; affinity refresh pending${s.reload.heldBack ? ` (${s.reload.heldBack})` : ''}`;
 /** Retry deferred reloads across ticks/restarts; no credential status writes exist. */
 export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:State)=>void, now=Date.now(), confirmed?: Plan) {
   const pending=s.reload;
@@ -31,11 +35,18 @@ export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:St
       pending.to=top;
     }
   }
-  if(!obs.some(c=>c.id!==pending.from && covers(c,now))) return;
+  if(!obs.some(c=>c.id!==pending.from && covers(c,now))) {
+    // From here on the reload waits for another account's room, not for the upgrade.
+    if(pending.heldBack) {delete pending.heldBack;persist(s);}
+    return;
+  }
   if(!hub.reloadBindings) throw Error('reload API unavailable');
   s.lastReloadAttemptAt=now; persist(s);
   try { await hub.reloadBindings(); }
-  catch {
+  catch(error) {
+    // Only the guard's fixed texts: any other error may carry a path.
+    const why=error instanceof Error ? error.message : '';
+    if(reloadHolds.includes(why)) pending.heldBack=why; else delete pending.heldBack;
     pending.failures++;
     pending.retryAt=now+Math.min(30000,1000*2**Math.min(pending.failures-1,5));
     s.reason='routing reload retry pending'; persist(s); return;
@@ -60,8 +71,7 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
     const expected = allowed(s.baseline[c.id].models, p.desired[c.id]);
     if (s.mode==='partition' && catalogs[c.id].some(m => !s.baseline[c.id].models.includes(m))) throw Error('catalog changed');
     if (catalogs[c.id].some(m => !expected.includes(m))) {
-      const {retryAt=0, failures=0}=s.reload ?? {};
-      s.reload = {from:c.id,to:obs.find(x=>x.id!==c.id)!.id,retryAt,failures};
+      s.reload = {retryAt:0,failures:0,...s.reload,from:c.id,to:obs.find(x=>x.id!==c.id)!.id};
       persist(s);
     }
   }
@@ -87,12 +97,12 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
        !same(await hub.catalog(c.id),allowed(s.baseline[c.id].models,p.desired[c.id]))) throw Error('write unconfirmed; catalog or priority mismatch');
   }
   if(s.mode==='drain' && old && old!==top) {
-    s.reload={from:old,to:top,retryAt:0,failures:0};
+    s.reload={...s.reload,from:old,to:top,retryAt:0,failures:0};
     persist(s);
   }
   if(s.mode==='drain' && s.reload?.from===top) {delete s.reload;persist(s);}
   await releaseBindings(s,hub,persist,Date.now(),p);
-  s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=s.reload ? `${s.mode} active; affinity refresh pending` : p.reason; persist(s);
+  s.drainTop=top; s.policy=p; s.applied=p.applied; s.reason=onReason(s,p); persist(s);
   } catch(error) {
     s.applied='DEGRADED';
     s.reason=error instanceof Error ? error.message : 'drain failed';

@@ -95,7 +95,13 @@ That can delay moving other sessions to B, but only A can take Fable.
 The controller retries on later ticks and across restarts. It limits global
 binding churn to one controlled attempt every five minutes, including ambiguous
 failures. Failure backoff grows 1–30 s but cannot bypass that five-minute gate.
-Status says affinity refresh pending while a deferred/failed release remains.
+While the routing is ON and a deferred/failed release remains, the reason (`fable status` and the
+saved state) says affinity refresh pending. If a hub upgrade held the last try back, it adds why, for
+example `(routing reload held back: a hub upgrade is unfinished)`, until a later try succeeds or fails
+for another reason, or the reload waits for another account's allowance instead; the controller's log
+says it once per change, also when the rest of the pass fails. After a failed rollback that lasts
+until a person [clears the upgrade](../hubupdate/README.md). Any other error of the reload is not
+quoted, since it may carry a path.
 proxy_usage session attribution is only a lagged diagnostic inference, not an
 inventory or precondition for a global flush.
 
@@ -106,7 +112,9 @@ an expected one-scalar change. Mismatch restores the backup and reports a fixed
 error, never config contents. Symlinks, hardlinks, invalid UTF-8 and unexpected values refuse.
 Failed renames remove the private temp. The entire edit holds hubupdate's `run.lock`
 (default hubupdate state directory; fixture override TOKENLAYER_HUBUPDATE_LOCK),
-so an active updater defers the release. A final mtime/inode/content-hash check
+so an active updater defers the release. So does an unfinished upgrade, whose next run puts its
+saved config back, and an upgrade `state.json` beside the lock that cannot be read (the same guard as
+[the hub's answer](../../docs/hub-answers.md)). A final mtime/inode/content-hash check
 also aborts before rename if another writer changed the file. Uncoordinated writers
 can still race an OS rename; filesystem compare-and-swap is not claimed.
 The controller tests use fixture configs. The lead owns deployment and live

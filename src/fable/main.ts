@@ -13,6 +13,7 @@ import { migrate, adopt } from "./baseline";
 import { policyFingerprint, policyThenReconcile, waitForPolicyChange } from "./schedule";
 import { applyRouting, hubupdateLock, routingHub } from "./routing";
 import { settleAnswer } from "./answer";
+import { reloadHolds } from "./reload";
 import { publishServing } from "./serving";
 import { statePath, save, locked } from "./io";
 const args = process.argv.slice(2),
@@ -113,6 +114,7 @@ async function tick() {
           account: env.TOKENLAYER_FABLE_ACCOUNT, ch,
         });
       } catch (error) {
+        if (command === "run") reportSavedHold();
         if (
           command === "off" &&
           error instanceof Error &&
@@ -126,7 +128,8 @@ async function tick() {
         }
         throw error;
       }
-      if(command !== "run") writeOut(
+      if(command === "run") reportHold(s.reload?.heldBack);
+      else writeOut(
         JSON.stringify({
           requested: s.requested,
           applied: s.applied,
@@ -280,6 +283,7 @@ const safeReasons = [
   "hub answer kept: a hub upgrade is unfinished",
   "hub answer kept: upgrade state unreadable",
   "hub answer not changed: the hub refused or lost the write",
+  ...reloadHolds,
 ];
 function report(error: unknown) {
   const message = error instanceof Error ? error.message : "";
@@ -290,6 +294,19 @@ function report(error: unknown) {
         ? message
         : "invalid state or operation; inspect controller state"),
   );
+}
+let heldBack: string | undefined;
+/** The routing goes on without the reload, so nothing throws: say it here, once per change of the reason. */
+function reportHold(now: string | undefined) {
+  if (now && now !== heldBack) report(Error(now));
+  heldBack = now;
+}
+/** For a pass that failed, maybe after the refusal: it worked on a copy, so read what it saved. It never ends a hold. */
+function reportSavedHold() {
+  try {
+    const saved = (JSON.parse(readFileSync(statePath(), "utf8")) as ResetState).reload?.heldBack;
+    if (saved) reportHold(saved);
+  } catch { /* The pass's own error is reported. */ }
 }
 let routingKey: string | undefined;
 async function routingFingerprint() {

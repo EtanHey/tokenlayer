@@ -92,7 +92,8 @@ export type State = Intent & {
   recovery?: Record<string, RecoveryCheck>;
   resets?: Record<string, ResetEntry>;
   pendingResetEvent?: ResetUsedEvent;
-  reload?: { from: string; to: string; retryAt: number; failures: number };
+  /** `heldBack`: the last try was refused because of a hub upgrade, in the guard's own words. */
+  reload?: { from: string; to: string; retryAt: number; failures: number; heldBack?: string };
   lastReloadAt?: number;
   lastReloadAttemptAt?: number;
   drainTop?: string;
