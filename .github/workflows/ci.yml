@@ -6,11 +6,16 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A push, its new body and its label each start a run, because the row guard reads the label and the
+# body from the event. Only the newest run of a PR counts; a run on main is never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   ci:
     runs-on: ubuntu-latest
     outputs: { median: '${{ steps.ratchet.outputs.median }}' }
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       # The runner context is not available in job-level env; export the path from a step instead.
       - name: Test timing files
@@ -141,6 +146,8 @@ jobs:
           if test -f "$TOKENLAYER_TEST_TIMING_FILE"; then
             awk '/^(base|candidate) tests\/(integration\/(repartition|history-failure)\.it|lib\/local-clickhouse-prewarm)\.test\.ts [0-9]+ms$/ { print "test file timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
             awk '/^(base|candidate) unit-(shard-[0-9]+|serial) [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit phase timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk 'sub(/^candidate weights /, "") { print "unit file weights: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk 'sub(/^candidate warning /, "") { print "::warning title=Unit suite::" $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
           fi
   raise-floor:
     needs: ci

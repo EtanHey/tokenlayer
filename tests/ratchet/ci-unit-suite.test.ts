@@ -5,11 +5,24 @@ import { dirname, join, resolve } from "node:path";
 
 const runner = resolve("ratchet/ci-unit-suite.mjs");
 
+test("the slowest GitHub machine seen keeps a quarter of the phase limit, and the outer limits hold two full phases and two full suites", () => {
+  const seconds = (file: string, pattern: RegExp) => Number(readFileSync(file, "utf8").match(pattern)?.[1]?.replace("_", ""));
+  const phase = seconds(runner, /^const PHASE_TIMEOUT_MS = ([\d_]+);/m) / 1000;
+  const suite = seconds("ratchet/rows.json", /"id": "unit-tests-pass"[^}]*"timeout_s": (\d+)/);
+  const job = seconds(".github/workflows/ci.yml", /^    timeout-minutes: (\d+)/m) * 60;
+  // Run 51802487915, attempt 2: a serial phase took 217 s, and main's was stopped at 220 s.
+  expect(phase * 0.75).toBeGreaterThanOrEqual(220);
+  // Shards, then serial, after about 10 s of listing. A stopped phase must report itself before the row is killed.
+  expect(suite).toBeGreaterThanOrEqual(2 * phase + 15);
+  // Main's suite, then the PR's, and about 150 s of other steps on that machine.
+  expect(job).toBeGreaterThanOrEqual(2 * suite + 150);
+});
+
 test("parallel shards and the serial phase preserve Bun's inventory and propagate failures", () => {
   const root = mkdtempSync(join(tmpdir(), "tokenlayer-shard-test-"));
   const cwd = join(root, "repo"), unitOutput = join(root, "unit.txt"), unitJunit = join(root, "unit.xml");
   const bin = join(root, "bin");
-  const phaseReceipts = join(root, "phases");
+  const phaseReceipts = join(root, "phases"), trace = join(root, "trace.txt");
   const indices = Array.from({ length: 8 }, (_, index) => index);
   mkdirSync(join(cwd, "tests"), { recursive: true });
   mkdirSync(bin);
@@ -74,8 +87,16 @@ exec "$REAL_BUN" "$@"
 `, { mode: 0o755 });
     const sharded = run(["node", runner], {
       PATH: `${bin}:${process.env.PATH}`, REAL_BUN: process.execPath, PHASE_RECEIPTS: phaseReceipts,
+      TOKENLAYER_TEST_TIMING_FILE: trace, TOKENLAYER_CH_TIMING_LABEL: "candidate",
     });
     expect(sharded.exitCode, sharded.stderr.toString()).toBe(0);
+    // The run hands over the weights that would refresh its own table, and says that this one is out of date:
+    // none of the fixture's eight parallel files is in it.
+    const traced = readFileSync(trace, "utf8").trim().split("\n");
+    const weights = JSON.parse(traced.find(line => line.startsWith("candidate weights "))?.slice("candidate weights ".length) ?? "{}");
+    expect(Object.keys(weights).sort()).toEqual([...indices.map(index => index === 7 ? "tests/7&.test.ts" : `tests/${index}.test.ts`), ...isolatedFiles].sort());
+    expect(Object.values(weights).every(Number.isFinite)).toBe(true);
+    expect(traced.filter(line => line.startsWith("candidate warning "))).toEqual([expect.stringMatching(/^candidate warning 8 of 8 parallel test files have no weight/)]);
     expect(readFileSync(unitOutput, "utf8")).toContain(`${indices.length + isolatedFiles.length} pass`);
     const cases = (file: string) => [...readFileSync(file, "utf8").matchAll(/<testcase name="([^"]*)"/g)].map(match => match[1]).sort();
     expect(cases(unitJunit)).toEqual(cases(serialReport));
