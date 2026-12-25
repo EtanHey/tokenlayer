@@ -148,7 +148,9 @@ that signs it in. The owner runs it, on either Mac:
 ```
 
 It opens Claude's own page and waits for the owner to approve there, so no agent can finish it; it also refuses to start
-outside a terminal. The hub ties the sign-in to that one account and refuses any other. Afterwards it waits up to a minute for
+outside a terminal. The hub ties the sign-in to that one account and refuses any other. An account the hub lists without an index
+cannot be tied, so its post gives no command and sends it to the tokenlayer lead. When the hub has the approval but the result
+cannot be seen, the screen says so instead of "not signed in". Afterwards it waits up to a minute for
 an agent's request to be answered on the new sign-in, and says so when it saw none; it sends no request of its own. On the M4 it
 runs on the M1 over `ssh -t m1` and opens the page in the M4's browser. It prints no key, token or sign-in code
 (`src/signin/`). `claude auth login` signs in a Mac's own Claude Code, not the hub.

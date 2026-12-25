@@ -442,6 +442,17 @@ test("the command fits one account only: a shared email or a shared short ID is 
   expect(f.alarm()).toContain("\nRun: " + command + labelHash(pair[0]!) + "\n");
 });
 
+test.each([["missing", undefined], ["null", null], ["empty", ""], ["blank", " "]])(
+  "an account the hub lists without an index gets no command, but the lead's name: %s", async (_name, auth_index) => {
+    using f = fixture();
+    f.options.get = covered;
+    f.options.accounts = [account("in", f.options.now, 1, { auth_index, email: person, requires_sign_in: true })];
+    expect(await check(f.routed)).toBe(1);
+    expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: " + person + " (claude ");
+    expect(f.alarm()).toContain("\nThe sign-in command cannot sign this account in: the hub lists it without an index. The tokenlayer lead must look at it.\n");
+    expect(f.alarm()).not.toMatch(/scripts\/signin|Only the owner/);
+  });
+
 test("only Claude accounts get the command, and only the named email gets past the redactor", async () => {
   using f = fixture();
   f.options.get = covered;

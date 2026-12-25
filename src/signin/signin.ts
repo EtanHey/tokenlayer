@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { accountEmail } from "../lib/account-email";
 import { SIGNIN } from "../lib/egress";
-import { accountLabel, isOff, needsSignIn, shortId, valid, type Account } from "../modelcheck/accounts";
+import { accountLabel, canSignIn, isOff, needsSignIn, shortId, valid, type Account } from "../modelcheck/accounts";
 import { claude } from "../usage/recovery-transfer";
 
 export const PORT = 54545;
@@ -25,12 +25,11 @@ export type Options = {
   port: number;
   onPort?: (port: number) => void;
   signal: AbortSignal;
-  pollMs: number; giveUpMs: number; serveMs: number;
-  /** A request that ends this soon after the sign-in may have started on the old token, so it proves nothing. */
-  settleMs: number;
+  /** How long to wait: between looks, for the owner, for the hub to show the new sign-in, for an agent's request. */
+  pollMs: number; giveUpMs: number; checkMs: number; serveMs: number;
 };
 /** The hub itself gives up after five minutes. */
-export const TIMES = { pollMs: 1000, giveUpMs: 290_000, serveMs: 60_000, settleMs: 5_000 };
+export const TIMES = { pollMs: 1000, giveUpMs: 290_000, checkMs: 20_000, serveMs: 60_000 };
 
 type Body = Record<string, unknown>;
 const ms = (v: unknown) => typeof v === "string" ? Date.parse(v) || 0 : 0;
@@ -39,15 +38,17 @@ const time = (at: number) => new Date(at).toLocaleString("en-GB",
   { timeZone: "Asia/Jerusalem", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 function client(hub: Options["hub"]) {
-  const call = async (path: string, init: RequestInit = {}) => {
+  // `init.signal` ends a call early: a hub that stops answering must not hold the screen.
+  const call = async (path: string, init: RequestInit = {}, limit = 20_000) => {
     try {
-      const res = await fetch(hub.base + "/v8/management" + path, { ...init, redirect: "error", signal: AbortSignal.timeout(20_000),
+      const res = await fetch(hub.base + "/v8/management" + path, { ...init, redirect: "error",
+        signal: AbortSignal.any([AbortSignal.timeout(limit), ...(init.signal ? [init.signal] : [])]),
         headers: { Authorization: "Bearer " + hub.key, "Content-Type": "application/json" } });
       return { status: res.status, body: (await res.json().catch(() => null) ?? {}) as Body };
     } catch { return { status: 0, body: {} as Body }; }
   };
-  const accounts = async () => {
-    const { status, body } = await call("/credentials");
+  const accounts = async (signal?: AbortSignal) => {
+    const { status, body } = await call("/credentials", { signal });
     if (!status) throw Error("The hub did not answer. Check that it is running on the M1.");
     if (status === 401 || status === 403) throw Error("The hub refused the management key on this Mac.");
     if (status !== 200 || !Array.isArray(body.files)) throw Error("The hub answered " + status + " instead of its list of accounts.");
@@ -70,7 +71,8 @@ export function find(name: string, all: Account[]): { account: Account } | { pro
   const wanted = name.toLowerCase();
   const found = all.filter(f => wanted.includes("@") ? accountEmail(f.email)?.toLowerCase() === wanted : accountLabel(f).startsWith(wanted));
   const mine = found.filter(claude), live = mine.filter(f => !isOff(f));
-  if (live.length === 1) return { account: live[0]! };
+  if (live.length === 1) return canSignIn(live[0]!) ? { account: live[0]! }
+    : { problem: name + " cannot be signed in with this command: the hub lists it without an index. Tell the tokenlayer lead." };
   if (live.length) return { problem: "More than one Claude account on the hub matches " + name + ". Use one of these instead: "
     + live.map(f => shortId(f, all)).join(", ") + "." };
   if (mine.length) return { problem: name + " is switched off on the hub, so a sign-in would not bring it back." };
@@ -104,7 +106,8 @@ export async function list(o: Pick<Options, "hub" | "say">): Promise<number> {
   if (!mine.length) { o.say("The hub has no Claude accounts."); return 0; }
   const lines = mine.map(f => {
     const served = ms(f.last_inference_verified_at);
-    const state = isOff(f) ? "switched off" : needsSignIn(f) ? "NEEDS A SIGN-IN" : "signed in";
+    const state = isOff(f) ? "switched off" : !needsSignIn(f) ? "signed in"
+      : "NEEDS A SIGN-IN" + (canSignIn(f) ? "" : ", but not with this command (tell the tokenlayer lead)");
     return "  " + nameOf(f, all) + ": " + state + ", " + (served ? "last answered " + time(served) : "no answered request on record");
   });
   o.say(["Claude accounts on the hub (Israel time):", ...lines, "", "To sign one in: " + SIGNIN + " <email or short ID>"].join("\n"), kept(...mine));
@@ -114,13 +117,14 @@ export async function list(o: Pick<Options, "hub" | "say">): Promise<number> {
 const page = (title: string, body: string) => `<!doctype html><meta charset="utf-8"><title>${title}</title>
 <body style="font:20px system-ui;margin:15vh auto;max-width:32em;padding:0 1em"><h1>${title}</h1><p>${body}</p>`;
 
+const FORGOTTEN = /unknown or expired/i;
 /** Why the hub stopped, in our words: its own text is never printed. */
 function reason(error: string) {
   if (/does not match/i.test(error)) return "That was a different Claude account, so nothing was changed.";
   if (/timeout/i.test(error)) return "It took longer than 5 minutes, so the hub gave up.";
   if (/exchange/i.test(error)) return "Claude did not accept the sign-in code.";
   if (/bad request/i.test(error)) return "The sign-in was refused or cancelled on the Claude page.";
-  if (/unknown or expired/i.test(error)) return "The hub no longer knows this sign-in. It may have restarted.";
+  if (FORGOTTEN.test(error)) return "The hub no longer knows this sign-in. It may have restarted.";
   return "The hub stopped the sign-in.";
 }
 
@@ -128,6 +132,10 @@ export async function signin(name: string, o: Options): Promise<number> {
   const { call, accounts } = client(o.hub);
   const stop = (why: string, ...addresses: string[]) => {
     o.say("\nNOT SIGNED IN. " + why + "\n", addresses);
+    return 1;
+  };
+  const unknown = (why: string) => {
+    o.say("\nI DON'T KNOW WHETHER IT WORKED. " + why + "\nTo see how the account stands, run " + SIGNIN + " without a name.\n");
     return 1;
   };
   let all: Account[];
@@ -142,8 +150,8 @@ export async function signin(name: string, o: Options): Promise<number> {
     body: JSON.stringify({ provider: "claude", is_webui: false, auth_index: before.auth_index }) });
   const state = text(started.body.state), url = text(started.body.url);
   if (started.status !== 200 || !state) return stop("The hub could not start a sign-in (it answered " + started.status + ").");
-  const cancel = () => call("/oauth/session?state=" + encodeURIComponent(state), { method: "DELETE" });
-  if (!before.auth_index || started.body.target_auth_id !== before.id) {
+  const cancel = () => call("/oauth/session?state=" + encodeURIComponent(state), { method: "DELETE" }, 5_000);
+  if (started.body.target_auth_id !== before.id) {
     await cancel();
     return stop("The hub did not tie this sign-in to the right account, so I stopped before the Claude page.");
   }
@@ -151,13 +159,11 @@ export async function signin(name: string, o: Options): Promise<number> {
 
   // `reached`: the hub has, or may have, the address, so it may finish the sign-in without this screen.
   let sent = false, reached = false, closed = false, pending = true;
-  const leave = async () => {
+  /** Ends the sign-in on the hub. It failed for sure only when the hub never had the address, or confirms it cancelled. */
+  const leave = async (failed: string, unsure: string) => {
     pending = false;
     const { body } = await cancel();
-    if (!reached || body.cancelled === true) return stop("The window was closed before the sign-in finished.");
-    o.say("\nI DON'T KNOW WHETHER IT WORKED. The window was closed while the hub was finishing the sign-in."
-      + "\nTo see how the account stands, run " + SIGNIN + " without a name.\n");
-    return 1;
+    return !reached || body.cancelled === true ? stop(failed) : unknown(unsure);
   };
   const send = async (address: string) => {
     if (sent) return;
@@ -203,25 +209,32 @@ export async function signin(name: string, o: Options): Promise<number> {
     const until = Date.now() + o.giveUpMs;
     while (pending) {
       await Bun.sleep(o.pollMs);
-      if (o.signal.aborted || (closed && !sent)) return await leave();
-      const { body } = await call("/oauth/status?state=" + encodeURIComponent(state));
-      if (body.status === "error") { pending = false; return stop(reason(text(body.error)) + "\nRun the same command again to retry."); }
-      if (body.status === "ok") pending = false;
-      else if (Date.now() > until) return stop(sent ? "The hub did not confirm it in time. To see how the account stands, run " + SIGNIN + " without a name."
-        : "It took longer than 5 minutes.\nRun the same command again to retry.");
+      if (o.signal.aborted || (closed && !sent)) return await leave("The window was closed before the sign-in finished.",
+        "The window was closed while the hub was finishing the sign-in.");
+      const { status, body } = await call("/oauth/status?state=" + encodeURIComponent(state), { signal: o.signal });
+      if (status === 200 && body.status === "error") {
+        pending = false;
+        const error = text(body.error), why = reason(error);
+        return reached && FORGOTTEN.test(error) ? unknown(why) : stop(why + "\nRun the same command again to retry.");
+      }
+      // A finished sign-in names its account. The hub also says a bare "ok" when it is asked about no sign-in at all.
+      if (status === 200 && body.status === "ok" && body.auth_id === before.id && reached) pending = false;
+      else if (Date.now() > until) return await leave("It took longer than 5 minutes.\nRun the same command again to retry.",
+        "The hub did not confirm it in time.");
     }
 
     // The hub may need a moment to show the new sign-in.
-    const at = Date.now();
+    const at = Date.now(), checking = AbortSignal.any([o.signal, AbortSignal.timeout(o.checkMs)]);
     let after: Account | undefined, heard = false, done = false;
-    for (let i = 0; i < 15 && !done; i++) {
-      if (i) await Bun.sleep(o.pollMs);
-      try { after = (await accounts()).find(f => f.id === before.id); heard = true; } catch { continue; }
+    while (!done && !checking.aborted) {
+      try { after = (await accounts(checking)).find(f => f.id === before.id); heard = true; } catch { heard = false; }
       const expires = ms(after?.access_token_expires_at);
-      done = !!after && after.requires_sign_in === false && !needsSignIn(after) && !isOff(after)
+      done = heard && !!after && after.requires_sign_in === false && !needsSignIn(after) && !isOff(after)
         && expires > Date.now() && expires !== ms(before.access_token_expires_at);
+      if (!done) await Bun.sleep(o.pollMs);
     }
-    if (!heard) return stop("The hub took the sign-in, but then stopped answering, so I could not check it.");
+    if (!done && o.signal.aborted) return unknown("The hub took the sign-in, but the window was closed before I could check it.");
+    if (!heard) return unknown("The hub took the sign-in, but then stopped answering, so I could not check it.");
     if (!done) return stop("The hub took the sign-in, but still does not show the account as signed in.");
     // The hub compares addresses without case too, and may learn one it did not have.
     const was = accountEmail(before.email)?.toLowerCase();
@@ -229,10 +242,13 @@ export async function signin(name: string, o: Options): Promise<number> {
     o.say("\nSIGNED IN as " + who + ".\nChecking that it answers requests. This takes up to a minute; you can close the window.", mine);
 
     // Only a request an agent sends through the hub can prove it: this screen sends none of its own.
+    // A request that began on the old sign-in never counts, however late it ends. In CLIProxyAPI 8.1.36 (sdk/cliproxy/auth) new
+    // tokens raise the account's version (conductor_lifecycle.go:636) and clear this time (conductor_refresh.go:951), and
+    // an answer on an older version is dropped before it is recorded (conductor_cooldown.go:2424).
     while (Date.now() < at + o.serveMs && !o.signal.aborted) {
       await Bun.sleep(o.pollMs);
-      const now = await accounts().catch(() => []);
-      if (ms(now.find(f => f.id === before.id)?.last_inference_verified_at) > at + o.settleMs) {
+      const now = await accounts(o.signal).catch(() => []);
+      if (ms(now.find(f => f.id === before.id)?.last_inference_verified_at) > at) {
         o.say("It has answered a request since, so agents can use it again.\n");
         return 0;
       }

@@ -45,6 +45,9 @@ export function shortId(f: Account, all: Account[]) {
   return all.some(o => accountLabel(o) !== label && accountLabel(o).startsWith(short)) ? label : short;
 }
 
+/** The hub ties a sign-in to an account by its index only. Without one, the command could only fail. */
+export const canSignIn = (f: Account) => !!f.auth_index?.trim();
+
 /** The one command that signs this Claude account in: by its email, or by its short ID when the email names no single account. */
 export function signinCommand(f: Account, all: Account[]) {
   const email = accountEmail(f.email);
@@ -86,8 +89,10 @@ export function troubles(files: unknown[], now: number, full: Set<string>): { fo
           + end({ weekday: "long" }) + " " + end({ hour: "2-digit", minute: "2-digit" }) + " Israel time, then the account stops. " + priority]
         : ["The provider refuses this account, so the hub sends it no requests. " + priority,
           ...(Number.isFinite(expiry) ? ["Its token expires or expired at " + new Date(expiry).toISOString() + "."] : [])]),
-        "Only the owner can sign it in again, on the hub.",
-        ...(claude(f) ? ["Run: " + signinCommand(f, accounts), "`claude auth login`, which T3 suggests, does not fix it."] : []),
+        ...(claude(f) && !canSignIn(f)
+          ? ["The sign-in command cannot sign this account in: the hub lists it without an index. The tokenlayer lead must look at it."]
+          : ["Only the owner can sign it in again, on the hub.",
+            ...(claude(f) ? ["Run: " + signinCommand(f, accounts), "`claude auth login`, which T3 suggests, does not fix it."] : [])]),
       ] });
       continue;
     }

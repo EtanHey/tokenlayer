@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { signinCommand, type Account } from "../src/modelcheck/accounts";
-import { find, list, readAddress, signin, wellFormed, type Options } from "../src/signin/signin";
+import { find, list, readAddress, signin, TIMES, wellFormed, type Options } from "../src/signin/signin";
 import { remoteCommand, runRemote } from "../src/signin/main";
 import { EMAIL, short, signinHub, type Mode } from "./support/signin-hub";
 
@@ -18,17 +18,17 @@ async function screen(mode: Mode, act: (s: { state: string; port: number; type: 
   const said: string[] = [], opened: string[] = [];
   let port = 0;
   try {
-    const code = await signin(name, { hub: { base: "http://127.0.0.1:" + hub.port, key: "trial" }, input, terminal: true, port: 0,
-      onPort: p => { port = p; }, say: t => said.push(t), link: () => {}, signal: stop.signal, pollMs: 5, giveUpMs: 2000, serveMs: 100, settleMs: 0,
+    const code = await signin(name, { ...TIMES, hub: { base: "http://127.0.0.1:" + hub.port, key: "trial" }, input, terminal: true, port: 0,
+      onPort: p => { port = p; }, say: t => said.push(t), link: () => {}, signal: stop.signal, pollMs: 5, giveUpMs: 2000, checkMs: 300, serveMs: 100,
       open: url => { opened.push(url); void act({ state: hub.state, port, type: l => input.write(l + "\n"), close: () => input.end(), abort: () => stop.abort() }); },
       ...extra });
-    return { code, text: said.join("\n"), opened, calls: hub.calls, auth: hub.auth };
+    return { code, text: said.join("\n"), opened, calls: hub.calls, auth: hub.auth, late: hub.late };
   } finally { hub.stop(); }
 }
 const browser = async ({ state, port }: { state: string; port: number }) => { await fetch(callback(state, port).replace("localhost", "127.0.0.1")); };
 
 test("a good sign-in, caught from the browser, ends with the account serving", async () => {
-  const s = await screen("ok", async o => { await browser(o); await browser(o); });
+  const s = await screen("ok", async o => { await browser(o); await browser(o); }, EMAIL, { serveMs: 3000 });
   expect(s.code).toBe(0);
   expect(s.text).toContain("Account to use:  " + EMAIL + " (claude " + short("one") + ")");
   expect(s.text).toContain("SIGNED IN as " + EMAIL);
@@ -56,8 +56,50 @@ test("says plainly when no request has shown that the account serves", async () 
   expect(s.text).not.toContain("agents can use it again");
 });
 
-test("a request that may have started on the old token does not count as serving", async () => {
-  expect((await screen("ok", browser, EMAIL, { settleMs: 5000 })).text).toContain("I could not check that it answers requests");
+test("a request that began before the sign-in and ends after it does not count as serving", async () => {
+  const s = await screen("old", browser, EMAIL, { serveMs: 2500 });
+  expect(s.late).toBe("dropped");
+  expect(s.text).toContain("SIGNED IN as " + EMAIL);
+  expect(s.text).toContain("I could not check that it answers requests");
+});
+
+test.each<[string, Mode, typeof browser | (() => void), string]>([
+  ["says ok before it has an address", "early", () => {}, "NOT SIGNED IN. It took longer than 5 minutes."],
+  ["says ok in a failed answer", "fault", browser, "I DON'T KNOW WHETHER IT WORKED. The hub did not confirm it in time."],
+  ["says ok without naming the account", "unnamed", browser, "I DON'T KNOW WHETHER IT WORKED. The hub did not confirm it in time."],
+])("is not taken as signed in when the hub %s", async (_name, mode, act, why) => {
+  const s = await screen(mode, act, EMAIL, { giveUpMs: 150 });
+  expect(s.code).toBe(1);
+  expect(s.text).toContain(why);
+  expect(s.text).not.toContain("\nSIGNED IN");
+});
+
+test.each<[string, Mode, string]>([
+  ["does not confirm in time", "saving", "The hub did not confirm it in time."],
+  ["forgets the sign-in", "restarted", "The hub no longer knows this sign-in. It may have restarted."],
+  ["confirms, then stops answering", "gone", "The hub took the sign-in, but then stopped answering, so I could not check it."],
+])("says the result is unknown when the hub has the address and %s", async (_name, mode, why) => {
+  const s = await screen(mode, browser, EMAIL, { giveUpMs: 150 });
+  expect(s.code).toBe(1);
+  expect(s.text).toContain("I DON'T KNOW WHETHER IT WORKED. " + why + "\nTo see how the account stands, run ~/Gits/tokenlayer/scripts/signin without a name.");
+  expect(s.text).not.toContain("NOT SIGNED IN");
+});
+
+test("says it did not work when the time is up and the hub confirms it cancelled", async () => {
+  const s = await screen("waiting", browser, EMAIL, { giveUpMs: 150 });
+  expect(s.text).toContain("NOT SIGNED IN. It took longer than 5 minutes.");
+  expect(s.text).not.toContain("I DON'T KNOW");
+});
+
+test.each<[string, Mode, string]>([
+  ["about the sign-in", "hung", "The window was closed while the hub was finishing the sign-in."],
+  ["after confirming it", "gone", "The hub took the sign-in, but the window was closed before I could check it."],
+])("Control-C ends the screen at once when the hub stops answering %s", async (_name, mode, why) => {
+  let pressed = 0;
+  const s = await screen(mode, async o => { await browser(o); await Bun.sleep(100); pressed = Date.now(); o.abort(); }, EMAIL, { checkMs: 60_000 });
+  expect(Date.now() - pressed).toBeLessThan(1000);
+  expect(s.code).toBe(1);
+  expect(s.text).toContain("I DON'T KNOW WHETHER IT WORKED. " + why);
 });
 
 test.each<[Mode, string]>([
@@ -97,6 +139,7 @@ test.each<[string, Mode, string, string, Partial<Options>]>([
   ["another provider's account", "ok", "codex@example.com", "is not a Claude account", {}],
   ["a switched-off account", "ok", "off@example.com", "is switched off on the hub", {}],
   ["an address two accounts share", "ok", "twin@example.com", "Use one of these instead: " + short("twin-a") + ", " + short("twin-b"), {}],
+  ["an account the hub lists without an index", "ok", "bare@example.com", "bare@example.com cannot be signed in with this command: the hub lists it without an index. Tell the tokenlayer lead.", {}],
   ["no person at the keyboard", "ok", EMAIL, "Only the owner can do this", { terminal: false }],
   ["a sign-in not tied to the account", "unbound", EMAIL, "did not tie this sign-in to the right account", {}],
   ["a sign-in tied to another account", "ok", "other@example.com", "did not tie this sign-in to the right account", {}],
@@ -139,7 +182,7 @@ test("the command in an alarm finds exactly the account the alarm is about", asy
   try {
     const res = await fetch("http://127.0.0.1:" + hub.port + "/v8/management/credentials", { headers: { Authorization: "Bearer trial" } });
     const { files } = await res.json() as { files: Account[] };
-    const live = files.filter(f => f.provider === "claude" && !f.disabled);
+    const live = files.filter(f => f.provider === "claude" && !f.disabled && f.auth_index);
     expect(live).toHaveLength(5);
     for (const f of live) {
       const name = signinCommand(f, files).split(" ")[1]!;
@@ -218,6 +261,7 @@ test("the real script lists the accounts by email without a name, and refuses to
     expect(line(EMAIL + " (claude " + short("one") + ")")).toContain("NEEDS A SIGN-IN");
     expect(line("other@example.com")).toContain("signed in, last answered");
     expect(line("claude " + short("three"))).toContain("NEEDS A SIGN-IN");
+    expect(line("bare@example.com")).toContain("NEEDS A SIGN-IN, but not with this command (tell the tokenlayer lead)");
     expect(line("off@example.com")).toContain("switched off");
     expect(listed.text).not.toMatch(/codex|redacted/);
     expect(listed.text).toContain("To sign one in: ~/Gits/tokenlayer/scripts/signin <email or short ID>");
@@ -226,6 +270,29 @@ test("the real script lists the accounts by email without a name, and refuses to
     expect(hub.calls).toEqual(["GET /credentials", "GET /credentials"]);
     expect((await real(["two", "names@example.com"], undefined, false)).code).toBe(2);
     expect((await real([EMAIL], undefined, false)).text).toContain("no management key for the hub");
+  } finally { hub.stop(); }
+}, 20_000);
+
+test("Control-C ends the real script when the hub confirmed the sign-in and then went silent", async () => {
+  const hub = signinHub("gone");
+  let sent = false, pressed = 0;
+  try {
+    const run = real([EMAIL, "--trial-port=" + hub.port], (text, terminal) => {
+      if (!sent && text.includes("You have 5 minutes.")) { sent = true; terminal.write(callback(hub.state) + "\n"); }
+      // The first list came before the sign-in; the second is the one that is never answered.
+      if (sent && !pressed && text.includes("Address accepted")) {
+        pressed = -1;
+        void (async () => {
+          while (hub.calls.filter(c => c === "GET /credentials").length < 2) await Bun.sleep(20);
+          pressed = Date.now();
+          terminal.write("\x03");
+        })();
+      }
+    });
+    const s = await run;
+    expect(Date.now() - pressed).toBeLessThan(3000);
+    expect(s.code).toBe(1);
+    expect(s.text).toContain("I DON'T KNOW WHETHER IT WORKED. The hub took the sign-in, but the window was closed before I could check it.");
   } finally { hub.stop(); }
 }, 20_000);
 
