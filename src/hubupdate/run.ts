@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { connect } from "node:net";
@@ -8,6 +8,7 @@ import { command, CommandError, describeProbe, failure, probeOk, READ_LIMITS, re
 import type { Target } from "./target";
 export { probeOk } from "./probe";
 
+import { replaceFileSync } from "../lib/atomic-write";
 import { flockLock, type Lock } from "../lib/flock";
 export { flockLock, type Lock } from "../lib/flock";
 /** Connect to 127.0.0.1:port and hang up. Only "refused" proves that nothing listens. */
@@ -77,12 +78,8 @@ const newer = (a: string, b: string) => {
   const x = a.split(/[._]/).map(Number), y = b.split(/[._]/).map(Number);
   return (Array.from({ length: Math.max(x.length, y.length) }, (_, i) => (x[i] ?? 0) - (y[i] ?? 0)).find(n => n !== 0) ?? 0) > 0;
 };
-/** Atomic replace through a temp file in the same folder, fsynced, with an exact mode. */
-function writeAtomic(path: string, data: string | Buffer, mode: number) {
-  const temp = `${path}.${randomUUID()}`, fd = openSync(temp, "wx", mode);
-  try { writeSync(fd, typeof data === "string" ? Buffer.from(data) : data); fsyncSync(fd); } finally { closeSync(fd); }
-  chmodSync(temp, mode); renameSync(temp, path);
-}
+/** A fresh name each time: beside the hub's own config no fixed name is ours. */
+const writeAtomic = (path: string, data: string | Buffer, mode: number) => replaceFileSync(path, data, mode, `${path}.${randomUUID()}`);
 function privateDir(path: string) { mkdirSync(path, { recursive: true, mode: 0o700 }); chmodSync(path, 0o700); }
 
 function baseResult(d: Deps, t: Target): Result {

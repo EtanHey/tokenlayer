@@ -45,6 +45,12 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   Each batch reuses its `insert_deduplication_token`. A retry after an ambiguous failure can insert duplicates
   once the token leaves ClickHouse’s `non_replicated_deduplication_window`.
 - Items that cannot be mapped go to `rejects.ndjson` with identity fields redacted.
+- **Failed writes:** the pass ends and logs `spool write failed for N usage rows` or
+  `rejects write failed for N of M items`, with the cause.
+  On a full disk (`ENOSPC`) the file stays as it was. The hub has already given the page away, so those rows are lost,
+  or only those items when it was the rejects file. When only the fsync fails, the lines are whole and stay; the rows
+  are sent on a later pass, unless the Mac goes down before they reach the disk.
+  Batches already in the spool stay and keep their tokens.
 - Malformed pages retain only a byte count and SHA-256 receipt through the ordinary reject deep redactor.
   Raw bodies are never retained, including non-array JSON and encoded strings.
 - Drain proxy_usage rows and their spool preserve telemetry text and public rate-limit
