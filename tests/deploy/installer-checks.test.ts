@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { plan, prelude, quote, run } from '../../scripts/after-merge-install';
 import { repoint } from '../../scripts/deploy/pin';
 import { repoFunctionsSQL } from '../../src/lib/repo';
+import { FOLDERS_READY_SQL } from '../../src/lib/session-folders';
 
 const options = { sha: 'a'.repeat(40), stamp: new Date().toISOString().replace(/[-:]|\.\d+/g, ''), clickhouse: 'unused' };
 const step = (id: string) => plan(options).find(s => s.id === id)!;
@@ -38,7 +39,16 @@ test('schema applies and checks both first-ingest objects before the lag reader,
     expect(schema.verify).toContain(`EXISTS TABLE tokenlayer.${name}`);
   expect(step('m1-ratchet-live').after).toContain(schema.id);
   expect(schema.rollback).toContain('010a');
-  expect(schema.rollback).not.toMatch(/\bDROP\s+(TABLE|VIEW)/i);
+  // The one thing to drop: 016's view, if it makes the shippers' inserts fail. It holds no rows.
+  const off = 'DROP VIEW tokenlayer.mv_session_folder_days';
+  expect(schema.rollback).toContain(off);
+  expect(schema.rollback.replace(off, '')).not.toMatch(/\bDROP\s+(TABLE|VIEW)/i);
+  // The dashboard reads 016's table, so it is created and filled first.
+  expect(schema.apply.some(line => line.includes('"$APP/src/lib/session-folders.ts"'))).toBe(true);
+  const ids = plan(options).map(s => s.id);
+  expect(ids.indexOf('m1-dashboard')).toBeGreaterThan(ids.indexOf('m1-schema'));
+  // The installer writes this query out, because it runs without the repo; it must stay the one the dashboard reads.
+  expect(schema.verify).toContain(`$(chq "SELECT ${FOLDERS_READY_SQL}") == 1`);
 });
 
 test('schema recreates the repo rule from the pinned tree before the view that copies it', () => {
@@ -52,7 +62,8 @@ test('schema recreates the repo rule from the pinned tree before the view that c
     printf 'CLICKHOUSE_USER=synthetic\\n' > "$TL/clickhouse.env"
     chq() { echo 'CREATE VIEW synthetic AS SELECT 1'; }
     CH=fake_client; fake_client() { for file do :; done; case $file in *.sql) echo "== $(basename "$file")"; cat "$file" ;; esac >> "$HOME/sent"; }`,
-    `${apply.join('\n')}
+    // Not the fill of 016: it talks to the server itself, and here that could be this Mac's own (session-folders.it.test.ts).
+    `${apply.filter(line => !line.includes('session-folders.ts')).join('\n')}
     [[ $(grep -c '^CREATE OR REPLACE FUNCTION tokenlayer_repo_v2 ' "$HOME/sent") == 1 ]] || exit 11
     ! grep -Eq 'FUNCTION tokenlayer_repo( |$)' "$HOME/sent" || exit 12
     [[ $(grep -n 'FUNCTION tokenlayer_repo_v2' "$HOME/sent" | cut -d: -f1) -lt $(grep -n '^== 006' "$HOME/sent" | cut -d: -f1) ]] || exit 13`);
@@ -60,8 +71,9 @@ test('schema recreates the repo rule from the pinned tree before the view that c
 });
 
 test('schema check refuses a live rule or view that still files newer T3 worktrees under Gits', () => {
-  const verify = (repo: string, view: string) => check('m1-schema', `
+  const verify = (repo: string, view: string, filled = 1) => check('m1-schema', `
     chq() { case $1 in
+      *session_folder_days*) echo ${filled} ;;
       *tokenlayer_repo_v2*) echo ${quote(repo)} ;;
       *v_provider_usage_compare\\ FORMAT*) echo 'raw_has_created_at 7d-utilization typesafe' ;;
       *v_session_events_context\\ FORMAT*) echo ${quote(view)} ;;
@@ -69,6 +81,7 @@ test('schema check refuses a live rule or view that still files newer T3 worktre
     esac; }`);
   const newer = readFileSync('schema/006_session_context.sql', 'utf8') + repoFunctionsSQL().join('\n');
   expect(verify('repo-a repo-b (other)', newer)).toBe(0);
+  expect(verify('repo-a repo-b (other)', newer, 0)).toBe(1); // 016's table is there but not filled
   expect(verify('Gits repo-b Gits', newer)).toBe(1);
   // The pattern as it was before the newer layout was known.
   expect(verify('repo-a repo-b (other)', newer.replaceAll('(?:[Gg]its', '([^/]+'))).toBe(1);

@@ -83,6 +83,7 @@ describe("a span changes the SQL window and bucket", () => {
     const last = spendSpanSQL("lastweek"), d30 = spendSpanSQL("30d");
     const week = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem')";
     const prior = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem') - 7, 3, 'Asia/Jerusalem')";
+    expect(spendSQL).toContain(`WHERE ts >= ${week} - INTERVAL 2 DAY AND ts <= now64(3)`);
     expect(last).toContain(`WHERE ts >= ${prior} AND ts < ${week}`);
     expect(last).toContain(`ts >= ${prior} - INTERVAL 2 DAY`);
     expect(d30).toContain("WHERE ts >= now64(3) - INTERVAL 30 DAY AND ts <= now64(3)");
