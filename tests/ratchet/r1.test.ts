@@ -61,7 +61,7 @@ test('CLI enforces synthetic payload, bundle, read_rows, disk, parts and insert-
       if (i === 0) expect(result.stderr).toContain('+36 bytes over budget');
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 90_000); // 6.4 s alone on the M4; a CI shard shares a slower machine with three others
+}, 90_000); // 6 s on the M4, 3 s alone on GitHub; in CI three other shards run beside it
 
 import { line } from '../../ratchet/r1';
 import { createHash } from 'node:crypto';
@@ -141,8 +141,10 @@ clickhouseTest('full-scan rewrite fails the declared sessions-between read_rows 
     await ch.exec('CREATE TABLE tokenlayer.scan_rewrite (id UInt64) ENGINE=MergeTree ORDER BY id');
     await ch.exec('INSERT INTO tokenlayer.scan_rewrite SELECT number FROM numbers(50000)');
     await ch.exec('OPTIMIZE TABLE tokenlayer.scan_rewrite FINAL');
-    const main = await queryMetrics(ch, 'SELECT sum(id) FROM tokenlayer.scan_rewrite WHERE id >= 1024 AND id < 2048');
-    const rewritten = await queryMetrics(ch, 'SELECT sum(id) FROM tokenlayer.scan_rewrite');
+    // Sum a hash: from 26.11 on, ClickHouse answers a plain sum(id) from column statistics, without a scan.
+    const main = await queryMetrics(ch, 'SELECT sum(cityHash64(id)) FROM tokenlayer.scan_rewrite WHERE id >= 1024 AND id < 2048');
+    const rewritten = await queryMetrics(ch, 'SELECT sum(cityHash64(id)) FROM tokenlayer.scan_rewrite');
+    expect(rewritten.read_rows).toBe(50000);
     const row = rows.find(r => r.id === 'sessions-between-read_rows');
     expect(row).toBeDefined();
     expect(evaluate(row, main.read_rows, main.read_rows)).toBe(true);

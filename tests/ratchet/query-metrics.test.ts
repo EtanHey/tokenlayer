@@ -77,12 +77,14 @@ clickhouseTest('real full scan fails tight read_rows gate; repeat stats stay wit
     await ch.exec('CREATE TABLE tokenlayer.scan_probe (id UInt64) ENGINE=MergeTree ORDER BY id');
     await ch.exec('INSERT INTO tokenlayer.scan_probe SELECT number FROM numbers(50000)');
     await ch.exec('OPTIMIZE TABLE tokenlayer.scan_probe FINAL');
-    const selected = 'SELECT sum(id) FROM tokenlayer.scan_probe WHERE id >= 1024 AND id < 2048';
+    // Sum a hash: from 26.11 on, ClickHouse answers a plain sum(id) from column statistics, without a scan.
+    const selected = 'SELECT sum(cityHash64(id)) FROM tokenlayer.scan_probe WHERE id >= 1024 AND id < 2048';
     const before = await queryMetrics(ch, selected);
     const repeat = await queryMetrics(ch, selected);
     for (const key of ['read_rows', 'read_bytes', 'result_rows', 'result_bytes']) expect(repeat[key]).toBe(before[key]);
     expect(evaluate({ direction: 'max', growth: 0.05, ceiling: 10 ** 12 }, repeat.memory_usage, before.memory_usage)).toBe(true);
-    const scan = await queryMetrics(ch, 'SELECT sum(id) FROM tokenlayer.scan_probe');
+    const scan = await queryMetrics(ch, 'SELECT sum(cityHash64(id)) FROM tokenlayer.scan_probe');
+    expect(scan.read_rows).toBe(50000);
     expect(scan.read_rows).toBeGreaterThan(before.read_rows * 3);
     expect(evaluate({ direction: 'max', growth: 0.02, ceiling: 10 ** 12 }, scan.read_rows, before.read_rows)).toBe(false);
     console.error(JSON.stringify({ full_scan_probe: { before, repeat, scan } }));
