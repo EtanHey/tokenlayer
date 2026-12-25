@@ -11,7 +11,9 @@ import { controllerIntent, defaults, plan } from "./core";
 import { readResets, validResetDate } from "./reset-ledger";
 import { migrate, adopt } from "./baseline";
 import { policyFingerprint, policyThenReconcile, waitForPolicyChange } from "./schedule";
-import { applyRouting, routingHub } from "./routing";
+import { applyRouting, hubupdateLock, routingHub } from "./routing";
+import { settleAnswer } from "./answer";
+import { publishServing } from "./serving";
 import { statePath, save, locked } from "./io";
 const args = process.argv.slice(2),
   command = args.shift();
@@ -242,7 +244,14 @@ async function tick() {
     }
     const obs = await hub.observations();
     writeOut(JSON.stringify(plan(s, obs)));
-    }, async () => { if(command === "run") await reconcile(s, hub, () => save(s), Date.now, event); });
+    }, async () => {
+      if (command !== "run") return;
+      // After the usage reads, and also when they failed: a file that stops moving is itself a sign.
+      try { await reconcile(s, hub, () => save(s), Date.now, event); } finally {
+        try { publishServing(s, await hub.observations()); }
+        catch { writeErr("fable: could not write which models are served"); }
+      }
+    });
     if(command === "run") writeOut(JSON.stringify({requested:s.requested,applied:s.applied,reason:s.reason}));
   });
 }
@@ -265,6 +274,12 @@ const safeReasons = [
   "policy changed; expansion required",
   "policy changed; retry required",
   "last usable route; restriction refused",
+  "hub answer unreadable",
+  "hub answer kept: accounts unreadable",
+  "hub answer kept: a hub upgrade is running",
+  "hub answer kept: a hub upgrade is unfinished",
+  "hub answer kept: upgrade state unreadable",
+  "hub answer not changed: the hub refused or lost the write",
 ];
 function report(error: unknown) {
   const message = error instanceof Error ? error.message : "";
@@ -282,7 +297,15 @@ async function routingFingerprint() {
  const activity=await hub.activity?.(obs).catch(()=>undefined);
  return policyFingerprint(obs,activity?.rejected);
 }
+/** Before the tick, which can take a while, and apart from it: neither may keep the other from running. */
+async function answerPass() {
+  try {
+    const change = await settleAnswer(hub, hubupdateLock(env));
+    if (change) writeOut(JSON.stringify({ hubAnswer: change.to, was: change.from }));
+  } catch (error) { report(error); }
+}
 do {
+  if (command === "run") await answerPass();
   try {
     if(command === "run" && routingKey===undefined) routingKey=await routingFingerprint();
     await tick();

@@ -124,7 +124,8 @@ Follow the [deploy guide](docs/deploy-d1.md) and use the
 [hub config template](config/cliproxyapi.conf.template).
 Details live in the [steering](docs/steer.md), [usage snapshot](docs/usage-json.md),
 [archaeology](docs/archaeology.md), [Antigravity capture](docs/antigravity.md),
-and [Kiro capture and comparison](docs/kiro.md) docs.
+[Kiro capture and comparison](docs/kiro.md), and
+[what the hub says when no account can serve](docs/hub-answers.md) docs.
 
 ## Rules
 

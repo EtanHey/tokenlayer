@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- tokenlayer-wake (both Macs): continue the agents' threads that the hub's refusal stopped once an account serves
+     again, and tell the orc inbox when T3 was relaunched. Settings: ~/.config/tokenlayer/wake.json. See docs/hub-answers.md. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.tokenlayer.wake</string>
+  <key>ProgramArguments</key><array><string>__BUN__</string><string>src/wake/main.ts</string></array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>TOKENLAYER_MACHINE</key><string>__MACHINE__</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>45</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/tokenlayer/wake.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/tokenlayer/wake.log</string>
+</dict></plist>

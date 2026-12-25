@@ -97,23 +97,75 @@ function candidate(s: State, c: Observation, now: number) {
     x.reason === "quota" && (x.scope === "credential" || x.scope === "model" && !!x.model_key) &&
     Date.parse(x.retry_at ?? "") - now >= 3600000);
 }
-/** Known to be able to serve the model now. Anything missing or malformed is a no. */
-function serves(s: State, c: Observation, model: string, now: number) {
+/** Nothing at the hub itself keeps the account from serving the model. Anything missing or malformed is a no. */
+function open(s: State, c: Observation, model: string, now: number) {
   if (!adopted(s, c) || c.status !== "active" || c.disabled !== false || c.unavailable !== false ||
       c.next_retry_after && !(Date.parse(c.next_retry_after) <= now) || !Array.isArray(c.cooldowns)) return false;
   // The credential list carries no catalog: use the adopted one, less what the routing policy excludes.
   const fields = s.policy?.desired?.[c.id] ?? { excluded_models: null, priority: null };
   if (!allowed(s.baseline[c.id].models, fields).includes(model)) return false;
-  if (c.cooldowns.some(x => {
+  return !c.cooldowns.some(x => {
     const until = Date.parse(x?.retry_at ?? "");
     if (!Number.isFinite(until) || x.scope !== "credential" && !(x.scope === "model" && x.model_key)) return true;
     return (x.scope === "credential" || x.model_key === model) && (until > now || (x.remaining_seconds ?? 0) > 0);
-  })) return false;
+  });
+}
+/** Known to be able to serve the model now. Anything missing or malformed is a no. */
+function serves(s: State, c: Observation, model: string, now: number) {
+  if (!open(s, c, model, now)) return false;
   // Full by its own last usage read, even if the hub has not met the refusal yet.
   const r = s.recovery?.[c.id], weekly = r?.index === c.auth_index ? r?.meters?.weekly : undefined;
   if (!weekly || now - weekly.observedAt > 2 * USAGE_CHECK_MS) return false;
   const full = (m: Window | undefined) => !!m && m.reset > now && m.utilization >= 1;
   return r!.five !== null && !full(r!.five) && !full(weekly) && !(isFable(model) && full(r!.meters!.fable));
+}
+/**
+ * A window that reset and that nobody has used since: 0% and no reset time yet. After an outage every thread stands still,
+ * so nobody starts it either. Undefined when the answer has none, or when anything else in it cannot be read.
+ */
+export function idleReading(body: Record<string, unknown>, now: number): RecoveryCheck["idle"] {
+  let idle = false;
+  const used = (percent: unknown, resets: unknown): number => {
+    if (percent === 0 && resets == null) { idle = true; return 0; }
+    const m = window({ utilization: percent, resets_at: resets });
+    return m && m.reset > now ? m.utilization : NaN;
+  };
+  const of = (v: unknown) => object(v) ? used(v.utilization, v.resets_at) : NaN;
+  const all: { kind: unknown; fable: boolean; used: number }[] = [];
+  if (body.limits != null) {
+    if (!Array.isArray(body.limits)) return undefined;
+    for (const entry of body.limits as unknown[]) {
+      if (!object(entry)) return undefined;
+      const model = object(entry.scope) && object(entry.scope.model) ? entry.scope.model.display_name : undefined;
+      all.push({ kind: entry.kind, fable: entry.kind === "weekly_scoped" && typeof model === "string" && model.trim().toLowerCase() === "fable",
+        used: used(entry.percent, entry.resets_at) });
+    }
+  }
+  // The session is the five-hour window by its other name; an answer may have it in either place.
+  const five = Math.max(body.five_hour == null ? 0 : of(body.five_hour), ...all.filter(m => m.kind === "session").map(m => m.used));
+  const weeks = all.filter(m => m.kind === "weekly_all"), weekly = weeks.length ? Math.max(...weeks.map(m => m.used)) : of(body.seven_day);
+  const fable = Math.max(0, ...all.filter(m => m.fable).map(m => m.used));
+  return idle && [five, weekly, ...all.map(m => m.used)].every(Number.isFinite) ? { at: now, five, weekly, fable } : undefined;
+}
+/** When the provider last refused this account, for the model or altogether, as far as the hub still knows. */
+const refusedAt = (c: Observation, model: string) => Math.max(0, ...[c.quota, c.model_quotas?.[model]].map(q =>
+  Object.entries(q?.signals ?? {}).some(([k, v]) => /-status$/i.test(k) && v === "rejected") ? Date.parse(q!.observed_at ?? "") || 0 : 0));
+/**
+ * Does any account serve the model by a real sign? Stricter than `serves`: a window whose last read was full counts as
+ * full until a new read shows room, because a reset time that passed is only a clock. `out`: the model was not served when
+ * last looked at, and this is when that was first seen. Then a cooldown that ends is only a clock too: the reading itself
+ * must be from after that, and from after the account's last refusal.
+ */
+export function servedNow(s: State, observations: Observation[], model: string, now: number, out?: number) {
+  const spent = (m: Window | null | undefined) => !!m && m.utilization >= 1;
+  return observations.some(c => {
+    const r = s.recovery?.[c.id], idle = r?.index === c.auth_index ? r?.idle : undefined;
+    const since = (read: number | undefined) => out === undefined || read !== undefined && read > Math.max(out, refusedAt(c, model));
+    if (idle && now - idle.at <= 2 * USAGE_CHECK_MS)
+      return open(s, c, model, now) && since(idle.at) && idle.five < 1 && idle.weekly < 1 && !(isFable(model) && idle.fable >= 1);
+    return serves(s, c, model, now) && since(r?.meters?.weekly?.observedAt) && !spent(r?.five) && !spent(r?.session) &&
+      !spent(r?.meters?.weekly) && !(isFable(model) && spent(r?.meters?.fable));
+  });
 }
 /** A cooldown this controller may clear holds a model that no other account can serve. */
 function stranded(s: State, c: Observation, observations: Observation[], now: number) {
@@ -221,6 +273,8 @@ export async function reconcile(
       body = await requestUsage(hub, c.auth_index!);
       checkedAt = clock();
       if (checkedAt - now > 60000) throw Error();
+      // Before the strict reading below, which refuses an answer with an idle window in it.
+      r.idle = idleReading(body, checkedAt);
       usage = usageMeters(body, checkedAt);
       if (!usage.week && !usage.fable) throw Error();
       r.failures = 0;
@@ -257,6 +311,8 @@ export async function reconcile(
     (s.resets ??= {})[account] = entry;
     r.meters = current;
     r.five = body.five_hour == null ? undefined : usage.five;
+    r.session = usage.meters?.filter(m => m.kind === "session").sort((a, b) => b.utilization - a.utilization)
+      .map(({ utilization, reset }) => ({ utilization, reset }))[0];
     r.result = "unchanged";
     persist();
     flushResetEvent(s, persist, emit);

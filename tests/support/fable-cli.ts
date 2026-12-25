@@ -18,6 +18,7 @@ export function fableCliEnv(dir: string, hubUrl: string, statePath = join(dir, "
     CLIPROXY_MGMT_KEY: "fixture-only",
     TOKENLAYER_HUB_CONFIG: config,
     TOKENLAYER_HUBUPDATE_LOCK: join(dir, "run.lock"),
+    TOKENLAYER_SERVING_FILE: join(dir, "hub-serving.json"),
   };
 }
 

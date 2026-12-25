@@ -106,7 +106,7 @@ serves all of these:
 |---|---|
 | `setup.sh hub` | clickhouse (M1; also writes its config and applies the schema) |
 | `setup.sh ship m1` / `ship m4 <url>` | drain (M1) and ship (both) |
-| `setup.sh <job>` | dashboard, fable, hubupdate, modelcheck, ratchet-live (M1); jev (both); usage (M4) |
+| `setup.sh <job>` | dashboard, fable, hubupdate, modelcheck, ratchet-live (M1); jev, [wake](hub-answers.md) (both); usage (M4) |
 
 Each renders the template, runs `plutil -lint`, then boots the job out and in. Values that stay out of this public
 repo (the dashboard's `TOKENLAYER_DASHBOARD_LOGINS` and `TOKENLAYER_DASHBOARD_ORIGIN`, ratchet-live's `TOKENLAYER_RATCHET_OUTBOX`) come from the

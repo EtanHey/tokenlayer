@@ -43,6 +43,8 @@ export const jobs: Record<string, Job> = {
   steer: { machines: ['m1'], optional: true },
   usage: { machines: ['m4'] },
   'usage-daily': { machines: ['m1'] },
+  // Continues threads the hub's refusal stopped (docs/hub-answers.md). Optional until it is installed on both Macs.
+  wake: { machines: ['m1', 'm4'], optional: true },
 };
 
 const repo = resolve(import.meta.dir, '../..');

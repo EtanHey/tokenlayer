@@ -16,6 +16,12 @@ export type RecoveryCheck = {
   // The last usage read's five-hour window: null when unreadable, absent when none ran or on older state.
   // Kept out of `meters`, which detect and record resets.
   five?: { utilization: number; reset: number } | null;
+  // The same read's fullest session limit from its list of limits. On the live accounts `five_hour` is null, so a full
+  // session shows up only here. Read by `servedNow` alone, like `idle`.
+  session?: { utilization: number; reset: number };
+  // Set only by a usage read with an idle window in it (0% used, no reset time), which the fields above cannot hold: how full
+  // each window was. Read by `servedNow` alone; clearing a cooldown and spending a reset never look at it.
+  idle?: { at: number; five: number; weekly: number; fable: number };
   result: "checked" | "unknown" | "unchanged" | "stale" | "attempted" | "cleared" | "unconfirmed";
   attempted?: { reset: number; utilization: number; outcome: "attempted" | "cleared" | "unconfirmed" };
   directAttempts?: { reset: number; count: number };
@@ -25,6 +31,8 @@ export type Observation = Credential & {
   quota_blocked?: boolean;
   email?: string;
   status_message?: string;
+  /** The provider refused to renew the sign-in. The old token may still work until it ends. */
+  requires_sign_in?: boolean;
   catalog?: string[];
   excluded_models?: string[] | null;
   model_quotas?: Record<string, NonNullable<Credential["quota"]>>;
