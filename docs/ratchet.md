@@ -47,6 +47,7 @@ M1 rows are report-only until deployment; `bun ratchet/live.ts <row-id>` reads l
 A row that turns red appends one line to the orc outbox, `### tokenlayer-ratchet → @tokenlayer-lead @orc — <time> FAIL <row>: value <v>, threshold <limit>`,
 and one `cleared` line when it turns green again; nothing while it stays the same or while a probe prints `skip`. State: `~/.config/tokenlayer/ratchet-live-state.json`.
 `TOKENLAYER_RATCHET_OUTBOX` is required; `TOKENLAYER_RATCHET_OVERRIDE='{"row": value}'` forces values for a proof run (lines say `(override)`).
+`ch_live_query_p95_ms` posts only on its second failing run in a row (below), so forcing it red takes two runs.
 
 `claude_burn_2h` catches an idle Claude week (whatever is left at the weekly reset is lost) and a week burnt too fast.
 It reads the hub's own `anthropic-ratelimit-unified-7d-utilization` and `-7d-reset` in `proxy_usage.ratelimit`
@@ -86,6 +87,19 @@ reading leaves the number alone and is named: `merges not read (no right)`, `(ti
 that table's last, and is given a second to end on the server before the next run. That adds 4 s at most, so the row's
 `timeout_s` is 35: the 30 s the runs always had, those 4 s, and 1 s for timers that fire late. Something that starts and ends inside one run is not seen. Green runs keep their number and
 line in the job's log, to compare a red one with.
+
+This row, and only this one, posts when two runs in a row fail (`TWICE` in `ratchet/live-schedule.ts`). The p95 of 20
+reads is the second slowest, so two reads hit by a moment of load fail a run: on 25 December 2026 five such alarms were
+posted while the query was fine, and four of them were gone at the next run. The limit is still 250 ms.
+
+- The first failing run posts nothing. Its value and moment are in the job's log, ending in `not posted: posts if the
+  next run fails too`, and the state file keeps the value under `waiting`; the row itself stays `pass` there.
+- The second one posts, with both values: `FAIL ch_live_query_p95_ms: value 480, …; the run before: 504`. With a run
+  every 15 min a lasting slowdown is posted 15 to 30 min after it starts, plus the time the job itself takes.
+- A good run ends the wait without a word. After a posted `FAIL` one good run posts `cleared`.
+- A run that could not measure (`MISSING`) counts as a failing one, because a query too slow for `timeout_s` gives no
+  number. So ClickHouse being away also posts on this row's second run; the other rows that read it post at once.
+- A query that is slow only now and then, never in two runs in a row, is not posted. The log has every value.
 
 `hub_refuses_with_room` catches the hub refusing a model although an account has room, as after an early weekly reset
 that nothing cleared. Value: Claude account and model pairs in a quota cooldown while a live usage read shows room.
