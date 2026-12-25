@@ -2,22 +2,25 @@
 import { test as bunTest } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-// The waits that ran out, kept per test. A test that hits its own time limit goes on running beside the next one, so a
-// shared list would charge its late wait to that innocent test. Here it lands in a list nobody reads any more: Bun has
-// failed that test already.
+// The waits that ran out, kept per test. The body of a test that hit its time limit goes on running beside the next test,
+// so a shared list would charge its late wait to that innocent one. Here it lands in a list nobody reads any more.
 const ranOut = new AsyncLocalStorage<string[]>();
 /** Bun's test.skipIf, and a wait that runs out fails the test even if its assertions pass: it costs 10 s of every run,
  * and the check after it may prove nothing. The phone-width "Pace over" check compared two hidden boxes (0 with 0)
- * from #309 until Dec 25. */
+ * from #309 until Dec 25.
+ * The time limit is kept here and not by Bun: Bun 1.4 (CI) reports a fault that comes after its own limit as an
+ * "Unhandled error between tests", Bun 1.5 does not. The race below has already taken any late fault of the body. */
 export const test = {
-  skipIf: (skip: boolean) => (name: string, body: () => void | Promise<void>, timeout?: number) =>
+  skipIf: (skip: boolean) => (name: string, body: () => void | Promise<void>, limit = 5000) => // 5 s is Bun's default
     bunTest.skipIf(skip)(name, async () => {
-      const waits: string[] = [];
+      const waits: string[] = [], over = Promise.withResolvers<never>();
+      const timer = setTimeout(() => over.reject(new Error(`this test did not end within its ${limit} ms`)), limit);
       let fault: unknown;
-      try { await ranOut.run(waits, body); }
+      try { await Promise.race([ranOut.run(waits, async () => body()), over.promise]); }
       catch (error) { if (!waits.length) throw error; fault = error; }
+      finally { clearTimeout(timer); }
       if (waits.length) throw new Error(`the page never reached the state this test waited for:\n${waits.join("\n")}`, { cause: fault });
-    }, timeout),
+    }, limit + 30_000), // far enough away that Bun's own limit never comes first
 };
 
 // Every fixture server goes through serve(), so until() can tell a page that is done from one a reply will still change.
