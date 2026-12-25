@@ -18,27 +18,48 @@ export type Row = { id: string; command: string; runner: string; direction: 'min
 export type Measured = { value: number | null | 'skip'; threshold?: number | null; say?: string; fail?: boolean };
 export type Result = Measured & { row: Row; override?: boolean };
 export type State = Record<string, 'fail' | 'pass'>;
+/** Rows in TWICE whose last run failed and was not posted yet: the value of that run (null = it could not measure). */
+export type Waiting = Record<string, number | null>;
+/**
+ * Rows that post only when two runs in a row fail. ch_live_query_p95_ms: the p95 of 20 reads is the second slowest, so
+ * two reads hit by a moment of load fail a run (docs/ratchet.md has the numbers). A run that could not measure counts
+ * as a failing one: a query too slow for the row's time limit gives no number at all.
+ */
+const TWICE = new Set(['ch_live_query_p95_ms']);
 const LIVE = /^bun ratchet\/live\.ts ([\w.-]+)$/;
 
 export const liveRows = (rows: Row[]) => rows.filter(r => r.runner === 'm1' && LIVE.exec(r.command)?.[1] === r.id);
 
-export function plan(results: Result[], previous: State, now: Date) {
+export function plan(results: Result[], previous: State, now: Date, before: Waiting = {}) {
   const stamp = now.toISOString().replace(/\.\d{3}Z$/, 'Z');
-  const state: State = {}, lines: string[] = [], reports: Record<string, string> = {};
+  const state: State = {}, waiting: Waiting = {}, lines: string[] = [], reports: Record<string, string> = {};
+  const show = (v: number | null) => v === null ? 'MISSING' : String(Number(v.toFixed(3)));
   for (const { row, value, override, threshold, say, fail } of results) {
-    if (value === 'skip') { if (previous[row.id]) state[row.id] = previous[row.id]!; continue; }
-    const shown = value === null ? 'MISSING' : String(Number(value.toFixed(3)));
+    if (value === 'skip') {
+      if (previous[row.id]) state[row.id] = previous[row.id]!;
+      if (row.id in before) waiting[row.id] = before[row.id]!;
+      continue;
+    }
+    const shown = show(value);
     const limit = `${row.direction === 'min' ? '≥' : '≤'} ${row.ceiling}${row.unit ? ` ${row.unit}` : ''}`;
     const text = say && (threshold !== undefined || fail !== undefined) ? say : `value ${shown}, threshold ${limit}${say ? `; ${say}` : ''}`;
     if (say) reports[row.id] = text;
     const judged = threshold == null ? row : { ...row, ceiling: threshold };
     const status = typeof fail === 'boolean' && value !== null ? (fail ? 'fail' : 'pass')
       : threshold === null || (value !== null && evaluate(judged, value)) ? 'pass' : 'fail';
+    const news = status !== (previous[row.id] ?? 'pass'), twice = news && status === 'fail' && TWICE.has(row.id);
+    if (twice && !(row.id in before)) {
+      // The row's state stays 'pass' until something is posted, so a good run after this one posts no "cleared".
+      state[row.id] = 'pass';
+      waiting[row.id] = value;
+      reports[row.id] = `${text}; not posted: posts if the next run fails too`;
+      continue;
+    }
     state[row.id] = status;
-    if (status === (previous[row.id] ?? 'pass')) continue;
-    lines.push(`### tokenlayer-ratchet → @tokenlayer-lead @orc — ${stamp} ${status === 'fail' ? 'FAIL' : 'cleared'} ${row.id}: ${text}${override ? ' (override)' : ''}`);
+    if (!news) continue;
+    lines.push(`### tokenlayer-ratchet → @tokenlayer-lead @orc — ${stamp} ${status === 'fail' ? 'FAIL' : 'cleared'} ${row.id}: ${text}${twice ? `; the run before: ${show(before[row.id]!)}` : ''}${override ? ' (override)' : ''}`);
   }
-  return Object.keys(reports).length ? { lines, state, reports } : { lines, state };
+  return { lines, state, ...(Object.keys(waiting).length ? { waiting } : {}), ...(Object.keys(reports).length ? { reports } : {}) };
 }
 
 function measure(row: Row, repo: string): Measured {
@@ -64,15 +85,15 @@ export function main(env = process.env, now = new Date()) {
   const repo = join(import.meta.dir, '..');
   const overrides: Record<string, number | null | 'skip'> = env.TOKENLAYER_RATCHET_OVERRIDE ? JSON.parse(env.TOKENLAYER_RATCHET_OVERRIDE) : {};
   const rows = liveRows(parseRows(JSON.parse(readFileSync(join(repo, 'ratchet/rows.json'), 'utf8'))));
-  let previous: State = {};
-  try { previous = JSON.parse(readFileSync(statePath, 'utf8')).rows ?? {}; }
+  let previous: State = {}, before: Waiting = {};
+  try { ({ rows: previous = {}, waiting: before = {} } = JSON.parse(readFileSync(statePath, 'utf8'))); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   const results = rows.map(row => row.id in overrides ? { row, value: overrides[row.id]!, override: true } : { row, ...measure(row, repo) });
-  const { lines, state, reports } = plan(results, previous, now);
+  const { lines, state, waiting = {}, reports } = plan(results, previous, now, before);
   // Append before saving state: a failed append is retried next run, never lost.
   if (lines.length) appendFileSync(outbox, lines.map(line => `\n${line}\n`).join(''));
   mkdirSync(dirname(statePath), { recursive: true });
-  writeFileSync(`${statePath}.tmp`, JSON.stringify({ updated_at: now.toISOString(), rows: state }, null, 2) + '\n', { mode: 0o600 });
+  writeFileSync(`${statePath}.tmp`, JSON.stringify({ updated_at: now.toISOString(), rows: state, waiting }, null, 2) + '\n', { mode: 0o600 });
   renameSync(`${statePath}.tmp`, statePath);
   console.log(JSON.stringify({ at: now.toISOString(), posted: lines.length, fail: Object.keys(state).filter(id => state[id] === 'fail'), ...(reports ? { say: reports } : {}) }));
 }
