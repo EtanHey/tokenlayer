@@ -12,12 +12,14 @@ installErrorHandlers();
 //   TOKENLAYER_CURSOR_DIR (default ~/.cursor/projects), TOKENLAYER_CURSOR_T3_STATE (default ~/.t3/userdata/statev2.sqlite),
 //   TOKENLAYER_KIRO_DIR (default ~/.kiro/sessions), TOKENLAYER_KIRO_T3_STATE (default ~/.t3/userdata/statev2.sqlite),
 //   TOKENLAYER_SHIP_STATE (default ~/.config/tokenlayer/ship-state.json), TOKENLAYER_SHIP_RATE_MB (default 5).
-// The daemon only picks up files without a checkpoint if they changed in the last day; run --backfill once for history.
+// The daemon only picks up files without a checkpoint if they changed in the last day; run --backfill once for history,
+// with a TOKENLAYER_SHIP_STATE of its own: one process per state file (src/lib/state-lock.ts).
 import { loadState } from "./state";
 import { verifySessionSchema } from "../lib/session-schema";
 import { ClickHouse, fixed } from "../lib/clickhouse";
 import { RetryingClickHouse } from "../lib/clickhouse-retry";
 import { expandHome, loadEnvFiles } from "../lib/env";
+import { lockState } from "../lib/state-lock";
 import { shipOnce, type ShipOptions } from "./ship";
 import { Heartbeat, HEARTBEAT_EVERY_MS, type PassOutcome } from "./heartbeat";
 
@@ -66,6 +68,8 @@ const opts: ShipOptions = {
 };
 const intervalMs = Number(env.TOKENLAYER_SHIP_INTERVAL_MS ?? 10_000);
 
+lockState("tokenlayer-ship", opts.statePath, backfill ? "Give this backfill a state file of its own with TOKENLAYER_SHIP_STATE."
+  : "The launchd job tries again by itself; if this goes on, stop that process.");
 loadState(opts.statePath);
 await verifySessionSchema(opts.clickhouse);
 
