@@ -3,7 +3,7 @@ import { overviewSource } from "../../src/dashboard/overview-source";
 // emulation. The Routing fixture records every POST and passes it to the real handler with fake services.
 // Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
-import { test, expect, beforeAll, afterAll } from "bun:test";
+import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,7 +65,7 @@ afterAll(async () => {
       }
     }
   }
-});
+}, 20_000); // a busy machine's Chrome can need more than Bun's 5 s to leave, 3 s of it before SIGTERM
 
 const LAUNCH_TIMEOUT_MS = 60_000;
 let shared: Awaited<ReturnType<typeof launch>>;
@@ -157,6 +157,18 @@ async function launch() {
   };
   await send("Page.enable");
   return { send, evaluate, goto };
+}
+
+// Every fixture server goes through serve(), so until() can tell a page that is done from one a reply will still change.
+// Counted here and not with CDP's Network events, which send about six times as many messages over the one socket.
+let unanswered = 0, answeredAt = 0;
+const quiet = () => unanswered === 0 && performance.now() - answeredAt >= 10; // 10 ms for the page to draw the last reply
+function serve(fetch: (r: Request) => Response | Promise<Response>) {
+  return Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
+    unanswered++;
+    try { return await fetch(r); }
+    finally { unanswered--; answeredAt = performance.now(); }
+  } });
 }
 
 // The Routing page from fixtures. The server records every POST so tests can check whether a write was requested.
@@ -266,7 +278,7 @@ function serveRouting(opts: { on?: boolean; now?: number; events?: object[]; sce
   const posted: Posted[] = [];
   // R-255 #4: a test can make one read path fail (503) from the next refresh on.
   const fail = new Set<string>();
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
+  const server = serve(async (r) => {
     const path = new URL(r.url).pathname;
     // The navigation case needs both fixtures on the same browser origin.
     if (opts.overview && r.method === "GET" && !["/routing", "/api/state", "/api/accounts", "/api/metrics", "/api/sessions"].includes(path)) {
@@ -279,7 +291,7 @@ function serveRouting(opts: { on?: boolean; now?: number; events?: object[]; sce
     const h = new Headers(r.headers);
     h.set("Tailscale-User-Login", "render");
     return handler(new Request(r, { headers: h }));
-  } });
+  });
   const handler = createHandler({
     m4Threads: () => ({ threads: m4Titles }),
     vendors: async () => ({ error: "Vendor snapshot unavailable" }),
@@ -651,9 +663,9 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and no
     // The controller's detected reset, opened: its one step in plain words.
     await q(`document.querySelector('#log-list .entry').querySelector('button').click()`);
     expect(await q(`document.querySelector('#log-list .entry .steps').innerText`)).toContain("a resets left → 1");
-    // The copy button swaps to a check for a moment.
+    // The copy button swaps to a check for a moment, once the clipboard has answered.
     await click("#threads-rows [data-copy]");
-    expect(await q(`document.querySelector('#threads-rows [data-copy] use').getAttribute('href')`)).toBe("#i-check");
+    expect((await until(b, `JSON.stringify({ icon: document.querySelector('#threads-rows [data-copy] use').getAttribute('href') })`, (x) => x.icon === "#i-check")).icon).toBe("#i-check");
     // Refresh only re-reads; a full minute of the page's own timers sends no write either.
     await click("#refresh-now");
     await until(b, `JSON.stringify({ idle: !document.querySelector('#refresh-now').hasAttribute('aria-busy') })`, (x) => x.idle);
@@ -1072,7 +1084,7 @@ function overviewHandler(withVendorHistory = false, antigravity?: object, vendor
   };
 }
 function serveOverview(...args: Parameters<typeof overviewHandler>) {
-  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: overviewHandler(...args) });
+  return serve(overviewHandler(...args));
 }
 test.skipIf(!chrome)("390 px reading gaps keep open state and keyboard focus through automatic refresh", async () => {
   const fetch = overviewHandler();
@@ -1082,12 +1094,12 @@ test.skipIf(!chrome)("390 px reading gaps keep open state and keyboard focus thr
     return { hour: at, read_at: at, pct: 30, window: "7d", reset_at: null };
   });
   let requests = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
+  const server = serve((r) => {
     if (new URL(r.url).pathname !== "/api/vendors") return fetch(r);
     const meter = { pct: 31 + requests++, observed_at: iso(now), resets_at: iso(now + HOUR_MS),
       window: "7d", stale: false, history };
     return Response.json({ vendors: { cursor: { name: "Cursor", ...meter }, codex: { name: "Codex", ...meter } } });
-  } });
+  });
   const b = shared;
   const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `
     const schedule = window.setInterval.bind(window);
@@ -1180,12 +1192,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
     try {
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/`);
-      let m: any;
-      for (let i = 0; i < 100; i++) {
-        m = JSON.parse((await b.evaluate(`document.querySelector('#limits article.lab[data-lab=claude] svg.chart path') && ${font === "wide" ? WIDE_FONT : "true"} ? ${OVERVIEW} : "{}"`)) ?? "{}");
-        if (m.labs?.length) break;
-        await Bun.sleep(100);
-      }
+      const m = await until(b, `document.querySelector('#limits article.lab[data-lab=claude] svg.chart path') && ${font === "wide" ? WIDE_FONT : "true"} ? ${OVERVIEW} : "{}"`, (m) => m.labs?.length > 0);
       expect(m.title).toBe("Tokenlayer");
       if (font === "wide") expect(m.font).toContain("DejaVu Sans"); // the wide face really applied, or this run proves nothing
       expect(m.pageOnly).toBe(true); // agents, spend and routing live on their own pages now
@@ -1254,8 +1261,7 @@ for (const width of [390, 1181, 1440]) // 1181: the narrowest two-column band, w
       const box = JSON.parse(await b.evaluate(`(() => { const c = document.querySelector('#limits article.lab[data-lab=claude] svg.chart');
         c.scrollIntoView({ block: "center" }); return JSON.stringify(c.getBoundingClientRect()); })()`));
       await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.8, y: box.y + box.height / 2 });
-      await Bun.sleep(150);
-      const tip = await b.evaluate(`document.querySelector('#limits article.lab[data-lab=claude] .tip').textContent`);
+      const { tip } = await until(b, `JSON.stringify({ tip: document.querySelector('#limits article.lab[data-lab=claude] .tip.on')?.textContent })`, (m) => !!m.tip);
       expect(tip).toMatch(/^\w{3} \d\d:\d\d · \d+(\.\d)?% left · rough estimate$/);
       }
       // orc #8: a lab without history is a compact card with one plain line and no chart.
@@ -1334,18 +1340,37 @@ const SPEND_APPS = `JSON.stringify({ inner: innerWidth, scroll: document.documen
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
 // The CDP errors a read gets while its document is being replaced, and nothing else.
 const NAVIGATING = /CDP Runtime\.evaluate failed: (Execution context was destroyed|Cannot find default execution context|Inspected target navigated or closed|Cannot find context with specified id)/;
+const SETTLE_MS = 100, GIVE_UP_MS = 10_000;
+/** Read the page until ok, and return that reading once the page is done: no request out and two equal readings in a
+ * row, or SETTLE_MS after the first good one. A page that never gets there is read for GIVE_UP_MS; the last reading
+ * goes back to the test, whose own assertions name what is wrong, and afterEach fails a test that passed anyway. */
 async function until(b: typeof shared, expression: string, ok: (m: any) => boolean) {
-  let m: any = {};
-  for (let i = 0; i < 100; i++) {
+  const start = performance.now();
+  let last = "", good: number | undefined;
+  for (let round = 1; ; round++) {
+    let text = "{}";
     // A click that navigates tears the old document down mid-evaluate; that read just counts as "not yet".
     // Any other failure (a CDP error of another kind, the page throwing) is a real fault and fails the test.
-    try { m = JSON.parse((await b.evaluate(expression)) ?? "{}"); }
-    catch (error) { if (!NAVIGATING.test(String(error))) throw error; m = {}; }
-    if (ok(m)) return m;
-    await Bun.sleep(100);
+    try { text = (await b.evaluate(expression)) ?? "{}"; }
+    catch (error) { if (!NAVIGATING.test(String(error))) throw error; }
+    const m = JSON.parse(text), at = performance.now();
+    if (ok(m)) {
+      good ??= at;
+      if ((text === last && quiet()) || at - good >= SETTLE_MS) return m;
+    } else good = undefined;
+    // At least 100 readings, however slow the machine is.
+    if (round >= 100 && at - start >= GIVE_UP_MS) { ranOut.push(`${ok} on ${expression.slice(0, 300)}`); return m; }
+    last = text;
+    await Bun.sleep(Math.min(50, 5 + (at - start) / 20)); // most pages are ready in 30 ms; a long wait reads less often
   }
-  return m;
 }
+// A wait that runs out inside a passing test costs 10 s of every run, and the check after it may prove nothing: the
+// phone-width "Pace over" check compared two hidden boxes (0 with 0) from #309 until Dec 25.
+const ranOut: string[] = [];
+afterEach(() => {
+  const waits = ranOut.splice(0);
+  if (waits.length) throw new Error(`the page never reached the state this test waited for:\n${waits.join("\n")}`);
+});
 // Cut B round 2 (cards since cut D): the limits' quiet states. Codex read a minute ago, its 5-hour window past its reset and its weekly current;
 // Grok Build has an expired allowance and stale measurements. Expired windows show full, explicitly inferred.
 for (const width of [390, 1440])
@@ -1398,10 +1423,10 @@ test.skipIf(!chrome)("Usage limits cards: matched Codex refreshes keep both Mac 
   const { ticks, sample } = matchedCodexRefresh(now);
   let snapshot = await sample(ticks[0]!);
   const fetchOverview = overviewHandler();
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = serve((request) => {
     if (new URL(request.url).pathname !== "/api/vendors") return fetchOverview(request);
     return Response.json(snapshot, { headers: { "Cache-Control": "no-store" } });
-  } });
+  });
   const b = shared;
   const card = "document.querySelector('#limits article[data-lab=codex]')";
   const status = `(card => {
@@ -2005,11 +2030,11 @@ for (const width of [1440, 390])
 test.skipIf(!chrome)(`the usual week shows no lookback; the recent pace reads 1 h to 7 d for real, kept in the address, at ${width} px`, async () => {
   const reads: string[] = [];
   const fetch = overviewHandler(false, undefined, () => null, undefined, null, {}, { paceRows: weekPace });
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
+  const server = serve((r) => {
     const u = new URL(r.url);
     if (u.pathname === "/api/overview") reads.push(u.searchParams.get("window") ?? "");
     return fetch(r);
-  } });
+  });
   const b = shared;
   const STATE = `JSON.stringify({ busy: document.querySelector('#limits-region').getAttribute('aria-busy'),
     view: document.querySelector('#forecast-view [aria-pressed=true]')?.dataset.view,
@@ -2392,9 +2417,9 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     // The Agents and Spend content stays at its readable width inside the full-width wrap.
     await b.goto(`http://127.0.0.1:${server.port}/agents`);
     expect((await until(b, `JSON.stringify(${rect("#agents")})`, (m) => m.right > 0)).right - (await b.evaluate(`${rect("#agents")}.left`))).toBeLessThanOrEqual(1180);
-    // 390: "Pace from the last" sits on the row of its 1 h / 3 h / 6 h; Refresh sits on its title's row.
+    // 390: "Pace over" sits on the row of its 1 h / 3 h / 6 h, which only the recent pace shows; Refresh sits on its title's row.
     await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
-    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace`);
     await until(b, `JSON.stringify({ ok: document.readyState === 'complete' && !!document.querySelector('#limits article.lab') })`, (m) => m.ok);
     const label = await until(b, `JSON.stringify(${rect("#burn-label")})`, (m) => m.bottom > 0);
     const seg = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#burn-window")})`));
@@ -2602,10 +2627,7 @@ test.skipIf(!chrome)("backfilled vendor cards render recorded and projected hist
     for (const width of [1440,390]) {
       await b.send("Emulation.setDeviceMetricsOverride",{width,height:1000,deviceScaleFactor:1,mobile:false});
       await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace`);
-      for (let i=0;i<50;i++) {
-        if (await b.evaluate(`!!document.querySelector('#limits article.lab[data-lab=codex] svg.chart')`)) break;
-        await Bun.sleep(50);
-      }
+      await until(b, `JSON.stringify({ ok: !!document.querySelector('#limits article.lab[data-lab=codex] svg.chart') })`, (m) => m.ok);
       for (const id of ["codex","cursor"]) {
         await b.evaluate(`document.querySelector('.tab[data-lab=${id}]').click()`);
         const card = `document.querySelector('#limits article.lab[data-lab=${id}]')`;
@@ -2654,12 +2676,9 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
         await b.send("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
         await b.goto(`http://127.0.0.1:${server.port}/`);
         const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
-        for (let i=0;i<50;i++) {
-          const word = {fresh:"62%",stale:"his reading stale",partial:"100%",legacy:"62%",
-            hand:"Read by hand","hand-aged":"Reset since the last hand reading"}[variant];
-          if (await b.evaluate(`${card}?.innerText.includes('${word}')`)) break;
-          await Bun.sleep(50);
-        }
+        const word = {fresh:"62%",stale:"his reading stale",partial:"100%",legacy:"62%",
+          hand:"Read by hand","hand-aged":"Reset since the last hand reading"}[variant];
+        await until(b, `JSON.stringify({ text: ${card}?.innerText })`, (m) => m.text?.includes(word));
         await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
         const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
           hand:${card}.classList.contains('hand-reading'),
@@ -2679,10 +2698,7 @@ for (const variant of ["fresh", "stale", "partial", "legacy", "hand", "hand-aged
       if (variant === "fresh" || variant === "legacy") {
         failure = variant === "fresh" ? "throw" : "snapshot";
         await b.evaluate("document.querySelector('#refresh-now').click()");
-        for (let i=0;i<50;i++) {
-          if (await b.evaluate("document.querySelector('#refresh-now').getAttribute('aria-busy') !== 'true'")) break;
-          await Bun.sleep(50);
-        }
+        await until(b, `JSON.stringify({ busy: document.querySelector('#refresh-now').getAttribute('aria-busy') })`, (m) => m.busy !== "true");
         const failed = await b.evaluate("document.querySelector('#limits .lab[data-lab=antigravity]').innerText");
         expect(failed).toMatch(/Last read \d\d:\d\d/);
         expect(failed).toContain("62%");
@@ -2766,7 +2782,7 @@ for (const variant of ["agy", "agy-old", "agy-weekly-out", "agy-unreported"] as 
         await b.goto(`http://127.0.0.1:${server.port}/`);
         const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
         const word = "read automatically";
-        for (let i = 0; i < 60 && !(await b.evaluate(`${card}?.innerText.includes('${word}')`)); i++) await Bun.sleep(50);
+        await until(b, `JSON.stringify({ text: ${card}?.innerText })`, (m) => m.text?.includes(word));
         await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
         const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
           left:[...${card}.querySelectorAll('.agy-meter .big')].map(x=>x.innerText),
@@ -4149,7 +4165,7 @@ test.skipIf(!chrome)("Antigravity agy-gap: a missing agy window takes the transf
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await b.goto(`http://127.0.0.1:${server.port}/`);
       const card = "document.querySelector('#limits article.lab[data-lab=antigravity]')";
-      for (let i = 0; i < 60 && !(await b.evaluate(`${card}?.innerText.includes('read automatically')`)); i++) await Bun.sleep(50);
+      await until(b, `JSON.stringify({ text: ${card}?.innerText })`, (m) => m.text?.includes("read automatically"));
       await b.evaluate("document.querySelector('.tab[data-lab=antigravity]').click()");
       const view = JSON.parse(await b.evaluate(`JSON.stringify({text:${card}.innerText,
         left:[...${card}.querySelectorAll('.agy-meter .big')].map(x=>x.innerText),
