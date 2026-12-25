@@ -60,7 +60,9 @@ under reset-first ordering, in either direction. Both catalogs can stay open
 while a session remains bound to the old top. With no reset times or with
 `--fable-on-a`, a priority change still triggers release only when A recovers.
 An unchanged top and unchanged catalogs create no new obligation. A pending
-release survives failed readback and restart.
+release survives failed readback and restart, and the usage check that follows a
+failed pass: that check starts from the state the pass saved. If the file cannot
+be read then, the check is skipped, the log says so, and nothing is written over it.
 
 A pending release toggles only the quoted
 `routing.session-affinity-ttl` value between `"1h"` and `"3599s"` in

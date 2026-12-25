@@ -39,3 +39,13 @@ test('a change in representative refusal scope wakes the controller', async () =
  signals['Anthropic-Ratelimit-Unified-Representative-Claim']='seven_day';
  expect(policyFingerprint([c])).not.toBe(before);
 });
+
+test('the check after a failed pass knows it, and its own error does not replace that of the pass', async () => {
+ const {policyThenReconcile}=await import('../../src/fable/schedule');
+ const told: boolean[]=[];
+ const check=async(failed: boolean)=>{told.push(failed);throw Error('check');};
+ await expect(policyThenReconcile(async()=>{throw Error('pass');},check)).rejects.toThrow('pass');
+ await expect(policyThenReconcile(async()=>1,check)).rejects.toThrow('check');
+ expect(told).toEqual([true,false]);
+ expect(await policyThenReconcile(async()=>1,async()=>{})).toBe(1);
+});

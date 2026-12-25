@@ -8,8 +8,10 @@ import type { State } from "../../src/fable/core";
 import { executeDrain, releaseBindings, RELOAD_INTERVAL_MS } from "../../src/fable/drain";
 import { restoreOff } from "../../src/fable/off";
 import { reloadWithHubupdateLock } from "../../src/fable/reload";
+import { parseServing } from "../../src/fable/serving";
 import { status } from "../../src/fable/status";
 import { locked, save } from "../../src/fable/storage";
+import { flockLock } from "../../src/lib/flock";
 import { fixtureHubConfig, spawnFableCli } from "../support/fable-cli";
 import { fakeHub, models, state } from "./fixtures";
 
@@ -105,21 +107,31 @@ test("a state file from before this field loads, and OFF clears the words", asyn
   await restoreOff(old, hub, "off", () => {}, () => {});
   expect(old.applied).toBe("OFF"); expect(JSON.stringify(old)).not.toContain("held back");
 });
-/** The real controller (`fable run`) on a stand-in hub, about one pass a second. `during` runs inside each pass. */
-function controller({ during = () => {}, owed = true } = {}) {
+/**
+ * The real controller (`fable run`) on a stand-in hub, about one pass a second, or only the first with `again: false`.
+ * `during` runs inside each pass, `list` at each look at the accounts, `usage` answers the usage check in percent.
+ */
+function controller({ during = () => {}, owed = true, again = owed, first = false, list = () => true, usage = () => undefined }: {
+  during?: () => void; owed?: boolean; again?: boolean; first?: boolean; list?: () => boolean; usage?: (account: string) => number | undefined } = {}) {
   const { s, hub } = pending(), path = join(dir, "state");
   if (!owed) delete s.reload; // The first pass takes models from A, which makes a reload due. One pass is enough then.
-  save(s, path);
+  if (!first) save(s, path);
   let look = 0;
   const server = Bun.serve({ port: 0, async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname.endsWith("/config/routing")) return Response.json({ strategy: "fill-first" });
     if (url.pathname.endsWith("/credentials/models")) { during(); return Response.json({ models: (await hub.catalog(url.searchParams.get("name")!)).map(id => ({ id })) }); }
-    if (url.pathname.endsWith("/requests/api-call")) return Response.json({ status_code: 503, header: {}, body: "" });
+    if (url.pathname.endsWith("/requests/api-call")) {
+      const used = usage((await req.json() as { auth_index: string }).auth_index);
+      if (used === undefined) return Response.json({ status_code: 503, header: {}, body: "" });
+      const resets_at = new Date(Date.now() + 3 * 86_400_000).toISOString();
+      return Response.json({ status_code: 200, header: {}, body: JSON.stringify({ seven_day: { utilization: used, resets_at }, five_hour: null }) });
+    }
     if (req.method === "PATCH") { const { name, ...fields } = await req.json() as { name: string }; await hub.patch(name, fields); return Response.json({ status: "ok" }); }
+    if (url.pathname.endsWith("/credentials") && !list()) return new Response("", { status: 500 });
     // A changing five-hour reset makes the controller pass again at its next look, a second later.
     if (url.pathname.endsWith("/credentials")) return Response.json({ files: hub.obs.map(c => ({ ...c, provider: "claude", account_type: "oauth",
-      quota: { ...c.quota, signals: { ...c.quota!.signals, ...owed && { "Anthropic-Ratelimit-Unified-5h-Reset": String(Math.floor(Date.now() / 1000) + 3600 + look++) } } } })) });
+      quota: { ...c.quota, signals: { ...c.quota!.signals, ...again && { "Anthropic-Ratelimit-Unified-5h-Reset": String(Math.floor(Date.now() / 1000) + 3600 + look++) } } } })) });
     return Response.json({ status: "ok" });
   } });
   const p = spawnFableCli(["run"], dir, server.url.origin, path);
@@ -132,6 +144,7 @@ function controller({ during = () => {}, owed = true } = {}) {
   };
   const lines = (text: string) => err.split("\n").filter(line => line.includes(text));
   return { reasons, until, lines, said: () => lines("held back"),
+    saved: () => JSON.parse(readFileSync(path, "utf8")) as State,
     passes: (text: string) => reasons().filter(reason => reason === text).length,
     /** Between two passes. */
     edit: (change: (now: State) => void) => locked(async () => { const now = JSON.parse(readFileSync(path, "utf8")); change(now); save(now, path); }, path),
@@ -159,7 +172,7 @@ test("the log says it also when the pass fails after the refusal, and a failed p
   try {
     await until("two failed passes", () => lines(FAILED).length >= 2);
     expect(passes(`${PENDING} (${UNFINISHED})`)).toBe(0); expect(said()).toEqual([`fable: ${UNFINISHED}`]);
-    // The usage check after a failed pass can save the state from before it, without the words.
+    // Without the words in the file, and with a new try due.
     await edit(now => { delete now.reload!.heldBack; delete now.lastReloadAttemptAt; now.reload!.retryAt = 0; });
     const failed = lines(FAILED).length; await until("two more failed passes", () => lines(FAILED).length >= failed + 2);
     broken = false; rmSync(events, { recursive: true });
@@ -172,5 +185,67 @@ test("the log says it in the very pass that made the reload due, before that pas
   try {
     await until("a failed pass", () => lines(FAILED).length >= 1);
     expect(lines("fable: ")[0]).toBe(`fable: ${UNFINISHED}`);
+  } finally { await stop(); }
+}, 60_000);
+
+// The usage check runs after a failed pass too. It goes on from what that pass saved, not from what it started with.
+const serving = () => parseServing(readFileSync(join(dir, "hub-serving.json"), "utf8")).models;
+test("a reload that the failed pass itself made due survives the usage check", async () => {
+  const { until, lines, saved, stop } = controller({ during: () => breakEvents(join(dir, "events")), owed: false });
+  try {
+    await until("a failed pass", () => lines(FAILED).length >= 1);
+    expect(saved().recovery!.a).toMatchObject({ result: "unknown", failures: 1 }); // The check ran and saved its own.
+    expect(saved().reload).toMatchObject({ from: "a", to: "b", failures: 1, heldBack: UNFINISHED });
+  } finally { await stop(); }
+}, 60_000);
+test("the count of failed tries survives it", async () => {
+  const start = Date.now(), { until, lines, saved, stop } = controller({ during: () => breakEvents(join(dir, "events")), again: false });
+  try {
+    await until("a failed pass", () => lines(FAILED).length >= 1);
+    expect(saved().reload!.failures).toBe(1); expect(saved().reload!.retryAt).toBeGreaterThan(start);
+  } finally { await stop(); }
+}, 60_000);
+test("the five-minute gate survives it, with the rest of what the pass saved", async () => {
+  const start = Date.now(), { until, lines, saved, stop } = controller({ during: () => breakEvents(join(dir, "events")), again: false });
+  try {
+    await until("a failed pass", () => lines(FAILED).length >= 1);
+    expect(saved().lastReloadAttemptAt).toBeGreaterThanOrEqual(start);
+    expect(saved()).toMatchObject({ applied: "ON", drainTop: expect.any(String), policy: { applied: "ON" } });
+  } finally { await stop(); }
+}, 60_000);
+test("the list of served models follows the routing that the failed pass saved", async () => {
+  // The pass takes Opus from A. B still has it, but its usage read says that B is full.
+  const { until, lines, saved, stop } = controller({ during: () => breakEvents(join(dir, "events")), owed: false, usage: account => account === "b" ? 100 : 20 });
+  try {
+    await until("a failed pass", () => lines(FAILED).length >= 1);
+    expect(saved().recovery!.b).toMatchObject({ result: "unchanged", meters: { weekly: { utilization: 1 } } });
+    expect(serving()).toMatchObject({ "claude-fable-5-2": { serves: true }, "claude-opus-5-5": { serves: false } });
+  } finally { await stop(); }
+}, 60_000);
+/** Fails the first look at the accounts inside a pass, before that pass has saved anything. */
+const failFirstLook = (then: () => void) => {
+  let done = false;
+  return () => {
+    if (done) return true;
+    const release = flockLock(join(dir, "state.lock"));
+    if (release) { release(); return true; } // Nobody holds the controller's lock, so this look is not from a pass.
+    done = true; then(); return false;
+  };
+};
+for (const damage of ["damaged", "gone"] as const) test(`a state file that is ${damage} after a failed pass is left alone, and the log says so`, async () => {
+  const path = join(dir, "state");
+  const { until, lines, stop } = controller({ again: false, list: failFirstLook(() => { if (damage === "gone") rmSync(path); else writeFileSync(path, "{"); }) });
+  try {
+    await until("the failed pass", () => lines("hub HTTP 500").length >= 1);
+    expect(existsSync(path) ? readFileSync(path, "utf8") : "gone").toBe(damage === "gone" ? "gone" : "{");
+    expect(existsSync(join(dir, "hub-serving.json"))).toBe(false);
+    expect(lines("usage check skipped")).toEqual(["fable: state file unreadable after a failed pass; usage check skipped"]);
+  } finally { await stop(); }
+}, 60_000);
+test("a first pass that fails before there is a state file is still followed by the usage check", async () => {
+  const { until, lines, stop } = controller({ first: true, again: false, list: failFirstLook(() => {}) });
+  try {
+    await until("the failed pass", () => lines("hub HTTP 500").length >= 1);
+    expect(serving()).toEqual({}); expect(lines("skipped")).toEqual([]);
   } finally { await stop(); }
 }, 60_000);
