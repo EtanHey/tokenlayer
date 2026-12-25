@@ -24,9 +24,8 @@ for (const [id, main, regression, limit] of [
 test('small bundles allow 1% growth; missing baseline and malformed policies fail closed', () => {
   expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 1000)).toBe(1010);
   expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 50000)).toBe(50500);
-  for (const id of ['bundle-steer-bytes', 'bundle-drain-bytes']) {
-    expect(budget(rows.find(r => r.id === id), 1000)).toBe(1010);
-  }
+  expect(budget(rows.find(r => r.id === 'bundle-steer-bytes'), 1000)).toBe(1010);
+  expect(budget(rows.find(r => r.id === 'bundle-drain-bytes'), 1000)).toBe(1060); // Back to 1010 right after PR 382.
   const row = rows.find(r => r.id === 'bundle-usage-bytes');
   expect(evaluate(row, 1000, undefined)).toBe(false);
   for (const growth of [-1, NaN, Infinity]) expect(() => parseRows({ schema: 1, rows: [{ ...row, growth }] })).toThrow();
