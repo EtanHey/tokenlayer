@@ -47,7 +47,8 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 - Items that cannot be mapped go to `rejects.ndjson` with identity fields redacted.
 - **Failed writes:** the pass ends and logs `spool write failed for N usage rows` or
   `rejects write failed for N of M items`, with the cause.
-  On a full disk (`ENOSPC`) the file stays as it was. The hub has already given the page away, so those rows are lost,
+  On a full disk (`ENOSPC`) the piece that did fit is taken out again, so the file stays as it was. If that fails too,
+  the piece stays and the next append ends it. The hub has already given the page away, so those rows are lost,
   or only those items when it was the rejects file. When only the fsync fails, the lines are whole and stay; the rows
   are sent on a later pass, unless the Mac goes down before they reach the disk.
   Batches already in the spool stay and keep their tokens.
@@ -213,6 +214,12 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   `input_tokens` means uncached input for both harnesses (Codex `input_tokens - cached_input_tokens`).
 - The daemon picks up un-checkpointed files only if modified in the last 24 h; `--backfill [--since DATE]` does history
   at `--rate-mb` (default 5 MB/s).
+- One process per state file: the shipper holds `<statePath>.lock` from before it reads the state until it ends. A
+  second one on the same file changes nothing, names the file and exits 1. Give a backfill its own
+  `TOKENLAYER_SHIP_STATE`, or it is refused beside the daemon; started while the daemon is down, it keeps the daemon
+  out until it ends. launchd starts a refused daemon again (`KeepAlive`, at most every 30 s), and the kernel frees a
+  killed holder's lock. A state file that is a link is refused too: a save would put a plain file in the link's place,
+  and the two names would have two locks. `setup.sh backfill` (`backfill-state.json`) and the Jev drain (`jev-state.json`) do the same.
 - Heartbeat: after each pass the daemon writes one row to `tokenlayer.ship_heartbeat` (schema/012): machine, pass
   time, `ok`/`error`, an error class (`store_unreachable`, `file_errors` or `other`), files, lines, bytes and duration.
   No paths, messages or content. It writes at most once a minute while the class stays the same, and at once when it

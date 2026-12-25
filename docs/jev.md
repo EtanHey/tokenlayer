@@ -19,6 +19,7 @@ A failed or crashed call leaves its reservation unreconciled. The ledger holds n
    research folders. Files without Jev-shaped lines are ignored.
 2. It folds the ledgers into one row per `reservation_id` and inserts only rows whose content changed
    since ClickHouse last confirmed them (`~/.config/tokenlayer/jev-state.json`).
+   It holds `jev-state.json.lock` meanwhile: a second pass is refused with exit 1, a `--dry-run` is not.
 
 The table is a `ReplacingMergeTree(ingested_at)` ordered by `reservation_id`, so count with `FINAL`.
 A lost state file re-sends the same batch with the same deduplication token, so no rows are added.

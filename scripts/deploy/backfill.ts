@@ -5,7 +5,10 @@ import { ClickHouse, fixed } from '../../src/lib/clickhouse';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { installErrorHandlers, writeOut } from '../../src/lib/egress';
 import { verifySessionSchema } from '../../src/lib/session-schema';
+import { lockState } from '../../src/lib/state-lock';
 import { listJsonl, shipOnce, type ShipRoot } from '../../src/ship/ship';
+
+export const lockBackfill = (statePath: string) => lockState('tokenlayer-backfill', statePath, 'Let that backfill end first.');
 
 export const FREE_FLOOR = 35 * 1024 ** 3;
 // Match shipOnce's initial --since file selection; plain files still win over compressed twins.
@@ -55,6 +58,8 @@ if (import.meta.main) {
   if (!Number.isFinite(rateBytesPerSec) || rateBytesPerSec <= 0) throw Error('--rate-mb requires a finite positive number');
   const env = loadEnvFiles((process.env.TOKENLAYER_ENV_FILES ?? '~/.config/tokenlayer/ship.env:~/.config/tokenlayer/clickhouse.env').split(':'));
   if (!env.TOKENLAYER_MACHINE) throw Error('TOKENLAYER_MACHINE is required');
+  const statePath = expandHome(env.TOKENLAYER_SHIP_STATE ?? join('~/.config/tokenlayer', 'backfill-state.json'));
+  lockBackfill(statePath);
   const ch = new BackfillClient(ClickHouse.fromEnv(env).config);
   const roots: ShipRoot[] = [
     { kind: 'claude', dir: expandHome(env.TOKENLAYER_CLAUDE_DIR ?? '~/.claude/projects') },
@@ -63,8 +68,6 @@ if (import.meta.main) {
   const bytes = inventoryBytes(roots, sinceMs), factor = await checkSpace(ch, bytes);
   writeOut(`backfill inventory_bytes=${bytes} projected_bytes=${Math.ceil(bytes * factor)}; projected=ceil(decoded_inventory*(uncompressed>=1GiB?max(compressed/uncompressed,0.30)*1.25:2)); floor=35 GiB real free; real_free=free_space+keep_free_space`);
   await verifySessionSchema(ch);
-  const result = await shipOnce({ machine: env.TOKENLAYER_MACHINE, roots, clickhouse: ch,
-    statePath: expandHome(env.TOKENLAYER_SHIP_STATE ?? join('~/.config/tokenlayer', 'backfill-state.json')),
-    sinceMs, rateBytesPerSec });
+  const result = await shipOnce({ machine: env.TOKENLAYER_MACHINE, roots, clickhouse: ch, statePath, sinceMs, rateBytesPerSec });
   writeOut(`backfill files=${result.files} lines=${result.lines} bytes=${result.bytes}`);
 }
