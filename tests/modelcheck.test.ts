@@ -109,9 +109,11 @@ test("unreadable sources alarm separately once and never echo credentials", asyn
     if (url.endsWith("/models")) throw Error("Bearer " + key);
     return Response.json({});
   };
-  expect(await check({ ...f.routed, now: f.options.now })).toBe(2);
-  expect(await check({ ...f.routed, now: f.options.now })).toBe(2);
-  expect(f.alarm().match(/### /g)).toHaveLength(2);
+  // The gap, then the hub at once, then the two GitHub reads at their second miss.
+  for (const posts of [2, 3, 3]) {
+    expect(await check({ ...f.routed, now: f.options.now })).toBe(2);
+    expect(f.alarm().match(/### /g)).toHaveLength(posts);
+  }
   expect(f.alarm()).toContain("UNREADABLE");
   expect(f.alarm().split("UNREADABLE").at(-1)).not.toContain("The hub refuses");
   expect(f.lines.join("") + f.alarm()).not.toContain(key);
@@ -310,7 +312,7 @@ test("unreadable accounts alarm without echoing the management key", async () =>
   f.options.get = covered;
   f.routed.get = async url => url.endsWith("/credentials") ? new Response(mgmt, { status: 500 }) : covered(url);
   expect(await check(f.routed)).toBe(2);
-  expect(f.alarm()).toContain("hub accounts");
+  expect(f.alarm()).toContain("the hub's accounts");
   expect(f.lines.join("") + f.alarm()).not.toContain(mgmt);
 });
 
@@ -321,7 +323,7 @@ test("one malformed account is reported without hiding the others", async () => 
     account("odd", f.options.now, 1, { status: "error", status_message: { toString: null } })];
   expect(await check(f.routed)).toBe(2);
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("bad"));
-  expect(f.alarm()).toContain("Could not read hub accounts");
+  expect(f.alarm()).toContain("Could not read the hub's accounts");
 });
 
 test("an unknown provider name is never copied out", async () => {
@@ -356,7 +358,7 @@ test("a source that becomes unreadable later the same day still alarms", async (
   expect(await check(f.routed)).toBe(2);
   expect(await check(f.routed)).toBe(2);
   expect(f.alarm().match(/### /g)).toHaveLength(2);
-  expect(f.alarm()).toContain("hub /v1/models");
+  expect(f.alarm()).toContain("the hub's model list");
 });
 
 const person = "someone@example.com";

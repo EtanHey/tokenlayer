@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { statePath } from "../fable/storage";
@@ -13,25 +13,50 @@ const repo = "pingdotgg/t3code";
 const nightly = /^v\d+\.\d+\.\d+-nightly\.(\d{8})\.(\d+)$/;
 const plist = "/Applications/T3 Code (Nightly).app/Contents/Info.plist";
 const home = homedir();
+const GET_LIMIT_S = 20;
+const UNCLEAR = "an answer the check could not understand";
+
+/** Why a read failed. The alarm and the log print this text, so it holds only fixed words and numbers, never a raw error message. */
+class Miss extends Error {}
+
+function run(program: string, file: string, args: string[], limitS?: number) {
+  try {
+    return execFileSync(file, args,
+      { encoding: "utf8", timeout: limitS && limitS * 1000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 8 << 20 });
+  } catch (error) {
+    const { code, status, signal } = error as { code?: string; status?: number | null; signal?: string | null };
+    throw new Miss(code === "ETIMEDOUT" ? "timed out after " + limitS + " s"
+      : typeof status === "number" ? "exit code " + status
+      : signal ? "stopped by a signal" : program + " could not be started");
+  }
+}
+
+function webMiss(error: unknown) {
+  const { name, code } = error as { name?: string; code?: unknown };
+  return new Miss(name === "TimeoutError" ? "timed out after " + GET_LIMIT_S + " s" : name === "SyntaxError" ? UNCLEAR
+    : code === "UnexpectedRedirect" ? "redirected to another address" : "the connection failed");
+}
+async function json(res: Response): Promise<unknown> {
+  if (!res.ok) throw new Miss("HTTP status " + res.status);
+  try { return await res.json(); } catch (error) { throw webMiss(error); }
+}
 
 export function newest(tags: string[]) {
   // Compare the build date and sequence, even across release number changes.
   const builds = tags.map(t => t.match(nightly)).filter(m => m !== null);
   const latest = builds.sort((a, b) => Number(b[1]) - Number(a[1]) || Number(b[2]) - Number(a[2]))[0];
-  if (!latest) throw Error("no nightlies");
+  if (!latest) throw new Miss("an answer without any nightly");
   return latest[0];
 }
 
-function latest() {
-  const refs = execFileSync("git", ["ls-remote", "--tags", "--refs", "https://github.com/" + repo, "v*-nightly.*"],
-    { encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 8 << 20 });
+function latest(limitS: number) {
+  const refs = run("git", "git", ["ls-remote", "--tags", "--refs", "https://github.com/" + repo, "v*-nightly.*"], limitS);
   return newest(refs.split("\n").map(line => line.split("refs/tags/")[1] ?? ""));
 }
 
 function installed() {
   if (!existsSync(plist)) return;
-  return "v" + execFileSync("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", plist],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  return "v" + run("plutil", "/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", plist]).trim();
 }
 
 type Options = {
@@ -57,59 +82,76 @@ function alarm(o: Options, ids: string[], title: string, details: string[], emai
   appendFileSync(file, fresh.join("\n") + "\n");
 }
 
+const sources = ["latest", "installed"] as const;
+/** Which of the two T3 sources the last run could not read. Undefined when that is not known: then one miss must be enough. */
+function lastMissed(file: string): string[] | undefined {
+  try {
+    const last: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (Array.isArray(last) && last.every(s => sources.includes(s))) return last;
+  } catch {}
+}
+
 export async function check(o: Options) {
-  const errors: string[] = [], gaps: string[] = [];
+  /** `id` decides whether today's alarm was already posted, so it never changes with the wording. */
+  const unread: { id: string; name: string; text: string; github: boolean }[] = [];
+  const miss = (id: string, name: string, step: string, error: unknown, github = false) => {
+    const text = name + " (" + step + "): " + (error instanceof Miss ? error.message : UNCLEAR) + ".";
+    unread.push({ id, name, text, github });
+    return text;
+  };
+  const get = (url: string, headers: HeadersInit) => o.get(url, headers).catch(error => { throw webMiss(error); });
+  const askHub = async (path: string, keyVar: string) => {
+    let key: string | undefined;
+    try { key = loadEnvFiles([o.target.envFile], {})[keyVar]; } catch {}
+    if (!key) throw new Miss("no key for the hub on this Mac");
+    return json(await get(o.target.hubUrl + path, { Authorization: "Bearer " + key }));
+  };
+  const gaps: string[] = [];
   const missing = new Set<string>();
   let hub: Set<string> | undefined;
   try {
-    const key = loadEnvFiles([o.target.envFile], {})[o.target.accessKeyVar];
-    if (!key) throw Error();
-    const res = await o.get(o.target.hubUrl + "/v1/models", { Authorization: "Bearer " + key });
-    if (!res.ok) throw Error();
-    const { data } = await res.json() as { data: { id: string }[] };
+    const { data } = await askHub("/v1/models", o.target.accessKeyVar) as { data: { id: string }[] };
     hub = new Set(data.map(row => {
       if (typeof row.id !== "string" || !row.id.trim()) throw Error();
       return row.id;
     }));
-  } catch {
-    errors.push("hub /v1/models");
-    o.log("hub /v1/models unreadable");
+  } catch (error) {
+    o.log("hub /v1/models unreadable: " + miss("hub /v1/models", "the hub's model list", "hub", error));
   }
 
   let accounts: Trouble[] = [];
   try {
-    const key = loadEnvFiles([o.target.envFile], {})[o.target.mgmtKeyVar];
-    if (!key) throw Error();
-    const res = await o.get(o.target.hubUrl + "/v8/management/credentials", { Authorization: "Bearer " + key });
-    if (!res.ok) throw Error();
-    const { files } = await res.json() as { files: unknown[] };
+    const { files } = await askHub("/v8/management/credentials", o.target.mgmtKeyVar) as { files: unknown[] };
     const now = o.now.getTime();
     let full = new Set<string>();
     // Without the file, only the hub's own readings count.
     try { full = storedFull(JSON.parse(readFileSync(o.stored, "utf8")), now); } catch {}
     const { found, malformed } = troubles(files, now, full);
     accounts = found;
-    if (malformed) errors.push("hub accounts");
     const lines = found.map(a => a.title);
-    if (malformed) lines.push(malformed + " hub accounts unreadable");
+    if (malformed) lines.push("hub accounts unreadable: " + miss("hub accounts", "the hub's accounts", "hub",
+      new Miss(malformed + " of " + files.length + " entries the check could not understand")));
     o.log(lines.join("; ") || "hub accounts ok");
-  } catch {
-    errors.push("hub accounts");
-    o.log("hub accounts unreadable");
+  } catch (error) {
+    o.log("hub accounts unreadable: " + miss("hub accounts", "the hub's accounts", "hub", error));
   }
 
-  for (const source of ["latest", "installed"] as const) {
+  const record = o.state + "/last-run-missed.json", last = lastMissed(record);
+  for (const source of sources) {
     let label: string = source;
+    let name = source === "latest" ? "the newest T3 nightly on GitHub" : "the version of the installed T3";
+    let step = source === "latest" ? "tag list" : "installed app";
     try {
       const tag = o[source]();
       if (!tag && source === "installed") { o.log("installed skipped (app absent)"); continue; }
-      if (!tag || !nightly.test(tag)) throw Error();
+      if (!tag || !nightly.test(tag)) throw new Miss("not a nightly version");
       label += " " + tag;
-      const res = await o.get("https://raw.githubusercontent.com/" + repo + "/" + tag +
+      name = "the model list of the " + (source === "latest" ? "newest T3 nightly " : "installed T3 ") + tag;
+      step = "manifest on GitHub";
+      const res = await get("https://raw.githubusercontent.com/" + repo + "/" + tag +
         "/apps/server/src/provider/model-manifest.json", {});
       if (source === "installed" && res.status === 404) { o.log(label + " skipped (manifest absent)"); continue; }
-      if (!res.ok) throw Error();
-      const body = await res.json() as {
+      const body = await json(res) as {
         currentModels: { claudeAgent: string[] };
         providers: { claudeAgent: { models: { slug: string }[] } };
       };
@@ -124,34 +166,50 @@ export async function check(o: Options) {
       o.log(line);
       if (diff.length) gaps.push(line);
       for (const id of diff) missing.add(id);
-    } catch {
-      errors.push(label);
-      o.log(label + " unreadable");
+    } catch (error) {
+      // The installed app is read on this Mac; everything else here comes from GitHub, where a single miss is common.
+      o.log(label + " unreadable: " + miss(source, name, step, error, step !== "installed app"));
     }
   }
+  // Written before the alarm: a run that dies in between leaves its miss on record, so the next one alarms.
+  let recorded = true;
+  try {
+    mkdirSync(o.state, { recursive: true });
+    writeFileSync(record + ".tmp", JSON.stringify(sources.filter(s => unread.some(u => u.id === s))));
+    renameSync(record + ".tmp", record);
+  } catch {
+    recorded = false;
+    o.log("record of missed reads not written");
+  }
+  // A miss that cannot be remembered, or compared with the run before, alarms now: waiting for the next run could hide it for good.
+  const known = recorded ? last : undefined;
+  const due = unread.filter(u => !u.github || !known || known.includes(u.id));
+  for (const u of unread) if (!due.includes(u)) o.log(u.id + ": first miss, no alarm unless the next run misses it too");
   try {
     const ids = [...missing].sort().join(", ");
     if (ids) alarm(o, [ids], "MODEL GAP: " + ids,
       [...gaps, "The hub refuses these models until its catalog lists them."]);
     for (const a of accounts) alarm(o, [a.id], a.title, a.details, a.email);
     // One id per source without its nightly tag, so a source that fails later the same day still alarms.
-    const sources = errors.map(e => "unreadable " + e.replace(/ v\d.*$/, ""));
-    if (errors.length) alarm(o, sources, "UNREADABLE", ["Could not read " + errors.join(", ")]);
+    if (due.length) alarm(o, due.map(u => "unreadable " + u.id), "UNREADABLE: " + due.map(u => u.name).join(", "),
+      due.map(u => "Could not read " + u.text + (!u.github ? "" : known ? " The run before missed it too."
+        : " There is no usable record of the run before, so one miss is enough.")));
   } catch {
     o.log("alarm or state write failed");
     return 2;
   }
-  return errors.length ? 2 : missing.size || accounts.length ? 1 : 0;
+  return unread.length || !recorded ? 2 : missing.size || accounts.length ? 1 : 0;
 }
 
 if (import.meta.main) {
-  const options = { inbox: { type: "string" }, state: { type: "string" } } as const;
+  const options = { inbox: { type: "string" }, state: { type: "string" }, "git-timeout": { type: "string" } } as const;
   let args;
   try {
     args = parseArgs({ options }).values;
+    if (!/^[1-9]\d{0,3}$/.test(args["git-timeout"] ??= "30")) throw Error();
   } catch {
     writeOut(process.argv.includes("--inbox") && process.argv.at(-1) !== "--inbox"
-      ? "Usage: modelcheck --inbox <path> [--state <directory>]" : "--inbox is required");
+      ? "Usage: modelcheck --inbox <path> [--state <directory>] [--git-timeout <seconds>]" : "--inbox is required");
     process.exit(2);
   }
   if (!args.inbox?.trim()) {
@@ -160,9 +218,10 @@ if (import.meta.main) {
   }
   const now = new Date(), inbox = args.inbox;
   const state = args.state ?? home + "/.local/state/tokenlayer/modelcheck";
+  const gitLimitS = Number(args["git-timeout"]);
   process.exitCode = await check({
-    target: hubTarget(), now, log: writeOut, latest, installed, inbox, state, stored: statePath(),
-    get: (url, headers) => fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(20000) }),
+    target: hubTarget(), now, log: writeOut, latest: () => latest(gitLimitS), installed, inbox, state, stored: statePath(),
+    get: (url, headers) => fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(GET_LIMIT_S * 1000) }),
   });
   // Its own job on the same schedule: it handles its own failures and never changes the exit code above.
   await dailyCodexLong({ inbox, state, now, log: writeOut, read: readLive });

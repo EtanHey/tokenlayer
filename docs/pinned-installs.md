@@ -155,6 +155,22 @@ an agent's request to be answered on the new sign-in, and says so when it saw no
 runs on the M1 over `ssh -t m1` and opens the page in the M4's browser. It prints no key, token or sign-in code
 (`src/signin/`). `claude auth login` signs in a Mac's own Claude Code, not the hub.
 
+A read that fails is posted as `UNREADABLE`, once a day per source, with what could not be read, the step and what happened:
+
+```
+UNREADABLE: the newest T3 nightly on GitHub
+Could not read the newest T3 nightly on GitHub (tag list): timed out after 30 s. The run before missed it too.
+```
+
+- The hub's model list, the hub's accounts and the version of the installed T3 are read on the Mac itself: the first failure is posted.
+- The tag list and the two model lists on GitHub are posted when the next run misses the same source too. The first miss
+  is only in `modelcheck.log`; a run that does not miss it clears it.
+- What happened is a time limit, an exit code, an HTTP status or another fixed text, never the raw error message.
+- The sources the last run missed are in `last-run-missed.json` in the state folder. When that file is absent (also at the
+  first run after an install), damaged or cannot be written, one miss is enough for a post.
+
+`--git-timeout <seconds>` changes the 30 s limit of the tag list.
+
 Once a day, at its first run from 07:30 Israel time, the same job posts the Codex threads of the last 24 hours that
 ran past 40 turns or 2 working hours over their whole life (`src/modelcheck/codex-long.ts`). A turn is one prompt with
 everything it set off; working hours leave out every gap over 30 minutes between model calls. It reads only ClickHouse.
