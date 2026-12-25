@@ -482,8 +482,9 @@ read from `session_events`, once, for the moments it moved.
   old folder behind. That sends the session to the exact read: more time, the same answer.
 - **First fill.** `bun run schema:folders` (part of `schema:apply` and of the installer) creates the table and view, waits for
   inserts that began before the view, then reads the last 35 days of `session_events` once and marks the table as filled for
-  that view. Running it again reads nothing. It refuses while a [repartition](#session-text-retention) is unfinished
-  (`session_events_monthly` or `session_events_daily_next` exists): finish it or back it out, then run it.
+  that view. Running it again reads nothing and says "already filled". Until the table is filled, it refuses while a
+  [repartition](#session-text-retention) is unfinished (`session_events_monthly` or `session_events_daily_next` exists): finish
+  it or back it out, then run it.
 - **Not filled, or the view is gone:** the page reads `session_events` for every session, as it did before. Slower, the same
   answer. **No table at all:** the section says its source is unavailable and shows no number.
 - **Switch it off** (for example if the view ever stopped an insert): `DROP VIEW tokenlayer.mv_session_folder_days`. The page goes

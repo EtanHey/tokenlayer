@@ -203,14 +203,14 @@ test("no row the shippers can send makes the view fail, and a retry after a fail
   expect(await limits("session_folder_days")).not.toContain("PARTITION BY");
 
   // The rows can be in session_events when the view's part fails (disk, a crash). The shipper sends the same batch with the
-  // same token again: session_events drops the copy, the view must still get it, or a move would stay unknown.
+  // same token again: session_events counts the row once, the view must still get it, or a move would stay unknown.
   await ch.exec("ALTER TABLE tokenlayer.session_folder_days ADD CONSTRAINT broken CHECK session_id = ''");
   const batch = [event("retried", now, "Retried")];
   await expect(ch.insert("session_events", batch, "token")).rejects.toThrow("broken");
   expect((await ch.exec("SELECT count() FROM tokenlayer.session_events WHERE session_id = 'retried'")).trim()).toBe("1");
   await ch.exec("ALTER TABLE tokenlayer.session_folder_days DROP CONSTRAINT broken");
   await ch.insert("session_events", batch, "token");
-  expect((await ch.exec("SELECT count() FROM tokenlayer.session_events WHERE session_id = 'retried'")).trim()).toBe("1");
+  expect((await ch.exec("SELECT count() FROM tokenlayer.session_events FINAL WHERE session_id = 'retried'")).trim()).toBe("1");
   expect(await folders(ch, "retried")).toEqual(["Retried"]);
 }, 60_000);
 
