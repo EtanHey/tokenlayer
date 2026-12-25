@@ -27,7 +27,7 @@ function valid(condition: boolean, field: string): asserts condition {
 function finite(value: unknown): value is number {
   return Number.isFinite(value);
 }
-function credentials(input: unknown): (Credential & { excluded_models?: unknown; ordinary?: unknown; requires_sign_in?: boolean })[] {
+function credentials(input: unknown): (Credential & { excluded_models?: unknown; ordinary?: unknown })[] {
   const files = (input as {files?:unknown} | null)?.files;
   valid(Array.isArray(files), 'credentials');
   return files.map(c => {
@@ -35,7 +35,7 @@ function credentials(input: unknown): (Credential & { excluded_models?: unknown;
     for (const key of ['account_type', 'status', 'next_retry_after', 'auth_index']) {
       valid(!(key in c) || c[key] === null || typeof c[key] === 'string', 'credential');
     }
-    for (const key of ['disabled', 'unavailable', 'requires_sign_in']) valid(!(key in c) || typeof c[key] === 'boolean', 'credential');
+    for (const key of ['disabled', 'unavailable']) valid(!(key in c) || typeof c[key] === 'boolean', 'credential');
     valid(!('priority' in c) || c.priority === null || finite(c.priority), 'priority');
     if ('cooldowns' in c && c.cooldowns !== null) {
       valid(Array.isArray(c.cooldowns) && c.cooldowns.every((cd: Cooldown) => cd && typeof cd === 'object' &&
@@ -78,7 +78,7 @@ export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(claude).map(c => {
     const a = quotaFacts(c, now), fields = signals(c);
     // quotaFacts expires each saved refusal at that window's own reset.
-    const rejected = a.block !== 0 || c.status === 'rejected' || c.requires_sign_in === true;
+    const rejected = a.block !== 0 || c.status === 'rejected';
     return { c, a, fields, rejected };
   });
   const ranked = rows.filter(r => !r.rejected).sort((x, y) => compareRoutes(x.c, y.c));

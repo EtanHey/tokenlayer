@@ -61,10 +61,15 @@ for (const [name, field] of [['5h','five_hour'], ['7d','weekly']] as const) {
 }
 test('a weekly reset cannot clear credential blocks', () => {
   for (const block of [{status:'error'}, {status:'rejected'}, {disabled:true}, {status:'disabled'},
-    {unavailable:true}, {cooldowns:[{remaining_seconds:1}]}, {next_retry_after:new Date(reset+1000).toISOString()},
-    {requires_sign_in:true}]) {
+    {unavailable:true}, {cooldowns:[{remaining_seconds:1}]}, {next_retry_after:new Date(reset+1000).toISOString()}]) {
     expect(snapshot({files:[{...full, ...block}]}, reset).accounts[0]).toMatchObject({status:'rejected', active:false});
   }
+});
+test('a refused renewal leaves a serving account active', () => {
+  const files = [{...fb21, status:'active', requires_sign_in:true, quota:{
+    ...fb21.quota, signals:{...fb21.quota.signals, 'anthropic-ratelimit-unified-7d-status':'allowed'},
+  }}];
+  expect(snapshot({files}, now).accounts[0]).toMatchObject({status:'allowed', active:true});
 });
 
 test('unset priorities follow Auth.ID byte order even when the other account resets first', () => {
