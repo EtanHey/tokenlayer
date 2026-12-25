@@ -15,7 +15,7 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     outputs: { median: '${{ steps.ratchet.outputs.median }}' }
-    timeout-minutes: 45 # TEMPORARY while this PR measures its own runner; 25 before review
+    timeout-minutes: 25
     steps:
       # The runner context is not available in job-level env; export the path from a step instead.
       - name: Test timing files
@@ -149,24 +149,6 @@ jobs:
             awk 'sub(/^candidate weights /, "") { print "unit file weights: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
             awk 'sub(/^candidate warning /, "") { print "::warning title=Unit suite::" $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
           fi
-      # TEMPORARY, removed before review: the ratchet above runs main's runner, so run this PR's own one too.
-      - name: This PR's own suite runner
-        if: ${{ !cancelled() }}
-        env: { TOKENLAYER_CH_PREWARM: '0', TOKENLAYER_CH_TIMING_LABEL: candidate }
-        run: |
-          mkdir -p .local
-          export TMPDIR="$PWD/.local" TOKENLAYER_TEST_TIMING_FILE="$RUNNER_TEMP/own-runner.txt" TOKENLAYER_CH_TIMING_FILE="$RUNNER_TEMP/own-ch.jsonl"
-          export RATCHET_UNIT_OUTPUT="$RUNNER_TEMP/own-unit.txt" RATCHET_UNIT_JUNIT="$RUNNER_TEMP/own-unit.xml"
-          status=0
-          node ratchet/ci-unit-suite.mjs 2>"$RUNNER_TEMP/own-err.txt" || status=$?
-          tail -n 60 "$RUNNER_TEMP/own-err.txt"
-          grep -E '^model name' /proc/cpuinfo | sort | uniq -c
-          sed 's/^/own runner: /' "$TOKENLAYER_TEST_TIMING_FILE"
-          test ! -f "$RATCHET_UNIT_JUNIT" || grep -oE '<testcase name="[^"]*"[^>]* time="[0-9.]+"[^>]*>' "$RATCHET_UNIT_JUNIT" |
-            sed -E 's/^<testcase name="([^"]*)".* time="([0-9.]+)" file="([^"]*)" line="([0-9]+)".*/\2 \3:\4 \1/' | sort -rn | awk '$1 >= 0.8 { print "own test: " $0 }'
-          echo "::notice title=Main's runner::$(grep -hE ' unit-(shard-[0-9]+|serial) ' "$RUNNER_TEMP/test-file-timings.txt" | paste -sd ',' -)"
-          echo "::notice title=This PR's runner::$(grep -hE ' unit-(shard-[0-9]+|serial) | warning ' "$TOKENLAYER_TEST_TIMING_FILE" | paste -sd ',' -)"
-          exit "$status"
   raise-floor:
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
