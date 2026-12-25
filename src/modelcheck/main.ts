@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { statePath } from "../fable/storage";
 import { hubTarget, type Target } from "../hubupdate/target";
 import { loadEnvFiles } from "../lib/env";
 import { sanitizeNaming, writeOut } from "../lib/egress";
+import { flockLock } from "../lib/flock";
 import { storedFull, troubles, type Trouble } from "./accounts";
 import { dailyCodexLong, readLive } from "./codex-long";
 
@@ -67,19 +68,19 @@ type Options = {
   get: (url: string, headers: HeadersInit) => Promise<Response>;
 };
 
-/** Posts when at least one of the ids is new that day. Only the address the alarm is about gets past the redactor. */
-function alarm(o: Options, ids: string[], title: string, details: string[], email: string | null = null) {
+/** One post about the entries that are new that day; those posted earlier are left out. Only the address the alarm is about gets past the redactor. */
+function alarm(o: Options, kind: string, entries: Pick<Trouble, "id" | "title" | "details">[], email: string | null = null) {
   const zone = { timeZone: "Asia/Jerusalem" };
   const day = o.now.toLocaleDateString("sv-SE", zone);
   const time = o.now.toLocaleTimeString("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" });
   mkdirSync(o.state, { recursive: true });
   const file = o.state + "/" + day;
   const seen = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
-  const fresh = ids.filter(id => !seen.includes(id));
+  const fresh = entries.filter(e => !seen.includes(e.id));
   if (!fresh.length) return;
-  const heading = "### hub-modelcheck -> @orc @t3code-lead (" + time + " IST) " + title;
-  appendFileSync(o.inbox, sanitizeNaming(["", heading, ...details, ""].join("\n"), email ? [email] : []));
-  appendFileSync(file, fresh.join("\n") + "\n");
+  const heading = "### hub-modelcheck -> @orc @t3code-lead (" + time + " IST) " + kind + fresh.map(e => e.title).join(", ");
+  appendFileSync(o.inbox, sanitizeNaming(["", heading, ...fresh.flatMap(e => e.details), ""].join("\n"), email ? [email] : []));
+  appendFileSync(file, fresh.map(e => e.id + "\n").join(""));
 }
 
 const sources = ["latest", "installed"] as const;
@@ -187,18 +188,33 @@ export async function check(o: Options) {
   for (const u of unread) if (!due.includes(u)) o.log(u.id + ": first miss, no alarm unless the next run misses it too");
   try {
     const ids = [...missing].sort().join(", ");
-    if (ids) alarm(o, [ids], "MODEL GAP: " + ids,
-      [...gaps, "The hub refuses these models until its catalog lists them."]);
-    for (const a of accounts) alarm(o, [a.id], a.title, a.details, a.email);
+    if (ids) alarm(o, "MODEL GAP: ", [{ id: ids, title: ids,
+      details: [...gaps, "The hub refuses these models until its catalog lists them."] }]);
+    for (const a of accounts) alarm(o, "", [a], a.email);
     // One id per source without its nightly tag, so a source that fails later the same day still alarms.
-    if (due.length) alarm(o, due.map(u => "unreadable " + u.id), "UNREADABLE: " + due.map(u => u.name).join(", "),
-      due.map(u => "Could not read " + u.text + (!u.github ? "" : known ? " The run before missed it too."
-        : " There is no usable record of the run before, so one miss is enough.")));
+    alarm(o, "UNREADABLE: ", due.map(u => ({ id: "unreadable " + u.id, title: u.name,
+      details: ["Could not read " + u.text + (!u.github ? "" : known ? " The run before missed it too."
+        : " There is no usable record of the run before, so one miss is enough.")] })));
   } catch {
     o.log("alarm or state write failed");
     return 2;
   }
   return unread.length || !recorded ? 2 : missing.size || accounts.length ? 1 : 0;
+}
+
+/**
+ * Held for the whole job: two runs at once would both read "nothing missed before" and both call a miss the first one.
+ * A lock that cannot be opened (another user's file, say) must not silence the job for good, so that is not "taken".
+ */
+function runLock(state: string): (() => void) | "taken" | undefined {
+  const path = state + "/run.lock";
+  try {
+    mkdirSync(state, { recursive: true });
+    const release = flockLock(path);
+    if (release) return release;
+    closeSync(openSync(path, "r+"));
+    return "taken";
+  } catch {}
 }
 
 if (import.meta.main) {
@@ -219,10 +235,18 @@ if (import.meta.main) {
   const now = new Date(), inbox = args.inbox;
   const state = args.state ?? home + "/.local/state/tokenlayer/modelcheck";
   const gitLimitS = Number(args["git-timeout"]);
+  const lock = runLock(state);
+  if (lock === "taken") {
+    writeOut("another run of the model check is at work: this one checked and posted nothing");
+    // 0 would say all is well and 1 that something was found. Like every other run without a full answer, this is 2.
+    process.exit(2);
+  }
+  if (!lock) writeOut("run lock not usable: going on without it");
   process.exitCode = await check({
     target: hubTarget(), now, log: writeOut, latest: () => latest(gitLimitS), installed, inbox, state, stored: statePath(),
     get: (url, headers) => fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(GET_LIMIT_S * 1000) }),
   });
   // Its own job on the same schedule: it handles its own failures and never changes the exit code above.
   await dailyCodexLong({ inbox, state, now, log: writeOut, read: readLive });
+  lock?.();
 }

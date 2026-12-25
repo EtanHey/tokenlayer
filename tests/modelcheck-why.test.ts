@@ -124,8 +124,12 @@ test("a source that fails again the same day for another reason, or at another s
   using f = fixture();
   await f.run();
   const day = f.state + "/" + f.now.toLocaleDateString("sv-SE", { timeZone: "Asia/Jerusalem" });
-  await f.run({ models: reply(500), latest: reply(503) });
-  await f.run({ models: reply(500), latest: reply(503) });
+  const lines = (post: string) => post.trim().split("\n").map(line => line.replace(/^### .* IST\) /, ""));
+  expect(lines((await f.run({ models: reply(500), latest: reply(503) })).post)).toEqual([
+    "UNREADABLE: " + HUB, "Could not read " + HUB + " (hub): HTTP status 500."]);
+  // The hub still fails, but it was posted already: this alarm is about the manifest alone, in its heading and its text.
+  expect(lines((await f.run({ models: reply(500), latest: reply(503) })).post)).toEqual([
+    "UNREADABLE: " + NEWEST + " " + tag, "Could not read " + NEWEST + " " + tag + " (manifest on GitHub): HTTP status 503. The run before missed it too."]);
   // The same words as before this wording, so an alarm posted by the older version today is not repeated either.
   expect(readFileSync(day, "utf8")).toBe("unreadable hub /v1/models\nunreadable latest\n");
   expect((await f.run({ models: garbled, latest: garbled })).post).toBe("");
@@ -210,16 +214,68 @@ test("account entries the check cannot understand are counted", async () => {
 });
 
 /** The real job, with a stand-in `git` first on PATH. No hub key and a dead proxy, so nothing leaves this machine. */
-function job(git: string | undefined, ...args: string[]) {
-  const dir = mkdtempSync(tmpdir() + "/modelcheck-job-"), inbox = dir + "/inbox", dead = "http://127.0.0.1:1";
-  try {
-    if (git !== undefined) { writeFileSync(dir + "/git", "#!/bin/sh\n" + git); chmodSync(dir + "/git", 0o755); }
-    const run = Bun.spawnSync([process.execPath, "src/modelcheck/main.ts", "--inbox", inbox, "--state", dir + "/state", ...args], {
-      env: { HOME: dir, PATH: dir, HTTPS_PROXY: dead, https_proxy: dead, CLICKHOUSE_URL: dead },
+function jobs() {
+  const dir = mkdtempSync(tmpdir() + "/modelcheck-job-"), inbox = dir + "/inbox", state = dir + "/state", dead = "http://127.0.0.1:1";
+  mkdirSync(state);
+  let count = 0;
+  const start = (git: string | undefined, ...args: string[]) => {
+    const path = dir + "/bin" + count++;
+    mkdirSync(path);
+    if (git !== undefined) { writeFileSync(path + "/git", "#!/bin/sh\n" + git); chmodSync(path + "/git", 0o755); }
+    const run = Bun.spawn([process.execPath, "src/modelcheck/main.ts", "--inbox", inbox, "--state", state, ...args], {
+      env: { HOME: dir, PATH: path, HTTPS_PROXY: dead, https_proxy: dead, CLICKHOUSE_URL: dead }, stdout: "pipe", stderr: "ignore",
     });
-    return { code: run.exitCode, log: run.stdout.toString(), post: existsSync(inbox) ? readFileSync(inbox, "utf8") : "" };
-  } finally { rmSync(dir, { recursive: true }); }
+    return { run, done: new Response(run.stdout).text().then(async log => ({ code: await run.exited, log })) };
+  };
+  return { dir, state, start, record: state + "/last-run-missed.json", post: () => existsSync(inbox) ? readFileSync(inbox, "utf8") : "",
+    [Symbol.dispose]: () => rmSync(dir, { recursive: true }) };
 }
+async function job(git: string | undefined, ...args: string[]) {
+  using j = jobs();
+  return { ...await j.start(git, ...args).done, post: j.post() };
+}
+
+test("a run that finds another one at work checks, records and posts nothing, so their misses count one after the other", async () => {
+  using j = jobs();
+  writeFileSync(j.record, "[]");
+  const entered = j.dir + "/entered", gate = j.dir + "/gate";
+  expect(Bun.spawnSync(["/usr/bin/mkfifo", entered, gate]).exitCode).toBe(0);
+  // The first run has read "nothing missed before" and stands in git until the gate opens. Both ends of a pipe wait for each other.
+  const first = j.start("echo in > '" + entered + "'; read go < '" + gate + "'; exit 128");
+  try {
+    expect(await new Response(Bun.spawn(["/bin/cat", entered]).stdout).text()).toBe("in\n");
+    const second = await j.start("exit 128").done;
+    expect(second).toEqual({ code: 2, log: "another run of the model check is at work: this one checked and posted nothing\n" });
+    expect([readFileSync(j.record, "utf8"), j.post()]).toEqual(["[]", ""]);
+  } finally {
+    await Bun.spawn(["/bin/sh", "-c", "echo go > '" + gate + "'"]).exited;
+  }
+  expect((await first.done).log).toContain("latest: first miss, no alarm unless the next run misses it too");
+  // The lock is free again, although its file stays.
+  await j.start("exit 128").done;
+  expect(j.post()).toContain("Could not read " + TAGS + "exit code 128. The run before missed it too.\n");
+});
+
+test("a run that was killed leaves no lock behind", async () => {
+  using j = jobs();
+  const entered = j.dir + "/entered";
+  expect(Bun.spawnSync(["/usr/bin/mkfifo", entered]).exitCode).toBe(0);
+  const first = j.start("echo in > '" + entered + "'; exec /bin/sleep 3");
+  await new Response(Bun.spawn(["/bin/cat", entered]).stdout).text();
+  first.run.kill("SIGKILL");
+  await first.run.exited;
+  // Its git is still running here and must not hold the lock either.
+  expect((await j.start("exit 128").done).log).toContain(TAGS + "exit code 128");
+});
+
+test("a lock that cannot be used is not a run at work: the check goes on and alarms", async () => {
+  using j = jobs();
+  mkdirSync(j.state + "/run.lock");
+  const { code, log } = await j.start("exit 128").done;
+  expect(code).toBe(2);
+  expect(log).toContain("run lock not usable: going on without it\n");
+  expect(j.post()).toContain("Could not read " + TAGS + "exit code 128.");
+});
 
 const TAGS = "the newest T3 nightly on GitHub (tag list): ";
 test.each<[string, string | undefined, string, string[]]>([
@@ -228,21 +284,21 @@ test.each<[string, string | undefined, string, string[]]>([
   ["is killed", "kill -9 $$", "stopped by a signal", []],
   ["is not there", undefined, "git could not be started", []],
   ["lists no nightly", "echo 'abc\trefs/tags/v0.1.18'", "an answer without any nightly", []],
-])("the real job says why the tag list failed: git %s", (_name, git, why, args) => {
-  const { code, log, post } = job(git, ...args);
+])("the real job says why the tag list failed: git %s", async (_name, git, why, args) => {
+  const { code, log, post } = await job(git, ...args);
   expect(code).toBe(2);
   expect(post).toContain("Could not read " + TAGS + why + "." + NO_RECORD + "\n");
   expect(log).toContain("latest unreadable: " + TAGS + why + ".");
   expect(log + post).not.toMatch(/fatal|Command failed|ls-remote|Bearer|hub\.example|@example|fixture-private/);
 });
 
-test("the real job reads the tags and then names the manifest step", () => {
-  const { log } = job("echo 'abc\trefs/tags/" + tag + "'");
+test("the real job reads the tags and then names the manifest step", async () => {
+  const { log } = await job("echo 'abc\trefs/tags/" + tag + "'");
   expect(log).toContain("latest " + tag + " unreadable: " + NEWEST + " " + tag + " (manifest on GitHub): the connection failed.");
 });
 
-test.each(["0", "-1", "1.5", "soon", ""])("the job refuses a git limit that is not a whole number of seconds: %p", limit => {
-  const { code, log, post } = job("exit 1", "--git-timeout=" + limit);
+test.each(["0", "-1", "1.5", "soon", ""])("the job refuses a git limit that is not a whole number of seconds: %p", async limit => {
+  const { code, log, post } = await job("exit 1", "--git-timeout=" + limit);
   expect([code, post]).toEqual([2, ""]);
   expect(log).toStartWith("Usage: modelcheck ");
 });

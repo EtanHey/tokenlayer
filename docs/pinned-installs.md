@@ -168,6 +168,8 @@ Could not read the newest T3 nightly on GitHub (tag list): timed out after 30 s.
 - What happened is a time limit, an exit code, an HTTP status or another fixed text, never the raw error message.
 - The sources the last run missed are in `last-run-missed.json` in the state folder. When that file is absent (also at the
   first run after an install), damaged or cannot be written, one miss is enough for a post.
+- Only one run works at a time (`run.lock` in the state folder). A second one, started by hand say, logs that, checks and
+  posts nothing, and exits 2, because it has no answer. When the lock file cannot be opened, the log says so and the run goes on without it.
 
 `--git-timeout <seconds>` changes the 30 s limit of the tag list.
 
