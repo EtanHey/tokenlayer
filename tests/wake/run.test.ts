@@ -2,16 +2,18 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { wakePart } from "../../ratchet/hub-truth";
 import type { Serving } from "../../src/fable/serving";
 import { readServer, WAIT_MS } from "../../src/wake/relaunch";
-import { describe, MESSAGE, pass, type Deps } from "../../src/wake/run";
+import { describe, MESSAGE, NotStarted, pass, type Deps } from "../../src/wake/run";
 import { cutThreads, stoppedThreads } from "../../src/wake/threads";
+import { childEnv } from "../support/child-process";
 import { cut, shown, t3State, type Fixture } from "./t3-state";
 
 const root = mkdtempSync(join(tmpdir(), "wake-run-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const minute = 60_000, hour = 60 * minute, opus = "claude-opus-5-6", iso = (ms: number) => new Date(ms).toISOString();
-const start = Date.parse("2026-12-25T09:34:00Z");
+const start = new Date().setHours(11, 34, 0, 0);
 
 let n = 0, dir: string, state: string, server: string, inbox: string, now: number, sent: string[], alive: number[], serves: boolean, servingText: string | undefined;
 beforeEach(() => {
@@ -157,13 +159,14 @@ test("another vendor's cut thread does not wait for the hub; a Claude one does w
 const parked = (id: string): Fixture => ({ id, runs: [{ status: "failed", at: now - hour, ...shown[401]() }] });
 test("a dry run prints every candidate and sends, posts and writes nothing", async () => {
   await pass(deps());
-  t3State(state, [parked("asleep"), { ...parked("mine"), createdBy: "user" }, { id: "cut", runs: [cut(start - 5000)] }]);
+  t3State(state, [parked("asleep"), { ...parked("mine"), createdBy: "user" }, { ...parked("typed"), from: "outside" }, { id: "cut", runs: [cut(start - 5000)] }]);
   runs(202, start); alive = [202]; now = start + WAIT_MS + 1000;
   const files = ["wake-memory.json", "wake-status.json", "wake-relaunch.json"], before = files.map(f => readFileSync(join(dir, f), "utf8"));
   const text = describe(await pass(deps({ dryRun: true }))).join("\n");
   expect(text).toMatch(/^POST .*RELAUNCHED on M4/m);
   expect(text).toMatch(/^WAKE .*cut /m); expect(text).toMatch(/^WAKE .*asleep/m); expect(text).toMatch(/^leave .*mine .*the owner's own thread$/m);
-  expect(text).toContain("2 to wake, 1 left alone, 1 of the owner's own threads stopped");
+  expect(text).toMatch(/^WAKE .*asleep .*\(launched by an agent here\)/m); expect(text).toMatch(/^leave .*typed .*\(started with the t3 command line or another app\)  T3 does not say whether/m);
+  expect(text).toContain("2 to wake, 2 left alone, 1 of the owner's own threads stopped");
   expect(sent).toEqual([]); expect(posts()).toEqual([]);
   expect(files.map(f => readFileSync(join(dir, f), "utf8"))).toEqual(before);
 });
@@ -199,4 +202,41 @@ test("the exclude list in the config replaces the default", async () => {
   t3State(state, [{ ...parked("t"), title: "coach" }, { ...parked("u"), project: "secret work" }]);
   writeFileSync(join(dir, "wake.json"), JSON.stringify({ inbox, exclude: [{ project: "Secret Work" }] }));
   await pass(deps()); expect(sent).toEqual(["t"]);
+});
+test("a refused thread that somebody stopped gets nothing: stopped itself after a 429 or a 401, or through its parent", async () => {
+  const refused = (status: 401 | 429, stop = false) => ({ status: "failed", at: now - hour, stop, ...shown[status]() });
+  t3State(state, [{ id: "after-429", runs: [refused(429, true)] }, { id: "after-401", runs: [refused(401, true)] },
+    { id: "parent", runs: [{ status: "interrupted", at: now - hour, stop: true }] }, { id: "child", parent: "parent", runs: [refused(401)] }, { id: "control", runs: [refused(429)] }]);
+  const { status } = await pass(deps());
+  expect(sent).toEqual(["control"]); expect(status).toMatchObject({ problem: null, waiting: 1, unsure: 0 });
+});
+test("T3 was closed while the account came back: waiting is counted from when it runs again, so the live check gives the job its time", async () => {
+  await pass(deps()); alive = []; t3State(state, [parked("t")]);
+  for (const end = now + 3 * hour; now < end;) { now += minute; expect((await pass(deps())).status).toMatchObject({ t3: false, upSince: null }); }
+  alive = [101]; now += minute; const text = () => readFileSync(join(dir, "wake-status.json"), "utf8");
+  const opened = now, first = await pass(deps({ send: async () => { throw Error("no answer"); } }));
+  expect(first.status).toMatchObject({ waiting: 1, waitingSince: iso(opened), upSince: iso(opened) });
+  expect(wakePart("M4", JSON.stringify({ ...first.status, problem: null }), now)).toBe("ok");
+  // It never goes on: then it is red after all.
+  while (now < opened + 12 * minute) { now += minute; await pass(deps()); }
+  expect(wakePart("M4", text(), now)).toEqual({ wrong: "1 agent thread on the M4 still stopped by the hub's refusal, 12 min after an account serves again" });
+});
+test("a t3 program that never started sent nothing, so the thread gets its message once the program is back", async () => {
+  t3State(state, [parked("t")]); writeFileSync(join(dir, "wake-memory.json"), JSON.stringify({ woken: {}, continued: {}, posted: {} }));
+  const r = await pass(deps({ send: async () => { throw new NotStarted(); } }));
+  expect(r.status).toMatchObject({ woke: 0, waiting: 1, problem: "t3 could not be started" }); expect(json("wake-memory.json").woken).toEqual({});
+  now += minute; await pass(deps()); expect(sent).toEqual(["t"]); expect(json("wake-memory.json").woken.t).toBeDefined();
+  now += minute; await pass(deps()); expect(sent).toEqual(["t"]);
+});
+test("the real job tells a missing t3 program from one that ran and failed", async () => {
+  now = Date.now(); const base = join(dir, "t3"); state = join(base, "userdata/statev2.sqlite"); mkdirSync(join(base, "userdata"), { recursive: true });
+  t3State(state, [parked("t")]); writeFileSync(join(base, "userdata/server-runtime.json"), JSON.stringify({ version: 1, pid: process.pid, startedAt: iso(now - 10 * hour) }));
+  writeFileSync(join(dir, "serving.json"), JSON.stringify({ ...serving(), models: { [opus]: { serves, since: iso(now - 9 * hour) } } }));
+  const run = async (t3: string) => {
+    const p = Bun.spawn([process.execPath, "src/wake/main.ts"], { stdout: "ignore", stderr: "ignore", env: childEnv({ HOME: dir, TOKENLAYER_MACHINE: "m1", TOKENLAYER_WAKE_DIR: dir,
+      TOKENLAYER_WAKE_T3_BASE: base, TOKENLAYER_WAKE_T3: t3, TOKENLAYER_SERVING_FILE: join(dir, "serving.json") }) });
+    await p.exited; return [json("wake-status.json").problem, Object.keys(json("wake-memory.json").woken)];
+  };
+  expect(await run(join(dir, "no-such-t3"))).toEqual(["t3 could not be started", []]);
+  expect(await run("/usr/bin/false")).toEqual(["t3 did not take a message", ["t"]]);
 });

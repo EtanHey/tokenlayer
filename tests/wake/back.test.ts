@@ -13,7 +13,7 @@ import { shown, t3State, type Fixture } from "./t3-state";
 const root = mkdtempSync(join(tmpdir(), "wake-back-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const second = 1000, minute = 60 * second, hour = 60 * minute, opus = "claude-opus-5-6", fable = "claude-fable-5-2";
-const iso = (ms: number) => new Date(ms).toISOString(), start = Date.parse("2026-12-25T09:34:00Z");
+const iso = (ms: number) => new Date(ms).toISOString(), start = new Date().setHours(11, 34, 0, 0);
 const NONE = "None of the owner's own threads needs a continue.";
 
 let n = 0, dir: string, state: string, inbox: string, now: number, sent: string[], outages: Outage[], serves: Record<string, boolean>;
@@ -27,7 +27,7 @@ const serving = (): Serving => ({ version: 1, at: iso(now), signIn: { missing: f
   models: Object.fromEntries(Object.entries(serves).map(([m, s]) => [m, { serves: s, since: iso(outages.at(-1) ? Date.parse(outages.at(-1)!.since) : start - 9 * hour) }])) });
 const seen = JSON.stringify({ version: 1, server: { pid: 7, startedAt: iso(start - 20 * hour) }, relaunch: null });
 /** By default the M1 looked just now, saw the same return, and has nothing to say. */
-const record = (o: Partial<Back>): Back => ({ version: 1, at: iso(now), t3: true, since: outages.at(-1)?.since ?? null, ready: true, woke: 0, waiting: 0, held: 0, heldUntil: null, owner: NOBODY, ...o });
+const record = (o: Partial<Back>): Back => ({ version: 1, at: iso(now), t3: true, since: outages.at(-1)?.since ?? null, ready: true, woke: 0, waiting: 0, held: 0, heldUntil: null, unsure: 0, owner: NOBODY, ...o });
 const deps = (o: Partial<Deps> = {}): Deps => ({
   now: () => now, machine: "m4", dir, save: (path, text) => writeFileSync(path, text),
   server: () => { if (t3) return { pid: 101, startedAt: iso(start - 10 * hour) }; return "off"; },
@@ -43,7 +43,8 @@ const says = () => { const all = posts(); expect(all).toHaveLength(1); return al
 /** The accounts were out until just now. */
 const comeBack = (o: Partial<Outage> = {}) => { outages.push({ model: opus, from: iso(now - 3 * hour), since: iso(now), ...o }); };
 const stopped = (id: string, status: 401 | 429 | 503 = 401, o: Partial<Fixture> = {}): Fixture => ({ id, runs: [{ status: "failed", at: now - hour, ...shown[status]() }], ...o });
-const his = (id: string, status: 401 | 429 | 503 = 401, o: Partial<Fixture> = {}) => stopped(id, status, { createdBy: "user", ...o });
+const his = (id: string, status: 401 | 429 | 503 = 401, o: Partial<Fixture> = {}) =>
+  stopped(id, status, { createdBy: "user", ...(status === 429 ? { recovery: { snooze: true, autoResume: true } } : {}), ...o });
 
 test("a return with nothing woken gets its line at the first look, for both Macs", async () => {
   await look(); comeBack(); await look(20 * second);
@@ -72,6 +73,17 @@ test("a thread stopped a week ago, at the start of a long outage, is still named
 test("one of the owner's, parked by a 429 that T3 did not come back to: it needs a continue after all", async () => {
   await look(); t3State(state, [his("forgotten", 429, { runs: [{ status: "failed", at: now - 15 * hour, ...shown[429]() }] })]); comeBack(); await look(20 * second);
   expect(says()).toStartWith('The owner must open this thread and type "continue" there: on the M4 “forgotten”.');
+});
+test("one of the owner's that he stopped needs nothing; one after a 429 that T3 will not go on with needs him at once", async () => {
+  await look();
+  t3State(state, [his("ended", 401, { runs: [{ status: "failed", at: now - hour, stop: true, ...shown[401]() }] }), his("no resume", 429, { recovery: { autoResume: false } }), his("no word of it", 429, { recovery: undefined })]);
+  comeBack(); await look(20 * second);
+  expect(says()).toStartWith('The owner must open these 2 threads and type "continue" in each: on the M4 “no resume”, “no word of it”. No agent thread');
+});
+test("threads left alone for want of knowing are counted for each Mac, without their titles", async () => {
+  await look(); t3State(state, [stopped("typed at a prompt", 401, { from: "outside" })]); comeBack(); m1 = { unsure: 2 }; await look(20 * second);
+  expect(sent).toEqual([]);
+  expect(says()).toBe(`${NONE} No agent thread had to be woken. Left alone, as it is not known who started them or when their account came back: 1 on the M4, 2 on the M1; the wake job's dry run there lists them.`);
 });
 test("agents' threads: the line waits until both Macs have looked again, and counts apart what T3 holds", async () => {
   await look(); const refusal = { status: "failed", at: now - hour, ...shown[429]() };

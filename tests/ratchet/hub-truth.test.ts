@@ -25,7 +25,7 @@ beforeAll(() => {
 });
 afterAll(() => { server.stop(true); rmSync(home, { recursive: true, force: true }); });
 
-const status = (o: object = {}) => JSON.stringify({ version: 1, at: ago(0.5), t3: true, problem: null, problemSince: null, waiting: 0, waitingSince: null, held: 0, heldUntil: null, woke: 0, ownerStopped: 0, back: null, ...o });
+const status = (o: object = {}) => JSON.stringify({ version: 1, at: ago(0.5), t3: true, problem: null, problemSince: null, waiting: 0, waitingSince: null, upSince: ago(600), unsure: 0, held: 0, heldUntil: null, woke: 0, ownerStopped: 0, ...o });
 const serving = (missing: boolean, since: string, at = ago(0.5)) => JSON.stringify({ version: 1, at, signIn: { missing, since }, models: {}, outages: [] });
 type Case = { files?: unknown; code?: unknown; serving?: string; m1?: string; m4?: string; awake?: number; gone?: string };
 async function row(c: Case = {}) {

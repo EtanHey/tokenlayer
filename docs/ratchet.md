@@ -110,8 +110,8 @@ can also fall between an early reset and the daemon's clear: it then posts one F
   401 while none does. The row reads the accounts and the setting itself, because a dead controller is one of the failures
   it is for. A mismatch is held (`skip`) for those 5 minutes only when the controller itself reports, freshly, that the
   accounts just changed; otherwise it is a fault at once.
-- An agent's thread on either Mac still stands by the hub's refusal over 10 minutes after an account serves again. A
-  delegated child that has its message but that T3 itself holds until the announced time does not count until then.
+- An agent's thread on either Mac still stands by the hub's refusal over 10 minutes after an account serves again, or
+  after T3 and the wake job run there again, if that was later. A delegated child that has its message but that T3 itself holds until the announced time does not count until then.
 - The wake job of a Mac leaves no status, an old one (over 5 minutes), or has had a problem for over 10 minutes.
 
 It prints `skip`, with the reason on stderr, while the M4 sleeps, is away or just woke, while T3 does not run on a Mac, and

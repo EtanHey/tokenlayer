@@ -9,7 +9,7 @@ import { flockLock } from "../lib/flock";
 import { writeErr, writeOut } from "../lib/egress";
 import { hubSSH } from "../usage/vendor-transfer";
 import { readServer } from "./relaunch";
-import { describe, pass } from "./run";
+import { describe, NotStarted, pass } from "./run";
 import { cutThreads, stoppedThreads } from "./threads";
 
 const args = process.argv.slice(2), dryRun = args.includes("--dry-run"), env = process.env;
@@ -19,7 +19,9 @@ const machine = env.TOKENLAYER_MACHINE, base = env.TOKENLAYER_WAKE_T3_BASE ?? jo
 if (machine !== "m1" && machine !== "m4") { writeErr("wake: TOKENLAYER_MACHINE must be m1 or m4"); process.exit(2); }
 
 async function run(argv: string[], timeout: number) {
-  const p = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout, cwd: home });
+  // Throws at once when the program is not there or may not be run.
+  const start = () => { try { return Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout, cwd: home }); } catch { throw new NotStarted(); } };
+  const p = start();
   const [out, code] = [await new Response(p.stdout).text(), await p.exited];
   if (code !== 0) throw Error("command failed");
   return out;

@@ -10,7 +10,7 @@ import { all, shown, t3State, type Fixture } from "./t3-state";
 
 const dir = mkdtempSync(join(tmpdir(), "wake-filter-")), path = join(dir, "state.sqlite");
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-const minute = 60_000, hour = 60 * minute, now = Date.parse("2026-12-25T15:00:00Z"), opus = "claude-opus-5-6";
+const minute = 60_000, hour = 60 * minute, now = new Date().setHours(17, 0, 0, 0), opus = "claude-opus-5-6";
 const iso = (ms: number) => new Date(ms).toISOString();
 const refused = now - 5 * hour, wait = (14 * 3600 + 9 * 60 + 31) * 1000;
 /** Out from 10 minutes before the refusal until one minute ago. */
@@ -25,7 +25,7 @@ function verdicts(threads: Fixture[], serving = back(), woken: Woken = {}, exclu
 const one = (t: Fixture, serving?: Serving, woken?: Woken) => verdicts([t], serving, woken)[0]!;
 
 test("woken: an agent's thread, parked by 429, stopped by 401 or by 503, and a parked delegated child", () => {
-  const parked = { snoozedUntil: refused + wait };
+  const parked = { snoozedUntil: refused + wait, recovery: { snooze: true, autoResume: true } };
   const found = verdicts([stopped("parked", parked)]);
   expect(found.map(v => [v.thread.id, v.wake])).toEqual([["parked", true]]);
   expect(one(stopped("signin", {}, 401)).wake).toBe(true);
@@ -41,8 +41,14 @@ test("woken: the request that used the account up, whose text names no model", (
 const never: [string, Fixture, string][] = [
   ["the owner's", stopped("t", { createdBy: "user" }), "the owner's own thread"],
   ["one the system made", stopped("t", { createdBy: "system" }), "not made by an agent"],
-  ["agent-made, snoozed by the owner", stopped("t", { snoozedUntil: refused + wait + 2 * minute }), "snoozed by somebody, not by T3 for this refusal"],
-  ["a 401 that somebody snoozed: T3 never parks one", stopped("t", { snoozedUntil: refused + wait }, 401), "snoozed by somebody, not by T3 for this refusal"],
+  ["agent-made, snoozed by the owner to the very time the 429 announced", stopped("t", { snoozedUntil: refused + wait, recovery: { snooze: false, autoResume: true } }), "snoozed by somebody, not by T3"],
+  ["snoozed, and T3 does not say by whom", stopped("t", { snoozedUntil: refused + wait }), "snoozed by somebody, not by T3"],
+  ["a 401 that somebody snoozed: T3 never parks one", stopped("t", { snoozedUntil: refused + wait }, 401), "snoozed by somebody, not by T3"],
+  ["stopped by somebody after a 429", stopped("t", { runs: [{ status: "failed", at: refused, stop: true, ...shown[429]() }] }), "somebody stopped it"],
+  ["stopped by somebody after a 401", stopped("t", { runs: [{ status: "failed", at: refused, stop: true, ...shown[401]() }] }), "somebody stopped it"],
+  ["started with the t3 command line", stopped("t", { from: "outside" }), "T3 does not say whether the owner or an agent started it"],
+  ["moved here from the other Mac", stopped("thread:import:1", { from: "remote agent" }), "T3 does not say whether the owner or an agent started it"],
+  ["a child of a coach thread on the other Mac", stopped("t", { from: { remoteParent: "Coach: week" } }), "a thread above it is on the exclude list"],
   ["a coach thread, by project", stopped("t", { project: "Coach" }), "on the exclude list"],
   ["a coach thread, by title", stopped("t", { title: "Coach: morning" }), "on the exclude list"],
   ["a usage thread", stopped("t", { title: "usage check" }), "on the exclude list"],
@@ -71,14 +77,37 @@ test("left alone: failed for another reason, or deleted: not even a candidate", 
     stopped("deleted", { deleted: true }),
   ])).toEqual([]);
 });
-test("left alone: a child whose parent is settled, archived, excluded or gone", () => {
+test("left alone: a child whose parent is settled, archived, stopped, excluded or gone, and any thread below an excluded one", () => {
   const child = stopped("child", { parent: "parent" }), parent = { id: "parent", runs: [] };
   const reason = (p: Fixture[]) => verdicts([...p, child]).find(v => v.thread.id === "child")!;
   expect(reason([{ ...parent, settled: true }]).reason).toBe("its parent thread is finished");
   expect(reason([{ ...parent, archived: true }]).reason).toBe("its parent thread is finished");
-  expect(reason([{ ...parent, title: "usage watch" }]).reason).toBe("its parent thread is on the exclude list");
+  expect(reason([{ ...parent, runs: [{ status: "interrupted", at: refused, stop: true }] }]).reason).toBe("somebody stopped it");
+  expect(reason([{ ...parent, title: "usage watch" }]).reason).toBe("a thread above it is on the exclude list");
+  const middle = { ...parent, parent: "top" };
+  expect(reason([middle, { id: "top", project: "coach", runs: [] }]).reason).toBe("a thread above it is on the exclude list");
+  expect(reason([{ ...parent, from: { remoteParent: "usage" } }]).reason).toBe("a thread above it is on the exclude list");
+  expect(reason([middle, { id: "top", runs: [] }]).wake).toBe(true);
   expect(reason([]).reason).toBe("its parent thread is gone");
   expect(reason([{ ...parent, deleted: true }]).wake).toBe(false);
+});
+
+test("woken: a thread that an agent on the other Mac launched or delegated", () => {
+  expect(verdicts([stopped("a", { from: "remote agent" }), stopped("b", { from: { remoteParent: "a lead" } })]).map(v => v.wake)).toEqual([true, true]);
+});
+test("T3 may leave out a snooze that never was: that thread is woken, and the others still are", () => {
+  expect(verdicts([stopped("a", { without: ["snoozedUntil", "limitRecovery"] }), stopped("b")]).map(v => v.wake)).toEqual([true, true]);
+});
+test("left alone for want of knowing: counted, but only when it would have been woken", () => {
+  const unsure = (t: Fixture, serving?: Serving) => one(t, serving).unsure;
+  expect(unsure(stopped("t", { from: "outside" }))).toBe(true);
+  expect(unsure(stopped("t", { from: "outside", title: "usage" }))).toBeUndefined();
+  expect(unsure(stopped("t", { from: "outside", snoozedUntil: now + hour }))).toBeUndefined();
+  expect(unsure(stopped("t", { from: "outside", runs: [{ status: "failed", at: refused, stop: true, ...shown[401]() }] }))).toBeUndefined();
+  expect(unsure(stopped("t", { from: "outside" }), back({ models: { [opus]: { serves: false, since: iso(refused) } } }))).toBeUndefined();
+  // The controller's file started over, or never had this model.
+  expect(unsure(stopped("t"), back({ outages: [] }))).toBe(true);
+  expect(unsure(stopped("t"), back({ models: {} }))).toBe(true);
 });
 
 test("a passed clock time is no return: nothing moves while no account serves the model", () => {

@@ -1,5 +1,5 @@
 import type { Serving } from "../fable/serving";
-import { SNOOZE_SLACK_MS, type Stopped, type Verdict, type Woken } from "./filter";
+import { T3_SLACK_MS, type Stopped, type Verdict, type Woken } from "./filter";
 import { clock } from "./relaunch";
 
 /** Returns this close together are one, so an account that comes and goes is told once. */
@@ -22,6 +22,8 @@ export type Back = {
   ready: boolean;
   /** Agents' threads: sent the continue line for this return, still stopped, and held by T3 itself (until, null: not known). */
   woke: number; waiting: number; held: number; heldUntil: string | null;
+  /** Threads left alone because it is not known who started them, or when their account came back. */
+  unsure: number;
   owner: Owner;
 };
 /** The owner's own threads that the hub's refusal stopped. The job never touches them; it says which need a "continue". */
@@ -52,11 +54,13 @@ export function safeTitle(title: string) {
 }
 const nameOf = (t: Stopped) => safeTitle(t.title) || `(no title, stopped at ${clock(t.refusedAt)})`;
 
+/** The owner's own, and nobody has gone on with, stopped, settled or archived it since the refusal. */
+export const ownStopped = (t: Stopped) => t.source === "owner" && t.latest && !t.stopped && !t.settled && !t.archived;
 export function ownerOf(threads: Stopped[], serving: Serving, now: number): Owner {
-  const mine = threads.filter(t => t.createdBy === "user" && t.latest && !t.settled && !t.archived).sort((a, b) => b.refusedAt - a.refusedAt);
-  // T3 comes back to a 429 at its time, by itself. Past that time it did not, so then the thread needs its owner after all.
-  const parked = mine.filter(t => t.refusal.status === 429 &&
-    Math.max(t.snoozedUntil ?? 0, t.refusal.waitMs === undefined ? 0 : t.refusedAt + t.refusal.waitMs) + SNOOZE_SLACK_MS > now);
+  const mine = threads.filter(ownStopped).sort((a, b) => b.refusedAt - a.refusedAt);
+  // T3 comes back to a 429 at its time, by itself, if it says so. Past that time it did not, so then the thread needs its owner after all.
+  const parked = mine.filter(t => t.refusal.status === 429 && t.resumes &&
+    Math.max(t.snoozedUntil ?? 0, t.refusal.waitMs === undefined ? 0 : t.refusedAt + t.refusal.waitMs) + T3_SLACK_MS > now);
   const rest = mine.filter(t => !parked.includes(t)), open = rest.filter(t => serving.models[t.model]?.serves !== false);
   return { titles: open.slice(0, TITLES).map(nameOf), more: Math.max(0, open.length - TITLES), unserved: rest.length - open.length, parked: parked.length };
 }
@@ -93,6 +97,7 @@ export function backLine(since: string, macs: { M4?: Back; M1?: Back }, now: num
   const per = (f: (m: Back) => number) => on.map(m => `${f(m)} on the ${m.name}`).join(", ");
   if (on.length) say.push(sum(m => m.woke) ? `Agents' threads sent the continue line: ${per(m => m.woke)}.` : "No agent thread had to be woken.");
   if (sum(m => m.waiting)) say.push(`Agents' threads that have not gone on yet: ${per(m => m.waiting)}.`);
+  if (sum(m => m.unsure)) say.push(`Left alone, as it is not known who started them or when their account came back: ${per(m => m.unsure)}; the wake job's dry run there lists them.`);
   for (const m of on) if (m.held) say.push(`${m.held} delegated ${m.held === 1 ? "child" : "children"} on the ${m.name} ${m.held === 1 ? "is" : "are"} still held by T3 until ` +
     `${m.heldUntil === null ? "the announced time" : when(m.heldUntil)}; restarting T3 there frees ${m.held === 1 ? "it" : "them"}.`);
   return `### tokenlayer-wake → @orc — ${new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z")} ACCOUNT IS BACK since ${when(since)}. ${say.join(" ")}`;
@@ -105,6 +110,6 @@ export function parseBack(text: string): Back {
   const b = JSON.parse(text) as Back, o = b?.owner;
   if (b?.version !== 1 || !time(b.at) || typeof b.t3 !== "boolean" || typeof b.ready !== "boolean" || !(b.since === null || time(b.since)) ||
     !(b.heldUntil === null || time(b.heldUntil)) || !o || !Array.isArray(o.titles) || !o.titles.every(t => typeof t === "string") ||
-    ![b.woke, b.waiting, b.held, o.more, o.unserved, o.parked].every(count)) throw Error("return record unreadable");
+    ![b.woke, b.waiting, b.held, b.unsure, o.more, o.unserved, o.parked].every(count)) throw Error("return record unreadable");
   return b;
 }

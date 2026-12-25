@@ -13,6 +13,12 @@ export const shown = {
 export type Fixture = {
   id: string; title?: string; project?: string; createdBy?: string; settled?: boolean; archived?: boolean; deleted?: boolean;
   snoozedUntil?: number | null; parent?: string; relationship?: string; model?: string;
+  /** What T3 notes for a used-up account: whether the snooze is its own, and whether it will go on by itself. */
+  recovery?: { snooze?: boolean; autoResume: boolean };
+  /** Who started it, for an agent's thread that is no child here. By default a thread here launched it. */
+  from?: "agent" | "remote agent" | "outside" | { remoteParent: string };
+  /** Fields that T3 left out of this thread. */
+  without?: string[];
   /** Oldest first. */
   runs: Run[];
 };
@@ -29,7 +35,7 @@ type Run = {
   /** A question to a person that was still open. */
   asked?: boolean;
 };
-/** A turn that a relaunch cut, as seen on a real T3 (docs.local stand-in, 25 Dec 2026). */
+/** A turn that a relaunch cut, as seen on a real throwaway T3. */
 export const cut = (at: number, note: Run["note"] = "Server shut down"): Run => ({ status: "cancelled", at, note });
 export function t3State(path: string, threads: Fixture[]) {
   mkdirSync(dirname(path), { recursive: true });
@@ -49,9 +55,13 @@ export function t3State(path: string, threads: Fixture[]) {
     const project = t.project ?? "work";
     db.run("INSERT OR IGNORE INTO projection_projects VALUES (?, ?)", [project, project]);
     db.run(`INSERT INTO ${v2}threads VALUES (?, ?, ?, ?, ?, ?)`, [t.id, project, t.title ?? t.id,
-      t.archived ? iso(0) : null, t.deleted ? iso(0) : null, JSON.stringify({ createdBy: t.createdBy ?? "agent",
-        settledOverride: t.settled ? "settled" : null, snoozedUntil: t.snoozedUntil == null ? null : iso(t.snoozedUntil),
-        lineage: { parentThreadId: t.parent ?? null, relationshipToParent: t.relationship ?? (t.parent ? "subagent" : null) } })]);
+      t.archived ? iso(0) : null, t.deleted ? iso(0) : null, JSON.stringify({ createdBy: t.createdBy ?? "agent", creationSource: "mcp",
+        settledOverride: t.settled ? "settled" : null, snoozedUntil: t.snoozedUntil == null ? null : iso(t.snoozedUntil), limitRecovery: t.recovery ?? null,
+        delegatedFrom: typeof t.from === "object" ? { environmentId: "m4", threadId: "far", title: t.from.remoteParent } : null,
+        ...(t.parent || (t.from ?? "agent") !== "agent" ? {} : { launchedFrom: { threadId: "lead" } }),
+        ...(t.from === "remote agent" ? { linkOrigin: { sessionId: "s", label: "m4" } } : {}),
+        lineage: { parentThreadId: t.parent ?? null, relationshipToParent: t.relationship ?? (t.parent ? "subagent" : null) },
+      }, (key, value) => t.without?.includes(key) ? undefined : value)]);
     // The parent's first turn delegated it.
     if (t.parent) db.run(`INSERT INTO ${v2}subagents VALUES (?, ?, ?, ?)`, [`task:${t.id}`, t.parent, `${t.parent}:1`, t.id]);
     t.runs.forEach((r, i) => {

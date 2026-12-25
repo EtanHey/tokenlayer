@@ -122,7 +122,7 @@ test("the running controller switches the real setting over HTTP, both ways, wit
   expect(await out + await err).not.toContain("private");
 });
 
-const at = (n: number) => Date.parse("2026-12-25T10:00:00Z") + n * 30_000, iso = (n: number) => new Date(at(n)).toISOString();
+const noon = new Date().setHours(12, 0, 0, 0), at = (n: number) => noon + n * 30_000, iso = (n: number) => new Date(at(n)).toISOString();
 test("the serving file: when an outage began, and when the account came back by a real sign", () => {
   // The five-hour window's own reset time passes at step 3; only the read at step 4 shows room.
   const s = state(), reading = (n: number, five: number) => ({ index: "a", five: { utilization: five, reset: at(3) }, meters: { weekly: { utilization: 0.2, reset: at(10_000), observedAt: at(n) } } });
