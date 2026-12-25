@@ -6,13 +6,26 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # Keep the Bun and ClickHouse pins in sync with ci.yml.
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.3'
       - run: bun install --frozen-lockfile
       - name: Install ClickHouse for required integrations
+        # The release and build must match the package in ci.yml.
+        env:
+          CH_RELEASE: '26.10.3'
+          CH_BUILD: '7'
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/clickhouse-bin"
-          curl -fL https://builds.clickhouse.com/master/amd64/clickhouse -o "$RUNNER_TEMP/clickhouse-bin/clickhouse"
-          chmod +x "$RUNNER_TEMP/clickhouse-bin/clickhouse"
+          cd "$RUNNER_TEMP/clickhouse-bin"
+          pkg="clickhouse-common-static-${CH_RELEASE}.${CH_BUILD}-amd64.tgz"
+          curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"
+          curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg.sha512"
+          sha512sum -c "$pkg.sha512"
+          tar -xzf "$pkg" --strip-components=3 "${pkg%-amd64.tgz}/usr/bin/clickhouse"
+          rm -- "$pkg" "$pkg.sha512"
           echo "$RUNNER_TEMP/clickhouse-bin" >> "$GITHUB_PATH"
       - run: bun run typecheck
       # Same as ci.yml: without it, each local ClickHouse start can wait out a resolver timeout
