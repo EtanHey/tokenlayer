@@ -18,12 +18,15 @@ successful refresh. Raw identifiers,
 emails and headers are excluded. All persisted strings pass through `redactDeep`.
 Fractions become percentages; absent windows remain null. A known reset at or
 before the collection time becomes `{used_pct:0,resets_at:null,rolled_over:true}`
-for either window, unless the account or quota status is rejected. No new reset
-time is fabricated. Status is rejected when steer blocks the account or a quota
-status rejects it, allowed with utilization or rollover, otherwise unknown.
+for either window unless the account is still blocked. A quota refusal lasts
+until its own window resets. Without a known reset it still counts. The writer
+does not invent a new reset time. A blocked account is rejected. Otherwise,
+utilization or rollover makes it allowed, and without either its status is unknown.
 A refusal that belongs only to the Fable window (representative claim
 `seven_day_oi`, or the Fable window rejected while `7d` allows) does not reject
-the account: the controller keeps it first for ordinary models, so it can stay active.
+the account. A model cooldown on Fable alone also leaves the account eligible
+for ordinary requests. If Fable is the only recorded model and the hub reports
+an account error with a retry time, the account stays rejected.
 Stale projection preserves the rollover marker and remains marked stale.
 Snapshot freshness describes collection time; unexpired utilization still comes
 from passive last-response headers, not a new upstream usage probe.
