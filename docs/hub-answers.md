@@ -1,0 +1,80 @@
+# What the hub says when no account can serve, and what happens next
+
+## What you see
+
+| Message | Cause | What to do |
+|---|---|---|
+| `API Error: Request rejected (429) · … cooling down … (retry after 14h9m31s)` | Every account is used up. The time is the earliest one that comes back. | Nothing. T3 parks the thread, and it goes on when an account serves again, also when that is earlier. |
+| `Failed to authenticate. API Error: 401 … cooling down …` | An account needs a new sign-in, and the others are used up. The time in the text is not the point: the sign-in brings an account back sooner. | Sign the account in on the hub: `~/Gits/tokenlayer/scripts/signin <email>`. Not `claude auth login`, which T3's own text suggests: that signs in the Mac, and the hub does not use it. |
+| `API Error: 503 auth_unavailable: no auth available …` | As above, but the lost account's token no longer works at all. The hub answers this whatever its setting says. | The same sign-in. |
+
+T3 parks a thread only for a 429. After a 401 or a 503 the thread has failed, and the wake job below continues it.
+Only Claude goes through the hub, so Codex and the other agents never see these messages.
+
+## How the hub knows which one to say
+
+The hub gives one status when every account is cooling down: `routing.cooldown.status-code`, where 0 means 429. The Fable
+controller on the M1 (`src/fable/answer.ts`) sets it to 401 while an enabled Claude account needs a sign-in, and back to
+0 when none does. It does this as soon as the sign-in is lost (it looks every second), not at the first refusal, because
+one early 429 with a long wait makes T3 hold every delegated child until that time. The rule for "needs a sign-in" is the
+account check's own, so the alarm and the hub agree. An account that is disabled in the hub does not count.
+
+The write changes the hub's config file, and an upgrade compares that file. So the controller takes the upgrade's run lock
+first, and leaves the setting alone while an upgrade runs, is unfinished, or cannot be judged. It also leaves it alone when
+the accounts cannot be read. It writes only on a change, reads the setting back, and never prints the hub's reply.
+
+What reads the hub's status codes is not affected: the usage queue records the provider's own 429 with either setting, and
+never records the hub's own refusals. That covers the recorder (`src/drain/record.ts`), the dashboard's 429 count
+(`src/dashboard/server.ts`), the controller's history (`src/fable/history.ts`) and the account check. The probe after a hub
+upgrade only asks whether a request succeeded.
+
+## The wake job
+
+`com.tokenlayer.wake` runs on both Macs every 45 s, without a model (`src/wake`). When an account serves a model again it
+sends `Continue where you left off.` to the threads the hub's refusal stopped, three at a time, once per return. "Serves
+again" is a real sign from the controller (`~/.config/tokenlayer/hub-serving.json` on the M1): the account is active, out
+of its cooldown, and its last usage reading shows room. A reset time that passed is not enough.
+
+It only touches a thread that an agent made, whose last run ended in the hub's own refusal, that is not settled, archived
+or going on, and that nobody snoozed (T3's own snooze for the refusal does not count as one). A delegated child is
+continued like any other thread, unless its parent is finished or excluded. The owner's threads are counted, never touched.
+
+After a real 429, T3 itself starts no delegated child on that account until the announced time, not even one that got the
+message; a relaunch of T3 ends that. The job counts such a child as still waiting.
+
+Settings, `~/.config/tokenlayer/wake.json` on each Mac (every field may be left out, except `inbox` on the M4):
+
+```json
+{ "exclude": [{ "project": "coach" }, { "title": "coach" }, { "title": "usage" }], "inbox": "/absolute/path/of/the/orc/inbox" }
+```
+
+`exclude` matches a project's name or how a title starts, in any case; those three are the default, and a list here
+replaces them. To see what the job would do and why, without sending or writing anything:
+
+```sh
+cd ~/.config/tokenlayer/app/current && TOKENLAYER_MACHINE=m1 bun src/wake/main.ts --dry-run   # m4 on the M4
+```
+
+### After a relaunch of T3
+
+The job also notices when T3's server started anew, the app or the server alone, from the `pid` and `startedAt` in T3's
+`server-runtime.json`. The M4 then adds one line to the orc inbox, for either Mac: `T3 RELAUNCHED on M1 at 11:34. Any hold
+on new delegated children is gone.` and how many turns were cut, continued and left out. It reads the M1's record
+(`wake-relaunch.json`: counts and times only) over ssh, because the M1's own relay to the inbox runs once an hour.
+
+T3 continues most cut turns itself. Five minutes after the start the job continues the agents' threads that T3 left, if an
+account serves. T3 marks a turn it cut as cancelled, with the note "Server shut down" or "Server restarted". A stop leaves a
+request on the turn, even when the relaunch then cut it, so a thread that somebody stopped is never continued. Left alone
+too: a turn that was finished, one that was waiting for a person's answer, and one that was cut again soon after it was
+continued, which may be what takes the server down.
+
+### Install
+
+The controller first (it writes the file the job reads), then the M1, then the M4 with its `wake.json`:
+
+```sh
+scripts/deploy/setup.sh wake   # on each Mac, from the pinned release; ship.env says which Mac it is
+```
+
+The job runs the pinned release, so a new pin needs no reinstall; `setup.sh drift` shows when its plist changed. The live
+ratchet row `hub_tells_the_truth` ([ratchet](ratchet.md)) watches all of this, and is red until the job runs on both Macs.

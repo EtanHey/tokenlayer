@@ -9,6 +9,7 @@ import { readUsageAge } from './usage-age';
 import { HEARTBEAT_MACHINES, readHeartbeatAge, readHeartbeatFailing, type HeartbeatMachine } from './heartbeat-age';
 import { burnSQL, burnVerdict, parsePoints, readReserve } from './burn';
 import { readHubRefusals } from './hub-refusals';
+import { readHubTruth } from './hub-truth';
 import { LiveMoment } from './live-moment';
 import { Hub } from '../src/fable/io';
 const env = loadEnvFiles(['~/.config/tokenlayer/hub.env', '~/.config/tokenlayer/clickhouse.env']);
@@ -43,10 +44,11 @@ if (id === 'claude_burn_2h') {
   const m = await readHeartbeatFailing(machine, (sql) => ch.queryJSON(sql));
   console.log(m === 'skip' ? 'skip' : JSON.stringify(m));
   process.exit(0);
-} else if (id === 'hub_refuses_with_room') {
+} else if (id === 'hub_refuses_with_room' || id === 'hub_tells_the_truth') {
   if (!env.CLIPROXY_MGMT_KEY) throw Error('management credential unavailable');
-  // One JSON line, so the posted line names the models; 'skip' (reason on stderr) holds the state.
-  const m = await readHubRefusals(new Hub(env.TOKENLAYER_HUB_URL ?? 'http://127.0.0.1:8317', env.CLIPROXY_MGMT_KEY));
+  // One JSON line, so the posted line names the models, or says what is wrong; 'skip' (reason on stderr) holds the state.
+  const hub = new Hub(env.TOKENLAYER_HUB_URL ?? 'http://127.0.0.1:8317', env.CLIPROXY_MGMT_KEY);
+  const m = await (id === 'hub_refuses_with_room' ? readHubRefusals(hub) : readHubTruth(hub));
   if ('skip' in m) console.error(`${id}: ${m.skip}`);
   console.log('skip' in m ? 'skip' : JSON.stringify(m));
   process.exit(0);

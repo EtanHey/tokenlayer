@@ -104,6 +104,20 @@ least an hour left, once the limit that caused it is back at 50% or less, three 
 red until the hold ends or someone acts: 51% to 98% used, 10 to 60 minutes left, or a `credential_quota` block. One run
 can also fall between an early reset and the daemon's clear: it then posts one FAIL and clears on the next run.
 
+`hub_tells_the_truth` counts faults in what [the hub answers](hub-answers.md) when no account can serve, ceiling 0:
+
+- The hub's setting does not match its accounts for over 5 minutes: 429 while an enabled Claude account needs a sign-in, or
+  401 while none does. The row reads the accounts and the setting itself, because a dead controller is one of the failures
+  it is for. A mismatch is held (`skip`) for those 5 minutes only when the controller itself reports, freshly, that the
+  accounts just changed; otherwise it is a fault at once.
+- An agent's thread on either Mac still stands by the hub's refusal over 10 minutes after an account serves again. After a
+  real 429 this includes a delegated child that T3 holds until the announced time.
+- The wake job of a Mac leaves no status, an old one (over 5 minutes), or has had a problem for over 10 minutes.
+
+It prints `skip`, with the reason on stderr, while the M4 sleeps, is away or just woke, while T3 does not run on a Mac, and
+while a problem is younger than its limit, unless another part already proves a fault. A hub that cannot be read is
+`MISSING`. The posted line says in words what is wrong and names no thread or account.
+
 Install from a merged tree (the job runs from a snapshot, so a worktree cleanup cannot break it). Set `OUTBOX` to the orc outbox file first; its path stays out of this public repo:
 
 ```sh
