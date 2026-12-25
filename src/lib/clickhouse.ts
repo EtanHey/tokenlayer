@@ -32,7 +32,8 @@ export function encodeRow(row: unknown): Buffer {
  * Tables where a retried batch is stored again instead of being skipped. ClickHouse 26.10 writes an insert's token
  * before it commits the rows, so after a kill between the two it answers OK to the retry and stores nothing
  * (https://github.com/ClickHouse/ClickHouse/issues/122275), and ship and drain then drop their own copy.
- * A second copy is safe here: the engine replaces it, and every reader allows for it (tests/integration/insert-kill.it.test.ts).
+ * A second copy changes no sum, level or reset (tests/integration/insert-kill.it.test.ts). It does carry a later
+ * `ingested_at`, and that is the one a merge keeps (docs/telemetry.md, "Drain guarantees").
  */
 const RETRIES_STORE_AGAIN = new Set(["session_events", "proxy_usage"]);
 

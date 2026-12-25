@@ -47,6 +47,11 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   after a hard kill in between it answered OK to the retry and stored nothing
   ([issue 122275](https://github.com/ClickHouse/ClickHouse/issues/122275)). Replacement removes the extra copy;
   sums over `proxy_usage` need `FINAL`.
+- **The price of not losing the row:** when an insert was stored but its answer was lost, the retry stores the row again
+  with a later `ingested_at`, and after a merge only that copy stays. A forecast replay then sees the reading as known
+  later, by the retry's delay (`min(ingested_at)` in `src/forecast/history.ts`). In `session_events`, when two events of
+  one session have the same time and different folders, the tie can go to the other folder. Sums, levels and resets do
+  not change.
 - Items that cannot be mapped go to `rejects.ndjson` with identity fields redacted.
 - **Failed writes:** the pass ends and logs `spool write failed for N usage rows` or
   `rejects write failed for N of M items`, with the cause.
