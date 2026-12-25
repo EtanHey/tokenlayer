@@ -16,11 +16,12 @@ Shared rules live in the skills: `/agent-routing` (who builds, who reviews), `/p
 
 One install per batch of PRs, from the M1, with `scripts/after-merge-install.ts`. Order, checks and rollback: `docs/after-merge-install.md`.
 
-1. Turn the T3 project setting `autoPull` off on both Macs' tokenlayer projects. The installer stops unless both root checkouts are exactly at its commit.
+1. Turn the T3 project setting `autoPull` off on both Macs' tokenlayer projects. The installer fast-forwards a root checkout that is clean and on main, then stops unless it is exactly at the commit. It cannot move one back that is already past it.
 2. Rehearse: the same command without `--apply` reads and prints, and changes nothing.
-3. Apply through the M1's heavy line: `heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --commit <sha> --apply`. It needs at least 40 GiB free on the M1.
-4. If it stops, fix the cause and rerun: finished steps are skipped. Its printed rollback is the way back.
-5. Turn `autoPull` on again on both.
+3. On the M1, run `scripts/deploy/setup.sh drift` from a checkout at the commit. A scheduled job (agy-quota, hubupdate, usage-daily, forecast, modelcheck) named `DRIFT` is reloaded even while it runs, which ends that run. For hubupdate that can cut off a hub upgrade and mark the version as failed. Apply only while `launchctl print gui/$(id -u)/com.tokenlayer.<job>` shows no `pid`. The heavy line can delay the start, so read `~/Library/Logs/tokenlayer/hubupdate.log` afterwards too.
+4. Apply through the M1's heavy line: `heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --commit <sha> --apply`. It needs at least 40 GiB free on the M1.
+5. If it stops, keep that first run's output and its backup, `~/.config/tokenlayer/backups/after-merge-<stamp>/`. Fix the cause and rerun: finished steps are skipped. To go back after a rerun, restore the plists from the first run's backup. The rerun may have backed up plists that were already changed, and its printed rollback uses those.
+6. Turn `autoPull` on again on both.
 
 Never restart an installed job by hand: the installer restarts what needs it and checks it, and a bare `bootout` can cut off a drain pass. One exception: after a template change to ship, drain, fable or dashboard, drift stops the run until you install that job with `setup.sh` (commands: `docs/pinned-installs.md`). ClickHouse restarts only in an approved window (`--clickhouse-window`).
 
@@ -44,6 +45,13 @@ The row guard refuses a changed `growth` in either direction without the `ratche
 
 ## Live checks after an install
 
-- **Both shippers write:** on the M1, in `~/.config/tokenlayer/ratchet-live`, run `bun ratchet/live.ts ship_heartbeat_age_s_m1`, then the same with `_m4`. Each prints seconds; up to 900 is good. `skip` means the M4 is asleep, away or just woke, so it proves nothing.
+These come first. Then do the checks in `docs/after-merge-install.md` § Verify the ClickHouse limits, over two 15-minute cycles.
+
+- **Both shippers write:** on the M1, in `~/.config/tokenlayer/ratchet-live`, run `bun ratchet/live.ts ship_heartbeat_age_s_m1`, then the same with `_m4`. Each prints seconds; up to 900 is good. `skip` means the M4 is asleep, away or just woke, so it proves nothing. A shipper can beat while every pass fails: `ship_heartbeat_failing_m1` and `_m4` must read 0.
 - **No drift:** `scripts/deploy/setup.sh drift` on each Mac exits 0. On the M1 a `DRIFT clickhouse` alone may wait for its window.
-- **Live rows green:** `~/.config/tokenlayer/ratchet-live-state.json` on the M1 has no `fail`, and its `updated_at` is later than the install. The job runs every 15 minutes. Its `ship_heartbeat_failing_*` rows catch a shipper that still beats while every pass fails.
+- **Live rows green:** the state file `ratchet-live-state.json` does not prove it, because a skipped row keeps its old state there. Read `~/Library/Logs/tokenlayer/ratchet-live.log` on the M1. The job runs every 15 minutes and ends each run with one JSON line; take one whose `at` is after the install. A row was measured and is green when all three hold:
+  - it is not in that line's `fail`;
+  - no `<row>: skipped, state held` stands above the line, back to the run before;
+  - its text under `say`, if it has one, does not contain `not posted`.
+
+  For a skipped row, run `bun ratchet/live.ts <row>` as above until it prints a value. Its limit is the `threshold` it prints, else the row's `ceiling` in `ratchet/rows.json`.
