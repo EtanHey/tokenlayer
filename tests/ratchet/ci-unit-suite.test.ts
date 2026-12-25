@@ -9,7 +9,7 @@ test("parallel shards and the serial phase preserve Bun's inventory and propagat
   const root = mkdtempSync(join(tmpdir(), "tokenlayer-shard-test-"));
   const cwd = join(root, "repo"), unitOutput = join(root, "unit.txt"), unitJunit = join(root, "unit.xml");
   const bin = join(root, "bin");
-  const phaseReceipts = join(root, "phases");
+  const phaseReceipts = join(root, "phases"), trace = join(root, "trace.txt");
   const indices = Array.from({ length: 8 }, (_, index) => index);
   mkdirSync(join(cwd, "tests"), { recursive: true });
   mkdirSync(bin);
@@ -74,8 +74,16 @@ exec "$REAL_BUN" "$@"
 `, { mode: 0o755 });
     const sharded = run(["node", runner], {
       PATH: `${bin}:${process.env.PATH}`, REAL_BUN: process.execPath, PHASE_RECEIPTS: phaseReceipts,
+      TOKENLAYER_TEST_TIMING_FILE: trace, TOKENLAYER_CH_TIMING_LABEL: "candidate",
     });
     expect(sharded.exitCode, sharded.stderr.toString()).toBe(0);
+    // The run hands over the weights that would refresh its own table, and says that this one is out of date:
+    // none of the fixture's eight parallel files is in it.
+    const traced = readFileSync(trace, "utf8").trim().split("\n");
+    const weights = JSON.parse(traced.find(line => line.startsWith("candidate weights "))?.slice("candidate weights ".length) ?? "{}");
+    expect(Object.keys(weights).sort()).toEqual([...indices.map(index => index === 7 ? "tests/7&.test.ts" : `tests/${index}.test.ts`), ...isolatedFiles].sort());
+    expect(Object.values(weights).every(Number.isFinite)).toBe(true);
+    expect(traced.filter(line => line.startsWith("candidate warning "))).toEqual([expect.stringMatching(/^candidate warning 8 of 8 parallel test files have no weight/)]);
     expect(readFileSync(unitOutput, "utf8")).toContain(`${indices.length + isolatedFiles.length} pass`);
     const cases = (file: string) => [...readFileSync(file, "utf8").matchAll(/<testcase name="([^"]*)"/g)].map(match => match[1]).sort();
     expect(cases(unitJunit)).toEqual(cases(serialReport));

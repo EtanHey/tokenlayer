@@ -135,4 +135,4 @@ test('last-await source/ledger drift, missing ACK and bad FINAL cannot publish c
       if (fault === 'collision') expect(fs.readFileSync(join(f.ledger, 'manifest.json'), 'utf8')).toBe('EXISTING');
     } finally { release?.(); commit.mockRestore(); io.mockRestore(); f.restore(); mode = 'ok'; for (const r of releases.splice(0)) r(); }
   }
-});
+}, 20_000); // 13 acquisitions with real fsyncs, and one waits out its 2 s request deadline: 5.04 s on a slow GitHub machine.

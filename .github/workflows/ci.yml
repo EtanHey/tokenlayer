@@ -6,11 +6,16 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A push, its new body and its label each start a run, because the row guard reads the label and the
+# body from the event. Only the newest run of a PR counts; a run on main is never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   ci:
     runs-on: ubuntu-latest
     outputs: { median: '${{ steps.ratchet.outputs.median }}' }
-    timeout-minutes: 20
+    timeout-minutes: 45 # TEMPORARY while this PR measures its own runner; 25 before review
     steps:
       # The runner context is not available in job-level env; export the path from a step instead.
       - name: Test timing files
@@ -141,7 +146,25 @@ jobs:
           if test -f "$TOKENLAYER_TEST_TIMING_FILE"; then
             awk '/^(base|candidate) tests\/(integration\/(repartition|history-failure)\.it|lib\/local-clickhouse-prewarm)\.test\.ts [0-9]+ms$/ { print "test file timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
             awk '/^(base|candidate) unit-(shard-[0-9]+|serial) [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit phase timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk 'sub(/^candidate weights /, "") { print "unit file weights: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk 'sub(/^candidate warning /, "") { print "::warning title=Unit suite::" $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
           fi
+      # TEMPORARY, removed before review: the ratchet above runs main's runner, so run this PR's own one too.
+      - name: This PR's own suite runner
+        if: always()
+        env: { TOKENLAYER_CH_PREWARM: '0', TOKENLAYER_CH_TIMING_LABEL: candidate }
+        run: |
+          mkdir -p .local
+          export TMPDIR="$PWD/.local" TOKENLAYER_TEST_TIMING_FILE="$RUNNER_TEMP/own-runner.txt" TOKENLAYER_CH_TIMING_FILE="$RUNNER_TEMP/own-ch.jsonl"
+          export RATCHET_UNIT_OUTPUT="$RUNNER_TEMP/own-unit.txt" RATCHET_UNIT_JUNIT="$RUNNER_TEMP/own-unit.xml"
+          status=0
+          node ratchet/ci-unit-suite.mjs 2>"$RUNNER_TEMP/own-err.txt" || status=$?
+          tail -n 60 "$RUNNER_TEMP/own-err.txt"
+          grep -E '^model name' /proc/cpuinfo | sort | uniq -c
+          sed 's/^/own runner: /' "$TOKENLAYER_TEST_TIMING_FILE"
+          test ! -f "$RATCHET_UNIT_JUNIT" || grep -oE '<testcase name="[^"]*"[^>]* time="[0-9.]+"[^>]*>' "$RATCHET_UNIT_JUNIT" |
+            sed -E 's/.*name="([^"]*)".* time="([0-9.]+)".* file="([^"]*)".*/\2 \3 \1/' | sort -rn | head -n 70 | sed 's/^/own test: /'
+          exit "$status"
   raise-floor:
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
