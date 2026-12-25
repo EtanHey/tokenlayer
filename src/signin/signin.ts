@@ -149,10 +149,19 @@ export async function signin(name: string, o: Options): Promise<number> {
   }
   if (!claudePage(url, state)) { await cancel(); return stop("The hub gave a link that is not Claude's sign-in page, so I did not open it."); }
 
-  let sent = false, closed = false, pending = true;
+  // `reached`: the hub has, or may have, the address, so it may finish the sign-in without this screen.
+  let sent = false, reached = false, closed = false, pending = true;
+  const leave = async () => {
+    pending = false;
+    const { body } = await cancel();
+    if (!reached || body.cancelled === true) return stop("The window was closed before the sign-in finished.");
+    o.say("\nI DON'T KNOW WHETHER IT WORKED. The window was closed while the hub was finishing the sign-in."
+      + "\nTo see how the account stands, run " + SIGNIN + " without a name.\n");
+    return 1;
+  };
   const send = async (address: string) => {
     if (sent) return;
-    sent = true;
+    sent = reached = true;
     const { status } = await call("/oauth/callback", { method: "POST", body: JSON.stringify({ provider: "claude", redirect_url: address }) });
     if (status === 200) return o.say("Address accepted. Finishing the sign-in...");
     sent = false;
@@ -194,7 +203,7 @@ export async function signin(name: string, o: Options): Promise<number> {
     const until = Date.now() + o.giveUpMs;
     while (pending) {
       await Bun.sleep(o.pollMs);
-      if (o.signal.aborted || (closed && !sent)) return stop("The window was closed before the sign-in finished.");
+      if (o.signal.aborted || (closed && !sent)) return await leave();
       const { body } = await call("/oauth/status?state=" + encodeURIComponent(state));
       if (body.status === "error") { pending = false; return stop(reason(text(body.error)) + "\nRun the same command again to retry."); }
       if (body.status === "ok") pending = false;
@@ -214,7 +223,9 @@ export async function signin(name: string, o: Options): Promise<number> {
     }
     if (!heard) return stop("The hub took the sign-in, but then stopped answering, so I could not check it.");
     if (!done) return stop("The hub took the sign-in, but still does not show the account as signed in.");
-    if (accountEmail(after!.email) !== accountEmail(before.email)) return stop("The hub now shows a different address for this account. Tell the tokenlayer lead.");
+    // The hub compares addresses without case too, and may learn one it did not have.
+    const was = accountEmail(before.email)?.toLowerCase();
+    if (was && accountEmail(after!.email)?.toLowerCase() !== was) return stop("The hub now shows a different address for this account. Tell the tokenlayer lead.");
     o.say("\nSIGNED IN as " + who + ".\nChecking that it answers requests. This takes up to a minute; you can close the window.", mine);
 
     // Only a request an agent sends through the hub can prove it: this screen sends none of its own.

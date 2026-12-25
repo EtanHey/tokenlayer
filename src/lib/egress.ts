@@ -26,9 +26,11 @@ export function sanitizeOutput(text: string): string {
 export const SIGNIN = '~/Gits/tokenlayer/scripts/signin';
 /** Sanitize, but let that command and these exact account addresses through. The caller has checked them with accountEmail. */
 export function sanitizeNaming(text: string, addresses: string[]): string {
-  // Private-use characters stand in for them while everything around them is redacted.
+  // Registered secrets go first, so one that contains an address is still removed whole.
   let out = text.replace(/[\uE000-\uF8FF]/g, '');
-  const named = [SIGNIN, ...addresses].filter(a => a && (!exactPattern || a.replace(exactPattern, '') === a)).slice(0, 0x1000);
+  if (exactPattern) out = out.replace(exactPattern, '[redacted]');
+  // Private-use characters stand in for the kept texts while everything around them is redacted.
+  const named = [SIGNIN, ...addresses].filter(Boolean).slice(0, 0x1000);
   named.forEach((address, i) => { out = out.replaceAll(address, String.fromCharCode(0xE000 + i)); });
   return sanitizeOutput(out).replace(/[\uE000-\uF8FF]/g, c => named[c.charCodeAt(0) - 0xE000] ?? '');
 }

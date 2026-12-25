@@ -5,8 +5,9 @@ import { labelHash } from "../../src/lib/hash";
 
 /** ok: signs in and serves. idle: signs in, no request follows. slow: shows the new state late. other: another account
  * approved. exchange, refused: the hub's own refusals. unbound: not tied to the account asked for. link: not Claude's page.
- * swapped: the account comes back with another address. */
-export type Mode = "ok" | "idle" | "slow" | "other" | "exchange" | "refused" | "unbound" | "link" | "swapped";
+ * swapped: the account comes back with another address. named: it had none before. recased: only the letter case changes.
+ * saving: the hub is already saving, so a cancel comes too late. waiting: the hub has the address but can still cancel. */
+export type Mode = "ok" | "idle" | "slow" | "other" | "exchange" | "refused" | "unbound" | "link" | "swapped" | "named" | "recased" | "saving" | "waiting";
 
 export const EMAIL = "someone@example.com";
 export const short = (index: string) => labelHash(index).slice(0, 4);
@@ -20,13 +21,15 @@ export function signinHub(mode: Mode, port = 0) {
   const files = () => {
     if (got) listed++;
     const now = Date.now();
-    const signed = got && ["ok", "idle", "swapped"].includes(mode) || (mode === "slow" && listed > 3);
+    const signed = got && ["ok", "idle", "swapped", "named", "recased"].includes(mode) || (mode === "slow" && listed > 3);
+    const email = mode === "named" && !signed ? undefined : mode === "swapped" && signed ? "stranger@example.com"
+      : mode === "recased" && signed ? "SOMEONE@example.com" : EMAIL;
     const good = { provider: "claude", account_type: "oauth", status: "active", disabled: false, requires_sign_in: false, priority: 50,
       access_token_expires_at: iso(now + 4 * 3600_000), last_inference_verified_at: iso(now - 60_000) };
     const bad = { status: "error", unavailable: true, requires_sign_in: true, status_message: "unauthorized (refresh token invalid)",
       access_token_expires_at: iso(now - 3600_000), last_inference_verified_at: iso(now - 3600_000) };
     return [
-      { ...good, id: "claude-one.json", auth_index: "one", email: signed && mode === "swapped" ? "stranger@example.com" : EMAIL,
+      { ...good, id: "claude-one.json", auth_index: "one", email,
         ...(signed ? { access_token_expires_at: iso(now + 8 * 3600_000), last_inference_verified_at: iso(mode === "ok" ? now + 1000 : now - 3600_000) } : bad) },
       { ...good, id: "claude-two.json", auth_index: "two", email: "other@example.com" },
       { ...good, ...bad, id: "claude-three.json", auth_index: "three" },
@@ -56,13 +59,13 @@ export function signinHub(mode: Mode, port = 0) {
       return reply({ status: "ok" });
     }
     if (path === "/oauth/status") {
-      if (!got || ++polls < 2) return reply({ status: "wait" });
+      if (!got || ++polls < 2 || mode === "saving" || mode === "waiting") return reply({ status: "wait" });
       if (mode === "other") return reply({ status: "error", error: "Authenticated account does not match target credential" });
       if (mode === "exchange") return reply({ status: "error", error: "Failed to exchange authorization code for tokens" });
       if (mode === "refused") return reply({ status: "error", error: "Bad request" });
       return reply({ status: "ok" });
     }
-    if (path === "/oauth/session") return reply({ status: "ok", cancelled: true });
+    if (path === "/oauth/session") return reply({ status: "ok", cancelled: !(got && mode === "saving") });
     return reply({}, 404);
   } });
   hub.port = web.port!;

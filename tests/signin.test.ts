@@ -72,6 +72,25 @@ test.each<[Mode, string]>([
   expect(s.text).not.toContain("\nSIGNED IN");
 });
 
+test.each<[string, Mode, string]>([
+  ["the hub had no address before", "named", short("one")], ["only the letter case of the address changes", "recased", EMAIL],
+])("a good sign-in stays a good one when %s", async (_name, mode, name) => {
+  const s = await screen(mode, browser, name);
+  expect(s.text).toContain("\nSIGNED IN as ");
+  expect(s.text).not.toContain("NOT SIGNED IN");
+  expect(s.code).toBe(0);
+});
+
+test.each<[string, Mode, boolean]>([["is already saving", "saving", false], ["confirms it cancelled", "waiting", true]])(
+  "Control-C after the address was sent, when the hub %s", async (_name, mode, known) => {
+    const s = await screen(mode, async o => { await browser(o); await Bun.sleep(30); o.abort(); });
+    expect(s.code).toBe(1);
+    expect(s.text.includes("NOT SIGNED IN")).toBe(known);
+    expect(s.text.includes("I DON'T KNOW WHETHER IT WORKED")).toBe(!known);
+    expect(s.text.includes("run ~/Gits/tokenlayer/scripts/signin without a name")).toBe(!known);
+    expect(s.calls.filter(c => c === "DELETE /oauth/session")).toHaveLength(1);
+  });
+
 test.each<[string, Mode, string, string, Partial<Options>]>([
   ["an unknown address", "ok", "nobody@example.com", "The hub has no account nobody@example.com.", {}],
   ["an unknown short ID", "ok", "0000", "The hub has no account 0000.", {}],
@@ -153,7 +172,7 @@ test("on the M4 the M1's screen is shown as it is, its Claude link opens once, a
 });
 
 /** The real scripts/signin, in a real terminal, with an empty home folder: it can find no key of ours. */
-async function real(args: string[], act?: (text: string, write: (s: string) => void) => void, terminal = true) {
+async function real(args: string[], act?: (text: string, terminal: Bun.Terminal, kill: (signal: NodeJS.Signals) => void) => void, terminal = true) {
   const home = mkdtempSync(join(tmpdir(), "signin-home-"));
   const command = [join(import.meta.dir, "../scripts/signin"), ...args], env = { PATH: process.env.PATH, HOME: home };
   try {
@@ -162,7 +181,7 @@ async function real(args: string[], act?: (text: string, write: (s: string) => v
       return { text: await new Response(p.stdout).text(), code: await p.exited };
     }
     let text = "";
-    const p = Bun.spawn(command, { env, terminal: { cols: 200, data: (t, bytes) => { text += Buffer.from(bytes).toString(); act?.(text, s => t.write(s)); } } });
+    const p = Bun.spawn(command, { env, terminal: { cols: 200, data: (t, bytes) => { text += Buffer.from(bytes).toString(); act?.(text, t, signal => p.kill(signal)); } } });
     const code = await p.exited;
     await Bun.sleep(50);
     p.terminal?.close();
@@ -210,15 +229,23 @@ test("the real script lists the accounts by email without a name, and refuses to
   } finally { hub.stop(); }
 }, 20_000);
 
-test("Control-C in the real script ends the sign-in on the hub", async () => {
-  const hub = signinHub("ok");
-  let pressed = false;
-  try {
-    const s = await real([EMAIL, "--trial-port=" + hub.port], (text, write) => {
-      if (!pressed && text.includes("You have 5 minutes.")) { pressed = true; write("\x03"); }
-    });
-    expect(s.text).toContain("NOT SIGNED IN. The window was closed");
-    expect(s.code).toBe(1);
-    expect(hub.calls.at(-1)).toBe("DELETE /oauth/session");
-  } finally { hub.stop(); }
-}, 20_000);
+const endings = {
+  "Control-C": t => { t.write("\x03"); }, "SIGTERM": (_t, kill) => kill("SIGTERM"), "a closed window": t => t.close(),
+} satisfies Record<string, (t: Bun.Terminal, kill: (signal: NodeJS.Signals) => void) => void>;
+test.each(Object.entries(endings).flatMap(([name, end]) => [[name, "before", end], [name, "after", end]] as const))(
+  "the real script ends the sign-in on the hub on %s, %s the address was sent", async (name, when, end) => {
+    const hub = signinHub("saving");
+    let sent = false, ended = false;
+    try {
+      const s = await real([EMAIL, "--trial-port=" + hub.port], (text, terminal, kill) => {
+        if (!text.includes("You have 5 minutes.")) return;
+        if (when === "after" && !sent) { sent = true; terminal.write(callback(hub.state) + "\n"); }
+        if (!ended && (when === "before" || text.includes("Address accepted"))) { ended = true; end(terminal, kill); }
+      });
+      expect(ended).toBe(true);
+      expect(s.code).toBe(1);
+      expect(hub.calls.filter(c => c === "DELETE /oauth/session")).toHaveLength(1);
+      // Nobody can read a closed window.
+      if (name !== "a closed window") expect(s.text).toContain(when === "before" ? "NOT SIGNED IN. The window was closed" : "I DON'T KNOW WHETHER IT WORKED");
+    } finally { hub.stop(); }
+  }, 20_000);

@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { hubTarget } from "../src/hubupdate/target";
+import { accountDomain } from "../src/lib/account-email";
+import { sanitizeOutput } from "../src/lib/egress";
 import { labelHash } from "../src/lib/hash";
 import { check, newest } from "../src/modelcheck/main";
 
@@ -403,6 +405,25 @@ test.each<[string, unknown]>([
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("in") + "\n");
   expect(f.alarm()).toContain("\nRun: " + command + short("in") + "\n");
   expect(f.alarm()).not.toContain("example.com");
+  // What modelcheck.log gets: writeOut passes every line through sanitizeOutput.
+  expect(sanitizeOutput(f.lines.join("\n"))).not.toContain("@");
+});
+
+test("a domain the log's redactor would leave readable is never named", () => {
+  for (const domain of ["exa_mple.com", "example.c1"]) expect([domain, accountDomain.test(domain)]).toEqual([domain, false]);
+  for (const domain of ["example.com", "sub.example.com", "x-1.y2.example.com"]) expect([domain, accountDomain.test(domain)]).toEqual([domain, true]);
+});
+
+test("a named address reaches the inbox and never the log", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const named = ["someone@example.com", "SOMEONE@example.com", "someone@mail.example"];
+  f.options.accounts = named.map((email, i) => account("n" + i, f.options.now, 1, { email, requires_sign_in: true }));
+  expect(await check(f.routed)).toBe(1);
+  for (const email of named) expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: " + email + " (claude ");
+  const log = sanitizeOutput(f.lines.join("\n"));
+  expect(log.match(/ACCOUNT NEEDS SIGN-IN: \[redacted\] \(claude /g)).toHaveLength(3);
+  expect(log).not.toContain("@");
 });
 
 test("the command fits one account only: a shared email or a shared short ID is never offered", async () => {
