@@ -14,9 +14,9 @@ Revision ID is lowercase SHA256 of UTF8 JSON.stringify, no LF, of fixed tuple
 Acquisition ID hashes ["raw-document-acquisition-v1",revisionId,method,observedAt,receiptHash]
 identically. Replay exact manifest fields; observedAt is acquisition UTC, never an
 event clock. Receipt hash references evidence, not its truth or source completeness.
-ReplacingMergeTree(revision_id,acquisition_id) gives logical replay via FINAL after
-the finite1000-block token window; physical duplicates can persist until merge. New
-bytes give a new revision; new acquisition evidence remains separate. Cross-path/Mac
+Inserts disable token deduplication, so replay can store another copy immediately.
+Use `FINAL` to read one row per `(revision_id, acquisition_id)` before ReplacingMergeTree
+merges the copies. New bytes give a new revision. New acquisition evidence remains separate. Cross-path/Mac
 revisions stay distinct; equal hash+length is only a candidate byte relationship.
 Archive locators must bind container hash/member name/ordinal in a future adapter.
 Origin machine/path/proof and historical writer version stay UNKNOWN. No inferred

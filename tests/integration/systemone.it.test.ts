@@ -29,13 +29,15 @@ describe.skipIf(!clickhouseBinary())("Jev ledgers → real local ClickHouse syst
   const opts = (state = "state.json") => ({ machine: "fixture", roots: [join(dir, "roots")], maxDepth: 3, statePath: join(dir, state), clickhouse: ch.client });
   const scalar = async (sql: string) => Number((await ch.client.exec(sql)).trim());
 
-  test("one row per call, every ledger line accounted for, and a lost state re-read adds no rows", async () => {
+  test("every ledger line is accounted for and replay after state loss leaves one row per call with FINAL and after merging", async () => {
     const first = await drainOnce(opts());
     expect(first).toMatchObject({ lines: 325, reservations: 163, reconciliations: 162, calls: 163, inserted: 163, unreconciled: 1 });
     expect(await scalar("SELECT count() FROM tokenlayer.systemone_calls FINAL")).toBe(163);
     expect(await scalar("SELECT countIf(isNotNull(reserved_at)) + countIf(isNotNull(reconciled_at)) FROM tokenlayer.systemone_calls FINAL")).toBe(325);
-    // A fresh state file re-sends the identical batch; its deduplication token makes the insert a no-op.
+    // A fresh state file sends the batch again. FINAL collapses copies before a merge removes them.
     expect((await drainOnce(opts("lost-state.json"))).inserted).toBe(163);
+    expect(await scalar("SELECT count() FROM tokenlayer.systemone_calls FINAL")).toBe(163);
+    await ch.client.exec("OPTIMIZE TABLE tokenlayer.systemone_calls FINAL");
     expect(await scalar("SELECT count() FROM tokenlayer.systemone_calls")).toBe(163);
   });
 

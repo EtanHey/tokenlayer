@@ -22,7 +22,8 @@ A failed or crashed call leaves its reservation unreconciled. The ledger holds n
    It holds `jev-state.json.lock` meanwhile: a second pass is refused with exit 1, a `--dry-run` is not.
 
 The table is a `ReplacingMergeTree(ingested_at)` ordered by `reservation_id`, so count with `FINAL`.
-A lost state file re-sends the same batch with the same deduplication token, so no rows are added.
+If the state file is lost, the drain sends the batch again. ClickHouse stores the copies until a merge.
+`FINAL` counts each reservation once, keeping the row with the latest `ingested_at`.
 `accounting_quality` is `measured`, `reserved_max` (jev.py booked the 64k maximum because the API
 returned no usage), `unreconciled` or `orphan_reconciliation`.
 
