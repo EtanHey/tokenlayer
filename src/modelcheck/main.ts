@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { statePath } from "../fable/storage";
 import { hubTarget, type Target } from "../hubupdate/target";
 import { loadEnvFiles } from "../lib/env";
-import { sanitizeOutput, writeOut } from "../lib/egress";
+import { sanitizeNaming, writeOut } from "../lib/egress";
 import { storedFull, troubles, type Trouble } from "./accounts";
 import { dailyCodexLong, readLive } from "./codex-long";
 
@@ -42,8 +42,8 @@ type Options = {
   get: (url: string, headers: HeadersInit) => Promise<Response>;
 };
 
-/** Posts when at least one of the ids is new that day. */
-function alarm(o: Options, ids: string[], title: string, details: string[]) {
+/** Posts when at least one of the ids is new that day. Only the address the alarm is about gets past the redactor. */
+function alarm(o: Options, ids: string[], title: string, details: string[], email: string | null = null) {
   const zone = { timeZone: "Asia/Jerusalem" };
   const day = o.now.toLocaleDateString("sv-SE", zone);
   const time = o.now.toLocaleTimeString("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" });
@@ -53,7 +53,7 @@ function alarm(o: Options, ids: string[], title: string, details: string[]) {
   const fresh = ids.filter(id => !seen.includes(id));
   if (!fresh.length) return;
   const heading = "### hub-modelcheck -> @orc @t3code-lead (" + time + " IST) " + title;
-  appendFileSync(o.inbox, sanitizeOutput(["", heading, ...details, ""].join("\n")));
+  appendFileSync(o.inbox, sanitizeNaming(["", heading, ...details, ""].join("\n"), email ? [email] : []));
   appendFileSync(file, fresh.join("\n") + "\n");
 }
 
@@ -133,7 +133,7 @@ export async function check(o: Options) {
     const ids = [...missing].sort().join(", ");
     if (ids) alarm(o, [ids], "MODEL GAP: " + ids,
       [...gaps, "The hub refuses these models until its catalog lists them."]);
-    for (const a of accounts) alarm(o, [a.id], a.title, a.details);
+    for (const a of accounts) alarm(o, [a.id], a.title, a.details, a.email);
     // One id per source without its nightly tag, so a source that fails later the same day still alarms.
     const sources = errors.map(e => "unreadable " + e.replace(/ v\d.*$/, ""));
     if (errors.length) alarm(o, sources, "UNREADABLE", ["Could not read " + errors.join(", ")]);
