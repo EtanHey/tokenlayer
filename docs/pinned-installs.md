@@ -170,6 +170,18 @@ Could not read the newest T3 nightly on GitHub (tag list): timed out after 30 s.
   first run after an install), damaged or cannot be written, one miss is enough for a post.
 - Only one run works at a time (`run.lock` in the state folder). A second one, started by hand say, logs that, checks and
   posts nothing, and exits 2, because it has no answer. When the lock file cannot be opened, the log says so and the run goes on without it.
+- When the run at work started more than 30 minutes ago, the second one posts `STUCK`, once a day, with that start time and the
+  process that holds the lock. It still checks nothing and leaves the lock alone. When the lock file does not say who holds it and
+  since when, only the log says so. Time counts by the Mac's clock, so a run that slept with its Mac, or a clock that was set forward,
+  can raise the alarm too; nothing is stopped by it, and the next run that gets the lock checks as usual. launchd starts no second
+  run beside its own, so a stuck run that launchd started itself is not reported until somebody starts one by hand.
+- A miss is posted before it is recorded, so a run that is killed in between is not a lost alarm.
+
+```
+STUCK: the model check
+The model check has been stuck since 25 Dec, 15:02 IST, and nothing was checked since: neither the models nor the hub's accounts.
+Process 4711 on the Mac that runs this check is in the way. Once it has ended, the next run checks again.
+```
 
 `--git-timeout <seconds>` changes the 30 s limit of the tag list.
 

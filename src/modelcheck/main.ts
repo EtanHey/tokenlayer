@@ -69,7 +69,7 @@ type Options = {
 };
 
 /** One post about the entries that are new that day; those posted earlier are left out. Only the address the alarm is about gets past the redactor. */
-function alarm(o: Options, kind: string, entries: Pick<Trouble, "id" | "title" | "details">[], email: string | null = null) {
+function alarm(o: Pick<Options, "inbox" | "state" | "now">, kind: string, entries: Pick<Trouble, "id" | "title" | "details">[], email: string | null = null) {
   const zone = { timeZone: "Asia/Jerusalem" };
   const day = o.now.toLocaleDateString("sv-SE", zone);
   const time = o.now.toLocaleTimeString("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" });
@@ -172,42 +172,49 @@ export async function check(o: Options) {
       o.log(label + " unreadable: " + miss(source, name, step, error, step !== "installed app"));
     }
   }
-  // Written before the alarm: a run that dies in between leaves its miss on record, so the next one alarms.
-  let recorded = true;
-  try {
-    mkdirSync(o.state, { recursive: true });
-    writeFileSync(record + ".tmp", JSON.stringify(sources.filter(s => unread.some(u => u.id === s))));
-    renameSync(record + ".tmp", record);
-  } catch {
-    recorded = false;
-    o.log("record of missed reads not written");
-  }
-  // A miss that cannot be remembered, or compared with the run before, alarms now: waiting for the next run could hide it for good.
-  const known = recorded ? last : undefined;
-  const due = unread.filter(u => !u.github || !known || known.includes(u.id));
-  for (const u of unread) if (!due.includes(u)) o.log(u.id + ": first miss, no alarm unless the next run misses it too");
-  try {
-    const ids = [...missing].sort().join(", ");
-    if (ids) alarm(o, "MODEL GAP: ", [{ id: ids, title: ids,
-      details: [...gaps, "The hub refuses these models until its catalog lists them."] }]);
-    for (const a of accounts) alarm(o, "", [a], a.email);
-    // One id per source without its nightly tag, so a source that fails later the same day still alarms.
-    alarm(o, "UNREADABLE: ", due.map(u => ({ id: "unreadable " + u.id, title: u.name,
-      details: ["Could not read " + u.text + (!u.github ? "" : known ? " The run before missed it too."
-        : " There is no usable record of the run before, so one miss is enough.")] })));
-  } catch {
-    o.log("alarm or state write failed");
-    return 2;
-  }
-  return unread.length || !recorded ? 2 : missing.size || accounts.length ? 1 : 0;
+  let posted = true;
+  /** After the first failure nothing more is posted: what cannot be marked as posted would come again every run. */
+  const post = (send: () => void) => {
+    if (posted) try { send(); } catch { posted = false; o.log("alarm or state write failed"); }
+  };
+  // One id per source without its nightly tag, so a source that fails later the same day still alarms.
+  const unreadable = (list: typeof unread, why: string) => post(() => alarm(o, "UNREADABLE: ", list.map(u =>
+    ({ id: "unreadable " + u.id, title: u.name, details: ["Could not read " + u.text + (u.github ? why : "")] }))));
+  const noRecord = " There is no usable record of the run before, so one miss is enough.";
+  // A miss that cannot be compared with the run before alarms now: waiting for the next run could hide it for good.
+  const due = unread.filter(u => !u.github || !last || last.includes(u.id)), first = unread.filter(u => !due.includes(u));
+  const write = (missed: readonly string[]) => {
+    try {
+      mkdirSync(o.state, { recursive: true });
+      writeFileSync(record + ".tmp", JSON.stringify(missed));
+      renameSync(record + ".tmp", record);
+      return true;
+    } catch { return false; }
+  };
+  // Posted before the new record is written: a run killed in between leaves the old record, so the next miss is due again
+  // and the day's file keeps it from being posted twice. The other way round, a success in the next run hid it for good.
+  // A first miss must survive that kill too, so it joins the old record before the post; a source that is fine again then
+  // stays on record as well, which only makes its next miss alarm one run early.
+  if (last && due.length && first.length) write(sources.filter(s => last.includes(s) || first.some(u => u.id === s)));
+  unreadable(due, last ? " The run before missed it too." : noRecord);
+  const recorded = write(sources.filter(s => unread.some(u => u.id === s)));
+  if (!recorded) o.log("record of missed reads not written");
+  if (recorded) for (const u of first) o.log(u.id + ": first miss, no alarm unless the next run misses it too");
+  // The next run cannot know about these, so they alarm now.
+  else unreadable(first, noRecord);
+  const ids = [...missing].sort().join(", ");
+  if (ids) post(() => alarm(o, "MODEL GAP: ", [{ id: ids, title: ids,
+    details: [...gaps, "The hub refuses these models until its catalog lists them."] }]));
+  for (const a of accounts) post(() => alarm(o, "", [a], a.email));
+  return !posted || unread.length || !recorded ? 2 : missing.size || accounts.length ? 1 : 0;
 }
 
 /**
  * Held for the whole job: two runs at once would both read "nothing missed before" and both call a miss the first one.
  * A lock that cannot be opened (another user's file, say) must not silence the job for good, so that is not "taken".
  */
-function runLock(state: string): (() => void) | "taken" | undefined {
-  const path = state + "/run.lock";
+function runLock(state: string, name = "/run.lock"): (() => void) | "taken" | undefined {
+  const path = state + name;
   try {
     mkdirSync(state, { recursive: true });
     const release = flockLock(path);
@@ -215,6 +222,42 @@ function runLock(state: string): (() => void) | "taken" | undefined {
     closeSync(openSync(path, "r+"));
     return "taken";
   } catch {}
+}
+
+/** The run that holds the lock, from the note it left there. Undefined unless the note is sound and its process still lives. */
+function holder(state: string): { pid: number; since: Date } | undefined {
+  try {
+    const { pid, at } = JSON.parse(readFileSync(state + "/run.lock", "utf8")) as { pid: unknown; at: string };
+    const since = new Date(at);
+    if (since.toISOString() !== at || typeof pid !== "number" || !Number.isInteger(pid) || pid < 1) return;
+    // A run takes the lock a moment before it writes its note. Until then the note is an earlier run's, whose process is gone,
+    // unless another program has its number by now: see the second look in reportStuck.
+    try { process.kill(pid, 0); } catch (error) { if ((error as { code?: string }).code !== "EPERM") return; }
+    return { pid, since };
+  } catch {}
+}
+
+const STUCK_MS = 30 * 60_000;
+/** A run takes a few minutes at most. A stuck one cannot say so itself, so a run that finds it at work does. */
+function reportStuck(o: Pick<Options, "inbox" | "state" | "now" | "log">) {
+  const found = holder(o.state);
+  if (!found) return o.log("its lock file does not say since when: no alarm about it");
+  if (o.now.getTime() - found.since.getTime() <= STUCK_MS) return;
+  // A run that has just taken the lock has written its own note a second later. Only a note that stays is the holder's.
+  Bun.sleepSync(1000);
+  const again = holder(o.state);
+  if (again?.pid !== found.pid || again.since.getTime() !== found.since.getTime()) return;
+  // Two waiting runs at once would both find today's alarm unposted, so one leaves it to the other. Held until this process ends.
+  if (runLock(o.state, "/stuck.lock") === "taken") return;
+  const zone = { timeZone: "Asia/Jerusalem" };
+  const since = found.since.toLocaleDateString("en-GB", { ...zone, day: "numeric", month: "short" }) + ", "
+    + found.since.toLocaleTimeString("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" }) + " IST";
+  o.log("it has been at work since " + since + ", so it is stuck: posted once a day");
+  try {
+    alarm(o, "STUCK: ", [{ id: "stuck run", title: "the model check", details: [
+      "The model check has been stuck since " + since + ", and nothing was checked since: neither the models nor the hub's accounts.",
+      "Process " + found.pid + " on the Mac that runs this check is in the way. Once it has ended, the next run checks again."] }]);
+  } catch { o.log("alarm or state write failed"); }
 }
 
 if (import.meta.main) {
@@ -238,6 +281,7 @@ if (import.meta.main) {
   const lock = runLock(state);
   if (lock === "taken") {
     writeOut("another run of the model check is at work: this one checked and posted nothing");
+    reportStuck({ inbox, state, now, log: writeOut });
     // 0 would say all is well and 1 that something was found. Like every other run without a full answer, this is 2.
     process.exit(2);
   }
