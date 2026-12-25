@@ -28,6 +28,45 @@ const fb21 = account('fb21', 100, 1), dc7e = account('dc7e', 50, 2);
 const ordinary = ['claude-opus-4-6', 'claude-sonnet-4-6'];
 const active = (...files: unknown[]) => snapshot({files}, now).accounts.map(c => c.active);
 
+const reset = Date.parse('2026-12-25T21:00:00Z');
+function refusal(window: string, at?: number) {
+  const prefix = 'anthropic-ratelimit-unified-' + window + '-';
+  return { [prefix+'status']: 'rejected', ...(at === undefined ? {} : {[prefix+'reset']: String(at / 1000)}) };
+}
+const full = { ...fb21, quota: { observed_at: '2026-12-25T11:00:00Z', signals: {
+  ...refusal('7d', reset), 'anthropic-ratelimit-unified-7d-utilization': '1',
+} } };
+test('an idle account can win again after its rejected week resets', () => {
+  const later = Date.parse('2026-12-26T00:15:00Z');
+  const files = [full, {...dc7e, quota:null}];
+  expect(snapshot({files}, later).accounts[0]).toMatchObject({
+    status:'allowed', active:true, weekly:{used_pct:0, resets_at:null, rolled_over:true},
+  });
+  expect(enrich({files}, [], later).accounts[0]).toMatchObject({status:'stale', last_status:'allowed', active:false});
+});
+for (const [name, field] of [['5h','five_hour'], ['7d','weekly']] as const) {
+  test(name + ' refusal ends exactly at its own reset', () => {
+    const files = [{...full, quota:{signals:refusal(name, reset)}}];
+    expect(snapshot({files}, reset-1).accounts[0]).toMatchObject({status:'rejected', active:false});
+    expect(snapshot({files}, reset).accounts[0]).toMatchObject({
+      status:'allowed', active:true, [field]:{used_pct:0, rolled_over:true},
+    });
+  });
+  test(name + ' refusal with a future or missing reset survives the other reset', () => {
+    for (const at of [undefined, reset+1000]) {
+      const signals = {...refusal(name === '5h' ? '7d' : '5h', reset), ...refusal(name, at)};
+      expect(snapshot({files:[{...full, quota:{signals}}]}, reset).accounts[0]).toMatchObject({status:'rejected', active:false});
+    }
+  });
+}
+test('a weekly reset cannot clear credential blocks', () => {
+  for (const block of [{status:'error'}, {status:'rejected'}, {disabled:true}, {status:'disabled'},
+    {unavailable:true}, {cooldowns:[{remaining_seconds:1}]}, {next_retry_after:new Date(reset+1000).toISOString()},
+    {requires_sign_in:true}]) {
+    expect(snapshot({files:[{...full, ...block}]}, reset).accounts[0]).toMatchObject({status:'rejected', active:false});
+  }
+});
+
 test('unset priorities follow Auth.ID byte order even when the other account resets first', () => {
   const files = [{...account('a', 0, 1), priority: null}, {...account('Z', 0, 2), priority: null}];
   const routing = routingEnvelope({mode: 'off', applied: 'OFF'}, files);
