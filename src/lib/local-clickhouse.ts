@@ -339,9 +339,14 @@ export async function startLocalClickHouse(options: LocalClickHouseOptions = {},
     const taken = spareOf.get(local)!;
     // Bun sends every child of the process, spares too, a SIGTERM when a test times out. So ask the server itself.
     const usable = await answers(local.client.config.url, taken.proc) && !taken.cancelled;
-    if (!usable) await local.stop();
-    // A taken spare is the caller's own server now: stopPrewarmedLocalClickHouse no longer touches it.
-    prewarm.starting.delete(taken);
+    try {
+      if (!usable) await local.stop();
+      // A taken spare is the caller's own server now: stopPrewarmedLocalClickHouse no longer touches it.
+      prewarm.starting.delete(taken);
+    } catch (error) {
+      // The caller still gets a server. The dead one stays the pool's: its own cleanup tries again and throws if that fails.
+      writeErr(`local clickhouse spare not cleaned up yet: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return usable ? local : cold();
   }, cold);
 }
