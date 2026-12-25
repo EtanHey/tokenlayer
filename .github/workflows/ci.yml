@@ -151,7 +151,7 @@ jobs:
           fi
       # TEMPORARY, removed before review: the ratchet above runs main's runner, so run this PR's own one too.
       - name: This PR's own suite runner
-        if: always()
+        if: ${{ !cancelled() }}
         env: { TOKENLAYER_CH_PREWARM: '0', TOKENLAYER_CH_TIMING_LABEL: candidate }
         run: |
           mkdir -p .local
@@ -163,7 +163,7 @@ jobs:
           grep -E '^model name' /proc/cpuinfo | sort | uniq -c
           sed 's/^/own runner: /' "$TOKENLAYER_TEST_TIMING_FILE"
           test ! -f "$RATCHET_UNIT_JUNIT" || grep -oE '<testcase name="[^"]*"[^>]* time="[0-9.]+"[^>]*>' "$RATCHET_UNIT_JUNIT" |
-            sed -E 's/.*name="([^"]*)".* time="([0-9.]+)".* file="([^"]*)".*/\2 \3 \1/' | sort -rn | head -n 70 | sed 's/^/own test: /'
+            sed -E 's/^<testcase name="([^"]*)".* time="([0-9.]+)" file="([^"]*)" line="([0-9]+)".*/\2 \3:\4 \1/' | sort -rn | awk '$1 >= 0.8 { print "own test: " $0 }'
           exit "$status"
   raise-floor:
     needs: ci
