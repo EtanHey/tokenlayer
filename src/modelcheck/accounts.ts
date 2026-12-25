@@ -1,7 +1,10 @@
 import { accountEmail } from "../lib/account-email";
 import { SIGNIN } from "../lib/egress";
 import { labelHash } from "../lib/hash";
+import type { State } from "../fable/core";
+import { USAGE_CHECK_MS } from "../fable/recovery";
 import { weekFull } from "../steer/quota";
+import { assess } from "../steer/rank";
 import type { Credential } from "../steer/types";
 import { claude, recoveryEnvelope } from "../usage/recovery-transfer";
 
@@ -10,7 +13,8 @@ const providers = ["claude", "codex", "antigravity", "copilot", "devin", "gemini
 export type Account = {
   id: string; provider: string; auth_index?: string; account_type?: string; disabled?: boolean; priority?: number | null;
   status?: string; status_message?: unknown; requires_sign_in?: boolean; access_token_expires_at?: unknown;
-  unavailable?: boolean; adopted_at?: unknown; quota?: Credential["quota"]; email?: unknown; last_inference_verified_at?: unknown;
+  unavailable?: boolean; next_retry_after?: string | null; cooldowns?: Credential["cooldowns"]; adopted_at?: unknown;
+  quota?: Credential["quota"]; email?: unknown; last_inference_verified_at?: unknown;
 };
 /** `id` decides whether an alarm was already posted, so it never changes with the wording. `email` is the address the text names. */
 export type Trouble = { id: string; title: string; details: string[]; email: string | null };
@@ -30,6 +34,32 @@ export function storedFull(state: unknown, now: number) {
     "anthropic-ratelimit-unified-7d-utilization": String(weekly.utilization),
     "anthropic-ratelimit-unified-7d-reset": String(weekly.reset / 1000),
   } }, now)).map(([label]) => label));
+}
+
+/**
+ * Two of the controller's ordinary waits between reads of one account: a reading is up to about five and a half minutes old
+ * before the next one, so one late pass still counts and two missed reads do not.
+ */
+const ANSWERED_MS = 2 * USAGE_CHECK_MS;
+/**
+ * The labels of the accounts whose last usage read by the Fable controller the provider answered, a short while ago.
+ * `checkedAt` cannot say so: it is written before the read. Nor can `failures`: an account nobody has used since its reset has
+ * windows without a reset time, which the controller counts as a failed read and saves as `idle`.
+ */
+export function storedAnswers(state: unknown, now: number) {
+  const { baseline, recovery } = (state ?? {}) as Partial<State>;
+  const labels = new Set<string>();
+  for (const [id, r] of Object.entries(recovery ?? {})) {
+    const index = baseline?.[id]?.auth_index, weekly = r?.meters?.weekly;
+    if (typeof index !== "string" || !index || r?.index !== index) continue;
+    // A reading taken from the hub's own numbers (`source: "hub"`) is no answer from the provider.
+    const at = Math.max(weekly?.source === "usage" ? weekly.observedAt : 0, r.idle?.at ?? 0);
+    // Older than the last try: that try failed, unless it is still under way ("checked").
+    const last = at >= r.checkedAt || r.result === "checked";
+    // The controller may save a new reading after this check started.
+    if (last && at <= now + 60_000 && now - at <= ANSWERED_MS) labels.add(labelHash(index));
+  }
+  return labels;
 }
 
 /** The provider wants a new sign-in. Older hubs have no requires_sign_in; they only report the refusal. */
@@ -56,8 +86,9 @@ export function signinCommand(f: Account, all: Account[]) {
 }
 
 /** Labels, dates, numbers and the account's own plain email. The email reaches the inbox, so the owner knows which account
- * to sign in; the log's redactor still removes it there. The hub's own text never reaches either. */
-export function troubles(files: unknown[], now: number, full: Set<string>): { found: Trouble[]; malformed: number } {
+ * to sign in; the log's redactor still removes it there. The hub's own text never reaches either.
+ * `full` comes from `storedFull`, `answered` from `storedAnswers`; without them more accounts count as stale. */
+export function troubles(files: unknown[], now: number, full: Set<string>, answered = new Set<string>()): { found: Trouble[]; malformed: number } {
   const accounts = files.filter(valid);
   const live = accounts.filter(f => !isOff(f));
   // Before its first reading, an account's silence counts from when the hub loaded it.
@@ -70,13 +101,19 @@ export function troubles(files: unknown[], now: number, full: Set<string>): { fo
     const ago = now - date(f.quota?.observed_at);
     return ago > -60_000 && ago <= 5 * 60_000;
   };
+  const rankOf = (f: Account) => Number.isFinite(f.priority) ? f.priority! : 0;
+  // Steering's own rule; only a Claude subscription can pass it. The controller goes on reading an account that is refused for
+  // its limit, unavailable or cooling down, so a fresh answer does not show that the hub can use the account. This does.
+  const healthy = (f: Account) => assess(f, now).healthy;
+  const waitsItsTurn = (f: Account) => answered.has(accountLabel(f)) && healthy(f)
+    && live.some(o => reading(o) && healthy(o) && rankOf(o) > rankOf(f));
   const found: Trouble[] = [];
   for (const f of live) {
     const label = accountLabel(f), email = accountEmail(f.email);
     const provider = providers.includes(f.provider) ? f.provider : "other";
     const name = provider + " " + label;
     const shown = email ? email + " (" + provider + " " + shortId(f, accounts) + ")" : name;
-    const priority = "Hub priority " + (Number.isFinite(f.priority) ? f.priority : 0) + ".";
+    const priority = "Hub priority " + rankOf(f) + ".";
     if (needsSignIn(f)) {
       const expiry = date(f.access_token_expires_at);
       // When only the renewal is refused, the hub keeps using the account until its token ends.
@@ -102,7 +139,7 @@ export function troubles(files: unknown[], now: number, full: Set<string>): { fo
     // Routing sends nothing to an account whose week is used up, so its silence is expected until the reset.
     // A restarted hub has no reading until it serves the account again, so then our own stored one decides.
     const expected = weekFull(f.quota, now) || (!Number.isFinite(date(f.quota?.observed_at)) && full.has(label));
-    if (claude(f) && busy && !(age(f) <= STALE_MS) && !expected) {
+    if (claude(f) && busy && !(age(f) <= STALE_MS) && !expected && !waitsItsTurn(f)) {
       const silence = Number.isFinite(age(f)) ? "No reading for " + Math.floor(age(f) / 60_000) + " minutes" : "No reading";
       found.push({ id: "stale " + name, email, title: "ACCOUNT STALE: " + shown, details: [
         silence + " while another Claude account is in use. " + priority,

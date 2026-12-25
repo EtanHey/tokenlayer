@@ -7,7 +7,7 @@ import { hubTarget, type Target } from "../hubupdate/target";
 import { loadEnvFiles } from "../lib/env";
 import { sanitizeNaming, writeOut } from "../lib/egress";
 import { flockLock } from "../lib/flock";
-import { storedFull, troubles, type Trouble } from "./accounts";
+import { storedAnswers, storedFull, troubles, type Trouble } from "./accounts";
 import { dailyCodexLong, readLive } from "./codex-long";
 
 const repo = "pingdotgg/t3code";
@@ -124,10 +124,14 @@ export async function check(o: Options) {
   try {
     const { files } = await askHub("/v8/management/credentials", o.target.mgmtKeyVar) as { files: unknown[] };
     const now = o.now.getTime();
-    let full = new Set<string>();
+    let full = new Set<string>(), answered = new Set<string>();
     // Without the file, only the hub's own readings count.
-    try { full = storedFull(JSON.parse(readFileSync(o.stored, "utf8")), now); } catch {}
-    const { found, malformed } = troubles(files, now, full);
+    try {
+      const stored: unknown = JSON.parse(readFileSync(o.stored, "utf8"));
+      full = storedFull(stored, now);
+      answered = storedAnswers(stored, now);
+    } catch {}
+    const { found, malformed } = troubles(files, now, full, answered);
     accounts = found;
     const lines = found.map(a => a.title);
     if (malformed) lines.push("hub accounts unreadable: " + miss("hub accounts", "the hub's accounts", "hub",

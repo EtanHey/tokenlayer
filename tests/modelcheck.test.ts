@@ -3,10 +3,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { hubTarget } from "../src/hubupdate/target";
 import { readVendorIdentity } from "../src/dashboard/identity";
+import type { Observation } from "../src/fable/core";
+import { reconcile } from "../src/fable/recovery";
 import { accountDomain, plainEmail } from "../src/lib/account-email";
 import { sanitizeOutput } from "../src/lib/egress";
 import { labelHash } from "../src/lib/hash";
 import { check, newest } from "../src/modelcheck/main";
+import { observed, state } from "./fable/fixtures";
 
 const tag = "v0.1.18-nightly.20261221.10";
 const older = "v0.1.18-nightly.20261221.9";
@@ -305,6 +308,124 @@ test("the hub's own reading wins over the stored week", async () => {
   f.options.accounts = [account("a", now, 45), account("b", now, 1)];
   expect(await check(f.routed)).toBe(1);
   expect(f.alarm()).toContain("ACCOUNT STALE: claude " + labelHash("a"));
+});
+
+// The controller asks the provider about "a" and saves the answer; the other account is the one steering keeps on top.
+const MIN = 60_000;
+const later = (now: Date) => new Date(now.getTime() + 48 * HOUR).toISOString();
+/** What the provider answers about an account that has not been used since its reset: some windows have no reset time yet. */
+const answers: Record<string, (now: Date) => object> = {
+  "every window has a reset time": (now: Date) => ({ five_hour: null, limits: [{ kind: "weekly_all", percent: 0, resets_at: later(now), scope: null }] }),
+  "the week has not started": () => ({ five_hour: null, limits: [
+    { kind: "session", percent: 0, resets_at: null, scope: null }, { kind: "weekly_all", percent: 0, resets_at: null, scope: null }] }),
+  "only the session has not started": (now: Date) => ({ five_hour: null, limits: [
+    { kind: "session", percent: 0, resets_at: null, scope: null }, { kind: "weekly_all", percent: 7, resets_at: later(now), scope: null }] }),
+};
+type Read = { ago: number; body?: object; status?: number; cut?: boolean };
+/** The state file the real controller leaves after these reads of account "a"; `cut` stops it while the read is still out. */
+async function controllerState(now: Date, reads: Read[], seen: Partial<Observation> = {}) {
+  const s = state();
+  let saved = "", time = 0;
+  const c = { ...observed("a"), provider: "claude", account_type: "oauth", quota: undefined, model_quotas: undefined, ...seen } as Observation;
+  for (const { ago, body, status = 200, cut } of reads) {
+    time = now.getTime() - ago * MIN;
+    let atRequest = "";
+    await reconcile(s, { observations: async () => [structuredClone(c)], request: async () => {
+      atRequest = saved;
+      return { status_code: status, body: JSON.stringify(body ?? {}) };
+    } }, () => { saved = JSON.stringify(s); }, () => time);
+    expect(atRequest).not.toBe("");
+    if (cut) return atRequest;
+  }
+  return saved;
+}
+const fresh = (now: Date) => answers["every window has a reset time"](now);
+async function quiet(f: ReturnType<typeof fixture>, stored: string | undefined, a: object = {}, b: object = {}) {
+  f.options.get = covered;
+  const now = f.options.now;
+  if (stored !== undefined) writeFileSync(f.options.stored, stored);
+  f.options.accounts = [account("a", now, 615, { email: person, ...a }), account("b", now, 1, { priority: 100, ...b })];
+  const code = await check(f.routed);
+  expect(f.alarm().includes("ACCOUNT STALE: " + person)).toBe(code === 1);
+  return code;
+}
+
+test.each(Object.entries(answers))("a healthy account that only waits its turn is not stale: %s", async (_name, body) => {
+  using f = fixture();
+  const now = f.options.now;
+  expect(await quiet(f, await controllerState(now, [{ ago: 9, body: body(now) }, { ago: 4, body: body(now) }]))).toBe(0);
+  expect(f.alarm()).toBe("");
+});
+
+test("a check that meets the controller in the middle of its next read goes by the last answer", async () => {
+  for (const body of Object.values(answers)) {
+    using f = fixture();
+    const now = f.options.now;
+    expect(await quiet(f, await controllerState(now, [{ ago: 5.5, body: body(now) }, { ago: 0, cut: true }]))).toBe(0);
+  }
+});
+
+test.each<[string, (now: Date) => Promise<string | undefined>]>([
+  ["no stored file", async () => undefined],
+  ["a broken stored file", async () => "{"],
+  ["no answer in the stored file yet", now => controllerState(now, [{ ago: 0, cut: true }])],
+  ["the last answer is more than two reads old", now => controllerState(now, [{ ago: 11, body: fresh(now) }])],
+  ["an old answer without a started window", now => controllerState(now, [{ ago: 11, body: answers["the week has not started"](now) }])],
+  ["the last read was refused", now => controllerState(now, [{ ago: 8, body: fresh(now) }, { ago: 2, status: 401 }])],
+  ["the last read was refused, after an answer without a started window",
+    now => controllerState(now, [{ ago: 8, body: answers["the week has not started"](now) }, { ago: 2, status: 401 }])],
+  ["the last answer could not be understood", now => controllerState(now, [{ ago: 2, body: { limits: "?" } }])],
+  ["the stored week came from the hub, not from the provider",
+    async now => (await controllerState(now, [{ ago: 2, body: fresh(now) }])).replace('"source":"usage"', '"source":"hub"')],
+  ["an answer dated in the future", now => controllerState(now, [{ ago: -10, body: fresh(now) }])],
+  ["the answer is about another account", async now => (await controllerState(now, [{ ago: 2, body: fresh(now) }])).replaceAll('"a"', '"c"')],
+  ["the answer is about an earlier sign-in", async now => (await controllerState(now, [{ ago: 2, body: fresh(now) }])).replace('"index":"a"', '"index":"old"')],
+])("a waiting account without a recent answer from the provider still alarms: %s", async (_name, stored) => {
+  using f = fixture();
+  expect(await quiet(f, await stored(f.options.now))).toBe(1);
+});
+
+const inAnHour = new Date(Date.now() + HOUR).toISOString();
+const limited = { status: "error", status_message: "rate_limit_error: limit reached" };
+const cooling = { cooldowns: [{ scope: "credential", reason: "quota", retry_at: inAnHour }] };
+test.each<[string, object, object]>([
+  ["the quiet one is the one steering prefers", { priority: 100 }, { priority: 50 }],
+  ["steering prefers neither", {}, { priority: 50 }],
+  ["the hub gives no priorities", { priority: null }, { priority: undefined }],
+  ["the preferred one is in error", {}, limited],
+  ["the preferred one is unavailable", {}, { unavailable: true }],
+  ["the preferred one is cooling down", {}, cooling],
+  // The controller goes on reading these, so a recent answer alone would hide that the hub cannot use them.
+  ["the quiet one is refused for its limit", limited, {}],
+  ["the quiet one is unavailable", { unavailable: true }, {}],
+  ["the quiet one is cooling down", cooling, {}],
+])("a waiting account with a recent answer still alarms: %s", async (_name, a, b) => {
+  using f = fixture();
+  const now = f.options.now;
+  expect(await quiet(f, await controllerState(now, [{ ago: 2, body: fresh(now) }], a), a, b)).toBe(1);
+});
+
+test("a preferred account that is not a Claude subscription, or not used right now, excuses nobody", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  writeFileSync(f.options.stored, await controllerState(now, [{ ago: 2, body: fresh(now) }]));
+  const run = (...others: object[]) => { f.options.accounts = [account("a", now, 45), account("b", now, 1), ...others]; return check(f.routed); };
+  expect(await run(account("c", now, 6, { priority: 100 }))).toBe(1);
+  expect(await run(account("c", now, 1, { priority: 100, disabled: true }))).toBe(1);
+  expect(await run(account("c", now, 1, { priority: 100, provider: "codex" }))).toBe(1);
+  expect(await run(account("c", now, 1, { priority: 100 }))).toBe(0);
+});
+
+test("a waiting account that needs a sign-in keeps its own alarm", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  writeFileSync(f.options.stored, await controllerState(now, [{ ago: 2, body: fresh(now) }]));
+  f.options.accounts = [account("a", now, 615, { email: person, requires_sign_in: true }), account("b", now, 1, { priority: 100 })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: " + person);
+  expect(f.alarm()).not.toContain("STALE");
 });
 
 test("unreadable accounts alarm without echoing the management key", async () => {
