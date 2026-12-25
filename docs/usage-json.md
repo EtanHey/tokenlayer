@@ -78,8 +78,8 @@ SSH connects within 10 seconds and has an overall subprocess deadline of 25 seco
 
 ## Vendors (not on the hub)
 
-`vendors.{codex,cursor,antigravity}` come from the provider caches T3 Code refreshes
-about once a minute (`~/.t3/caches/<instance>.json` → `usageLimits`), read on every run,
+`vendors.{codex,cursor,antigravity}` start with T3 Code's provider caches
+(`~/.t3/caches/<instance>.json` → `usageLimits`), read on every run,
 hub or no hub. Each has `pct` (the fullest window still before its own reset; on a tie, the one that
 resets last; an expired window never hides a current one),
 `window`, `resets_at`, `observed_at`, `source` (`t3-cache:<instance>`), `stale` and
@@ -95,6 +95,22 @@ have null numbers, `stale: true` and a fixed `last_error`; a cache with no usage
 `note` listing its top-level key names. Kiro was retired on 2026-12-04: its cache is not
 normalized and there is no `vendors.kiro` (consumers such as golems `schedule-provider.mjs`
 already read an absent driver as unknown).
+
+T3 can stop refreshing Codex while idle. When its selected reading is stale or missing,
+the writer asks `~/.local/bin/codex app-server` for `account/rateLimits/read` without
+starting a turn. A fresh answer has source `codex-cli` and follows the same window rules.
+The CLI fallback skips the monthly credit limit (`individualLimit`).
+The writer records the attempt time and numeric window data in a private
+`codex-limits.json` beside `usage.json`. For five minutes it reuses the answer with its
+original `observed_at` and checks resets again. After a failed retry (including a missing CLI,
+15-second timeout or more than 64 KiB of stdout), the last CLI answer remains available
+until stale. Then the writer falls back to T3. A fresh T3 reading always wins.
+
+The CLI reply cannot confirm that the account still matches T3's cached sign-in.
+CLI readings omit `account_handle` and `account_proof`. The transfer still carries the
+meters, but the M1 cannot verify a shared account. It can still combine history for
+matching windows and reset times. Without a handle, a different reset time puts M1 rows
+in their own series, so the page can say “account not matched” when only the M1 reports.
 
 ### Counted use (`vendors.<v>.use`)
 

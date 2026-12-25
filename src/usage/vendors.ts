@@ -1,4 +1,4 @@
-// Codex, Grok Build (driver `cursor`) and Antigravity limits, read from the provider caches T3 Code refreshes about once a minute
+// Codex, Grok Build (driver `cursor`) and Antigravity limits, read from T3 Code's provider caches
 // (~/.t3/caches/<instance>.json). Only meters and scoped account handles cross the transfer.
 import { accountHandle, accountKey, vendorScope } from '../lib/account-handle';
 import type { Stats } from 'node:fs';
