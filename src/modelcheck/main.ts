@@ -6,6 +6,7 @@ import { hubTarget, type Target } from "../hubupdate/target";
 import { loadEnvFiles } from "../lib/env";
 import { sanitizeOutput, writeOut } from "../lib/egress";
 import { troubles, type Trouble } from "./accounts";
+import { dailyCodexLong, readLive } from "./codex-long";
 
 const repo = "pingdotgg/t3code";
 const nightly = /^v\d+\.\d+\.\d+-nightly\.(\d{8})\.(\d+)$/;
@@ -150,10 +151,12 @@ if (import.meta.main) {
     writeOut("--inbox is required");
     process.exit(2);
   }
+  const now = new Date(), inbox = args.inbox;
+  const state = args.state ?? home + "/.local/state/tokenlayer/modelcheck";
   process.exitCode = await check({
-    target: hubTarget(), now: new Date(), log: writeOut, latest, installed,
-    inbox: args.inbox,
-    state: args.state ?? home + "/.local/state/tokenlayer/modelcheck",
+    target: hubTarget(), now, log: writeOut, latest, installed, inbox, state,
     get: (url, headers) => fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(20000) }),
   });
+  // Its own job on the same schedule: it handles its own failures and never changes the exit code above.
+  await dailyCodexLong({ inbox, state, now, log: writeOut, read: readLive });
 }
