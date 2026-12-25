@@ -5,6 +5,19 @@ import { dirname, join, resolve } from "node:path";
 
 const runner = resolve("ratchet/ci-unit-suite.mjs");
 
+test("the slowest GitHub machine seen keeps a quarter of the phase limit, and the outer limits hold two full phases and two full suites", () => {
+  const seconds = (file: string, pattern: RegExp) => Number(readFileSync(file, "utf8").match(pattern)?.[1]?.replace("_", ""));
+  const phase = seconds(runner, /^const PHASE_TIMEOUT_MS = ([\d_]+);/m) / 1000;
+  const suite = seconds("ratchet/rows.json", /"id": "unit-tests-pass"[^}]*"timeout_s": (\d+)/);
+  const job = seconds(".github/workflows/ci.yml", /^    timeout-minutes: (\d+)/m) * 60;
+  // Run 51802487915, attempt 2: a serial phase took 217 s, and main's was stopped at 220 s.
+  expect(phase * 0.75).toBeGreaterThanOrEqual(220);
+  // Shards, then serial, after about 10 s of listing. A stopped phase must report itself before the row is killed.
+  expect(suite).toBeGreaterThanOrEqual(2 * phase + 15);
+  // Main's suite, then the PR's, and about 150 s of other steps on that machine.
+  expect(job).toBeGreaterThanOrEqual(2 * suite + 150);
+});
+
 test("parallel shards and the serial phase preserve Bun's inventory and propagate failures", () => {
   const root = mkdtempSync(join(tmpdir(), "tokenlayer-shard-test-"));
   const cwd = join(root, "repo"), unitOutput = join(root, "unit.txt"), unitJunit = join(root, "unit.xml");

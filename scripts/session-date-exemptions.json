@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "90c9b39891c57e7b3da04712a0e7c11723f1799848041e4cc8c81ae7610534f7",
+    "sha256": "5309baa21ccac7292c5d27e62e9015cb62ad13d3a49585279b600b64993741aa",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -241,7 +241,7 @@
   },
   {
     "path": "tests/history-file-chunks/finalize.test.ts",
-    "sha256": "d7a4b1c8ac2718075ef68a3bf41982554740438c5e8233f24417e849c2ece4c0",
+    "sha256": "25b4cff6d4cc61f44c3cae1cc95cfc603d525ca6c7b1eec6a94ad4645dd04d71",
     "classification": "TTL-exempt fixture",
     "reason": "Acquisition evidence or metadata-projection fixture; fixed date is not a shipped session timestamp."
   },
