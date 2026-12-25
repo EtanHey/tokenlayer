@@ -2,6 +2,7 @@ import { test, expect, spyOn } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
+import type { ClickHouse } from "../../src/lib/clickhouse";
 import { clickhouseBinary, drainPrewarmedLocalClickHouse, prewarmLocalClickHouse, startLocalClickHouse } from "../../src/lib/local-clickhouse";
 
 // The helper tries a server that exits up to three times and gives each start 30 s. This is above that worst case, so the
@@ -55,50 +56,50 @@ for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) te
   } finally { busy.stop(true); }
 }, START_LIMIT_MS);
 
-// Bun ends every child of the process with a signal when a test times out, and a signal leaves `exitCode` null.
+// A signal leaves `exitCode` null, so that alone does not show that a starting server is gone.
 test.skipIf(!clickhouseBinary())("local ClickHouse starts again at once when a signal ends a starting server", async () => {
   const spawn = Bun.spawn;
-  const spawned = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof spawn>) => {
-    const proc = spawn(...args);
-    if (spawned.mock.calls.length === 1) proc.kill("SIGKILL");
+  const own: number[] = []; // the http ports of this test's servers; pre-warmed ones may start meanwhile
+  const spawned = spyOn(Bun, "spawn").mockImplementation(((argv: string[], options: Parameters<typeof spawn>[1]) => {
+    const proc = spawn(argv, options);
+    if (argv.includes(`--http_port=${own[0]}`)) proc.kill("SIGKILL");
     return proc;
   }) as typeof spawn);
   try {
     const ch = await startLocalClickHouse({}, () => {
       const http = socket(), tcp = socket();
-      try { return { http: http.port, tcp: tcp.port }; } finally { http.stop(true); tcp.stop(true); }
+      try { own.push(http.port); return { http: http.port, tcp: tcp.port }; } finally { http.stop(true); tcp.stop(true); }
     });
     try {
-      expect(spawned).toHaveBeenCalledTimes(2);
+      expect(own).toHaveLength(2);
       expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
     } finally { await ch.stop(); }
   } finally { spawned.mockRestore(); }
 }, START_LIMIT_MS);
 
-test.skipIf(!clickhouseBinary())("a pre-warmed server that a signal ended is replaced, not handed over", async () => {
-  const procs: ReturnType<typeof Bun.spawn>[] = [];
-  const spawn = Bun.spawn;
-  const spawned = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof spawn>) => {
-    const proc = spawn(...args);
-    procs.push(proc);
-    return proc;
-  }) as typeof spawn);
+test.skipIf(!clickhouseBinary())("a pre-warmed server that no longer answers is replaced, although its process still looks alive", async () => {
+  const spawned = spyOn(Bun, "spawn");
   const depth = prewarmLocalClickHouse(1);
-  const spareReady = Promise.withResolvers<void>();
-  let prepared = 0;
-  const prepare = async () => { if (++prepared === 3) spareReady.resolve(); };
+  const allReady = Promise.withResolvers<void>();
+  const ready = new Set<string>();
+  const prepare = async (client: ClickHouse) => { if (ready.add(client.config.url).size === 3) allReady.resolve(); };
   try {
-    // Two cold starts; the second ask also starts the spare, which is the third server to get ready.
-    for (let ask = 0; ask < 2; ask++) await (await startLocalClickHouse({ prepare })).stop();
-    await spareReady.promise;
-    const alive = procs.filter(proc => proc.exitCode === null && proc.signalCode === null);
-    expect(alive).toHaveLength(1);
-    alive[0]!.kill("SIGTERM");
-    await alive[0]!.exited;
-    expect(alive[0]!.exitCode).toBeNull();
+    // Two cold starts; the second ask also starts the spare. The spare is the one that no ask returned.
+    const asked = [await startLocalClickHouse({ prepare }), await startLocalClickHouse({ prepare })];
+    await allReady.promise;
+    await Promise.all(asked.map(ch => ch.stop()));
+    const [spareUrl] = [...ready].filter(url => !asked.some(ch => ch.client.config.url === url));
+    const at = spawned.mock.calls.findIndex(([argv]) => Array.isArray(argv) && argv.includes(`--http_port=${new URL(spareUrl!).port}`));
+    const spare = spawned.mock.results[at]!.value as ReturnType<typeof Bun.spawn>;
+    // What Bun reports until it sees the end of a killed child. That lasts for a moment only, so hold it.
+    for (const field of ["exitCode", "signalCode"]) Object.defineProperty(spare, field, { get: () => null });
+    spare.kill("SIGKILL");
+    await spare.exited;
     const ch = await startLocalClickHouse({ prepare });
-    try { expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]); }
-    finally { await ch.stop(); }
+    try {
+      expect(ch.client.config.url).not.toBe(spareUrl!);
+      expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
+    } finally { await ch.stop(); }
   } finally {
     spawned.mockRestore();
     prewarmLocalClickHouse(depth);

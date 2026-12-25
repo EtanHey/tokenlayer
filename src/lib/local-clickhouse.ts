@@ -100,6 +100,15 @@ function createExitObserver() {
 /** Whether Bun saw the process end. One ended by a signal keeps `exitCode` null, so `exitCode` alone takes it for alive. */
 const ended = (proc: ReturnType<typeof Bun.spawn>) => proc.exitCode !== null || proc.signalCode != null;
 
+/**
+ * Whether the server still serves. Its process can look alive when it does not: after a SIGTERM it closes its port and
+ * then takes its time to exit, and Bun can see the end of a killed one later (on Linux it is a zombie until then).
+ */
+async function answers(url: string, proc: ReturnType<typeof Bun.spawn>): Promise<boolean> {
+  try { return (await fetch(`${url}/ping`, { signal: AbortSignal.timeout(1000) })).ok && !ended(proc); }
+  catch { return false; }
+}
+
 const reportedZombies = new WeakSet<object>();
 function childExited(proc: ReturnType<typeof Bun.spawn>, phase: string): boolean {
   if (ended(proc)) return true;
@@ -326,14 +335,14 @@ export async function startLocalClickHouse(options: LocalClickHouseOptions = {},
     }
   }
   if (!spare) return cold();
-  return spare.then(local => {
-    // A taken spare is the caller's own server now: stopPrewarmedLocalClickHouse no longer touches it.
+  return spare.then(async local => {
     const taken = spareOf.get(local)!;
+    // Bun sends every child of the process, spares too, a SIGTERM when a test times out. So ask the server itself.
+    const usable = await answers(local.client.config.url, taken.proc) && !taken.cancelled;
+    if (!usable) await local.stop();
+    // A taken spare is the caller's own server now: stopPrewarmedLocalClickHouse no longer touches it.
     prewarm.starting.delete(taken);
-    // Bun kills every child of the process, spares too, when a test times out: a dead one is never handed over.
-    if (!ended(taken.proc)) return local;
-    removeLocalClickHouseDirectory(taken.dir);
-    return cold();
+    return usable ? local : cold();
   }, cold);
 }
 
@@ -428,8 +437,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
       }
       try {
         const ready = readFileSync(join(dir, "server.log"), "utf8").includes("Application: Ready for connections.");
-        const res = await fetch(`${url}/ping`, { signal: AbortSignal.timeout(1000) });
-        if (ready && res.ok && !ended(proc)) {
+        if (await answers(url, proc) && ready) {
           if (timing) recordPhase(proc.pid, "ready", spawned, dir);
           const config = { url, user: "default", password: "", database: "tokenlayer" };
           const client = timing ? new TimedLocalClickHouse(config, proc.pid) : new ClickHouse(config);
