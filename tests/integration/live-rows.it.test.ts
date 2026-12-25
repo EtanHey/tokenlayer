@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { childEnv } from "../support/child-process";
 import { applySchema } from "../../src/lib/schema";
 import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
+import { LiveMoment } from "../../ratchet/live-moment";
 import { LIVE_QUERY_SQL } from "../../ratchet/live-sql";
 // @ts-expect-error untyped ratchet judge
 import { evaluate } from "../../ratchet/table.mjs";
@@ -119,4 +120,22 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
     await ch.client.exec("KILL QUERY WHERE query_id='someone-else' SYNC");
     await other;
   }, 40_000);
+
+  test("a reading that is cut off half-way through its server time limit is gone from the server when the probe goes on", async () => {
+    const own = "cut-off-", running = async () => Number((await ch.client.exec(`SELECT count() FROM system.processes WHERE startsWith(query_id, '${own}')`)).trim());
+    const start = performance.now();
+    let hungUp = -1;
+    const moment = new LiveMoment({ exec: async (sql, opts) => {
+      if (!sql.includes("system.merges")) return "0\t0\t\n";
+      if (performance.now() - start < 400) { await Bun.sleep(500); return "0\t0\n"; } // Leaves the next one half a second.
+      // The reading's own settings on a query that would run for 20 s.
+      const slow = `SELECT sleepEachRow(0.1) FROM numbers(200) SETTINGS max_block_size=1, ${sql.split("SETTINGS ")[1]}`;
+      try { return await ch.client.exec(slow, opts); } catch (e) { hungUp = await running(); throw e; }
+    } }, own);
+    await moment.read();
+    await moment.read();
+    expect(hungUp).toBe(1); // Hanging up alone does not stop it.
+    expect(await running()).toBe(0);
+    expect(moment.say()).toContain("no merges (read 1 of 2 times)");
+  }, 20_000);
 });

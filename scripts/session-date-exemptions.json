@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "bb7bbfbc6ee48f63fe45fe71f8ca2a906f20245c09b60205dc3d77b588b3dce2",
+    "sha256": "1a06093bcdb45618073d97613d0ad2bad3a14c26a09d3dbd20d3b99a9dd84d7e",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -367,7 +367,7 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "9d0684c42a35661b0649fbe4b55a3aff10db98405f759dfe2825962fd658148d",
+    "sha256": "4212a96490880ee7707c5f888a8c87c131d61b6c0de286663c2e0ae318b17c50",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },

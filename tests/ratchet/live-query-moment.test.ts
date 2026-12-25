@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIVE_QUERY_SQL } from "../../ratchet/live-sql";
@@ -12,7 +12,7 @@ const listed = rows.find((r) => r.id === ID)!;
 
 // The row's own command against a stand-in ClickHouse with fixed readings; HOME is empty, so no real login is read.
 type Reading = (n: number) => string | Response | Promise<string | Response>;
-let merges: Reading, processes: Reading, slowRuns: number;
+let merges: Reading, processes: Reading, slowRuns: number, runMs: number;
 let seen: { what: "run" | "merges" | "processes"; sql: string; queryId: string }[], overlaps: number;
 let server: ReturnType<typeof Bun.serve>, home: string;
 beforeAll(() => {
@@ -26,18 +26,18 @@ beforeAll(() => {
     open[kind]++;
     if (open.run && (open.reading || open.run > 1)) overlaps++;
     try {
-      if (what === "run") { if (n < slowRuns) await Bun.sleep(300); return new Response("s0\t10\n"); }
+      if (what === "run") { if (n < slowRuns) await Bun.sleep(runMs); return new Response("s0\t10\n"); }
       const answer = await (what === "merges" ? merges : processes)(n);
       return typeof answer === "string" ? new Response(answer) : answer;
     } finally { open[kind]--; }
   } });
 });
 afterAll(() => { server.stop(true); rmSync(home, { recursive: true, force: true }); });
-beforeEach(() => { merges = () => "0\t0\n"; processes = () => "0\t0\t\n"; slowRuns = 0; seen = []; overlaps = 0; });
+beforeEach(() => { merges = () => "0\t0\n"; processes = () => "0\t0\t\n"; slowRuns = 0; runMs = 300; seen = []; overlaps = 0; });
 
 const env = (extra = {}) => childEnv({ HOME: home, CLICKHOUSE_URL: server.url.origin, CLICKHOUSE_USER: "fixture", CLICKHOUSE_PASSWORD: "private", ...extra });
-async function spawn(args: string[], extra = {}) {
-  const p = Bun.spawn([process.execPath, ...args], { env: env(extra), stdout: "pipe", stderr: "pipe" });
+async function spawn(args: string[], extra = {}, cwd = process.cwd()) {
+  const p = Bun.spawn([process.execPath, ...args], { cwd, env: env(extra), stdout: "pipe", stderr: "pipe" });
   const [exit, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
   expect(out + err).not.toContain("private");
   return { exit, err, last: out.trim().split("\n").pop()! };
@@ -85,12 +85,39 @@ test("no right to read: the number stands and the line says what is missing", as
   expect((await probe()).rest).toBe("no merges (read 20 of 21 times); no other queries");
 });
 
-test("a reading that hangs is given up, within a few seconds for the whole probe", async () => {
-  merges = async () => { await Bun.sleep(8_000); return "0\t0\n"; };
-  const start = performance.now();
+// The stand-in goes on working after the probe hangs up, as ClickHouse does.
+const late: Reading = async () => { await Bun.sleep(1_500); return "0\t0\t\n"; };
+
+test("a cut-off reading is over on the server before the next timed run, and its table is not read again", async () => {
+  merges = (n) => n === 2 ? late(n) : "0\t0\n";
+  expect((await probe()).rest).toBe("no merges (read 2 of 21 times); no other queries");
+  expect(seen.filter((s) => s.what === "merges")).toHaveLength(3);
+  expect(seen.filter((s) => s.what === "run")).toHaveLength(RUNS);
+  expect(overlaps).toBe(0);
+  merges = late;
   expect((await probe()).rest).toBe("merges not read (timed out); no other queries");
-  expect(performance.now() - start).toBeLessThan(6_000);
 }, 15_000);
+
+test("readings that are slow but answer stop after a second in all for their table", async () => {
+  merges = async () => { await Bun.sleep(300); return "0\t0\n"; };
+  expect((await probe()).rest).toBe("no merges (read 3 of 21 times); no other queries");
+  expect(seen.filter((s) => s.what === "merges").length).toBeLessThanOrEqual(4);
+  expect(overlaps).toBe(0);
+}, 15_000);
+
+test("the row's time limit leaves the 20 runs their 30 s: slow runs plus the slowest readings still give the number", async () => {
+  // The real job on a copy of the repo with 28 s taken off the limit: the runs get 2 s instead of 30, the readings all of theirs.
+  const repo = join(home, "repo"), outbox = join(home, "slow-outbox.md");
+  for (const dir of ["ratchet", "src"]) cpSync(dir, join(repo, dir), { recursive: true });
+  writeFileSync(join(repo, "ratchet/rows.json"), JSON.stringify({ schema: 1, rows: [{ ...listed, timeout_s: listed.timeout_s - 28 }] }));
+  seen = []; slowRuns = RUNS; runMs = 85;
+  // The worst there is: each table is cut off, one after the other.
+  merges = late; processes = (n) => n === 1 ? late(n) : "0\t0\t\n";
+  const r = await spawn(["ratchet/live-schedule.ts"], { TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: join(home, "slow-state.json") }, repo);
+  expect({ exit: r.exit, err: r.err }).toEqual({ exit: 0, err: "" });
+  expect(JSON.parse(r.last).say[ID]).toMatch(/^value \d+(\.\d+)?, threshold ≤ 250 ms; load \d+\.\d; merges not read \(timed out\); no other queries \(read 1 of 21 times\)$/);
+  expect(seen.filter((s) => s.what === "run")).toHaveLength(RUNS);
+}, 20_000);
 
 test("a garbled reading is missing, not quiet, and only a plain word is printed as a kind", async () => {
   merges = () => "\n"; processes = () => "1\t2\tSELECT private FROM x\n";

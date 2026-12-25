@@ -46,7 +46,9 @@ function measure(row: Row, repo: string): Measured {
   const last = run.stdout.toString().trim().split('\n').pop() ?? '';
   if (run.exitCode === 0 && last === 'skip') { console.error(`${row.id}: skipped, state held`); return { value: 'skip' }; }
   if (run.exitCode === 0 && last.startsWith('{')) {
-    const m = JSON.parse(last) as Measured;
+    let m: Measured;
+    // A fixed text, never the parser's own: it quotes the line.
+    try { m = JSON.parse(last); } catch { console.error(`${row.id}: last line is not valid JSON`); return { value: null }; }
     if (typeof m.value === 'number' && Number.isFinite(m.value) && (m.threshold == null || typeof m.threshold === 'number') && typeof m.say === 'string'
       && (m.fail === undefined || typeof m.fail === 'boolean')) return m;
   }
