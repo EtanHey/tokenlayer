@@ -42,6 +42,11 @@ test('jev: bundled one-shot every minute reads credentials from env files only',
   expect(plist.EnvironmentVariables).toEqual({ TOKENLAYER_ENV_FILES: `${home}/.config/tokenlayer/ship.env:${home}/.config/tokenlayer/clickhouse.env:${home}/.config/tokenlayer/jev.env` });
   expect(plist.StandardOutPath).toBe(`${home}/Library/Logs/tokenlayer/jev.log`);
 });
+for (const machine of ['m1', 'm4']) test(`wake (${machine}): every 45 s from the pinned release, and it knows its Mac`, () => {
+  const plist = parse(render(readFileSync('launchd/com.tokenlayer.wake.plist.template', 'utf8'), { ...values, MACHINE: machine }));
+  expect(plist.ProgramArguments).toEqual(['/opt/homebrew/bin/bun', 'src/wake/main.ts']);
+  expect([plist.WorkingDirectory, plist.StartInterval, plist.RunAtLoad, plist.EnvironmentVariables.TOKENLAYER_MACHINE]).toEqual([repo, 45, true, machine]);
+});
 const names = { ship: 'tokenlayer session uploader', drain: 'tokenlayer usage recorder', clickhouse: 'tokenlayer database' };
 for (const agent of ['ship', 'drain', 'clickhouse'] as const) test(`${agent}: named executable preserves launch arguments and settings`, () => {
   const template = readFileSync(`launchd/com.tokenlayer.${agent}.plist.template`, 'utf8');

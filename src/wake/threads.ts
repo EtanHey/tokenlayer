@@ -1,0 +1,114 @@
+import { Database } from "bun:sqlite";
+import type { Stopped, Thread } from "./filter";
+import { hubRefusal } from "./refusal";
+import type { Cut } from "./relaunch";
+
+type Row = {
+  thread_id: string; title: string | null; project: string | null; archived_at: string | null; payload: string;
+  completed_at: string; model: string | null;
+};
+type Parent = Pick<Row, "title" | "project" | "archived_at" | "payload"> & { deleted_at: string | null };
+type Shell = { createdBy?: unknown; settledOverride?: unknown; snoozedUntil?: unknown; lineage?: { parentThreadId?: unknown; relationshipToParent?: unknown } };
+
+const time = (v: unknown) => {
+  const ms = typeof v === "string" ? Date.parse(v) : NaN;
+  if (!Number.isFinite(ms)) throw Error("T3 state unreadable");
+  return ms;
+};
+const iso = (ms: number) => new Date(ms).toISOString();
+/** The hub's name for the model: T3 may add a context size, as in "[1m]". */
+const hubModel = (model: string) => model.replace(/\[[^\]]*\]$/, "");
+const shell = (payload: string) => {
+  const s = JSON.parse(payload) as Shell;
+  if (typeof s.createdBy !== "string" || !("settledOverride" in s) || !("snoozedUntil" in s)) throw Error("T3 state unreadable");
+  return s;
+};
+const THREAD = `t.thread_id, t.title, p.title AS project, t.archived_at, t.payload_json AS payload,
+  r.completed_at, json_extract(r.payload_json, '$.modelSelection.model') AS model`;
+const FROM = `JOIN orchestration_v2_projection_runs r ON r.thread_id = f.thread_id AND r.ordinal = f.ordinal
+JOIN orchestration_v2_projection_threads t ON t.thread_id = f.thread_id
+LEFT JOIN projection_projects p ON p.project_id = t.project_id
+WHERE t.deleted_at IS NULL`;
+
+function threadOf(db: Database) {
+  const parent = db.query<Parent, [string]>(`
+SELECT t.title, p.title AS project, t.archived_at, t.deleted_at, t.payload_json AS payload FROM orchestration_v2_projection_threads t
+LEFT JOIN projection_projects p ON p.project_id = t.project_id WHERE t.thread_id = ?`);
+  return (r: Row, model = r.model): Thread => {
+    const s = shell(r.payload), line = s.lineage;
+    let up: Thread["parent"] = null;
+    if (line?.relationshipToParent === "subagent") {
+      const p = typeof line.parentThreadId === "string" ? parent.get(line.parentThreadId) : null;
+      up = !p || p.deleted_at !== null ? "missing" : { title: p.title ?? "", project: p.project ?? "",
+        settled: shell(p.payload).settledOverride === "settled", archived: p.archived_at !== null };
+    }
+    if (typeof model !== "string") throw Error("T3 state unreadable");
+    return {
+      id: r.thread_id, title: r.title ?? "", project: r.project ?? "", createdBy: s.createdBy as string,
+      settled: s.settledOverride === "settled", archived: r.archived_at !== null,
+      snoozedUntil: s.snoozedUntil === null ? null : time(s.snoozedUntil), model: hubModel(model), parent: up,
+    };
+  };
+}
+
+/**
+ * Threads, delegated children included (`t3 thread list` leaves those out), whose newest failed run ended in the hub's
+ * refusal at or after `since`. Reads T3's state file and never writes it. Throws when the file or its shape is not what
+ * this expects: a T3 update that moves things must not read as "nothing is stopped".
+ */
+export function stoppedThreads(path: string, since: number, only?: string): Stopped[] {
+  using db = new Database(path, { readonly: true });
+  const rows = db.query<Row & { later: number; unstarted: number; message: string | null; code: string | null }, Record<string, string>>(`
+WITH f AS (
+  SELECT thread_id, max(ordinal) AS ordinal FROM orchestration_v2_projection_runs
+  WHERE status = 'failed' AND completed_at >= $since ${only === undefined ? "" : "AND thread_id = $only"} GROUP BY thread_id
+)
+SELECT ${THREAD},
+  EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
+  coalesce((SELECT l.completed_at IS NULL AND json_extract(l.payload_json, '$.startedAt') IS NULL FROM orchestration_v2_projection_runs l
+    WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal ORDER BY l.ordinal DESC LIMIT 1), 0) AS unstarted,
+  (SELECT json_extract(i.payload_json, '$.text') FROM orchestration_v2_projection_turn_items i
+    WHERE i.run_id = r.run_id AND i.type IN ('assistant_message', 'user_message') ORDER BY i.ordinal DESC LIMIT 1) AS message,
+  (SELECT json_extract(i.payload_json, '$.failure.code') FROM orchestration_v2_projection_turn_items i
+    WHERE i.run_id = r.run_id AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1) AS code
+FROM f ${FROM}`).all({ $since: iso(since), ...(only === undefined ? {} : { $only: only }) });
+  const thread = threadOf(db);
+  return rows.flatMap((r): Stopped[] => {
+    const refusal = hubRefusal(r.message, r.code);
+    return refusal ? [{ ...thread(r, refusal.model ?? r.model), latest: !r.later, unstarted: !!r.unstarted, refusedAt: time(r.completed_at), refusal }] : [];
+  });
+}
+
+/** T3 ends a turn that its own restart cut as `cancelled`, and only then adds this note to it. */
+const NOTE = "i.type = 'system_notice' AND i.turn_item_id LIKE '%:signal:server-recovery'";
+/**
+ * Threads whose newest cut turn was cut by the relaunch: by the old server while it shut down (at or after `previous`,
+ * its own start), or by the new one while it started. A Stop, by a person or by the parent, leaves a request on the turn
+ * even when the relaunch then cut it; that is how the two are told apart.
+ */
+export function cutThreads(path: string, previous: number, startedAt: number, only?: string): Cut[] {
+  using db = new Database(path, { readonly: true });
+  const rows = db.query<Row & { later: number; continued: number; continuation: number; stop: number; turn: string | null; asked: number }, Record<string, string>>(`
+WITH f AS (
+  SELECT r.thread_id, max(r.ordinal) AS ordinal FROM orchestration_v2_projection_runs r
+  JOIN orchestration_v2_projection_turn_items i ON i.run_id = r.run_id AND ${NOTE}
+  WHERE r.status = 'cancelled' AND r.completed_at >= $previous ${only === undefined ? "" : "AND r.thread_id = $only"}
+    AND (json_extract(i.payload_json, '$.title') = 'Server shut down' OR r.completed_at >= $started)
+  GROUP BY r.thread_id
+)
+SELECT ${THREAD},
+  EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
+  EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal
+    AND json_extract(l.payload_json, '$.restartContinuationOfRunId') = r.run_id) AS continued,
+  json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NOT NULL AS continuation,
+  EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.type = 'run_interrupt_request' AND i.status <> 'cancelled'
+    AND (i.run_id = r.run_id OR i.run_id IN (SELECT s.run_id FROM orchestration_v2_projection_subagents s WHERE s.child_thread_id = r.thread_id))) AS stop,
+  (SELECT v.status FROM orchestration_v2_projection_provider_turns v JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id = v.run_attempt_id
+    WHERE a.run_id = r.run_id ORDER BY a.attempt_ordinal DESC, v.ordinal DESC LIMIT 1) AS turn,
+  EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.run_id = r.run_id AND i.status <> 'completed'
+    AND i.type IN ('approval_request', 'user_input_request', 'secret_request')) AS asked
+FROM f ${FROM}`).all({ $previous: iso(previous), $started: iso(Math.max(previous, startedAt - 5 * 60_000)), ...(only === undefined ? {} : { $only: only }) });
+  const thread = threadOf(db);
+  return rows.map((r): Cut => ({ ...thread(r), latest: !r.later, cutAt: time(r.completed_at), byT3: !!r.continued, continuation: !!r.continuation,
+    stopped: !!r.stop, over: r.turn !== null && ["completed", "failed", "interrupted"].includes(r.turn), asked: !!r.asked }));
+}
