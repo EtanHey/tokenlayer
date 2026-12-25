@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { heldStore, program } from "../support/held-store";
@@ -39,6 +39,22 @@ test("a backfill beside the daemon is refused and changes nothing", async () => 
   expect(after).toEqual(before);
   expect(asked).toBe(0);
   expect(JSON.parse(before["ship-state.json.lock"]).pid).toBe(daemon.child.pid);
+  expect(shipped()).toEqual(["daemon.jsonl"]);
+}, 10_000);
+
+test("a second name for the daemon's file, by a link, is refused and stays a link", async () => {
+  const daemon = ship("daemon"), alias = join(dir, "state/alias.json"), own = state;
+  await store.held;
+  symlinkSync("ship-state.json", alias);
+  state = alias;
+  const second = await ship("backfill", ["--backfill"]).ended;
+  state = own;
+  store.release();
+  await store.beat(1);
+  daemon.child.kill("SIGTERM");
+  expect((await daemon.ended).code).toBe(0);
+  expect({ code: second.code, link: lstatSync(alias).isSymbolicLink() }).toEqual({ code: 1, link: true });
+  expect(second.err).toContain(`${alias} is a link`);
   expect(shipped()).toEqual(["daemon.jsonl"]);
 }, 10_000);
 

@@ -218,7 +218,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   second one on the same file changes nothing, names the file and exits 1. Give a backfill its own
   `TOKENLAYER_SHIP_STATE`, or it is refused beside the daemon; started while the daemon is down, it keeps the daemon
   out until it ends. launchd starts a refused daemon again (`KeepAlive`, at most every 30 s), and the kernel frees a
-  killed holder's lock. `setup.sh backfill` (`backfill-state.json`) and the Jev drain (`jev-state.json`) do the same.
+  killed holder's lock. A state file that is a link is refused too: a save would put a plain file in the link's place,
+  and the two names would have two locks. `setup.sh backfill` (`backfill-state.json`) and the Jev drain (`jev-state.json`) do the same.
 - Heartbeat: after each pass the daemon writes one row to `tokenlayer.ship_heartbeat` (schema/012): machine, pass
   time, `ok`/`error`, an error class (`store_unreachable`, `file_errors` or `other`), files, lines, bytes and duration.
   No paths, messages or content. It writes at most once a minute while the class stays the same, and at once when it

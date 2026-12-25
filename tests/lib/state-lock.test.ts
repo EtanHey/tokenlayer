@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { printedPid } from "../support/printed-pid";
@@ -23,6 +23,27 @@ test("two names for one state file meet the same lock", async () => {
     expect(await second.exited).toBe(1);
     expect(await new Response(second.stderr).text()).toContain("is in use by another process");
   } finally { first.kill("SIGKILL"); await first.exited; }
+}, 10_000);
+
+for (const target of ["real.json", "missing.json"]) test(`a state file that is a link (to ${target}) is refused, and nothing is made`, async () => {
+  writeFileSync(join(dir, "real/real.json"), "{}");
+  symlinkSync(target, join(dir, "real/alias.json"));
+  const child = holder(join(dir, "real/alias.json"));
+  const [code, err] = [await child.exited, await new Response(child.stderr).text()];
+  expect({ code, err }).toEqual({ code: 1, err: `test: ${join(dir, "real/alias.json")} is a link, and a save would put a file in its place. Nothing was changed. Name the file itself.\n` });
+  expect(readdirSync(join(dir, "real")).sort()).toEqual(["alias.json", "real.json"]);
+}, 10_000);
+
+// Root reads every file, whatever its mode.
+test.skipIf(process.getuid!() === 0)("a lock file that cannot be read gives its own cause, not another process", async () => {
+  const lock = join(dir, "real/state.json.lock");
+  writeFileSync(lock, "");
+  chmodSync(lock, 0o200);
+  const child = holder(join(dir, "real/state.json"));
+  expect(await child.exited).toBe(1);
+  const err = await new Response(child.stderr).text();
+  expect(err).toContain("EACCES");
+  expect(err).not.toContain("in use");
 }, 10_000);
 
 test("a killed holder's lock is free at once, also while a program it started still runs", async () => {
