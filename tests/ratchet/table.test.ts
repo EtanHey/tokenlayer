@@ -1,5 +1,6 @@
 import { test, expect } from 'bun:test';
-import { evaluate } from './table.mjs';
+// @ts-expect-error untyped ratchet judge
+import { evaluate, rowStatus } from '../../ratchet/table.mjs';
 const row = { id: 'count', direction: 'min', ceiling: 10 };
 test('regression fails', () => expect(evaluate(row, 11, 12)).toBe(false));
 test('ceiling breach fails', () => expect(evaluate(row, 9, 8)).toBe(false));
@@ -40,7 +41,7 @@ test('CLI exits nonzero on regression and ceiling breach, zero when unchanged', 
     for (const [value, status] of [['12', 0], ['11', 1], ['9', 1], ['missing', 1]] as const) {
       writeFileSync(join(dir, 'value'), value);
       const p = spawnSync('node', [table, 'ratchet/rows.json'], {
-        cwd: dir, env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '' },
+        cwd: dir, env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '', GITHUB_OUTPUT: '' },
       });
       expect(p.status).toBe(status);
     }
@@ -55,7 +56,7 @@ test('CLI exits nonzero on regression and ceiling breach, zero when unchanged', 
     for (const [value, status] of [['14', 1], ['18', 0], ['4', 1], ['15', 0]] as const) {
       writeFileSync(join(dir, 'value'), value);
       const p = spawnSync('node', [table, 'ratchet/rows.json'], {
-        cwd: dir, env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '' },
+        cwd: dir, env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '', GITHUB_OUTPUT: '' },
       });
       expect(p.status).toBe(status);
     }
@@ -84,9 +85,10 @@ test('base judge rejects the reviewer row-deletion plus judge-edit probe', () =>
     expect(judge.status).toBe(1);
     expect(judge.stderr).toContain('row removed or loosened: integration-tests-ran');
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+}, 30_000);
 
-import { checkRows, raisedFloor } from './guard.mjs';
+// @ts-expect-error untyped ratchet guard
+import { checkRows, raisedFloor } from '../../ratchet/guard.mjs';
 test('row policy requires label AND exact per-row disclosure; raising never lowers', () => {
   const old = { ...row, command: 'bun test', kind: 'real', runner: 'ci', timeout_s: 5 };
   for (const patch of [{ ceiling: 9 }, { command: 'true' }, { kind: 'unit' }, { runner: 'm1' }]) {
@@ -108,7 +110,6 @@ test('max growth cannot silently loosen existing policy', () => {
   }
 });
 
-import { rowStatus } from './table.mjs';
 test('2b: a pass row is judged on the candidate; a red main is reported, not blocking', () => {
   const pass = { id: 'suite', direction: 'pass', ceiling: true };
   // main red (failed run = null, or false), candidate fixed: passes, flagged main red
@@ -139,7 +140,7 @@ test('2b CLI: the PR that fixes a red pass row on main exits 0 and says main is 
     if (p.status !== 0) throw Error(p.stderr);
   };
   const run = () => spawnSync('node', [table, 'ratchet/rows.json'], {
-    cwd: dir, encoding: 'utf8', env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '' },
+    cwd: dir, encoding: 'utf8', env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '', GITHUB_OUTPUT: '' },
   });
   try {
     command(['git', 'init', '-q']);
@@ -170,7 +171,7 @@ test('2b CLI: a red unit suite on main does not block the PR that fixes it; its 
     if (p.status !== 0) throw Error(p.stderr);
   };
   const run = () => spawnSync('node', [table, 'ratchet/rows.json'], {
-    cwd: dir, encoding: 'utf8', env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '' },
+    cwd: dir, encoding: 'utf8', env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '', GITHUB_OUTPUT: '' },
   });
   try {
     command(['git', 'init', '-q']);

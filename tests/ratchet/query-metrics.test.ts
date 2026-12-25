@@ -2,11 +2,15 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { parseRows, evaluate } from './table.mjs';
-import { checkRows } from './guard.mjs';
-import { startLocalClickHouse, clickhouseBinary } from '../src/lib/local-clickhouse';
-import { queryMetrics } from './r1';
-import { pairedSamples } from './paired.mjs';
+// @ts-expect-error untyped ratchet judge
+import { parseRows, evaluate } from '../../ratchet/table.mjs';
+// @ts-expect-error untyped ratchet guard
+import { checkRows } from '../../ratchet/guard.mjs';
+import { startLocalClickHouse } from '../../src/lib/local-clickhouse';
+import { queryMetrics } from '../../ratchet/r1';
+// @ts-expect-error untyped ratchet sampler
+import { pairedSamples } from '../../ratchet/paired.mjs';
+import { test as clickhouseTest } from '../support/clickhouse-gate';
 
 const policy = { id: 'latency', metric: 'latency', kind: 'unit', runner: 'ci', direction: 'max',
   ceiling: 100, growth: 0.25, command: 'cat value', timeout_s: 10, reportOnly: true };
@@ -55,17 +59,17 @@ test('CI report-only row measures and displays regression, gated row still fails
     expect(demotion.status).toBe(1);
     expect(demotion.stderr).toContain('row removed or loosened: latency');
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+}, 30_000);
 test('ingest sampler alternates five base/PR pairs and compares medians', () => {
   const calls: string[] = [];
   const measurements = { base: [10, 12, 999, 11, 9], candidate: [9, 11, 8, 10, 1000] };
-  const result = pairedSamples(side => { calls.push(side); return measurements[side].shift(); });
+  const result = pairedSamples((side: 'base' | 'candidate') => { calls.push(side); return measurements[side].shift(); });
   expect(calls).toEqual(Array.from({ length: 5 }, () => ['base', 'candidate']).flat());
   expect(result.baseline).toBe(11);
   expect(result.value).toBe(10);
   expect(() => pairedSamples(() => null)).toThrow('missing paired ingest measurement');
 });
-(clickhouseBinary() ? test : test.skip)('real full scan fails tight read_rows gate; repeat stats stay within budgets', async () => {
+clickhouseTest('real full scan fails tight read_rows gate; repeat stats stay within budgets', async () => {
   const local = await startLocalClickHouse({ queryLog: true });
   try {
     const ch = local.client;
