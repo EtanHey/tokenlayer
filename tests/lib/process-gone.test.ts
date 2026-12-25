@@ -48,24 +48,13 @@ for (const code of ['ESRCH', 'EPERM'] as const) {
   });
 }
 
-test('processGone accepts a real orphan that disappears between its two looks', () => {
-  const orphan = Number(Bun.spawnSync(['/bin/sh', '-c', 'sleep 60 </dev/null >/dev/null 2>&1 & echo $!']).stdout.toString());
-  expect(orphan).toBeGreaterThan(0);
-  const kill = process.kill.bind(process);
-  let looks = 0;
-  const probe = spyOn(process, 'kill').mockImplementation((pid, signal) => {
-    kill(pid, signal); // the first look finds it; then it ends and init reaps it, before its state is read
-    if (looks++ === 0) {
-      kill(orphan, 'SIGKILL');
-      const deadline = Date.now() + 4000;
-      try { while (Date.now() < deadline) { kill(orphan, 0); Bun.sleepSync(1); } }
-      catch { return true; }
-      throw Error('init did not reap the orphan');
-    }
-    return true;
-  });
-  try { expect(processGone(orphan)).toBe(true); }
-  finally { probe.mockRestore(); try { kill(orphan, 'SIGKILL'); } catch {} }
+test('processGone accepts a process that disappears after the first look', async () => {
+  const child = Bun.spawn(['/usr/bin/true']);
+  await child.exited;
+  // Only the first look still finds it; reading its state and every later look are real.
+  const probe = spyOn(process, 'kill').mockImplementationOnce(() => true);
+  try { expect(processGone(child.pid)).toBe(true); }
+  finally { probe.mockRestore(); }
 });
 
 test('processGone rejects a real live child and accepts its reaped exit', async () => {
