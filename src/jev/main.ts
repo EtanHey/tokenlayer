@@ -10,6 +10,7 @@ installErrorHandlers();
 //   TOKENLAYER_JEV_STATE (default ~/.config/tokenlayer/jev-state.json).
 import { ClickHouse, fixed } from "../lib/clickhouse";
 import { expandHome, loadEnvFiles } from "../lib/env";
+import { lockState } from "../lib/state-lock";
 import { drainOnce } from "./drain";
 
 // jev.py's default state folder, plus where Jev POCs keep theirs. Private research folders go in jev.env.
@@ -23,16 +24,20 @@ if (!machine) {
   writeErr("tokenlayer-jev: TOKENLAYER_MACHINE is not set (m4 | m1)");
   process.exit(2);
 }
+const dryRun = process.argv.includes("--dry-run");
+const statePath = expandHome(env.TOKENLAYER_JEV_STATE ?? "~/.config/tokenlayer/jev-state.json");
 try {
+  // A dry run saves nothing, so it may read beside a running pass.
+  if (!dryRun) lockState("tokenlayer-jev", statePath, "Run it again when that one has ended.");
   const r = await drainOnce({
     machine,
     roots: (env.TOKENLAYER_JEV_ROOTS ?? DEFAULT_ROOTS).split(":").filter(Boolean).map(expandHome),
     maxDepth: Number(env.TOKENLAYER_JEV_MAX_DEPTH ?? 4),
-    statePath: expandHome(env.TOKENLAYER_JEV_STATE ?? "~/.config/tokenlayer/jev-state.json"),
+    statePath,
     clickhouse: fixed(ClickHouse.fromEnv(env)),
-    dryRun: process.argv.includes("--dry-run"),
+    dryRun,
   });
-  if (r.inserted || r.invalid || process.argv.includes("--dry-run")) writeOut(`${new Date().toISOString()} ${Object.entries(r).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+  if (r.inserted || r.invalid || dryRun) writeOut(`${new Date().toISOString()} ${Object.entries(r).map(([k, v]) => `${k}=${v}`).join(" ")}`);
 } catch (err) {
   writeErr(`${new Date().toISOString()} tokenlayer-jev: ${(err as Error).message}`);
   process.exit(1);

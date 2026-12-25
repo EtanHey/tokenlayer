@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadEnvFiles, parseEnv } from '../../src/lib/env';
 import { ClickHouse } from '../../src/lib/clickhouse';
+import { lockBackfill } from './backfill';
 import { withPausedSidecars } from './launchd';
 import { installJob } from './jobs';
 import { installErrorHandlers } from '../../src/lib/egress';
@@ -152,6 +153,8 @@ if (import.meta.main) {
     const flags = backfillArgs(value('--days', 90), value('--rate-mb', 2));
     // Separate progress avoids a daemon/backfill checkpoint race; FINAL replacement keys deduplicate.
     const state = join(config, 'backfill-state.json');
+    // backfill.ts holds the lock. Look first, and let go: its refusal would go to the running backfill's log and replace it.
+    lockBackfill(state)();
     const proc = Bun.spawn([process.execPath, 'scripts/deploy/backfill.ts', ...flags], { cwd: repo, env: { ...process.env, TOKENLAYER_SHIP_STATE: state }, stdout: Bun.file(join(logs, 'backfill.log')), stderr: Bun.file(join(logs, 'backfill.err.log')) });
     process.exit(await proc.exited);
   } else throw Error('usage: setup.sh pin <sha> [--allow-unmerged] [--restart label...] | use <sha> | hub | config | ship m1 | ship m4 https://hub.ts.net:8123 | drift [m1|m4] | dashboard | fable | hubupdate | jev | ratchet-live | usage');
