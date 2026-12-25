@@ -4,6 +4,8 @@ import { claudeReading } from "../usage/claude-meter";
 // Pure derivations and SQL only; server.ts does the I/O. Every number carries the time it was read.
 import { israelClock } from "./israel-time";
 import { modelTokenNumbers, modelTokenSums, type ModelTokenFields } from "./model-tokens";
+import { FOLDERS_READY_SQL } from "../lib/session-folders";
+import { SESSION_RETENTION_DAYS } from "../lib/session-retention";
 
 const MIN = 60_000, HOUR = 3_600_000;
 /** Freshness thresholds, stated on the page beside each band. */
@@ -520,48 +522,65 @@ const LAST_WEEK_START = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem
 /** Each spend span's request window and folder context (two days before the window, as for the week, up to the window's
  * end: a closed week reads no folder from later, so it never changes). session_events keeps 30 days, so on the 30-day
  * span the oldest requests can find no folder ("No folder recorded"). */
-const SPEND_WINDOWS: Record<SpendSpan, { requests: string; context: string; end: string }> = {
+const SPEND_WINDOWS: Record<SpendSpan, { requests: string; from: string; end: string }> = {
   week: { requests: `ts >= ${WEEK_START} AND ts <= now64(3)`,
-    context: `ts >= ${WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: "ts <= now64(3)" },
+    from: `${WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: "<= now64(3)" },
   lastweek: { requests: `ts >= ${LAST_WEEK_START} AND ts < ${WEEK_START}`,
-    context: `ts >= ${LAST_WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: `ts < ${WEEK_START}` },
+    from: `${LAST_WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: `< ${WEEK_START}` },
   "30d": { requests: "ts >= now64(3) - INTERVAL 30 DAY AND ts <= now64(3)",
-    context: `ts >= now64(3) - INTERVAL ${30 + LIMITS.spendContextLookbackDays} DAY`, end: "ts <= now64(3)" },
+    from: `now64(3) - INTERVAL ${30 + LIMITS.spendContextLookbackDays} DAY`, end: "<= now64(3)" },
 };
-export const spendContextBound = SPEND_WINDOWS.week.context;
 export function spendSpanSQL(span: SpendSpan) {
   const w = SPEND_WINDOWS[span];
-  // Most sessions stay in one folder for their whole context (36 of 10,220 moved over 30 days on 2 Dec), so a session
-  // with one folder takes it directly; only sessions that moved pay for the per-event ASOF match. Same rows as matching
-  // every session (checked on live data for each span), at a fraction of the join: 30 days fit the 2 s budget.
-  return `WITH req AS (
+  // Most sessions stay in one folder for their whole context (36 of 10,220 moved over 30 days on 2 Dec).
+  // session_folder_days (schema/016) knows every folder a session's events have, sometimes one more (a replaced row's), so
+  // one folder there is the only one there can be. The other sessions read session_events, once, for where they moved:
+  //  - sessions with more than one folder;
+  //  - sessions whose newest event may have expired: session_events might hold none, and then no folder is recorded.
+  // Until the table is filled (or once its view is gone) session_events itself says which sessions have one folder, as it
+  // did before there was a table: slower, never a different answer.
+  // A day's row overlaps the window exactly when one of its events is inside: every window is longer than a day, so it
+  // cannot fall between a day's first and last event.
+  return `WITH ${FOLDERS_READY_SQL} AS ready, req AS (
  SELECT session_id, ts, total_tokens, model FROM tokenlayer.proxy_usage FINAL
  WHERE ${w.requests} AND provider = 'claude'
- ), events AS (
- -- Bounded context includes the two days before the window. Shipper project rolls worktrees into their repo.
- SELECT session_id, ts, if(project != '', project, '(other)') AS folder, ingested_at, byte_offset, content_hash
- FROM tokenlayer.session_events
- WHERE ${w.context} AND ${w.end} AND session_id != '' AND (cwd != '' OR project != '')
- AND session_id IN (SELECT session_id FROM req WHERE session_id != '')
  ), sessions AS (
- SELECT session_id, uniqExact(folder) AS folders, any(folder) AS only FROM events GROUP BY session_id
+ -- Bounded context includes the two days before the window. Shipper project rolls worktrees into their repo.
+ SELECT session_id, any(folder) AS only,
+ uniqExact(folder) = 1 AND (NOT ready OR max(last_ts) >= now64(3) - INTERVAL ${SESSION_RETENTION_DAYS - 1} DAY) AS settled
+ FROM (
+ SELECT session_id, folder, last_ts FROM tokenlayer.session_folder_days
+ WHERE ready AND session_id != '' AND day >= toDate(${w.from}, 'UTC') AND first_ts ${w.end} AND last_ts >= ${w.from}
+ UNION ALL
+ SELECT session_id, if(project != '', project, '(other)') AS folder, max(ts) AS last_ts FROM tokenlayer.session_events
+ WHERE NOT ready AND ts >= ${w.from} AND ts ${w.end} AND session_id != '' AND (cwd != '' OR project != '')
+ AND session_id IN (SELECT session_id FROM tokenlayer.proxy_usage WHERE ${w.requests} AND provider = 'claude')
+ GROUP BY session_id, folder
+ ) GROUP BY session_id
  ), moves AS (
  -- Do not bucket by minute: X → Y → X can happen within the same minute.
- SELECT session_id, ts AS at, argMax(folder, tuple(ingested_at, byte_offset, content_hash)) AS folder
- FROM events WHERE session_id IN (SELECT session_id FROM sessions WHERE folders > 1)
- GROUP BY session_id, ts ORDER BY session_id, at
- ), earliest AS (
- SELECT session_id, argMin(folder, at) AS folder FROM moves GROUP BY session_id
- ) SELECT multiIf(r.session_id = '', '(no session id)', s.folders = 1, s.only, m.folder != '', m.folder,
- e.folder != '', e.folder, '(no folder recorded)') AS project,
+ SELECT session_id, ts AS at, argMax(if(project != '', project, '(other)'), tuple(ingested_at, byte_offset, content_hash)) AS folder
+ FROM tokenlayer.session_events
+ WHERE ts >= ${w.from} AND ts ${w.end} AND session_id != '' AND (cwd != '' OR project != '')
+ AND session_id IN (SELECT session_id FROM tokenlayer.proxy_usage WHERE ${w.requests} AND provider = 'claude'
+ AND session_id IN (SELECT session_id FROM sessions WHERE NOT settled))
+ GROUP BY session_id, ts
+ ), changes AS (
+ -- Only where the folder changes. The first one counts from the beginning of time: a request before the session's first
+ -- event takes its earliest folder.
+ SELECT session_id, if(before = '', toDateTime64(0, 3, 'UTC'), at) AS at, folder FROM (
+ SELECT session_id, at, toString(folder) AS folder, lagInFrame(toString(folder)) OVER (PARTITION BY session_id ORDER BY at
+ ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS before FROM moves
+ ) WHERE folder != before
+ ) SELECT multiIf(r.session_id = '', '(no session id)', s.settled, s.only, m.folder != '', m.folder,
+ '(no folder recorded)') AS project,
  count() AS requests, sum(r.total_tokens) AS tokens,
  sumIf(r.total_tokens, startsWith(r.model, 'claude-fable-')) AS fable_tokens,
  ${modelTokenSums("r.model", "r.total_tokens")},
  toUnixTimestamp64Milli(max(r.ts)) AS newest
  FROM req r
  LEFT JOIN sessions s ON r.session_id = s.session_id
- ASOF LEFT JOIN (SELECT * FROM moves ORDER BY session_id, at) m ON r.session_id = m.session_id AND r.ts >= m.at
- LEFT JOIN earliest e ON r.session_id = e.session_id
+ ASOF LEFT JOIN changes m ON r.session_id = m.session_id AND r.ts >= m.at
  GROUP BY project ORDER BY tokens DESC
  SETTINGS max_execution_time=5`;
 }

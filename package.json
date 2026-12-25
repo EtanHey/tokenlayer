@@ -10,6 +10,7 @@
     "steer": "bun src/steer/main.ts",
     "modelcheck": "bun src/modelcheck/main.ts",
     "schema:apply": "bun src/lib/schema.ts",
+    "schema:folders": "bun src/lib/session-folders.ts",
     "schema:drop-scratch": "bun src/lib/drop-scratch.ts",
     "schema:repartition": "bun src/lib/session-repartition.ts",
     "drain": "bun src/drain/main.ts",
