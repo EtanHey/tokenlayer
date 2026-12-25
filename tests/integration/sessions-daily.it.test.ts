@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { applySchema } from '../../src/lib/schema';
 import { startLocalClickHouse } from '../../src/lib/local-clickhouse';
-import { repoCwds } from '../fixtures/repo-cwds';
+import { repoCwds, repoSlugs } from '../fixtures/repo-cwds';
 import { KNOWN_REPOS } from '../../src/lib/repo';
 import { parseLine } from '../../src/ship/parse';
 import { shipOnce } from '../../src/ship/ship';
@@ -97,6 +97,7 @@ test('existing archive and ship rows normalize from cwd; slug fallback never ove
     const cases = [
       ...repoCwds.map(([cwd, repo]) => ({ cwd, repo, path: '/synthetic/ship.jsonl', debug: cwd.replace(/\/+$/, '').split('/').at(-1) ?? '' })),
       ...KNOWN_REPOS.map(repo => ({ cwd: '', repo, path: `/Users/happycampr/.claude/projects/-Users-happycampr-Gits-${repo.toUpperCase().replace(/[^A-Z0-9-]/g, '-')}-src/id.jsonl`, debug: `-Users-happycampr-Gits-${repo.toUpperCase().replace(/[^A-Z0-9-]/g, '-')}-src` })),
+      ...repoSlugs.map(([slug, repo]) => ({ cwd: '', repo, path: `/synthetic/projects/${slug}/id.jsonl`, debug: slug })),
       { cwd: '', repo: 'golems-rig', path: '/Users/etanheyman/.claude/projects/-Users-etanheyman-Gits-golems-rig-hooks/id.jsonl', debug: '-Users-etanheyman-Gits-golems-rig-hooks' },
       { cwd: '', repo: 'skill-creator', path: '/Users/etanheyman/.claude/projects/-Users-etanheyman--t3-worktrees-skill-creator-t3-xxxx/id.jsonl', debug: '-Users-etanheyman--t3-worktrees-skill-creator-t3-xxxx' },
       { cwd: '', repo: '(other)', path: '/Users/etanheyman/.claude/projects/-Users-etanheyman-Gits-unknown-repo-src/id.jsonl', debug: '-Users-etanheyman-Gits-unknown-repo-src' },

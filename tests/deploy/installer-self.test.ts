@@ -44,7 +44,7 @@ for (const [name, stale, crlf] of [
       if (stale) {
         expect(result.stderr.trim().split('\n')).toHaveLength(1);
         expect(result.stderr).toContain(`git -C ~/Gits/tokenlayer merge --ff-only ${sha}`);
-        expect(result.stderr).toContain(`scripts/deploy/setup.sh use ${sha}`);
+        expect(result.stderr).toMatch(new RegExp(`stop com\\.tokenlayer\\.usage-daily first .*scripts/deploy/setup\\.sh use ${sha}`));
       } else expect(result.stdout).toContain(`DRY RUN (read-only: nothing below is changed) for ${sha}`);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
