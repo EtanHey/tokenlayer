@@ -183,18 +183,22 @@ export async function check(o: Options) {
   const noRecord = " There is no usable record of the run before, so one miss is enough.";
   // A miss that cannot be compared with the run before alarms now: waiting for the next run could hide it for good.
   const due = unread.filter(u => !u.github || !last || last.includes(u.id)), first = unread.filter(u => !due.includes(u));
+  const write = (missed: readonly string[]) => {
+    try {
+      mkdirSync(o.state, { recursive: true });
+      writeFileSync(record + ".tmp", JSON.stringify(missed));
+      renameSync(record + ".tmp", record);
+      return true;
+    } catch { return false; }
+  };
   // Posted before the new record is written: a run killed in between leaves the old record, so the next miss is due again
   // and the day's file keeps it from being posted twice. The other way round, a success in the next run hid it for good.
+  // A first miss must survive that kill too, so it joins the old record before the post; a source that is fine again then
+  // stays on record as well, which only makes its next miss alarm one run early.
+  if (last && due.length && first.length) write(sources.filter(s => last.includes(s) || first.some(u => u.id === s)));
   unreadable(due, last ? " The run before missed it too." : noRecord);
-  let recorded = true;
-  try {
-    mkdirSync(o.state, { recursive: true });
-    writeFileSync(record + ".tmp", JSON.stringify(sources.filter(s => unread.some(u => u.id === s))));
-    renameSync(record + ".tmp", record);
-  } catch {
-    recorded = false;
-    o.log("record of missed reads not written");
-  }
+  const recorded = write(sources.filter(s => unread.some(u => u.id === s)));
+  if (!recorded) o.log("record of missed reads not written");
   if (recorded) for (const u of first) o.log(u.id + ": first miss, no alarm unless the next run misses it too");
   // The next run cannot know about these, so they alarm now.
   else unreadable(first, noRecord);
@@ -226,7 +230,8 @@ function holder(state: string): { pid: number; since: Date } | undefined {
     const { pid, at } = JSON.parse(readFileSync(state + "/run.lock", "utf8")) as { pid: unknown; at: string };
     const since = new Date(at);
     if (since.toISOString() !== at || typeof pid !== "number" || !Number.isInteger(pid) || pid < 1) return;
-    // A run takes the lock a moment before it writes its note. Until then the note is an earlier run's, whose process is gone.
+    // A run takes the lock a moment before it writes its note. Until then the note is an earlier run's, whose process is gone,
+    // unless another program has its number by now: see the second look in reportStuck.
     try { process.kill(pid, 0); } catch (error) { if ((error as { code?: string }).code !== "EPERM") return; }
     return { pid, since };
   } catch {}
@@ -238,6 +243,10 @@ function reportStuck(o: Pick<Options, "inbox" | "state" | "now" | "log">) {
   const found = holder(o.state);
   if (!found) return o.log("its lock file does not say since when: no alarm about it");
   if (o.now.getTime() - found.since.getTime() <= STUCK_MS) return;
+  // A run that has just taken the lock has written its own note a second later. Only a note that stays is the holder's.
+  Bun.sleepSync(1000);
+  const again = holder(o.state);
+  if (again?.pid !== found.pid || again.since.getTime() !== found.since.getTime()) return;
   // Two waiting runs at once would both find today's alarm unposted, so one leaves it to the other. Held until this process ends.
   if (runLock(o.state, "/stuck.lock") === "taken") return;
   const zone = { timeZone: "Asia/Jerusalem" };

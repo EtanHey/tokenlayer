@@ -172,8 +172,9 @@ Could not read the newest T3 nightly on GitHub (tag list): timed out after 30 s.
   posts nothing, and exits 2, because it has no answer. When the lock file cannot be opened, the log says so and the run goes on without it.
 - When the run at work started more than 30 minutes ago, the second one posts `STUCK`, once a day, with that start time and the
   process that holds the lock. It still checks nothing and leaves the lock alone. When the lock file does not say who holds it and
-  since when, only the log says so. launchd starts no second run beside its own, so a stuck run that launchd started itself is not
-  reported until somebody starts one by hand.
+  since when, only the log says so. Time counts by the Mac's clock, so a run that slept with its Mac, or a clock that was set forward,
+  can raise the alarm too; nothing is stopped by it, and the next run that gets the lock checks as usual. launchd starts no second
+  run beside its own, so a stuck run that launchd started itself is not reported until somebody starts one by hand.
 - A miss is posted before it is recorded, so a run that is killed in between is not a lost alarm.
 
 ```
