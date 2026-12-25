@@ -40,6 +40,37 @@ test('schema applies and checks both first-ingest objects before the lag reader,
   expect(schema.rollback).not.toMatch(/\bDROP\s+(TABLE|VIEW)/i);
 });
 
+test('schema recreates the repo rule from the pinned tree before the view that copies it', () => {
+  const { apply } = step('m1-schema');
+  const functions = apply.findIndex(line => line.includes('repoFunctionsSQL'));
+  expect(functions).toBeGreaterThan(-1);
+  expect(functions).toBeLessThan(apply.findIndex(line => line.includes('006_session_context')));
+  // Run the real lines: the SQL comes from $APP (a link to this checkout) and a stand-in client keeps what it is given.
+  const status = check('m1-schema', `
+    mkdir -p "$TL/app" "$HOME/bin"; rmdir "$APP/scripts/deploy" "$APP/scripts" "$APP"; ln -s ${quote(process.cwd())} "$APP"
+    printf 'CLICKHOUSE_USER=synthetic\\n' > "$TL/clickhouse.env"
+    chq() { echo 'CREATE VIEW synthetic AS SELECT 1'; }
+    CH=fake_client; fake_client() { for file do :; done; case $file in *.sql) echo "== $(basename "$file")"; cat "$file" ;; esac >> "$HOME/sent"; }`,
+    `${apply.join('\n')}
+    [[ $(grep -c '^CREATE OR REPLACE FUNCTION tokenlayer_repo_v2 ' "$HOME/sent") == 1 ]] || exit 11
+    ! grep -Eq 'FUNCTION tokenlayer_repo( |$)' "$HOME/sent" || exit 12
+    [[ $(grep -n 'FUNCTION tokenlayer_repo_v2' "$HOME/sent" | cut -d: -f1) -lt $(grep -n '^== 006' "$HOME/sent" | cut -d: -f1) ]] || exit 13`);
+  expect(status).toBe(0);
+});
+
+test('schema check refuses a live rule or view that still files newer T3 worktrees under Gits', () => {
+  const verify = (repo: string, view: string) => check('m1-schema', `
+    chq() { case $1 in
+      *tokenlayer_repo_v2*) echo ${quote(repo)} ;;
+      *v_provider_usage_compare\\ FORMAT*) echo 'raw_has_created_at 7d-utilization typesafe' ;;
+      *v_session_events_context\\ FORMAT*) echo ${quote(view)} ;;
+      *EXISTS*) echo 1 ;;
+    esac; }`);
+  expect(verify('repo-a repo-b (other)', 'token_total -t3-worktrees-Gits-')).toBe(0);
+  expect(verify('Gits repo-b Gits', 'token_total -t3-worktrees-Gits-')).toBe(1);
+  expect(verify('repo-a repo-b (other)', 'token_total')).toBe(1);
+});
+
 function restartDrain(exitAt: number, replacement = '', stale = false) {
   const job = step('m1-drain');
   return check(job.id, `

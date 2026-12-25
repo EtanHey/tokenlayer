@@ -18,8 +18,8 @@ const claude = (n: number, patch: Patch = {}) =>
   row(n, { harness: "claude", client: "claude-code", project: "voicelayer", model: "claude-opus-5-5", ...patch });
 
 /** Plan, then apply it the way writeDailyDiff does: upsert published rows, zero superseded ones. */
-function run(stored: UsageDailyRow[], computed: UsageDailyRow[], owned = (_: UsageDailyRow) => true) {
-  const plan = planRollupWrites({ computed, existing: stored, owned, retainedFromDay: RETAINED_FROM });
+function run(stored: UsageDailyRow[], computed: UsageDailyRow[], owned = (_: UsageDailyRow) => true, fromGits: UsageDailyRow[] = []) {
+  const plan = planRollupWrites({ computed, fromGits, existing: stored, owned, retainedFromDay: RETAINED_FROM });
   const after = new Map(stored.map(r => [dailyRowKey(r), r]));
   const published = new Set(plan.rows.map(dailyRowKey));
   for (const prev of stored) if (!published.has(dailyRowKey(prev)) && plan.tombstone(prev)) after.delete(dailyRowKey(prev));
@@ -63,6 +63,77 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
     const { plan, after } = run([claude(100, { client: "other" })], [claude(100, { harness: "t3", client: "t3-code" })]);
     expect(plan.held).toEqual([]);
     expect(labels(after)).toEqual([`${DAY} t3/t3-code voicelayer/claude-opus-5-5 100 rollup`]);
+  });
+});
+
+describe("days stored under `Gits`, T3's newer worktree folder, move to the real repo", () => {
+  const stamped = (n: number, patch: Patch = {}) => row(n, { client: "t3-stamped", model: "claude-opus-5-6", ...patch });
+  const generic = (n: number, patch: Patch = {}) => row(n, { model: "claude-opus-5-6", ...patch });
+  const gits = { project: "Gits" }, brainlayer = { project: "brainlayer" }, golems = { project: "golems" };
+  const move = (stored: UsageDailyRow[], computed: UsageDailyRow[], fromGits: UsageDailyRow[]) => run(stored, computed, undefined, fromGits);
+  /** Every counter per machine x day x harness x client x model, over all projects. */
+  const totals = (rows: UsageDailyRow[]) => vectors(rows.map(r => ({ ...r, project: `${r.harness}/${r.client}` })));
+
+  test("a T3-stamped row moves and is not counted under both names; a second run changes nothing", () => {
+    const stored = [stamped(300, gits)];
+    const computed = [stamped(200, brainlayer), stamped(100, { project: "etanheyman.com" })];
+    const { plan, after } = move(stored, computed, computed);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual(labels(computed));
+    expect(totals(after)).toEqual(totals(stored));
+    const retry = move(after, computed, computed);
+    expect(retry.plan.held).toEqual([]);
+    expect(retry.after).toEqual(after);
+  });
+
+  test("tokens join a repo that already has its own row, with stamped, generic and Antigravity rows on the same day", () => {
+    const stored = [stamped(300, gits), generic(40, gits), agy(9, { model: "claude-opus-5-6", ...gits }), stamped(50, brainlayer), generic(7, golems), claude(5)];
+    const fromGits = [stamped(300, brainlayer), generic(40, brainlayer), agy(9, { model: "claude-opus-5-6", ...golems })];
+    const computed = [stamped(350, brainlayer), generic(40, brainlayer), agy(9, { model: "claude-opus-5-6", ...golems }), generic(7, golems), claude(5)];
+    const { plan, after } = move(stored, computed, fromGits);
+    expect(plan.held).toEqual([]);
+    expect(labels(after)).toEqual(labels(computed));
+    expect(totals(after)).toEqual(totals(stored));
+    expect(move(after, computed, fromGits).after).toEqual(after);
+  });
+
+  test("a generic row moves with its unit: it is never dropped while its repo is held", () => {
+    // golems lost stamped tokens on its own, so its recomputed rows cannot be published; the Gits row must then stay.
+    const stored = [generic(40, gits), stamped(50, golems)];
+    const { plan, after } = move(stored, [generic(40, golems), stamped(20, golems)], [generic(40, golems)]);
+    expect(plan.held.map(h => [h.project, h.reason])).toEqual([["Gits", "would-lower"]]);
+    expect(after).toEqual(stored);
+  });
+
+  test("another repo's own new usage cannot hide tokens missing from the Gits sessions", () => {
+    const stored = [stamped(300, gits), stamped(50, brainlayer)];
+    const { plan, after } = move(stored, [stamped(390, brainlayer)], [stamped(299, brainlayer)]);
+    expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+    expect(after).toEqual(stored);
+  });
+
+  test("tokens arriving from Gits cannot hide a loss in the repo they join", () => {
+    const stored = [stamped(300, gits), stamped(50, brainlayer)];
+    const { plan, after } = move(stored, [stamped(349, brainlayer)], [stamped(300, brainlayer)]);
+    expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
+    expect(after).toEqual(stored);
+  });
+
+  test("a repo no Gits session went to is still judged alone, and its refusal does not stop the move", () => {
+    const stored = [stamped(300, gits), stamped(50, golems)];
+    const { plan, after } = move(stored, [stamped(300, brainlayer), stamped(20, golems)], [stamped(300, brainlayer)]);
+    expect(plan.held.map(h => [h.project, h.reason])).toEqual([["golems", "would-lower"]]);
+    expect(labels(after)).toEqual(labels([stamped(300, brainlayer), stamped(50, golems)]));
+  });
+
+  test("Gits rows a backfill wrote, or on a day about to expire, stay as stored and nothing is added", () => {
+    for (const [patch, reason] of [[{ source: "backfill" }, "unverified-source"], [{ day: recentDay(29) }, "near-expiry"]] as const) {
+      const day = "day" in patch ? { day: patch.day } : {};
+      const stored = [generic(300, { ...gits, ...patch })];
+      const { plan, after } = move(stored, [generic(300, { ...brainlayer, ...day })], [generic(300, { ...brainlayer, ...day })]);
+      expect(plan.held.map(h => h.reason)).toEqual([reason]);
+      expect(after).toEqual(stored);
+    }
   });
 });
 

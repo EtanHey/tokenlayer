@@ -5,11 +5,14 @@ import { planRollupWrites, type HeldGroup } from "./plan";
 import {
   addDays,
   compareDailyRows,
+  DAILY_COUNTERS,
   T3_ANTIGRAVITY_PATH_SQL,
   usesAgyLiveFloor,
+  type DailyCounter,
   type MachineLiveFloor,
   type UsageDailyRow,
 } from "./types";
+import { formerGitsSQL, repoSQL } from "../lib/repo";
 import { foldWorktreeSQL } from "./project";
 
 export type RollupOptions = {
@@ -55,7 +58,8 @@ type RollupQueryRow = {
   cache_creation_tokens: string | number;
   reasoning_tokens: string | number;
   source_paths: string | number;
-};
+  /** The part of each counter that the former rule filed under `Gits` (see plan.ts). */
+} & Record<`gits_${DailyCounter}`, string | number>;
 
 /**
  * Deduplicate session_events across unmerged ReplacingMergeTree parts AND replayed generations on
@@ -223,7 +227,10 @@ export function buildRollupSQL(
     SELECT toDate(c.context_ts, 'Asia/Jerusalem') AS day,
            c.machine AS machine, c.harness AS harness, c.client AS client, c.path AS path,
            c.context_session AS context_session,
-           ${foldWorktreeSQL("tokenlayer_repo(c.context_cwd, if(c.recorded_cwds = 0, c.path, ''))")} AS project,
+           ${repoSQL("c.context_cwd", "if(c.recorded_cwds = 0, c.path, '')")} AS repo,
+           ${foldWorktreeSQL("repo")} AS project,
+           ${formerGitsSQL("c.context_cwd")} AS from_gits,
+           ${DAILY_COUNTERS.map((k) => `if(from_gits, c.${k}, toUInt64(0)) AS gits_${k}`).join(", ")},
            c.context_model AS model,
            c.input_tokens AS input_tokens, c.output_tokens AS output_tokens,
            c.cache_read_tokens AS cache_read_tokens, c.cache_creation_tokens AS cache_creation_tokens,
@@ -244,6 +251,7 @@ SELECT grouping(day) AS is_total,
        sum(cache_read_tokens) AS cache_read_tokens,
        sum(cache_creation_tokens) AS cache_creation_tokens,
        sum(reasoning_tokens) AS reasoning_tokens,
+       ${DAILY_COUNTERS.map((k) => `sum(gits_${k}) AS gits_${k}`).join(", ")},
        uniqExact(tuple(machine, path)) AS source_paths
 FROM credited
 GROUP BY GROUPING SETS ((day, machine, harness, client, project, model), ())
@@ -294,26 +302,26 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
   };
 
   const totalRow = rawRows.find((r) => Number(r.is_total) === 1);
-  const computed: UsageDailyRow[] = rawRows
-    .filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r))
-    .map((r) => ({
-      day: r.day,
-      machine: r.machine,
-      harness: r.harness,
-      client: r.client,
-      project: r.project,
-      model: r.model,
-      sessions: Number(r.sessions),
-      messages: Number(r.messages),
-      input_tokens: Number(r.input_tokens),
-      output_tokens: Number(r.output_tokens),
-      cache_read_tokens: Number(r.cache_read_tokens),
-      cache_creation_tokens: Number(r.cache_creation_tokens),
-      reasoning_tokens: Number(r.reasoning_tokens),
-      source: "rollup" as const,
-      source_paths: Number(r.source_paths),
-    }))
-    .sort(compareDailyRows);
+  const ownedRows = rawRows.filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r));
+  const toRow = (r: RollupQueryRow, prefix: "" | "gits_"): UsageDailyRow => ({
+    day: r.day,
+    machine: r.machine,
+    harness: r.harness,
+    client: r.client,
+    project: r.project,
+    model: r.model,
+    sessions: Number(r.sessions),
+    messages: Number(r.messages),
+    input_tokens: Number(r[`${prefix}input_tokens`]),
+    output_tokens: Number(r[`${prefix}output_tokens`]),
+    cache_read_tokens: Number(r[`${prefix}cache_read_tokens`]),
+    cache_creation_tokens: Number(r[`${prefix}cache_creation_tokens`]),
+    reasoning_tokens: Number(r[`${prefix}reasoning_tokens`]),
+    source: "rollup",
+    source_paths: Number(r.source_paths),
+  });
+  const computed = ownedRows.map((r) => toRow(r, "")).sort(compareDailyRows);
+  const fromGits = ownedRows.map((r) => toRow(r, "gits_")).filter((r) => DAILY_COUNTERS.some((k) => r[k] > 0));
 
   // Query existing rows across the refreshed range to diff and cleanly tombstone vanished keys (e.g. late harness changes).
   const minLiveFloors = [...floor.byMachine.values()]
@@ -334,6 +342,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
 
   const plan = planRollupWrites({
     computed,
+    fromGits,
     existing: existing.values(),
     owned: isOwnedByRollup,
     retainedFromDay: addDays(floor.todayIl, -(SESSION_RETENTION_DAYS - 2)),

@@ -29,7 +29,7 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
 | 5–6 | both | `setup.sh pin` | nothing reads `app/current` until a job is repointed (R10) | current → sha, marker |
 | 7 | M1 | `setup.sh config` | the reader profile must be live before R5's views (R4, R5, R6) | live = render; 8 GiB server, 2 GiB reader query, window order, writer profile unchanged; no restart |
 | 8 | M4 | writer env | before the M4 ship restarts on the writer login (R6) | mode 600, user name |
-| 9 | M1 | schema 008a, 006, 009, 010a, 012 | prepare first-ingest storage and heartbeats before ship and ratchet-live | tables and materialized view exist, view markers match and both views bind |
+| 9 | M1 | [repo rule](repo-attribution.md) functions, then schema 008a, 006, 009, 010a, 012 | view 006 copies the rule when it is created; prepare first-ingest storage and heartbeats before ship and ratchet-live | the rule names the repo in both T3 worktree layouts, tables and materialized view exist, view markers match and both views bind |
 | 10–11 | both | ship | before the ratchet snapshot (H1) | KeepAlive check and an ok heartbeat in 120 s |
 | 12–14 | M1 | drain, fable, dashboard | R10 §4 B, F3/F4, D1 | KeepAlive check, saved fable request applied, `/api/burn` returns rows |
 | 15–19 | M1 | hubupdate, agy-quota, forecast if installed, usage-daily, modelcheck if installed | scheduled jobs follow the pin and [their templates](#scheduled-jobs-follow-their-templates) | drift reads `ok <job>`, launchd uses `app/current` |

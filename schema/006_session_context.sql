@@ -59,7 +59,7 @@ WITH token_lines AS (
 SELECT machine, harness, path, generation, byte_offset, content_hash, line_bytes,
        context_ts AS ts, context_session AS session_id,
        row_number() OVER (PARTITION BY context_session ORDER BY machine, path, generation, byte_offset, content_hash) AS ordinal,
-       tokenlayer_repo(context_cwd, if(recorded_cwds = 0, path, '')) AS project,
+       tokenlayer_repo_v2(context_cwd, if(recorded_cwds = 0, path, '')) AS project,
        if(context_cwd != '', arrayElement(splitByChar('/', replaceRegexpOne(context_cwd, '/+$', '')), -1),
           if(recorded_cwds = 0, tokenlayer_project_slug(path), '')) AS cwd_basename,
        context_cwd AS cwd, type, role, context_model AS model, message_id,

@@ -36,6 +36,12 @@ test('writer rollup and dry run both bound the expensive SELECT', () => {
   }
 });
 
+test('the rollup carries the repo rule itself, so an install or a rollback cannot pair it with another version', () => {
+  const sql = buildRollupSQL();
+  expect(sql).not.toMatch(/tokenlayer_(repo|project_slug)/);
+  expect(sql).toContain('-t3-worktrees-Gits-');
+});
+
 test('reader shares 5 GiB, 2 GiB per query, spills at 512 MiB, windows read in order', () => {
   expect(block('profile', block('tokenlayer', users))).toBe('reader');
   const reader = block('reader', profiles);

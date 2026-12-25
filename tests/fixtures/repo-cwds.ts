@@ -1,4 +1,5 @@
 // Synthetic cwd strings only; no session content was read to build these cases.
+const home = '/Users/synthetic';
 export const repoCwds: [string, string][] = [
   ...['golems', 'voicelayer', 'orchestrator', 'brainlayer', 'tokenlayer', 'skill-creator'].map(repo => [`/Users/etanheyman/Gits/${repo}`, repo] satisfies [string, string]),
   ['/Users/etanheyman/Gits/tokenlayer/src', 'tokenlayer'],
@@ -36,4 +37,29 @@ export const repoCwds: [string, string][] = [
   ['/Users/u/Gits/orchestrator/', 'orchestrator'],
   ['/x/brainlayer', '(other)'], ['/fixture/repo', '(other)'],
   ['/Users/etanheyman/Gits/arbitrary-hyphenated-repo/docs.local', 'arbitrary-hyphenated-repo'],
+  // T3's newer layout: worktrees/Gits/<worktree>/<repo>.
+  [`${home}/.t3/worktrees/Gits/t3-0a1b2c3d-0123456789abcdef/tokenlayer`, 'tokenlayer'],
+  [`${home}/.t3/worktrees/Gits/t3-0a1b2c3d-0123456789abcdef/etanheyman.com/src/app`, 'etanheyman.com'],
+  [`${home}/.t3/worktrees/Gits/t3-0a1b2c3d-0123456789abcdef/lab.noindex/src`, 'lab'],
+  [`${home}/.t3/worktrees/gits/fix-size-0123456789abcdef/brainlayer`, 'brainlayer'],
+  // A worktree folder named like a repo, in both layouts.
+  [`${home}/.t3/worktrees/Gits/golems/tokenlayer/src`, 'tokenlayer'],
+  [`${home}/.t3/worktrees/tokenlayer/golems/src`, 'tokenlayer'],
+  // No repo folder yet: the worktree's own name says nothing.
+  [`${home}/.t3/worktrees/Gits/t3-0a1b2c3d-0123456789abcdef`, '(other)'],
+  [`${home}/.t3/worktrees/Gits/golems/`, '(other)'],
+  [`${home}/.t3/worktrees/Gits`, '(other)'],
+  [`${home}/.t3/worktrees/Gits-tools/t3-abc`, 'Gits-tools'],
+];
+
+/** Claude project slugs of sessions with no recorded cwd. `/` and `.` both become `-`, so only known repos resolve. */
+export const repoSlugs: [string, string][] = [
+  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-tokenlayer', 'tokenlayer'],
+  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-etanheyman-com-src', 'etanheyman.com'],
+  // The repo follows the worktree's 16-digit id. Repo names before that, or in a subfolder, do not count.
+  ['-Users-u--t3-worktrees-Gits-fix-golems-rig-0123456789abcdef-tokenlayer', 'tokenlayer'],
+  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-tokenlayer-golems-rig', 'tokenlayer'],
+  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-unknown-repo', '(other)'],
+  ['-Users-u--t3-worktrees-Gits-golems-tokenlayer', '(other)'],
+  ['-Users-u--t3-worktrees-tokenlayer-t3-0a1b2c3d-0123456789abcdef-golems', 'tokenlayer'],
 ];
