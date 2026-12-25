@@ -96,9 +96,9 @@ const ch = ClickHouse.fromEnv(env);
 const hub = routingHub(env, ch);
 async function tick() {
   return locked(async () => {
-    let s: ResetState = existsSync(statePath())
-      ? JSON.parse(readFileSync(statePath(), "utf8"))
-      : defaults();
+    const readState = (): ResetState => JSON.parse(readFileSync(statePath(), "utf8"));
+    const existed = existsSync(statePath());
+    let s: ResetState = existed ? readState() : defaults();
     await policyThenReconcile(async () => {
     if (command === "reconcile") {
       await reconcile(s, hub, () => save(s), Date.now, event);
@@ -114,7 +114,6 @@ async function tick() {
           account: env.TOKENLAYER_FABLE_ACCOUNT, ch,
         });
       } catch (error) {
-        if (command === "run") reportSavedHold();
         if (
           command === "off" &&
           error instanceof Error &&
@@ -247,14 +246,22 @@ async function tick() {
     }
     const obs = await hub.observations();
     writeOut(JSON.stringify(plan(s, obs)));
-    }, async () => {
+    }, async failed => {
       if (command !== "run") return;
+      if (failed) {
+        // The pass worked on a copy and saved it as it went, so `s` is older than the file: go on from the file.
+        // Only a first run has none yet. One that is damaged or gone is left alone, never saved over.
+        try { if (existed || existsSync(statePath())) s = readState(); }
+        catch { writeErr("fable: state file unreadable after a failed pass; usage check skipped"); return; }
+        // A failed pass can say what holds the reload back, but it never ends a hold.
+        if (s.reload?.heldBack) reportHold(s.reload.heldBack);
+      }
       // After the usage reads, and also when they failed: a file that stops moving is itself a sign.
       try { await reconcile(s, hub, () => save(s), Date.now, event); } finally {
         try { publishServing(s, await hub.observations()); }
         catch { writeErr("fable: could not write which models are served"); }
       }
-    });
+    }, error => report(error, "usage check after a failed pass failed too: "));
     if(command === "run") writeOut(JSON.stringify({requested:s.requested,applied:s.applied,reason:s.reason}));
   });
 }
@@ -285,10 +292,10 @@ const safeReasons = [
   "hub answer not changed: the hub refused or lost the write",
   ...reloadHolds,
 ];
-function report(error: unknown) {
+function report(error: unknown, where = "") {
   const message = error instanceof Error ? error.message : "";
   writeErr(
-    "fable: " +
+    "fable: " + where +
       (safeReasons.includes(message) || /^hub HTTP [0-9]{3}$/.test(message) ||
         /^Fable account unset: expected one @heyman\.net baseline credential, found \d+$/.test(message)
         ? message
@@ -300,13 +307,6 @@ let heldBack: string | undefined;
 function reportHold(now: string | undefined) {
   if (now && now !== heldBack) report(Error(now));
   heldBack = now;
-}
-/** For a pass that failed, maybe after the refusal: it worked on a copy, so read what it saved. It never ends a hold. */
-function reportSavedHold() {
-  try {
-    const saved = (JSON.parse(readFileSync(statePath(), "utf8")) as ResetState).reload?.heldBack;
-    if (saved) reportHold(saved);
-  } catch { /* The pass's own error is reported. */ }
 }
 let routingKey: string | undefined;
 async function routingFingerprint() {
