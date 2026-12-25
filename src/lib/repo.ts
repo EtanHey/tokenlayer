@@ -21,8 +21,9 @@ const repoSuffix = /\.noindex$/i;
 /**
  * T3's newer layout is left out on purpose: its slugs stay `(other)`, where their days are already stored. Only days
  * stored under `Gits` can move (usage-daily/plan.ts); naming the repo here would count these tokens in both places.
+ * Marked pure so that the shipper's bundle, which never reads slugs, leaves the table out.
  */
-const slugRepos = (() => {
+const slugRepos = /* @__PURE__ */ (() => {
   const root = '^-Users-[^-]+-(?:(?:Desktop-)?Gits-|-(?:t3|config-superpowers)-worktrees-)';
   return [...KNOWN_REPOS].sort((a, b) => b.length - a.length).map(repo => {
     const pattern = `${root}${repo.replace(/[^a-z0-9-]/gi, '-')}(-|$)`;
