@@ -1,8 +1,8 @@
 {
   "version": 1,
   "files": {
-    "tests/dashboard/tools-render.test.ts": 59878,
     "tests/integration/repartition.it.test.ts": 33574,
+    "tests/dashboard/tools-render.test.ts": 32476,
     "tests/integration/history.it.test.ts": 25858,
     "tests/integration/ship.it.test.ts": 22290,
     "tests/signin.test.ts": 17643,
