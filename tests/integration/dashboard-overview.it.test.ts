@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { applySchema } from "../../src/lib/schema";
 import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 import { createHandler } from "../../src/dashboard/server";
-import { agents, agentsHourlySQL, agentsNowSQL, heartbeatSQL, paceSQL, historySQL, clockSQL, spendSQL, spendContextBound }
+import { agents, agentsHourlySQL, agentsNowSQL, heartbeatSQL, paceSQL, historySQL, clockSQL, spendSQL }
   from "../../src/dashboard/overview";
 import { sessionsSQL } from "../../src/dashboard/advice";
 import { fakeHub, state } from "../fable/fixtures";
 import { beforeAll, test } from "../support/clickhouse-gate";
+import { spendFullReadSQL } from "../support/spend-full-read";
 
 let ch: LocalClickHouse;
 const dir = mkdtempSync(tmpdir() + "/dashboard-data-it-");
@@ -150,7 +151,7 @@ test("bounded query costs and endpoint latency on 100k requests / 3m events / 30
       now64(3) - toIntervalSecond(number * 9), 'ok' FROM numbers(300000)`);
   // Same synthetic dataset and attribution logic, with only the bounds removed for the before measurement.
   const heartbeatBound = `ingested_at >= now64(3) - INTERVAL 1 DAY AND `;
-  const queries = { spend_unbounded: spendSQL.replace(spendContextBound + " AND ", ""),
+  const queries = { spend_full: spendFullReadSQL("week"),
     heartbeat_unbounded: heartbeatSQL.replace(heartbeatBound, ""), pace: paceSQL(), history: historySQL, agents_now: agentsNowSQL,
     agents_hourly: agentsHourlySQL, heartbeat: heartbeatSQL, clock: clockSQL, spend: spendSQL };
   for (const [name, sql] of Object.entries(queries)) {
@@ -163,7 +164,8 @@ test("bounded query costs and endpoint latency on 100k requests / 3m events / 30
   console.log("DASHBOARD_QUERY_COST " + JSON.stringify(metrics));
   expect(metrics).toHaveLength(9);
   const reads = Object.fromEntries(metrics.map(r => [r.log_comment.replace("dashboard-data-", ""), Number(r.read_rows)]));
-  expect(reads.spend).toBeLessThan(reads.spend_unbounded * 0.5);
+  // Almost no session here moves, so the read hardly touches session_events (its time bounds: dashboard/spans.test.ts).
+  expect(reads.spend).toBeLessThan(reads.spend_full * 0.5);
   expect(reads.heartbeat).toBeLessThan(reads.heartbeat_unbounded * 0.5);
   writeFileSync(dir + "/state", JSON.stringify(state()));
   const h = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "test",

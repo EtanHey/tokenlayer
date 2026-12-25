@@ -2,6 +2,7 @@ import { SESSION_RETENTION_DAYS } from "./session-retention";
 import { writeOut, installErrorHandlers } from './egress';
 import { repoFunctionsSQL } from "./repo";
 import { migrateSessionSchema } from "./session-schema";
+import { fillSessionFolders, SESSION_FOLDERS_SCHEMA } from "./session-folders";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixed, type ClickHouse } from "./clickhouse";
@@ -53,6 +54,8 @@ export async function applySchema(ch: ClickHouse, dir = SCHEMA_DIR): Promise<str
       if (f === "011_session_retention.sql" && await retentionStatementApplied(ch, statement)) continue;
       await ch.exec(statement);
     }
+    // Rows from before the view, once: a repeat finds the mark of the first fill and reads nothing.
+    if (f === SESSION_FOLDERS_SCHEMA) await fillSessionFolders(ch);
   }
   await migrateSessionSchema(ch);
   return files;

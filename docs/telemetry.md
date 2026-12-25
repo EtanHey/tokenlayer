@@ -7,6 +7,7 @@ Apply the schema with `bun run schema:apply` (reads `CLICKHOUSE_*` from the envi
 |---|---|---|---|
 | `proxy_usage` | `tokenlayer-drain` ← `GET /v8/management/observability/usage/queue` | `(credential, toDate(ts), ts, execution_id)` | ReplacingMergeTree, monthly partitions |
 | `session_events` | `tokenlayer-ship` on each Mac | `(machine, path, generation, byte_offset, content_hash)` | ReplacingMergeTree, daily partitions (R12) |
+| `session_folder_days` | materialized view on `session_events` (schema/016) | `(day, session_id, folder)` | AggregatingMergeTree, 35 days |
 | `usage_daily` | `bin/tokenlayer rollup-daily` (M1 every 15 min) + `backfill-daily` per Mac | `(day, machine, harness, client, project, model)` | ReplacingMergeTree(updated_at), monthly partitions, no TTL |
 
 Drain identity columns use hashes: `credential` = `labelHash(auth_index)`,
@@ -461,6 +462,26 @@ ship skips rows outside the same retention window. It still parses and checkpoin
 bytes, including batches where every row is expired. `ShipResult.lines` counts acknowledged
 source lines, including skipped lines, so line limits also bound expired-only replays.
 Fresh imports retain their existing behavior and rely on the database TTL for expiration.
+
+## Which folder a session worked in (`session_folder_days`)
+
+The dashboard's "spend by folder" needs the folder each session was in at the time of each request. Few sessions ever change
+folder, so `schema/016` keeps one small row per UTC day, session and folder, with that day's first and last time, filled by a
+materialized view on every insert into `session_events`. A session with one folder there takes it directly. A session with more is
+read from `session_events`, once, for the moments it moved.
+
+- **It can know too many folders, never too few.** The view sees each insert and no replacement, so a replaced row leaves its
+  old folder behind. That sends the session to the exact read: more time, the same answer.
+- **First fill.** `bun run schema:folders` (part of `schema:apply` and of the installer) creates the table and view, waits for
+  inserts that began before the view, then reads the last 35 days of `session_events` once and marks the table as filled for
+  that view. Running it again reads nothing.
+- **Not filled, or the view is gone:** the page reads `session_events` for every session, as it did before. Slower, the same
+  answer. **No table at all:** the section says its source is unavailable and shows no number.
+- **Switch it off** (for example if the view ever stopped an insert): `DROP VIEW tokenlayer.mv_session_folder_days`. The page goes
+  back to the full read by itself. `bun run schema:folders` switches it on again and fills what was missed.
+- **Doubt about its content:** switch it off and on again; the fill adds whatever is missing.
+- **Do not change `project` in place** (`ALTER TABLE … UPDATE`) or attach parts that never passed through an insert: the view does
+  not see either. Switch it off and on again afterwards.
 
 ## Durable daily usage (`usage_daily`)
 
