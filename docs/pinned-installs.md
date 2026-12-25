@@ -138,6 +138,23 @@ Every 15 minutes it also reads the hub's accounts and alerts, once a day per acc
   An account whose last reading says 99% or more of its week is used counts as full and is left out until its weekly reset passes.
   A restarted hub has no readings, so then the week last read by the Fable controller (`fable-switch.json`) decides.
 
+The post names the account by its email, with the provider and short ID in brackets; `modelcheck.log` shows `[redacted]` in its
+place. An account with no plain email keeps its provider and full ID. For a Claude account the post also gives the command
+that signs it in. The owner runs it, on either Mac:
+
+```sh
+~/Gits/tokenlayer/scripts/signin someone@example.com   # or the short ID
+~/Gits/tokenlayer/scripts/signin                       # lists the Claude accounts and which need a sign-in
+```
+
+It opens Claude's own page and waits for the owner to approve there, so no agent can finish it; it also refuses to start
+outside a terminal. The hub ties the sign-in to that one account and refuses any other. An account the hub lists without an index
+cannot be tied, so its post gives no command and sends it to the tokenlayer lead. When the hub has the approval but the result
+cannot be seen, the screen says so instead of "not signed in". Afterwards it waits up to a minute for
+an agent's request to be answered on the new sign-in, and says so when it saw none; it sends no request of its own. On the M4 it
+runs on the M1 over `ssh -t m1` and opens the page in the M4's browser. It prints no key, token or sign-in code
+(`src/signin/`). `claude auth login` signs in a Mac's own Claude Code, not the hub.
+
 Once a day, at its first run from 07:30 Israel time, the same job posts the Codex threads of the last 24 hours that
 ran past 40 turns or 2 working hours over their whole life (`src/modelcheck/codex-long.ts`). A turn is one prompt with
 everything it set off; working hours leave out every gap over 30 minutes between model calls. It reads only ClickHouse.

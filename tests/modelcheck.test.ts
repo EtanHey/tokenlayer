@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { hubTarget } from "../src/hubupdate/target";
+import { readVendorIdentity } from "../src/dashboard/identity";
+import { accountDomain, plainEmail } from "../src/lib/account-email";
+import { sanitizeOutput } from "../src/lib/egress";
 import { labelHash } from "../src/lib/hash";
 import { check, newest } from "../src/modelcheck/main";
 
@@ -354,4 +357,118 @@ test("a source that becomes unreadable later the same day still alarms", async (
   expect(await check(f.routed)).toBe(2);
   expect(f.alarm().match(/### /g)).toHaveLength(2);
   expect(f.alarm()).toContain("hub /v1/models");
+});
+
+const person = "someone@example.com";
+const command = "~/Gits/tokenlayer/scripts/signin ";
+const short = (id: string) => labelHash(id).slice(0, 4);
+
+test("both account alarms name the email, with the short ID in brackets", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  f.options.accounts = [account("in", now, 1, { email: person, requires_sign_in: true }),
+    account("quiet", now, 45, { email: "other@example.com" }), account("ok", now, 1)];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: " + person + " (claude " + short("in") + ")\n");
+  expect(f.alarm()).toContain("ACCOUNT STALE: other@example.com (claude " + short("quiet") + ")\n");
+  // Only the account that needs a sign-in gets the command, and it is that account's own.
+  expect(f.alarm().match(/scripts\/signin.*/g)).toEqual(["scripts/signin " + person]);
+  expect(f.alarm()).toContain("\nRun: " + command + person + "\n");
+  expect(f.alarm()).toContain("`claude auth login`, which T3 suggests, does not fix it.");
+});
+
+test("an alarm posted before the email was named is not posted again, and a mended account posts nothing", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  const day = now.toLocaleDateString("sv-SE", { timeZone: "Asia/Jerusalem" });
+  const posted = "sign-in claude " + labelHash("in") + "\nstale claude " + labelHash("quiet") + "\n";
+  writeFileSync(f.options.state + "/" + day, posted);
+  f.options.accounts = [account("in", now, 1, { email: person, requires_sign_in: true }), account("quiet", now, 45, { email: person }), account("ok", now, 1)];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.lines.join("\n")).toContain("ACCOUNT STALE: " + person);
+  f.options.accounts = [account("in", now, 1, { email: person }), account("ok", now, 1)];
+  expect(await check(f.routed)).toBe(0);
+  expect(f.alarm()).toBe("");
+  expect(readFileSync(f.options.state + "/" + day, "utf8")).toBe(posted);
+});
+
+const odd: [string, unknown][] = [
+  ["missing", undefined], ["empty", ""], ["not text", { toString: null }], ["over-long", "a".repeat(250) + "@example.com"],
+  ["a newline", "some\none@example.com"], ["a trailing newline", person + "\n"], ["an angle bracket", "<b@example.com"], ["spaces", "some one@example.com"],
+  ["no domain", "someone@localhost"], ["shell text", "$(id)@example.com"], ["a second command", "a;id@example.com"], ["an option", "--from-m4@example.com"], ["an escape code", "\u001b[2Ja@example.com"],
+];
+test("the dashboard's own address check gives the same verdict as ours", async () => {
+  for (const [name, email] of [...odd, ["plain", person] as const]) {
+    const shown = await readVendorIdentity("codex", "0".repeat(32), async () => ({ exitCode: 0, stdout: JSON.stringify({ email }), stderr: "" }));
+    expect([name, plainEmail(email)]).toEqual([name, shown !== null]);
+  }
+});
+
+test.each(odd)("an unusable email falls back to today's name and the short ID: %s", async (_name, email) => {
+  using f = fixture();
+  f.options.get = covered;
+  f.options.accounts = [account("in", f.options.now, 1, { email, requires_sign_in: true })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("in") + "\n");
+  expect(f.alarm()).toContain("\nRun: " + command + short("in") + "\n");
+  expect(f.alarm()).not.toContain("example.com");
+  // What modelcheck.log gets: writeOut passes every line through sanitizeOutput.
+  expect(sanitizeOutput(f.lines.join("\n"))).not.toContain("@");
+});
+
+test("a domain the log's redactor would leave readable is never named", () => {
+  for (const domain of ["exa_mple.com", "example.c1"]) expect([domain, accountDomain.test(domain)]).toEqual([domain, false]);
+  for (const domain of ["example.com", "sub.example.com", "x-1.y2.example.com"]) expect([domain, accountDomain.test(domain)]).toEqual([domain, true]);
+});
+
+test("a named address reaches the inbox and never the log", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const named = ["someone@example.com", "SOMEONE@example.com", "someone@mail.example"];
+  f.options.accounts = named.map((email, i) => account("n" + i, f.options.now, 1, { email, requires_sign_in: true }));
+  expect(await check(f.routed)).toBe(1);
+  for (const email of named) expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: " + email + " (claude ");
+  const log = sanitizeOutput(f.lines.join("\n"));
+  expect(log.match(/ACCOUNT NEEDS SIGN-IN: \[redacted\] \(claude /g)).toHaveLength(3);
+  expect(log).not.toContain("@");
+});
+
+test("the command fits one account only: a shared email or a shared short ID is never offered", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now, bad = { requires_sign_in: true };
+  f.options.accounts = [account("in", now, 1, { ...bad, email: person }), account("twin", now, 1, { email: person.toUpperCase() })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("\nRun: " + command + short("in") + "\n");
+  // Two ids whose labels start with the same four characters.
+  const seen = new Map<string, string>();
+  let pair: string[] = [];
+  for (let i = 0; !pair.length; i++) { const id = "c" + i, s = short(id); if (seen.has(s)) pair = [seen.get(s)!, id]; seen.set(s, id); }
+  f.options.accounts = [account(pair[0]!, now, 1, bad), account(pair[1]!, now, 1)];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("\nRun: " + command + labelHash(pair[0]!) + "\n");
+});
+
+test.each([["missing", undefined], ["null", null], ["empty", ""], ["blank", " "]])(
+  "an account the hub lists without an index gets no command, but the lead's name: %s", async (_name, auth_index) => {
+    using f = fixture();
+    f.options.get = covered;
+    f.options.accounts = [account("in", f.options.now, 1, { auth_index, email: person, requires_sign_in: true })];
+    expect(await check(f.routed)).toBe(1);
+    expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: " + person + " (claude ");
+    expect(f.alarm()).toContain("\nThe sign-in command cannot sign this account in: the hub lists it without an index. The tokenlayer lead must look at it.\n");
+    expect(f.alarm()).not.toMatch(/scripts\/signin|Only the owner/);
+  });
+
+test("only Claude accounts get the command, and only the named email gets past the redactor", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  f.options.accounts = [account("x", now, 1, { provider: "codex", email: person, requires_sign_in: true, status_message: "for hidden@example.com" })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: " + person + " (codex " + short("x") + ")\n");
+  expect(f.alarm()).toContain("Only the owner can sign it in again, on the hub.");
+  expect(f.alarm()).not.toMatch(/scripts\/signin|auth login|hidden@/);
 });

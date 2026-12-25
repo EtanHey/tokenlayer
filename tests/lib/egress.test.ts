@@ -160,6 +160,13 @@ test('exact stripping precedes patterns, handles overlap and preserves case', as
   expect(await proc.exited).toBe(0);
 });
 
+test('a registered secret that contains the named address is redacted whole, and the address itself survives', async () => {
+  const input = 'for someone@example.com: opaque/someone@example.com/value, not hidden@example.com';
+  const proc = Bun.spawn([process.execPath, '-e', `import { registerSecrets, sanitizeNaming } from './src/lib/egress'; registerSecrets({ TRIAL_PASSWORD: 'opaque/someone@example.com/value' }); process.stdout.write(sanitizeNaming(${JSON.stringify(input)}, ['someone@example.com']));`], { cwd: root, env: { PATH: process.env.PATH }, stdout: 'pipe' });
+  expect(await new Response(proc.stdout).text()).toBe('for someone@example.com: [redacted], not [redacted]');
+  expect(await proc.exited).toBe(0);
+});
+
 test('stack review: every program prefix and non-secret TOKENLAYER setting survives', async () => {
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]);
   const names = [...new Set(files(join(root, 'src')).flatMap(f => [...readFileSync(f, 'utf8').matchAll(/TOKENLAYER_[A-Z_]+/g)].map(m => m[0])))];

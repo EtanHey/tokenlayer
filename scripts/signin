@@ -1,0 +1,10 @@
+#!/bin/sh
+# Signs a Claude account on the hub in again. The owner runs it, on either Mac:
+#   ~/Gits/tokenlayer/scripts/signin someone@example.com    (or the short ID from the alarm)
+#   ~/Gits/tokenlayer/scripts/signin                        (lists the accounts)
+# Over ssh the PATH has no bun, so look where each Mac keeps it.
+for bun in "$HOME/.bun/bin/bun" /opt/homebrew/bin/bun "$(command -v bun)"; do
+  [ -x "$bun" ] && exec "$bun" "$(dirname "$0")/../src/signin/main.ts" "$@"
+done
+echo "bun is not installed on this Mac." >&2
+exit 1
