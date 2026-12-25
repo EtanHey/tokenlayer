@@ -2,7 +2,7 @@ import { processGone } from "../support/process-gone";
 import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
 import { traceFileTiming } from "../support/file-timing";
 import { afterEach, expect } from 'bun:test';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/clickhouse-gate';
 import type { ClickHouse } from '../../src/lib/clickhouse';
@@ -93,88 +93,124 @@ test('options asked for once get no spare, and only the 3 latest option sets kee
   expect(stopPrewarmedLocalClickHouse()).toBe(3);
 }, 60_000);
 
+/** Directories that appeared since. One that an earlier, killed child left may still disappear meanwhile; that is not ours. */
+const newServerDirs = (before: Set<string>) => [...serverDirs()].filter(name => !before.has(name));
+
+/**
+ * Code for a child process that asks the pool twice, waits until both spares prepare, and prints their pids. The spares
+ * are the first two starts of the second ask, and whatever replaces one of them: the helper removes the directory of a
+ * server that exited early in the same step in which it starts the next try, so a replacement is never mistaken. Counting
+ * starts instead goes wrong with the first early exit. `exits` forces early exits, with the real binary and the real retry.
+ *
+ * With `hold`, no spare gets past its preparation: a latch, not a delay. A spare that will never prepare ends the child
+ * with a reason and through the pool's own exit cleanup, not with this test's time limit.
+ */
+type Role = 'first' | 'spare1' | 'spare2' | 'second';
+const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean) => `
+  const { existsSync } = await import('node:fs');
+  const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(join(import.meta.dir, '../../src/lib/local-clickhouse.ts'))});
+  const exits = ${JSON.stringify(exits)}, starts = {}, prepared = new Set(), usedUp = new Set();
+  const spawn = Bun.spawn;
+  let servers = [], fresh = [];
+  const spares = () => servers.filter(s => s.role.startsWith('spare'));
+  const settled = Promise.withResolvers();
+  const settle = () => { if (prepared.size + usedUp.size === 2) settled.resolve(); };
+  const leave = why => {
+    const kept = spares().filter(s => usedUp.has(s.role)).map(s => s.dir);
+    console.error('only ' + prepared.size + ' of 2 spares prepared: ' + why + '; logs in ' + kept.join(', '));
+    process.exit(1);
+  };
+  const limit = setTimeout(() => leave('no answer within 50 s'), 50_000);
+  Bun.spawn = (argv, options) => {
+    const arg = name => argv.find(a => a.startsWith(name)).slice(name.length);
+    const gone = servers.findIndex(s => !existsSync(s.dir));
+    const role = gone >= 0 ? servers.splice(gone, 1)[0].role : fresh.shift();
+    const early = exits[role] > 0 && exits[role]--;
+    const proc = spawn(early ? argv.map(a => a.startsWith('--http_port=') ? '--http_port=invalid' : a) : argv, options);
+    servers.push({ role, pid: proc.pid, dir: arg('--path=').replace(/\\/data\\/$/, ''), url: 'http://127.0.0.1:' + arg('--http_port=') });
+    starts[role] = (starts[role] ?? 0) + 1;
+    // The helper gives up after three starts, and nobody but the pool hears of it.
+    if (role.startsWith('spare') && starts[role] === 3) void proc.exited.then(() => {
+      if (!prepared.has(role)) { usedUp.add(role); settle(); }
+    });
+    return proc;
+  };
+  prewarmLocalClickHouse(2);
+  const prepare = async client => {
+    // The latest start on this port: one that exited early can have had the same port.
+    const role = servers.findLast(s => s.url === client.config.url).role;
+    if (!role.startsWith('spare')) return;
+    prepared.add(role);
+    settle();
+    if (${hold}) await new Promise(() => {});
+  };
+  for (const roles of [['first'], ['spare1', 'spare2', 'second']]) {
+    servers = [];
+    fresh = roles;
+    const local = await startLocalClickHouse({ prepare });
+    servers = spares();
+    await local.stop();
+  }
+  await settled.promise;
+  if (usedUp.size) leave([...usedUp].join(' and ') + ' used up three starts');
+  clearTimeout(limit);
+  // Let the preparations that are not held settle.
+  await new Promise(resolve => setImmediate(resolve));
+  if (Object.values(exits).some(n => n > 0)) throw Error('an early exit was not forced');
+  for (const s of spares()) console.log('spare:' + s.pid);`;
+
+/** Servers of ours that still run although their owner is gone. */
+function leftServers(before: Set<string>): string[] {
+  const ps = Bun.spawnSync(['ps', '-axo', 'command']).stdout.toString();
+  return [...ps.matchAll(/--path=(\S+)\/data\//g)].map(m => m[1]!).filter(dir => isOwnedServerDirectory(root, dir, before));
+}
+
 test('a process that exits with spares still starting leaves no server or directory behind', async () => {
   stopPrewarmedLocalClickHouse();
   const before = serverDirs();
-  const module = join(import.meta.dir, '..', '..', 'src', 'lib', 'local-clickhouse.ts');
-  const child = Bun.spawn([process.execPath, '-e', `
-    const spawn = Bun.spawn;
-    let spawned = 0;
-    const spareURLs = new Set();
-    let resolveArmed;
-    const armed = new Promise(resolve => { resolveArmed = resolve; });
-    Bun.spawn = (...args) => {
-      const proc = spawn(...args);
-      if (++spawned === 2 || spawned === 3) {
-        spareURLs.add('http://127.0.0.1:' + args[0].find(a => a.startsWith('--http_port=')).slice(12));
-        console.log('spare:' + proc.pid);
-      }
-      return proc;
-    };
-    const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(module)});
-    prewarmLocalClickHouse(2);
-    let preparing = 0;
-    const prepare = async client => {
-      if (spareURLs.has(client.config.url)) {
-        if (++preparing === 2) resolveArmed();
-        await new Promise(() => {}); // a latch, not a delay: neither spare can be handed over
-      }
-    };
-    for (let i = 0; i < 2; i++) await (await startLocalClickHouse({ prepare })).stop();
-    await armed;
+  const child = Bun.spawn([process.execPath, '-e', `${askTwice({ first: 1, spare1: 1 }, true)}
     console.log('armed:2');
     process.exit(0);`], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
   try {
-    const output = await new Response(child.stdout).text();
+    const [output, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    // Only the documented zombie-leader diagnostic may appear; any other stderr still fails. First, since it says why.
+    expect(errors.split('\n').filter(l => l && !l.startsWith('local clickhouse zombie leader: ')).join('\n')).toBe('');
     expect(await child.exited).toBe(0);
-    // Only the documented zombie-leader diagnostic may appear; any other stderr still fails.
-    expect((await new Response(child.stderr).text()).split('\n').filter(l => l && !l.startsWith('local clickhouse zombie leader: ')).join('\n')).toBe('');
     expect(output.match(/spare:/g)).toHaveLength(2);
     expect(output).toContain('armed:2\n');
   } finally { child.kill('SIGKILL'); await child.exited; }
-  expect(serverDirs()).toEqual(before);
-  const ps = Bun.spawnSync(['ps', '-axo', 'command']).stdout.toString();
-  const left = [...ps.matchAll(/--path=(\S+)\/data\//g)].map(m => m[1]!)
-    .filter(dir => isOwnedServerDirectory(root, dir, before));
-  expect(left).toEqual([]);
+  expect(newServerDirs(before)).toEqual([]);
+  expect(leftServers(before)).toEqual([]);
+}, 60_000);
+
+test('a spare that uses up its three starts ends the wait with its name, not with the time limit', async () => {
+  stopPrewarmedLocalClickHouse();
+  const before = serverDirs();
+  // The other spare prepares and the second ask gets its server: nothing else would ever end the wait.
+  const child = Bun.spawn([process.execPath, '-e', `${askTwice({ spare1: 3 }, true)}
+    console.log('armed');`], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
+  let kept: string | undefined;
+  try {
+    const [output, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect(errors).toContain('only 1 of 2 spares prepared: spare1 used up three starts; logs in ');
+    kept = /; logs in (\S+)$/m.exec(errors)?.[1];
+    expect({ code: await child.exited, output }).toEqual({ code: 1, output: '' });
+    // The helper keeps the directory of a server that it gave up, for its logs. Nothing else may stay.
+    expect(newServerDirs(before).filter(name => join(root, name) !== kept)).toEqual([]);
+    expect(leftServers(before)).toEqual([]);
+  } finally {
+    child.kill('SIGKILL');
+    await child.exited;
+    if (kept && isOwnedServerDirectory(root, kept, before)) rmSync(kept, { recursive: true, force: true });
+  }
 }, 60_000);
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready', 'preparing'] as const) {
   test(`real pool ${state} spares disappear after runner ${signal}`, async () => {
     stopPrewarmedLocalClickHouse();
     const before = serverDirs();
-    const module = join(import.meta.dir, '../../src/lib/local-clickhouse.ts');
-    const child = Bun.spawn([process.execPath, '-e', `
-      const spawn = Bun.spawn;
-      let spawned = 0, preparedSpares = 0;
-      const spareURLs = new Set();
-      const sparesPrepared = Promise.withResolvers();
-      Bun.spawn = (argv, options) => {
-        ++spawned;
-        // Reproduce the hosted early exit of the second cold start while both
-        // spares are preparing. Keep the real binary and retry path.
-        const failColdStart = ${state === 'preparing' && signal === 'SIGINT'} && spawned === 4;
-        const proc = spawn(failColdStart
-          ? argv.map(arg => arg.startsWith('--http_port=') ? '--http_port=invalid' : arg)
-          : argv, options);
-        if (spawned === 2 || spawned === 3) {
-          spareURLs.add('http://127.0.0.1:' + argv.find(a => a.startsWith('--http_port=')).slice(12));
-          console.log('spare:' + proc.pid);
-        }
-        return proc;
-      };
-      const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(module)});
-      prewarmLocalClickHouse(2);
-      const prepare = async client => {
-        if (!spareURLs.has(client.config.url)) return;
-        if (++preparedSpares === 2) sparesPrepared.resolve();
-        if (${JSON.stringify(state)} === 'preparing') await new Promise(() => {});
-      };
-      await (await startLocalClickHouse({ prepare })).stop();
-      await (await startLocalClickHouse({ prepare })).stop();
-      await sparesPrepared.promise;
-      // Let the ready-mode prepare promises settle before the parent signals.
-      await new Promise(resolve => setImmediate(resolve));
+    // Reproduce the hosted early exit of the second cold start while both spares are preparing.
+    const child = Bun.spawn([process.execPath, '-e', `${askTwice(state === 'preparing' && signal === 'SIGINT' ? { second: 1 } : {}, state === 'preparing')}
       console.log('armed');
       setInterval(() => {}, 1000);
     `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
@@ -193,7 +229,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready
       for (const pid of pids) {
         expect(processGone(pid)).toBe(true);
       }
-      expect(serverDirs()).toEqual(before);
+      expect(newServerDirs(before)).toEqual([]);
     } finally { child.kill('SIGKILL'); await child.exited; }
   }, 60000);
 }

@@ -97,9 +97,21 @@ function createExitObserver() {
   };
 }
 
+/** Whether Bun saw the process end. One ended by a signal keeps `exitCode` null, so `exitCode` alone takes it for alive. */
+const ended = (proc: ReturnType<typeof Bun.spawn>) => proc.exitCode !== null || proc.signalCode != null;
+
+/**
+ * Whether the server still serves. Its process can look alive when it does not: after a SIGTERM it closes its port and
+ * then takes its time to exit, and Bun can see the end of a killed one later (on Linux it is a zombie until then).
+ */
+async function answers(url: string, proc: ReturnType<typeof Bun.spawn>): Promise<boolean> {
+  try { return (await fetch(`${url}/ping`, { signal: AbortSignal.timeout(1000) })).ok && !ended(proc); }
+  catch { return false; }
+}
+
 const reportedZombies = new WeakSet<object>();
 function childExited(proc: ReturnType<typeof Bun.spawn>, phase: string): boolean {
-  if (proc.exitCode !== null || proc.signalCode != null) return true;
+  if (ended(proc)) return true;
   try { process.kill(proc.pid, 0); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
@@ -323,13 +335,19 @@ export async function startLocalClickHouse(options: LocalClickHouseOptions = {},
     }
   }
   if (!spare) return cold();
-  return spare.then(local => {
-    // A taken spare is the caller's own server now: stopPrewarmedLocalClickHouse no longer touches it.
+  return spare.then(async local => {
     const taken = spareOf.get(local)!;
-    prewarm.starting.delete(taken);
-    if (taken.proc.exitCode === null) return local;
-    removeLocalClickHouseDirectory(taken.dir);
-    return cold();
+    // Bun sends every child of the process, spares too, a SIGTERM when a test times out. So ask the server itself.
+    const usable = await answers(local.client.config.url, taken.proc) && !taken.cancelled;
+    try {
+      if (!usable) await local.stop();
+      // A taken spare is the caller's own server now: stopPrewarmedLocalClickHouse no longer touches it.
+      prewarm.starting.delete(taken);
+    } catch (error) {
+      // The caller still gets a server. The dead one stays the pool's: its own cleanup tries again and throws if that fails.
+      writeErr(`local clickhouse spare not cleaned up yet: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return usable ? local : cold();
   }, cold);
 }
 
@@ -401,9 +419,9 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
         throw new Error("pre-warmed local clickhouse was stopped before use");
       }
       // A different server can answer on a port claimed between allocation and spawn.
-      if (proc.exitCode !== null || Date.now() > deadline) {
+      if (ended(proc) || Date.now() > deadline) {
         if (timing) recordPhase(proc.pid, "startup failed", spawned, dir);
-        const exitedEarly = proc.exitCode !== null;
+        const exitedEarly = ended(proc);
         proc.kill("SIGKILL");
         await waitForChildExit(proc, dir, "startup cleanup");
         if (spare && (spare.cancelled || !prewarm.starting.has(spare))) throw new Error("pre-warmed local clickhouse was stopped before use");
@@ -424,8 +442,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
       }
       try {
         const ready = readFileSync(join(dir, "server.log"), "utf8").includes("Application: Ready for connections.");
-        const res = await fetch(`${url}/ping`, { signal: AbortSignal.timeout(1000) });
-        if (ready && res.ok && proc.exitCode === null) {
+        if (await answers(url, proc) && ready) {
           if (timing) recordPhase(proc.pid, "ready", spawned, dir);
           const config = { url, user: "default", password: "", database: "tokenlayer" };
           const client = timing ? new TimedLocalClickHouse(config, proc.pid) : new ClickHouse(config);

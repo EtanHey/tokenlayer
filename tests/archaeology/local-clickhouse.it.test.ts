@@ -1,14 +1,21 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
-import { clickhouseBinary, startLocalClickHouse } from "../../src/lib/local-clickhouse";
+import type { ClickHouse } from "../../src/lib/clickhouse";
+import { clickhouseBinary, drainPrewarmedLocalClickHouse, prewarmLocalClickHouse, startLocalClickHouse } from "../../src/lib/local-clickhouse";
+
+// The helper tries a server that exits up to three times and gives each start 30 s. This is above that worst case, so the
+// helper always answers first, with its error and the server's log. A bare test timeout says neither, and Bun then also
+// kills the pre-warmed servers of the next files. With the former limit of 30 s, the test with three failed
+// starts once passed on CI after 26.9 s and once ran out of time.
+const START_LIMIT_MS = 100_000;
 
 test.skipIf(!clickhouseBinary())("S-7 production local ClickHouse helper serves a real isolated request", async () => {
   const local=await startLocalClickHouse();
   try {expect(await local.client.exec("SELECT 1")).toBe("1\n");}
   finally {await local.stop();}
-}, 40_000);
+}, START_LIMIT_MS);
 
 function socket() {
   return Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(socket) {
@@ -25,7 +32,7 @@ test.skipIf(!clickhouseBinary())("local ClickHouse starts concurrent servers on 
     expect(await Promise.all(servers.map(ch => ch.client.queryJSON("SELECT 1 AS ok"))))
       .toEqual([[{ ok: 1 }], [{ ok: 1 }], [{ ok: 1 }]]);
   } finally { await Promise.all(servers.map(ch => ch.stop())); }
-}, 40_000);
+}, START_LIMIT_MS);
 
 for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) test.skipIf(!clickhouseBinary())(`local ClickHouse retries an occupied ${listener} port (queryLog=${queryLog})`, async () => {
   const busy = socket();
@@ -47,7 +54,59 @@ for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) te
       expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
     } finally { await ch.stop(); }
   } finally { busy.stop(true); }
-}, 30_000);
+}, START_LIMIT_MS);
+
+// A signal leaves `exitCode` null, so that alone does not show that a starting server is gone.
+test.skipIf(!clickhouseBinary())("local ClickHouse starts again at once when a signal ends a starting server", async () => {
+  const spawn = Bun.spawn;
+  const own: number[] = []; // the http ports of this test's servers; pre-warmed ones may start meanwhile
+  let killed = false; // only once: the retry can get the same port again
+  const spawned = spyOn(Bun, "spawn").mockImplementation(((argv: string[], options: Parameters<typeof spawn>[1]) => {
+    const proc = spawn(argv, options);
+    if (!killed && argv.includes(`--http_port=${own[0]}`)) { killed = true; proc.kill("SIGKILL"); }
+    return proc;
+  }) as typeof spawn);
+  try {
+    const ch = await startLocalClickHouse({}, () => {
+      const http = socket(), tcp = socket();
+      try { own.push(http.port); return { http: http.port, tcp: tcp.port }; } finally { http.stop(true); tcp.stop(true); }
+    });
+    try {
+      expect(own).toHaveLength(2);
+      expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
+    } finally { await ch.stop(); }
+  } finally { spawned.mockRestore(); }
+}, START_LIMIT_MS);
+
+test.skipIf(!clickhouseBinary())("a pre-warmed server that no longer answers is replaced, although its process still looks alive", async () => {
+  const spawned = spyOn(Bun, "spawn");
+  const depth = prewarmLocalClickHouse(1);
+  const allReady = Promise.withResolvers<void>();
+  const ready = new Set<string>();
+  const prepare = async (client: ClickHouse) => { if (ready.add(client.config.url).size === 3) allReady.resolve(); };
+  try {
+    // Two cold starts; the second ask also starts the spare. The spare is the one that no ask returned. All three run at
+    // the same time, so here their ports differ; an earlier try can have had the same port, so take the latest start on it.
+    const asked = [await startLocalClickHouse({ prepare }), await startLocalClickHouse({ prepare })];
+    await allReady.promise;
+    const [spareUrl] = [...ready].filter(url => !asked.some(ch => ch.client.config.url === url));
+    const at = spawned.mock.calls.map(([argv]) => Array.isArray(argv) && argv.includes(`--http_port=${new URL(spareUrl!).port}`)).lastIndexOf(true);
+    await Promise.all(asked.map(ch => ch.stop()));
+    const spare = spawned.mock.results[at]!.value as ReturnType<typeof Bun.spawn>;
+    // What Bun reports until it sees the end of a killed child. That lasts for a moment only, so hold it.
+    for (const field of ["exitCode", "signalCode"]) Object.defineProperty(spare, field, { get: () => null });
+    spare.kill("SIGKILL");
+    await spare.exited;
+    // The spare is gone for sure, so an answer can only come from another server, whatever its port.
+    const ch = await startLocalClickHouse({ prepare });
+    try { expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]); }
+    finally { await ch.stop(); }
+  } finally {
+    spawned.mockRestore();
+    prewarmLocalClickHouse(depth);
+    await drainPrewarmedLocalClickHouse();
+  }
+}, START_LIMIT_MS);
 
 test.skipIf(!clickhouseBinary())("local ClickHouse stops after three exits and includes the final error log tail", async () => {
   const root = resolve(import.meta.dir, "../..", ".local");
@@ -67,7 +126,7 @@ test.skipIf(!clickhouseBinary())("local ClickHouse stops after three exits and i
     if (logDir && isOwnedServerDirectory(root, logDir, before)) dir = logDir;
     expect(error).toBeInstanceOf(Error);
     if (!(error instanceof Error)) throw new Error("expected startup failure");
-    expect(attempts).toBe(3);
+    expect(attempts, error.message).toBe(3);
     expect(dir).toBeDefined();
     const tail = readFileSync(`${dir}/server.err.log`, "utf8").trimEnd().split("\n").slice(-20).join("\n");
     expect(tail).not.toBe("");
@@ -80,4 +139,4 @@ test.skipIf(!clickhouseBinary())("local ClickHouse stops after three exits and i
       expect(existsSync(dir)).toBe(false);
     }
   }
-}, 30_000);
+}, START_LIMIT_MS);

@@ -1,4 +1,5 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { fetchTo } from "../support/fetch-to";
 import { ClickHouse, RAW_BYTES } from "../../src/lib/clickhouse";
 import { DEFAULT_UNSENT_RETRY_MS, RetryingClickHouse, StoreUnreachableError } from "../../src/lib/clickhouse-retry";
 import { verifySessionSchema, migrateSessionSchema } from "../../src/lib/session-schema";
@@ -182,20 +183,6 @@ describe("RetryingClickHouse unsent-request retry", () => {
   const rejectWith = (message: string, code: string) =>
     (() => Promise.reject(Object.assign(new Error(message), { code }))) as unknown as typeof fetch;
   const dnsFailure = rejectWith("getaddrinfo ENOTFOUND hub.example", "ENOTFOUND");
-  // Record (and optionally fail) only requests to the client's own origin. A process-wide count would
-  // also see other in-process fetches, such as tests/preload.ts's pre-warmed servers polling /ping.
-  const fetchTo = (origin: string, failure: (call: number) => typeof fetch | undefined = () => undefined) => {
-    const real = globalThis.fetch;
-    const target = new URL(origin).origin;
-    const calls: string[] = [];
-    const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-      const href = input instanceof Request ? input.url : String(input);
-      if (new URL(href).origin !== target) return real(input, init);
-      calls.push(href.replace(/\?.*$/, ""));
-      return (failure(calls.length) ?? real)(input, init);
-    }, { preconnect: real.preconnect }) as typeof fetch);
-    return { calls, restore: () => spy.mockRestore() };
-  };
 
   test("a DNS failure is retried with backoff and the insert lands exactly once", async () => {
     const { s, seen, client } = server(() => new Response(""));

@@ -106,8 +106,23 @@ test("physical preflight reserves 20GiB plus pending and the full output cap",as
   } finally { free.mockRestore(); }
 });
 test("wall timeout interrupts a real active zstd decode with provisional bytes",async()=>{
-  const f=fixture(raw.repeat(100000));Object.assign(f.m.limits,{rows:100000,millis:200,outputBytes:64*1024**2});f.save();
-  await reject(f,"MEMBER_TIME_CAP");expect(statSync(join(f.out,"decoded.ndjson")).size).toBeGreaterThan(0);
+  const f=fixture(raw.repeat(100000)), decoded=join(f.out,"decoded.ndjson");
+  Object.assign(f.m.limits,{rows:100000,millis:600_000,outputBytes:64*1024**2});f.save();
+  // A short real limit races the decoder: it can end before the first byte or after the last. So hold the cap's own
+  // timer and let it expire at the first space check that finds decoded bytes on disk, with most of the decode to go.
+  let expire:(()=>void)|undefined;
+  const realTimeout=globalThis.setTimeout, realFree=output.physicalFree;
+  const timer=spyOn(globalThis,"setTimeout").mockImplementation(((run:()=>void,ms?:number,...rest:unknown[])=>{
+    if(ms!==undefined && ms>500_000 && ms<=600_000) expire=run;
+    return realTimeout(run,ms,...rest);
+  }) as typeof setTimeout);
+  const free=spyOn(output,"physicalFree").mockImplementation(path=>{
+    if(expire && statSync(decoded).size>0) {const run=expire;expire=undefined;run();}
+    return realFree(path);
+  });
+  try {await reject(f,"MEMBER_TIME_CAP");} finally {timer.mockRestore();free.mockRestore();}
+  const written=statSync(decoded).size;
+  expect(written).toBeGreaterThan(0);expect(written).toBeLessThan(f.m.coordinates.decodedBytes);
 });
 test("receipt is mandatory, bounded and nofollow; invalid limits never publish",async()=>{
   for(const mode of ["missing","oversize","symlink","limit"]){

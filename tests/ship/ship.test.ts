@@ -1,3 +1,4 @@
+import { fetchTo } from "../support/fetch-to";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -268,16 +269,19 @@ describe("shipOnce", () => {
   // R9: the M4 lost DNS for the hub in bursts. A blip must not fail the insert, and an outage must not
   // walk every file's write-ahead journal past its checkpoint.
   const dnsFailure = (() => Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND hub.example"), { code: "ENOTFOUND" }))) as unknown as typeof fetch;
+  // What else runs in this process (a pre-warmed ClickHouse polling /ping) neither counts nor uses up a planned failure.
+  const strayFetches = () => Promise.all([fetch("data:,stray"), fetch("data:,stray")]);
   test("a DNS blip on an insert is retried inside the pass: nothing fails and nothing re-ships", async () => {
     const quick = { ...opts, clickhouse: new RetryingClickHouse(db.client.config, [1, 1, 1]) };
     writeFileSync(claudeFile(), `${claudeLine(1)}\n${claudeLine(2)}\n`);
     expect((await shipOnce(quick)).lines).toBe(2);
     appendFileSync(claudeFile(), `${claudeLine(3)}\n`);
-    const spy = spyOn(globalThis, "fetch");
-    spy.mockImplementationOnce(dnsFailure).mockImplementationOnce(dnsFailure);
+    const store = fetchTo(db.client.config.url, call => call <= 2 ? dnsFailure : undefined);
     try {
+      await strayFetches();
       expect(await shipOnce(quick)).toMatchObject({ lines: 1, resets: 0 });
-    } finally { spy.mockRestore(); }
+      expect(store.calls).toHaveLength(3);
+    } finally { store.restore(); }
     expect(loadState(`${opts.statePath}.generations`).files[claudeFile()].offset).toBe(loadState(opts.statePath).files[claudeFile()].offset);
     expect(db.rows.map(r => r.byte_offset)).toEqual([0, claudeLine(1).length + 1, 2 * (claudeLine(1).length + 1)]);
   });
@@ -289,12 +293,13 @@ describe("shipOnce", () => {
     await shipOnce(quick);
     appendFileSync(claudeFile(), `${claudeLine(2)}\n`);
     appendFileSync(codexFile(), `${codexMeta("codex_cli_rs")}\n`);
-    const spy = spyOn(globalThis, "fetch").mockImplementation(dnsFailure);
+    const store = fetchTo(db.client.config.url, () => dnsFailure);
     let err: unknown;
     try {
+      await strayFetches();
       err = await shipOnce(quick).catch((e: unknown) => e);
-      expect(spy).toHaveBeenCalledTimes(3);
-    } finally { spy.mockRestore(); }
+      expect(store.calls).toHaveLength(3);
+    } finally { store.restore(); }
     expect(err).toBeInstanceOf(AggregateError);
     expect((err as AggregateError).errors.map(e => (e as Error).message)).toEqual(["getaddrinfo ENOTFOUND hub.example"]);
     const journal = loadState(`${opts.statePath}.generations`).files, acked = loadState(opts.statePath).files;
