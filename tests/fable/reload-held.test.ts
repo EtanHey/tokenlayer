@@ -196,6 +196,7 @@ test("a reload that the failed pass itself made due survives the usage check", a
     await until("a failed pass", () => lines(FAILED).length >= 1);
     expect(saved().recovery!.a).toMatchObject({ result: "unknown", failures: 1 }); // The check ran and saved its own.
     expect(saved().reload).toMatchObject({ from: "a", to: "b", failures: 1, heldBack: UNFINISHED });
+    expect(lines("failed too")).toEqual([]);
   } finally { await stop(); }
 }, 60_000);
 test("the count of failed tries survives it", async () => {
@@ -240,6 +241,19 @@ for (const damage of ["damaged", "gone"] as const) test(`a state file that is ${
     expect(existsSync(path) ? readFileSync(path, "utf8") : "gone").toBe(damage === "gone" ? "gone" : "{");
     expect(existsSync(join(dir, "hub-serving.json"))).toBe(false);
     expect(lines("usage check skipped")).toEqual(["fable: state file unreadable after a failed pass; usage check skipped"]);
+  } finally { await stop(); }
+}, 60_000);
+test("a usage check that fails as well, for another reason, is in the log beside the pass's own error", async () => {
+  // The hub fails the pass. The check then has an event left to write, and a folder stands where the event file belongs.
+  const path = join(dir, "state");
+  const { until, lines, stop } = controller({ again: false, list: failFirstLook(() => {
+    mkdirSync(join(dir, "events"));
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), pendingResetEvent: { op: "left" } }));
+  }) });
+  try {
+    await until("the failed pass", () => lines("hub HTTP 500").length >= 1);
+    expect(lines("fable: ")).toEqual([`fable: usage check after a failed pass failed too: ${FAILED}; inspect controller state`, "fable: hub HTTP 500"]);
+    expect(lines("EISDIR")).toEqual([]); // Never the raw text of the error.
   } finally { await stop(); }
 }, 60_000);
 test("a first pass that fails before there is a state file is still followed by the usage check", async () => {

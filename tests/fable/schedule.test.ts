@@ -25,7 +25,7 @@ test('catalog-change throw still runs recovery and persists DEGRADED',async()=>{
  const {policyThenReconcile}=await import('../../src/fable/schedule');
  const {executeDrain}=await import('../../src/fable/drain');const {state,fakeHub}=await import('./fixtures');
  const s=state();s.mode='drain';const hub=fakeHub();let recovered=0,saved='';
- await expect(policyThenReconcile(()=>executeDrain(s,{...hub,catalog:async()=>['changed']},()=>{saved=s.applied}),async()=>{recovered++})).rejects.toThrow('catalog');
+ await expect(policyThenReconcile(()=>executeDrain(s,{...hub,catalog:async()=>['changed']},()=>{saved=s.applied}),async()=>{recovered++},()=>{})).rejects.toThrow('catalog');
  expect(recovered).toBe(1);expect(saved).toBe('DEGRADED');expect(s.reason).toContain('catalog');
 });
 
@@ -42,10 +42,13 @@ test('a change in representative refusal scope wakes the controller', async () =
 
 test('the check after a failed pass knows it, and its own error does not replace that of the pass', async () => {
  const {policyThenReconcile}=await import('../../src/fable/schedule');
- const told: boolean[]=[];
- const check=async(failed: boolean)=>{told.push(failed);throw Error('check');};
- await expect(policyThenReconcile(async()=>{throw Error('pass');},check)).rejects.toThrow('pass');
- await expect(policyThenReconcile(async()=>1,check)).rejects.toThrow('check');
+ const told: boolean[]=[], also: unknown[]=[];
+ const check=async(failed: boolean)=>{told.push(failed);throw Error('check');}, note=(error: unknown)=>{also.push(error);};
+ await expect(policyThenReconcile(async()=>{throw Error('pass');},check,note)).rejects.toThrow('pass');
+ expect(also).toEqual([Error('check')]); // Not lost: the caller can log it.
+ await expect(policyThenReconcile(async()=>1,check,note)).rejects.toThrow('check');
  expect(told).toEqual([true,false]);
- expect(await policyThenReconcile(async()=>1,async()=>{})).toBe(1);
+ expect(await policyThenReconcile(async()=>1,async()=>{},note)).toBe(1);
+ await expect(policyThenReconcile(async()=>{throw Error('pass');},async()=>{},note)).rejects.toThrow('pass');
+ expect(also).toHaveLength(1);
 });

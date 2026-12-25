@@ -261,7 +261,7 @@ async function tick() {
         try { publishServing(s, await hub.observations()); }
         catch { writeErr("fable: could not write which models are served"); }
       }
-    });
+    }, error => report(error, "usage check after a failed pass failed too: "));
     if(command === "run") writeOut(JSON.stringify({requested:s.requested,applied:s.applied,reason:s.reason}));
   });
 }
@@ -292,10 +292,10 @@ const safeReasons = [
   "hub answer not changed: the hub refused or lost the write",
   ...reloadHolds,
 ];
-function report(error: unknown) {
+function report(error: unknown, where = "") {
   const message = error instanceof Error ? error.message : "";
   writeErr(
-    "fable: " +
+    "fable: " + where +
       (safeReasons.includes(message) || /^hub HTTP [0-9]{3}$/.test(message) ||
         /^Fable account unset: expected one @heyman\.net baseline credential, found \d+$/.test(message)
         ? message

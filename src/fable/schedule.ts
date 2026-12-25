@@ -12,11 +12,14 @@ export async function waitForPolicyChange(previous: string, read:()=>Promise<str
  return previous;
 }
 
-/** Recovery always runs after policy, including failed reads or writes. It learns of the failure, and the policy's error is the one thrown. */
-export async function policyThenReconcile<T>(policy:()=>Promise<T>, recover:(failed:boolean)=>Promise<void>): Promise<T> {
+/**
+ * Recovery always runs after policy, including failed reads or writes. It learns of the failure. If both fail, the
+ * policy's error is the one thrown and `also` gets the other.
+ */
+export async function policyThenReconcile<T>(policy:()=>Promise<T>, recover:(failed:boolean)=>Promise<void>, also:(error:unknown)=>void): Promise<T> {
  let result: T;
  try { result=await policy(); } catch(error) {
-  try { await recover(true); } catch { /* Mostly the same cause; the next pass meets it again. */ }
+  try { await recover(true); } catch(second) { also(second); }
   throw error;
  }
  await recover(false);
