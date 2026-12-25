@@ -1,5 +1,5 @@
 import {closeSync,openSync,readFileSync,writeFileSync,fsyncSync,renameSync,lstatSync,fchmodSync,fchownSync,unlinkSync,readdirSync,mkdirSync,chmodSync} from 'node:fs';
-import {holdUpgrades} from './answer';
+import {holdTexts,holdUpgrades} from './answer';
 import {createHash} from 'node:crypto';
 import {dirname,join,basename} from 'node:path';
 
@@ -85,9 +85,12 @@ export function toggleAffinityTtl(path: string, readBack: (path:string)=>string 
   }
 }
 
+const HELD='routing reload held back';
+/** What the reload throws when a hub upgrade is in the way; the status and the log may show exactly these. */
+export const reloadHolds=holdTexts(HELD);
 /** Keep hub upgrades out for the entire edit/readback; throws, and writes nothing, while one is in the way. */
 export function reloadWithHubupdateLock(path:string, lockPath:string) {
  mkdirSync(dirname(lockPath),{recursive:true,mode:0o700});
- const release=holdUpgrades(lockPath,'routing reload held back');
+ const release=holdUpgrades(lockPath,HELD);
  try {toggleAffinityTtl(path);} finally {release();}
 }
