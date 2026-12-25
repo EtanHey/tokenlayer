@@ -22,6 +22,31 @@ export function sanitizeOutput(text: string): string {
   return redactText(exactPattern ? text.replace(exactPattern, '[redacted]') : text);
 }
 
+/** The owner's command that signs an account in. Its path is long enough for the redactor to take it for a token. */
+export const SIGNIN = '~/Gits/tokenlayer/scripts/signin';
+/** Sanitize, but let that command and these exact account addresses through. The caller has checked them with accountEmail. */
+export function sanitizeNaming(text: string, addresses: string[]): string {
+  // Private-use characters stand in for them while everything around them is redacted.
+  let out = text.replace(/[\uE000-\uF8FF]/g, '');
+  const named = [SIGNIN, ...addresses].filter(a => a && (!exactPattern || a.replace(exactPattern, '') === a)).slice(0, 0x1000);
+  named.forEach((address, i) => { out = out.replaceAll(address, String.fromCharCode(0xE000 + i)); });
+  return sanitizeOutput(out).replace(/[\uE000-\uF8FF]/g, c => named[c.charCodeAt(0) - 0xE000] ?? '');
+}
+
+/** The owner's own sign-in screen (scripts/signin): the only place that prints account addresses to a terminal. */
+export function writeSignin(text: string, addresses: string[] = []): void {
+  process.stdout.write(sanitizeNaming(text, addresses) + '\n');
+}
+/** Claude's sign-in page for that screen. Its one-time state and challenge would be redacted, and are no use without the owner. */
+export function writeSigninLink(url: string): void {
+  if (!/^https:\/\/claude\.(ai|com)\/[\x21-\x7e]*$/.test(url) || (exactPattern && url.replace(exactPattern, '') !== url)) throw Error('unexpected sign-in link');
+  process.stdout.write(url + '\n');
+}
+/** The same screen, already sanitized by the same command on the M1, shown on the M4. */
+export function relaySignin(bytes: Uint8Array): void {
+  process.stdout.write(bytes);
+}
+
 /** Sanitize output copies only. Never use these helpers on archive/ingest data. */
 export function formatError(error: unknown): string {
   return sanitizeOutput(error instanceof Error ? error.stack ?? error.message : String(error));

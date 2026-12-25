@@ -1,3 +1,5 @@
+import { accountEmail } from "../lib/account-email";
+import { SIGNIN } from "../lib/egress";
 import { labelHash } from "../lib/hash";
 import { weekFull } from "../steer/quota";
 import type { Credential } from "../steer/types";
@@ -5,14 +7,15 @@ import { claude, recoveryEnvelope } from "../usage/recovery-transfer";
 
 export const STALE_MS = 30 * 60_000;
 const providers = ["claude", "codex", "antigravity", "copilot", "devin", "gemini", "kimi", "meta", "xai"];
-type Account = {
+export type Account = {
   id: string; provider: string; auth_index?: string; account_type?: string; disabled?: boolean; priority?: number | null;
   status?: string; status_message?: unknown; requires_sign_in?: boolean; access_token_expires_at?: unknown;
-  unavailable?: boolean; adopted_at?: unknown; quota?: Credential["quota"];
+  unavailable?: boolean; adopted_at?: unknown; quota?: Credential["quota"]; email?: unknown; last_inference_verified_at?: unknown;
 };
-export type Trouble = { id: string; title: string; details: string[] };
+/** `id` decides whether an alarm was already posted, so it never changes with the wording. `email` is the address the text names. */
+export type Trouble = { id: string; title: string; details: string[]; email: string | null };
 
-function valid(f: unknown): f is Account {
+export function valid(f: unknown): f is Account {
   const a = f as Account | null;
   return !!a && typeof a === "object" && typeof a.id === "string" && !!a.id && typeof a.provider === "string"
     && (a.auth_index == null || typeof a.auth_index === "string");
@@ -29,10 +32,31 @@ export function storedFull(state: unknown, now: number) {
   } }, now)).map(([label]) => label));
 }
 
-/** Labels, dates and numbers only: the hub's own text and the account email never reach the log or inbox. */
+/** The provider wants a new sign-in. Older hubs have no requires_sign_in; they only report the refusal. */
+export function needsSignIn(f: Account) {
+  const message = typeof f.status_message === "string" ? f.status_message : "";
+  return f.requires_sign_in === true || (f.status === "error" && /\b401\b|unauthorized/i.test(message));
+}
+export const isOff = (f: Account) => !!f.disabled || f.status === "disabled";
+export const accountLabel = (f: Account) => labelHash(f.auth_index || f.id);
+/** The first four characters of the account's label, or all of it when another account starts the same way. */
+export function shortId(f: Account, all: Account[]) {
+  const label = accountLabel(f), short = label.slice(0, 4);
+  return all.some(o => accountLabel(o) !== label && accountLabel(o).startsWith(short)) ? label : short;
+}
+
+/** The one command that signs this Claude account in: by its email, or by its short ID when the email names no single account. */
+export function signinCommand(f: Account, all: Account[]) {
+  const email = accountEmail(f.email);
+  const same = all.filter(o => claude(o) && !isOff(o) && accountEmail(o.email)?.toLowerCase() === email?.toLowerCase());
+  return SIGNIN + " " + (email && same.length === 1 ? email : shortId(f, all));
+}
+
+/** Labels, dates, numbers and the account's own plain email. The email reaches the inbox, so the owner knows which account
+ * to sign in; the log's redactor still removes it there. The hub's own text never reaches either. */
 export function troubles(files: unknown[], now: number, full: Set<string>): { found: Trouble[]; malformed: number } {
   const accounts = files.filter(valid);
-  const live = accounts.filter(f => !f.disabled && f.status !== "disabled");
+  const live = accounts.filter(f => !isOff(f));
   // Before its first reading, an account's silence counts from when the hub loaded it.
   const age = (f: Account) => {
     const seen = date(f.quota?.observed_at);
@@ -45,24 +69,25 @@ export function troubles(files: unknown[], now: number, full: Set<string>): { fo
   };
   const found: Trouble[] = [];
   for (const f of live) {
-    const label = labelHash(f.auth_index || f.id);
-    const name = (providers.includes(f.provider) ? f.provider : "other") + " " + label;
+    const label = accountLabel(f), email = accountEmail(f.email);
+    const provider = providers.includes(f.provider) ? f.provider : "other";
+    const name = provider + " " + label;
+    const shown = email ? email + " (" + provider + " " + shortId(f, accounts) + ")" : name;
     const priority = "Hub priority " + (Number.isFinite(f.priority) ? f.priority : 0) + ".";
-    // Older hubs have no requires_sign_in; they only report the refusal.
-    const message = typeof f.status_message === "string" ? f.status_message : "";
-    if (f.requires_sign_in === true || (f.status === "error" && /\b401\b|unauthorized/i.test(message))) {
+    if (needsSignIn(f)) {
       const expiry = date(f.access_token_expires_at);
       // When only the renewal is refused, the hub keeps using the account until its token ends.
       // It routes nothing to an account in error or marked unavailable.
       const works = f.status !== "error" && !f.unavailable && expiry > now;
       const end = (options: Intl.DateTimeFormatOptions) =>
         new Date(expiry).toLocaleString("en-GB", { timeZone: "Asia/Jerusalem", ...options });
-      found.push({ id: "sign-in " + name, title: "ACCOUNT NEEDS SIGN-IN: " + name, details: [
+      found.push({ id: "sign-in " + name, email, title: "ACCOUNT NEEDS SIGN-IN: " + shown, details: [
         ...(works ? ["The provider refused to renew this account's sign-in. Its sign-in still works until "
           + end({ weekday: "long" }) + " " + end({ hour: "2-digit", minute: "2-digit" }) + " Israel time, then the account stops. " + priority]
         : ["The provider refuses this account, so the hub sends it no requests. " + priority,
           ...(Number.isFinite(expiry) ? ["Its token expires or expired at " + new Date(expiry).toISOString() + "."] : [])]),
         "Only the owner can sign it in again, on the hub.",
+        ...(claude(f) ? ["Run: " + signinCommand(f, accounts), "`claude auth login`, which T3 suggests, does not fix it."] : []),
       ] });
       continue;
     }
@@ -74,7 +99,7 @@ export function troubles(files: unknown[], now: number, full: Set<string>): { fo
     const expected = weekFull(f.quota, now) || (!Number.isFinite(date(f.quota?.observed_at)) && full.has(label));
     if (claude(f) && busy && !(age(f) <= STALE_MS) && !expected) {
       const silence = Number.isFinite(age(f)) ? "No reading for " + Math.floor(age(f) / 60_000) + " minutes" : "No reading";
-      found.push({ id: "stale " + name, title: "ACCOUNT STALE: " + name, details: [
+      found.push({ id: "stale " + name, email, title: "ACCOUNT STALE: " + shown, details: [
         silence + " while another Claude account is in use. " + priority,
         "It may be refused, or routing may simply not use it.",
       ] });
