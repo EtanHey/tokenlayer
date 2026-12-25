@@ -59,7 +59,7 @@ test('actual private intent/ACK fsync order, declared exact parent bytes, chunk 
       expect(put).toBe(Math.ceil(bytes.length / CHUNK_BYTES) + 1); expect(f.calls()).toBeGreaterThan(0);
     } finally { insert.mockRestore(); closed.mockRestore(); fsync.mockRestore(); open.mockRestore(); f.restore(); }
   }
-});
+}, 20_000); // Real fsyncs of a full chunk: 1.6 s on a fast GitHub machine.
 test('intent/ACK IO, unknown/wrong ACK, current-owner and reader drift stop without advance or completion', async () => {
   for (const fault of ['intent', 'dir', 'close', 'ack', 'unknown', 'wrong', 'owner', 'schema', 'reader', 'space', 'partial', 'intent-drift', 'ack-drift', 'finish']) {
     const f = fixture(), originalOpen = custodyOps.open, sync = fs.fsyncSync, close = fs.closeSync, names = new Map<number, string>(), live = new Set<number>(); let puts = 0, directories = 0, closeFault = false;
@@ -80,7 +80,7 @@ test('intent/ACK IO, unknown/wrong ACK, current-owner and reader drift stop with
       expect(fs.existsSync(join(f.ledger, 'ack-000001.json'))).toBe(fault === 'finish'); expect(fs.existsSync(join(f.ledger, 'intent.json'))).toBe(fault !== 'space'); expect(live.size).toBe(0);
     } finally { wrong?.mockRestore(); insert.mockRestore(); fsync.mockRestore(); closed.mockRestore(); open.mockRestore(); space?.mockRestore(); f.restore(); }
   }
-});
+}, 20_000); // 14 acquisitions with real fsyncs: 1.9 s on a fast GitHub machine.
 
 // Honest final admission awaits while a separate actor changes the imported source.
 test('R1 final admission source drift refuses after last awaited gate', async () => {

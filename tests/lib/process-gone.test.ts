@@ -1,12 +1,13 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { processGone } from '../support/process-gone';
 
 const helper = join(import.meta.dir, '../support/process-gone.ts');
 // Replay the hosted status: kill(pid, 0) succeeds, leader is Z, final threads remain.
+// Linux shows X while a reaped process is being removed; kill(pid, 0) can still succeed then.
 // Isolate OS/probe injection in a child so it cannot affect other test files.
 for (const platform of ['linux', 'darwin'] as const) {
-  for (const state of ['Z', 'S', 'D', 'unavailable'] as const) {
+  for (const state of ['Z', ...(platform === 'linux' ? ['X'] : []), 'S', 'D', 'unavailable']) {
     test(`processGone: ${platform} ${state} leader`, async () => {
       const child = Bun.spawn([process.execPath, '-e', String.raw`
         const { mock } = await import('bun:test');
@@ -29,7 +30,7 @@ for (const platform of ['linux', 'darwin'] as const) {
           return true;
         };
         const { processGone } = await import(${JSON.stringify(helper)});
-        if (processGone(900001) !== ${state === 'Z'}) throw Error('wrong process state classification');
+        if (processGone(900001) !== ${state === 'Z' || state === 'X'}) throw Error('wrong process state classification');
       `], { stdout: 'pipe', stderr: 'pipe' });
       expect({ code: await child.exited, stderr: await new Response(child.stderr).text() }).toEqual({ code: 0, stderr: '' });
     });
@@ -46,6 +47,15 @@ for (const code of ['ESRCH', 'EPERM'] as const) {
     expect({ code: await child.exited, stderr: await new Response(child.stderr).text() }).toEqual({ code: 0, stderr: '' });
   });
 }
+
+test('processGone accepts a process that disappears after the first look', async () => {
+  const child = Bun.spawn(['/usr/bin/true']);
+  await child.exited;
+  // Only the first look still finds it; reading its state and every later look are real.
+  const probe = spyOn(process, 'kill').mockImplementationOnce(() => true);
+  try { expect(processGone(child.pid)).toBe(true); }
+  finally { probe.mockRestore(); }
+});
 
 test('processGone rejects a real live child and accepts its reaped exit', async () => {
   const child = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { stdout: 'ignore', stderr: 'ignore' });

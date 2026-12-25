@@ -112,7 +112,7 @@ test('owned FS+actual loopback fake SQL completes empty and two-chunk sources wi
       await expect(finalizeStorage(f.input, f.ch, async b => ({ admitted: true, bindingHash: b.bindingHash }))).rejects.toThrow(/^STORAGE_FINALIZE_REFUSED$/);
     } finally { f.restore(); }
   }
-});
+}, 20_000); // Real fsyncs of a full chunk: 2 s on a fast GitHub machine.
 test('last-await source/ledger drift, missing ACK and bad FINAL cannot publish completion; postcommit fsync is unknown', async () => {
   const { finalizeStorage } = await import('../../src/history-file-chunks/finalize');
   for (const fault of ['source', 'ledger', 'missing', 'ack', 'pending', 'input', 'authority', 'coverage', 'read-stall', 'pending-io', 'during-write', 'collision', 'commit']) {
@@ -135,4 +135,4 @@ test('last-await source/ledger drift, missing ACK and bad FINAL cannot publish c
       if (fault === 'collision') expect(fs.readFileSync(join(f.ledger, 'manifest.json'), 'utf8')).toBe('EXISTING');
     } finally { release?.(); commit.mockRestore(); io.mockRestore(); f.restore(); mode = 'ok'; for (const r of releases.splice(0)) r(); }
   }
-});
+}, 20_000); // 13 acquisitions with real fsyncs, and one waits out its 2 s request deadline: 5.04 s on a slow GitHub machine.

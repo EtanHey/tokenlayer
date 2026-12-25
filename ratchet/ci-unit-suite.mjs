@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const SHARDS = 4;
-const PHASE_TIMEOUT_MS = 220_000;
+const PHASE_TIMEOUT_MS = 320_000;
 const timings = fileURLToPath(new URL('../tests/fixtures/ci-unit-timings.json', import.meta.url));
 const serialReasons = JSON.parse(readFileSync(new URL('./ci-unit-serial-files.json', import.meta.url), 'utf8'));
 const unitOutput = process.env.RATCHET_UNIT_OUTPUT;
@@ -17,6 +17,7 @@ const repo = process.cwd();
 const local = resolve('.local');
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const exec = promisify(execFile);
+const measuredTimes = report => report.replace(/\.xml$/, '.weights.json');
 
 function checkout(cwd, head) {
   git('clone', '--quiet', '--template=', '--shared', '--no-tags', '--no-checkout', repo, cwd);
@@ -67,7 +68,9 @@ function verifyCoverage(phase, reports, expected) {
 async function runPhase(cwd, label, traceName, report, args) {
   const started = Date.now();
   try {
-    const { stderr } = await exec(bunPath(), ['test', '--no-orphans', '--reporter=junit', `--reporter-outfile=${report}`, ...args],
+    // Bun writes this phase's file times to the first table; a shard also reads the weights from a second one.
+    const { stderr } = await exec(bunPath(), ['test', '--no-orphans', '--reporter=junit', `--reporter-outfile=${report}`,
+      `--timings=${measuredTimes(report)}`, '--update-timings', ...args],
       { cwd, timeout: PHASE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
     const pass = Number([...stderr.matchAll(/^ *(\d+) pass$/gm)].at(-1)?.[1]);
     const suites = readFileSync(report, 'utf8').match(/^<testsuites\b[^>]*>([\s\S]*)<\/testsuites>\s*$/m)?.[1];
@@ -85,11 +88,28 @@ async function runPhase(cwd, label, traceName, report, args) {
 function recordTiming(label, traceName, started, count) {
   const elapsed = Date.now() - started;
   console.error(`unit ${label}: ${(elapsed / 1000).toFixed(1)}s, ${count} pass`);
+  recordTrace(`${traceName} ${elapsed}ms ${count}pass`);
+  if (elapsed > 0.75 * PHASE_TIMEOUT_MS) recordTrace(`warning ${label} took ${(elapsed / 1000).toFixed(1)}s of its ${PHASE_TIMEOUT_MS / 1000}s limit`);
+}
+
+function recordTrace(line) {
   const { TOKENLAYER_TEST_TIMING_FILE: trace, TOKENLAYER_CH_TIMING_LABEL: side } = process.env;
   if (trace && (side === 'base' || side === 'candidate')) {
-    try { appendFileSync(trace, `${side} ${traceName} ${elapsed}ms ${count}pass\n`); }
+    try { appendFileSync(trace, `${side} ${line}\n`); }
     catch { /* Timing diagnostics do not decide the test verdict. */ }
   }
+}
+
+// The table in tests/fixtures ages: Bun gives a file without a weight the median time, so new slow
+// files pile up in one shard. Say so, and hand over the times that would refresh the table.
+function recordWeights(reports, parallelFiles) {
+  try {
+    const known = JSON.parse(readFileSync(timings, 'utf8')).files;
+    const unknown = [...parallelFiles].filter(file => !Object.hasOwn(known, file)).length;
+    if (unknown > 0.1 * parallelFiles.size) recordTrace(`warning ${unknown} of ${parallelFiles.size} parallel test files have no weight in tests/fixtures/ci-unit-timings.json; refresh it from "unit file weights" in this log`);
+    const measured = reports.map(report => JSON.parse(readFileSync(measuredTimes(report), 'utf8')).files);
+    recordTrace(`weights ${JSON.stringify(Object.assign({}, ...measured))}`);
+  } catch { /* Timing diagnostics do not decide the test verdict. */ }
 }
 async function main() {
   if (!unitOutput || !unitJunit || !existsSync(timings)) throw Error('suite requires output, JUnit and timing paths');
@@ -127,6 +147,7 @@ async function main() {
     const pass = reports.reduce((sum, report) => sum + report.pass, 0);
     writeFileSync(unitJunit, `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="bun test">${reports.map(report => report.suites).join('')}</testsuites>\n`);
     writeFileSync(unitOutput, `${pass} pass\n`);
+    recordWeights([...trees.map(tree => tree.report), ...(serialFiles.size ? [join(scratch, 'serial.xml')] : [])], parallelFiles);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

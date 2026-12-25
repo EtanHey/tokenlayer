@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "ab5bd410df39b69b984f2d99ca4965169328c8b6ddf97ac00fca70327217b032",
+    "sha256": "5309baa21ccac7292c5d27e62e9015cb62ad13d3a49585279b600b64993741aa",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -235,13 +235,13 @@
   },
   {
     "path": "tests/history-file-chunks/durable.test.ts",
-    "sha256": "6e01aac2330eca81f3e912aa4ac5ea31050b6faf5b9e6637e330aa3dd6c50e17",
+    "sha256": "2e67a03bc2997e5fca7cd6097e5d62db268490d40dc361c22fa9480a007b773a",
     "classification": "TTL-exempt fixture",
     "reason": "Acquisition evidence or metadata-projection fixture; fixed date is not a shipped session timestamp."
   },
   {
     "path": "tests/history-file-chunks/finalize.test.ts",
-    "sha256": "d7a4b1c8ac2718075ef68a3bf41982554740438c5e8233f24417e849c2ece4c0",
+    "sha256": "da1dee67f3e363fbe72a60ef50b5b03b206751eec0c8ef9944ff08388daf0a3e",
     "classification": "TTL-exempt fixture",
     "reason": "Acquisition evidence or metadata-projection fixture; fixed date is not a shipped session timestamp."
   },
@@ -259,7 +259,7 @@
   },
   {
     "path": "tests/history-large-record.test.ts",
-    "sha256": "a332aa080a41d667c8fa671fd057eb6bad4e982a81add0ac3d8ce8d2a365144e",
+    "sha256": "25ad2bb0b36bb6fc17748b4291ebfabc93ef14291da4d2b02bd43342a674812e",
     "classification": "TTL-exempt fixture",
     "reason": "Acquisition evidence or metadata-projection fixture; fixed date is not a shipped session timestamp."
   },
