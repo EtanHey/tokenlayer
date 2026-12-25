@@ -1,5 +1,4 @@
 import { accountHandle, vendorScope } from '../lib/account-handle';
-import { plainEmail } from '../lib/account-email';
 import { writeIdentityWireReply } from '../lib/egress';
 import { sshM4Async } from './tools';
 
@@ -40,7 +39,8 @@ try {
     if (result.exitCode !== 0 || result.stdout.length > 1024) return null;
     const reply = JSON.parse(result.stdout);
     if (mode === 'compare') return isHandle(reply.proof) ? reply.proof : null;
-    return plainEmail(reply.email) ? reply.email : null;
+    const email = reply.email;
+    return typeof email === 'string' && email.length <= 254 && /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email) ? email : null;
   } catch { return null; }
 }
 

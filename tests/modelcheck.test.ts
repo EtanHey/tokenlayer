@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { hubTarget } from "../src/hubupdate/target";
-import { accountDomain } from "../src/lib/account-email";
+import { readVendorIdentity } from "../src/dashboard/identity";
+import { accountDomain, plainEmail } from "../src/lib/account-email";
 import { sanitizeOutput } from "../src/lib/egress";
 import { labelHash } from "../src/lib/hash";
 import { check, newest } from "../src/modelcheck/main";
@@ -393,11 +394,19 @@ test("an alarm posted before the email was named is not posted again, and a mend
   expect(readFileSync(f.options.state + "/" + day, "utf8")).toBe(posted);
 });
 
-test.each<[string, unknown]>([
+const odd: [string, unknown][] = [
   ["missing", undefined], ["empty", ""], ["not text", { toString: null }], ["over-long", "a".repeat(250) + "@example.com"],
   ["a newline", "some\none@example.com"], ["a trailing newline", person + "\n"], ["an angle bracket", "<b@example.com"], ["spaces", "some one@example.com"],
   ["no domain", "someone@localhost"], ["shell text", "$(id)@example.com"], ["a second command", "a;id@example.com"], ["an option", "--from-m4@example.com"], ["an escape code", "\u001b[2Ja@example.com"],
-])("an unusable email falls back to today's name and the short ID: %s", async (_name, email) => {
+];
+test("the dashboard's own address check gives the same verdict as ours", async () => {
+  for (const [name, email] of [...odd, ["plain", person] as const]) {
+    const shown = await readVendorIdentity("codex", "0".repeat(32), async () => ({ exitCode: 0, stdout: JSON.stringify({ email }), stderr: "" }));
+    expect([name, plainEmail(email)]).toEqual([name, shown !== null]);
+  }
+});
+
+test.each(odd)("an unusable email falls back to today's name and the short ID: %s", async (_name, email) => {
   using f = fixture();
   f.options.get = covered;
   f.options.accounts = [account("in", f.options.now, 1, { email, requires_sign_in: true })];

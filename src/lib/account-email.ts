@@ -1,4 +1,4 @@
-/** Is this one plain address: no spaces, no angle brackets, not over-long? */
+/** Is this one plain address: no spaces, no angle brackets, not over-long? The dashboard has the same rule (dashboard/identity.ts). */
 export const plainEmail = (v: unknown): v is string =>
   typeof v === "string" && v.length <= 254 && /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(v);
 
