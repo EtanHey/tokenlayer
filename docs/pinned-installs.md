@@ -99,7 +99,7 @@ Modelcheck compares the Claude models in the latest and installed T3 nightlies w
 model IDs, including the short names `claude-haiku-4-5` and `claude-opus-4-5`.
 Every 15 minutes it also reads the hub's accounts and alerts, once a day per account and reason, when:
 - the provider refuses an account and it needs a new sign-in (any provider). While only the renewal is refused, the
-  post says until when the account still works;
+  post says until when its sign-in still works;
 - a Claude account has had no reading for 30 minutes while another Claude account is in use. A quiet account
   that routing does not use can trigger this too: readings come only from served requests.
   An account whose last reading says 99% or more of its week is used counts as full and is left out until its weekly reset passes.

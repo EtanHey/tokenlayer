@@ -8,7 +8,7 @@ const providers = ["claude", "codex", "antigravity", "copilot", "devin", "gemini
 type Account = {
   id: string; provider: string; auth_index?: string; account_type?: string; disabled?: boolean; priority?: number | null;
   status?: string; status_message?: unknown; requires_sign_in?: boolean; access_token_expires_at?: unknown;
-  adopted_at?: unknown; quota?: Credential["quota"];
+  unavailable?: boolean; adopted_at?: unknown; quota?: Credential["quota"];
 };
 export type Trouble = { id: string; title: string; details: string[] };
 
@@ -50,16 +50,16 @@ export function troubles(files: unknown[], now: number, full: Set<string>): { fo
     const priority = "Hub priority " + (Number.isFinite(f.priority) ? f.priority : 0) + ".";
     // Older hubs have no requires_sign_in; they only report the refusal.
     const message = typeof f.status_message === "string" ? f.status_message : "";
-    const refused = f.status === "error" && /\b401\b|unauthorized/i.test(message);
-    if (f.requires_sign_in === true || refused) {
+    if (f.requires_sign_in === true || (f.status === "error" && /\b401\b|unauthorized/i.test(message))) {
       const expiry = date(f.access_token_expires_at);
       // When only the renewal is refused, the hub keeps using the account until its token ends.
-      const works = !refused && expiry > now;
+      // It routes nothing to an account in error or marked unavailable.
+      const works = f.status !== "error" && !f.unavailable && expiry > now;
       const end = (options: Intl.DateTimeFormatOptions) =>
         new Date(expiry).toLocaleString("en-GB", { timeZone: "Asia/Jerusalem", ...options });
       found.push({ id: "sign-in " + name, title: "ACCOUNT NEEDS SIGN-IN: " + name, details: [
-        ...(works ? ["The provider refused to renew this account's sign-in. It still works until "
-          + end({ weekday: "long" }) + " " + end({ hour: "2-digit", minute: "2-digit" }) + " Israel time, then it stops. " + priority]
+        ...(works ? ["The provider refused to renew this account's sign-in. Its sign-in still works until "
+          + end({ weekday: "long" }) + " " + end({ hour: "2-digit", minute: "2-digit" }) + " Israel time, then the account stops. " + priority]
         : ["The provider refuses this account, so the hub sends it no requests. " + priority,
           ...(Number.isFinite(expiry) ? ["Its token expires or expired at " + new Date(expiry).toISOString() + "."] : [])]),
         "Only the owner can sign it in again, on the hub.",

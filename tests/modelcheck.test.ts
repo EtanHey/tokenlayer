@@ -155,7 +155,7 @@ test("a refused renewal with a live token says the account still works and until
   f.options.accounts = [account("a", f.options.now, 1, { requires_sign_in: true, access_token_expires_at: "2027-01-08T04:51:20Z" })];
   expect(await check(f.routed)).toBe(1);
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("a") + "\n");
-  expect(f.alarm()).toContain("The provider refused to renew this account's sign-in. It still works until Friday 06:51 Israel time, then it stops. Hub priority 50.");
+  expect(f.alarm()).toContain("The provider refused to renew this account's sign-in. Its sign-in still works until Friday 06:51 Israel time, then the account stops. Hub priority 50.");
   expect(f.alarm()).toContain("Only the owner can sign it in again, on the hub.");
   expect(f.alarm()).not.toContain("sends it no requests");
   expect(readFileSync(f.options.state + "/2027-01-08", "utf8")).toBe("sign-in claude " + labelHash("a") + "\n");
@@ -165,8 +165,10 @@ test.each([
   ["the token ended", { requires_sign_in: true, access_token_expires_at: "2027-01-08T00:56:00Z" }],
   ["no end known", { requires_sign_in: true }],
   ["an unreadable end", { requires_sign_in: true, access_token_expires_at: "soon" }],
-  // Requests themselves are refused, so a live token does not mean it works.
+  // The hub routes nothing to these, so a live token does not mean the account works.
   ["the hub reports a 401 on a live token", { requires_sign_in: true, status: "error", status_message: "401", access_token_expires_at: "2027-01-08T04:51:20Z" }],
+  ["the hub reports another error on a live token", { requires_sign_in: true, status: "error", status_message: "upstream timeout", access_token_expires_at: "2027-01-08T04:51:20Z" }],
+  ["the hub marks it unavailable on a live token", { requires_sign_in: true, unavailable: true, access_token_expires_at: "2027-01-08T04:51:20Z" }],
 ])("a refused account gets no requests: %s", async (_name, extra) => {
   using f = fixture(new Date("2027-01-08T00:56:00Z"));
   f.options.get = covered;
