@@ -30,7 +30,7 @@ function controller() {
     },
     async run(ms: number, each = () => {}) { for (const end = now + ms; now < end;) { await f.pass(); each(); } },
     /** The provider refuses both, and the hub cools them down for this long. */
-    refuse(ms: number, signals: Record<string, string> | undefined = { "Anthropic-Ratelimit-Unified-Status": "rejected" }) {
+    refuse(ms: number, signals: Record<string, string> | null = { "Anthropic-Ratelimit-Unified-Status": "rejected" }) {
       for (const c of accounts) {
         c.cooldowns = [{ scope: "credential", reason: "credential_quota", retry_at: iso(now + ms) }] as never;
         c.quota = { observed_at: iso(now), ...(signals ? { signals } : {}) } as never;
@@ -40,10 +40,11 @@ function controller() {
   return f;
 }
 
-test("a cooldown that only runs out is no return: the next usage reading makes it one, and that reading comes", async () => {
-  const f = controller(); await f.pass(); expect(f.serves).toBe(true); const read = f.reads.at(-1)!;
+for (const [name, body] of [["a week at 20%", usage(20)], ["an idle week", { five_hour: null, seven_day: null, limits: [limit("weekly_all", 0, null)] }]] as const)
+test(`a cooldown that only runs out is no return: the next usage reading makes it one, and that reading comes (${name})`, async () => {
+  const f = controller(); f.says.a = f.says.b = body; await f.pass(); expect(f.serves).toBe(true); const read = f.reads.at(-1)!;
   await f.pass(); f.refuse(90_000); await f.pass(); expect(f.serves).toBe(false);
-  // The cooldowns are over, and the last reading (20%) is from before the refusal.
+  // The cooldowns are over, and the last reading, which showed room, is from before the refusal.
   await f.run(2 * minute); expect(f.reads.at(-1)).toBe(read); expect(f.accounts.every(c => Date.parse(c.cooldowns![0]!.retry_at!) < f.now)).toBe(true);
   expect(f.serves).toBe(false); expect(f.outages).toEqual([]);
   await f.run(3 * minute); expect(f.serves).toBe(true);
@@ -65,7 +66,7 @@ test("refused again in the middle of an outage: a reading from before that does 
 test("refused in the same half minute as a reading, and the hub does not say when: that reading does not count", async () => {
   const f = controller(); await f.pass(); await f.run(4.5 * minute); const before = f.reads.length;
   // This pass reads first; the refusal comes before it looks at who serves.
-  const read = nextRead(f, () => f.refuse(20_000, undefined)); await f.pass(); read(); expect(f.reads.length).toBeGreaterThan(before); expect(f.serves).toBe(false);
+  const read = nextRead(f, () => f.refuse(20_000, null)); await f.pass(); read(); expect(f.reads.length).toBeGreaterThan(before); expect(f.serves).toBe(false);
   await f.pass(); expect(f.serves).toBe(false);
   await f.run(5 * minute); expect(f.serves).toBe(true);
 });
