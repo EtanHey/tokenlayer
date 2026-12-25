@@ -18,9 +18,12 @@ const cwdPatterns = [
 const formerGitsPattern = /^\/Users\/[^/]+\/\.t3\/worktrees\/[Gg]its(?:\/|$)/;
 const slugPattern = /(?:^|\/)(-Users-[^/]+)(?:\/|$)/;
 const repoSuffix = /\.noindex$/i;
-/** Every newer worktree's name ends in a 16-digit hex id; the repo follows it. */
+/**
+ * T3's newer layout is left out on purpose: its slugs stay `(other)`, where their days are already stored. Only days
+ * stored under `Gits` can move (usage-daily/plan.ts); naming the repo here would count these tokens in both places.
+ */
 const slugRepos = (() => {
-  const root = '^-Users-[^-]+-(?:(?:Desktop-)?Gits-|-(?:t3|config-superpowers)-worktrees-|-t3-worktrees-Gits-(?:[a-z0-9-]+-)?[0-9a-f]{16}-)';
+  const root = '^-Users-[^-]+-(?:(?:Desktop-)?Gits-|-(?:t3|config-superpowers)-worktrees-)';
   return [...KNOWN_REPOS].sort((a, b) => b.length - a.length).map(repo => {
     const pattern = `${root}${repo.replace(/[^a-z0-9-]/gi, '-')}(-|$)`;
     return { repo, pattern, regex: new RegExp(pattern, 'i') };

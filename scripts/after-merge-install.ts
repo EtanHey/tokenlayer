@@ -177,6 +177,27 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
   };
 }
 
+/**
+ * A rollup from before T3's newer worktree layout was known files their tokens under `Gits` again, beside the repo they
+ * have moved to. So every rollback stops this job and leaves it stopped. `disable` keeps it so after a login, when
+ * launchd loads whatever is in LaunchAgents. An echo, not a comment: it is said when it matters, and zsh takes a pasted
+ * `# …` as arguments.
+ */
+const ROLLUP = `"$D/${job('usage-daily')}"`;
+const STOP_ROLLUP = `launchctl disable ${ROLLUP}; launchctl bootout ${ROLLUP} 2>/dev/null`;
+const KEEP_ROLLUP_STOPPED = `echo "Keep ${job('usage-daily')} stopped until the pinned release has tokenlayer_repo_v2 in src/lib/repo.ts: an older one counts moved tokens twice. The next install starts it again; by hand: launchctl enable $D/${job('usage-daily')} && ~/Gits/tokenlayer/scripts/deploy/setup.sh usage-daily"`;
+
+/** The scheduled rollup. This installer's commit knows the newer layout, so it may start a job that a rollback stopped. */
+function rollupJob(o: Options): Step {
+  const s = launchJob(o, 'm1', 'usage-daily', { title: 'scheduled rollup on the pinned release', from: 'docs/after-merge-install.md', after: ['m1-schema'] }, 'interval');
+  return {
+    ...s,
+    markerValid: `${s.markerValid} && launchctl print ${ROLLUP} >/dev/null 2>&1`,
+    apply: [`launchctl enable ${ROLLUP}`, ...s.apply],
+    rollback: `${STOP_ROLLUP}; cp -p "$B/${job('usage-daily')}.plist" "$LA/"; ${KEEP_ROLLUP_STOPPED}`,
+  };
+}
+
 /** Build one bundle from the pinned tree; replace the installed one only when it differs, keeping the old in backups. */
 function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from: string; title: string; after: string[] }): Step {
   const live = `$TL/bin/${name}.js`;
@@ -258,7 +279,9 @@ export function plan(o: Options): Step[] {
       capture: 'readlink "$CUR" || echo none',
       apply: ['"$REPO/scripts/deploy/setup.sh" pin "$S"'],
       verify: '[[ $(readlink "$CUR") == "$S" && $(cat "$APP/.tokenlayer-commit") == "$S" ]]', checks: 'current → <sha>, marker matches',
-      rollback: '[[ $BEFORE == none ]] || ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE',
+      // Only the M1 runs the rollup.
+      rollback: mac === 'm4' ? '[[ $BEFORE == none ]] || ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE' :
+        `[[ $BEFORE == none ]] || { ${STOP_ROLLUP}; if launchctl print ${ROLLUP} >/dev/null 2>&1; then echo "${job('usage-daily')} is still loaded, so the pin was left alone. Run this line again."; else ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE; ${KEEP_ROLLUP_STOPPED}; fi; }`,
     })),
     // ── ClickHouse (M1): config before views (R5's views fit the cap only with the reader profile), tables before code ──
     {
@@ -319,7 +342,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         'grep -q raw_has_created_at <<<"$v9" && grep -q 7d-utilization <<<"$v9" && grep -q typesafe <<<"$v9"',
         'v6=$(chq "SHOW CREATE TABLE tokenlayer.v_session_events_context FORMAT TSVRaw")',
         // The second marker is in the view only if it was created after the repo rule knew T3's newer worktrees.
-        'grep -q token_total <<<"$v6" && grep -q -e -t3-worktrees-Gits- <<<"$v6"',
+        'grep -q token_total <<<"$v6" && grep -Fq "(?:[Gg]its" <<<"$v6"',
         `[[ $(chq "SELECT concat(tokenlayer_repo_v2('${SAMPLE_HOME}/.t3/worktrees/Gits/w/repo-a', ''), ' ', tokenlayer_repo_v2('${SAMPLE_HOME}/.t3/worktrees/repo-b/w', ''), ' ', tokenlayer_repo_v2('${SAMPLE_HOME}/.t3/worktrees/Gits/w', ''))") == "repo-a repo-b (other)" ]]`,
         'chq "SELECT * FROM tokenlayer.v_provider_usage_compare LIMIT 0" && chq "SELECT * FROM tokenlayer.v_session_events_context LIMIT 0"',
       ].join(' && '),
@@ -356,7 +379,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     launchJob(o, 'm1', 'hubupdate', { title: 'hubupdate on the pinned release (no run at load)', from: 'R10 §4 B', after: ['m1-pin'] }, 'interval'),
     launchJob(o, 'm1', 'agy-quota', { title: 'agy quota collector on the pinned release', from: 'docs/agy-quota.md', after: ['m1-pin'] }, 'interval'),
     launchJob(o, 'm1', 'forecast', { title: 'weekly forecast on the pinned release if installed', from: 'docs/forecast.md', after: ['m1-pin'] }, 'optional'),
-    launchJob(o, 'm1', 'usage-daily', { title: 'scheduled rollup on the pinned release', from: 'docs/after-merge-install.md', after: ['m1-schema'] }, 'interval'),
+    rollupJob(o),
     launchJob(o, 'm1', 'modelcheck', { title: 'model and account check rendered from its template if installed (keeps its outbox)', from: 'docs/pinned-installs.md', after: ['m1-pin'] }, 'optional'),
     ...(o.clickhouseWindow ? [launchJob(o, 'm1', 'clickhouse', {
       title: 'ClickHouse server on the pinned release (restarts it: approved window only)', from: 'R10 §4 B (window only)', after: ['m1-dashboard', 'm1-drain', 'm4-ship'],
@@ -659,7 +682,7 @@ if (import.meta.main) {
   const target = spawnSync('git', ['-C', self, 'rev-parse', `${sha}:${script}`]);
   const running = spawnSync('git', ['-C', self, 'hash-object', '--path', script, import.meta.path]);
   if (target.status !== 0 || running.status !== 0 || !running.stdout.equals(target.stdout)) {
-    console.error(`Installer does not match the target. Run git -C ~/Gits/tokenlayer merge --ff-only ${sha} first; to roll back to an older commit, use scripts/deploy/setup.sh use ${sha} (docs/pinned-installs.md).`);
+    console.error(`Installer does not match the target. Run git -C ~/Gits/tokenlayer merge --ff-only ${sha} first; to roll back to an older commit, stop com.tokenlayer.usage-daily first (docs/pinned-installs.md, "Roll back"), then use scripts/deploy/setup.sh use ${sha}.`);
     process.exit(2);
   }
   const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, '');

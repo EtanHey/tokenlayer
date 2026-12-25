@@ -38,8 +38,33 @@ already installed only flips the symlink.
 
 ## Roll back
 
+On the M1, first look whether the older release knows T3's newer worktrees:
+
+```sh
+grep -c tokenlayer_repo_v2 ~/.config/tokenlayer/app/<full-sha>/src/lib/repo.ts
+```
+
+If that prints 0 or finds no file, stop the scheduled rollup before you go back. An older rollup stores tokens that
+have moved to their repo under `Gits` again, and [a newer release does not repair that](repo-attribution.md). `disable`
+keeps the job stopped after a login too.
+
+```sh
+launchctl disable gui/$(id -u)/com.tokenlayer.usage-daily
+launchctl bootout gui/$(id -u)/com.tokenlayer.usage-daily
+```
+
+Then go back, on either Mac:
+
 ```sh
 scripts/deploy/setup.sh use <full-sha> [--restart com.tokenlayer.ship ...]
+```
+
+Leave the rollup stopped until a release that passes the check above is pinned again. The after-merge install then
+starts it. By hand:
+
+```sh
+launchctl enable gui/$(id -u)/com.tokenlayer.usage-daily
+scripts/deploy/setup.sh usage-daily
 ```
 
 `use` refuses any commit without a complete `app/<sha>`. Old releases stay until someone deletes them.

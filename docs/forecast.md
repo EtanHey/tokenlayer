@@ -148,6 +148,9 @@ before pinning (`df -h ~`).
 
 ## Roll back
 
+The last line goes back to an older release, so first check whether the scheduled rollup has to stop
+([pinned installs](pinned-installs.md#roll-back)).
+
 ```sh
 launchctl bootout gui/$(id -u)/com.tokenlayer.forecast
 rm ~/Library/LaunchAgents/com.tokenlayer.forecast.plist

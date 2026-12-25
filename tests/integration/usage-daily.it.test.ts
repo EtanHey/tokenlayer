@@ -733,18 +733,22 @@ test("rows stored under `Gits` move to the repo inside T3's newer worktree, once
     const slug = join(dir, "claude", "-Users-example--t3-worktrees");
     mkdirSync(slug, { recursive: true });
     const day = recentDay(2), worktree = `${FIXTURE_HOME}/.t3/worktrees/Gits/t3-0a1b2c3d-0123456789abcdef`;
-    const ship = async (id: string, cwd: string, input: number) => {
-      writeFileSync(join(slug, `${id}.jsonl`), JSON.stringify({ type: "assistant", entrypoint: "t3-code", sessionId: `s-${id}`, cwd, timestamp: `${day}T11:00:00Z`,
+    // A session that recorded no folder, in Claude's folder for such a worktree: it was `(other)` and stays there.
+    const noCwd = join(dir, "claude", "-Users-example--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-brainlayer");
+    mkdirSync(noCwd);
+    const ship = async (id: string, cwd: string | undefined, input: number) => {
+      writeFileSync(join(cwd ? slug : noCwd, `${id}.jsonl`), JSON.stringify({ type: "assistant", entrypoint: "t3-code", sessionId: `s-${id}`, cwd, timestamp: `${day}T11:00:00Z`,
         message: { id, role: "assistant", model: "claude-opus-5-5", usage: { input_tokens: input, output_tokens: 7 } } }) + "\n");
       await shipOnce({ machine: "m1", roots: [{ kind: "claude", dir: join(dir, "claude") }], clickhouse: ch.client, statePath: join(dir, "state.json"), rateBytesPerSec: 0 });
     };
     await ship("a", `${worktree}/brainlayer/src`, 100);
     await ship("b", `${worktree}/etanheyman.com`, 50);
     await ship("c", `${FIXTURE_HOME}/Gits/brainlayer`, 5);
+    await ship("d", undefined, 30);
     // What the rollup stored before the rule knew this layout.
     const stored = (project: string, sessions: number, input: number) => ({ day, machine: "m1", harness: "t3", client: "t3-stamped", project, model: "claude-opus-5-5",
       sessions, messages: sessions, input_tokens: input, output_tokens: 7 * sessions, cache_read_tokens: 0, cache_creation_tokens: 0, reasoning_tokens: 0, source: "rollup", source_paths: sessions });
-    await ch.client.insert("usage_daily", [stored("Gits", 2, 150), stored("brainlayer", 1, 5)]);
+    await ch.client.insert("usage_daily", [stored("Gits", 2, 150), stored("brainlayer", 1, 5), stored("(other)", 1, 30)]);
     // The rollup runs between two installer steps too: it must not need a function that is not there yet.
     await ch.client.exec("DROP FUNCTION tokenlayer_repo_v2");
     await Bun.sleep(5);
@@ -754,7 +758,7 @@ test("rows stored under `Gits` move to the repo inside T3's newer worktree, once
     const first = await rollupDaily(ch.client, { days: 7 });
     expect(first.heldGroups).toEqual([]);
     expect(first.tombstonesWritten).toBe(1);
-    const moved = [["brainlayer", 2, 105, 14], ["etanheyman.com", 1, 50, 7]];
+    const moved = [["(other)", 1, 30, 7], ["brainlayer", 2, 105, 14], ["etanheyman.com", 1, 50, 7]];
     expect(await active()).toEqual(moved);
     expect((await rollupDaily(ch.client, { days: 7 })).rowsWritten).toBe(0);
     expect(await active()).toEqual(moved);

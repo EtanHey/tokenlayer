@@ -109,7 +109,7 @@ describe("T3 Antigravity follows the expiring live floor", () => {
 });
 
 describe("resolveProject matches the SQL repo rule", () => {
-  test("Claude slugs of T3's newer worktrees resolve to the repo after the worktree id", () => {
+  test("with no recorded cwd, a slug of T3's newer worktrees stays (other); an older one names its repo", () => {
     expect(repoSlugs.map(([slug]) => [slug, resolveProject("", `/synthetic/projects/${slug}/id.jsonl`, false)])).toEqual(repoSlugs);
   });
 

@@ -52,14 +52,9 @@ export const repoCwds: [string, string][] = [
   [`${home}/.t3/worktrees/Gits-tools/t3-abc`, 'Gits-tools'],
 ];
 
-/** Claude project slugs of sessions with no recorded cwd. `/` and `.` both become `-`, so only known repos resolve. */
+/** Claude project slugs of sessions with no recorded cwd. T3's newer layout stays `(other)`, where its days are stored. */
 export const repoSlugs: [string, string][] = [
-  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-tokenlayer', 'tokenlayer'],
-  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-etanheyman-com-src', 'etanheyman.com'],
-  // The repo follows the worktree's 16-digit id. Repo names before that, or in a subfolder, do not count.
-  ['-Users-u--t3-worktrees-Gits-fix-golems-rig-0123456789abcdef-tokenlayer', 'tokenlayer'],
-  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-tokenlayer-golems-rig', 'tokenlayer'],
-  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-unknown-repo', '(other)'],
+  ['-Users-u--t3-worktrees-Gits-t3-0a1b2c3d-0123456789abcdef-tokenlayer', '(other)'],
   ['-Users-u--t3-worktrees-Gits-golems-tokenlayer', '(other)'],
   ['-Users-u--t3-worktrees-tokenlayer-t3-0a1b2c3d-0123456789abcdef-golems', 'tokenlayer'],
 ];
