@@ -115,6 +115,18 @@ function serves(s: State, c: Observation, model: string, now: number) {
   const full = (m: Window | undefined) => !!m && m.reset > now && m.utilization >= 1;
   return r!.five !== null && !full(r!.five) && !full(weekly) && !(isFable(model) && full(r!.meters!.fable));
 }
+/**
+ * Does any account serve the model by a real sign? Stricter than `serves`: a window whose last read was full counts as
+ * full until a new read shows room, because a reset time that passed is only a clock.
+ */
+export function servedNow(s: State, observations: Observation[], model: string, now: number) {
+  const spent = (m: Window | null | undefined) => !!m && m.utilization >= 1;
+  return observations.some(c => {
+    const r = s.recovery?.[c.id];
+    return serves(s, c, model, now) && !spent(r?.five) && !spent(r?.meters?.weekly) &&
+      !(isFable(model) && spent(r?.meters?.fable));
+  });
+}
 /** A cooldown this controller may clear holds a model that no other account can serve. */
 function stranded(s: State, c: Observation, observations: Observation[], now: number) {
   if (!candidate(s, c, now)) return false;

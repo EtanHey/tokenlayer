@@ -25,6 +25,8 @@ export type Observation = Credential & {
   quota_blocked?: boolean;
   email?: string;
   status_message?: string;
+  /** The provider refused to renew the sign-in. The old token may still work until it ends. */
+  requires_sign_in?: boolean;
   catalog?: string[];
   excluded_models?: string[] | null;
   model_quotas?: Record<string, NonNullable<Credential["quota"]>>;

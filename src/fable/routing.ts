@@ -11,6 +11,10 @@ import { offReadback, restoreOff } from "./off";
 import { reloadWithHubupdateLock } from "./reload";
 import { event, save } from "./storage";
 
+/** The lock every hub upgrade holds from start to end; the upgrade's state file lies beside it. */
+export const hubupdateLock = (env: Record<string, string | undefined>) =>
+  env.TOKENLAYER_HUBUPDATE_LOCK ?? join(hubTarget().stateDir, "run.lock");
+
 export function routingHub(env: Record<string, string | undefined>, ch: ClickHouse) {
   return new Hub(
     env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317",
@@ -19,7 +23,7 @@ export function routingHub(env: Record<string, string | undefined>, ch: ClickHou
     routingActivity(ch),
     async () => reloadWithHubupdateLock(
       env.TOKENLAYER_HUB_CONFIG ?? "/opt/homebrew/etc/cliproxyapi.conf",
-      env.TOKENLAYER_HUBUPDATE_LOCK ?? join(hubTarget().stateDir, "run.lock"),
+      hubupdateLock(env),
     ),
   );
 }
