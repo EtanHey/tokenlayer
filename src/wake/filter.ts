@@ -10,7 +10,9 @@ export type Source = "owner" | "system" | "child" | "remote child" | "agent" | "
 /** A T3 thread, as T3's own state has it. */
 export type Thread = {
   id: string; title: string; project: string; source: Source; model: string;
-  settled: boolean; archived: boolean; snoozedUntil: number | null;
+  /** Not when T3 settled a delegated child by itself: that says only that its parent has the result, "failed" too. */
+  settled: boolean;
+  archived: boolean; snoozedUntil: number | null;
   /** The last snooze was T3's own, for a used-up account. A person's snooze takes this mark away. */
   snoozedByT3: boolean;
   /** T3 will go on with it itself at the time the 429 announced. */

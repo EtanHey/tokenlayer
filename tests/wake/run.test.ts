@@ -157,6 +157,22 @@ test("another vendor's cut thread does not wait for the hub; a Claude one does w
 });
 
 const parked = (id: string): Fixture => ({ id, runs: [{ status: "failed", at: now - hour, ...shown[401]() }] });
+/** T3 settles a delegated child by itself as soon as its parent has the result, also when that result is "failed". */
+const lead: Fixture = { id: "lead", runs: [{ status: "completed", at: start - 5 * hour }] };
+test("a delegated child that T3 itself settled after the refusal is woken; one that somebody settled is not", async () => {
+  const settled = (id: string, settledBy: Fixture["settledBy"], o: Partial<Fixture> = {}): Fixture => ({ ...parked(id), parent: "lead", settled: true, settledBy, ...o });
+  t3State(state, [lead, settled("by-t3", ["T3"]), settled("by-t3-again", ["somebody", "T3"]), settled("from-the-other-mac", ["T3", "somebody, refused"], { parent: undefined, from: { remoteParent: "far" } }),
+    settled("by-somebody", ["somebody"]), settled("by-both", ["T3", "somebody"]), settled("nobody-knows", []),
+    // T3 settles other threads for their age or a merged pull request: that work is over.
+    settled("no-child", ["T3"], { parent: undefined })]);
+  const r = await pass(deps());
+  expect(sent.sort()).toEqual(["by-t3", "by-t3-again", "from-the-other-mac"]);
+  expect(r.verdicts.filter(v => !v.wake).map(v => [v.thread.id, v.reason]).sort()).toEqual(["by-both", "by-somebody", "no-child", "nobody-knows"].map(id => [id, "settled"]));
+});
+test("a delegated child that a relaunch cut, and that T3 then settled itself, goes on too", async () => {
+  await relaunched([lead, { id: "by-t3", parent: "lead", settled: true, settledBy: ["T3"], runs: [cut(start - 5000)] }, { id: "by-somebody", parent: "lead", settled: true, runs: [cut(start - 5000)] }]);
+  now = start + WAIT_MS + 1000; await pass(deps()); expect(sent).toEqual(["by-t3"]);
+});
 test("a dry run prints every candidate and sends, posts and writes nothing", async () => {
   await pass(deps());
   t3State(state, [parked("asleep"), { ...parked("mine"), createdBy: "user" }, { ...parked("typed"), from: "outside" }, { id: "cut", runs: [cut(start - 5000)] }]);

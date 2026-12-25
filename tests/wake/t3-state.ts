@@ -13,6 +13,8 @@ export const shown = {
 export type Fixture = {
   id: string; title?: string; project?: string; createdBy?: string; settled?: boolean; archived?: boolean; deleted?: boolean;
   snoozedUntil?: number | null; parent?: string; relationship?: string; model?: string;
+  /** Who settled it, oldest first, for a settled thread. By default somebody did. "refused": T3 turned the command down. */
+  settledBy?: ("T3" | "somebody" | "somebody, refused")[];
   /** What T3 notes for a used-up account: whether the snooze is its own, and whether it will go on by itself. */
   recovery?: { snooze?: boolean; autoResume: boolean };
   /** Who started it, for an agent's thread that is no child here. By default a thread here launched it. */
@@ -52,6 +54,7 @@ export function t3State(path: string, threads: Fixture[]) {
   table(v2 + "run_attempts", "attempt_id TEXT PRIMARY KEY, run_id TEXT, attempt_ordinal INTEGER, status TEXT");
   table(v2 + "provider_turns", "provider_turn_id TEXT PRIMARY KEY, run_attempt_id TEXT, ordinal INTEGER, status TEXT");
   table(v2 + "subagents", "subagent_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, child_thread_id TEXT");
+  table("orchestration_command_receipts", "command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, result_sequence INTEGER, status TEXT, command_type TEXT");
   const iso = (ms: number) => new Date(ms).toISOString();
   for (const t of threads) {
     const project = t.project ?? "work";
@@ -64,6 +67,10 @@ export function t3State(path: string, threads: Fixture[]) {
         ...(t.from === "remote agent" ? { linkOrigin: { sessionId: "s", label: "m4" } } : {}),
         lineage: { parentThreadId: t.parent ?? null, relationshipToParent: t.relationship ?? (t.parent ? "subagent" : null) },
       }, (key, value) => t.without?.includes(key) ? undefined : value)]);
+    // Newest first, so that only T3's own numbers tell the order.
+    if (t.settled) (t.settledBy ?? ["somebody"]).map((by, i) => [by, i] as const).reverse().forEach(([by, i]) =>
+      db.run("INSERT INTO orchestration_command_receipts VALUES (?, 'thread', ?, ?, ?, ?)",
+        [`settle:${t.id}:${i}`, t.id, i + 1, by.endsWith("refused") ? "rejected" : "accepted", by === "T3" ? "thread.auto-settle" : "thread.settle"]));
     // The parent's first turn delegated it.
     if (t.parent) db.run(`INSERT INTO ${v2}subagents VALUES (?, ?, ?, ?)`, [`task:${t.id}`, t.parent, `${t.parent}:1`, t.id]);
     t.runs.forEach((r, i) => {

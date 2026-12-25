@@ -54,6 +54,16 @@ function threadOf(db: Database) {
   const parent = db.query<Parent, [string]>(`
 SELECT t.title, p.title AS project, t.archived_at, t.deleted_at, t.payload_json AS payload FROM orchestration_v2_projection_threads t
 LEFT JOIN projection_projects p ON p.project_id = t.project_id WHERE t.thread_id = ?`);
+  // T3's event log says the same, but T3 empties it after a while.
+  const settle = db.query<{ command_type: string }, [string]>(`
+SELECT command_type FROM orchestration_command_receipts WHERE aggregate_kind = 'thread' AND aggregate_id = ?
+  AND status = 'accepted' AND command_type IN ('thread.settle', 'thread.auto-settle') ORDER BY result_sequence DESC LIMIT 1`);
+  /**
+   * T3 settles a delegated child by itself as soon as its parent has the result, also when that result is "failed". So its
+   * own settle says that the run ended, not that the work is done; anybody else's does.
+   */
+  const settled = (id: string, s: Shell) => s.settledOverride === "settled" &&
+    !((child(s) || s.delegatedFrom) && settle.get(id)?.command_type === "thread.auto-settle");
   return (r: Row, model = r.model): Thread => {
     const s = shell(r.payload), above: Thread["above"] = [], seen = new Set<unknown>([r.thread_id]);
     let up: Thread["parent"] = null;
@@ -71,7 +81,7 @@ LEFT JOIN projection_projects p ON p.project_id = t.project_id WHERE t.thread_id
     if (typeof model !== "string") throw Error("T3 state unreadable");
     return {
       id: r.thread_id, title: r.title ?? "", project: r.project ?? "", source: sourceOf(r.thread_id, s),
-      settled: s.settledOverride === "settled", archived: r.archived_at !== null,
+      settled: settled(r.thread_id, s), archived: r.archived_at !== null,
       snoozedUntil: s.snoozedUntil == null ? null : time(s.snoozedUntil), snoozedByT3: s.limitRecovery?.snooze === true,
       resumes: s.limitRecovery?.autoResume === true, model: hubModel(model), parent: up, above,
     };

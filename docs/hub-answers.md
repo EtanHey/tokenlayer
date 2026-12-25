@@ -48,6 +48,8 @@ Every other thread is named in the line below, never touched. Good to know:
 - **A snooze that has ended counts for nothing.** An agent's stopped thread that you snoozed to 15:00 may go on at 15:01.
 - **A snoozed parent does not hold its children.** Leads snooze themselves while they wait for a child, so the child is
   continued, and its result starts a turn in the parent.
+- **T3's own settle does not count for a delegated child.** T3 settles a child by itself within a minute after its parent has
+  the result, also when that result is "failed". A child that somebody settled stays settled.
 - **A stopped thread stays stopped**, also one of the owner's: the line below does not name it.
 - **A thread started with the `t3` command line or another app is not woken, but named.** T3 keeps the same marks whether the
   owner or an agent typed the command. The same goes for a thread that was moved here from the other Mac, and for one from
