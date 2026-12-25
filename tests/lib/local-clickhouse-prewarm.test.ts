@@ -1,7 +1,7 @@
 import { processGone } from "../support/process-gone";
 import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
 import { traceFileTiming } from "../support/file-timing";
-import { afterEach, expect } from 'bun:test';
+import { afterEach, expect, spyOn } from 'bun:test';
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/clickhouse-gate';
@@ -61,21 +61,36 @@ test('prepare runs on every server, pre-warmed or cold, before the caller gets i
   expect(serverDirs()).toEqual(before);
 }, 60_000);
 
-test('a caller with its own port allocator gets a cold start and leaves no spare', async () => {
+test('a caller with its own port allocator gets a cold start and leaves no spare, also when a start is tried again', async () => {
   stopPrewarmedLocalClickHouse();
   prewarmLocalClickHouse(2);
-  let allocations = 0;
+  const allocated: number[] = [];
   const allocate = () => {
-    allocations++;
     const a = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
     const b = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-    try { return { http: a.port, tcp: b.port }; } finally { a.stop(true); b.stop(true); }
+    try { allocated.push(a.port); return { http: a.port, tcp: b.port }; } finally { a.stop(true); b.stop(true); }
   };
-  const pair = await Promise.all([1, 2].map(() => startLocalClickHouse({}, allocate)));
+  const starts: { port: number; proc: ReturnType<typeof Bun.spawn> }[] = [];
+  const spawn = Bun.spawn;
+  const spawned = spyOn(Bun, 'spawn').mockImplementation(((argv: string[], options: Parameters<typeof spawn>[1]) => {
+    const port = Number(argv.find(a => a.startsWith('--http_port='))?.slice('--http_port='.length));
+    // The first start exits early, with the real binary and the real retry. Any other start may do so by chance.
+    const proc = spawn(starts.length ? argv : argv.map(a => a.startsWith('--http_port=') ? '--http_port=invalid' : a), options);
+    starts.push({ port, proc });
+    return proc;
+  }) as typeof spawn);
   try {
-    for (const local of pair) expect(await local.client.exec('SELECT 1')).toBe('1\n');
-  } finally { await Promise.all(pair.map(local => local.stop())); }
-  expect(allocations).toBe(2);
+    const pair = await Promise.all([1, 2].map(() => startLocalClickHouse({}, allocate)));
+    try {
+      // Each try asks the allocator again, so the number of starts is open. But a start that is not one of the two
+      // servers handed over must have ended: a spare would still run here.
+      const running = starts.filter(({ proc }) => proc.exitCode === null && proc.signalCode === null);
+      expect(running.map(s => s.port).sort()).toEqual(pair.map(local => Number(new URL(local.client.config.url).port)).sort());
+      for (const local of pair) expect(await local.client.exec('SELECT 1')).toBe('1\n');
+    } finally { await Promise.all(pair.map(local => local.stop())); }
+    expect(starts.length).toBeGreaterThan(2); // the early exit was forced
+    expect(starts.map(s => s.port)).toEqual(allocated); // no start with a port from the pool
+  } finally { spawned.mockRestore(); }
   expect(stopPrewarmedLocalClickHouse()).toBe(0);
 }, 60_000);
 
