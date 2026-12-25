@@ -135,9 +135,10 @@ Every 15 minutes it also reads the hub's accounts and alerts, once a day per acc
   post says until when its sign-in still works;
 - a Claude account has had no reading for 30 minutes while another Claude account is in use. Readings come only
   from served requests, so an account that only waits its turn is quiet too. It is left out while all of this holds: the
-  provider answered the Fable controller's last usage read of that account, at most 10 minutes ago (the controller reads
-  every 5); the hub shows no error, cooldown or used-up window for it; and another Claude account that is healthy and in
-  use has a higher hub priority.
+  provider answered the Fable controller's last finished usage read of that account, at most 10 minutes ago (the
+  controller reads every 5); the hub shows no error, cooldown or used-up window for it; and another Claude account that is
+  healthy and in use has a higher hub priority and serves every model this one serves (the hub's
+  `credentials/models` list, which leaves out excluded models). What cannot be read never silences the alarm.
   An account whose last reading says 99% or more of its week is used counts as full and is left out until its weekly reset passes.
   A restarted hub has no readings, so then the week last read by the Fable controller (`fable-switch.json`) decides.
 

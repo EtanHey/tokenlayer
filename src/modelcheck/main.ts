@@ -7,7 +7,8 @@ import { hubTarget, type Target } from "../hubupdate/target";
 import { loadEnvFiles } from "../lib/env";
 import { sanitizeNaming, writeOut } from "../lib/egress";
 import { flockLock } from "../lib/flock";
-import { storedAnswers, storedFull, troubles, type Trouble } from "./accounts";
+import { claude } from "../usage/recovery-transfer";
+import { accountLabel, isOff, storedAnswers, storedFull, troubles, valid, type Trouble } from "./accounts";
 import { dailyCodexLong, readLive } from "./codex-long";
 
 const repo = "pingdotgg/t3code";
@@ -131,7 +132,21 @@ export async function check(o: Options) {
       full = storedFull(stored, now);
       answered = storedAnswers(stored, now);
     } catch {}
-    const { found, malformed } = troubles(files, now, full, answered);
+    // The account list does not say which models are excluded on an account, by the controller or by hand; this list does.
+    // It only ever silences an alarm, so one that cannot be read is logged and leaves the alarm on.
+    const models = new Map<string, string[]>();
+    if (answered.size) await Promise.all(files.filter(valid).filter(f => claude(f) && !isOff(f)).map(async f => {
+      try {
+        const path = "/v8/management/credentials/models?name=" + encodeURIComponent(f.id);
+        const answer = await askHub(path, o.target.mgmtKeyVar) as { models: { id: string }[] };
+        const ids = answer.models.map(m => m.id);
+        if (!ids.length || ids.some(id => typeof id !== "string" || !id.trim())) throw Error();
+        models.set(f.id, ids);
+      } catch (error) {
+        o.log("models of claude " + accountLabel(f) + " unreadable: " + (error instanceof Miss ? error.message : UNCLEAR));
+      }
+    }));
+    const { found, malformed } = troubles(files, now, full, answered, models);
     accounts = found;
     const lines = found.map(a => a.title);
     if (malformed) lines.push("hub accounts unreadable: " + miss("hub accounts", "the hub's accounts", "hub",

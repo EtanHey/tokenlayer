@@ -7,6 +7,7 @@ import { weekFull } from "../steer/quota";
 import { assess } from "../steer/rank";
 import type { Credential } from "../steer/types";
 import { claude, recoveryEnvelope } from "../usage/recovery-transfer";
+import { credentials } from "../usage/snapshot";
 
 export const STALE_MS = 30 * 60_000;
 const providers = ["claude", "codex", "antigravity", "copilot", "devin", "gemini", "kimi", "meta", "xai"];
@@ -42,22 +43,17 @@ export function storedFull(state: unknown, now: number) {
  */
 const ANSWERED_MS = 2 * USAGE_CHECK_MS;
 /**
- * The labels of the accounts whose last usage read by the Fable controller the provider answered, a short while ago.
- * `checkedAt` cannot say so: it is written before the read. Nor can `failures`: an account nobody has used since its reset has
- * windows without a reset time, which the controller counts as a failed read and saves as `idle`.
+ * The labels of the accounts whose last finished usage read by the Fable controller the provider answered, a short while ago.
+ * A state file from before the controller noted this names none.
  */
 export function storedAnswers(state: unknown, now: number) {
   const { baseline, recovery } = (state ?? {}) as Partial<State>;
   const labels = new Set<string>();
   for (const [id, r] of Object.entries(recovery ?? {})) {
-    const index = baseline?.[id]?.auth_index, weekly = r?.meters?.weekly;
-    if (typeof index !== "string" || !index || r?.index !== index) continue;
-    // A reading taken from the hub's own numbers (`source: "hub"`) is no answer from the provider.
-    const at = Math.max(weekly?.source === "usage" ? weekly.observedAt : 0, r.idle?.at ?? 0);
-    // Older than the last try: that try failed, unless it is still under way ("checked").
-    const last = at >= r.checkedAt || r.result === "checked";
+    const index = baseline?.[id]?.auth_index, at = r?.answeredAt;
+    if (typeof index !== "string" || !index || r?.index !== index || typeof at !== "number") continue;
     // The controller may save a new reading after this check started.
-    if (last && at <= now + 60_000 && now - at <= ANSWERED_MS) labels.add(labelHash(index));
+    if (at <= now + 60_000 && now - at <= ANSWERED_MS) labels.add(labelHash(index));
   }
   return labels;
 }
@@ -87,8 +83,10 @@ export function signinCommand(f: Account, all: Account[]) {
 
 /** Labels, dates, numbers and the account's own plain email. The email reaches the inbox, so the owner knows which account
  * to sign in; the log's redactor still removes it there. The hub's own text never reaches either.
- * `full` comes from `storedFull`, `answered` from `storedAnswers`; without them more accounts count as stale. */
-export function troubles(files: unknown[], now: number, full: Set<string>, answered = new Set<string>()): { found: Trouble[]; malformed: number } {
+ * `full` comes from `storedFull`, `answered` from `storedAnswers`, `models` holds what the hub serves on each account, by its id.
+ * Without them more accounts count as stale. */
+export function troubles(files: unknown[], now: number, full: Set<string>, answered = new Set<string>(),
+  models = new Map<string, string[]>()): { found: Trouble[]; malformed: number } {
   const accounts = files.filter(valid);
   const live = accounts.filter(f => !isOff(f));
   // Before its first reading, an account's silence counts from when the hub loaded it.
@@ -104,9 +102,18 @@ export function troubles(files: unknown[], now: number, full: Set<string>, answe
   const rankOf = (f: Account) => Number.isFinite(f.priority) ? f.priority! : 0;
   // Steering's own rule; only a Claude subscription can pass it. The controller goes on reading an account that is refused for
   // its limit, unavailable or cooling down, so a fresh answer does not show that the hub can use the account. This does.
-  const healthy = (f: Account) => assess(f, now).healthy;
+  // An entry with a part that cannot be read is not healthy, and must not end the check of the others.
+  const healthy = (f: Account) => {
+    try { credentials({ files: [f] }); return assess(f, now).healthy; } catch { return false; }
+  };
+  // The hub picks by priority only among the accounts that serve the model, so an account above this one does its work
+  // only when it serves every model this one does. Models that are not known decide nothing.
+  const serves = (o: Account, f: Account) => {
+    const all = models.get(o.id);
+    return !!all && !!models.get(f.id)?.every(m => all.includes(m));
+  };
   const waitsItsTurn = (f: Account) => answered.has(accountLabel(f)) && healthy(f)
-    && live.some(o => reading(o) && healthy(o) && rankOf(o) > rankOf(f));
+    && live.some(o => reading(o) && healthy(o) && rankOf(o) > rankOf(f) && serves(o, f));
   const found: Trouble[] = [];
   for (const f of live) {
     const label = accountLabel(f), email = accountEmail(f.email);

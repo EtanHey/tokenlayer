@@ -22,6 +22,9 @@ export type RecoveryCheck = {
   // Set only by a usage read with an idle window in it (0% used, no reset time), which the fields above cannot hold: how full
   // each window was. Read by `servedNow` alone; clearing a cooldown and spending a reset never look at it.
   idle?: { at: number; five: number; weekly: number; fable: number };
+  // When the provider answered the last finished usage read, idle windows included. Absent when that read failed, and on state
+  // saved before this was noted. A read still out, or cut off, leaves it as it was. The model check alone reads it.
+  answeredAt?: number;
   result: "checked" | "unknown" | "unchanged" | "stale" | "attempted" | "cleared" | "unconfirmed";
   attempted?: { reset: number; utilization: number; outcome: "attempted" | "cleared" | "unconfirmed" };
   directAttempts?: { reset: number; count: number };
