@@ -2,12 +2,15 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { wakePart } from "../../ratchet/hub-truth";
 import { liveRows, plan, type Row } from "../../ratchet/live-schedule";
 import { observed } from "../fable/fixtures";
 import { childEnv } from "../support/child-process";
 
+/** In what must never be printed. A plain word will not do: a Mac's own temporary folder is under /private. */
+const SECRET = "never-print-7f3a";
 const ID = "hub_tells_the_truth", minute = 60_000, ago = (min: number) => new Date(Date.now() - min * minute).toISOString();
-const account = (id: string, o: object = {}) => ({ ...observed(id), provider: "claude", account_type: "oauth", email: `${id}-private`, ...o });
+const account = (id: string, o: object = {}) => ({ ...observed(id), provider: "claude", account_type: "oauth", email: `${id}-${SECRET}`, ...o });
 const signIn = account("a", { requires_sign_in: true, status: "error", unavailable: true });
 
 // The row's own command against a stand-in hub, an empty HOME and a stand-in ssh: nothing live is read.
@@ -19,13 +22,13 @@ beforeAll(() => {
     const path = new URL(req.url).pathname;
     if (req.method !== "GET") writes.push(path);
     if (path === "/v8/management/credentials") return Response.json({ files });
-    if (path === "/v8/management/config/routing") return code === "down" ? new Response("private", { status: 500 }) : Response.json(code === 0 ? {} : { cooldown: { "status-code": code } });
+    if (path === "/v8/management/config/routing") return code === "down" ? new Response(SECRET, { status: 500 }) : Response.json(code === 0 ? {} : { cooldown: { "status-code": code } });
     return new Response("", { status: 404 });
   } });
 });
 afterAll(() => { server.stop(true); rmSync(home, { recursive: true, force: true }); });
 
-const status = (o: object = {}) => JSON.stringify({ version: 1, at: ago(0.5), t3: true, problem: null, problemSince: null, waiting: 0, waitingSince: null, upSince: ago(600), unsure: 0, held: 0, heldUntil: null, woke: 0, ownerStopped: 0, ...o });
+const status = (o: object = {}) => JSON.stringify({ version: 1, at: ago(0.5), t3: true, problem: null, problemSince: null, waiting: 0, waitingSince: null, upSince: ago(600), unsure: 0, held: 0, heldUntil: null, woke: 0, byHand: 0, ...o });
 const serving = (missing: boolean, since: string, at = ago(0.5)) => JSON.stringify({ version: 1, at, signIn: { missing, since }, models: {}, outages: [] });
 type Case = { files?: unknown; code?: unknown; serving?: string; m1?: string; m4?: string; awake?: number; gone?: string };
 async function row(c: Case = {}) {
@@ -40,7 +43,7 @@ async function row(c: Case = {}) {
   delete (env as Record<string, unknown>).TOKENLAYER_SERVING_FILE;
   const p = Bun.spawn([process.execPath, "ratchet/live.ts", ID], { env: { ...env, PATH: `${join(home, "bin")}:${env.PATH}` }, stdout: "pipe", stderr: "pipe" });
   const [exit, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
-  expect(out + err).not.toContain("private"); expect(writes).toEqual([]);
+  expect(out + err).not.toContain(SECRET); expect(writes).toEqual([]);
   const last = out.trim().split("\n").pop()!;
   return { exit, last, err, ...(last.startsWith("{") ? JSON.parse(last) as { value: number; say: string } : { value: undefined, say: "" }) };
 }
@@ -81,6 +84,16 @@ test("unreadable is never a pass", async () => {
   // The hub itself unreadable: the probe fails, which the schedule reads as MISSING.
   for (const c of [{ code: "down" }, { files: null }]) { const r = await row(c); expect(r.exit).not.toBe(0); expect(r.last).not.toBe("skip"); }
   expect((await row({ files: [] })).last).toBe("skip");
+});
+test("half a status, or one that contradicts itself, is unreadable too", async () => {
+  const whole = JSON.parse(status()) as Record<string, unknown>, bad = "the wake job leaves no readable status on the M1";
+  const said = (o: object) => { const part = wakePart("M1", JSON.stringify({ ...whole, ...o }), Date.now()); return typeof part === "object" && "wrong" in part ? part.wrong : part; };
+  expect((await row({ m1: JSON.stringify({ version: 1, at: ago(0.5), t3: true, waiting: 0 }) })).say).toBe(bad);
+  for (const key of Object.keys(whole)) expect([key, said({ [key]: undefined })]).toEqual([key, bad]);
+  for (const o of [{ version: 2 }, { at: "now" }, { t3: "yes" }, { waiting: -1 }, { waiting: 1.5 }, { waiting: 1 }, { waitingSince: ago(1) }, { waiting: 1, waitingSince: "x" }, { problem: "x" },
+    { problem: "", problemSince: ago(1) }, { problemSince: ago(1) }, { problem: 1, problemSince: ago(1) }, { upSince: null }, { unsure: "0" }, { held: null }, { heldUntil: ago(-5) }, { held: 1, heldUntil: "soon" }, { woke: -1 }, { byHand: null }])
+    expect([o, said(o)]).toEqual([o, bad]);
+  expect(said({})).toBe("ok"); expect(said({ held: 1, heldUntil: null })).toBe("ok"); expect(said({ t3: false, upSince: null })).toEqual({ skip: "T3 does not run on the M1" });
 });
 test("an M4 that sleeps or just woke holds the state, but hides no fault elsewhere", async () => {
   const gone = "ssh: connect to host m port 22: Operation timed out\n";

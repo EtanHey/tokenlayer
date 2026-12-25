@@ -131,7 +131,6 @@ export function idleReading(body: Record<string, unknown>, now: number): Recover
     return m && m.reset > now ? m.utilization : NaN;
   };
   const of = (v: unknown) => object(v) ? used(v.utilization, v.resets_at) : NaN;
-  const five = body.five_hour == null ? 0 : of(body.five_hour);
   const all: { kind: unknown; fable: boolean; used: number }[] = [];
   if (body.limits != null) {
     if (!Array.isArray(body.limits)) return undefined;
@@ -142,22 +141,30 @@ export function idleReading(body: Record<string, unknown>, now: number): Recover
         used: used(entry.percent, entry.resets_at) });
     }
   }
+  // The session is the five-hour window by its other name; an answer may have it in either place.
+  const five = Math.max(body.five_hour == null ? 0 : of(body.five_hour), ...all.filter(m => m.kind === "session").map(m => m.used));
   const weeks = all.filter(m => m.kind === "weekly_all"), weekly = weeks.length ? Math.max(...weeks.map(m => m.used)) : of(body.seven_day);
   const fable = Math.max(0, ...all.filter(m => m.fable).map(m => m.used));
   return idle && [five, weekly, ...all.map(m => m.used)].every(Number.isFinite) ? { at: now, five, weekly, fable } : undefined;
 }
+/** When the provider last refused this account, for the model or altogether, as far as the hub still knows. */
+const refusedAt = (c: Observation, model: string) => Math.max(0, ...[c.quota, c.model_quotas?.[model]].map(q =>
+  Object.entries(q?.signals ?? {}).some(([k, v]) => /-status$/i.test(k) && v === "rejected") ? Date.parse(q!.observed_at ?? "") || 0 : 0));
 /**
  * Does any account serve the model by a real sign? Stricter than `serves`: a window whose last read was full counts as
- * full until a new read shows room, because a reset time that passed is only a clock.
+ * full until a new read shows room, because a reset time that passed is only a clock. `out`: the model was not served when
+ * last looked at, and this is when that was first seen. Then a cooldown that ends is only a clock too: the reading itself
+ * must be from after that, and from after the account's last refusal.
  */
-export function servedNow(s: State, observations: Observation[], model: string, now: number) {
+export function servedNow(s: State, observations: Observation[], model: string, now: number, out?: number) {
   const spent = (m: Window | null | undefined) => !!m && m.utilization >= 1;
   return observations.some(c => {
     const r = s.recovery?.[c.id], idle = r?.index === c.auth_index ? r?.idle : undefined;
+    const since = (read: number | undefined) => out === undefined || read !== undefined && read > Math.max(out, refusedAt(c, model));
     if (idle && now - idle.at <= 2 * USAGE_CHECK_MS)
-      return open(s, c, model, now) && idle.five < 1 && idle.weekly < 1 && !(isFable(model) && idle.fable >= 1);
-    return serves(s, c, model, now) && !spent(r?.five) && !spent(r?.meters?.weekly) &&
-      !(isFable(model) && spent(r?.meters?.fable));
+      return open(s, c, model, now) && since(idle.at) && idle.five < 1 && idle.weekly < 1 && !(isFable(model) && idle.fable >= 1);
+    return serves(s, c, model, now) && since(r?.meters?.weekly?.observedAt) && !spent(r?.five) && !spent(r?.session) &&
+      !spent(r?.meters?.weekly) && !(isFable(model) && spent(r?.meters?.fable));
   });
 }
 /** A cooldown this controller may clear holds a model that no other account can serve. */
@@ -304,6 +311,8 @@ export async function reconcile(
     (s.resets ??= {})[account] = entry;
     r.meters = current;
     r.five = body.five_hour == null ? undefined : usage.five;
+    r.session = usage.meters?.filter(m => m.kind === "session").sort((a, b) => b.utilization - a.utilization)
+      .map(({ utilization, reset }) => ({ utilization, reset }))[0];
     r.result = "unchanged";
     persist();
     flushResetEvent(s, persist, emit);

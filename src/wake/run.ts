@@ -2,14 +2,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Serving } from "../fable/serving";
 import { parseServing } from "../fable/serving";
-import { backLine, heldOf, newestReturn, NOBODY, ownerOf, ownStopped, parseBack, SAME_MS, wokenFor, type Back } from "./back";
-import { EXCLUDE, judge, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
+import { backLine, heldOf, byHandOf, needsPerson, newestReturn, NOBODY, parseBack, SAME_MS, wokenFor, type Back } from "./back";
+import { BATCH, EXCLUDE, judge, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
 import { judgeCut, line, notice, parseSeen, tally, type Continued, type Cut, type CutVerdict, type Relaunch, type Seen, type Server } from "./relaunch";
 
 export type Machine = "m1" | "m4";
 /**
  * What the ratchet row reads on each Mac, and what the job logs. Counts and times only: no title, id, project or address.
- * The titles of the owner's threads are in wake-back.json (see back.ts) and must not come here.
+ * The titles of the threads that need a person are in wake-back.json (see back.ts) and must not come here.
  */
 export type Status = {
   version: 1; at: string;
@@ -24,15 +24,26 @@ export type Status = {
   waiting: number; waitingSince: string | null;
   /** Since when T3 has run here with this job looking, without a gap; null while T3 does not run. */
   upSince: string | null;
-  /** Stopped threads left alone because it is not known who started them, or when their account came back. */
+  /** Agents' stopped threads left alone because it is not known when their account came back. */
   unsure: number;
   /** Delegated children that have their message but that T3 itself holds, and until when at the latest (null: not known). Not in `waiting`. */
   held: number; heldUntil: string | null;
   /** Threads continued in this pass, after a return or after a relaunch. */
   woke: number;
-  /** The owner's own threads the hub's refusal stopped. Never touched; the "account is back" line names them. */
-  ownerStopped: number;
+  /** Stopped threads that this job never wakes and a person must, the owner's own among them. The "account is back" line names them. */
+  byHand: number;
 };
+/** Throws on anything that is not a whole status, or that contradicts itself: half a record must not read as "all is well". */
+export function parseStatus(text: string): Status {
+  const s = JSON.parse(text) as Status, orNull = (v: unknown) => v === null || time(v);
+  const ok = s?.version === 1 && time(s.at) && typeof s.t3 === "boolean" && (s.problem === null || typeof s.problem === "string" && s.problem !== "") &&
+    orNull(s.problemSince) && (s.problem === null) === (s.problemSince === null) &&
+    [s.waiting, s.unsure, s.held, s.woke, s.byHand].every(n => Number.isInteger(n) && n >= 0) &&
+    orNull(s.waitingSince) && (s.waiting === 0) === (s.waitingSince === null) &&
+    orNull(s.heldUntil) && (s.held > 0 || s.heldUntil === null) && orNull(s.upSince) && (!s.t3 || s.upSince !== null);
+  if (!ok) throw Error("wake status unreadable");
+  return s;
+}
 export const MESSAGE = "Continue where you left off.";
 /** The `t3` program is not there or may not be run. Any other failure may have come after the message arrived. */
 export class NotStarted extends Error {}
@@ -94,7 +105,7 @@ function readMemory(path: string): Memory {
   if (v === undefined) return { woken: {}, continued: {}, posted: {} };
   const { woken, continued, posted, back } = v ?? {}, next = back?.next;
   if (!woken || !continued || !posted || back !== undefined && !((back.told === null || time(back.told)) &&
-    (next === null || !!next && time(next.since) && time(next.first) && time(next.seen))) || !Object.values(woken).every(w => time(w?.at) && time(w?.since)) ||
+    (next === null || !!next && time(next.since) && time(next.first) && time(next.seen))) || !Object.values(woken).every(w => time(w?.at) && time(w?.since) && Number.isInteger(w.run)) ||
     !Object.values(continued).every(c => time(c?.at) && time(c?.relaunch)) || !Object.values(posted).every(p => p === null || time(p)))
     throw Error("wake memory unreadable");
   return { woken, continued, posted, back };
@@ -113,7 +124,7 @@ const KNOWN = /^(?:wake (?:config|memory)|which models are served|T3 (?:state|se
  */
 export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVerdict[]; status: Status; posted: string[] }> {
   const path = (name: string) => join(d.dir, `wake-${name}.json`), iso = () => new Date(d.now()).toISOString();
-  const status: Status = { version: 1, at: iso(), t3: false, problem: null, problemSince: null, waiting: 0, waitingSince: null, upSince: null, unsure: 0, held: 0, heldUntil: null, woke: 0, ownerStopped: 0 };
+  const status: Status = { version: 1, at: iso(), t3: false, problem: null, problemSince: null, waiting: 0, waitingSince: null, upSince: null, unsure: 0, held: 0, heldUntil: null, woke: 0, byHand: 0 };
   let last: Partial<Status> | undefined;
   try { last = read(path("status")) as Partial<Status>; } catch { /* Starts over. */ }
   /** The pass before this one, unless the Mac slept or the job did not run in between. */
@@ -210,7 +221,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     return done();
   };
   if (!status.t3) {
-    if (serving && off) leave({ t3: false, ready: true, woke: 0, waiting: 0, held: 0, heldUntil: null, unsure: 0, owner: NOBODY });
+    if (serving && off) leave({ t3: false, ready: true, woke: 0, waiting: 0, held: 0, heldUntil: null, unsure: 0, byHand: NOBODY });
     return finish();
   }
 
@@ -237,28 +248,29 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
         await send(thread.id, () => { memory.continued[thread.id] = { at: iso(), relaunch: relaunch!.at }; });
     }
     if (!serving) return finish();
-    const stopped = (only?: string) => judge(d.threads(d.now() - LOOK_BACK_MS, only), serving, memory.woken, exclude, d.now());
-    verdicts = stopped();
+    const stopped = (only?: string, room?: number) => judge(d.threads(d.now() - LOOK_BACK_MS, only), serving, memory.woken, exclude, d.now(), room);
+    // What the relaunch cut goes first, out of the same allowance.
+    verdicts = stopped(undefined, BATCH - cuts.filter(v => v.wake).length);
     const waiting = verdicts.filter(v => v.since !== undefined).map(v => v.since!).sort();
     status.waiting = waiting.length;
     // Not from before the job could act, or the live check is red the moment a T3 that was closed starts again.
     if (waiting[0]) status.waitingSince = new Date(Math.max(Date.parse(waiting[0]), Date.parse(status.upSince!))).toISOString();
-    const held = heldOf(verdicts), owner = ownerOf(verdicts.map(v => v.thread), serving, d.now()), unsure = verdicts.filter(v => v.unsure).length;
+    const held = heldOf(verdicts), byHand = byHandOf(verdicts.map(v => v.thread), serving, d.now()), unsure = verdicts.filter(v => v.unsure).length;
     Object.assign(status, held, { unsure });
-    status.ownerStopped = verdicts.filter(v => ownStopped(v.thread)).length;
+    status.byHand = verdicts.filter(v => needsPerson(v.thread, d.now())).length;
     if (!d.dryRun) for (const { wake, thread, since } of verdicts) if (wake) {
       const again = stopped(thread.id).find(v => v.thread.id === thread.id);
       if (again?.wake && again.since === since && again.thread.refusedAt === thread.refusedAt)
-        await send(thread.id, () => { memory.woken[thread.id] = { at: iso(), since: since! }; });
+        await send(thread.id, () => { memory.woken[thread.id] = { at: iso(), since: since!, run: thread.run }; });
     }
     // `waiting` is from before the messages, so what a message did shows at the next look.
-    leave({ t3: true, ready: !status.waiting, woke: wokenFor(since!, memory.woken), waiting: status.waiting, ...held, unsure, owner });
+    leave({ t3: true, ready: !status.waiting, woke: wokenFor(since!, memory.woken), waiting: status.waiting, ...held, unsure, byHand });
   } catch (error) { trouble(error, "T3 state unreadable"); }
   return finish();
 }
 
 const SOURCE: Record<Source, string> = {
-  owner: "the owner's", system: "made by T3 itself", child: "delegated by a thread here", "remote child": "delegated by a thread on another Mac",
+  owner: "the owner's", system: "made by T3 itself or imported into it", child: "delegated by a thread here", "remote child": "delegated by a thread on another Mac",
   agent: "launched by an agent here", "remote agent": "launched by an agent on another Mac",
   outside: "started with the t3 command line or another app", moved: "moved here from another Mac",
 };
@@ -267,6 +279,6 @@ export function describe({ verdicts, cuts, status, posted }: Awaited<ReturnType<
   const all = [...cuts, ...verdicts], wake = all.filter(v => v.wake).length;
   return [...posted.map(text => `POST   ${text}`),
     ...all.map(v => `${v.wake ? "WAKE " : "leave"}  ${v.thread.title || v.thread.id}  [${v.thread.project || "no project"}]  (${SOURCE[v.thread.source]})  ${v.reason}`),
-    `${wake} to wake, ${all.length - wake} left alone, ${status.ownerStopped} of the owner's own threads stopped` +
+    `${wake} to wake, ${all.length - wake} left alone, ${status.byHand} of them for a person to continue` +
     `${status.t3 ? "" : "; T3 does not run here"}${status.problem ? `; problem: ${status.problem}` : ""}`];
 }

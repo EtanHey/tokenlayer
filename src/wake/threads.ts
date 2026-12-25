@@ -85,12 +85,12 @@ LEFT JOIN projection_projects p ON p.project_id = t.project_id WHERE t.thread_id
  */
 export function stoppedThreads(path: string, since: number, only?: string): Stopped[] {
   using db = new Database(path, { readonly: true });
-  const rows = db.query<Row & { later: number; unstarted: number; stop: number; message: string | null; code: string | null }, Record<string, string>>(`
+  const rows = db.query<Row & { run: number; started: string | null; later: number; unstarted: number; stop: number; message: string | null; code: string | null }, Record<string, string>>(`
 WITH f AS (
   SELECT thread_id, max(ordinal) AS ordinal FROM orchestration_v2_projection_runs
   WHERE status = 'failed' AND completed_at >= $since ${only === undefined ? "" : "AND thread_id = $only"} GROUP BY thread_id
 )
-SELECT ${THREAD},
+SELECT ${THREAD}, r.ordinal AS run, json_extract(r.payload_json, '$.startedAt') AS started,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
   coalesce((SELECT l.completed_at IS NULL AND json_extract(l.payload_json, '$.startedAt') IS NULL FROM orchestration_v2_projection_runs l
     WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal ORDER BY l.ordinal DESC LIMIT 1), 0) AS unstarted,
@@ -103,7 +103,8 @@ FROM f ${FROM}`).all({ $since: iso(since), ...(only === undefined ? {} : { $only
   const thread = threadOf(db);
   return rows.flatMap((r): Stopped[] => {
     const refusal = hubRefusal(r.message, r.code);
-    return refusal ? [{ ...thread(r, refusal.model ?? r.model), latest: !r.later, unstarted: !!r.unstarted, stopped: !!r.stop, refusedAt: time(r.completed_at), refusal }] : [];
+    return refusal ? [{ ...thread(r, refusal.model ?? r.model), latest: !r.later, unstarted: !!r.unstarted, stopped: !!r.stop,
+      run: r.run, startedAt: time(r.started ?? r.completed_at), refusedAt: time(r.completed_at), refusal }] : [];
   });
 }
 

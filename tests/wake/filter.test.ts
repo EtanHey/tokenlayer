@@ -63,7 +63,7 @@ for (const [name, thread, reason] of never) test(`left alone: ${name}`, () => {
 });
 test("a woken child that T3 still holds after a 429 gets no second message, and is counted apart until the announced time", () => {
   const since = iso(now - minute), held = (status: 401 | 429, next = "queued", body = all()) => stopped("child", { parent: "parent", runs: [{ status: "failed", at: refused, ...shown[status](body) }, { status: next, at: now }] });
-  const see = (t: Fixture) => { const v = verdicts([{ id: "parent", runs: [] }, t], back(), { child: { at: since, since } }).find(x => x.thread.id === "child")!; return [v.wake, v.since, v.heldUntil, v.reason]; };
+  const see = (t: Fixture) => { const v = verdicts([{ id: "parent", runs: [] }, t], back(), { child: { at: since, since, run: 1 } }).find(x => x.thread.id === "child")!; return [v.wake, v.since, v.heldUntil, v.reason]; };
   expect(see(held(429))).toEqual([false, undefined, refused + wait, "has its message, but T3 holds delegated children until the announced time"]);
   expect(see(held(429, "running"))).toEqual([false, undefined, undefined, "running again, or has gone on since"]);
   expect(see(held(401)).slice(1, 3)).toEqual([undefined, undefined]);
@@ -98,16 +98,17 @@ test("woken: a thread that an agent on the other Mac launched or delegated", () 
 test("T3 may leave out a snooze that never was: that thread is woken, and the others still are", () => {
   expect(verdicts([stopped("a", { without: ["snoozedUntil", "limitRecovery"] }), stopped("b")]).map(v => v.wake)).toEqual([true, true]);
 });
-test("left alone for want of knowing: counted, but only when it would have been woken", () => {
-  const unsure = (t: Fixture, serving?: Serving) => one(t, serving).unsure;
-  expect(unsure(stopped("t", { from: "outside" }))).toBe(true);
-  expect(unsure(stopped("t", { from: "outside", title: "usage" }))).toBeUndefined();
-  expect(unsure(stopped("t", { from: "outside", snoozedUntil: now + hour }))).toBeUndefined();
-  expect(unsure(stopped("t", { from: "outside", runs: [{ status: "failed", at: refused, stop: true, ...shown[401]() }] }))).toBeUndefined();
-  expect(unsure(stopped("t", { from: "outside" }), back({ models: { [opus]: { serves: false, since: iso(refused) } } }))).toBeUndefined();
+test("left alone for want of knowing: counted, but only an agent's thread that would have been woken", () => {
+  const unsure = (t: Fixture, serving = back({ outages: [] })) => one(t, serving).unsure;
   // The controller's file started over, or never had this model.
-  expect(unsure(stopped("t"), back({ outages: [] }))).toBe(true);
+  expect(unsure(stopped("t"))).toBe(true);
   expect(unsure(stopped("t"), back({ models: {} }))).toBe(true);
+  expect(unsure(stopped("t", { title: "usage" }))).toBeUndefined();
+  expect(unsure(stopped("t", { snoozedUntil: now + hour }))).toBeUndefined();
+  expect(unsure(stopped("t", { runs: [{ status: "failed", at: refused, stop: true, ...shown[401]() }] }))).toBeUndefined();
+  expect(unsure(stopped("t"), back({ models: { [opus]: { serves: false, since: iso(refused) } } }))).toBeUndefined();
+  // Nobody wakes this one anyway, and the "account is back" line names it.
+  expect(unsure(stopped("t", { from: "outside" }))).toBeUndefined();
 });
 
 test("a passed clock time is no return: nothing moves while no account serves the model", () => {
@@ -128,7 +129,7 @@ test("a refusal the controller saw no outage for: only after it has looked again
 test("one wake per return; refused again waits for the next return, and holds the others back", () => {
   const since = iso(now - 10 * minute), at = iso(now - 9 * minute);
   const serving = back({ models: { [opus]: { serves: true, since } }, outages: [{ model: opus, from: iso(refused - minute), since }] });
-  const woken = { t: { at, since } };
+  const woken = { t: { at, since, run: 1 } };
   expect(one(stopped("t"), serving, woken).reason).toBe("already woken after this return");
   const again = stopped("t", { runs: [{ status: "failed", at: refused, ...shown[429]() }, { status: "failed", at: now - 8 * minute, ...shown[429]() }] });
   const both = verdicts([again, stopped("other")], serving, woken);
@@ -139,6 +140,28 @@ test("one wake per return; refused again waits for the next return, and holds th
   expect(both.map(v => v.since)).toEqual([since, since]);
   const next = iso(now - minute);
   expect(verdicts([again, stopped("other")], back({ outages: [...serving.outages, { model: opus, from: iso(now - 7 * minute), since: next }] }), woken).map(v => v.wake)).toEqual([true, true]);
+});
+test("only the run that the message started can be \"refused again\": a later one, or one that worked for a while, is a new refusal and gets its own wake", () => {
+  // Woken an hour ago, and it went on. Now a refusal that the controller saw no outage for.
+  const since = iso(now - 61 * minute), serving = back({ models: { [opus]: { serves: true, since } }, outages: [{ model: opus, from: iso(refused - minute), since }] });
+  const woken = { t: { at: iso(now - hour), since, run: 1 } }, first = { status: "failed", at: refused, ...shown[401]() }, second = { status: "failed", at: now - 5 * minute, ...shown[401]() };
+  const run = (...runs: Fixture["runs"]) => verdicts([stopped("t", { runs: [first, ...runs] }), stopped("other")], serving, woken).map(v => v.wake);
+  expect(run({ status: "completed", at: now - 50 * minute }, second)).toEqual([true, true]);
+  expect(run({ ...second, began: now - hour })).toEqual([true, true]);
+  // The message itself, refused within minutes: no third one, and nobody else is sent.
+  expect(run({ ...second, began: now - 8 * minute })).toEqual([false, false]);
+});
+test("near its own time a parked thread is left to T3; well before, or once T3 let it pass, it is woken", () => {
+  const see = (wait: string, o: Partial<Fixture> = {}, status: 401 | 429 = 429) => {
+    const v = one(stopped("t", { recovery: { snooze: true, autoResume: true }, runs: [{ status: "failed", at: refused, ...shown[status](all(opus, wait)) }], ...o })); return [v.wake, v.reason.startsWith("left to T3"), v.since !== undefined];
+  };
+  const woken = [true, false, true], left = [false, true, true];
+  // Refused five hours ago, so 5h1m0s is in a minute from now.
+  expect([see("5h2m5s"), see("5h1m55s"), see("5h0m1s"), see("4h59m1s"), see("4h58m55s")]).toEqual([woken, left, left, left, woken]);
+  // T3 goes on when its snooze ends, or a person's that ended later than the announced time.
+  expect(see("4h0m0s", { snoozedUntil: now + minute })).toEqual(left); expect(see("4h0m0s", { snoozedUntil: now - 30_000, recovery: { autoResume: true } })).toEqual(left);
+  // T3 marks a thread as its own a moment after the refusal, so the missing mark does not count; after a 401 it never goes on.
+  expect(see("5h1m0s", { recovery: undefined })).toEqual(left); expect(see("5h1m0s", {}, 401)).toEqual(woken);
 });
 test("a few at a time", () => {
   const v = verdicts(Array.from({ length: BATCH + 2 }, (_, i) => stopped(`t${i}`)));

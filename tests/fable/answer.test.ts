@@ -9,6 +9,8 @@ import { flockLock } from "../../src/lib/flock";
 import { spawnFableCli } from "../support/fable-cli";
 import { models, observed, state } from "./fixtures";
 
+/** In the hub's reply, which must never be printed. Not a word that a Mac's own paths hold. */
+const SECRET = "never-print-7f3a";
 const hour = 3600_000, opus = models[1]!;
 let dir: string, lock: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "hub-answer-")); lock = join(dir, "run.lock"); });
@@ -28,7 +30,7 @@ function hub(accounts: unknown, code = 0) {
       if (method === "PUT") {
         expect(path).toBe("/config/routing/cooldown/status-code");
         h.writes.push(body); if (h.refuse) throw Error("500"); if (!h.lie) h.code = body as number;
-        return { "secret-key": "private" } as T;
+        return { "secret-key": SECRET } as T;
       }
       expect(path).toBe("/config/routing");
       return { strategy: "fill-first", ...(h.code ? { cooldown: { "status-code": h.code } } : {}) } as T;
@@ -88,7 +90,7 @@ test("a write that is refused, or that the hub does not keep, is an error withou
   for (const how of ["refuse", "lie"] as const) {
     const h = hub([signIn("a"), usedUp("b", 9)]); h[how] = true;
     const error = await settle(h).then(() => null, e => String(e));
-    expect(error).toContain("the hub refused or lost the write"); expect(error).not.toContain("private");
+    expect(error).toContain("the hub refused or lost the write"); expect(error).not.toContain(SECRET);
   }
 });
 
@@ -119,7 +121,7 @@ test("the running controller switches the real setting over HTTP, both ways, wit
     expect(await until(() => h.code === 0)).toBe(true); expect(Date.now() - asked).toBeLessThan(5000);
     expect(h.writes).toEqual([401, 0]);
   } finally { p.kill(); await p.exited; server.stop(true); }
-  expect(await out + await err).not.toContain("private");
+  expect(await out + await err).not.toContain(SECRET);
 });
 
 const noon = new Date().setHours(12, 0, 0, 0), at = (n: number) => noon + n * 30_000, iso = (n: number) => new Date(at(n)).toISOString();

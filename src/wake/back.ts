@@ -1,5 +1,5 @@
 import type { Serving } from "../fable/serving";
-import { T3_SLACK_MS, type Stopped, type Verdict, type Woken } from "./filter";
+import { snoozedByHand, t3Time, T3_SLACK_MS, type Stopped, type Verdict, type Woken } from "./filter";
 import { clock } from "./relaunch";
 
 /** Returns this close together are one, so an account that comes and goes is told once. */
@@ -22,12 +22,15 @@ export type Back = {
   ready: boolean;
   /** Agents' threads: sent the continue line for this return, still stopped, and held by T3 itself (until, null: not known). */
   woke: number; waiting: number; held: number; heldUntil: string | null;
-  /** Threads left alone because it is not known who started them, or when their account came back. */
+  /** Agents' threads left alone because it is not known when their account came back. */
   unsure: number;
-  owner: Owner;
+  byHand: ByHand;
 };
-/** The owner's own threads that the hub's refusal stopped. The job never touches them; it says which need a "continue". */
-export type Owner = {
+/**
+ * Stopped threads that this job never wakes, so that a person must: the owner's own, those whose starter T3 does not name,
+ * and those T3 made or imported. It says which need a "continue".
+ */
+export type ByHand = {
   /** Newest first, made safe. */
   titles: string[]; more: number;
   /** Stopped on a model that no account serves yet: a "continue" would only be refused again. */
@@ -35,7 +38,7 @@ export type Owner = {
   /** T3 continues these by itself at the time the 429 announced. */
   parked: number;
 };
-export const NOBODY: Owner = { titles: [], more: 0, unserved: 0, parked: 0 };
+export const NOBODY: ByHand = { titles: [], more: 0, unserved: 0, parked: 0 };
 
 /** When an account last served again: null when no ended outage is on record. */
 export const newestReturn = (serving: Serving) =>
@@ -54,13 +57,16 @@ export function safeTitle(title: string) {
 }
 const nameOf = (t: Stopped) => safeTitle(t.title) || `(no title, stopped at ${clock(t.refusedAt)})`;
 
-/** The owner's own, and nobody has gone on with, stopped, settled or archived it since the refusal. */
-export const ownStopped = (t: Stopped) => t.source === "owner" && t.latest && !t.stopped && !t.settled && !t.archived;
-export function ownerOf(threads: Stopped[], serving: Serving, now: number): Owner {
-  const mine = threads.filter(ownStopped).sort((a, b) => b.refusedAt - a.refusedAt);
-  // T3 comes back to a 429 at its time, by itself, if it says so. Past that time it did not, so then the thread needs its owner after all.
-  const parked = mine.filter(t => t.refusal.status === 429 && t.resumes &&
-    Math.max(t.snoozedUntil ?? 0, t.refusal.waitMs === undefined ? 0 : t.refusedAt + t.refusal.waitMs) + T3_SLACK_MS > now);
+/**
+ * Not an agent's by any mark, and nobody has gone on with, stopped, settled, archived or snoozed it since the refusal. The
+ * exclude list says only what the job may wake, so it has no say here.
+ */
+export const needsPerson = (t: Stopped, now: number) => ["owner", "outside", "moved", "system"].includes(t.source) &&
+  t.latest && !t.stopped && !t.settled && !t.archived && !snoozedByHand(t, now);
+export function byHandOf(threads: Stopped[], serving: Serving, now: number): ByHand {
+  const mine = threads.filter(t => needsPerson(t, now)).sort((a, b) => b.refusedAt - a.refusedAt);
+  // T3 comes back to a 429 at its time, by itself, if it says so. Past that time it did not, so then the thread needs a person after all.
+  const parked = mine.filter(t => t.resumes && t3Time(t) + T3_SLACK_MS > now);
   const rest = mine.filter(t => !parked.includes(t)), open = rest.filter(t => serving.models[t.model]?.serves !== false);
   return { titles: open.slice(0, TITLES).map(nameOf), more: Math.max(0, open.length - TITLES), unserved: rest.length - open.length, parked: parked.length };
 }
@@ -78,26 +84,27 @@ export function backLine(since: string, macs: { M4?: Back; M1?: Back }, now: num
   const sum = (f: (m: Back) => number) => on.reduce((n, m) => n + f(m), 0);
   const say: string[] = [];
 
-  const open = sum(m => m.owner.titles.length + m.owner.more);
+  const open = sum(m => m.byHand.titles.length + m.byHand.more);
   if (open) {
     // Each Mac may use what the other leaves free, and always has half.
-    const room = (m: Back) => Math.max(TITLES / 2, TITLES - sum(o => o === m ? 0 : o.owner.titles.length));
+    const room = (m: Back) => Math.max(TITLES / 2, TITLES - sum(o => o === m ? 0 : o.byHand.titles.length));
     const lists = on.flatMap(m => {
-      const all = m.owner.titles.length + m.owner.more, shown = m.owner.titles.slice(0, room(m)).map(t => `“${safeTitle(t)}”`);
+      const all = m.byHand.titles.length + m.byHand.more, shown = m.byHand.titles.slice(0, room(m)).map(t => `“${safeTitle(t)}”`);
       return all ? [`on the ${m.name} ${shown.join(", ")}${all > shown.length ? ` and ${all - shown.length} more` : ""}`] : [];
     });
     say.push(`The owner must open ${open === 1 ? "this thread and type \"continue\" there" : `these ${open} threads and type "continue" in each`}: ${lists.join("; ")}.`);
-  } else if (on.length) say.push(`None of the owner's own threads${lost.length ? ` on the ${on[0]!.name}` : ""} needs a continue.`);
+  } else if (on.length) say.push(`No thread${lost.length ? ` on the ${on[0]!.name}` : ""} needs a continue from the owner.`);
   if (lost.length) say.push(`The ${lost.join(" and the ")} could not be read, so threads there are missing from this line.`);
-  const unserved = sum(m => m.owner.unserved), parked = sum(m => m.owner.parked);
-  if (unserved) say.push(`${unserved} more of the owner's threads stopped on a model that no account serves yet; a later line names them.`);
-  if (parked) say.push(`${parked} more of the owner's threads: T3 continues by itself at the announced time.`);
+  const unserved = sum(m => m.byHand.unserved), parked = sum(m => m.byHand.parked);
+  const threads = (n: number) => `${n}${open ? " more" : ""} thread${n === 1 ? "" : "s"}`;
+  if (unserved) say.push(`${threads(unserved)} will need a continue from the owner later, as no account serves ${unserved === 1 ? "its" : "their"} model yet; a later line names ${unserved === 1 ? "it" : "them"}.`);
+  if (parked) say.push(`T3 itself continues ${threads(parked)} at the announced time.`);
   for (const m of read) if (!m.t3) say.push(`T3 does not run on the ${m.name}.`);
 
   const per = (f: (m: Back) => number) => on.map(m => `${f(m)} on the ${m.name}`).join(", ");
   if (on.length) say.push(sum(m => m.woke) ? `Agents' threads sent the continue line: ${per(m => m.woke)}.` : "No agent thread had to be woken.");
   if (sum(m => m.waiting)) say.push(`Agents' threads that have not gone on yet: ${per(m => m.waiting)}.`);
-  if (sum(m => m.unsure)) say.push(`Left alone, as it is not known who started them or when their account came back: ${per(m => m.unsure)}; the wake job's dry run there lists them.`);
+  if (sum(m => m.unsure)) say.push(`Agents' threads left alone, as it is not known when their account came back: ${per(m => m.unsure)}; the wake job's dry run there lists them.`);
   for (const m of on) if (m.held) say.push(`${m.held} delegated ${m.held === 1 ? "child" : "children"} on the ${m.name} ${m.held === 1 ? "is" : "are"} still held by T3 until ` +
     `${m.heldUntil === null ? "the announced time" : when(m.heldUntil)}; restarting T3 there frees ${m.held === 1 ? "it" : "them"}.`);
   return `### tokenlayer-wake → @orc — ${new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z")} ACCOUNT IS BACK since ${when(since)}. ${say.join(" ")}`;
@@ -107,7 +114,7 @@ const time = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse
 const count = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
 /** Throws on anything that is not a whole record. */
 export function parseBack(text: string): Back {
-  const b = JSON.parse(text) as Back, o = b?.owner;
+  const b = JSON.parse(text) as Back, o = b?.byHand;
   if (b?.version !== 1 || !time(b.at) || typeof b.t3 !== "boolean" || typeof b.ready !== "boolean" || !(b.since === null || time(b.since)) ||
     !(b.heldUntil === null || time(b.heldUntil)) || !o || !Array.isArray(o.titles) || !o.titles.every(t => typeof t === "string") ||
     ![b.woke, b.waiting, b.held, b.unsure, o.more, o.unserved, o.parked].every(count)) throw Error("return record unreadable");

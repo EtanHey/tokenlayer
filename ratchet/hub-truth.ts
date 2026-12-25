@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { readAnswer, wantedAnswer } from '../src/fable/answer';
 import type { Hub } from '../src/fable/io';
 import { parseServing, servingPath } from '../src/fable/serving';
-import type { Status } from '../src/wake/run';
+import { parseStatus, type Status } from '../src/wake/run';
 import type { Measured } from './live-schedule';
 import { awakeSeconds, sshM4, unreachable, USAGE_HOST, USAGE_WAKE_GRACE_S, WAKE_REMOTE, type Probe } from './usage-age';
 
@@ -41,18 +41,17 @@ export async function answerPart(hub: Pick<Hub, 'observations' | 'request'>, ser
 
 /** `text`: the wake job's status file on that Mac, undefined when it could not be read. */
 export function wakePart(mac: 'M1' | 'M4', text: string | undefined, now: number): Part {
-  let s: Status | undefined;
-  try { s = JSON.parse(text ?? '') as Status; } catch { /* Judged below. */ }
-  const at = Date.parse(s?.at ?? '');
-  if (!s || s.version !== 1 || !Number.isFinite(at) || typeof s.t3 !== 'boolean' || !Number.isInteger(s.waiting))
-    return { wrong: `the wake job leaves no readable status on the ${mac}` };
-  if (Math.abs(now - at) > STALE_MS) return { wrong: `the wake job on the ${mac} last reported ${minutes(Math.abs(now - at))} ago` };
-  const waited = now - Date.parse(s.waitingSince ?? ''), troubled = now - Date.parse(s.problemSince ?? '');
-  if (s.waiting && !(waited <= PARKED_MS)) return { wrong: `${s.waiting} agent thread${s.waiting === 1 ? '' : 's'} on the ${mac} still stopped by the hub's refusal, ` +
-    `${Number.isFinite(waited) ? minutes(waited) : 'unknown time'} after an account serves again` };
+  let s: Status;
+  try { s = parseStatus(text ?? ''); } catch { return { wrong: `the wake job leaves no readable status on the ${mac}` }; }
+  const age = Math.abs(now - Date.parse(s.at));
+  if (age > STALE_MS) return { wrong: `the wake job on the ${mac} last reported ${minutes(age)} ago` };
+  // Null only when nothing waits and nothing is wrong: `parseStatus` sees to that.
+  const waited = now - Date.parse(s.waitingSince!), troubled = now - Date.parse(s.problemSince!);
+  if (s.waiting && waited > PARKED_MS) return { wrong: `${s.waiting} agent thread${s.waiting === 1 ? '' : 's'} on the ${mac} still stopped by the hub's refusal, ` +
+    `${minutes(waited)} after an account serves again` };
   // The problem is one of the job's own fixed texts, but it is not repeated here: the job's log on that Mac has it.
   if (s.problem) return troubled <= PARKED_MS ? { skip: `the wake job on the ${mac} has had a problem for less than 10 minutes` }
-    : { wrong: `the wake job on the ${mac} has had a problem for ${Number.isFinite(troubled) ? minutes(troubled) : 'an unknown time'} (see its log)` };
+    : { wrong: `the wake job on the ${mac} has had a problem for ${minutes(troubled)} (see its log)` };
   return s.t3 ? 'ok' : { skip: `T3 does not run on the ${mac}` };
 }
 export function wakePartM4(probe: Probe, now: number): Part {

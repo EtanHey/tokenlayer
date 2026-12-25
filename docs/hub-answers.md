@@ -31,28 +31,37 @@ upgrade only asks whether a request succeeded.
 ## The wake job
 
 `com.tokenlayer.wake` runs on both Macs every 45 s, without a model (`src/wake`). When an account serves a model again it
-sends `Continue where you left off.` to the threads the hub's refusal stopped, three at a time, once per return. "Serves
-again" is a real sign from the controller (`~/.config/tokenlayer/hub-serving.json` on the M1): the account is active, out
-of its cooldown, and its last usage reading shows room. A reset time that passed is not enough. A window that nobody has used
-since its reset reads as 0% with no reset time; that is room. Only "serves again" takes it so: what clears a cooldown or
-spends a reset does not look at it.
+sends `Continue where you left off.` to the threads the hub's refusal stopped, once per return, and at most three messages in
+one pass (those after a relaunch of T3 included). "Serves again" is a real sign from the controller
+(`~/.config/tokenlayer/hub-serving.json` on the M1): the account is active, out of its cooldown, and a usage reading taken
+after the outage began and after the account's last refusal shows room. A cooldown or a reset time that ran out is not enough,
+so a return can be seen up to about five minutes late: the controller reads each account's usage that often, also while
+none serves. A window that nobody has used since its reset reads as 0% with no reset time; that is room. A full session counts
+also when only the reading's list of limits shows it. Only "serves again" looks at these two: what clears a cooldown or spends
+a reset does not.
 
 It only touches a thread that an agent made, whose last run ended in the hub's own refusal, that is not settled, archived
 or going on, that nobody stopped, and that nobody snoozed (T3's own snooze for the refusal does not count as one). A delegated
 child is continued like any other thread, unless its parent was stopped or is finished, or any thread above it is excluded.
-The owner's threads are named, never touched. Good to know:
+Every other thread is named in the line below, never touched. Good to know:
 
 - **A snooze that has ended counts for nothing.** An agent's stopped thread that you snoozed to 15:00 may go on at 15:01.
 - **A snoozed parent does not hold its children.** Leads snooze themselves while they wait for a child, so the child is
   continued, and its result starts a turn in the parent.
 - **A stopped thread stays stopped**, also one of the owner's: the line below does not name it.
-- **A thread started with the `t3` command line or another app is left alone.** T3 keeps the same marks whether the owner or an
-  agent typed the command. The same goes for a thread that was moved here from the other Mac. T3 has marked the threads that
-  an agent launched since its nightly of 22 December; older ones are left alone too.
-- **A thread refused before the controller's record begins is left alone**, as nobody can say when its account came back.
+- **A thread started with the `t3` command line or another app is not woken, but named.** T3 keeps the same marks whether the
+  owner or an agent typed the command. The same goes for a thread that was moved here from the other Mac, and for one from
+  before T3 that was imported into it. T3 has marked the threads that an agent launched since its nightly of 22 December;
+  older ones are named too.
+- **An agent's thread refused before the controller's record begins is left alone**, as nobody can say when its account came
+  back. It is counted (`unsure` in the status, and in the line below).
+- **Near its own time, a thread stopped by a 429 is left to T3**, from two minutes before the announced time (or the end of the
+  snooze) until one minute after it, so that it does not get two messages. What is left is the moment, under a second, between
+  the job's last look and its message: T3 has no "send only if nobody else has", so then a thread can get a second turn.
+- **A message that is refused again waits for the next return**, and so do the others, because the return was not real. That
+  counts only for the turn the message started, and only if it was never served.
 
-The last two are counted (`unsure` in the status, and in the line below), and the dry run says of every thread who started it.
-Of a parent on the other Mac only the title is known, so the exclude list finds it by title, not by project.
+The dry run says of every thread who started it. Of a parent on the other Mac only the title is known, so the exclude list finds it by title, not by project.
 
 After a real 429, T3 itself starts no delegated child on that account until the announced time, not even one that got the
 message. Restarting T3 frees such a child within a second. The job counts these children apart (`held`), so they are no
@@ -64,14 +73,16 @@ The M4 adds one line for both Macs to the orc inbox at every return, also when t
 
 ```
 ACCOUNT IS BACK since 11:34. The owner must open these 2 threads and type "continue" in each: on the M4 “Fix the door”; on
-the M1 “Garden”. 1 more of the owner's threads: T3 continues by itself at the announced time. Agents' threads sent the
-continue line: 3 on the M4, 0 on the M1. 2 delegated children on the M4 are still held by T3 until 21:00; restarting T3
-there frees them.
+the M1 “Garden”. T3 itself continues 1 more thread at the announced time. Agents' threads sent the continue line: 3 on the
+M4, 0 on the M1. 2 delegated children on the M4 are still held by T3 until 21:00; restarting T3 there frees them.
 ```
 
-It names the owner's threads that a 401 or 503 stopped and that nobody has continued, stopped, settled or archived, the ones
-on the exclude list too. A 429 thread is named when T3 will not go on with it by itself, or did not at the announced time. With
-none it says so. A thread whose model no account serves yet is only counted; the line of a later return names it.
+It names every stopped thread that nothing else will continue: the owner's own, and those that no mark of T3 gives to an agent
+(above). So not every named thread is the owner's; some are leads that were started by command line. The rules are the same
+for all: nobody has continued, stopped, settled, archived or snoozed it since the refusal. The exclude list says only what the
+job may wake, so coach and usage threads are named too. A 429 thread is named when T3 will not go on with it by itself, or did
+not at the announced time. With none to name it says so. A thread whose model no account serves yet is only counted; the line
+of a later return names it. An agent's thread that the job leaves alone for a reason above is not named.
 
 The line goes out when both Macs have looked, usually within two minutes, and at the latest 5 minutes after the return; a
 Mac that could not be read by then is named as missing. (An M4 that slept through the return looks for 2 minutes first.)

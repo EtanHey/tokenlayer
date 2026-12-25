@@ -10,8 +10,11 @@ export type Outage = { model: string; from: string; since: string };
 export type Serving = {
   version: 1; at: string;
   signIn: { missing: boolean; since: string };
-  /** Per model: does an account serve it by a real sign, and since when (or since when not). */
-  models: Record<string, { serves: boolean; since: string }>;
+  /**
+   * Per model: does an account serve it by a real sign, and since when (or since when not). `seen`: the first pass that
+   * found it not served, which can be a little later than the outage itself.
+   */
+  models: Record<string, { serves: boolean; since: string; seen?: string }>;
   /** Ended outages, oldest first: last seen serving at `from`, served again since `since`. */
   outages: Outage[];
 };
@@ -25,7 +28,7 @@ const time = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse
 export function parseServing(text: string): Serving {
   const v = JSON.parse(text) as Serving;
   const ok = v?.version === 1 && time(v.at) && typeof v.signIn?.missing === "boolean" && time(v.signIn.since) &&
-    !!v.models && typeof v.models === "object" && Object.values(v.models).every(m => typeof m?.serves === "boolean" && time(m.since)) &&
+    !!v.models && typeof v.models === "object" && Object.values(v.models).every(m => typeof m?.serves === "boolean" && time(m.since) && (m.seen === undefined || time(m.seen))) &&
     Array.isArray(v.outages) && v.outages.every(o => typeof o?.model === "string" && time(o.from) && time(o.since));
   if (!ok) throw Error("serving file unreadable");
   return v;
@@ -37,10 +40,11 @@ export function nextServing(prior: Serving | undefined, s: State, accounts: Obse
   const names = [...new Set(Object.values(s.baseline ?? {}).flatMap(b => b.models))].sort();
   const models: Serving["models"] = {}, outages = [...prior?.outages ?? []];
   for (const model of names) {
-    const serves = servedNow(s, accounts, model, now), was = prior?.models[model];
+    const was = prior?.models[model], out = was && !was.serves ? Date.parse(was.seen ?? was.since) : undefined;
+    const serves = servedNow(s, accounts, model, now, out);
     if (was?.serves === serves) { models[model] = was; continue; }
     // An outage starts at the last pass that still saw the model served, never later than its first refusal.
-    models[model] = { serves, since: was && !serves ? prior!.at : at };
+    models[model] = serves ? { serves, since: at } : { serves, since: was ? prior!.at : at, seen: at };
     if (was && serves) outages.push({ model, from: was.since, since: at });
   }
   return { version: 1, at, signIn: prior?.signIn.missing === missing ? prior.signIn : { missing, since: at }, models,

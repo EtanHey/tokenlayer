@@ -24,6 +24,8 @@ export type Fixture = {
 };
 type Run = {
   status: string; at: number; message?: string; code?: string;
+  /** When it began, when that is not `at`, its end. */
+  began?: number;
   /** What T3 adds to a turn its own restart cut. */
   note?: "Server shut down" | "Server restarted";
   /** Somebody asked this turn to stop. */
@@ -67,7 +69,7 @@ export function t3State(path: string, threads: Fixture[]) {
     t.runs.forEach((r, i) => {
       const run = `${t.id}:${i + 1}`;
       db.run(`INSERT INTO ${v2}runs VALUES (?, ?, ?, ?, ?, ?)`, [run, t.id, i + 1, r.status, r.status === "running" || r.status === "queued" ? null : iso(r.at),
-        JSON.stringify({ startedAt: r.status === "queued" ? null : iso(r.at), modelSelection: { model: t.model ?? "claude-opus-5-6" }, ...(r.continues ? { restartContinuationOfRunId: `${t.id}:${r.continues}` } : {}) })]);
+        JSON.stringify({ startedAt: r.status === "queued" ? null : iso(r.began ?? r.at), modelSelection: { model: t.model ?? "claude-opus-5-6" }, ...(r.continues ? { restartContinuationOfRunId: `${t.id}:${r.continues}` } : {}) })]);
       db.run(`INSERT INTO ${v2}run_attempts VALUES (?, ?, 1, ?)`, [`attempt:${run}`, run, r.status]);
       db.run(`INSERT INTO ${v2}provider_turns VALUES (?, ?, 1, ?)`, [`turn:${run}`, `attempt:${run}`, r.turn ?? r.status]);
       const item = (n: number, type: string, payload: object, status = "completed", id = `${run}:${n}`) =>

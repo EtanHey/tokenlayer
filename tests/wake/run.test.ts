@@ -166,7 +166,7 @@ test("a dry run prints every candidate and sends, posts and writes nothing", asy
   expect(text).toMatch(/^POST .*RELAUNCHED on M4/m);
   expect(text).toMatch(/^WAKE .*cut /m); expect(text).toMatch(/^WAKE .*asleep/m); expect(text).toMatch(/^leave .*mine .*the owner's own thread$/m);
   expect(text).toMatch(/^WAKE .*asleep .*\(launched by an agent here\)/m); expect(text).toMatch(/^leave .*typed .*\(started with the t3 command line or another app\)  T3 does not say whether/m);
-  expect(text).toContain("2 to wake, 2 left alone, 1 of the owner's own threads stopped");
+  expect(text).toContain("2 to wake, 2 left alone, 2 of them for a person to continue");
   expect(sent).toEqual([]); expect(posts()).toEqual([]);
   expect(files.map(f => readFileSync(join(dir, f), "utf8"))).toEqual(before);
 });
@@ -198,6 +198,25 @@ test("nothing is sent when an input cannot be read, and the status says why and 
   // A Mac that slept through the night starts counting anew.
   now += hour; await pass(deps()); expect(json("wake-status.json").problemSince).toBe(iso(now));
 });
+test("a relaunch and a return in one pass share the three messages", async () => {
+  const refused = (id: string): Fixture => ({ id, runs: [{ status: "failed", at: start - hour, ...shown[401]() }] }), c = { runs: [cut(start - 5000)] };
+  const threads = [{ id: "cut1", ...c }, { id: "cut2", ...c }, refused("r1"), refused("r2"), refused("r3")];
+  serves = false; await relaunched(threads); serves = true; now = start + WAIT_MS + 1000;
+  const dry = await pass(deps({ dryRun: true })); expect([...dry.cuts, ...dry.verdicts].filter(v => v.wake)).toHaveLength(3);
+  expect((await pass(deps())).status.woke).toBe(3); expect(sent.sort()).toEqual(["cut1", "cut2", "r1"]);
+  now += minute; await pass(deps()); expect(sent.slice(3).sort()).toEqual(["r2", "r3"]);
+  // The relaunch alone takes all three.
+  sent = []; rmSync(join(dir, "wake-memory.json")); t3State(state, [...threads, { id: "cut3", ...c }]); now += minute; await pass(deps());
+  expect(sent.sort()).toEqual(["cut1", "cut2", "cut3"]);
+});
+test("a thread T3 goes on with itself between two looks gets no second message", async () => {
+  const wait = "1h1m0s", at = now - hour, refused = { status: "failed", at, ...shown[429](`All credentials for model ${opus} are cooling down via provider claude (retry after ${wait})`) };
+  const parked: Fixture = { id: "t", recovery: { snooze: true, autoResume: true }, snoozedUntil: at + 61 * minute, runs: [refused] };
+  t3State(state, [parked]); expect((await pass(deps())).status).toMatchObject({ woke: 0, waiting: 1 });
+  now += minute + 5000; await pass(deps());
+  t3State(state, [{ ...parked, runs: [refused, { status: "running", at: now }] }]); now += minute; expect((await pass(deps())).status.waiting).toBe(0);
+  expect(sent).toEqual([]);
+});
 test("the exclude list in the config replaces the default", async () => {
   t3State(state, [{ ...parked("t"), title: "coach" }, { ...parked("u"), project: "secret work" }]);
   writeFileSync(join(dir, "wake.json"), JSON.stringify({ inbox, exclude: [{ project: "Secret Work" }] }));
@@ -216,7 +235,7 @@ test("T3 was closed while the account came back: waiting is counted from when it
   alive = [101]; now += minute; const text = () => readFileSync(join(dir, "wake-status.json"), "utf8");
   const opened = now, first = await pass(deps({ send: async () => { throw Error("no answer"); } }));
   expect(first.status).toMatchObject({ waiting: 1, waitingSince: iso(opened), upSince: iso(opened) });
-  expect(wakePart("M4", JSON.stringify({ ...first.status, problem: null }), now)).toBe("ok");
+  expect(wakePart("M4", JSON.stringify({ ...first.status, problem: null, problemSince: null }), now)).toBe("ok");
   // It never goes on: then it is red after all.
   while (now < opened + 12 * minute) { now += minute; await pass(deps()); }
   expect(wakePart("M4", text(), now)).toEqual({ wrong: "1 agent thread on the M4 still stopped by the hub's refusal, 12 min after an account serves again" });
