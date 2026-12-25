@@ -1,5 +1,6 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { replaceFileSync } from "../lib/atomic-write";
 import { sha256Hex } from "../lib/hash";
 import { foldCalls, parseLedgerText, type LedgerLine, type SystemoneCall } from "./ledger";
 
@@ -47,10 +48,7 @@ function loadState(path: string): State {
 
 function saveState(path: string, state: State): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp`;
-  const fd = openSync(tmp, "w", 0o600);
-  try { writeSync(fd, JSON.stringify(state)); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  replaceFileSync(path, JSON.stringify(state), 0o600);
 }
 
 const rowHash = (row: SystemoneCall) => sha256Hex(JSON.stringify(row));
