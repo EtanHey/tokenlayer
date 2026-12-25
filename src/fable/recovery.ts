@@ -1,7 +1,15 @@
-import { currentQuota, isFable, quotaKey, type Observation, type State, type RecoveryCheck } from "./core";
+import { allowed, currentQuota, isFable, quotaKey, type Observation, type State, type RecoveryCheck } from "./core";
 import { detectedReset, resetLeft, validResetDate, type ResetEntry, type ResetMeter, type ResetMeters } from "./reset-ledger";
 
+/** The ordinary time between usage reads of one account, and the freshness limit in `resetMeters`. */
 export const USAGE_CHECK_MS = 5 * 60_000;
+/**
+ * While no account can serve a cooled model. The daemon passes every 30 s or a little more, so a limit just under
+ * a minute reads on every second pass; at a full minute, a pass a few milliseconds early would wait for a third.
+ */
+const STRANDED_CHECK_MS = 55_000;
+/** Clears tried per account in one weekly window. */
+const MAX_ATTEMPTS = 3;
 
 interface RecoveryHub {
   request(method: string, path: string, body?: unknown): Promise<unknown>;
@@ -25,7 +33,8 @@ function hubMeter(q: Observation["quota"], key: "7d" | "7d_oi", now: number): Re
       !Number.isFinite(r) || r <= at || !["allowed", "allowed_warning", "rejected"].includes(sig[p + "status"])) return null;
   return { utilization: u, reset: r, observedAt: at, source: "hub" };
 }
-type Meter = Window & { kind: string; fable: boolean };
+/** `model`: the lowercase display name of the only model a limit applies to, when it names one. */
+type Meter = Window & { kind: string; fable: boolean; model?: string };
 function limits(v: unknown, now: number): Meter[] | null {
   if (!Array.isArray(v)) return null;
   const meters: Meter[] = [];
@@ -33,10 +42,10 @@ function limits(v: unknown, now: number): Meter[] | null {
     if (!object(entry) || typeof entry.kind !== "string") return null;
     const parsed = window({ utilization: entry.percent, resets_at: entry.resets_at });
     if (!parsed || parsed.reset <= now) return null;
-    const model = object(entry.scope) && entry.scope.model;
-    meters.push({ ...parsed, kind: entry.kind, fable: entry.kind === "weekly_scoped" &&
-      object(model) && typeof model.display_name === "string" &&
-      model.display_name.trim().toLowerCase() === "fable" });
+    const scoped = object(entry.scope) && entry.scope.model;
+    const model = object(scoped) && typeof scoped.display_name === "string"
+      ? scoped.display_name.trim().toLowerCase() : undefined;
+    meters.push({ ...parsed, kind: entry.kind, fable: entry.kind === "weekly_scoped" && model === "fable", model });
   }
   return meters;
 }
@@ -51,10 +60,13 @@ function fableShare(shares: unknown, index: number, utilization: number) {
   const allowance = fraction(match.allowance_percent_of_weekly);
   return used ?? (allowance === undefined ? undefined : utilization * allowance);
 }
+/** The provider's answer behind a cooldown. */
+const refusal = (c: Observation, x: NonNullable<Observation["cooldowns"]>[number]) =>
+  x.scope === "model" ? c.model_quotas?.[x.model_key!] : c.quota;
 function recovered(c: Observation, meters: Meter[], superseded: string[]) {
   if (meters.some(m => m.utilization >= 0.95)) return false;
   return c.cooldowns!.every(cooldown => {
-    const q = cooldown.scope === "model" ? c.model_quotas?.[cooldown.model_key!] : c.quota;
+    const q = refusal(c, cooldown);
     if (!q || superseded.includes(quotaKey(q))) return false;
     const sig = Object.fromEntries(Object.entries(q.signals ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
     const exhausted = ["7d", "7d_oi"].filter(m => {
@@ -85,6 +97,47 @@ function candidate(s: State, c: Observation, now: number) {
     x.reason === "quota" && (x.scope === "credential" || x.scope === "model" && !!x.model_key) &&
     Date.parse(x.retry_at ?? "") - now >= 3600000);
 }
+/** Known to be able to serve the model now. Anything missing or malformed is a no. */
+function serves(s: State, c: Observation, model: string, now: number) {
+  if (!adopted(s, c) || c.status !== "active" || c.disabled !== false || c.unavailable !== false ||
+      c.next_retry_after && !(Date.parse(c.next_retry_after) <= now) || !Array.isArray(c.cooldowns)) return false;
+  // The credential list carries no catalog: use the adopted one, less what the routing policy excludes.
+  const fields = s.policy?.desired?.[c.id] ?? { excluded_models: null, priority: null };
+  if (!allowed(s.baseline[c.id].models, fields).includes(model)) return false;
+  if (c.cooldowns.some(x => {
+    const until = Date.parse(x?.retry_at ?? "");
+    if (!Number.isFinite(until) || x.scope !== "credential" && !(x.scope === "model" && x.model_key)) return true;
+    return (x.scope === "credential" || x.model_key === model) && (until > now || (x.remaining_seconds ?? 0) > 0);
+  })) return false;
+  // Full by its own last usage read, even if the hub has not met the refusal yet.
+  const r = s.recovery?.[c.id], weekly = r?.index === c.auth_index ? r?.meters?.weekly : undefined;
+  if (!weekly || now - weekly.observedAt > 2 * USAGE_CHECK_MS) return false;
+  const full = (m: Window | undefined) => !!m && m.reset > now && m.utilization >= 1;
+  return r!.five !== null && !full(r!.five) && !full(weekly) && !(isFable(model) && full(r!.meters!.fable));
+}
+/** A cooldown this controller may clear holds a model that no other account can serve. */
+function stranded(s: State, c: Observation, observations: Observation[], now: number) {
+  if (!candidate(s, c, now)) return false;
+  const r = s.recovery?.[c.id];
+  if (r && r.index === c.auth_index) {
+    // No clear can come yet: this week's attempts are spent, or one already used this very refusal.
+    const tried = r.directAttempts;
+    if (tried && tried.count >= MAX_ATTEMPTS && tried.reset === r.meters?.weekly?.reset) return false;
+    if (c.cooldowns!.some(x => r.superseded?.includes(quotaKey(refusal(c, x))))) return false;
+  }
+  const models = c.cooldowns!.some(x => x.scope === "credential")
+    ? s.baseline[c.id].models : c.cooldowns!.map(x => x.model_key!);
+  return models.some(model => !observations.some(x => x.id !== c.id && serves(s, x, model, now)));
+}
+/** Time between usage reads of one account. Reads that fail in a row double a short wait, up to the ordinary one. */
+function checkEvery(prior: RecoveryCheck, isStranded: boolean) {
+  // Ordinary after an attempt too, whatever came of it: a provider that shows room before it accepts requests
+  // must not use up the week's attempts in two minutes.
+  if (!isStranded || ["attempted", "cleared", "unconfirmed"].includes(prior.result)) return USAGE_CHECK_MS;
+  // State saved before failures were counted says only that the last check went wrong.
+  const failures = prior.failures ?? (prior.result === "unknown" ? Infinity : 0);
+  return Math.min(STRANDED_CHECK_MS * 2 ** failures, USAGE_CHECK_MS);
+}
 const snapshot = (c: Observation) => JSON.stringify([
   c.id, c.name, c.email, c.auth_index, c.status, c.status_message, c.disabled, c.unavailable,
   c.cooldowns?.map(({ remaining_seconds, ...stable }) => stable), c.quota, c.model_quotas,
@@ -92,7 +145,18 @@ const snapshot = (c: Observation) => JSON.stringify([
 const identity = (a: Observation, b: Observation) =>
   a.id === b.id && a.auth_index === b.auth_index && a.name === b.name && a.email === b.email;
 
-function usageMeters(body: Record<string, unknown>, now: number) {
+/** One provider usage read through the hub, which holds the token. Throws on anything but a 200 JSON object. */
+export async function requestUsage(hub: Pick<RecoveryHub, "request">, authIndex: string) {
+  const response = await hub.request("POST", "/requests/api-call", {
+    auth_index: authIndex, method: "GET", url: "https://api.anthropic.com/api/oauth/usage",
+    header: { Authorization: "Bearer $TOKEN$", "anthropic-beta": "oauth-2025-04-20" },
+  });
+  if (!object(response) || response.status_code !== 200 || typeof response.body !== "string") throw Error("usage read refused");
+  const body: unknown = JSON.parse(response.body);
+  if (!object(body)) throw Error("usage body unreadable");
+  return body;
+}
+export function usageMeters(body: Record<string, unknown>, now: number) {
   const meters = limits(body.limits, now);
   if (body.limits != null && !meters) throw Error("invalid usage limits");
   const shared = meters?.filter(m => m.kind === "weekly_all") ?? [];
@@ -145,24 +209,21 @@ export async function reconcile(
     const account = c.email!;
     s.recovery ??= {};
     const old = s.recovery[c.id];
-    if (old?.index === c.auth_index && now - old.checkedAt < USAGE_CHECK_MS) continue;
-    const r: RecoveryCheck = { ...(old?.index === c.auth_index ? old : {}), index: c.auth_index!, checkedAt: now, result: "checked" };
+    const prior = old?.index === c.auth_index ? old : undefined;
+    if (prior && now - prior.checkedAt < checkEvery(prior, stranded(s, c, observations, now))) continue;
+    // Counted as a failure until the read succeeds, so a crash in between backs off too.
+    const r: RecoveryCheck = { ...prior, index: c.auth_index!, checkedAt: now, result: "checked", failures: (prior?.failures ?? 0) + 1 };
     delete r.urgent;
     s.recovery[c.id] = r;
     persist();
     let body: Record<string, unknown>, usage: ReturnType<typeof usageMeters>, checkedAt: number;
     try {
-      const response = await hub.request("POST", "/requests/api-call", {
-        auth_index: c.auth_index, method: "GET", url: "https://api.anthropic.com/api/oauth/usage",
-        header: { Authorization: "Bearer $TOKEN$", "anthropic-beta": "oauth-2025-04-20" },
-      });
-      if (!object(response) || response.status_code !== 200 || typeof response.body !== "string") throw Error();
-      const decoded: unknown = JSON.parse(response.body);
+      body = await requestUsage(hub, c.auth_index!);
       checkedAt = clock();
-      if (!object(decoded) || checkedAt - now > 60000) throw Error();
-      body = decoded;
+      if (checkedAt - now > 60000) throw Error();
       usage = usageMeters(body, checkedAt);
       if (!usage.week && !usage.fable) throw Error();
+      r.failures = 0;
     } catch {
       r.result = "unknown";
       persist();
@@ -195,6 +256,7 @@ export async function reconcile(
     entry.checkedAt = new Date(checkedAt).toISOString();
     (s.resets ??= {})[account] = entry;
     r.meters = current;
+    r.five = body.five_hour == null ? undefined : usage.five;
     r.result = "unchanged";
     persist();
     flushResetEvent(s, persist, emit);
@@ -207,7 +269,7 @@ export async function reconcile(
           body.five_hour != null && (!five || five.reset <= clock() || five.utilization >= 1)) throw Error();
       const directCount = r.directAttempts?.reset === week.reset ? r.directAttempts.count : 0;
       let eligible: boolean;
-      if (meters) eligible = directCount < 3 && recovered(c, meters, r.superseded ?? []);
+      if (meters) eligible = directCount < MAX_ATTEMPTS &&recovered(c, meters, r.superseded ?? []);
       else {
         if (!before) throw Error();
         const dropped = week.reset === before.reset && before.utilization >= 0.9 && before.utilization - week.utilization >= 0.5;

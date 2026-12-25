@@ -31,7 +31,7 @@
   },
   {
     "path": "ratchet/live.ts",
-    "sha256": "0550401832854663865a3ba0f66432a54bb04bb3ee581ee77635684fb687e11d",
+    "sha256": "08c18be39502117c9d1d3fe2c33adb947c960f819b84a41544890c173352b5b1",
     "classification": "audited numeric/date candidate",
     "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },
@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "2313427978ad1e36eee3f2211f27bc3e2a8ff5fd31f3de43f88e4ddd6a7b2a0b",
+    "sha256": "bb7bbfbc6ee48f63fe45fe71f8ca2a906f20245c09b60205dc3d77b588b3dce2",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -67,7 +67,7 @@
   },
   {
     "path": "src/fable/recovery.ts",
-    "sha256": "10a9c838bf9e53a5a359700c758fbfaeb24f5d1276cb216c41fb9383bc53eb2e",
+    "sha256": "fd9085045d9c0e3031eca4804f8073e051ba22dacda94c70d7071076518be424",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },

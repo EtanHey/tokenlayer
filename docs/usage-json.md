@@ -232,8 +232,8 @@ The M4 writer optionally reads a sanitized recovery-meter envelope over its
 existing M1 SSH route. Only credential hashes and the fixed meter fields cross
 that new transfer. A newer validated recovery reading beats the cached hub
 header, independently for weekly and Fable. Recovery polls adopted OAuth
-accounts every five minutes in all routing modes, including OFF; unadopted,
-disabled or changed identities are not read. Missing state falls back to headers.
+accounts every five minutes in all routing modes, including OFF, and about every
+minute while no account can serve a cooled model; unadopted, disabled or changed identities are not read. Missing state falls back to headers.
 
 When a known reset passes without a later reading, capacity is 100% left with
 `basis: "inferred"`; the next reset advances by whole seven-day windows. This
