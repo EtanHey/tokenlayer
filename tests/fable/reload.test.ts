@@ -1,7 +1,10 @@
 import {test,expect} from 'bun:test';
 import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,statSync,readdirSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
-import {toggleAffinityTtl} from '../../src/fable/reload';
+import {releaseBindings,RELOAD_INTERVAL_MS} from '../../src/fable/drain';
+import {reloadWithHubupdateLock,toggleAffinityTtl} from '../../src/fable/reload';
+import {flockLock} from '../../src/lib/flock';
+import {fakeHub,state} from './fixtures';
 const fourSpaceConfig=`config-version: 8
 server:
     host: "127.0.0.1"
@@ -20,12 +23,12 @@ upstream:
     claude:
         model-level-cooling: true
 `;
-function fixture(fn:(path:string, original:string)=>void, config?:string) {
+async function fixture(fn:(path:string, original:string)=>void|Promise<void>, config?:string) {
  mkdirSync(join(import.meta.dir,'../../.local'),{recursive:true});
  const dir=mkdtempSync(join(import.meta.dir,'../../.local/ttl-test-'));
  const original=config ?? '# fixture only\nport: 8317\nrouting:\n  strategy: fill-first\n  session-affinity-ttl: "1h" # keep comment\n  session-affinity: true\nfixture-value: unchanged\n';
  const path=join(dir,'proxy.conf');writeFileSync(path,original,{mode:0o640});
- try {fn(path,original)} finally {rmSync(dir,{recursive:true,force:true})}
+ try {await fn(path,original)} finally {rmSync(dir,{recursive:true,force:true})}
 }
 test('TTL toggle changes exactly one value, preserves metadata and stores backup',()=>fixture((path,original)=>{
  const before=statSync(path);toggleAffinityTtl(path);
@@ -57,16 +60,57 @@ test('failed rename cleans its private temp file',()=>fixture((path,original)=>{
  expect(readdirSync(join(path,'..')).some(n=>n.startsWith('.proxy.conf'))).toBe(false);
  expect(readFileSync(path,'utf8')).toBe(original);
 }));
-test('hubupdate lock defers the reload without writing the config',async()=>{
- const {flockLock}=await import('../../src/hubupdate/run');
- const {reloadWithHubupdateLock}=await import('../../src/fable/reload');
- fixture((path,original)=>{
-  const lock=join(path,'..','run.lock'),release=flockLock(lock)!;
-  try {expect(()=>reloadWithHubupdateLock(path,lock)).toThrow('hubupdate');expect(readFileSync(path,'utf8')).toBe(original);}
-  finally {release();}
-  reloadWithHubupdateLock(path,lock);expect(readFileSync(path,'utf8')).toContain('3599s');
- });
+interface Upgrade {path:string; original:string; lock:string; say:(text:string, mode?:number)=>void}
+/** The hub's config, and beside it the upgrade's own folder with its lock and its state file. */
+const withUpgrade=(fn:(u:Upgrade)=>void|Promise<void>)=>fixture((path,original)=>{
+ const dir=join(path,'../hubupdate-run'),file=join(dir,'state.json');mkdirSync(dir);
+ return fn({path,original,lock:join(dir,'run.lock'),say:(text,mode=0o600)=>{rmSync(file,{force:true});writeFileSync(file,text,{mode});}});
 });
+function expectFree(lock:string) {const free=flockLock(lock);expect(free).toBeTruthy();free!();}
+/** Not one byte of the config changed, no backup was made, and the lock is free afterwards. */
+function expectHeldBack({path,original,lock}:Upgrade, why:string) {
+ expect(()=>reloadWithHubupdateLock(path,lock)).toThrow('routing reload held back: '+why);
+ expect(readFileSync(path,'utf8')).toBe(original);
+ expect(readdirSync(join(path,'..')).sort()).toEqual(['hubupdate-run','proxy.conf']);
+ expectFree(lock);
+}
+test('a running hub upgrade holds the reload back',()=>withUpgrade(({path,original,lock})=>{
+ const release=flockLock(lock)!;
+ try {
+  expect(()=>reloadWithHubupdateLock(path,lock)).toThrow('routing reload held back: a hub upgrade is running');
+  expect(readFileSync(path,'utf8')).toBe(original);
+ } finally {release();}
+ reloadWithHubupdateLock(path,lock);expect(readFileSync(path,'utf8')).toContain('3599s');expectFree(lock);
+ writeFileSync(path,'routing: {}\n');expect(()=>reloadWithHubupdateLock(path,lock)).toThrow('reload config or TTL invalid');expectFree(lock);
+}));
+test('an unfinished hub upgrade holds the reload back although its lock is free',()=>withUpgrade(u=>{
+ u.say(JSON.stringify({journal:{step:'rolling_back'}}));
+ expectHeldBack(u,'a hub upgrade is unfinished');
+ u.say(JSON.stringify({journal:null}));
+ reloadWithHubupdateLock(u.path,u.lock);expect(readFileSync(u.path,'utf8')).toContain('3599s');
+}));
+test('an unreadable upgrade state holds the reload back',()=>withUpgrade(u=>{
+ for(const text of ['','{','[]','null','"x"']) {u.say(text);expectHeldBack(u,'upgrade state unreadable');}
+ u.say('{}',0o000);expectHeldBack(u,'upgrade state unreadable');
+}));
+test('no upgrade ever ran: the reload makes the private lock folder and works',()=>fixture(path=>{
+ const dir=join(path,'../never/hubupdate-run');
+ reloadWithHubupdateLock(path,join(dir,'run.lock'));
+ expect(readFileSync(path,'utf8')).toContain('3599s');
+ expect(statSync(dir).mode & 0o777).toBe(0o700);
+}));
+test('the controller pass goes on while an upgrade is unfinished, and tries the reload again later',()=>withUpgrade(async({path,original,lock,say})=>{
+ const s=state(),hub={...fakeHub(),reloadBindings:async()=>reloadWithHubupdateLock(path,lock)},now=Date.now();
+ s.mode='drain';s.reload={from:'b',to:'a',retryAt:0,failures:0};
+ say(JSON.stringify({journal:{step:'probing'}}));
+ await releaseBindings(s,hub,()=>{},now);
+ expect(readFileSync(path,'utf8')).toBe(original);
+ expect(s.reload).toMatchObject({failures:1});expect(s.reason).toBe('routing reload retry pending');
+ say('{}');const later=now+RELOAD_INTERVAL_MS;
+ for(const c of hub.obs) c.quota!.observed_at=new Date(later).toISOString();
+ await releaseBindings(s,hub,()=>{},later);
+ expect(readFileSync(path,'utf8')).toContain('3599s');expect(s.reload).toBeUndefined();
+}));
 
 test('toggle changes parsed duration, matching the model selector-swap guard',()=>fixture((path)=>{
  const parse=(value:string)=>{const m=/^(\d+)(h|s)$/.exec(value)!;return Number(m[1])*(m[2]==='h'?3600:1)};
@@ -81,7 +125,7 @@ test('toggle changes parsed duration, matching the model selector-swap guard',()
 for(const spaces of [2,4]) {
  test(`${spaces}-space routing toggles exactly its direct TTL in both directions`,()=>{
   const config=spaces===4?fourSpaceConfig:fourSpaceConfig.replace(/^( +)/gm,indent=>' '.repeat(indent.length/2));
-  fixture((path,original)=>{
+  return fixture((path,original)=>{
    toggleAffinityTtl(path);
    expect(readFileSync(path,'utf8')).toBe(original.replace('"1h"','"3599s"'));
    toggleAffinityTtl(path);
