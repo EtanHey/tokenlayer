@@ -175,6 +175,38 @@ test("a wake is remembered before it is sent, so a lost answer never becomes a s
   // It still counts as waiting: the ratchet row turns red if nothing brings it back.
   expect(next.status.waiting).toBe(1);
 });
+test("an account is back: told once, with the children T3 itself holds counted apart, and those never count as waiting", async () => {
+  const at = now - hour, refusal = { status: "failed", at, ...shown[429]() }, until = at + (14 * 3600 + 9 * 60 + 31) * 1000, went = { status: "completed", at: now };
+  const threads = (next?: string): Fixture[] => [{ id: "parent", runs: [{ status: "completed", at }] },
+    ...["child", "child2"].map(id => ({ id, parent: "parent", runs: [refusal, ...next ? [{ status: next, at: now }] : []] })),
+    { id: "alone", runs: [refusal, ...next ? [went] : []] }, { id: "mine", createdBy: "user", runs: [refusal] }];
+  t3State(state, threads());
+  // The messages go out first; what T3 does with them shows at the next look.
+  expect((await pass(deps())).status).toMatchObject({ woke: 3, waiting: 3, held: 0, back: { woke: 3, ready: false } }); expect(posts()).toEqual([]);
+  t3State(state, threads("queued")); now += 45_000;
+  expect((await pass(deps())).status).toMatchObject({ waiting: 0, waitingSince: null, held: 2, heldUntil: iso(until) });
+  expect(posts()).toHaveLength(1);
+  expect(posts()[0]).toMatch(/ACCOUNT IS BACK, a Claude account served again at \d\d:\d\d\. On the M4: 3 threads sent the continue line\. 2 delegated children are still held by T3 until (\d+ \w+ )?\d\d:\d\d; restarting T3 frees them\. 1 of the owner's own threads is still stopped, not touched\.$/);
+  now += 20 * minute; expect((await pass(deps())).status.waiting).toBe(0); expect(posts()).toHaveLength(1);
+  expect(sent).toHaveLength(3);
+  // Past the announced time nothing holds them any more.
+  now = until + 12 * minute; expect((await pass(deps())).status).toMatchObject({ waiting: 2, waitingSince: iso(until), held: 0 });
+});
+test("an account is back: the M4 tells for the M1 too, once, and only from a status of now", async () => {
+  const seen = JSON.stringify({ version: 1, server: { pid: 7, startedAt: iso(start - 20 * hour) }, relaunch: null });
+  const other = (o: object, back: object = {}) => async () => `${seen}\n${JSON.stringify({ version: 1, at: iso(now), waiting: 0, held: 1, heldUntil: null, ownerStopped: 0, back: { since: iso(start - hour), woke: 1, ready: true, ...back }, ...o })}\n`;
+  await pass(deps({ other: other({ at: iso(now - 10 * minute) }) })); await pass(deps({ other: other({}, { ready: false }) })); expect(posts()).toEqual([]);
+  await pass(deps({ other: other({}) })); await pass(deps({ other: other({}) })); await pass(deps({ other: other({}, { since: iso(start - hour + minute) }) }));
+  expect(posts()).toHaveLength(1);
+  expect(posts()[0]).toEndWith("On the M1: 1 thread sent the continue line. 1 delegated child is still held by T3 until the announced time; restarting T3 frees it.");
+  await pass(deps({ other: other({ held: 0 }, { since: iso(start + hour) }) })); expect(posts()).toHaveLength(2);
+  expect((await pass(deps({ other: other({ held: "private" }) }))).status.problem).toBe("relaunch record of the M1 unreadable");
+});
+test("an account is back: a thread that does not go on delays the line by 5 minutes, and is named in it", async () => {
+  t3State(state, [parked("t")]); await pass(deps()); now += 4 * minute; await pass(deps()); expect(posts()).toEqual([]);
+  now += 2 * minute; await pass(deps()); expect(posts()).toHaveLength(1);
+  expect(posts()[0]).toEndWith("1 thread sent the continue line. 1 thread has not gone on yet.");
+});
 test("a thread the owner took over between the look and the send is left alone", async () => {
   t3State(state, [parked("a"), parked("b")]);
   await pass(deps({ send: async id => { sent.push(id); t3State(state, [parked("a"), { ...parked("b"), settled: true }]); } }));

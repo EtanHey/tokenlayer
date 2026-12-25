@@ -100,7 +100,7 @@ export function tally(relaunch: Relaunch, verdicts: CutVerdict[]): Relaunch {
   return { at: relaunch.at, previous: relaunch.previous, cut: verdicts.length, continued: count("continued"), due: count("due"), left: count("left"), why };
 }
 
-const clock = (ms: number) => { const d = new Date(ms); return [d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, "0")).join(":"); };
+export const clock = (ms: number) => { const d = new Date(ms); return [d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, "0")).join(":"); };
 /** The one line for the orc inbox. */
 export function line(machine: "m1" | "m4", r: Relaunch, now: number) {
   const at = Date.parse(r.at), why = Object.entries(r.why).map(([reason, n]) => `${n}: ${reason}`).join("; ");

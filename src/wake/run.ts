@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Serving } from "../fable/serving";
 import { parseServing } from "../fable/serving";
+import { backLine, newestReturn, parseStatus, SAME_MS } from "./back";
 import { EXCLUDE, judge, type Exclude, type Stopped, type Verdict, type Woken } from "./filter";
 import { judgeCut, line, notice, parseSeen, tally, type Continued, type Cut, type CutVerdict, type Relaunch, type Seen, type Server } from "./relaunch";
 
@@ -15,10 +16,14 @@ export type Status = {
   problem: string | null; problemSince: string | null;
   /** Agents' threads whose model is served again but which are still stopped, and since when the longest has been. */
   waiting: number; waitingSince: string | null;
+  /** Delegated children that have their message but that T3 itself holds, and until when at the latest (null: not known). Not in `waiting`. */
+  held: number; heldUntil: string | null;
   /** Threads continued in this pass, after a return or after a relaunch. */
   woke: number;
-  /** The owner's own threads the hub's refusal stopped. Never touched; the "account is back" line can say how many. */
+  /** The owner's own threads the hub's refusal stopped. Never touched; the "account is back" line says how many. */
   ownerStopped: number;
+  /** The newest return this job sent messages for, how many, and whether there is nothing more to wait for before telling. */
+  back: { since: string; woke: number; ready: boolean } | null;
 };
 export const MESSAGE = "Continue where you left off.";
 /** Matches how long the controller keeps an ended outage. */
@@ -40,13 +45,14 @@ export type Deps = {
   save: (path: string, text: string) => void;
   /** `t3 thread send`; throws when T3 did not take it. */
   send: (id: string, message: string) => Promise<void>;
-  /** On the M4 only: the M1's wake-relaunch.json, so that one Mac posts for both. */
+  /** On the M4 only: the M1's wake-relaunch.json and wake-status.json, a line each, so that one Mac posts for both. */
   other?: () => Promise<string>;
   /** Add one line to the inbox, which must exist. */
   post: (inbox: string, text: string) => void;
   dryRun?: boolean;
 };
-type Memory = { woken: Woken; continued: Continued; posted: Partial<Record<Machine, string | null>> };
+/** `posted`: the last relaunch told per Mac. `told`: the last return. */
+type Memory = { woken: Woken; continued: Continued; posted: Partial<Record<Machine, string | null>>; told: Partial<Record<Machine, string>> };
 const read = (path: string) => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as unknown : undefined;
 const time = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v));
 
@@ -64,12 +70,12 @@ export function readConfig(path: string): { exclude: Exclude[]; inbox?: string }
 function readMemory(path: string): Memory {
   let v: Partial<Memory> | undefined;
   try { v = read(path) as typeof v; } catch { throw Error("wake memory unreadable"); }
-  if (v === undefined) return { woken: {}, continued: {}, posted: {} };
-  const { woken, continued, posted } = v ?? {};
-  if (!woken || !continued || !posted || !Object.values(woken).every(w => time(w?.at) && time(w?.since)) ||
+  if (v === undefined) return { woken: {}, continued: {}, posted: {}, told: {} };
+  const { woken, continued, posted, told } = v ?? {};
+  if (!woken || !continued || !posted || !told || !Object.values(told).every(time) || !Object.values(woken).every(w => time(w?.at) && time(w?.since)) ||
     !Object.values(continued).every(c => time(c?.at) && time(c?.relaunch)) || !Object.values(posted).every(p => p === null || time(p)))
     throw Error("wake memory unreadable");
-  return { woken, continued, posted };
+  return { woken, continued, posted, told };
 }
 async function readServing(d: Deps): Promise<Serving> {
   let serving: Serving;
@@ -85,7 +91,7 @@ const KNOWN = /^(?:wake (?:config|memory)|which models are served|T3 (?:state|se
  */
 export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVerdict[]; status: Status; posted: string[] }> {
   const path = (name: string) => join(d.dir, `wake-${name}.json`), iso = () => new Date(d.now()).toISOString();
-  const status: Status = { version: 1, at: iso(), t3: false, problem: null, problemSince: null, waiting: 0, waitingSince: null, woke: 0, ownerStopped: 0 };
+  const status: Status = { version: 1, at: iso(), t3: false, problem: null, problemSince: null, waiting: 0, waitingSince: null, held: 0, heldUntil: null, woke: 0, ownerStopped: 0, back: null };
   let verdicts: Verdict[] = [], cuts: CutVerdict[] = [];
   const posted: string[] = [];
   const trouble = (error: unknown, otherwise: string) =>
@@ -107,7 +113,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   const { exclude } = config;
   const [serving, other] = await Promise.all([
     readServing(d).catch(error => { trouble(error, ""); return undefined; }),
-    d.other?.().then(parseSeen).catch(() => { trouble(Error("relaunch record of the M1 unreadable"), ""); return undefined; }),
+    d.other?.().then(text => { const [seen, state] = text.trim().split("\n"); return { ...parseSeen(seen!), status: state ? parseStatus(state) : undefined }; }).catch(() => { trouble(Error("relaunch record of the M1 unreadable"), ""); return undefined; }),
   ]);
 
   // Did T3 start anew here?
@@ -145,6 +151,20 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     memory.posted[machine] = r?.at ?? null;
     save("memory", memory);
   }
+  /** Once per return and Mac, and only when this job sent something for it. */
+  const tellBack = (machine: Machine, s: Status) => {
+    const last = memory.told[machine];
+    if (!d.other || !inbox || !s.back?.ready || last && Date.parse(s.back.since) - Date.parse(last) < SAME_MS) return;
+    try {
+      const text = backLine(machine, s, d.now());
+      if (!d.dryRun) d.post(inbox, `\n${text}\n`);
+      posted.push(text);
+    } catch (error) { trouble(error, "the inbox could not be written"); return; }
+    memory.told[machine] = s.back.since;
+    save("memory", memory);
+  };
+  // Counts that are not from now would be told as if they were.
+  if (other?.status && Math.abs(d.now() - Date.parse(other.status.at)) < STALE_MS) tellBack("m1", other.status);
   if (!status.t3) return done();
 
   /** Remember first. If this stops halfway, a thread waits for the next return instead of getting two messages. */
@@ -167,12 +187,16 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     verdicts = stopped();
     const waiting = verdicts.filter(v => v.since !== undefined).map(v => v.since!).sort();
     status.waiting = waiting.length; status.waitingSince = waiting[0] ?? null;
-    status.ownerStopped = verdicts.filter(v => v.thread.createdBy === "user" && v.thread.latest && !v.thread.settled && !v.thread.archived).length;
+    const held = verdicts.filter(v => v.heldUntil !== undefined).map(v => v.heldUntil!);
+    status.held = held.length; status.heldUntil = held.length && !held.includes(null!) ? new Date(Math.max(...held)).toISOString() : null;
+    status.ownerStopped =verdicts.filter(v => v.thread.createdBy === "user" && v.thread.latest && !v.thread.settled && !v.thread.archived).length;
     if (!d.dryRun) for (const { wake, thread, since } of verdicts) if (wake) {
       const again = stopped(thread.id).find(v => v.thread.id === thread.id);
       if (again?.wake && again.since === since && again.thread.refusedAt === thread.refusedAt)
         await send(thread.id, () => { memory.woken[thread.id] = { at: iso(), since: since! }; });
     }
+    status.back = newestReturn(memory.woken, status.waiting, d.now());
+    tellBack(d.machine, status);
   } catch (error) { trouble(error, "T3 state unreadable"); }
   return done();
 }

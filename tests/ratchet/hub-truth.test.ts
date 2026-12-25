@@ -25,7 +25,7 @@ beforeAll(() => {
 });
 afterAll(() => { server.stop(true); rmSync(home, { recursive: true, force: true }); });
 
-const status = (o: object = {}) => JSON.stringify({ version: 1, at: ago(0.5), t3: true, problem: null, problemSince: null, waiting: 0, waitingSince: null, woke: 0, ownerStopped: 0, ...o });
+const status = (o: object = {}) => JSON.stringify({ version: 1, at: ago(0.5), t3: true, problem: null, problemSince: null, waiting: 0, waitingSince: null, held: 0, heldUntil: null, woke: 0, ownerStopped: 0, back: null, ...o });
 const serving = (missing: boolean, since: string, at = ago(0.5)) => JSON.stringify({ version: 1, at, signIn: { missing, since }, models: {}, outages: [] });
 type Case = { files?: unknown; code?: unknown; serving?: string; m1?: string; m4?: string; awake?: number; gone?: string };
 async function row(c: Case = {}) {
@@ -65,6 +65,8 @@ test("a dead or blind controller vouches for nothing: a mismatch is a fault at o
 });
 test("agents' threads still stopped 10 minutes after an account serves again, on either Mac", async () => {
   expect((await row({ m1: status({ waiting: 1, waitingSince: ago(9) }) })).value).toBe(0);
+  // Children that T3 itself holds after a 429: nobody can act on them, so they are no fault, however long it takes.
+  expect((await row({ m1: status({ held: 2, heldUntil: ago(-600) }), m4: status({ held: 1 }) })).value).toBe(0);
   const both = await row({ m1: status({ waiting: 1, waitingSince: ago(11) }), m4: status({ waiting: 3, waitingSince: ago(25) }) });
   expect(both.value).toBe(2);
   expect(both.say).toBe("1 agent thread on the M1 still stopped by the hub's refusal, 11 min after an account serves again; 3 agent threads on the M4 still stopped by the hub's refusal, 25 min after an account serves again");

@@ -55,12 +55,14 @@ for (const [name, thread, reason] of never) test(`left alone: ${name}`, () => {
   const v = one(thread);
   expect([v.wake, v.reason]).toEqual([false, reason]);
 });
-test("a woken child that T3 still holds after a 429 gets no second message, and still counts as waiting", () => {
-  const since = iso(now - minute), held = (status: 401 | 429, next = "queued") => stopped("child", { parent: "parent", runs: [{ status: "failed", at: refused, ...shown[status]() }, { status: next, at: now }] });
-  const see = (t: Fixture) => { const v = verdicts([{ id: "parent", runs: [] }, t], back(), { child: { at: since, since } }).find(x => x.thread.id === "child")!; return [v.wake, v.since, v.reason]; };
-  expect(see(held(429))).toEqual([false, since, "has its message, but T3 holds delegated children until the announced time"]);
-  expect(see(held(429, "running"))).toEqual([false, undefined, "running again, or has gone on since"]);
-  expect(see(held(401))[1]).toBeUndefined();
+test("a woken child that T3 still holds after a 429 gets no second message, and is counted apart until the announced time", () => {
+  const since = iso(now - minute), held = (status: 401 | 429, next = "queued", body = all()) => stopped("child", { parent: "parent", runs: [{ status: "failed", at: refused, ...shown[status](body) }, { status: next, at: now }] });
+  const see = (t: Fixture) => { const v = verdicts([{ id: "parent", runs: [] }, t], back(), { child: { at: since, since } }).find(x => x.thread.id === "child")!; return [v.wake, v.since, v.heldUntil, v.reason]; };
+  expect(see(held(429))).toEqual([false, undefined, refused + wait, "has its message, but T3 holds delegated children until the announced time"]);
+  expect(see(held(429, "running"))).toEqual([false, undefined, undefined, "running again, or has gone on since"]);
+  expect(see(held(401)).slice(1, 3)).toEqual([undefined, undefined]);
+  // The announced time passed an hour ago: T3 holds nothing any more, so this child should be going.
+  expect(see(held(429, "queued", all(opus, "4h0m0s")))).toEqual([false, iso(now - hour), undefined, "has its message, but T3 did not start it at the announced time"]);
 });
 test("left alone: failed for another reason, or deleted: not even a candidate", () => {
   expect(verdicts([

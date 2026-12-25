@@ -38,7 +38,7 @@ if (!dryRun) {
 }
 const state = join(base, "userdata/statev2.sqlite");
 // The hub and its controller run on the M1. The M4 reads the files there over ssh, the way it already sends usage readings.
-const fromM1 = (name: string) => run(hubSSH(`cat "$HOME/.config/tokenlayer/${name}"`), 20_000);
+const fromM1 = (...names: string[]) => run(hubSSH(`cat ${names.map(name => `"$HOME/.config/tokenlayer/${name}"`).join(" ")}`), 20_000);
 const result = await pass({
   now: Date.now, machine, dir, dryRun, save,
   server: () => readServer(join(base, "userdata/server-runtime.json"), state, Date.now()),
@@ -46,8 +46,8 @@ const result = await pass({
   threads: (since, only) => stoppedThreads(state, since, only),
   cuts: (previous, startedAt, only) => cutThreads(state, previous, startedAt, only),
   send: async (id, message) => { await run([env.TOKENLAYER_WAKE_T3 ?? join(base, "bin/t3"), "thread", "send", id, message, "--base-dir", base], 30_000); },
-  // The M1's own outbox reaches the M4 once an hour, so the M4 reads the M1's record itself and posts for both Macs.
-  ...(machine === "m4" ? { other: async () => env.TOKENLAYER_WAKE_M1_RECORD ? readFileSync(env.TOKENLAYER_WAKE_M1_RECORD, "utf8") : fromM1("wake-relaunch.json") } : {}),
+  // The M1's own outbox reaches the M4 once an hour, so the M4 reads the M1's files itself and posts for both Macs.
+  ...(machine === "m4" ? { other: async () => env.TOKENLAYER_WAKE_M1_RECORD ? readFileSync(env.TOKENLAYER_WAKE_M1_RECORD, "utf8") : fromM1("wake-relaunch.json", "wake-status.json") } : {}),
   // Never created here: a wrong path must fail, not make a file nobody reads.
   post: (inbox, text) => {
     const fd = openSync(inbox, constants.O_WRONLY | constants.O_APPEND);
@@ -56,6 +56,6 @@ const result = await pass({
 });
 const { status, posted } = result;
 if (dryRun) for (const text of describe(result)) writeOut(text);
-else if (status.woke || status.problem || status.waiting || posted.length) writeOut(JSON.stringify({ ...status, posted: posted.length }));
+else if (status.woke || status.problem || status.waiting || status.held || posted.length) writeOut(JSON.stringify({ ...status, posted: posted.length }));
 release?.();
 process.exit(status.problem ? 1 : 0);

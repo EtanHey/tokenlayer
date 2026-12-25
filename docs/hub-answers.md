@@ -40,7 +40,13 @@ or going on, and that nobody snoozed (T3's own snooze for the refusal does not c
 continued like any other thread, unless its parent is finished or excluded. The owner's threads are counted, never touched.
 
 After a real 429, T3 itself starts no delegated child on that account until the announced time, not even one that got the
-message; a relaunch of T3 ends that. The job counts such a child as still waiting.
+message. Restarting T3 frees such a child within a second. The job counts these children apart (`held`), so they are no
+fault in the live check; one that has not started when the announced time is over is.
+
+The M4 adds one line per return and Mac to the orc inbox, a look after the last message was sent and at the latest 5
+minutes after it: `ACCOUNT IS BACK, a Claude account served again at 11:34. On the M1: 3 threads sent the continue line. 2
+delegated children are still held by T3 until 21:00; restarting T3 frees them. 1 of the owner's own threads is still
+stopped, not touched.` A return for which the job sent nothing gets no line.
 
 Settings, `~/.config/tokenlayer/wake.json` on each Mac (every field may be left out, except `inbox` on the M4):
 
@@ -59,8 +65,8 @@ cd ~/.config/tokenlayer/app/current && TOKENLAYER_MACHINE=m1 bun src/wake/main.t
 
 The job also notices when T3's server started anew, the app or the server alone, from the `pid` and `startedAt` in T3's
 `server-runtime.json`. The M4 then adds one line to the orc inbox, for either Mac: `T3 RELAUNCHED on M1 at 11:34. Any hold
-on new delegated children is gone.` and how many turns were cut, continued and left out. It reads the M1's record
-(`wake-relaunch.json`: counts and times only) over ssh, because the M1's own relay to the inbox runs once an hour.
+on new delegated children is gone.` and how many turns were cut, continued and left out. It reads the M1's records
+(`wake-relaunch.json` and `wake-status.json`: counts and times only) over ssh, because the M1's own relay to the inbox runs once an hour.
 
 T3 continues most cut turns itself. Five minutes after the start the job continues the agents' threads that T3 left, if an
 account serves. T3 marks a turn it cut as cancelled, with the note "Server shut down" or "Server restarted". A stop leaves a

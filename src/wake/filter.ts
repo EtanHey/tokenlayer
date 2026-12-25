@@ -23,8 +23,10 @@ export const EXCLUDE: Exclude[] = [{ project: "coach" }, { title: "coach" }, { t
 export type Woken = Record<string, { at: string; since: string }>;
 export type Verdict = {
   thread: Stopped; wake: boolean; reason: string;
-  /** Set when the thread is this job's to bring back and its model is served again: since when. */
+  /** Set when the thread is this job's to bring back and its model is served again: since when it should be going. */
   since?: string;
+  /** It has its message, but T3 itself holds it until this time (null: not known). Nobody can act on it, so it has no `since`. */
+  heldUntil?: number | null;
 };
 
 /** T3 parks at the refusal plus the announced wait. Anything else was somebody's own choice. */
@@ -76,10 +78,12 @@ export function judge(threads: Stopped[], serving: Serving, woken: Woken, exclud
     const leave = (reason: string): Verdict => ({ thread, wake: false, reason });
     const no = blocked(thread, exclude), { refusal } = thread;
     // After a 429 T3 starts no delegated child on that account until the announced time, not even one that was sent a
-    // message, unless T3 is relaunched. Such a child still waits, so it is still counted.
-    if (thread.unstarted && thread.parent !== null && refusal.status === 429 && !no) {
-      const back = returned(thread, serving, woken);
-      if ("since" in back) return { thread, wake: false, since: back.since, reason: "has its message, but T3 holds delegated children until the announced time" };
+    // message, unless T3 is relaunched. That is counted apart. Once the time has passed, nothing holds it any more.
+    if (thread.unstarted && thread.parent !== null && refusal.status === 429 && !no && "since" in returned(thread, serving, woken)) {
+      const until = refusal.waitMs === undefined ? null : thread.refusedAt + refusal.waitMs;
+      return until === null || now < until + SNOOZE_SLACK_MS
+        ? { thread, wake: false, heldUntil: until, reason: "has its message, but T3 holds delegated children until the announced time" }
+        : { thread, wake: false, since: new Date(until).toISOString(), reason: "has its message, but T3 did not start it at the announced time" };
     }
     if (!thread.latest) return leave("running again, or has gone on since");
     if (no) return leave(no);
