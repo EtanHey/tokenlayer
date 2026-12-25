@@ -8,7 +8,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { FOLDERS_READY_SQL } from '../src/lib/session-folders';
 
 export type Mac = 'm1' | 'm4';
 /** probe: read-only (the only kind a dry run sends); apply: changes something; verify: read-only check after apply. */
@@ -48,6 +47,9 @@ const LANE = 'tokenlayer-after-merge';
 const job = (name: string) => `com.tokenlayer.${name}`;
 /** A made-up home folder for checking the live repo rule. */
 const SAMPLE_HOME = '/Users/synthetic';
+/** FOLDERS_READY_SQL of src/lib/session-folders.ts, written out: this file runs alone and imports nothing from the repo. */
+const FOLDERS_READY = "(SELECT count() > 0 FROM tokenlayer.session_folder_days WHERE day = toDate(0) AND session_id = '' AND folder = "
+  + "(SELECT toString(uuid) FROM system.tables WHERE database = 'tokenlayer' AND name = 'mv_session_folder_days'))";
 
 const FULL = /^[0-9a-f]{40}$/;
 /** The run's values go into bash on both Macs: refuse anything but a full SHA and a plain stamp before a script exists. */
@@ -350,7 +352,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       verify: [
         '[[ $(chq "EXISTS TABLE tokenlayer.systemone_calls") == 1 && $(chq "EXISTS TABLE tokenlayer.ship_heartbeat") == 1 ]]',
         '[[ $(chq "EXISTS TABLE tokenlayer.session_first_ingest") == 1 && $(chq "EXISTS TABLE tokenlayer.mv_session_first_ingest") == 1 ]]',
-        `[[ $(chq "SELECT ${FOLDERS_READY_SQL}") == 1 ]]`,
+        `[[ $(chq "SELECT ${FOLDERS_READY}") == 1 ]]`,
         'v9=$(chq "SHOW CREATE TABLE tokenlayer.v_provider_usage_compare FORMAT TSVRaw")',
         'grep -q raw_has_created_at <<<"$v9" && grep -q 7d-utilization <<<"$v9" && grep -q typesafe <<<"$v9"',
         'v6=$(chq "SHOW CREATE TABLE tokenlayer.v_session_events_context FORMAT TSVRaw")',

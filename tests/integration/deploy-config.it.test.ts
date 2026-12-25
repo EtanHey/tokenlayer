@@ -8,6 +8,7 @@ import { parseEnv } from '../../src/lib/env';
 import { ClickHouse } from '../../src/lib/clickhouse';
 import { checkSpace } from '../../scripts/deploy/backfill';
 import { applySchema } from '../../src/lib/schema';
+import { holdInsert } from '../support/held-insert';
 
 test('deploy config serves authenticated queries, refuses default, hides auth in preprocessed config', async () => {
   mkdirSync('.local', { recursive: true });
@@ -36,16 +37,11 @@ test('deploy config serves authenticated queries, refuses default, hides auth in
     // first fill (reader) sees the shippers' running inserts, which it must wait for.
     const writerEnv = parseEnv(readFileSync(join(config, 'clickhouse-writer.env'), 'utf8'));
     const writer = new ClickHouse({ ...ch.config, user: 'tokenlayer_writer', password: writerEnv.CLICKHOUSE_PASSWORD! });
-    const slow = writer.exec(`INSERT INTO tokenlayer.session_events (machine, path, generation, byte_offset, content_hash, ts, session_id, project, cwd, raw)
-      SELECT 'm1', '/s', 'g', number, toString(number), now64(3), 'shipped', 'repo', '', '{}' FROM numbers(1500)
-      SETTINGS max_block_size = 100, max_threads = 1, max_execution_speed = 1500, timeout_before_checking_execution_speed = 0`);
-    let seen = 0;
-    for (let i = 0; i < 50 && !seen; i++) {
-      seen = Number((await ch.exec(`SELECT count() FROM system.processes WHERE query_kind = 'Insert' AND user = 'tokenlayer_writer'`)).trim());
-      await Bun.sleep(20);
-    }
-    await slow;
-    expect(seen).toBe(1);
+    const shipped = (byte_offset: number) => ({ machine: 'm1', path: '/s', generation: 'g', byte_offset, content_hash: `h${byte_offset}`,
+      ts: new Date().toISOString().replace('T', ' ').replace('Z', ''), session_id: 'shipped', project: 'repo', cwd: '', raw: '{}' });
+    const slow = await holdInsert(writer, [shipped(1), shipped(2)], ch);
+    expect(await ch.queryJSON(`SELECT query_id FROM system.processes WHERE query_kind = 'Insert' AND user = 'tokenlayer_writer'`)).toEqual([{ query_id: slow.queryId }]);
+    await slow.release();
     expect(await ch.queryJSON("SELECT DISTINCT folder FROM tokenlayer.session_folder_days WHERE session_id = 'shipped'")).toEqual([{ folder: 'repo' }]);
     expect(await ch.queryJSON('SELECT 42 AS n')).toEqual([{ n: 42 }]);
     await expect(checkSpace(ch, Number.MAX_SAFE_INTEGER)).rejects.toThrow('35 GiB');

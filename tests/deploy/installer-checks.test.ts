@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { plan, prelude, quote, run } from '../../scripts/after-merge-install';
 import { repoint } from '../../scripts/deploy/pin';
 import { repoFunctionsSQL } from '../../src/lib/repo';
+import { FOLDERS_READY_SQL } from '../../src/lib/session-folders';
 
 const options = { sha: 'a'.repeat(40), stamp: new Date().toISOString().replace(/[-:]|\.\d+/g, ''), clickhouse: 'unused' };
 const step = (id: string) => plan(options).find(s => s.id === id)!;
@@ -43,6 +44,8 @@ test('schema applies and checks both first-ingest objects before the lag reader,
   expect(schema.apply.some(line => line.includes('"$APP/src/lib/session-folders.ts"'))).toBe(true);
   const ids = plan(options).map(s => s.id);
   expect(ids.indexOf('m1-dashboard')).toBeGreaterThan(ids.indexOf('m1-schema'));
+  // The installer writes this query out, because it runs without the repo; it must stay the one the dashboard reads.
+  expect(schema.verify).toContain(`$(chq "SELECT ${FOLDERS_READY_SQL}") == 1`);
 });
 
 test('schema recreates the repo rule from the pinned tree before the view that copies it', () => {

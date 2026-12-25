@@ -11,6 +11,7 @@ import { applySessionFolders, fillSessionFolders, FOLDERS_READY_SQL } from "../.
 import { BACKED_OUT, BACK_OUT_SQL, COPY_BACK_DAYS_SQL, copyBackSQL, repartitionSessionEvents } from "../../src/lib/session-repartition";
 import { fakeHub } from "../fable/fixtures";
 import { serialTest as test } from "../support/clickhouse-gate";
+import { holdInsert } from "../support/held-insert";
 import { spendFullReadSQL } from "../support/spend-full-read";
 
 const running: LocalClickHouse[] = [];
@@ -181,6 +182,8 @@ test("no row the shippers can send makes the view fail, and a retry after a fail
   const odd = ["1900-01-01 00:00:00.000", "1969-12-31 23:59:59.999", "1970-01-01 00:00:00.000", "2149-06-07 00:00:00.000", "2299-12-31 23:59:59.999"]
     .map((ts, i) => event("odd" + i, now, "Odd", { ts }));
   const long = "x".repeat(100_000);
+  // Days past the expiry go at the next merge, whenever that runs. Here every row the view wrote is counted.
+  await ch.exec("SYSTEM STOP MERGES tokenlayer.session_folder_days");
   await ch.insert("session_events", [...odd, event(long, now, long), event("quote'\\\n\0\u{1F600}", now, "quote'\\\n\0\u{1F600}"), event("", now, ""),
     // An Antigravity replay spans over 100 days; session_events has a partition for each.
     ...Array.from({ length: 150 }, (_, i) => event("wide", now - i * D, "Wide", { harness: "antigravity" }))]);
@@ -217,21 +220,18 @@ test("the first fill waits for inserts from before the view, runs once, and unti
     new Request("https://dash.test/api/overview", { headers: { "Tailscale-User-Login": "owner" } }))).json()).spend;
   expect(Object.keys(await page())).toEqual(["error"]);
 
-  // The view is new and an insert from before it still runs: it will not pass through the view.
-  let slowEnded = false;
-  const slow = ch.exec(`INSERT INTO tokenlayer.session_events (machine, path, generation, byte_offset, content_hash, ts, session_id, project, cwd, raw)
-    SELECT 'm1', '/slow', 'g', number, toString(number), now64(3) - INTERVAL 5 MINUTE, 'slow', if(number = 2999, 'Slow end', 'Slow'), '', '{}' FROM numbers(3000)
-    SETTINGS max_block_size = 100, max_threads = 1, max_execution_speed = 1500, timeout_before_checking_execution_speed = 0`).finally(() => { slowEnded = true; });
-  for (let i = 0; i < 100 && (await ch.exec("SELECT count() FROM system.processes WHERE query_kind = 'Insert'")).trim() === "0"; i++) await Bun.sleep(20);
+  // The view is new and an insert from before it still runs: it will not pass through the view. It ends when released below.
+  const slow = await holdInsert(ch, [event("slow", now - 5 * MIN, "Slow"), event("slow", now - 4 * MIN, "Slow end")]);
   const ddl = readFileSync(new URL("../../schema/016_session_folder_days.sql", import.meta.url), "utf8").replace(/^--.*$/gm, "");
   for (const statement of ddl.split(";").map(s => s.trim()).filter(Boolean)) await ch.exec(statement);
   await expect(fillSessionFolders(ch, { waitMs: 100, pollMs: 20 })).rejects.toThrow("still run");
   expect(await ready(ch)).toBe(0);
   await expectSame(ch, "not filled yet");
   expect((await page()).total).toBeGreaterThan(0);
-  expect(await fillSessionFolders(ch, { pollMs: 20 })).toBe("filled");
-  expect(slowEnded).toBe(true);
-  await slow;
+  const filling = fillSessionFolders(ch, { pollMs: 20 });
+  expect(await Promise.race([filling, Bun.sleep(300).then(() => "still waiting")])).toBe("still waiting");
+  await slow.release();
+  expect(await filling).toBe("filled");
   expect(await folders(ch, "slow")).toEqual(["Slow", "Slow end"]);
   expect(await folders(ch, "old")).toEqual(["A", "B"]);
   await expectSame(ch, "filled");
