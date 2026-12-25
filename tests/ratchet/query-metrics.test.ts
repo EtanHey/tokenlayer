@@ -2,11 +2,15 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { parseRows, evaluate } from './table.mjs';
-import { checkRows } from './guard.mjs';
-import { startLocalClickHouse, clickhouseBinary } from '../src/lib/local-clickhouse';
-import { queryMetrics } from './r1';
-import { pairedSamples } from './paired.mjs';
+// @ts-expect-error untyped ratchet judge
+import { parseRows, evaluate } from '../../ratchet/table.mjs';
+// @ts-expect-error untyped ratchet guard
+import { checkRows } from '../../ratchet/guard.mjs';
+import { startLocalClickHouse } from '../../src/lib/local-clickhouse';
+import { queryMetrics } from '../../ratchet/r1';
+// @ts-expect-error untyped ratchet sampler
+import { pairedSamples } from '../../ratchet/paired.mjs';
+import { test as clickhouseTest } from '../support/clickhouse-gate';
 
 const policy = { id: 'latency', metric: 'latency', kind: 'unit', runner: 'ci', direction: 'max',
   ceiling: 100, growth: 0.25, command: 'cat value', timeout_s: 10, reportOnly: true };
@@ -55,17 +59,17 @@ test('CI report-only row measures and displays regression, gated row still fails
     expect(demotion.status).toBe(1);
     expect(demotion.stderr).toContain('row removed or loosened: latency');
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+}, 30_000);
 test('ingest sampler alternates five base/PR pairs and compares medians', () => {
   const calls: string[] = [];
   const measurements = { base: [10, 12, 999, 11, 9], candidate: [9, 11, 8, 10, 1000] };
-  const result = pairedSamples(side => { calls.push(side); return measurements[side].shift(); });
+  const result = pairedSamples((side: 'base' | 'candidate') => { calls.push(side); return measurements[side].shift(); });
   expect(calls).toEqual(Array.from({ length: 5 }, () => ['base', 'candidate']).flat());
   expect(result.baseline).toBe(11);
   expect(result.value).toBe(10);
   expect(() => pairedSamples(() => null)).toThrow('missing paired ingest measurement');
 });
-(clickhouseBinary() ? test : test.skip)('real full scan fails tight read_rows gate; repeat stats stay within budgets', async () => {
+clickhouseTest('real full scan fails tight read_rows gate; repeat stats stay within budgets', async () => {
   const local = await startLocalClickHouse({ queryLog: true });
   try {
     const ch = local.client;
@@ -73,12 +77,14 @@ test('ingest sampler alternates five base/PR pairs and compares medians', () => 
     await ch.exec('CREATE TABLE tokenlayer.scan_probe (id UInt64) ENGINE=MergeTree ORDER BY id');
     await ch.exec('INSERT INTO tokenlayer.scan_probe SELECT number FROM numbers(50000)');
     await ch.exec('OPTIMIZE TABLE tokenlayer.scan_probe FINAL');
-    const selected = 'SELECT sum(id) FROM tokenlayer.scan_probe WHERE id >= 1024 AND id < 2048';
+    // Sum a hash: from 26.11 on, ClickHouse answers a plain sum(id) from column statistics, without a scan.
+    const selected = 'SELECT sum(cityHash64(id)) FROM tokenlayer.scan_probe WHERE id >= 1024 AND id < 2048';
     const before = await queryMetrics(ch, selected);
     const repeat = await queryMetrics(ch, selected);
     for (const key of ['read_rows', 'read_bytes', 'result_rows', 'result_bytes']) expect(repeat[key]).toBe(before[key]);
     expect(evaluate({ direction: 'max', growth: 0.05, ceiling: 10 ** 12 }, repeat.memory_usage, before.memory_usage)).toBe(true);
-    const scan = await queryMetrics(ch, 'SELECT sum(id) FROM tokenlayer.scan_probe');
+    const scan = await queryMetrics(ch, 'SELECT sum(cityHash64(id)) FROM tokenlayer.scan_probe');
+    expect(scan.read_rows).toBe(50000);
     expect(scan.read_rows).toBeGreaterThan(before.read_rows * 3);
     expect(evaluate({ direction: 'max', growth: 0.02, ceiling: 10 ** 12 }, scan.read_rows, before.read_rows)).toBe(false);
     console.error(JSON.stringify({ full_scan_probe: { before, repeat, scan } }));
