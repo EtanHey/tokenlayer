@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { State } from "../../src/fable/core";
@@ -17,8 +17,6 @@ const saved = () => JSON.parse(readFileSync(path, "utf8"));
 const named = (reason: string) => ({ ...state(), reason });
 /** A state whose turning into JSON runs `during`, which is while save() has its temporary file open. */
 const whileSaving = (during: () => void) => Object.assign(named("during"), { toJSON() { during(); return { reason: "during" }; } }) as State;
-/** The number of a process that has ended. */
-async function ended() { const child = Bun.spawn(["true"]); await child.exited; return child.pid; }
 
 test("after a rename that failed, the next save of the same process works and nothing is left behind", () => {
   mkdirSync(path); // A folder where the state file belongs: the rename cannot replace it.
@@ -50,14 +48,30 @@ test("after a write that failed half way, the old state is whole and the next sa
   expect(JSON.parse(out)).toEqual({ error: "EFBIG", kept: "old", files: [NAME], now: "new" });
 });
 
-test("the failed save's own error is the one thrown, also when its file cannot be removed", () => {
-  const temporary = () => files().filter(name => name !== NAME);
+/** Runs `run` while the named steps do their work and then report an error. Returns how often each one was called. */
+function withErrors(steps: { fsyncSync?: string; closeSync?: string; rmSync?: string }, run: () => void) {
+  const calls = { closeSync: 0, rmSync: 0 }, { fsyncSync, closeSync, rmSync } = { ...fs };
+  const spies = [
+    spyOn(fs, "fsyncSync").mockImplementation(fd => { fsyncSync(fd); if (steps.fsyncSync) throw Error(steps.fsyncSync); }),
+    spyOn(fs, "closeSync").mockImplementation(fd => { calls.closeSync++; closeSync(fd); if (steps.closeSync) throw Error(steps.closeSync); }),
+    // The first removal is the one before the write.
+    spyOn(fs, "rmSync").mockImplementation((file, options) => { rmSync(file, options); if (++calls.rmSync > 1 && steps.rmSync) throw Error(steps.rmSync); }),
+  ];
+  try { run(); } finally { for (const spy of spies) spy.mockRestore(); }
+  return calls;
+}
+const later = { closeSync: "the close", rmSync: "the removal" };
+
+test.each([
+  ["write", () => whileSaving(() => { throw Error("the first error"); }), later],
+  ["fsync", () => named("new"), { fsyncSync: "the first error", ...later }],
+  ["close", () => named("new"), { closeSync: "the first error", rmSync: "the removal" }],
+])("when the %s fails, that error is the one thrown, whatever fails after it", (_, next, errors) => {
   save(named("old"), path);
-  expect(() => save(whileSaving(() => {
-    for (const name of temporary()) unlinkSync(join(dir, name));
-    throw Error("the first error");
-  }), path)).toThrow("the first error");
-  expect(saved().reason).toBe("old");
+  const calls = withErrors(errors, () => expect(() => save(next(), path)).toThrow("the first error"));
+  expect(calls).toEqual({ closeSync: 1, rmSync: 2 }); // Closed, once: a second close could hit somebody else's file.
+  expect(saved().reason).toBe("old"); expect(files()).toEqual([NAME]);
+  save(named("new"), path); expect(saved().reason).toBe("new");
 });
 
 test("the old state stays in place until the new one is complete, and both files are private", () => {
@@ -82,35 +96,28 @@ test("the new file is on the disk before it replaces the old one, and the folder
   expect(steps).toEqual(["file", "replace", "folder"]); expect(saved().reason).toBe("new");
 });
 
-test("files left by ended processes, or by an earlier one with this number, do not block a save and are cleared", async () => {
-  const gone = await ended(), id = crypto.randomUUID();
-  for (const pid of [process.pid, gone]) for (const name of [`${NAME}.${pid}.tmp`, `${NAME}.${pid}.${id}.tmp`]) writeFileSync(join(dir, name), "{");
+test("a file that a killed save left does not block the next one and is gone after it", () => {
+  writeFileSync(join(dir, `${NAME}.tmp`), "{", { mode: 0o644 });
   save(named("new"), path);
-  expect(saved().reason).toBe("new"); expect(files()).toEqual([NAME]);
+  expect(saved().reason).toBe("new"); expect(files()).toEqual([NAME]); expect(statSync(path).mode & 0o777).toBe(0o600);
 });
 
-test("the file of a process that still runs is left alone", () => {
-  // Number 1 belongs to somebody else: asking about it is refused, which also means that it runs.
-  const theirs = [`${NAME}.${process.ppid}.tmp`, `${NAME}.1.${crypto.randomUUID()}.tmp`];
-  for (const name of theirs) writeFileSync(join(dir, name), "theirs");
+test.each(["target", "nothing"])("a link at the temporary path is taken away and never followed (it points to: %s)", to => {
+  writeFileSync(join(dir, "target"), "untouched"); symlinkSync(join(dir, to), join(dir, `${NAME}.tmp`));
   save(named("new"), path);
-  expect(saved().reason).toBe("new"); expect(files()).toEqual([NAME, ...theirs].sort());
+  expect(saved().reason).toBe("new"); expect(files()).toEqual([NAME, "target"].sort());
+  expect(lstatSync(path).isFile()).toBe(true); expect(readFileSync(join(dir, "target"), "utf8")).toBe("untouched");
 });
 
-test("a link or a folder with the name of a leftover is not followed, not removed and does not block", () => {
-  const target = join(dir, "target"), link = `${NAME}.${process.pid}.tmp`, folder = `${NAME}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  writeFileSync(target, "untouched"); symlinkSync(target, join(dir, link)); mkdirSync(join(dir, folder));
-  save(named("new"), path);
-  expect(saved().reason).toBe("new"); expect(files()).toEqual([NAME, "target", link, folder].sort());
-  expect(lstatSync(join(dir, link)).isSymbolicLink()).toBe(true); expect(readlinkSync(join(dir, link))).toBe(target);
-  expect(readFileSync(target, "utf8")).toBe("untouched");
+test("a folder at the temporary path fails the save and is left alone", () => {
+  save(named("old"), path); mkdirSync(join(dir, `${NAME}.tmp`));
+  expect(() => save(named("new"), path)).toThrow();
+  expect(saved().reason).toBe("old"); expect(files()).toEqual([NAME, `${NAME}.tmp`]);
 });
 
-test("files with any other name are left alone", async () => {
-  const gone = await ended(), id = crypto.randomUUID();
-  const others = [`${NAME}.lock`, `${NAME}.tmp`, `${NAME}.${gone}.tmp.keep`, `${NAME}.${gone}.notes.tmp`, `${NAME}.old.${gone}.tmp`,
-    `other.json.${gone}.tmp`, `my-${NAME}.${gone}.${id}.tmp`, `fable-switchXjson.${gone}.tmp`];
-  for (const name of others) writeFileSync(join(dir, name), "theirs");
-  save(named("new"), path);
-  expect(files()).toEqual([NAME, ...others].sort());
+test("a second state file named like an old temporary file keeps its state, and so does the first", () => {
+  const second = `${path}.${process.pid}.tmp`;
+  save(named("second"), second); save(named("first"), path);
+  expect(saved().reason).toBe("first"); expect(JSON.parse(readFileSync(second, "utf8")).reason).toBe("second");
 });
+
