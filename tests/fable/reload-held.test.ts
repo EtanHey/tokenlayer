@@ -1,11 +1,11 @@
 // A reload that a hub upgrade holds back says so where a person looks: the status reason and the controller's log.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate } from "../../src/fable/baseline";
 import type { State } from "../../src/fable/core";
-import { executeDrain, RELOAD_INTERVAL_MS } from "../../src/fable/drain";
+import { executeDrain, releaseBindings, RELOAD_INTERVAL_MS } from "../../src/fable/drain";
 import { restoreOff } from "../../src/fable/off";
 import { reloadWithHubupdateLock } from "../../src/fable/reload";
 import { status } from "../../src/fable/status";
@@ -79,6 +79,24 @@ test("a new reason for the same reload keeps the words", async () => {
   expect(drain.s.drainTop).toBe("b"); expect(drain.s.reload).toMatchObject({ from: "a", to: "b", retryAt: 0, failures: 0 });
   expect(drain.s.reason).toBe(`drain active; affinity refresh pending (${UNFINISHED})`);
 });
+test("the words go when the reload waits for another account's room instead of the upgrade", async () => {
+  const { s, hub } = pending(); await pass(s, hub);
+  expect(s.reason).toBe(`${PENDING} (${UNFINISHED})`);
+  // The upgrade is cleared, but B's allowance is no longer known when the next try is due.
+  const quota = hub.obs[1]!.quota!, fresh = quota.observed_at;
+  rmSync(upgrade); quota.observed_at = new Date(Date.now() - 2 * RELOAD_INTERVAL_MS).toISOString(); later(s);
+  const { lastReloadAttemptAt } = s, { failures } = s.reload!, alone = structuredClone(s);
+  await pass(s, hub);
+  expect(s.reason).toBe(PENDING); expect(s).toMatchObject({ applied: "ON", lastReloadAttemptAt, reload: { failures } });
+  expect(readFileSync(config, "utf8")).toBe(fixtureHubConfig);
+  // A retry outside a pass saves that too, once.
+  const saved: State["reload"][] = [], persist = (now: State) => { saved.push({ ...now.reload! }); };
+  await releaseBindings(alone, hub, persist); await releaseBindings(alone, hub, persist);
+  expect(saved).toHaveLength(1); expect(saved[0]).not.toHaveProperty("heldBack");
+
+  quota.observed_at = fresh; await pass(s, hub);
+  expect(s.reload).toBeUndefined(); expect(readFileSync(config, "utf8")).toContain("3599s");
+});
 test("a state file from before this field loads, and OFF clears the words", async () => {
   const { s, hub } = pending(); s.lastReloadAttemptAt = Date.now();
   const old = await migrate(JSON.parse(JSON.stringify(s)), hub);
@@ -87,18 +105,21 @@ test("a state file from before this field loads, and OFF clears the words", asyn
   await restoreOff(old, hub, "off", () => {}, () => {});
   expect(old.applied).toBe("OFF"); expect(JSON.stringify(old)).not.toContain("held back");
 });
-test("the controller's log says it once per change of the reason, not on every pass", async () => {
-  const { s, hub } = pending(), path = join(dir, "state"); save(s, path);
+/** The real controller (`fable run`) on a stand-in hub, about one pass a second. `during` runs inside each pass. */
+function controller({ during = () => {}, owed = true } = {}) {
+  const { s, hub } = pending(), path = join(dir, "state");
+  if (!owed) delete s.reload; // The first pass takes models from A, which makes a reload due. One pass is enough then.
+  save(s, path);
   let look = 0;
   const server = Bun.serve({ port: 0, async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname.endsWith("/config/routing")) return Response.json({ strategy: "fill-first" });
-    if (url.pathname.endsWith("/credentials/models")) return Response.json({ models: (await hub.catalog(url.searchParams.get("name")!)).map(id => ({ id })) });
+    if (url.pathname.endsWith("/credentials/models")) { during(); return Response.json({ models: (await hub.catalog(url.searchParams.get("name")!)).map(id => ({ id })) }); }
     if (url.pathname.endsWith("/requests/api-call")) return Response.json({ status_code: 503, header: {}, body: "" });
     if (req.method === "PATCH") { const { name, ...fields } = await req.json() as { name: string }; await hub.patch(name, fields); return Response.json({ status: "ok" }); }
     // A changing five-hour reset makes the controller pass again at its next look, a second later.
     if (url.pathname.endsWith("/credentials")) return Response.json({ files: hub.obs.map(c => ({ ...c, provider: "claude", account_type: "oauth",
-      quota: { ...c.quota, signals: { ...c.quota!.signals, "Anthropic-Ratelimit-Unified-5h-Reset": String(Math.floor(Date.now() / 1000) + 3600 + look++) } } })) });
+      quota: { ...c.quota, signals: { ...c.quota!.signals, ...owed && { "Anthropic-Ratelimit-Unified-5h-Reset": String(Math.floor(Date.now() / 1000) + 3600 + look++) } } } })) });
     return Response.json({ status: "ok" });
   } });
   const p = spawnFableCli(["run"], dir, server.url.origin, path);
@@ -109,18 +130,47 @@ test("the controller's log says it once per change of the reason, not on every p
   const until = async (what: string, ok: () => boolean) => {
     for (const end = Date.now() + 15_000; !ok();) { if (Date.now() > end) throw Error(`never: ${what}\n${out}\n${err}`); await Bun.sleep(20); }
   };
-  const said = () => err.split("\n").filter(line => line.includes("held back"));
-  /** Let the next pass try again, as five minutes later. */
-  const retry = (change: () => void) => locked(async () => { change(); const now = JSON.parse(readFileSync(path, "utf8")); later(now); save(now, path); }, path);
-  const passes = (text: string) => reasons().filter(reason => reason === text).length;
+  const lines = (text: string) => err.split("\n").filter(line => line.includes(text));
+  return { reasons, until, lines, said: () => lines("held back"),
+    passes: (text: string) => reasons().filter(reason => reason === text).length,
+    /** Between two passes. */
+    edit: (change: (now: State) => void) => locked(async () => { const now = JSON.parse(readFileSync(path, "utf8")); change(now); save(now, path); }, path),
+    async stop() { p.kill(); await p.exited; await Promise.all(reading); server.stop(true); } };
+}
+test("the controller's log says it once per change of the reason, not on every pass", async () => {
+  const { reasons, until, said, passes, edit, stop } = controller();
   try {
     await until("three passes that are held back", () => passes(`${PENDING} (${UNFINISHED})`) >= 3);
     expect(said()).toEqual([`fable: ${UNFINISHED}`]);
-    await retry(() => writeFileSync(upgrade, "{"));
+    await edit(now => { writeFileSync(upgrade, "{"); later(now); });
     await until("two passes with the new reason", () => passes(`${PENDING} (${UNREADABLE})`) >= 2);
     expect(said()).toEqual([`fable: ${UNFINISHED}`, `fable: ${UNREADABLE}`]);
-    await retry(() => rmSync(upgrade));
+    await edit(now => { rmSync(upgrade); later(now); });
     await until("a pass after the reload", () => reasons().length > 0 && !reasons().at(-1)!.includes("pending"));
     expect(readFileSync(config, "utf8")).toContain("3599s"); expect(said()).toHaveLength(2);
-  } finally { p.kill(); await p.exited; await Promise.all(reading); server.stop(true); }
+  } finally { await stop(); }
+}, 60_000);
+/** The pass writes its first event, then finds a folder in the place of the event file when it reports the readback. */
+const breakEvents = (events: string) => { if (existsSync(events) && statSync(events).isFile()) { rmSync(events); mkdirSync(events); } };
+const FAILED = "invalid state or operation";
+test("the log says it also when the pass fails after the refusal, and a failed pass does not end the hold", async () => {
+  const events = join(dir, "events"); let broken = true;
+  const { until, lines, said, passes, edit, stop } = controller({ during: () => { if (broken) breakEvents(events); } });
+  try {
+    await until("two failed passes", () => lines(FAILED).length >= 2);
+    expect(passes(`${PENDING} (${UNFINISHED})`)).toBe(0); expect(said()).toEqual([`fable: ${UNFINISHED}`]);
+    // The usage check after a failed pass can save the state from before it, without the words.
+    await edit(now => { delete now.reload!.heldBack; delete now.lastReloadAttemptAt; now.reload!.retryAt = 0; });
+    const failed = lines(FAILED).length; await until("two more failed passes", () => lines(FAILED).length >= failed + 2);
+    broken = false; rmSync(events, { recursive: true });
+    await until("two passes that go through", () => passes(`${PENDING} (${UNFINISHED})`) >= 2);
+    expect(said()).toHaveLength(1);
+  } finally { await stop(); }
+}, 60_000);
+test("the log says it in the very pass that made the reload due, before that pass's own error", async () => {
+  const { until, lines, stop } = controller({ during: () => breakEvents(join(dir, "events")), owed: false });
+  try {
+    await until("a failed pass", () => lines(FAILED).length >= 1);
+    expect(lines("fable: ")[0]).toBe(`fable: ${UNFINISHED}`);
+  } finally { await stop(); }
 }, 60_000);

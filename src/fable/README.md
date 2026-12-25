@@ -98,7 +98,8 @@ failures. Failure backoff grows 1–30 s but cannot bypass that five-minute gate
 While the routing is ON and a deferred/failed release remains, the reason (`fable status` and the
 saved state) says affinity refresh pending. If a hub upgrade held the last try back, it adds why, for
 example `(routing reload held back: a hub upgrade is unfinished)`, until a later try succeeds or fails
-for another reason; the controller's log says it once per change. After a failed rollback that lasts
+for another reason, or the reload waits for another account's allowance instead; the controller's log
+says it once per change, also when the rest of the pass fails. After a failed rollback that lasts
 until a person [clears the upgrade](../hubupdate/README.md). Any other error of the reload is not
 quoted, since it may carry a path.
 proxy_usage session attribution is only a lagged diagnostic inference, not an

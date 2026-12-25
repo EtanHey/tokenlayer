@@ -114,6 +114,7 @@ async function tick() {
           account: env.TOKENLAYER_FABLE_ACCOUNT, ch,
         });
       } catch (error) {
+        if (command === "run") reportSavedHold();
         if (
           command === "off" &&
           error instanceof Error &&
@@ -299,6 +300,13 @@ let heldBack: string | undefined;
 function reportHold(now: string | undefined) {
   if (now && now !== heldBack) report(Error(now));
   heldBack = now;
+}
+/** For a pass that failed, maybe after the refusal: it worked on a copy, so read what it saved. It never ends a hold. */
+function reportSavedHold() {
+  try {
+    const saved = (JSON.parse(readFileSync(statePath(), "utf8")) as ResetState).reload?.heldBack;
+    if (saved) reportHold(saved);
+  } catch { /* The pass's own error is reported. */ }
 }
 let routingKey: string | undefined;
 async function routingFingerprint() {

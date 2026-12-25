@@ -35,7 +35,11 @@ export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:St
       pending.to=top;
     }
   }
-  if(!obs.some(c=>c.id!==pending.from && covers(c,now))) return;
+  if(!obs.some(c=>c.id!==pending.from && covers(c,now))) {
+    // From here on the reload waits for another account's room, not for the upgrade.
+    if(pending.heldBack) {delete pending.heldBack;persist(s);}
+    return;
+  }
   if(!hub.reloadBindings) throw Error('reload API unavailable');
   s.lastReloadAttemptAt=now; persist(s);
   try { await hub.reloadBindings(); }
