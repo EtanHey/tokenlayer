@@ -135,17 +135,24 @@ test("a failing timed query still fails the probe", async () => {
 test("the 15-minute job: a red post carries the number, the limit and the line; so does the cleared one", async () => {
   const outbox = join(home, "outbox.md"), state = join(home, "state.json");
   const others = Object.fromEntries(rows.filter((r) => r.id !== ID).map((r) => [r.id, "skip"]));
+  writeFileSync(outbox, "");
   const job = async () => {
+    seen = [];
     const r = await spawn(["ratchet/live-schedule.ts"], { TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(others) });
     expect({ exit: r.exit, err: r.err }).toEqual({ exit: 0, err: "" });
     return { log: JSON.parse(r.last), posts: readFileSync(outbox, "utf8").split("\n").filter((l) => l.startsWith("### ")) };
   };
   slowRuns = 2; // The 19th of 20 is the p95.
   processes = () => "1\t9.5\tInsert\n";
+  // The first slow run is only in the job's log, with its number and moment; the second one posts.
+  const first = await job();
+  expect(first.posts).toEqual([]);
+  expect(first.log.fail).toEqual([]);
+  expect(first.log.say[ID]).toMatch(/^value \d+(\.\d+)?, threshold ≤ 250 ms; load .+ \(Insert\); not posted: posts if the next run fails too$/);
   const red = await job();
-  const line = (word: string, rest: string) => new RegExp(`${word} ${ID}: value \\d+(\\.\\d+)?, threshold ≤ ${listed.ceiling} ms; load \\d+\\.\\d; no merges; ${rest}$`);
+  const line =(word: string, rest: string) => new RegExp(`${word} ${ID}: value \\d+(\\.\\d+)?, threshold ≤ ${listed.ceiling} ms; load \\d+\\.\\d; no merges; ${rest}$`);
   expect(red.posts).toHaveLength(1);
-  expect(red.posts[0]).toMatch(line("FAIL", "at most 1 other query at once, the longest 9\\.5 s \\(Insert\\)"));
+  expect(red.posts[0]).toMatch(line("FAIL", "at most 1 other query at once, the longest 9\\.5 s \\(Insert\\); the run before: \\d+(\\.\\d+)?"));
   expect(red.log.fail).toEqual([ID]);
 
   slowRuns = 0; processes = () => "0\t0\t\n";
