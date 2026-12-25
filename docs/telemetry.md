@@ -7,10 +7,10 @@ Apply the schema with `bun run schema:apply` (reads `CLICKHOUSE_*` from the envi
 |---|---|---|---|
 | `proxy_usage` | `tokenlayer-drain` ← `GET /v8/management/observability/usage/queue` | `(credential, toDate(ts), ts, execution_id)` | ReplacingMergeTree, monthly partitions |
 | `session_events` | `tokenlayer-ship` on each Mac | `(machine, path, generation, byte_offset, content_hash)` | ReplacingMergeTree, daily partitions (R12) |
+| `usage_daily` | `bin/tokenlayer rollup-daily` (M1 every 15 min) + `backfill-daily` per Mac | `(day, machine, harness, client, project, model)` | ReplacingMergeTree(updated_at), monthly partitions, no TTL |
 | `systemone_calls` | Jev ledger drain | `reservation_id` | ReplacingMergeTree(ingested_at) |
 | `vendor_usage` | vendor collector and history backfill | `(vendor, observed_at)` | ReplacingMergeTree, daily partitions, 30-day TTL |
 | `raw_documents` | pinned acquisitions (separate DDL in `src/raw-document/schema.sql`, outside schema apply) | `(revision_id, acquisition_id)` | ReplacingMergeTree |
-| `usage_daily` | `bin/tokenlayer rollup-daily` (M1 every 15 min) + `backfill-daily` per Mac | `(day, machine, harness, client, project, model)` | ReplacingMergeTree(updated_at), monthly partitions, no TTL |
 
 Drain identity columns use hashes: `credential` = `labelHash(auth_index)`,
 `account_hash` = `labelHash(source)` (email / project / upstream key), `client_key_hash` = `labelHash(api_key)`.
