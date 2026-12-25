@@ -21,7 +21,7 @@ function fixture(now = new Date()) {
   const inbox = dir + "/inbox";
   const lines: string[] = [];
   const options = {
-    target, inbox, state: dir, log: (line: string) => lines.push(line),
+    target, inbox, state: dir, stored: dir + "/fable-switch.json", log: (line: string) => lines.push(line),
     now, latest: () => tag, installed: () => older,
     accounts: [] as object[],
     get: async (url: string, headers: HeadersInit): Promise<Response> => {
@@ -149,6 +149,33 @@ test("an account the hub cannot renew alarms once a day, without its email or er
   expect(f.alarm()).not.toMatch(/STALE|person@|refresh token/);
 });
 
+test("a refused renewal with a live token says the account still works and until when, in Israel time", async () => {
+  using f = fixture(new Date("2027-01-08T00:56:00Z"));
+  f.options.get = covered;
+  f.options.accounts = [account("a", f.options.now, 1, { requires_sign_in: true, access_token_expires_at: "2027-01-08T04:51:20Z" })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN: claude " + labelHash("a") + "\n");
+  expect(f.alarm()).toContain("The provider refused to renew this account's sign-in. It still works until Friday 06:51 Israel time, then it stops. Hub priority 50.");
+  expect(f.alarm()).toContain("Only the owner can sign it in again, on the hub.");
+  expect(f.alarm()).not.toContain("sends it no requests");
+  expect(readFileSync(f.options.state + "/2027-01-08", "utf8")).toBe("sign-in claude " + labelHash("a") + "\n");
+});
+
+test.each([
+  ["the token ended", { requires_sign_in: true, access_token_expires_at: "2027-01-08T00:56:00Z" }],
+  ["no end known", { requires_sign_in: true }],
+  ["an unreadable end", { requires_sign_in: true, access_token_expires_at: "soon" }],
+  // Requests themselves are refused, so a live token does not mean it works.
+  ["the hub reports a 401 on a live token", { requires_sign_in: true, status: "error", status_message: "401", access_token_expires_at: "2027-01-08T04:51:20Z" }],
+])("a refused account gets no requests: %s", async (_name, extra) => {
+  using f = fixture(new Date("2027-01-08T00:56:00Z"));
+  f.options.get = covered;
+  f.options.accounts = [account("a", f.options.now, 1, extra)];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("The provider refuses this account, so the hub sends it no requests. Hub priority 50.");
+  expect(f.alarm()).not.toContain("still works");
+});
+
 test("a refused account alarms even when an older hub has no sign-in field", async () => {
   using f = fixture();
   f.options.get = covered;
@@ -213,6 +240,43 @@ test.each([
   } } }), account("b", now, 1)];
   expect(await check(f.routed)).toBe(alarms);
   expect(f.alarm().includes("ACCOUNT STALE: claude " + labelHash("a"))).toBe(alarms === 1);
+});
+
+// After a restart the hub has no reading until it serves the account again.
+const HOUR = 3_600_000;
+const storedWeek = (now: Date, extra: object = {}, index = "a") => JSON.stringify({
+  baseline: { [index]: { auth_index: index } },
+  recovery: { [index]: { index, meters: { weekly: {
+    utilization: 1, reset: now.getTime() + HOUR, observedAt: now.getTime() - 5 * HOUR, source: "usage", ...extra } } } },
+});
+test.each<[string, (now: Date) => string | undefined, number]>([
+  ["full, reset ahead", now => storedWeek(now), 0],
+  ["99% used, reset ahead", now => storedWeek(now, { utilization: 0.99 }), 0],
+  ["full, written just after this check started", now => storedWeek(now, { observedAt: now.getTime() + 5_000 }), 0],
+  ["full, reset passed", now => storedWeek(now, { reset: now.getTime() - 60_000 }), 1],
+  ["full, reset right now", now => storedWeek(now, { reset: now.getTime() }), 1],
+  ["98% used, reset ahead", now => storedWeek(now, { utilization: 0.98 }), 1],
+  ["another account's full week", now => storedWeek(now, {}, "c"), 1],
+  ["no stored file", () => undefined, 1],
+  ["a broken stored file", () => "{", 1],
+])("an account the hub has no reading for uses our stored week: %s", async (_name, stored, alarms) => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now, text = stored(now);
+  if (text !== undefined) writeFileSync(f.options.stored, text);
+  f.options.accounts = [account("a", now, 0, { quota: null, adopted_at: minutesAgo(now, 198) }), account("b", now, 1)];
+  expect(await check(f.routed)).toBe(alarms);
+  expect(f.alarm().includes("ACCOUNT STALE: claude " + labelHash("a"))).toBe(alarms === 1);
+});
+
+test("the hub's own reading wins over the stored week", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  writeFileSync(f.options.stored, storedWeek(now));
+  f.options.accounts = [account("a", now, 45), account("b", now, 1)];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT STALE: claude " + labelHash("a"));
 });
 
 test("unreadable accounts alarm without echoing the management key", async () => {
