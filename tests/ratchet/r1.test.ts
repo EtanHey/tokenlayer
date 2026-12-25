@@ -26,7 +26,7 @@ for (const [id, main, regression, limit] of [
 test('small bundles allow 1% growth; missing baseline and malformed policies fail closed', () => {
   expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 1000)).toBe(1010);
   expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 50000)).toBe(50500);
-  for (const id of ['bundle-steer-bytes', 'bundle-drain-bytes']) {
+  for (const id of ['bundle-steer-bytes', 'bundle-drain-bytes', 'bundle-ship-bytes']) {
     expect(budget(rows.find(r => r.id === id), 1000)).toBe(1010);
   }
   const row = rows.find(r => r.id === 'bundle-usage-bytes');
