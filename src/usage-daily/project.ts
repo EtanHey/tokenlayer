@@ -1,25 +1,6 @@
-import { KNOWN_REPOS, repoFromCwd } from "../lib/repo";
+import { repoFromCwd, repoFromSlug } from "../lib/repo";
 
-// Mirrors tokenlayer_project_slug / tokenlayer_repo in src/lib/repo.ts (same patterns and longest-first order).
-const slugPattern = /(?:^|\/)(-Users-[^/]+)(?:\/|$)/;
-const slugMatchers = [...KNOWN_REPOS]
-  .sort((a, b) => b.length - a.length)
-  .map((repo) => ({
-    repo,
-    regex: new RegExp(
-      `^-Users-[^-]+-(?:(?:Desktop-)?Gits-|-(?:t3|config-superpowers)-worktrees-)${repo.replace(/[^a-z0-9-]/gi, "-")}(-|$)`,
-      "i",
-    ),
-  }));
-
-export function repoFromSlug(path: string): string {
-  const slug = slugPattern.exec(path)?.[1];
-  if (!slug) return "(other)";
-  for (const { repo, regex } of slugMatchers) {
-    if (regex.test(slug)) return repo;
-  }
-  return "(other)";
-}
+export { repoFromSlug };
 
 /**
  * A worktree folder named after its repo counts as that repo: `cmuxlayer.wt`, `narrationlayer-wt` and `tokenlayer-slot2`
@@ -41,7 +22,7 @@ export const foldWorktreeSQL = (expr: string) =>
 /** The project a recorded cwd belongs to: its repo, with a worktree folder folded into the repo it is named after. */
 export const projectFromCwd = (cwd: string) => foldWorktree(repoFromCwd(cwd));
 
-/** Exact TS twin of the rollup's project: `foldWorktreeSQL(tokenlayer_repo(context_cwd, if(recorded_cwds = 0, path, '')))`. */
+/** Exact TS twin of the rollup's project: `foldWorktreeSQL(repoSQL(context_cwd, if(recorded_cwds = 0, path, '')))`. */
 export function resolveProject(cwd: string, path: string, hasAnyCwd: boolean): string {
   if (cwd) return projectFromCwd(cwd);
   return hasAnyCwd ? "(other)" : repoFromSlug(path);

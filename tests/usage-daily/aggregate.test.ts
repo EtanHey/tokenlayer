@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { SESSION_RETENTION_DAYS } from "../../src/lib/session-retention";
-import { repoCwds } from "../fixtures/repo-cwds";
+import { repoCwds, repoSlugs } from "../fixtures/repo-cwds";
 import { KNOWN_REPOS } from "../../src/lib/repo";
 import {
   addDays,
@@ -108,7 +108,11 @@ describe("T3 Antigravity follows the expiring live floor", () => {
   });
 });
 
-describe("resolveProject matches tokenlayer_repo SQL rules", () => {
+describe("resolveProject matches the SQL repo rule", () => {
+  test("with no recorded cwd, a slug of T3's newer worktrees stays (other); an older one names its repo", () => {
+    expect(repoSlugs.map(([slug]) => [slug, resolveProject("", `/synthetic/projects/${slug}/id.jsonl`, false)])).toEqual(repoSlugs);
+  });
+
   test("matches repoCwds, KNOWN_REPOS slugs, and suppresses slug fallback when any cwd was recorded", () => {
     for (const [cwd, repo] of repoCwds) {
       expect(resolveProject(cwd, "/synthetic/ship.jsonl", true)).toBe(repo);

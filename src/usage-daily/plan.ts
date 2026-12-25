@@ -17,7 +17,16 @@
 // both rolled up as client `t3-code` under harness `t3` (or `claude`, from the old shipper). The family is keyed without
 // the client. Besides the family-wide check, every label that already stood apart (native Antigravity, agent-sdk,
 // t3-stamped) is checked on its own, so one label's growth can never fund another's loss or disappearance.
-import { counterDrops, dailyRowKey, isActiveDailyRow, type UsageDailyRow } from "./types";
+//
+// Work in T3's newer worktrees used to be stored under a project called `Gits`; the same events now roll up under their
+// real repos. Judged per project, a stored `Gits` family would only ever lose, so it would be held while its
+// tokens were published again under the repo. So a stored `Gits` family and the families its own events went to (same
+// machine, day and model) are decided as one unit, always under the guard above: they all move or all stay. Inside it,
+// - the stored `Gits` counters are compared only with what those same events hold now (`fromGits`), never with other
+//   usage in the repos they joined;
+// - each of those repos must keep its stored counters without the tokens that arrived from `Gits`.
+// A family none of those events went to is judged alone, as before.
+import { counterDrops, DAILY_COUNTERS, dailyRowKey, isActiveDailyRow, type UsageDailyRow } from "./types";
 
 export type HoldReason = "unverified-source" | "near-expiry" | "would-lower";
 export type HeldGroup = {
@@ -32,6 +41,8 @@ export type HeldGroup = {
 export type RollupPlanInput = {
   /** Rows the rollup recomputed from session_events, all on days it owns. */
   computed: readonly UsageDailyRow[];
+  /** For each computed row, the part of its counters whose events used to be filed under `Gits`. Rows without any are left out. */
+  fromGits: readonly UsageDailyRow[];
   /** Stored usage_daily FINAL rows over the refreshed range. */
   existing: Iterable<UsageDailyRow>;
   /** Whether the rollup owns this stored row's day (live floor and window). */
@@ -53,16 +64,23 @@ const isNewLabel = (r: UsageDailyRow) =>
   (r.client === "t3-code" && r.harness === "antigravity") || (r.client === "agent-sdk" && r.harness === "claude")
   || (r.client === "t3-stamped" && (r.harness === "t3" || r.harness === "claude"));
 const labelOf = (r: UsageDailyRow) => `${r.harness}/${r.client}`;
-/** The T3 family a row belongs to, or null outside the generic T3 row and the labels that left it. */
-function familyOf(r: UsageDailyRow): string | null {
-  if (!isNewLabel(r) && !isGeneric(r)) return null;
-  return `${r.machine}\0${r.day}\0${r.project}\0${r.model}`;
-}
+const isT3 = (r: UsageDailyRow) => isNewLabel(r) || isGeneric(r);
+const isGits = (r: UsageDailyRow) => r.project.toLowerCase() === "gits";
+/** The unit that moves a stored `Gits` family: one per machine, day and model. */
+const gitsUnitOf = (r: UsageDailyRow) => `${r.machine}\0${r.day}\0${r.model}`;
+const projectFamilyOf = (r: UsageDailyRow) => `${r.machine}\0${r.day}\0${r.project}\0${r.model}`;
 
 export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   const stored = [...input.existing].filter((r) => isActiveDailyRow(r) && input.owned(r));
-  // Families the new label touches: a native row recomputed now, or one stored by an earlier run.
-  const touched = new Set<string>();
+  const storedGits = stored.filter((r) => isT3(r) && isGits(r));
+  const gitsUnits = new Set(storedGits.map(gitsUnitOf));
+  const arrivals = input.fromGits.filter((r) => isT3(r) && gitsUnits.has(gitsUnitOf(r)));
+  const joined = new Map([...storedGits, ...arrivals].map((r) => [projectFamilyOf(r), gitsUnitOf(r)]));
+  /** The family a T3 row is decided with, or null outside the generic T3 row and the labels that left it. */
+  const familyOf = (r: UsageDailyRow): string | null =>
+    isT3(r) ? joined.get(projectFamilyOf(r)) ?? projectFamilyOf(r) : null;
+  // Families the new label touches: a native row recomputed now, or one stored by an earlier run. Every `Gits` unit too.
+  const touched = new Set<string>(gitsUnits);
   for (const r of [...input.computed, ...stored]) {
     if (isNewLabel(r)) {
       const f = familyOf(r);
@@ -76,15 +94,25 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   const separated = (rows: readonly UsageDailyRow[]) => rows.filter(isNewLabel);
   const lowers = (old: readonly UsageDailyRow[], next: readonly UsageDailyRow[]) =>
     counterDrops(old, next, () => "").length > 0 || counterDrops(separated(old), separated(next), labelOf).length > 0;
+  const arrived = new Map(arrivals.map((r) => [dailyRowKey(r), r]));
+  /** A recomputed row without the tokens that arrived from `Gits`. */
+  const own = (r: UsageDailyRow): UsageDailyRow => {
+    const gits = arrived.get(dailyRowKey(r));
+    return gits ? { ...r, ...Object.fromEntries(DAILY_COUNTERS.map((c) => [c, r[c] - gits[c]])) } : r;
+  };
+  const gitsUnitLowers = (unit: string, old: readonly UsageDailyRow[], next: readonly UsageDailyRow[]) =>
+    lowers(old.filter(isGits), arrivals.filter((r) => gitsUnitOf(r) === unit))
+    || [...new Set(old.filter((r) => !isGits(r)).map((r) => r.project))].some((project) =>
+      lowers(old.filter((r) => r.project === project), next.filter((r) => r.project === project).map(own)));
 
   const held = new Map<string, HeldGroup>();
   for (const f of [...touched].sort()) {
     const old = byFamily(stored, f), next = byFamily(input.computed, f);
-    const sample = old[0] ?? next[0]!;
+    const sample = old.find(isGits) ?? old[0] ?? next[0]!;
     const reason: HoldReason | null =
       old.some((r) => isGeneric(r) && r.source !== "rollup") ? "unverified-source"
         : old.length > 0 && sample.day < input.retainedFromDay ? "near-expiry"
-          : lowers(old, next) ? "would-lower"
+          : (gitsUnits.has(f) ? gitsUnitLowers(f, old, next) : lowers(old, next)) ? "would-lower"
             : null;
     if (reason) {
       const { machine, day, client, project, model } = sample;

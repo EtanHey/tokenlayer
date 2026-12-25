@@ -429,7 +429,8 @@ ${script}`], {
     const withPid: Exec = async (mac, script, kind, id) => (kind === 'probe' && id === 'm1-pin' && !script.includes('$MARK/') ? { code: 0, out: 'b'.repeat(40) } : exec(mac, script, kind, id));
     lines.length = 0;
     await run({ ...o, ...quiet, apply: true, exec: withPid });
-    expect(lines.join('\n')).toContain(`m1 m1-pin: [[ ${'b'.repeat(40)} == none ]] || ~/Gits/tokenlayer/scripts/deploy/setup.sh use ${'b'.repeat(40)}`);
+    const pin = lines.find(l => l.includes(`m1 m1-pin: [[ ${'b'.repeat(40)} == none ]] || {`));
+    expect(pin).toContain(`~/Gits/tokenlayer/scripts/deploy/setup.sh use ${'b'.repeat(40)};`);
     expect(calls.find(c => c.id === 'm1-ship' && c.kind === 'verify')!.script).toContain('APPLIED=1');
   });
 });

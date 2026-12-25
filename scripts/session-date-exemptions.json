@@ -199,7 +199,7 @@
   },
   {
     "path": "tests/fixtures/repo-cwds.ts",
-    "sha256": "29ce4fc918f993d1cff06584624dfc9ae0a7c039987aabe927bda4bd0e3e8707",
+    "sha256": "42811eb6ab8a11d759131415fd0dff9ff4637ae0ae84efebc41885f189533339",
     "classification": "TTL-exempt fixture",
     "reason": "Date occurs only inside a lexical repository path; event timestamps are independent and recent where shipped."
   },
