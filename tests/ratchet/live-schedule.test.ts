@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { liveRows, plan } from "../../ratchet/live-schedule";
+import { liveRows, plan, type State, type Waiting } from "../../ratchet/live-schedule";
 
 const rows = JSON.parse(readFileSync("ratchet/rows.json", "utf8")).rows;
 const PREFIX = "### tokenlayer-ratchet → @tokenlayer-lead @orc — ";
@@ -66,6 +66,98 @@ test("a broken JSON line is MISSING for its own row only: the others are judged 
   ]);
   expect(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).rows.m1_disk_free_gb).toBe("pass");
 });
+
+// ch_live_query_p95_ms posts when two runs in a row fail. Runs are 15 min apart; each step is what one run measured.
+const slowRow = liveRows(rows).find((r) => r.id === "ch_live_query_p95_ms")!;
+type Reading = number | null | "skip";
+function inTurn(readings: Reading[], row = slowRow) {
+  let state: State = {}, waiting: Waiting | undefined;
+  return readings.map((value, i) => {
+    const at = new Date(Date.UTC(2026, 11, 25, 11, i * 15));
+    const r = plan([{ row, value, ...(typeof value === "number" ? { say: "load 20.0" } : {}) }], state, at, waiting);
+    ({ state, waiting } = r);
+    return { ...r, posts: r.lines.map((l) => l.slice(PREFIX.length)) };
+  });
+}
+const words = (readings: Reading[], row = slowRow) => inTurn(readings, row).map((r) => r.posts.map((p) => p.split(" ")[1]).join());
+
+test("the live query: one slow run between good ones posts nothing, not even cleared, and its number stays in the record", () => {
+  const runs = inTurn([174, 288, 174, 877, 136]);
+  expect(runs.flatMap((r) => r.posts)).toEqual([]);
+  expect(runs.map((r) => r.state)).toEqual(Array(5).fill({ ch_live_query_p95_ms: "pass" }));
+  expect(runs.map((r) => r.reports?.ch_live_query_p95_ms)).toEqual([
+    "value 174, threshold ≤ 250 ms; load 20.0",
+    "value 288, threshold ≤ 250 ms; load 20.0; not posted: posts if the next run fails too",
+    "value 174, threshold ≤ 250 ms; load 20.0",
+    "value 877, threshold ≤ 250 ms; load 20.0; not posted: posts if the next run fails too",
+    "value 136, threshold ≤ 250 ms; load 20.0",
+  ]);
+});
+
+test("the live query: of the five alarms of 25 December 2026, one is left", () => {
+  // The run after 504 posted no "cleared", so it was not good either; its number is not on record, 251 stands in.
+  const day = [288, 174, 504, 251, 122, 480, 160, 339, 47, 877, 136];
+  expect(words(day).filter(Boolean)).toEqual(["FAIL", "cleared"]);
+});
+
+test("the live query: a lasting slowdown posts on its second run, once, with both numbers; recovery posts cleared once", () => {
+  const runs = inTurn([120, 504, 480, 510, 122, 119, 300, 118]);
+  expect(runs.map((r) => r.posts)).toEqual([
+    [], [], ["2026-12-25T11:30:00Z FAIL ch_live_query_p95_ms: value 480, threshold ≤ 250 ms; load 20.0; the run before: 504"], [],
+    ["2026-12-25T12:00:00Z cleared ch_live_query_p95_ms: value 122, threshold ≤ 250 ms; load 20.0"], [], [], [],
+  ]);
+  // The limit itself still passes: the row is not looser.
+  expect(words([250, 250, 250.1, 250.1])).toEqual(["", "", "", "FAIL"]);
+});
+
+test("the live query: a run that could not measure is not good: it never clears, and with a slow run it posts", () => {
+  expect(words([120, 400, null, 120])).toEqual(["", "", "FAIL", "cleared"]);
+  expect(words([120, null, 400])).toEqual(["", "", "FAIL"]);
+  // A query so slow that every run hits the time limit gives no number at all.
+  expect(words([120, null, null, null])).toEqual(["", "", "FAIL", ""]);
+  expect(words([400, 400, null, 120])).toEqual(["", "FAIL", "", "cleared"]);
+  expect(words([120, null, 120])).toEqual(["", "", ""]);
+  expect(inTurn([null, null])[1]!.posts[0]).toEndWith("value MISSING, threshold ≤ 250 ms; the run before: MISSING");
+  expect(inTurn([null])[0]!.reports).toEqual({ ch_live_query_p95_ms: "value MISSING, threshold ≤ 250 ms; not posted: posts if the next run fails too" });
+  // A skipped run says nothing either way.
+  expect(words([400, "skip", 400])).toEqual(["", "", "FAIL"]);
+  expect(words([400, "skip", 120, 400])).toEqual(["", "", "", ""]);
+});
+
+test("the live query: an alarm that was already posted when this rule is installed clears once, and is not posted again", () => {
+  const at = new Date("2026-12-25T11:00:00Z");
+  expect(plan([{ row: slowRow, value: 300 }], { ch_live_query_p95_ms: "fail" }, at).lines).toEqual([]);
+  expect(plan([{ row: slowRow, value: 100 }], { ch_live_query_p95_ms: "fail" }, at).lines).toHaveLength(1);
+});
+
+test("every other row still posts on its first failing run", () => {
+  for (const row of liveRows(rows).filter((r) => r.id !== slowRow.id)) {
+    const bad = row.direction === "min" ? row.ceiling - 1 : row.ceiling + 1;
+    expect([row.id, words([row.ceiling, bad, bad, row.ceiling], row)]).toEqual([row.id, ["", "FAIL", "", "cleared"]]);
+    expect([row.id, words([null], row)]).toEqual([row.id, ["FAIL"]]);
+  }
+});
+
+test("the job remembers the first failing run between runs, and keeps it out of the rows' own states", () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-"));
+  const outbox = join(dir, "outbox.md"), state = join(dir, "state.json");
+  writeFileSync(outbox, "");
+  const run = (value: number) => {
+    const values = { ...Object.fromEntries(liveRows(rows).map((r) => [r.id, "skip"])), [slowRow.id]: value };
+    const p = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], {
+      env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values) },
+    });
+    expect(p.exitCode, p.stderr.toString()).toBe(0);
+    const { rows: saved, waiting } = JSON.parse(readFileSync(state, "utf8"));
+    return { log: JSON.parse(p.stdout.toString()), saved, waiting, posts: posts(readFileSync(outbox, "utf8")).map((l) => l.split(" ")[7]) };
+  };
+  const first = run(288);
+  expect(first).toMatchObject({ saved: { [slowRow.id]: "pass" }, waiting: { [slowRow.id]: 288 }, posts: [] });
+  expect(first.log).toMatchObject({ posted: 0, fail: [], say: { [slowRow.id]: "value 288, threshold ≤ 250 ms; not posted: posts if the next run fails too" } });
+  expect(run(504)).toMatchObject({ saved: { [slowRow.id]: "fail" }, waiting: {}, posts: ["FAIL"] });
+  expect(run(120)).toMatchObject({ saved: { [slowRow.id]: "pass" }, waiting: {}, posts: ["FAIL", "cleared"] });
+}, 15_000);
 
 test("refuses to run without an explicit outbox", () => {
   const p = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], { env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: "" } });
