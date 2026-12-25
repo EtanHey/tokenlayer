@@ -63,11 +63,15 @@ test("#81: Claude and Codex secrets are redacted in session_events.raw, keys sta
     // The session files on disk are untouched.
     expect(Buffer.concat([readFileSync(join(claude, "s.jsonl")), readFileSync(join(codex, "s.jsonl"))]).equals(before)).toBe(true);
 
-    // Replay from a fresh checkpoint: the redacted bytes are deterministic, so no new rows.
-    const count = async () => (await ch.client.queryJSON<{ n: string }>("SELECT count() AS n FROM tokenlayer.session_events"))[0]!.n;
-    const n = await count();
-    await shipOnce({ ...opts, statePath: join(dir, "replay") });
-    expect(await count()).toBe(n);
+    // Replay from a fresh checkpoint: every line is stored again (src/lib/clickhouse.ts), and the redacted bytes are
+    // deterministic, so no copy differs from the first and FINAL counts no new row.
+    const count = async () => (await ch.client.queryJSON<{ n: string; stored: string }>(`SELECT
+      (SELECT count() FROM tokenlayer.session_events FINAL) AS n,
+      (SELECT count() FROM (SELECT DISTINCT * EXCEPT ingested_at FROM tokenlayer.session_events)) AS stored`))[0]!;
+    const once = await count();
+    expect(once.stored).toBe(once.n);
+    expect((await shipOnce({ ...opts, statePath: join(dir, "replay") })).lines).toBe(5);
+    expect(await count()).toEqual(once);
     expect(await ch.client.queryJSON("SELECT count() AS n FROM tokenlayer.session_events FINAL")).toEqual([{ n: 5 }]);
   } finally { await ch.stop(); }
 }, 40000);

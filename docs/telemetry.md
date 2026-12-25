@@ -42,8 +42,11 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   A second drain exits before reading the spool or popping a page. The kernel releases the lock on process death.
 - Every popped page is fsynced to `~/.local/state/tokenlayer/drain/spool.ndjson` before any insert. A batch leaves the
   spool only after ClickHouse confirms the insert (below).
-  Each batch reuses its `insert_deduplication_token`. A retry after an ambiguous failure can insert duplicates
-  once the token leaves ClickHouse’s `non_replicated_deduplication_window`.
+  Its token names the batch, but ClickHouse is told to ignore it (`deduplicate_insert=disable`, `src/lib/clickhouse.ts`):
+  a retry after an unclear failure stores the batch again. ClickHouse 26.10 writes a token before it commits the rows, so
+  after a hard kill in between it answered OK to the retry and stored nothing
+  ([issue 122275](https://github.com/ClickHouse/ClickHouse/issues/122275)). Replacement removes the extra copy;
+  sums over `proxy_usage` need `FINAL`.
 - Items that cannot be mapped go to `rejects.ndjson` with identity fields redacted.
 - **Failed writes:** the pass ends and logs `spool write failed for N usage rows` or
   `rejects write failed for N of M items`, with the cause.
@@ -176,10 +179,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   Startup checks the full key and column types and refuses incompatible tables.
 - A file failure is isolated until the end of the pass; acknowledged progress for other files is saved before
   the pass reports failure. All progress after intermediate saves is included in the final checkpoint.
-- Each chunk is inserted with an `insert_deduplication_token` derived from its range and its row content, and the
-  checkpoint advances only after ClickHouse confirms the insert. An identical retry is a server-side no-op; changed rows
-  for the same range are a new insert.
-- Replays with different chunk boundaries (for example after a lost checkpoint) insert duplicate rows that only a
+- The checkpoint advances only after ClickHouse confirms the insert. Each chunk carries a token derived from its range and
+  its row content, which ClickHouse ignores, for the same reason as [the drain's](#drain-guarantees).
+- Every retry and replay (for example after a lost checkpoint) therefore inserts duplicate rows that only a
   background merge collapses. Read `session_events` with `FINAL` for archive counts; use the context view for attributed, credited sums.
 - `raw` is the source line, including LF and any CR, with high-confidence secrets replaced by `[redacted]`
   (#81, `src/ship/archive-redact.ts`). Only JSON string values are rewritten. Keys, numbers, framing and every
