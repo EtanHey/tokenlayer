@@ -37,6 +37,13 @@ export function serve(fetch: (r: Request) => Response | Promise<Response>) {
 
 // The CDP errors a read gets while its document is being replaced, and nothing else.
 const NAVIGATING = /CDP Runtime\.evaluate failed: (Execution context was destroyed|Cannot find default execution context|Inspected target navigated or closed|Cannot find context with specified id)/;
+/** Run a step that is meant to leave the page, such as a click on a link or history.back(). The page can go before Chrome
+ * has answered that very step; the until() after it says whether the new page came. Every other error fails the test
+ * here: a missing element, and also "no execution context", because then the step never ran. */
+export async function leavePage(b: { evaluate(expression: string): Promise<any> }, step: string) {
+  try { await b.evaluate(step); }
+  catch (error) { if (!/CDP Runtime\.evaluate failed: (Execution context was destroyed|Inspected target navigated or closed)/.test(String(error))) throw error; }
+}
 const SETTLE_MS = 100, GIVE_UP_MS = 10_000;
 /** Read the page until ok, and return that reading once the page is done: no request out and two equal readings in a
  * row, or SETTLE_MS after the first good one. A page that never gets there is read for GIVE_UP_MS; the last reading

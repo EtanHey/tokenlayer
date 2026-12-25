@@ -1,4 +1,15 @@
 import { expect, test } from "bun:test";
+import { leavePage } from "./fixtures/wait";
+
+// tools-render.test.ts runs the same step in a real Chrome that loses its answers.
+test("a step that leaves the page may lose its answer, and every other error still fails it", async () => {
+  const step = (error: string) => leavePage({ evaluate: async () => { throw new Error(error); } }, "a.click()");
+  const failed = "CDP Runtime.evaluate failed: ";
+  for (const lost of ["Inspected target navigated or closed (-32000)", "Execution context was destroyed. (-32000)"])
+    expect(await step(failed + lost)).toBeUndefined();
+  for (const fault of ["page threw: TypeError: null is not an object", failed + "Cannot find default execution context (-32000)", failed + "Internal error (-32603)"])
+    await expect(step(fault)).rejects.toThrow(fault);
+});
 
 test("a wait that runs out fails the test that waited, and never the one after it", () => {
   // From the fixtures folder, so the nested Bun does not load this repo's preload (it can start a ClickHouse).

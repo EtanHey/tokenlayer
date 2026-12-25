@@ -23,7 +23,7 @@ import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segmen
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
-import { serve, test, until } from "./fixtures/wait";
+import { leavePage, serve, test, until } from "./fixtures/wait";
 import { replay as replayRecordedClaude } from "../forecast/recorded-claude";
 
 const CANDIDATES = [
@@ -2526,15 +2526,21 @@ test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinn
 
 // Screenshots 04/05: Usage limits → Agents per Mac → Usage limits landed part-way down, the lab row cut off.
 // Each sidebar click and back/forward must open its page at the top; the name and mark go home from any page.
-test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a page at its top", async () => {
+// Chrome may lose the answer to a click that leaves the page. The second run forces that: it asks for an answer that
+// cannot come before the page has gone.
+for (const answers of ["", ", with every answer lost"])
+test.skipIf(!chrome)(`sidebar navigation, back/forward and the logo each open a page at its top${answers}`, async () => {
   const { server } = serveRouting({ overview: overviewHandler() });
   const b = shared;
+  const lost: string[] = [];
+  const leave = (step: string) => leavePage(!answers ? b : { evaluate: (e) =>
+    b.send("Runtime.evaluate", { expression: `${e}; new Promise(() => {})`, awaitPromise: true }).catch((error) => { lost.push(step); throw error; }) }, step);
   const at = `JSON.stringify({ path: location.pathname, y: scrollY,
     ready: !!document.querySelector(location.pathname === '/routing'
       ? '#lanes .lane'
       : '#limits article.lab svg.chart path, #macs article.mac'),
     tabs: document.querySelector('#provider-tabs') ? document.querySelector('#provider-tabs').getBoundingClientRect().top : null })`;
-  const click = (selector: string) => b.evaluate(`document.querySelector('${selector}').click()`);
+  const click = (selector: string) => leave(`document.querySelector('${selector}').click()`);
   try {
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 700, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/`);
@@ -2550,15 +2556,17 @@ test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a 
     expect(home.tabs).toBeGreaterThan(0); // the lab row is on screen, not cut off above the fold
     expect(home.tabs).toBeLessThan(200);
     await b.evaluate("scrollTo(0, 900)");
-    await b.evaluate("history.back()");
+    await leave("history.back()");
     expect((await until(b, at, (m) => m.path === "/agents" && m.ready)).y).toBe(0);
-    await b.evaluate("history.forward()");
+    await leave("history.forward()");
     expect((await until(b, at, (m) => m.path === "/" && m.ready)).y).toBe(0);
     await click('.nav a[href="/routing"]');
     const routing = await until(b, at, (m) => m.path === "/routing" && m.ready);
     expect(routing).toMatchObject({ path: "/routing", ready: true });
     await click("a.brand");
     expect((await until(b, at, (m) => m.path === "/" && m.ready)).y).toBe(0);
+    if (answers) expect(lost).toHaveLength(6); // all six steps above
+    await expect(leavePage(b, `document.querySelector('a.gone').click()`)).rejects.toThrow("page threw: TypeError"); // a link that is not there
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
