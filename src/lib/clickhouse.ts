@@ -32,10 +32,16 @@ export function encodeRow(row: unknown): Buffer {
  * Tables where a retried batch is stored again instead of being skipped. ClickHouse 26.10 writes an insert's token
  * before it commits the rows, so after a kill between the two it answers OK to the retry and stores nothing
  * (https://github.com/ClickHouse/ClickHouse/issues/122275), and ship and drain then drop their own copy.
- * A second copy changes no sum, level or reset (tests/integration/insert-kill.it.test.ts). It does carry a later
- * `ingested_at`, and that is the one a merge keeps (docs/telemetry.md, "Drain guarantees").
+ * Readers must tolerate both copies before a merge (insert-kill and retry-kill integration tests).
+ * See docs/telemetry.md, "Drain guarantees", for which copy survives.
  */
-const RETRIES_STORE_AGAIN = new Set(["session_events", "proxy_usage"]);
+const RETRIES_STORE_AGAIN = new Set(["session_events", "proxy_usage", "systemone_calls", "raw_documents"]);
+
+export function setInsertDeduplication(params: URLSearchParams, table: string, dedupToken?: string) {
+  if (dedupToken) params.set("insert_deduplication_token", dedupToken);
+  // 26.10 ignores insert_deduplicate=0 unless deduplicate_insert is backward_compatible_choice.
+  if (RETRIES_STORE_AGAIN.has(table)) params.set("deduplicate_insert", "disable");
+}
 
 /** Minimal ClickHouse HTTP client: JSONEachRow inserts and plain queries. */
 export class ClickHouse {
@@ -78,9 +84,7 @@ export class ClickHouse {
     fixed(this, table);
     if (rows.length === 0) return;
     const params = new URLSearchParams({ query: `INSERT INTO ${this.config.database}.${table} FORMAT JSONEachRow`, async_insert: "0" });
-    if (dedupToken) params.set("insert_deduplication_token", dedupToken);
-    // Not insert_deduplicate=0: 26.10 ignores that setting unless deduplicate_insert is backward_compatible_choice.
-    if (RETRIES_STORE_AGAIN.has(table)) params.set("deduplicate_insert", "disable");
+    setInsertDeduplication(params, table, dedupToken);
     // session_events has a partition per day, and Antigravity rows are kept for ever: a replay can span over 100 days.
     if (table === "session_events") params.set("max_partitions_per_insert_block", "0");
     const body = Buffer.concat(rows.flatMap((r) => [encodeRow(r), Buffer.from("\n")]));

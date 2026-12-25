@@ -9,7 +9,7 @@ const freePort = () => {
 };
 
 /** A throwaway server that can be SIGKILLed and started again on the same data (startLocalClickHouse deletes its data). */
-export async function startKillableClickHouse() {
+export async function startKillableClickHouse(keepFreeSpaceBytes = 0) {
   const root = join(import.meta.dir, "../../.local");
   mkdirSync(root, { recursive: true });
   const dir = mkdtempSync(join(root, "ch-kill-"));
@@ -20,6 +20,7 @@ export async function startKillableClickHouse() {
   const start = async () => {
     const proc = Bun.spawn([Bun.which("clickhouse")!, "server", `--config-file=${join(dir, "config.xml")}`, "--",
       `--http_port=${http}`, `--tcp_port=${tcp}`, "--listen_host=127.0.0.1", `--path=${join(dir, "data")}/`,
+      `--storage_configuration.disks.default.keep_free_space_bytes=${keepFreeSpaceBytes}`,
       `--logger.log=${join(dir, "server.log")}`, `--logger.errorlog=${join(dir, "server.err.log")}`, "--logger.console=0"],
     { cwd: dir, stdout: "ignore", stderr: "ignore", env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" } });
     for (const deadline = Date.now() + 30_000; ; await Bun.sleep(50)) {

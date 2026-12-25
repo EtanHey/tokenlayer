@@ -7,6 +7,9 @@ Apply the schema with `bun run schema:apply` (reads `CLICKHOUSE_*` from the envi
 |---|---|---|---|
 | `proxy_usage` | `tokenlayer-drain` ← `GET /v8/management/observability/usage/queue` | `(credential, toDate(ts), ts, execution_id)` | ReplacingMergeTree, monthly partitions |
 | `session_events` | `tokenlayer-ship` on each Mac | `(machine, path, generation, byte_offset, content_hash)` | ReplacingMergeTree, daily partitions (R12) |
+| `systemone_calls` | Jev ledger drain | `reservation_id` | ReplacingMergeTree(ingested_at) |
+| `vendor_usage` | vendor collector and history backfill | `(vendor, observed_at)` | ReplacingMergeTree, daily partitions, 30-day TTL |
+| `raw_documents` | pinned acquisitions (separate DDL in `src/raw-document/schema.sql`, outside schema apply) | `(revision_id, acquisition_id)` | ReplacingMergeTree |
 | `usage_daily` | `bin/tokenlayer rollup-daily` (M1 every 15 min) + `backfill-daily` per Mac | `(day, machine, harness, client, project, model)` | ReplacingMergeTree(updated_at), monthly partitions, no TTL |
 
 Drain identity columns use hashes: `credential` = `labelHash(auth_index)`,
@@ -47,6 +50,15 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   after a hard kill in between it answered OK to the retry and stored nothing
   ([issue 122275](https://github.com/ClickHouse/ClickHouse/issues/122275)). Replacement removes the extra copy;
   sums over `proxy_usage` need `FINAL`.
+- `session_events`, `systemone_calls` and `raw_documents` also disable insert deduplication.
+  Jev saves hashes only after confirmation and rereads the ledger next pass. Its alert and provider view
+  use `FINAL` to pick the greatest `ingested_at` for each reservation, including late reconciliations.
+  Raw storage reports `ACK_UNKNOWN` and leaves replay to the caller. Changed bytes produce a new revision.
+  Coverage checks the last row per key with `FINAL` and rejects mismatched metadata or bytes.
+- `vendor_usage` still uses insert tokens. The collector can miss an existing key because its formatted
+  timestamp alias shadows the timestamp in the lookup. Disabling deduplication would store repeat polls.
+  Without a version column, the last insert wins even if it replays an older value.
+  `fable_switch_events` keeps token deduplication because its plain MergeTree retains both copies.
 - **The price of not losing the row:** when an insert was stored but its answer was lost, the retry stores the row again
   with a later `ingested_at`, and after a merge only that copy stays. A forecast replay then sees the reading as known
   later, by the retry's delay (`min(ingested_at)` in `src/forecast/history.ts`). In `session_events`, when two events of
