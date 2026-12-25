@@ -27,7 +27,8 @@ function valid(condition: boolean, field: string): asserts condition {
 function finite(value: unknown): value is number {
   return Number.isFinite(value);
 }
-function credentials(input: unknown): (Credential & { excluded_models?: unknown; ordinary?: unknown })[] {
+/** The hub's account list, or an error when any entry has a part of the wrong kind. */
+export function credentials(input: unknown): (Credential & { excluded_models?: unknown; ordinary?: unknown })[] {
   const files = (input as {files?:unknown} | null)?.files;
   valid(Array.isArray(files), 'credentials');
   return files.map(c => {

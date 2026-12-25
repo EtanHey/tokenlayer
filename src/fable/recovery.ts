@@ -268,6 +268,8 @@ export async function reconcile(
     delete r.urgent;
     s.recovery[c.id] = r;
     persist();
+    // Only after that save: until this read has an outcome, the file keeps the one of the read before it.
+    delete r.answeredAt;
     let body: Record<string, unknown>, usage: ReturnType<typeof usageMeters>, checkedAt: number;
     try {
       body = await requestUsage(hub, c.auth_index!);
@@ -275,9 +277,11 @@ export async function reconcile(
       if (checkedAt - now > 60000) throw Error();
       // Before the strict reading below, which refuses an answer with an idle window in it.
       r.idle = idleReading(body, checkedAt);
+      if (r.idle) r.answeredAt = checkedAt;
       usage = usageMeters(body, checkedAt);
       if (!usage.week && !usage.fable) throw Error();
       r.failures = 0;
+      r.answeredAt = checkedAt;
     } catch {
       r.result = "unknown";
       persist();
