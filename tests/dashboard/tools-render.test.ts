@@ -3,7 +3,7 @@ import { overviewSource } from "../../src/dashboard/overview-source";
 // emulation. The Routing fixture records every POST and passes it to the real handler with fake services.
 // Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
-import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
+import { expect, beforeAll, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,7 @@ import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segmen
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
+import { leavePage, serve, test, until } from "./fixtures/wait";
 import { replay as replayRecordedClaude } from "../forecast/recorded-claude";
 
 const CANDIDATES = [
@@ -157,18 +158,6 @@ async function launch() {
   };
   await send("Page.enable");
   return { send, evaluate, goto };
-}
-
-// Every fixture server goes through serve(), so until() can tell a page that is done from one a reply will still change.
-// Counted here and not with CDP's Network events, which send about six times as many messages over the one socket.
-let unanswered = 0, answeredAt = 0;
-const quiet = () => unanswered === 0 && performance.now() - answeredAt >= 10; // 10 ms for the page to draw the last reply
-function serve(fetch: (r: Request) => Response | Promise<Response>) {
-  return Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
-    unanswered++;
-    try { return await fetch(r); }
-    finally { unanswered--; answeredAt = performance.now(); }
-  } });
 }
 
 // The Routing page from fixtures. The server records every POST so tests can check whether a write was requested.
@@ -1338,39 +1327,6 @@ const SPEND_APPS = `JSON.stringify({ inner: innerWidth, scroll: document.documen
   buttons: [...document.querySelectorAll('#spend-view .seg button')].map(x => Math.round(x.getBoundingClientRect().height)),
   notes: [...document.querySelectorAll('#spend-rows .spend-note')].map(x => x.textContent).join(' '),
   wide: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.tagName + '.' + e.className).slice(0, 12) })`;
-// The CDP errors a read gets while its document is being replaced, and nothing else.
-const NAVIGATING = /CDP Runtime\.evaluate failed: (Execution context was destroyed|Cannot find default execution context|Inspected target navigated or closed|Cannot find context with specified id)/;
-const SETTLE_MS = 100, GIVE_UP_MS = 10_000;
-/** Read the page until ok, and return that reading once the page is done: no request out and two equal readings in a
- * row, or SETTLE_MS after the first good one. A page that never gets there is read for GIVE_UP_MS; the last reading
- * goes back to the test, whose own assertions name what is wrong, and afterEach fails a test that passed anyway. */
-async function until(b: typeof shared, expression: string, ok: (m: any) => boolean) {
-  const start = performance.now();
-  let last = "", good: number | undefined;
-  for (let round = 1; ; round++) {
-    let text = "{}";
-    // A click that navigates tears the old document down mid-evaluate; that read just counts as "not yet".
-    // Any other failure (a CDP error of another kind, the page throwing) is a real fault and fails the test.
-    try { text = (await b.evaluate(expression)) ?? "{}"; }
-    catch (error) { if (!NAVIGATING.test(String(error))) throw error; }
-    const m = JSON.parse(text), at = performance.now();
-    if (ok(m)) {
-      good ??= at;
-      if ((text === last && quiet()) || at - good >= SETTLE_MS) return m;
-    } else good = undefined;
-    // At least 100 readings, however slow the machine is.
-    if (round >= 100 && at - start >= GIVE_UP_MS) { ranOut.push(`${ok} on ${expression.slice(0, 300)}`); return m; }
-    last = text;
-    await Bun.sleep(Math.min(50, 5 + (at - start) / 20)); // most pages are ready in 30 ms; a long wait reads less often
-  }
-}
-// A wait that runs out inside a passing test costs 10 s of every run, and the check after it may prove nothing: the
-// phone-width "Pace over" check compared two hidden boxes (0 with 0) from #309 until Dec 25.
-const ranOut: string[] = [];
-afterEach(() => {
-  const waits = ranOut.splice(0);
-  if (waits.length) throw new Error(`the page never reached the state this test waited for:\n${waits.join("\n")}`);
-});
 // Cut B round 2 (cards since cut D): the limits' quiet states. Codex read a minute ago, its 5-hour window past its reset and its weekly current;
 // Grok Build has an expired allowance and stale measurements. Expired windows show full, explicitly inferred.
 for (const width of [390, 1440])
@@ -2570,15 +2526,21 @@ test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinn
 
 // Screenshots 04/05: Usage limits → Agents per Mac → Usage limits landed part-way down, the lab row cut off.
 // Each sidebar click and back/forward must open its page at the top; the name and mark go home from any page.
-test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a page at its top", async () => {
+// Chrome may lose the answer to a click that leaves the page. The second run forces that: it asks for an answer that
+// cannot come before the page has gone.
+for (const answers of ["", ", with every answer lost"])
+test.skipIf(!chrome)(`sidebar navigation, back/forward and the logo each open a page at its top${answers}`, async () => {
   const { server } = serveRouting({ overview: overviewHandler() });
   const b = shared;
+  const lost: string[] = [];
+  const leave = (step: string) => leavePage(!answers ? b : { evaluate: (e) =>
+    b.send("Runtime.evaluate", { expression: `${e}; new Promise(() => {})`, awaitPromise: true }).catch((error) => { lost.push(step); throw error; }) }, step);
   const at = `JSON.stringify({ path: location.pathname, y: scrollY,
     ready: !!document.querySelector(location.pathname === '/routing'
       ? '#lanes .lane'
       : '#limits article.lab svg.chart path, #macs article.mac'),
     tabs: document.querySelector('#provider-tabs') ? document.querySelector('#provider-tabs').getBoundingClientRect().top : null })`;
-  const click = (selector: string) => b.evaluate(`document.querySelector('${selector}').click()`);
+  const click = (selector: string) => leave(`document.querySelector('${selector}').click()`);
   try {
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 700, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/`);
@@ -2594,15 +2556,17 @@ test.skipIf(!chrome)("sidebar navigation, back/forward and the logo each open a 
     expect(home.tabs).toBeGreaterThan(0); // the lab row is on screen, not cut off above the fold
     expect(home.tabs).toBeLessThan(200);
     await b.evaluate("scrollTo(0, 900)");
-    await b.evaluate("history.back()");
+    await leave("history.back()");
     expect((await until(b, at, (m) => m.path === "/agents" && m.ready)).y).toBe(0);
-    await b.evaluate("history.forward()");
+    await leave("history.forward()");
     expect((await until(b, at, (m) => m.path === "/" && m.ready)).y).toBe(0);
     await click('.nav a[href="/routing"]');
     const routing = await until(b, at, (m) => m.path === "/routing" && m.ready);
     expect(routing).toMatchObject({ path: "/routing", ready: true });
     await click("a.brand");
     expect((await until(b, at, (m) => m.path === "/" && m.ready)).y).toBe(0);
+    if (answers) expect(lost).toHaveLength(6); // all six steps above
+    await expect(leavePage(b, `document.querySelector('a.gone').click()`)).rejects.toThrow("page threw: TypeError"); // a link that is not there
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
     server.stop(true);
@@ -4412,13 +4376,15 @@ for (const width of [1440, 390])
     try {
       await b.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
       await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace&pace=7d`);
-      await until(b, `${CLAUDE}?.querySelector('svg.chart path') ? ${CLAUDE_VIEW} : "{}"`, m=>!!m.pressed);
+      const shows=(view:string)=>until(b, `${CLAUDE}?.querySelector('svg.chart path') ? JSON.stringify({view:document.querySelector('#forecast-view [aria-pressed="true"]')?.dataset.view,busy:document.querySelector('#limits-region')?.getAttribute('aria-busy'),text:${CLAUDE}.innerText}) : "{}"`,
+        m=>m.view===view && m.busy!=='true' && m.text.includes(view==='pace' ? 'Recent pace, last 7 d' : 'Usual week'));
+      expect((await shows('pace')).view).toBe('pace'); // from the address, before any click
       // Force the slower CI response order: the view picker commits only after its read resolves.
       await b.evaluate(`{ const fetchNow=window.fetch; window.fetch=async (...args)=>{ await new Promise(r=>setTimeout(r,150)); return fetchNow(...args); }; } true`);
-      for(const view of ['pace','usual']) for(const account of ['pool',labelHash('b')]) {
+      // Every click asks for the view that is not shown, so the page cannot pass before it has answered that click.
+      for(const account of ['pool',labelHash('b')]) for(const view of ['usual','pace']) {
         await b.evaluate(`document.querySelector('#forecast-view [data-view=${view}]').click(); true`);
-        const selected=await until(b, `JSON.stringify({view:document.querySelector('#forecast-view [aria-pressed="true"]')?.dataset.view,busy:document.querySelector('#limits-region')?.getAttribute('aria-busy'),text:${CLAUDE}.innerText})`,
-          m=>m.view===view && m.busy!=='true' && m.text.includes(view==='pace' ? 'Recent pace, last 7 d' : 'Usual week'));
+        const selected=await shows(view);
         expect(selected.view).toBe(view);
         expect(selected.busy).not.toBe('true');
         await b.evaluate(`${CLAUDE}.querySelector('[data-acct="${account}"]').focus(); ${CLAUDE}.querySelector('[data-acct="${account}"]').click(); true`);
