@@ -47,6 +47,9 @@ const LANE = 'tokenlayer-after-merge';
 const job = (name: string) => `com.tokenlayer.${name}`;
 /** A made-up home folder for checking the live repo rule. */
 const SAMPLE_HOME = '/Users/synthetic';
+/** FOLDERS_READY_SQL of src/lib/session-folders.ts, written out: this file runs alone and imports nothing from the repo. */
+const FOLDERS_READY = "(SELECT count() > 0 FROM tokenlayer.session_folder_days WHERE day = toDate(0) AND session_id = '' AND folder = "
+  + "(SELECT toString(uuid) FROM system.tables WHERE database = 'tokenlayer' AND name = 'mv_session_folder_days'))";
 
 const FULL = /^[0-9a-f]{40}$/;
 /** The run's values go into bash on both Macs: refuse anything but a full SHA and a plain stamp before a script exists. */
@@ -332,7 +335,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       checks: 'clickhouse-writer.env mode 600, user tokenlayer_writer (value of the password never read)', rollback: 'nothing reads it until the M4 ship restarts; leave it',
     },
     {
-      id: 'm1-schema', mac: 'm1', title: 'tables 008a, 010a (with its materialized view) and 012, the repo rule, views 006 and 009 (one file each, as tokenlayer)', from: 'J2 (#175 008a), R5 (#181), C1 (#187), R7 (#191), R2 (010a), H1 (#200 012), Sol §5', after: ['m1-clickhouse-config'],
+      id: 'm1-schema', mac: 'm1', title: 'tables 008a, 010a and 016 (each with its materialized view) and 012, the repo rule, views 006 and 009 (one file each, as tokenlayer)', from: 'J2 (#175 008a), R5 (#181), C1 (#187), R7 (#191), R2 (010a), H1 (#200 012), Sol §5', after: ['m1-clickhouse-config'],
       apply: [
         'mkdir -m 700 -p "$B"',
         'chq "SHOW CREATE TABLE tokenlayer.v_session_events_context FORMAT TSVRaw" > "$B/006.sql"',
@@ -340,12 +343,16 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         // The repo rule (src/lib/repo.ts) before 006: a view copies a function's body when it is created.
         `(cd "$APP" && /opt/homebrew/bin/bun -e "import { repoFunctionsSQL } from './src/lib/repo.ts'; console.log(repoFunctionsSQL().join(';\\n') + ';')") > "$B/repo-functions.sql"`,
         '( set +x; set -a; . "$TL/clickhouse.env"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --queries-file "$B/repo-functions.sql" ); echo "applied repo functions"',
+        // 016 before the dashboard that reads it: the table, its view, then one read of session_events for the rows from before
+        // the view. Later installs find the mark of that read and skip it.
+        '( set +x; set -a; . "$TL/clickhouse.env"; set +a; /opt/homebrew/bin/bun "$APP/src/lib/session-folders.ts" )',
         // Single files, not schema:apply: that re-runs every file and migrateSessionSchema (Sol §5).
         'for f in 008a_systemone_calls 006_session_context 009_provider_usage_compare 010a_session_first_ingest 012_ship_heartbeat; do ( set +x; set -a; . "$TL/clickhouse.env"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --queries-file "$APP/schema/$f.sql" ); echo "applied $f"; done',
       ],
       verify: [
         '[[ $(chq "EXISTS TABLE tokenlayer.systemone_calls") == 1 && $(chq "EXISTS TABLE tokenlayer.ship_heartbeat") == 1 ]]',
         '[[ $(chq "EXISTS TABLE tokenlayer.session_first_ingest") == 1 && $(chq "EXISTS TABLE tokenlayer.mv_session_first_ingest") == 1 ]]',
+        `[[ $(chq "SELECT ${FOLDERS_READY}") == 1 ]]`,
         'v9=$(chq "SHOW CREATE TABLE tokenlayer.v_provider_usage_compare FORMAT TSVRaw")',
         'grep -q raw_has_created_at <<<"$v9" && grep -q 7d-utilization <<<"$v9" && grep -q typesafe <<<"$v9"',
         'v6=$(chq "SHOW CREATE TABLE tokenlayer.v_session_events_context FORMAT TSVRaw")',
@@ -354,8 +361,8 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         `[[ $(chq "SELECT concat(tokenlayer_repo_v2('${SAMPLE_HOME}/.t3/worktrees/Gits/w/repo-a', ''), ' ', tokenlayer_repo_v2('${SAMPLE_HOME}/.t3/worktrees/repo-b/w', ''), ' ', tokenlayer_repo_v2('${SAMPLE_HOME}/.t3/worktrees/Gits/w', ''))") == "repo-a repo-b (other)" ]]`,
         'chq "SELECT * FROM tokenlayer.v_provider_usage_compare LIMIT 0" && chq "SELECT * FROM tokenlayer.v_session_events_context LIMIT 0"',
       ].join(' && '),
-      checks: 'all three tables and the first-ingest materialized view exist; 009 has R7 columns, C1 peaks from proxy_usage and J2 typesafe; 006 reads token_total and carries the repo rule for both T3 worktree layouts; both views bind',
-      rollback: 'for v in 006 009; do sed "1s/^CREATE VIEW/CREATE OR REPLACE VIEW/" "$B/$v.sql" | (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --multiquery); done   # 006.sql holds the old repo rule itself, so tokenlayer_repo_v2 can stay: nothing reads it. 008a/010a/012 and the 010a materialized view stay (new objects; dropping data is Etan\'s call)',
+      checks: 'all four tables and both materialized views exist, and session_folder_days is filled; 009 has R7 columns, C1 peaks from proxy_usage and J2 typesafe; 006 reads token_total and carries the repo rule for both T3 worktree layouts; both views bind',
+      rollback: 'for v in 006 009; do sed "1s/^CREATE VIEW/CREATE OR REPLACE VIEW/" "$B/$v.sql" | (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --multiquery); done   # 006.sql holds the old repo rule itself, so tokenlayer_repo_v2 can stay: nothing reads it. 008a/010a/012/016 and the 010a and 016 materialized views stay (new objects; dropping data is Etan\'s call). Only if inserts into session_events fail in mv_session_folder_days: DROP VIEW tokenlayer.mv_session_folder_days. It loses no source data, and the dashboard goes back to the full read; schema:folders brings it back',
     },
     // ── Ship code on both Macs after the heartbeat table, before the ratchet snapshot (H1's order) ──
     launchJob(o, 'm1', 'ship', {

@@ -78,7 +78,8 @@ const fableOnly = (pattern: string) => pattern.split('*').some(piece => piece.in
 export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(claude).map(c => {
     const a = quotaFacts(c, now), fields = signals(c);
-    const rejected = a.block !== 0 || c.status === 'rejected' || ['5h-', '7d-'].some(w => fields[`${quotaPrefix}${w}status`] === 'rejected');
+    // quotaFacts expires each saved refusal at that window's own reset.
+    const rejected = a.block !== 0 || c.status === 'rejected';
     return { c, a, fields, rejected };
   });
   const ranked = rows.filter(r => !r.rejected).sort((x, y) => compareRoutes(x.c, y.c));

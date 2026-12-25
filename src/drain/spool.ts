@@ -9,8 +9,8 @@ export type SpoolBatch = { token: string; rows: unknown[] };
 /**
  * Write-ahead spool for drained usage records. The usage queue is destructive on read, so every
  * popped page is fsynced here before any insert; a batch leaves the spool only after ClickHouse
- * accepted it. A crash between pop and fsync can lose the page. A fixed batch token prevents
- * duplicate inserts only while ClickHouse retains it in the deduplication window.
+ * accepted it. A crash between pop and fsync can lose the page. The batch token names the batch in
+ * this file; ClickHouse ignores it, so a retried batch is stored again (src/lib/clickhouse.ts).
  */
 export class Spool {
   readonly file: string;

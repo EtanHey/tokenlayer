@@ -7,6 +7,7 @@ Apply the schema with `bun run schema:apply` (reads `CLICKHOUSE_*` from the envi
 |---|---|---|---|
 | `proxy_usage` | `tokenlayer-drain` ← `GET /v8/management/observability/usage/queue` | `(credential, toDate(ts), ts, execution_id)` | ReplacingMergeTree, monthly partitions |
 | `session_events` | `tokenlayer-ship` on each Mac | `(machine, path, generation, byte_offset, content_hash)` | ReplacingMergeTree, daily partitions (R12) |
+| `session_folder_days` | materialized view on `session_events` (schema/016) | `(day, session_id, folder)` | AggregatingMergeTree, 35 days |
 | `usage_daily` | `bin/tokenlayer rollup-daily` (M1 every 15 min) + `backfill-daily` per Mac | `(day, machine, harness, client, project, model)` | ReplacingMergeTree(updated_at), monthly partitions, no TTL |
 
 Drain identity columns use hashes: `credential` = `labelHash(auth_index)`,
@@ -42,8 +43,16 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   A second drain exits before reading the spool or popping a page. The kernel releases the lock on process death.
 - Every popped page is fsynced to `~/.local/state/tokenlayer/drain/spool.ndjson` before any insert. A batch leaves the
   spool only after ClickHouse confirms the insert (below).
-  Each batch reuses its `insert_deduplication_token`. A retry after an ambiguous failure can insert duplicates
-  once the token leaves ClickHouse’s `non_replicated_deduplication_window`.
+  Its token names the batch, but ClickHouse is told to ignore it (`deduplicate_insert=disable`, `src/lib/clickhouse.ts`):
+  a retry after an unclear failure stores the batch again. ClickHouse 26.10 writes a token before it commits the rows, so
+  after a hard kill in between it answered OK to the retry and stored nothing
+  ([issue 122275](https://github.com/ClickHouse/ClickHouse/issues/122275)). Replacement removes the extra copy;
+  sums over `proxy_usage` need `FINAL`.
+- **The price of not losing the row:** when an insert was stored but its answer was lost, the retry stores the row again
+  with a later `ingested_at`, and after a merge only that copy stays. A forecast replay then sees the reading as known
+  later, by the retry's delay (`min(ingested_at)` in `src/forecast/history.ts`). In `session_events`, when two events of
+  one session have the same time and different folders, the tie can go to the other folder. Sums, levels and resets do
+  not change.
 - Items that cannot be mapped go to `rejects.ndjson` with identity fields redacted.
 - **Failed writes:** the pass ends and logs `spool write failed for N usage rows` or
   `rejects write failed for N of M items`, with the cause.
@@ -176,10 +185,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   Startup checks the full key and column types and refuses incompatible tables.
 - A file failure is isolated until the end of the pass; acknowledged progress for other files is saved before
   the pass reports failure. All progress after intermediate saves is included in the final checkpoint.
-- Each chunk is inserted with an `insert_deduplication_token` derived from its range and its row content, and the
-  checkpoint advances only after ClickHouse confirms the insert. An identical retry is a server-side no-op; changed rows
-  for the same range are a new insert.
-- Replays with different chunk boundaries (for example after a lost checkpoint) insert duplicate rows that only a
+- The checkpoint advances only after ClickHouse confirms the insert. Each chunk carries a token derived from its range and
+  its row content, which ClickHouse ignores, for the same reason as [the drain's](#drain-guarantees).
+- Every retry and replay (for example after a lost checkpoint) therefore inserts duplicate rows that only a
   background merge collapses. Read `session_events` with `FINAL` for archive counts; use the context view for attributed, credited sums.
 - `raw` is the source line, including LF and any CR, with high-confidence secrets replaced by `[redacted]`
   (#81, `src/ship/archive-redact.ts`). Only JSON string values are rewritten. Keys, numbers, framing and every
@@ -446,7 +454,8 @@ run `SESSION_INSERTS_SQL` until it returns nothing once: an insert that started 
 still writes to the backed-out table, and its rows would be lost if they landed between a day's check
 and its drop. Then copy it back day by day with `copyBackSQL(day)` (insert, a check that must read 0, then drop that day), each day
 only while `df` free is at least the floor + 2 GiB + 3 times the day's bytes (`COPY_BACK_DAYS_SQL`),
-then drop the empty table. Never drop it before that.
+then drop the empty table. Never drop it before that. If `schema:folders` refused during the window, run it again now
+([why](#which-folder-a-session-worked-in-session_folder_days)).
 
 Rerunning resumes from what the database shows. Until a part is copied, views show only the days
 of it already copied. Before R12, this retention was applied in two separate steps:
@@ -468,6 +477,30 @@ ship skips rows outside the same retention window. It still parses and checkpoin
 bytes, including batches where every row is expired. `ShipResult.lines` counts acknowledged
 source lines, including skipped lines, so line limits also bound expired-only replays.
 Fresh imports retain their existing behavior and rely on the database TTL for expiration.
+
+## Which folder a session worked in (`session_folder_days`)
+
+The dashboard's "spend by folder" needs the folder each session was in at the time of each request. Few sessions ever change
+folder, so `schema/016` keeps one small row per UTC day, session and folder, with that day's first and last time, filled by a
+materialized view on every insert into `session_events`. A session with one folder there takes it directly. A session with more is
+read from `session_events`, once, for the moments it moved.
+
+- **It can know too many folders, never too few.** The view sees each insert and no replacement, so a replaced row leaves its
+  old folder behind. That sends the session to the exact read: more time, the same answer.
+- **First fill.** `bun run schema:folders` (part of `schema:apply` and of the installer) creates the table and view, waits for
+  inserts that began before the view, then reads the last 35 days of `session_events` once and marks the table as filled for
+  that view. Running it again reads nothing and says "already filled". Until the table is filled, it refuses while a
+  [repartition](#session-text-retention) is unfinished (`session_events_monthly` or `session_events_daily_next` exists): finish
+  it or back it out, then run it.
+- **Not filled, or the view is gone:** the page reads `session_events` for every session, as it did before. Slower, the same
+  answer. **No table at all:** the section says its source is unavailable and shows no number.
+- **Switch it off** (for example if the view ever stopped an insert): `DROP VIEW tokenlayer.mv_session_folder_days`. The page goes
+  back to the full read by itself. `bun run schema:folders` switches it on again and fills what was missed.
+- **Never `DETACH` the view.** Attached again it still counts as filled, although it missed every insert in between. Drop it, then
+  run `bun run schema:folders`.
+- **Doubt about its content:** switch it off and on again; the fill adds whatever is missing.
+- **Do not change `project` in place** (`ALTER TABLE … UPDATE`) or attach parts that never passed through an insert: the view does
+  not see either. Switch it off and on again afterwards.
 
 ## Durable daily usage (`usage_daily`)
 

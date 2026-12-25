@@ -33,6 +33,12 @@ leave the same gap. These are source-derived traces, without a TLC verdict.
   A process crash before rename instead leaves **both** batches for replay,
   even if batch 1 was acknowledged.
 
+**The drain no longer relies on the token.** The model commits a batch and its token in one step.
+ClickHouse 26.10 writes the token first, so a server kill in between makes the retry a no-op
+that is answered OK. Inserts now set `deduplicate_insert=disable`, and every replay stores a
+second copy, as in `Evicted.cfg` and `Recovery.cfg`. `Retained.cfg` describes the old behaviour.
+`tests/integration/insert-kill.it.test.ts` forces that kill on a real server.
+
 The token survives replay. [The table](../../schema/002_proxy_usage.sql) sets
 `non_replicated_deduplication_window = 10000`. The retained-token case assumes
 identical block formation and deduplication within that window. With eviction,

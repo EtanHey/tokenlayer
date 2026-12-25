@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "5309baa21ccac7292c5d27e62e9015cb62ad13d3a49585279b600b64993741aa",
+    "sha256": "94862a0a6a70fff44a9c70941e09f612f1aca0bf2f43c65794e928164e990244",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -367,7 +367,7 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "4212a96490880ee7707c5f888a8c87c131d61b6c0de286663c2e0ae318b17c50",
+    "sha256": "91fc14eab885f4bc06224b649de5294c7ce6bbd14ce21cfbb491b751790a635f",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },
@@ -433,7 +433,7 @@
   },
   {
     "path": "tests/usage/snapshot.test.ts",
-    "sha256": "0866bb59ee3e27deb737d5a4b69a98c46c1bccfcc783ffccb2da96b3532aaf3f",
+    "sha256": "450424cc9faa444d395ccc148a3b44e5966948cf64d63e4339b15926e60b8f7c",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },

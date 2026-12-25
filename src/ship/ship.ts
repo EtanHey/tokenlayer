@@ -395,8 +395,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
                 : agy ? parseAntigravity(raw.toString("utf8", l.offset - cp!.offset, l.offset - cp!.offset + l.bytes), parser)
                 : parseLine(raw.toString("utf8", l.offset - cp!.offset, l.offset - cp!.offset + l.bytes))),
             })).filter(row => !cp!.retentionReplay || retainSessionRow(row, retentionNow));
-            // Deterministic token over the rows themselves: an identical retry is deduplicated server-side,
-            // while changed rows for the same range (rewrite, late harness decision) are a new insert.
+            // Deterministic token over the rows themselves. It does not stop a second copy: ClickHouse is told to
+            // ignore it, so an identical retry is stored again and replaced on merge (src/lib/clickhouse.ts).
             if (opts.maxBatchJsonBytes !== undefined) boundedRowsBytes(rows, opts.maxBatchJsonBytes);
             const token = sha256Hex(`${opts.machine}\0${path}\0${cp.generation}\0${cp.offset}\0${nextOffset}\0${sha256Hex(JSON.stringify(rows))}`);
             // Hash the exact source buffer used by the parser, before yielding to the insert.
