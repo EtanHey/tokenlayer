@@ -37,14 +37,14 @@ async function passWithoutRoomFor(marker: string) {
 test("the rejects file has no room: the good rows of the page are kept and the pass ends with the error", async () => {
   const { error, polls } = await passWithoutRoomFor('"reason"');
   expect(ids()).toEqual(["good 1", "good 2"]);
-  expect(error).toBe("could not record 2 of 2 rejected items: ENOSPC: no space left on device, write"); expect(polls).toBe(1);
+  expect(error).toBe("rejects write failed for 2 of 2 items: ENOSPC: no space left on device, write"); expect(polls).toBe(1);
 });
 
 test("the spool has no room: the batches in it stay, the rejects are recorded, and the error counts the lost rows", async () => {
   new Spool(dir).append([good("waiting")]);
   const { error, polls } = await passWithoutRoomFor('"token"');
   expect(ids()).toEqual(["waiting"]); expect(rejects()).toEqual(["bad 1", "bad 2"]);
-  expect(error).toBe("could not spool 2 usage rows: ENOSPC: no space left on device, write"); expect(polls).toBe(1);
+  expect(error).toBe("spool write failed for 2 usage rows: ENOSPC: no space left on device, write"); expect(polls).toBe(1);
 });
 
 test("one reject that is cut by a full disk costs neither the good rows nor the reject after it", async () => {
@@ -55,5 +55,12 @@ test("one reject that is cut by a full disk costs neither the good rows nor the 
       clickhouse: new ClickHouse({ url: "http://127.0.0.1:1", database: "tokenlayer", user: "test", password: "" }) }));
     hub.stop(true); done(failed ?? "");`, dir, JSON.stringify([good("good 1")]));
   expect(ids()).toEqual(["good 1"]); expect(rejects()).toEqual(["bad 2"]);
-  expect(error).toMatch(/^could not record 1 of 2 rejected items: EFBIG/);
+  expect(error).toMatch(/^rejects write failed for 1 of 2 items: EFBIG/);
+});
+
+test("when only the fsync fails, the error does not call the rows lost, and they are still in the spool", async () => {
+  const spy = spyOn(fs, "fsyncSync").mockImplementation(() => { throw Error("EIO: i/o error, fsync"); });
+  const { error } = await passWithoutRoomFor("no line has this").finally(() => spy.mockRestore());
+  expect(error).toBe("spool write failed for 2 usage rows: EIO: i/o error, fsync; rejects write failed for 2 of 2 items: EIO: i/o error, fsync");
+  expect(ids()).toEqual(["good 1", "good 2"]); expect(rejects()).toEqual(["bad 1", "bad 2"]);
 });

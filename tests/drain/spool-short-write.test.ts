@@ -67,6 +67,21 @@ test("a rewrite that does not fit throws and keeps every waiting batch with its 
   expect(new Spool(dir).batches().map(b => b.token)).toEqual(tokens); // Sent again, "sent" has the token it had.
 });
 
+test("a torn line is recorded once, however many passes the rewrite has no room for", async () => {
+  const spool = new Spool(dir), half = "some words ".repeat(TOO_BIG / 22);
+  spool.append([{ id: "waiting 1", half }]); spool.append([{ id: "waiting 2", half }]);
+  spool.reject({ reason: "before" });
+  appendFileSync(spool.file, '{"token":"abc","rows":[{"id":"torn"');
+  const errors = await underFileLimit(`${child} const errors = [];
+    for (let i = 0; i < 3; i++) errors.push(await attempt(() => spool.flush(async () => {})));
+    done(errors);`, dir);
+  expect(errors).toEqual(["EFBIG", "EFBIG", "EFBIG"]);
+  expect(rejects().map(r => r.reason)).toEqual(["before"]);
+  // With room again:
+  expect(waiting()).toEqual(["waiting 1", "waiting 2"]); expect(waiting()).toEqual(["waiting 1", "waiting 2"]);
+  expect(rejects().map(r => r.reason)).toEqual(["before", "torn spool line"]);
+});
+
 test("a reject that does not fit throws, and the rejects before and after it are whole lines", async () => {
   const out = await underFileLimit<Record<string, unknown>>(`${child}
     spool.reject({ reason: "before" });

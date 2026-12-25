@@ -32,10 +32,11 @@ function dropped(text: string): number[] {
   return lines;
 }
 
-test("no code in src drops the number that writeSync returns", () => {
+test("no code in src or scripts drops the number that writeSync returns", () => {
   const root = join(import.meta.dir, "../..");
-  const found = readdirSync(join(root, "src"), { recursive: true, encoding: "utf8" }).filter(name => /\.[cm]?[jt]sx?$/.test(name)).sort()
-    .flatMap(name => dropped(readFileSync(join(root, "src", name), "utf8")).map(line => ({ file: `src/${name}`, line })));
+  const found = ["src", "scripts"].flatMap(folder => readdirSync(join(root, folder), { recursive: true, encoding: "utf8" }).map(name => `${folder}/${name}`))
+    .filter(file => /\.[cm]?[jt]sx?$/.test(file)).sort()
+    .flatMap(file => dropped(readFileSync(join(root, file), "utf8")).map(line => ({ file, line })));
   expect(found.filter(({ file }) => !(file in ALLOWED))).toEqual([]);
   expect(found.map(({ file }) => file)).toEqual(Object.keys(ALLOWED)); // One call each, and no exception without its call.
 });

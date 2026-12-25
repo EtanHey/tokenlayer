@@ -37,8 +37,10 @@ export class Spool {
       }
     }
     if (torn.length) {
-      for (const line of torn) this.reject({ reason: "torn spool line", line });
+      // Rewrite first: while that does not fit, recording them would add them to the rejects again on every pass.
+      // A kill or a failed reject after it costs the text of the torn lines, never a batch.
       this.rewrite(out);
+      for (const line of torn) this.reject({ reason: "torn spool line", line });
     }
     return out;
   }

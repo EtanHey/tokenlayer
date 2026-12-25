@@ -52,13 +52,13 @@ function keepPage(spool: Spool, rows: unknown[], rejects: Record<string, unknown
   const failed: string[] = [];
   const why = (err: unknown) => (err as Error).message;
   if (rows.length) {
-    try { spool.append(rows); } catch (err) { failed.push(`could not spool ${rows.length} usage rows: ${why(err)}`); }
+    try { spool.append(rows); } catch (err) { failed.push(`spool write failed for ${rows.length} usage rows: ${why(err)}`); }
   }
   let unrecorded = 0, first = "";
   for (const reject of rejects) {
     try { spool.reject(reject); } catch (err) { if (!unrecorded++) first = why(err); }
   }
-  if (unrecorded) failed.push(`could not record ${unrecorded} of ${rejects.length} rejected items: ${first}`);
+  if (unrecorded) failed.push(`rejects write failed for ${unrecorded} of ${rejects.length} items: ${first}`);
   if (failed.length) throw new Error(failed.join("; "));
 }
 
