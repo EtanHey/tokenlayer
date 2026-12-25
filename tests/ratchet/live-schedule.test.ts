@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { liveRows, plan } from "../../ratchet/live-schedule";
 
@@ -46,6 +46,25 @@ test("forced-failing run posts one line, a repeat posts nothing, recovery posts 
   const after = run(0);
   expect(after).toHaveLength(2);
   expect(after[1]).toContain("cleared jev_unreconciled_24h: value 0");
+});
+
+test("a broken JSON line is MISSING for its own row only: the others are judged and posted, and the line is never logged", () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md");
+  cpSync("ratchet", join(dir, "ratchet"), { recursive: true });
+  const printed = { shipper_live_lag_s: '{"value": private', jev_unreconciled_24h: "2", m1_disk_free_gb: "100" };
+  writeFileSync(join(dir, "ratchet/rows.json"), JSON.stringify({ schema: 1, rows: Object.keys(printed).map((id) => rows.find((r: { id: string }) => r.id === id)) }));
+  writeFileSync(join(dir, "ratchet/live.ts"), `console.log((${JSON.stringify(printed)} as Record<string, string>)[process.argv[2]!]);`);
+  const p = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], {
+    cwd: dir, env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: join(dir, "state.json"), TOKENLAYER_RATCHET_OVERRIDE: "" },
+  });
+  const err = p.stderr.toString();
+  expect(p.stdout.toString() + err).not.toContain("private");
+  expect({ exit: p.exitCode, err }).toEqual({ exit: 0, err: "shipper_live_lag_s: last line is not valid JSON\n" });
+  expect(posts(readFileSync(outbox, "utf8")).map((l) => l.replace(/^.* FAIL /, ""))).toEqual([
+    "shipper_live_lag_s: value MISSING, threshold ≤ 60 s", "jev_unreconciled_24h: value 2, threshold ≤ 0 calls",
+  ]);
+  expect(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).rows.m1_disk_free_gb).toBe("pass");
 });
 
 test("refuses to run without an explicit outbox", () => {
