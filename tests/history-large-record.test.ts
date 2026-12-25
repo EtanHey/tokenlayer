@@ -53,7 +53,7 @@ for (const compressed of [false, true]) {
         }
         const raw = Buffer.concat([header, blob(65536), blob(65537)]), f = fixture(raw, compressed);
         await expect(verifySource(f.source, f.roots, undefined, cap)).resolves.toBeFunction();
-    });
+    }, 20_000); // Four sources, three of 16 MiB, written and read: 1.8 s on a fast GitHub machine.
     test(`unset reader accepts 2 MiB; explicit 1 MiB refuses / 16 MiB accepts (${compressed ? 'zstd' : 'plain'})`, async () => {
         const raw = blob(2 * MiB), f = fixture(raw, compressed);
         const read = async (limit?: number) => {

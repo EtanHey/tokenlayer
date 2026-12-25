@@ -164,6 +164,8 @@ jobs:
           sed 's/^/own runner: /' "$TOKENLAYER_TEST_TIMING_FILE"
           test ! -f "$RATCHET_UNIT_JUNIT" || grep -oE '<testcase name="[^"]*"[^>]* time="[0-9.]+"[^>]*>' "$RATCHET_UNIT_JUNIT" |
             sed -E 's/^<testcase name="([^"]*)".* time="([0-9.]+)" file="([^"]*)" line="([0-9]+)".*/\2 \3:\4 \1/' | sort -rn | awk '$1 >= 0.8 { print "own test: " $0 }'
+          echo "::notice title=Main's runner::$(grep -hE ' unit-(shard-[0-9]+|serial) ' "$RUNNER_TEMP/test-file-timings.txt" | paste -sd ',' -)"
+          echo "::notice title=This PR's runner::$(grep -hE ' unit-(shard-[0-9]+|serial) | warning ' "$TOKENLAYER_TEST_TIMING_FILE" | paste -sd ',' -)"
           exit "$status"
   raise-floor:
     needs: ci
