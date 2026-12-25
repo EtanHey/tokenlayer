@@ -173,14 +173,16 @@ test("the log names an error's code or class, never its message", async () => {
   expect(f.logs.join()).not.toMatch(/private|missing|inbox/);
 });
 
-test("a model or effort that is not a plain short name is not printed", () => {
+test("only a Codex model id and a known effort are printed", () => {
   const line = (model: string, effort: string) => report([thread(41, steady(10), { model, effort })], beats, due).split("\n")[1];
-  expect(line("gpt-6.1-terra", "low")).toContain(", gpt-6.1-terra low, ");
-  expect(line("a".repeat(40), "b".repeat(12))).toContain(`, ${"a".repeat(40)} ${"b".repeat(12)}, `);
-  for (const bad of ["", "two words", `${FIXTURE_HOME}/notes`, "name\nnext", "name\n", "a".repeat(41)]) {
+  for (const model of ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6", "gpt-6.1-astra-mini"]) expect(line(model, "low")).toContain(`, ${model} low, `);
+  for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) expect(line("gpt-6-luna", effort)).toContain(`, gpt-6-luna ${effort}, `);
+  const word = "qzkfwmxrtbvjhplncdgs"; // 20 letters with no meaning, like an opaque credential
+  for (const bad of [word, "", "two words", "private", `${FIXTURE_HOME}/notes`, "name\nnext"]) {
     expect(line(bad, bad)).toContain(", unknown model unknown effort, ");
   }
-  expect(line("gpt-6.1-terra", "b".repeat(13))).toContain(", gpt-6.1-terra unknown effort, ");
+  for (const bad of ["gpt-6-luna\n", "gpt-6-luna notes", "xgpt-6-luna", "gpt-6-a-b-c", `gpt-6-${"a".repeat(40)}`]) expect(line(bad, "low")).toContain(", unknown model low, ");
+  for (const bad of ["high\n", "highest", "constructor"]) expect(line("gpt-6-luna", bad)).toContain(", gpt-6-luna unknown effort, ");
 });
 
 test("threads started in the same minute, or the same millisecond, have different ids", () => {

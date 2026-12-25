@@ -80,8 +80,10 @@ const dayTime = (ms: number) => `${israel(ms, { day: "numeric", month: "short" }
 const hours = (ms: number) => `${Math.floor(ms / HOUR)} h ${String(Math.floor(ms % HOUR / MIN)).padStart(2, "0")} min`;
 /** The id's last group. Its first groups are the start time, and threads started together share them. */
 const sessionId = (path: string) => /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-([0-9a-f]{12})\.jsonl/.exec(basename(path))?.[1] ?? "unknown";
-/** Model and effort come from a session's own lines, so only a plain short name is repeated in a post. */
-const plainName = (value: string, max: number, otherwise: string) => value.length <= max && /^[\w.-]+$/.test(value) ? value : otherwise;
+// Model and effort come from a session's own lines, so a post repeats only a Codex model id and a known effort.
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const modelName = (model: string) => model.length <= 40 && /^gpt-\d+(\.\d+)?(-[a-z]+){0,2}$/.test(model) ? model : "unknown model";
+const effortName = (effort: string) => EFFORTS.includes(effort) ? effort : "unknown effort";
 
 export function report(threads: Thread[], beats: Beat[], now: Date): string {
   const long = longThreads(threads, now), at = now.getTime();
@@ -92,7 +94,7 @@ export function report(threads: Thread[], beats: Beat[], now: Date): string {
     lines.push(`- ${machine.toUpperCase()}: no fresh data ${last === undefined ? "at all" : `since ${dayTime(last)}`}, so its threads may be missing here`);
   }
   for (const t of long.slice(0, MAX_LINES)) {
-    lines.push(`- ${t.machine.toUpperCase()}, ${repoFolder(t.cwd)}, ${plainName(t.model, 40, "unknown model")} ${plainName(t.effort, 12, "unknown effort")}, ${t.turns} turns, `
+    lines.push(`- ${t.machine.toUpperCase()}, ${repoFolder(t.cwd)}, ${modelName(t.model)} ${effortName(t.effort)}, ${t.turns} turns, `
       + `${hours(t.workMs)}, ${dayTime(t.calls[0]!)} to ${dayTime(t.calls.at(-1)!)}, id ${sessionId(t.path)}`);
   }
   if (long.length > MAX_LINES) lines.push(`and ${long.length - MAX_LINES} more`);
