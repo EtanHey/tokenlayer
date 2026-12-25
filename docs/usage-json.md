@@ -99,16 +99,18 @@ already read an absent driver as unknown).
 T3 can stop refreshing Codex while idle. When its selected reading is stale or missing,
 the writer asks `~/.local/bin/codex app-server` for `account/rateLimits/read` without
 starting a turn. A fresh answer has source `codex-cli` and follows the same window rules.
+The CLI fallback skips the monthly credit limit (`individualLimit`).
 The writer records the attempt time and numeric window data in a private
 `codex-limits.json` beside `usage.json`. For five minutes it reuses the answer with its
-original `observed_at` and checks resets again. A failed ask (including a missing CLI,
-five-second timeout or more than 64 KiB of stdout) leaves T3's stale reading in place
-for the same retry interval. A fresh T3 reading always wins.
+original `observed_at` and checks resets again. After a failed retry (including a missing CLI,
+15-second timeout or more than 64 KiB of stdout), the last CLI answer remains available
+until stale. Then the writer falls back to T3. A fresh T3 reading always wins.
 
 The CLI reply cannot confirm that the account still matches T3's cached sign-in.
 CLI readings omit `account_handle` and `account_proof`. The transfer still carries the
 meters, but the M1 cannot verify a shared account. It can still combine history for
-matching windows and reset times. Otherwise it keeps its own series.
+matching windows and reset times. Without a handle, a different reset time puts M1 rows
+in their own series, so the page can say “account not matched” when only the M1 reports.
 
 ### Counted use (`vendors.<v>.use`)
 

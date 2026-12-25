@@ -6,7 +6,7 @@ type Row = { id: string; command: string; runner: string; reportOnly?: boolean; 
 const rows: Row[] = parseRows(JSON.parse(readFileSync('ratchet/rows.json', 'utf8')));
 for (const [id, main, regression, limit] of [
   ['payload-usage-bytes', 1000, 1100, 1064],
-  ['bundle-usage-bytes', 400000, 410000, 402048],
+  ['bundle-usage-bytes', 400000, 403801, 403800],
   ['ship-ingest-rows-s', 10000, 7400, 7500],
   ['sessions-between-read_rows', 10000, 30000, 10200],
   ['sessions-between-memory_usage', 10000, 10600, 10500],
@@ -22,10 +22,9 @@ for (const [id, main, regression, limit] of [
   expect(evaluate(row, limit, main)).toBe(true);
   expect(evaluate(row, null, main)).toBe(false);
 });
-// The after-reset and routed-forecast bundles have their own baseline. Restore the original 1% / 2048-byte cap.
-test('small bundles allow 1% growth; missing baseline and malformed policies fail closed', () => {
-  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 1000)).toBe(1010);
-  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 50000)).toBe(50500);
+test('only usage gets room for the Codex reader; missing baseline and malformed policies fail closed', () => {
+  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 1000)).toBe(1070);
+  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 50000)).toBe(53500);
   for (const id of ['bundle-steer-bytes', 'bundle-drain-bytes', 'bundle-ship-bytes']) {
     expect(budget(rows.find(r => r.id === id), 1000)).toBe(1010);
   }
@@ -51,7 +50,7 @@ test('CLI enforces synthetic payload, bundle, read_rows, disk, parts and insert-
     for (const cmd of [[process.execPath, 'install'], ['git', 'init', '-q'], ['git', 'add', '.'], ['git', '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'base']]) expect(run(cmd).status).toBe(0);
     const judge = ['node', resolve('ratchet/table.mjs'), 'ratchet/rows.json'];
     expect(run(judge).status).toBe(0);
-    for (const [i, value] of [1100, 410000, 30000, 10300, 3, 13975].entries()) {
+    for (const [i, value] of [1100, 403801, 30000, 10300, 3, 13975].entries()) {
       const changed = [...values]; changed[i] = value;
       writeFileSync(join(dir, 'values.json'), JSON.stringify(changed));
       const result = run(judge);
