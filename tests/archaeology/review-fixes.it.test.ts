@@ -59,8 +59,10 @@ test.skipIf(!clickhouseBinary())(`MUST-1 ${root} cold zst: ${first} first has on
 
 test.skipIf(!clickhouseBinary())("NIT-C unresolved owner fails closed with an egress-sanitized path", async () => {
   mkdirSync(".local", { recursive: true });
-  const dir = realpathSync(mkdtempSync(".local/unresolved-owner-")), sessions = join(dir, "sessions"); mkdirSync(sessions);
-  const secret = "sk-ant-api03-" + "x".repeat(48), path = join(sessions, `unattributed-${secret}.jsonl`), out = join(dir, "existing.tsv");
+  const dir = realpathSync(mkdtempSync(".local/unresolved-owner-PWD.Folder-")), sessions = join(dir, "sessions"); mkdirSync(sessions);
+  // The redactor may hide a long stretch of path near a word like PWD, which a random folder name can hold; this one always does.
+  // The dot keeps "unattributed-" out of that stretch.
+  const secret = "sk-ant-api03-" + "x".repeat(48), path = join(sessions, `owner.unattributed-${secret}.jsonl`), out = join(dir, "existing.tsv");
   writeFileSync(path, '{}\n');
   const local = await startLocalClickHouse({ prepare: applySchema });
   try {
