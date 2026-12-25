@@ -107,8 +107,9 @@ Once a day, at its first run from 07:30 Israel time, the same job posts the Code
 ran past 40 turns or 2 working hours over their whole life (`src/modelcheck/codex-long.ts`). A turn is one prompt with
 everything it set off; working hours leave out every gap over 30 minutes between model calls. It reads only ClickHouse.
 A day with none posts the heading with 0, so a day without a post means the job is broken. A Mac with no successful
-shipping pass in the last 2 hours is named in the post. A failure is logged, retried on the next run and never changes
-the model check's result. `bun src/modelcheck/codex-long.ts` prints the list without posting it.
+shipping pass in the last 2 hours is named in the post. A failure is logged by its code only, retried on the next run and never changes
+the model check's result. The day is marked done before the post; if a failed post cannot be unmarked, the log says so
+and that day has no post. `bun src/modelcheck/codex-long.ts` prints the list without posting it.
 
 Replace `<path>` with the outbox file path. Later installs reuse the value from the installed plist.
 

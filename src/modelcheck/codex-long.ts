@@ -1,10 +1,10 @@
 // Once a day, from 07:30 Israel time: the Codex threads of the last 24 hours that ran past 40 turns or 2 working
 // hours, posted to the model check's inbox. Reads our own ClickHouse only: no hub call, no model call, no session file.
 // Run by hand (`bun src/modelcheck/codex-long.ts`) it prints the post and writes nothing.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { ClickHouse } from "../lib/clickhouse";
-import { formatError, sanitizeOutput, writeOut } from "../lib/egress";
+import { sanitizeOutput, writeOut } from "../lib/egress";
 import { loadEnvFiles } from "../lib/env";
 import { repoFromCwd } from "../lib/repo";
 import { toClickHouseTime } from "../lib/time";
@@ -24,7 +24,8 @@ const limits = `SETTINGS max_execution_time=${QUERY_LIMIT_S}, readonly=1`;
 
 /**
  * A turn is one prompt with everything it set off: one task_started line. A model call is one token_count line.
- * Lines count by content hash, so a rewritten file that shipped its lines again counts once.
+ * Lines count by content hash, so a rewritten file that shipped its lines again counts once. Lines dated after `now`
+ * (a Mac's clock ahead) are left out everywhere.
  */
 const threadsSQL = (now: Date) => {
   const table = "tokenlayer.session_events", at = `toDateTime64('${toClickHouseTime(now.getTime())}', 3, 'UTC')`;
@@ -34,12 +35,12 @@ const threadsSQL = (now: Date) => {
 ), life AS (
   SELECT machine, path, uniqExactIf(content_hash, role = 'task_started') AS turns,
     arraySort(groupUniqArrayIf(toUnixTimestamp64Milli(ts), role = 'token_count')) AS calls
-  FROM ${table} WHERE type = 'event_msg' AND role IN ('task_started', 'token_count') AND (machine, path) IN active
+  FROM ${table} WHERE type = 'event_msg' AND role IN ('task_started', 'token_count') AND ts <= ${at} AND (machine, path) IN active
   GROUP BY machine, path
 ), context AS (
   SELECT machine, path, argMax(cwd, ts) AS cwd, argMax(ifNull(model, ''), ts) AS model,
     argMax(JSONExtractString(raw, 'payload', 'effort'), ts) AS effort
-  FROM ${table} WHERE type = 'turn_context' AND (machine, path) IN active GROUP BY machine, path
+  FROM ${table} WHERE type = 'turn_context' AND ts <= ${at} AND (machine, path) IN active GROUP BY machine, path
 )
 SELECT machine, path, turns, calls, cwd, model, effort FROM life LEFT JOIN context USING (machine, path) ${limits}`;
 };
@@ -77,7 +78,10 @@ const israel = (ms: number, options: Intl.DateTimeFormatOptions) => new Date(ms)
 const time = (ms: number) => israel(ms, { hour: "2-digit", minute: "2-digit" });
 const dayTime = (ms: number) => `${israel(ms, { day: "numeric", month: "short" })} ${time(ms)}`;
 const hours = (ms: number) => `${Math.floor(ms / HOUR)} h ${String(Math.floor(ms % HOUR / MIN)).padStart(2, "0")} min`;
-const sessionId = (path: string) => /([0-9a-f]{8})(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl/.exec(basename(path))?.[1] ?? "unknown";
+/** The id's last group. Its first groups are the start time, and threads started together share them. */
+const sessionId = (path: string) => /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-([0-9a-f]{12})\.jsonl/.exec(basename(path))?.[1] ?? "unknown";
+/** Model and effort come from a session's own lines, so only a plain short name is repeated in a post. */
+const plainName = (value: string, max: number, otherwise: string) => value.length <= max && /^[\w.-]+$/.test(value) ? value : otherwise;
 
 export function report(threads: Thread[], beats: Beat[], now: Date): string {
   const long = longThreads(threads, now), at = now.getTime();
@@ -88,7 +92,7 @@ export function report(threads: Thread[], beats: Beat[], now: Date): string {
     lines.push(`- ${machine.toUpperCase()}: no fresh data ${last === undefined ? "at all" : `since ${dayTime(last)}`}, so its threads may be missing here`);
   }
   for (const t of long.slice(0, MAX_LINES)) {
-    lines.push(`- ${t.machine.toUpperCase()}, ${repoFolder(t.cwd)}, ${t.model || "unknown model"} ${t.effort || "unknown effort"}, ${t.turns} turns, `
+    lines.push(`- ${t.machine.toUpperCase()}, ${repoFolder(t.cwd)}, ${plainName(t.model, 40, "unknown model")} ${plainName(t.effort, 12, "unknown effort")}, ${t.turns} turns, `
       + `${hours(t.workMs)}, ${dayTime(t.calls[0]!)} to ${dayTime(t.calls.at(-1)!)}, id ${sessionId(t.path)}`);
   }
   if (long.length > MAX_LINES) lines.push(`and ${long.length - MAX_LINES} more`);
@@ -106,23 +110,43 @@ type Options = {
   read: (now: Date) => Promise<{ threads: Thread[]; beats: Beat[] }>;
 };
 
-/** Posts at the first run of an Israel day from 07:30. Never throws: a failed day is logged and tried again next run. */
+/** An error's code or class, never its message: that can hold a path or a piece of a query. */
+function errorLabel(error: unknown): string {
+  if (!(error instanceof Error)) return "unknown error";
+  const store = /^clickhouse query failed: HTTP (\d+)(?: exception (\d+))?/.exec(error.message);
+  if (store) return store[2] ? `ClickHouse ${store[2]}` : `ClickHouse HTTP ${store[1]}`;
+  return [(error as NodeJS.ErrnoException).code, error.name].find(v => typeof v === "string" && /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(v)) ?? "unknown error";
+}
+
+/**
+ * Posts at the first run of an Israel day from 07:30. Never throws: a failed day is logged and tried again next run.
+ * The day is marked done before the post and unmarked if the post fails, so nothing can post it twice. If it cannot be
+ * unmarked, or the process dies in between, that day has no post: a missing post is noticed, one every 15 minutes is noise.
+ */
 export async function dailyCodexLong(o: Options): Promise<void> {
   const say = (message: string) => o.log("codex long threads: " + message);
   try {
     if (time(o.now.getTime()) < POST_FROM) return say("not due before " + POST_FROM);
     const day = o.now.toLocaleDateString("sv-SE", { timeZone: "Asia/Jerusalem" }), file = o.state + "/codex-long-last-day";
-    if (existsSync(file) && readFileSync(file, "utf8").trim() === day) return say("already posted today");
+    if (existsSync(file) && readFileSync(file, "utf8").trim() === day) return say("already posted or skipped today");
     const { threads, beats } = await o.read(o.now);
     const post = report(threads, beats, o.now);
-    // The new state is on disk before the post, so a state that cannot be written stops the post instead of repeating it.
     mkdirSync(o.state, { recursive: true });
     writeFileSync(file + ".tmp", day + "\n");
-    appendFileSync(o.inbox, `\n${post}\n`);
     renameSync(file + ".tmp", file);
+    try {
+      appendFileSync(o.inbox, `\n${post}\n`);
+    } catch (error) {
+      try {
+        rmSync(file);
+      } catch (stuck) {
+        return say(`failed (${errorLabel(error)}) and the day's state could not be taken back (${errorLabel(stuck)}): no post today`);
+      }
+      throw error;
+    }
     say("posted");
   } catch (error) {
-    say("failed, next run tries again: " + formatError(error).split("\n")[0]!.slice(0, 200));
+    say(`failed (${errorLabel(error)}), next run tries again`);
   }
 }
 

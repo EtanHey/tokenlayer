@@ -38,6 +38,9 @@ test("whole life of active threads, each line once, with the latest model and ef
   await ship("m1", "bbbbbbbb", [context(60, "gpt-6.3-astra", "medium"), ...Array.from({ length: 40 }, (_, i) => turn(50 - i, i)), call(45), call(5)]);
   await ship("m1", "bbbbbbbb", [...Array.from({ length: 40 }, (_, i) => turn(50 - i, i))], "g2");
   await ship("m1", "cccccccc", [...Array.from({ length: 60 }, (_, i) => turn(1600 - i, i)), call(25 * 60)]);
+  // Lines dated after now (a Mac's clock ahead) are not part of any thread's life yet.
+  await ship("m4", "aaaaaaaa", [turn(-10, 41), call(-10), context(-10, "future-model", "low")], "g3");
+  await ship("m1", "bbbbbbbb", [turn(-10, 40), call(-10)], "g3");
   const beat = (machine: string, ago: number, result: string) => ({ machine, ts: toClickHouseTime(0), ingested_at: toClickHouseTime(now.getTime() - ago * MIN), result,
     error_class: result === "ok" ? "" : "other", files: 1, lines: 1, bytes: 1, duration_ms: 1 });
   await ch.client.insert("ship_heartbeat", [beat("m1", 1, "ok"), beat("m4", 200, "ok"), beat("m4", 1, "error")]);

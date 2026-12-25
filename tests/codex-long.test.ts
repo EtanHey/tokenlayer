@@ -47,16 +47,16 @@ test("a thread whose last call was 25 hours ago is not listed", () => {
 
 test("the post: heading, longest first, Mac, repo folder, model, effort, turns, hours, start, end and short id only", () => {
   const post = report([
-    thread(41, steady(10), { path: `${FIXTURE_HOME}/.codex/sessions/rollout-x-aaaaaaaa-0000-7000-8000-000000000000.jsonl` }),
+    thread(41, steady(10), { path: `${FIXTURE_HOME}/.codex/sessions/rollout-x-01a2a256-0000-7000-8000-aaaaaaaaaaaa.jsonl` }),
     thread(7, steady(125), { machine: "m1", effort: "high", cwd: `${FIXTURE_HOME}/.t3/worktrees/Gits/t3-1-2/voicelayer/src`,
-      path: `${FIXTURE_HOME}/.codex/sessions/rollout-x-bbbbbbbb-0000-7000-8000-000000000000.jsonl` }),
+      path: `${FIXTURE_HOME}/.codex/sessions/rollout-x-01a2a256-0000-7000-8000-bbbbbbbbbbbb.jsonl` }),
   ], beats, due);
   const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric", month: "short" });
   const weekday = due.toLocaleDateString("en-GB", { timeZone: "Asia/Jerusalem", weekday: "short" });
   expect(post.split("\n")).toEqual([
     `### tokenlayer-codex-long -> @orc (07:30 IST ${weekday}) 2 Codex threads past 40 turns or 2 hours in the last day`,
-    `- M1, voicelayer, gpt-6.3-astra high, 7 turns, 2 h 05 min, ${day(now)} 04:55 to ${day(now)} 07:00, id bbbbbbbb`,
-    `- M4, golems, gpt-6.3-astra medium, 41 turns, 0 h 10 min, ${day(now)} 06:50 to ${day(now)} 07:00, id aaaaaaaa`,
+    `- M1, voicelayer, gpt-6.3-astra high, 7 turns, 2 h 05 min, ${day(now)} 04:55 to ${day(now)} 07:00, id bbbbbbbbbbbb`,
+    `- M4, golems, gpt-6.3-astra medium, 41 turns, 0 h 10 min, ${day(now)} 06:50 to ${day(now)} 07:00, id aaaaaaaaaaaa`,
   ]);
   expect(post).not.toMatch(/Users|\.jsonl|\.codex/);
 });
@@ -115,7 +115,6 @@ test("a failed read never throws and is retried on the next run", async () => {
   using f = fixture();
   await dailyCodexLong({ ...f.o, read: async () => { throw Error("store down"); } });
   expect(f.posts()).toBe(0);
-  expect(f.logs.at(-1)).toContain("store down");
   await dailyCodexLong({ ...f.o, now: new Date(now + 15 * MIN) });
   expect(f.posts()).toBe(1);
 });
@@ -132,6 +131,66 @@ test("a failed post is not marked done, and an unwritable state never repeats a 
   await dailyCodexLong(g.o);
   expect(g.posts()).toBe(0);
   chmodSync(g.o.state, 0o700);
+});
+
+test("a state that cannot be put in place leaves the inbox untouched, run after run", async () => {
+  using f = fixture();
+  const file = join(f.o.state, "codex-long-last-day");
+  // The state file's place is taken while the store is being read, so only the final rename fails.
+  const read = async () => { mkdirSync(join(file, "taken"), { recursive: true }); return f.o.read(); };
+  for (const run of [1, 2]) {
+    await dailyCodexLong({ ...f.o, now: new Date(now + run * 15 * MIN), read });
+    expect([f.reads(), f.posts()]).toEqual([run, 0]);
+    rmSync(file, { recursive: true, force: true });
+  }
+  await dailyCodexLong({ ...f.o, now: new Date(now + 45 * MIN) });
+  expect(f.posts()).toBe(1);
+});
+
+test("a failed post whose state cannot be taken back skips the day and says so", async () => {
+  using f = fixture();
+  const { inbox, ...rest } = f.o;
+  // The inbox is looked up when the post is written: from then on nothing in the state folder can be removed.
+  await dailyCodexLong({ ...rest, get inbox() { chmodSync(f.o.state, 0o500); return join(f.dir, "missing", "inbox"); } });
+  chmodSync(f.o.state, 0o700);
+  expect(f.logs).toEqual(["codex long threads: failed (ENOENT) and the day's state could not be taken back (EACCES): no post today"]);
+  await dailyCodexLong({ ...f.o, inbox, now: new Date(now + 15 * MIN) });
+  expect([f.posts(), f.logs.at(-1)]).toEqual([0, "codex long threads: already posted or skipped today"]);
+});
+
+test("the log names an error's code or class, never its message", async () => {
+  using f = fixture();
+  const logged = async (o: Partial<typeof f.o>) => { await dailyCodexLong({ ...f.o, ...o }); return f.logs.at(-1); };
+  const failing = (error: unknown) => logged({ read: async () => { throw error; } });
+  const line = (label: string) => `codex long threads: failed (${label}), next run tries again`;
+  expect(await logged({ inbox: join(f.dir, "missing", "inbox") })).toBe(line("ENOENT"));
+  expect(await failing(Error("private words"))).toBe(line("Error"));
+  expect(await failing(new DOMException("private words", "TimeoutError"))).toBe(line("TimeoutError"));
+  expect(await failing(Error("clickhouse query failed: HTTP 500 exception 159 private words"))).toBe(line("ClickHouse 159"));
+  expect(await failing(Error("clickhouse query failed: HTTP 502 private words"))).toBe(line("ClickHouse HTTP 502"));
+  expect(await failing(Object.assign(Error("x"), { code: "/private/path", name: "private words" }))).toBe(line("unknown error"));
+  expect(await failing("private words")).toBe(line("unknown error"));
+  expect(f.logs.join()).not.toMatch(/private|missing|inbox/);
+});
+
+test("a model or effort that is not a plain short name is not printed", () => {
+  const line = (model: string, effort: string) => report([thread(41, steady(10), { model, effort })], beats, due).split("\n")[1];
+  expect(line("gpt-6.1-terra", "low")).toContain(", gpt-6.1-terra low, ");
+  expect(line("a".repeat(40), "b".repeat(12))).toContain(`, ${"a".repeat(40)} ${"b".repeat(12)}, `);
+  for (const bad of ["", "two words", `${FIXTURE_HOME}/notes`, "name\nnext", "name\n", "a".repeat(41)]) {
+    expect(line(bad, bad)).toContain(", unknown model unknown effort, ");
+  }
+  expect(line("gpt-6.1-terra", "b".repeat(13))).toContain(", gpt-6.1-terra unknown effort, ");
+});
+
+test("threads started in the same minute, or the same millisecond, have different ids", () => {
+  const file = (id: string) => ({ path: `rollout-x-${id}.jsonl` });
+  const post = report([
+    thread(43, steady(10), file("01a2a256-0f3e-7a10-8000-5c1d2e3f4a5b")),
+    thread(42, steady(10), file("01a2a256-9b41-7a10-8000-9e8d7c6b5a40")),
+    thread(41, steady(10), file("01a2a256-9b41-7a10-8000-0123456789ab")),
+  ], beats, due);
+  expect(post.match(/id \S+$/gm)).toEqual(["id 5c1d2e3f4a5b", "id 9e8d7c6b5a40", "id 0123456789ab"]);
 });
 
 test("the model check runs it, and its failure leaves the exit code alone", () => {
