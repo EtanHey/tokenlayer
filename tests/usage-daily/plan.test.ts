@@ -40,6 +40,16 @@ const labels = (rows: UsageDailyRow[]) =>
   rows.map(r => `${r.day} ${r.harness}/${r.client} ${r.project}/${r.model || "-"} ${r.input_tokens} ${r.source}`).sort();
 
 describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
+  test("T3 Codex cannot double a backfill, erase missing history or fund a loss with new generic usage", () => {
+    const codex = (n: number) => row(n, { harness: "codex" });
+    const backfill = [row(300, { source: "backfill" })];
+    expect(run(backfill, [codex(300)]).after).toEqual(backfill);
+    expect(run([row(300)], []).after).toEqual([row(300)]);
+    const split = [row(100), codex(200)];
+    expect(run([row(300)], split).after).toEqual(split);
+    expect(run(split, [row(200), codex(100)]).after).toEqual(split);
+  });
+
   test("an equal legacy row moves to Antigravity in T3 with every counter, and a retry changes nothing", () => {
     const stored = [row(300)];
     const { plan, after } = run(stored, [agy(300)]);

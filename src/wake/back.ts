@@ -44,7 +44,7 @@ export const NOBODY: ByHand = { titles: [], more: 0, unserved: 0, parked: 0 };
 export const newestReturn = (serving: Serving) =>
   serving.outages.reduce<string | null>((best, o) => best === null || Date.parse(o.since) > Date.parse(best) ? o.since : best, null);
 export const wokenFor = (since: string | null, woken: Woken) => since === null ? 0 :
-  Object.values(woken).filter(w => Math.abs(Date.parse(w.since) - Date.parse(since)) < SAME_MS).length;
+  Object.values(woken).filter(w => !w.outcome && Math.abs(Date.parse(w.since) - Date.parse(since)) < SAME_MS).length;
 
 /**
  * A title is text somebody typed, and the inbox is a file that agents read by line, by header and by "@name". So: one
