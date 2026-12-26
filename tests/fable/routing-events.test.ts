@@ -5,6 +5,62 @@ import { join } from "node:path";
 import { applyRouting } from "../../src/fable/routing";
 import { fakeHub, state } from "./fixtures";
 
+test("owed partition history never blocks routing while the log stays dead", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "routing-events-"));
+  const path = join(dir, "state"), events = join(dir, "events");
+  const hub = { ...fakeHub(), reloadBindings: async () => {} };
+  const load = () => JSON.parse(readFileSync(path, "utf8"));
+  try {
+    await applyRouting(state(), "partition", hub, { path, events });
+    let writes = 0;
+    await applyRouting(load(), "partition", hub, { path, get events() { return ++writes === 1 ? events : dir; } });
+    const counts = [];
+    for (const account of hub.obs) {
+      account.quota!.signals!["Anthropic-Ratelimit-Unified-7d-Utilization"] = "1";
+      hub.calls.length = 0;
+      await expect(applyRouting(load(), "run", hub, { path, events: dir })).rejects.toThrow(/EISDIR/);
+      counts.push(hub.calls.length);
+    }
+    expect(counts).toEqual([2, 1]);
+    await applyRouting(load(), "run", hub, { path, events });
+    const lines = readFileSync(events, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(lines).toHaveLength(4);
+    expect(lines[3]).toMatchObject({ op: lines[2].op, status: "readback" });
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+for (const stop of ["failed append", "before append", "after append"]) {
+  test(`owed OFF history survives ${stop} exactly once`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "routing-events-"));
+    const path = join(dir, "state"), events = join(dir, "events");
+    const hub = fakeHub();
+    const load = () => JSON.parse(readFileSync(path, "utf8"));
+    let writes = 0, snapshot = "";
+    try {
+      await applyRouting(state(), "off", hub, {
+        path, who: "dashboard",
+        get events() {
+          if (++writes <= hub.obs.length) return events;
+          snapshot = readFileSync(path, "utf8");
+          return stop === "after append" ? events : dir;
+        },
+      });
+      const restart = stop === "failed append" ? load() : JSON.parse(snapshot);
+      expect(restart.applied).toBe("OFF");
+      const owed = restart.pendingReadbacks[0];
+      if (stop === "failed append") await applyRouting(restart, "run", hub, { path, events: dir });
+      await applyRouting(stop === "failed append" ? load() : restart, "run", hub, { path, events });
+      await applyRouting(load(), "run", hub, { path, events });
+      const lines = readFileSync(events, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(lines).toHaveLength(3);
+      expect(lines[2]).toEqual(owed);
+      expect(load().pendingReadbacks).toBeUndefined();
+      expect(lines[2]).toMatchObject({ op: lines[0].op, stage: "off", status: "readback", who: "dashboard" });
+      expect(hub.calls).toHaveLength(2);
+    } finally { rmSync(dir, { recursive: true }); }
+  });
+}
+
 for (const mode of ["partition", "off"] as const) {
   test(`run reports the history error after saving confirmed ${mode}`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "routing-events-"));

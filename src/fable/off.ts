@@ -40,6 +40,8 @@ export async function restoreOff(
   op: string,
   persist = (s: State) => save(s),
   emit = event,
+  who?: "dashboard",
+  flush = (state: State) => flushReadbacks(state, persist, emit),
 ) {
   s.mode = "off";
   s.requested = { ...s.requested, mode: "off" };
@@ -103,6 +105,7 @@ export async function restoreOff(
     s.ops[op] = "done";
     const done = Object.keys(s.ops).filter((key) => s.ops[key] === "done");
     for (const key of done.slice(0, -200)) delete s.ops[key];
+    (s.pendingReadbacks ??= []).push({ op, stage: "off", status: "readback", at: new Date().toISOString(), who });
     persist(s);
   } catch (error) {
     s.applied = "UNKNOWN";
@@ -111,10 +114,22 @@ export async function restoreOff(
     persist(s);
     throw error;
   }
-  // Let the caller report an append failure without undoing a confirmed OFF.
-  try {
-    emit({ op, stage: "off", status: "readback", at: new Date().toISOString() });
-  } catch (error) {
-    return { error };
+  return flush(s);
+}
+
+/** Keep the original operation, confirmation time and actor across restarts. */
+export function flushReadbacks(
+  s: State, persist: (s: State) => void,
+  append: (entry: NonNullable<State["pendingReadbacks"]>[number]) => void,
+) {
+  while (s.pendingReadbacks?.length) {
+    const entry = s.pendingReadbacks[0];
+    try { append(entry); }
+    catch (error) { return { error }; }
+    s.pendingReadbacks.shift();
+    if (!s.pendingReadbacks.length) delete s.pendingReadbacks;
+    if (entry.stage === "partition" && s.mode === "partition")
+      s.partitionReadbackLogged = !s.pendingReadbacks?.some(line => line.stage === "partition");
+    persist(s);
   }
 }

@@ -431,7 +431,9 @@ confirmed change that matches the hub's state.
 
 If the hub confirms an explicit `partition` or `off` change but the history append fails, the dashboard and CLI
 keep the confirmed state and report the warning in `reason`. The controller's periodic `run` saves the confirmed
-state and then fails the pass with the append error so the operator can see it.
+state before reporting a failed append as a general controller error. Later passes retry the original readback
+after routing, so a broken history file cannot block quota changes. An already confirmed OFF retries its missing
+line without failing the pass or changing the hub again.
 
 When present, `skippedEvents` on `/api/state` or `/api/fable-split` counts malformed records skipped among the last
 50 nonempty history lines. A value of `null` means the log could not be read, so the number skipped is unknown.
