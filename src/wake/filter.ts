@@ -100,8 +100,8 @@ function returned(t: Stopped, serving: Serving, woken: Woken): { since: string }
   if (!now.serves) return { why: "no account serves this model yet" };
   const last = woken[t.id], again = refusedAgain(t, last);
   const outage = serving.outages.find(o => o.model === t.model && t.refusedAt <= Date.parse(o.since) &&
-    // After a wake that was refused again, any later return counts, whether or not its start was seen in time.
-    (again || t.refusedAt >= Date.parse(o.from) - EDGE_MS));
+    // A retry can fail in the same millisecond as the return it used. Only a later return releases it.
+    (again ? Date.parse(o.since) > Date.parse(last!.since) : t.refusedAt >= Date.parse(o.from) - EDGE_MS));
   if (outage) return { since: outage.since };
   if (t.refusedAt < Date.parse(now.since)) return { why: "refused before the outages on record", unsure: true };
   if (again) return { since: last!.since };
@@ -109,8 +109,11 @@ function returned(t: Stopped, serving: Serving, woken: Woken): { since: string }
   return { since: new Date(t.refusedAt).toISOString() };
 }
 
-/** `room`: how many messages this pass may still send. */
-export function judge(threads: Stopped[], serving: Serving, woken: Woken, exclude: Exclude[], now: number, room = BATCH): Verdict[] {
+export const REFUSED_PEER = "another thread woken after this return was refused again; waits for the next return";
+
+/** Find failed returns before reserving any of the shared batch for restart cuts. */
+export function planReturns(threads: Stopped[], serving: Serving, woken: Woken, exclude: Exclude[], now: number) {
+  const refused = new Set<string>();
   const first = threads.map((thread): Verdict => {
     const leave = (reason: string): Verdict => ({ thread, wake: false, reason });
     const no = thread.stopped ? "somebody stopped it" : blocked(thread, exclude), { refusal } = thread;
@@ -133,14 +136,19 @@ export function judge(threads: Stopped[], serving: Serving, woken: Woken, exclud
     if (last?.since !== back.since) return t3 && now > t3 - T3_NEAR_MS && now < t3 + T3_SLACK_MS
       ? { thread, wake: false, since: back.since, reason: "left to T3, which may go on with it itself about now" }
       : { thread, wake: true, reason: "an account serves its model again", since: back.since };
-    return { thread, wake: false, since: back.since, reason: refusedAgain(thread, last)
-      ? "woken after this return and refused again; waits for the next return" : "already woken after this return" };
+    // A later return would have given this retry a new since above. Peers can still carry older outages.
+    if (!refusedAgain(thread, last)) return { thread, wake: false, since: back.since, reason: "already woken after this return" };
+    refused.add(thread.model);
+    return { thread, wake: false, since: back.since, reason: "woken after this return and refused again; waits for the next return" };
   });
-  // One refused wake says the return is not real for this model: nobody else is sent into it.
-  const refused = new Set(first.filter(v => v.reason.startsWith("woken after this return and refused")).map(v => v.thread.model + " " + v.since));
-  return first.map(v => {
+  const select = (room = BATCH): Verdict[] => first.map(v => {
     if (!v.wake) return v;
-    if (refused.has(v.thread.model + " " + v.since)) return { ...v, wake: false, reason: "another thread woken after this return was refused again; waits for the next return" };
+    if (refused.has(v.thread.model)) return { ...v, wake: false, reason: REFUSED_PEER };
     return room-- > 0 ? v : { ...v, wake: false, reason: "waits its turn: " + BATCH + " at a time" };
   });
+  return { refused, select };
+}
+
+export function judge(threads: Stopped[], serving: Serving, woken: Woken, exclude: Exclude[], now: number, room = BATCH): Verdict[] {
+  return planReturns(threads, serving, woken, exclude, now).select(room);
 }

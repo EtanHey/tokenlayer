@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Serving } from "../fable/serving";
 import { parseServing } from "../fable/serving";
 import { backLine, heldOf, byHandOf, needsPerson, newestReturn, NOBODY, parseBack, SAME_MS, wokenFor, type Back } from "./back";
-import { BATCH, EXCLUDE, judge, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
+import { BATCH, EXCLUDE, judge, planReturns, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
 import { judgeCut, line, notice, parseSeen, tally, type Continued, type Cut, type CutVerdict, type Interval, type OpenCuts, type Relaunch, type Seen, type Server } from "./relaunch";
 
 export type Machine = "m1" | "m4";
@@ -196,6 +196,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   };
   const recent = (at: string) => d.now() - Date.parse(at) < RELAUNCH_MS;
   const failed: Interval[] = [];
+  let returns: ReturnType<typeof planReturns> | undefined;
   const look = (r: Relaunch, only?: string, pending: Interval[] = []) => {
     const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
     const open: OpenCuts = { ...memory.open };
@@ -230,7 +231,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     }
     for (const t of current) candidates.set(t.id, t);
     const active = [...candidates.values()].filter(t => d.now() - t.cutAt < RELAUNCH_MS);
-    return { open, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open) };
+    return { open, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open, returns?.refused) };
   };
   try {
     const server = d.server();
@@ -249,6 +250,9 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
       const retry = pending.filter(i => recent(i.at));
       try {
         reconcile();
+        if (serving) try {
+          returns = planReturns(d.threads(d.now() - LOOK_BACK_MS), serving, memory.woken, exclude, d.now());
+        } catch (error) { trouble(error, "T3 state unreadable"); }
         if (seen && relaunch && recent(relaunch.at)) {
           const scan = look(relaunch, undefined, retry);
           cuts = scan.verdicts;
@@ -364,19 +368,22 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
       if (again?.wake && again.thread.run === thread.run && again.thread.cutAt === thread.cutAt)
         await send(thread.id, () => memory.continued[thread.id] = { at: iso(), relaunch: again.relaunch, run: thread.run, cutAt: thread.cutAt });
     }
-    if (!serving) return finish();
-    const stopped = (only?: string, room?: number) => judge(d.threads(d.now() - LOOK_BACK_MS, only), serving, memory.woken, exclude, d.now(), room);
+    if (!serving || !returns) return finish();
     // What the relaunch cut goes first, out of the same allowance.
-    verdicts = stopped(undefined, BATCH - cuts.filter(v => v.wake).length);
+    verdicts = returns.select(BATCH - cuts.filter(v => v.wake).length);
     const waiting = verdicts.filter(v => v.since !== undefined).map(v => v.since!).sort();
-    status.waiting = waiting.length;
+    // The failed wake already supplies the waiting time for the cuts it holds.
+    status.waiting = waiting.length + cuts.filter(v => v.waitsForReturn).length;
     // Not from before the job could act, or the live check is red the moment a T3 that was closed starts again.
     if (waiting[0]) status.waitingSince = new Date(Math.max(Date.parse(waiting[0]), Date.parse(status.upSince!))).toISOString();
     const held = heldOf(verdicts), byHand = byHandOf(verdicts.map(v => v.thread), serving, d.now()), unsure = verdicts.filter(v => v.unsure).length;
     Object.assign(status, held, { unsure });
     status.byHand = verdicts.filter(v => needsPerson(v.thread, d.now())).length;
+    const checking: string[] = [];
     if (!d.dryRun) for (const { wake, thread, since } of verdicts) if (wake) {
-      const again = stopped(thread.id).find(v => v.thread.id === thread.id);
+      checking.push(thread.id); // Include earlier wakes in this batch in case one already failed.
+      const fresh = checking.flatMap(id => d.threads(d.now() - LOOK_BACK_MS, id));
+      const again = judge(fresh, serving, memory.woken, exclude, d.now()).find(v => v.thread.id === thread.id);
       if (again?.wake && again.since === since && again.thread.refusedAt === thread.refusedAt)
         await send(thread.id, () => memory.woken[thread.id] = { at: iso(), since: since!, run: thread.run, refusedAt: thread.refusedAt });
     }

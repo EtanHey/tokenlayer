@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import type { Serving } from "../fable/serving";
-import { BATCH, blocked, type Exclude, type Thread } from "./filter";
+import { BATCH, blocked, REFUSED_PEER, type Exclude, type Thread } from "./filter";
 
 /** Who runs T3's server on this Mac. T3's file holds more; nothing else of it is kept or printed. */
 export type Server = { pid: number; startedAt: string };
@@ -18,7 +18,7 @@ export type Cut = Thread & {
   /** It was waiting for a person's answer. */
   asked: boolean;
 };
-export type CutVerdict = { thread: Cut; relaunch: string; kind: "continued" | "due" | "left"; wake: boolean; reason: string };
+export type CutVerdict = { thread: Cut; relaunch: string; kind: "continued" | "due" | "left"; wake: boolean; reason: string; waitsForReturn?: true };
 /** What the last relaunch did here. Counts and times only: the other Mac reads this file. */
 export type Relaunch = { at: string; previous: string; cut: number; continued: number; due: number; left: number; why: Record<string, number>; olderOpen?: number; unreadable?: boolean };
 export type Interval = Pick<Relaunch, "previous" | "at">;
@@ -74,7 +74,8 @@ export function parseSeen(text: string): Seen {
 }
 
 /** What becomes of each cut thread. "due" ones get the continue line once T3 has had its time and an account serves. */
-export function judgeCut(threads: Cut[], current: string, serving: Serving | undefined, continued: Continued, exclude: Exclude[], now: number, open: OpenCuts): CutVerdict[] {
+export function judgeCut(threads: Cut[], current: string, serving: Serving | undefined, continued: Continued, exclude: Exclude[], now: number, open: OpenCuts,
+  refused: ReadonlySet<string> | undefined): CutVerdict[] {
   let room = BATCH;
   return threads.map((thread): CutVerdict => {
     const prior = open[thread.id], relaunch = prior?.run === thread.run ? prior.relaunch : current;
@@ -101,6 +102,8 @@ export function judgeCut(threads: Cut[], current: string, serving: Serving | und
       if (!serving) return say("due", "it is not known whether an account serves");
       if (!serving.models[thread.model]) return say("due", "the hub's controller does not know this model");
       if (!serving.models[thread.model]!.serves) return say("due", "no account serves this model yet");
+      if (!refused) return say("due", "could not check for refused wakes");
+      if (refused.has(thread.model)) return { ...say("due", REFUSED_PEER), waitsForReturn: true };
     }
     return room-- > 0 ? { thread, relaunch, kind: "due", wake: true, reason: "cut by the relaunch and not continued by T3" } : say("due", `waits its turn: ${BATCH} at a time`);
   });
