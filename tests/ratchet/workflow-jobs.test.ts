@@ -27,6 +27,7 @@ function problems(yaml: string) {
   const { ci, ratchet, property } = jobs as { ci: Job; ratchet: Job; property: Job };
 
   must(ci.if === "always()", "ci can be skipped");
+  must(ci.name === "${{ (github.event_name == 'push' || github.base_ref == 'main') && 'ci' || 'ci (base is not main)' }}", "ci stands for a judge that is not main's");
   must(Bun.deepEquals(needs(ci), others), "ci does not wait for every job");
   const all = Object.fromEntries(others.map((name) => [name, { result: "success", outputs: { record: '"$(exit 0)"\n' } }]));
   must(gate(ci, JSON.stringify(all)), "ci is red although every job succeeded");
@@ -66,7 +67,8 @@ test("ci is green only when every other job ended with success, and each suite r
 }, 20_000);
 
 for (const [name, before, broken, problem] of [
-  ["ci is skipped after a red job", "    if: always()\n    runs-on", "    runs-on", "ci can be skipped"],
+  ["ci is skipped after a red job", "    if: always()\n    # GitHub", "    # GitHub", "ci can be skipped"],
+  ["a stacked PR reports the check that main requires", "github.base_ref == 'main'", "github.base_ref != ''", "ci stands for a judge that is not main's"],
   ["ci does not wait for the property suite", "needs: [main-commit, property, ", "needs: [main-commit, ", "ci does not wait for every job"],
   ["ci accepts any end but a failure", '.result == "success"', '.result != "failure"', "ci is green with property: cancelled"],
   ["ci accepts a missing job", '(keys == ($expected | split(" ") | sort)) and ', "", "ci is green without property"],

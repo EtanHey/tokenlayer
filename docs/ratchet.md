@@ -22,7 +22,10 @@ policy rejection; its dependency-free fixture stubs only `bun install`.
 ### The jobs of a CI run
 
 `ci` is the only check that `main` requires. It runs always and is green only when every other job ended with
-exactly `success`; failed, cancelled, skipped, missing and unreadable are red.
+exactly `success`; failed, cancelled, skipped, missing and unreadable are red. GitHub creates the check when those
+jobs have ended, so after a label or body edit the previous result of the same commit stands for some minutes. A PR
+whose base is not `main` gets `ci (base is not main)` instead: its judge is that base's, and moving the PR to `main`
+must not carry the result over.
 
 | Job | What it runs |
 |---|---|
