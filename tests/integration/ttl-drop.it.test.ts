@@ -7,33 +7,44 @@ import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "..
 // part). Daily partitions with ttl_only_drop_parts drop a day once every row in it has expired, and rewrite nothing.
 describe.skipIf(!clickhouseBinary())("TTL drops whole days, never rewrites a partly expired part → real local ClickHouse", () => {
   let local: LocalClickHouse;
-  beforeAll(async () => { local = await startLocalClickHouse({ prepare: applySchema }); }, 40_000);
+  beforeAll(async () => {
+    local = await startLocalClickHouse({ prepare: applySchema });
+    // Leave the full 30 s poll plus setup before 23:59:59 UTC, when the late row expires.
+    const untilMidnight = 86_400_000 - Date.now() % 86_400_000;
+    if (untilMidnight < 33_000) await Bun.sleep(untilMidnight + 1);
+  }, 40_000);
   afterAll(async () => { await local?.stop(); });
 
   const rows = (where: string) => local.client.queryJSON<{ path: string }>(
     `SELECT path FROM tokenlayer.session_events WHERE ${where} ORDER BY path`).then(r => r.map(x => x.path));
 
   test("a fully expired day goes with its exempt rows kept; a partly expired day's part is untouched", async () => {
-    // Day D = the UTC day 30 days ago: its first row has expired, its last row has not (it expires at D+30 23:59:59).
-    await local.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, ts) VALUES
-      ('fixture', 'claude', 'partly-early', toDateTime64(toDate(now('UTC') - INTERVAL 30 DAY), 3, 'UTC')),
-      ('fixture', 'claude', 'partly-late', toDateTime64(toDate(now('UTC') - INTERVAL 30 DAY), 3, 'UTC') + INTERVAL 86399 SECOND)`);
-    // A day that expired a week ago, with an Antigravity row inside it, plus undated and recent rows.
-    await local.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, ts) VALUES
-      ('fixture', 'claude', 'gone', toDateTime64(toDate(now('UTC') - INTERVAL 40 DAY), 3, 'UTC') + INTERVAL 3600 SECOND),
-      ('fixture', 'antigravity', 'agy', toDateTime64(toDate(now('UTC') - INTERVAL 40 DAY), 3, 'UTC') + INTERVAL 7200 SECOND),
-      ('fixture', 't3', 'undated', toDateTime64(0, 3, 'UTC')),
-      ('fixture', 'codex', 'recent', now64(3, 'UTC') - INTERVAL 1 DAY)`);
     const partlyPart = () => local.client.queryJSON<{ part: string }>(
       "SELECT DISTINCT _part AS part FROM tokenlayer.session_events WHERE path LIKE 'partly-%'");
-    const partly = await partlyPart();
-    expect(partly).toHaveLength(1);
+    let partly: Awaited<ReturnType<typeof partlyPart>>;
+    await local.client.exec("SYSTEM STOP TTL MERGES tokenlayer.session_events");
+    try {
+      // Day D = the UTC day 30 days ago: its first row has expired, its last row has not (it expires at D+30 23:59:59).
+      await local.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, ts) VALUES
+        ('fixture', 'claude', 'partly-early', toDateTime64(toDate(now('UTC') - INTERVAL 30 DAY), 3, 'UTC')),
+        ('fixture', 'claude', 'partly-late', toDateTime64(toDate(now('UTC') - INTERVAL 30 DAY), 3, 'UTC') + INTERVAL 86399 SECOND)`);
+      // A day that expired a week ago, with an Antigravity row inside it, plus undated and recent rows.
+      await local.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, ts) VALUES
+        ('fixture', 'claude', 'gone', toDateTime64(toDate(now('UTC') - INTERVAL 40 DAY), 3, 'UTC') + INTERVAL 3600 SECOND),
+        ('fixture', 'antigravity', 'agy', toDateTime64(toDate(now('UTC') - INTERVAL 40 DAY), 3, 'UTC') + INTERVAL 7200 SECOND),
+        ('fixture', 't3', 'undated', toDateTime64(0, 3, 'UTC')),
+        ('fixture', 'codex', 'recent', now64(3, 'UTC') - INTERVAL 1 DAY)`);
+      expect(await rows("path = 'gone'")).toEqual(["gone"]);
+      partly = await partlyPart();
+      expect(partly).toHaveLength(1);
+    } finally {
+      await local.client.exec("SYSTEM START TTL MERGES tokenlayer.session_events");
+    }
 
     // Background TTL only: no OPTIMIZE. The expired day's drop is the proof the scheduler ran.
     const deadline = Date.now() + 30_000;
     while ((await rows("path = 'gone'")).length && Date.now() < deadline) await Bun.sleep(250);
     expect(await rows("path = 'gone'")).toEqual([]);
-    await Bun.sleep(2_000);
 
     expect(await rows("1")).toEqual(["agy", "partly-early", "partly-late", "recent", "undated"]);
     expect(await partlyPart()).toEqual(partly);
