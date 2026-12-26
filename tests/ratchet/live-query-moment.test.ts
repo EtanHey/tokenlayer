@@ -15,7 +15,7 @@ type Reading = (n: number) => string | Response | Promise<string | Response>;
 let merges: Reading, processes: Reading;
 // The two clocks of run n: how long its answer takes to come, and how long the store says the query took (a string is
 // sent as the header itself, null sends no header).
-let tripMs: (n: number) => number, storeMs: (n: number) => number | string | null;
+let tripMs: (n: number) => number, storeMs: (n: number) => number | string | null, body: (n: number) => string;
 const summary = (ms: number) => JSON.stringify({ read_rows: "10", result_rows: "1", elapsed_ns: String(Math.round(ms * 1e6)), memory_usage: "4096" });
 let seen: { what: "run" | "merges" | "processes"; sql: string; queryId: string }[], overlaps: number;
 let server: ReturnType<typeof Bun.serve>, home: string;
@@ -33,7 +33,7 @@ beforeAll(() => {
       if (what === "run") {
         if (tripMs(n)) await Bun.sleep(tripMs(n));
         const said = storeMs(n);
-        return new Response("s0\t10\n", said === null ? {} : { headers: { "X-ClickHouse-Summary": typeof said === "number" ? summary(said) : said } });
+        return new Response(body(n), said === null ? {} : { headers: { "X-ClickHouse-Summary": typeof said === "number" ? summary(said) : said } });
       }
       const answer = await (what === "merges" ? merges : processes)(n);
       return typeof answer === "string" ? new Response(answer) : answer;
@@ -41,7 +41,7 @@ beforeAll(() => {
   } });
 });
 afterAll(() => { server.stop(true); rmSync(home, { recursive: true, force: true }); });
-beforeEach(() => { merges = () => "0\t0\n"; processes = () => "0\t0\t\n"; tripMs = () => 0; storeMs = () => 45; seen = []; overlaps = 0; });
+beforeEach(() => { merges = () => "0\t0\n"; processes = () => "0\t0\t\n"; tripMs = () => 0; storeMs = () => 45; body = () => "s0\t10\n"; seen = []; overlaps = 0; });
 
 const env = (extra = {}) => childEnv({ HOME: home, CLICKHOUSE_URL: server.url.origin, CLICKHOUSE_USER: "fixture", CLICKHOUSE_PASSWORD: "private", ...extra });
 async function spawn(args: string[], extra = {}, cwd = process.cwd()) {
@@ -77,13 +77,28 @@ test("the value is the second slowest by the store's own clock, whatever the tri
 }, 15_000);
 
 test("an answer that does not say how long the store took is MISSING, never timed here instead", async () => {
-  for (const said of [null, "", "not json", "null", "{}", '{"elapsed_ns":""}', '{"elapsed_ns":"0"}', '{"elapsed_ns":"-5"}', '{"elapsed_ns":"1.5e7"}', '{"elapsed_ns":null}']) {
+  for (const said of [null, "", "not json", "null", "{}", '{"elapsed_ns":""}', '{"elapsed_ns":"0"}', '{"elapsed_ns":"-5"}', '{"elapsed_ns":"1.5e7"}', '{"elapsed_ns":null}', '{"elapsed_ns":["45000000"]}']) {
     // One such answer in 20 is enough: the second slowest of 19 is another number.
     seen = []; storeMs = (n) => n === 11 ? said : 45;
     const r = await spawn(["ratchet/live.ts", ID]);
     expect({ said, failed: r.exit !== 0, last: r.last }).toEqual({ said, failed: true, last: "" });
     expect(r.err).toContain("does not say how long the store took");
   }
+}, 30_000);
+
+test("an answer that is not the query's result is MISSING in both rows, however quick and well its header reads", async () => {
+  // All with status 200 and a good summary: an error after a row, none at all, cut short, or not a session and its count.
+  for (const bad of ["s0\t10\nCode: 395. DB::Exception: private\n", "s0\t10\n__exception__\nprivate\n", "", "s0\t10", "s0\n", "s0\t0\n", "s0\t10\t1\n"]) {
+    for (const id of [ID, "ch_live_query_trip_p95_ms"]) {
+      seen = []; body = (n) => n === 11 ? bad : "s0\t10\ns1\t2\n";
+      const r = await spawn(["ratchet/live.ts", id]);
+      expect({ bad, id, failed: r.exit !== 0, last: r.last }).toEqual({ bad, id, failed: true, last: "" });
+      expect(r.err).toContain("the answer is not the live query's result");
+    }
+  }
+  // Good: a name with an escaped tab, and an empty one.
+  body = () => "s\\t0\t10\n\t2\n";
+  expect((await probe()).value).toBe(45);
 }, 30_000);
 
 test("a busy moment: the most seen at any reading, even one that only one reading saw", async () => {

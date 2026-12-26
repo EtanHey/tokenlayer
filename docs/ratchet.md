@@ -101,6 +101,8 @@ state, posts nothing. A power cut is not covered (nothing is flushed to the disk
 Before rolling back `ratchet-live`, post any lines under `unsent` in `ratchet-live-state.json` by hand.
 The old job drops them. After rollback, compare the `fail` list in the job log with the open alarms.
 The old job can leave the `ch_live_query_p95_ms` alarm open after recovery.
+A rollback to the version before the store's clock counts a reading by that clock still under `waiting` together with the
+next one by the old clock: remove nothing, but check the first `ch_live_query_p95_ms` line after the rollback by hand.
 An old job reads the rest of a newer file. It drops `causes` and `unreadable`, so it is quiet again in the cases below, and
 posts a row that is `unknown` when it next measures it, on a line of its own.
 
@@ -115,7 +117,8 @@ Four things once kept it quiet without that being so. What the owner sees now:
   its wake job or its threads. Its line lists every fault, so the last one is the whole truth, also when one of two ends.
   A fault ends when its own Mac was read and is well, also while the other one sleeps: `cleared hub_tells_the_truth: nothing
   is wrong where the job could look (the M4 is not reachable)`. A Mac that cannot be looked at does not end its own fault: a
-  line posted meanwhile says `not looked at now, still open: M4 threads`. An alarm that is open when this version is installed has no cause yet and is posted once more.
+  line posted meanwhile says `not looked at now, still open: M4 threads`. An alarm that is open when this version is
+  installed has no cause yet and is posted once more.
 - **The state file is damaged:** not JSON, or a value in it of a kind this job never writes. The job measures and posts as
   always. One `NOTE the alarm job's saved state was damaged (kept as ratchet-live-state.json.damaged): …` says so, once; it
   opens no alarm, so nothing clears it. Every row is `unknown` then and is posted when it is next measured, good ones in one
@@ -175,7 +178,8 @@ proven, so the line says both numbers.
   in `system.query_log` said 1,568. It needs `wait_end_of_query=1`, which `src/lib/clickhouse.ts` always sets; without
   it the header goes out with the first block and said 305 of 917 ms. A request that arrives in pieces would count, but
   the probe's arrives in one.
-- **No header, or one that cannot be read, in any of the 20 answers is `MISSING`**, never the other clock.
+- **No header, or one that cannot be read, in any of the 20 answers is `MISSING`**, never the other clock. So is an
+  answer that is not the query's result, one or more lines of a session and its count: an error can come with status 200.
 - **What this row cannot see:** a slow way to the store. That is a busy Mac, a store too busy to take up a connection, or
   a slow answer on its way back, and the dashboard would feel all three. The line says it beside the value
   (`20 trips took up to 277 ms here`, the slowest of the 20 by the probe's own clock), but only trips so slow that the

@@ -22,10 +22,17 @@ const scalar = async (sql: string) => Number((await ch.exec(sql)).trim());
  * is MISSING: this program's clock is no stand-in, since on a busy Mac it also times this program waiting its turn.
  */
 function storeMs(headers: Headers): number {
-  let ns = '';
-  try { ns = String(JSON.parse(headers.get('x-clickhouse-summary') ?? '').elapsed_ns); } catch { /* the check below */ }
-  if (!/^[1-9]\d*$/.test(ns)) throw Error('the answer does not say how long the store took');
+  let ns: unknown;
+  try { ns = JSON.parse(headers.get('x-clickhouse-summary') ?? '').elapsed_ns; } catch { /* the check below */ }
+  if (typeof ns !== 'string' || !/^[1-9]\d*$/.test(ns)) throw Error('the answer does not say how long the store took');
   return Number(ns) / 1e6;
+}
+/**
+ * The live query answers with one line per session, its name (tabs and line ends escaped, may be empty) and a count, and
+ * at least one. Nothing else was a run of it: an error can come with status 200 and stand after good lines.
+ */
+function checkLiveAnswer(text: string): void {
+  if (!/^(?:[^\t\n]*\t[1-9]\d*\n)+$/.test(text)) throw Error("the answer is not the live query's result");
 }
 let value: number;
 if (id === 'claude_burn_2h') {
@@ -81,8 +88,9 @@ if (id === 'claude_burn_2h') {
   const trips: number[] = [];
   for (let i = 0; i < 20; i++) {
     const start = performance.now();
-    await ch.exec(LIVE_QUERY_SQL);
+    const text = await ch.exec(LIVE_QUERY_SQL);
     trips.push(performance.now() - start);
+    checkLiveAnswer(text);
   }
   value = trips.sort((a, b) => a - b)[18]!;
 } else if (id === 'ch_live_query_p95_ms') {
@@ -92,8 +100,9 @@ if (id === 'claude_burn_2h') {
   for (let i = 0; i < 20; i++) {
     let answer = new Headers();
     const start = performance.now();
-    await ch.exec(LIVE_QUERY_SQL, { queryId: `${own}run-${i}`, headers: (h) => { answer = h; } });
+    const text = await ch.exec(LIVE_QUERY_SQL, { queryId: `${own}run-${i}`, headers: (h) => { answer = h; } });
     trips.push(performance.now() - start);
+    checkLiveAnswer(text);
     times.push(storeMs(answer));
     await moment.read();
   }
