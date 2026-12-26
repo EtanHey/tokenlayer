@@ -91,6 +91,31 @@ export function prelude(mac: Mac, o: Options) {
     'lf() { launchctl print "$D/$1" 2>/dev/null | sed -n "s/^\t$2 = //p" | head -1 || true; }',
     // Wait up to $1 seconds for a condition.
     'within() { local n=$1; shift; for ((i = 0; i < n; i += 5)); do "$@" && return 0; sleep 5; done; "$@"; }',
+    // Share one sleep budget across the read-only probe, apply entry and final reload check.
+    // Use the run-check windows, collector join, Git timeout, restart or query limits.
+    `idle_waited=0
+wait_idle() {
+  local limit
+  case "$1" in
+    com.tokenlayer.usage) limit=90 ;;
+    com.tokenlayer.ratchet-live) limit=300 ;;
+    com.tokenlayer.agy-quota) limit=35 ;;
+    com.tokenlayer.modelcheck) limit=30 ;;
+    com.tokenlayer.hubupdate|com.tokenlayer.forecast|com.tokenlayer.usage-daily) limit=60 ;;
+    *) return 2 ;;
+  esac
+  while [[ -n $(lf "$1" pid) ]]; do
+    if (( idle_waited >= limit )); then
+      echo "$1: waited $idle_waited s"
+      echo "$1 is running: reload skipped"
+      return 1
+    fi
+    sleep 5
+    idle_waited=$((idle_waited + 5))
+  done
+  if [[ \${2:-} == probe ]]; then echo "$idle_waited"
+  elif [[ \${2:-} != quiet && $idle_waited -gt 0 ]]; then echo "$1: waited $idle_waited s"; fi
+}`,
     // Sample all fields together: drain can exit between two prints. Compare runs within this
     // observation window because bootout/bootstrap resets the count. Ignore nested state fields.
     `keepalive_ok() {
@@ -175,7 +200,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
         // setup.sh reloads what it renders. Reload an unchanged plist too: an earlier run may have stopped before its reload.
         // But not while the job is running: the bootout would kill that run (for hubupdate, perhaps mid-upgrade).
         // A scan that failed before naming this job says nothing about its plist: stop, never render on a guess.
-        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; elif [[ -n $(lf ${label} pid) ]]; then echo "${label} is running: reload skipped"; exit 1; elif [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; else ${reload}; fi` :
+        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; fi; wait_idle ${label} || exit 1; if [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; else ${reload}; fi` :
         `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; else ${restart}; fi`,
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
@@ -436,7 +461,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       idleJob: job('usage'),
       markerValid: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun && $(lf com.tokenlayer.usage program) == /opt/homebrew/bin/bun ]]',
       capture: 'log="$HOME/Library/Logs/tokenlayer/usage.log"; if [[ -f $log ]]; then stat -f "%i %z" "$log"; else echo "0 0"; fi',
-      apply: ['mkdir -m 700 -p "$B"', 'cp -p "$LA/com.tokenlayer.usage.plist" "$B/"', '"$APP/scripts/deploy/setup.sh" usage'],
+      apply: ['mkdir -m 700 -p "$B"', 'cp -p "$LA/com.tokenlayer.usage.plist" "$B/"', 'wait_idle com.tokenlayer.usage || exit 1', '"$APP/scripts/deploy/setup.sh" usage'],
       verify: `[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]] || exit 1
 within 90 ran_ok com.tokenlayer.usage
 log="$HOME/Library/Logs/tokenlayer/usage.log"
@@ -465,7 +490,7 @@ fi`,
         'git -C "$REPO" archive "$S" | tar -x -C "$TL/ratchet-live.new"',
         'mv "$TL/ratchet-live" "$B/ratchet-live" && mv "$TL/ratchet-live.new" "$TL/ratchet-live"',
         'fi',
-        'if [[ -n $(lf com.tokenlayer.ratchet-live pid) ]]; then echo "com.tokenlayer.ratchet-live is running: reload skipped"; exit 1; fi',
+        'wait_idle com.tokenlayer.ratchet-live || exit 1',
         '"$APP/scripts/deploy/setup.sh" ratchet-live',
         'touch "$MARK/m1-ratchet-live.loaded"',
       ],
@@ -662,12 +687,18 @@ free=$(df -g / | awk 'NR==2{print $4}')
       }
       const applied = !already && s.apply.length > 0;
       if (applied) {
+        const commands: string[] = [];
         if (s.idleJob) {
-          const idle = await o.exec(s.mac, script(s.mac, `[[ -z $(lf ${s.idleJob} pid) ]]`), 'probe', s.id);
-          if (idle.code !== 0) { failed = s; log(`      ${s.idleJob} is running: reload skipped`); break; }
+          const idle = await o.exec(s.mac, script(s.mac, `wait_idle ${s.idleJob} probe`), 'probe', s.id);
+          if (idle.code !== 0) { failed = s; log(indent(idle.out)); break; }
+          const waited = idle.out.trim() || '0';
+          if (!/^\d{1,3}$/.test(waited)) { failed = s; log('      invalid idle wait'); break; }
+          commands.push(`idle_waited=${waited}; wait_idle ${s.idleJob} quiet || exit 75`);
         }
-        changed.push(s);
-        const a = await o.exec(s.mac, script(s.mac, ['mkdir -m 700 -p "$MARK"', `rm -f "$MARK/${s.id}"`, ...s.apply].join('\n'), before[s.id]), 'apply', s.id);
+        commands.push('mkdir -m 700 -p "$MARK"', `rm -f "$MARK/${s.id}"`, ...s.apply);
+        const a = await o.exec(s.mac, script(s.mac, commands.join('\n'), before[s.id]), 'apply', s.id);
+        // Only an apply-entry timeout precedes every write. Later failures still need rollback.
+        if (!(s.idleJob && a.code === 75 && a.out.endsWith(`${s.idleJob} is running: reload skipped`))) changed.push(s);
         if (a.out) log(indent(a.out));
         if (a.code !== 0) { failed = s; log(`      FAILED (exit ${a.code})`); break; }
       } else if (already) log('      already in place: skipped');

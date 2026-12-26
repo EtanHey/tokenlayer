@@ -19,7 +19,7 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
   - **Never prints a secret value.** Env files are read only inside subshells.
 - Fix the cause of a failure and rerun. Completed jobs are skipped as long as their plists still follow `app/current`.
 - Each printed rollback removes that step's marker first. Jev on both Macs and usage on M4 compare installed bytes with SHA-256 checksums of the build outputs on every retry. This includes `threads-m4.js`. Missing or mismatched files or checksums trigger a rebuild.
-- Matching files alone cannot finish the M4 usage plist or M1 ratchet step. After setup reloads the job, launchd must show Homebrew Bun and a completed run with exit 0. Ratchet saves a `.loaded` receipt as soon as setup succeeds so retrying the heartbeat checks leaves the posting job alone. Rollback clears that receipt too. If either job is busy before reload, retry after it finishes.
+- Matching files alone cannot finish the M4 usage plist or M1 ratchet step. After setup reloads the job, launchd must show Homebrew Bun and a completed run with exit 0. Ratchet saves a `.loaded` receipt as soon as setup succeeds so retrying the heartbeat checks leaves the posting job alone. Rollback clears that receipt too.
 
 ## Order
 
@@ -50,14 +50,23 @@ The same step creates `session_folder_days` with its view and fills it from `ses
 
 ## Scheduled jobs follow their templates
 
+Before a reload, steps 15–19, 24 and 25 check for an active PID every five seconds. They wait
+without changing files or stopping the job. The initial check and the checks during apply share
+one budget. Usage and ratchet-live use their run-check windows of 90 and 300 seconds. Agy-quota
+gets its 35-second collector join window, modelcheck its 30-second Git timeout, and hubupdate,
+forecast and usage-daily 60 seconds each for a restart or a long query. These are wait limits,
+not guarantees that the whole job will finish in that time.
+
+The installer logs `<label>: waited <N> s` once if it waited. It continues as soon as the job
+is idle. If the job is still running at the deadline, it prints `<label> is running: reload skipped`
+and stops without marking the step complete. Retry after the job finishes.
+
 Steps 15–19 back up the installed plist and compare it with its template in the new pin:
 
 - **It differs:** `setup.sh <job> m1` renders, lints and reloads it. Modelcheck keeps the outbox from the
   installed plist; the other four have no value of their own to keep.
 - **It matches:** the job is only reloaded, once per installed commit. A reload runs agy-quota and usage-daily
-  straight away (`RunAtLoad`); hubupdate, forecast and modelcheck wait for their schedule. A job that is running
-  at that moment is left alone, and the step prints `<label> is running: reload skipped`. The install stops
-  without marking that step complete. Retry after the job finishes. This also applies when the plist differs.
+  straight away (`RunAtLoad`); hubupdate, forecast and modelcheck wait for their schedule.
 - **It is not installed:** forecast and modelcheck are skipped, never created. A missing hubupdate, agy-quota or
   usage-daily stops the run.
 - **The comparison gives no result for the job** (for example, another plist is malformed and stops the scan): the

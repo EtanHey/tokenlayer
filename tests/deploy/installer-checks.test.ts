@@ -322,7 +322,7 @@ test('KeepAlive rejects a terminating signal on a later run even without an exit
 });
 
 // Persist only this step's fake Mac between runs. Setup can stop after writing the plist.
-function retryFixture(id: string) {
+function retryFixture(id: string, busyAtApply = 0) {
   const home = mkdtempSync(join(tmpdir(), 'retry-'));
   const lines: string[] = [];
   const shell = (script: string) => {
@@ -330,11 +330,14 @@ function retryFixture(id: string) {
       launchctl() {
         case $1 in
           print) printf '\\tprogram = /opt/homebrew/bin/bun\\n\\truns = %s\\n\\tlast exit code = 0\\n' "$(wc -l < "$HOME/actions")"
-            if [[ -f $HOME/busy ]]; then printf '\\tpid = 77\\n'; fi ;;
+            if [[ -f $HOME/busy ]] && (( $(cat "$HOME/busy") > 0 )); then printf '\\tpid = 77\\n'; fi ;;
           *) echo "$1" >> "$HOME/actions" ;;
         esac
       }
-      sleep() { echo scheduled >> "$HOME/actions"; }
+      sleep() {
+        if [[ -f $HOME/busy ]]; then echo $(( $(cat "$HOME/busy") - $1 )) > "$HOME/busy"
+        else echo scheduled >> "$HOME/actions"; fi
+      }
       plutil() { cat "$4"; }
       git() { tar -cf - -C "$APP" .; }
       bun() { case $1 in build) echo built > "\${!#}" ;; ratchet/live.ts) if [[ -f $HOME/late ]]; then echo 999; else echo skip; fi ;; esac; }
@@ -359,8 +362,14 @@ SETUP
     home, shell, lines,
     actions: () => readFileSync(join(home, 'actions'), 'utf8').trim().split('\n'),
     install: (stopAfter = false) => run({ ...options, self: '/repo', apply: true, log: l => lines.push(l),
-      exec: async (_, script, kind, key) => key === id ? shell(script) :
-        { code: stopAfter && key === 'm4-drift' && kind === 'verify' ? 1 : 0, out: '' } }),
+      exec: async (_, script, kind, key) => {
+        if (key !== id) return { code: stopAfter && key === 'm4-drift' && kind === 'verify' ? 1 : 0, out: '' };
+        if (kind === 'apply' && busyAtApply) {
+          writeFileSync(join(home, 'busy'), String(busyAtApply));
+          busyAtApply = 0;
+        }
+        return shell(script);
+      } }),
     close: () => rmSync(home, { recursive: true, force: true }),
   };
 }
@@ -377,15 +386,45 @@ for (const id of ['m4-usage-plist', 'm1-ratchet-live']) {
       expect(f.actions()).toEqual(['old', 'reload']);
     } finally { f.close(); }
   });
-  test(`${id} leaves an active job alone and retries later`, async () => {
+  test(`${id} waits for an active job then reloads once`, async () => {
     const f = retryFixture(id);
     try {
-      writeFileSync(join(f.home, 'busy'), '');
+      writeFileSync(join(f.home, 'busy'), '15');
+      expect((await f.install()).ok).toBe(true);
+      expect(f.lines.filter(l => l.includes('waited 15 s'))).toHaveLength(1);
+      expect(f.actions()).toEqual(['old', 'reload']);
+    } finally { f.close(); }
+  });
+  test(`${id} leaves files untouched at the idle deadline`, async () => {
+    const f = retryFixture(id);
+    const limit = id === 'm4-usage-plist' ? 90 : 300;
+    try {
+      writeFileSync(join(f.home, 'busy'), String(limit + 5));
       expect((await f.install()).failed?.id).toBe(id);
+      expect(readFileSync(join(f.home, 'busy'), 'utf8').trim()).toBe('5');
+      expect(f.lines.join('\n')).toContain(`waited ${limit} s`);
+      expect(f.lines.join('\n')).toContain('is running: reload skipped');
+      expect(existsSync(join(f.home, '.config/tokenlayer/after-merge'))).toBe(false);
+      expect(existsSync(join(f.home, '.config/tokenlayer/backups'))).toBe(false);
+      expect(readFileSync(join(f.home, 'Library/LaunchAgents/com.tokenlayer.usage.plist'), 'utf8')).toBe('shim\n');
+      expect(existsSync(join(f.home, '.config/tokenlayer/ratchet-live/scripts'))).toBe(false);
       expect(f.actions()).toEqual(['old']);
     } finally { f.close(); }
   });
 }
+
+test('a second busy period shares the probe budget and offers no rollback for untouched files', async () => {
+  const f = retryFixture('m4-usage-plist', 80);
+  try {
+    writeFileSync(join(f.home, 'busy'), '15');
+    const result = await f.install();
+    expect(result.failed?.id).toBe('m4-usage-plist');
+    expect(result.changed.map(s => s.id)).not.toContain('m4-usage-plist');
+    expect(f.lines.filter(l => l.includes('waited 90 s'))).toHaveLength(1);
+    expect(existsSync(join(f.home, '.config/tokenlayer/after-merge'))).toBe(false);
+    expect(f.actions()).toEqual(['old']);
+  } finally { f.close(); }
+});
 
 test('retry after ratchet setup checks the heartbeat without posting twice', async () => {
   const f = retryFixture('m1-ratchet-live');
@@ -547,6 +586,10 @@ for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelc
       [[ $out != *'reload com.tokenlayer.${name}'* && $out == *'com.tokenlayer.${name} is running'* ]] || exit 95
       ! grep -qx '${name} m1' "$HOME/actions" || exit 94
       ${job.verify}`)).toBe(0);
+    expect(check(job.id, `${scheduled(name, 900)}
+      launchctl() { if [[ $1 == print && $elapsed -lt 10 ]]; then printf '\\tpid = 4242\\n'; fi; }`, `
+      out=$(${job.apply.join('\n')})
+      [[ $out == *'waited 10 s'*'reload com.tokenlayer.${name}' ]] || exit 95`)).toBe(0);
     expect(check(job.id, launchd(''), `
       [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]]`)).toBe(0);
   });
