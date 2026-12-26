@@ -210,6 +210,79 @@ describe("authentication schemes after secret flags", () => {
       expect(redactText(input)).toBe(`--token ${REDACTED} ${field}${REDACTED}\nnext`);
     }
   });
+
+  const a = ["fake", "word", "A"].join("");
+  const b = ["fake", "B"].join("");
+  for (const [i, input] of [
+    `--token Bearer Bearer ${a} next`, `--auth token Bearer ${a} next`, `--auth basic Bearer ${a} next`,
+    `--auth basic {"password": "${b}"} next`, `--token Bearer "password": "${b}" next`,
+    `--token Bearer ${a},password: ${b} next`, `--token Bearer ${a},Authorization: Basic ${b} next`,
+    `--token Bearer [--password ${a}] next`, `sh -c 't --token Bearer ${a}' --password 'one ${b}' next`,
+    `--token Bearer [--password Basic ${b}] next`,
+    `--token Bearer \\\n  ${a} next`,
+  ].entries()) {
+    test(`overlapping redactions and continuations ${i + 1}`, () => {
+      const out = redactText(input);
+      expect(out).not.toContain(a);
+      expect(out).not.toContain(b);
+      // An unquoted header already owns the rest of its line on main.
+      if (!input.includes(",password:") && !input.includes(",Authorization:")) expect(out.endsWith(" next")).toBe(true);
+      expect(redactText(out)).toBe(out);
+    });
+  }
+
+  test("only secret flags consume scheme credentials", () => {
+    for (const name of ["Bearer", "Basic", "Token", "Digest", "Negotiate", "NTLM", "OAuth", "ApiKey", "DPoP"]) {
+      expect(redactText(`--auth ${name} ${word} next`)).toBe(`--auth ${REDACTED} next`);
+    }
+    expect(redactText(`tool token=Bearer ${word} next`)).toBe(`tool token=${REDACTED} ${word} next`);
+    expect(redactText(`--auth Basic public: ${word}`)).toBe(`--auth ${REDACTED} ${word}`);
+    expect(redactText(`--auth Basic ${word} password: ${b}`)).toBe(`--auth ${REDACTED} password: ${REDACTED}`);
+    expect(redactText(`--auth Basic Bearer Token ${word} next`)).toBe(`--auth ${REDACTED} next`);
+    for (const flag of ["--auth-scheme", "--token-type"]) {
+      expect(redactText(`${flag} bearer https://localhost/x`)).toBe(`${flag} ${REDACTED} https://localhost/x`);
+    }
+  });
+
+  test("seed 415 never restores a word hidden by main", () => {
+    // Frozen 13bcaabb outputs, projected onto the visible sentinel words.
+    const tails = [
+      [`Bearer ${a} next`, []], [`{"password": "${b}"} next`, []],
+      [`[--password ${a}] next`, []], [`${a},password: ${b} next`, [a]],
+      [`${a},Authorization: Basic ${b} next`, [a]], [`${a} --secret '${b}' next`, [a]],
+      [`${a} --format ${b} next`, [a, b]],
+    ] as const;
+    let seed = 415;
+    const pick = <T>(items: readonly T[]) => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return items[Math.floor((seed >>> 0) / 2 ** 32 * items.length)]!;
+    };
+    let restored = 0;
+    for (let i = 0; i < 4096; i++) {
+      const [tail, visible] = pick(tails);
+      const flag = pick(["--token", "--auth", "--client-secret"]);
+      const scheme = pick(["Bearer", "basic", "Token", "NTLM"]);
+      const cmd = flag + pick([" ", "=", "\t"]) + scheme + pick(["  ", "\t", " "]) + tail;
+      const out = redactText(pick([cmd, JSON.stringify({ cmd }), JSON.stringify(JSON.stringify(cmd))]));
+      for (const value of [a, b]) if (!visible.some(v => v === value) && out.includes(value)) restored++;
+    }
+    expect(restored).toBe(0);
+  });
+
+  test("repeated quoted headers scale linearly from 100 to 400 kB", () => {
+    const line = "--token Bearer password:\"\\''\n";
+    const measure = (bytes: number) => {
+      const input = line.repeat(Math.ceil(bytes / line.length));
+      const start = process.cpuUsage();
+      redactText(input);
+      return process.cpuUsage(start).user;
+    };
+    measure(10000);
+    const small = Math.min(measure(100000), measure(100000));
+    expect(measure(400000)).toBeLessThan(small * 10);
+  }, 30000);
 });
 
 test("unquoted env-file values include punctuation and spaces", () => {
