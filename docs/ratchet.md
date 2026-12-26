@@ -1,6 +1,6 @@
 Add a schema-1 row to `ratchet/rows.json`. Commands exit nonzero on failure; numeric measurements print a finite last line. `real` rows include bug/fix SHAs. CI publishes the main-versus-PR table, including report-only M1 rows.
 
-PR CI archives the exact base SHA's `ratchet/` and benchmark into a separate temporary directory. Its table, policy guard, and measurement scripts judge the candidate source. Editing the PR's judge/measurement files cannot disable that gate. Row removal, looser ceilings/regression bands, command/metric/runner/direction/kind changes, and changed provenance require **both** the `ratchet-change` label and the exact `ratchet-change: <id> <field>=<JSON value> ...` line printed by the guard in the PR body (`ratchet-change: <id> removed` for removal). Label/body edits rerun CI. Ordinary improvements need no exception.
+PR CI archives `ratchet/` and the benchmark from the merge commit's first parent into a separate temporary directory. Its table, policy guard, and measurement scripts judge the candidate source. Editing the PR's judge/measurement files cannot disable that gate. Row removal, looser ceilings/regression bands, command/metric/runner/direction/kind changes, and changed provenance require **both** the `ratchet-change` label and the exact `ratchet-change: <id> <field>=<JSON value> ...` line printed by the guard in the PR body (`ratchet-change: <id> removed` for removal). Ordinary improvements need no exception.
 
 The measured source tree is exported with `git archive --output` into a separate
 scratch directory, then extracted from disk. Archive size is not bounded by
@@ -25,22 +25,26 @@ policy rejection; its dependency-free fixture stubs only `bun install`.
 exactly `success`; failed, cancelled, skipped, missing and unreadable are red. A PR whose base is not `main` gets
 `ci (base is not main)` instead: its judge is that base's, and moving the PR to `main` must not carry the result over.
 
-**After a label or body edit.** The edit starts a new run on the same commit, and GitHub creates that run's `ci` only
-when the other jobs have ended. Until then the check list still shows the earlier `ci`, perhaps green, but GitHub does
-not let it count: it takes a required check from the newest run of the workflow, and there it is missing. Seen on
-26 December 2026 on a throwaway PR (#455) with one job before `ci`:
+**One run per push.** Opening, reopening or pushing to a PR starts CI. Adding a size label or editing the review
+record leaves the suites running. A second push can still cancel them and leave a red `ci` on the earlier run.
+Keep `if: always()` because GitHub treats a skipped required check as passing.
 
-| State of the same commit | GitHub's merge state |
-|---|---|
-| `ci` green, all ended | `CLEAN` |
-| Body edited; new run going, its `ci` not there yet, the earlier `ci` still green | `BLOCKED`, at the first reading 8 seconds after the edit and at every reading until the new `ci` ended |
-| `ci` green, a job that is not required still running (the control) | `UNSTABLE` |
+After the five jobs succeed and before checkout, `ci` reads the current labels and body from GitHub. It fails
+if GitHub doesn't answer after three tries or returns a different head. Only `ci` gets pull request read access.
+If the disclosure was wrong, fix the label or the exact line and choose **Re-run failed jobs** or run
+`gh run rerun <run> --failed` with the run ID. When only the judge failed, only `ci` runs again on the PR.
+[GitHub retains outputs from jobs it skips on rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+The judge checks the four saved suite records against the same commits before using them.
 
-Between the edit and the start of its run (4 seconds there) the earlier result counts. Meanwhile
-`gh pr checks --required` prints the earlier `ci` and says "pass": do not merge on that command alone. Plain
-`gh pr checks` says "pending", and by its code `merge-preflight` refuses while a job runs.
+The check covers the disclosure at read time. Previously, removing either part started another run. Now even
+removing it after green leaves the check green. A reviewer can notice the removal, and the next PR run reads
+the changes. The push to main compares main with itself and won't catch a missing disclosure.
 
-Do not add an early check named `ci` to make this visible. Three forms were tried there. A first job that is also
+**After changing the base to main, take main in and push.** Changing the base alone no longer starts a run.
+The job name selects `ci` only for a push to main or a PR with `github.base_ref == 'main'`. A stacked PR's
+green check therefore cannot satisfy main's requirement. Without a qualifying `ci` the merge stays blocked.
+
+Do not add an early check named `ci` while the suites run. PR #455 tested three alternatives. A first job that is also
 named `ci`, whether it fails or is cancelled, counts beside the real one, and the PR stays `BLOCKED` after a green
 result. A check made through the API needs a write right, waited 2 minutes for a machine, landed among the checks of
 another workflow and stays pending until something ends it.
@@ -73,9 +77,12 @@ would charge the PR for limits already raised on the base. The judge, rows, trus
 measurements all use the first parent of this run's merge commit. The judge resolves `github.sha^1` locally.
 Both sides of the suite read that parent through the API before checkout. A push to main uses `github.sha` itself.
 
-GitHub builds `refs/pull/N/merge` with the target branch first and the PR head second. Even a fork or a head that
-is itself a merge supplies only the second parent. Like the event's base SHA, the first parent comes from GitHub
-and stays fixed for the run. [Conflicts prevent a pull_request run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+GitHub builds `refs/pull/N/merge` with the target first and the PR head second, even for a fork or a head
+that is itself a merge. [Conflicts prevent a pull_request run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+After a base change, GitHub can still run the merge into the old branch. For PRs targeting main, `ci` checks
+immediately after checkout that the first parent lies on main's first-parent history before loading policy.
+A stacked branch can become an ancestor through a merge without ever being main's head. If the check fails,
+merge main into the PR and push. Rerunning keeps the same merge commit.
 
 A stacked PR uses its target branch's judge. Its check is named `ci (base is not main)`, so moving it to main
 requires a fresh `ci` result. If that branch predates phases, the four suite jobs say so and leave both suites

@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+// @ts-expect-error untyped ratchet guard
+import { checkRows } from "../../ratchet/guard.mjs";
 
 // `ci` is the only check that main requires, so it must stand for every other job of the workflow, and the judge
 // must read each suite result from the job that made it. `problems` says what is wrong with a workflow's text;
@@ -54,13 +56,13 @@ function problems(yaml: string) {
   }
   for (const unreadable of ["", "{", "null", "{}", "[]"]) must(!gate(ci, unreadable), `ci is green for needs = ${unreadable}`);
 
-  // After a label or body edit GitHub blocks the merge because the new run has no `ci` yet. That needs a new run
-  // for each such edit, and one job named `ci`: GitHub counts every check of that name in the newest run.
-  for (const type of ["opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"]) must(on.pull_request.types.includes(type), `${type} starts no run`);
+  // The judge fetches current disclosures. A size label or review edit must not cancel and restart the suites.
+  must(Bun.deepEquals(on.pull_request.types, ["opened", "synchronize", "reopened"]), "unexpected PR triggers");
   const readOnly = (rights: unknown) => Bun.deepEquals(rights, { contents: "read" });
   must(readOnly(permissions), "the workflow may write");
   for (const [name, job] of Object.entries(jobs)) {
-    must(job.permissions === undefined || readOnly(job.permissions), `${name} may write`);
+    if (name === "ci") must(Bun.deepEquals(job.permissions, { contents: "read", "pull-requests": "read" }), "wrong judge permissions");
+    else must(job.permissions === undefined || readOnly(job.permissions), `${name} may write`);
     if (name !== "ci") must(job.name === undefined, `${name} has another name for its check`);
     must(![job, ...job.steps].some((part) => "continue-on-error" in part), `${name} may fail without anyone noticing`);
     if (others.includes(name)) must(job.if === undefined, `${name} can be skipped`);
@@ -70,6 +72,11 @@ function problems(yaml: string) {
   must(property.steps.some((step) => step.run === "bun run test:property"), "the property suite does not run");
 
   const judge = ci.steps.find((step) => step.name === "Ratchet (trusted base versus this PR)")!;
+  const checkout = ci.steps.findIndex(s => String(s.uses).startsWith("actions/checkout@"));
+  const guard = ci.steps[checkout + 1];
+  must(checkout >= 0 && checkout + 1 < ci.steps.indexOf(judge) && guard?.id === "main-history"
+    && guard.if === "github.event_name == 'pull_request' && github.base_ref == 'main'"
+    && !!guard.run?.includes("git rev-list --first-parent refs/remotes/origin/main"), "main history is not checked before policy");
   must(judge.if === undefined, "the judge can be skipped, or run after a red job");
   // Main is the first parent of GitHub's merge commit, for the judge and for the suite jobs.
   must(judge.env!.RATCHET_MEASURE_REF === "${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "the judge measures another main than the suite jobs");
@@ -93,13 +100,96 @@ function problems(yaml: string) {
   return found;
 }
 
+test("the judge accepts only bases on main's first-parent history", () => {
+  const { jobs: { ci } } = Bun.YAML.parse(text) as { jobs: { ci: Job } };
+  const script = ci.steps.find(s => s.id === "main-history")!.run!;
+  const cwd = mkdtempSync(join(tmpdir(), "main-history-"));
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=someone@example.com", ...args], { cwd });
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  try {
+    git("init", "--template=");
+    const tree = git("write-tree");
+    const commit = (name: string, ...parents: string[]) =>
+      git("commit-tree", tree, "-m", name, ...parents.flatMap(p => ["-p", p]));
+    const base = commit("main");
+    const stack = commit("stack", base);
+    const head = commit("head", stack);
+    const main = commit("later main", base, stack);
+    git("update-ref", "refs/remotes/origin/main", main);
+    git("merge-base", "--is-ancestor", stack, main);
+    const run = (parent: string) => Bun.spawnSync(["bash", "-e", "-c", script], {
+      cwd, env: { PATH: process.env.PATH!, GITHUB_SHA: commit("test merge", parent, head) },
+    });
+    expect(run(base).exitCode).toBe(0);
+    for (const parent of [stack, commit("other branch", base)]) {
+      const result = run(parent);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout.toString()).toContain("old base");
+    }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+const disclosure = "ratchet-change: count removed";
+const pr = { head: { sha: merge }, base: { ref: "main" }, labels: [{ name: "ratchet-change", id: 1 }], body: disclosure, title: "unused" };
+for (const [name, answer, outcome] of [
+  ["empty success", "", "unavailable"],
+  ["two answers", JSON.stringify(pr) + "\n" + JSON.stringify(pr), "unavailable"],
+  ["no answer", null, "unavailable"],
+  ["another head", { ...pr, head: { sha: parents[0] } }, "stale"],
+  ["label only", { ...pr, body: null }, "refused"],
+  ["line only", { ...pr, labels: [] }, "refused"],
+  ["both after two retries", pr, "accepted"],
+] as const) test(`current PR disclosure with ${name}`, () => {
+  const { jobs: { ci } } = Bun.YAML.parse(text) as { jobs: { ci: Job } };
+  const step = ci.steps[1]!;
+  expect(step.id).toBe("disclosure");
+  expect(step.if).toBe("github.event_name == 'pull_request'");
+  expect(step.env).toEqual({ GH_TOKEN: "${{ github.token }}", PR: "${{ github.event.number }}", HEAD_SHA: "${{ github.event.pull_request.head.sha }}" });
+  const judge = ci.steps.find(s => s.id === "ratchet")!;
+  expect(judge.env!.RATCHET_EVENT).toBe("${{ github.event_name }}");
+  expect(judge.run).toContain('if test "${RATCHET_EVENT:-}" = pull_request; then\n    export GITHUB_EVENT_PATH="$RUNNER_TEMP/ratchet-pr.json"\n  fi\n  node "$trusted/ratchet/table.mjs"');
+  const dir = mkdtempSync(join(tmpdir(), "disclosure-"));
+  try {
+    const github = `sleep() { :; }
+      gh() {
+        echo "$*" >> "$RUNNER_TEMP/calls"
+        [[ $(wc -l < "$RUNNER_TEMP/calls") -eq 3 && "$ANSWER" != unavailable ]] || return 1
+        printf '%s\\n' "$ANSWER"
+      }\n`;
+    const result = Bun.spawnSync(["bash", "-e", "-c", github + step.run], {
+      env: { PATH: process.env.PATH!, GITHUB_REPOSITORY: "o/r", PR: "23", HEAD_SHA: merge, RUNNER_TEMP: dir, ANSWER: typeof answer === "string" ? answer : answer ? JSON.stringify(answer) : "unavailable" },
+    });
+    expect(readFileSync(join(dir, "calls"), "utf8")).toBe("api repos/o/r/pulls/23\n".repeat(3));
+    if (outcome === "unavailable" || outcome === "stale") {
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout.toString()).toContain(outcome === "stale" ? "another head" : "Could not read");
+      return;
+    }
+    if (typeof answer === "string") throw Error("unexpected disclosure");
+    expect(result.exitCode).toBe(0);
+    const event = JSON.parse(readFileSync(join(dir, "ratchet-pr.json"), "utf8"));
+    expect(event).toEqual({ pull_request: { head: pr.head, base: pr.base, labels: answer!.labels.map(({ name }) => ({ name })), body: answer!.body } });
+    const judgeRemoval = () => checkRows([{ id: "count" }], [], event);
+    if (outcome === "accepted") judgeRemoval();
+    else expect(judgeRemoval).toThrow(disclosure);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("ci is green only when every other job ended with success, and each suite result comes from its own job", () => {
   expect(problems(text)).toEqual([]);
 }, 20_000);
 
+const historyStep = text.match(/^      - name: Check main history\n[\s\S]*?(?=^      - )/m)?.[0] ?? "";
+const throughJudge = text.slice(text.indexOf(historyStep) + historyStep.length, text.indexOf("      - *clickhouse-phases", text.indexOf(historyStep)));
 for (const [name, before, broken, problem] of [
+  ["the history check is missing", historyStep, "", "main history is not checked before policy"],
+  ["any ancestor counts as main", "git rev-list --first-parent", "git merge-base --is-ancestor \"$first\"", "main history is not checked before policy"],
+  ["history is checked after policy", historyStep + throughJudge, throughJudge + historyStep, "main history is not checked before policy"],
   ["ci is skipped after a red job", "    if: always()\n    # GitHub", "    # GitHub", "ci can be skipped"],
-  ["a stacked PR reports the check that main requires", "github.base_ref == 'main'", "github.base_ref != ''", "ci stands for a judge that is not main's"],
+  ["a stacked PR reports the check that main requires", "|| github.base_ref == 'main'", "|| github.base_ref != ''", "ci stands for a judge that is not main's"],
   ["ci does not wait for the property suite", "needs: [property, ", "needs: [", "ci does not wait for every job"],
   ["a stage of jobs comes back", "    env: { SIDE: base, PHASE: parallel }\n", "    needs: property\n    env: { SIDE: base, PHASE: parallel }\n", "suite-main-parallel waits for another job"],
   ["the judge runs after a red job", "        id: ratchet\n", "        id: ratchet\n        if: always()\n", "the judge can be skipped, or run after a red job"],
@@ -114,7 +204,7 @@ for (const [name, before, broken, problem] of [
   ["main's job runs the PR's tree", "env: { SIDE: base, PHASE: serial }", "env: { SIDE: candidate, PHASE: serial }", "suite-main-serial runs something else"],
   ["main's jobs check out the PR", "          ref: ${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}\n", "", "suite-main-parallel checks out something else"],
   ["the judge reads main again", "RATCHET_MEASURE_REF: &base-ref ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "RATCHET_MEASURE_REF: &base-ref origin/main", "the judge measures another main than the suite jobs"],
-  ["a body edit leaves the old result", "reopened, edited, ", "reopened, ", "edited starts no run"],
+  ["a body edit starts the suites again", "synchronize, reopened]", "synchronize, reopened, edited]", "unexpected PR triggers"],
   ["a second job reports ci", "  property:\n    runs-on", "  property:\n    name: ci\n    runs-on", "property has another name for its check"],
   ["every job may write checks", "permissions:\n  contents: read\n", "permissions:\n  contents: read\n  checks: write\n", "the workflow may write"],
   ["one job may write", "permissions: { contents: read }", "permissions: { contents: write }", "raise-floor may write"],

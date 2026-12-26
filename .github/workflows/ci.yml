@@ -1,13 +1,12 @@
 name: CI
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 permissions:
   contents: read
-# A push, its new body and its label each start a run, because the row guard reads the label and the
-# body from the event. Only the newest run of a PR counts; a run on main is never cancelled.
+# The judge reads current labels and text. Only a newer run of this PR cancels its predecessor.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -198,6 +197,7 @@ jobs:
   # not the suite, on both trees. The timed rows compare the trees on this one machine; ingest alternates between them.
   # It runs always, because GitHub counts a skipped required check as passed.
   ci:
+    permissions: { contents: read, pull-requests: read }
     needs: [property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial]
     if: always()
     # GitHub shows this check only once the jobs above have ended; until then the last `ci` on the same commit counts.
@@ -219,8 +219,42 @@ jobs:
           jq -e --arg expected "$EXPECTED" '
             (keys == ($expected | split(" ") | sort)) and all(.[]; .result == "success")
           ' <<<"$NEEDS" >/dev/null || { echo '::error title=ci::Not every job ended with success.'; exit 1; }
+      - name: Read current PR labels and body before checkout
+        id: disclosure
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/ratchet-pr.json"
+          for wait in 2 10 0; do
+            if gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -es '
+              select(length == 1) | .[0] |
+              select((.head.sha | type == "string") and (.base.ref | type == "string") and
+                     (.labels | type == "array") and (.body == null or (.body | type == "string"))) |
+              {pull_request: {labels: [.labels[] | {name}], body, head: {sha: .head.sha}, base: {ref: .base.ref}}}
+            ' > "$file"; then
+              jq -e --arg sha "$HEAD_SHA" '.pull_request.head.sha == $sha' "$file" >/dev/null ||
+                { echo '::error title=ci::GitHub returned another head for this PR.'; exit 1; }
+              exit 0
+            fi
+            sleep "$wait"
+          done
+          echo '::error title=ci::Could not read the current PR from GitHub after three attempts.'
+          exit 1
       - *timing-files
       - *checkout
+      # After retargeting, GitHub can still run the merge into the previous base.
+      - name: Check main history
+        id: main-history
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: |
+          set -euo pipefail
+          first=$(git rev-parse --verify "$GITHUB_SHA^1")
+          line=$(git rev-list --first-parent refs/remotes/origin/main)
+          grep -qxF "$first" <<<"$line" || { echo '::error title=ci::This run merged the PR into its old base. Merge main into the PR and push.'; exit 1; }
       - *setup-bun
       - *tools
       - *clickhouse
@@ -230,6 +264,7 @@ jobs:
       - name: Ratchet (trusted base versus this PR)
         id: ratchet
         env:
+          RATCHET_EVENT: ${{ github.event_name }}
           TOKENLAYER_CH_PREWARM: '0'
           RATCHET_MEASURE_REF: &base-ref ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}
           RATCHET_BASE_REF: *base-ref
@@ -281,6 +316,9 @@ jobs:
             else
               # Nobody made these results, so the suites that start here must not see their empty variables.
               unset RATCHET_SUITE_BASE_PARALLEL RATCHET_SUITE_BASE_SERIAL RATCHET_SUITE_CANDIDATE_PARALLEL RATCHET_SUITE_CANDIDATE_SERIAL
+            fi
+            if test "${RATCHET_EVENT:-}" = pull_request; then
+              export GITHUB_EVENT_PATH="$RUNNER_TEMP/ratchet-pr.json"
             fi
             node "$trusted/ratchet/table.mjs" ratchet/rows.json
           else
