@@ -30,9 +30,9 @@ is missing. If a retry reused the snapshot, its rollback points to the first run
 
 | # | Mac | Step | Why here (receipt) | Check |
 |---|---|---|---|---|
-| 1 | M1 | commit | full SHA on origin/main (R10 §4 A) | ancestor of origin/main |
-| 2 | M4 | reachable | every M4 step needs it (R2 probe options) | ssh exits 0 |
-| 3–4 | both | root checkout → sha | `setup.sh pin` must exist in the checkout (Sol §5, R10 §4 A) | HEAD = sha, on main, clean |
+| 1 | M1 | commit | full SHA on origin/main (R10 §4 A) | ancestor of origin/main, root on main with no tracked changes |
+| 2 | M4 | reachable | every M4 step needs it (R2 probe options) | ssh exits 0, root on main with no tracked changes |
+| 3–4 | both | root checkout → sha | `setup.sh pin` must exist in the checkout (Sol §5, R10 §4 A) | HEAD = sha on main, no staged or unstaged tracked changes even on a retry. Untracked files are allowed. |
 | 5–6 | both | `setup.sh pin` | nothing reads `app/current` until a job is repointed (R10) | current → sha, marker |
 | 7 | M1 | `setup.sh config` | the reader profile must be live before R5's views (R4, R5, R6) | live = render; 8 GiB server, 2 GiB reader query, window order, writer profile unchanged; no restart |
 | 8 | M4 | writer env | before the M4 ship restarts on the writer login (R6) | mode 600, user name |
@@ -42,8 +42,12 @@ is missing. If a retry reused the snapshot, its rollback points to the first run
 | 15–19 | M1 | hubupdate, agy-quota, forecast if installed, usage-daily, modelcheck if installed | scheduled jobs follow the pin and [their templates](#scheduled-jobs-follow-their-templates) | drift reads `ok <job>`, launchd uses `app/current` |
 | 20–21 | both | jev bundle | J2 | installed bundle matches the build and a run exits 0 |
 | 22–24 | both | M4 usage and title bundles, title delivery to M1, M4 usage plist | U2–U4, R9, R11 §4.3 | fresh usage and titles, Homebrew bun, no new `vp:` lines after reload |
-| 25 | M1 | ratchet-live snapshot | once both ships beat (H1/H2) | tree matches the pin, load exits 0 and both heartbeat rows are ≤ 900 s |
+| 25 | M1 | ratchet-live snapshot | once both ships beat (H1/H2) | tree matches the pin, load exits 0 and each measured heartbeat age is ≤ 900 s. A skipped age is recorded as unmeasured. |
 | 26–28 | both | drift-ignore spendtable, `setup.sh drift` | R11 §4 | exit 0 (M1 allows ClickHouse drift until its window) |
+
+Step 25 writes the latest readings to `~/.config/tokenlayer/after-merge/<sha>/m1-ratchet-live`.
+If the M4 is asleep, for example, the receipt and the DONE line say `heartbeat age not measured on M4`.
+The install can finish. Rerun it when the Mac is awake to check the age and refresh the receipt.
 
 Step 9 applies [010a](../schema/010a_session_first_ingest.sql) and checks both `session_first_ingest`
 and `mv_session_first_ingest` before the lag reader runs. Rollback leaves the new objects in place.
