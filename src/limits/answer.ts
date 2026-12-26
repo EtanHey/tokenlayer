@@ -1,4 +1,5 @@
 import type { Observation } from "../fable/core";
+import type { readVendorSnapshot } from "../dashboard/vendors";
 import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } from "../forecast/history";
 import type { ClickHouse } from "../lib/clickhouse";
 import { authBlocked } from "../lib/credential-serving";
@@ -10,7 +11,8 @@ type Store = Pick<ClickHouse, "queryJSON">;
 type Source = { observations(): Promise<Observation[]>; mode(): string | undefined;
   ranks(rows: Observation[]): Map<string, number>;
   quota(q: Observation["quota"], window: string): { observed_at: string | null; reset: unknown; utilization: number | null };
-  model: string };
+  model: string; snapshot?: typeof readVendorSnapshot;
+  events?: () => { stage: string; kind: string; at: string; account: string }[] };
 type Level = { at: unknown; pct: unknown };
 const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimestamp64Milli(max(ts)) AS at,
  max(codex_primary_pct) AS pct FROM tokenlayer.session_events
@@ -39,6 +41,9 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
   const ranks = source.ranks(obs);
   const enabled = obs.filter(c => !c.disabled && c.status !== "disabled" && !authBlocked(c, now) && labelHash(c.auth_index))
     .sort((a,b) => ranks.get(a.id)! - ranks.get(b.id)!);
+  let events: ReturnType<NonNullable<Source["events"]>> = [];
+  try { events = source.events?.() ?? []; } catch { /* No proof of a saved reset. */ }
+  const weekly = new Map<string, { rows: Sample[]; saved: number[] }>();
   const limits = (["weekly", "fable"] as const).map(id => {
     const series = enabled.map(c => {
       const account = labelHash(c.auth_index);
@@ -49,7 +54,10 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
         samples.push({ at: Date.parse(q.observed_at), left: 100 - q.utilization * 100, reset: toMs(q.reset) });
       const cool = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === "credential").map(x =>
         Math.max(Date.parse(x.retry_at ?? "") || 0, now + (x.remaining_seconds ?? 0) * 1000)));
-      return { account, rows: samples, cool };
+      const saved = events.filter(e => e.stage === "reset-used" && e.kind === id && e.account === (c.email ?? c.id))
+        .map(e => Date.parse(e.at));
+      if (id === "weekly") weekly.set(account, { rows: samples, saved });
+      return { account, rows: samples, cool, saved, all: id === "fable" ? weekly.get(account) : undefined };
     });
     return limit(id, id === "weekly" ? "All models" : "Fable", series, now, mode);
   });
@@ -67,40 +75,66 @@ function vendors(rows: VendorRow[], sessions: Level[], now: number) {
     limits: [limit("weekly", name, [{ account: provider, rows: readings }], now)] });
   const limits = (["gemini", "other"] as const).map(id => {
     const key = "antigravity-" + id;
-    const short = samples(key + "-5h").at(-1);
+    const windows = samples(key + "-5h"), short = windows.at(-1);
     return limit(id, id === "gemini" ? "Gemini" : "Claude and GPT",
       [{ account: "antigravity", rows: samples(key + "-weekly") }], now, undefined,
-      short && { ...short, share: id === "gemini" ? 26 : 50 });
+      short && { ...short, share: id === "gemini" ? 26 : 50 }, windows);
   });
   return [single("codex", "Codex", joined), single("grok", "Grok Build", samples("cursor")),
     { provider: "antigravity", name: "Antigravity", accounts: 1, limits }];
 }
 
-export function limitsAnswer(store: Store, source: Source) {
+type Extra = { label: string; left: number; reset: number | null };
+function allowances(snapshot: Awaited<ReturnType<typeof readVendorSnapshot>> | null): Extra[] {
+  const windows = snapshot?.vendors?.cursor.windows ?? [];
+  const labels = new Map([["totalPercentUsed","All models (plan total)"],
+    ["autoPercentUsed","Grok, Composer & Auto"], ["apiPercentUsed","Other models"]]);
+  return windows.flatMap(w => {
+    const label = labels.get(w.id);
+    return label ? [{ label, left: 100 - w.pct, reset: w.resets_at ? Date.parse(w.resets_at) : null }] : [];
+  });
+}
+
+type Card = ReturnType<typeof claude> & { extra: Extra[]; stale_since: number | null };
+type Answer = { at: number; cards: Card[] };
+export function limitsAnswer(store: Store, source: Source, warm = false) {
   const weekly = reader<ClaudeRow>(store, claudeLiveSQL);
   const other = reader<VendorRow>(store, vendorLiveSQL);
   const levels = reader<Level>(store, sessionsSQL);
-  async function build() {
+  async function build(startup: boolean): Promise<Answer> {
     const at = Date.now(), signal = AbortSignal.timeout(10_000);
     const deadline = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     const safe = <T>(p: Promise<T>) => Promise.race([p, deadline]).catch(() => null);
-    const [accounts, rows, vendor, sessions] = await Promise.all([
+    const [accounts, rows, vendor, sessions, snapshot] = await Promise.all([
       safe(Promise.resolve().then(() => source.observations())), safe(weekly(at, signal)),
-      safe(other(at, signal)), safe(levels(at, signal))
+      safe(other(at, signal)), safe(levels(at, signal)), safe(Promise.resolve().then(() => source.snapshot?.() ?? null))
     ]);
-    if (!rows && !vendor && !sessions && last) throw Error("Limits unavailable");
+    if (startup && (!accounts || !rows || !vendor || !sessions)) throw Error("Warmup unavailable");
     const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], at);
-    return { at, cards: [card, ...vendors(vendor ?? [], sessions ?? [], at)] };
+    const failed = [!accounts || !rows, !vendor || !sessions, !vendor, !vendor];
+    const cards = [card, ...vendors(vendor ?? [], vendor && sessions ? sessions : [], at)].map((current,i) => {
+      const prior = last?.cards[i];
+      if (failed[i] && prior) return { ...prior, stale_since: prior.stale_since ?? at };
+      return { ...current, extra: current.provider === "grok" ? allowances(snapshot) : [],
+        stale_since: failed[i] ? at : null };
+    });
+    return { at: last && failed.every(Boolean) ? last.at : at, cards };
   }
-  type Answer = Awaited<ReturnType<typeof build>>;
   let last: Answer | undefined, pending: Promise<Answer> | undefined;
-  return async (force = false) => {
+  async function read(force = false, startup = false): Promise<Answer> {
     if (!last || force || Date.now() - last.at >= 20_000) {
-      pending ??= build().then(answer => last = answer).catch(error => {
+      pending ??= build(startup).then(answer => last = answer).catch(error => {
         if (last) return last;
         throw error;
       }).finally(() => { pending = undefined; });
     }
-    return last ?? pending!;
-  };
+    try { return last ?? await pending!; }
+    catch (error) {
+      if (!startup && warming) return read(true);
+      throw error;
+    }
+  }
+  let warming = warm;
+  if (warm) void read(false, true).catch(() => {}).finally(() => { warming = false; });
+  return read;
 }

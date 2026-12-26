@@ -1,9 +1,10 @@
 import { H, WEEK, project, type Point, type Short } from "./project";
 
 export type Sample = { at: number; left: number; reset: number | null };
-export type Series = { account: string; rows: Sample[]; cool?: number };
+export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[];
+  all?: Pick<Series, "rows" | "saved"> };
 type Segment = { kind: "read" | "same" | "unknown"; pts: Point[] };
-const byTime = (a: Sample, b: Sample) => a.at - b.at;
+const byTime = (a: { at: number }, b: { at: number }) => a.at - b.at;
 
 // Sessions supply a level only. Never carry a high-water mark through a vendor reset.
 export function codex(vendor: Sample[], sessions: Sample[]) {
@@ -17,12 +18,15 @@ export function codex(vendor: Sample[], sessions: Sample[]) {
   });
 }
 
-function timeline(rows: Sample[], now: number) {
-  const events: (Sample & { step?: boolean; gap?: Segment["kind"] })[] = [];
+function timeline(rows: Sample[], now: number, saved: number[] = []) {
+  const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
   for (const row of [...rows].filter(r => r.at <= now && r.left >= 0 && r.left <= 100 &&
     (r.reset === null || r.reset >= r.at)).sort(byTime)) {
-    if (previous?.reset && previous.reset <= row.at) {
+    const debit = previous && saved.find(t => t > previous!.at && t <= row.at);
+    if (previous && debit !== undefined) {
+      events.push({ at: debit, reset: row.reset, left: 100, step: true, saved: true, gap: "read" });
+    } else if (previous?.reset && previous.reset <= row.at) {
       events.push({ at: previous.reset, reset: null, left: 100, step: true,
         gap: row.at - previous.at > 2 * H ? "unknown" : "read" });
     }
@@ -32,7 +36,10 @@ function timeline(rows: Sample[], now: number) {
     events.push({ ...row, gap });
     previous = row;
   }
-  if (previous?.reset && previous.reset <= now) {
+  const debit = previous && saved.find(t => t > previous!.at && t <= now);
+  if (previous && debit !== undefined) {
+    events.push({ at: debit, reset: previous.reset, left: 100, step: true, saved: true, gap: "read" });
+  } else if (previous?.reset && previous.reset <= now) {
     events.push({ at: previous.reset, reset: previous.reset + WEEK, left: 100, step: true,
       gap: previous.left === 0 ? "same" : "unknown" });
     if (previous.left === 0 && previous.reset < now)
@@ -42,9 +49,39 @@ function timeline(rows: Sample[], now: number) {
   return events;
 }
 
-export function history(series: Series[], now: number) {
+export function history(series: Series[], now: number, short: Sample[] = []) {
+  const past_resets: { t: number; gain: number; account: string; used_saved: boolean }[] = [];
+  const holds: Point[] = [];
+  for (const r of [...short].sort(byTime)) {
+    const last = holds.at(-1);
+    if (last && last[1] > r.at) last[1] = r.at;
+    if (!r.left && r.reset && r.reset > r.at) holds.push([r.at, r.reset]);
+  }
+  const covered = (from: number, to: number) => {
+    let ms = Math.max(0, to - from);
+    for (const [a,b] of holds) ms -= Math.max(0, Math.min(to,b) - Math.max(from,a));
+    return ms / H;
+  };
   const levels = new Map<string, number>(), past: Segment[] = [];
-  const events = series.flatMap(s => timeline(s.rows, now).map((e,i,rows) =>
+  // The all-model gate affects serving time, never the numerator of Fable's own demand.
+  const gates = series.flatMap(s => s.all ? timeline(s.all.rows, now, s.all.saved)
+    .map(e => ({ at: e.at, account: s.account, blocked: e.left === 0 })) : []).sort(byTime);
+  const blocked = new Set<string>();
+  let gate = 0;
+  function servingTime(from: number, to: number) {
+    if (!gates.length) return covered(from, to);
+    const available = () => [...levels].some(([id,left]) => left > 0 && !blocked.has(id));
+    let hours = 0;
+    while (gate < gates.length && gates[gate]!.at <= to) {
+      const change = gates[gate++]!;
+      if (available()) hours += covered(from, change.at);
+      from = Math.max(from, change.at);
+      if (change.blocked) blocked.add(change.account);
+      else blocked.delete(change.account);
+    }
+    return hours + (available() ? covered(from, to) : 0);
+  }
+  const events = series.flatMap(s => timeline(s.rows, now, s.saved).map((e,i,rows) =>
     ({ ...e, account: s.account, since: rows[i-1]?.at ?? e.at }))).sort(byTime);
   const day = { hours: 0, used: 0 }, week = { hours: 0, used: 0 };
   let last: Point | undefined;
@@ -55,13 +92,21 @@ export function history(series: Series[], now: number) {
   };
   for (const e of events) {
     const old = levels.get(e.account);
+    const split = Math.max(last?.[0] ?? e.at, now - 24 * H);
+    if (last && last[1] > 0) {
+      const earlier = servingTime(Math.max(last[0], now - WEEK), Math.min(split,e.at));
+      const recent = servingTime(split, e.at);
+      day.hours += recent;
+      week.hours += earlier + recent;
+    }
+    if (e.step && e.at >= now - 96 * H && old !== undefined)
+      past_resets.push({ t: e.at, gain: 100 - old, account: e.account, used_saved: !!e.saved });
     levels.set(e.account, e.left);
     if (levels.size !== series.length) continue;
     const sum = [...levels.values()].reduce((a,b) => a + b, 0);
     const before = sum - e.left + (old ?? e.left);
     if (last) {
       for (const [bucket, span] of [[day, 24 * H], [week, WEEK]] as const) {
-        if (last[1] > 0) bucket.hours += Math.max(0, e.at - Math.max(last[0], now - span)) / H;
         // Another account's intervening reads do not shorten this account's sample interval.
         if (!e.step && e.at > now - span) {
           const fraction = e.since < now - span ? (e.at - now + span) / (e.at - e.since) : 1;
@@ -83,17 +128,24 @@ export function history(series: Series[], now: number) {
     last = [e.at, sum];
   }
   const basis = day.hours >= 6 ? day : week;
-  return { past, burn: { basis_h: basis.hours, per_h: basis.hours ? basis.used / basis.hours : 0 } };
+  return { past, past_resets, burn: { basis_h: basis.hours, per_h: basis.hours ? basis.used / basis.hours : 0 } };
 }
 
-export function limit(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short) {
+export function limit(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short, windows?: Sample[]) {
   const accounts = series.flatMap(s => {
-    const latest = timeline(s.rows, now).at(-1);
-    return latest ? [{ account: s.account, cool: s.cool, left: latest.left, reset: latest.reset }] : [];
+    const latest = timeline(s.rows, now, s.saved).at(-1);
+    const all = s.all && timeline(s.all.rows, now, s.all.saved).at(-1);
+    const blockedUntil = all?.left === 0 ? all.reset ?? Infinity : undefined;
+    const read_at = s.rows.reduce((t,r) => r.at <= now && r.left >= 0 && r.left <= 100 &&
+      (r.reset === null || r.reset >= r.at) ? Math.max(t,r.at) : t, 0);
+    return latest ? [{ account: s.account, cool: s.cool, left: latest.left, reset: latest.reset,
+      blockedUntil, read_at }] : [];
   });
   const complete = accounts.length === series.length && accounts.length > 0;
-  const { past, burn } = history(series, now);
-  const read_at = complete ? Math.min(...series.map(s => s.rows.reduce((t,r) => r.at <= now ? Math.max(t,r.at) : t, 0))) : null;
-  return { id, label, capacity: 100 * series.length, read_at, past, burn: complete ? burn : null,
-    ...project(complete ? accounts : [], now, burn.per_h, mode, short) };
+  const { past, past_resets, burn } = history(series, now, windows);
+  const projection = project(complete ? accounts : [], now, burn.per_h, mode, short);
+  const active = projection.each.filter(a => a.left > 0);
+  const read_at = active.length ? Math.min(...active.map(a => a.read_at!)) : null;
+  return { id, label, capacity: 100 * series.length, read_at, past, past_resets,
+    burn: complete ? burn : null, ...projection };
 }

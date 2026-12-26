@@ -125,6 +125,7 @@ export function createHandler(o: {
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
+  warmLimits?: boolean;
   identityKey?: Buffer | string | null;
   /** Explicit reveal only. */
   vendorIdentity?: (provider: IdentityProvider, handle: string) => Promise<string | null>;
@@ -148,7 +149,8 @@ export function createHandler(o: {
   const cache = readCache();
   const overviewCache = readCache();
   const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), mode: () => load().mode,
-    ranks: selectorRanks, quota, model: FABLE_MODEL });
+    ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
+    events: o.events || o.warmLimits && !o.path ? history : undefined }, o.warmLimits);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
@@ -753,6 +755,7 @@ export function start(page?: (token: string, view: View) => string) {
     maxRequestBodySize: 8192,
     port: Number(env.TOKENLAYER_DASHBOARD_PORT ?? 8448),
     fetch: createHandler({
+      warmLimits: true,
       logins: (env.TOKENLAYER_DASHBOARD_LOGINS ?? "")
         .split(",")
         .map(function callback13(x) {
