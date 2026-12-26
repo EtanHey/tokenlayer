@@ -226,7 +226,7 @@ test("a reading made just before the full hour and stored after it is not lost; 
     // Until ten past from the start of the hour before, then from the full hour. The late row stays.
     asked.length = 0;
     for (const minutes of [9, 11, 12]) expect(await left(minutes * 60_000)).toBe(55);
-    expect(asked).toEqual([-1, -168, 0]);
+    expect(asked).toEqual([-1, -1, -168, 0]);
   } finally { setSystemTime(); }
 });
 
@@ -337,6 +337,79 @@ test("busy hour keeps all cards current and retries each failed week every five 
     expect(levels).toEqual(Array.from({ length: 42 }, (_,i) => 91-i));
     expect(attempts).toEqual([10,15,20,25,30,35,40,45,50].flatMap(m => [m,m,m]));
   } finally { setSystemTime(); }
+});
+
+for (const [tail, week] of [[6,12], [8,20], [8,2], [6,0], [0,3], [1,4]]) {
+  test(`warm read with tail ${tail}s and week ${week}s (zero fails immediately)`, async () => {
+    const hour = Math.floor(Date.now()/H)*H, jobs = new Map<number, (() => void)[]>();
+    let second = 0, minute = 9, cancelled = 0, stale = 0;
+    const schedule = (delay: number, run: () => void) => {
+      const at = second + delay;
+      jobs.set(at, [...jobs.get(at) ?? [], run]);
+    };
+    const limits: string[][] = [];
+    const timer = spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const control = new AbortController();
+      schedule(ms/1000, () => control.abort());
+      return control.signal;
+    });
+    try {
+      const handler = createHandler({
+        logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+        hub: { observations: async () => [] } as any,
+        ch: { async queryJSON<T>(sql: string, options?: AbortSignal | { signal?: AbortSignal }): Promise<T[]> {
+          if (minute === 9) return [];
+          const wide = Number(sql.match(/>= fromUnixTimestamp64Milli\((\d+)/)![1]) < hour - H;
+          if (wide) limits.push(sql.match(/max_execution_time=\d+/g) ?? []);
+          const delay = wide ? week : tail;
+          if (!delay) throw Error("busy");
+          const signal = options instanceof AbortSignal ? options : options?.signal;
+          const vendor = sql.includes("vendor_usage");
+          if (vendor && !wide) signal?.addEventListener("abort", () => { if (second < 10) cancelled++; });
+          const row = { vendor: "cursor", at: Date.now(), pct: wide ? 50 : minute };
+          return new Promise(resolve => schedule(delay, () => resolve(vendor ? [row] as T[] : [])));
+        } }
+      });
+      setSystemTime(hour + minute*60_000);
+      await handler(viewer(true));
+      const count = week > 5 ? 20 : 1;
+      for (minute = 10; minute < 10 + count; minute++) {
+        second = 0;
+        jobs.clear();
+        setSystemTime(hour + minute*60_000);
+        await handler(viewer(true));
+        const deadline = week && week < tail ? week : 10;
+        for (second = 1; second <= deadline; second++) {
+          for (const run of jobs.get(second) ?? []) run();
+          await Bun.sleep(0);
+        }
+        const card = (await (await handler(viewer(false))).json() as any).cards[2];
+        if (card.stale_since !== null) stale++;
+        else expect(card.limits[0].left).toBe(week && week <= 5 ? 50 : 100-minute);
+      }
+      expect(stale).toBe(0);
+      if (week && week < tail) expect(cancelled).toBe(1);
+      expect(limits).toEqual(Array(count === 20 ? 12 : 3).fill(["max_execution_time=5"]));
+    } finally { timer.mockRestore(); setSystemTime(); }
+  });
+}
+
+for (const arrived of [false,true]) test("pending series keeps its own allowances " + (arrived ? "after snapshot loss" : "at a shared timestamp"), async () => {
+  const at = Date.now() - 1000;
+  let stored = false;
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => [] } as any,
+    vendorSnapshot: async () => stored ? { error: "offline" } : { series: { cursor: "cursor-m1" },
+      vendors: { cursor: { observed_at: new Date(at).toISOString(), windows: [{ id: "apiPercentUsed", pct: 55 }] } } } as any,
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      return (sql.includes("vendor_usage") ? [{ vendor: stored ? "cursor-m1" : "cursor", at, pct: 25 }] : []) as T[];
+    } }
+  });
+  const waiting = await renewed(handler);
+  stored = arrived;
+  if (arrived) expect((await renewed(handler))[2].extra[0]?.left).toBe(45);
+  else expect(waiting[2].extra).toEqual([]);
 });
 
 test("a hung week leaves time for the small read", async () => {

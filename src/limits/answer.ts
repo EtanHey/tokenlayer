@@ -41,23 +41,31 @@ function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cut
     const cold = through < from;
     let full = cold || (close !== swept && now >= retryAt);
     let startRead = cold && anchorKey ? from - WEEK : full ? from : through;
-    const query = (signal: AbortSignal) => store.queryJSON<T>(sql(startRead, now + 1) + ", max_threads=2", { signal });
+    const query = async (since: number, signal: AbortSignal, seconds = 10) => {
+      const statement = sql(since, now + 1).replace("max_execution_time=10", "max_execution_time=" + seconds);
+      return store.queryJSON<T>(statement + ", max_threads=2", { signal });
+    };
     let fresh: T[];
     if (full && !cold) {
-      // Reserve half the build for the tail, even if the store ignores cancellation.
+      // Give the tail the entire build budget. Its failure cannot veto a timely week.
+      const cancel = new AbortController();
+      const tail = query(through, AbortSignal.any([signal, cancel.signal])).catch(() => null);
       const budget = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
       const timeout = new Promise<never>((_, reject) =>
         budget.addEventListener("abort", () => reject(budget.reason), { once: true }));
       try {
-        fresh = await Promise.race([query(budget), timeout]);
+        fresh = await Promise.race([query(from, budget, 5), timeout]);
+        cancel.abort();
       } catch {
         signal.throwIfAborted();
         retryAt = now + 5 * 60_000;
         full = false;
         startRead = through;
-        fresh = await query(signal);
+        const recent = await tail;
+        if (!recent) throw Error("Both limits reads failed");
+        fresh = recent;
       }
-    } else fresh = await query(signal);
+    } else fresh = await query(startRead, signal);
     signal.throwIfAborted();
     const anchors = new Map<string,T>();
     const rows = closed.filter(r => Number(r.at) < startRead).concat(fresh).filter(r => {
