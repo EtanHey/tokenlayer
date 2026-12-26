@@ -24,8 +24,12 @@ does not invent a new reset time. A blocked account is rejected. Otherwise,
 utilization or rollover makes it allowed, and without either its status is unknown.
 A refusal that belongs only to the Fable window (representative claim
 `seven_day_oi`, or the Fable window rejected while `7d` allows) does not reject
-the account. A model cooldown on Fable alone also leaves the account eligible
-for ordinary requests. If Fable is the only recorded model and the hub reports
+the account. For ordinary requests the writer ignores a Fable model cooldown
+only when its reason is `quota` and neither shared window (5 hours or 7 days)
+shows at least 99% used with a future reset. The last reading can stop at 99%
+just before a refusal. Other reasons, including `credential_quota`, and missing
+or unknown reasons keep the account rejected while the cooldown lasts.
+If Fable is the only recorded model and the hub reports
 an account error with a retry time, the account stays rejected.
 Stale projection preserves the rollover marker and remains marked stale.
 Snapshot freshness describes collection time; unexpired utilization still comes
