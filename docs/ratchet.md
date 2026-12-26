@@ -100,6 +100,8 @@ and the job fails; they may then repeat too. A power cut is not covered (nothing
 Before rolling back `ratchet-live`, post any lines under `unsent` in `ratchet-live-state.json` by hand.
 The old job drops them. After rollback, compare the `fail` list in the job log with the open alarms.
 The old job can leave the `ch_live_query_p95_ms` alarm open after recovery.
+A rollback to the version before the store's clock counts a reading by that clock still under `waiting` together with the
+next one by the old clock: remove nothing, but check the first `ch_live_query_p95_ms` line after the rollback by hand.
 
 `claude_burn_2h` catches an idle Claude week (whatever is left at the weekly reset is lost) and a week burnt too fast.
 It reads the hub's own `anthropic-ratelimit-unified-7d-utilization` and `-7d-reset` in `proxy_usage.ratelimit`
@@ -140,7 +142,8 @@ proven, so the line says both numbers.
   in `system.query_log` said 1,568. It needs `wait_end_of_query=1`, which `src/lib/clickhouse.ts` always sets; without
   it the header goes out with the first block and said 305 of 917 ms. A request that arrives in pieces would count, but
   the probe's arrives in one.
-- **No header, or one that cannot be read, in any of the 20 answers is `MISSING`**, never the other clock.
+- **No header, or one that cannot be read, in any of the 20 answers is `MISSING`**, never the other clock. So is an
+  answer that is not the query's result, one or more lines of a session and its count: an error can come with status 200.
 - **What this row cannot see:** a slow way to the store. That is a busy Mac, a store too busy to take up a connection, or
   a slow answer on its way back, and the dashboard would feel all three. The line says it beside the value
   (`20 trips took up to 277 ms here`, the slowest of the 20 by the probe's own clock), but only trips so slow that the
