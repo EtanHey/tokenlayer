@@ -2,7 +2,7 @@ import { retainSessionRow } from "../lib/session-retention";
 import { redactText } from "../lib/redact";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readSync, statSync, type Stats } from "node:fs";
-import { folderReader, registryReader, type DiscoveryCache } from "./discovery";
+import { folderReader, isSessionPath, registryReader, type DiscoveryCache } from "./discovery";
 import { join } from "node:path";
 import { RAW_BYTES, type ClickHouse } from "../lib/clickhouse";
 import { redactArchiveLine } from "./archive-redact";
@@ -68,7 +68,7 @@ const HEAD_LINES_BYTES = 64 * 1024;
 let warnedMissingZstd = false;
 
 /** Shared discovery and logical identity for plain files and Codex compressed rollouts. */
-export const isSessionPath = (path: string, compressed: boolean) => path.endsWith(".jsonl") || compressed && path.endsWith(".jsonl.zst");
+export { isSessionPath };
 export const logicalSessionPath = (path: string) => path.endsWith(".jsonl.zst") ? path.slice(0, -4) : path;
 export const ownsSessionPath = (path: string, compressed: boolean, plainExists = existsSync) =>
   isSessionPath(path, compressed) && (path === logicalSessionPath(path) || !plainExists(logicalSessionPath(path)));
@@ -83,7 +83,7 @@ export function listJsonl(dir: string, compressed = false, read = folderReader(u
   }
   for (const e of entries) {
     const p = join(dir, e.name);
-    if (e.directory) out.push(...listJsonl(p, compressed, read));
+    if (e.isDirectory()) out.push(...listJsonl(p, compressed, read));
     else if (ownsSessionPath(p, compressed)) out.push(p);
   }
   return out;
