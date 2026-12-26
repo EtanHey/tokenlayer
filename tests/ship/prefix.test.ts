@@ -1,7 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { loadState } from "../../src/ship/state";
 
@@ -12,15 +13,17 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true });
 });
 
-function fixture() {
+function fixture(kind: "claude" | "cursor" | "kiro" = "claude") {
   fs.mkdirSync(".local", { recursive: true });
   const dir = fs.mkdtempSync(join(process.cwd(), ".local/prefix-"));
   dirs.push(dir);
-  const path = join(dir, "test.jsonl");
-  const rows: { generation: string; byte_offset: number }[] = [];
+  const path = join(dir, kind === "cursor" ? "tmp-x/agent-transcripts/u1/u1.jsonl"
+    : kind === "kiro" ? "p/u1/messages.jsonl" : "test.jsonl");
+  fs.mkdirSync(dirname(path), { recursive: true });
+  const rows: { generation: string; byte_offset: number; content_hash: string }[] = [];
   let time = Date.now();
   const opts: ShipOptions = {
-    cache: {}, machine: "test", roots: [{ kind: "claude", dir }], statePath: join(dir, "state"),
+    cache: {}, machine: "test", roots: [{ kind, dir }], statePath: join(dir, "state"),
     rateBytesPerSec: 0, now: () => time,
     clickhouse: { async insert(_table: string, batch: typeof rows) { rows.push(...batch); } } as ShipOptions["clickhouse"],
   };
@@ -87,6 +90,59 @@ for (const mode of ["growing", "quiet", "restart"]) {
     expect(await bytesRead(() => shipOnce(opts))).toBe(0);
   });
 }
+
+for (const kind of ["cursor", "kiro"] as const) {
+  for (const edited of [true, false]) {
+    const change = edited ? "a same-length middle edit" : "an ordinary append";
+    test(kind + " attribution changes one pass after " + change, async () => {
+      const { opts, path, data, advance, rows, checkpoint, append } = fixture(kind);
+      const registry = opts.cursorT3StatePath = opts.kiroT3StatePath = opts.statePath + ".sqlite";
+      const db = new Database(registry, { create: true });
+      try {
+        db.run("CREATE TABLE projection_projects (workspace_root TEXT)");
+        db.run("CREATE TABLE orchestration_v2_projection_provider_threads (driver TEXT, payload_json TEXT)");
+        await shipOnce(opts);
+        const original = checkpoint();
+        if (edited) {
+          fs.writeFileSync(path, data.replace('{"i":50}', '{"i":99}'));
+          fs.utimesSync(path, new Date(), new Date(Date.now() + 2000));
+        } else append();
+        advance(12_000);
+        await shipOnce(opts);
+        expect(checkpoint()).toMatchObject({ generation: original.generation, verifyPrefix: true });
+
+        db.run("INSERT INTO projection_projects VALUES ('/tmp/x')");
+        db.run("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('kiro', ?)",
+          [JSON.stringify({ nativeThreadRef: { nativeId: "u1" } })]);
+        append();
+        advance(12_000);
+        expect(await shipOnce(opts)).toMatchObject({ resets: 1, lines: edited ? 162 : 163 });
+        expect(checkpoint()).not.toHaveProperty("verifyPrefix");
+        const seen = new Map<string, string>();
+        for (const row of rows) {
+          const key = row.generation + ":" + row.byte_offset;
+          if (seen.has(key)) expect(row.content_hash).toBe(seen.get(key)!);
+          seen.set(key, row.content_hash);
+        }
+        expect(checkpoint().generation !== original.generation).toBe(edited);
+        expect(checkpoint().parser).toMatchObject(kind === "cursor" ? { cwd: "/tmp/x" } : { harness: "t3" });
+        expect(rows.at(-1)?.generation).toBe(checkpoint().generation);
+      } finally { db.close(); }
+    });
+  }
+}
+
+test("a clock step behind the last verification makes a quiet prefix due immediately", async () => {
+  const { opts, advance, append, checkpoint } = fixture();
+  await shipOnce(opts);
+  advance(12_000);
+  append();
+  await shipOnce(opts);
+  expect(await bytesRead(() => shipOnce(opts))).toBe(0);
+  advance(-12_001);
+  expect(await bytesRead(() => shipOnce(opts))).toBe(checkpoint().offset);
+  expect(await bytesRead(() => shipOnce(opts))).toBe(0);
+});
 
 test("a quiet append pays for one full read, then becomes free again", async () => {
   const { opts, append, advance, checkpoint } = fixture();

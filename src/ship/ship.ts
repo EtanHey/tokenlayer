@@ -280,20 +280,12 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             generations.files[path] = structuredClone(cp);
             writeState(generationPath, generations);
           }
-          if (cursorMeta && cp && cp.parser.cwd !== cursorMeta.cwd) {
-            const generation = cp.generation;
-            cp = fresh();
-            cp.generation = generation;
-            result.resets++;
-          }
-          if (kiro && cp && cp.parser.harness !== kiroHarness) {
-            const generation = cp.generation;
-            cp = fresh();
-            cp.generation = generation;
-            result.resets++;
-          }
+          // A registry correction replays from zero. Verify the old offset first so
+          // a pending middle edit cannot be replayed under the old generation.
+          const attributionChanged = (file: FileCheckpoint) =>
+            (cursorMeta && file.parser.cwd !== cursorMeta.cwd) || (kiro && file.parser.harness !== kiroHarness);
           const cached = prefixes?.get(path);
-          const stable = cp && !compressed && !cp.compressed && !replay && !state.failures?.[path]
+          const stable = cp && !compressed && !cp.compressed && !replay && !state.failures?.[path] && !attributionChanged(cp)
             && cp.birthtimeMs !== undefined && matchesIdentity(cp, st);
           const warm = stable && cached && st.size >= cached.size && st.size >= cp.offset
             && cached.identity === cp.identity && cached.generation === cp.generation
@@ -368,10 +360,10 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           }
           // A cached prefix already covers the whole detection window. Only a rewrite
           // could change that head, so verify it before reclassifying the generation.
-          if (cp && !cp.harnessDecided && !reuse) {
-            const decided = detectHarness(root.kind, head());
-            if (decided && decided !== cp.parser.harness) {
-              // Earlier rows carry the default harness; reship the file so every row agrees.
+          if (cp && !reuse) {
+            const decided = cp.harnessDecided ? null : detectHarness(root.kind, head());
+            if (attributionChanged(cp) || (decided && decided !== cp.parser.harness)) {
+              // Only attribution changed. Replace earlier rows under their original keys.
               const generation = cp.generation;
               cp = fresh();
               cp.generation = generation;

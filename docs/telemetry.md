@@ -199,6 +199,7 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   recently active plain files, the daemon can extend its running hash after checking identity, size and
   the last 64 KiB of the prefix. The checkpoint records that a full check is due even if the file goes
   quiet. Restart, eviction, retry, replay and backfill require full verification before resuming.
+  After a rollback, a pending check on a quiet file runs only when the newer shipper runs again.
   The verified prefix hash is reused to extend batches from their exact source buffers before insertion;
   checkpoint hashes never come from a post-acknowledgement path read. A rewrite additionally hashes the current
   file to derive its revision. The 5 MB/s setting caps shipped
