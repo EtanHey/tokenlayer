@@ -20,7 +20,7 @@ const TAIL = "against a 1%/h target (alarm under 0.5%/h for 2 h or over 2%/h for
 
 test("under-run: flat usage for 2 h fails, and the line says rate, target, reserve, % left and the reset in IST", () => {
   const v = burnVerdict(usage(0), reserve, NOW);
-  expect(v).toEqual({ value: 0, threshold: 0.5, fail: true, say: `under half the target: Claude ran 0%/h for the last 2 h and 0%/h for the last hour ${TAIL}` });
+  expect(v).toEqual({ value: 0, threshold: 0.5, fail: true, cause: ["under"], say: `under half the target: Claude ran 0%/h for the last 2 h and 0%/h for the last hour ${TAIL}` });
   const { lines, state } = judge(v);
   expect(state.claude_burn_2h).toBe("fail");
   expect(lines).toEqual([`${PREFIX}2026-11-19T12:00:00Z FAIL claude_burn_2h: ${v.say}`]);
@@ -37,7 +37,7 @@ test("on target: 1%/h clears the row with one cleared line", () => {
 test("over-run: more than twice the target in the last hour fails, even when the 2 h average looks fine", () => {
   // Quiet first hour, then 0.48 → 0.55 in the last hour: 3.5%/h over 2 h, 7%/h over 1 h, against 1%/h.
   const v = burnVerdict([base(0.48), at(15, 0.48), at(45, 0.48), at(75, 0.51), at(105, 0.55)], reserve, NOW);
-  expect(v).toMatchObject({ value: 3.5, fail: true });
+  expect(v).toMatchObject({ value: 3.5, fail: true, cause: ["over"] });
   expect(v.say).toBe(`over twice the target: Claude ran 3.5%/h for the last 2 h and 7%/h for the last hour ${TAIL}`);
   expect(judge(v).state.claude_burn_2h).toBe("fail");
   // Exactly twice the target in the last hour is still fine; the 2 h rate alone never trips the over-run side.
@@ -51,7 +51,7 @@ test("the under-run edge: exactly half the target passes, just under it fails", 
 
 test("no data: no weekly reading in 8 days cannot give a target, and fails rather than pass silently", () => {
   const v = burnVerdict([], reserve, NOW);
-  expect(v).toEqual({ value: 0, threshold: null, fail: true, say: "no Claude weekly reading in 8 days, so no target: Claude ran 0%/h for the last 2 h; 8% reserve" });
+  expect(v).toEqual({ value: 0, threshold: null, fail: true, cause: ["no target"], say: "no Claude weekly reading in 8 days, so no target: Claude ran 0%/h for the last 2 h; 8% reserve" });
   expect(judge(v).state.claude_burn_2h).toBe("fail");
 });
 
@@ -60,7 +60,7 @@ test("a passed reset starts a new window: 100% of the new week is left until the
   const v = burnVerdict([base(0.97, "a", old)], reserve, NOW);
   // (100 − 8) / 167 h = 0.55%/h; 0%/h is under half of it.
   expect(v).toEqual({
-    value: 0, threshold: 0.28, fail: true,
+    value: 0, threshold: 0.28, fail: true, cause: ["under"],
     say: "under half the target: Claude ran 0%/h for the last 2 h and 0%/h for the last hour against a 0.55%/h target (alarm under 0.28%/h for 2 h or over 1.1%/h for 1 h); target = (100% of the new week left − 8% reserve) / 167 h until the reset Thu 13:00 IST (the last reading's week reset at Thu 13:00 IST, no reading since)",
   });
   // A request in the new week shows up as a new cycle, and its use counts.

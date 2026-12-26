@@ -75,10 +75,10 @@ limit"; Grok Build "Monthly limit, all models", "Monthly limit, Grok, Composer
 Antigravity's weekly and 5-hour columns from agy's panel, or one weekly column
 from the T3 reading). Only Claude has a Fable column. On a phone, limits that
 share one period carry only what they cover ("Other models") and the group head
-names the period ("46% left this month"). A window past its own reset says
-"No reading, none since its reset", even when the reading is also old; a
-reading that is not current keeps its other columns with "No reading, not
-current".
+names the period ("46% left this month"). A Codex or Grok Build window
+past its own reset [shows as full](#dashboard-windows-after-reset), even when
+the reading is also old; a reading that is not current keeps its other columns
+with "Not current".
 
 A limit's period comes from its reported length first: T3 Code labels every
 Grok Build billing cycle `monthly`, so a 7-day cycle is "Weekly", a 14-day one
@@ -95,7 +95,7 @@ reset, a different cycle, or a reported third-party allowance keeps every
 meter separate. Under the meters an "Allowances (n of 3 reported)" disclosure
 lists each allowance by name with its own figure (two decimals), reset and
 cycle, or "Not reported" for one T3 Code did not send (never a zero), or "Not
-current" / "No reading since its reset". Its open state survives the minute's
+current". Its open state survives the minute's
 re-render. `/api/vendors` and `/api/usage` keep every window with its own id
 and exact value; the forecast binds the same window as before.
 

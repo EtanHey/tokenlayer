@@ -81,7 +81,7 @@ test('non-OFF modes preserve independent projections; held readings start routin
  for(const mode of ['partition','auto','manual','drain']) {
   const pool=TL.poolModel(models,now,now+30*H,{mode});
   expect(pool.proj.at(-1).v).toBe(100);
-  expect(pool.notes.join(' ')).toContain('each account projected on its own pace');
+  expect(pool.notes.join(' ')).toContain('Each account projected on its own pace');
  }
  for(const m of models) { m.acct.weekly.observed_at=iso(now-2*H); m.lines[0].meter.observed_at=iso(now-2*H); }
  const pool=TL.poolModel(models,now,now+30*H,{mode:'off',applied:'OFF'});

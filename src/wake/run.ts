@@ -4,7 +4,7 @@ import type { Serving } from "../fable/serving";
 import { parseServing } from "../fable/serving";
 import { backLine, heldOf, byHandOf, needsPerson, newestReturn, NOBODY, parseBack, SAME_MS, wokenFor, type Back } from "./back";
 import { BATCH, EXCLUDE, judge, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
-import { judgeCut, line, notice, parseSeen, tally, type Continued, type Cut, type CutVerdict, type OpenCuts, type Relaunch, type Seen, type Server } from "./relaunch";
+import { judgeCut, line, notice, parseSeen, tally, type Continued, type Cut, type CutVerdict, type Interval, type OpenCuts, type Relaunch, type Seen, type Server } from "./relaunch";
 
 export type Machine = "m1" | "m4";
 /**
@@ -110,6 +110,8 @@ function readMemory(path: string): Memory {
   if (!woken || !continued || !posted || back !== undefined && !((back.told === null || time(back.told)) &&
     (next === null || !!next && time(next.since) && time(next.first) && time(next.seen))) || !Object.values(woken).every(w => time(w?.at) && time(w?.since) && Number.isInteger(w.run)) ||
     !Object.values(continued).every(c => time(c?.at) && time(c?.relaunch) && (c.run === undefined || Number.isInteger(c.run))) ||
+    !Object.values(woken).every(w => w.refusedAt === undefined || Number.isFinite(w.refusedAt)) ||
+    !Object.values(continued).every(c => c.cutAt === undefined || Number.isFinite(c.cutAt)) ||
     ![...Object.values(woken), ...Object.values(continued)].every(validAttempt) || !Object.values(posted).every(p => p === null || time(p)) ||
     open !== undefined && (!open || typeof open !== "object" || Array.isArray(open) ||
       !Object.values(open).every(c => time(c?.relaunch) && Number.isInteger(c.run) && Number.isFinite(c.cutAt))))
@@ -128,7 +130,7 @@ const KNOWN = /^(?:wake (?:config|memory)|which models are served|T3 (?:state|se
  * One pass. A relaunch of T3 is noticed and told even when nobody knows which accounts serve; a message is sent only
  * when everything its thread depends on could be read.
  */
-export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVerdict[]; status: Status; posted: string[] }> {
+export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVerdict[]; status: Status; posted: string[]; unconfirmed: string[] }> {
   const path = (name: string) => join(d.dir, `wake-${name}.json`), iso = () => new Date(d.now()).toISOString();
   const status: Status = { version: 1, at: iso(), t3: false, problem: null, problemSince: null, waiting: 0, waitingSince: null, upSince: null, unsure: 0, held: 0, heldUntil: null, woke: 0, byHand: 0 };
   let last: Partial<Status> | undefined;
@@ -143,16 +145,23 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     { status.problem ??= error instanceof Error && KNOWN.test(error.message) ? error.message : otherwise; };
   const save = (name: string, value: object) => { if (!d.dryRun) d.save(path(name), JSON.stringify(value) + "\n"); };
   let memory: Memory = { woken: {}, continued: {}, posted: {} };
-  const unresolved = () => [memory.woken, memory.continued].flatMap(list =>
-    Object.entries(list).filter(([, attempt]) => attempt.outcome === "unconfirmed"));
+  // Keep the duplicate guard forever. Only investigate attempts within the original scan window.
+  const unresolved = () => [...Object.entries(memory.woken), ...Object.entries(memory.continued)].filter(([, attempt]) => {
+    if (attempt.outcome !== "unconfirmed") return false;
+    const active = "relaunch" in attempt
+      ? d.now() - (attempt.cutAt ?? Date.parse(attempt.relaunch)) < RELAUNCH_MS
+      : d.now() - (attempt.refusedAt ?? Date.parse(attempt.at)) <= LOOK_BACK_MS;
+    if (!active && ongoingProblemSince === attempt.at) ongoingProblemSince = null;
+    return active;
+  });
   const done = () => {
-    const first = unresolved().map(([, attempt]) => attempt.at).sort()[0];
+    const pending = unresolved(), first = pending.map(([, attempt]) => attempt.at).sort()[0];
     if (first) {
       status.problem ??= "t3 did not take a message";
       status.problemSince = first;
     } else if (status.problem) status.problemSince = ongoingProblemSince ?? status.at;
     save("status", status);
-    return { verdicts, cuts, status, posted };
+    return { verdicts, cuts, status, posted, unconfirmed: pending.map(([id]) => id) };
   };
 
   let config: ReturnType<typeof readConfig>;
@@ -183,13 +192,13 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (changed) save("memory", memory);
   };
   const recent = (at: string) => d.now() - Date.parse(at) < RELAUNCH_MS;
-  const look = (r: Relaunch, only?: string, legacy?: Relaunch | null) => {
+  const look = (r: Relaunch, only?: string, pending: Interval[] = []) => {
     const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
     const open: OpenCuts = { ...memory.open };
-    // On the first upgrade pass the previous version left only a relaunch interval.
-    if (!memory.open && legacy && legacy.at !== r.at && recent(legacy.at)) {
-      for (const t of d.cuts(Date.parse(legacy.previous), Date.parse(legacy.at)))
-        if (!current.some(c => c.id === t.id)) open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch: legacy.at };
+    for (const interval of pending) {
+      for (const t of d.cuts(Date.parse(interval.previous), Date.parse(interval.at)))
+        if (!current.some(c => c.id === t.id) && d.now() - t.cutAt < RELAUNCH_MS)
+          open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch: interval.at };
     }
     // A wider scan can only refresh known turns. It must never nominate another one for a message.
     const older = new Map(Object.entries(open).filter(([id, c]) => (!only || id === only) && c.relaunch !== r.at && recent(c.relaunch)));
@@ -213,10 +222,15 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (server !== "off") seen = notice(before, server).seen;
     relaunch = seen?.relaunch ?? null; known = seen !== undefined;
     if (status.t3) {
+      // A failed scan (or an upgrade without an open list) leaves the old interval to replay.
+      const pending = [...(before?.pending ?? [])];
+      if (before?.relaunch && (before.relaunch.unreadable || !memory.open) && before.relaunch.at !== relaunch?.at)
+        pending.push({ previous: before.relaunch.previous, at: before.relaunch.at });
+      const retry = pending.filter(i => recent(i.at));
       try {
         reconcile();
         if (seen && relaunch && recent(relaunch.at)) {
-          cuts = look(relaunch, undefined, before?.relaunch);
+          cuts = look(relaunch, undefined, retry);
           // A temporarily missing projection is not evidence that a turn ended.
           const open: OpenCuts = Object.fromEntries(Object.entries(memory.open ?? {}).filter(([, c]) =>
             recent(c.relaunch) && d.now() - c.cutAt < RELAUNCH_MS));
@@ -227,11 +241,19 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
           }
           if (JSON.stringify(open) !== JSON.stringify(memory.open)) { memory.open = open; save("memory", memory); }
           const at = relaunch.at;
-          relaunch = tally(relaunch, cuts.filter(v => v.relaunch === at)); seen = { ...seen, relaunch };
+          relaunch = tally(relaunch, cuts.filter(v => v.relaunch === at));
+          relaunch.olderOpen = Object.values(open).filter(c => c.relaunch !== at).length;
+          seen = { version: 1, server: seen.server, relaunch };
         } else if (memory.open && Object.keys(memory.open).length && relaunch) {
           memory.open = {}; save("memory", memory);
         }
-      } catch (error) { cuts = []; trouble(error, "T3 state unreadable"); }
+      } catch (error) {
+        cuts = []; trouble(error, "T3 state unreadable");
+        if (seen && relaunch) {
+          relaunch = { ...relaunch, unreadable: true };
+          seen = { ...seen, relaunch, pending: retry };
+        }
+      }
     }
     if (seen && JSON.stringify(seen) !== JSON.stringify(before)) save("relaunch", seen);
   } catch (error) { trouble(error, "T3 server file unreadable"); }
@@ -312,7 +334,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (!d.dryRun) for (const { wake, thread } of cuts) if (wake && relaunch) {
       const again = look(relaunch, thread.id).find(v => v.thread.id === thread.id);
       if (again?.wake && again.thread.run === thread.run && again.thread.cutAt === thread.cutAt)
-        await send(thread.id, () => memory.continued[thread.id] = { at: iso(), relaunch: again.relaunch, run: thread.run });
+        await send(thread.id, () => memory.continued[thread.id] = { at: iso(), relaunch: again.relaunch, run: thread.run, cutAt: thread.cutAt });
     }
     if (!serving) return finish();
     const stopped = (only?: string, room?: number) => judge(d.threads(d.now() - LOOK_BACK_MS, only), serving, memory.woken, exclude, d.now(), room);
@@ -328,7 +350,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (!d.dryRun) for (const { wake, thread, since } of verdicts) if (wake) {
       const again = stopped(thread.id).find(v => v.thread.id === thread.id);
       if (again?.wake && again.since === since && again.thread.refusedAt === thread.refusedAt)
-        await send(thread.id, () => memory.woken[thread.id] = { at: iso(), since: since!, run: thread.run });
+        await send(thread.id, () => memory.woken[thread.id] = { at: iso(), since: since!, run: thread.run, refusedAt: thread.refusedAt });
     }
     // `waiting` is from before the messages, so what a message did shows at the next look.
     leave({ t3: true, ready: !status.waiting, woke: wokenFor(since!, memory.woken), waiting: status.waiting, ...held, unsure, byHand });
@@ -342,10 +364,11 @@ const SOURCE: Record<Source, string> = {
   outside: "started with the t3 command line or another app", moved: "moved here from another Mac",
 };
 /** For a person: every candidate, who started it, what would happen to it and why. */
-export function describe({ verdicts, cuts, status, posted }: Awaited<ReturnType<typeof pass>>) {
+export function describe({ verdicts, cuts, status, posted, unconfirmed }: Awaited<ReturnType<typeof pass>>) {
   const all = [...cuts, ...verdicts], wake = all.filter(v => v.wake).length;
   return [...posted.map(text => `POST   ${text}`),
-    ...all.map(v => `${v.wake ? "WAKE " : "leave"}  ${v.thread.title || v.thread.id}  [${v.thread.project || "no project"}]  (${SOURCE[v.thread.source]})  ${v.reason}`),
+    ...unconfirmed.map(id => `Unconfirmed send for thread ${id}`),
+    ...all.map(v => `${v.wake ? "WAKE " : "leave"}  ${unconfirmed.includes(v.thread.id) ? v.thread.id : v.thread.title || v.thread.id}  [${v.thread.project || "no project"}]  (${SOURCE[v.thread.source]})  ${v.reason}`),
     `${wake} to wake, ${all.length - wake} left alone, ${status.byHand} of them for a person to continue` +
     `${status.t3 ? "" : "; T3 does not run here"}${status.problem ? `; problem: ${status.problem}` : ""}`];
 }

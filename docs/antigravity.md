@@ -7,12 +7,14 @@ layouts are shipped (T3 also requires `<provider>/antigravity-acp/`). Harnesses 
 The conversation directory supplies the native session id: the observed transcript has no id field.
 CLI cwd joins sibling `conversation_summaries.db` read-only on `conversation_id`, taking the first
 `file://` entry in JSON `workspace_uris`; T3 uses sibling `conversations/<native-id>.meta.cwd`.
-Missing metadata leaves cwd empty. The shared repo rules attribute it to `(other)`.
+When that file is missing, T3's own database is asked; without exactly one answer cwd stays empty
+([the rules](telemetry.md#shipper-guarantees-tokenlayer-ship)). The shared repo rules attribute an empty cwd to `(other)`.
 `created_at` supplies event time; missing/invalid times inherit the previous valid timestamp,
 including across batches/restarts. Without an initial valid timestamp, that file fails closed.
 `input_tokens`, `output_tokens`, and `cache_read_tokens` map directly; other token columns stay zero.
-No model field was found in all 656 M4 transcripts, T3 `.meta` fields, or the summary table columns.
-Model stays empty and `v_sessions_daily` displays `(none)`; `.meta.mode_id` is not treated as a model.
+A record's own `model` is kept. One without it stays empty (the first 656 M4 transcripts had none), and
+[`v_sessions_daily`](telemetry.md#sessions-per-day-by-repo-and-model) shows `(none)` for a session with no model that day.
+`.meta.mode_id` is not treated as a model.
 Opaque `raw_summary` protobuf blobs were not decoded, so actual-model attribution there is unverified.
 Raw bytes, replacement keys, checkpoints and egress remain on the existing archive path.
 Append-only behavior is unverified: prefix/identity changes retain revisions through generation logic;
