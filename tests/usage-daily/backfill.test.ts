@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ClickHouse } from "../../src/lib/clickhouse";
 import { backfillDaily, type BackfillOptions } from "../../src/usage-daily/backfill";
@@ -30,7 +30,8 @@ function fixture() {
       if (table === "usage_daily") rows.push(...batch);
     },
   } as unknown as ClickHouse;
-  const opts: BackfillOptions = { machine: "m1", apply: true, clickhouse, roots: [] };
+  const warnings: string[] = [];
+  const opts: BackfillOptions = { machine: "m1", apply: true, clickhouse, roots: [], onWarning: msg => warnings.push(msg) };
   function source(kind: "claude" | "antigravity-cli" | "codex", name: string) {
     const root = join(dir, kind);
     opts.roots.push({ kind, dir: root });
@@ -43,7 +44,10 @@ function fixture() {
       folder = current;
     }
     cleanup.push(() => unlinkSync(path));
-    return (record: object) => writeFileSync(path, JSON.stringify(record) + "\n");
+    return (record: object) => {
+      const bytes = Buffer.from(JSON.stringify(record) + "\n");
+      writeFileSync(path, name.endsWith(".zst") ? Bun.zstdCompressSync(bytes) : bytes);
+    };
   }
   const write = source("claude", "one.jsonl");
   const claude = (thinking: number) => write({
@@ -52,11 +56,11 @@ function fixture() {
       usage: { output_tokens: 100, output_tokens_details: { thinking_tokens: thinking } } },
   });
   claude(60);
-  return { opts, rows, writes, source, claude };
+  return { opts, rows, writes, source, claude, warnings };
 }
 
 test("repair then ordinary apply fills the entire day once", async () => {
-  const { opts, rows, writes, source } = fixture();
+  const { opts, rows, writes, source, warnings } = fixture();
   const write = source("antigravity-cli", "two/.system_generated/logs/transcript.jsonl");
   const record = { type: "PLANNER_RESPONSE", model: "example", output_tokens: 100 };
   write(record);
@@ -69,28 +73,65 @@ test("repair then ordinary apply fills the entire day once", async () => {
   expect(initial).toEqual([]);
   expect(failure).toContain("antigravity-cli=1");
   expect(failure).toContain("--allow-partial");
+  expect(warnings[0]).toContain("logs/transcript.jsonl");
   expect(retry.rowsWritten).toBe(2);
   expect((await backfillDaily(opts)).skippedExistingRows).toBe(2);
 });
 
-test("a missing decoder blocks even an explicitly lower replacement", async () => {
-  const { opts, source, writes } = fixture();
-  source("codex", "rollout-one.jsonl.zst")({});
-  const path = process.env.PATH;
+test("a missing decoder blocks even an explicitly lower replacement", () => {
+  const { opts, source } = fixture();
+  source("codex", "rollout-one.jsonl.zst")({ type: "session_meta", timestamp, payload: { id: "one" } });
+  const script = `
+    import { backfillDaily } from "./src/usage-daily/backfill.ts";
+    const warnings = [], writes = [];
+    const clickhouse = { config: { database: "tokenlayer" }, queryJSON: async () => [], insert: async table => writes.push(table) };
+    const opts = { machine: "m1", roots: ${JSON.stringify(opts.roots)}, clickhouse, onWarning: msg => warnings.push(msg) };
+    const dry = await backfillDaily({ ...opts, apply: false });
+    const error = await backfillDaily({ ...opts, apply: true, replace: true, allowLower: true }).catch(e => e.message);
+    console.log(JSON.stringify({ decoder: Bun.which("zstd"), dry, error, warnings, writes }));
+  `;
+  const child = Bun.spawnSync([process.execPath, "--eval", script], { env: { PATH: "" } });
+  expect(child.exitCode).toBe(0);
+  const result = JSON.parse(child.stdout.toString());
+  expect(result.decoder).toBeNull();
+  expect(result.dry).toMatchObject({ filesFailed: 1, failuresByKind: { "codex.zst": 1 }, plannedRows: 1 });
+  expect(result.error).toContain("codex.zst=1");
+  expect(result.writes).toEqual([]);
+  expect(result.warnings[0]).toContain("rollout-one.jsonl.zst");
+});
+
+test.skipIf(process.getuid?.() === 0)("a listable folder without search permission fails file stat", async () => {
+  const { opts, source, warnings, writes } = fixture();
+  source("codex", "blocked.jsonl")({});
+  const dir = opts.roots[1]!.dir;
+  chmodSync(dir, 0o400);
   try {
-    process.env.PATH = "/nonexistent";
-    expect(await backfillDaily({ ...opts, apply: false })).toMatchObject({
-      filesFailed: 1, failuresByKind: { "codex.zst": 1 }, plannedRows: 1,
-    });
-    await expect(backfillDaily({ ...opts, replace: true, allowLower: true })).rejects.toThrow("codex.zst=1");
+    await expect(backfillDaily(opts)).rejects.toThrow("codex=1");
     expect(writes).toEqual([]);
+    expect(warnings[0]).toContain("blocked.jsonl");
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+});
+
+test("an unlistable folder blocks apply but a missing root is empty", async () => {
+  const { opts, source, warnings, writes } = fixture();
+  source("codex", "nested/session.jsonl")({});
+  const dir = join(opts.roots[1]!.dir, "nested");
+  opts.roots.push({ kind: "kiro", dir: join(dir, "missing") });
+  expect((await backfillDaily({ ...opts, apply: false })).filesFailed).toBe(0);
+  if (process.getuid?.() === 0) return;
+  chmodSync(dir, 0o100);
+  try {
+    await expect(backfillDaily(opts)).rejects.toThrow("codex.folder=1");
+    expect(writes).toEqual([]);
+    expect(warnings[0]).toContain("codex/nested");
     const args = parseCliArgs(["backfill", "--apply", "--allow-partial"]);
     if (args.command !== "backfill") throw new Error("expected backfill");
     expect((await backfillDaily({ ...opts, allowPartial: args.allowPartial })).rowsWritten).toBe(1);
     expect(() => parseCliArgs(["backfill", "--allow-partial"])).toThrow("requires --apply");
   } finally {
-    if (path === undefined) delete process.env.PATH;
-    else process.env.PATH = path;
+    chmodSync(dir, 0o700);
   }
 });
 

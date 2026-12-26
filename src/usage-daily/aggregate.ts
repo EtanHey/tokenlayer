@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import { toClickHouseTime } from "../lib/time";
 import { sanitizeOutput } from "../lib/egress";
+import { folderReader } from "../ship/discovery";
 import { antigravityCwd, antigravitySession, isAntigravity, parseAntigravity } from "../ship/antigravity";
 import { cursorIdentity, cursorWorkspaces, parseCursor } from "../ship/cursor";
 import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "../ship/kiro";
@@ -325,20 +326,30 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
   const sinceCutoffMs = opts.since ? israelDayStartUtcMs(opts.since) - 86_400_000 : undefined;
   let cursorPaths: Map<string, string> | undefined;
   let t3Kiro: Set<string> | undefined;
-  let warnedMissingZstd = false;
   let filesSkippedBySince = 0;
   const failuresByKind: Record<string, number> = {};
-  const fail = (kind: SourceKind, compressed: boolean) => {
-    const key = compressed ? kind + ".zst" : kind;
+  const fail = (kind: SourceKind, path: string, reason: string) => {
+    const key = reason === "folder" ? kind + ".folder" : path.endsWith(".zst") ? kind + ".zst" : kind;
     failuresByKind[key] = (failuresByKind[key] ?? 0) + 1;
+    opts.onWarning?.(`skipped ${key} (${reason}): ${sanitizeOutput(JSON.stringify(path))}`);
   };
 
+  const read = folderReader(undefined, Date.now);
   const discovered: DiscoveredFile[] = [];
   for (const root of opts.roots) {
     const agy = isAntigravity(root.kind);
     const kiro = root.kind === "kiro";
     const cursor = root.kind === "cursor";
-    for (const physical of listJsonl(root.dir, root.kind === "codex")) {
+    // listJsonl treats reader errors as empty folders. Record them before it does.
+    const files = listJsonl(root.dir, root.kind === "codex", dir => {
+      try {
+        return read(dir);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") fail(root.kind, dir, "folder");
+        throw err;
+      }
+    });
+    for (const physical of files) {
       const logical = logicalSessionPath(physical);
       if (cursor && !cursorPaths) {
         try {
@@ -363,7 +374,7 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
         if (st.size === 0) continue;
         mtimeMs = st.mtimeMs;
       } catch {
-        fail(root.kind, compressed);
+        fail(root.kind, physical, "stat failed");
         continue;
       }
       if (sinceCutoffMs !== undefined && mtimeMs < sinceCutoffMs) {
@@ -371,11 +382,7 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
         continue;
       }
       if (compressed && !Bun.which("zstd")) {
-        fail(root.kind, compressed);
-        if (!warnedMissingZstd) {
-          opts.onWarning?.("warning: zstd CLI missing from PATH; skipping compressed Codex rollouts");
-          warnedMissingZstd = true;
-        }
+        fail(root.kind, physical, "zstd missing from PATH");
         continue;
       }
       const kiroHarness: Harness | null = kiro
@@ -462,10 +469,8 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
         try {
           const outcome = await processFile(file, opts.zstdSpawn);
           mergeOutcome(idx, outcome);
-        } catch (err) {
-          fail(file.kind, file.compressed);
-          const msg = err instanceof Error ? err.message : String(err);
-          opts.onWarning?.(`skipped unreadable file (${file.kind}): ${sanitizeOutput(msg)}`);
+        } catch {
+          fail(file.kind, file.physical, "read or parse failed");
         }
       }
     }),
