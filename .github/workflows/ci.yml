@@ -267,6 +267,9 @@ jobs:
             # another commit, must stop here instead. A runner from before the phases runs the suites itself.
             if grep -qsF checkHandedOver "$trusted/ratchet/ci-unit-suite.mjs"; then
               node "$trusted/ratchet/ci-unit-suite.mjs" check
+            else
+              # Nobody made these results, so the suites that start here must not see their empty variables.
+              unset RATCHET_SUITE_BASE_PARALLEL RATCHET_SUITE_BASE_SERIAL RATCHET_SUITE_CANDIDATE_PARALLEL RATCHET_SUITE_CANDIDATE_SERIAL
             fi
             node "$trusted/ratchet/table.mjs" ratchet/rows.json
           else
