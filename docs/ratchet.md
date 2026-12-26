@@ -34,7 +34,10 @@ if GitHub doesn't answer after three tries or returns a different head. Only `ci
 If the disclosure was wrong, fix the label or the exact line and choose **Re-run failed jobs** or run
 `gh run rerun <run> --failed` with the run ID. When only the judge failed, only `ci` runs again on the PR.
 [GitHub retains outputs from jobs it skips on rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
-The judge checks the four saved suite records against the same commits before using them.
+The judge checks the four saved suite records and the record of the measured rows against the same commits before using them.
+
+**A rerun of `ci` alone measures nothing again.** When a row was missing or a timed row looks like noise, run the job
+`property` again, from its page or with `gh run rerun --job <job ID>`. `ci` follows by itself.
 
 The check covers the disclosure at read time. Previously, removing either part started another run. Now even
 removing it after green leaves the check green. A reviewer can notice the removal, and the next PR run reads
@@ -51,10 +54,10 @@ another workflow and stays pending until something ends it.
 
 | Job | What it runs |
 |---|---|
-| `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow |
+| `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow, and last every row that needs nothing from the suites, on both trees, on this one machine |
 | `suite-main-parallel`, `suite-main-serial` | One phase each of the unit suite on `main`'s tree |
 | `suite-pr-parallel`, `suite-pr-serial` | The same on the PR's tree |
-| `ci`, after all of them | First that each job above succeeded, then the judge and every other row, on both trees, on one machine |
+| `ci`, after all of them | First that each job above succeeded, then the judge, with the suites' three rows and the values that `property` measured |
 
 There are only two stages, because every stage waits for a free machine again when many PRs run at once. "Main" is the
 commit that GitHub merged the PR into (the first parent of the merge commit), which is the same for every job of a run.
@@ -88,8 +91,21 @@ A stacked PR uses its target branch's judge. Its check is named `ci (base is not
 requires a fresh `ci` result. If that branch predates phases, the four suite jobs say so and leave both suites
 to run in sequence in `ci`.
 
-The timed rows stay together in the job `ci`: redactor speed is measured on both trees on that machine, and ingest
-alternates between them.
+**The other rows.** `property` ends with the base's judge, called as `table.mjs measure <record file>`. It measures
+`main`, then the PR, one command after another, and ingest alternates between them. So each timed row still
+compares two trees on one machine, with no suite beside it. The values go to `ci` in the job output, together with the base commit, the
+measured commit, the PR's commit and the hash of the PR's `ratchet/rows.json`. A row that failed to measure is `null`
+there and is judged like any missing measurement. If the measuring itself stops, `property` is red.
+
+The judge gets that record in `RATCHET_ROWS_RECORD`. One that is missing, cut short, too long, about another commit or
+rows file, or that has a row too few or too many, stops it with one sentence. It never counts as a red `main`, and
+nothing is measured again. Without the variable, as in a local run, `table.mjs` measures everything itself.
+
+A base from before this has a judge that measures every row in `ci`. `property` says so and hands nothing over. For
+such a base `ci` still installs the packages and ClickHouse.
+
+Unlike the suites of `main`, `main`'s numbers for these rows come from a machine on which the PR's code has already run.
+That was so in `ci` too: the package install came first there, and now the property suite does as well.
 
 First-adoption boundary: base `e1cd4224f3d6adc84f46c899cf043f5702104667` predates this guard. Only that SHA runs its own trusted legacy measurements and then the new candidate judge; that reviewed bootstrap cannot prove the new guard's trust until merged. Every later base must supply the guard; there is no generic fallback. Workflow changes still require review; the lead must separately require this check in branch protection.
 
