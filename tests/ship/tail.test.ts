@@ -53,6 +53,36 @@ test("daily aggregation counts a mid-read truncation as a failed file", async ()
   });
 });
 
+for (const rewrite of [false, true]) {
+  test("append during retry after lost reply, prior rewrite=" + rewrite, async () => {
+    const path = join(dir, "retry.jsonl"), statePath = join(dir, "state");
+    const line = (text: string) => JSON.stringify({ type: "user", text }) + "\n";
+    const [a, b, c, d, e, x] = ["A", "B", "C", "D", "E", "X"].map(line);
+    const batches: { generation: string; byte_offset: number }[][] = [];
+    const opts: ShipOptions = {
+      machine: "fixture", statePath, roots: [{ kind: "claude", dir }], rateBytesPerSec: 0,
+      clickhouse: { insert: async (_: string, rows: typeof batches[number]) => {
+        batches.push(rows);
+        if (batches.length === 2) throw Error("reply lost after insert");
+      } } as ShipOptions["clickhouse"],
+    };
+    writeFileSync(path, a);
+    await shipOnce(opts);
+    appendFileSync(path, b + c + d);
+    await expect(shipOnce(opts)).rejects.toBeInstanceOf(AggregateError);
+    expect(batches[1].map(r => r.byte_offset)).toEqual([1, 2, 3].map(i => i * a.length));
+    // A rewrite starts a new generation. Its bytes must not be checked against the old reservation.
+    if (rewrite) writeFileSync(path, a + b + c + x);
+    await duringRead((rewrite ? 4 : 3) * a.length, () => appendFileSync(path, e), () => shipOnce(opts));
+    await shipOnce(opts);
+    expect((await shipOnce(opts)).lines).toBe(0);
+    const acknowledged = [...(rewrite ? [] : batches[0]), ...batches.slice(2).flat()];
+    expect(acknowledged.map(r => r.byte_offset)).toEqual([0, 1, 2, 3, 4].map(i => i * a.length));
+    expect(new Set(acknowledged.map(r => r.generation)).size).toBe(1);
+    expect(acknowledged[0].generation !== batches[0][0].generation).toBe(rewrite);
+  });
+}
+
 for (const mode of ["first", "equal", "inside", "longer", "ahead"]) {
   test(`lost insert reply protects journal during rewrite: ${mode}`, async () => {
     const path = join(dir, "retry.jsonl"), statePath = join(dir, "state");
