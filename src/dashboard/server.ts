@@ -417,6 +417,12 @@ export function createHandler(o: {
             }) };
           });
         }
+        // Section reads have one span and no pace window. Keep ambiguous requests out of the cache.
+        const section = u.searchParams.get("section");
+        function matchesSection(spanKey: string) {
+          return u.searchParams.getAll("section").length === 1 &&
+            ["agents", "spend", "span", "window"].every(k => u.searchParams.getAll(k).length <= (k === spanKey ? 1 : 0));
+        }
         if (u.pathname === "/api/overview") {
           const window = u.searchParams.get("window") ?? "3h";
           if (!Object.hasOwn(PACE_LOOKBACKS, window)) return json({ error: "Invalid window" }, 400);
@@ -424,6 +430,20 @@ export function createHandler(o: {
           const agentSpan = u.searchParams.get("agents") ?? "7d", spendSpan = u.searchParams.get("spend") ?? "week";
           if (!isSpan(Object.keys(AGENT_SPANS) as AgentSpan[], agentSpan) || !isSpan(SPEND_SPANS, spendSpan))
             return json({ error: "Invalid span" }, 400);
+          if (section !== null) {
+            if ((section !== "agents" && section !== "spend") || !matchesSection(section))
+              return json({ error: "Invalid section" }, 400);
+            if (section === "agents") return await cached(`agents|${agentSpan}`, 20_000, async () => {
+              const agents = await macs(true, agentSpan, true);
+              return { as_of: agents.as_of, agents };
+            });
+            return await cached(`spend|${spendSpan}`, 20_000, async () => {
+              const [clock, rows] = await Promise.all([o.ch.queryJSON<{ now: unknown }>(clockSQL),
+                o.ch.queryJSON<Parameters<typeof spend>[0][number]>(spendSpanSQL(spendSpan))]);
+              const now = storeTime(clock[0]?.now);
+              return { as_of: new Date(now).toISOString(), spend: spend(rows, now, spendSpan) };
+            });
+          }
           // The controller writes the state file outside this process; a changed file retires every cached overview.
           const sig = stateSignature();
           if (sig !== overviewState) { overviewCache.clear(); overviewState = sig; }
@@ -434,6 +454,10 @@ export function createHandler(o: {
           // Spend by project across every app, from the durable daily history (src/dashboard/spend.ts).
           const span = u.searchParams.get("span") ?? "week";
           if (!isSpan(SPEND_ALL_SPANS, span)) return json({ error: "Invalid span" }, 400);
+          if (section !== null) {
+            if (section !== "spend" || !matchesSection("span")) return json({ error: "Invalid section" }, 400);
+            return await cached(`spend|${span}`, 20_000, () => spendRead(span, true));
+          }
           return await cached(span, 20_000, () => spendRead(span));
         }
         if (u.pathname === "/api/agents") {
@@ -626,24 +650,37 @@ export function createHandler(o: {
         fetched_at: snap.fetched_at === null ? null : new Date(snap.fetched_at).toISOString() },
     };
   }
-  async function macs(withHours: boolean, span: AgentSpan = "7d") {
+  function storeTime(value: unknown) {
+    const now = Number(value);
+    if (!Number.isSafeInteger(now) || now <= 0) throw new Error("Missing store clock");
+    return now;
+  }
+  async function macs(withHours: boolean, span: AgentSpan = "7d", requireClock = false) {
     const [current, beats, clock, hourly] = await Promise.all([
       o.ch.queryJSON<any>(agentsNowSQL), o.ch.queryJSON<any>(heartbeatSQL),
       o.ch.queryJSON<any>(clockSQL), withHours ? o.ch.queryJSON<any>(agentsSpanSQL(span)) : Promise.resolve([]),
     ]);
-    const now = Number(clock[0]?.now ?? Date.now());
+    const now = requireClock ? storeTime(clock[0]?.now) : Number(clock[0]?.now ?? Date.now());
     const list = agents({ now, current, beats, hourly, span });
     return { as_of: new Date(now).toISOString(), limits: LIMITS, span, kept_days: SESSION_KEEP_DAYS,
       macs: list, both: agentsBoth({ now, current, hourly, span, macs: list }) };
   }
   /** One span of Spend across every app. A failed read is an explicit section error, never an empty success. */
-  async function spendRead(span: SpendAllSpan) {
+  async function spendRead(span: SpendAllSpan, sectionOnly = false) {
     try {
       const [meta] = await o.ch.queryJSON<SpendMeta>(spendMetaSQL);
       if (!meta) throw new Error("no clock");
+      if (sectionOnly) storeTime(meta.now);
       const { from, to } = spendDays(span, meta.today, meta.first_day || null);
-      return spendAll(await o.ch.queryJSON<SpendQueryRow>(spendRowsSQL(from, to, SPEND_BUCKET[span])), meta, span);
-    } catch {
+      const data = spendAll(await o.ch.queryJSON<SpendQueryRow>(spendRowsSQL(from, to, SPEND_BUCKET[span])), meta, span);
+      if (!sectionOnly) return data;
+      const { apps, families, updated_at, total, locations, periods, rows, ...page } = data;
+      return { ...page, total: { tokens: total.tokens, cost: total.cost, unpriced_tokens: total.unpriced_tokens },
+        locations: locations.map(({ ran_as, ran_as_source, ...location }) => location),
+        periods: periods.map(({ apps, families, ...period }) => period),
+        rows: rows.map(({ apps, families, messages, ...row }) => row) };
+    } catch (error) {
+      if (sectionOnly) throw error; // The cache can retain the last good answer.
       return { source: "apps", span, error: "Spend source unavailable" };
     }
   }
