@@ -86,7 +86,7 @@ export function snapshot(input: unknown, now = Date.now()) {
       const cooldowns = c.cooldowns.filter(cd => {
         if (cd.scope !== 'model' || typeof cd.model_key !== 'string' || !isFable(cd.model_key)) return true;
         if (cd.reason === 'quota') return sharedFull;
-        if (cd.reason === 'unknown' && 'http_status' in cd && cd.http_status === 529) return false;
+        if (cd.reason === 'unknown' && cd.http_status === 529) return false;
         return !['model_not_supported', 'not_found', 'transient_error', 'transient_rate_limit'].includes(cd.reason ?? '');
       });
       if (cooldowns.length !== c.cooldowns.length) a = quotaFacts({...c, cooldowns}, now);

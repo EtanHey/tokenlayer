@@ -97,6 +97,10 @@ outbox does not have yet, with their old time, and then its own. A line may be r
 the append, or if the outbox was emptied before the next run. If the state cannot be saved, the lines are posted anyway
 and the job fails; they may then repeat too. A power cut is not covered (nothing is flushed to the disk by force).
 
+Before rolling back `ratchet-live`, post any lines under `unsent` in `ratchet-live-state.json` by hand.
+The old job drops them. After rollback, compare the `fail` list in the job log with the open alarms.
+The old job can leave the `ch_live_query_p95_ms` alarm open after recovery.
+
 `claude_burn_2h` catches an idle Claude week (whatever is left at the weekly reset is lost) and a week burnt too fast.
 It reads the hub's own `anthropic-ratelimit-unified-7d-utilization` and `-7d-reset` in `proxy_usage.ratelimit`
 (fractions; `7d_oi`, the separate Fable quota, is not counted): per account, the last reading before the window, then

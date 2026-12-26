@@ -94,7 +94,10 @@ function refusalDetails(f: Account, now: number) {
     if (c.scope === "model" && (!model || isFable(model))) continue;
     const code = c.http_status, retry = date(c.retry_at);
     if (code !== undefined && code !== 400 && code !== 402 && code !== 403) continue;
-    if (!(retry > now) || served > retry - 30 * 60_000) continue;
+    const start = retry - 30 * 60_000;
+    // Allow five minutes for a completion. This also excludes future starts when
+    // a newer refusal inherited a longer deadline from an earlier error.
+    if (!(retry > now) || start > now - 5 * 60_000 || served > start) continue;
     latest = Math.max(latest, retry);
     const plain = model.length <= 48 && /^claude-(opus|sonnet|haiku)(-[0-9]+)+$/.test(model);
     const target = c.scope === "credential" ? "account" : plain ? model : "model";
@@ -173,7 +176,7 @@ export function troubles(files: unknown[], now: number, full: Set<string>, answe
     }
     const details = refusalDetails(f, now);
     if (details) {
-      found.push({ id: "refused " + name, email, title: "ACCOUNT REFUSED: " + shown, details });
+      found.push({ id: "refused " + name, email, title: "ACCOUNT MAY BE REFUSED: " + shown, details });
       continue;
     }
     // Check for stale quota only while another Claude account is being read.
