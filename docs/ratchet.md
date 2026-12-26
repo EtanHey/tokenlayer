@@ -47,7 +47,7 @@ M1 rows are report-only until deployment; `bun ratchet/live.ts <row-id>` reads l
 A row that turns red appends one line to the orc outbox, `### tokenlayer-ratchet → @tokenlayer-lead @orc — <time> FAIL <row>: value <v>, threshold <limit>`,
 and one `cleared` line when it turns green again; nothing while it stays the same or while a probe prints `skip`. State: `~/.config/tokenlayer/ratchet-live-state.json`.
 Rows that cannot be measured are a state of their own (next section), and several of them share one line.
-`TOKENLAYER_RATCHET_OUTBOX` is required; `TOKENLAYER_RATCHET_OVERRIDE='{"row": value}'` forces values for a proof run (lines say `(override)`).
+`TOKENLAYER_RATCHET_OUTBOX` is required; `TOKENLAYER_RATCHET_OVERRIDE='{"row": value}'` forces values, or what a probe prints as JSON, for a proof run (lines say `(override)`).
 `ch_live_query_p95_ms` posts only on its second failing run in a row (below), so forcing it red takes two runs.
 
 #### Rows that cannot be measured
@@ -86,7 +86,7 @@ closes the alarm and does not say the row is good. Under a new name, or when it 
 
 So whoever reads only the lines knows the state of every row after each run. The one exception is
 `ch_live_query_p95_ms`, whose first failing run is only in the log. The states in the state file are `pass`, `fail`,
-`missing` and `fail, missing`. A file without a `version` is from before this rule, when `fail` meant either kind of
+`missing`, `fail, missing` and `unknown` (after a damaged file, below). A file without a `version` is from before this rule, when `fail` meant either kind of
 failure. It is read as missing: still missing posts nothing (its `FAIL` is open already), good posts `cleared`, and over
 its limit posts an own `FAIL`, at worst a second time. `fail` in the job's log line has all rows that are not good,
 missing ones included.
@@ -100,6 +100,34 @@ and the job fails; they may then repeat too. A power cut is not covered (nothing
 Before rolling back `ratchet-live`, post any lines under `unsent` in `ratchet-live-state.json` by hand.
 The old job drops them. After rollback, compare the `fail` list in the job log with the open alarms.
 The old job can leave the `ch_live_query_p95_ms` alarm open after recovery.
+An old job reads the rest of a newer file. It drops `causes` and `unreadable`, so it is quiet again in the cases below, and
+posts a row that is `unknown` when it next measures it, on a line of its own.
+
+#### A quiet job means that it measured and that all is well
+
+Four things once kept it quiet without that being so. What the owner sees now:
+
+- **An alarm turns into another one on the same row.** A row whose one `fail` can mean things that call for different
+  actions also gives its cause, a word from a fixed list (`CAUSES` in `ratchet/live-schedule.ts`), kept under `causes` in
+  the state file. A new cause posts one more `FAIL`; the same cause with other numbers posts nothing. `claude_burn_2h` has
+  `under`, `over` and `no target`. `hub_tells_the_truth` has a set: which answer the accounts call for, and for each Mac
+  its wake job or its threads. Its line lists every fault, so the last one is the whole truth, also when one of two ends.
+  A Mac that cannot be looked at, like a sleeping M4, does not end its fault: a line posted meanwhile says `not looked at
+  now, still open: M4 threads`. An alarm that is open when this version is installed has no cause yet and is posted once more.
+- **The state file is damaged:** not JSON, or a value in it of a kind this job never writes. The job measures and posts as
+  always. One `NOTE the alarm job's saved state was damaged (kept as ratchet-live-state.json.damaged): …` says so, once; it
+  opens no alarm, so nothing clears it. Every row is `unknown` then and is posted when it is next measured, good ones in one
+  `cleared` line, because an alarm of theirs may have been open; an alarm that was open is posted a second time. The next
+  damaged file replaces the copy. Whole lines under `unsent` are found in the damaged text and posted; one that is cut off is lost.
+- **An answer cannot be read.** Not the same as `skip`, which means that there is nothing to measure (the M4 sleeps, T3 is
+  closed) and holds the row for as long as that lasts. A probe that got an answer that says nothing prints
+  `{"value": "skip", "unreadable": "<why>"}`. The row is held, with the reason in the log, and when every run for 60 minutes
+  was like that it is missing: `FAIL <row>: value MISSING, threshold <limit>; <why>, for 60 min`. Five runs in a row: a provider that refuses or a
+  hub that restarts is over in minutes. A readable run, or a `skip`, starts the time again.
+- **ssh to the M4 is refused or cut off.** The grace after a wake is given only when the M4's own clock is in the answer.
+  Without it, `usage_json_age_s` and `ship_heartbeat_age_s_m4` are `MISSING` at once and `hub_tells_the_truth` cannot be read
+  (the case above). `ship_heartbeat_failing_m4` stays held: the age row asks the same way and has the alarm. An M4 that is
+  asleep or away never posts.
 
 `claude_burn_2h` catches an idle Claude week (whatever is left at the weekly reset is lost) and a week burnt too fast.
 It reads the hub's own `anthropic-ratelimit-unified-7d-utilization` and `-7d-reset` in `proxy_usage.ratelimit`
@@ -125,7 +153,7 @@ No quiet hours. Its posts read in words, times in Israel time with IST/IDT:
 `FAIL claude_burn_2h: under half the target: Claude ran 0%/h for the last 2 h and 0%/h for the last hour against a 1%/h
 target (alarm under 0.5%/h for 2 h or over 2%/h for 1 h); target = (45% of the week left − 8% reserve) / 37 h until the
 reset Sat 03:00 IST`. A probe judges against its own threshold by printing `{"value", "threshold", "say"}` as its last
-line; `threshold: null` means report only. A probe that judges two sides adds `"fail"`, which decides the row.
+line; `threshold: null` means report only. A probe that judges two sides adds `"fail"`, which decides the row, and `"cause"`.
 Without `threshold` and `fail` the row's own ceiling judges, and `say` follows `value <v>, threshold <limit>; ` in the post.
 A last line that starts with `{` but is not valid JSON is MISSING for that row only; the line itself is not logged.
 
@@ -191,8 +219,9 @@ none does. A cooldown that ends within 10 minutes, a stated reason other than qu
 count; a cooldown of the whole account (the hub calls it `credential_quota`) counts once. "Room" means the five-hour window, the shared week and any other
 account-wide limit are all under 99% (the provider reports whole percents, and the switch calls 99% spent). A model
 with its own weekly limit (Fable) needs room there too, and that limit never holds back another model. An unreadable
-cooldown (one without a reason included) or usage read prints `skip` with the reason on stderr, unless another reading
-already proves a refusal. An unreadable credential list fails the probe. The posted line names the models, never the
+cooldown (one without a reason included) or usage read makes the answer unreadable (missing after an hour, above), unless
+another reading already proves a refusal. So does a list without any Claude account; when all are switched off it is zero. An
+unreadable credential list fails the probe. The posted line names the models, never the
 account; a key that does not look like a Claude model name is printed as `an unrecognised model`.
 
 A red row says what was seen, not that the switch daemon failed. The daemon clears only a plain `quota` hold with at
@@ -210,8 +239,9 @@ can also fall between an early reset and the daemon's clear: it then posts one F
   after T3 and the wake job run there again, if that was later. A delegated child that has its message but that T3 itself holds until the announced time does not count until then.
 - The wake job of a Mac leaves no status, an old one (over 5 minutes), or has had a problem for over 10 minutes.
 
-It prints `skip`, with the reason on stderr, while the M4 sleeps, is away or just woke, while T3 does not run on a Mac, and
-while a problem is younger than its limit, unless another part already proves a fault. A hub that cannot be read is
+It prints `skip`, with the reason on stderr, while the M4 sleeps, is away or just woke, while T3 does not run on a Mac, while
+every account is switched off, and while a problem is younger than its limit, unless another part already proves a fault. A
+hub that lists no account, and an M4 that answers without its clock, are unreadable (missing after an hour, above). A hub that cannot be read is
 `MISSING`. The posted line says in words what is wrong and names no thread or account.
 
 Install from a merged tree (the job runs from a snapshot, so a worktree cleanup cannot break it). Set `OUTBOX` to the orc outbox file first; its path stays out of this public repo:

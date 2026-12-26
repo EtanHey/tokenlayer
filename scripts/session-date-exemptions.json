@@ -25,7 +25,7 @@
   },
   {
     "path": "ratchet/burn.ts",
-    "sha256": "4405ec14da8cb5284ceca16d234c2692702f05c77bd2591a8e803bd8bf315fee",
+    "sha256": "fcee744fb086b6266493aefcb73a672afdea97271c96a3925e8098b4e176d217",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
@@ -349,7 +349,7 @@
   },
   {
     "path": "tests/ratchet/burn.test.ts",
-    "sha256": "4abe9c66e51ee9d2be4e0d0a6284a3f648942b7a8c5446c28890987d0a55c204",
+    "sha256": "e7c3462a01630ca9ed0b359000c388e49f799a733eb4d77fcdf09760c9716bf2",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },
@@ -367,13 +367,13 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "beee7ab4a7f42ea0dde21a00ba608be8b8f5f7dababca029de3c3d65ce74110a",
+    "sha256": "26fdcc2cf359b634c18b55952a87c43fb83e80c13730bc0045c22ee5d0cf5df0",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },
   {
     "path": "tests/ratchet/usage-age.test.ts",
-    "sha256": "190d36a76978f663f71146de84826d9a576a340c8345f6314acf619b2723c6ad",
+    "sha256": "d48940d5a8521c3a3615c9f089a2453356b6c898d49829af97c2adb17875c161",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },

@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { liveRows, main, plan, type Row, type State, type Waiting } from "../../ratchet/live-schedule";
+import { CAUSES, liveRows, main, plan, type Cause, type Row, type State, type Waiting } from "../../ratchet/live-schedule";
 
 const rows = JSON.parse(readFileSync("ratchet/rows.json", "utf8")).rows;
 const PREFIX = "### tokenlayer-ratchet → @tokenlayer-lead @orc — ";
@@ -256,37 +256,72 @@ test("the live query joins the one line when others are missing with it, and wai
 });
 
 /** All a reader has: the lines. A row never named is good. */
-function read(lines: string[], known: Record<string, "good" | "over" | "missing">) {
+function read(lines: string[], known: Record<string, string>) {
   for (const line of lines) {
-    const [, word, rest] = /^### tokenlayer-ratchet → @tokenlayer-lead @orc — \S+Z (FAIL|cleared) (.*)$/.exec(line)!;
+    const [, word, rest] = /^### tokenlayer-ratchet → @tokenlayer-lead @orc — \S+Z (FAIL|cleared|NOTE) (.*)$/.exec(line)!;
+    if (word === "NOTE") continue;
     const list = /^\d+ (?:more )?rows(?: could not be measured|, measured again and good)(?:, \d+ in all)?: ([^;]+)/.exec(rest!);
     if (list) for (const id of list[1]!.replace(" (override)", "").split(", ")) known[id] = word === "FAIL" ? "missing" : "good";
-    else known[rest!.split(":")[0]!] = word === "cleared" ? "good" : rest!.includes(": value MISSING, ") ? "missing" : "over";
+    else known[rest!.split(":")[0]!] = word === "cleared" ? "good" : rest!.includes(": value MISSING, ") ? "missing"
+      : overFor(CAUSES.filter((c) => new RegExp(`\\b${c}\\b`).test(rest!.split("because")[1] ?? "")));
   }
 }
+const overFor = (causes: readonly Cause[]) => ["over its limit", ...causes].join(", ");
 
-test("over many random runs of the job, whoever reads only the lines knows the state of every row after each run", () => {
+test("over many random runs of the job, whoever reads only the lines knows the state of every row after each run, and why it fails", () => {
   mkdirSync(".local", { recursive: true });
-  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md");
-  const env = (values: object) => ({ TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: join(dir, "state.json"), TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values) });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md"), state = join(dir, "state.json");
+  const env = (values: object) => ({ TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values) });
   const quiet = spyOn(console, "log").mockImplementation(() => {});
   let seed = 20261226;
-  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
-  const real: Record<string, string> = {}, known: Record<string, "good" | "over" | "missing"> = {};
-  let printed = 0, waits = false;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647, one = <T,>(of: readonly T[]) => of[Math.floor(random() * of.length)]!;
+  const BURN = "claude_burn_2h", TRUTH = "hub_tells_the_truth", REFUSES = "hub_refuses_with_room";
+  const real: Record<string, string> = {}, known: Record<string, string> = {}, seen = { turned: 0, damaged: 0, expired: 0, still: 0 };
+  // `remembered`: the M4's faults the job knows of while the M4 sleeps. `lost`: rows whose state was lost and not read since.
+  let remembered: Cause[] = [], lost = new Set<string>(), printed = 0, waits = false, left = 0, unreadable = 0;
   try {
-    for (let run = 0; run < 400; run++) {
+    for (let run = 0; run < 800; run++) {
       // Calm, mixed and overloaded runs in turn, so rows change one by one and all at once.
-      const worse = [0.03, 0.3, 0.9][Math.floor(random() * 3)]!, was = { ...real }, values: Record<string, Reading> = {};
+      const worse = one([0.03, 0.3, 0.9]), was = { ...real }, values: Record<string, unknown> = {};
+      const damaged = run > 0 && random() < 0.05;
+      if (damaged) {
+        const text = readFileSync(state, "utf8"), whole = JSON.parse(text);
+        const wrong = { ...whole, rows: { ...whole.rows, [one(plain).id]: one([true, null, "fial", {}]) } };
+        writeFileSync(state, one(["", "{", "null", text.slice(0, Math.floor(random() * (text.length - 3))), JSON.stringify(wrong)]));
+        remembered = []; unreadable = 0; lost = new Set(plain.map((r) => r.id)); seen.damaged++;
+      }
       for (const row of liveRows(rows)) {
-        const what = random() < 0.1 ? "skip" : random() >= worse ? "good" : random() < 0.75 ? "missing" : "over";
+        const what = random() < 0.1 ? "skip" : random() >= worse ? "good" : random() < ([BURN, TRUTH].includes(row.id) ? 0.2 : 0.75) ? "missing" : "over";
         values[row.id] = what === "skip" ? "skip" : what === "missing" ? null : what === "over" ? over(row) : good(row);
-        if (what !== "skip") real[row.id] = what;
+        if (what !== "skip") real[row.id] = what === "over" ? overFor([]) : what;
+        if (row.id === BURN && what === "over") {
+          const cause = one(["under", "over", "no target"] as const);
+          values[BURN] = { value: random(), threshold: 0.5, fail: true, cause: [cause], say: `ran ${random()} because ${cause}` };
+          real[BURN] = overFor([cause]);
+        }
+        if (row.id === TRUTH && what === "good") remembered = [];
+        if (row.id === TRUTH && what === "over") {
+          const asleep = random() < 0.5, here = one<Cause[]>([["M1 job"], ["M1 threads"], ["answer 401", "M1 job"]]);
+          const cause = [...here, ...(asleep ? [] : one<Cause[]>([[], ["M4 job"], ["M4 threads"]]))];
+          values[TRUTH] = { value: cause.length, threshold: 0, cause, unread: asleep ? ["M4"] : [], say: `${random()} because ${cause.join(" and ")}` };
+          if (!asleep) remembered = cause.filter((c) => c.startsWith("M4"));
+          else if (remembered.length) seen.still++;
+          real[TRUTH] = overFor(CAUSES.filter((c) => cause.includes(c) || remembered.includes(c)));
+        }
+        if (row.id !== REFUSES) continue;
+        // Answers that cannot be read come in rows of runs; from the fifth one on, an hour after the first, they are MISSING.
+        if (!left && random() < 0.08) left = 1 + Math.floor(random() * 8);
+        if (!left) { unreadable = 0; continue; }
+        left--;
+        real[REFUSES] = ++unreadable >= 5 ? "missing" : was[REFUSES] ?? "good";
+        values[REFUSES] = { value: "skip", unreadable: "nobody can read it" };
+        if (unreadable === 5) seen.expired++;
       }
       main(env(values), new Date(Date.UTC(2026, 11, 26, 0, run * 15)));
       const text = existsSync(outbox) ? readFileSync(outbox, "utf8") : "", lines = posts(text.slice(printed));
       printed = text.length;
       read(lines, known);
+      expect(lines.filter((l) => l.includes(" NOTE "))).toHaveLength(damaged ? 1 : 0);
       for (const row of quietRows) expect(lines.join()).not.toContain(row.id);
       const told = (id: string) => known[id] ?? "good", truth = (id: string) => real[id] ?? "good";
       expect({ run, told: plain.map((r) => `${r.id} ${told(r.id)}`) }).toEqual({ run, told: plain.map((r) => `${r.id} ${truth(r.id)}`) });
@@ -294,10 +329,18 @@ test("over many random runs of the job, whoever reads only the lines knows the s
       const behind = told(slowRow.id) !== truth(slowRow.id);
       if (behind) expect({ run, told: told(slowRow.id), again: waits && values[slowRow.id] !== "skip" }).toEqual({ run, told: "good", again: false });
       waits = behind;
-      for (const row of plain) if (real[row.id] === "over" && was[row.id] !== "over") expect(lines.filter((l) => l.includes(` FAIL ${row.id}: `))).toHaveLength(1);
+      // A row over its limit has one line when it gets there or the reason changes, and none while both stay.
+      for (const { id } of plain) if (truth(id).startsWith("over") && values[id] !== "skip" && !(id === REFUSES && unreadable)) {
+        const news = truth(id) !== was[id];
+        if (news && was[id]?.startsWith("over")) seen.turned++;
+        expect({ run, id, lines: lines.filter((l) => l.includes(` FAIL ${id}: `)).length }).toEqual({ run, id, lines: news || lost.has(id) ? 1 : 0 });
+      }
+      for (const { id } of plain) if (values[id] !== "skip" && !(id === REFUSES && unreadable && unreadable < 5)) lost.delete(id);
       expect(lines.filter((l) => /MISSING|could not be measured/.test(l)).length).toBeLessThanOrEqual(2);
     }
   } finally { quiet.mockRestore(); }
+  // Each of the cases this test is for did come up.
+  expect(Object.entries(seen).filter(([, times]) => times < 10)).toEqual([]);
 }, 30_000);
 
 test("killed around the append: the next run posts nothing twice, and still posts cleared", () => {

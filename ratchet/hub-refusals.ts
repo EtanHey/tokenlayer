@@ -30,8 +30,10 @@ function full(body: Record<string, unknown>, held: string, now: number) {
   });
 }
 
-export async function readHubRefusals(hub: Pick<Hub, 'observations' | 'request'>, clock = Date.now): Promise<Measured | { skip: string }> {
-  const accounts = (await hub.observations()).filter(c => !c.disabled);
+export async function readHubRefusals(hub: Pick<Hub, 'observations' | 'request'>, clock = Date.now): Promise<Measured> {
+  const listed = await hub.observations(), accounts = listed.filter(c => !c.disabled);
+  // Accounts that are switched off are refused nothing. No account at all is a list that lost them, not a zero.
+  if (!listed.length) return { value: 'skip', unreadable: 'the hub lists no Claude account' };
   const held: string[] = [];
   let unreadable = 0, read = 0;
   for (const c of accounts) {
@@ -54,7 +56,7 @@ export async function readHubRefusals(hub: Pick<Hub, 'observations' | 'request'>
     if (!readable) unreadable++;
   }
   // A proven refusal stands whatever else could not be read; without one, an unread account is not a zero.
-  if (!held.length && unreadable) return { skip: `cooldown or usage unreadable for ${unreadable} of ${accounts.length} accounts` };
+  if (!held.length && unreadable) return { value: 'skip', unreadable: `cooldown or usage unreadable for ${unreadable} of ${accounts.length} accounts` };
   const say = held.length
     ? `the hub holds ${held.length} account and model pair${held.length > 1 ? 's' : ''} in a quota cooldown although a usage read shows room (${[...new Set(held.map(printable))].join(', ')})`
     : `no quota cooldown on an account with room (${read} account${read === 1 ? '' : 's'} with a lasting cooldown)`;

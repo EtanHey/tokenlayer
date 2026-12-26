@@ -83,7 +83,9 @@ test("unreadable is never a pass", async () => {
   expect((await row({ m4: status({ t3: false }) })).last).toBe("skip");
   // The hub itself unreadable: the probe fails, which the schedule reads as MISSING.
   for (const c of [{ code: "down" }, { files: null }]) { const r = await row(c); expect(r.exit).not.toBe(0); expect(r.last).not.toBe("skip"); }
-  expect((await row({ files: [] })).last).toBe("skip");
+  // A list without accounts is an answer that says nothing; accounts that are all switched off is one that does.
+  expect(JSON.parse((await row({ files: [] })).last)).toEqual({ value: "skip", unreadable: "the hub lists no account to judge by" });
+  expect((await row({ files: [account("a", { disabled: true })] })).last).toBe("skip");
 });
 test("half a status, or one that contradicts itself, is unreadable too", async () => {
   const whole = JSON.parse(status()) as Record<string, unknown>, bad = "the wake job leaves no readable status on the M1";
