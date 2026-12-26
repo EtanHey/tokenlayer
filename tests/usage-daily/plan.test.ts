@@ -269,6 +269,41 @@ describe("a session's folder appears or disappears", () => {
     });
   }
 
+  for (const label of [{ harness: "codex", client: "codex-cli" }, { client: "t3-stamped" }]) {
+    test(`a withheld ${label.client} arrival keeps its existing 50 tokens on both runs`, () => {
+      const initial = [use("A", 100, { ...label, source: "backfill" }), use("B", 50, label)];
+      let stored = initial;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { after, plan } = run(stored, [use("B", 150, label)]);
+        expect(total(after)).toBe(150);
+        expect(after).toEqual(initial);
+        expect(plan.held[0]?.warning).toBeUndefined();
+        stored = after;
+      }
+    });
+  }
+
+  for (const label of [{ client: "t3-stamped" }, { harness: "claude", client: "agent-sdk" }]) {
+    test(`a backfilled ${label.client} Gits row stays while the repo grows`, () => {
+      const old = use("Gits", 100, { ...label, source: "backfill" });
+      const fresh = use("repo", 5000, label);
+      let stored = [old, use("repo", 10, label)];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { after, plan } = run(stored, [fresh], undefined, [use("repo", 100, label)]);
+        expect(total(after)).toBe(5100);
+        expect(after).toEqual([old, fresh]);
+        expect(plan.held).toMatchObject([{ project: "Gits", reason: "unverified-source", warning: "100 tokens may be counted twice" }]);
+        stored = after;
+      }
+    });
+  }
+
+  test("a generic T3 backfill still holds its joined repo", () => {
+    const generic = { client: "t3-code" };
+    const stored = [use("Gits", 100, { ...generic, source: "backfill" }), use("repo", 10, generic)];
+    expect(run(stored, [use("repo", 5000, generic)], undefined, [use("repo", 100, generic)]).after).toEqual(stored);
+  });
+
   test("seed 157: days with moves, real losses and growth stay between truth and main", () => {
     let seed = 157;
     const pick = (n: number) => ((seed = (Math.imul(seed, 1664525) + 0x3c6ef35f) >>> 0) >>> 8) % n;
@@ -303,6 +338,22 @@ describe("a session's folder appears or disappears", () => {
     }
     expect(holds).toBeGreaterThan(0);
     expect(moves).toBeGreaterThan(0);
+
+    // Two backfills on the same day. One exact twin is withheld, the other repo has independent growth.
+    for (let trial = 0; trial < 60; trial++) {
+      const day = recentDay(1 + pick(20));
+      const a = 1 + pick(200), b = 1 + pick(100), g = 1 + pick(200);
+      const label = pick(2) ? { day, client: "t3-stamped" } : { day, harness: "claude", client: "agent-sdk" };
+      const codex = { day, harness: "codex", client: "codex-cli" };
+      const old = [use("A", a, { ...codex, source: "backfill" }), use("B", b, codex),
+        use("Gits", g, { ...label, source: "backfill" })];
+      let state = [...old, use("repo", b, label)];
+      for (let step = 0; step < 2; step++) {
+        const repo = use("repo", b + g + 1 + pick(1000) + step * 1000, label);
+        state = run(state, [use("B", a + b, codex), repo], undefined, [use("repo", g, label)]).after;
+        expect(state).toEqual([...old, repo]);
+      }
+    }
   });
 });
 

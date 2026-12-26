@@ -44,6 +44,7 @@ const labelOf = (r: UsageDailyRow) => `${r.harness}/${r.client}`;
 const isT3 = (r: UsageDailyRow) => isNewLabel(r) || isGeneric(r);
 const isGits = (r: UsageDailyRow) => r.project.toLowerCase() === "gits";
 const unitOf = (r: UsageDailyRow) => `${r.machine}\0${r.day}\0${r.model}`;
+const unitLabel = (r: UsageDailyRow) => `${unitOf(r)}\0${labelOf(r)}`;
 const projectFamilyOf = (r: UsageDailyRow) => `${r.machine}\0${r.day}\0${r.project}\0${r.model}`;
 
 function groupBy<T>(rows: Iterable<T>, key: (row: T) => string) {
@@ -73,11 +74,16 @@ function lowers(changes: Change[]) {
 export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   const stored = [...input.existing].filter(r => isActiveDailyRow(r) && input.owned(r));
   const computed = new Set(input.computed.map(dailyRowKey));
-  const gits = new Set(stored.filter(r => isT3(r) && isGits(r)).map(unitOf));
-  const arrivals = input.fromGits.filter(r => isT3(r) && gits.has(unitOf(r)));
+  // A backfilled stamp or SDK label has its own key. Keep it out of the legacy Gits migration
+  // on both sides, even when another label on the same day still has to migrate.
+  const separate = new Set(stored.filter(r => isGits(r) && r.source !== "rollup" &&
+    (r.client === "t3-stamped" || r.client === "agent-sdk")).map(unitLabel));
+  const migrates = (r: UsageDailyRow) => isT3(r) && !separate.has(unitLabel(r));
+  const gits = new Set(stored.filter(r => isGits(r) && migrates(r)).map(unitOf));
+  const arrivals = input.fromGits.filter(r => migrates(r) && gits.has(unitOf(r)));
   const joined = new Set(arrivals.map(projectFamilyOf));
   const familyOf = (r: UsageDailyRow) => {
-    if (!isT3(r)) return dailyRowKey(r);
+    if (!isT3(r) || (isGits(r) && separate.has(unitLabel(r)))) return dailyRowKey(r);
     return (isGits(r) && gits.has(unitOf(r))) || joined.has(projectFamilyOf(r)) ? unitOf(r) : projectFamilyOf(r);
   };
 
@@ -113,7 +119,7 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   // Only release a loss against an independently publishable destination. Other gains never inherit a hold.
   const unverified = new Set<string>();
   const moved = new Set<Change>();
-  const labels = groupBy(changes.values(), c => `${unitOf(c.row)}\0${labelOf(c.row)}`);
+  const labels = groupBy(changes.values(), c => unitLabel(c.row));
   for (const group of labels.values()) {
     const losses = group.filter(loses);
     if (losses.length !== 1) continue;
@@ -123,7 +129,9 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
     const match = exact.length === 1 ? exact[0] : gains.length === 1 ? gains[0] : undefined;
     if (!match || held.has(match.family)) continue;
     if (loss.row.source !== "rollup") {
-      if (exact.length === 1 && !computed.has(dailyRowKey(loss.row))) unverified.add(dailyRowKey(match.row));
+      if (exact.length === 1 && !computed.has(dailyRowKey(loss.row))) {
+        unverified.add(dailyRowKey(match.row)).add(dailyRowKey(loss.row));
+      }
       continue;
     }
     if (exact.length === 1 || ((unknown(loss.row) || unknown(match.row)) &&
@@ -138,7 +146,7 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
       held.delete(f);
       continue;
     }
-    const losses = own.filter(loses);
+    const losses = own.filter(c => loses(c) && !unverified.has(dailyRowKey(c.row)));
     const { machine, day, client, project, model } = (own.find(c => isGits(c.row)) ?? losses[0] ?? own[0]!).row;
     const item: HeldGroup = { machine, day, client, project, model, reason };
     // Generic-to-native relabelling within one project already holds both rows together.
@@ -153,9 +161,10 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   }
 
   const owned = new Set(stored.map(dailyRowKey));
+  const withheld = (r: UsageDailyRow) => held.has(familyOf(r)) || unverified.has(dailyRowKey(r));
   return {
-    rows: input.computed.filter(r => !held.has(familyOf(r)) && !unverified.has(dailyRowKey(r))),
-    tombstone: r => r.source === "rollup" && owned.has(dailyRowKey(r)) && !held.has(familyOf(r)),
+    rows: input.computed.filter(r => !withheld(r)),
+    tombstone: r => r.source === "rollup" && owned.has(dailyRowKey(r)) && !withheld(r),
     held: report,
   };
 }
