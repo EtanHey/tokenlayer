@@ -10,7 +10,7 @@ test("the slowest GitHub machine seen keeps a quarter of the phase limit, and th
   const phase = seconds(runner, /^const PHASE_TIMEOUT_MS = ([\d_]+);/m) / 1000;
   const suite = seconds("ratchet/rows.json", /"id": "unit-tests-pass"[^}]*"timeout_s": (\d+)/);
   const { jobs } = Bun.YAML.parse(readFileSync(".github/workflows/ci.yml", "utf8")) as { jobs: Record<string, { "timeout-minutes": number }> };
-  const job = jobs.ratchet!["timeout-minutes"] * 60;
+  const job = jobs.ci!["timeout-minutes"] * 60;
   // Run 51802487915, attempt 2: a serial phase took 217 s, and main's was stopped at 220 s.
   expect(phase * 0.75).toBeGreaterThanOrEqual(220);
   // Shards, then serial, after about 10 s of listing. A stopped phase must report itself before the row is killed.

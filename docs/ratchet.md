@@ -29,17 +29,21 @@ must not carry the result over.
 
 | Job | What it runs |
 |---|---|
-| `main-commit` | Reads `main`'s commit once, so that all jobs measure the same one |
 | `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow |
 | `suite-main-parallel`, `suite-main-serial` | One phase each of the unit suite on `main`'s tree |
 | `suite-pr-parallel`, `suite-pr-serial` | The same on the PR's tree |
-| `ratchet` | The judge and every other row, on both trees, on one machine |
+| `ci`, after all of them | First that each job above succeeded, then the judge and every other row, on both trees, on one machine |
+
+There are only two stages, because every stage waits for a free machine again when many PRs run at once. "Main" is the
+commit that GitHub merged the PR into (the first parent of the merge commit), which is the same for every job of a run.
 
 The four suite jobs use the base's runner, `ci-unit-suite.mjs parallel` or `serial`. Each prints its result (commit,
-side, phase, passed count, and passed and skipped tests per file) into its own job output. In the `ratchet` job the
+side, phase, passed count, and passed and skipped tests per file) into its own job output. In the job `ci` the
 same runner takes the two results of a tree instead of running it, lists the tree's test files itself, and accepts
 only results that together hold exactly those files. A failed suite on `main` stays "main is red". A result that is
-missing, malformed or about another commit fails the job before the judge starts (`ci-unit-suite.mjs check`).
+missing, malformed or about another commit fails the job before the judge starts (`ci-unit-suite.mjs check`). After a
+red job the judge does not run: the red job's own log names the failed tests, and a warning says when `main`'s suite
+is red as well.
 
 **Who can write a result.** GitHub ties a job output to the job that set it. `main`'s two jobs check out `main` and run
 the base's runner, so no code of the PR runs on the machine that makes `main`'s number. Artifacts and caches are not
@@ -48,9 +52,9 @@ workflow changes need review.
 
 **PRs with an older base.** GitHub keeps a PR's `base.sha` from when it was opened, while its workflow comes from the
 merge with today's `main`. When that base has a runner without phases, the four suite jobs say so and end, and the
-`ratchet` job runs both suites itself, one after the other. That run is right but slow.
+job `ci` runs both suites itself, one after the other. That run is right but slow.
 
-The timed rows stay in the `ratchet` job: redactor speed is measured on both trees on that machine, and ingest
+The timed rows stay together in the job `ci`: redactor speed is measured on both trees on that machine, and ingest
 alternates between them.
 
 First-adoption boundary: base `e1cd4224f3d6adc84f46c899cf043f5702104667` predates this guard. Only that SHA runs its own trusted legacy measurements and then the new candidate judge; that reviewed bootstrap cannot prove the new guard's trust until merged. Every later base must supply the guard; there is no generic fallback. Workflow changes still require review; the lead must separately require this check in branch protection.
