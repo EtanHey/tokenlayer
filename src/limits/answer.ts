@@ -7,8 +7,8 @@ import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } fr
 import type { ClickHouse } from "../lib/clickhouse";
 import { authBlocked } from "../lib/credential-serving";
 import { labelHash } from "../lib/hash";
-import { codex, limit, type Sample, type Series } from "./history";
-import { H, WEEK } from "./project";
+import { codex, forecast, limit, type Sample, type Series } from "./history";
+import { H, WEEK, type Span } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
 /** By account: the short name every view shows, and the opaque handle a deliberate reveal sends back. Never an address. */
@@ -95,6 +95,8 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
   try { events = source.events?.() ?? []; } catch { /* No proof of a saved reset. */ }
   const weekly = new Map<string, Series>();
   const readings = enabled.map(c => currentReadings(state?.recovery?.[c.id], c, now));
+  // Fable stops with All models: the first forecast hands its outages to the second.
+  let closed = new Map<string, Span[]>();
   const limits = (["weekly", "fable"] as const).map(id => {
     const series = enabled.map((c, i) => {
       const account = labelHash(c.auth_index);
@@ -127,7 +129,10 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       if (id === "weekly") weekly.set(account, series);
       return series;
     });
-    return limit(id, id === "weekly" ? "All models" : "Fable", series, now, state?.mode);
+    const { outages, ...shown } = forecast(id, id === "weekly" ? "All models" : "Fable",
+      series.map(s => ({ ...s, closed: closed.get(s.account) })), now, state?.mode);
+    closed = outages;
+    return shown;
   });
   return { provider: "claude", name: "Claude", accounts: enabled.length, limits };
 }

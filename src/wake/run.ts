@@ -230,7 +230,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     }
     for (const t of current) candidates.set(t.id, t);
     const active = [...candidates.values()].filter(t => d.now() - t.cutAt < RELAUNCH_MS);
-    return judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open);
+    return { open, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open) };
   };
   try {
     const server = d.server();
@@ -250,9 +250,10 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
       try {
         reconcile();
         if (seen && relaunch && recent(relaunch.at)) {
-          cuts = look(relaunch, undefined, retry);
-          // A temporarily missing projection is not evidence that a turn ended.
-          const open: OpenCuts = Object.fromEntries(Object.entries(memory.open ?? {}).filter(([, c]) =>
+          const scan = look(relaunch, undefined, retry);
+          cuts = scan.verdicts;
+          // A replay can find a turn even when neither refresh can read it again.
+          const open: OpenCuts = Object.fromEntries(Object.entries(scan.open).filter(([, c]) =>
             recent(c.relaunch) && d.now() - c.cutAt < RELAUNCH_MS));
           for (const { thread: t, kind, relaunch } of cuts) {
             if (kind !== "continued" && t.latest && !t.stopped && !t.archived && !t.settled && !t.over && !t.asked)
@@ -359,7 +360,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   try {
     // Each thread is looked at once more right before its message: somebody may have opened, snoozed or settled it.
     if (!d.dryRun) for (const { wake, thread } of cuts) if (wake && relaunch) {
-      const again = look(relaunch, thread.id).find(v => v.thread.id === thread.id);
+      const again = look(relaunch, thread.id).verdicts.find(v => v.thread.id === thread.id);
       if (again?.wake && again.thread.run === thread.run && again.thread.cutAt === thread.cutAt)
         await send(thread.id, () => memory.continued[thread.id] = { at: iso(), relaunch: again.relaunch, run: thread.run, cutAt: thread.cutAt });
     }

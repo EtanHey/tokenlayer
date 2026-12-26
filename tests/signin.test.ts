@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { refusedUrl } from "./support/refused-port";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -165,10 +166,8 @@ test.each<[string, "close" | "abort" | "wait", string]>([
 });
 
 test("a hub that does not answer, or refuses the key, is said plainly and nothing opens", async () => {
-  const gone = signinHub("ok");
-  gone.stop();
   const said: string[] = [];
-  const hub = { base: "http://127.0.0.1:" + gone.port, key: "trial" };
+  const hub = { base: refusedUrl, key: "trial" };
   expect(await list({ hub, say: t => said.push(t) })).toBe(1);
   expect((await screen("ok", () => {}, EMAIL, { hub })).text).toContain("NOT SIGNED IN. The hub did not answer.");
   expect(said).toEqual(["The hub did not answer. Check that it is running on the M1."]);

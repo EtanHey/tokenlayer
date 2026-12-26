@@ -3,6 +3,7 @@
 import { test, expect } from "bun:test";
 import { rmSync } from "node:fs";
 import { createServer } from "node:net";
+import { refusedPort } from "../support/refused-port";
 import { setup, state, until, World } from "./world";
 const runMod = () => import("../../src/hubupdate/run");
 type Run = World["run"];
@@ -94,7 +95,8 @@ test("the TCP probe tells verified absence (refused) from something listening", 
   const { tcpConnect } = await runMod();
   const server = createServer(); await new Promise<void>(r => server.listen(0, "127.0.0.1", () => r()));
   const port = (server.address() as { port: number }).port;
-  expect(await tcpConnect(port)).toBe("open");
-  await new Promise<void>(r => server.close(() => r()));
-  expect(await tcpConnect(port)).toBe("refused");
+  try {
+    expect(await tcpConnect(port)).toBe("open");
+    expect(await tcpConnect(refusedPort)).toBe("refused");
+  } finally { await new Promise<void>(r => server.close(() => r())); }
 });

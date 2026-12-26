@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { refusedUrl } from "./refused-port";
 
 const repo = join(import.meta.dir, "../..");
 
@@ -17,16 +18,14 @@ export function heldStore(table: string, afterSchema?: "space" | "offline") {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     requests++;
     const body = await req.text(), query = new URL(req.url).searchParams.get("query") ?? "";
+    // Keep our port while the next POST follows a redirect to a real TCP refusal.
+    if (checked && afterSchema === "offline") return Response.redirect(refusedUrl, 307);
     if (body.includes("FROM system.disks") && !query) return Response.json({
       free_space: String((checked && afterSchema === "space" ? 10 : 100) * 1024 ** 3), keep_free_space: "0", compressed: "0", uncompressed: "0",
     });
     if (body.includes("system.tables")) return Response.json({ sorting_key: "machine, path, generation, byte_offset, content_hash", engine: "ReplacingMergeTree" });
     if (body.includes("system.columns")) {
       checked = true;
-      if (afterSchema === "offline") {
-        void server.stop();
-        return new Response(columns, { headers: { Connection: "close" } });
-      }
       return new Response(columns);
     }
     if (query.startsWith("INSERT INTO tokenlayer.ship_heartbeat ")) {
