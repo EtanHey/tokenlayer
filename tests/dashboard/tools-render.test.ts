@@ -5175,10 +5175,24 @@ limitsTest("a finger: scrolling over a chart opens nothing and closes what was o
     await shared.goto(s.url);
     await limitsView((m) => m.claude.left.startsWith("66%"));
     const middle = async () => JSON.parse(await shared.evaluate(`JSON.stringify((() => { const r = document.querySelector("#codex .plot").getBoundingClientRect(); return { x: r.left + r.width * 0.6, y: r.top + 60 }; })())`));
-    const swipe = async () => { const from = await middle(), y = await shared.evaluate("scrollY");
+    const place = `JSON.stringify({ scrollY, page: document.documentElement.scrollHeight, window: innerHeight, painted: performance.getEntriesByType("paint").length > 0 })`;
+    // The page's place once it is ok, or after 5 s as it is then: the assertion that follows says what was there.
+    const placed = (ok: (m: any) => boolean) => { const end = performance.now() + 5000; return until(shared, place, (m) => ok(m) || performance.now() > end); };
+    // The chart is brought into view first, so the finger comes down on it whatever the fonts make of the page's height.
+    // A page just loaded can answer before its first paint, and Chrome may drop a finger that comes down before that.
+    const show = async () => { await shared.evaluate(`document.querySelector("#codex .plot").scrollIntoView({ block: "center" }); true`); await placed((m) => m.painted); };
+    const swipe = async () => {
+      const from = await middle(), before = JSON.parse(await shared.evaluate(place));
+      const on = await shared.evaluate(`!!document.elementFromPoint(${from.x}, ${from.y})?.closest("#codex .plot")`);
+      const said = (after = before) => JSON.stringify({ before, after, from, on });
+      expect(on && before.page - before.window - before.scrollY > 160, `a finger on the chart, with room to scroll: ${said()}`).toBe(true);
       await shared.send("Input.synthesizeScrollGesture", { ...from, yDistance: -160, gestureSourceType: "touch", speed: 1600 });
-      expect(await shared.evaluate("scrollY")).toBeGreaterThan(y + 50); };
+      // Chrome scrolls beside the page's own thread and answers when the finger is up; the page can learn its place later.
+      const moved = (m: any) => m.scrollY > before.scrollY + 50, after = await placed(moved);
+      expect(moved(after), `the page scrolled under the finger: ${said(after)}`).toBe(true);
+    };
     const finger = (type: string, x?: number, y?: number) => shared.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+    await show();
     await swipe();
     expect(await shared.evaluate(`document.querySelectorAll(".val").length + ":" + document.getElementById("limits").classList.contains("reading")`)).toBe("0:false");
     const at = await middle();
@@ -5188,12 +5202,15 @@ limitsTest("a finger: scrolling over a chart opens nothing and closes what was o
     const tapped = await limitsView((m) => m.at !== null);
     for (const id of ["claude", "codex", "grok"] as const) expect(tapped[id].val).toMatch(/^\d+%/);
     await finger("touchStart", at.x, at.y);
-    for (const dx of [10, 20, 40]) await finger("touchMove", at.x + dx, at.y + 2);
+    // The finger rests before it lifts. Lifted in full motion it is a flick to Chrome, which then now and then ends the
+    // next scroll early, while that finger is still down: 3 of 14 swipes came to 27 to 122 px instead of 160.
+    for (const dx of [10, 20, 40, 40, 40]) { await finger("touchMove", at.x + dx, at.y + 2); await Bun.sleep(30); }
     await finger("touchEnd");
     // It stands where the finger left, and stays.
     await until(shared, `JSON.stringify(document.querySelector("#codex .hand").getBoundingClientRect().left)`, (x) => Math.abs(x - at.x - 40) < 12);
     expect((await limitsRead()).at).not.toBe(tapped.at);
-    await shared.evaluate(`scrollTo(0, 0); true`);
+    await show();
+    expect((await limitsRead()).at).not.toBeNull(); // still open: it is the finger that closes it
     await swipe();
     expect((await limitsView((m) => m.at === null)).codex.val).toBeNull();
   } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
