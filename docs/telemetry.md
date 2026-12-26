@@ -198,6 +198,14 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   checkpoint hashes never come from a post-acknowledgement path read. A rewrite additionally hashes the current
   file to derive its revision. The 5 MB/s setting caps shipped
   bytes; verification reads are additional local disk I/O. Unchanged files skip reads.
+- Before reserving a plain batch in the journal, the shipper compares the opened file and the
+  current path with the file checked at the start of the pass. A replacement, shrink or premature
+  EOF fails the file for retry. Positive short reads continue at the next byte. An unfinished
+  last line waits for LF. Daily aggregation counts premature EOF as a failed file.
+  Appends between passes cost one extra stat per batch and no extra data reads. If a write
+  overlaps a read, growth alone cannot distinguish an append from a longer rewrite. In that
+  case the shipper verifies the bytes through the batch and any longer reserved prefix again.
+  Matching bytes can ship immediately. A mismatch leaves the batch unreserved and unsent.
 - v1/v2 state upgrades atomically to v3 by discarding incompatible checkpoints and replaying files once.
   A durable replay list keeps previously tracked files eligible even under the daemon's 24-hour cutoff and
   across startup or insert failures. Old content-based generations remain archived; counts and token sums
