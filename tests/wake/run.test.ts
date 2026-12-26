@@ -484,7 +484,7 @@ test("T3 was closed while the account came back: waiting is counted from when it
   expect(wakePart("M4", JSON.stringify({ ...first.status, problem: null, problemSince: null }), now)).toBe("ok");
   // It never goes on: then it is red after all.
   while (now < opened + 12 * minute) { now += minute; await pass(deps()); }
-  expect(wakePart("M4", text(), now)).toEqual({ wrong: "1 agent thread on the M4 still stopped by the hub's refusal, 12 min after an account serves again" });
+  expect(wakePart("M4", text(), now)).toEqual({ cause: "M4 threads", wrong: "1 agent thread on the M4 still stopped by the hub's refusal, 12 min after an account serves again" });
 });
 test("a t3 program that never started sent nothing, so the thread gets its message once the program is back", async () => {
   t3State(state, [parked("t")]); writeFileSync(join(dir, "wake-memory.json"), JSON.stringify({ woken: {}, continued: {}, posted: {} }));
