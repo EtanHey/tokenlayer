@@ -1,12 +1,141 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, readSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readCompleteLines } from "../../src/ship/tail";
+import { shipOnce, type ShipOptions } from "../../src/ship/ship";
+import { aggregateLocalRoots } from "../../src/usage-daily/aggregate";
 
 let dir: string;
 beforeEach(() => (dir = mkdtempSync(join(tmpdir(), "tokenlayer-tail-"))));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+// The tail buffer is allocated after fstat, immediately before the positional read.
+async function duringRead(size: number, change: () => void, run: () => Promise<unknown>) {
+  const alloc = Buffer.allocUnsafe;
+  let hits = 0;
+  Buffer.allocUnsafe = (length) => {
+    if (length === size && ++hits === 1) change();
+    if (hits > 8) throw Error("repeated read without progress");
+    return alloc(length);
+  };
+  try { await run(); } finally { Buffer.allocUnsafe = alloc; }
+  expect(hits).toBe(1);
+}
+
+test("a lost offset fails instead of reporting EOF", () => {
+  const path = join(dir, "short.jsonl");
+  writeFileSync(path, "a");
+  expect(() => readCompleteLines(path, 2, 10)).toThrow("shortened");
+});
+
+test("positive short reads continue at the next byte even across window growth", () => {
+  const path = join(dir, "short.jsonl");
+  writeFileSync(path, "a\n123456789\npartial");
+  let next = 2;
+  const result = readCompleteLines(path, next, 3, undefined, (fd, buf, start, length, position) => {
+    expect(position).toBe(next);
+    const n = readSync(fd, buf, start, Math.min(length, 2), position);
+    next += n;
+    return n;
+  });
+  expect(result.raw.toString()).toBe("123456789\n");
+  expect(result.nextOffset).toBe(12);
+});
+
+test("daily aggregation counts a mid-read truncation as a failed file", async () => {
+  const path = join(dir, "daily.jsonl");
+  writeFileSync(path, "x".repeat(173));
+  await duringRead(173, () => truncateSync(path), async () => {
+    const result = await aggregateLocalRoots({ machine: "fixture", roots: [{ kind: "claude", dir }] });
+    expect(result.filesFailed).toBe(1);
+    expect(result.rows).toEqual([]);
+  });
+});
+
+for (const mode of ["first", "equal", "inside", "longer", "ahead"]) {
+  test(`lost insert reply protects journal during rewrite: ${mode}`, async () => {
+    const path = join(dir, "retry.jsonl"), statePath = join(dir, "state");
+    const line = (tag: string) => JSON.stringify({ type: "user", text: tag.repeat(53) }) + "\n";
+    const [a, b, c, d, x] = ["A", "B", "C", "D", "X"].map(line);
+    const stored: string[] = [];
+    let loseReply = false;
+    const opts: ShipOptions = {
+      machine: "fixture", statePath, roots: [{ kind: "claude", dir }], rateBytesPerSec: 0,
+      clickhouse: { insert: async (_: string, rows: { generation: string }[]) => {
+        stored.push(...rows.map(r => r.generation));
+        if (loseReply) throw Error("reply lost after insert");
+      } } as ShipOptions["clickhouse"],
+    };
+    writeFileSync(path, a);
+    if (mode !== "first") await shipOnce(opts);
+    appendFileSync(path, b + c + d);
+    loseReply = true;
+    await expect(shipOnce(opts)).rejects.toBeInstanceOf(AggregateError);
+    loseReply = false;
+    const journal = () => readFileSync(statePath + ".generations", "utf8");
+    const before = journal();
+    expect(stored).toHaveLength(4);
+    // A later append puts the reserved end strictly inside the retry batch.
+    const extra = mode === "inside" ? a : "";
+    appendFileSync(path, extra);
+    const retry = mode === "first" ? a + b + c + d : mode === "ahead" ? b : b + c + d + extra;
+    const rewritten = a + b + c + x + extra + (mode === "longer" ? b : "");
+    await duringRead(retry.length, () => writeFileSync(path, rewritten), async () => {
+      await expect(shipOnce({ ...opts, batchBytes: retry.length })).rejects.toBeInstanceOf(AggregateError);
+    });
+    expect(journal()).toBe(before);
+    expect(stored).toHaveLength(4);
+    expect((await shipOnce(opts)).resets).toBe(1);
+    expect(stored[4]).toBeDefined();
+    expect(stored[4]).not.toBe(stored[0]);
+    expect((await shipOnce(opts)).lines).toBe(0);
+  });
+}
+
+for (const seed of [17, 59, 127]) {
+  for (const mode of ["zero", "middle", "same", "longer", "replace", "append"]) {
+    test(`ship checks ${mode} during read, seed ${seed}`, async () => {
+      const path = join(dir, "fixture.jsonl"), statePath = join(dir, "state");
+      const line = (n: number) => JSON.stringify({ type: "user", text: "a".repeat(n) }) + "\n";
+      const a = line(seed), b = line(seed + 9), c = line(seed + 5);
+      const offsets: number[] = [];
+      const opts: ShipOptions = {
+        machine: "fixture", statePath, roots: [{ kind: "claude", dir }], rateBytesPerSec: 0,
+        clickhouse: { insert: async (_: string, rows: { byte_offset: number }[]) => {
+          offsets.push(...rows.map(r => r.byte_offset));
+        } } as ShipOptions["clickhouse"],
+      };
+      writeFileSync(path, a);
+      await shipOnce(opts);
+      const journal = () => readFileSync(statePath + ".generations", "utf8");
+      const before = journal();
+      appendFileSync(path, b + "     ");
+      await duringRead(b.length + 5, () => {
+        if (mode === "append") appendFileSync(path, line(seed));
+        else if (mode === "zero" || mode === "middle") truncateSync(path, mode === "zero" ? 0 : a.length + 3);
+        else {
+          if (mode === "replace") renameSync(path, path + ".old");
+          writeFileSync(path, c + b + (mode === "longer" ? a : ""));
+        }
+      }, async () => {
+        if (mode === "append") expect((await shipOnce(opts)).lines).toBe(1);
+        else await expect(shipOnce(opts)).rejects.toBeInstanceOf(AggregateError);
+      });
+      if (mode === "append") {
+        expect(offsets).toEqual([0, a.length]);
+        expect((await shipOnce(opts)).lines).toBe(1);
+      } else {
+        expect(journal()).toBe(before);
+        expect(offsets).toEqual([0]);
+        if (mode === "zero" || mode === "middle") writeFileSync(path, c + b);
+        await shipOnce(opts);
+        expect(offsets).toEqual(mode === "longer" ? [0, 0, c.length, c.length + b.length] : [0, 0, c.length]);
+      }
+      expect((await shipOnce(opts)).lines).toBe(0);
+    });
+  }
+}
 
 test("returns complete lines with exact byte offsets and leaves a partial last line unread", () => {
   const f = join(dir, "a.jsonl");

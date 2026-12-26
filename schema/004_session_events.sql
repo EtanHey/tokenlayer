@@ -4,7 +4,7 @@
 -- generation derives from device, inode and birthtime, extended by revision hashes on rewrites.
 -- harness stays out of the key so a late harness decision replaces rows.
 -- Reads that count rows need FINAL (or a GROUP BY on the key): a replay with new chunk boundaries inserts
--- duplicates that only a background merge collapses. raw retains the source line including its terminator.
+-- duplicates that only a background merge collapses. raw is the source line with secrets masked, terminator kept.
 -- R12: one partition per UTC day, and the 30-day TTL (migration 011) only drops parts whose rows have all expired.
 -- A day therefore goes as a whole once its last row is 30 days old (rows live 30 to 31 days), and TTL never
 -- rewrites a part to trim an hour of rows; the TTL's WHERE still keeps Antigravity and January 1970 rows through it.

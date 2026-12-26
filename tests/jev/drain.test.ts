@@ -43,7 +43,7 @@ describe("Jev ledger drain", () => {
 
   test("ingests one row per call into systemone_calls and counts every ledger line", async () => {
     const r = await drainOnce(opts());
-    expect(r).toEqual({ ledgers: 2, lines: 325, reservations: 163, reconciliations: 162, invalid: 0, duplicates: 0, calls: 163, inserted: 163, unreconciled: 1 });
+    expect(r).toEqual({ ledgers: 2, lines: 325, reservations: 163, reconciliations: 162, invalid: 0, duplicates: 0, calls: 163, inserted: 163, unreconciled: 1, missingLedgers: 0, readErrors: 0 });
     expect(inserts).toHaveLength(1);
     expect(inserts[0].table).toBe("systemone_calls");
     expect(inserts[0].token).toMatch(/^jev:[0-9a-f]{64}$/);

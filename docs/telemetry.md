@@ -20,7 +20,8 @@ Drain identity columns use hashes: `credential` = `labelHash(auth_index)`,
 Quota history (5h, 7d and Fable `7d_oi` utilization, resets, status) is the `ratelimit` map of `proxy_usage`:
 the hub's rate-limit headers from every served response. There is no per-credential snapshot table.
 `credentials_snap` (schema 003) was meant for steer snapshots, but steer was never deployed, so it never had a row;
-it was removed from the schema on 2026-11-19. A hub that already has the table keeps it until a lead runs the guarded maintenance step:
+it was removed from the schema on 2026-11-19. A hub that already has the table keeps it until the guarded maintenance step.
+The first line only looks; `--apply` deletes, so it needs [the owner's decision](../LEAD.md#data-nobody-touches) each time:
 
 ```sh
 bun run schema:drop-scratch
@@ -34,7 +35,7 @@ reads, and the command refuses before dropping anything. Re-apply current views 
 retrying if an installed view still reads a retired table. They print the BEFORE/AFTER table list (name, engine, total_rows),
 count `credentials_snap` exactly first, and refuse with a nonzero exit before any drop if it
 has a row. Otherwise they count `r7_session_events_narrow` and `r7_session_events_day`;
-`--apply` drops all three. Absent tables are harmless on rerun. Run only after review,
+`--apply` drops all three. Absent tables are harmless on rerun. Run it only
 with writers to these retired tables absent throughout the maintenance window; the count
 and DROP are separate statements, not a transaction. `schema:apply` does not recreate them.
 
@@ -198,6 +199,16 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   checkpoint hashes never come from a post-acknowledgement path read. A rewrite additionally hashes the current
   file to derive its revision. The 5 MB/s setting caps shipped
   bytes; verification reads are additional local disk I/O. Unchanged files skip reads.
+- Before reserving a plain batch in the journal, the shipper compares the opened file and the
+  current path with the file checked at the start of the pass. A replacement, shrink or premature
+  EOF fails the file for retry. Positive short reads continue at the next byte. An unfinished
+  last line waits for LF. Daily aggregation counts premature EOF as a failed file.
+  Appends between passes cost one extra stat per batch and no extra data reads. If a write
+  overlaps a read, growth alone cannot distinguish an append from a longer rewrite. In that
+  case the shipper verifies the bytes through the batch and checks the reserved fingerprint
+  even when a retry crosses the end of the reservation. Only a longer reservation needs
+  additional reads beyond the batch.
+  Matching bytes can ship immediately. A mismatch leaves the batch unreserved and unsent.
 - v1/v2 state upgrades atomically to v3 by discarding incompatible checkpoints and replaying files once.
   A durable replay list keeps previously tracked files eligible even under the daemon's 24-hour cutoff and
   across startup or insert failures. Old content-based generations remain archived; counts and token sums
@@ -212,8 +223,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   Reapplying after success is safe. An existing scratch/archive table blocks a new migration; after a crash,
   keep `session_events_hash_next` and inspect whether EXCHANGE completed before any manual recovery.
   Retain both archives until counts, stored-content variants and late harness winners are verified and an
-  external backup is confirmed. Then an operator may run `DROP TABLE tokenlayer.session_events_pre_content_hash`
-  and, if present, `DROP TABLE tokenlayer.session_events_legacy`. They have no TTL; schema apply never drops them.
+  external backup is confirmed. They have no TTL and schema apply never drops them: that is
+  [the owner's decision](../LEAD.md#data-nobody-touches).
   Startup checks the full key and column types and refuses incompatible tables.
 - A file failure is isolated until the end of the pass; acknowledged progress for other files is saved before
   the pass reports failure. All progress after intermediate saves is included in the final checkpoint.
@@ -222,7 +233,7 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
 - Every retry and replay (for example after a lost checkpoint) therefore inserts duplicate rows that only a
   background merge collapses. Read `session_events` with `FINAL` for archive counts; use the context view for attributed, credited sums.
 - `raw` is the source line, including LF and any CR, with high-confidence secrets replaced by `[redacted]`
-  (#81, `src/ship/archive-redact.ts`). Only JSON string values are rewritten. Keys, numbers, framing and every
+  (#81, `src/ship/archive-redact.ts`). In valid JSON only string values are rewritten. Keys, numbers, framing and every
   other byte are kept, so a valid line stays valid and the MATERIALIZED facts (token totals, rate limits) are
   unchanged. What is replaced:
   - values of sensitive keys (`password`, `secret`, `api_key`, `access_token`, `authorization`, `cookie`, …);
@@ -231,11 +242,27 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
     (`sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`, `AIza`, `ya29.`, `glpat-`, JWTs), URL passwords,
     and `…password/secret/api_key/…_token = value` assignments.
   
-  A torn or non-JSON line is redacted as plain text. Lines with invalid UTF-8 bytes, and lines with nothing to
-  redact, are archived byte-exact. Not caught: unlabeled secrets in prose, a standalone `Basic` value with no
-  `Authorization:` label, keys spelled with `\uXXXX` escapes, and an array under a sensitive key (for example a
-  `set-cookie` list), whose strings get the in-string rules but are not replaced whole. A `PWD` key is a path, not
-  a password.
+  For torn records and other non-JSON text, the shipper sets the line ending aside and applies the text
+  rules first, before masking a field can remove the start of a larger match. It then finds quoted
+  sensitive names up to 128 UTF-16 code units long followed by a colon and a quoted value, regardless of
+  earlier quotes. It masks the value up to the next unescaped quote or the end of the text. It then checks
+  the entire text for secret patterns, including private key blocks split across quoted pieces. These two
+  steps repeat until the text stops changing. If it still changes on pass four or the scan fails unexpectedly,
+  the whole line is masked. The original line ending is restored. Invalid UTF-8 and lines with nothing to
+  hide keep their original bytes.
+
+  The shipper recognizes `\uXXXX` escapes in keys on the line itself. It does not recursively decode keys in
+  JSON embedded inside a string. A bare quote ends a torn value. A number, array or object under a sensitive
+  key is not masked as a unit.
+
+  In a JSON list, the shipper masks private keys across strings or across the same top-level text field
+  in successive records, keeping prose around a complete key within one value. If the end marker is missing,
+  it hides all later strings or later values of that field in the list. It can miss key material across
+  separate or nested lists, inside a record among plain strings, one level deeper in a record, or in a
+  replacement diff stored as one string.
+
+  Other limits include unlabeled secrets in prose and a
+  standalone `Basic` value without an `Authorization:` label. The `PWD` key names a path.
   Blank lines are skipped; an unterminated trailing line waits for LF.
   Every parsed column is a pure function of the **source** line: absent text is empty, absent/invalid time is
   Unix epoch, and token columns retain each line's reported usage. `content_hash`, `line_bytes`, offsets and the
@@ -262,6 +289,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   and the two names would have two locks. `setup.sh backfill` (`backfill-state.json`) and the Jev drain (`jev-state.json`) do the same.
 - Heartbeat: after each pass the daemon writes one row to `tokenlayer.ship_heartbeat` (schema/012): machine, pass
   time, `ok`/`error`, an error class (`store_unreachable`, `file_errors` or `other`), files, lines, bytes and duration.
+  A pass that ships no lines while failed inserts wait for retry reports `file_errors`. An otherwise successful
+  pass stays `ok` if it ships other lines, retries successfully or waits only on local file failures.
+  A single file whose inserts always fail can still trigger the alarm on a quiet Mac.
   No paths, messages or content. It writes at most once a minute while the class stays the same, and at once when it
   changes; a write that fails is logged once by class and retried next pass, with no unsent retries, so a down store
   never stalls the loop. Rows expire after 30 days. A `--backfill` never beats. The live rows
@@ -318,6 +348,9 @@ Ship and drain write as `tokenlayer_writer`, which has no profile-level query ca
 The daily rollup SELECT (including dry runs) sets its own 2 GiB, two-thread, 512 MiB spill and 8 GiB temporary disk limits.
 Spilling cannot guarantee that joins, windows or aggregate states fit. A read that exceeds the memory budget
 fails with code 241. A failed rollup SELECT leaves the previous rows in place for the next 15-minute run.
+An ordinary scheduled run stays far below these limits, because it reads
+[only the files that changed](#what-a-scheduled-rollup-reads); its once-a-day full computation runs one machine at a time.
+If that one fails, the changed files still give the rows; if reading those fails, the run does the full computation.
 The server limits cover both logins. The writer has its own password in
 `~/.config/tokenlayer/clickhouse-writer.env` (mode 600, loaded last by their plists), so the reader's password cannot
 lift the cap. Its hash is rendered into `clickhouse.xml`; `scripts/deploy/setup.sh config` applies a template or
@@ -353,19 +386,26 @@ backfilled, and 2.8–3.7 GiB / 7.5 s on a copy where every row carries the colu
 `bun run schema:apply` adds the columns with `ADD COLUMN IF NOT EXISTS`, which is metadata only: no mutation, and
 existing parts are untouched. Parts written before that compute the columns from `raw` on read, so the views are
 correct at once and only the speed waits for the backfill. Merges and the 30-day TTL rewrite old parts over time.
-To backfill now, in an announced window (one mutation; it hard-links `raw` and writes only the new columns):
+To backfill now, in an announced window, first list the partitions. Each is one UTC day, such as `20261201` (a table
+not yet [converted](#session-text-retention) has months, such as `202611`):
+
+```sql
+SELECT DISTINCT partition FROM system.parts
+WHERE database = 'tokenlayer' AND table = 'session_events' AND active ORDER BY partition
+```
+
+Then put one returned value in every clause (one mutation; it hard-links `raw` and writes only the new columns):
 
 ```sql
 ALTER TABLE tokenlayer.session_events
-    MATERIALIZE COLUMN raw_has_created_at IN PARTITION 202611, MATERIALIZE COLUMN raw_has_message IN PARTITION 202611,
-    MATERIALIZE COLUMN token_total IN PARTITION 202611,
-    MATERIALIZE COLUMN codex_primary_pct IN PARTITION 202611, MATERIALIZE COLUMN codex_primary_minutes IN PARTITION 202611,
-    MATERIALIZE COLUMN codex_secondary_pct IN PARTITION 202611, MATERIALIZE COLUMN codex_secondary_minutes IN PARTITION 202611
+    MATERIALIZE COLUMN raw_has_created_at IN PARTITION 20261201, MATERIALIZE COLUMN raw_has_message IN PARTITION 20261201,
+    MATERIALIZE COLUMN token_total IN PARTITION 20261201,
+    MATERIALIZE COLUMN codex_primary_pct IN PARTITION 20261201, MATERIALIZE COLUMN codex_primary_minutes IN PARTITION 20261201,
+    MATERIALIZE COLUMN codex_secondary_pct IN PARTITION 20261201, MATERIALIZE COLUMN codex_secondary_minutes IN PARTITION 20261201
 ```
 
-Every command carries its own `IN PARTITION`; one left without it covers the whole table. Run one partition at a
-time (`SELECT DISTINCT partition FROM system.parts WHERE database = 'tokenlayer' AND table = 'session_events' AND
-active`) and wait for `system.mutations` to show `is_done` before the next.
+One clause without its `IN PARTITION` covers the whole table. Run one partition at a time and wait for
+`system.mutations` to show `is_done` before the next.
 
 Activity per machine / harness / project: the context view reads the archive with `FINAL` and derives attribution/usage credit.
 Rewound/abandoned branches with different content remain distinct. Legacy migration or lineage loss can increase sums.
@@ -390,7 +430,7 @@ SELECT day, repo, model, sum(sessions) AS sessions FROM tokenlayer.v_sessions_da
 `v_sessions_daily(day, repo, model, harness, machine, sessions)` reads the context view over `session_events FINAL`.
 Days are UTC activity days. `repo` is the inherited normalized `project` from `projectFromCwd` (including T3 and
 repo-local worktrees). Models are attributed per event, inheriting the latest nonempty model in that source file;
-empty/unattributed models and epoch timestamps are excluded. A session active under several models counts once
+a session with no model at all that day counts under `(none)`, and epoch timestamps are excluded. A session active under several models counts once
 per model per day, so summing across models is not a unique-session total. Codex child native IDs count separately
 from parents (F-1); parent aliases never collapse them. The query sums the per-harness/per-machine groups.
 
@@ -402,8 +442,8 @@ bun -e 'import {loadEnvFiles} from "./src/lib/env"; import {ClickHouse} from "./
 ```
 
 For deployment verification include `machine,harness` in SELECT/GROUP BY to confirm both feeds. This view is a
-content-free query convenience, not an access-control boundary. Backfill covers eligible uncompressed files;
-see the runbook's compressed-history gap before claiming all 90 days are present.
+content-free query convenience, not an access-control boundary. The first import covers Claude and Codex files only
+(compressed Codex included): see [the first install](deploy-d1.md#ordered-installation) before claiming all 90 days are present.
 
 ## Session text retention
 
@@ -428,7 +468,8 @@ reports under `deletion` the rows the run keeps, the expired rows it deletes for
 frees as an estimate (`freedBytes`), and the bytes certain to go, in parts that keep no row
 (`certainFreedBytes`);
 `--floor-gib`, default 30; `--max-parts` to stop early; `--disk-multiplier`, default 3). A flag that is
-not a plain number refuses before connecting. It does the following:
+not a plain number refuses before connecting. The real run deletes those rows and the old table, so show the dry run's
+`deletion` to the owner first: it is [their decision](../LEAD.md#data-nobody-touches). It does the following:
 1. Refuses, changing nothing, unless both Macs' running shippers load a client that sets
    `max_partitions_per_insert_block = 0` (it reads launchd on this Mac and, over ssh, on the M4
    (`TOKENLAYER_M4_HOST`, default `macbook-pro`); an older shipper would retry a batch spanning
@@ -486,7 +527,8 @@ run `SESSION_INSERTS_SQL` until it returns nothing once: an insert that started 
 still writes to the backed-out table, and its rows would be lost if they landed between a day's check
 and its drop. Then copy it back day by day with `copyBackSQL(day)` (insert, a check that must read 0, then drop that day), each day
 only while `df` free is at least the floor + 2 GiB + 3 times the day's bytes (`COPY_BACK_DAYS_SQL`),
-then drop the empty table. Never drop it before that. If `schema:folders` refused during the window, run it again now
+then drop the empty table. Never drop it before that. Exchanging back deletes nothing and can be done at once;
+dropping the days and the table is [the owner's decision](../LEAD.md#data-nobody-touches). If `schema:folders` refused during the window, run it again now
 ([why](#which-folder-a-session-worked-in-session_folder_days)).
 
 Rerunning resumes from what the database shows. Until a part is copied, views show only the days
@@ -536,10 +578,55 @@ read from `session_events`, once, for the moments it moved.
 
 ## Durable daily usage (`usage_daily`)
 
-`schema/015_usage_daily.sql` defines `tokenlayer.usage_daily` (`ReplacingMergeTree(updated_at)`, monthly partitions, **no TTL**) and `tokenlayer.usage_daily_runs` (run provenance, no TTL). Each row aggregates one `(day, machine, harness, client, project, model)` bucket where `day` is the Israel calendar date (`Asia/Jerusalem`), `harness` matches `session_events` except for two relabels that say who ran where the shipper said where (native T3 Antigravity transcripts: `t3` → `antigravity`; Agent SDK files, entrypoint `sdk-ts`: `t3` → `claude`), so per-day/machine/harness totals match `session_events` only after mapping those back, `client` identifies the calling client (`claude-code`, `claude-code-scripted`, `claude-cloud`, `codex-cli`, `codex-scripted`, `codex-desktop`, `t3-code`, `t3-stamped`, `agent-sdk`, `agy`, `kiro`, or `other` — never guessed when missing/unknown; a client names the launching app only when that app stamps its own name, so entrypoint `sdk-ts` is `agent-sdk` with harness `claude`: Claude ran headless through the Agent SDK and what launched it is not recorded; a Claude file stamped `t3-code` is `t3-stamped`. Rows written before that split folded both into `t3-code`, so a Claude `t3-code` row proves no launcher, and Spend shows it as "T3 or Agent SDK"; Codex `T3 Code` and native T3 Antigravity `t3-code` rows still prove T3), `project` uses the shipper's [repo rule](repo-attribution.md) with a worktree folder named after its repo (`X.wt`, `X-wt`, `X-slotN`) folded into `X` (`foldWorktree` / `foldWorktreeSQL` in `src/usage-daily/project.ts`, one pattern for the rollup's SQL and the backfill's TS; rows written before the fold keep their old label until the rollup's seven-day window or a `--replace` rewrites them, and the Spend read folds them), `sessions` is distinct sessions in that bucket, `messages` is credited usage turns, and the five token columns track uncached input, output, cache read, cache write (`cache_creation_tokens`), and reasoning tokens. Reasoning is a part of output, not in addition to it (Codex `total_tokens = input + output` with `reasoning_output_tokens` inside output; Claude's `thinking_tokens` are billed as output), so a token total is input + output + cache read + cache write; adding `reasoning_tokens` counts it twice. Read `usage_daily` with `FINAL` and filter `messages > 0 OR sessions > 0` when listing dimensions (tombstones are all-zero rows).
+`schema/015_usage_daily.sql` defines `tokenlayer.usage_daily` (`ReplacingMergeTree(updated_at)`, monthly partitions, **no TTL**) and `tokenlayer.usage_daily_runs` (run provenance, no TTL). Each row aggregates one `(day, machine, harness, client, project, model)` bucket where `day` is the Israel calendar date (`Asia/Jerusalem`), `harness` matches `session_events` except for three relabels that say who ran where the shipper said where (Codex files whose first nonempty `session_meta.payload.originator` is `T3 Code`: `t3` → `codex` with client `t3-code`, even without a model; native T3 Antigravity transcripts: `t3` → `antigravity`; Agent SDK files, entrypoint `sdk-ts`: `t3` → `claude`), so per-day/machine/harness totals match `session_events` only after mapping those back, `client` identifies the calling client (`claude-code`, `claude-code-scripted`, `claude-cloud`, `codex-cli`, `codex-scripted`, `codex-desktop`, `t3-code`, `t3-stamped`, `agent-sdk`, `agy`, `kiro`, or `other` — never guessed when missing/unknown; a client names the launching app only when that app stamps its own name, so entrypoint `sdk-ts` is `agent-sdk` with harness `claude`: Claude ran headless through the Agent SDK and what launched it is not recorded; a Claude file stamped `t3-code` is `t3-stamped`. Rows written before that split folded both into `t3-code`, so a Claude `t3-code` row proves no launcher, and Spend shows it as "T3 or Agent SDK"; Codex `T3 Code` and native T3 Antigravity `t3-code` rows still prove T3), `project` uses the shipper's [repo rule](repo-attribution.md) with a worktree folder named after its repo (`X.wt`, `X-wt`, `X-slotN`) folded into `X` (`foldWorktree` / `foldWorktreeSQL` in `src/usage-daily/project.ts`, one pattern for the rollup's SQL and the backfill's TS; rows written before the fold keep their old label until the rollup's seven-day window or a `--replace` rewrites them, and the Spend read folds them), `sessions` is distinct sessions in that bucket, `messages` is credited usage turns, and the five token columns track uncached input, output, cache read, cache write (`cache_creation_tokens`), and reasoning tokens. Reasoning is a part of output, not in addition to it (Codex `total_tokens = input + output` with `reasoning_output_tokens` inside output; Claude's `thinking_tokens` are billed as output), so a token total is input + output + cache read + cache write; adding `reasoning_tokens` counts it twice. Read `usage_daily` with `FINAL` and filter `messages > 0 OR sessions > 0` when listing dimensions (tombstones are all-zero rows).
 
-- **Periodic rollup (`bin/tokenlayer rollup-daily`)**: instead of an insert-time materialized view (which fires before `ReplacingMergeTree` merges, cannot collapse multi-generation replays, and cannot carry forward cross-block `model`/`cwd`/`session_id` or `message_id`/`token_count` dedupe), `com.tokenlayer.usage-daily` runs on M1 every 15 minutes (`--days 7`) to recompute the last 7 Israel days from `session_events`. Lines are deduplicated across parts and generations by `(machine, path, byte_offset, content_hash)` with file-level latest `harness` and full-file `client` extraction (`entrypoint` for `claude`, `session_meta.payload.originator` for `codex`). Unchanged rows are skipped; vanished keys in the refreshed window are superseded with zeroed rows (native T3 Antigravity transcripts now roll up as `antigravity / t3-code`, Agent SDK files that name no app (`sdk-ts`) as `claude / agent-sdk`, and Claude files T3 stamped (`t3-code`) as client `t3-stamped`; besides the pair-wide check, each of those labels is checked on its own, so one label's growth never covers another's loss; a stored legacy `t3 / t3-code` row of the same machine, day, project and model moves to the new label only when the rollup wrote it, its day is inside `session_events` retention, and no counter of the pair, or of its native part, would drop. Otherwise that pair is left exactly as stored, its native twin is not published so nothing counts twice, and it is listed under `held groups`, while every other key on the day is still published; see `src/usage-daily/plan.ts`); per-run nonces keep A→B→A transitions from being dropped by ClickHouse's dedup window; reruns with no changes insert nothing.
+- **Periodic rollup (`bin/tokenlayer rollup-daily`)**: instead of an insert-time materialized view (which fires before `ReplacingMergeTree` merges, cannot collapse multi-generation replays, and cannot carry forward cross-block `model`/`cwd`/`session_id` or `message_id`/`token_count` dedupe), `com.tokenlayer.usage-daily` runs on M1 every 15 minutes (`--days 7`) to bring the last 7 Israel days up to date with `session_events` ([what it reads](#what-a-scheduled-rollup-reads)). Lines are deduplicated across parts and generations by `(machine, path, byte_offset, content_hash)` with file-level latest `harness` and full-file `client` extraction (`entrypoint` for `claude`, `session_meta.payload.originator` across harnesses). Unchanged rows are skipped; vanished keys in the refreshed window are superseded with zeroed rows (Codex sessions started by T3 move to `codex / t3-code`, native T3 Antigravity transcripts now roll up as `antigravity / t3-code`, Agent SDK files that name no app (`sdk-ts`) as `claude / agent-sdk`, and Claude files T3 stamped (`t3-code`) as client `t3-stamped`; besides the pair-wide check, each of those labels is checked on its own, so one label's growth never covers another's loss; a stored legacy `t3 / t3-code` row of the same machine, day, project and model moves to the new label only when the rollup wrote it, its day is inside `session_events` retention, and no counter of the pair, or of its native part, would drop. Otherwise that pair is left exactly as stored, its native twin is not published so nothing counts twice, and it is listed under `held groups`, while every other key on the day is still published; see `src/usage-daily/plan.ts`); per-run nonces keep A→B→A transitions from being dropped by ClickHouse's dedup window; reruns with no changes insert nothing.
+  - A Codex file keeps its T3 attribution after retention removes its first line. The shipper only marks a Codex file as `t3` after reading the `T3 Code` originator. The rollup recognizes that harness together with a surviving `event_msg`, `turn_context`, `response_item` or `session_meta` from the same machine and path. Claude transcripts still use their entrypoint.
   - **Initial seed & TTL edge (`--all`)**: run `bin/tokenlayer rollup-daily --all` once after applying schema 015 to seed the live retention window, and avoid rerunning `--all` casually. Because `session_events` uses `ttl_only_drop_parts`, a day's partition with several unmerged parts can drop its earliest expired part while `min_utc_day` still points at that partition; `--all` (or `--days >= 30`) during that brief window would see a partial oldest day.
   - **Extended shipper outage (>7 days)**: because the periodic job recomputes `--days 7`, if a shipper is down for more than 7 days its late-arriving rows older than 7 days will not be rolled up automatically. Run a manual `bin/tokenlayer rollup-daily --days <N>` (or `--all` while still within the 30-day TTL, or `backfill-daily --apply --replace` once past TTL, since plain `--apply` skips days the rollup already partly wrote) to catch up. Dashboard reads of `usage_daily` must use `FINAL` (or `argMax`): `--replace` hides old rows with newer all-zero rows, which a plain `sum()` still counts until ClickHouse merges.
 - **Historical backfill (`bin/tokenlayer backfill-daily`)**: run per Mac (`--dry-run` first, then `--apply --since <YYYY-MM-DD>`). Reads local session files with the shipper's own parsers (including `.jsonl.zst` Codex rollouts), prints counts per `client × month` and `harness × month` plus provenance (`source_paths`, `first_day`, `last_day`), and on `--apply` writes strictly days older than the first complete Israel day held by `session_events` (advancing past any UTC-partition TTL-truncated boundary day so backfill owns the full 24-hour boundary day and rollup owns complete live days, with TTL-exempt `antigravity` bounded separately).
+  - **Incomplete scans** — If a file fails, a folder cannot be listed, or a compressed rollout needs a missing `zstd` decoder, a dry run shows the available rows and failure counts by kind. Missing folders count as empty. `--apply` exits with an error before writing anything on a failed scan. Repair the named path or restore `zstd` and retry. For permanently unreadable files, `--apply --allow-partial` accepts incomplete days. Later repairs then require `--replace`. Its day totals count reasoning once inside output, and its separate reasoning counter remains protected.
+  - With `--replace --allow-partial`, a new file can offset an unreadable Kiro file and let its stored row be zeroed because the guard compares day and project/model totals across files.
   - **Safe default & explicit `--replace`**: by default, `backfill-daily --apply` fills only machine-days that have no existing `usage_daily` rows in backfill scope, reporting every skipped machine-day so a rerun after label changes or transcript rotation can never double-count or shrink history. Pass `--replace` to rewrite whole machine-days (superseding every existing in-scope row across all harnesses, clients, projects, and models before writing). `--replace` refuses to lower any machine-day's total tokens, or any token counter of a (day, project, model) group summed across harness and client (an equal day total can still move tokens to another project or model), printing old vs new values, unless `--allow-lower` is also given. Reruns insert 0 rows.
+
+### What a scheduled rollup reads
+
+What a session file gives to the daily rows depends on that file's lines alone. So the rollup keeps every file's share
+and works out again only the files whose rows changed (`src/usage-daily/shares.ts`):
+
+1. It compares each partition's parts (`system.parts`: names and hashes) with the last run's. An insert, a merge, retention
+   or a dropped or replaced partition all show there.
+2. For changed partitions only, it takes one checksum per file, over every stored column the rule reads except `raw`. So a
+   correction in place (`ALTER TABLE ... UPDATE`) is seen, but not one of `raw` alone that changes only the launcher's name
+   (`entrypoint`, `originator`): run `--full` after such a repair, or wait for the daily check.
+3. Files with another checksum are read again, whole, by the same SQL rule as the full computation, and the same statement
+   takes the checksums of the lines it read. The daily rows are the sum of all shares, and are then compared with
+   `usage_daily` as before.
+
+`ingested_at` plays no part in this. It is set when an insert starts, so a slow insert or a clock step can land behind any
+"last run", and rows that retention removes never show in it.
+
+- **The state is a cache:** `~/.local/state/tokenlayer/usage-daily.json` on the M1 (mode 600; it holds file paths and session
+  ids, like the shipper's state). Without it, after a change of the rule, a ClickHouse upgrade or a new `session_events` table,
+  and for a longer window than it covers, the next run reads every file of the window again, in batches. Nothing else is lost,
+  and `usage_daily` keeps its rows meanwhile. Deleting the file is always safe. A `usage-daily.json.*.tmp` beside it is from a
+  run that was killed while writing; a later run removes it once it is an hour old.
+- **If the changed files cannot be read** (any error), that run does the full computation instead, logs `read=full` and the
+  reason, and leaves the file as it was.
+- **Once per Israel day** the full computation runs as well, one machine after the other, and must give the same rows. Rows
+  that differ because lines arrived meanwhile are compared again without the files that moved, three times at most.
+  `bin/tokenlayer rollup-daily --days 7 --full` does this at once. `check=` in the log line says how it ended:
+  - `same`: nothing more until the next day.
+  - `different`: the full computation's rows were published. The next run reads every file again, so it logs `read=changed`
+    with a large `paths_read`.
+  - `failed`: if the full computation itself failed (its memory limit), the shares' rows were published and the next run
+    reads every file again, as above. If a later step of the check failed, the full computation's rows were published, and
+    the check runs again after an hour.
+  - `undecided`: new lines kept arriving. The full computation's rows were published, and the check runs again after an hour.
+- **Off switch:** an empty `TOKENLAYER_USAGE_DAILY_STATE` makes every run the full computation; the variable can also name
+  another file. Set it in the env file the job loads (its plist names it); an edit of the plist itself is drift. `--all`,
+  `--machine` and `--dry-run` never use the file.
+- **The log line** ends in `read=changed paths_read=12 check=none`, plus the word `ROLLUP_FAULT` when something needs a look
+  if it stays: the changed files could not be read, a check ended `different` or `failed`, no check was decided for a whole
+  day, or the file could not be written. The error log has the reason.
+- **Roll back** needs nothing: an older release ignores the file, and a newer one compares it with the store again.

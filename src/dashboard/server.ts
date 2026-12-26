@@ -227,21 +227,27 @@ export function createHandler(o: {
   }
   function history() {
     const p = o.events ?? eventPath();
-    return existsSync(p)
-      ? readFileSync(p, "utf8")
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-          .slice(-50)
-          .map(function callback2(x) {
-            const { index, auth_index, baseline, ...entry } = JSON.parse(x);
-            return { ...entry, actor: whoWords(entry.who, o.logins) };
-          })
-      : [];
+    let text: string;
+    try {
+      text = readFileSync(p, "utf8");
+    } catch (error) {
+      // A missing log is normal. For other read errors the number lost is unknown.
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? { events: [] } : { events: [], skippedEvents: null };
+    }
+    const lines = text.trim().split("\n").filter(Boolean).slice(-50);
+    const events = lines.flatMap(line => {
+      let value;
+      try { value = JSON.parse(line); } catch { return []; }
+      if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+      const { index, auth_index, baseline, ...entry } = value;
+      return [{ ...entry, actor: whoWords(entry.who, o.logins) }];
+    });
+    const skippedEvents = lines.length - events.length;
+    return skippedEvents ? { events, skippedEvents } : { events };
   }
   function routingState(s: ResetState) {
     return { state: publicState(s), requested: s.requested, applied: s.applied,
-      reason: s.reason, events: history(), coverage, routing: s.policy };
+      reason: s.reason, ...history(), coverage, routing: s.policy };
   }
   return async function handle(r: Request, server?: { timeout(r: Request, seconds: number): void }): Promise<Response> {
     const login = r.headers.get("Tailscale-User-Login") ?? "";

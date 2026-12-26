@@ -26,8 +26,10 @@ export type Step = {
   after: string[];
   /** Read-only. Exit 0: already in place, so apply is skipped (the check still runs). */
   done?: string;
-  /** A previously successful restart is only reusable while the plist still follows the pin. */
+  /** Read-only evidence required to reuse this commit's marker. */
   markerValid?: string;
+  /** Refuse to reload a running interval job before touching its files. */
+  idleJob?: string;
   /** Read-only. Its output is handed to verify and rollback as $BEFORE (a PID, a run count, the old pin). */
   capture?: string;
   apply: string[];
@@ -83,12 +85,43 @@ export function prelude(mac: Mac, o: Options) {
     'REPO=$HOME/Gits/tokenlayer; TL=$HOME/.config/tokenlayer; APP=$TL/app/$S; CUR=$TL/app/current',
     `LA=$HOME/Library/LaunchAgents; D=gui/$(id -u); B=$TL/backups/after-merge-${quote(o.stamp)}; MARK=$TL/after-merge/$S`,
     `CH="$HOME"/${quote(o.clickhouse)}`,
+    `root_ready() {
+  [[ $(git -C "$REPO" symbolic-ref -q HEAD) == refs/heads/main ]] || { echo "root checkout is not on main"; return 1; }
+  git -C "$REPO" diff --cached --quiet HEAD && git -C "$REPO" diff --quiet HEAD || {
+    echo "root checkout has local changes"; return 1
+  }
+}`,
     // Reader (capped) login unless a second env file is named; clickhouse-writer.env sets the writer.
     'chq() { ( set +x; set -a; . "$TL/clickhouse.env"; [[ -n ${2:-} ]] && . "$TL/$2"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" -q "$1" ); }',
     // One top-level field of a loaded job (pid, runs, state, program, "last exit code"); empty when not loaded.
     'lf() { launchctl print "$D/$1" 2>/dev/null | sed -n "s/^\t$2 = //p" | head -1 || true; }',
     // Wait up to $1 seconds for a condition.
     'within() { local n=$1; shift; for ((i = 0; i < n; i += 5)); do "$@" && return 0; sleep 5; done; "$@"; }',
+    // Share one sleep budget across the read-only probe, apply entry and final reload check.
+    // Use the run-check windows, collector join, Git timeout, restart or query limits.
+    `idle_waited=0
+wait_idle() {
+  local limit
+  case "$1" in
+    com.tokenlayer.usage) limit=90 ;;
+    com.tokenlayer.ratchet-live) limit=300 ;;
+    com.tokenlayer.agy-quota) limit=35 ;;
+    com.tokenlayer.modelcheck) limit=30 ;;
+    com.tokenlayer.hubupdate|com.tokenlayer.forecast|com.tokenlayer.usage-daily) limit=60 ;;
+    *) return 2 ;;
+  esac
+  while interval_sample "$1" busy; do
+    if (( idle_waited >= limit )); then
+      echo "$1: waited $idle_waited s"
+      echo "$1 is running: reload skipped"
+      return 1
+    fi
+    sleep 5
+    idle_waited=$((idle_waited + 5))
+  done
+  if [[ \${2:-} == probe ]]; then echo "$idle_waited"
+  elif [[ \${2:-} != quiet && $idle_waited -gt 0 ]]; then echo "$1: waited $idle_waited s"; fi
+}`,
     // Sample all fields together: drain can exit between two prints. Compare runs within this
     // observation window because bootout/bootstrap resets the count. Ignore nested state fields.
     `keepalive_ok() {
@@ -126,10 +159,23 @@ export function prelude(mac: Mac, o: Options) {
     'drift_ok() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); grep -Eq "^(ok|--) +$1(:|$)" <<<"$out"; }',
     // Job $1's own result in that scan: ok, -- (ignored) or DRIFT. Empty when the scan stopped before naming the job.
     'drift_state() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); sed -nE "s/^(ok|--|DRIFT) +$1(:.*)?$/\\1/p" <<<"$out"; }',
-    // An interval job ran again since $2 runs (kickstart keeps the count) and exited 0.
-    'fresh_runs() { [[ $(lf $1 runs) -gt ${2:-0} && $(lf $1 "last exit code") == 0 ]]; }',
-    // A reloaded job (bootout + bootstrap resets the count) finished a run with exit 0.
-    'ran_ok() { [[ $(lf $1 "last exit code") == 0 ]]; }',
+    // A starting job can have its new count and the previous exit before it has a PID.
+    `interval_sample() {
+  launchctl print "$D/$1" 2>/dev/null | awk -F ' = ' -v mode="$2" -v before="\${3:-0}" '
+    $1 == "\\tprogram" && $2 == "/opt/homebrew/bin/bun" { bun=1 }
+    $1 == "\\truns" && $2 ~ /^[[:space:]]*[0-9]+$/ { runs=$2+0; counted=1 }
+    $1 == "\\tlast exit code" && $2 == "0" { ok=1 }
+    $1 == "\\tlast terminating signal" { signaled=1 }
+    $1 == "\\tpid" || ($1 == "\\tstate" && ($2 == "xpcproxy" || $2 == "running")) { busy=1 }
+    END {
+      if (mode == "busy") exit !busy
+      if (!counted) exit 1
+      if (mode == "baseline") { print runs; exit 0 }
+      exit !((mode == "fresh" || bun) && runs > before && ok && !busy && !signaled)
+    }'
+}
+fresh_runs() { [[ $2 =~ ^[0-9]+$ ]] && interval_sample "$1" fresh "$2"; }
+ran_ok() { interval_sample "$1" loaded; }`,
     // The newest ship heartbeat of Mac $1 in the last 2 min is ok.
     "beat_ok() { [[ $(chq \"SELECT argMax(result, ingested_at) FROM tokenlayer.ship_heartbeat WHERE machine = '$1' AND ingested_at > now() - 120\") == ok ]]; }",
     'ping_ok() { curl -fsS -m 5 http://127.0.0.1:8123/ping >/dev/null; }',
@@ -156,6 +202,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
     id: `${mac}-${name}`,
     mac,
     done: absent,
+    idleJob: interval ? label : undefined,
     markerValid: current,
     capture: interval ? `echo $(lf ${label} runs)` : `echo $(lf ${label} pid)`,
     apply: [
@@ -165,7 +212,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
         // setup.sh reloads what it renders. Reload an unchanged plist too: an earlier run may have stopped before its reload.
         // But not while the job is running: the bootout would kill that run (for hubupdate, perhaps mid-upgrade).
         // A scan that failed before naming this job says nothing about its plist: stop, never render on a guess.
-        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; elif [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; elif [[ -n $(lf ${label} pid) ]]; then echo "${label} is running: reload skipped"; else ${reload}; fi` :
+        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; fi; wait_idle ${label} || exit 1; if [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; else ${reload}; fi` :
         `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; else ${restart}; fi`,
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
@@ -215,24 +262,33 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
   const titles = '$TL/bin/threads-m4.js';
   const withTitles = name === 'usage';
   const label = job(name);
+  const receipt = `"$MARK/${mac}-${name}-bundle.sha256"`;
+  const digest = (built: boolean) => (withTitles ? [name, 'threads-m4'] : [name])
+    .map(n => `shasum -a 256 < "$TL/bin/${built ? `.${n}.js.new` : `${n}.js`}"`).join(' && ');
   return {
     id: `${mac}-${name}-bundle`,
     mac,
-    capture: `echo $(lf ${label} runs)`,
+    markerValid: `[[ -s ${receipt} ]] && actual=$(${digest(false)}) && [[ $actual == "$(cat ${receipt})" ]]`,
     apply: [
       'mkdir -m 700 -p "$B"',
       `(cd "$APP" && /opt/homebrew/bin/bun build ${entry} --target=bun --outfile "$TL/bin/.${name}.js.new")`,
       ...(withTitles ? [
         '(cd "$APP" && /opt/homebrew/bin/bun build src/usage/m4-main.ts --target=bun --outfile "$TL/bin/.threads-m4.js.new")',
+      ] : []),
+      `{ ${digest(true)}; } > ${receipt} || exit 1`,
+      ...(withTitles ? [
         `if [[ -f "${titles}" ]]; then cp -p "${titles}" "$B/threads-m4.js"; fi`,
         `mv -f "$TL/bin/.threads-m4.js.new" "${titles}"`,
       ] : []),
-      `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; ` +
-        `else cp -p "${live}" "$B/${name}.js" 2>/dev/null || true; mv "$TL/bin/.${name}.js.new" "${live}"; launchctl kickstart -k "$D/${label}"; fi`,
+      `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then changed=0; rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; ` +
+        `else changed=1; cp -p "${live}" "$B/${name}.js" 2>/dev/null || true; mv "$TL/bin/.${name}.js.new" "${live}"; fi`,
+      // Exclude every run started through this sample, even one just after the rename.
+      `interval_sample ${label} baseline > "$B/${label}.runs" || exit 1`,
+      `if (( changed )); then launchctl kickstart "$D/${label}"; fi`,
       `shasum -a 256 "${live}" | cut -c1-16`,
     ],
     // StartInterval 60: a run after the install must exit 0 within 90 s, whether or not the bundle changed.
-    verify: `[[ $APPLIED == 0 ]] || within 90 fresh_runs ${label} "$BEFORE"`,
+    verify: `[[ $APPLIED == 0 ]] || within 90 fresh_runs ${label} "$(cat "$B/${label}.runs")"`,
     checks: 'bundle built from the pinned tree is the installed one; a launchd run after it exits 0',
     rollback: (withTitles ? `if [[ -f "$B/threads-m4.js" ]]; then cp -p "$B/threads-m4.js" "${titles}"; fi; ` : '') +
       `[[ -f "$B/${name}.js" ]] && cp -p "$B/${name}.js" "${live}" && launchctl kickstart -k "$D/${label}"`,
@@ -258,30 +314,33 @@ export function drift(mac: Mac, allowClickhouse: boolean) {
 
 /** The steps, in the order they run. Every M1 step runs here; every M4 step over ssh macbook-pro. */
 export function plan(o: Options): Step[] {
+  const checkoutDone = 'root_ready && [[ $(git -C "$REPO" rev-parse HEAD) == "$S" ]]';
+  const snapshot = 'diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null';
+  const ratchetLoaded = '[[ -f "$MARK/m1-ratchet-live.loaded" && $(lf com.tokenlayer.ratchet-live program) == /opt/homebrew/bin/bun ]]';
   const steps: Step[] = [
     // ── Preflight: read-only, before anything changes ──
     {
       id: 'm1-commit', mac: 'm1', title: 'the commit is a full SHA on origin/main', from: 'R10 §4 A (pin a main SHA)', after: [],
       apply: [],
-      verify: '[[ $S =~ ^[0-9a-f]{40}$ ]] && git -C "$SELF" cat-file -e "$S^{commit}" && git -C "$SELF" merge-base --is-ancestor "$S" origin/main',
-      checks: 'full SHA, present here, an ancestor of origin/main (fetch first)', rollback: '',
+      verify: '[[ $S =~ ^[0-9a-f]{40}$ ]] && git -C "$SELF" cat-file -e "$S^{commit}" && git -C "$SELF" merge-base --is-ancestor "$S" origin/main && root_ready',
+      checks: 'full SHA on origin/main (fetch first), root on main with no tracked changes', rollback: '',
     },
     {
       id: 'm4-reachable', mac: 'm4', title: 'the M4 answers over ssh', from: 'R2 §2 (same ssh options)', after: [],
-      apply: [], verify: 'echo "reachable; booted $(sysctl -n kern.boottime | sed "s/.*} //")"', checks: 'ssh -o BatchMode=yes -o ConnectTimeout=5 exits 0', rollback: '',
+      apply: [], verify: 'echo "reachable; booted $(sysctl -n kern.boottime | sed "s/.*} //")" && root_ready',
+      checks: 'ssh exits 0, root on main with no tracked changes', rollback: '',
     },
     // ── Code on disk: root checkouts at S, then the pinned release (nothing runs it until a job is repointed) ──
     ...(['m1', 'm4'] as const).map((mac): Step => ({
-      id: `${mac}-checkout`, mac, title: 'root checkout fast-forwarded to the commit', from: 'Sol brief §5 (pull the root checkout), R10 §4 A', after: [mac === 'm1' ? 'm1-commit' : 'm4-reachable'],
-      done: '[[ $(git -C "$REPO" rev-parse HEAD) == "$S" ]]',
+      id: `${mac}-checkout`, mac, title: 'root checkout fast-forwarded to the commit', from: 'Sol brief §5 (pull the root checkout), R10 §4 A', after: ['m1-commit', 'm4-reachable'],
+      done: checkoutDone, markerValid: checkoutDone,
       capture: 'git -C "$REPO" rev-parse HEAD',
       apply: [
         'git -C "$REPO" fetch -q origin',
-        '[[ $(git -C "$REPO" symbolic-ref --short HEAD) == main ]] || { echo "root checkout is not on main"; exit 1; }',
-        'git -C "$REPO" diff --quiet HEAD || { echo "root checkout has local changes"; exit 1; }',
+        'root_ready',
         'git -C "$REPO" merge --ff-only "$S"',
       ],
-      verify: '[[ $(git -C "$REPO" rev-parse HEAD) == "$S" ]]', checks: 'HEAD is the commit, on main',
+      verify: checkoutDone, checks: 'HEAD is the commit, on main with no tracked changes',
       rollback: 'git -C ~/Gits/tokenlayer reset --keep $BEFORE   # only until the jobs leave the checkout',
     })),
     ...(['m1', 'm4'] as const).map((mac): Step => ({
@@ -332,7 +391,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       done: '[[ $(stat -f %Lp "$TL/clickhouse-writer.env") == 600 ]] && grep -qx CLICKHOUSE_USER=tokenlayer_writer "$TL/clickhouse-writer.env"',
       apply: ['"$APP/scripts/deploy/copy-password.sh" m1 clickhouse-writer.env </dev/null'],
       verify: '[[ $(stat -f %Lp "$TL/clickhouse-writer.env") == 600 ]] && grep -qx CLICKHOUSE_USER=tokenlayer_writer "$TL/clickhouse-writer.env"',
-      checks: 'clickhouse-writer.env mode 600, user tokenlayer_writer (value of the password never read)', rollback: 'nothing reads it until the M4 ship restarts; leave it',
+      checks: 'clickhouse-writer.env mode 600, user tokenlayer_writer (value of the password never read)', rollback: 'echo "nothing reads it until the M4 ship restarts; leave it"',
     },
     {
       id: 'm1-schema', mac: 'm1', title: 'tables 008a, 010a and 016 (each with its materialized view) and 012, the repo rule, views 006 and 009 (one file each, as tokenlayer)', from: 'J2 (#175 008a), R5 (#181), C1 (#187), R7 (#191), R2 (010a), H1 (#200 012), Sol §5', after: ['m1-clickhouse-config'],
@@ -405,7 +464,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     bundle(o, 'm4', 'jev', 'src/jev/main.ts', { title: 'jev drain bundle (M4)', from: 'J2, Sol §5', after: ['m4-pin', 'm1-schema'] }),
     {
       ...bundle(o, 'm4', 'usage', 'src/usage/main.ts', { title: 'usage bundle (U2–U4 vendors and counted use)', from: 'U2, U3, U4, Sol §5', after: ['m4-pin'] }),
-      verify: '[[ -s $TL/bin/threads-m4.js ]] && { [[ $APPLIED == 0 ]] || within 90 fresh_runs com.tokenlayer.usage "$BEFORE"; } && /opt/homebrew/bin/bun -e "import { readFileSync } from \'node:fs\'; const u = JSON.parse(readFileSync(process.env.HOME + \'/.config/tokenlayer/usage.json\', \'utf8\')); const age = (Date.now() - Date.parse(u.generated_at)) / 1000; console.log(\'usage.json age\', age); process.exit(age < 120 && !u.stale && u.vendors ? 0 : 1)"',
+      verify: '[[ -s $TL/bin/threads-m4.js ]] && { [[ $APPLIED == 0 ]] || within 90 fresh_runs com.tokenlayer.usage "$(cat "$B/com.tokenlayer.usage.runs")"; } && /opt/homebrew/bin/bun -e "import { readFileSync } from \'node:fs\'; const u = JSON.parse(readFileSync(process.env.HOME + \'/.config/tokenlayer/usage.json\', \'utf8\')); const age = (Date.now() - Date.parse(u.generated_at)) / 1000; console.log(\'usage.json age\', age); process.exit(age < 120 && !u.stale && u.vendors ? 0 : 1)"',
       checks: 'the usage and M4 titles bundles are installed, and a run after install writes fresh usage.json with vendors',
     },
     {
@@ -414,10 +473,11 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     },
     {
       id: 'm4-usage-plist', mac: 'm4', title: 'usage plist back to its template: /opt/homebrew/bin/bun, not the vite-plus shim', from: 'R9 (after merge), R11 §4.3', after: ['m4-usage-bundle'],
-      done: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]]',
+      idleJob: job('usage'),
+      markerValid: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun && $(lf com.tokenlayer.usage program) == /opt/homebrew/bin/bun ]]',
       capture: 'log="$HOME/Library/Logs/tokenlayer/usage.log"; if [[ -f $log ]]; then stat -f "%i %z" "$log"; else echo "0 0"; fi',
-      apply: ['mkdir -m 700 -p "$B"', 'cp -p "$LA/com.tokenlayer.usage.plist" "$B/"', '"$APP/scripts/deploy/setup.sh" usage'],
-      verify: `[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]]
+      apply: ['mkdir -m 700 -p "$B"', 'cp -p "$LA/com.tokenlayer.usage.plist" "$B/"', 'wait_idle com.tokenlayer.usage || exit 1', '"$APP/scripts/deploy/setup.sh" usage'],
+      verify: `[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]] || exit 1
 within 90 ran_ok com.tokenlayer.usage
 log="$HOME/Library/Logs/tokenlayer/usage.log"
 if [[ -f $log ]]; then
@@ -433,22 +493,29 @@ fi`,
     // ── The ratchet-live snapshot last: both ships beat first, or the heartbeat rows read MISSING and post a false FAIL ──
     {
       id: 'm1-ratchet-live', mac: 'm1', title: 'ratchet-live snapshot of the commit, plist re-rendered (its run at load posts real state)', from: 'R1 (docs/ratchet.md), R2/R3 snapshots, H1/H2 order, Sol §5', after: ['m1-ship', 'm4-ship', 'm1-schema', 'm1-jev-bundle'],
-      done: '[[ -d $APP ]] || exit 3; diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null',
-      capture: 'echo $(lf com.tokenlayer.ratchet-live runs)',
+      idleJob: job('ratchet-live'),
+      // Setup already starts one posting run. Resume its checks after an interrupted wait.
+      done: `${ratchetLoaded} && ${snapshot}`,
+      markerValid: `${ratchetLoaded} && ${snapshot}`,
       apply: [
         'mkdir -m 700 -p "$B"',
+        'rm -f "$MARK/m1-ratchet-live.loaded"',
+        `if ! ${snapshot}; then`,
         'rm -rf "$TL/ratchet-live.new" && mkdir -p "$TL/ratchet-live.new"',
         'git -C "$REPO" archive "$S" | tar -x -C "$TL/ratchet-live.new"',
         'mv "$TL/ratchet-live" "$B/ratchet-live" && mv "$TL/ratchet-live.new" "$TL/ratchet-live"',
+        'fi',
+        'wait_idle com.tokenlayer.ratchet-live || exit 1',
         '"$APP/scripts/deploy/setup.sh" ratchet-live',
+        'touch "$MARK/m1-ratchet-live.loaded"',
       ],
       verify: [
-        'diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null',
+        snapshot,
         'within 300 ran_ok com.tokenlayer.ratchet-live',
         'for r in ship_heartbeat_age_s_m1 ship_heartbeat_age_s_m4; do v=$(cd "$TL/ratchet-live" && /opt/homebrew/bin/bun ratchet/live.ts $r); echo "$r $v"; [[ $v == skip ]] || awk -v v="$v" "BEGIN { exit !(v <= 900) }"; done',
       ].join(' && '),
-      checks: 'snapshot = the pinned tree; its run at load exits 0; both heartbeat rows read ≤ 900 s, not MISSING',
-      rollback: 'rm -rf ~/.config/tokenlayer/ratchet-live && mv "$B/ratchet-live" ~/.config/tokenlayer/ratchet-live && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"',
+      checks: 'snapshot = the pinned tree; its run at load exits 0; measured heartbeat ages are ≤ 900 s',
+      rollback: 'if [[ -d "$B/ratchet-live" ]]; then { [[ ! -e "$TL/ratchet-live" ]] || mv "$TL/ratchet-live" "$B/failed-snapshot"; } && mv "$B/ratchet-live" "$TL/ratchet-live" && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"; else echo "No snapshot backup for this retry. Use the first run’s $TL/backups/after-merge-<stamp>/ratchet-live"; fi',
     },
     // ── Drift last, per Mac ──
     {
@@ -469,6 +536,12 @@ fi`,
       rollback: '',
     })),
   ];
+  for (const s of steps) {
+    if (s.id.endsWith('-bundle')) s.verify = `(${s.markerValid}) || exit 1\n${s.verify}`;
+    if (!s.rollback) continue;
+    const marker = `$HOME/.config/tokenlayer/after-merge/${o.sha}/${s.id}`;
+    s.rollback = `rm -f "${marker}"${s.id === 'm1-ratchet-live' ? ` "${marker}.loaded"` : ''}; ${s.rollback}`;
+  }
   return steps;
 }
 
@@ -509,6 +582,7 @@ export async function run(o: RunOptions): Promise<Outcome> {
   const script = (mac: Mac, body: string, before = '', applied = false) =>
     `${prelude(mac, o)}\nSELF=${mac === 'm1' ? quote(o.self) : '$REPO'}; BEFORE=${quote(before)}; APPLIED=${applied ? 1 : 0}\n${body}`;
   const changed: Step[] = [];
+  const unmeasured: string[] = [];
   const before: Record<string, string> = {};
   let failed: Step | undefined;
   let releaseLock: string | undefined;
@@ -629,8 +703,18 @@ free=$(df -g / | awk 'NR==2{print $4}')
       }
       const applied = !already && s.apply.length > 0;
       if (applied) {
-        changed.push(s);
-        const a = await o.exec(s.mac, script(s.mac, ['mkdir -m 700 -p "$MARK"', ...s.apply].join('\n'), before[s.id]), 'apply', s.id);
+        const commands: string[] = [];
+        if (s.idleJob) {
+          const idle = await o.exec(s.mac, script(s.mac, `wait_idle ${s.idleJob} probe`), 'probe', s.id);
+          if (idle.code !== 0) { failed = s; log(indent(idle.out)); break; }
+          const waited = idle.out.trim() || '0';
+          if (!/^\d{1,3}$/.test(waited)) { failed = s; log('      invalid idle wait'); break; }
+          commands.push(`idle_waited=${waited}; wait_idle ${s.idleJob} quiet || exit 75`);
+        }
+        commands.push('mkdir -m 700 -p "$MARK"', `rm -f "$MARK/${s.id}"`, ...s.apply);
+        const a = await o.exec(s.mac, script(s.mac, commands.join('\n'), before[s.id]), 'apply', s.id);
+        // Only an apply-entry timeout precedes every write. Later failures still need rollback.
+        if (!(s.idleJob && a.code === 75 && a.out.endsWith(`${s.idleJob} is running: reload skipped`))) changed.push(s);
         if (a.out) log(indent(a.out));
         if (a.code !== 0) { failed = s; log(`      FAILED (exit ${a.code})`); break; }
       } else if (already) log('      already in place: skipped');
@@ -642,7 +726,23 @@ free=$(df -g / | awk 'NR==2{print $4}')
         if (h.out) log(indent(h.out));
         if (h.code !== 0) { failed = s; log(`      CHECK FAILED on ${s.health.mac} (exit ${h.code}): ${s.health.checks}`); break; }
       }
-      if (s.apply.length) await o.exec(s.mac, script(s.mac, `mkdir -m 700 -p "$MARK" && touch "$MARK/${s.id}"`), 'apply', s.id);
+      if (s.apply.length && (!already || s.done)) {
+        const path = `"$MARK/${s.id}"`;
+        let save = `{ [[ -f ${path} ]] || touch ${path}; }`;
+        if (s.id === 'm1-ratchet-live') {
+          // Refresh the receipt even when the posting job did not need another reload.
+          const rows = Array.from(v.out.matchAll(/^ship_heartbeat_age_s_(m[14]) (skip|\d+(?:\.\d+)?)$/gm), ([row, mac, age]) => {
+            if (age !== 'skip') return row;
+            const note = `heartbeat age not measured on ${mac.toUpperCase()}`;
+            log(indent(note));
+            unmeasured.push(note);
+            return note;
+          });
+          save = `printf '%s\\n' ${quote(rows.join('\n'))} > ${path}`;
+        }
+        const saved = await o.exec(s.mac, script(s.mac, `mkdir -m 700 -p "$MARK" && ${save}`), 'apply', s.id);
+        if (saved.code !== 0) { failed = s; log('      FAILED to save marker'); break; }
+      }
       log(`      ok: ${s.checks}`);
     }
   } finally {
@@ -653,7 +753,7 @@ free=$(df -g / | awk 'NR==2{print $4}')
     if (!changed.length) log('  (nothing was changed)');
     for (const s of [...changed].reverse()) if (s.rollback) log(`  ${s.mac} ${s.id}: ${paste(s.rollback, o, before[s.id])}`);
     log('Steps already in place before this run were not changed and need no rollback. Fix the cause and rerun: finished steps are skipped.');
-  } else if (o.apply) log('\nDONE: every step is in place and checked.');
+  } else if (o.apply) log(unmeasured.length ? `\nDONE: installed with ${unmeasured.join(', ')}.` : '\nDONE: every step is in place and checked.');
   log(`\nNot part of this run: R12's repartition (own window, receipts/R12.md §5)${o.clickhouseWindow ? '' : '; the ClickHouse job repoint (approved window, --clickhouse-window)'}; dropping credentials_snap and R7's scratch tables (Etan); the bundle-usage-bytes tighten-back PR.`);
   return { ok: !failed, changed, failed, before };
 }

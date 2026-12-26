@@ -1290,7 +1290,8 @@ ${copy ? `<button class="icon-btn copy" type="button" data-copy="${esc(copy.valu
     const box = $("#log-list");
     if (!state) return;
     if (!list.length) { setList(box, `<p class="empty">Nothing recorded yet.</p>`); return; }
-    const today = dayLong(Date.now()), yday = dayLong(Date.now() - 24 * HOUR);
+    // Yesterday ends where today starts in Israel. "24 hours ago" misses it around a 23- or 25-hour clock-change day.
+    const now = Date.now(), today = dayLong(now), yday = dayLong(barStart(now, 24) - 1);
     let day = "", html = "";
     for (const e of list) {
       const d = dayLong(e.t);
