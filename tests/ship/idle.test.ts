@@ -154,6 +154,8 @@ test("idle pass skips listings and both SQLite opens, growth refreshes and late 
 
 test("cached and plain passes agree after each tree change", async () => {
   const { dir, opts, rows, add } = fixture();
+  const tick = Date.now();
+  opts.now = () => tick; // The idle fixture's five-second lead would age edits made in this tick.
   const root = join(dir, "rollouts");
   opts.roots = [{ kind: "codex", dir: root }];
   const plain = { ...opts, statePath: join(dir, "plain"), cache: undefined };
@@ -166,11 +168,25 @@ test("cached and plain passes agree after each tree change", async () => {
   }
   const file = join(root, "a/file.jsonl");
   add(file);
-  expect(await compare()).toBe(1);
-  add(file);
-  expect(await compare()).toBe(1);
-  add(join(root, "a/new.jsonl"));
-  expect(await compare()).toBe(1);
+  const parent = dirname(file);
+  const stat = fs.statSync;
+  // Start with a cacheable folder, then unlink and recreate in the same directory tick.
+  const stamp = Object.assign(stat(parent), { mtimeMs: tick - 5000, ctimeMs: tick - 5000 });
+  const stats = spyOn(fs, "statSync").mockImplementation(((...args: Parameters<typeof stat>) =>
+    args[0] === parent ? stamp : stat(...args)) as typeof stat);
+  try {
+    expect(await compare()).toBe(1);
+    add(file);
+    expect(await compare()).toBe(1);
+    add(join(root, "a/new.jsonl"));
+    stamp.mtimeMs = stamp.ctimeMs = tick - 3000;
+    expect(await compare()).toBe(1);
+    fs.unlinkSync(file);
+    stamp.mtimeMs = stamp.ctimeMs = tick;
+    expect(await compare()).toBe(0);
+    add(file); // Six bytes became three, so the checkpoint must reset.
+    expect(await compare()).toBe(1);
+  } finally { stats.mockRestore(); }
   add(join(root, "b/x.jsonl"));
   expect(await compare()).toBe(1);
   fs.renameSync(join(root, "b"), join(root, "c"));
