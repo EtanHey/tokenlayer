@@ -1019,7 +1019,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .pool .note svg.late { width: 13px; height: 13px; color: var(--warning); }
 .pool .seg { margin-top: auto; height: 32px; }
 .pool .seg button { height: 28px; padding: 0 8px; font-size: 13px; }
-.pool .seg .n { color: var(--ink-3); margin-left: 5px; }
+.pool .seg .n { color: var(--ink-3); margin-left: 2px; }
 .pool .seg button[aria-pressed="true"] .n { color: var(--ink-2); }
 
 .pool .plot { position: relative; min-width: 0; touch-action: pan-y; cursor: crosshair; border-radius: 8px; -webkit-tap-highlight-color: transparent; }
@@ -1091,6 +1091,8 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .pool .seg { justify-self: stretch; }
   .pool .seg button { flex: 1; }
 }
+/* "193% left of 200%" and the burn beside it, on the narrowest phone. */
+@media (max-width: 374px) { .pool .left b { font-size: 44px; } }
 @media (pointer: coarse) {
   .pool .seg { height: 48px; }
   .pool .seg button { height: 44px; }

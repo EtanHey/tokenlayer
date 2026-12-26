@@ -5,7 +5,7 @@ import { page } from "../../../src/dashboard/page";
 import { createHandler } from "../../../src/dashboard/server";
 import { labelHash } from "../../../src/lib/hash";
 import type { AgyRefresh } from "../../../src/usage/agy-quota";
-import { observed } from "../../fable/fixtures";
+import { fakeHub, observed } from "../../fable/fixtures";
 
 const H = 3_600_000, WEEK = 168 * H, MIN = 60_000;
 /** Left now, hours to the next reset (null: the vendor names none), what was left just before the last reset, and how
@@ -27,6 +27,15 @@ export const SCENES = {
   unknown: { ...usual, grok: meter(74, null) },
 } satisfies Record<string, Scene>;
 export type SceneName = keyof typeof SCENES;
+
+const israel = (t: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hourCycle: "h23", ...o }).format(t);
+const hourAt = (t: number) => Number(israel(t, { hour: "2-digit" }));
+/** A fixed point to say weekdays and hours from: the last Saturday, 17:00 in Israel, with no clock change in the page's two weeks. */
+export const SATURDAY = (() => {
+  let t = Math.floor(Date.now() / H) * H;
+  while (israel(t, { weekday: "short" }) !== "Sat" || hourAt(t) !== 17 || hourAt(t - 7 * 24 * H) !== 17 || hourAt(t + 14 * 24 * H) !== 17) t -= H;
+  return t;
+})();
 
 export const EMAILS = { a: "north@harbor.example", b: "south@lantern.example", codex: "north@harbor.example", cursor: "west@quarry.example" };
 /** The week's use, heavier by day than by night, as a share of the use between two times. */
@@ -59,7 +68,7 @@ export function limitsDashboard(o: Options = {}) {
     ["antigravity-other-weekly", "other", "7d"], ["antigravity-gemini-5h", "short", "5h"]] as const).flatMap(([vendor, key, window]) => missing(vendor) ? []
     : readings(scene()[key], now, ...(window === "5h" ? [20 * MIN, 5 * H] as const : [])).filter((r) => window !== "5h" || r.at > now - 3 * H)
       .map((r) => ({ vendor, window, at: r.at, pct: 100 - r.left, reset: r.reset })));
-  const hub = { observations: async () => (["a", "b"] as const).map((id) => {
+  const hub = { ...fakeHub(), observations: async () => (["a", "b"] as const).map((id) => {
     const now = clock(), m = scene()[id], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
     const quota = missing(id) ? undefined : { observed_at: iso(now - 40_000), signals: {
       "Anthropic-Ratelimit-Unified-7d-Utilization": String(1 - m.left / 100), "Anthropic-Ratelimit-Unified-7d-Status": m.left ? "allowed" : "rejected",
@@ -74,7 +83,8 @@ export function limitsDashboard(o: Options = {}) {
       resets_at: m.reset === null ? null : iso(now + m.reset * H), window, stale: false, account_handle: handle, windows });
     const plan = (id: string, pct: number) => ({ id, pct, resets_at: iso(now + 81.2 * H), window: "30d" });
     return { observed_at: iso(now), vendors: { codex: row(scene().codex, handles.codex, "7d"),
-      cursor: row(scene().grok, handles.cursor, "30d", [plan("totalPercentUsed", 26), plan("autoPercentUsed", 19), plan("apiPercentUsed", 65)]) } } as any;
+      cursor: row(scene().grok, handles.cursor, "30d", [plan("totalPercentUsed", 26), plan("autoPercentUsed", 19), plan("apiPercentUsed", 65)]),
+      antigravity: row(scene().gemini, "", "7d") } } as any;
   };
   const handler = (o.createHandler ?? createHandler)({
     logins: ["fixture"], origin: o.origin ?? "https://dash.test", secret: "fixture", page: o.page ?? page, path: "/nonexistent-limits/state.json",
@@ -88,6 +98,16 @@ export function limitsDashboard(o: Options = {}) {
       // The weekly readings only: every other question of the dashboard gets an empty table.
       if (/ORDER BY credential, meter, at/.test(sql)) return claude(clock()) as T[];
       if (/ORDER BY vendor, window, at/.test(sql)) return vendors(clock()) as T[];
+      // Only the page of before asks these two: its history by the hour and its pace over the last hours (docs/proof/usage-limits-page).
+      if (sql.includes("AS fu,")) {
+        const rows = claude(clock()), hour = (r: { at: number }) => Math.floor(r.at / H) * H, fable = rows.filter((r) => r.meter === "fable");
+        return rows.filter((r) => r.meter === "weekly").map((r) => ({ credential: r.credential, hour: hour(r), requests: 9, reset: r.reset! / 1000, u: r.u,
+          fu: fable.find((q) => q.credential === r.credential && q.at === r.at)?.u ?? null, read_at: r.at })) as T[];
+      }
+      if (/INTERVAL (3|24) HOUR/.test(sql) && sql.includes("ARRAY JOIN [('weekly'")) {
+        const hours = sql.includes("INTERVAL 3 HOUR") ? 3 : 24, now = clock();
+        return claude(now).filter((r) => r.at > now - hours * H).map((r) => ({ credential: r.credential, window: r.meter, at: r.at, u: r.u, reset: r.reset! / 1000 })) as T[];
+      }
       return [];
     } } });
   const ask = (path: string, init: RequestInit = {}) => {

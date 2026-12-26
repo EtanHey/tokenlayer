@@ -3,7 +3,7 @@ import { overviewSource } from "../../src/dashboard/overview-source";
 // emulation. The Routing fixture records every POST and passes it to the real handler with fake services.
 // Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
-import { expect, beforeAll, afterAll } from "bun:test";
+import { expect, beforeAll, afterAll, setSystemTime } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,7 @@ import { spendApps } from "./fixtures/spend-apps";
 import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segments";
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
+import { limitsDashboard, SATURDAY, type SceneName } from "./fixtures/limits";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 import { leavePage, serve, test, until } from "./fixtures/wait";
 import { replay as replayRecordedClaude } from "../forecast/recorded-claude";
@@ -4693,3 +4694,289 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
     await b.send("Emulation.setEmulatedMedia", { features: [] });
   }
 }, 30_000);
+
+// ---------- the Usage limits page of today (limits.js), over invented readings (fixtures/limits.ts) ----------
+/** One origin over a dashboard that can be swapped for another scene; `hold` keeps the next answers back until it is let go. */
+function serveLimits(scene: SceneName = "usual") {
+  const posted: string[] = [], state = { asked: 0, fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>> };
+  const server = serve(async (r) => {
+    const { pathname } = new URL(r.url);
+    if (r.method === "POST") posted.push(pathname);
+    if (pathname === "/api/limits") {
+      state.asked++;
+      if (state.gate) await state.gate.promise;
+      if (state.fail) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
+    }
+    const headers = new Headers(r.headers);
+    headers.set("Tailscale-User-Login", "fixture");
+    return dashboard.handler(new Request(r, { headers }));
+  });
+  const make = (name: SceneName) => limitsDashboard({ scene: name, origin: server.url.origin });
+  let dashboard = make(scene);
+  return { url: server.url.origin + "/", posted, state, stop: () => { state.gate?.resolve(); server.stop(true); }, swap: (name: SceneName) => { dashboard = make(name); },
+    hold() { state.gate = Promise.withResolvers<void>(); }, release() { state.gate?.resolve(); state.gate = null; } };
+}
+type LimitsView = Record<"claude" | "codex" | "antigravity" | "grok", { left: string; note: string; words: string[]; val: string | null; panel: string | null; seg: string[] }> &
+  { updated: string; at: string | null; focus: string; days: number; wide: number };
+const LIMITS = `JSON.stringify({ ...Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => [c.id, {
+    left: c.querySelector(".left").innerText.replace(/\\s+/g, " ").trim(), note: c.querySelector(".note").innerText,
+    words: [...c.querySelectorAll(".plot text:not(.y)")].map((t) => t.textContent), val: c.querySelector(".val")?.innerText ?? null,
+    panel: getComputedStyle(c.querySelector(".pop")).visibility === "visible" ? c.querySelector(".pop").innerText : null,
+    seg: [...c.querySelectorAll(".seg button")].map((x) => x.innerText.replace(/\\s+/g, " ") + (x.getAttribute("aria-pressed") === "true" ? "*" : "")) }])),
+  updated: document.getElementById("updated").innerText, at: document.getElementById("at").hidden ? null : document.getElementById("at").textContent,
+  focus: document.activeElement?.closest(".pool")?.id + " " + (document.activeElement?.className || document.activeElement?.innerText),
+  days: document.querySelectorAll(".limits .d").length, wide: document.documentElement.scrollWidth - innerWidth })`;
+const limitsView = (ok: (m: LimitsView) => boolean) => until(shared, LIMITS, (m) => !!m.claude && ok(m)) as Promise<LimitsView>;
+const limitsRead = async () => JSON.parse(await shared.evaluate(LIMITS)) as LimitsView;
+/** A minute passes and the page is looked at again: what makes a visible page ask for the next answer. */
+const minuteLater = `{ const real = Date.now; Date.now = () => real() + 60e3; document.dispatchEvent(new Event("visibilitychange")); } true`;
+/** The page's words depend on the weekday and the hour, so both sides stand at one time (LIMITS_CLOCK picks another). */
+const LIMITS_NOW = Number(process.env.LIMITS_CLOCK) || SATURDAY;
+function limitsTest(name: string, body: (s: ReturnType<typeof serveLimits>) => Promise<void>, o: { scene?: SceneName; width?: number } = {}) {
+  test.skipIf(!chrome)("Usage limits: " + name, async () => {
+    const s = serveLimits(o.scene), width = o.width ?? 1440;
+    setSystemTime(LIMITS_NOW);
+    const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${LIMITS_NOW};` });
+    try {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      await body(s);
+    } finally {
+      s.release();
+      setSystemTime();
+      await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await shared.send("Page.navigate", { url: "about:blank" });
+      s.stop();
+    }
+  }, 30_000);
+}
+
+limitsTest("the kept answer is drawn while the next one is still on its way, which then lands in the same elements", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left === "66% left of 200%");
+  s.swap("never");
+  s.hold();
+  const asked = s.state.asked;
+  await shared.goto(s.url);
+  // No waiting here: what the page holds at its load event, with the request still open.
+  const kept = await limitsRead();
+  expect(kept.claude).toMatchObject({ left: "66% left of 200%", note: "Burn 2.3%/h", seg: ["All models 66%*", "Fable 131%"] });
+  expect(kept.claude.words).toEqual(["Back Mon 04:18", "Empty Sun 22:00"]);
+  expect(kept.updated).toBe("Updated 17:00");
+  expect(kept.days).toBeGreaterThan(9);
+  await until(shared, `"{}"`, () => s.state.asked > asked);
+  await shared.evaluate(`window.first = document.getElementById("claude"); true`);
+  s.release();
+  expect((await limitsView((m) => m.claude.left === "193% left of 200%")).codex.left).toBe("97% left");
+  expect(await shared.evaluate(`window.first === document.getElementById("claude")`)).toBe(true);
+});
+
+limitsTest("a new answer keeps the open panel, the address shown in it, the switch and the focus", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await shared.evaluate(`document.querySelector("#claude [data-limit=fable]").click(); document.querySelector("#claude .accts").click(); true`);
+  await shared.evaluate(`{ const b = document.querySelectorAll("#claude .mail button")[1]; b.focus(); b.click(); } true`);
+  const open = await limitsView((m) => !!m.claude.panel?.includes("@"));
+  expect(open.claude.panel).toContain("south@lantern.example");
+  expect(open.claude.panel).not.toContain("north@harbor.example");
+  s.swap("never");
+  await shared.evaluate(minuteLater);
+  const after = await limitsView((m) => m.claude.left.startsWith("197%"));
+  expect(after.claude.panel).toContain("south@lantern.example");
+  expect(after.claude.panel).toContain("98%");
+  expect(after.claude.seg[1]).toBe("Fable 197%*");
+  expect(after.focus).toBe("claude Hide");
+  // Closed, the address is gone from the page; it was never in the kept answer.
+  await shared.evaluate(`document.querySelector("#codex h2").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); true`);
+  await limitsView((m) => m.claude.panel === null);
+  expect(await shared.evaluate(`document.body.textContent.includes("@") || JSON.stringify(localStorage).includes("@")`)).toBe(false);
+});
+
+limitsTest("a new answer keeps the readout at its time and gives it the new numbers", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.9, y: box.y + 40 });
+  const before = await limitsView((m) => m.at !== null);
+  for (const id of ["claude", "codex", "antigravity", "grok"] as const) expect(before[id].val).toMatch(/^\d+%/);
+  s.swap("never");
+  await shared.evaluate(minuteLater);
+  const after = await limitsView((m) => m.claude.left.startsWith("193%"));
+  expect(after.at).toBe(before.at);
+  expect(after.codex.val).toMatch(/^9\d%/);
+  expect(after.codex.val).not.toBe(before.codex.val);
+});
+
+limitsTest("both accounts empty", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.claude.left !== "");
+  expect(m.claude).toMatchObject({ left: "0% left of 200%", seg: ["All models 0%*", "Fable 0%"] });
+  expect(m.claude.words[0]).toBe("Back Sun 04:00");
+  expect(m.claude.words[1]).toBe("Empty now");
+  expect(m.antigravity).toMatchObject({ left: "58% left" });
+  expect(m.antigravity.note).toMatch(/^5-hour limit back \d\d:\d\d$/);
+  await shared.evaluate(`document.querySelector("#claude [data-limit=fable]").click(); document.querySelector("#claude .accts").click(); true`);
+  expect((await limitsView((v) => v.claude.panel !== null)).claude.panel).toContain("All models empty");
+}, { scene: "empty" });
+
+limitsTest("nothing runs out", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.claude.left !== "");
+  for (const id of ["claude", "codex", "antigravity", "grok"] as const) {
+    expect(m[id].words.at(-1)).toMatch(/^Lasts past \w{3} \d+$/);
+    expect(m[id].words.join()).not.toMatch(/Empty|Back/);
+  }
+  expect(m.codex.words[0]).toMatch(/^Resets .* 9\d% unused$/);
+}, { scene: "never" });
+
+limitsTest("an unknown number says Not read, never 0, in the card, the switch and the readout", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.codex.left !== "");
+  for (const id of ["claude", "antigravity"] as const) expect(m[id]).toMatchObject({ left: "Not read", note: "", words: [] });
+  expect(m.claude.seg).toEqual(["All models –*", "Fable –"]);
+  expect(m.grok.words).toEqual(["Reset not known"]);
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
+  for (const [share, words, grok] of [[0.1, "Not read", /^8\d%$/], [0.9, "Not known", /^Not known$/]] as const) {
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 60 + (box.width - 60) * share, y: box.y + 40 });
+    const r = await limitsView((v) => v.claude.val === words);
+    expect(r.claude.val).toBe(words);
+    expect(r.grok.val).toMatch(grok);
+  }
+}, { scene: "unknown" });
+
+limitsTest("the first visit shows its empty frames in place, and says Not read only once the read failed", async (s) => {
+  s.hold();
+  s.state.fail = true;
+  await shared.goto(s.url);
+  const waiting = await limitsRead(), box = `JSON.stringify([...document.querySelectorAll(".pool")].map((c) => { const r = c.getBoundingClientRect(); return [r.top, r.height]; }))`;
+  const frames = await shared.evaluate(box);
+  expect([waiting.updated, waiting.claude.left, waiting.grok.left]).toEqual(["Reading…", "", ""]);
+  s.release();
+  const failed = await limitsView((m) => m.claude.left !== "");
+  expect([failed.updated, failed.claude.left, failed.grok.left]).toEqual(["Not read", "Not read", "Not read"]);
+  s.state.fail = false;
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  // Nothing jumps from the first frame to the numbers.
+  expect(await shared.evaluate(box)).toBe(frames);
+});
+
+limitsTest("a failed read keeps the numbers and marks when they are from", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  s.state.fail = true;
+  await shared.evaluate(minuteLater);
+  await until(shared, `JSON.stringify({ stale: !!document.querySelector("#updated.stale svg") })`, (m) => m.stale);
+  const m = await limitsRead();
+  expect(m.claude.left).toBe("66% left of 200%");
+  expect(m.updated).toMatch(/^Updated \d\d:\d\d$/);
+});
+
+limitsTest("one Refresh also asks agy; a hidden page asks for nothing", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const idle = `JSON.stringify({ busy: document.getElementById("refresh-now").getAttribute("aria-busy") })`;
+  await until(shared, idle, (m) => m.busy === "false");
+  expect(await shared.evaluate(`document.querySelectorAll("main button[id], main .refresh").length`)).toBe(1);
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+  await until(shared, idle, (m) => m.busy === "false");
+  expect(s.posted).toEqual(["/api/refresh"]);
+  const asked = s.state.asked;
+  await shared.evaluate(`Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); true`);
+  await shared.evaluate(minuteLater);
+  await Bun.sleep(150);
+  expect(s.state.asked).toBe(asked);
+  await shared.evaluate(`delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); true`);
+  await until(shared, `"{}"`, () => s.state.asked > asked);
+  expect(s.state.asked).toBeGreaterThan(asked);
+});
+
+limitsTest("the keyboard: panel, switch and the line, moment to moment", async (s) => {
+  const key = async (name: string, code: number, modifiers = 0) => {
+    await shared.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, modifiers, ...(name === "Enter" ? { text: "\r" } : {}) });
+    await shared.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+  };
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await shared.evaluate(`document.getElementById("refresh-now").focus(); true`);
+  await key("Tab", 9);
+  let m = await limitsRead();
+  expect(m.focus).toBe("claude accts");
+  expect(m.claude.panel).toContain("harbor.example");
+  await key("Tab", 9);
+  m = await limitsRead();
+  expect([m.focus, !!m.claude.panel]).toEqual(["claude Show email", true]);
+  await key("Escape", 27);
+  m = await limitsRead();
+  expect([m.focus, m.claude.panel]).toEqual(["claude accts", null]);
+  await shared.evaluate(`document.querySelector("#claude [data-limit=fable]").focus(); true`);
+  await key("Enter", 13);
+  expect((await limitsView((v) => v.claude.left.startsWith("131%"))).claude.seg[1]).toBe("Fable 131%*");
+  await key("Tab", 9);
+  const said = () => shared.evaluate(`document.querySelector("#claude .plot").getAttribute("aria-valuetext")`);
+  const seen = [await said()];
+  for (const [name, code] of [["PageDown", 34], ["PageUp", 33], ["ArrowRight", 39], ["Home", 36]] as const) { await key(name, code); seen.push(await said()); }
+  expect(seen[0]).toMatch(/: 131%$/);
+  expect(seen[1]).toMatch(/: 18\d%, harbor\.example resets, \+\d+%$/);
+  expect(seen[2]).toBe(seen[0]);
+  expect(seen[3]).toMatch(/^Sat \d+ \w+, 18:00: 130%$/);
+  expect(seen[4]).toBe(seen[0]);
+  for (const id of ["codex", "grok"] as const) expect((await limitsRead())[id].val).toMatch(/^\d+%$/);
+  await key("Escape", 27);
+  expect((await limitsRead()).at).toBeNull();
+});
+
+limitsTest("reduced motion moves nothing", async (s) => {
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try {
+    await shared.goto(s.url);
+    await limitsView((m) => m.claude.left.startsWith("66%"));
+    const running = await shared.evaluate(`{ const b = document.querySelector("#claude [data-limit=fable]"), a = document.querySelector("#codex .accts");
+      for (const x of [b, a]) x.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      JSON.stringify(document.getAnimations().map((x) => x.transitionProperty ?? "script")); }`);
+    expect(JSON.parse(running).filter((p: string) => !/color|shadow|opacity|visibility/.test(p))).toEqual([]);
+  } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+});
+
+limitsTest("old links land on the page, at their provider", async (s) => {
+  for (const hash of ["#limits", "#codex", "#grok"]) {
+    await shared.goto("about:blank");
+    await shared.goto(s.url + hash);
+    await limitsView((m) => m.claude.left.startsWith("66%"));
+  }
+  expect(await shared.evaluate(`document.querySelector(":target")?.id ?? location.hash`)).toBe(await shared.evaluate(`document.getElementById("grok") && "grok"`));
+});
+
+for (const scene of ["usual", "empty", "never", "unknown"] as const)
+  limitsTest(`every width, ${scene}: no words meet, leave their card or push the page sideways`, async (s) => {
+    const bad: string[] = [];
+    for (const width of [1920, 1440, 1280, 1101, 1100, 1024, 900, 768, 761, 760, 430, 390, 375, 360]) {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.goto(s.url);
+      await limitsView((m) => m.codex.left !== "");
+      const found = JSON.parse(await shared.evaluate(`JSON.stringify((() => {
+        const out = [], shown = (e) => getComputedStyle(e).display !== "none" && e.getBoundingClientRect().width > 0, meet = (a, b) => a.left < b.right && b.left < a.right && a.top + 2 < b.bottom && b.top + 2 < a.bottom;
+        const days = [...document.querySelectorAll(".limits .d")].map((e) => e.getBoundingClientRect());
+        if (days.some((a, i) => days.slice(i + 1).some((b) => meet(a, b)))) out.push("days meet");
+        if (document.documentElement.scrollWidth > innerWidth) out.push("sideways scroll");
+        const check = (when) => { for (const c of document.querySelectorAll(".pool")) {
+          const box = c.getBoundingClientRect(), words = [...c.querySelectorAll(".plot text")].filter(shown).map((t) => t.getBoundingClientRect());
+          const facts = [...c.querySelectorAll(".title, .left, .note, .seg")].filter(shown).map((t) => { const r = document.createRange(), e = t.getBoundingClientRect(); r.selectNodeContents(t); const { left, right, width } = r.getBoundingClientRect(); return { left, right, width, top: e.top, bottom: e.bottom }; }).filter((r) => r.width);
+          const all = [...words, ...facts, ...[...c.querySelectorAll(".val")].map((v) => v.getBoundingClientRect())];
+          if (all.some((r) => r.right > box.right || r.left < box.left || r.bottom > box.bottom || r.top < box.top)) out.push(c.id + " words outside the card" + when + " " + all.filter((r) => r.right > box.right || r.left < box.left || r.bottom > box.bottom || r.top < box.top).map((r) => [r.left - box.left, box.right - r.right, r.top - box.top, box.bottom - r.bottom].map(Math.round)).join("/"));
+          if (words.some((a, i) => words.slice(i + 1).some((b) => meet(a, b)))) out.push(c.id + " labels meet");
+          if (facts.some((a) => words.some((b) => meet(a, b)))) out.push(c.id + " a fact meets a label");
+          if (facts.some((a, i) => facts.slice(i + 1).some((b) => meet(a, b)))) out.push(c.id + " facts meet");
+        } };
+        check("");
+        const plot = document.querySelector("#claude .plot"), r = plot.getBoundingClientRect();
+        for (const share of [0.02, 0.45, 0.64, 0.98]) {
+          plot.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", clientX: r.left + r.width * share, clientY: r.top + 40 }));
+          check(" in the readout at " + share);
+        }
+        return [...new Set(out)];
+      })())`));
+      bad.push(...found.map((x: string) => `${width}: ${x}`));
+    }
+    expect(bad).toEqual([]);
+  }, { scene });

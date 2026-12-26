@@ -373,7 +373,7 @@
     return { poolEmpty, firstEmpty, nextReset, burn };
   }
 
-  const { MARKS, markSvg } = root.TLMarks;
+  const { MARKS, markSvg } = root.TLMarks ?? {}; // bundled in by overview-source.ts, like the dispatcher; the meter proofs run without
 
   // ---------- other providers ----------
   // The providers with a quota reading, by the names a person sees. `cursor` stays the key (cache, history, colours);

@@ -8,9 +8,9 @@ import { limitsSource } from "../../src/dashboard/overview-source";
 import { page } from "../../src/dashboard/page";
 import { labelHash } from "../../src/lib/hash";
 import { limit } from "../../src/limits/history";
-import { EMAILS, limitsDashboard } from "./fixtures/limits";
+import { EMAILS, limitsDashboard, SATURDAY } from "./fixtures/limits";
 
-const H = 3_600_000, now = Date.parse("2026-12-26T15:00:00Z"); // Saturday 17:00 in Israel
+const H = 3_600_000, now = SATURDAY; // 17:00 in Israel
 const context: any = createContext({ Intl });
 runInContext(limitsSource(readFileSync("src/dashboard/limits.js", "utf8")), context);
 const TL = context.TLLimits;
@@ -114,7 +114,7 @@ test("the card's quiet line: the reading's age in an outage, then the five-hour 
 
 test("times: the weekday, the date too from six days on; a forecast is said to the hour, close by to ten minutes", () => {
   expect(TL.when(now + 35.3 * H, now)).toBe("Mon 04:18");
-  expect(TL.when(now + 7 * 24 * H, now)).toBe("Sat 2, 17:00");
+  expect(TL.when(now + 7 * 24 * H, now)).toMatch(/^Sat \d+, 17:00$/);
   expect(TL.clock(now + H, now)).toBe("18:00");
   expect(TL.about(now + 30.4 * H, now)).toBe(now + 30 * H);
   expect(TL.about(now + 1.4 * H, now)).toBe(Math.round((now + 1.4 * H) / (H / 6)) * (H / 6));

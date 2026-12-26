@@ -103,7 +103,7 @@
     el.dataset.shape = shape(c);
     el.setAttribute("aria-labelledby", "h-" + p);
     const seg = c.limits.length < 2 ? "" : `<div class="seg" role="group" aria-label="${esc(c.name)} limit">` + c.limits.map((l) =>
-      `<button type="button" data-limit="${esc(l.id)}">${esc(l.label)}<span class="n"></span></button>`).join("") + "</div>";
+      `<button type="button" data-limit="${esc(l.id)}">${esc(l.label)} <span class="n"></span></button>`).join("") + "</div>";
     // The panel comes right after its button, so Tab goes from the button into it.
     el.innerHTML = `<div class="facts"><div class="title">${root.TLMarks.markSvg(MARK[p])}<h2 id="h-${p}">${esc(c.name)}</h2>` +
       `<button type="button" class="accts" aria-expanded="false" aria-controls="pop-${p}"></button></div>` +
@@ -216,7 +216,7 @@
     };
     const named = moments(l, now), length = (m) => `${m.word} ${when(m.t, now)}`.length + (m.waste ? 10 : 0);
     const crowded = named.length > 1 && named.reduce((n, m) => n + length(m), 0) * 6.6 + 14 > g.w - g.x0; // a very narrow phone: the first loses its verb
-    let edge = -1e9;
+    let edge = -Infinity;
     for (const m of named) {
       const words = crowded && m.waste ? when(m.t, now) : `${m.word} ${when(m.t, now)}`, wide = (words.length + (m.waste ? 10 : 0)) * 6.9, x = Math.max(g.x(m.t), edge + wide / 2 + 14);
       // It sits just above the highest point the line reaches under its own words.
@@ -241,16 +241,18 @@
       ...named.map((m) => `${m.word.toLowerCase()} ${when(m.t, now)}`)].filter(Boolean).join(", "));
   }
   function ruler() {
-    const box = $("days"), w = box.clientWidth, x = (t) => (t - from) / (to - from) * w, small = w / 14 < 46, nx = x(now), half = small ? 10 : 22;
+    const box = $("days"), w = box.clientWidth, x = (t) => (t - from) / (to - from) * w, small = w / 14 < 50, nx = x(now), half = small ? 10 : 22;
     $("limits").classList.toggle("tight", small);
     const day = (cls, px, html) => { const d = document.createElement("span"); d.className = cls; d.style.left = px + "px"; d.innerHTML = html; return d; };
     const row = [day("d is-now", nx, "Now")];
     for (let i = -1; i < days.length; i++) {
       const mid = i < 0 ? days[0] - DAY / 2 : days[i] + DAY / 2, px = x(mid);
-      if (px < half || px > w - half + (small ? 4 : 0) || Math.abs(px - nx) < (small ? 21 : 40)) continue;
+      if (px < half || px > w - half + (small ? 4 : 0)) continue;
       row.push(day("d", px, `${w / 14 < 28 ? wd(mid).slice(0, 2) : wd(mid)}${small ? "<br>" : " "}${dn(mid)}`));
     }
     box.replaceChildren(...row, $("at"));
+    const own = row[0].offsetWidth; // a day that would touch "Now" gives way to it
+    row.slice(1).filter((d) => Math.abs(parseFloat(d.style.left) - nx) < (own + d.offsetWidth) / 2 + 3).forEach((d) => d.remove());
     $("now-line").style.transform = `translateX(${box.offsetLeft + Math.round(nx)}px)`;
   }
 
@@ -289,7 +291,7 @@
       val.style.maxWidth = Math.max(px, g.w - px) - 10 + "px"; // on a phone the words wrap beside the hand, inside the card
       const bw = val.offsetWidth, bh = val.offsetHeight;
       tick.style.transform = `translateX(${Math.round(px)}px)`;
-      val.style.left = (px + 10 + bw > g.w ? px - 10 - bw : px + 10) + "px";
+      val.style.left = (px + 10 + bw > g.w && px > g.w - px ? px - 10 - bw : px + 10) + "px";
       val.style.top = Math.min(g.h - bh, Math.max(0, y - bh / 2)) + "px";
       if (c.provider === p) plot.setAttribute("aria-valuetext", `${at.textContent}: ${val.innerText.replace(/\n/g, ", ")}`);
     }

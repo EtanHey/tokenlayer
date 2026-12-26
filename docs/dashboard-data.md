@@ -1,8 +1,31 @@
 # Dashboard data API
 
-Both endpoints require the existing Tailscale login allowlist and return `Cache-Control: no-store`.
-They perform reads only. The page that reads them (`src/dashboard/page.ts`, `overview.js`, `app.css`) is
-described in its PR; it calls only these GETs plus `/api/vendors` (or `/api/tools` until that exists).
+Every endpoint requires the existing Tailscale login allowlist and returns `Cache-Control: no-store`.
+The GETs perform reads only.
+
+## Usage limits: `GET /api/limits`
+
+The Usage limits page (`/`: `src/dashboard/limits.js`, `src/limits/`) asks only this endpoint. One answer holds four
+cards (`claude`, `codex`, `antigravity`, `grok`), each with its limits: the level now, the last four days, the forecast
+for the next ten, the resets, and when it runs out. The page draws these numbers and works out none of its own.
+
+- The server hands out its last answer at once and works out the next one behind it when that is 20 s old, or when the
+  request carries `X-Tokenlayer-Refresh: 1`. The page therefore comes back for the newer one, up to five times within
+  about 9 s, and then once a minute while it is visible.
+- `left: null` means the level is not known, and the page says "Not read". An unknown is never sent or drawn as 0.
+- `stale_since` marks a card whose source failed: it keeps its last numbers, and the page shows when they were read.
+- `who` maps each `each[].account` to what the page calls it: `name` (the short account name every view shows; the hub's
+  accounts only) and `handle` (the opaque value a "Show email" press sends to `POST /api/identity`). No address is in
+  the answer. The names of the last hub read stay through a hub outage.
+- The browser keeps the last answer (`localStorage`, `tokenlayer.limits.1`) and draws it before it asks. A revealed
+  address is never kept: it goes when its panel closes or the page is hidden.
+- The page's one Refresh also posts `/api/refresh` for Antigravity. The server stores that reading in `vendor_usage`
+  before it answers, so the read that follows has it.
+
+## Agents, Spend and the older reads
+
+`GET /api/overview` serves the Agents and Spend pages (`overview.js`). Its account, meter and forecast fields, and
+`/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`; they stay for their other readers.
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
