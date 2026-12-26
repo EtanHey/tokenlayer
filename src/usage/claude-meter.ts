@@ -13,7 +13,8 @@ export function recoveryMeter(raw: unknown, now: number): RecoveryMeter | null {
 export function claudeReading(header: ClaudeReading, raw: unknown, now: number) {
   const r = recoveryMeter(raw, now);
   // A week not yet begun only fills a gap. A header the hub still lists speaks for itself.
-  const recovered = r && (!Number.isFinite(header.observedAt) || header.observedAt === null || r.reset && r.observedAt > header.observedAt)
+  const recovered = r && (!Number.isFinite(header.observedAt) || header.observedAt === null ||
+    r.reset && (header.utilization === null || r.observedAt > header.observedAt))
     ? r : null;
   const selected = recovered
     ? { utilization:recovered.utilization, reset:recovered.reset, observedAt:recovered.observedAt, status:recovered.utilization >= 1 ? 'rejected' : 'allowed' } : header;

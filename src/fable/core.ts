@@ -1,5 +1,5 @@
 import { compareWeekly, weeklyRank } from "../steer/weekly-order";
-import { fableStatus } from "../steer/quota";
+import { fableQuota, fableRefusal } from "../steer/quota";
 import { resetLeft, type ResetEntry, type ResetMeters, type ResetUsedEvent } from "./reset-ledger";
 import type { Credential } from "../steer/types";
 import { currentReadings } from "./current-readings";
@@ -273,23 +273,6 @@ function weeklyWindow(s: State, c: Observation, now: number) {
     return { u: h.u, rejected: h.status === "rejected", reset: h.reset, estimated: "exhausted" as const };
   return null;
 }
-function fableQuota(c: Observation) {
-  return Object.entries(c.model_quotas ?? {})
-    .filter(([m]) => isFable(m))
-    .map(([, q]) => q)
-    .sort(
-      (a, b) =>
-        Date.parse(b.observed_at ?? "") - Date.parse(a.observed_at ?? ""),
-    )[0];
-}
-// The hub replaces the account snapshot on ordinary traffic but keeps each model's last response.
-function fableRefused(c: Observation, now: number) {
-  const snapshots = [c.quota, fableQuota(c)]
-    .map(q => ({ at: Date.parse(q?.observed_at ?? ""), status: fableStatus(q, now) }))
-    .filter(q => q.status && q.at >= now - 300000 && q.at <= now + 60000)
-    .sort((a, b) => b.at - a.at);
-  return snapshots[0]?.status === "rejected";
-}
 /**
  * The Fable reading is only refreshed by a Fable request, so after a weekly reset an idle
  * account keeps the old window's reading. A reading whose reset has passed is expired (zero
@@ -372,7 +355,7 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
     const modelCapped = (c: Observation, model: string) => {
       if (cooldown(c, model, now)) return true;
       if (!isFable(model)) return false;
-      if (timed) return fableRefused(c, now);
+      if (timed) return !!fableRefusal(c, now);
       const fable = fableWindow(c, now);
       return !!fable && (fable.rejected || fable.u >= s.thresholds.fableCapAt);
     };

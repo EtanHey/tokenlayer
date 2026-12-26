@@ -292,11 +292,17 @@ readers (`src/steer/quota.ts`):
   during a five-hour limit; `status` and `active` show that wait once the hub has
   met the refusal.
 - A hold on Fable alone leaves the account's own week as it was read.
-- Fable shows the newest header that speaks of it: a Fable answer, or the
-  account's own header, which counts when both are from the same moment. A refusal
-  there needs no percentage; without one `fable_left_pct` is null, not 100.
-- A dated usage reading with room does not end a quota hold, and does not beat a
-  refusal the hub saw in the last five minutes.
+- Fable follows the newest fresh status from the account or the Fable response.
+  The account wins ties. A later percentage alone cannot lift a refusal.
+- While a weekly or Fable refusal applies, a percentage from that window means
+  zero left, even at 20% or 99% used. The refusal supplies the reset time when
+  available. Otherwise the reading supplies it. History keeps the measured
+  percentage, reset and time. Without a current measurement, room is unknown.
+  Usage limits also excludes Fable capacity behind an exhausted week. Routing
+  and the file still report Fable separately.
+- A dated usage reading with room does not end a quota hold. After five minutes
+  a newer usage reading can show an early weekly refill before the controller
+  clears the old representative hold.
 - The controller's saved copy of a hub header names that header and the time a
   clear superseded it, so it stays gone after the hub lists another. Neither mark
   is sent.

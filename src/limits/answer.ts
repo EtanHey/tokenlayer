@@ -98,12 +98,12 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
   const limits = (["weekly", "fable"] as const).map(id => {
     const series = enabled.map((c, i) => {
       const account = labelHash(c.auth_index);
-      const samples = rows.filter(r => r.credential === account && r.meter === id)
+      const own = readings[i]!, meter = own[id], measured = own.shown.measured[id];
+      const samples = rows.filter(r => r.credential === account && r.meter === id && Number(r.at) !== measured?.observedAt)
         .map(r => ({ at: Number(r.at), left: 100 - Number(r.u) * 100, reset: toMs(r.reset) }));
-      const own = readings[i]!, meter = own[id];
       const header = (row: Observation) => id === "weekly" ? source.quota(row.quota, "7d") : source.quota(row.model_quotas?.[source.model], "7d_oi");
       const raw = header(c), q = header(own.shown);
-      if (raw.utilization !== null && raw.observed_at)
+      if (raw.utilization !== null && raw.observed_at && Date.parse(raw.observed_at) !== measured?.observedAt)
         samples.push({ at: Date.parse(raw.observed_at), left: 100 - raw.utilization * 100, reset: toMs(raw.reset) });
       const current = claudeReading({ utilization: q.utilization, status: q.status, reset: toMs(q.reset),
         observedAt: q.observed_at ? Date.parse(q.observed_at) : null }, meter, now);
@@ -114,7 +114,8 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
         : current.basis ? { at: current.observedAt!, left: 100 - current.utilization! * 100, reset: current.reset }
         : own.withheld[id] || q.status === "rejected" ? null : undefined;
       // Record measurements at their original time, before any inferred refill.
-      if (current.basis && (current.source !== "header" || q.observed_at !== raw.observed_at || q.utilization !== raw.utilization))
+      if (measured) samples.push({ at: measured.observedAt, left: 100 - measured.utilization * 100, reset: measured.reset });
+      else if (current.basis && (current.source !== "header" || q.observed_at !== raw.observed_at || q.utilization !== raw.utilization))
         samples.push(current.source !== "header" && meter
           ? { at: meter.observedAt, left: 100 - meter.utilization * 100, reset: meter.reset }
           : { at: current.observedAt!, left: 100 - q.utilization! * 100, reset: toMs(q.reset) });

@@ -1,6 +1,6 @@
 import { expect, test, setSystemTime } from "bun:test";
 import { unlinkSync } from "node:fs";
-import { createHandler, quota, selectorRanks } from "../../src/dashboard/server";
+import { createHandler, fableLimited, quota, selectorRanks } from "../../src/dashboard/server";
 import { currentReadings } from "../../src/fable/current-readings";
 import { recoveryEnvelope } from "../../src/usage/recovery-transfer";
 import { enrich } from "../../src/usage/projection";
@@ -83,12 +83,13 @@ test("stored history and current readings without a clear: " + kind, async () =>
   if (kind === "rejected") a.quota = { observed_at: new Date(at).toISOString(),
     signals: { [prefix + "7d-status"]: "rejected" } };
   const result = await readings(a, check, now, [{ meter: window, u: scoped ? .2 : .4 }]);
-  expect(result.file[scoped ? 1 : 0]).toBeNull();
-  expect(result.routing[scoped ? 1 : 0]).toBeNull();
-  expect(result.page[scoped ? 1 : 0]).toBe(kind === "missing" ? 60 : null);
+  const left = kind === "representative" ? 0 : null;
+  expect(result.file[scoped ? 1 : 0]).toBe(left);
+  expect(result.routing[scoped ? 1 : 0]).toBe(left === 0 ? 1 : null);
+  expect(result.page[scoped ? 1 : 0]).toBe(kind === "missing" ? 60 : left);
 });
 
-async function readings(a: Observation, check: RecoveryCheck, now: number, rows: { meter: string; u: number }[]) {
+async function readings(a: Observation, check: RecoveryCheck, now: number, rows: { meter: string; u: number }[], detail = false) {
   const s = { ...state(), recovery: { a: check } };
   const path = ".local/limits-" + crypto.randomUUID();
   await Bun.write(path, JSON.stringify(s));
@@ -103,15 +104,18 @@ async function readings(a: Observation, check: RecoveryCheck, now: number, rows:
     const transfer = { files: [currentReadings(check, a, now).shown], recovery_meters: recoveryEnvelope(s, now, [a]) };
     const file = enrich(JSON.parse(JSON.stringify(transfer)), [], now);
     const account = (await get("accounts"))[0];
+    const limits = (await get("limits")).cards[0].limits;
     return { rank: drainRank(s, a, now).rank, routing: [account.weekly.utilization, account.fable.utilization],
+      ...(detail ? { limited: fableLimited({ ...s, mode: "partition", fableSplit: "reset-first" }, a, true, now),
+        history: file.history, limits, reset: account.fable.reset } : {}),
       file: [file.accounts[0]!.left_pct, file.accounts[0]!.fable_left_pct],
-      page: (await get("limits")).cards[0].limits.map((l: { left: number | null }) => l.left) };
+      page: limits.map((l: { left: number | null }) => l.left) };
   } finally { unlinkSync(path); }
 }
 
 for (const [kind, rank, week, page] of [
   ["hold", 2, null, [null, null]], ["direct", 2, null, [null, null]],
-  ["seven_day", 2, null, [null, null]], ["7d", 2, null, [null, null]],
+  ["seven_day", 2, null, [null, null]], ["7d", 2, 1, [0, 0]],
   ["five_hour", 2, .05, [95, 80]], ["clear", 0, null, [null, 80]], ["ordinary", 0, .4, [60, 80]],
 ] as const) test("week and Fable beside the planner, Routing and writer: " + kind, async () => {
   const now = Date.now(), at = now - 1000, p = "anthropic-ratelimit-unified-";
@@ -134,6 +138,62 @@ for (const [kind, rank, week, page] of [
   }
   expect(await readings(a, check, now, [{ meter: "weekly", u: kind === "hold" || kind === "direct" ? 1 : .4 }]))
     .toEqual({ rank, routing: [week, .2], file: [week === null ? null : 100 - week * 100, 80], page });
+});
+
+const prefix = "anthropic-ratelimit-unified-";
+for (const used of [.99, .2]) for (const kind of ["account", "model", "both", "silent", "older", "allowed", "expired"])
+test(`Fable status beside the planner, Routing, writer and Limits: ${kind} ${used}`, async () => {
+  const now = Date.now(), at = now - 1000, reset = String(Math.floor((now + H) / 1000));
+  const a = observed("a"), p = prefix + "7d_oi-";
+  Object.assign(a, { provider: "claude", account_type: "oauth" });
+  const amount = { [p + "utilization"]: String(used), [p + "reset"]: String(+reset + 60) };
+  const refusal = { [p + "status"]: "rejected", [p + "reset"]: kind === "expired" ? "1" : reset };
+  a.quota = { observed_at: new Date(kind === "older" ? at - 90000 : at).toISOString(), signals: {
+    [prefix + "7d-utilization"]: ".4", [prefix + "7d-status"]: "allowed", [prefix + "7d-reset"]: reset,
+    ...kind === "model" ? {} : amount, ...["account", "both"].includes(kind) ? refusal : {},
+    ...kind === "allowed" ? { [p + "status"]: "allowed" } : {} } };
+  a.model_quotas = kind === "account" ? {} : { [models[0]!]: {
+    observed_at: new Date(at - 60000).toISOString(), signals: {
+      ...["model", "both"].includes(kind) ? amount : {}, ...refusal } } };
+  const result = await readings(a, { index: "a", checkedAt: at, result: "checked" }, now, [], true);
+  const limited = !["allowed", "expired"].includes(kind), left = limited ? 0 : 100 - used * 100;
+  expect(result).toMatchObject({ rank: 0, limited, routing: [.4, limited ? 1 : used], file: [60, left], page: [60, left],
+    reset: limited ? reset : amount[p + "reset"] });
+  const when = kind === "model" ? at - 60000 : Date.parse(a.quota.observed_at!);
+  expect(result.history!.filter(r => r.window === "fable")).toMatchObject([{ observed_at: new Date(when).toISOString(), pct: used * 100 }]);
+  expect(result.limits[1].past.flatMap((s: any) => s.pts).filter(([t]: number[]) => t === when)).toEqual([[when, 100 - used * 100]]);
+});
+
+for (const fable of [false, true]) test("refused week at 99% with Fable header=" + fable, async () => {
+  const now = Date.now(), a = observed("a", .99);
+  Object.assign(a, { provider: "claude", account_type: "oauth" });
+  a.quota = { observed_at: new Date(now - 1000).toISOString(), signals: {
+    [prefix + "7d-status"]: "rejected", [prefix + "7d-utilization"]: ".99" } };
+  if (!fable) delete a.model_quotas;
+  const result = await readings(a, { index: "a", checkedAt: now, result: "checked" }, now, [{ meter: "fable", u: .4 }], true);
+  expect(result).toMatchObject({ rank: 2, routing: [1, fable ? .2 : null], file: [0, fable ? 80 : null], page: [0, 0] });
+  expect(result.history!.find(r => r.window === "weekly")?.pct).toBe(99);
+});
+
+test("a five-hour header cannot hide a full usage week behind stored room", async () => {
+  const now = Date.now(), at = now - 60000, a = observed("a");
+  Object.assign(a, { provider: "claude", account_type: "oauth" });
+  a.quota = { observed_at: new Date(now - 1000).toISOString(), signals: { [prefix + "5h-status"]: "allowed" } };
+  const check: RecoveryCheck = { index: "a", checkedAt: at, result: "checked",
+    meters: { weekly: { source: "usage", observedAt: at, utilization: 1, reset: now + H } } };
+  expect(await readings(a, check, now, [{ meter: "weekly", u: .4 }]))
+    .toEqual({ rank: 2, routing: [1, .2], file: [0, 80], page: [0, 0] });
+});
+
+test("a prior Fable window cannot supply a percentage for a fresh refusal", async () => {
+  const now = Date.now(), a = observed("a");
+  Object.assign(a, { provider: "claude", account_type: "oauth" });
+  a.quota = { observed_at: new Date(now - 1000).toISOString(), signals: {
+    [prefix + "7d-utilization"]: ".4", [prefix + "7d_oi-status"]: "rejected" } };
+  a.model_quotas = { [models[0]!]: { observed_at: new Date(now - H).toISOString(), signals: {
+    [prefix + "7d_oi-utilization"]: ".2", [prefix + "7d_oi-reset"]: String(Math.floor((now - 30000) / 1000)) } } };
+  expect(await readings(a, { index: "a", checkedAt: now, result: "checked" }, now, [{ meter: "fable", u: .4 }]))
+    .toEqual({ rank: 0, routing: [.4, null], file: [60, null], page: [60, null] });
 });
 
 test("a header received 50 ms into a build is current even after a clear", async () => {
