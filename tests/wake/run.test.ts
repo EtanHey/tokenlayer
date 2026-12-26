@@ -156,6 +156,72 @@ test("lost refusal reply names only the id and ages out even after the parent di
   expect(json("wake-memory.json").woken.child.outcome).toBe("unconfirmed");
   expect(sent).toEqual(["child"]);
 });
+test("a bad earlier interval stays red without delaying a newer cut or repeating a recorded send", async () => {
+  let seed = 195;
+  for (const end of ["open", "settled", "snoozed", "crash"]) {
+    const base = start + n++ * hour;
+    const folder = join(dir, end); mkdirSync(folder);
+    const work = { id: "new", runs: [cut(base + minute)] };
+    const broken = { id: "old", runs: [cut(base - minute)], without: ["createdBy"] };
+    t3State(state, []);
+    const calls: string[] = [];
+    let bad = false, crash = false, serverAt = base - hour;
+    const step = async (event: string) => {
+      now += minute;
+      if (event === "restart") serverAt = now;
+      if (event === "bad") { bad = true; t3State(state, [broken]); }
+      if (event === "crash") crash = true;
+      const result = await pass(deps({
+        dir: folder, other: undefined, server: () => ({ pid: 1, startedAt: iso(serverAt) }),
+        cuts: (from, at, only) => {
+          if (event === "offline") throw Error("unreadable");
+          return cutThreads(state, from, at, only);
+        },
+        save: (file, text) => {
+          writeFileSync(file, text);
+          if (crash && file.endsWith("wake-memory.json") && JSON.parse(text).continued.new?.outcome === "unconfirmed") {
+            crash = false; throw Error("died after recording");
+          }
+        },
+        send: async id => { calls.push(id); },
+      }));
+      if (bad) expect(result.status.problem).toBeTruthy();
+      expect(calls.length).toBeLessThanOrEqual(1);
+    };
+    now = base - 2 * minute;
+    await step("pass"); await step("restart"); await step("bad");
+    t3State(state, [broken, work]); await step("restart");
+    if (end === "settled" || end === "snoozed")
+      t3State(state, [broken, { ...work, settled: end === "settled", snoozedUntil: end === "snoozed" ? now + hour : null }]);
+    now += WAIT_MS - minute;
+    await step(end === "crash" ? "crash" : "pass");
+    expect(calls).toEqual(end === "open" ? ["new"] : []);
+    if (end === "crash") expect(crash).toBeFalse();
+    for (let i = 0; i < 8; i++) {
+      seed = (seed * 16807) % (2 ** 31 - 1);
+      await step(["restart", "offline", "pass"][seed % 3]!);
+    }
+    now += WAIT_MS; await step("pass");
+    expect(calls).toEqual(end === "open" ? ["new"] : []);
+  }
+});
+test("only due cuts stay open on the next restart", async () => {
+  await relaunched([interrupted(), ...[
+    { createdBy: "user" }, { title: "coach" }, { from: "outside" as const },
+    { snoozedUntil: start + hour }, { parent: "parent" },
+  ].map((fields, i) => ({ ...interrupted(), id: String(i), ...fields })), { id: "parent", settled: true, runs: [] }]);
+  restart(2); await pass(deps());
+  expect(json("wake-relaunch.json").relaunch.olderOpen).toBe(1);
+});
+test("one unreadable warning is followed by the real counts once across job restarts", async () => {
+  const unreadable = { cuts: () => { throw Error("unreadable"); } };
+  await relaunched([interrupted()], unreadable);
+  await pass(deps(unreadable)); await pass(deps()); await pass(deps());
+  await pass(deps(unreadable)); await pass(deps());
+  expect(posts()).toHaveLength(2);
+  expect(posts()[0]).toContain("could not read");
+  expect(posts()[1]).toContain("1 turn cut");
+});
 test("unreadable cuts are recovered after a second restart, once per cut", async () => {
   await relaunched([]);
   t3State(state, [{ id: "work", runs: [cut(start + minute)] }, { id: "recovered", runs: [cut(start + 2 * minute + 1000, "Server restarted")] }]);

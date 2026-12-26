@@ -83,6 +83,8 @@ type Memory = {
   woken: Woken; continued: Continued; open?: OpenCuts;
   /** The last relaunch told, per Mac. */
   posted: Partial<Record<Machine, string | null>>;
+  /** A warning was posted for this relaunch, but its counts are still owed. */
+  warned?: Partial<Record<Machine, string>>;
   /** The last return told, and the one still to tell: its first end when it came and went, and when this Mac first saw it. */
   back?: { told: string | null; next: { since: string; first: string; seen: string } | null };
 };
@@ -104,7 +106,7 @@ function readMemory(path: string): Memory {
   let v: Partial<Memory> | undefined;
   try { v = read(path) as typeof v; } catch { throw Error("wake memory unreadable"); }
   if (v === undefined) return { woken: {}, continued: {}, posted: {} };
-  const { woken, continued, posted, back, open } = v ?? {}, next = back?.next;
+  const { woken, continued, posted, warned, back, open } = v ?? {}, next = back?.next;
   const validAttempt = (w: Continued[string] | Woken[string]) => w.outcome === undefined ||
     Number.isInteger(w.run) && (w.outcome === "unconfirmed" || w.outcome === "ended");
   if (!woken || !continued || !posted || back !== undefined && !((back.told === null || time(back.told)) &&
@@ -113,10 +115,11 @@ function readMemory(path: string): Memory {
     !Object.values(woken).every(w => w.refusedAt === undefined || Number.isFinite(w.refusedAt)) ||
     !Object.values(continued).every(c => c.cutAt === undefined || Number.isFinite(c.cutAt)) ||
     ![...Object.values(woken), ...Object.values(continued)].every(validAttempt) || !Object.values(posted).every(p => p === null || time(p)) ||
+    warned !== undefined && (!warned || typeof warned !== "object" || Array.isArray(warned) || !Object.values(warned).every(time)) ||
     open !== undefined && (!open || typeof open !== "object" || Array.isArray(open) ||
       !Object.values(open).every(c => time(c?.relaunch) && Number.isInteger(c.run) && Number.isFinite(c.cutAt))))
     throw Error("wake memory unreadable");
-  return { woken, continued, posted, back, open };
+  return { woken, continued, posted, warned, back, open };
 }
 async function readServing(d: Deps): Promise<Serving> {
   let serving: Serving;
@@ -192,21 +195,34 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (changed) save("memory", memory);
   };
   const recent = (at: string) => d.now() - Date.parse(at) < RELAUNCH_MS;
+  const failed: Interval[] = [];
   const look = (r: Relaunch, only?: string, pending: Interval[] = []) => {
     const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
     const open: OpenCuts = { ...memory.open };
-    for (const interval of pending) {
+    for (const interval of pending) try {
       for (const t of d.cuts(Date.parse(interval.previous), Date.parse(interval.at)))
         if (!current.some(c => c.id === t.id) && d.now() - t.cutAt < RELAUNCH_MS)
           open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch: interval.at };
+    } catch (error) {
+      trouble(error, "T3 state unreadable");
+      failed.push(interval);
     }
     // A wider scan can only refresh known turns. It must never nominate another one for a message.
     const older = new Map(Object.entries(open).filter(([id, c]) => (!only || id === only) && c.relaunch !== r.at && recent(c.relaunch)));
     const candidates = new Map<string, Cut>();
     if (older.size) {
       const from = Math.min(...Array.from(older.values(), c => c.cutAt));
-      for (const t of d.cuts(from, from, only))
-        if (older.get(t.id)?.run === t.run) candidates.set(t.id, t);
+      const refresh = (since: number, id?: string) => {
+        for (const t of d.cuts(since, since, id))
+          if (older.get(t.id)?.run === t.run) candidates.set(t.id, t);
+      };
+      try { refresh(from, only); }
+      catch (error) {
+        trouble(error, "T3 state unreadable");
+        // A broken row in the wider scan must not hide the other known turns.
+        if (!only) for (const [id, c] of older) try { refresh(c.cutAt, id); }
+        catch { /* Keep the missing turn open for the next pass. */ }
+      }
     }
     for (const t of current) candidates.set(t.id, t);
     const active = [...candidates.values()].filter(t => d.now() - t.cutAt < RELAUNCH_MS);
@@ -235,7 +251,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
           const open: OpenCuts = Object.fromEntries(Object.entries(memory.open ?? {}).filter(([, c]) =>
             recent(c.relaunch) && d.now() - c.cutAt < RELAUNCH_MS));
           for (const { thread: t, kind, relaunch } of cuts) {
-            if (kind !== "continued" && t.latest && !t.stopped && !t.archived && !t.settled && !t.over && !t.asked)
+            if (kind === "due")
               open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch };
             else delete open[t.id];
           }
@@ -244,6 +260,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
           relaunch = tally(relaunch, cuts.filter(v => v.relaunch === at));
           relaunch.olderOpen = Object.values(open).filter(c => c.relaunch !== at).length;
           seen = { version: 1, server: seen.server, relaunch };
+          if (failed.length) seen.pending = failed;
         } else if (memory.open && Object.keys(memory.open).length && relaunch) {
           memory.open = {}; save("memory", memory);
         }
@@ -263,14 +280,18 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   if (d.other && !inbox) trouble(Error("the inbox is not named in wake.json"), "");
   if (d.other && inbox) for (const [machine, r, ok] of [[d.machine, relaunch, known], ["m1", other?.relaunch ?? null, other !== undefined]] as const) {
     const last = memory.posted[machine];
-    if (!ok || last === (r?.at ?? null)) continue;
+    if (!ok || last === (r?.at ?? null) || r?.unreadable && memory.warned?.[machine] === r.at) continue;
     if (r && last !== undefined) try {
       const text = line(machine, r, d.now());
       // Told first, remembered after: twice is better than never.
       if (!d.dryRun) d.post(inbox, `\n${text}\n`);
       posted.push(text);
     } catch (error) { trouble(error, "the inbox could not be written"); continue; }
-    memory.posted[machine] = r?.at ?? null;
+    if (r?.unreadable && last !== undefined) (memory.warned ??= {})[machine] = r.at;
+    else {
+      memory.posted[machine] = r?.at ?? null;
+      if (memory.warned) delete memory.warned[machine];
+    }
     save("memory", memory);
   }
   // The return of an account: one line for both Macs, at every return, whether or not anything was woken.
