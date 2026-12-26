@@ -29,4 +29,5 @@ jobs:
     steps:
       - env:
           BODY: ${{ github.event.pull_request.body }}
-        run: if [[ "$BODY" == *"final: red"* ]]; then exit 1; fi
+        run: |
+          if [[ "$BODY" == *"final: red"* ]]; then exit 1; fi
