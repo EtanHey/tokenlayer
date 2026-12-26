@@ -35,7 +35,7 @@ ship and drain jobs and written its config. So both Macs are pinned before anyth
 
    ```sh
    launchctl print gui/$(id -u)/com.tokenlayer.drain >/dev/null 2>&1; answer=$?
-   if [ $answer -eq 113 ]; then scripts/deploy/setup.sh hub; else echo "STOP: drain is loaded or launchd failed ($answer)" >&2; exit 1; fi
+   if [ $answer -eq 113 ]; then scripts/deploy/setup.sh hub; else echo "STOP: drain is loaded or launchd failed ($answer)" >&2; false; fi
    ```
 
    On `STOP`, end here and ask the lead for a [maintenance window](after-merge-install.md#check-launchd-jobs-under-load):
