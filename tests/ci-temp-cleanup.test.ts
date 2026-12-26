@@ -24,12 +24,24 @@ test('auditPhase samples memory again while the serial suite runs', () => {
       import * as fs from 'node:fs';
       Object.defineProperty(process, 'platform', { value: 'linux' });
       let free = 8;
-      mock.module('node:fs', () => ({ ...fs, statfsSync: () => ({ blocks: 8, bsize: 2 ** 30, bavail: free -= 2 }) }));
+      const make = fs.mkdtempSync;
+      mock.module('node:fs', () => ({
+        ...fs,
+        mkdtempSync(prefix) {
+          const dir = make(prefix === '/tmp/tl-' ? process.cwd() + '/tl-' : prefix);
+          fs.writeFileSync(1, 'created ' + dir + '\\n');
+          return dir;
+        },
+        statfsSync: () => ({ blocks: 8, bsize: 2 ** 30, bavail: free -= 2 }),
+      }));
     `);
     const probe = Bun.spawnSync([process.execPath, '--preload', './mount.ts', resolve('scripts/test-temp-cleanup.ts'), 'serial'],
       { cwd, env: { ...process.env, CI: 'true', TEST_SCRATCH: resolve(cwd, 'scratch') }, timeout: 10000 });
     expect(probe.exitCode, probe.stderr.toString()).toBe(1);
     expect(probe.stderr.toString()).toContain('4 GiB usage limit or has less than 128 MiB free. Stopping the job.\nserial\n');
+    const created = [...probe.stdout.toString().matchAll(/^created (.+)$/gm)].map(match => match[1]!);
+    expect(created.some(dir => dir.startsWith(cwd + '/tl-'))).toBe(true);
+    for (const dir of created) expect(resolve(dir).startsWith(cwd + '/'), dir).toBe(true);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }, 15000);
 test('tmpfs stop exits immediately even when the stderr reader is gone', () => {
