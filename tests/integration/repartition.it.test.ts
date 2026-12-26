@@ -292,12 +292,13 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
   }, 60_000);
   repartitionCase("N1: an insert that started before the exchange keeps the archive until it ends", async () => {
     const { url } = ch.client.config;
-    // Resolved the monthly table before the run; still writing (slowly) when the copy finishes.
+    // ClickHouse buffers one block. Feed two blocks of 100 so the first lands in the monthly table.
+    // The next match at 2^60 keeps the INSERT open without adding parts for the copy to chase.
     const writer = fetch(`${url}/?query_id=old-ship-insert`, { method: "POST", body:
       `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, ts, raw)
-       SELECT 'm4', 'claude', 'late', 'g1', number, toString(number), now64(3, 'UTC') - INTERVAL 1 DAY, 'x' FROM numbers(${10 ** 9})
-       SETTINGS max_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100,
-         max_execution_speed = 1000, timeout_before_checking_execution_speed = 0` })
+       SELECT 'm4', 'claude', 'late', 'g1', number, toString(number), now64(3, 'UTC') - INTERVAL 1 DAY, 'x'
+       FROM system.numbers WHERE number % bitShiftLeft(toUInt64(1), 60) < 200
+       SETTINGS max_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100` })
       .then(r => r.text()).catch(() => "");
     try {
       for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(50)) {

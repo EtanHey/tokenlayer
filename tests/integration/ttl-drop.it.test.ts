@@ -8,10 +8,12 @@ import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "..
 describe.skipIf(!clickhouseBinary())("TTL drops whole days, never rewrites a partly expired part → real local ClickHouse", () => {
   let local: LocalClickHouse;
   beforeAll(async () => {
-    local = await startLocalClickHouse({ prepare: applySchema });
     // Leave the full 30 s poll plus setup before 23:59:59 UTC, when the late row expires.
     const untilMidnight = 86_400_000 - Date.now() % 86_400_000;
-    if (untilMidnight < 33_000) await Bun.sleep(untilMidnight + 1);
+    [local] = await Promise.all([
+      startLocalClickHouse({ prepare: applySchema }),
+      untilMidnight < 33_000 ? Bun.sleep(untilMidnight + 1) : undefined,
+    ]);
   }, 40_000);
   afterAll(async () => { await local?.stop(); });
 
