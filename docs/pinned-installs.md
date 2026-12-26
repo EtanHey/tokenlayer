@@ -132,13 +132,14 @@ Modelcheck compares the Claude models in the latest and installed T3 nightlies w
 model IDs, including the short names `claude-haiku-4-5` and `claude-opus-4-5`.
 Every 15 minutes it also reads the hub's accounts and alerts, once a day per account and reason, when:
 - Claude refuses an ordinary model and the hub shows no successful inference since that refusal.
-  ACCOUNT REFUSED means the whole subscription may be affected. Check access, organisation status and billing.
+  ACCOUNT MAY BE REFUSED means the whole subscription may be affected. Check access, organisation status and billing.
   The hub usually reports one `payment_required` cooldown per refused model (HTTP 402, 403, low-credit 400
   or no code). A credential-wide timer also counts. Modelcheck estimates the start from the retry time
-  minus 30 minutes and checks `last_inference_verified_at` for a later success. It alerts on the first
-  check and gives the latest qualifying retry in Israel time. Fable alone and Cloudflare challenges do
-  not trigger this alarm. With cooling off there is no timer and no refusal alarm. A sign-in alarm
-  takes precedence, including a 401 or unauthorized error on an older hub.
+  minus 30 minutes and checks `last_inference_verified_at` for a later success. It skips future starts
+  and waits at least five minutes before alerting. It gives the latest qualifying retry in Israel time.
+  An ordinary HTTP 400 other than low credit leaves no timer at the hub, so this check stays silent.
+  Fable alone and Cloudflare challenges do not trigger this alarm. With cooling off there is no timer
+  and no refusal alarm. A sign-in alarm takes precedence, including a 401 or unauthorized error on an older hub.
 - the provider refuses an account and it needs a new sign-in (any provider). While only the renewal is refused, the
   post says until when its sign-in still works;
 - a Claude account has had no reading for 30 minutes while another Claude account is in use. Readings come

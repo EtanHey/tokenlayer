@@ -236,12 +236,36 @@ test.each([400, 402, 403])("an ordinary Claude model refused with HTTP %i alarms
   expect(await check(f.routed)).toBe(1);
   expect(await check(f.routed)).toBe(1);
   expect(f.alarm().match(/### /g)).toHaveLength(1);
-  expect(f.alarm()).toContain("ACCOUNT REFUSED: someone@example.com");
+  expect(f.alarm()).toContain("ACCOUNT MAY BE REFUSED: someone@example.com");
   expect(f.alarm()).toContain("HTTP " + code);
   expect(f.alarm()).toContain("claude-opus-5-6");
   expect(f.alarm()).toContain("may affect the whole account");
   expect(f.alarm()).toContain("A new sign-in may not fix this");
   expect(f.alarm()).toContain("billing");
+});
+
+test.each([[-690, 0], [4, 0], [6, 1]])("a refusal with an estimated age of %i minutes raises %i alarms", async (age, count) => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  f.options.accounts = [account("a", now, 1, { cooldowns: [
+    refusal(now, 403, { retry_at: minutesAgo(now, age - 30), remaining_seconds: (30 - age) * 60 }),
+  ] })];
+  expect(await check(f.routed)).toBe(count);
+  if (!count) expect(f.alarm()).toBe("");
+});
+
+test("the alarm names models up to 48 characters and hides longer names", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now, limit = "claude-opus-".padEnd(48, "1");
+  f.options.accounts = [account("a", now, 1, { cooldowns: [
+    refusal(now, 402, { model_key: limit }), refusal(now, 403, { model_key: limit + "2" }),
+  ] })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain(limit + " (HTTP 402)");
+  expect(f.alarm()).toContain("model (HTTP 403)");
+  expect(f.alarm()).not.toContain(limit + "2");
 });
 
 test.each([
@@ -274,13 +298,17 @@ test("a later served request, Codex or a disabled account rules out a refusal al
 test("several refusals share one alarm with the latest ordinary retry in Israel time", async () => {
   using f = fixture();
   f.options.get = covered;
-  const now = f.options.now, latest = minutesAgo(now, -28);
+  const now = f.options.now, latest = minutesAgo(now, -24);
   f.options.accounts = [account("a", now, 1, { cooldowns: [
     refusal(now, 402, { model_key: "claude-sonnet-4-5", retry_at: latest }),
-    refusal(now, 403), refusal(now, 403, { model_key: "claude-fable-5", retry_at: minutesAgo(now, -29) }),
+    refusal(now, 403, { retry_at: minutesAgo(now, -22) }), refusal(now, 403, { model_key: "claude-fable-5" }),
   ] })];
   expect(await check(f.routed)).toBe(1);
-  expect(f.alarm().match(/ACCOUNT REFUSED/g)).toHaveLength(1);
+  expect(f.alarm().match(/ACCOUNT MAY BE REFUSED/g)).toHaveLength(1);
+  const since = new Date(minutesAgo(now, 6)).toLocaleString("en-GB", {
+    timeZone: "Asia/Jerusalem", weekday: "long", hour: "2-digit", minute: "2-digit",
+  });
+  expect(f.alarm()).toContain("no verified completion since " + since + " Israel time");
   for (const item of ["claude-sonnet-4-5", "claude-opus-5-6", "HTTP 402", "HTTP 403",
     new Date(latest).toLocaleTimeString("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" }) + " Israel time"])
     expect(f.alarm()).toContain(item);
@@ -299,10 +327,10 @@ test.each([
   expect(await check(f.routed)).toBe(1);
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN");
   expect(f.alarm()).toContain("scripts/signin");
-  expect(f.alarm()).not.toContain("ACCOUNT REFUSED");
+  expect(f.alarm()).not.toContain("ACCOUNT MAY BE REFUSED");
   f.options.accounts = [account("a", now, 1, { cooldowns })];
   expect(await check(f.routed)).toBe(1);
-  expect(f.alarm()).toContain("ACCOUNT REFUSED");
+  expect(f.alarm()).toContain("ACCOUNT MAY BE REFUSED");
 });
 
 test("a credential timer also counts when there is no model state", async () => {
@@ -313,7 +341,7 @@ test("a credential timer also counts when there is no model state", async () => 
     cooldowns: [refusal(now, 403, { scope: "credential", model_key: undefined })],
   })];
   expect(await check(f.routed)).toBe(1);
-  expect(f.alarm()).toContain("ACCOUNT REFUSED");
+  expect(f.alarm()).toContain("ACCOUNT MAY BE REFUSED");
 });
 
 test("only the refused account alarms, even with stale readings, unsafe model and missing code", async () => {
@@ -324,7 +352,7 @@ test("only the refused account alarms, even with stale readings, unsafe model an
     status: "error", status_message: "private detail", cooldowns: [null, refusal(now, 403, {
       http_status: undefined, model_key: "claude-opus-5-6\nprivate model" })] })];
   expect(await check(f.routed)).toBe(1);
-  expect(f.alarm()).toContain("ACCOUNT REFUSED: claude " + labelHash("a"));
+  expect(f.alarm()).toContain("ACCOUNT MAY BE REFUSED: claude " + labelHash("a"));
   expect(f.alarm().match(/ACCOUNT /g)).toHaveLength(1);
   expect(f.alarm()).not.toContain(labelHash("b"));
   expect(f.alarm() + f.lines.join(" ")).not.toMatch(/private|HTTP undefined/);

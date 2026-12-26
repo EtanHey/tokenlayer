@@ -54,7 +54,7 @@ test('only an unknown model-scoped Fable HTTP 529 leaves ordinary requests allow
   expect(account(overload)).toMatchObject({status:'allowed', active:true});
   for (const cd of [
     {...overload, scope:'credential'}, {...overload, model_key:ordinary[0]},
-    {...overload, http_status:530}, {...overload, reason:'cloudflare_challenge'},
+    {...overload, http_status:400}, {...overload, http_status:530}, {...overload, reason:'cloudflare_challenge'},
   ]) expect(account(cd)).toMatchObject({status:'rejected', active:false});
 });
 for (const reason of ['invalid_grant', 'unauthorized', 'payment_required', 'credential_quota', 'cloudflare_challenge', 'unknown', undefined]) {
