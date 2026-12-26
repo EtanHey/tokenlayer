@@ -109,14 +109,16 @@ function readMemory(path: string): Memory {
   const { woken, continued, posted, warned, back, open } = v ?? {}, next = back?.next;
   const validAttempt = (w: Continued[string] | Woken[string]) => w.outcome === undefined ||
     Number.isInteger(w.run) && (w.outcome === "unconfirmed" || w.outcome === "ended");
-  if (!woken || !continued || !posted || back !== undefined && !((back.told === null || time(back.told)) &&
+  const isMap = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!isMap(woken) || !isMap(continued) || !isMap(posted) || back !== undefined && !((back.told === null || time(back.told)) &&
     (next === null || !!next && time(next.since) && time(next.first) && time(next.seen))) || !Object.values(woken).every(w => time(w?.at) && time(w?.since) && Number.isInteger(w.run)) ||
     !Object.values(continued).every(c => time(c?.at) && time(c?.relaunch) && (c.run === undefined || Number.isInteger(c.run))) ||
     !Object.values(woken).every(w => w.refusedAt === undefined || Number.isFinite(w.refusedAt)) ||
     !Object.values(continued).every(c => c.cutAt === undefined || Number.isFinite(c.cutAt)) ||
     ![...Object.values(woken), ...Object.values(continued)].every(validAttempt) || !Object.values(posted).every(p => p === null || time(p)) ||
-    warned !== undefined && (!warned || typeof warned !== "object" || Array.isArray(warned) || !Object.values(warned).every(time)) ||
-    open !== undefined && (!open || typeof open !== "object" || Array.isArray(open) ||
+    warned !== undefined && (!isMap(warned) || !Object.values(warned).every(time)) ||
+    open !== undefined && (!isMap(open) ||
       !Object.values(open).every(c => time(c?.relaunch) && Number.isInteger(c.run) && Number.isFinite(c.cutAt))))
     throw Error("wake memory unreadable");
   return { woken, continued, posted, warned, back, open };
@@ -235,11 +237,17 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   try {
     const server = d.server();
     off = server === "off"; status.t3 = !off; if (off) status.upSince = null;
-    let before: Seen | undefined;
-    try { before = existsSync(path("relaunch")) ? parseSeen(readFileSync(path("relaunch"), "utf8")) : undefined; }
-    catch (error) { trouble(Error("relaunch record unreadable"), ""); }
+    let before: Seen | undefined, unreadable = false;
+    try { before = parseSeen(readFileSync(path("relaunch"), "utf8")); }
+    catch (error) {
+      // Only a missing record is a first look. Keep a damaged record and its open turns for repair.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        unreadable = true;
+        trouble(Error("relaunch record unreadable"), "");
+      }
+    }
     let seen = before;
-    if (server !== "off") seen = notice(before, server).seen;
+    if (!unreadable && server !== "off") seen = notice(before, server).seen;
     relaunch = seen?.relaunch ?? null; known = seen !== undefined;
     if (status.t3) {
       // A failed scan (or an upgrade without an open list) leaves the old interval to replay.
