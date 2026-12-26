@@ -83,13 +83,23 @@ export async function auditParts(expected: string[], parts: Part[], minimum: num
 export function checkScratch(peak: number, free: number, running: Map<string, string>) {
   // Limit actual RAM separately from the capacity seen by ClickHouse's space checks.
   if (peak >= 4 * 1024 ** 3 || free < 128 * 1024 ** 2) {
-    writeFileSync(2, 'Test tmpfs reached its 4 GiB usage limit or has less than 128 MiB free. Stopping the job.\n');
-    for (const [label, text] of running) {
-      const tail = text.trimEnd().split('\n').slice(-40).join('\n');
-      writeFileSync(2, `${label}\n${tail}\n`);
-    }
-    process.exit(1);
+    try {
+      writeFileSync(2, 'Test tmpfs reached its 4 GiB usage limit or has less than 128 MiB free. Stopping the job.\n');
+      for (const [label, text] of running) {
+        const tail = text.trimEnd().split('\n').slice(-40).join('\n');
+        writeFileSync(2, `${label}\n${tail}\n`);
+      }
+    } finally { process.exit(1); }
   }
+}
+
+/** Keep the scratch monitor and the suite on the same live shard map. */
+export async function auditMonitoredParts(files: string[], parts: Part[], minimum: number,
+  sample?: (running: Map<string, string>) => void) {
+  const running = new Map<string, string>();
+  const monitor = sample ? setInterval(() => sample(running), 250) : undefined;
+  try { return await auditParts(files, parts, minimum, running); }
+  finally { clearInterval(monitor); }
 }
 
 async function auditPhase(phase: 'parallel' | 'serial') {
@@ -98,16 +108,14 @@ async function auditPhase(phase: 'parallel' | 'serial') {
   const root = memory || resolve('.local');
   mkdirSync(root, { recursive: true });
   let peak = 0;
-  const running = new Map<string, string>();
-  const sample = () => {
+  const sample = (running: Map<string, string>) => {
     const { blocks, bsize, bavail } = statfsSync(root);
     peak = Math.max(peak, (blocks - bavail) * bsize);
     checkScratch(peak, bavail * bsize, running);
     return blocks * bsize;
   };
-  if (memory) console.log('/dev/shm capacity (bytes)', sample());
+  if (memory) console.log('/dev/shm capacity (bytes)', sample(new Map()));
   const scratch = mkdtempSync(join(root, 'cleanup-'));
-  const monitor = memory ? setInterval(sample, 250) : undefined;
   const timing = join(scratch, 'starts.jsonl');
   if (memory) process.env.TOKENLAYER_CH_TIMING_FILE = timing;
   const checkout = (name: string) => {
@@ -136,10 +144,9 @@ async function auditPhase(phase: 'parallel' | 'serial') {
           ...shard, ...files.map(file => './' + file)] };
     });
     // Keep the old floor on the large group alone. The serial files have over 150 test declarations.
-    const total = await auditParts(files, parts, phase === 'parallel' ? 1000 : 100, running);
+    const total = await auditMonitoredParts(files, parts, phase === 'parallel' ? 1000 : 100, memory ? sample : undefined);
     console.log(`${phase}: ${total} pass across ${files.length} files`);
   } finally {
-    clearInterval(monitor);
     if (memory) console.log('/dev/shm sampled peak used (bytes)', peak);
     if (existsSync(timing)) {
       const starts = readFileSync(timing, 'utf8').trim().split('\n').flatMap(line => {

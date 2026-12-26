@@ -3,6 +3,34 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { auditParts, auditSuite } from '../scripts/test-temp-cleanup';
 const run = (code: string) => auditSuite({ command: [process.execPath, '-e', code], quiet: true });
+test('tmpfs stop exits immediately even when the stderr reader is gone', () => {
+  const code = `
+    import { checkScratch } from './scripts/test-temp-cleanup';
+    setTimeout(() => process.exit(2), 10000);
+    try { checkScratch(0, 0, new Map()); } catch { /* the job keeps running */ }
+  `;
+  const probe = Bun.spawnSync(['bash', '-c', 'set -o pipefail; "$1" -e "$2" 2>&1 | true', '_', process.execPath, code],
+    { timeout: 3000 });
+  expect(probe.exitCode).toBe(1);
+}, 15000);
+test('tmpfs monitor reports the running shard and its stderr', () => {
+  mkdirSync('.local', { recursive: true });
+  const parent = mkdtempSync(resolve('.local/monitor-'));
+  try {
+    const probe = Bun.spawnSync([process.execPath, '-e', `
+      import { auditMonitoredParts, checkScratch } from './scripts/test-temp-cleanup';
+      const part = { label: 'shard 3', report: 'unused', parent: ${JSON.stringify(parent)}, quiet: true,
+        command: [process.execPath, '-e', 'console.error("active.test.ts"); await Bun.sleep(2000)'] };
+      await auditMonitoredParts(['active.test.ts'], [part], 1, running => {
+        if (running.get('shard 3')) checkScratch(0, 0, running);
+      });
+    `]);
+    const error = probe.stderr.toString();
+    expect(probe.exitCode, error).toBe(1);
+    expect(error).toContain('4 GiB');
+    expect(error).toContain('shard 3\nactive.test.ts');
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+});
 test('tmpfs stop prints only the latest lines of each running shard before exit', () => {
   mkdirSync('.local', { recursive: true });
   const parent = mkdtempSync(resolve('.local/stop-'));
