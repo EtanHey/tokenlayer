@@ -6,6 +6,7 @@ import {
   addDays,
   compareDailyRows,
   DAILY_COUNTERS,
+  dailyRowKey,
   T3_ANTIGRAVITY_PATH_SQL,
   usesAgyLiveFloor,
   type DailyCounter,
@@ -14,6 +15,7 @@ import {
 } from "./types";
 import { formerGitsSQL, repoSQL } from "../lib/repo";
 import { foldWorktreeSQL } from "./project";
+import { loadState, refreshShares, saveState, sumShares, type State } from "./shares";
 
 export type RollupOptions = {
   /** Number of recent Israel days to recompute (default 7). Ignored when `all: true`. */
@@ -24,6 +26,26 @@ export type RollupOptions = {
   machine?: string;
   /** When false, compute and report without inserting into ClickHouse. Defaults to true. */
   apply?: boolean;
+  /**
+   * Where the shares of every session file are kept between runs (shares.ts). With it a run reads only the files that
+   * changed. Without it, and always for `all`, one `machine` or a dry run, everything is computed from session_events.
+   */
+  statePath?: string;
+  /** With `statePath`: run the full computation beside it now, not only once per Israel day. */
+  full?: boolean;
+  onWarning?: (msg: string) => void;
+};
+
+/** How the rows of a run came about. */
+export type RollupRead = {
+  /**
+   * `full`: everything, in one statement. `changed`: only the files that changed. `rebuilt`: nothing usable was stored,
+   * so every file of the window was read, in batches.
+   */
+  mode: "full" | "changed" | "rebuilt";
+  pathsRead: number | null;
+  /** How the full computation compared, when it ran beside the shares. */
+  check: "none" | "same" | "different" | "failed";
 };
 
 export type RollupResult = {
@@ -39,11 +61,11 @@ export type RollupResult = {
   sourcePaths: number;
   /** Stored groups left unchanged because relabelling them could not be proven safe (see plan.ts). */
   heldGroups: HeldGroup[];
+  read: RollupRead;
   rows: UsageDailyRow[];
 };
 
-type RollupQueryRow = {
-  is_total: string | number;
+export type RollupQueryRow = {
   day: string;
   machine: string;
   harness: string;
@@ -61,6 +83,15 @@ type RollupQueryRow = {
   /** The part of each counter that the former rule filed under `Gits` (see plan.ts). */
 } & Record<`gits_${DailyCounter}`, string | number>;
 
+/** The limits of every heavy read of the rollup. Scheduled runs use the writer, which does not inherit the reader safeguards. */
+export function readLimits(readonly = false): string {
+  const GiB = 1024 ** 3;
+  return "SETTINGS " + (readonly ? "readonly=1, " : "") +
+    `max_execution_time=60, max_threads=2, max_memory_usage=${2 * GiB}, ` +
+    `max_bytes_before_external_group_by=${GiB / 2}, max_bytes_before_external_sort=${GiB / 2}, ` +
+    `max_bytes_ratio_before_external_sort=0, max_temporary_data_on_disk_size_for_query=${8 * GiB}`;
+}
+
 /**
  * Deduplicate session_events across unmerged ReplacingMergeTree parts AND replayed generations on
  * (machine, path, byte_offset, content_hash), apply file-level latest harness + client, stream
@@ -76,12 +107,6 @@ export function buildRollupSQL(
 ): string {
   const machineClause = opts.machine ? ` AND machine = '${assertValidMachine(opts.machine)}'` : "";
   const eMachineClause = opts.machine ? ` AND e.machine = '${assertValidMachine(opts.machine)}'` : "";
-  // Scheduled runs use the writer, which does not inherit the reader safeguards.
-  const GiB = 1024 ** 3;
-  const settings = "SETTINGS " + (opts.readonly ? "readonly=1, " : "") +
-    `max_execution_time=60, max_threads=2, max_memory_usage=${2 * GiB}, ` +
-    `max_bytes_before_external_group_by=${GiB / 2}, max_bytes_before_external_sort=${GiB / 2}, ` +
-    `max_bytes_ratio_before_external_sort=0, max_temporary_data_on_disk_size_for_query=${8 * GiB}`;
 
   let activeCte = "";
   let pathFilter = "";
@@ -115,7 +140,33 @@ export function buildRollupSQL(
     ownedClause = `\n      AND (${predicates.join(" OR ")})`;
   }
 
-  return `WITH ${activeCte}dedup AS (
+  return `WITH ${activeCte}${creditedCTEs(eMachineClause + pathFilter, dayFilter + ownedClause)}
+SELECT grouping(day) AS is_total,
+       toString(day) AS day,
+       machine, harness, client, project, model,
+       uniqExact(context_session) AS sessions,
+       count() AS messages,
+       sum(input_tokens) AS input_tokens,
+       sum(output_tokens) AS output_tokens,
+       sum(cache_read_tokens) AS cache_read_tokens,
+       sum(cache_creation_tokens) AS cache_creation_tokens,
+       sum(reasoning_tokens) AS reasoning_tokens,
+       ${DAILY_COUNTERS.map((k) => `sum(gits_${k}) AS gits_${k}`).join(", ")},
+       uniqExact(tuple(machine, path)) AS source_paths
+FROM credited
+GROUP BY GROUPING SETS ((day, machine, harness, client, project, model), ())
+ORDER BY is_total, day, machine, harness, client, project, model
+${readLimits(opts.readonly)}`;
+}
+
+/**
+ * The rule itself: which lines count, and the day, harness, client, project and model each one counts for. It ends in the
+ * CTE `credited`, one row per counted line. What a path gives depends on that path's lines alone, and on all of them:
+ * context is carried forward, and a message is credited once per path. So any set of whole paths can be worked out alone.
+ * `rowFilter` picks the paths (on `session_events AS e`), `dayFilter` the days to keep (on `ctx AS c`).
+ */
+export function creditedCTEs(rowFilter: string, dayFilter: string): string {
+  return `dedup AS (
     SELECT e.machine AS machine, e.path AS path, e.byte_offset AS byte_offset, e.content_hash AS content_hash,
            argMax(e.harness, e.ingested_at) AS ev_harness,
            max(e.ingested_at) AS max_ing,
@@ -133,7 +184,7 @@ export function buildRollupSQL(
            any(coalesce(e.reasoning_tokens, toUInt64(0))) AS reasoning_tokens,
            any(e.token_total) AS ev_token_total
     FROM tokenlayer.session_events AS e
-    WHERE e.ts > toDateTime64(0, 3, 'UTC')${eMachineClause}${pathFilter}
+    WHERE e.ts > toDateTime64(0, 3, 'UTC')${rowFilter}
     GROUP BY e.machine, e.path, e.byte_offset, e.content_hash
 ), file_harness AS (
     SELECT machine, path, argMax(ev_harness, tuple(max_ing, byte_offset)) AS harness
@@ -149,7 +200,7 @@ export function buildRollupSQL(
     FROM tokenlayer.session_events AS e
     WHERE e.ts > toDateTime64(0, 3, 'UTC')
       AND e.harness IN ('claude', 't3')
-      AND e.type IN ('user', 'assistant')${eMachineClause}${pathFilter}
+      AND e.type IN ('user', 'assistant')${rowFilter}
     GROUP BY e.machine, e.path
 ), codex_orig AS (
     SELECT e.machine AS machine, e.path AS path,
@@ -161,7 +212,7 @@ export function buildRollupSQL(
     FROM tokenlayer.session_events AS e
     WHERE e.ts > toDateTime64(0, 3, 'UTC')
       AND e.harness = 'codex'
-      AND e.type = 'session_meta'${eMachineClause}${pathFilter}
+      AND e.type = 'session_meta'${rowFilter}
     GROUP BY e.machine, e.path
 ), file_meta AS (
     SELECT fh.machine AS machine, fh.path AS path,
@@ -239,24 +290,69 @@ export function buildRollupSQL(
     LEFT JOIN msg_credit AS mc USING (machine, path, byte_offset, content_hash)
     LEFT JOIN token_credit AS tc USING (machine, path, byte_offset, content_hash)
     WHERE multiIf(c.ev_message_id != '', mc.credit, c.ev_type = 'event_msg' AND c.ev_role = 'token_count', tc.credit, 1) = 1
-      AND (c.input_tokens + c.output_tokens + c.cache_read_tokens + c.cache_creation_tokens + c.reasoning_tokens > 0 OR c.ev_type = 'kiro:usage_summary')${dayFilter}${ownedClause}
-)
-SELECT grouping(day) AS is_total,
-       toString(day) AS day,
-       machine, harness, client, project, model,
-       uniqExact(context_session) AS sessions,
-       count() AS messages,
-       sum(input_tokens) AS input_tokens,
-       sum(output_tokens) AS output_tokens,
-       sum(cache_read_tokens) AS cache_read_tokens,
-       sum(cache_creation_tokens) AS cache_creation_tokens,
-       sum(reasoning_tokens) AS reasoning_tokens,
-       ${DAILY_COUNTERS.map((k) => `sum(gits_${k}) AS gits_${k}`).join(", ")},
-       uniqExact(tuple(machine, path)) AS source_paths
-FROM credited
-GROUP BY GROUPING SETS ((day, machine, harness, client, project, model), ())
-ORDER BY is_total, day, machine, harness, client, project, model
-${settings}`;
+      AND (c.input_tokens + c.output_tokens + c.cache_read_tokens + c.cache_creation_tokens + c.reasoning_tokens > 0 OR c.ev_type = 'kiro:usage_summary')${dayFilter}
+)`;
+}
+
+export type Computed = { rows: RollupQueryRow[]; sourcePaths: number };
+const NOT_KEPT: RollupRead = { mode: "full", pathsRead: null, check: "none" };
+
+/** Every row by its key, written the same way whether its numbers came from the server as text or from the shares. */
+function comparable(c: Computed): Map<string, string> {
+  return new Map(c.rows.map((r) => [
+    dailyRowKey(r),
+    [r.sessions, r.messages, r.source_paths, ...DAILY_COUNTERS.flatMap((k) => [r[k], r[`gits_${k}`]])].map(Number).join(" "),
+  ]));
+}
+
+/**
+ * The rows added up from the stored shares, refreshed first. Once per Israel day (and with `full`) the full computation
+ * runs between two refreshes. A row that both refreshes agree on had no arrivals in between, so the full computation must
+ * agree as well. If it does not, its rows are the ones published and the next run works every share out again.
+ */
+async function computeFromShares(
+  ch: ClickHouse,
+  o: {
+    file: string; sinceDay: string; today: string; full: boolean;
+    owned: (r: Pick<UsageDailyRow, "machine" | "harness" | "client" | "day">) => boolean;
+    computeFull: () => Promise<Computed>;
+    warn: (msg: string) => void;
+  },
+): Promise<Computed & { read: RollupRead }> {
+  const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+  const save = (state: State) => {
+    // The rows are right without the file. The next run only has more to read.
+    try { saveState(o.file, state); } catch (err) { o.warn(`rollup-daily: could not write ${o.file}: ${message(err)}`); }
+  };
+  const forget = (state: State): State => ({ ...state, checkedDay: o.today, partitions: {}, paths: new Map() });
+
+  const first = await refreshShares(ch, loadState(o.file), o.sinceDay);
+  const computed = sumShares(first.shares.values(), o.owned);
+  const read: RollupRead = { mode: first.rebuilt ? "rebuilt" : "changed", pathsRead: first.pathsRead, check: "none" };
+  save(first.state);
+  // A rebuild has just read everything; the run after it does the comparison.
+  if (!o.full && (first.rebuilt || first.state.checkedDay === o.today)) return { ...computed, read };
+
+  let full: Computed;
+  try {
+    full = await o.computeFull();
+  } catch (err) {
+    // It may have outgrown its memory limit. Reading every file again, in batches, is a repair as well.
+    o.warn(`rollup-daily: the full computation failed; the next run reads every file again instead: ${message(err)}`);
+    save(forget(first.state));
+    return { ...computed, read: { ...read, check: "failed" } };
+  }
+  const second = await refreshShares(ch, first.state, o.sinceDay);
+  const later = sumShares(second.shares.values(), o.owned);
+  const [a, b, c] = [comparable(computed), comparable(full), comparable(later)];
+  const wrong = [...new Set([...a.keys(), ...b.keys(), ...c.keys()])].filter((k) => a.get(k) === c.get(k) && a.get(k) !== b.get(k));
+  if (wrong.length > 0) {
+    o.warn(`rollup-daily: ${wrong.length} row(s) differed from the full computation. Its rows were published; the next run reads every file again. First: ${wrong[0]!.replaceAll("\0", " ")}`);
+    save(forget(second.state));
+    return { ...full, read: { ...read, check: "different" } };
+  }
+  save({ ...second.state, checkedDay: o.today });
+  return { ...later, read: { ...read, check: "same" } };
 }
 
 export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Promise<RollupResult> {
@@ -284,14 +380,12 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       lastDay: null,
       sourcePaths: 0,
       heldGroups: [],
+      read: NOT_KEPT,
       rows: [],
     };
   }
 
   const windowStartDay = all ? undefined : addDays(floor.todayIl, -(days - 1));
-  const sql = buildRollupSQL({ windowStartDay, machine: opts.machine, readonly, floors: floor.byMachine });
-  const rawRows = await ch.queryJSON<RollupQueryRow>(sql);
-
   // Exclude any TTL-truncated partial boundary Israel day (owned by backfill-daily).
   const isOwnedByRollup = (r: Pick<UsageDailyRow, "machine" | "harness" | "client" | "day">): boolean => {
     const mf = floor.byMachine.get(r.machine);
@@ -301,8 +395,33 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     return minLiveDay !== null && r.day >= minLiveDay;
   };
 
-  const totalRow = rawRows.find((r) => Number(r.is_total) === 1);
-  const ownedRows = rawRows.filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r));
+  const computeFull = async (machine: string | undefined): Promise<Computed> => {
+    const rawRows = await ch.queryJSON<RollupQueryRow & { is_total: string | number }>(
+      buildRollupSQL({ windowStartDay, machine, readonly, floors: floor.byMachine }),
+    );
+    return {
+      rows: rawRows.filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r)),
+      sourcePaths: Number(rawRows.find((r) => Number(r.is_total) === 1)?.source_paths ?? 0),
+    };
+  };
+  const { rows: ownedRows, sourcePaths: contributingPaths, read } =
+    opts.statePath && windowStartDay && apply && !opts.machine
+      ? await computeFromShares(ch, {
+          file: opts.statePath, sinceDay: windowStartDay, today: floor.todayIl, full: opts.full === true,
+          owned: isOwnedByRollup, warn: opts.onWarning ?? (() => {}),
+          // One machine after the other: every row and every path belongs to one, and all of them together come close to
+          // the statement's memory limit.
+          computeFull: async () => {
+            const all: Computed = { rows: [], sourcePaths: 0 };
+            for (const machine of [...floor.byMachine.keys()].sort()) {
+              const one = await computeFull(machine);
+              all.rows.push(...one.rows);
+              all.sourcePaths += one.sourcePaths;
+            }
+            return all;
+          },
+        })
+      : { ...(await computeFull(opts.machine)), read: NOT_KEPT };
   const toRow = (r: RollupQueryRow, prefix: "" | "gits_"): UsageDailyRow => ({
     day: r.day,
     machine: r.machine,
@@ -353,7 +472,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
   const distinctDays = rows.map((r) => r.day).sort();
   const firstDay = distinctDays[0] ?? null;
   const lastDay = distinctDays.at(-1) ?? null;
-  const sourcePaths = rows.length > 0 ? Number(totalRow?.source_paths ?? 0) : 0;
+  const sourcePaths = rows.length > 0 ? contributingPaths : 0;
 
   if (!apply) {
     return {
@@ -368,6 +487,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       lastDay,
       sourcePaths,
       heldGroups,
+      read,
       rows,
     };
   }
@@ -394,6 +514,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     lastDay: writeRes.lastDay,
     sourcePaths,
     heldGroups,
+    read,
     rows,
   };
 }
