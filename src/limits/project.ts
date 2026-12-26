@@ -34,8 +34,8 @@ export function project(input: Account[], now: number, demand: number, mode?: st
   };
   function refill() {
     for (const a of state) if (a.reset === t) {
-      // A reset inside a forecast stretch gives nothing back yet, but what was left is lost here all the same.
-      if (!resets.length) spent = emptyNow(a) ? 0 : 100 - a.left;
+      // A reset inside a closed stretch gives nothing back yet, but what was left is lost here all the same.
+      if (!resets.length) spent = 100 - a.left;
       resets.push({ t, account: a.account, gain: blocked(a) ? 0 : 100 - a.left });
       a.left = 100;
       a.reset += WEEK;

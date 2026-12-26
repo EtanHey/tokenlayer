@@ -71,11 +71,17 @@ test("a Fable reset inside a closed stretch gives nothing until All models is ba
   expect(fable.unused_at_reset!.left).toBeCloseTo(78);
 });
 
-test("an account already empty now behaves as before", async () => {
+test("an account already empty now stays 0 until All models is back", async () => {
   const { fable } = await limits({ mode: "partition", accounts: [{ all: m(0, 12), fable: m(80, 6) }] });
-  expect(fable).toMatchObject({ left: 0, empty_at: now, unused_at_reset: { t: at(6), left: 100 } });
+  expect(fable).toMatchObject({ left: 0, empty_at: now, unused_at_reset: { t: at(6), left: 80 } });
   expect(fable.each[0]).toMatchObject({ left: 0, serving: false, blocked_by: "all" });
   expect(line(fable, 240)).toEqual([[0, 0], [6, 0], [6, 0], [12, 0], [12, 100], [174, 100], [174, 100], [240, 100]]);
+});
+
+test("a Fable reset during a block that is on now throws away what was left, not a full week", async () => {
+  const { fable } = await limits({ mode: "partition", accounts: [{ all: m(0, 12), fable: m(40, 6) }] });
+  expect(gains(fable)[0]).toEqual([6, 0]);
+  expect(fable.unused_at_reset).toEqual({ t: at(6), left: 40 });
 });
 
 test("an All models forecast that stops at an unknown reset closes nothing", async () => {

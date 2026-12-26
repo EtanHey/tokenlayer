@@ -4927,12 +4927,14 @@ limitsTest("the keyboard: panel, switch and the line, moment to moment", async (
   await key("Tab", 9);
   const said = () => shared.evaluate(`document.querySelector("#claude .plot").getAttribute("aria-valuetext")`);
   const seen = [await said()];
-  for (const [name, code] of [["PageDown", 34], ["PageUp", 33], ["ArrowRight", 39], ["Home", 36]] as const) { await key(name, code); seen.push(await said()); }
+  for (const [name, code] of [["PageDown", 34], ["PageDown", 34], ["PageUp", 33], ["PageUp", 33], ["ArrowRight", 39], ["Home", 36]] as const) { await key(name, code); seen.push(await said()); }
   expect(seen[0]).toMatch(/: 131%$/);
-  expect(seen[1]).toMatch(/: 18\d%, harbor\.example resets, \+\d+%$/);
-  expect(seen[2]).toBe(seen[0]);
-  expect(seen[3]).toMatch(/^Sat \d+ \w+, 18:00: 130%$/);
+  expect(seen[1]).toMatch(/^Sun \d+ \w+, 22:00: 0%$/); // All models is empty from here until harbor's week resets, so Fable too
+  expect(seen[2]).toMatch(/: 100%, harbor\.example resets, \+5\d%$/);
+  expect(seen[3]).toBe(seen[1]);
   expect(seen[4]).toBe(seen[0]);
+  expect(seen[5]).toMatch(/^Sat \d+ \w+, 18:00: 130%$/);
+  expect(seen[6]).toBe(seen[0]);
   for (const id of ["codex", "grok"] as const) expect((await limitsRead())[id].val).toMatch(/^\d+%$/);
   await key("Escape", 27);
   expect((await limitsRead()).at).toBeNull();
