@@ -1,5 +1,5 @@
 import { redactText, redactVerifiedFilePath } from './redact';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, isAbsolute } from 'node:path';
 
@@ -87,18 +87,30 @@ export function installErrorHandlers(): void {
   process.on('unhandledRejection', fatal);
 }
 
+export function hashFile(file: string): string {
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  const fd = openSync(file, 'r');
+  try {
+    let n;
+    while ((n = readSync(fd, buffer, 0, buffer.length, null))) hash.update(buffer.subarray(0, n));
+    return hash.digest('hex');
+  } finally { closeSync(fd); }
+}
+
 /** Only a hash-verified local restore bundle can use the structured path channel.
  * Remote diagnostics always use writeOut/writeErr and the unchanged opaque guard.
  * Shape/assignment and registered-secret stripping still apply to this path.
  */
 export function writeVerifiedRestoreReceipt(receipt: {
   file: string; sha256: string; bytes: number; rows: number;
-  scope: string; sourceComplete: string;
+  scope: string; sourceComplete: string; redactedLines: number; byteExact: boolean;
 }): void {
-  const { file, sha256, bytes, rows, scope, sourceComplete } = receipt;
+  const { file, sha256, bytes, rows, scope, sourceComplete, redactedLines, byteExact } = receipt;
   if (!isAbsolute(file) || /[\r\n\x00]/.test(file) || basename(file) !== 'session.jsonl'
     || !/^restore-[A-Za-z0-9]{6}$/.test(basename(dirname(file)))
-    || !/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > 64 * 1024 * 1024
+    || !/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(bytes) || bytes < 0
+    || !Number.isSafeInteger(redactedLines) || redactedLines < 0 || redactedLines > rows || byteExact !== (redactedLines === 0)
     || !Number.isSafeInteger(rows) || rows < 1 || scope !== 'archived-contiguous-prefix' || sourceComplete !== 'unknown') {
     throw new Error('invalid structured restore receipt');
   }
@@ -107,12 +119,13 @@ export function writeVerifiedRestoreReceipt(receipt: {
     throw new Error('invalid structured restore file');
   }
   const privateReceipt = JSON.parse(readFileSync(dirname(file) + '/receipt.json', 'utf8'));
-  for (const key of ['file', 'sha256', 'bytes', 'rows', 'scope', 'sourceComplete'] as const) {
+  for (const key of ['file', 'sha256', 'bytes', 'rows', 'scope', 'sourceComplete', 'redactedLines', 'byteExact'] as const) {
     if (privateReceipt[key] !== receipt[key]) throw new Error('restore receipt mismatch');
   }
-  if (createHash('sha256').update(readFileSync(file)).digest('hex') !== sha256) throw new Error('restore file hash mismatch');
+  if (hashFile(file) !== sha256) throw new Error('restore file hash mismatch');
   const safePath = redactVerifiedFilePath(exactPattern ? file.replace(exactPattern, '[redacted]') : file);
-  process.stdout.write(`file=${safePath}\n` + sanitizeOutput(`sha256=${sha256}\nbytes=${bytes}\nrows=${rows}\nscope=${scope}\nsourceComplete=${sourceComplete}`) + '\n');
+  const summary = `${redactedLines} redacted line${redactedLines === 1 ? '' : 's'}, ${byteExact ? 'byte-exact archived prefix' : 'file is not byte-exact'}`;
+  process.stdout.write(`file=${safePath}\n` + sanitizeOutput(`sha256=${sha256}\nbytes=${bytes}\nrows=${rows}\nscope=${scope}\nsourceComplete=${sourceComplete}\n${summary}`) + '\n');
 }
 
 /** Narrow machine-data channel for the dashboard's sign-in reveal and meter comparison. Its source is sent to the
