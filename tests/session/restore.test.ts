@@ -62,8 +62,18 @@ describe.skipIf(!clickhouseBinary())("session restore → real ClickHouse and CL
     const raw = "a".repeat(12 * 1024 * 1024 - 1) + "\n";
     const line = fixture(id, 0, raw);
     await ch.client.insert("session_events", [line]);
-    const receipt = await restoreSession(ch.client, id, { to: join(dir, "large-out") });
+    const queries: string[] = [];
+    const client = Object.create(ch.client);
+    client.queryJSON = (sql: string) => {
+      if (sql.includes("session_events FINAL")) queries.push(sql);
+      return ch.client.queryJSON(sql);
+    };
+    const receipt = await restoreSession(client, id, { to: join(dir, "large-out") });
     expect(receipt).toMatchObject({ bytes: raw.length, sha256: line.content_hash, byteExact: true });
+    expect(queries[0]).toContain("SELECT DISTINCT");
+    expect(queries[0]).not.toContain("max_memory_usage");
+    expect(queries.length).toBeGreaterThanOrEqual(5);
+    for (const sql of queries.slice(1)) expect(sql).toContain("max_memory_usage=536870912");
   });
 
   test("shipOnce redactions keep source offsets and report the actual output hash", async () => {
@@ -85,6 +95,88 @@ describe.skipIf(!clickhouseBinary())("session restore → real ClickHouse and CL
   const fixture = (id: string, index: number, raw = "{}\n") => ({
     machine: "pages", path: "/" + id, generation: "g", session_id: id, byte_offset: index * 3,
     raw, line_bytes: Buffer.byteLength(raw), content_hash: hash(Buffer.from(raw)), ts: `${recentDay(3)} 00:00:00.000`,
+  });
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) test(`interrupt ${signal} removes only this partial restore`, async () => {
+    const to = mkdtempSync(join(dir, "interrupt-"));
+    writeFileSync(join(to, "existing"), "keep");
+    const proc = Bun.spawn([process.execPath, "-e", `
+      import { ClickHouse } from "./src/lib/clickhouse";
+      import { restoreSession } from "./src/session/restore";
+      const client = ClickHouse.fromEnv(), query = client.queryJSON.bind(client);
+      let pages = 0;
+      client.queryJSON = async sql => {
+        if (sql.includes("AS raw_hex") && ++pages === 2) {
+          console.log("paused");
+          await Bun.sleep(10000);
+        }
+        return query(sql);
+      };
+      await restoreSession(client, "native-id", { to: process.env.OUT, pageRows: 1 });
+    `], { cwd: root, env: { PATH: process.env.PATH, CLICKHOUSE_URL: ch.client.config.url, OUT: to }, stdout: "pipe" });
+    try {
+      const ready = await proc.stdout.getReader().read();
+      expect(new TextDecoder().decode(ready.value)).toContain("paused");
+      const bundle = readdirSync(to).find(name => name.startsWith("restore-"))!;
+      const files = readdirSync(join(to, bundle));
+      proc.kill(signal);
+      const code = await proc.exited;
+      expect(files).toEqual(["session.jsonl.partial"]);
+      expect(code).toBe(signal === "SIGINT" ? 130 : 143);
+      expect(readdirSync(to)).toEqual(["existing"]);
+    } finally {
+      if (proc.exitCode === null && !proc.signalCode) proc.kill();
+      await proc.exited;
+    }
+  });
+
+  test("late conflict at the pinned last offset fails before publication", async () => {
+    const id = "late", to = join(dir, id);
+    await ch.client.insert("session_events", [fixture(id, 0)]);
+    const client = Object.create(ch.client);
+    client.queryJSON = async (sql: string) => {
+      const result = await ch.client.queryJSON(sql);
+      if (sql.includes("AS raw_hex")) await ch.client.insert("session_events", [fixture(id, 0, "[]\n")]);
+      return result;
+    };
+    await expect(restoreSession(client, id, { to })).rejects.toThrow(/archive changed/);
+    expect(readdirSync(dir)).not.toContain(id);
+  });
+
+  test("cursor returns the other hash at a page boundary", async () => {
+    const id = "two-hashes";
+    await ch.client.insert("session_events", [fixture(id, 0), fixture(id, 0, "[]\n"), fixture(id, 1)]);
+    const client = Object.create(ch.client);
+    const offsets: string[] = [];
+    client.queryJSON = async (sql: string) => {
+      const result = await ch.client.queryJSON(sql);
+      if (sql.includes("AS raw_hex")) offsets.push(String(result[0]?.offset));
+      return result;
+    };
+    await expect(restoreSession(client, id, { to: dir, pageRows: 1 })).rejects.toThrow(/conflicting offset/);
+    expect(offsets).toEqual(["0", "0"]);
+  });
+
+  test("readback detects a changed byte written between pages", async () => {
+    const to = join(dir, "readback"), client = Object.create(ch.client);
+    let pages = 0;
+    client.queryJSON = async (sql: string) => {
+      if (sql.includes("AS raw_hex") && ++pages === 2) {
+        const bundle = join(to, readdirSync(to)[0]);
+        writeFileSync(join(bundle, readdirSync(bundle)[0]), "X", { flag: "r+" });
+      }
+      return ch.client.queryJSON(sql);
+    };
+    await expect(restoreSession(client, "native-id", { to, pageRows: 1 })).rejects.toThrow(/readback mismatch/);
+    expect(readdirSync(dir)).not.toContain("readback");
+  });
+
+  test("torn redacted line reports its source offset", async () => {
+    const id = "torn";
+    await ch.client.insert("session_events", [fixture(id, 0), { ...fixture(id, 1), raw: "broken [redacted]\n" }]);
+    const result = await cli(id, "--to", join(dir, id));
+    expect(result.stderr).toContain("offset 3: redacted line is not JSON; exactness cannot be shown");
+    expect(result.stderr).not.toContain("broken");
   });
 
   test("a growing file stops at the pinned offset", async () => {

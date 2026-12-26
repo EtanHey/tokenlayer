@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { hashFile } from "../lib/egress";
 import { redactArchiveLine } from "../ship/archive-redact";
 import { dirname, join, resolve } from "node:path";
@@ -14,8 +14,10 @@ type Row = { offset: string; line_bytes: number; content_hash: string; raw_hex: 
 // Hex literals keep all user-supplied identifiers out of SQL syntax, including quotes/backslashes.
 const literal = (s: string) => `unhex('${Buffer.from(s).toString("hex")}')`;
 const digest = (b: Buffer) => createHash("sha256").update(b).digest("hex");
-const settings = `SETTINGS do_not_merge_across_partitions_select_final=0, max_result_bytes=67108864,
-  result_overflow_mode='throw', max_threads=2, max_memory_usage=536870912, max_block_size=4096, log_queries=0`;
+// ID discovery can span every part. Use the reader's memory limit for that scan.
+const lookupSettings = `SETTINGS do_not_merge_across_partitions_select_final=0, max_result_bytes=67108864,
+  result_overflow_mode='throw', max_threads=2, max_block_size=4096, log_queries=0`;
+const settings = `${lookupSettings}, max_memory_usage=536870912`;
 const pageBytes = 4 * 1024 * 1024;
 
 /** Read one file generation, including its id-less lines. Never combine archive identities. */
@@ -25,7 +27,7 @@ async function pinSession(ch: ClickHouse, id: string, selection: Selection) {
   const identities = await ch.queryJSON<Identity>(`SELECT DISTINCT machine, path, generation
     FROM tokenlayer.session_events FINAL
     WHERE (session_id=${literal(id)} OR session_alias=${literal(id)}) ${filters.map(f => `AND ${f}`).join(" ")}
-    LIMIT 2 ${settings}`);
+    LIMIT 2 ${lookupSettings}`);
   if (!identities.length) throw new RestoreError("session not found for these selectors");
   if (identities.length !== 1) throw new RestoreError("ambiguous session: specify --machine, --path and --generation");
   const identity = identities[0];
@@ -57,13 +59,16 @@ async function lineBytes(ch: ClickHouse, where: string, row: Row) {
   return bytes;
 }
 
-function isRedacted(bytes: Buffer, sourceLength: number) {
+function isRedacted(bytes: Buffer, sourceLength: number, offset: string) {
   if (!bytes.includes("[redacted]") || !redactArchiveLine(bytes).equals(bytes)) return false;
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     if (bytes.length !== sourceLength) JSON.parse(text);
     return true;
-  } catch { return false; }
+  } catch {
+    if (bytes.length !== sourceLength) throw new RestoreError(`archive offset ${offset}: redacted line is not JSON; exactness cannot be shown`);
+    return false;
+  }
 }
 
 async function writeSession(ch: ClickHouse, pin: Awaited<ReturnType<typeof pinSession>>, fd: number, pageRows: number) {
@@ -85,7 +90,7 @@ async function writeSession(ch: ClickHouse, pin: Awaited<ReturnType<typeof pinSe
       const line = await lineBytes(ch, pin.where, row);
       if (line.indexOf(10) !== line.length - 1) throw new RestoreError("archive row is not one complete LF-terminated line");
       if (line.length !== row.line_bytes || digest(line) !== row.content_hash.toLowerCase()) {
-        if (!isRedacted(line, row.line_bytes)) throw new RestoreError("archive byte length or hash mismatch");
+        if (!isRedacted(line, row.line_bytes, row.offset)) throw new RestoreError("archive byte length or hash mismatch");
         redactedLines++;
       }
       writeFileSync(fd, line);
@@ -100,6 +105,9 @@ async function writeSession(ch: ClickHouse, pin: Awaited<ReturnType<typeof pinSe
       throw new RestoreError("archive has a gap, overlap or conflicting offset");
     }
   }
+  const [check] = await ch.queryJSON<{ total: string }>(`SELECT toString(count()) AS total
+    FROM tokenlayer.session_events FINAL WHERE ${pin.where} AND byte_offset <= ${pin.last} ${settings}`);
+  if (Number(check.total) !== pin.total) throw new RestoreError("archive changed during read");
   return { rows, bytes, redactedLines, byteExact: redactedLines === 0, sha256: hash.digest("hex") };
 }
 
@@ -126,29 +134,45 @@ export async function restoreSession(ch: ClickHouse, id: string, options: Select
   checkDestination(join(destination, "restore-probe", "session.jsonl"));
   const created = mkdirSync(destination, { recursive: true, mode: 0o700 });
   let directory: string | undefined;
-  try {
-    // Resolve parent symlinks before the second check, so an alias cannot bypass repo protection.
-    const parent = realpathSync(destination);
-    checkDestination(join(parent, "restore-probe", "session.jsonl"));
-    directory = mkdtempSync(join(parent, "restore-"));
-    const file = join(directory, "session.jsonl");
-    checkDestination(file);
-    checkDestination(join(directory, "receipt.json"));
-    const fd = openSync(file, "wx", 0o600);
-    let archive;
-    try { archive = await writeSession(ch, pin, fd, pageRows); }
-    finally { closeSync(fd); }
-    if (hashFile(file) !== archive.sha256) throw new RestoreError("restored file readback mismatch");
-    const receipt = { directory, file, ...pin.identity, ...archive, scope: "archived-contiguous-prefix", sourceComplete: "unknown" };
-    writeFileSync(join(directory, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-    return receipt;
-  } catch (error) {
+  function cleanup() {
     if (directory) rmSync(directory, { recursive: true, force: true });
     // Only remove newly created, still empty parents.
     if (created) for (let path = destination; path.length >= created.length; path = dirname(path)) {
       try { rmdirSync(path); } catch { break; }
       if (path === created) break;
     }
+  }
+  function interrupt(code: number) {
+    try { cleanup(); } finally { process.exit(code); }
+  }
+  const onInt = () => interrupt(130);
+  const onTerm = () => interrupt(143);
+  process.once("SIGINT", onInt);
+  process.once("SIGTERM", onTerm);
+  try {
+    // Resolve parent symlinks before the second check, so an alias cannot bypass repo protection.
+    const parent = realpathSync(destination);
+    checkDestination(join(parent, "restore-probe", "session.jsonl"));
+    directory = mkdtempSync(join(parent, "restore-"));
+    const file = join(directory, "session.jsonl");
+    const partial = file + ".partial";
+    checkDestination(file);
+    checkDestination(partial);
+    checkDestination(join(directory, "receipt.json"));
+    const fd = openSync(partial, "wx", 0o600);
+    let archive;
+    try { archive = await writeSession(ch, pin, fd, pageRows); }
+    finally { closeSync(fd); }
+    if (hashFile(partial) !== archive.sha256) throw new RestoreError("restored file readback mismatch");
+    renameSync(partial, file);
+    const receipt = { directory, file, ...pin.identity, ...archive, scope: "archived-contiguous-prefix", sourceComplete: "unknown" };
+    writeFileSync(join(directory, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    return receipt;
+  } catch (error) {
+    cleanup();
     throw error;
+  } finally {
+    process.off("SIGINT", onInt);
+    process.off("SIGTERM", onTerm);
   }
 }

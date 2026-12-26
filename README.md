@@ -90,12 +90,16 @@ When a source hash or length differs, the reader accepts a line only if it conta
 passes another redaction pass unchanged and, for changed lengths, is valid JSON.
 These lines are written as archived. Stdout and the receipt report the count (`redactedLines`)
 and warn that the file is not byte-exact (`byteExact: false`). The archive cannot prove the
-original content of these lines. `sha256` and `bytes` describe the written file.
+original content of these lines. Damage to a marked line that passes the same checks
+also counts as a redaction. `sha256` and `bytes` describe the written file.
 
 Each invocation creates a new private directory containing `session.jsonl` and `receipt.json`
 (mode 600; directory 700). The default parent is `~/.local/share/tokenlayer/restores`.
 Unredacted archive data stays in these files; stdout prints `file=`, SHA-256, counts and scope.
 Destinations inside Git worktrees must be gitignored before writing. Existing restores are untouched.
+The reader rechecks the pinned row count, verifies the file hash, renames `session.jsonl.partial`
+to `session.jsonl` and writes the receipt last. SIGINT and SIGTERM clean up the interrupted restore.
+A hard kill can leave a `.partial` file. Only use a bundle with its receipt.
 
 The receipt certifies an **archived contiguous prefix**, with `sourceComplete: "unknown"`:
 there is no source EOF manifest, LF-only blank lines were skipped by the shipper, and unterminated
