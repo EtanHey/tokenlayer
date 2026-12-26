@@ -486,7 +486,7 @@ versioned assets can stay in the browser's private cache for a year. Unversioned
 URLs revalidate with an ETag.
 
 The dashboard process keeps a short per-login cache, keyed by endpoint and validated window.
-Routing metrics and sessions use 15 seconds (Routing reads every 30 seconds), overview uses 20
+Routing metrics and sessions use 15 seconds (Routing reads them every 30 and 60 seconds), overview uses 20
 seconds (Usage, Agents and Spend poll every minute), and vendors and the tools fallback use 25 seconds
 (the vendor collector and M4 reader run at minute-scale). This shares work across nearby navigations
 and overlapping requests. Each key has one refresh in flight. Between one and two TTLs, the server
@@ -498,6 +498,24 @@ The server waits five seconds before retrying a failed refresh when it has a fal
 routing writes clear the overview cache for every login and window when they persist state.
 Routing state, account readback, recommendation and writes stay uncached. A finished Refresh usage
 (`POST /api/refresh`, below) drops every login's vendors copy and the `/api/usage` copy.
+
+### When the Routing page reads and draws
+
+- **In view:** state, accounts and metrics every 30 seconds; sessions once a minute, on every second beat. A minute is
+  the slowest beat that keeps "the last 3 hours" true, because that card and the page's clock both speak in minutes. It
+  is also more than two of the server's 15-second lives for sessions, so each read is a new one. That is 7 requests a
+  minute.
+- **Hidden tab:** no request and no drawing. Coming back reads all four once, and the beat starts again from there. A
+  page opened in a background tab still loads once.
+- **A part tells its own age** once its last good read is two minutes old: "Last read at 15:58." under Tokens per hour,
+  "in the 3 hours to 15:58, when they were last read" under Top threads, with the day when that is not today. An answer
+  marked `X-Tokenlayer-Data-Stale` does not count as a new read. The header's clock still tells only the routing read.
+- **The traffic chart** is drawn when its traffic read lands, and by the routing read only when that changed an account's
+  name or a stretch with the split off. A slow or failed read therefore never holds back the other one. The chart ends at
+  the time its traffic was read, so hours nobody read are not drawn as hours without use. Keyboard focus and an open
+  readout stay on their hour. The thread and log lists are drawn only when their content changed.
+- **Copy** says "Copied" only when the browser confirmed it. Otherwise the id appears beside the button, selected, until
+  the next copy.
 
 ## Refresh usage (`POST /api/refresh`)
 
