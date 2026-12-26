@@ -191,7 +191,9 @@ export function main(path) {
       ok &&= pass;
       const limit = budget(row, hasBase && !(mainRed && row.direction !== 'pass') ? before : undefined);
       const delta = Number.isFinite(values[row.id]) && Number.isFinite(before) ? values[row.id] - before : 'n/a';
-      const excess = row.direction === 'min' ? limit - values[row.id] : values[row.id] - limit;
+      // `budget` reads a lost value of main as 0. Then the red line must name the loss, not a limit.
+      const lost = before === null && baseIds.has(row.id) && Object.hasOwn(apart, row.id);
+      const excess = lost ? NaN : row.direction === 'min' ? limit - values[row.id] : values[row.id] - limit;
       const missing = Object.hasOwn(apart, row.id) ? 'missing measurement. The job property measured this row; run that job again, not only this one.' : 'missing measurement';
       if (!pass) console.error(`${row.id}: ${Number.isFinite(excess) && Number.isFinite(values[row.id]) ? `+${Number(excess.toFixed(3))} ${row.unit ?? 'units'} ${row.direction === 'min' ? 'below floor' : 'over budget'}` : missing}`);
       lines.push(`| ${[row.id, row.metric, hasBase ? (mainRed ? `main red (${before ?? 'MISSING'})` : before) : 'bootstrap', values[row.id], limit, typeof delta === 'number' ? `${delta >= 0 ? '+' : ''}${Number(delta.toFixed(3))}` : delta, !pass ? 'FAIL' : row.reportOnly === true ? 'REPORT ONLY' : 'PASS'].map(cell).join(' | ')} |`);

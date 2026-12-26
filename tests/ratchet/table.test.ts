@@ -324,7 +324,10 @@ test('measured on one machine and judged on another gives the same table and exi
     const speed = row('redactor-throughput-mbps', { ...min, command: 'node ratchet/measure.mjs redactor' });
     const ingest = row('ship-ingest-rows-s', { ...min, ceiling: 0, command: 'bun ratchet/r1.ts ship-ingest-rows-s' });
     put({ 'ratchet/rows.json': JSON.stringify({ schema: 1, rows: [...rows, speed, ingest] }) });
-    whole.rows = new Bun.CryptoHasher('sha256').update(readFileSync(join(cwd, 'ratchet/rows.json'))).digest('hex');
+    main = commit('main has the timed rows');
+    put({ later: '' });
+    head = commit('a PR on it');
+    Object.assign(whole, { base: main, measured: main, candidate: head, rows: new Bun.CryptoHasher('sha256').update(readFileSync(join(cwd, 'ratchet/rows.json'))).digest('hex') });
     Object.assign(whole.values, { [speed.id]: [20, 21.5], [ingest.id]: [40_000.5, 41_000] });
 
     const { over: _, ...lacking } = whole.values;
@@ -335,11 +338,13 @@ test('measured on one machine and judged on another gives the same table and exi
     expect([largest.answer.status, largest.answer.output], largest.stderr).toEqual([0, 'median=21.5\n']);
     // A number can be 0, and the redactor can fail. Both are for the judge.
     expect(run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: value('over', [0, 0]) }).answer.status).toBe(0);
-    expect(run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: value(speed.id, [20, null]) }).answer.verdicts).toEqual([`${speed.id}: missing measurement${again}`]);
+    for (const [pair, verdict] of [[[20, null], `missing measurement${again}`], [[null, 21.5], `missing measurement${again}`], [[20, 19.5], '+0.5 units below floor']] as const)
+      expect(run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: value(speed.id, pair) }).answer.verdicts).toEqual([`${speed.id}: ${verdict}`]);
     for (const [name, record, sentence] of [
       ['nothing', '', 'is missing'],
       ['cut short', JSON.stringify(whole).slice(0, -20), 'is cut short'],
       ['too long', long(16_001), 'is over 16000 bytes'],
+      ['too long in bytes only', change({ more: 'é'.repeat(8_000) }), 'is over 16000 bytes'],
       ['null', 'null', 'has another format'],
       ['another format', change({ version: 2 }), 'has another format'],
       ['another base', change({ base: head }), `is about another base commit (${head}, not ${main})`],
