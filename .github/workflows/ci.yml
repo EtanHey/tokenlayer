@@ -12,13 +12,15 @@ jobs:
   work:
     runs-on: ubuntu-latest
     steps:
-      - run: sleep 45
+      - run: sleep 5
   ci:
     needs: work
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - env:
-          BODY: ${{ github.event.pull_request.body }}
-        run: |
-          if [[ "$BODY" == *"final: red"* ]]; then exit 1; fi
+      - run: sleep 1
+  # Not required, and still running when `ci` is green: does GitHub call that BLOCKED too?
+  slow:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 90
