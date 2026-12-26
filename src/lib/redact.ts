@@ -115,7 +115,7 @@ function redactAssignments(text: string, nesting = 0, finish = false): string {
     parts.push(text.slice(copied, start), mask);
     copied = scan.lastIndex = end;
   }
-  let string: RegExpExecArray | null | undefined;
+  let string: RegExpExecArray | null | undefined, bad: RegExpExecArray | undefined;
   for (let match; (match = scan.exec(text));) {
     const { index, 0: prefix, 1: flag, 2: key } = match;
     if (!finish && !sensitiveKey(flag ?? key)) { // Rescan a flag's trailing tab escape or a backslashed key.
@@ -125,13 +125,16 @@ function redactAssignments(text: string, nesting = 0, finish = false): string {
       continue;
     }
     while (string === undefined || (string && strings.lastIndex <= index)) string = strings.exec(text);
-    if (string && string.index < index && scan.lastIndex < strings.lastIndex) {
+    if (string && string !== bad && string.index < index && scan.lastIndex < strings.lastIndex) {
       try {
         const decoded = JSON.parse(string[0]) as string;
         const safe = nesting < 32 ? redactAssignments(decoded, nesting + 1, finish) : REDACTED;
         replace(string.index, strings.lastIndex, JSON.stringify(safe));
         continue;
-      } catch { /* A shell-quoted or malformed string is handled as raw text below. */ }
+      } catch {
+        // Keep scanning raw text without retrying this token at every assignment or mark.
+        bad = string;
+      }
     }
     // Only extend masks in the already sanitized text. Never skip an assignment
     // in the original scan or scan an unbounded quoted word just to discard it.

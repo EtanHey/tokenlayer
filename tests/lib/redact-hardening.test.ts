@@ -271,10 +271,12 @@ describe("authentication schemes after secret flags", () => {
     expect(restored).toBe(0);
   });
 
-  test("repeated quoted headers scale linearly from 100 to 400 kB", () => {
-    const line = "--token Bearer password:\"\\''\n";
+  test.each([
+    ["quoted headers", "", "--token Bearer password:\"\\''\n", ""],
+    ["a malformed string", '"password=\\q ', ["--token", "Bearer", "a", ""].join(" "), '\\q"'],
+  ])("repeated flags in %s scale linearly from 100 to 400 kB", (_, prefix, line, suffix) => {
     const measure = (bytes: number) => {
-      const input = line.repeat(Math.ceil(bytes / line.length));
+      const input = prefix + line.repeat(Math.ceil(bytes / line.length)) + suffix;
       const start = process.cpuUsage();
       redactText(input);
       return process.cpuUsage(start).user;
