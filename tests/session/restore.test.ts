@@ -87,6 +87,40 @@ describe.skipIf(!clickhouseBinary())("session restore → real ClickHouse and CL
     }
   });
 
+  test.each([
+    ["two-lines", "{}\n{}\n"],
+    ["missing-lf", "{}"],
+  ])("rejects a correctly hashed row with bad framing (%s) before publishing", async (id, raw) => {
+    const data = Buffer.from(raw);
+    await ch.client.insert("session_events", [{
+      machine: "test", path: `/${id}.jsonl`, generation: "g", byte_offset: 0, session_id: id,
+      raw, line_bytes: data.length, content_hash: hash(data), ts: `${recentDay(3)} 00:00:00.000`,
+    }]);
+    const result = await cli(id, "--to", join(dir, id));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("archive row is not one complete LF-terminated line");
+    expect(result.stdout).toBe("");
+    expect(readdirSync(dir)).not.toContain(id);
+  });
+
+  test("receipt.json stays private under umask 022", async () => {
+    const raw = "{}\n";
+    await ch.client.insert("session_events", [{
+      machine: "test", path: "/private.jsonl", generation: "g", byte_offset: 0, session_id: "private",
+      raw, line_bytes: Buffer.byteLength(raw), content_hash: hash(Buffer.from(raw)), ts: `${recentDay(3)} 00:00:00.000`,
+    }]);
+    // Set the mask in the child only. A restrictive inherited mask could hide a public receipt.
+    const proc = Bun.spawn(["/bin/sh", "-c", 'umask 022 && exec "$@"', "restore",
+      join(root, "bin/tokenlayer"), "session", "restore", "private", "--to", join(dir, "private")], {
+      cwd: root, env: { PATH: process.env.PATH, TOKENLAYER_ENV_FILES: "/dev/null", CLICKHOUSE_URL: ch.client.config.url },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect(code, stderr).toBe(0);
+    const receipt = receiptFrom(stdout);
+    expect(statSync(join(receipt.directory, "receipt.json")).mode & 0o777).toBe(0o600);
+  });
+
   test("source blank lines are rejected as gaps; an unshipped tail is never claimed complete", async () => {
     const gap = join(dir, "gap.jsonl"), tail = join(dir, "tail.jsonl");
     const line = (id: string) => `{"sessionId":"${id}"}\n`;

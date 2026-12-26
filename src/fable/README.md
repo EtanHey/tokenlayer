@@ -56,7 +56,10 @@ can wake early from one-second management polls for quota status/reset,
 cooldown or newly observed rejection changes. The writer confirms priorities
 and catalogs through the management API. Before the first PATCH it journals
 an affinity release for any catalog shrink or any change of the top account
-under reset-first ordering, in either direction. Both catalogs can stay open
+under reset-first ordering, in either direction. Before removing models from
+one account, partition updates its peer first if needed and confirms the peer
+lists every model being removed. Priorities can briefly tie during a swap.
+Both catalogs can stay open
 while a session remains bound to the old top. With no reset times or with
 `--fable-on-a`, a priority change still triggers release only when A recovers.
 An unchanged top and unchanged catalogs create no new obligation. A pending
