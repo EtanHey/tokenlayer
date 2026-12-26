@@ -3,6 +3,7 @@ import { claudeSummary } from './claude-meter';
 import { labelHash } from '../lib/hash';
 import { redactDeep } from '../lib/redact';
 import { quotaFacts } from '../steer/quota';
+import { isFable } from '../fable/core';
 import type { Cooldown, Credential } from '../steer/types';
 
 // Five writer cycles (60 s) and twenty drain cycles (15 s); matches dashboard Claude freshness.
@@ -77,7 +78,10 @@ const fableOnly = (pattern: string) => pattern.split('*').some(piece => piece.in
 
 export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(claude).map(c => {
-    const a = quotaFacts(c, now), fields = signals(c);
+    // Active describes an ordinary request. Keep every account-wide block.
+    const cooldowns = c.cooldowns?.filter(cd =>
+      cd.scope !== 'model' || typeof cd.model_key !== 'string' || !isFable(cd.model_key));
+    const a = quotaFacts({...c, cooldowns}, now), fields = signals(c);
     // quotaFacts expires each saved refusal at that window's own reset.
     const rejected = a.block !== 0 || c.status === 'rejected';
     return { c, a, fields, rejected };

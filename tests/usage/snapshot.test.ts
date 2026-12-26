@@ -28,6 +28,28 @@ const fb21 = account('fb21', 100, 1), dc7e = account('dc7e', 50, 2);
 const ordinary = ['claude-opus-4-6', 'claude-sonnet-4-6'];
 const active = (...files: unknown[]) => snapshot({files}, now).accounts.map(c => c.active);
 
+const fableCooldown = {scope:'model', model_key:'claude-fable-5', remaining_seconds:60};
+test('a Fable-only cooldown leaves the ordinary winner allowed and active', () => {
+  const files = [{...fb21, status:'active', unavailable:false, cooldowns:[fableCooldown]}, dc7e];
+  expect(snapshot({files}, now).accounts.map(c => [c.status, c.active])).toEqual([
+    ['allowed', true], ['allowed', false],
+  ]);
+});
+for (const [name, block] of Object.entries({
+  'credential scope': {cooldowns:[{...fableCooldown, scope:'credential'}]},
+  'missing scope': {cooldowns:[{...fableCooldown, scope:undefined}]},
+  'ordinary model alongside Fable': {cooldowns:[fableCooldown, {...fableCooldown, model_key:ordinary[0]}]},
+  'missing model key': {cooldowns:[{...fableCooldown, model_key:undefined}]},
+  'account error alongside Fable': {status:'error', cooldowns:[fableCooldown]},
+})) {
+  test(name + ' still rejects the account', () => {
+    const files = [{...fb21, ...block}, dc7e];
+    expect(snapshot({files}, now).accounts.map(c => [c.status, c.active])).toEqual([
+      ['rejected', false], ['allowed', true],
+    ]);
+  });
+}
+
 const reset = Date.parse('2026-12-25T21:00:00Z');
 function refusal(window: string, at?: number) {
   const prefix = 'anthropic-ratelimit-unified-' + window + '-';
