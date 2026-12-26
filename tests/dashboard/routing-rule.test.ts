@@ -75,16 +75,22 @@ async function read(scene: Scene = {}) {
   // for that model (under the reset order, one whose week resets much later). One model at a time: the fixed split
   // keeps a cooled Fable model where it is while another Fable model can go.
   const timed = s.fableSplit !== "fable-on-a" && accounts.some((c: any) => c.order?.week || c.order?.five);
-  const can = (id: string, m: string) => {
-    const x = hub.obs.find((c: any) => c.id === id), y = observed("healthy"), fable = m.startsWith("claude-fable-");
-    y.quota = structuredClone(y.quota); y.catalog = [...models];
-    if (timed) y.quota!.signals![prefix + "7d-Reset"] = String((now + 400 * H) / 1000);
+  // `at`: the same question at a later time, with the limits that have ended by then gone and the others still as fresh as now.
+  const can = (id: string, m: string, at = now) => {
+    const x = structuredClone(hub.obs.find((c: any) => c.id === id)), y = observed("healthy"), fable = m.startsWith("claude-fable-");
+    for (const q of at > now ? [x.quota, ...Object.values(x.model_quotas ?? {})] as any[] : []) {
+      q.observed_at = new Date(Date.parse(q.observed_at) + at - now).toISOString();
+      for (const w of ["7d", "7d_oi", "5h"]) if (Number(q.signals[`${prefix}${w}-Reset`]) * 1000 <= at)
+        Object.assign(q.signals, { [`${prefix}${w}-Utilization`]: "0", [`${prefix}${w}-Status`]: "allowed", [`${prefix}${w}-Reset`]: String((at + 168 * H) / 1000) });
+    }
+    y.quota = { ...structuredClone(y.quota!), observed_at: new Date(at).toISOString() }; y.model_quotas = { [FABLE]: y.quota }; y.catalog = [...models];
+    if (timed) y.quota!.signals![prefix + "7d-Reset"] = String((at + 400 * H) / 1000);
     const q = plan({ ...s, fableSplit: timed ? "reset-first" : "fable-on-a", fableAccount: fable || timed ? id : "healthy",
-      baseline: { [id]: { ...s.baseline[id]!, models: [m] }, healthy: { ...s.baseline[id]!, models: [m], id: "healthy", name: "healthy", email: "healthy", auth_index: "healthy" } } }, [x, y], now);
+      baseline: { [id]: { ...s.baseline[id]!, models: [m] }, healthy: { ...s.baseline[id]!, models: [m], id: "healthy", name: "healthy", email: "healthy", auth_index: "healthy" } } }, [x, y], at);
     const other = q.desired.healthy!, own = q.desired[id]!, serves = (f: any) => allowed([m], f).length > 0;
     return serves(own) && (!serves(other) || own.priority! > other.priority!);
   };
-  return { st, accounts, goes, words, cards, when, can, ...words() };
+  return { st, accounts, goes, words, cards, when, can, now0: now, ...words() };
 }
 const all = (id: string) => ({ [FABLE]: id, [OPUS]: id, [SONNET]: id });
 
@@ -170,9 +176,29 @@ test("the fixed split with a limit on each side: the two limits as they are, nev
   expect(r.now).toBe(`Now: a is out of Fable until ${r.when(20)}, and b has used 96% of its week (resets ${r.when(48)}). Everything goes to b first.`);
   // a over the early limit too, and allowed: Fable's refusal is what stops Fable, the account is not out.
   const over = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(0.96); a.fableOut(20); b.week(48); } });
-  expect(over.now).toBe(`Now: a is out of Fable until ${over.when(20)}, so Fable is on b.`);
+  expect(over.now).toStartWith(`Now: a is out of Fable until ${over.when(20)} and has used 96% of its week`);
   const both = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(1); b.week(48); b.used(1); } });
   expect(both.now).toBe(`Now: both accounts are out (a until ${both.when(24)}, b until ${both.when(48)}). Everything tries b first.`);
+});
+
+test("two limits on one account: the time that is said is never before the last of them ends", async () => {
+  // a's whole account cools down for an hour, and Fable is refused until hour 20: a is back in an hour, Fable is not.
+  const cooled = (a: Tools, b: Tools) => { a.week(24); a.fableOut(20); a.cool(null, 1); b.week(48); };
+  const split = await read({ split: "fable-on-a", set: cooled });
+  expect(split.now).toBe(`Now: a is out until ${split.when(1)} and out of Fable until ${split.when(20)}, so Fable is on b.`);
+  expect([split.can("a", OPUS, split.now0 + H), split.can("a", FABLE, split.now0 + H), split.can("a", FABLE, split.now0 + 20 * H)]).toEqual([true, false, true]);
+  const reset = await read({ set: cooled });
+  expect(reset.now).toBe(`Now: a is out until ${reset.when(1)} and out of Fable until ${reset.when(20)}, so everything is on b.`);
+  // The account's own limit ends last: its time covers Fable too.
+  const longer = await read({ split: "fable-on-a", set: (a, b) => { cooled(a, b); a.cool(null, 30); } });
+  expect(longer.now).toBe(`Now: a is out until ${longer.when(30)}, so Fable is on b.`);
+  // The split's own early limit holds Fable back after the refusal ends.
+  const early = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(0.96); a.fableOut(20); b.week(48); } });
+  expect(early.now).toBe(`Now: a is out of Fable until ${early.when(20)} and has used 96% of its week (resets ${early.when(24)}), so Fable is on b.`);
+  const both = await read({ split: "fable-on-a", set: (a, b) => { cooled(a, b); b.used(1); } });
+  expect(both.now).toBe(`Now: a is out until ${both.when(1)} and out of Fable until ${both.when(20)}, and b is out until ${both.when(48)}. Everything tries b first.`);
+  const bothReset = await read({ set: (a, b) => { cooled(a, b); b.used(1); } });
+  expect(bothReset.now).toBe(`Now: a is out until ${bothReset.when(1)} and out of Fable until ${bothReset.when(20)}, and b is out until ${bothReset.when(48)}. Everything tries a first.`);
 });
 
 test("an old Fable refusal is not the reason now: the controller counts one for five minutes", async () => {
@@ -281,10 +307,13 @@ test("a routing that is on but still holds old sessions says so, with what holds
 
 test("over many states, the rule line, the now line, the lanes and the cards all match the plan", async () => {
   const states: ((t: Tools) => void)[] = [() => {}, (t) => t.used(0.97, "allowed_warning"), (t) => t.used(1), (t) => t.cool(null, 1), (t) => t.fableOut(10),
-    (t) => t.cool(OPUS, 3), (t) => t.cool(FABLE1, 3), (t) => { t.fableOut(10); t.readAgo(30); }];
+    (t) => t.cool(OPUS, 3), (t) => t.cool(FABLE1, 3), (t) => { t.fableOut(10); t.readAgo(30); },
+    // Two limits on one account, either one ending last.
+    (t) => { t.cool(null, 1); t.fableOut(10); }, (t) => { t.cool(null, 15); t.fableOut(10); }, (t) => { t.cool(null, 1); t.used(1); },
+    (t) => { t.used(0.97, "allowed_warning"); t.fableOut(10); }, (t) => { t.cool(null, 1); t.used(0.97, "allowed_warning"); }];
   const NAMES: Record<string, string[]> = { Fable: [FABLE, FABLE1], "Fable 5.2": [FABLE], "Fable 5.1": [FABLE1], Opus: [OPUS, OPUS5], "Opus 5.5": [OPUS], "Opus 5": [OPUS5], Sonnet: [SONNET], "Every model": five };
   const ids = (list: string) => list.split(/, | and /).flatMap((n) => { if (!NAMES[n]) throw Error("unknown name " + n); return NAMES[n]!; });
-  let seen = 0;
+  let seen = 0, timedClauses = 0;
   for (const split of ["reset-first", "fable-on-a"] as const) for (const [wa, wb] of [[24, 48], [48, 24], [null, null]] as const)
     for (const sa of states) for (const sb of states) {
       const r = await read({ split, models: five, set: (a, b) => { if (wa) a.week(wa); if (wb) b.week(wb); sa(a); sb(b); } });
@@ -309,6 +338,21 @@ test("over many states, the rule line, the now line, the lanes and the cards all
         if (new RegExp(`\\b${id} is out of Fable`).test(r.now)) check([id, able.filter((m) => /fable/.test(m))], [id, []]);
         for (const [, list] of r.now.matchAll(new RegExp(`\\b${id} is out for ([\\w. ,]+?)(?= until|, so|, and|;|\\. )`, "g"))) check([id, ids(list!).filter((m) => able.includes(m))], [id, []]);
       }
+      // The last time said of an account is when the models the sentence is about can go there again, by plan(), and not a
+      // minute sooner. A clause that ends in a limit with no known end promises nothing.
+      for (const id of ["a", "b"]) {
+        const [, clause] = new RegExp(`\\b${id} ((?:is out|has used) .*?|until .*?)(?=, so |, but |, and [ab] |, [ab] until |;|\\)\\. |\\. |\\.$)`).exec(text) ?? [];
+        if (!clause || !/(?:until [\w: ]+|\(resets [^)]+\))$/.test(clause)) continue;
+        const ends = [1, 3, 10, 15, 24, 48].filter((h) => clause.includes(r.when(h))), at = r.now0 + Math.max(...ends) * H;
+        check([clause, ends.length > 0], [clause, true]);
+        const named = /is out for ([\w. ,]+?) until/.exec(clause)?.[1];
+        const lane = named ? ids(named) : /^is out of Fable/.test(clause) ? five.slice(0, 2) : timed ? five : five.filter((m) => /fable/.test(m) === (id === "a"));
+        // A cooldown of one model alone is said by its own name, never as the end of the whole lane's.
+        const about = named ? lane : lane.filter((m) => !r.accounts[id === "a" ? 0 : 1].cooldowns.some((c: any) => c.model_key === m && Date.parse(c.retry_at) > at));
+        check([clause, about.filter((m) => !r.can(id, m, at))], [clause, []]);
+        check([clause, lane.some((m) => !r.can(id, m, at - 60_000))], [clause, true]);
+        timedClauses++;
+      }
       // The rule line: with nothing out, the reset order means the earliest week takes every model.
       if (timed && sa === states[0] && sb === states[0]) check(one, wa! < wb! ? "a" : "b");
       for (const [i, id] of ["a", "b"].entries()) {
@@ -321,5 +365,6 @@ test("over many states, the rule line, the now line, the lanes and the cards all
       }
       seen++;
     }
-  expect(seen).toBe(384);
+  expect(seen).toBe(6 * 13 * 13);
+  expect(timedClauses).toBeGreaterThan(500);
 });
