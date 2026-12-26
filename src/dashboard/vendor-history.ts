@@ -345,5 +345,5 @@ export function startVendorCollection(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
   const timer = setInterval(tick,60000);
   timer.unref();
   tick();
-  return () => clearInterval(timer);
+  return Object.assign(() => clearInterval(timer), {collect});
 }

@@ -121,7 +121,7 @@
     big.classList.toggle("none", !known);
     put(big, known ? pct(l.left) : l.left === null ? "Not read" : "");
     put(unit, !known ? "" : l.capacity === 100 ? "left" : `left of ${l.capacity}%`);
-    line.classList.toggle("wide", !!note.icon || l.left === null);
+    line.classList.toggle("wide", !!note.words && (!!note.icon || l.left === null));
     line.innerHTML = (note.icon ? ICON[note.icon] : "") + esc(note.words);
     for (const b of el.querySelectorAll(".seg button")) {
       const x = c.limits.find((q) => q.id === b.dataset.limit);
@@ -262,13 +262,16 @@
     for (const v of document.querySelectorAll(".val, .plot .hand")) v.remove();
     line.hidden = at.hidden = t === null;
     $("limits").classList.toggle("reading", t !== null);
-    if (t === null) return;
+    const ds = [...document.querySelectorAll(".limits .d")];
+    if (t === null) return ds.forEach((d) => d.classList.remove("under"));
     const box = $("days"), w = box.clientWidth, x = (t - from) / (to - from) * w, own = answer.cards.find((c) => c.provider === p);
     line.style.transform = `translateX(${box.offsetLeft + Math.round(x)}px)`;
     const said = own && t > now && t === limitOf(own).empty_at ? about(t, now) : t;
     at.textContent = `${wd(said)} ${dn(said)} ${mon(said)}, ${hm(said)}`;
-    const half = at.offsetWidth / 2;
-    at.style.left = Math.min(w - half, Math.max(half, x)) + "px";
+    const half = at.offsetWidth / 2, mid = Math.min(w - half, Math.max(half, x));
+    at.style.left = mid + "px";
+    // A day half under the label would read as another word.
+    ds.map((d) => Math.abs(parseFloat(d.style.left) - mid) < half + d.offsetWidth / 2 + 2).forEach((on, i) => ds[i].classList.toggle("under", on));
     for (const el of cards()) {
       const c = cardOf(el), l = limitOf(c), plot = el.querySelector(".plot"), g = geo(plot), v = valueAt(l, now, t), more = [];
       for (const r of allResets(l).filter((q) => q.t === t)) {
@@ -282,7 +285,9 @@
       val.innerHTML = (v && v.kind !== "unknown" ? pct(v.v) : t <= now ? "Not read" : "Not known") + more.map((m) => `<small>${esc(m)}</small>`).join("");
       tick.className = "hand";
       plot.append(tick, val);
-      const px = g.x(t), y = v ? g.y(v.v, l.capacity || 100) : g.base, bw = val.offsetWidth, bh = val.offsetHeight;
+      const px = g.x(t), y = v ? g.y(v.v, l.capacity || 100) : g.base;
+      val.style.maxWidth = Math.max(px, g.w - px) - 10 + "px"; // on a phone the words wrap beside the hand, inside the card
+      const bw = val.offsetWidth, bh = val.offsetHeight;
       tick.style.transform = `translateX(${Math.round(px)}px)`;
       val.style.left = (px + 10 + bw > g.w ? px - 10 - bw : px + 10) + "px";
       val.style.top = Math.min(g.h - bh, Math.max(0, y - bh / 2)) + "px";
@@ -319,6 +324,12 @@
     const isOpen = () => pop.classList.contains("on"), ours = (n) => !!n && (btn.contains(n) || pop.contains(n));
     const show = (on, atOnce) => {
       clearTimeout(timer);
+      // Beside the facts (not under them, as on a phone) the last card's panel moves up as far as the window needs.
+      if (on && !isOpen()) {
+        pop.style.marginTop = "";
+        const top = el.getBoundingClientRect().top + pop.offsetTop, over = top + pop.offsetHeight + 12 - innerHeight;
+        if (pop.offsetLeft > btn.offsetLeft + btn.offsetWidth && over > 0) pop.style.marginTop = -Math.min(over, Math.max(0, top - 12)) + "px";
+      }
       pop.classList.toggle("at-once", !!atOnce);
       pop.classList.toggle("on", on);
       btn.setAttribute("aria-expanded", String(on));

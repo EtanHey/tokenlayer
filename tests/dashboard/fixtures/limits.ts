@@ -1,0 +1,99 @@
+// Invented readings for the Usage limits page, one scene per state of the design, served by the real handler: its own SQL
+// readers, forecast and account names run, only the store, the hub and the vendor snapshot are made up. Every time is
+// relative to `now`, so a picture taken with a fixed clock always looks the same.
+import { page } from "../../../src/dashboard/page";
+import { createHandler } from "../../../src/dashboard/server";
+import { labelHash } from "../../../src/lib/hash";
+import type { AgyRefresh } from "../../../src/usage/agy-quota";
+import { observed } from "../../fable/fixtures";
+
+const H = 3_600_000, WEEK = 168 * H, MIN = 60_000;
+/** Left now, hours to the next reset (null: the vendor names none), what was left just before the last reset, and how
+ * long ago an empty meter reached its end. */
+type Meter = { left: number; reset: number | null; before: number; dry?: number };
+type Scene = { a: Meter; b: Meter; fableA: Meter; fableB: Meter; codex: Meter; grok: Meter; gemini: Meter; other: Meter; short: Meter };
+const meter = (left: number, reset: number | null, before = 20, dry?: number): Meter => ({ left, reset, before, dry });
+const usual: Scene = { a: meter(14, 35.3, 4), b: meter(52, 107, 31), fableA: meter(48, 35.3, 27), fableB: meter(83, 107, 52),
+  codex: meter(37, 58.7, 12), grok: meter(74, 81.2, 41), gemini: meter(58, 47, 33), other: meter(71, 26.5, 44), short: meter(63, 2.4) };
+export const SCENES = {
+  usual,
+  /** Both Claude accounts, Codex and Gemini's five hours are used up. */
+  empty: { ...usual, a: meter(0, 11, 3, 5), b: meter(0, 59, 18, 2), fableA: meter(26, 11, 27), fableB: meter(64, 59), codex: meter(0, 20.4, 0, 9),
+    short: meter(0, 1.6, 20, 0.4) },
+  /** So little is used that nothing runs out before the ruler ends. */
+  never: { ...usual, a: meter(96, 35.3, 93), b: meter(97, 107, 92), fableA: meter(99, 35.3, 98), fableB: meter(98, 107, 97),
+    codex: meter(97, 58.7, 91), grok: meter(98, 81.2, 95), gemini: meter(97, 47, 94), other: meter(99, 26.5, 97) },
+  /** Claude b and Antigravity were never read, Grok names no reset. */
+  unknown: { ...usual, grok: meter(74, null) },
+} satisfies Record<string, Scene>;
+export type SceneName = keyof typeof SCENES;
+
+export const EMAILS = { a: "north@harbor.example", b: "south@lantern.example", codex: "north@harbor.example", cursor: "west@quarry.example" };
+/** The week's use, heavier by day than by night, as a share of the use between two times. */
+const used = (from: number, at: number) => { const f = (t: number) => t + 3 * H * Math.sin((t % (24 * H)) / (24 * H) * 2 * Math.PI); return f(at) - f(from); };
+function readings(m: Meter, now: number, every = 20 * MIN, week = WEEK) {
+  const last = m.reset === null ? now - WEEK : now + m.reset * H - week, stop = m.dry === undefined ? now : now - m.dry * H, rows = [];
+  // An empty meter is not read again: the hub sends that account nothing until it is back.
+  for (let at = now - 40_000; at > now - WEEK; at -= every) {
+    if (at > stop + every) continue;
+    const old = at < last, left = old ? m.before + (100 - m.before) * (1 - used(last - week, at) / used(last - week, last))
+      : 100 - (100 - m.left) * Math.min(1, used(last, at) / used(last, stop)) ** 1.7; // the week gets busier
+    rows.push({ at, left: Math.round(Math.max(0, Math.min(100, left))), reset: m.reset === null ? null : old ? last : last + week });
+  }
+  return rows.reverse();
+}
+
+export type Options = { scene?: SceneName; now?: () => number; origin?: string; page?: typeof page; createHandler?: typeof createHandler;
+  /** Runs before each store read, so a test can hold it back or fail it. */
+  before?: (sql: string) => void | Promise<void>; refresh?: () => Promise<AgyRefresh> };
+/** The dashboard over one scene. `scene` can be changed between reads: the next build of the answer sees the new one. */
+export function limitsDashboard(o: Options = {}) {
+  const clock = o.now ?? Date.now, state = { scene: o.scene ?? "usual" as SceneName, collected: 0 };
+  const iso = (t: number) => new Date(t).toISOString();
+  const scene = () => SCENES[state.scene] as Scene;
+  const missing = (id: string) => state.scene === "unknown" && (id === "b" || id.startsWith("antigravity"));
+  const claude = (now: number) => Object.entries({ a: ["a", "b"], fable: ["fableA", "fableB"] } as const).flatMap(([m, keys]) => keys.flatMap((key, i) =>
+    missing("ab"[i]!) ? [] : readings(scene()[key], now).map((r) => ({ credential: labelHash("ab"[i]!), meter: m === "fable" ? m : "weekly", at: r.at,
+      u: (100 - r.left) / 100, reset: r.reset, available: r.at }))));
+  const vendors = (now: number) => ([["codex", "codex", "7d"], ["cursor", "grok", "30d"], ["antigravity-gemini-weekly", "gemini", "7d"],
+    ["antigravity-other-weekly", "other", "7d"], ["antigravity-gemini-5h", "short", "5h"]] as const).flatMap(([vendor, key, window]) => missing(vendor) ? []
+    : readings(scene()[key], now, ...(window === "5h" ? [20 * MIN, 5 * H] as const : [])).filter((r) => window !== "5h" || r.at > now - 3 * H)
+      .map((r) => ({ vendor, window, at: r.at, pct: 100 - r.left, reset: r.reset })));
+  const hub = { observations: async () => (["a", "b"] as const).map((id) => {
+    const now = clock(), m = scene()[id], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
+    const quota = missing(id) ? undefined : { observed_at: iso(now - 40_000), signals: {
+      "Anthropic-Ratelimit-Unified-7d-Utilization": String(1 - m.left / 100), "Anthropic-Ratelimit-Unified-7d-Status": m.left ? "allowed" : "rejected",
+      "Anthropic-Ratelimit-Unified-7d-Reset": String((now + m.reset! * H) / 1000),
+      "Anthropic-Ratelimit-Unified-7d_oi-Utilization": String(1 - f.left / 100), "Anthropic-Ratelimit-Unified-7d_oi-Status": "allowed",
+      "Anthropic-Ratelimit-Unified-7d_oi-Reset": String((now + f.reset! * H) / 1000) } };
+    return { ...base, email: EMAILS[id], quota, model_quotas: { "claude-fable-5-2": quota } };
+  }) };
+  const handles = { codex: "c".repeat(32), cursor: "d".repeat(32) };
+  const snapshot = async () => {
+    const now = clock(), row = (m: Meter, handle: string, window: string, windows: object[] = []) => ({ pct: 100 - m.left, observed_at: iso(now - 40_000),
+      resets_at: m.reset === null ? null : iso(now + m.reset * H), window, stale: false, account_handle: handle, windows });
+    const plan = (id: string, pct: number) => ({ id, pct, resets_at: iso(now + 81.2 * H), window: "30d" });
+    return { observed_at: iso(now), vendors: { codex: row(scene().codex, handles.codex, "7d"),
+      cursor: row(scene().grok, handles.cursor, "30d", [plan("totalPercentUsed", 26), plan("autoPercentUsed", 19), plan("apiPercentUsed", 65)]) } } as any;
+  };
+  const handler = (o.createHandler ?? createHandler)({
+    logins: ["fixture"], origin: o.origin ?? "https://dash.test", secret: "fixture", page: o.page ?? page, path: "/nonexistent-limits/state.json",
+    hub: hub as any, vendorSnapshot: snapshot, t3Threads: () => null, handReading: async () => null, agyQuota: async () => null,
+    vendorIdentity: async (provider) => EMAILS[provider as "codex" | "cursor"],
+    m4: async () => ({ state: "missing", usage: null, fetched_at: null }), collectVendors: async () => { state.collected++; },
+    agyRefresh: o.refresh ?? (async () => ({ provider: "antigravity", outcome: "read", joined: null, requested_at: iso(clock()), attempted_at: iso(clock()),
+      read_at: iso(clock()), error: null })),
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      await o.before?.(sql);
+      // The weekly readings only: every other question of the dashboard gets an empty table.
+      if (/ORDER BY credential, meter, at/.test(sql)) return claude(clock()) as T[];
+      if (/ORDER BY vendor, window, at/.test(sql)) return vendors(clock()) as T[];
+      return [];
+    } } });
+  const ask = (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("Tailscale-User-Login", "fixture");
+    return handler(new Request(new URL(path, o.origin ?? "https://dash.test"), { ...init, headers }));
+  };
+  return { state, ask, handler };
+}

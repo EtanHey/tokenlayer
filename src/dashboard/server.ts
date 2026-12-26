@@ -135,6 +135,8 @@ export function createHandler(o: {
   agyQuota?: () => ReturnType<typeof readAgyFile>;
   /** Refresh usage for Antigravity: one locked agy usage --json run (docs/agy-quota.md); tests inject a fixture. */
   agyRefresh?: () => Promise<AgyRefresh>;
+  /** One vendor collection now, so a reading agy just wrote is in the history the limits are worked out from. */
+  collectVendors?: () => Promise<unknown>;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
@@ -148,7 +150,7 @@ export function createHandler(o: {
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
-  const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), mode: () => load().mode,
+  const limits = limitsAnswer(o.ch, { observations: async () => named(await o.hub.observations()), mode: () => load().mode,
     ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
     events: o.events || o.warmLimits && !o.path ? history : undefined }, o.warmLimits);
   let usageLast: { at: number; body: string } | null = null;
@@ -201,6 +203,20 @@ export function createHandler(o: {
     const signedIn = !authBlocked(c, now) && ["active", "error", "pending", "refreshing"].includes(c.status ?? "");
     if (!maskKey || !c.auth_index || c.disabled || !signedIn) return null;
     return accountHandle(maskKey, ["hub-claude", c.auth_index], c.email);
+  }
+  type Who = Record<string, { name?: string; handle?: string | null }>;
+  /** What the limits page calls each account: the short name every view shows, and the handle a deliberate reveal sends back.
+   * Never an address. The last hub read's names stay through an outage, as the cards themselves do. */
+  let claudeWho: Who = {};
+  function named(obs: Observation[]) {
+    const label = labeller(obs.map(c => c.email));
+    claudeWho = Object.fromEntries(obs.map(c => [labelHash(c.auth_index), { name: label(c.email), handle: claudeHandle(c) }]));
+    return obs;
+  }
+  async function vendorWho(): Promise<Who> {
+    const snapshot = await Promise.resolve().then(() => (o.vendorSnapshot ?? o.vendors)?.()).catch(() => null);
+    const rows = snapshot && "vendors" in snapshot ? snapshot.vendors : null;
+    return { codex: { handle: rows?.codex?.account_handle }, grok: { handle: rows?.cursor?.account_handle } };
   }
   function history() {
     const p = o.events ?? eventPath();
@@ -273,7 +289,10 @@ export function createHandler(o: {
         // agy can take up to its 30 s deadline, longer than Bun's 10 s idle limit for a silent response.
         server?.timeout(r, 60);
         const joined = agyRefreshing !== null;
-        agyRefreshing ??= (o.agyRefresh ?? (() => refreshAgy()))().finally(() => {
+        agyRefreshing ??= (o.agyRefresh ?? (() => refreshAgy()))().then(async result => {
+          if (result.outcome === "read") await o.collectVendors?.().catch(() => {}); // else the minute's own collection has it
+          return result;
+        }).finally(() => {
           agyRefreshing = null;
           // The next read of either route goes back to the file this run wrote.
           cache.drop(key => JSON.parse(key)[1] === "/api/vendors");
@@ -332,7 +351,8 @@ export function createHandler(o: {
         if (u.pathname === "/api/accounts") return json(await accounts(true));
         if (u.pathname === "/api/limits") {
           server?.timeout(r, 20);
-          return json(await limits(r.headers.get("X-Tokenlayer-Refresh") === "1"));
+          const [answer, vendors] = await Promise.all([limits(r.headers.get("X-Tokenlayer-Refresh") === "1"), vendorWho()]);
+          return json({ ...answer, who: { ...claudeWho, ...vendors } });
         }
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
@@ -767,6 +787,7 @@ export function start(page?: (token: string, view: View) => string) {
       secret: crypto.randomUUID(),
       identityKey: accountKey(config),
       vendorSnapshot: async () => current ?? readVendorSnapshot(),
+      collectVendors: () => stopCollection.collect(),
       hub: routingHub(env, ch),
       fableAccount: env.TOKENLAYER_FABLE_ACCOUNT,
       ch,

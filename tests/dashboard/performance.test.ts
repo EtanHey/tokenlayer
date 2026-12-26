@@ -36,7 +36,7 @@ test("compresses eligible text for gzip clients, including HTML and JSON", async
 
 test("asset URL tracks the content and matching validators return a bodyless 304 after authentication", async () => {
   const get = dashboard();
-  const html = await get("/");
+  const html = await get("/agents");
   expect(html.headers.get("Cache-Control")).toBe("no-store");
   const path = (await html.text()).match(/src="(\/overview\.js\?v=[a-f0-9]+)"/)?.[1];
   expect(path).toBeDefined();

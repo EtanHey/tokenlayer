@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeHub, state } from "../fable/fixtures";
 import { createHandler } from "../../src/dashboard/server";
-import { page } from "../../src/dashboard/page";
+import { page } from "./fixtures/old-usage-page"; // "/" is drawn by overview.js here; the page of today: serveLimits, at the end
 import { readHandReading } from "../../src/dashboard/hand-reading";
 import { macNote, vendorCollector } from "../../src/dashboard/vendor-history";
 import { readVendorSnapshot } from "../../src/dashboard/vendors";
