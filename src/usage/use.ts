@@ -4,13 +4,12 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseEnv } from 'node:util';
+import { codexTotalSql as totalSql } from '../lib/codex-total';
 
 export type UseWindow = { sessions: number; requests: number; input_tokens: number | null; output_tokens: number | null; credits: number | null };
 export type Use = { observed_at: string | null; source: string; last_error?: string; '24h'?: UseWindow; '7d'?: UseWindow };
 const VENDORS = ['antigravity', 'kiro', 'codex'], source = 'clickhouse:session_events';
 
-// Canonical cumulative usage, so JSON key order cannot re-credit a refresh.
-const totalSql = `toString(mapSort(JSONExtract(raw,'payload','info','total_token_usage','Map(String,UInt64)')))`;
 // Recent replay/revision dedup plus capped history for active Codex paths (both window cuts).
 export const useSql = (now: number) => `WITH fromUnixTimestamp64Milli(${Math.trunc(now)})-INTERVAL 1 DAY AS d,
 recent AS (SELECT if(match(path,'/[.](gemini/antigravity-cli/brain|t3/userdata/providers/antigravity)/'),
