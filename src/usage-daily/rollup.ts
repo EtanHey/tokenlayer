@@ -211,17 +211,18 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
            ) AS originator
     FROM tokenlayer.session_events AS e
     WHERE e.ts > toDateTime64(0, 3, 'UTC')
-      AND e.harness = 'codex'
       AND e.type = 'session_meta'${rowFilter}
     GROUP BY e.machine, e.path
 ), file_meta AS (
     SELECT fh.machine AS machine, fh.path AS path,
            multiIf(
+               co.originator = 'T3 Code', 'codex',
                fh.harness = 't3' AND match(fh.path, '${T3_ANTIGRAVITY_PATH_SQL}'), 'antigravity',
                fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 'sdk-ts', 'claude',
                fh.harness
            ) AS harness,
            multiIf(
+               co.originator = 'T3 Code', 't3-code',
                fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 'sdk-ts', 'agent-sdk',
                fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 't3-code', 't3-stamped',
                fh.harness = 't3', 't3-code',
@@ -238,7 +239,6 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
                    coalesce(co.originator, '') = 'codex-tui', 'codex-cli',
                    coalesce(co.originator, '') IN ('codex_exec', 'codex_sdk_ts'), 'codex-scripted',
                    coalesce(co.originator, '') = 'Codex Desktop', 'codex-desktop',
-                   coalesce(co.originator, '') = 'T3 Code', 't3-code',
                    'other'
                ),
                'other'
