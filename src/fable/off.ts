@@ -111,10 +111,10 @@ export async function restoreOff(
     persist(s);
     throw error;
   }
-  // Only the history append is optional after a confirmed, durable OFF.
+  // Let the caller report an append failure without undoing a confirmed OFF.
   try {
     emit({ op, stage: "off", status: "readback", at: new Date().toISOString() });
-  } catch {
-    return { historyWriteFailed: true };
+  } catch (error) {
+    return { error };
   }
 }

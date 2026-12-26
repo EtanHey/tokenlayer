@@ -6,6 +6,31 @@ import { applyRouting } from "../../src/fable/routing";
 import { fakeHub, state } from "./fixtures";
 
 for (const mode of ["partition", "off"] as const) {
+  test(`run reports the history error after saving confirmed ${mode}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "routing-events-"));
+    const path = join(dir, "state"), events = join(dir, "events");
+    const hub = { ...fakeHub(), reloadBindings: async () => {} };
+    const initial = state();
+    initial.mode = initial.requested.mode = mode;
+    initial.applied = mode === "partition" ? "OFF" : "ON";
+    initial.partitionReadbackLogged = true;
+    const intents = mode === "partition" ? 1 : hub.obs.length;
+    let writes = 0;
+    try {
+      await expect(applyRouting(initial, "run", hub, {
+        path,
+        get events() { return ++writes === intents + 1 ? dir : events; },
+      })).rejects.toThrow(/EISDIR/);
+      expect(writes).toBe(intents + 1);
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      expect(saved.applied).toBe(mode === "partition" ? "ON" : "OFF");
+      expect(saved.pending).toBeUndefined();
+      if (mode === "partition") expect(saved.partitionReadbackLogged).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   test(`${mode} keeps confirmation when only the history readback fails`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "routing-events-"));
     const path = join(dir, "state"), events = join(dir, "events");

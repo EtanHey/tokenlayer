@@ -35,7 +35,7 @@ export async function applyRouting(
   hub: ExecutorHub,
   options: { account?: string; path?: string; events?: string; who?: "dashboard"; ch?: Pick<ClickHouse, "insert"> },
 ): Promise<State & { historyWriteFailed?: boolean }> {
-  let historyWriteFailed = false;
+  let historyFailure: { error: unknown } | undefined;
   const persist = (state: State) => save(state, options.path);
   const emit = (entry: unknown) => event(options.who ? { ...entry as object, who: options.who } : entry, options.events);
   const before = JSON.stringify(s);
@@ -45,8 +45,7 @@ export async function applyRouting(
     const confirmed = command === "run" && s.applied === "OFF" && !s.pending &&
       await offReadback(s, hub).then(() => true, () => false);
     if (!confirmed) {
-      const result = await restoreOff(s, hub, s.pending?.op ?? crypto.randomUUID(), persist, emit);
-      historyWriteFailed = !!result?.historyWriteFailed;
+      historyFailure = await restoreOff(s, hub, s.pending?.op ?? crypto.randomUUID(), persist, emit);
     }
   } else {
     s = await migrate(s, hub);
@@ -71,18 +70,19 @@ export async function applyRouting(
     if (recordPartition) {
       try {
         emit({ op, stage: "partition", status: "readback", at: new Date().toISOString(), ...observation });
-      } catch {
-        historyWriteFailed = true;
+      } catch (error) {
+        historyFailure = { error };
       }
       // Even a previously logged partition needs a fresh observation after a failed append.
-      s.partitionReadbackLogged = !historyWriteFailed;
+      s.partitionReadbackLogged = !historyFailure;
       persist(s);
     }
   }
+  if (historyFailure && command === "run") throw historyFailure.error;
   if (options.ch) await shipBestEffort(options.ch, writeErr, options.events);
-  if (historyWriteFailed) {
+  if (historyFailure) {
     return {
-      ...s, historyWriteFailed,
+      ...s, historyWriteFailed: true,
       reason: `${s.reason}. The hub confirmed the change. The controller could not write routing history.`,
     };
   }
