@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { expect, test as unit } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "../support/clickhouse-gate";
@@ -7,7 +7,7 @@ import { applySchema } from "../../src/lib/schema";
 import { ClickHouse } from "../../src/lib/clickhouse";
 import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { rollupDaily, type RollupOptions } from "../../src/usage-daily/rollup";
-import { batches, loadState, saveState, type State } from "../../src/usage-daily/shares";
+import { batches, loadState, refreshShares, saveState, sharesSQL, type State } from "../../src/usage-daily/shares";
 import { readExistingDaily, writeDailyDiff } from "../../src/usage-daily/store";
 import type { UsageDailyRow } from "../../src/usage-daily/types";
 
@@ -184,6 +184,46 @@ test("the scheduled command keeps its state under the home folder, says what it 
   } finally { await t.stop(); }
 }, 30_000);
 
+unit("shares and checksums require a shared snapshot on the finished query", () => {
+  const sql = sharesSQL([{ machine: "fixture", path: "/a" }], ["p"], recentDay(1));
+  expect(sql).toMatch(/\bSETTINGS\b[^;]*\benable_shared_storage_snapshot_in_query\s*=\s*1\b/);
+});
+
+test("a part arriving before checksums and gone by the next run stops counting", async () => {
+  const t = await setUp();
+  try {
+    const day = recentDay(1), path = "/a.jsonl";
+    await t.ch.exec("SYSTEM STOP MERGES tokenlayer.session_events");
+    await t.ch.insert("session_events", [line({ path, day }), line({ path, day })]);
+    const parts = async () => (await t.ch.queryJSON<{ name: string }>(
+      "SELECT name FROM system.parts WHERE database = 'tokenlayer' AND table = 'session_events' AND active"
+    )).map(r => r.name);
+    const before = await parts();
+    const reads: string[] = [];
+    t.kept.before = async sql => {
+      if (sql.includes(SIGNATURES)) reads.push("parts");
+      else if (sql.includes(READS_SHARES)) reads.push("shares");
+      else if (sql.includes("FROM tokenlayer.session_events")) {
+        reads.push("checksums");
+        await t.ch.insert("session_events", [line({ path, day, input_tokens: 1234 })]);
+      }
+    };
+    const first = await refreshShares(t.kept, null, day);
+    expect([...first.shares.values()][0]!.shares![0]!.input_tokens).toBe(1254);
+    const extra = (await parts()).filter(name => !before.includes(name));
+    expect(extra).toHaveLength(1);
+    await t.ch.exec(`ALTER TABLE tokenlayer.session_events DROP PART '${extra[0]}'`);
+    expect(await parts()).toEqual(before);
+    const next = await refreshShares(t.ch, first.state, day);
+    expect([...next.shares.values()][0]!.shares![0]!.input_tokens).toBe(20);
+    expect(next.pathsRead).toBe(1);
+    expect(reads).toEqual(["parts", "checksums", "parts", "shares"]);
+    reads.length = 0;
+    expect((await refreshShares(t.kept, next.state, day)).pathsRead).toBe(0);
+    expect(reads).toEqual(["parts"]);
+  } finally { await t.stop(); }
+}, 45_000);
+
 test("rows that land while a run reads are in the next run, whatever their ingested_at says", async () => {
   const t = await setUp();
   try {
@@ -271,8 +311,8 @@ test("a run killed at any statement, a statement that fails, a file that cannot 
         await t.same();
       }
     }
-    // The four reads of the shares: the table itself, its parts, the checksums and the files.
-    expect(wentOn).toBe(4);
+    // Table identity, parts on both sides of the checksum read, checksums and files.
+    expect(wentOn).toBe(5);
     expect(readdirSync(join(t.file, "..")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
 
     await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 }), line({ path: "/c.jsonl", day: d1, machine: "m4" })]);
@@ -369,10 +409,14 @@ test("the daily comparison finds wrong shares also while lines arrive, says when
     // New files in both rows, before each of the first `rounds` full computations and again after it.
     let n = 0;
     const disturb = (rounds: number) => {
-      let full = 0;
+      let full = 0, afterFull = false;
       t.kept.before = async (sql) => {
-        if (sql.includes(FULL)) full++;
-        else if (!full || !sql.includes(SIGNATURES)) return;
+        if (sql.includes(FULL)) {
+          full++;
+          afterFull = true;
+        } else if (afterFull && sql.includes(SIGNATURES)) {
+          afterFull = false;
+        } else return;
         if (full <= rounds) for (const project of ["tokenlayer", "brainlayer"]) await add(`/new-${++n}.jsonl`, project);
       };
       return () => { t.kept.before = null; return full; };
