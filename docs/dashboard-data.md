@@ -328,26 +328,29 @@ only what the hub has confirmed, from reads of the same refresh:
   `priority`), resolved per model: each model goes to the one highest-priority account whose catalog has it (two at the
   same priority: no account is first). The lanes then group those models by account, so a single-model spill (an
   Opus-only cooldown on the other account moves Opus to the Fable account while Sonnet stays) shows exactly that mix.
-- **Why, under the reset order**, comes from each account's `order` in `/api/accounts`: `{ out, week, five, fable }`, the
-  controller's own ranking of that account (`drainRank`: whether it is out, and its next weekly and five-hour reset in
-  epoch ms, null when unknown). `order` is null when the history behind it could not be read; then the page says who
-  serves and that it cannot say why. A single model's move is explained by its own live cooldown or by `order.fable`; a
-  high weekly or Fable meter moves nothing under this rule and is never given as a cause.
+- **Why, under the reset order**, comes from each account's `order` in `/api/accounts`: `{ out, week, five, fable }`,
+  the controller's own ranking of that account (`drainRank`: whether it is out, and its next weekly and five-hour
+  reset in epoch ms, null when unknown). The stored weekly history counts only in the modes `manual` and `auto`, as in
+  the controller, never in `partition` or `drain`. When `order` is missing, the page says who serves and that it
+  cannot say why. A single model's move is explained by its own live cooldown or by `order.fable`; a high weekly or
+  Fable meter moves nothing under this rule and is never given as a cause.
 - **Whether Fable's own limit counts** is the controller's answer under both rules: `order.fable`, which the server gets
   by asking the real `plan()`. The controller counts a refusal for five minutes, so an idle account's old refusal is not
-  given as a reason. It is null when it was not asked (the account is out anyway); without it, only a fresh reading counts.
+  given as a reason. The account's other limits are set aside for the question, so it also holds while the account is out.
+  It is null when `plan()` gave no answer; without it, only a fresh reading counts.
 - **Names.** A family is named as a whole ("Opus") only when all its models are together. When it is divided, each model
   is named by its version ("Opus 5.5"), on the now line, in the lanes and on the account cards.
 - **Until when, and why under the fixed split**, comes from current evidence only, with the controller's own limits
-  (`thresholds` in the state; by default weekly at 95%, Fable at 99%): the account's status, a live cooldown that applies
-  to that model (credential-wide, or on that model), a current weekly reading at its cap, and Fable's own limit
-  (above). A stale reading is neutral, as in the
-  planner; a held weekly one (idle account, true until its reset) counts. "Both accounts are out" is said only when
-  neither can take any model; otherwise each limit is said as it is ("a is out of Fable", "b has used 96% of its week")
-  and where everything goes. This rule moves Fable only as a whole, and the line says so when one Fable model waits. The time is when the lane-wide block clears (a
-  narrower model cooldown never replaces it); separate model cooldowns give a time only when they agree. With no such
-  time, none is shown. When the hub moved traffic but no current reading says why, the line says it moved and does not
-  guess the reason.
+  (`thresholds` in the state; by default weekly at 95%, Fable at 99%): the account's status, a live cooldown that
+  applies to that model (credential-wide, or on that model), a current weekly reading at its cap, and Fable's own
+  limit (above). A stale reading is neutral, as in the planner; a held weekly one (idle account, true until its reset)
+  counts. "Both accounts are out" is said only when neither can take any model; otherwise each limit is said as it is
+  ("a is out of Fable", "b has used 96% of its week") and where everything goes. This rule moves Fable only as a
+  whole, and the line says so when one Fable model waits. The time is when that cause ends (a narrower model cooldown
+  never replaces it). When another limit on the whole lane ends later, it is said too ("a is out until 15:00 today and
+  out of Fable until Sun 10:05"), under both rules, so no time is named before the lane can return; separate model
+  cooldowns give a time only when they agree. With no such time, none is shown. When the hub moved traffic but no
+  current reading says why, the line says it moved and does not guess the reason.
 - **Old sessions.** When routing is on but the hub has not yet released the sessions bound to the old order (its reason
   says "affinity refresh pending"), a notice says so, with the hub's own words when a hub upgrade holds it back.
 - **Off** is said only when the hub confirms it (`applied: "OFF"`). A requested OFF the hub has not confirmed (status

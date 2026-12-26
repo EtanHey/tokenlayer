@@ -33,7 +33,7 @@ import {
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { defaults, drainRank, hasWeekly, intent, plan, usesResetOrder, type Observation, type State } from "../fable/core";
+import { currentQuota, defaults, drainRank, hasWeekly, intent, plan, usesResetOrder, type Observation, type State } from "../fable/core";
 import { type ExecutorHub, locked, statePath } from "../fable/io";
 import { applyRouting, routingHub } from "../fable/routing";
 import { eventPath } from "../fable/storage";
@@ -87,20 +87,26 @@ export function quota(q: Observation["quota"], window: string) {
   };
 }
 /** Whether Fable's own limit keeps Fable off this account now, by asking the controller's real plan(), so the dashboard
- * never decides for itself which refusal still counts. The question depends on the rule in force.
- * Reset order: would a first account that can't serve Fable hand it to this one? (Null when this one is out anyway.)
- * Fixed split: does Fable leave this account when nothing but its Fable limit is against it? */
-export function fableLimited(s: State, c: Observation, timed: boolean, now = Date.now()): boolean | null {
+ * never decides for itself which refusal still counts. The account is asked about with its other limits taken away, so the
+ * answer also holds while the whole account is out for a shorter time. The question depends on the rule in force.
+ * Reset order: would a first account that can't serve Fable hand it to this one?
+ * Fixed split: does Fable leave this account? */
+export function fableLimited(s: State, raw: Observation, timed: boolean, now = Date.now()): boolean | null {
+  const c = currentQuota(s, raw, now), signals = Object.fromEntries(Object.entries(c.quota?.signals ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const id = "beside:" + c.id, soon = String(Math.floor(now / 1000) + 1), p = "anthropic-ratelimit-unified-";
   const beside: Observation = { ...c, id, name: id, auth_index: id, email: id, status: "active", disabled: false, unavailable: false,
     quota_blocked: false, next_retry_after: undefined, last_weekly: undefined, model_quotas: {},
     cooldowns: timed ? [{ scope: "model", model_key: FABLE_MODEL, retry_at: new Date(now + 3_600_000).toISOString() }] : [],
     quota: { observed_at: new Date(now).toISOString(), signals: { [p + "7d-utilization"]: "0", [p + "7d-status"]: "allowed",
       [p + "7d-reset"]: soon, [p + "5h-utilization"]: "0", [p + "5h-status"]: "allowed", [p + "5h-reset"]: soon } } };
-  const own: Observation = timed ? { ...c, cooldowns: c.cooldowns?.filter(x => x.scope !== "model") }
-    : { ...c, status: "active", disabled: false, unavailable: false, next_retry_after: undefined, cooldowns: [] };
-  const asked: State = { ...s, mode: "partition", fableSplit: timed ? "reset-first" : "fable-on-a", fableAccount: timed ? id : c.id,
-    thresholds: timed ? s.thresholds : { ...s.thresholds, weeklyExhaustedAt: Infinity },
+  // The week reads as open, the five-hour window is dropped, and so is a general status that speaks for either of them.
+  if (signals[p + "7d-utilization"] !== undefined) signals[p + "7d-utilization"] = "0";
+  if (signals[p + "7d-status"] !== undefined) signals[p + "7d-status"] = "allowed";
+  const general = /^(5h|five_hour|7d|seven_day)$/i.test(signals[p + "representative-claim"] ?? "") ? ["representative-claim", "status", "reset", "utilization"] : [];
+  for (const k of ["5h-status", "5h-reset", "5h-utilization", ...general]) delete signals[p + k];
+  const own: Observation = { ...c, status: "active", disabled: false, unavailable: false, quota_blocked: false, next_retry_after: undefined,
+    last_weekly: undefined, cooldowns: [], quota: c.quota && { ...c.quota, signals } };
+  const asked: State = { ...s, mode: "partition", fableSplit: timed ? "reset-first" : "fable-on-a", fableAccount: timed ? id : c.id, recovery: {},
     baseline: Object.fromEntries([own, beside].map(x => [x.id, { schemaVersion: 2, provenance: "dashboard", id: x.id, name: x.name,
       auth_index: x.auth_index, email: x.email, excluded_models: null, priority: null, models: [FABLE_MODEL] }])) as State["baseline"] };
   if (timed && drainRank(asked, own, now).rank === 2) return null;
@@ -508,20 +514,20 @@ export function createHandler(o: {
     });
   }
   /** What the controller's own rules read for each account, so the page can say why it goes first: whether it is out, its
-   * next weekly and five-hour resets (epoch ms, null when unknown), and whether Fable's own limit keeps Fable off it. Null
-   * for an account whose history could not be read. */
+   * next weekly and five-hour resets (epoch ms, null when unknown), and whether Fable's own limit keeps Fable off it. The
+   * stored weekly history counts only in the modes in which the controller reads it, and a failed read counts as none there
+   * too: the same condition as in `observe` (src/fable/io.ts), so change both together. */
   async function resetOrders(s: ResetState, all: Observation[]) {
     const now = Date.now(), known = (at: number) => Number.isFinite(at) ? at : null;
+    const useHistory = s.mode === "manual" || s.mode === "auto";
     const read = await Promise.all(all.map(async raw => {
-      try {
-        const last_weekly = hasWeekly(raw.quota) ? undefined : await o.hub.lastWeekly?.(raw);
-        const c = last_weekly ? { ...raw, last_weekly } : raw;
-        return { c, rank: drainRank(s, c, now) };
-      } catch { return null; }
+      const last_weekly = useHistory && !hasWeekly(raw.quota) ? await o.hub.lastWeekly?.(raw).catch(() => undefined) : undefined;
+      const c = last_weekly ? { ...raw, last_weekly } : raw;
+      return { c, rank: drainRank(s, c, now) };
     }));
-    const timed = usesResetOrder({ ...s, mode: "partition" }, read.flatMap(r => r ? [r.rank] : []));
-    return read.map(r => r && { out: r.rank.rank === 2, week: known(r.rank.reset), five: known(r.rank.five),
-      fable: fableLimited(s, r.c, timed, now) });
+    const timed = usesResetOrder({ ...s, mode: "partition" }, read.map(r => r.rank));
+    return read.map(({ c, rank }) => ({ out: rank.rank === 2, week: known(rank.reset), five: known(rank.five),
+      fable: fableLimited(s, c, timed, now) }));
   }
   async function accounts(held = false) {
     const all = await o.hub.observations();
