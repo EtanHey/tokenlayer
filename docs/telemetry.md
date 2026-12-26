@@ -58,7 +58,8 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   Coverage checks the last row per key with `FINAL` and rejects mismatched metadata or bytes.
 - `vendor_usage` disables insert deduplication too. Before each insert the collector looks up the
   `(vendor, observed_at)` keys already stored and sends only the missing ones, so polling an unchanged snapshot
-  inserts nothing and the first stored value of a key stays. It deletes delivered inbox files only after that insert
+  inserts nothing and the first real reading of a key stays. A backfilled row does not count as stored: a real reading
+  of the same time replaces it. The collector deletes delivered inbox files only after that insert
   is confirmed or every key was found. The history backfill skips a reading whose vendor already has one in the same
   five minutes, so a rerun stores only what is missing. Two writers that both look before either stores can still
   leave two copies. The table has no version column: the copy inserted last wins, whatever its value. Read with `FINAL`.

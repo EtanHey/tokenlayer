@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ClickHouse } from '../lib/clickhouse';
+import { BACKFILL_SOURCE } from '../lib/vendor-backfill';
 import { ANTIGRAVITY_POOLS, VENDOR_IDS, envelope, poolWindows } from '../usage/vendor-transfer';
 import { VENDOR_RETENTION_DAYS, type readVendorInbox } from '../usage/vendor-queue';
 import { readVendorSnapshot } from './vendors';
@@ -157,11 +158,13 @@ export function vendorCollector(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
     const unique = new Map<string, Row>();
     for (const row of rows) if (!unique.has(rowKey(row))) unique.set(rowKey(row), row);
     // Only fixed vendor names and normalized UTC timestamps enter this bounded lookup. Name the table in the WHERE:
-    // a bare observed_at there is the formatted alias, which equals no key.
+    // a bare observed_at there is the formatted alias, which equals no key. A backfilled row does not count as stored:
+    // the real reading goes in after it, so FINAL picks the real one.
     const keys = [...unique.values()].map(r => `('${r.vendor}', toDateTime64('${r.observed_at}', 3, 'UTC'))`).join(',');
     const existing = await ch.queryJSON<{vendor:string; observed_at:string}>(
       `SELECT vendor, toString(vu.observed_at, 'UTC') AS observed_at FROM tokenlayer.vendor_usage AS vu FINAL
-       WHERE (vu.vendor, vu.observed_at) IN (${keys}) SETTINGS max_execution_time=5`);
+       WHERE (vu.vendor, vu.observed_at) IN (${keys}) AND NOT startsWith(vu.source, '${BACKFILL_SOURCE}')
+       SETTINGS max_execution_time=5`);
     for (const row of existing) unique.delete(rowKey(row));
     if (unique.size) {
       // The token only names the batch: ClickHouse stores a retry again (RETRIES_STORE_AGAIN in src/lib/clickhouse.ts).

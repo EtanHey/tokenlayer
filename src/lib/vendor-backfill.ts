@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import type { ClickHouse } from './clickhouse';
 
+/** Starts the `source` of every backfilled row. The collector replaces such a row with a real reading of the same time. */
+export const BACKFILL_SOURCE = 'triage-v1:';
 type Vendor = 'codex'|'cursor'|'antigravity';
 export type BackfillReading = {vendor:Vendor; pct:number; window:string|null; observed_at:string; source:string; rule:string};
 export type SkippedReading = {vendor:Vendor; source:string; reason:string};
@@ -100,7 +102,7 @@ export async function insertVendorBackfill(ch:Pick<ClickHouse,'queryJSON'|'inser
   for (const [day,rows] of [...days].sort(([a],[b])=>a.localeCompare(b))) {
     const batch = rows.sort((a,b)=>a.observed_at.localeCompare(b.observed_at)||a.vendor.localeCompare(b.vendor)).map(r=>({
       vendor:r.vendor,pct:r.pct,window:r.window,observed_at:r.observed_at.replace('T',' ').replace('Z',''),
-      reset_at:null,source:`triage-v1:${r.source}`,
+      reset_at:null,source:`${BACKFILL_SOURCE}${r.source}`,
     }));
     const token = createHash('sha256').update(`triage-v2/${day}/${JSON.stringify(batch)}`).digest('hex');
     await ch.insert('vendor_usage',batch,token);

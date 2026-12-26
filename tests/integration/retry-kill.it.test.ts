@@ -113,10 +113,15 @@ for (const writer of ["collector", "backfill"]) test(`vendor ${writer} stores a 
     await write();
     expect({ stored: await stored(), storedAtAck }).toEqual({ stored: 1, storedAtAck: writer === "collector" ? [1] : [] });
 
+    // The first poll stores nothing after the collector's own row, and replaces a backfilled one with a second copy.
+    const copies = writer === "collector" ? 1 : 2;
+    inserts = 0;
+    await poll();
+    expect({ inserts, stored: await stored() }).toEqual({ inserts: copies - 1, stored: copies });
     inserts = 0;
     for (let i = 0; i < 10; i++) await poll();
     expect(await insertVendorBackfill(counted, [reading])).toBe(0);
-    expect({ inserts, stored: await stored() }).toEqual({ inserts: 0, stored: 1 });
+    expect({ inserts, stored: await stored() }).toEqual({ inserts: 0, stored: copies });
 
     const answers = async () => ({
       weekly: await ch.queryJSON(vendorSQL(now - 120000, now)),
@@ -131,11 +136,11 @@ for (const writer of ["collector", "backfill"]) test(`vendor ${writer} stores a 
     // Two collectors can both look before either stores: this one saw no key.
     const late = (pct: number) => vendorCollector({ queryJSON: async () => [], insert: ch.insert.bind(ch) }, () => read(pct), () => now)();
     await late(12);
-    expect(await stored()).toBe(2);
+    expect(await stored()).toBe(copies + 1);
     expect(await answers()).toEqual(one);
     // No version column: the copy inserted last wins.
     await late(42);
-    expect(await stored()).toBe(3);
+    expect(await stored()).toBe(copies + 2);
     expect(await answers()).toMatchObject({ weekly: row(42), live: row(42), backfill: { accepted: [] },
       api: { vendors: { codex: { history: [{ pct: 42 }], history_coverage: [{ from_pct: 42 }] } } } });
   } finally { await server.stop(); }
