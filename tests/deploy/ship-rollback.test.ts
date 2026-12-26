@@ -48,7 +48,8 @@ case "$1" in
     test -s custom.generations.log || exit 9
     echo "stop $link" >> events
     test ! -f fail || exit 1
-    rm loaded ;;
+    rm loaded
+    if test -f loseSight; then touch uncertain; fi ;;
   bootstrap)
     if test -f busy; then mv busy retried; echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi
     test ! -f loaded && test ! -s custom.generations.log && test ! -s .config/tokenlayer/backfill-state.json.generations.log || exit 8
@@ -124,10 +125,17 @@ test("printed ship and pin rollback use the guarded commands on each Mac", async
   expect(f.events()).toEqual(["stop " + next, "start " + next + " old"]);
 });
 
-test("an unknown launchd status cannot be mistaken for a stopped shipper", async () => {
+for (const after of [false, true]) test("unreadable rollback status after bootout=" + after, async () => {
   const f = fixture();
-  fs.writeFileSync(join(f.home, "uncertain"), "");
-  expect((await f.pin("use", old)).code).not.toBe(0);
+  fs.writeFileSync(join(f.home, after ? "loseSight" : "uncertain"), "");
+  const result = await f.pin("use", old);
+  expect(result.code).not.toBe(0);
+  expect(result.err).toContain("Rerun the same rollback command");
+  expect(result.err).not.toContain("retry the install");
+  if (after) {
+    expect(result.err).toContain(label + " may be stopped");
+    expect(f.events()).toEqual(["stop " + next]);
+  }
   expect(f.current()).toBe(next);
   expect(fs.statSync(f.log).size).toBeGreaterThan(0);
 });

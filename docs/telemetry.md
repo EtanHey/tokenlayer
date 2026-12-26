@@ -304,8 +304,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   message (credited on the first line per `message.id`); Codex `token_count.last_token_usage` is credited unless the
   running total is unchanged, and `token_usage_record` lines (same numbers) are not credited.
   `input_tokens` means uncached input for both harnesses (Codex `input_tokens - cached_input_tokens`).
-- The daemon picks up un-checkpointed files only if modified in the last 24 h; `--backfill [--since DATE]` does history
-  at `--rate-mb` (default 5 MB/s).
+- By default, the daemon skips uncheckpointed files last modified more than 24 hours before it started.
+  To include older files, run `--backfill --since <date>` with a date early enough to cover them (`--rate-mb` defaults to 5 MB/s).
 - One process per state file: the shipper holds `<statePath>.lock` from before it reads the state until it ends. A
   second one on the same file changes nothing, names the file and exits 1. Give a backfill its own
   `TOKENLAYER_SHIP_STATE`, or it is refused beside the daemon; started while the daemon is down, it keeps the daemon
@@ -341,7 +341,8 @@ can reuse the old generation and mix rows from different revisions.
    On macOS, `stat -f %B "<statePath>.generations.log"` prints only the original log's creation
    time in Unix seconds. Use that as a conservative bound on its first write (the log can be
    truncated and reused). If the log was copied, use the original time or an earlier known date.
-   Set the cutoff one day earlier. It filters uncheckpointed files by modification time, not event date.
+   For daemon state, set the cutoff one day earlier. It filters uncheckpointed files by modification time, not event date.
+   For backfill state, replace the calculated `since` below with the original backfill's `--since` date.
 
    From the previous release that writes v3 snapshots without a log, use the same machine, roots and store:
 
