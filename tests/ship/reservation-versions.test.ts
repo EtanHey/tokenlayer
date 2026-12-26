@@ -136,7 +136,7 @@ for (const lost of [true, false]) test((lost ? "lost" : "restored older") + " sn
   const log = fs.readFileSync(w.log);
   if (lost) fs.unlinkSync(w.journal);
   else saveState(w.journal, loadState(w.statePath));
-  await expect(w.run()).rejects.toThrow("Restore the matching snapshot");
+  await expect(w.run()).rejects.toThrow("docs/telemetry.md#journal-recovery");
   expect(fs.readFileSync(w.log)).toEqual(log);
   fs.writeFileSync(w.journal, original, { mode: 0o600 });
   fs.writeFileSync(w.file, line("one") + line("TWO"));

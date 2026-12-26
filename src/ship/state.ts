@@ -126,7 +126,7 @@ function readState(path: string, legacyError?: string) {
         if (!current || (current.generation === cp.generation
           ? current.offset < cp.offset || (current.offset === cp.offset && current.fingerprint !== cp.fingerprint)
           : !state.files[key] || superseded.get(key)?.has(current.generation) || current.generation !== progress.files[key]?.generation))
-          throw Error(`${log} does not match ${path}. Restore the matching snapshot before continuing.`);
+          throw Error(`${log} does not match ${path}. Restore the matching snapshot. See docs/telemetry.md#journal-recovery`);
       }
       unmatched = true;
       if (reported.get(log) !== base) {

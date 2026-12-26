@@ -113,7 +113,7 @@ test('rollback flips back to an installed commit and kickstarts only after the f
   expect(f.calls.at(-1)).toEqual(['kickstart', 'com.tokenlayer.ship']);
   f.calls.length = 0;
   const seen: string[] = [];
-  useRelease({ root: f.root, sha: f.one, labels: ['com.tokenlayer.ship', 'com.tokenlayer.drain'], kickstart: label => { seen.push(`${label}@${current(f.root)}`); } });
+  await useRelease({ root: f.root, sha: f.one, labels: ['com.tokenlayer.ship', 'com.tokenlayer.drain'], kickstart: label => { seen.push(`${label}@${current(f.root)}`); } });
   expect(seen).toEqual([`com.tokenlayer.ship@${f.one}`, `com.tokenlayer.drain@${f.one}`]);
 });
 

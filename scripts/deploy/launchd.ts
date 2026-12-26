@@ -16,7 +16,7 @@ async function stop(label: string, command: Launchctl, sleep: typeof pause, onSt
   }
   throw Error(`teardown ${label} timed out after 10 seconds`);
 }
-async function bootstrap(label: string, target: string, command: Launchctl, sleep: typeof pause) {
+export async function bootstrap(label: string, target: string, command = ctl, sleep = pause) {
   for (let i = 0; i < 5; i++) {
     const result = command(['bootstrap', domain, target]);
     if (result.status === 0) return; // Loaded, not health-checked. RunAtLoad starts it once; do not kill/restart it.

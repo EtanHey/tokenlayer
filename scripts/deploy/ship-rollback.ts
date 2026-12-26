@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { lockShipState } from '../../src/lib/state-lock';
 import { generationJournal } from '../../src/ship/state';
+import { bootstrap } from './launchd';
 
 const label = 'com.tokenlayer.ship';
 const domain = `gui/${process.getuid!()}`;
@@ -28,7 +29,7 @@ function statePath(file: string) {
 
 /** A KeepAlive job could respawn on the old pin at any moment after the flip.
  * Remove it first. On any failure leave it stopped and propagate the error. */
-export function rollbackShip(change: () => void, restart: boolean, backup?: string) {
+export async function rollbackShip(change: () => void, restart: boolean, backup?: string) {
   const paths = new Set([join(config, 'ship-state.json'), join(config, 'backfill-state.json')]);
   if (existsSync(plist)) paths.add(statePath(plist));
   if (backup) paths.add(statePath(backup));
@@ -50,12 +51,14 @@ export function rollbackShip(change: () => void, restart: boolean, backup?: stri
   } finally {
     for (const unlock of unlocks) unlock();
   }
-  if ((loaded === 0 || restart) && ctl('bootstrap', domain, plist) !== 0)
-    throw Error(`rollback applied but bootstrap of ${label} failed`);
+  if (loaded !== 0 && !restart) return 'stopped';
+  try { await bootstrap(label, plist); }
+  catch (cause) { throw Error(`rollback applied but bootstrap of ${label} failed`, { cause }); }
+  return 'loaded';
 }
 
 export function restoreShip(backup: string) {
-  rollbackShip(() => {
+  return rollbackShip(() => {
     if (spawnSync('cp', ['-p', backup, plist]).status !== 0) throw Error('could not restore ship plist');
   }, true, backup);
 }

@@ -76,6 +76,10 @@ scripts/deploy/setup.sh use <full-sha> --restart com.tokenlayer.ship
 ```
 
 If bootout or folding fails, stop here. Correct the reported problem and rerun the same command.
+For a mismatched log with no matching snapshot, follow [Journal recovery](telemetry.md#journal-recovery)
+before retrying. A full pass with the old release or renaming the log can lose protection
+against a file rewritten in the meantime. Never delete the log.
+Without `--restart com.tokenlayer.ship`, a previously unloaded shipper stays stopped.
 If bootstrap alone fails, the pin has already changed. Check the plist and retry the command
 with `--restart com.tokenlayer.ship`. The printed installer rollback also stops and folds ship
 before restoring its previous plist and again before switching the pin.
