@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, symlinkSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 type Options = { command?: string[]; parent?: string; minimum?: number; quiet?: boolean; cwd?: string; onStderr?: (text: string) => void };
@@ -83,10 +83,10 @@ export async function auditParts(expected: string[], parts: Part[], minimum: num
 export function checkScratch(peak: number, free: number, running: Map<string, string>) {
   // Limit actual RAM separately from the capacity seen by ClickHouse's space checks.
   if (peak >= 4 * 1024 ** 3 || free < 128 * 1024 ** 2) {
-    writeSync(2, 'Test tmpfs reached its 4 GiB usage limit or has less than 128 MiB free. Stopping the job.\n');
+    writeFileSync(2, 'Test tmpfs reached its 4 GiB usage limit or has less than 128 MiB free. Stopping the job.\n');
     for (const [label, text] of running) {
       const tail = text.trimEnd().split('\n').slice(-40).join('\n');
-      writeSync(2, `${label}\n${tail}\n`);
+      writeFileSync(2, `${label}\n${tail}\n`);
     }
     process.exit(1);
   }
