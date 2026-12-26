@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { childEnv } from "../support/child-process";
@@ -71,5 +71,19 @@ describe.skipIf(!clickhouseBinary())("ratchet row jev_unreconciled_24h → real 
     const value = measure();
     expect(value).toBe(0);
     expect(evaluate(row, value)).toBe(true);
+  });
+
+  test("FINAL keeps the measured cost and tokens after a ledger copy disappears", async () => {
+    const reservation = line("reservation", 5, 30);
+    const copy = join(dir, "roots/usage.jsonl");
+    ledger([reservation]);
+    writeFileSync(copy, [reservation, line("reconciliation", 5, 29), ""].join("\n"));
+    const figure = () => ch.client.exec(`SELECT round(sum(cost_usd), 10), sum(input_tokens)
+      FROM tokenlayer.systemone_calls FINAL WHERE reservation_id = '${id(5)}'`);
+    await drain();
+    expect((await figure()).trim()).toBe("0.0000126\t300");
+    renameSync(copy, copy + ".away");
+    await drain();
+    expect((await figure()).trim()).toBe("0.0000126\t300");
   });
 });
