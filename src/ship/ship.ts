@@ -22,8 +22,17 @@ import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "./kiro";
 
 export type ShipRoot = { kind: SourceKind; dir: string };
 
+// The deadline lives only in this daemon. Losing the cache makes outstanding checks due immediately.
+type Progress = FileCheckpoint & { verifyPrefix?: boolean };
+type Prefix = Pick<FileCheckpoint, "identity" | "generation" | "offset" | "fingerprint"> & {
+  verified: number; size: number; hash: ReturnType<typeof createHash>; tail: Buffer;
+};
+const VERIFY_INTERVAL_MS = 10 * 60_000;
+const MAX_PREFIXES = 64;
+const TAIL_BYTES = 64 * 1024;
+
 export type ShipOptions = {
-  cache?: DiscoveryCache;
+  cache?: DiscoveryCache & { prefixes?: Map<string, Prefix> };
   /** Persist per-file retry deadlines for the daemon; one-shot callers default to immediate retry. */
   fileFailureBackoff?: boolean;
   /** Wall clock seam for persisted per-file retry deadlines. */
@@ -104,8 +113,8 @@ function headLines(path: string): string[] {
   return readAt(path, 0, HEAD_LINES_BYTES).toString("utf8").split("\n").slice(0, -1);
 }
 
-/** Stream the entire acknowledged prefix in bounded buffers; never sample the middle away. */
-function prefixHash(path: string, end: number, start = 0, hash = createHash("sha256")) {
+/** A full check always streams the entire acknowledged prefix, including the middle. */
+function prefixHash(path: string, end: number, start = 0, hash = createHash("sha256"), tail?: Buffer) {
   const fd = openSync(path, "r");
   try {
     const buf = Buffer.allocUnsafe(64 * 1024);
@@ -114,6 +123,11 @@ function prefixHash(path: string, end: number, start = 0, hash = createHash("sha
       if (!n) throw new Error("file shortened during prefix verification");
       hash.update(buf.subarray(0, n));
       pos += n;
+      // Capture the overlap with [end - tail.length, end), including across short reads.
+      if (tail && pos > end - tail.length) {
+        const offset = pos - n - (end - tail.length);
+        buf.copy(tail, Math.max(0, offset), Math.max(0, -offset), n);
+      }
     }
     return hash;
   } finally { closeSync(fd); }
@@ -157,6 +171,13 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   const now = opts.now ?? Date.now;
   const state: ShipState = loadState(opts.statePath);
   const cache = opts.cache ?? {};
+  const prefixes = opts.cache && (opts.cache.prefixes ??= new Map<string, Prefix>());
+  if (prefixes?.size) {
+    const time = now();
+    for (const [path, p] of prefixes) {
+      if (time < p.verified || time - p.verified >= VERIFY_INTERVAL_MS) prefixes.delete(path);
+    }
+  }
   const readFolder = folderReader(opts.cache, now);
   const missing = new Set<string>();
   const cursorRegistry = registryReader(cache.cursor, opts.cursorT3StatePath, cursorWorkspaces, value => cache.cursor = value, now, missing);
@@ -224,7 +245,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           }
           // The reboot test seam can supply a synthetic checkpoint identity.
           const original = opts.stat && !compressed ? statSync(physical) : st;
-          let cp: FileCheckpoint | undefined = state.files[path];
+          let cp: Progress | undefined = state.files[path];
           const recorded = generations.files[path];
           const replay = !cp || (recorded && (recorded.generation !== cp.generation || recorded.offset > cp.offset));
           if (replay && recorded) cp = structuredClone(recorded);
@@ -271,17 +292,34 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             cp.generation = generation;
             result.resets++;
           }
+          const cached = prefixes?.get(path);
+          const stable = cp && !compressed && !cp.compressed && !replay && !state.failures?.[path]
+            && cp.birthtimeMs !== undefined && matchesIdentity(cp, st);
+          const warm = stable && cached && st.size >= cached.size && st.size >= cp.offset
+            && cached.identity === cp.identity && cached.generation === cp.generation
+            && cached.offset === cp.offset && cached.fingerprint === cp.fingerprint
+            && admissionNow >= cached.verified && admissionNow - cached.verified < VERIFY_INTERVAL_MS;
           if (!cp) {
             if (st.size === 0) { clearFailure(); continue; }
-          } else if (!compressed && !replay && !cp.compressed && st.size === cp.offset && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
-            clearFailure();
+          } else if (stable && (!cp.verifyPrefix || warm) && st.size === cp.offset
+            && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
             continue;
           }
 
-          // Touched since the last pass: verify identity before trusting the offset, even when the size is unchanged.
+          // Take the entry out until this file succeeds. A retry must verify the complete prefix.
+          prefixes?.delete(path);
+          let tail: Buffer = Buffer.alloc(0);
+          const full = (end: number) => {
+            if (prefixes) tail = Buffer.allocUnsafe(Math.min(end, TAIL_BYTES));
+            return prefixHash(path, end, 0, undefined, prefixes && tail);
+          };
+          const reuse = warm && readAt(path, cached.offset - cached.tail.length, cached.tail.length).equals(cached.tail);
           let hash = createHash("sha256");
           const sameFile = cp && size >= cp.offset && (matchesIdentity(cp, st) || root.kind === "codex");
-          if (sameFile) hash = decoded?.prefix ?? prefixHash(path, cp.offset);
+          if (reuse) {
+            hash = cached.hash.copy();
+            tail = cached.tail;
+          } else if (sameFile) hash = decoded?.prefix ?? full(cp.offset);
           const prefixMatches = !cp || cp.offset === 0 || hash.copy().digest("hex") === cp.fingerprint;
           // Legacy identities cannot use the metadata-only shortcut: verify the entire
           // acknowledged prefix before upgrading, including the authorized reboot fallback.
@@ -317,7 +355,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             const acked = state.files[path];
             const resumable = acked && !compressed && !acked.compressed && acked.generation === cp.generation
               && acked.offset > 0 && acked.offset < cp.offset && acked.parser.harness === cp.parser.harness;
-            const ackedHash = resumable ? prefixHash(path, acked.offset) : undefined;
+            const ackedHash = resumable ? full(acked.offset) : undefined;
             if (resumable && ackedHash!.copy().digest("hex") === acked.fingerprint) {
               cp = structuredClone(acked);
               hash = ackedHash!;
@@ -328,7 +366,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               hash = createHash("sha256");
             }
           }
-          if (cp && !cp.harnessDecided) {
+          // A cached prefix already covers the whole detection window. Only a rewrite
+          // could change that head, so verify it before reclassifying the generation.
+          if (cp && !cp.harnessDecided && !reuse) {
             const decided = detectHarness(root.kind, head());
             if (decided && decided !== cp.parser.harness) {
               // Earlier rows carry the default harness; reship the file so every row agrees.
@@ -342,6 +382,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             }
           }
           if (!cp) cp = fresh();
+          if (!cp.offset) tail = Buffer.alloc(0);
+          if (reuse && cp.offset) cp.verifyPrefix = true;
+          else delete cp.verifyPrefix;
           // Fill legacy blank attribution for new lines only; retain the acknowledged offset.
           if (agy && !cp.parser.cwd) cp.parser.cwd = antigravityCwd(root.dir, path, session, root.kind);
           if (kiro) Object.assign(cp.parser, kiroMetadata(path, cp.parser));
@@ -453,6 +496,10 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             const shippedBytes = nextOffset - cp.offset;
             cp.parser = parser;
             hash = nextHash;
+            if (prefixes && !compressed) {
+              tail = raw.length >= TAIL_BYTES ? Buffer.from(raw.subarray(-TAIL_BYTES))
+                : Buffer.concat([tail.subarray(Math.max(0, tail.length + raw.length - TAIL_BYTES)), raw]);
+            }
             cp.offset = nextOffset;
             cp.fingerprint = fingerprint;
             goodCheckpoint = structuredClone(cp);
@@ -474,10 +521,16 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           if (cp.compressed) {
             cp.compressed.complete = cp.offset === size;
             dirty = true;
+          } else if (prefixes && cp.offset > Math.max(TAIL_BYTES, HEAD_LINES_BYTES)) {
+            const { identity, generation, offset, fingerprint } = cp;
+            prefixes.set(path, { identity, generation, offset, fingerprint, hash, tail, size,
+              verified: reuse ? cached.verified : admissionNow });
+            if (prefixes.size > MAX_PREFIXES) prefixes.delete(prefixes.keys().next().value!);
           }
           if (shippedFromFile) result.files++;
           clearFailure();
         } catch (err) {
+          prefixes?.delete(path);
           const reason = err instanceof Error ? err.message : String(err);
           const message = compressed ? `${sanitizeOutput(physical)}: ${sanitizeOutput(reason)}` : redactText(reason);
           // Keep the class (never the cause's text) so the heartbeat can tell an outage from a bad file.

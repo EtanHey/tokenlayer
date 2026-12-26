@@ -181,6 +181,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   checkpoint loss replays the current generation, and late harness
   classification preserves that generation. Losing both files loses revision lineage and can add replay rows;
   content hashes still protect different archived content. Restore the sidecar to retain lineage.
+- For up to ten minutes between full checks, readers can see the old text of a same-length middle edit
+  alongside new lines under the old generation. The next full check replays the corrected file under a new
+  generation, so readers of the archive can see both versions.
 - A journal ahead of a surviving checkpoint on the same generation (a failed insert, or a stop between the
   journal write and the checkpoint) resumes from the acknowledged checkpoint once both prefixes verify; only the
   unacknowledged suffix re-ships. Before R8 this replayed the whole file from offset 0, so every network blip on
@@ -192,17 +195,19 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   store is still unreachable, the ship pass stops at that file: the other files' journals do not run ahead, and
   the next pass resumes as above. The M4 resolves the hub only through Tailscale's MagicDNS resolver; its router
   has no answer for `*.ts.net`, so a stopped or paused Tailscale shows up as `ENOTFOUND` (R9).
-- Version 3 checkpoints hash the entire acknowledged prefix using streaming 64 KiB buffers. Changed files
-  verify that prefix before resuming; batch hashes extend incrementally, avoiding a full rehash per chunk.
+- Version 3 checkpoints hash the entire acknowledged prefix using streaming 64 KiB buffers. For up to 64
+  recently active plain files, the daemon can extend its running hash after checking identity, size and
+  the last 64 KiB of the prefix. The checkpoint records that a full check is due even if the file goes
+  quiet. Restart, eviction, retry, replay and backfill require full verification before resuming.
   The verified prefix hash is reused to extend batches from their exact source buffers before insertion;
   checkpoint hashes never come from a post-acknowledgement path read. A rewrite additionally hashes the current
   file to derive its revision. The 5 MB/s setting caps shipped
-  bytes; verification reads are additional local disk I/O. Unchanged files skip reads.
+  bytes; verification reads are additional local disk I/O. Unchanged files skip reads until a check is due.
 - Before reserving a plain batch in the journal, the shipper compares the opened file and the
   current path with the file checked at the start of the pass. A replacement, shrink or premature
   EOF fails the file for retry. Positive short reads continue at the next byte. An unfinished
   last line waits for LF. Daily aggregation counts premature EOF as a failed file.
-  Appends between passes cost one extra stat per batch and no extra data reads. If a write
+  After prefix verification, ordinary appends cost one extra stat per batch. If a write
   overlaps a read, growth alone cannot distinguish an append from a longer rewrite. In that
   case the shipper verifies the bytes through the batch and checks the reserved fingerprint
   even when a retry crosses the end of the reservation. Only a longer reservation needs
