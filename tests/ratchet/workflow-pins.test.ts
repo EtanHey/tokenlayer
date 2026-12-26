@@ -3,13 +3,12 @@ import { readFileSync } from "node:fs";
 
 type Step = { uses?: string; with?: Record<string, string>; env?: Record<string, string>; run?: string };
 
-function steps(name: string) {
-  const yaml = readFileSync(`.github/workflows/${name}.yml`, "utf8");
+function steps(name: string, yaml = readFileSync(`.github/workflows/${name}.yml`, "utf8")) {
   const { jobs } = Bun.YAML.parse(yaml) as { jobs: Record<string, { steps: Step[] }> };
   return { file: `${name}.yml`, steps: Object.values(jobs).flatMap((job) => job.steps ?? []) };
 }
 
-const workflows = ["ci", "test"].map(steps);
+const workflows = ["ci", "test"].map((name) => steps(name));
 
 function sameVersion(pins: { file: string; version?: string }[]) {
   const details = pins.map(({ file, version }) => `${file}: ${version}`).join("\n");
@@ -33,6 +32,10 @@ test("the test workflow runs once per push of a PR, and a newer push cancels the
 });
 
 test("ci and test download, verify and cache the same ClickHouse release", () => {
+  checkClickHouse(workflows);
+});
+
+function checkClickHouse(workflows: ReturnType<typeof steps>[]) {
   const versions = workflows.flatMap(({ file, steps }) => {
     const pins: string[] = [];
     for (const step of steps) {
@@ -45,11 +48,15 @@ test("ci and test download, verify and cache the same ClickHouse release", () =>
         expect(match).not.toBeNull();
         pins.push(match![2]);
       }
-      expect(lines.filter((line) => /^(pkg=|curl\s|sha512sum\s)/.test(line))).toEqual([
+      const member = `clickhouse-common-static-${pins.at(-1)}/usr/bin/clickhouse`;
+      const commands = lines.filter((line) => /^(pkg=|curl\s|sha512sum\s|tar\s)/.test(line))
+        .map((line) => line.replace('"${pkg%-amd64.tgz}/usr/bin/clickhouse"', member));
+      expect(commands, `${file}: verify the download and extract the matching ClickHouse archive member`).toEqual([
         ...assignments,
         'curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"',
         'curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg.sha512"',
         'sha512sum -c "$pkg.sha512"',
+        `tar -xzf "$pkg" --strip-components=3 ${member}`,
       ]);
     }
     expect(pins.length).toBeGreaterThan(0);
@@ -62,4 +69,28 @@ test("ci and test download, verify and cache the same ClickHouse release", () =>
     if (file === "ci.yml") expect(caches.length).toBeGreaterThan(0);
     for (const cache of caches) expect(cache.with?.key, file).toContain(`-ch-${version}-`);
   }
-});
+}
+
+for (const shared of [false, true]) {
+  test(`ClickHouse rejects a stale archive member in a ${shared ? "shared" : "single"} install step`, () => {
+    const good = [1, 2, 3, 5].join(".");
+    const stale = [1, 2, 3, 4].join(".");
+    const yaml = `jobs:
+  property:
+    steps:
+      - uses: actions/cache@v4
+        with: { key: linux-ch-${good}-tools }
+      - ${shared ? "&install" : ""}
+        run: |
+          pkg=clickhouse-common-static-${good}-amd64.tgz
+          curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"
+          curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg.sha512"
+          sha512sum -c "$pkg.sha512"
+          tar -xzf "$pkg" --strip-components=3 clickhouse-common-static-${good}/usr/bin/clickhouse
+${shared ? "  suite:\n    steps: [*install]" : ""}`;
+    const other = steps("test", yaml);
+    checkClickHouse([steps("ci", yaml), other]);
+    const mismatched = yaml.replace(`${good}/usr`, `${stale}/usr`);
+    expect(() => checkClickHouse([steps("ci", mismatched), other])).toThrow(/archive member/);
+  });
+}
