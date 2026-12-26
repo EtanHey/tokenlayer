@@ -12,11 +12,11 @@ import { replaceFileSync } from "../lib/atomic-write";
 import { flockLock, type Lock } from "../lib/flock";
 export { flockLock, type Lock } from "../lib/flock";
 /** Connect to 127.0.0.1:port and hang up. Only "refused" proves that nothing listens. */
-export type Connect = (port: number) => Promise<"open" | "refused" | "unknown">;
-export const tcpConnect: Connect = port => new Promise(resolve => {
+export type Connect = (port: number, timeout?: number) => Promise<"open" | "refused" | "unknown">;
+export const tcpConnect: Connect = (port, timeout = 2_000) => new Promise(resolve => {
   const socket = connect({ host: "127.0.0.1", port });
   const done = (r: "open" | "refused" | "unknown") => { clearTimeout(timer); socket.destroy(); resolve(r); };
-  const timer = setTimeout(() => done("unknown"), 2_000);
+  const timer = setTimeout(() => done("unknown"), timeout);
   socket.on("connect", () => done("open"));
   socket.on("error", error => done((error as { code?: string }).code === "ECONNREFUSED" ? "refused" : "unknown"));
 });
@@ -236,18 +236,21 @@ class Run {
    * The one PID listening on the port, "none" only when lsof finds nothing AND a TCP connect is refused, otherwise
    * "unknown" (lsof failed or timed out, odd output, several PIDs, or the port answers while lsof sees nobody).
    */
-  async listener(): Promise<Listener> {
+  async listener(until = Infinity): Promise<Listener> {
     let out = "";
-    try { out = await command(this.d.run, ["lsof", "-nP", `-iTCP:${this.t.port}`, "-sTCP:LISTEN", "-Fp"]); }
+    try { out = await command(this.d.run, ["lsof", "-nP", `-iTCP:${this.t.port}`, "-sTCP:LISTEN", "-Fp"], this.lookTimeout(until)); }
     catch (error) { if (!(error instanceof CommandError && error.kind === "nonzero")) return "unknown"; } // exit 1: no match, or an error
     const pids = [...new Set(out.match(/^p\d+$/gm) ?? [])];
     if (pids.length === 1) return Number(pids[0].slice(1));
     if (pids.length > 1 || out.trim()) return "unknown";
-    return (await (this.d.connect ?? tcpConnect)(this.t.port)) === "refused" ? "none" : "unknown";
+    const left = until - this.d.now();
+    if (left <= 0) return "unknown";
+    return (await (this.d.connect ?? tcpConnect)(this.t.port, Math.min(2000, left))) === "refused" ? "none" : "unknown";
   }
+  lookTimeout(until: number) { return until === Infinity ? undefined : Math.max(1, Math.min(1000, until - this.d.now())); }
   /** The keg version the process was executed from (the kernel resolves the opt symlink), "foreign" if not one of ours, or "unknown". */
-  async exe(rack: string, pid: number): Promise<string | "foreign" | "unknown"> {
-    let out: string; try { out = await command(this.d.run, ["lsof", "-nP", "-p", String(pid), "-a", "-d", "txt", "-Fn"]); } catch { return "unknown"; }
+  async exe(rack: string, pid: number, until = Infinity): Promise<string | "foreign" | "unknown"> {
+    let out: string; try { out = await command(this.d.run, ["lsof", "-nP", "-p", String(pid), "-a", "-d", "txt", "-Fn"], this.lookTimeout(until)); } catch { return "unknown"; }
     const path = out.split("\n").find(l => l.startsWith("n"))?.slice(1);
     if (!path) return "unknown";
     if (!path.startsWith(rack + "/")) return "foreign";
@@ -270,6 +273,26 @@ class Run {
     try { return probeOk(await command(this.d.run, this.t.probe, this.t.probeTimeoutMs, this.probeEnv(), "probe")); }
     catch { return false; }
   }
+  async servingPid(rack: string, expected: string, deadline: number, pid: number, confirmingRestart: boolean) {
+    const until = Math.min(deadline, this.d.now() + 5000);
+    let replacement = confirmingRestart ? pid : undefined;
+    let failure: "no_listener" | "unreadable" = "unreadable";
+    while (this.d.now() < until) {
+      const current = await this.listener(until);
+      failure = current === "none" ? "no_listener" : "unreadable";
+      if (typeof current === "number" && this.d.now() < until) {
+        if (replacement !== undefined && current !== replacement) return "second_restart";
+        if (current !== pid) replacement = current;
+        const version = await this.exe(rack, current, until);
+        if (this.d.now() >= until) break;
+        if (version === expected) return current;
+        if (version !== "unknown") return "wrong_version";
+      }
+      if (this.d.now() + 1000 >= until) break;
+      await this.d.sleep(1000);
+    }
+    return this.d.now() >= deadline ? "deadline" : failure;
+  }
   /** Start on a fixed cadence, with a shared deadline across attempts. Each child is reaped before the next. */
   async probeReady(j: Journal, phase: "upgrade" | "rollback", rack: string, pid: number): Promise<boolean> {
     const { probeReadyAttempts, probeReadyIntervalMs, probeReadyWindowMs, probeTimeoutMs } = this.t;
@@ -281,12 +304,19 @@ class Run {
       .filter((value): value is string => !!value).sort((a, b) => b.length - a.length);
     const env = this.probeEnv();
     const expected = phase === "upgrade" ? j.to : j.from;
-    let confirmingRestart = false;
-    for (let i = 0; i < probeReadyAttempts + Number(confirmingRestart); i++) {
-      const delay = confirmingRestart ? 0 : start + i * probeReadyIntervalMs - this.d.now();
+    const fail = (reason: NonNullable<ProbeReport["verificationFailure"]>) => {
+      report.verificationFailure = reason;
+      this.save();
+      return false;
+    };
+    let confirmingRestart = false, next = start, triesLeft = probeReadyAttempts;
+    while (triesLeft-- > 0) {
+      if (next >= deadline) return fail("deadline");
+      const delay = next - this.d.now();
       if (delay > 0) await this.d.sleep(delay);
       const remaining = deadline - this.d.now();
-      if (remaining <= 0) break;
+      if (remaining <= 0) return fail("deadline");
+      next += probeReadyIntervalMs;
       let attempt: ProbeAttempt, failedOutput = "";
       try {
         const timeout = Math.min(probeTimeoutMs, probeReadyIntervalMs, remaining);
@@ -299,12 +329,13 @@ class Run {
       report.tries = report.attempts.push(attempt);
       this.save();
       if (attempt.error === undefined) {
-        const current = await this.listener();
-        if (typeof current !== "number" || await this.exe(rack, current) !== expected) return false;
+        const current = await this.servingPid(rack, expected, deadline, pid, confirmingRestart);
+        if (typeof current !== "number") return fail(current);
         if (current !== pid) {
-          // A successful request may belong to the previous process. Confirm one replacement within the same deadline.
-          if (confirmingRestart) return false;
           confirmingRestart = true;
+          triesLeft = 2;
+          next = this.d.now();
+          if (deadline - next < Math.min(probeTimeoutMs, probeReadyIntervalMs)) return fail("deadline");
           pid = current;
           continue;
         }
@@ -312,7 +343,11 @@ class Run {
         return true;
       }
       this.log("probe_attempt_failed", { id: j.id, phase, try: report.tries, attempt });
-      if (confirmingRestart) return false;
+      if (confirmingRestart) {
+        if (!triesLeft) return fail("confirmation_failed");
+        const current = await this.servingPid(rack, expected, deadline, pid, true);
+        if (typeof current !== "number") return fail(current);
+      }
     }
     return false;
   }

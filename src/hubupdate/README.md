@@ -81,9 +81,15 @@ with `ANTHROPIC_BASE_URL` = the hub and `ANTHROPIC_API_KEY` = the access key; th
 attempts, scheduled at 0, 25 and 50 seconds. All attempts share a 60-second window, and each command timeout
 is capped by the remaining time and the 25-second interval. The command runner may take extra time to reap a
 timed-out child before the next attempt. After a successful request, both upgrade and rollback check that the
-listener still runs the expected keg. A replacement PID on that keg gets one immediate confirmation probe
-within the same deadline. Another PID change, a missing or unreadable listener, a different keg or failed
-confirmation counts as a failed probe. The target fields
+listener still runs the expected keg. Missing or unreadable observations get another look one second apart
+for up to five seconds. A wrong keg or a second PID change fails immediately.
+
+One replacement PID on the expected keg gets up to two confirmation requests, the first immediately
+and the second 25 seconds later if the first fails. The first needs its full timeout budget (normally
+25 seconds) left. A successful confirmation with the same verified PID ends the check. All observations
+and requests share the original 60-second deadline per phase, including confirmation. The probe report
+records `verificationFailure` as `no_listener`, `unreadable`, `wrong_version`, `second_restart`,
+`deadline` or `confirmation_failed` without including command output. The target fields
 `probeReadyAttempts`, `probeReadyIntervalMs` and `probeReadyWindowMs` configure this schedule.
 Then config and plist must still be byte-identical to the saved copies (the
 new version may rewrite its config on start); a change is a failure that rolls back and halts for a person. Only
