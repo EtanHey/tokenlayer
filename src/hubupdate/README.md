@@ -140,7 +140,9 @@ can be overridden from a JSON file, which is how the stand-in rehearsal ran the 
    `~/.config/tokenlayer/app/current/.tokenlayer-commit` is not the commit you need, run the
    [after-merge install](../../docs/after-merge-install.md), never a pin by hand: every pinned M1 job shares it.
    The install loads the updater even if you had stopped it (first run after 30 minutes), so pause it afterwards
-   with `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. Go on when
+   with `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. Right before every such pause,
+   `launchctl print "gui/$(id -u)/com.tokenlayer.hubupdate"` must say `state = not running`; if a run is going,
+   wait for its end, since a pause can cut off an upgrade. Go on when
    `~/.config/tokenlayer/app/current/scripts/deploy/setup.sh drift m1` prints `ok    hubupdate`; on `DRIFT`, run that
    script with `hubupdate m1` and pause again. "Installed" below means `bin/tokenlayer` in `app/current`.
    Leave the CLIProxyAPI job running.
