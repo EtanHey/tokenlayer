@@ -21,6 +21,8 @@ export type FileCheckpoint = {
   offset: number;
   /** sha256 of all bytes in [0, offset). */
   fingerprint: string;
+  /** A sampled append still owes a full prefix check, including after restart. */
+  auditPending?: boolean;
   /** File identity, extended by a revision hash on in-place rewrites; part of the session_events key. */
   generation: string;
   /** False while the file head has no line that decides the harness (detection is retried). */

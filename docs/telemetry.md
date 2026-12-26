@@ -178,6 +178,14 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   checkpoint hashes never come from a post-acknowledgement path read. A rewrite additionally hashes the current
   file to derive its revision. The 5 MB/s setting caps shipped
   bytes; verification reads are additional local disk I/O. Unchanged files skip reads.
+- An experimental `shipOnce` option, `prefixCache`, keeps the running SHA-256 for up to 4,096 plain
+  files for one hour after their last use. The daemon and backfill leave it off. On growth it checks
+  the first 256 bytes and last 64 KiB of the acknowledged prefix before extending the hash. It records
+  an outstanding audit in the checkpoint. The first pass after restart or after 15 minutes since full
+  verification checks the entire prefix even if growth stopped. A rewrite between the samples followed
+  by an append can archive the suffix in two generations before and after that audit. Those rows have
+  distinct replacement keys. Rotation before the audit can also hide rewritten bytes permanently.
+  Keep full verification enabled for mutable sources.
 - v1/v2 state upgrades atomically to v3 by discarding incompatible checkpoints and replaying files once.
   A durable replay list keeps previously tracked files eligible even under the daemon's 24-hour cutoff and
   across startup or insert failures. Old content-based generations remain archived; counts and token sums

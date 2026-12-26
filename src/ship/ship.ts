@@ -22,6 +22,8 @@ import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "./kiro";
 export type ShipRoot = { kind: SourceKind; dir: string };
 
 export type ShipOptions = {
+  /** Experimental. Share only between sequential daemon passes for one state path. */
+  prefixCache?: Map<string, PrefixEntry>;
   /** Persist per-file retry deadlines for the daemon; one-shot callers default to immediate retry. */
   fileFailureBackoff?: boolean;
   /** Wall clock seam for persisted per-file retry deadlines. */
@@ -63,6 +65,26 @@ export type ShipOptions = {
 export type ShipResult = { files: number; lines: number; bytes: number; resets: number; deferred?: number };
 
 const HEAD_LINES_BYTES = 64 * 1024;
+const AUDIT_MS = 15 * 60_000;
+type PrefixEntry = {
+  checkpoint: string;
+  hash: ReturnType<typeof createHash>;
+  verifiedAt: number;
+  touchedAt: number;
+  size: number;
+  guard: string;
+};
+
+// Keep digests only. The tail read for comparison also seeds the next tail.
+function edges(path: string, offset: number) {
+  const tailLength = Math.min(offset, HEAD_LINES_BYTES);
+  const tail = readAt(path, offset - tailLength, tailLength);
+  const head = offset <= HEAD_LINES_BYTES ? tail.subarray(0, 256) : readAt(path, 0, 256);
+  if (tail.length !== tailLength || head.length !== Math.min(offset, 256)) throw Error("short prefix read");
+  return { head, tail };
+}
+const guard = ({ head, tail }: ReturnType<typeof edges>) =>
+  createHash("sha256").update(head).update(tail).digest("hex");
 let warnedMissingZstd = false;
 
 /** Shared discovery and logical identity for plain files and Codex compressed rollouts. */
@@ -153,6 +175,13 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   if (opts.maxBatchJsonBytes !== undefined && (!Number.isSafeInteger(opts.maxBatchJsonBytes) || opts.maxBatchJsonBytes < 1 || opts.maxBatchJsonBytes > MAX_SERIALIZED_BATCH_BYTES)) throw Error("invalid maxBatchJsonBytes");
   const writeState = opts.writeState ?? saveState;
   const now = opts.now ?? Date.now;
+  const cache = opts.prefixCache;
+  if (cache) {
+    const time = now();
+    for (const [path, entry] of cache) {
+      if (time < entry.touchedAt || time - entry.touchedAt >= 3600_000) cache.delete(path);
+    }
+  }
   const state: ShipState = loadState(opts.statePath);
   let cursorPaths: Map<string, string> | undefined;
   let t3Kiro: Set<string> | undefined;
@@ -230,6 +259,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           let cp: FileCheckpoint | undefined = state.files[path];
           const recorded = generations.files[path];
           const replay = !cp || (recorded && (recorded.generation !== cp.generation || recorded.offset > cp.offset));
+          if (compressed || replay || cp?.compressed) cache?.delete(path);
           if (replay && recorded) cp = structuredClone(recorded);
           const kiroHarness = kiro && ((t3Kiro ??= kiroT3Sessions(opts.kiroT3StatePath)).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
           if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !(opts.fileFailureBackoff && state.failures?.[path]) && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
@@ -264,9 +294,13 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             cp.generation = generation;
             result.resets++;
           }
+          const previous = cache?.get(path);
+          const valid = previous && admissionNow >= previous.verifiedAt && admissionNow - previous.verifiedAt < AUDIT_MS
+            && previous.checkpoint === JSON.stringify(cp);
+          if (previous && !valid) cache?.delete(path);
           if (!cp) {
             if (st.size === 0) { clearFailure(); continue; }
-          } else if (!compressed && !replay && !cp.compressed && st.size === cp.offset && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
+          } else if ((!cp.auditPending || valid) && !compressed && !replay && !cp.compressed && st.size === cp.offset && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
             clearFailure();
             continue;
           }
@@ -274,7 +308,12 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           // Touched since the last pass: verify identity before trusting the offset, even when the size is unchanged.
           let hash = createHash("sha256");
           const sameFile = cp && size >= cp.offset && (matchesIdentity(cp, st) || root.kind === "codex");
-          if (sameFile) hash = decoded?.prefix ?? prefixHash(path, cp.offset);
+          cache?.delete(path);
+          let sample = sameFile && cp && valid && size > previous.size && matchesIdentity(cp, st)
+            ? edges(path, cp.offset) : undefined;
+          if (sample && guard(sample) !== previous!.guard) sample = undefined;
+          const reused = sample && previous;
+          if (sameFile) hash = decoded?.prefix ?? reused?.hash.copy() ?? prefixHash(path, cp.offset);
           const prefixMatches = !cp || cp.offset === 0 || hash.copy().digest("hex") === cp.fingerprint;
           // Legacy identities cannot use the metadata-only shortcut: verify the entire
           // acknowledged prefix before upgrading, including the authorized reboot fallback.
@@ -335,6 +374,11 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             }
           }
           if (!cp) cp = fresh();
+          if (reused && cp.offset) cp.auditPending = true;
+          else delete cp.auditPending;
+          const cacheable = cache && !compressed && !recorded?.compressed && (!replay || !recorded)
+            && (!reused || cp.offset > 0);
+          if (cacheable && !sample) sample = edges(path, cp.offset);
           // Fill legacy blank attribution for new lines only; retain the acknowledged offset.
           if (agy && !cp.parser.cwd) cp.parser.cwd = antigravityCwd(root.dir, path, session, root.kind);
           if (kiro) Object.assign(cp.parser, kiroMetadata(path, cp.parser));
@@ -405,6 +449,11 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             // Replay progress may trail the verified archive prefix. Never discard its
             // fingerprint: a crash here must still detect rewrites of the archived suffix.
             if (opts.shouldStop?.()) break;
+            if (sample) {
+              if (sample.head.length < 256) sample.head = Buffer.concat([sample.head, raw.subarray(0, 256 - sample.head.length)]);
+              sample.tail = raw.length >= HEAD_LINES_BYTES ? raw.subarray(-HEAD_LINES_BYTES)
+                : Buffer.concat([sample.tail.subarray(Math.max(0, sample.tail.length + raw.length - HEAD_LINES_BYTES)), raw]);
+            }
             const protectedPrefix = generations.files[path];
             if (!protectedPrefix || protectedPrefix.generation !== cp.generation || nextOffset >= protectedPrefix.offset) {
               generations.files[path] = { ...cp, offset: nextOffset, fingerprint, parser };
@@ -448,9 +497,15 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             cp.compressed.complete = cp.offset === size;
             dirty = true;
           }
+          if (cacheable && sample && cp.offset) {
+            if (cache.size >= 4096) cache.delete(cache.keys().next().value!);
+            cache.set(path, { checkpoint: JSON.stringify(cp), hash, guard: guard(sample), size,
+              verifiedAt: reused?.verifiedAt ?? admissionNow, touchedAt: admissionNow });
+          }
           if (shippedFromFile) result.files++;
           clearFailure();
         } catch (err) {
+          cache?.delete(path);
           const reason = err instanceof Error ? err.message : String(err);
           const message = compressed ? `${sanitizeOutput(physical)}: ${sanitizeOutput(reason)}` : redactText(reason);
           // Keep the class (never the cause's text) so the heartbeat can tell an outage from a bad file.
@@ -473,7 +528,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
       }
     }
   } finally {
-    if (dirty) save();
+    if (dirty) {
+      try { save(); } catch (err) { cache?.clear(); throw err; }
+    }
   }
   if (failures.length) throw new AggregateError(failures, "ship failed for some files");
   return result;
