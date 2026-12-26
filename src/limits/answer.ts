@@ -128,8 +128,8 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
   return { provider: "claude", name: "Claude", accounts: enabled.length, limits };
 }
 
-type Series = { codex: string; cursor: string };
-function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Series) {
+type Sources = { codex: string; cursor: string };
+function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Sources) {
   function samples(key: string): Sample[] {
     const matches = rows.filter(r => r.vendor === key).sort((a,b) => Number(a.at) - Number(b.at));
     return matches.filter(r => r.window === matches.at(-1)?.window)
@@ -161,14 +161,14 @@ function allowances(snapshot: Snapshot): Extra[] {
   });
 }
 
-type Snapshot = (Awaited<ReturnType<typeof readVendorSnapshot>> & { series?: Partial<Series> }) | null;
+type Snapshot = (Awaited<ReturnType<typeof readVendorSnapshot>> & { series?: Partial<Sources> }) | null;
 type Owner = { handle?: string | null; extra: Extra[] };
 /** Whose reading a card is made of. The store names no account, so a snapshot speaks only for its own reading: the handle
  * and the allowances go with the reading of that very time. After a change of account the two differ until both are
  * renewed; then nothing is said. Snapshots seen before count too, for the reading the store holds until the next one. */
 function owners() {
   const seen = new Map<string, Map<number, Owner>>();
-  return (id: keyof Series, key: string, rows: VendorRow[], snapshot: Snapshot, now: number) => {
+  return (id: keyof Sources, key: string, rows: VendorRow[], snapshot: Snapshot, now: number) => {
     const history = seen.get(key) ?? new Map<number, Owner>();
     seen.set(key, history);
     const reading = snapshot?.vendors?.[id], read = Date.parse(reading?.observed_at ?? "");
@@ -187,7 +187,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
   const other = reader<VendorRow>(store, vendorLiveSQL);
   const levels = reader<Level>(store, sessionsSQL);
   const owner = owners();
-  const series: Series = { codex: "codex", cursor: "cursor" };
+  const series: Sources = { codex: "codex", cursor: "cursor" };
   const requested = { ...series };
   let kept: Level[] = [];
   async function build(startup: boolean): Promise<Answer> {
