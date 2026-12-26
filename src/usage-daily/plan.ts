@@ -59,9 +59,9 @@ export type RollupPlan = {
 
 /** The legacy generic T3 row: client `t3-code` under harness `t3`, or `claude` from the old shipper. */
 const isGeneric = (r: UsageDailyRow) => r.client === "t3-code" && (r.harness === "t3" || r.harness === "claude");
-/** A row under one of the labels that left the generic T3 row: native T3 Antigravity, an Agent SDK run, a T3 stamp. */
+/** Labels that left the generic T3 row, including Codex files with a T3 Code originator. */
 const isNewLabel = (r: UsageDailyRow) =>
-  (r.client === "t3-code" && r.harness === "antigravity") || (r.client === "agent-sdk" && r.harness === "claude")
+  (r.client === "t3-code" && (r.harness === "antigravity" || r.harness === "codex")) || (r.client === "agent-sdk" && r.harness === "claude")
   || (r.client === "t3-stamped" && (r.harness === "t3" || r.harness === "claude"));
 const labelOf = (r: UsageDailyRow) => `${r.harness}/${r.client}`;
 const isT3 = (r: UsageDailyRow) => isNewLabel(r) || isGeneric(r);
@@ -80,7 +80,9 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   const familyOf = (r: UsageDailyRow): string | null =>
     isT3(r) ? joined.get(projectFamilyOf(r)) ?? projectFamilyOf(r) : null;
   // Families the new label touches: a native row recomputed now, or one stored by an earlier run. Every `Gits` unit too.
+  // A legacy T3 row can lose its entire raw history. Guard it even when no new label survives to trigger a move.
   const touched = new Set<string>(gitsUnits);
+  for (const r of stored) if (r.harness === "t3" && isGeneric(r)) touched.add(familyOf(r)!);
   for (const r of [...input.computed, ...stored]) {
     if (isNewLabel(r)) {
       const f = familyOf(r);

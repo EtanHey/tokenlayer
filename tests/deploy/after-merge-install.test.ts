@@ -383,7 +383,7 @@ ${script}`], {
     expect(out.failed?.id).toBe('m4-ship');
     expect(calls.some(c => c.id === 'm4-ship' && c.kind === 'verify')).toBe(false);
     expect(applied(calls).at(-1)).toBe('m4-ship');
-    expect(lines.join('\n')).toContain('m4 m4-ship: cp -p "$HOME/.config/tokenlayer/backups/after-merge-20261120T000000Z/com.tokenlayer.ship.plist" "$HOME/Library/LaunchAgents/"');
+    expect(lines.join('\n')).toContain(`m4 m4-ship: rm -f "$HOME/.config/tokenlayer/after-merge/${o.sha}/m4-ship"; cp -p "$HOME/.config/tokenlayer/backups/after-merge-20261120T000000Z/com.tokenlayer.ship.plist" "$HOME/Library/LaunchAgents/"`);
   });
 
   test('a health check on the other Mac counts: the M4 ship without an M4 heartbeat stops the run', async () => {
@@ -429,7 +429,7 @@ ${script}`], {
     const withPid: Exec = async (mac, script, kind, id) => (kind === 'probe' && id === 'm1-pin' && !script.includes('$MARK/') ? { code: 0, out: 'b'.repeat(40) } : exec(mac, script, kind, id));
     lines.length = 0;
     await run({ ...o, ...quiet, apply: true, exec: withPid });
-    const pin = lines.find(l => l.includes(`m1 m1-pin: [[ ${'b'.repeat(40)} == none ]] || {`));
+    const pin = lines.find(l => l.includes('m1 m1-pin: rm -f') && l.includes(`[[ ${'b'.repeat(40)} == none ]] || {`));
     expect(pin).toContain(`~/Gits/tokenlayer/scripts/deploy/setup.sh use ${'b'.repeat(40)};`);
     expect(calls.find(c => c.id === 'm1-ship' && c.kind === 'verify')!.script).toContain('APPLIED=1');
   });

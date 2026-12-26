@@ -127,7 +127,7 @@ const NOTE = "i.type = 'system_notice' AND i.turn_item_id LIKE '%:signal:server-
  */
 export function cutThreads(path: string, previous: number, startedAt: number, only?: string): Cut[] {
   using db = new Database(path, { readonly: true });
-  const rows = db.query<Row & { later: number; continued: number; continuation: number; stop: number; turn: string | null; asked: number }, Record<string, string>>(`
+  const rows = db.query<Row & { run: number; later: number; continued: number; continuation: number; stop: number; turn: string | null; asked: number }, Record<string, string>>(`
 WITH f AS (
   SELECT r.thread_id, max(r.ordinal) AS ordinal FROM orchestration_v2_projection_runs r
   JOIN orchestration_v2_projection_turn_items i ON i.run_id = r.run_id AND ${NOTE}
@@ -135,7 +135,7 @@ WITH f AS (
     AND (json_extract(i.payload_json, '$.title') = 'Server shut down' OR r.completed_at >= $started)
   GROUP BY r.thread_id
 )
-SELECT ${THREAD},
+SELECT ${THREAD}, r.ordinal AS run,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal
     AND json_extract(l.payload_json, '$.restartContinuationOfRunId') = r.run_id) AS continued,
@@ -147,6 +147,22 @@ SELECT ${THREAD},
     AND i.type IN ('approval_request', 'user_input_request', 'secret_request')) AS asked
 FROM f ${FROM}`).all({ $previous: iso(previous), $started: iso(Math.max(previous, startedAt - 5 * 60_000)), ...(only === undefined ? {} : { $only: only }) });
   const thread = threadOf(db);
-  return rows.map((r): Cut => ({ ...thread(r), latest: !r.later, cutAt: time(r.completed_at), byT3: !!r.continued, continuation: !!r.continuation,
+  return rows.map((r): Cut => ({ ...thread(r), run: r.run, latest: !r.later, cutAt: time(r.completed_at), byT3: !!r.continued, continuation: !!r.continuation,
     stopped: !!r.stop, over: r.turn !== null && ["completed", "failed", "interrupted"].includes(r.turn), asked: !!r.asked }));
+}
+
+/** A lost reply stays unresolved even past the scan windows. A gap in the projection proves nothing. */
+export function outcome(path: string, id: string, run: number): "continued" | "ended" | "unconfirmed" {
+  using db = new Database(path, { readonly: true });
+  const row = db.query<Row & { run: number; stop: number; deleted_at: string | null }, [string]>(`
+SELECT ${THREAD}, r.ordinal AS run, t.deleted_at, ${STOP}
+FROM orchestration_v2_projection_runs r
+JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+LEFT JOIN projection_projects p ON p.project_id = t.project_id
+WHERE r.thread_id = ? ORDER BY r.ordinal DESC LIMIT 1`).get(id);
+  if (!row || row.run < run) return "unconfirmed";
+  if (row.run > run) return "continued";
+  if (row.stop || row.deleted_at !== null || row.archived_at !== null) return "ended";
+  const t = threadOf(db)(row);
+  return t.settled || t.parent && t.parent !== "missing" && (t.parent.settled || t.parent.archived) ? "ended" : "unconfirmed";
 }
