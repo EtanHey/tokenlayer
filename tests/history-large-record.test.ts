@@ -119,19 +119,20 @@ test('invalid record limits fail closed rather than increasing the history ceili
     }
 });
 
-test('unset compressed readers preserve legacy LF-inclusive inspection and carry-only tail bounds', async () => {
-    for (const [bytes, lf] of [[64 * MiB, true], [64 * MiB + 1, true], [64 * MiB + 1, false]] as const) {
+for (const [bytes, lf] of [[64 * MiB, true], [64 * MiB + 1, true], [64 * MiB + 1, false]] as const) {
+    test(`unset compressed readers: ${bytes === 64 * MiB ? '64 MiB' : '64 MiB + 1 byte'} ${lf ? 'including LF' : 'without LF'}`, async () => {
         const raw = Buffer.alloc(bytes, 120); if (lf) raw[raw.length - 1] = 10;
-        const f = fixture(raw, true);
-        if (bytes === 64 * MiB) expect((await inspectZstd(f.source.path, 0)).size).toBe(bytes);
-        else await expect(inspectZstd(f.source.path, 0)).rejects.toThrow('decoded line exceeds 64 MiB limit');
-        // Baseline tail checks remaining carry after yielding, rather than an LF-inclusive record cap.
+        const path = join(temp(), 'record.jsonl.zst');
+        writeFileSync(path, Bun.zstdCompressSync(raw));
+        if (bytes === 64 * MiB) expect((await inspectZstd(path, 0)).size).toBe(bytes);
+        else await expect(inspectZstd(path, 0)).rejects.toThrow('decoded line exceeds 64 MiB limit');
+        // Inspection counts LF, but the tail checks only the carry left after yielding.
         const tail = async () => {
             let seen = 0;
-            for await (const b of readZstd(f.source.path, 0, 65536)) seen += b.raw.length;
+            for await (const b of readZstd(path, 0, 65536)) seen += b.raw.length;
             return seen;
         };
         if (lf) expect(await tail()).toBe(bytes);
         else await expect(tail()).rejects.toThrow('decoded line exceeds 64 MiB limit');
-    }
-});
+    });
+}
