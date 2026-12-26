@@ -6,9 +6,9 @@ import { parseTimestampMs, toClickHouseTime } from "../lib/time";
 
 /** Cursor's project directory encoding is lossy. Prefer exact registry paths over decoding. */
 export const cursorEncode = (cwd: string) => cwd.replace(/[^a-zA-Z0-9-]/g, "-").replace(/^-/, "");
-export function cursorWorkspaces(path?: string): Map<string, string> {
+export function cursorWorkspaces(path?: string, exists: (path: string) => boolean = existsSync): Map<string, string> {
   const byKey = new Map<string, Set<string>>();
-  if (!path || !existsSync(path)) return new Map();
+  if (!path || !exists(path)) return new Map();
   const db = new Database(path, { readonly: true });
   try {
     const has = (name: string) => !!db.query("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name);

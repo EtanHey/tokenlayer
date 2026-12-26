@@ -1,4 +1,4 @@
-import { readdirSync, statSync, type Dirent, type Stats } from "node:fs";
+import { existsSync, readdirSync, statSync, type Dirent, type Stats } from "node:fs";
 
 type Folder = { stamp: string; entries: Dirent[] };
 export const isSessionPath = (path: string, compressed: boolean) => path.endsWith(".jsonl") || compressed && path.endsWith(".jsonl.zst");
@@ -38,7 +38,8 @@ export function folderReader(cache: DiscoveryCache | undefined, now: () => numbe
 /** Refresh once per source on the first changed transcript, or on expiry.
  * Track observed files separately from checkpoints (empty, partial and pre-cutoff files too). */
 export function registryReader<T>(previous: Registry<T> | undefined, path: string | undefined,
-  read: (path?: string) => T, save: (value?: Registry<T>) => void, now: () => number) {
+  read: (path: string | undefined, exists: (path: string) => boolean) => T,
+  save: (value?: Registry<T>) => void, now: () => number, missing: Set<string>) {
   const stamps = new Map<string, string>();
   let current = previous;
   return (file: string, st: Stats) => {
@@ -48,8 +49,15 @@ export function registryReader<T>(previous: Registry<T> | undefined, path: strin
         time - current.loaded >= 600_000 || current.stamps.get(file) !== key))) {
       current = undefined;
       save(undefined); // An unreadable registry must never fall back to stale attribution.
-      current = { path, loaded: time, data: read(path), stamps };
-      save(current);
+      // Share a miss across sources for this pass only. A present but empty DB is cacheable.
+      const data = read(path, file => {
+        if (missing.has(file)) return false;
+        if (existsSync(file)) return true;
+        missing.add(file);
+        return false;
+      });
+      current = { path, loaded: time, data, stamps };
+      if (path && !missing.has(path)) save(current);
     } else if (!stamps.size) {
       save({ ...current, stamps });
     }

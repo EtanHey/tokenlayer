@@ -158,8 +158,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   const state: ShipState = loadState(opts.statePath);
   const cache = opts.cache ?? {};
   const readFolder = folderReader(opts.cache, now);
-  const cursorRegistry = registryReader(cache.cursor, opts.cursorT3StatePath, cursorWorkspaces, value => cache.cursor = value, now);
-  const kiroRegistry = registryReader(cache.kiro, opts.kiroT3StatePath, kiroT3Sessions, value => cache.kiro = value, now);
+  const missing = new Set<string>();
+  const cursorRegistry = registryReader(cache.cursor, opts.cursorT3StatePath, cursorWorkspaces, value => cache.cursor = value, now, missing);
+  const kiroRegistry = registryReader(cache.kiro, opts.kiroT3StatePath, kiroT3Sessions, value => cache.kiro = value, now, missing);
   let cursorUnavailable = false;
   // Separate write-ahead generation record retains revision lineage across progress checkpoint loss.
   const generationPath = `${opts.statePath}.generations`;
