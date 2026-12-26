@@ -7,10 +7,10 @@ const repo = join(import.meta.dir, "../..");
  * A stand-in ClickHouse that holds the first insert into `table` until `release()`. The process that sent it has read
  * its state file and not yet saved it: the moment at which a second process on that file does its harm.
  */
-export function heldStore(table: string) {
+export function heldStore(table: string, afterSchema?: "space" | "offline") {
   const held = Promise.withResolvers<void>(), answer = Promise.withResolvers<void>();
   const inserts: Record<string, unknown>[] = [], waiting: { count: number; done: () => void }[] = [];
-  let beats = 0, requests = 0;
+  let beats = 0, requests = 0, checked = false;
   const columns = [...readFileSync(join(repo, "schema/004_session_events.sql"), "utf8")
     .matchAll(/^    (\w+)\s+(\w+(?:\((?:[^()\n]|\([^()\n]*\))*\))?)/gm)].filter(m => m[1] !== "INDEX")
     .map(m => JSON.stringify({ name: m[1], type: m[2].trim() })).join("\n");
@@ -18,10 +18,17 @@ export function heldStore(table: string) {
     requests++;
     const body = await req.text(), query = new URL(req.url).searchParams.get("query") ?? "";
     if (body.includes("FROM system.disks") && !query) return Response.json({
-      free_space: String(100 * 1024 ** 3), keep_free_space: "0", compressed: "0", uncompressed: "0",
+      free_space: String((checked && afterSchema === "space" ? 10 : 100) * 1024 ** 3), keep_free_space: "0", compressed: "0", uncompressed: "0",
     });
     if (body.includes("system.tables")) return Response.json({ sorting_key: "machine, path, generation, byte_offset, content_hash", engine: "ReplacingMergeTree" });
-    if (body.includes("system.columns")) return new Response(columns);
+    if (body.includes("system.columns")) {
+      checked = true;
+      if (afterSchema === "offline") {
+        void server.stop();
+        return new Response(columns, { headers: { Connection: "close" } });
+      }
+      return new Response(columns);
+    }
     if (query.startsWith("INSERT INTO tokenlayer.ship_heartbeat ")) {
       beats++;
       for (const w of waiting) if (beats >= w.count) w.done();

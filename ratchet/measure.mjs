@@ -20,7 +20,7 @@ const junit = mode === 'integration' && process.env.RATCHET_UNIT_JUNIT && exists
 const run = shared ? { status: 0, stdout: readFileSync(shared, 'utf8'), stderr: '' }
   : junit ? { status: 0, stdout: `${junit.pass} pass\n${junit.skip} skip\n`, stderr: '' }
   : spawnSync(bunPath(), args, { encoding: 'utf8', timeout: 180000, maxBuffer: 16 * 1024 * 1024 });
-const output = (run.stdout ?? '') + (run.stderr ?? '');
+const output = ((run.stdout ?? '') + (run.stderr ?? '')).replace(/\x1b\[[0-9;]*m/g, '');
 if (run.status !== 0) { console.error(output); process.exit(1); }
 let value;
 if (mode === 'integration' || mode === 'unit') {
@@ -38,8 +38,8 @@ console.log(value);
 function skippedFiles(output) {
   const files = new Set();
   let file;
-  for (const line of output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)) {
-    if (line.endsWith('.it.test.ts:')) file = line.slice(0, -1);
+  for (const line of output.split(/\r?\n/)) {
+    if (line.endsWith('.it.test.ts:')) file = line.replace(/^::group::/, '').slice(0, -1);
     if (line.startsWith('(skip)') && integrationFiles.includes(file)) files.add(file);
   }
   return files;

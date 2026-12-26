@@ -15,7 +15,8 @@ export type RecoveryCheck = {
   meters?: ResetMeters;
   // Dated pair retained only for reset detection across an idle week. Never a live usage reading.
   beforeIdleWeek?: ResetMeters;
-  // The last stored five_hour window. Absent when the field was missing or null, null when present but unreadable.
+  // The last stored five_hour window. Absent if missing, null or idle (0% with no reset in an idle reading).
+  // A present but unreadable window is stored as null.
   // Kept out of `meters`, which detect and record resets.
   five?: { utilization: number; reset: number } | null;
   // The fullest session limit in the list. servedNow checks both this and five.
