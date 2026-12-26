@@ -22,7 +22,7 @@ in the counter comparison and remain counted in JSON. This is observation data, 
 
 Refresh failures leave the version read running and report `refresh` as `ok`, `failed` or `skipped`.
 `brew update` has a 120-second timeout and one try. A loaded Mac makes Homebrew slow (`brew info` hit 15 s in 6 of
-39 runs on 2026-11-15/16, against 0.5 s normally), so the read-only queries `brew info --json=v2` and `brew --cellar`
+39 runs over two days in mid-November 2026, against 0.5 s normally), so the read-only queries `brew info --json=v2` and `brew --cellar`
 are tried again when they time out: three tries with limits of 15, 45 and 90 seconds. A nonzero exit or unparsable
 output is final. `brew link` and `brew unlink` (in `run`) get 120 seconds and one try: they change the prefix, and
 the runner waits only for the process it spawned, not for anything that process started, so a second try could
@@ -148,15 +148,19 @@ is never deleted.
 hub URL, env file and key names, probe command, state dir, enable file, timings) has the live hub as default and
 can be overridden from a JSON file, which is how the stand-in rehearsal ran the same code.
 
-**Schedule.** The launchd template runs `run` every 30 minutes (`StartInterval` 1800); it is not installed.
+**Schedule.** The launchd template runs `run` every 30 minutes (`StartInterval` 1800), not at load.
 
 ## Lead deploy steps
 
-1. On the M1, check that the updater is idle. If the scheduled job is loaded, pause it with
-   `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. The updater job runs `bin/tokenlayer hubupdate run`
-   from the M1 checkout (`~/Gits/tokenlayer`, see its plist's `ProgramArguments`), so installing means fast-forwarding
-   that checkout to the merge commit and checking `git -C ~/Gits/tokenlayer rev-parse HEAD`. Do not run
-   `scripts/deploy/setup.sh pin` for this: it moves `app/current`, which on the M1 is the shipper's pinned release.
+1. On the M1, check that the updater is idle. It runs from the pinned release, not from a checkout. If
+   `~/.config/tokenlayer/app/current/.tokenlayer-commit` is not the commit you need, run the
+   [after-merge install](../../docs/after-merge-install.md), never a pin by hand: every pinned M1 job shares it.
+   The install loads the updater even if you had stopped it (first run after 30 minutes), so pause it afterwards
+   with `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. Right before every such pause,
+   `launchctl print "gui/$(id -u)/com.tokenlayer.hubupdate"` must say `state = not running`; if a run is going,
+   wait for its end, since a pause can cut off an upgrade. Go on when
+   `~/.config/tokenlayer/app/current/scripts/deploy/setup.sh drift m1` prints `ok    hubupdate`; on `DRIFT`, run that
+   script with `hubupdate m1` and pause again. "Installed" below means `bin/tokenlayer` in `app/current`.
    Leave the CLIProxyAPI job running.
 2. Read the halt and journal status from `~/.config/tokenlayer/hubupdate-run/state.json`. If an existing
    halted rollback has a journal, use the installed `bin/tokenlayer hubupdate clear --halt`, then run

@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { israelClock } from '../src/dashboard/israel-time';
+import type { Cause } from './live-schedule';
 
 export const BURN_WINDOW_S = 2 * 3600;
 /** The over-run side looks at the last hour only: a burst, not the 2 h average. */
@@ -24,8 +25,8 @@ export const DEFAULT_RESERVE_PCT = 8;
 export type Point = { account: string; base: 0 | 1; bucket: number; u: number; reset: number; at: number };
 /** The week % orc keeps back. `from` is "file", or why the default is in use (said on every line). */
 export type Reserve = { pct: number; from: string };
-/** `fail` decides the row (two-sided); `threshold` is the under-run floor, for the log; null = no target. */
-export type Verdict = { value: number; threshold: number | null; fail: boolean; say: string };
+/** `fail` decides the row (two-sided) and `cause` says which side; `threshold` is the under-run floor, for the log; null = no target. */
+export type Verdict = { value: number; threshold: number | null; fail: boolean; cause?: Cause[]; say: string };
 
 /**
  * Per account: the last weekly utilization (a fraction) before the window, then the max per quota cycle and 15-minute bucket inside
@@ -116,10 +117,10 @@ export function burnVerdict(points: Point[], reserve: Reserve, nowS: number): Ve
   // The in-use account: the latest reading. Its week, and its reset, set the target.
   const last = points.reduce<Point | undefined>((a, p) => (!a || p.at > a.at ? p : a), undefined);
   if (!last || !Number.isFinite(last.at) || last.at <= nowS - BURN_LOOKBACK_S) {
-    return { value, threshold: null, fail: true, say: `no Claude weekly reading in ${BURN_LOOKBACK_S / 86400} days, so no target: Claude ran ${fmt(value)}%/h for the last ${BURN_WINDOW_S / 3600} h; ${kept}` };
+    return { value, threshold: null, fail: true, cause: ['no target'], say: `no Claude weekly reading in ${BURN_LOOKBACK_S / 86400} days, so no target: Claude ran ${fmt(value)}%/h for the last ${BURN_WINDOW_S / 3600} h; ${kept}` };
   }
   if (!validReading(last)) {
-    return { value, threshold: null, fail: true, say: `invalid Claude weekly utilization/reset reading, so no target: Claude ran ${fmt(value)}%/h for the last ${BURN_WINDOW_S / 3600} h; ${kept}` };
+    return { value, threshold: null, fail: true, cause: ['no target'], say: `invalid Claude weekly utilization/reset reading, so no target: Claude ran ${fmt(value)}%/h for the last ${BURN_WINDOW_S / 3600} h; ${kept}` };
   }
   // A reset that has passed with no reading since: a new week, all of it left, until the next weekly reset.
   const passed = last.reset <= nowS;
@@ -138,5 +139,5 @@ export function burnVerdict(points: Point[], reserve: Reserve, nowS: number): Ve
     + ` target = (${left} − ${kept}) / ${fmt(hours)} h until the reset ${clock(reset)}`
     + (raw < 0 ? ', 0 at or under the reserve' : '')
     + (passed ? ` (the last reading's week reset at ${clock(last.reset)}, no reading since)` : '');
-  return { value, threshold, fail: under || over, say };
+  return { value, threshold, fail: under || over, ...(under ? { cause: ['under'] } : over ? { cause: ['over'] } : {}), say };
 }

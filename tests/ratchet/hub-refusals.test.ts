@@ -52,6 +52,8 @@ async function row(accounts: unknown, usages: Record<string, unknown> = {}) {
   return { exit, last, err, ...(last.startsWith("{") ? JSON.parse(last) as { value: number; say: string } : { value: undefined, say: "" }) };
 }
 
+const unreadable = (n: number, of: number) => ({ value: "skip" as unknown as number, unreadable: `cooldown or usage unreadable for ${n} of ${of} accounts` });
+
 test("room and a cooldown: one, naming the model and no account", async () => {
   const r = await row([account("a", quota(opus)), account("b")], { a: usage({}) });
   expect(r.value).toBe(1); expect(r.say).toContain(opus);
@@ -72,7 +74,11 @@ test("no quota cooldown that lasts: zero without a usage read", async () => {
   const short = account("a", quota(opus, later(9 * minute)), { ...quota(sonnet), reason: "rate_limit" });
   expect((await row([short])).value).toBe(0); expect(reads).toEqual([]);
   expect((await row([{ ...account("a", quota(opus)), disabled: true }])).value).toBe(0); expect(reads).toEqual([]);
-  expect((await row([{ ...account("a", quota(opus)), provider: "codex" }])).value).toBe(0); expect(reads).toEqual([]);
+});
+test("a list without a single Claude account is unreadable, not a zero", async () => {
+  for (const files of [[], [{ ...account("a", quota(opus)), provider: "codex" }]]) {
+    expect(await row(files)).toMatchObject({ exit: 0, value: "skip", unreadable: "the hub lists no Claude account" }); expect(reads).toEqual([]);
+  }
 });
 test("each account is read once and every pair counts", async () => {
   const r = await row([account("a", quota(opus), quota(sonnet), quota(opus)), account("b", quota(opus))], { a: usage({}), b: usage({}) });
@@ -89,10 +95,10 @@ test("a cooldown of the whole account counts once, under the hub's own label for
 for (const [name, reason] of [["no", undefined], ["an empty", ""], ["a non-text", 7]] as const) test(`a cooldown with ${name} reason is unreadable, not ignored`, async () => {
   const odd = { ...quota(sonnet), reason };
   const r = await row([account("a", odd)]);
-  expect(r).toMatchObject({ exit: 0, last: "skip" }); expect(r.err).toContain(ID); expect(reads).toEqual([]);
+  expect(r).toMatchObject({ exit: 0, ...unreadable(1, 1) }); expect(reads).toEqual([]);
   // It hides neither a proven refusal on the same account nor its own unreadable state behind a zero.
   expect((await row([account("a", odd, quota(opus))], { a: usage({}) })).value).toBe(1);
-  expect((await row([account("a", odd, quota(opus))], { a: usage({ week: 100 }) })).last).toBe("skip");
+  expect(await row([account("a", odd, quota(opus))], { a: usage({ week: 100 }) })).toMatchObject(unreadable(1, 1));
 });
 test("the line prints a model name only when it looks like one, and promises no clear", async () => {
   const r = await row([account("a", quota("private@mail.example"), quota("claude-private@mail.example"), quota("Claude-Private"), quota(opus))], { a: usage({}) });
@@ -115,16 +121,16 @@ for (const [name, answer] of [
   ["without a weekly limit", { five_hour: null, limits: [] }],
   ["with an unreadable five-hour window", { ...usage({}), five_hour: { utilization: "0", resets_at: later() } }],
   ["with a full limit on an unnamed model", usage({ extra: [{ kind: "weekly_scoped", percent: 100, resets_at: later(), scope: null }] })],
-] as const) test(`usage ${name}: skip with a reason, never zero`, async () => {
+] as const) test(`usage ${name}: unreadable with a reason, never zero`, async () => {
   const r = await row([account("a", quota(opus)), account("b", quota(opus))], { a: answer, b: usage({ week: 100 }) });
-  expect(r).toMatchObject({ exit: 0, last: "skip" }); expect(r.err).toContain(ID);
+  expect(r).toMatchObject({ exit: 0, ...unreadable(1, 2) });
 });
 test("a proven refusal counts although another account is unreadable", async () => {
   expect((await row([account("a", quota(opus)), account("b", quota(opus))], { a: 429, b: usage({}) })).value).toBe(1);
 });
-test("an unreadable cooldown is a skip, and an unreadable credential list fails the probe", async () => {
-  expect((await row([account("a", quota(opus, "soon"))])).last).toBe("skip");
-  expect((await row([{ ...account("a"), cooldowns: null }])).last).toBe("skip");
+test("an unreadable cooldown is said to be one, and an unreadable credential list fails the probe", async () => {
+  expect(await row([account("a", quota(opus, "soon"))])).toMatchObject(unreadable(1, 1));
+  expect(await row([{ ...account("a"), cooldowns: null }])).toMatchObject(unreadable(1, 1));
   const broken = await row({}); expect(broken.exit).not.toBe(0); expect(broken.last).toBe("");
 });
 
