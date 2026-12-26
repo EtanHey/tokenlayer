@@ -123,8 +123,13 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
     }
     return hours + (available() ? covered(from, to) : 0);
   }
-  const events = series.flatMap(s => timeline(s, now).map((e,i,rows) =>
-    ({ ...e, account: s.account, since: rows[i-1]?.at ?? e.at }))).sort(byTime);
+  let through = now;
+  const events = series.flatMap(s => {
+    const rows = timeline(s, now);
+    // Another account's later sample cannot extend the pool past a withheld reading.
+    if (s.selected === null) through = Math.min(through, rows.at(-1)?.at ?? -Infinity);
+    return rows.map((e,i) => ({ ...e, account: s.account, since: rows[i-1]?.at ?? e.at }));
+  }).sort(byTime);
   const day = { hours: 0, used: 0 }, week = { hours: 0, used: 0 };
   let last: Point | undefined;
   const append = (kind: Segment["kind"], p: Point) => {
@@ -133,6 +138,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
     else past.push({ kind, pts: last && last[0] >= now - 96 * H ? [last, p] : [p] });
   };
   for (const e of events) {
+    if (e.at > through) break;
     const old = levels.get(e.account);
     const priorLow = low.get(e.account) ?? e.left;
     low.set(e.account, e.step ? 100 : Math.min(priorLow, e.left));

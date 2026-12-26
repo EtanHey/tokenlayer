@@ -79,11 +79,9 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
         samples.push({ at: Date.parse(raw.observed_at), left: 100 - raw.utilization * 100, reset: toMs(raw.reset) });
       const current = claudeReading({ utilization: q.utilization, status: q.status, reset: toMs(q.reset),
         observedAt: q.observed_at ? Date.parse(q.observed_at) : null }, meter, now);
-      // The store can repeat the old rejection. Keep it for the step, never as a fallback after a clear.
-      const recovery = state?.recovery?.[c.id];
-      const cleared = recovery && recovery.index === c.auth_index && recovery.superseded?.length;
+      // Stored history can fill a missing reading, never one withheld by the controller.
       const selected = current.basis ? { at: current.observedAt!, left: 100 - current.utilization! * 100, reset: current.reset }
-        : cleared || q.status === "rejected" ? null : undefined;
+        : own.withheld.includes(id) || q.status === "rejected" ? null : undefined;
       // Record measurements at their original time, before any inferred refill.
       if (current.basis && (current.source !== "header" || q.observed_at !== raw.observed_at || q.utilization !== raw.utilization))
         samples.push(current.source !== "header" && meter
@@ -171,7 +169,8 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     ]);
     if (startup && (!accounts || !rows || !vendor)) throw Error("Warmup unavailable");
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
-    const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], at);
+    // A header can arrive during the read. The database windows still end at build start.
+    const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now());
     // Names and handles are those of the reading a card is made of. A kept card keeps its own, also when the hub answers again.
     const details = (provider: string): Pick<Card, "who" | "extra"> => {
       if (provider === "claude") return { who: rows && accounts ? source.who?.(accounts) ?? {} : {}, extra: [] };

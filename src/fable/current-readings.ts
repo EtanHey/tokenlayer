@@ -36,6 +36,8 @@ export function currentReadings(r: RecoveryCheck | undefined, c: Observation, no
     (fableStatus(q, now) === "rejected" || Object.keys(q?.signals ?? {}).some(k => /7d_oi-utilization$/i.test(k))))
     .sort((a, b) => time(b) - time(a))[0];
   const shown = fable ? { ...account, model_quotas: { ...account.model_quotas, [FABLE]: fable } } : account;
+  // Without a usable reading, these windows must not fall back to stored history.
+  const withheld: string[] = [];
   const meter = (window: "weekly" | "fable") => {
     const scoped = window === "fable", m = own?.meters?.[window];
     // Only what holds this window: a hold on Fable alone says nothing of the week.
@@ -43,18 +45,22 @@ export function currentReadings(r: RecoveryCheck | undefined, c: Observation, no
     const blocked = c.quota_blocked || waiting.some(x => x.reason === "quota");
     // 0% used and no reset time: the window begins with the next request, so there is no date to give. Free only if that
     // request can go through now: neither the hub nor the same usage read says the week or the five hours are used up.
-    if (own?.idle?.unused?.includes(window) && own.idle.five < 1 && own.idle.weekly < 1 && !blocked &&
+    const idle = own?.idle;
+    if (idle?.unused?.includes(window) && idle.five < 1 && idle.weekly < 1 && !blocked &&
         /^(active|unknown|pending|refreshing)?$/.test(c.status ?? "") && !quotaFacts({ ...account, cooldowns: waiting }, now).block)
-      return { utilization: 0, reset: null, observedAt: own.idle.at, source: "usage" as const };
+      return { utilization: 0, reset: null, observedAt: idle.at, source: "usage" as const };
+    const fableRefused = scoped && fableStatus(fable, now) === "rejected";
+    if (own?.superseded?.length || blocked || idle?.unused?.includes(window) || fableRefused || m?.supersededAt)
+      withheld.push(window);
     // The controller's copy of a superseded header is that header, not a newer reading. Older state has no mark on the
     // copy, so there it goes only while the hub still lists its header.
     if (!m || m.source === "hub" && !held && (m.supersededAt || gone.some(q => time(q) === m.observedAt))) return;
     // Room in a usage read does not end a hold, nor a refusal the planner still goes by.
     const q = scoped ? fable : account.quota;
     const refused = (blocked || now - time(q) <= 300_000) &&
-      (scoped ? fableStatus(q, now) === "rejected" : quotaFacts({ id: c.id, quota: q }, now).block === 5); // 5: the week is used up.
+      (scoped ? fableRefused : quotaFacts({ id: c.id, quota: q }, now).block === 5); // 5: the week is used up.
     const unexplained = blocked && (!c.quota || waiting.some(x => x.scope === "model"));
     return m.utilization < 1 && (refused || unexplained) ? undefined : m;
   };
-  return { account, shown, weekly: meter("weekly"), fable: meter("fable") };
+  return { account, shown, weekly: meter("weekly"), fable: meter("fable"), withheld };
 }
