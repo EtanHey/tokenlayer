@@ -29,7 +29,7 @@ const statePath = expandHome(env.TOKENLAYER_JEV_STATE ?? "~/.config/tokenlayer/j
 try {
   // A dry run saves nothing, so it may read beside a running pass.
   if (!dryRun) lockState("tokenlayer-jev", statePath, "Run it again when that one has ended.");
-  const r = await drainOnce({
+  const { ledgerCountsChanged, ...r } = await drainOnce({
     machine,
     roots: (env.TOKENLAYER_JEV_ROOTS ?? DEFAULT_ROOTS).split(":").filter(Boolean).map(expandHome),
     maxDepth: Number(env.TOKENLAYER_JEV_MAX_DEPTH ?? 4),
@@ -37,7 +37,9 @@ try {
     clickhouse: fixed(ClickHouse.fromEnv(env)),
     dryRun,
   });
-  if (r.inserted || r.invalid || dryRun) writeOut(`${new Date().toISOString()} ${Object.entries(r).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+  if (r.inserted || r.invalid || ledgerCountsChanged || dryRun) {
+    writeOut(`${new Date().toISOString()} ${Object.entries(r).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+  }
 } catch (err) {
   writeErr(`${new Date().toISOString()} tokenlayer-jev: ${(err as Error).message}`);
   process.exit(1);

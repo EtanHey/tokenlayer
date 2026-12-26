@@ -81,3 +81,32 @@ test("pool demand includes another account while one is empty", () => {
   const busy = { account: "b", rows: [row(-24,60),row(-12,36),row(0,12)] };
   expect(history([series(row(-24,0)),busy],now).burn).toEqual({ basis_h: 24, per_h: 2 });
 });
+
+test("each account keeps its observation, but empty accounts do not age the pool", () => {
+  const result = limit("weekly","All",[series(row(-20,0)), { account: "b", rows: [row(-1,50)] }],now);
+  expect(result.read_at).toBe(at(-1));
+  expect(result.each.map(a => a.read_at)).toEqual([at(-20),at(-1)]);
+});
+test("reset markers distinguish a saved reset from a scheduled refill", () => {
+  const result = history([{ ...series(row(-10,10),row(-6,95,-2),row(-1,99)), saved: [at(-7)] }],now);
+  expect(result.past_resets).toEqual([
+    { account: "a", t: at(-7), gain: 90, used_saved: true },
+    { account: "a", t: at(-2), gain: 5, used_saved: false }
+  ]);
+});
+test("Antigravity excludes the union of short holds and weekly exhaustion", () => {
+  const weekly = series(row(-24,60,-8),row(-10,0,-8),row(0,80));
+  const short = [row(-16,0,-12),row(-15,0,-12),row(-10,0,-7)];
+  expect(history([weekly],now,short).burn).toEqual({ basis_h: 17, per_h: 80/17 });
+});
+test("a Fable reset during the all-model block cannot release capacity early", () => {
+  const result = project([{ ...a(60,2), blockedUntil: at(4) }],now,2);
+  expect(result.each[0]).toMatchObject({ blocked_by: "all", left: 0, serving: false });
+  expect(result.future.filter(p => p[0] < at(4)).every(p => p[1] === 0)).toBeTrue();
+  expect(result.future).toContainEqual([at(4),100]);
+});
+test("Fable counts only its own use over hours with both allowances", () => {
+  const all = series(row(-24,80,-4),row(-10,0,-4),row(0,50));
+  const fable = { ...series(row(-24,80),row(0,44)), all };
+  expect(history([fable],now).burn).toEqual({ basis_h: 18, per_h: 2 });
+});

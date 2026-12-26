@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { reconcile } from "../../src/fable/recovery";
+import { reconcile, servedNow } from "../../src/fable/recovery";
 import { POLICY_TICK_MS } from "../../src/fable/schedule";
 import type { Observation } from "../../src/fable/core";
 import { fakeHub, models, observed, state } from "./fixtures";
@@ -14,6 +14,7 @@ function pair() {
   let s = state(), saved = "", time = now, refused = false, onClear = (_id: string) => {};
   const used: Record<string, number> = { a: 100, b: 20 }, fableUsed: Record<string, number> = {};
   const five: Record<string, unknown> = {};
+  const session: Record<string, { percent: number; resets_at: string }> = {};
   const reads: { id: string; at: number }[] = [], clears: { id: string; at: number }[] = [];
   const cool = (id: string, model = opus, retry_at = reset) => {
     const c = hub.obs.find(x => x.id === id)!, full = observed(id, 1).quota!;
@@ -39,12 +40,13 @@ function pair() {
     if (refused) return { status_code: 429, body: "" };
     return { status_code: 200, body: JSON.stringify({ five_hour: five[id] ?? null, limits: [
       { kind: "weekly_all", percent: used[id], resets_at: reset, scope: null },
+      ...(id in session ? [{ kind: "session", ...session[id] }] : []),
       ...(id in fableUsed ? [{ kind: "weekly_scoped", percent: fableUsed[id], resets_at: reset, scope: { model: { display_name: "Fable" } } }] : []),
     ] }) };
   } };
   const tick = () => reconcile(s, api, () => { saved = JSON.stringify(s); }, () => time);
   return {
-    hub, used, fableUsed, five, clears, cool, get s() { return s; }, get time() { return time; },
+    hub, used, fableUsed, five, session, clears, cool, get s() { return s; }, get time() { return time; },
     set refused(v: boolean) { refused = v; }, set onClear(v: (id: string) => void) { onClear = v; },
     restart() { s = JSON.parse(saved); },
     /** The daemon's own rhythm: one reconcile per policy tick. */
@@ -164,6 +166,25 @@ test("a peer out of its five-hour limit cannot serve: the refilled account is cl
     expect(f.clears.map(c => c.id)).toEqual(["a"]);
     expect((f.clears[0].at - refilled) / second).toBeLessThanOrEqual(60);
   }
+});
+
+for (const [percent, five, gap] of [
+  [100, null, 60], [99, null, 300], [100, 99, 60], [99, 100, 60],
+] as const) test(`peer session at ${percent}%, five_hour ${five}: check every ${gap}s`, async () => {
+  const f = pair(); f.cool("a");
+  f.session.b = { percent, resets_at: reset };
+  if (five !== null) f.five.b = fiveHour(five, hour);
+  await f.run(10 * minute);
+  expect(f.gaps("a")).toEqual(Array(600 / gap - 1).fill(gap));
+});
+
+test("an expired full session restores ordinary checks but still needs fresh proof of service", async () => {
+  const f = pair(); f.cool("a");
+  f.session.b = { percent: 100, resets_at: new Date(now + 2 * minute).toISOString() };
+  await f.run(3 * minute);
+  expect(servedNow(f.s, f.hub.obs, opus, f.time)).toBe(false);
+  await f.run(5 * minute);
+  expect(f.gaps("a")).toEqual([60, 300]);
 });
 
 test("once the peer's five-hour window ends, the ordinary five minutes return without a new reading of it", async () => {

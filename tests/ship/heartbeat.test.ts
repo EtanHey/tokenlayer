@@ -4,7 +4,7 @@ import { StoreUnreachableError } from "../../src/lib/clickhouse-retry";
 import { errorClass, Heartbeat, HEARTBEAT_EVERY_MS, heartbeatRow } from "../../src/ship/heartbeat";
 
 const NOW = Date.parse(`${recentDay(1)}T16:00:00Z`);
-const ok = { files: 2, lines: 40, bytes: 9000, durationMs: 120 };
+const ok = { files: 2, lines: 40, bytes: 9000, deferredStore: 0, durationMs: 120 };
 
 /** A fake store that records every heartbeat insert, or refuses them while `down`. */
 function store() {
