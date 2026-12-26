@@ -336,16 +336,32 @@ If it is gone, choose one of these recovery paths. **Both can lose rewrite prote
 release ignores the log. If a file changed after an insert whose reply was lost, its replacement
 can reuse the old generation and mix rows from different revisions.
 
-1. From the previous release that writes v3 snapshots without a log, run one full pass
-   (`TOKENLAYER_SHIP_STATE="<statePath>" bun src/ship/main.ts --backfill`) with the same
-   machine, roots and store. Leave the log in place. If the pass succeeds but still fails
+1. Check [free space on the M1](deploy-d1.md) first. This command skips the backfill runner's
+   disk checks. Without `--since` it can import every uncheckpointed file at the default 5 MiB/s.
+   On macOS, `stat -f %B "<statePath>.generations.log"` prints only the original log's creation
+   time in Unix seconds. Use that as a conservative bound on its first write (the log can be
+   truncated and reused). If the log was copied, use the original time or an earlier known date.
+   Set the cutoff one day earlier. It filters uncheckpointed files by modification time, not event date.
+
+   From the previous release that writes v3 snapshots without a log, use the same machine, roots and store:
+
+   ```sh
+   state="<statePath>"
+   created=$(stat -f %B "$state.generations.log") &&
+     since=$(date -u -r "$created" -v-1d '+%Y-%m-%dT%H:%M:%SZ') &&
+     TOKENLAYER_SHIP_STATE="$state" bun src/ship/main.ts --backfill --since "$since"
+   ```
+
+   Leave the log in place. If the pass succeeds but still fails
    to cover a reservation, the newer release will refuse the fold again.
 2. If you accept the risk, rename `<statePath>.generations.log` to a unique unused name
    beside it, keeping it private. Never delete it. The writer can now use only the surviving
    snapshot and progress to detect rewrites.
 
 Retry `bun src/ship/main.ts --fold-generations <statePath>` from the newer checkout.
-Resume shipping or [retry rollback](pinned-installs.md) only after the fold succeeds.
+If step 2 leaves neither progress nor snapshot and the fold reports `no progress or journal for ...`,
+verify the path and resume shipping to rebuild progress from eligible files.
+Otherwise, resume shipping or [retry rollback](pinned-installs.md) only after the fold succeeds.
 
 ## Example queries
 

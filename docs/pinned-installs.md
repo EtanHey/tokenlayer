@@ -33,8 +33,7 @@ The install takes four steps:
 3. Write the `.tokenlayer-commit` marker and rename the copy to `app/<sha>`.
 4. For a downgrade to a release without the log reader, stop ship and fold its journals before the flip.
    Flip `current` atomically, then restart each label given after `--restart`. Through `setup.sh pin`/`use`,
-   `com.tokenlayer.drain` gets SIGTERM and a wait for its pass to end (see `docs/after-merge-install.md`);
-   ship follows the rollback procedure below when going back to a release without the log reader.
+   `com.tokenlayer.drain` gets SIGTERM and a wait for its pass to end (see `docs/after-merge-install.md`).
    Other restarts use `launchctl kickstart -k`.
 
 If a step before the flip fails, `current` is left as it was. The flip is never undone: when a restart fails, the new
