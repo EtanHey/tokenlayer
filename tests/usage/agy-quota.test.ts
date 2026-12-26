@@ -345,6 +345,9 @@ for (const [name, steps, settleMs, timeoutMs, expected] of [
       elapsed_ms: null, exit_code: null, signal: null, error: null };
     const chunks = steps.filter((s): s is string => typeof s === "string");
     const sleep = globalThis.setTimeout;
+    // Virtual time also freezes performance.now(). Bound real I/O independently.
+    let expired = false;
+    const watchdog = sleep(() => { expired = true; }, timeoutMs + 1000);
     jest.useFakeTimers();
     const reading = code(readAgyUsage({ ...options("staged", [pidFile, ...chunks]), settleMs, timeoutMs }, receipt));
     let elapsed = 0, bytes = 0;
@@ -357,8 +360,7 @@ for (const [name, steps, settleMs, timeoutMs, expected] of [
         writeFileSync(pidFile + "." + i, "");
         bytes += Buffer.byteLength(chunk);
         const sent = pidFile + "." + i + ".sent";
-        while ((receipt.stdout_bytes < bytes || !existsSync(sent) || !statSync(sent).size)
-          && performance.now() - started < timeoutMs + 1000)
+        while (!expired && (receipt.stdout_bytes < bytes || !existsSync(sent) || !statSync(sent).size))
           await new Promise<void>(resolve => sleep(resolve, 2));
         expect(receipt.stdout_bytes).toBe(bytes);
         expect(readFileSync(sent, "utf8")).toBe(chunk);
@@ -366,6 +368,7 @@ for (const [name, steps, settleMs, timeoutMs, expected] of [
     } finally {
       jest.advanceTimersByTime(timeoutMs - elapsed);
       jest.useRealTimers();
+      clearTimeout(watchdog);
     }
     const outcome = await reading;
     expect(outcome).toBe(expected);
