@@ -5,12 +5,14 @@ import { ClickHouse, fixed } from '../../src/lib/clickhouse';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { installErrorHandlers, writeErr, writeOut } from '../../src/lib/egress';
 import { verifySessionSchema } from '../../src/lib/session-schema';
-import { lockState } from '../../src/lib/state-lock';
+import { lockShipState } from '../../src/lib/state-lock';
 import { listJsonl, shipOnce, type ShipRoot } from '../../src/ship/ship';
 
-export const lockBackfill = (statePath: string) => lockState('tokenlayer-backfill', statePath, 'Let that backfill end first.');
+export const lockBackfill = (statePath: string) => lockShipState('tokenlayer-backfill', statePath, 'Let that backfill end first.');
 
 export const FREE_FLOOR = 35 * 1024 ** 3;
+const spaceRefusal = 'backfill refused: hub free space after projected import must be >= 35 GiB';
+const unreachable = 'The store could not be reached.';
 // Match shipOnce's initial --since file selection; plain files still win over compressed twins.
 function inventory(roots: ShipRoot[], sinceMs: number) {
   let compressedFiles = 0;
@@ -44,14 +46,21 @@ export async function checkSpace(ch: ClickHouse, bytes: number) {
   const projected = Math.ceil(bytes * factor);
   // ClickHouse 26.10 free_space excludes keep_free_space; add it back to count the 35 GiB floor once.
   const realFree = free + reserve;
-  if (![free, reserve, realFree, compressed, uncompressed, projected].every(Number.isSafeInteger) || projected < 0 || realFree - projected < FREE_FLOOR) throw Error('backfill refused: hub free space after projected import must be >= 35 GiB');
+  if (![free, reserve, realFree, compressed, uncompressed, projected].every(Number.isSafeInteger) || projected < 0 || realFree - projected < FREE_FLOOR) throw Error(spaceRefusal);
   return factor;
 }
 export class BackfillClient extends ClickHouse {
   override async insert(table: string, rows: readonly unknown[], token?: string) {
     // Serialized size also includes derived metadata and escaping, exceeding the source bytes.
-    await checkSpace(this, Buffer.byteLength(JSON.stringify(rows)));
-    return super.insert(table, rows, token);
+    try {
+      await checkSpace(this, Buffer.byteLength(JSON.stringify(rows)));
+      return await super.insert(table, rows, token);
+    } catch (error) {
+      // The plain client has no retries. Preserve a fixed reason before shipOnce drops the code.
+      if (error instanceof Error && 'code' in error && ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(String(error.code)))
+        throw Error(unreachable);
+      throw error;
+    }
   }
 }
 if (import.meta.main) {
@@ -79,6 +88,19 @@ if (import.meta.main) {
   const factor = await checkSpace(ch, bytes);
   writeOut(`backfill inventory_bytes=${bytes} projected_bytes=${Math.ceil(bytes * factor)}; projected=ceil(decoded_inventory*(uncompressed>=1GiB?max(compressed/uncompressed,0.30)*1.25:2)); floor=35 GiB real free; real_free=free_space+keep_free_space`);
   await verifySessionSchema(ch);
-  const result = await shipOnce({ machine: env.TOKENLAYER_MACHINE, roots, clickhouse: ch, statePath, sinceMs, rateBytesPerSec, log: writeErr });
+  const result = await shipOnce({ machine: env.TOKENLAYER_MACHINE, roots, clickhouse: ch, statePath, sinceMs, rateBytesPerSec, log: writeErr }).catch(error => {
+    if (!(error instanceof AggregateError)) throw error;
+    // Child errors can contain paths and data. Emit only fixed descriptions and counts.
+    const others = error.errors.filter(e => !(e instanceof Error &&
+      e.message.endsWith('zstd decode failed (corrupt, truncated or unreadable stream)')));
+    if (others.length === error.errors.length) throw error;
+    writeErr('Backfill failed: corrupt, truncated or unreadable zstd archive.');
+    if (others.length) writeErr(others.length + ' other file' + (others.length === 1 ? '' : 's') + ' also failed.');
+    if (others.some(e => e instanceof Error && (e.name === 'StoreUnreachableError' || e.message.endsWith(unreachable))))
+      writeErr(unreachable);
+    if (others.some(e => e instanceof Error && e.message.endsWith(spaceRefusal)))
+      writeErr('Backfill refused: projected free space below 35 GiB.');
+    process.exit(1);
+  });
   writeOut(`backfill files=${result.files} lines=${result.lines} bytes=${result.bytes}`);
 }

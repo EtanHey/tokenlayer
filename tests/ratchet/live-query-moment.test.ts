@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIVE_QUERY_SQL } from "../../ratchet/live-sql";
-import { liveRows, type Row } from "../../ratchet/live-schedule";
+import { liveRows, plan, type Row } from "../../ratchet/live-schedule";
+import { readHeartbeatAge } from "../../ratchet/heartbeat-age";
+import * as usage from "../../ratchet/usage-age";
 import { childEnv } from "../support/child-process";
 
 const ID = "ch_live_query_p95_ms", RUNS = 20;
@@ -179,18 +181,138 @@ test("a failing timed query still fails the probe", async () => {
 });
 
 // The 15-minute job with every other row held, on its own outbox and state file; `saved` is the state file it finds.
-function jobs(name: string, saved?: object) {
+function jobs(name: string, saved?: object, ids = [ID], extra = {}) {
   const outbox = join(home, `${name}-outbox.md`), state = join(home, `${name}-state.json`);
-  const others = Object.fromEntries(rows.filter((r) => r.id !== ID).map((r) => [r.id, "skip"]));
+  const others = Object.fromEntries(rows.filter((r) => !ids.includes(r.id)).map((r) => [r.id, "skip"]));
   writeFileSync(outbox, "");
   if (saved) writeFileSync(state, JSON.stringify(saved));
   return async (err = "") => {
     seen = [];
-    const r = await spawn(["ratchet/live-schedule.ts"], { TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(others) });
+    const r = await spawn(["ratchet/live-schedule.ts"], { ...extra, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(others) });
     expect({ exit: r.exit, err: r.err }).toEqual({ exit: 0, err });
     return { log: JSON.parse(r.last), posts: readFileSync(outbox, "utf8").split("\n").filter((l) => l.startsWith("### ")) };
   };
 }
+
+const p95 = "hub_mgmt_latency_p95_ms", p50 = "hub_mgmt_latency_p50_ms", beat = "ship_heartbeat_age_s_m4";
+async function hubJob(name: string, answer: (n: number) => Response | Promise<Response>, id = p95) {
+  let requests = 0;
+  const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => answer(++requests) });
+  try {
+    const run = jobs(name, undefined, [id], { TOKENLAYER_HUB_URL: hub.url.origin, CLIPROXY_MGMT_KEY: "private" });
+    const result = await run();
+    return { ...result, requests };
+  } finally { hub.stop(true); }
+}
+const slowHub = async () => { await Bun.sleep(1250); return Response.json({ files: [] }); };
+test("hub timeouts count as slow samples, with the same load reading as the store", async () => {
+  for (const id of [p95, p50]) {
+    const { requests, posts, log } = await hubJob(id, n => n === 2 || n === 3 ? slowHub() : Response.json({ files: [] }), id);
+    expect(requests).toBe(20);
+    expect(log.say[id]).toMatch(/2 of 20 timed out; load \d+\.\d/);
+    if (id === p95) expect(posts[0]).toContain(`FAIL ${id}: value 1000, threshold ≤ 250 ms; 2 of 20 timed out; load `);
+    else expect(posts).toEqual([]);
+  }
+}, 15_000);
+
+for (const status of [401, 403, 302, 201, 200]) test(`hub stops at the first bad answer (${status})`, async () => {
+  const { requests, posts } = await hubJob(String(status), () => new Response("private", { status, headers: { Location: "/again" } }));
+  expect(requests).toBe(1);
+  expect(posts[0]).toContain(`value MISSING, threshold ≤ 250 ms; the hub answered ${status}`);
+  if (status === 200) expect(posts[0]).toContain("no files list");
+});
+
+test("hub and heartbeat failures keep their reasons when the job posts one shared line", async () => {
+  processes = () => new Response("private", { status: 403 });
+  const { posts } = await jobs("shared", undefined, [p95, p50, "ship_heartbeat_age_s_m1"],
+    { TOKENLAYER_HUB_URL: server.url.origin, CLIPROXY_MGMT_KEY: "private" })();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toContain("the hub answered 403");
+  expect(posts[0]).toContain("heartbeat store failed");
+});
+
+test("hub connection refused says why", async () => {
+  const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: slowHub });
+  const url = closed.url.origin;
+  closed.stop(true);
+  const refused = await jobs("refused", undefined, [p95], { TOKENLAYER_HUB_URL: url, CLIPROXY_MGMT_KEY: "private" })();
+  expect(refused.posts[0]).toContain("value MISSING, threshold ≤ 250 ms; hub connection failed");
+});
+for (const status of [401, 403]) test(`repair: slow ${status} stops after one request`, async () => {
+  const { requests, posts } = await hubJob("late" + status, async () => { await Bun.sleep(1250); return new Response("", { status }); });
+  expect(requests).toBe(1);
+  expect(posts[0]).toContain(`the hub answered ${status}`);
+}, 18_000);
+const good = () => Response.json({ files: [] });
+test("repair: no first answer stops after one request", async () => {
+  const { requests, posts } = await hubJob("silent", async () => { await Bun.sleep(6000); return good(); });
+  expect(requests).toBe(1);
+  expect(posts[0]).toContain("value MISSING, threshold ≤ 250 ms; no answer in 5 s");
+}, 18_000);
+test("repair: a slow first success counts, a later refusal stops", async () => {
+  const first = await hubJob("late-good", n => n === 1 ? slowHub() : good());
+  expect(first.requests).toBe(20);
+  expect(first.log.say[p95]).toContain("0 of 20 timed out");
+  const mid = await hubJob("mid", n => n === 7 ? new Response("", { status: 403 }) : good());
+  expect(mid.requests).toBe(7);
+  expect(mid.posts[0]).toContain("the hub answered 403");
+});
+test("repair: eleven stalled bodies after a good answer settle even p50", async () => {
+  const { requests, posts } = await hubJob("body", n => n === 1 ? good() : new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode("{")); },
+  })), p50);
+  expect(requests).toBe(12);
+  expect(posts[0]).toContain("value 1000, threshold ≤ 100 ms; stopped after 11 of 20 timed out");
+}, 19_000);
+test("repair: a broken body is distinct from invalid JSON", async () => {
+  const hub = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: {
+    data(socket) {
+      socket.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{");
+      setTimeout(() => socket.end(), 50);
+    },
+  } });
+  try {
+    const { posts } = await jobs("broken", undefined, [p95], { TOKENLAYER_HUB_URL: `http://127.0.0.1:${hub.port}`, CLIPROXY_MGMT_KEY: "private" })();
+    expect(posts[0]).toContain("hub connection broke during the 200 response");
+  } finally { hub.stop(true); }
+});
+
+function heartbeatJob(name: string, script: string) {
+  writeFileSync(join(home, "ssh"), "#!/bin/sh\n" + script, { mode: 0o755 });
+  return jobs(name, { version: 3, rows: { [beat]: "fail" } }, [beat], { PATH: home, TOKENLAYER_M4_HOST: "fixture.invalid" });
+}
+test("repair: the age alarm survives repeated local ssh timeouts, but sleep stays quiet", async () => {
+  const row = rows.find(r => r.id === beat)!;
+  const ssh = spyOn(usage, "sshM4");
+  try {
+    async function runs(ms: number, reply: usage.Probe) {
+      ssh.mockImplementation((_, __, limit = 0) => ms > limit ? { timedOut: true, exitCode: null, stdout: "", stderr: "" } : reply);
+      const age = await readHeartbeatAge("m4", async () => [{ n: 1, age_s: 5000 }]);
+      const result = { row, ...(age && typeof age === "object" ? age : { value: age }) };
+      let last = plan([], {}, new Date(0));
+      return Array.from({ length: 6 }, (_, i) => {
+        last = plan([result], last.state, new Date(i * 900_000), {}, last);
+        return last.lines.join("");
+      });
+    }
+    const awake = { exitCode: 0, stdout: "wake\nboot\nnow 9000", stderr: "" };
+    expect(await runs(14_000, awake)).toEqual(["", "", "", "", expect.stringContaining("M4 ssh timed out, for 60 min"), ""]);
+    expect((await runs(12_000, awake))[0]).toContain("value 5000");
+    expect(await runs(10_500, { exitCode: 255, stderr: "Operation timed out", stdout: "" })).toEqual(Array(6).fill(""));
+  } finally { ssh.mockRestore(); }
+});
+test("repair: ssh refusal names the probe", async () => {
+  expect((await heartbeatJob("denied", "exit 255")()).posts[0]).toContain("M4 ssh probe failed");
+});
+
+test("heartbeat names a store timeout and still fails on an awake Mac's first stale beat", async () => {
+  const awake = "echo wake; echo boot; echo now 5000";
+  processes = async () => { await Bun.sleep(14_000); return '{"n":1,"age_s":10}\n'; };
+  const job = heartbeatJob("store", awake);
+  expect((await job()).posts[0]).toContain("value MISSING, threshold ≤ 900 s; heartbeat store timed out");
+  processes = () => '{"n":1,"age_s":901}\n';
+  expect((await job()).posts[1]).toContain(`FAIL ${beat}: value 901, threshold ≤ 900 s`);
+}, 20_000);
 
 test("the 15-minute job: slow trips to a quick store never post, and stay in its log", async () => {
   const job = jobs("busy-mac");
@@ -204,10 +326,11 @@ test("the 15-minute job: slow trips to a quick store never post, and stay in its
 }, 15_000);
 
 test("the job's own time is a row of its own: the second slowest trip, by this program's clock only", async () => {
-  tripMs = (n) => n < 2 ? 300 : 0; storeMs = () => null; // It does not need the store's number.
+  tripMs = (n) => [300, 800][n] ?? 0; storeMs = () => null; // It does not need the store's number.
   const { exit, last } = await spawn(["ratchet/live.ts", "ch_live_query_trip_p95_ms"]);
   expect(exit).toBe(0);
   expect(Number(last)).toBeGreaterThanOrEqual(300);
+  expect(Number(last)).toBeLessThan(800);
   expect(seen.map((s) => s.what)).toEqual(Array(RUNS).fill("run"));
 });
 

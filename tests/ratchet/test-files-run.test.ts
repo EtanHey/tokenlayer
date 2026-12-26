@@ -70,7 +70,7 @@ function trackedTests(cwd: string) {
 test("CI runs every tracked test file", () => {
   const files = trackedTests(process.cwd());
   expect(files).toContain("tests/ratchet/test-files-run.test.ts");
-  expect(workflows.flatMap(workflowCommands), "the step that runs all of bunfig's root").toContain("bun scripts/test-temp-cleanup.ts");
+  expect(workflows.flatMap(workflowCommands)).toEqual(expect.arrayContaining(["bun scripts/test-temp-cleanup.ts parallel", "bun scripts/test-temp-cleanup.ts serial"]));
   expect(notRun(files), "Move these under tests/ or run bun test ./file in its own PR step. A later command can hide a failed && chain.").toEqual([]);
 });
 

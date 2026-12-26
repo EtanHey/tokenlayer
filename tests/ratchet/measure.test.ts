@@ -21,7 +21,7 @@ test("integration measurement rejects a raw-document skip and discovers nested f
   const passing = files.map(file => `<testcase file="${file}"/>`).join("");
   writeFileSync(junit, passing.replace(/\/>$/, "><skipped/></testcase>"));
   const skipped = measure();
-  expect(skipped.stderr.toString()).toContain("integrations skipped");
+  expect(skipped.stderr.toString()).toContain("integrations skipped: tests/raw-document/storage.it.test.ts");
   expect(skipped.exitCode).not.toBe(0);
   writeFileSync(junit, passing);
   expect(measure().stdout.toString().trim()).toBe("4");
@@ -29,14 +29,17 @@ test("integration measurement rejects a raw-document skip and discovers nested f
   expect(measure().stdout.toString().trim()).toBe("7");
 });
 
-test("NIT-2 integration measurement rejects an archaeology-only skip", () => {
+for (const format of ["plain", "coloured", "grouped"]) test("integration measurement rejects " + format + " archaeology skip", () => {
   mkdirSync(".local", { recursive: true });
   const dir = realpathSync(mkdtempSync(".local/measure-skip-")), bun = join(dir, "bun");
-  writeFileSync(bun, '#!/usr/bin/env node\nprocess.stderr.write(process.argv.some(p => p.startsWith("tests/archaeology")) ? "37 pass\\n1 skip\\n" : "37 pass\\n");\n');
+  const header = (format === "grouped" ? "::group::" : "") + "tests/archaeology/export.it.test.ts:";
+  const skip = format === "coloured" ? "\x1b[33m1 skip\x1b[0m" : "1 skip";
+  const output = [header, "(skip) export", "37 pass", skip, ""].join("\n");
+  writeFileSync(bun, '#!/usr/bin/env node\nprocess.stderr.write(process.argv.some(p => p.startsWith("tests/archaeology")) ? ' + JSON.stringify(output) + ' : "37 pass\\n");\n');
   chmodSync(bun, 0o755);
   const result = Bun.spawnSync(["node", "ratchet/measure.mjs", "integration"], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
   expect(result.exitCode).not.toBe(0);
-  expect(result.stderr.toString()).toContain("integrations skipped");
+  expect(result.stderr.toString()).toContain("integrations skipped: tests/archaeology/export.it.test.ts");
 });
 
 test("NIT-B integration measurement selects only .it.test.ts files", () => {

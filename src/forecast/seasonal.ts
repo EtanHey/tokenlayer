@@ -170,6 +170,7 @@ const nextFor = (c: Cause, freshMinutes: number, days: number) => ({
  * The dashboard's prediction for one meter at `now`: `forecastBasis` at origin `now`, over the weekly check's window,
  * carried by each coming hour's usual rate (`seasonalAt`, elapsed time only) until its reset, the first hour without
  * support, or `horizonHours`. At an hour tick every point equals the backtest's prediction from the same readings.
+ * A crossing between ticks adds one point at the instant usage reaches 100%.
  */
 export function seasonalPath(rows: Observation[], now: number,
   o: { claude: boolean; freshMinutes: number; horizonHours: number; inferred?: InferredAnchor }): SeasonalResult {
@@ -210,12 +211,18 @@ export function seasonalPath(rows: Observation[], now: number,
     const end = tick + (k + 1) * HOUR;
     if (rate === null) { stop = { at: Math.max(now, tick + k * HOUR), why: "support" }; break; }
     min = Math.min(min, weeks); max = Math.max(max, weeks);
+    const t = Math.min(reset, end);
+    const v = seasonalAt(rates, anchor.pct, now, t)!;
+    const prev = out.at(-1)!;
+    if (prev.v < 100 && v === 100) {
+      const crossing = prev.t + (100 - prev.v) * HOUR / rate;
+      if (crossing > prev.t && crossing < t) out.push({ t: crossing, v: 100 });
+    }
+    out.push({ t, v });
     if (reset <= end) {
-      out.push({ t: reset, v: seasonalAt(rates, anchor.pct, now, reset)! });
       stop = { at: reset, why: "reset" };
       break;
     }
-    out.push({ t: end, v: seasonalAt(rates, anchor.pct, now, end)! });
   }
   if (out.length < 2) return history_days < MIN_WEEKS * 7
     ? abstain("short-history", `needs two earlier weeks of readings; has ${history_days} days`, support[0]!)

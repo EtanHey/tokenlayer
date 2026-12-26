@@ -205,6 +205,7 @@ Fable observations, content-free and by hashed account. Duplicate observation ti
 within the last hour, at least 15 minutes apart. Without such a pair, only weekly falls back to 24 hours.
 A reset change or utilization decrease starts a new series. Positive burn projects
 `projected_weekly_empty_at` and `projected_fable_cap_at`; otherwise they are null.
+`projected_fable_cap_at` is also null when the measured pace would reach the cap at or after the next known refill.
 The top-level `projection` identifies this linear pace estimate. Routed weekly
 forecasts use that pace as combined demand as described below; own-pace forecasts
 use observation time rather than poll time. Both are estimates, not promised exhaustion times.

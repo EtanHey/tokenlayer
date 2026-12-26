@@ -15,14 +15,16 @@ export type RecoveryCheck = {
   meters?: ResetMeters;
   // Dated pair retained only for reset detection across an idle week. Never a live usage reading.
   beforeIdleWeek?: ResetMeters;
-  // The last usage read's five-hour window: null when unreadable, absent when none ran or on older state.
+  // The last stored five_hour window. Absent if missing, null or idle (0% with no reset in an idle reading).
+  // A present but unreadable window is stored as null.
   // Kept out of `meters`, which detect and record resets.
   five?: { utilization: number; reset: number } | null;
-  // The same read's fullest session limit from its list of limits. On the live accounts `five_hour` is null, so a full
-  // session shows up only here.
+  // The fullest session limit in the list. servedNow checks both this and five.
+  // For an idle reading, idle.five already includes the fuller of the two.
   session?: { utilization: number; reset: number };
   // Set only by a usage read with an idle window in it (0% used, no reset time), which the fields above cannot hold: how full
-  // each window was. Used by servedNow and cooldown recovery. Idle percentages cannot debit a reset.
+  // each window was. Used by servedNow and cooldown recovery; it also sets answeredAt for the model check. Idle percentages
+  // cannot debit a reset.
   idle?: { at: number; five: number; weekly: number; fable: number };
   // When the provider answered the last finished usage read, idle windows included. Absent when that read failed, and on state
   // saved before this was noted. A read still out, or cut off, leaves it as it was. The model check alone reads it.

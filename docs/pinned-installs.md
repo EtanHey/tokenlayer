@@ -31,9 +31,11 @@ The install takes four steps:
 1. `git archive <sha>` into `app/.staging-<sha>-<pid>`.
 2. `bun install --production --frozen-lockfile` in that copy.
 3. Write the `.tokenlayer-commit` marker and rename the copy to `app/<sha>`.
-4. Flip `current` atomically, then restart each label given after `--restart`. Through `setup.sh pin`/`use`,
+4. For a downgrade to a release without the log reader, stop ship and fold its journals before the flip.
+   Flip `current` atomically, then restart each label given after `--restart`. Through `setup.sh pin`/`use`,
    `com.tokenlayer.drain` gets SIGTERM and a wait for its pass to end (see `docs/after-merge-install.md`);
-   every other label, and drain when `pin.ts --restart` is run directly, gets `launchctl kickstart -k`.
+   ship follows the rollback procedure below when going back to a release without the log reader.
+   Other restarts use `launchctl kickstart -k`.
 
 If a step before the flip fails, `current` is left as it was. The flip is never undone: when a restart fails, the new
 release stays selected, and that job and the labels after it (drain is always last) may still run the old code. Fix the
@@ -65,11 +67,23 @@ off=$(launchctl print-disabled gui/$(id -u)) && grep -Eq '"com.tokenlayer.usage-
   ! launchctl print gui/$(id -u)/com.tokenlayer.usage-daily >/dev/null 2>&1 && echo 'disabled and gone'
 ```
 
-Then go back, on either Mac:
+On either Mac, run the following from the **newer checkout**, keeping the ship plist in place.
+Stop any manual backfill first. The rollback command boots out `com.tokenlayer.ship`, confirms it is
+gone, folds the configured ship state and default backfill journal under their locks, switches the
+pin, then bootstraps ship. An old `use --restart` flips the pin before stopping ship and can lose
+a reservation if the previous insert reached the store without a reply.
+
+For a custom backfill state, run `bun src/ship/main.ts --fold-generations <statePath>` from the
+newer checkout before rollback. Never discard a nonempty log.
 
 ```sh
-scripts/deploy/setup.sh use <full-sha> [--restart com.tokenlayer.ship ...]
+scripts/deploy/setup.sh use <full-sha> --restart com.tokenlayer.ship
 ```
+
+If bootout or folding fails, stop here. Correct the reported problem and rerun the same command.
+If bootstrap alone fails, the pin has already changed. Check the plist and retry the command
+with `--restart com.tokenlayer.ship`. The printed installer rollback also stops and folds ship
+before restoring its previous plist and again before switching the pin.
 
 Leave the rollup stopped until a release that passes the check above is pinned again. The after-merge install then
 starts it. By hand:
