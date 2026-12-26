@@ -113,13 +113,23 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
     const probe = () => JSON.parse(lastLine("ch_live_query_p95_ms")) as { value: number; say: string };
     const quiet = probe();
     expect(quiet.value).toBeGreaterThan(0);
-    expect(quiet.say).toMatch(/^load \d+\.\d; (no merges|at most \d+ merges? at once \(\d+ MB\)); no other queries$/);
+    // Both clocks on the real store: its own part of a trip is never longer than the longest trip.
+    const [, trips] = /^20 trips took up to (\d+) ms here; /.exec(quiet.say) ?? [];
+    expect(quiet.value).toBeLessThanOrEqual(Number(trips) + 1);
+    expect(quiet.say).toMatch(/; load \d+\.\d; (no merges|at most \d+ merges? at once \(\d+ MB\)); no other queries$/);
     const other = ch.client.exec("SELECT sleepEachRow(0.5) FROM numbers(60) SETTINGS max_block_size=1, function_sleep_max_microseconds_per_block=0", { queryId: "someone-else" }).catch(() => "");
     while ((await ch.client.exec("SELECT count() FROM system.processes WHERE query_id='someone-else'")).trim() !== "1") await Bun.sleep(20);
     expect(probe().say).toMatch(/; at most 1 other query at once, the longest (under 0\.1|\d+\.\d) s \(Select\)$/);
     await ch.client.exec("KILL QUERY WHERE query_id='someone-else' SYNC");
     await other;
   }, 40_000);
+
+  test("the store's own time covers the whole query, to its last block", async () => {
+    // Three blocks of a megabyte, 0.2 s each: a header sent with the first block (no wait_end_of_query) says 0.2 s.
+    let answer = new Headers();
+    await ch.client.exec("SELECT repeat('x', 1000000), sleepEachRow(0.2) FROM numbers(3) SETTINGS max_block_size=1", { headers: (h) => { answer = h; } });
+    expect(Number(JSON.parse(answer.get("x-clickhouse-summary")!).elapsed_ns) / 1e6).toBeGreaterThanOrEqual(600);
+  });
 
   test("a reading that is cut off half-way through its server time limit is gone from the server when the probe goes on", async () => {
     const own = "cut-off-", running = async () => Number((await ch.client.exec(`SELECT count() FROM system.processes WHERE startsWith(query_id, '${own}')`)).trim());

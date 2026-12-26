@@ -16,6 +16,17 @@ const env = loadEnvFiles(['~/.config/tokenlayer/hub.env', '~/.config/tokenlayer/
 const ch = ClickHouse.fromEnv(env);
 const id = process.argv[2];
 const scalar = async (sql: string) => Number((await ch.exec(sql)).trim());
+/**
+ * How long the store took for one query, by its own clock: `elapsed_ns` in the answer's X-ClickHouse-Summary. It runs
+ * from the request being there to the whole result being ready (the client sets wait_end_of_query). An answer without it
+ * is MISSING: this program's clock is no stand-in, since on a busy Mac it also times this program waiting its turn.
+ */
+function storeMs(headers: Headers): number {
+  let ns = '';
+  try { ns = String(JSON.parse(headers.get('x-clickhouse-summary') ?? '').elapsed_ns); } catch { /* the check below */ }
+  if (!/^[1-9]\d*$/.test(ns)) throw Error('the answer does not say how long the store took');
+  return Number(ns) / 1e6;
+}
 let value: number;
 if (id === 'claude_burn_2h') {
   // Judged against a target computed fresh from the week left and orc's reserve: one JSON line that live-schedule reads.
@@ -70,14 +81,19 @@ if (id === 'claude_burn_2h') {
   value = await scalar(unreconciledSQL());
 } else if (id === 'ch_live_query_p95_ms') {
   const own = `ratchet-live-${crypto.randomUUID()}-`, moment = new LiveMoment(ch, own);
-  const times: number[] = [];
+  const times: number[] = [], trips: number[] = [];
   await moment.read();
   for (let i = 0; i < 20; i++) {
-    const start = performance.now(); await ch.exec(LIVE_QUERY_SQL, { queryId: `${own}run-${i}` }); times.push(performance.now() - start);
+    let answer = new Headers();
+    const start = performance.now();
+    await ch.exec(LIVE_QUERY_SQL, { queryId: `${own}run-${i}`, headers: (h) => { answer = h; } });
+    trips.push(performance.now() - start);
+    times.push(storeMs(answer));
     await moment.read();
   }
   // One JSON line, so the posted line says what else was going on; no `threshold`, so the row's own ceiling judges.
-  console.log(JSON.stringify({ value: times.sort((a, b) => a - b)[18]!, say: moment.say() }));
+  // The trips by this program's clock are said and never judged: a busy Mac, or a slow way to the store, shows there.
+  console.log(JSON.stringify({ value: times.sort((a, b) => a - b)[18]!, say: `20 trips took up to ${Math.max(...trips).toFixed(0)} ms here; ${moment.say()}` }));
   process.exit(0);
 } else {
   value = await scalar(liveRatioSQL(id ?? ''));

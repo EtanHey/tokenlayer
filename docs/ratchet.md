@@ -129,9 +129,27 @@ line; `threshold: null` means report only. A probe that judges two sides adds `"
 Without `threshold` and `fail` the row's own ceiling judges, and `say` follows `value <v>, threshold <limit>; ` in the post.
 A last line that starts with `{` but is not valid JSON is MISSING for that row only; the line itself is not logged.
 
-`ch_live_query_p95_ms` says what else was going on while it was timed (`ratchet/live-moment.ts`), for example
-`FAIL ch_live_query_p95_ms: value 271.4, threshold ≤ 250 ms; load 19.2; at most 2 merges at once (3.4 GB); at most 3
-other queries at once, the longest 12.4 s (Insert)`. It reads the Mac's 1-minute load, `system.merges` and
+`ch_live_query_p95_ms` judges the store, by the store's own clock: `elapsed_ns` in the `X-ClickHouse-Summary` header of
+each answer. The probe timed the whole trip by its own clock before, so on a busy Mac its own wait for a processor
+counted as query time. On 26 December 2026 it failed three runs in a row (355.7, 441.8 and 276.7 ms); during the third,
+the same query from an ordinary shell had 95 of 100 answers under 122 ms. That the wait was the cause is likely, not
+proven, so the line says both numbers.
+
+- **What the header covers** (measured on 26.10): from the request being there to the whole result being ready. A
+  client that reads slowly does not count: an answer left unread for 1.5 s still said 19 ms, while `query_duration_ms`
+  in `system.query_log` said 1,568. It needs `wait_end_of_query=1`, which `src/lib/clickhouse.ts` always sets; without
+  it the header goes out with the first block and said 305 of 917 ms. A request that arrives in pieces would count, but
+  the probe's arrives in one.
+- **No header, or one that cannot be read, in any of the 20 answers is `MISSING`**, never the other clock.
+- **What this row cannot see:** a slow way to the store. That is a busy Mac, a store too busy to take up a connection, or
+  a slow answer on its way back, and the dashboard would feel all three. Nothing else here watches it, so the line says
+  it: `20 trips took up to 277 ms here` is the slowest of the 20 by the probe's own clock. It is report only: it is in
+  every line and in the job's log, no limit judges it and it posts nothing by itself. Only trips so slow that the 20
+  do not fit in `timeout_s` fail the row, as `MISSING`.
+
+The line also says what else was going on (`ratchet/live-moment.ts`), for example
+`FAIL ch_live_query_p95_ms: value 271.4, threshold ≤ 250 ms; 20 trips took up to 290 ms here; load 19.2; at most 2
+merges at once (3.4 GB); at most 3 other queries at once, the longest 12.4 s (Insert)`. It reads the Mac's 1-minute load, `system.merges` and
 `system.processes` before the first of the 20 runs, between runs and after the last, never during one, and prints the
 most seen at any reading. Its own queries share a query id prefix and are left out; query text is never read. A failed
 reading leaves the number alone and is named: `merges not read (no right)`, `(timed out)` or `(failed)`, or
@@ -141,8 +159,9 @@ that table's last, and is given a second to end on the server before the next ru
 line in the job's log, to compare a red one with.
 
 This row, and only this one, posts when two runs in a row fail (`TWICE` in `ratchet/live-schedule.ts`). The p95 of 20
-reads is the second slowest, so two reads hit by a moment of load fail a run: on 25 December 2026 five such alarms were
-posted while the query was fine, and four of them were gone at the next run. The limit is still 250 ms.
+reads is the second slowest, so two reads hit by a busy moment fail a run: on 25 December 2026 five such alarms were
+posted while the query was fine (still by the probe's own clock), and four of them were gone at the next run. The limit
+is still 250 ms.
 
 - The first failing run posts nothing. Its value and moment are in the job's log, ending in `not posted: posts if the
   next run fails too`, and the state file keeps the value under `waiting`; the row itself stays `pass` there.
@@ -153,6 +172,9 @@ posted while the query was fine, and four of them were gone at the next run. The
   number. So ClickHouse being away also posts on this row's second run; the other rows that read it post at once.
   If a shared line is posted in that first run, this row is named in it, does not wait, and clears with the others.
 - A query that is slow only now and then, never in two runs in a row, is not posted. The log has every value.
+- A state file from before the store's clock (`version` under 3) can hold a slow run by the old clock under `waiting`. It
+  is dropped, so it is not the first of two; a run that could not measure (`null`) is kept. An alarm the old clock posted
+  ends with `cleared` at the first good run.
 
 `hub_refuses_with_room` catches the hub refusing a model although an account has room, as after an early weekly reset
 that nothing cleared. Value: Claude account and model pairs in a quota cooldown while a live usage read shows room.

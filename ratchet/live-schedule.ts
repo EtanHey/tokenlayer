@@ -134,12 +134,15 @@ export function main(env = process.env, now = new Date()) {
   // Without a version the job before this one wrote it, and its 'fail' also meant "could not be measured". Read as
   // missing, a row that is over its limit posts (at worst twice); read as over, it would stay silent.
   const previous: State = version ? saved : Object.fromEntries(Object.entries(saved).map(([id, s]) => [id, s === 'fail' ? 'missing' : s]));
+  // Before version 3 the row in TWICE was timed by the probe's own clock, not by the store's. A slow run by that clock is
+  // not the first of two; a run that could not measure is one by either.
+  const failedBefore: Waiting = (version ?? 0) >= 3 ? before : Object.fromEntries(Object.entries(before).filter(([, v]) => v === null));
   // The load is read right after each row: a run can take minutes, and the load at its end may say nothing of the cause.
   const results = rows.map(row => ({ row, ...(row.id in overrides ? { value: overrides[row.id]!, override: true } : measure(row, repo)), load: loadavg()[0]! }));
-  const { lines, state, waiting = {}, reports } = plan(results, previous, now, before);
+  const { lines, state, waiting = {}, reports } = plan(results, previous, now, failedBefore);
   const save = (unsent: string[]) => {
     mkdirSync(dirname(statePath), { recursive: true });
-    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 2, updated_at: now.toISOString(), rows: state, waiting, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
+    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 3, updated_at: now.toISOString(), rows: state, waiting, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
     renameSync(`${statePath}.tmp`, statePath);
   };
   // The new state is saved with its lines before they are appended, and without them after. A run that finds lines there

@@ -31,7 +31,7 @@
   },
   {
     "path": "ratchet/live.ts",
-    "sha256": "6e4ffd0adc51dca24f5185343c1325d24f6c0a341ffba2e865df5965bc35a7cb",
+    "sha256": "c40d2a75016598c3cbf3296daf29fa3c1f579e85dd10a302102d4ad89b2e4b52",
     "classification": "audited numeric/date candidate",
     "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },
@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "5309baa21ccac7292c5d27e62e9015cb62ad13d3a49585279b600b64993741aa",
+    "sha256": "4b0f7ce8b49909e4ef5a2a296e54703b55052a1ce2985f4c075ff7bbdbb351e0",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
