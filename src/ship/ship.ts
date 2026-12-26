@@ -71,7 +71,7 @@ export type ShipOptions = {
   log?: (msg: string) => void;
 };
 
-export type ShipResult = { files: number; lines: number; bytes: number; resets: number; deferred?: number };
+export type ShipResult = { files: number; lines: number; bytes: number; resets: number; deferred?: number; deferredStore?: number };
 
 const HEAD_LINES_BYTES = 64 * 1024;
 let warnedMissingZstd = false;
@@ -210,11 +210,13 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         }
         if (opts.files && !opts.files.includes(physical)) continue;
         const path = logicalSessionPath(physical);
-        const retryAt = state.failures?.[path]?.nextRetryAt;
+        const failure = state.failures?.[path];
+        const retryAt = failure?.nextRetryAt;
         const admissionNow = now();
         // A future clock jump or foreign writer must not defer a file beyond the cap.
         if (opts.fileFailureBackoff && retryAt !== undefined && admissionNow < retryAt && retryAt <= admissionNow + 30 * 60_000) {
           result.deferred = (result.deferred ?? 0) + 1;
+          if (failure?.source === "store") result.deferredStore = (result.deferredStore ?? 0) + 1;
           continue;
         }
         const clearFailure = () => {

@@ -2,8 +2,8 @@
 -- Source (checked 2026-11-03): https://kiro.dev/docs/billing/ . Account cycle boundary is not logged.
 -- daily_allowance_used_pct is that day's credits / 50, not a remaining-balance estimate.
 -- Quota columns are peaks of observed rolling gauges across accounts/limits, NOT daily burn.
--- Memory (R5, 2026-11-19): raw stays out of every FINAL read. raw is the same in every version of a key (content_hash
--- is its SHA-256) and FINAL keeps every key, so raw-only facts are read without FINAL and joined by stream or key.
+-- Memory (R5, 2026-11-19): raw stays out of every FINAL read. The facts taken from raw are the same in every version
+-- of a key (schema/006) and FINAL keeps every key, so they are read without FINAL and joined by stream or key.
 -- R7 (2026-11-19): those facts are MATERIALIZED columns of session_events (schema/004), so no read decompresses raw.
 -- Until MATERIALIZE COLUMN rewrites the old parts they compute from raw on read, as these joins did before.
 CREATE OR REPLACE VIEW tokenlayer.v_provider_usage_compare AS

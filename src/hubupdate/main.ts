@@ -5,13 +5,11 @@ import { loadEnvFiles } from "../lib/env";
 import { writeOut } from "../lib/egress";
 import { http } from "./gate";
 import { check, runner } from "./probe";
-import { clear, run } from "./run";
+import { clear, LOUD, run } from "./run";
 import { versionPattern } from "./core";
 import { loadTarget } from "./target";
 const args = process.argv.slice(2), sub = args.shift();
 const USAGE = "usage: hubupdate run [--target target.json] | hubupdate clear (--failed <version> | --halt) [--target target.json]";
-// Decisions a person should look at exit 1, so launchd's "last exit code" shows them.
-const LOUD = ["rollback_failed", "halted", "rollback_pending", "command_still_running", "locked"];
 if (sub === "run" || sub === "clear") {
   let targetPath: string | undefined, failed: string | undefined, halt = false;
   try {

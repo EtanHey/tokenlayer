@@ -105,6 +105,8 @@ describe('order', () => {
   test('the preflights come first and change nothing', () => {
     expect(ids().slice(0, 2)).toEqual(['m1-commit', 'm4-reachable']);
     for (const s of plan(o).slice(0, 2)) expect(s.apply).toEqual([]);
+    const [commit, reachable, checkout, ...rest] = plan(o);
+    expect(orderProblems([commit!, checkout!, reachable!, ...rest])).toContain('m1-checkout runs before m4-reachable');
   });
 });
 
@@ -178,7 +180,8 @@ describe('dry run', () => {
 });
 
 describe('apply', () => {
-  const applied = (calls: Call[]) => [...new Set(calls.filter(c => c.kind === 'apply' && c.id !== 'lock' && !c.script.includes('touch "$MARK/')).map(c => c.id))];
+  // Saving a marker or refreshing the heartbeat receipt does not apply the step.
+  const applied = (calls: Call[]) => [...new Set(calls.filter(c => c.kind === 'apply' && c.id !== 'lock' && !c.script.includes('mkdir -m 700 -p "$MARK" && ')).map(c => c.id))];
 
   // Only the lock scripts run in Bash, against a disposable HOME. Record even failed mkdir/rmdir attempts.
   async function lockRun(owner: string | undefined, held?: string, free = 40, fixture: {
@@ -383,7 +386,7 @@ ${script}`], {
     expect(out.failed?.id).toBe('m4-ship');
     expect(calls.some(c => c.id === 'm4-ship' && c.kind === 'verify')).toBe(false);
     expect(applied(calls).at(-1)).toBe('m4-ship');
-    expect(lines.join('\n')).toContain('m4 m4-ship: cp -p "$HOME/.config/tokenlayer/backups/after-merge-20261120T000000Z/com.tokenlayer.ship.plist" "$HOME/Library/LaunchAgents/"');
+    expect(lines.join('\n')).toContain(`m4 m4-ship: rm -f "$HOME/.config/tokenlayer/after-merge/${o.sha}/m4-ship"; cp -p "$HOME/.config/tokenlayer/backups/after-merge-20261120T000000Z/com.tokenlayer.ship.plist" "$HOME/Library/LaunchAgents/"`);
   });
 
   test('a health check on the other Mac counts: the M4 ship without an M4 heartbeat stops the run', async () => {
@@ -429,7 +432,7 @@ ${script}`], {
     const withPid: Exec = async (mac, script, kind, id) => (kind === 'probe' && id === 'm1-pin' && !script.includes('$MARK/') ? { code: 0, out: 'b'.repeat(40) } : exec(mac, script, kind, id));
     lines.length = 0;
     await run({ ...o, ...quiet, apply: true, exec: withPid });
-    const pin = lines.find(l => l.includes(`m1 m1-pin: [[ ${'b'.repeat(40)} == none ]] || {`));
+    const pin = lines.find(l => l.includes('m1 m1-pin: rm -f') && l.includes(`[[ ${'b'.repeat(40)} == none ]] || {`));
     expect(pin).toContain(`~/Gits/tokenlayer/scripts/deploy/setup.sh use ${'b'.repeat(40)};`);
     expect(calls.find(c => c.id === 'm1-ship' && c.kind === 'verify')!.script).toContain('APPLIED=1');
   });
