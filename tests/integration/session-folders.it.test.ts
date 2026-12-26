@@ -56,7 +56,7 @@ const spent = async (ch: ClickHouse, span: typeof SPEND_SPANS[number] = "30d") =
 test("named cases: the same rows as the full read, before and after merges, late rows and a missing view", async () => {
   const ch = await server(), now = Date.now(), week = await weekStart(ch), day = 6 * D;
   await ch.exec("SYSTEM STOP MERGES"); // Both versions of a replaced row stay visible until the OPTIMIZE below.
-  const twice = event("twice", now - 2 * D, "Old name");
+  const twice = event("twice", now - 2 * D, "Old name", { ingested_at: at(now) });
   const rows = [
     event("one", now - day, "Solo"), event("one", now - day + H, "Solo"),
     event("moved", now - day, "A"), event("moved", now - day + 2 * H, "B"),
@@ -122,7 +122,8 @@ test("400 random sessions: the same rows as the full read, also once the oldest 
   let seed = 20_161;
   const random = () => (seed = seed * 16_807 % prime) / prime;
   const pick = (n: number) => Math.floor(random() * n);
-  const events: ReturnType<typeof event>[] = [], requests: ReturnType<typeof request>[] = [];
+  const events: (ReturnType<typeof event> & { ingested_at?: string })[] = [];
+  const requests: ReturnType<typeof request>[] = [];
   for (let s = 0; s < 400; s++) {
     // Five minutes clear of the 30 and 32 day edges, which move while the two reads run.
     const id = "s" + s, start = now - 32.9 * D + random() * 32.8 * D, length = random() < 0.2 ? 3 * D : 6 * H, moves = random() < 0.3;
@@ -131,8 +132,9 @@ test("400 random sessions: the same rows as the full read, also once the oldest 
       const ms = Math.round(start + random() * length);
       if (!clear(ms)) continue;
       const e = event(id, ms, random() < 0.3 ? "" : "f" + (moves ? pick(3) : s % 20), random() < 0.1 ? { cwd: "/elsewhere" } : {});
-      events.push(e);
-      if (random() < 0.15) events.push({ ...e, project: random() < 0.5 ? e.project : "f" + pick(20), ...{ ingested_at: at(now + pick(9000)) } });
+      // Equal ingestion times leave argMax free to pick either folder. Keep both version orders.
+      events.push({ ...e, ingested_at: at(now) });
+      if (random() < 0.15) events.push({ ...e, project: random() < 0.5 ? e.project : "f" + pick(20), ingested_at: at(now + (pick(2) ? 1 : -1)) });
     }
     for (let i = 0; i < 4; i++) {
       const ms = Math.round(start - H + random() * (length + 2 * H));
