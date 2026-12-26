@@ -305,8 +305,11 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
     b.reasoning_tokens += reas;
   }
 
-  // The shipper records where this ran. The first nonempty session originator also identifies the engine.
-  const finalHarness = codexOriginator === "T3 Code" ? "codex" : harnessDecided ?? detectHarness(file.kind, headLines) ?? defaultHarness;
+  const finalHarness = harnessDecided ?? detectHarness(file.kind, headLines) ?? defaultHarness;
+  // A Codex file only gets harness t3 from its T3 Code marker. The rollup still has that harness after the marker expires.
+  if (file.kind === "codex" && (finalHarness === "t3" || codexOriginator === "T3 Code")) {
+    return { harness: "codex", client: "t3-code", logical: file.logical, hasAnyCwd, buckets };
+  }
   // T3 Antigravity: who ran is Antigravity, where it ran is T3 (rollup SQL twin: file_meta, T3_ANTIGRAVITY_PATH_SQL).
   if (file.kind === "t3-antigravity" && T3_ANTIGRAVITY_PATH.test(file.logical)) {
     return { harness: "antigravity", client: "t3-code", logical: file.logical, hasAnyCwd, buckets };

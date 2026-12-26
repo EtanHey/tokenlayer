@@ -187,7 +187,8 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
     WHERE e.ts > toDateTime64(0, 3, 'UTC')${rowFilter}
     GROUP BY e.machine, e.path, e.byte_offset, e.content_hash
 ), file_harness AS (
-    SELECT machine, path, argMax(ev_harness, tuple(max_ing, byte_offset)) AS harness
+    SELECT machine, path, argMax(ev_harness, tuple(max_ing, byte_offset)) AS harness,
+           countIf(ev_type IN ('event_msg', 'turn_context', 'response_item', 'session_meta')) AS codex_lines
     FROM dedup
     GROUP BY machine, path
 ), claude_ep AS (
@@ -216,13 +217,13 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
 ), file_meta AS (
     SELECT fh.machine AS machine, fh.path AS path,
            multiIf(
-               co.originator = 'T3 Code', 'codex',
+               co.originator = 'T3 Code' OR (fh.harness = 't3' AND fh.codex_lines > 0), 'codex',
                fh.harness = 't3' AND match(fh.path, '${T3_ANTIGRAVITY_PATH_SQL}'), 'antigravity',
                fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 'sdk-ts', 'claude',
                fh.harness
            ) AS harness,
            multiIf(
-               co.originator = 'T3 Code', 't3-code',
+               co.originator = 'T3 Code' OR (fh.harness = 't3' AND fh.codex_lines > 0), 't3-code',
                fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 'sdk-ts', 'agent-sdk',
                fh.harness IN ('t3', 'claude') AND coalesce(ce.entrypoint, '') = 't3-code', 't3-stamped',
                fh.harness = 't3', 't3-code',

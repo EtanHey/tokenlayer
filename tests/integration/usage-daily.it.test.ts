@@ -32,6 +32,46 @@ const pickMetrics = (r: Record<string, unknown>) => ({
   source_paths: Number(r.source_paths),
 });
 
+test("T3 Codex keeps counting after the marker partition expires", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/marker-expiry-"));
+  try {
+    const day = recentDay(2), next = recentDay(1), first = recentDay(25);
+    const marker = (id: string, date: string) => ({ type: "session_meta", timestamp: date + "T12:00:00Z", payload: { id, originator: "T3 Code" } });
+    const usage = (date: string, input_tokens: number) => ({
+      type: "event_msg", timestamp: date + "T12:00:00Z", payload: { type: "token_count",
+        info: { total_token_usage: { input_tokens }, last_token_usage: { input_tokens } } },
+    });
+    const append = (id: string, ...lines: object[]) => writeFileSync(join(dir, id + ".jsonl"),
+      lines.map(line => JSON.stringify(line)).join("\n") + "\n", { flag: "a" });
+    const ship = () => shipOnce({ machine: "m1", roots: [{ kind: "codex", dir }], clickhouse: ch.client,
+      statePath: join(dir, "ship.json"), rateBytesPerSec: 0 });
+    const run = (full = false) => rollupDaily(ch.client, { statePath: join(dir, "daily.json"), full });
+    const read = () => ch.client.queryJSON("SELECT day, harness, client, input_tokens FROM tokenlayer.usage_daily FINAL WHERE messages > 0 ORDER BY day");
+    const row = (day: string, input_tokens: number) => ({ day, harness: "codex", client: "t3-code", input_tokens });
+    append("old", marker("old", first), usage(day, 100));
+    await ship();
+    await run();
+    expect(await read()).toEqual([row(day, 100)]);
+    await ch.client.exec(`ALTER TABLE tokenlayer.session_events DROP PARTITION ID '${first.replaceAll("-", "")}'`);
+    append("old", usage(day, 400));
+    append("new", marker("new", day), usage(day, 40));
+    await ship();
+    for (const full of [false, true]) {
+      const result = await run(full);
+      expect({ held: result.heldGroups, stored: await read() }).toEqual({ held: [], stored: [row(day, 540)] });
+    }
+    append("old", usage(next, 50));
+    await ship();
+    expect((await run()).heldGroups).toEqual([]);
+    expect(await read()).toEqual([row(day, 540), row(next, 50)]);
+  } finally {
+    await ch.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 40_000);
+
 test("T3 Codex markers survive both daily writers and Spend without counting history twice", async () => {
   const ch = await startLocalClickHouse({ prepare: applySchema });
   mkdirSync(".local", { recursive: true });
