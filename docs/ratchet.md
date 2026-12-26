@@ -364,3 +364,5 @@ The `pool-prediction-with-pace` row replays a measured Dec 8 Claude weekly pair 
 full idle sibling and confirmed fill-first ranks. It checks that the pool line exists
 and that the dashboard endpoint and snapshot writer report the same account and
 pool exhaustion times for those inputs.
+
+Throwaway line for a proof run.
