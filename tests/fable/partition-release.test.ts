@@ -20,6 +20,55 @@ function setup() {
   return { s, hub, api, first, reloads: () => attempts };
 }
 
+const weekly = 'Anthropic-Ratelimit-Unified-7d-';
+for (const used of [0.99, 1, 1.01]) {
+  test(`weekly warning at ${used} on the final coverage read`, async () => {
+    const { s, hub, api, first, reloads } = setup();
+    first('a');
+    hub.obs[0].cooldowns = [{ scope: 'credential', remaining_seconds: 60 }];
+    let reads = 0;
+    await executeDrain(s, { ...api, observations: async () => {
+      const obs = await hub.observations();
+      if (++reads === 3) {
+        expect(obs[1].priority).toBe(100);
+        const signals = obs[1].quota!.signals!;
+        signals[weekly + 'Status'] = 'allowed_warning';
+        signals[weekly + 'Utilization'] = String(used);
+      }
+      return obs;
+    } }, () => {});
+    expect(reads).toBe(3);
+    expect(reloads()).toBe(used < 1 ? 1 : 0);
+    if (used >= 1) expect(s.reload).toMatchObject({ from: 'a', to: 'b' });
+  });
+}
+
+test('both weekly warnings at full usage defer one reload until reset', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  first('a');
+  s.drainTop = 'b';
+  hub.obs[0].priority = 50;
+  hub.obs[1].priority = 100;
+  for (const c of hub.obs) {
+    c.quota!.signals![weekly + 'Status'] = 'allowed_warning';
+    c.quota!.signals![weekly + 'Utilization'] = '1';
+  }
+  await executeDrain(s, api, () => {});
+  expect(reloads()).toBe(0);
+  expect(s.reload).toMatchObject({ from: 'b', to: 'a' });
+  expect(s.lastReloadAttemptAt).toBeUndefined();
+  const q = hub.obs[0].quota!;
+  const reset = Number(q.signals![weekly + 'Reset']) * 1000;
+  q.observed_at = new Date(reset).toISOString();
+  q.signals![weekly + 'Reset'] = String(reset / 1000 + 7 * 86400);
+  q.signals![weekly + 'Utilization'] = '0';
+  q.signals![weekly + 'Status'] = 'allowed';
+  await releaseBindings(s, api, () => {}, reset);
+  expect(s.reload).toBeUndefined();
+  await releaseBindings(s, api, () => {}, reset + RELOAD_INTERVAL_MS);
+  expect(reloads()).toBe(1);
+});
+
 test('weekly warning keeps A until rejection journals the switch to B before PATCH', async () => {
   const { s, hub, api, first } = setup();
   first('a');
