@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { liveRows, plan, type State, type Waiting } from "../../ratchet/live-schedule";
+import { liveRows, main, plan, type Row, type State, type Waiting } from "../../ratchet/live-schedule";
 
 const rows = JSON.parse(readFileSync("ratchet/rows.json", "utf8")).rows;
 const PREFIX = "### tokenlayer-ratchet → @tokenlayer-lead @orc — ";
@@ -62,7 +62,7 @@ test("a broken JSON line is MISSING for its own row only: the others are judged 
   expect(p.stdout.toString() + err).not.toContain("private");
   expect({ exit: p.exitCode, err }).toEqual({ exit: 0, err: "shipper_live_lag_s: last line is not valid JSON\n" });
   expect(posts(readFileSync(outbox, "utf8")).map((l) => l.replace(/^.* FAIL /, ""))).toEqual([
-    "shipper_live_lag_s: value MISSING, threshold ≤ 60 s", "jev_unreconciled_24h: value 2, threshold ≤ 0 calls",
+    "jev_unreconciled_24h: value 2, threshold ≤ 0 calls", "shipper_live_lag_s: value MISSING, threshold ≤ 60 s",
   ]);
   expect(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).rows.m1_disk_free_gb).toBe("pass");
 });
@@ -115,7 +115,8 @@ test("the live query: a run that could not measure is not good: it never clears,
   expect(words([120, null, 400])).toEqual(["", "", "FAIL"]);
   // A query so slow that every run hits the time limit gives no number at all.
   expect(words([120, null, null, null])).toEqual(["", "", "FAIL", ""]);
-  expect(words([400, 400, null, 120])).toEqual(["", "FAIL", "", "cleared"]);
+  // Posted as slow, then not measured: that is news too, or the last line would still say slow.
+  expect(words([400, 400, null, 120])).toEqual(["", "FAIL", "FAIL", "cleared"]);
   expect(words([120, null, 120])).toEqual(["", "", ""]);
   expect(inTurn([null, null])[1]!.posts[0]).toEndWith("value MISSING, threshold ≤ 250 ms; the run before: MISSING");
   expect(inTurn([null])[0]!.reports).toEqual({ ch_live_query_p95_ms: "value MISSING, threshold ≤ 250 ms; not posted: posts if the next run fails too" });
@@ -158,6 +159,242 @@ test("the job remembers the first failing run between runs, and keeps it out of 
   expect(run(504)).toMatchObject({ saved: { [slowRow.id]: "fail" }, waiting: {}, posts: ["FAIL"] });
   expect(run(120)).toMatchObject({ saved: { [slowRow.id]: "pass" }, waiting: {}, posts: ["FAIL", "cleared"] });
 }, 15_000);
+
+// Rows that could not be measured. Every other live row can go missing on its first run; ch_live_query_p95_ms waits one.
+const plain = liveRows(rows).filter((r) => r.id !== slowRow.id);
+const good = (row: Row) => row.ceiling, over = (row: Row) => row.direction === "min" ? row.ceiling - 1 : row.ceiling + 1;
+/** One run after another over the same rows; each step gives the readings of the rows it names, the others are good. */
+function runs(steps: Record<string, Reading>[], load = 96.04, among = liveRows(rows)) {
+  let state: State = {}, waiting: Waiting | undefined;
+  return steps.map((step, i) => {
+    const results = among.map((row) => ({ row, value: row.id in step ? step[row.id]! : good(row), load }));
+    const r = plan(results, state, new Date(Date.UTC(2026, 11, 26, 2, 42 + i * 23)), waiting);
+    ({ state, waiting } = r);
+    return { ...r, posts: r.lines.map((l) => l.slice(PREFIX.length + "2026-12-26T02:42:00Z ".length)) };
+  });
+}
+const all = (ids: string[], value: Reading) => Object.fromEntries(ids.map((id) => [id, value]));
+const A = "shipper_live_lag_s", B = "jev_unreconciled_24h", C = "m1_disk_free_gb", D = "usage_json_age_s";
+
+test("the night of 26 December 2026: twelve FAIL lines are two, ten cleared lines are one, and the real alarm comes first", () => {
+  // Which rows they were is invented; how many is not: eleven missing and one over its limit, then ten good again.
+  const real = plain[0]!, missing = plain.slice(1, 12).map((r) => r.id), still = missing[10]!, back = missing.slice(0, 10);
+  const [night, later] = runs([{ ...all(missing, null), [real.id]: over(real) }, { [still]: null, [real.id]: over(real) }]);
+  expect(night!.posts).toEqual([
+    `FAIL ${real.id}: value ${over(real)}, threshold ≤ ${real.ceiling} ${real.unit}`,
+    `FAIL 11 rows could not be measured: ${missing.join(", ")}; load 96.0`,
+  ]);
+  expect(night!.lines.every((l) => l.startsWith(`${PREFIX}2026-12-26T02:42:00Z FAIL `))).toBe(true);
+  expect(later!.posts).toEqual([`cleared 10 rows, measured again and good: ${back.join(", ")}; load 96.0; still not measured: ${still}`]);
+});
+
+test("one or two missing rows keep their own lines, three are one line", () => {
+  const own = (id: string) => `FAIL ${id}: value MISSING, threshold`;
+  expect(runs([{ [A]: null }])[0]!.posts).toEqual([expect.stringContaining(own(A))]);
+  expect(runs([{ [A]: null, [B]: null }])[0]!.posts.map((p) => p.split(" ≤")[0])).toEqual([own(A), own(B)]);
+  expect(runs([{ [A]: null, [B]: null, [D]: null }])[0]!.posts).toHaveLength(1);
+  // The load is the highest that was read after a row that could not be measured, not after a good one.
+  const loads = [[A, null, 3], [B, null, 41.26], [D, null, 7], [C, 100, 88]] as const;
+  const { lines } = plan(loads.map(([id, value, load]) => ({ row: plain.find((r) => r.id === id)!, value, load })), {}, new Date());
+  expect(lines).toEqual([expect.stringMatching(/; load 41\.3$/)]);
+});
+
+test("rows that go missing or come back later still show: alone on their own line, together in one", () => {
+  const three = all([A, B, C], null), others = plain.filter((r) => ![A, B, C, D].includes(r.id)).map((r) => r.id);
+  const [, one, , two] = runs([three, { ...three, [D]: null }, { ...three, [D]: null }, { ...three, [D]: null, ...all(others.slice(0, 2), null) }]);
+  expect(one!.posts).toEqual([`FAIL ${D}: value MISSING, threshold ≤ 120 s`]);
+  expect(two!.posts).toEqual([`FAIL 2 more rows could not be measured, 6 in all: ${others.slice(0, 2).join(", ")}; load 96.0`]);
+  // Two of three back: one line that names the third. Then the third: its own line with its number.
+  const [, back, last] = runs([three, { [C]: null }, {}]);
+  expect(back!.posts).toEqual([`cleared 2 rows, measured again and good: ${A}, ${B}; load 96.0; still not measured: ${C}`]);
+  expect(last!.posts).toEqual([`cleared ${C}: value 20, threshold ≥ 20 GB`]);
+});
+
+test("an alarm that was open when the row went missing is named, and clears or fails again on its own line", () => {
+  const three = all([A, B, C], null);
+  const [, gone, back] = runs([{ [A]: 61 }, three, {}]);
+  expect(gone!.posts).toEqual([`FAIL 3 rows could not be measured: ${A}, ${B}, ${C}; load 96.0; over the limit when last measured: ${A}`]);
+  expect(back!.posts).toEqual([`cleared ${A}: value 60, threshold ≤ 60 s`, `cleared 2 rows, measured again and good: ${B}, ${C}; load 96.0`]);
+  // Missing, then over: always its own FAIL, whether or not it was over before.
+  expect(runs([{ [A]: 61 }, three, { [A]: 62, [B]: 1 }])[2]!.posts).toEqual([
+    `FAIL ${A}: value 62, threshold ≤ 60 s`, `FAIL ${B}: value 1, threshold ≤ 0 calls`, `cleared ${C}: value 20, threshold ≥ 20 GB`,
+  ]);
+});
+
+test("the live query joins the one line when others are missing with it, and waits a run when it is alone", () => {
+  const three = all([A, B, slowRow.id], null);
+  const [first, second, third] = runs([three, three, {}]);
+  expect(first!.posts).toEqual([expect.stringMatching(/^FAIL 3 rows could not be measured: .*ch_live_query_p95_ms/)]);
+  expect(first!.waiting).toBeUndefined();
+  expect(first!.reports?.[slowRow.id]).toBeUndefined();
+  expect(second!.posts).toEqual([]);
+  expect(third!.posts).toEqual([expect.stringMatching(/^cleared 3 rows, /)]);
+  // One other row: two lines at most, so nothing is grouped and the live query waits as before.
+  expect(runs([all([A, slowRow.id], null)])[0]!.posts).toEqual([expect.stringContaining(`FAIL ${A}: value MISSING`)]);
+  // A slow run is a number: it waits, and is never in that line.
+  const slow = runs([{ ...all([A, B, C], null), [slowRow.id]: 300 }])[0]!;
+  expect(slow.lines.join()).not.toContain(slowRow.id);
+  expect(slow.waiting).toEqual({ [slowRow.id]: 300 });
+});
+
+/** All a reader has: the lines. A row never named is good. */
+function read(lines: string[], known: Record<string, "good" | "over" | "missing">) {
+  for (const line of lines) {
+    const [, word, rest] = /^### tokenlayer-ratchet → @tokenlayer-lead @orc — \S+Z (FAIL|cleared) (.*)$/.exec(line)!;
+    const list = /^\d+ (?:more )?rows(?: could not be measured|, measured again and good)(?:, \d+ in all)?: ([^;]+)/.exec(rest!);
+    if (list) for (const id of list[1]!.replace(" (override)", "").split(", ")) known[id] = word === "FAIL" ? "missing" : "good";
+    else known[rest!.split(":")[0]!] = word === "cleared" ? "good" : rest!.includes(": value MISSING, ") ? "missing" : "over";
+  }
+}
+
+test("over many random runs of the job, whoever reads only the lines knows the state of every row after each run", () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md");
+  const env = (values: object) => ({ TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: join(dir, "state.json"), TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values) });
+  const quiet = spyOn(console, "log").mockImplementation(() => {});
+  let seed = 20261226;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  const real: Record<string, string> = {}, known: Record<string, "good" | "over" | "missing"> = {};
+  let printed = 0, waits = false;
+  try {
+    for (let run = 0; run < 400; run++) {
+      // Calm, mixed and overloaded runs in turn, so rows change one by one and all at once.
+      const worse = [0.03, 0.3, 0.9][Math.floor(random() * 3)]!, was = { ...real }, values: Record<string, Reading> = {};
+      for (const row of liveRows(rows)) {
+        const what = random() < 0.1 ? "skip" : random() >= worse ? "good" : random() < 0.75 ? "missing" : "over";
+        values[row.id] = what === "skip" ? "skip" : what === "missing" ? null : what === "over" ? over(row) : good(row);
+        if (what !== "skip") real[row.id] = what;
+      }
+      main(env(values), new Date(Date.UTC(2026, 11, 26, 0, run * 15)));
+      const text = existsSync(outbox) ? readFileSync(outbox, "utf8") : "", lines = posts(text.slice(printed));
+      printed = text.length;
+      read(lines, known);
+      const told = (id: string) => known[id] ?? "good", truth = (id: string) => real[id] ?? "good";
+      expect({ run, told: plain.map((r) => `${r.id} ${told(r.id)}`) }).toEqual({ run, told: plain.map((r) => `${r.id} ${truth(r.id)}`) });
+      // The live query may be one failing run behind, never two.
+      const behind = told(slowRow.id) !== truth(slowRow.id);
+      if (behind) expect({ run, told: told(slowRow.id), again: waits && values[slowRow.id] !== "skip" }).toEqual({ run, told: "good", again: false });
+      waits = behind;
+      for (const row of plain) if (real[row.id] === "over" && was[row.id] !== "over") expect(lines.filter((l) => l.includes(` FAIL ${row.id}: `))).toHaveLength(1);
+      expect(lines.filter((l) => /MISSING|could not be measured/.test(l)).length).toBeLessThanOrEqual(2);
+    }
+  } finally { quiet.mockRestore(); }
+}, 30_000);
+
+test("killed around the append: the next run posts nothing twice, and still posts cleared", () => {
+  mkdirSync(".local", { recursive: true });
+  const source = readFileSync("ratchet/live-schedule.ts", "utf8"), append = /^.*\bappendFileSync\(outbox.*$/m, kill = "process.kill(process.pid, 'SIGKILL');";
+  expect(source).toMatch(append);
+  const values = (jev: number) => ({ ...Object.fromEntries(liveRows(rows).map((r) => [r.id, "skip"])), [B]: jev });
+  for (const [moment, patched] of [["after", source.replace(append, (l) => `${l}\n${kill}`)], ["before", source.replace(append, (l) => `${kill}\n${l}`)]] as const) {
+    for (const next of [2, 0]) {
+      const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md");
+      cpSync("ratchet", join(dir, "ratchet"), { recursive: true });
+      const run = (code: string, jev: number) => {
+        writeFileSync(join(dir, "ratchet/live-schedule.ts"), code);
+        return Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], {
+          cwd: dir, env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: join(dir, "state.json"), TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values(jev)) },
+        });
+      };
+      expect(run(patched, 1).signalCode).toBe("SIGKILL");
+      expect(existsSync(outbox)).toBe(moment === "after");
+      for (const again of [1, 2]) {
+        expect(run(source, next).exitCode).toBe(0);
+        const said = posts(readFileSync(outbox, "utf8")).map((l) => l.split(" ").slice(7, 11).join(" "));
+        expect({ moment, next, again, said }).toEqual({ moment, next, again, said: [`FAIL ${B}: value 1,`, ...(next ? [] : [`cleared ${B}: value 0,`])] });
+      }
+    }
+  }
+}, 30_000);
+
+test("an outbox that cannot be written loses nothing: its lines are posted by the next run that can", () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "folder/outbox.md"), state = join(dir, "state.json");
+  const quiet = spyOn(console, "log").mockImplementation(() => {});
+  const run = (jev: number, minute: number) => main({
+    TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state,
+    TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify({ ...Object.fromEntries(liveRows(rows).map((r) => [r.id, "skip"])), [B]: jev }),
+  }, new Date(Date.UTC(2026, 11, 26, 2, minute)));
+  try {
+    // A state file from before this version: no `unsent`.
+    writeFileSync(state, JSON.stringify({ updated_at: "2026-12-26T01:45:00Z", rows: { [A]: "fail", [B]: "pass" }, waiting: {} }));
+    expect(() => run(1, 0)).toThrow();
+    expect(() => run(0, 15)).toThrow();
+    mkdirSync(join(dir, "folder"));
+    run(0, 30);
+    run(0, 45);
+  } finally { quiet.mockRestore(); }
+  expect(posts(readFileSync(outbox, "utf8")).map((l) => l.slice(PREFIX.length).split(":").slice(1, 3).join(":"))).toEqual([`00:00Z FAIL ${B}`, `15:00Z cleared ${B}`]);
+  expect(JSON.parse(readFileSync(state, "utf8")).rows).toEqual({ [A]: "missing", [B]: "pass" });
+});
+
+test("the job itself: one line with the Mac's real load, and its log counts a missing row as failing", () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md");
+  const values = { ...Object.fromEntries(liveRows(rows).map((r) => [r.id, "skip"])), ...all([A, B, C], null) };
+  const p = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], {
+    env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: join(dir, "state.json"), TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values) },
+  });
+  expect(p.exitCode, p.stderr.toString()).toBe(0);
+  expect(posts(readFileSync(outbox, "utf8"))).toEqual([
+    expect.stringMatching(/Z FAIL 3 rows could not be measured: shipper_live_lag_s, jev_unreconciled_24h, m1_disk_free_gb; load \d+\.\d \(override\)$/),
+  ]);
+  expect(JSON.parse(p.stdout.toString())).toMatchObject({ posted: 1, fail: [A, B, C] });
+});
+
+test("a state that cannot be saved does not silence an alarm: it is posted, and the run fails", () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md"), state = join(dir, "state.json");
+  mkdirSync(`${state}.tmp`);
+  const values = { ...Object.fromEntries(liveRows(rows).map((r) => [r.id, "skip"])), [B]: 1 };
+  expect(() => main({ TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values) })).toThrow();
+  expect(posts(readFileSync(outbox, "utf8"))).toEqual([expect.stringContaining(` FAIL ${B}: value 1, `)]);
+});
+
+/** The job over a state file from before missing rows were a state: a `fail` there can mean either. */
+function afterInstall(old: string[], steps: Record<string, Reading>[]) {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md"), state = join(dir, "state.json");
+  writeFileSync(outbox, "");
+  writeFileSync(state, JSON.stringify({ updated_at: "2026-12-26T02:42:00Z", rows: all(old, "fail" as "skip"), waiting: {} }));
+  const quiet = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    return steps.map((step, i) => {
+      const before = posts(readFileSync(outbox, "utf8")).length;
+      main({ TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify({ ...all(liveRows(rows).map((r) => r.id), "skip"), ...step }) },
+        new Date(Date.UTC(2026, 11, 26, 3, i * 15)));
+      return posts(readFileSync(outbox, "utf8")).slice(before).map((l) => l.slice(PREFIX.length + "2026-12-26T03:00:00Z ".length));
+    });
+  } finally { quiet.mockRestore(); }
+}
+
+test("after the install: a row that failed in an old state file and is now over its limit posts its FAIL, once", () => {
+  // The old job may have posted "value MISSING" for it, so silence here would hide a real alarm for as long as it lasts.
+  const FAIL = `FAIL ${B}: value 2, threshold ≤ 0 calls (override)`, cleared = `cleared ${B}: value 0, threshold ≤ 0 calls (override)`;
+  expect(afterInstall([B], [{ [B]: 2 }, { [B]: 3 }, { [B]: 0 }])).toEqual([[FAIL], [], [cleared]]);
+  expect(afterInstall([B], [{}, { [B]: 2 }])).toEqual([[], [FAIL]]);
+  expect(afterInstall([B], [{ [B]: 0 }])).toEqual([[cleared]]);
+});
+
+test("after the install: rows that failed in an old state file and stay missing post nothing until they can be measured", () => {
+  const three = all([A, B, C], null);
+  const [first, second, third] = afterInstall([A, B, C], [three, three, { [A]: 60, [B]: 0, [C]: null }]);
+  expect([first, second]).toEqual([[], []]);
+  expect(third).toEqual([expect.stringMatching(new RegExp(`^cleared 2 rows, measured again and good: ${A}, ${B}; .*still not measured: ${C} `))]);
+});
+
+test("a row taken out of the table with its alarm open is closed once, not called good, and starts fresh if it returns", () => {
+  const less = liveRows(rows).filter((r) => ![A, B, C, D, slowRow.id].includes(r.id));
+  const at = new Date("2026-12-26T03:00:00Z"), good = less.map((row) => ({ row, value: row.ceiling }));
+  const open: State = { [A]: "fail", [B]: "missing", [C]: "fail, missing", [D]: "pass", [slowRow.id]: "pass" };
+  const gone = plan(good, open, at, { [slowRow.id]: 300 });
+  expect(gone.lines).toEqual([A, B, C].map((id) => `${PREFIX}2026-12-26T03:00:00Z cleared ${id}: no longer checked`));
+  expect(gone.waiting).toBeUndefined();
+  expect(plan(good, gone.state, at).lines).toEqual([]);
+  const row = plain.find((r) => r.id === A)!;
+  expect(plan([...good, { row, value: 60 }], gone.state, at).lines).toEqual([]);
+  expect(plan([...good, { row, value: 61 }], gone.state, at).lines).toEqual([expect.stringContaining(`FAIL ${A}: value 61, `)]);
+});
 
 test("refuses to run without an explicit outbox", () => {
   const p = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], { env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: "" } });

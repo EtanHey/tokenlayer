@@ -46,8 +46,56 @@ M1 rows are report-only until deployment; `bun ratchet/live.ts <row-id>` reads l
 `com.tokenlayer.ratchet-live` runs every `bun ratchet/live.ts <id>` row every 15 min (`ratchet/live-schedule.ts`).
 A row that turns red appends one line to the orc outbox, `### tokenlayer-ratchet → @tokenlayer-lead @orc — <time> FAIL <row>: value <v>, threshold <limit>`,
 and one `cleared` line when it turns green again; nothing while it stays the same or while a probe prints `skip`. State: `~/.config/tokenlayer/ratchet-live-state.json`.
+Rows that cannot be measured are a state of their own (next section), and several of them share one line.
 `TOKENLAYER_RATCHET_OUTBOX` is required; `TOKENLAYER_RATCHET_OVERRIDE='{"row": value}'` forces values for a proof run (lines say `(override)`).
 `ch_live_query_p95_ms` posts only on its second failing run in a row (below), so forcing it red takes two runs.
+
+#### Rows that cannot be measured
+
+On 26 December 2026 the M1 was overloaded (load about 96). Eleven rows could not be measured and one was over its limit:
+twelve `FAIL` lines at once, ten `cleared` lines 23 minutes later. That night now gives two lines, the real alarm first,
+and then one:
+
+```
+FAIL <row>: value 101, threshold ≤ 100 ms
+FAIL 11 rows could not be measured: <row>, <row>, …; load 96.0
+cleared 10 rows, measured again and good: <row>, <row>, …; load 8.2; still not measured: <row>
+```
+
+- **Several is three** (`SEVERAL` in `ratchet/live-schedule.ts`). When three or more rows are missing in a run, all that
+  went missing in that run share one line; when three or more were missing before a run, all that come back good share
+  one. One broken probe takes two rows with it (both hub latencies, a Mac's two heartbeats), and two lines bury nothing.
+  Three have a cause in common. With one or two missing rows, or only one piece of news, each row has its own line, with
+  its limit: `FAIL <row>: value MISSING, threshold <limit>`.
+- `load` is the Mac's 1-minute load, read after each row; the line has the highest one read after the rows it names.
+- If other rows were missing already, the line says `2 more rows could not be measured, 6 in all: …`.
+- A row that was measured and is over its limit always has its own line, above the shared one.
+
+What is posted for each pair of states. "Own" is a line that names only that row, "shared" is the shared line, or an own
+line when there are not several:
+
+| last posted ↓, this run → | good | over its limit | missing | `skip` |
+|---|---|---|---|---|
+| good (or a new row) | nothing | own `FAIL` | shared `FAIL` | nothing |
+| over its limit | own `cleared` | nothing | shared `FAIL`, which adds `over the limit when last measured: <row>` | nothing |
+| missing, good before | shared `cleared` | own `FAIL` | nothing | nothing |
+| missing, over its limit before | own `cleared` | own `FAIL` | nothing | nothing |
+
+A row taken out of `ratchet/rows.json`, or renamed, while its alarm is open posts `cleared <row>: no longer checked`: it
+closes the alarm and does not say the row is good. Under a new name, or when it returns, the row starts as good.
+
+So whoever reads only the lines knows the state of every row after each run. The one exception is
+`ch_live_query_p95_ms`, whose first failing run is only in the log. The states in the state file are `pass`, `fail`,
+`missing` and `fail, missing`. A file without a `version` is from before this rule, when `fail` meant either kind of
+failure. It is read as missing: still missing posts nothing (its `FAIL` is open already), good posts `cleared`, and over
+its limit posts an own `FAIL`, at worst a second time. `fail` in the job's log line has all rows that are not good,
+missing ones included.
+
+The new state is saved together with its lines (`unsent`) before they are appended to the outbox, and without them
+after. A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the
+outbox does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of
+the append, or if the outbox was emptied before the next run. If the state cannot be saved, the lines are posted anyway
+and the job fails; they may then repeat too. A power cut is not covered (nothing is flushed to the disk by force).
 
 `claude_burn_2h` catches an idle Claude week (whatever is left at the weekly reset is lost) and a week burnt too fast.
 It reads the hub's own `anthropic-ratelimit-unified-7d-utilization` and `-7d-reset` in `proxy_usage.ratelimit`
@@ -99,6 +147,7 @@ posted while the query was fine, and four of them were gone at the next run. The
 - A good run ends the wait without a word. After a posted `FAIL` one good run posts `cleared`.
 - A run that could not measure (`MISSING`) counts as a failing one, because a query too slow for `timeout_s` gives no
   number. So ClickHouse being away also posts on this row's second run; the other rows that read it post at once.
+  If a shared line is posted in that first run, this row is named in it, does not wait, and clears with the others.
 - A query that is slow only now and then, never in two runs in a row, is not posted. The log has every value.
 
 `hub_refuses_with_room` catches the hub refusing a model although an account has room, as after an early weekly reset
