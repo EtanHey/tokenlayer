@@ -3,6 +3,31 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { auditParts, auditSuite } from '../scripts/test-temp-cleanup';
 const run = (code: string) => auditSuite({ command: [process.execPath, '-e', code], quiet: true });
+test('tmpfs stop prints only the latest lines of each running shard before exit', () => {
+  mkdirSync('.local', { recursive: true });
+  const parent = mkdtempSync(resolve('.local/stop-'));
+  try {
+    const probe = Bun.spawnSync([process.execPath, '-e', `
+    import * as audit from './scripts/test-temp-cleanup';
+    const running = new Map([['shard 2', 'other.test.ts']]);
+    const code = 'for (let i = 0; i < 50; i++) console.error("case-" + i); console.error("1 pass")';
+    await audit.auditSuite({ command: [process.execPath, '-e', code], quiet: true, minimum: 1, parent: ${JSON.stringify(parent)},
+      onStderr(text) {
+        if (!text.includes('1 pass')) return;
+        running.set('shard 1', text);
+        audit.checkScratch(4 * 1024 ** 3, 1024 ** 3, running);
+      }
+    });
+    `]);
+    const error = probe.stderr.toString();
+    expect(probe.exitCode, error).toBe(1);
+    expect(error).toContain('4 GiB');
+    expect(error).toContain('shard 2\nother.test.ts');
+    expect(error).toContain('shard 1\ncase-11\n');
+    expect(error).toContain('case-49\n1 pass');
+    expect(error).not.toContain('case-10\n');
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+});
 test('standalone audit accepts a substantial clean run', async () => {
   expect(await run('console.error("1000 pass")')).toEqual({ passed: 1000 });
 });

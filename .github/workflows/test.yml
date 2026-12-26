@@ -1,4 +1,6 @@
 name: test
+permissions:
+  contents: read
 # Once per push of a PR. A branch without a PR gets its first run when the PR opens.
 on:
   pull_request:

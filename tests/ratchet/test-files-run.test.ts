@@ -45,7 +45,7 @@ function workflowCommands(yaml: string) {
   return Object.values(jobs).filter(sure).flatMap((job) => job.steps ?? []).filter(sure).flatMap((step) => plainCommands(String(step.run ?? "")));
 }
 
-function notRun(files: string[], ci = workflows, scripts = packageScripts) {
+function notRun(files: string[], ci = workflows, scripts = packageScripts, serial: string[] = []) {
   const named = new Set<string>(), followed = new Set<string>();
   const follow = (command: string) => {
     const script = command.match(/^bun run ([\w:-]+)$/)?.[1];
@@ -58,7 +58,8 @@ function notRun(files: string[], ci = workflows, scripts = packageScripts) {
     for (const word of call?.[2]!.trim().split(" ") ?? []) if (call![1] || !ignored(word.slice(2))) named.add(word.slice(2));
   };
   ci.flatMap(workflowCommands).forEach(follow);
-  return files.filter((file) => !named.has(file) && (!file.startsWith(root) || ignored(file)));
+  const missed = files.filter((file) => !named.has(file) && (!file.startsWith(root) || ignored(file)));
+  return missed.concat(serial.filter((file) => !files.includes(file) || !file.startsWith(root) || ignored(file)));
 }
 
 function trackedTests(cwd: string) {
@@ -67,11 +68,16 @@ function trackedTests(cwd: string) {
   return listed.stdout.toString().split("\0").filter((file) => /[._](test|spec)\.[cm]?[jt]sx?$/.test(file));
 }
 
+test("a stale serial test is reported by name", () => {
+  expect(notRun(["tests/new.test.ts"], [], {}, ["tests/old.test.ts"])).toEqual(["tests/old.test.ts"]);
+});
+
 test("CI runs every tracked test file", () => {
   const files = trackedTests(process.cwd());
   expect(files).toContain("tests/ratchet/test-files-run.test.ts");
   expect(workflows.flatMap(workflowCommands)).toEqual(expect.arrayContaining(["bun scripts/test-temp-cleanup.ts parallel", "bun scripts/test-temp-cleanup.ts serial"]));
-  expect(notRun(files), "Move these under tests/ or run bun test ./file in its own PR step. A later command can hide a failed && chain.").toEqual([]);
+  const serial = Object.keys(JSON.parse(readFileSync("ratchet/ci-unit-serial-files.json", "utf8")));
+  expect(notRun(files, workflows, packageScripts, serial), "Check stale serial entries and tests missing from CI.").toEqual([]);
 });
 
 const property = "tests/property/ship.property.test.ts", outside = "ratchet/new.test.ts";
