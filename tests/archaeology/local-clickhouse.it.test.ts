@@ -121,10 +121,12 @@ test.skipIf(!clickhouseBinary())("a pre-warmed server that no longer answers is 
       expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
     } finally { await ch.stop(); }
   } finally {
-    await Promise.all(asked.map(ch => ch.stop()));
-    spawned.mockRestore();
-    prewarmLocalClickHouse(depth);
-    await drainPrewarmedLocalClickHouse();
+    try { await Promise.all(asked.map(ch => ch.stop())); }
+    finally {
+      spawned.mockRestore();
+      prewarmLocalClickHouse(depth);
+      await drainPrewarmedLocalClickHouse();
+    }
   }
 }, START_LIMIT_MS);
 

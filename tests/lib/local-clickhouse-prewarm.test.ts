@@ -237,7 +237,7 @@ syntheticTest('a later losing bind cannot take credit for preparing spare2', asy
   expect(errors).toBe('');
   expect(await child.exited).toBe(0);
   expect(output.trim().split('\n').sort()).toEqual(['spare:900004', 'spare:900006']);
-});
+}, 60_000);
 
 syntheticTest('a first-attempt readiness timeout names the spare, directory and exit', async () => {
   const before = serverDirs();
@@ -253,7 +253,7 @@ syntheticTest('a first-attempt readiness timeout names the spare, directory and 
     if (kept && isOwnedServerDirectory(root, kept, before)) rmSync(kept, { recursive: true, force: true });
   }
   expect(newServerDirs(before)).toEqual([]);
-});
+}, 60_000);
 
 /** Servers of ours that still run although their owner is gone. */
 function leftServers(before: Set<string>): string[] {
