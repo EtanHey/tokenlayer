@@ -16,15 +16,22 @@ class ElementStub {
   children: ElementStub[] = [];
   attrs = new Map<string, string>();
   classList = { toggle() {} };
-  listeners = new Map<string, (event: unknown) => unknown>();
+  listeners = new Map<string, Set<(event: unknown) => unknown>>();
   parts = new Map<string, ElementStub>();
   querySelector = (key: string): ElementStub => {
     if (!this.parts.has(key)) this.parts.set(key, new ElementStub());
     return this.parts.get(key)!;
   };
   querySelectorAll(_selector: string): ElementStub[] { return []; }
-  addEventListener = (name: string, fn: (event: unknown) => unknown) => this.listeners.set(name, fn);
-  fire(name: string, event = {}) { return this.listeners.get(name)!(event); }
+  contains() { return false; } // No focused element in this fixture.
+  addEventListener = (name: string, fn: (event: unknown) => unknown) => {
+    if (!this.listeners.has(name)) this.listeners.set(name, new Set());
+    this.listeners.get(name)!.add(fn);
+  };
+  fire(name: string, event = {}) {
+    const listeners = [...(this.listeners.get(name) ?? [])];
+    return Promise.all(listeners.map(fn => fn(event)));
+  }
   setAttribute(name: string, value: string) { this.attrs.set(name, value); }
   removeAttribute(name: string) { this.attrs.delete(name); }
   toggleAttribute() {}
@@ -46,7 +53,8 @@ function page(name: string, fetch: (url: string, init: RequestInit) => Promise<R
     document, fetch, location, URLSearchParams, AbortController, addEventListener: win.addEventListener,
     history: { replaceState(_state: unknown, _title: string, url: string) { location.href = new URL(url, location).href; } },
     ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} },
-    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    getSelection: () => ({ isCollapsed: true }),
+    setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {},
   };
   runInNewContext(source("model-families.js") + "\n" + source("span-picker.js"), context);
   return { document, win, context, get: document.querySelector, location };
