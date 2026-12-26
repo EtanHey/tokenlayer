@@ -12,6 +12,23 @@ test('distinct observations support burn and projection; duplicate polls do not'
  expect(enrich(fixture(now,'0.44'), next.history, now+60000).history.length).toBe(4);
  expect(first.accounts[0]!.projected_weekly_empty_at).toBeNull();
 });
+test('Fable cap date must precede the refill while burn stays measured', () => {
+ const hour = 3600000;
+ const project = (hours: number | null) => {
+  const sample = (at: number, pct: string) => {
+   const input = fixture(at, pct);
+   if (hours !== null) Object.assign(input.files[0]!.model_quotas['claude-fable-5-2'].signals,
+     {'Anthropic-Ratelimit-Unified-7d_oi-Reset':String((now + hours * hour) / 1000)});
+   return input;
+  };
+  const first = enrich(sample(now-hour, '0.7'), [], now-hour);
+  return enrich(sample(now, '0.8'), first.history, now).accounts[0]!;
+ };
+ for (const hours of [1, 2]) expect(project(hours)).toMatchObject({
+  burn_fable_pct_per_hour:10, projected_fable_cap_at:null,
+ });
+ for (const hours of [3, null]) expect(project(hours).projected_fable_cap_at).toBe(new Date(now+2*hour).toISOString());
+});
 test('reset boundary and decreasing utilization never project exhaustion', () => {
  const first = enrich(fixture(now-1800000,'0.8'), [], now-1800000);
  expect(enrich(fixture(now,'0.1'),first.history,now).accounts[0]!.projected_weekly_empty_at).toBeNull();
