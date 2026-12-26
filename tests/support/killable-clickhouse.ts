@@ -2,6 +2,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, unlinkSync, writeF
 import { dlopen } from "bun:ffi";
 import { join } from "node:path";
 import { ClickHouse } from "../../src/lib/clickhouse";
+import { waitForChildExit } from "../../src/lib/local-clickhouse";
 import { redactText } from "../../src/lib/redact";
 
 function freePorts() {
@@ -51,18 +52,19 @@ export async function startKillableClickHouse(keepFreeSpaceBytes = 0) {
       `--logger.log=${join(dir, "server.log")}`, `--logger.errorlog=${join(dir, "server.err.log")}`, "--logger.console=0"],
     { cwd: dir, stdout: "ignore", stderr: "pipe", env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" } });
     // XML parsing can fail before the logger is configured.
-    const stderr = new Response(proc.stderr).text();
+    const stderr = new Response(proc.stderr).text().catch(() => "");
     const ended = () => proc.exitCode !== null || proc.signalCode != null;
     while (!ended() && Date.now() < deadline) {
       try {
         const signal = AbortSignal.timeout(Math.max(1, Math.min(500, deadline - Date.now())));
-        if ((await fetch(`${url}/ping`, { signal })).ok && !ended()) return proc;
+        const ping = await fetch(`${url}/ping`, { signal });
+        if (ping.ok && (await ping.text()).trim() === "Ok." && !ended()) return proc;
       } catch { /* not up yet */ }
-      await Bun.sleep(50);
+      await Bun.sleep(Math.max(0, Math.min(50, deadline - Date.now())));
     }
     const timedOut = !ended();
     if (timedOut) proc.kill("SIGKILL");
-    const exit = await proc.exited;
+    const exit = proc.exitCode ?? proc.signalCode ?? "pending";
     const errors = await Bun.file(log).slice(offset).text().catch(() => "");
     const lines = errors.split("\n").filter(line => /<(Error|Fatal)>/.test(line));
     const reason = lines.at(-1) ?? "";
@@ -72,13 +74,15 @@ export async function startKillableClickHouse(keepFreeSpaceBytes = 0) {
       if (reason.includes("Cannot lock file")) await waitForStatus(status, deadline);
       return start(deadline);
     }
-    const detail = lines.length ? lines.slice(-3).join("\n") : (await stderr).trim().slice(-1500);
+    const detail = lines.length ? lines.slice(-3).join("\n") : timedOut ? "" : (await stderr).trim().slice(-1500);
     throw Error(`clickhouse did not start (${timedOut ? "timeout, " : ""}exit=${exit}, logs in ${dir}): ${redactText(detail)}`);
   };
   let proc = await start(Date.now() + 30_000);
   const kill = async () => {
     if (proc.exitCode !== null || proc.signalCode != null) return;
-    proc.kill("SIGKILL");
+    if (!proc.killed) proc.kill("SIGKILL");
+    // On Linux Bun's cached exit can lag the OS. Check the lock separately below.
+    if (process.platform === "linux") return waitForChildExit(proc, dir, "kill");
     const until = Date.now() + 2000;
     while (proc.exitCode === null && proc.signalCode == null) {
       if (Date.now() >= until) throw Error(`ClickHouse exit unconfirmed in ${dir}`);
