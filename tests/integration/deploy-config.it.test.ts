@@ -1,9 +1,10 @@
+import { deployServer } from '../support/deploy-server';
 import { expect } from 'bun:test';
 import { test } from '../support/clickhouse-gate';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { clickhouseConfig, configureClient, startServer } from '../../scripts/deploy/deploy';
+import { configureClient } from '../../scripts/deploy/deploy';
 import { parseEnv } from '../../src/lib/env';
 import { ClickHouse } from '../../src/lib/clickhouse';
 import { checkSpace } from '../../scripts/deploy/backfill';
@@ -17,21 +18,11 @@ test('deploy config serves authenticated queries, refuses default, hides auth in
   const data = join(root, 'Library/Application Support/tokenlayer/clickhouse');
   mkdirSync(data, { recursive: true }); mkdirSync(join(root, 'Library/Logs/tokenlayer'), { recursive: true });
   configureClient('m1', 'http://127.0.0.1:8123', root);
-  const ports = [0, 0].map(() => Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } }));
-  const [http, tcp] = ports.map(p => p.port); ports.forEach(p => p.stop(true));
   const template = readFileSync('config/clickhouse.xml.template', 'utf8');
-  writeFileSync(join(config, 'clickhouse.xml'), clickhouseConfig(root).replace('<http_port>8123', `<http_port>${http}`).replace('<tcp_port>19000', `<tcp_port>${tcp}`));
-  const proc = startServer(Bun.which('clickhouse') ?? 'clickhouse', root);
+  const { proc, reader, http, tcp } = await deployServer(root);
   try {
-    const password = parseEnv(readFileSync(join(config, 'clickhouse.env'), 'utf8')).CLICKHOUSE_PASSWORD;
-    const ch = new ClickHouse({ url: `http://127.0.0.1:${http}`, user: 'tokenlayer', password, database: 'tokenlayer' });
-    let ready = false;
-    for (let i = 0; i < 150 && proc.exitCode === null; i++) {
-      try { ready = (await fetch(`${ch.config.url}/ping`)).ok; } catch {}
-      if (ready) break;
-      await Bun.sleep(100);
-    }
-    expect(ready).toBe(true);
+    const { password } = reader.config;
+    const ch = new ClickHouse({ ...reader.config, database: 'tokenlayer' });
     await applySchema(ch);
     // schema/016 on the live logins: the shippers' own login inserts through a view that the reader's login created, and the
     // first fill (reader) sees the shippers' running inserts, which it must wait for.

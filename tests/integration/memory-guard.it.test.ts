@@ -1,9 +1,10 @@
+import { deployServer } from '../support/deploy-server';
 import { expect } from 'bun:test';
 import { test } from '../support/clickhouse-gate';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyConfig, clickhouseConfig, configureClient, startServer } from '../../scripts/deploy/deploy';
+import { applyConfig, configureClient } from '../../scripts/deploy/deploy';
 import { parseEnv } from '../../src/lib/env';
 import { ClickHouse } from '../../src/lib/clickhouse';
 
@@ -20,27 +21,15 @@ test('reader cap and writer user apply by config reload, without a restart', asy
   mkdirSync(join(root, 'Library/Application Support/tokenlayer/clickhouse'), { recursive: true });
   mkdirSync(join(root, 'Library/Logs/tokenlayer'), { recursive: true });
   configureClient('m1', 'http://127.0.0.1:8123', root);
-  const ports = [0, 0].map(() => Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } }));
-  const [http, tcp] = ports.map(p => p.port); ports.forEach(p => p.stop(true));
-  const final = clickhouseConfig(root)
-    .replace('<http_port>8123', `<http_port>${http}`).replace('<tcp_port>19000', `<tcp_port>${tcp}`);
-  const stage1 = final.replace('<max_concurrent_queries>12', '<max_concurrent_queries>0')
-    .replace(/(<tokenlayer>[\s\S]*?<profile>)reader(<\/profile>)/, '$1default$2');
-  expect(stage1).not.toBe(final);
-  writeFileSync(join(config, 'clickhouse.xml'), stage1);
-  const proc = startServer(Bun.which('clickhouse') ?? 'clickhouse', root);
+  const { proc, reader, final } = await deployServer(root, final => {
+    const stage1 = final.replace('<max_concurrent_queries>12', '<max_concurrent_queries>0')
+      .replace(/(<tokenlayer>[\s\S]*?<profile>)reader(<\/profile>)/, '$1default$2');
+    expect(stage1).not.toBe(final);
+    return stage1;
+  });
   try {
-    const password = parseEnv(readFileSync(join(config, 'clickhouse.env'), 'utf8')).CLICKHOUSE_PASSWORD!;
-    const reader = new ClickHouse({ url: `http://127.0.0.1:${http}`, user: 'tokenlayer', password, database: 'default' });
     const writerEnv = parseEnv(readFileSync(join(config, 'clickhouse-writer.env'), 'utf8'));
     const writer = new ClickHouse({ ...reader.config, user: 'tokenlayer_writer', password: writerEnv.CLICKHOUSE_PASSWORD! });
-    let ready = false;
-    for (let i = 0; i < 150 && proc.exitCode === null; i++) {
-      try { ready = (await fetch(`${reader.config.url}/ping`)).ok; } catch {}
-      if (ready) break;
-      await Bun.sleep(100);
-    }
-    expect(ready).toBe(true);
     const cap = (ch: ClickHouse) => ch.exec("SELECT getSetting('max_memory_usage')").then(s => Number(s.trim()));
     const server = (name: string) => reader.exec(`SELECT value FROM system.server_settings WHERE name='${name}'`).then(Number);
     expect(await server('max_concurrent_queries')).toBe(0);
@@ -94,32 +83,22 @@ test('the writer password moves off the reader password by config reload, withou
   mkdirSync(data, { recursive: true });
   mkdirSync(join(root, 'Library/Logs/tokenlayer'), { recursive: true });
   configureClient('m1', 'http://127.0.0.1:8123', root);
-  const ports = [0, 0].map(() => Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } }));
-  const [http, tcp] = ports.map(p => p.port); ports.forEach(p => p.stop(true));
-  const local = (xml: string) => xml.replace('<http_port>8123', `<http_port>${http}`).replace('<tcp_port>19000', `<tcp_port>${tcp}`);
-  const r4 = local(clickhouseConfig(root)).replace(/<password_sha256_hex hide_in_preprocessed="true">[a-f0-9]{64}<\/password_sha256_hex>/, sharedHash);
-  expect(r4).not.toBe(local(clickhouseConfig(root)));
-  writeFileSync(join(config, 'clickhouse.xml'), r4, { mode: 0o600 });
-  const proc = startServer(Bun.which('clickhouse') ?? 'clickhouse', root);
+  const { proc, reader, final, xml: r4 } = await deployServer(root, final => {
+    const r4 = final.replace(/<password_sha256_hex hide_in_preprocessed="true">[a-f0-9]{64}<\/password_sha256_hex>/, sharedHash);
+    expect(r4).not.toBe(final);
+    return r4;
+  });
   try {
-    const readerPassword = parseEnv(readFileSync(join(config, 'clickhouse.env'), 'utf8')).CLICKHOUSE_PASSWORD!;
+    const readerPassword = reader.config.password;
     const writerEnv = parseEnv(readFileSync(join(config, 'clickhouse-writer.env'), 'utf8'));
-    const reader = new ClickHouse({ url: `http://127.0.0.1:${http}`, user: 'tokenlayer', password: readerPassword, database: 'default' });
     const readerAsWriter = new ClickHouse({ ...reader.config, user: 'tokenlayer_writer' });
     const writer = new ClickHouse({ ...reader.config, user: writerEnv.CLICKHOUSE_USER!, password: writerEnv.CLICKHOUSE_PASSWORD! });
-    let ready = false;
-    for (let i = 0; i < 150 && proc.exitCode === null; i++) {
-      try { ready = (await fetch(`${reader.config.url}/ping`)).ok; } catch {}
-      if (ready) break;
-      await Bun.sleep(100);
-    }
-    expect(ready).toBe(true);
     // R4's gap: the reader's password logs in uncapped.
     expect(await readerAsWriter.exec("SELECT getSetting('max_memory_usage')").then(Number)).toBe(0);
     await expect(writer.exec('SELECT 1')).rejects.toThrow('exception 516');
 
     const pid = proc.pid;
-    await applyConfig(root, reader, local(clickhouseConfig(root)));
+    await applyConfig(root, reader, final);
     expect(proc.exitCode).toBe(null);
     expect(proc.pid).toBe(pid);
     await expect(readerAsWriter.exec('SELECT 1')).rejects.toThrow('exception 516');
