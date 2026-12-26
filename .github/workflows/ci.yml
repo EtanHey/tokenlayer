@@ -106,7 +106,6 @@ jobs:
       # same for every job of the run, however late a job starts.
       - name: Read the commit of main that this PR is merged into
         id: main
-        if: env.SIDE == 'base'
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
@@ -141,7 +140,7 @@ jobs:
           # Both trees still run the real integrations and the explicit prewarm tests.
           TOKENLAYER_CH_PREWARM: '0'
           TOKENLAYER_CH_TIMING_LABEL: ${{ env.SIDE }}
-          RATCHET_BASE_REF: &base-ref ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          RATCHET_BASE_REF: ${{ steps.main.outputs.sha }}
         run: |
           set -euo pipefail
           mkdir -p .local
@@ -150,8 +149,7 @@ jobs:
           # A stacked PR's base branch may have been replaced since.
           git cat-file -e "$RATCHET_BASE_REF^{commit}" || git fetch --quiet --no-tags origin "$RATCHET_BASE_REF"
           git archive "$RATCHET_BASE_REF" ratchet tests/fixtures | tar -x -C "$trusted"
-          # base.sha stays what it was when the PR was opened, so an open PR can bring a runner from before
-          # the phases. Its judge then runs both suites itself, as it always did, and this job has no part.
+          # A stacked PR can target a branch from before phases. Its judge runs both suites itself.
           if ! grep -qsF checkHandedOver "$trusted/ratchet/ci-unit-suite.mjs"; then
             echo "::notice title=Unit suite::This PR's base has the older suite runner; the job ci runs both suites."
             exit 0
@@ -248,6 +246,15 @@ jobs:
           exit 1
       - *timing-files
       - *checkout
+      # After retargeting, GitHub can still run the merge into the previous base.
+      - name: Check main history
+        id: main-history
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: |
+          set -euo pipefail
+          first=$(git rev-parse --verify "$GITHUB_SHA^1")
+          line=$(git rev-list --first-parent refs/remotes/origin/main)
+          grep -qxF "$first" <<<"$line" || { echo '::error title=ci::This run merged the PR into its old base. Merge main into the PR and push.'; exit 1; }
       - *setup-bun
       - *tools
       - *clickhouse
@@ -259,7 +266,7 @@ jobs:
         env:
           RATCHET_EVENT: ${{ github.event_name }}
           TOKENLAYER_CH_PREWARM: '0'
-          RATCHET_MEASURE_REF: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}
+          RATCHET_MEASURE_REF: &base-ref ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}
           RATCHET_BASE_REF: *base-ref
           RATCHET_SUITE_BASE_PARALLEL: ${{ needs.suite-main-parallel.outputs.record }}
           RATCHET_SUITE_BASE_SERIAL: ${{ needs.suite-main-serial.outputs.record }}

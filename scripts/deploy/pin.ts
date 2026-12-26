@@ -35,6 +35,22 @@ function restart(labels: string[] = [], kickstart = launchctlKickstart) {
   for (const label of labels) kickstart(label);
 }
 
+function activate(o: Deps & { root: string }, sha: string, rollback: boolean) {
+  // Only app/current controls this user's launchd service. An isolated release
+  // tree must never stop it. An install of an older commit is also a rollback.
+  const guard = o.root === appRoot() && (rollback || (existsSync(join(o.root, 'current')) &&
+    !existsSync(join(o.root, sha, 'scripts/deploy/ship-rollback.ts'))));
+  if (!guard) {
+    flip(o.root, sha);
+    restart(o.labels, o.kickstart);
+    return;
+  }
+  const { rollbackShip } = require('./ship-rollback') as typeof import('./ship-rollback');
+  const ship = 'com.tokenlayer.ship';
+  rollbackShip(() => flip(o.root, sha), !!o.labels?.includes(ship));
+  restart(o.labels?.filter(label => label !== ship), o.kickstart);
+}
+
 /** Resolve rev in repo to a full commit SHA; anything else (options, tree paths, unknown names) is refused. */
 function resolveCommit(repo: string, rev: string) {
   if (!/^[0-9A-Za-z][0-9A-Za-z._/-]*$/.test(rev)) throw Error(`not a commit: ${rev}`);
@@ -79,16 +95,14 @@ export async function installRelease(o: { repo: string; rev: string; root: strin
       throw err;
     }
   }
-  flip(o.root, sha);
-  restart(o.labels, o.kickstart);
+  activate(o, sha, false);
   return sha;
 }
 
-/** Rollback (or roll forward) to an already installed commit: flip current, then kickstart labels. */
+/** Roll back only after the shipper has stopped and its v3 snapshot is complete. */
 export function useRelease(o: { root: string; sha: string } & Deps) {
   if (!installed(o.root, o.sha)) throw Error(`${o.sha} is not an installed release under ${o.root}`);
-  flip(o.root, o.sha);
-  restart(o.labels, o.kickstart);
+  activate(o, o.sha, true);
 }
 
 /** Move checkout and direct release paths (including WorkingDirectory itself) to app/current. */
@@ -127,6 +141,7 @@ if (import.meta.main) {
   const root = appRoot();
   if (action === 'install' && target) console.log(`installed ${await installRelease({ repo: resolve(import.meta.dir, '../..'), rev: target, root, labels: labels(), allowUnmerged })}`);
   else if (action === 'use' && target) useRelease({ root, sha: target, labels: labels() });
+  else if (action === 'restore-ship' && target && !rest.length) (await import('./ship-rollback')).restoreShip(target);
   else if (action === 'repoint' && target && rest.length <= 1) {
     // The caller lints and reloads the rewritten plist.
     writeFileSync(target, repoint(readFileSync(target, 'utf8'), rest[0] ?? join(homedir(), 'Gits/tokenlayer'), appCurrent()));

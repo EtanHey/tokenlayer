@@ -5,10 +5,10 @@ import { ClickHouse, fixed } from '../../src/lib/clickhouse';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { installErrorHandlers, writeErr, writeOut } from '../../src/lib/egress';
 import { verifySessionSchema } from '../../src/lib/session-schema';
-import { lockState } from '../../src/lib/state-lock';
+import { lockShipState } from '../../src/lib/state-lock';
 import { listJsonl, shipOnce, type ShipRoot } from '../../src/ship/ship';
 
-export const lockBackfill = (statePath: string) => lockState('tokenlayer-backfill', statePath, 'Let that backfill end first.');
+export const lockBackfill = (statePath: string) => lockShipState('tokenlayer-backfill', statePath, 'Let that backfill end first.');
 
 export const FREE_FLOOR = 35 * 1024 ** 3;
 const spaceRefusal = 'backfill refused: hub free space after projected import must be >= 35 GiB';
