@@ -223,31 +223,34 @@ test("a refused account alarms even when an older hub has no sign-in field", asy
 });
 
 function refusal(now: Date, http_status: number, extra = {}) {
-  return { scope: "credential", reason: "payment_required", http_status, retry_at: minutesAgo(now, -25), ...extra };
+  return { scope: "model", model_key: "claude-opus-5-6", reason: "payment_required", http_status,
+    retry_at: minutesAgo(now, -25), remaining_seconds: 1500, ...extra };
 }
 
-test.each([402, 403])("a whole Claude account refused with HTTP %i alarms once", async code => {
+test.each([400, 402, 403])("an ordinary Claude model refused with HTTP %i alarms once without later success", async code => {
   using f = fixture();
   f.options.get = covered;
   const now = f.options.now, cooldown = refusal(now, code);
-  f.options.accounts = [account("a", now, 1, { status: "error", status_message: "payment_required",
-    email: "someone@example.com", unavailable: true, cooldowns: [cooldown] })];
+  f.options.accounts = [account("a", now, 1, { last_inference_verified_at: minutesAgo(now, 6),
+    email: "someone@example.com", cooldowns: [cooldown] })];
   expect(await check(f.routed)).toBe(1);
   expect(await check(f.routed)).toBe(1);
   expect(f.alarm().match(/### /g)).toHaveLength(1);
   expect(f.alarm()).toContain("ACCOUNT REFUSED: someone@example.com");
   expect(f.alarm()).toContain("HTTP " + code);
-  expect(f.alarm()).toContain(cooldown.retry_at);
+  expect(f.alarm()).toContain("claude-opus-5-6");
+  expect(f.alarm()).toContain("may affect the whole account");
   expect(f.alarm()).toContain("A new sign-in may not fix this");
   expect(f.alarm()).toContain("billing");
 });
 
 test.each([
-  ["one model", { scope: "model", model_key: "opus" }],
+  ["Fable alone", { model_key: "claude-fable-5" }],
+  ["unknown scope", { scope: "other" }],
   ["a Cloudflare challenge", { reason: "cloudflare_challenge" }],
   ["an expired timer", { retry_at: minutesAgo(new Date(), 1) }],
   ["an unreadable timer", { retry_at: "private detail" }],
-  ["a different HTTP error", { http_status: 400 }],
+  ["a different HTTP error", { http_status: 401 }],
 ])("no account refusal alarm for %s", async (_name, extra) => {
   using f = fixture();
   f.options.get = covered;
@@ -258,17 +261,73 @@ test.each([
   expect(f.alarm()).toBe("");
 });
 
-test("only the refused account alarms, once even with stale readings and a sign-in flag", async () => {
+test("a later served request, Codex or a disabled account rules out a refusal alarm", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now, cooldowns = [refusal(now, 403)];
+  f.options.accounts = [account("a", now, 10, { cooldowns, last_inference_verified_at: minutesAgo(now, 4) }),
+    account("b", now, 10, { cooldowns, provider: "codex" }), account("c", now, 10, { cooldowns, disabled: true })];
+  expect(await check(f.routed)).toBe(0);
+  expect(f.alarm()).toBe("");
+});
+
+test("several refusals share one alarm with the latest ordinary retry in Israel time", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now, latest = minutesAgo(now, -28);
+  f.options.accounts = [account("a", now, 1, { cooldowns: [
+    refusal(now, 402, { model_key: "claude-sonnet-4-5", retry_at: latest }),
+    refusal(now, 403), refusal(now, 403, { model_key: "claude-fable-5", retry_at: minutesAgo(now, -29) }),
+  ] })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm().match(/ACCOUNT REFUSED/g)).toHaveLength(1);
+  for (const item of ["claude-sonnet-4-5", "claude-opus-5-6", "HTTP 402", "HTTP 403",
+    new Date(latest).toLocaleTimeString("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" }) + " Israel time"])
+    expect(f.alarm()).toContain(item);
+  expect(f.alarm()).not.toContain("fable");
+});
+
+test.each([
+  ["explicit sign-in", { requires_sign_in: true }],
+  ["older unauthorized status", { status: "error", status_message: "unauthorized" }],
+  ["older 401 status", { status: "error", status_message: "401" }],
+])("%s wins over model refusal and has a separate daily alarm", async (_name, fault) => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now, cooldowns = [refusal(now, 403)];
+  f.options.accounts = [account("a", now, 1, { cooldowns, ...fault })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN");
+  expect(f.alarm()).toContain("scripts/signin");
+  expect(f.alarm()).not.toContain("ACCOUNT REFUSED");
+  f.options.accounts = [account("a", now, 1, { cooldowns })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT REFUSED");
+});
+
+test("a credential timer also counts when there is no model state", async () => {
   using f = fixture();
   f.options.get = covered;
   const now = f.options.now;
-  f.options.accounts = [account("b", now, 1), account("a", now, 45, { requires_sign_in: true,
-    status: "error", status_message: "private detail", cooldowns: [null, refusal(now, 403, { http_status: undefined })] })];
+  f.options.accounts = [account("a", now, 1, {
+    cooldowns: [refusal(now, 403, { scope: "credential", model_key: undefined })],
+  })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT REFUSED");
+});
+
+test("only the refused account alarms, even with stale readings, unsafe model and missing code", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  f.options.accounts = [account("b", now, 1), account("a", now, 45, {
+    status: "error", status_message: "private detail", cooldowns: [null, refusal(now, 403, {
+      http_status: undefined, model_key: "claude-opus-5-6\nprivate model" })] })];
   expect(await check(f.routed)).toBe(1);
   expect(f.alarm()).toContain("ACCOUNT REFUSED: claude " + labelHash("a"));
   expect(f.alarm().match(/ACCOUNT /g)).toHaveLength(1);
   expect(f.alarm()).not.toContain(labelHash("b"));
-  expect(f.alarm() + f.lines.join(" ")).not.toContain("private detail");
+  expect(f.alarm() + f.lines.join(" ")).not.toMatch(/private|HTTP undefined/);
 });
 
 test("a stale account alarms only past 30 minutes and while another Claude account is being read", async () => {
