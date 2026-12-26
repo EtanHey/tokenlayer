@@ -118,7 +118,8 @@ test("backfill keeps reasoning inside output while guarding the reasoning counte
     expect(dry.lowerGroups).toEqual([{ day, project: "tokenlayer", model, counter: "reasoning_tokens", oldTokens: 70, newTokens: 10 }]);
     expect(dry.lowerDays).toEqual([]);
     expect(rowTotalTokens(previous)).toBe(100);
-    expect(rowTotalTokens({ ...previous, reasoning_tokens: usage.reasoning_output_tokens })).toBe(100);
+    const lower = { ...previous, reasoning_tokens: usage.reasoning_output_tokens };
+    expect(rowTotalTokens(lower)).toBe(100);
   } finally {
     await ch.stop();
     rmSync(dir, { recursive: true, force: true });
