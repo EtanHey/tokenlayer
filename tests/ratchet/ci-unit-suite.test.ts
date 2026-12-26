@@ -9,13 +9,17 @@ test("the slowest GitHub machine seen keeps a quarter of the phase limit, and th
   const seconds = (file: string, pattern: RegExp) => Number(readFileSync(file, "utf8").match(pattern)?.[1]?.replace("_", ""));
   const phase = seconds(runner, /^const PHASE_TIMEOUT_MS = ([\d_]+);/m) / 1000;
   const suite = seconds("ratchet/rows.json", /"id": "unit-tests-pass"[^}]*"timeout_s": (\d+)/);
-  const job = seconds(".github/workflows/ci.yml", /^    timeout-minutes: (\d+)/m) * 60;
+  const { jobs } = Bun.YAML.parse(readFileSync(".github/workflows/ci.yml", "utf8")) as { jobs: Record<string, { "timeout-minutes": number }> };
+  const job = jobs.ratchet!["timeout-minutes"] * 60;
   // Run 51802487915, attempt 2: a serial phase took 217 s, and main's was stopped at 220 s.
   expect(phase * 0.75).toBeGreaterThanOrEqual(220);
   // Shards, then serial, after about 10 s of listing. A stopped phase must report itself before the row is killed.
   expect(suite).toBeGreaterThanOrEqual(2 * phase + 15);
-  // Main's suite, then the PR's, and about 150 s of other steps on that machine.
+  // The judge of an older base still runs main's suite, then the PR's, and about 150 s of other steps on its machine.
   expect(job).toBeGreaterThanOrEqual(2 * suite + 150);
+  // A job with one phase: that phase, and the same allowance.
+  for (const name of ["suite-main-parallel", "suite-main-serial", "suite-pr-parallel", "suite-pr-serial"])
+    expect(jobs[name]!["timeout-minutes"] * 60).toBeGreaterThanOrEqual(phase + 150);
 });
 
 test("parallel shards and the serial phase preserve Bun's inventory and propagate failures", () => {
@@ -127,3 +131,104 @@ exec "$REAL_BUN" "$@"
     expect(readFileSync(unitOutput, "utf8")).not.toMatch(/\b\d+ pass\b/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 15_000);
+
+test("the phases of two machines give the judge the same counts as one machine, and a result that does not fit gives none", () => {
+  const root = mkdtempSync(join(tmpdir(), "tokenlayer-phase-test-"));
+  const cwd = join(root, "repo"), unitOutput = join(root, "unit.txt"), unitJunit = join(root, "unit.xml"), ran = join(root, "ran");
+  const node = (args: string[], env: Record<string, string> = {}) => Bun.spawnSync(["node", ...args], {
+    cwd, env: { ...process.env, TOKENLAYER_TEST_TIMING_FILE: "", RATCHET_UNIT_OUTPUT: unitOutput, RATCHET_UNIT_JUNIT: unitJunit, TOKENLAYER_CH_TIMING_LABEL: "candidate", RAN: ran, ...env },
+  });
+  const git = (...args: string[]) => {
+    const run = Bun.spawnSync(["git", ...args], { cwd });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    return run.stdout.toString().trim();
+  };
+  const commit = (message: string) => {
+    git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  const serial = "tests/integration/ttl-drop.it.test.ts", parallel = "tests/archaeology/a.it.test.ts", skipping = "tests/skip&ping.test.ts";
+  // Four shards need four files.
+  const plain = { "tests/one.test.ts": [1, 0], "tests/two.test.ts": [1, 0] };
+  const cases = (name: string, more = "") => `import { appendFileSync } from "node:fs";
+    import { describe, test } from "bun:test";
+    describe("in & out", () => { test("${name}", () => appendFileSync(process.env.RAN!, "${name}\\n")); });
+    test("plain", () => {}); ${more}`;
+  // Fresh measurements of the judge's three suite rows from whatever the runner left behind.
+  const counts = () => ["unit", "integration"].map((mode) => {
+    const run = node([resolve("ratchet/measure.mjs"), mode]);
+    return run.exitCode === 0 ? Number(run.stdout.toString()) : null;
+  });
+  try {
+    for (const dir of ["tests/integration", "tests/archaeology"]) mkdirSync(join(cwd, dir), { recursive: true });
+    git("init", "-q", "--template=");
+    writeFileSync(join(cwd, "bunfig.toml"), '[test]\nroot = "./tests"\n');
+    writeFileSync(join(cwd, ".gitignore"), ".local/\n");
+    writeFileSync(join(cwd, serial), cases("serial", 'test.todo("later");'));
+    writeFileSync(join(cwd, parallel), cases("parallel"));
+    writeFileSync(join(cwd, skipping), cases("skipping", 'test.skip("not here", () => {});'));
+    for (const file of Object.keys(plain)) writeFileSync(join(cwd, file), 'import { test } from "bun:test"; test("one", () => {});');
+    const other = commit("main"), head = (writeFileSync(join(cwd, "a"), ""), commit("the PR"));
+
+    const here = node([runner]);
+    expect(here.exitCode, here.stderr.toString()).toBe(0);
+    const expected = counts();
+    expect(expected).toEqual([8, 4]);
+    expect(readFileSync(ran, "utf8").trim().split("\n").sort()).toEqual(["parallel", "serial", "skipping"]);
+
+    const records: Record<string, string> = {};
+    for (const phase of ["parallel", "serial"]) {
+      const file = join(root, `${phase}.json`), run = node([runner, phase, file]);
+      expect(run.exitCode, run.stderr.toString()).toBe(0);
+      records[phase] = readFileSync(file, "utf8");
+    }
+    const about = { version: 1, side: "candidate", commit: head };
+    expect(JSON.parse(records.parallel!)).toEqual({ ...about, phase: "parallel", pass: 6, files: { ...plain, [parallel]: [2, 0], [skipping]: [2, 1] } });
+    expect(JSON.parse(records.serial!)).toEqual({ ...about, phase: "serial", pass: 2, files: { [serial]: [2, 0] } });
+
+    const handed = { RATCHET_SUITE_CANDIDATE_PARALLEL: records.parallel!, RATCHET_SUITE_CANDIDATE_SERIAL: records.serial! };
+    const main = { RATCHET_MEASURE_REF: other, ...Object.fromEntries(Object.entries(handed).map(([name, record]) =>
+      [name.replace("CANDIDATE", "BASE"), JSON.stringify({ ...JSON.parse(record), side: "base", commit: other })])) };
+    rmSync(ran);
+    const taken = node([runner], handed), checked = node([runner, "check"], { ...handed, ...main });
+    expect(taken.exitCode, taken.stderr.toString()).toBe(0);
+    expect(checked.exitCode, checked.stderr.toString()).toBe(0);
+    expect(counts()).toEqual(expected);
+    expect(existsSync(ran), "a test ran although its result was handed over").toBe(false);
+
+    const change = (patch: object, record = records.parallel!) => JSON.stringify({ ...JSON.parse(record), ...patch });
+    const refused = {
+      nothing: "",
+      "no JSON": "{",
+      "the serial result": records.serial!,
+      "main's result": change({ side: "base" }),
+      "another commit": change({ commit: other }),
+      "another format": change({ version: 2 }),
+      "a count that is text": change({ pass: "6" }),
+      "no count": change({ pass: undefined }),
+      "tests without files": change({ files: {} }),
+      "a negative count": change({ files: { ...plain, [parallel]: [-1, 0], [skipping]: [2, 1] } }),
+      "an empty failure": change({ failed: "" }),
+    };
+    // The tree itself says which files had to run, so these two only fail once the judge asks.
+    const judged = {
+      "a failed phase": JSON.stringify({ ...about, phase: "parallel", failed: "unit shard 1/4 failed: 1" }),
+      "a file that did not run": change({ files: { ...plain, [parallel]: [2, 0] } }),
+      "a file that is not there": change({ files: { ...plain, [parallel]: [2, 0], [skipping]: [2, 1], "tests/no.test.ts": [1, 0] } }),
+    };
+    for (const [name, record] of Object.entries({ ...refused, ...judged })) {
+      const env = { ...handed, RATCHET_SUITE_CANDIDATE_PARALLEL: record };
+      expect(node([runner], env).exitCode, name).toBe(1);
+      expect(existsSync(unitJunit), name).toBe(false);
+      expect(readFileSync(unitOutput, "utf8"), name).not.toMatch(/\b\d+ pass\b/);
+      expect(node([runner, "check"], { ...env, ...main }).exitCode, name).toBe(name in refused ? 1 : 0);
+    }
+
+    writeFileSync(join(cwd, serial), 'import { test } from "bun:test"; test("red", () => { throw Error("serial fixture failure"); });');
+    const red = commit("red"), file = join(root, "red.json"), failed = node([runner, "serial", file]);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stderr.toString()).toContain("serial fixture failure");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ...about, phase: "serial", commit: red, failed: "unit serial failed: 1" });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);

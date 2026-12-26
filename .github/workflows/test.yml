@@ -1,5 +1,9 @@
 name: test
-on: [push, pull_request]
+# Once per push of a PR. A branch without a PR gets its first run when the PR opens.
+on:
+  pull_request:
+  push:
+    branches: [main]
 jobs:
   test:
     runs-on: ubuntu-latest

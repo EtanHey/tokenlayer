@@ -11,30 +11,59 @@ permissions:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
+# Each job has its own machine:
+#
+#   main-commit -> suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial -> ratchet -> ci
+#   property -------------------------------------------------------------------------------------------> ci
+#
+# A suite job hands its result over in its own job output. Only the job itself can set that; an artifact
+# or a cache entry could be written by any job of the run, including one that runs the PR's code.
 jobs:
-  ci:
+  # Main can move while the jobs start. One job reads it, so that all of them measure the same commit.
+  main-commit:
     runs-on: ubuntu-latest
-    outputs: { median: '${{ steps.ratchet.outputs.median }}' }
-    timeout-minutes: 25
+    timeout-minutes: 5
+    outputs: { sha: '${{ steps.main.outputs.sha }}' }
+    steps:
+      - name: Read main's commit
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for wait in 2 10 0; do
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) && break
+            sleep "$wait"
+          done
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+  property:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # The runner context is not available in job-level env; export the path from a step instead.
-      - name: Test timing files
+      - &timing-files
+        name: Test timing files
         run: |
           echo "TOKENLAYER_CH_TIMING_FILE=$RUNNER_TEMP/local-clickhouse-phases.jsonl" >> "$GITHUB_ENV"
           echo "TOKENLAYER_TEST_TIMING_FILE=$RUNNER_TEMP/test-file-timings.txt" >> "$GITHUB_ENV"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - &setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.3'
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - &tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: tools
         with:
           path: ~/.cache/tokenlayer-ci
           key: tokenlayer-linux-x64-ch-26.10.3.7-executable-only-v3
-      - name: Install official ClickHouse
+      - &clickhouse
+        name: Install official ClickHouse
         if: steps.tools.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -46,12 +75,15 @@ jobs:
           sha512sum -c "$pkg.sha512"
           tar -xzf "$pkg" --strip-components=3 clickhouse-common-static-26.10.3.7/usr/bin/clickhouse
           rm -- "$pkg" "$pkg.sha512"
-      - name: Configure tools
+      - &configure-tools
+        name: Configure tools
         run: |
           echo "$HOME/.cache/tokenlayer-ci" >> "$GITHUB_PATH"
-      - run: bun install --frozen-lockfile
+      - &install
+        run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - name: Resolve the runner host locally before ClickHouse tests
+      - &runner-host
+        name: Resolve the runner host locally before ClickHouse tests
         shell: bash
         run: |
           set -euo pipefail
@@ -64,8 +96,6 @@ jobs:
           sudo sed -i "1i127.0.0.1 $runner_host\n::1 $runner_host" /etc/hosts
           TIMEFORMAT='runner hostname lookup after: %3R seconds'
           time timeout 10s getent hosts "$runner_host"
-      # The trusted ratchet runs and checks the full suite on both main and this PR.
-      # A separate candidate run repeats the same coverage (~200-240 s on Linux).
       - name: Full shipper property suite (300 trials)
         env:
           TOKENLAYER_CH_TIMING_LABEL: property
@@ -78,16 +108,127 @@ jobs:
           bun test ./ratchet/baseline-context.test.ts
           python3 scripts/test-ratchet-trusted-workflow.py
           python3 scripts/test-ratchet-archive.py
-      - name: Ratchet (trusted base versus this PR)
-        id: ratchet
+      - &clickhouse-phases
+        name: Summarize local ClickHouse phases (including timed-out suites)
+        if: always()
+        run: node scripts/summarize-local-clickhouse.mjs "$TOKENLAYER_CH_TIMING_FILE"
+  # One phase of one tree's suite. The files in ratchet/ci-unit-serial-files.json have their machine to themselves.
+  suite-main-parallel:
+    needs: main-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { SIDE: base, PHASE: parallel }
+    outputs: &suite-outputs { record: '${{ steps.suite.outputs.record }}' }
+    steps: &suite-steps
+      - *timing-files
+      # Main's jobs check out main itself: the PR's code never reaches the machine that makes main's number.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ env.SIDE == 'base' && needs.main-commit.outputs.sha || '' }}
+      - *setup-bun
+      - *tools
+      - *clickhouse
+      - *configure-tools
+      - *install
+      - *runner-host
+      - name: Run one phase of this tree's suite with the base's runner
+        id: suite
         env:
           # Avoid extra concurrent ClickHouse starts on hosted runners.
           # Both trees still run the real integrations and the explicit prewarm tests.
           TOKENLAYER_CH_PREWARM: '0'
-          RATCHET_MEASURE_REF: origin/main
-          RATCHET_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          TOKENLAYER_CH_TIMING_LABEL: ${{ env.SIDE }}
+          RATCHET_BASE_REF: &base-ref ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
         run: |
           set -euo pipefail
+          mkdir -p .local
+          export TMPDIR="$PWD/.local"
+          trusted=$(mktemp -d "$PWD/.local/trusted-XXXXXX")
+          # A stacked PR's base branch may have been replaced since.
+          git cat-file -e "$RATCHET_BASE_REF^{commit}" || git fetch --quiet --no-tags origin "$RATCHET_BASE_REF"
+          git archive "$RATCHET_BASE_REF" ratchet tests/fixtures | tar -x -C "$trusted"
+          # base.sha stays what it was when the PR was opened, so an open PR can bring a runner from before
+          # the phases. Its judge then runs both suites itself, as it always did, and this job has no part.
+          if ! grep -qsF checkHandedOver "$trusted/ratchet/ci-unit-suite.mjs"; then
+            echo "::notice title=Unit suite::This PR's base has the older suite runner; the ratchet job runs both suites."
+            exit 0
+          fi
+          status=0
+          node "$trusted/ratchet/ci-unit-suite.mjs" "$PHASE" "$trusted/record.json" || status=$?
+          record=$(<"$trusted/record.json")
+          echo "record=$record" >> "$GITHUB_OUTPUT"
+          # A red suite on main does not block the PR that repairs it; the ratchet job judges both results.
+          if test "$status" != 0 && test "$SIDE" = base; then
+            echo "::warning title=Unit suite::Main's $PHASE suite is red."
+            exit 0
+          fi
+          exit "$status"
+      - *clickhouse-phases
+      - &test-times
+        name: Report timed integration and prewarm files
+        if: always()
+        run: |
+          if test -f "$TOKENLAYER_TEST_TIMING_FILE"; then
+            awk '/^(base|candidate) tests\/(integration\/(repartition|history-failure)\.it|lib\/local-clickhouse-prewarm)\.test\.ts [0-9]+ms$/ { print "test file timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk '/^(base|candidate) unit-(shard-[0-9]+|serial) [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit phase timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk 'sub(/^candidate weights /, "") { print "unit file weights: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk 'sub(/^candidate warning /, "") { print "::warning title=Unit suite::" $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+          fi
+  suite-main-serial:
+    needs: main-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { SIDE: base, PHASE: serial }
+    outputs: *suite-outputs
+    steps: *suite-steps
+  suite-pr-parallel:
+    needs: main-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { SIDE: candidate, PHASE: parallel }
+    outputs: *suite-outputs
+    steps: *suite-steps
+  suite-pr-serial:
+    needs: main-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { SIDE: candidate, PHASE: serial }
+    outputs: *suite-outputs
+    steps: *suite-steps
+  # The judge, and every row that is not the suite, on both trees. The timed rows compare the trees on this one
+  # machine, a minute apart instead of five; ingest alternates between them.
+  ratchet:
+    needs: [main-commit, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial]
+    # Also after a red suite, for the table of all rows.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    # Holds two full suites: an older base's judge runs them here.
+    timeout-minutes: 25
+    outputs: { median: '${{ steps.ratchet.outputs.median }}' }
+    steps:
+      - *timing-files
+      - *checkout
+      - *setup-bun
+      - *tools
+      - *clickhouse
+      - *configure-tools
+      - *install
+      - *runner-host
+      - name: Ratchet (trusted base versus this PR)
+        id: ratchet
+        env:
+          TOKENLAYER_CH_PREWARM: '0'
+          RATCHET_MEASURE_REF: ${{ needs.main-commit.outputs.sha }}
+          RATCHET_BASE_REF: *base-ref
+          RATCHET_SUITE_BASE_PARALLEL: ${{ needs.suite-main-parallel.outputs.record }}
+          RATCHET_SUITE_BASE_SERIAL: ${{ needs.suite-main-serial.outputs.record }}
+          RATCHET_SUITE_CANDIDATE_PARALLEL: ${{ needs.suite-pr-parallel.outputs.record }}
+          RATCHET_SUITE_CANDIDATE_SERIAL: ${{ needs.suite-pr-serial.outputs.record }}
+        run: |
+          set -euo pipefail
+          : "${RATCHET_MEASURE_REF:?no commit of main to measure}"
           mkdir -p .local
           export TMPDIR="$PWD/.local"
           trusted=$(mktemp -d "$PWD/.local/trusted-XXXXXX")
@@ -122,6 +263,11 @@ jobs:
           elif before in source:
               raise SystemExit('trusted archive migration: unknown buffered judge; review required')
           PYARCHIVE
+            # The judge takes a failed suite on main for "main is red". A result that is missing, or about
+            # another commit, must stop here instead. A runner from before the phases runs the suites itself.
+            if grep -qsF checkHandedOver "$trusted/ratchet/ci-unit-suite.mjs"; then
+              node "$trusted/ratchet/ci-unit-suite.mjs" check
+            fi
             node "$trusted/ratchet/table.mjs" ratchet/rows.json
           else
             # Permit changed rows, but require the complete reviewed judge import closure.
@@ -137,18 +283,26 @@ jobs:
           JS
             node ratchet/table.mjs ratchet/rows.json
           fi
-      - name: Summarize local ClickHouse phases (including timed-out suites)
-        if: always()
-        run: node scripts/summarize-local-clickhouse.mjs "$TOKENLAYER_CH_TIMING_FILE"
-      - name: Report timed integration and prewarm files
-        if: always()
+      - *clickhouse-phases
+      - *test-times
+  # The one check that main requires. It runs always, because GitHub counts a skipped required check as passed.
+  ci:
+    needs: [main-commit, property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial, ratchet]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs: { median: '${{ needs.ratchet.outputs.median }}' }
+    steps:
+      - name: Every job ended with success
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EXPECTED: main-commit property suite-main-parallel suite-main-serial suite-pr-parallel suite-pr-serial ratchet
         run: |
-          if test -f "$TOKENLAYER_TEST_TIMING_FILE"; then
-            awk '/^(base|candidate) tests\/(integration\/(repartition|history-failure)\.it|lib\/local-clickhouse-prewarm)\.test\.ts [0-9]+ms$/ { print "test file timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
-            awk '/^(base|candidate) unit-(shard-[0-9]+|serial) [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit phase timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
-            awk 'sub(/^candidate weights /, "") { print "unit file weights: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
-            awk 'sub(/^candidate warning /, "") { print "::warning title=Unit suite::" $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
-          fi
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e --arg expected "$EXPECTED" '
+            (keys == ($expected | split(" ") | sort)) and all(.[]; .result == "success")
+          ' <<<"$NEEDS" >/dev/null || { echo '::error title=ci::Not every job ended with success.'; exit 1; }
   raise-floor:
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -1,0 +1,87 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+
+// `ci` is the only check that main requires, so it must stand for every other job of the workflow, and the judge
+// must read each suite result from the job that made it. `problems` says what is wrong with a workflow's text;
+// the broken copies below show that each of its rules can fail.
+type Step = Record<string, unknown> & { name?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
+type Job = Record<string, unknown> & { needs?: string | string[]; if?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
+
+const text = readFileSync(".github/workflows/ci.yml", "utf8");
+const after = ["ci", "raise-floor"];
+const suites = { "suite-main-parallel": ["base", "parallel"], "suite-main-serial": ["base", "serial"], "suite-pr-parallel": ["candidate", "parallel"], "suite-pr-serial": ["candidate", "serial"] };
+const needs = (job: Job) => [job.needs ?? []].flat().sort();
+
+/** Runs the script of the `ci` job for what GitHub would put into `needs`. */
+function gate(ci: Job, context: string) {
+  const [step] = ci.steps;
+  const env = Object.fromEntries(Object.entries(step!.env!).map(([key, value]) => [key, value === "${{ toJSON(needs) }}" ? context : value]));
+  return Bun.spawnSync(["bash", "-e", "-c", step!.run!], { env: { PATH: process.env.PATH!, ...env } }).exitCode === 0;
+}
+
+function problems(yaml: string) {
+  const { jobs } = Bun.YAML.parse(yaml) as { jobs: Record<string, Job> };
+  const found: string[] = [];
+  const must = (ok: boolean, problem: string) => { if (!ok) found.push(problem); };
+  const others = Object.keys(jobs).filter((name) => !after.includes(name)).sort();
+  const { ci, ratchet, property } = jobs as { ci: Job; ratchet: Job; property: Job };
+
+  must(ci.if === "always()", "ci can be skipped");
+  must(Bun.deepEquals(needs(ci), others), "ci does not wait for every job");
+  const all = Object.fromEntries(others.map((name) => [name, { result: "success", outputs: { record: '"$(exit 0)"\n' } }]));
+  must(gate(ci, JSON.stringify(all)), "ci is red although every job succeeded");
+  for (const name of others) {
+    for (const result of ["failure", "cancelled", "skipped", "", null])
+      must(!gate(ci, JSON.stringify({ ...all, [name]: { result, outputs: {} } })), `ci is green with ${name}: ${result}`);
+    const { [name]: _, ...rest } = all;
+    must(!gate(ci, JSON.stringify(rest)), `ci is green without ${name}`);
+  }
+  for (const unreadable of ["", "{", "null", "{}", "[]"]) must(!gate(ci, unreadable), `ci is green for needs = ${unreadable}`);
+
+  for (const [name, job] of Object.entries(jobs)) {
+    must(![job, ...job.steps].some((part) => "continue-on-error" in part), `${name} may fail without anyone noticing`);
+    if (others.includes(name)) must((job.if ?? "") === (name === "ratchet" ? "${{ !cancelled() }}" : ""), `${name} can be skipped`);
+  }
+  must(property.steps.some((step) => step.run === "bun run test:property"), "the property suite does not run");
+
+  const judge = ratchet.steps.find((step) => step.name === "Ratchet (trusted base versus this PR)")!;
+  must(judge.env!.RATCHET_MEASURE_REF === "${{ needs.main-commit.outputs.sha }}", "the judge measures another main than the suite jobs");
+  for (const [name, [side, phase]] of Object.entries(suites)) {
+    const job = jobs[name]!;
+    must(Bun.deepEquals(job.env, { SIDE: side, PHASE: phase }), `${name} runs something else`);
+    must(job.outputs?.record === "${{ steps.suite.outputs.record }}", `${name} hands over something else`);
+    must(judge.env![`RATCHET_SUITE_${side}_${phase}`.toUpperCase()] === `\${{ needs.${name}.outputs.record }}`, `the judge does not take ${side} ${phase} from ${name}`);
+    must(needs(job).includes("main-commit") && needs(ratchet).includes(name), `${name} is not in the right order`);
+    const checkouts = job.steps.filter((step) => String(step.uses).startsWith("actions/checkout@"));
+    must(checkouts.length === 1 && checkouts[0]!.with?.ref === "${{ env.SIDE == 'base' && needs.main-commit.outputs.sha || '' }}", `${name} checks out something else`);
+  }
+
+  must(needs(jobs["raise-floor"]!).join() === "ci" && ci.outputs?.median === "${{ needs.ratchet.outputs.median }}"
+    && ratchet.outputs?.median === "${{ steps.ratchet.outputs.median }}" && judge.id === "ratchet", "raise-floor does not get the measured median");
+  return found;
+}
+
+test("ci is green only when every other job ended with success, and each suite result comes from its own job", () => {
+  expect(problems(text)).toEqual([]);
+}, 20_000);
+
+for (const [name, before, broken, problem] of [
+  ["ci is skipped after a red job", "    if: always()\n    runs-on", "    runs-on", "ci can be skipped"],
+  ["ci does not wait for the property suite", "needs: [main-commit, property, ", "needs: [main-commit, ", "ci does not wait for every job"],
+  ["ci accepts any end but a failure", '.result == "success"', '.result != "failure"', "ci is green with property: cancelled"],
+  ["ci accepts a missing job", '(keys == ($expected | split(" ") | sort)) and ', "", "ci is green without property"],
+  ["a red property suite is excused", "        timeout-minutes: 10\n", "        continue-on-error: true\n", "property may fail without anyone noticing"],
+  ["the PR's count stands in for main's", "BASE_SERIAL: ${{ needs.suite-main-serial.", "BASE_SERIAL: ${{ needs.suite-pr-serial.", "the judge does not take base serial from suite-main-serial"],
+  ["main's job runs the PR's tree", "env: { SIDE: base, PHASE: serial }", "env: { SIDE: candidate, PHASE: serial }", "suite-main-serial runs something else"],
+  ["main's jobs check out the PR", "          ref: ${{ env.SIDE == 'base' && needs.main-commit.outputs.sha || '' }}\n", "", "suite-main-parallel checks out something else"],
+  ["the judge reads main again", "RATCHET_MEASURE_REF: ${{ needs.main-commit.outputs.sha }}", "RATCHET_MEASURE_REF: origin/main", "the judge measures another main than the suite jobs"],
+  ["the median is lost on the way", "median: '${{ needs.ratchet.outputs.median }}'", "median: ''", "raise-floor does not get the measured median"],
+] as const) test(`a workflow where ${name} is refused`, () => {
+  expect(text.split(before)).toHaveLength(2);
+  expect(problems(text.replace(before, () => broken))).toContain(problem);
+}, 20_000);
+
+test("the test workflow runs once per push of a PR, and on main", () => {
+  const { on } = Bun.YAML.parse(readFileSync(".github/workflows/test.yml", "utf8")) as { on: unknown };
+  expect(on).toEqual({ pull_request: null, push: { branches: ["main"] } });
+});
