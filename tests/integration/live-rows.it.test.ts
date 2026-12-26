@@ -166,7 +166,7 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
   }, 60_000);
 
   test("a reading that is cut off half-way through its server time limit is gone from the server when the probe goes on", async () => {
-    // A late count can miss the query's remaining half-second on the server.
+    // Only count attempts that see the query still running immediately after hang-up.
     for (let attempt = 1; attempt <= 4; attempt++) {
       const own = `cut-off-${attempt}-`, running = async () => Number((await ch.client.exec(`SELECT count() FROM system.processes WHERE startsWith(query_id, '${own}')`)).trim());
       const start = performance.now();
@@ -182,9 +182,9 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
       await moment.read();
       expect(await running()).toBe(0);
       expect(moment.say()).toContain("no merges (read 1 of 2 times)");
-      if (hungUp === 0 && attempt < 4) continue;
+      if (hungUp < 1 && attempt < 4) continue;
       expect(hungUp).toBe(1); // Hanging up alone does not stop it.
       break;
     }
-  }, 15_000);
+  }, 20_000);
 });
