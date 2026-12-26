@@ -2,15 +2,13 @@
 // pace over the last day of its current reset cycle. It is not the usual week, is never scored as it, and says so.
 // It needs a known current level (a fresh reading, or a held one: proven unchanged since by zero requests), a reset
 // still ahead, and two distinct readings spread over the minimum span. It never reaches back across a reset or drop, nor past one ahead.
-import { HOUR, MIN, activeReset, episodes, inferredAnchor, type InferredAnchor, type Observation } from "./seasonal";
+import { HOUR, MIN, RESET_TOLERANCE_MS, activeReset, episodes, inferredAnchor, type InferredAnchor, type Observation } from "./seasonal";
 
 /** How far back the rough pace looks, inside the current reset cycle. */
 export const ROUGH_LOOKBACK_HOURS = 24;
 /** The fewest minutes between the pace's first and last points. */
 export const ROUGH_MIN_SPAN_MIN = 60;
 
-/** Two reports of one reset may differ by header rounding; further apart, they are different reset cycles. */
-export const RESET_TOLERANCE_MS = 60_000;
 export type RoughCause = "no-readings" | "stale" | "unknown-reset" | "past-reset" | "short-span" | "reset-mismatch";
 export type RoughPath = {
   method: "recent-pace";

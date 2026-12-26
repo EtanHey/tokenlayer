@@ -1053,7 +1053,7 @@
     const ends = short ? obs + short[1]*(short[2] === "h" ? H : MIN) : Infinity;
     const start = reading ? {t:obs,v:r.pct} : null;
     const line = (rate, to) => start && rate !== null ? projection(start,rate,reset,Math.min(to,ends),repeat) : null;
-    const p = line(per, rng.T1), p24 = line(per24, rng.T1), run = line(per, rng.now+14*D);
+    const p = line(per, rng.T1), p24 = line(per24, rng.T1), run = line(per, Math.max(rng.now+14*D, reset || 0)); // at least to the reset
     const empty = run && run.pts.find(q=>q.v>=100);
     const lasts = Number.isFinite(reset) ? reset>rng.now && (!empty || empty.t>=reset) : !empty && ends < rng.now+14*D;
     const exhaustion = reading && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:lasts ? "None before reset"
@@ -1404,6 +1404,7 @@
   function whyWords(f) {
     if (f && f.words) return f.words; // already in words, led by an account label that keeps its own case
     if (!f || !f.reason) return "Not enough history to predict yet";
+    if (f.cause === "reset-mismatch") return cap1(f.reason); // the history is there: only the cycle is wrong
     const last = f.last_at ? ms(f.last_at) : NaN;
     const parts = [cap1(f.reason)];
     if (Number.isFinite(last) && ["stale", "past-reset", "unknown-reset"].includes(f.cause)) parts.push(`last read ${dayHm(last)}`);
@@ -1414,6 +1415,12 @@
     if (f.hour_limits?.length) parts.push(f.hour_limits.join("; "));
     return parts.join("; ");
   }
+  /** What a line that is at its cap at `now` says, or null. A line reaches 100% exactly (src/forecast/seasonal.ts takes
+   * care of rounding), so nearly used up is not used up. */
+  function usedUp(f, cap, now) {
+    const at = clipFrom(f.points, now)[0], reset = f.stop?.why === "reset" ? f.stop.at : f.reset;
+    return at && at.v >= cap ? { value: "Empty now", sub: reset > now ? "Resets " + dayHm(reset) : "Until the next reset" } : null;
+  }
   /** The rough line's stats: where it ends, and the straight-line pace it stands on. */
   function roughStats(r, cap, now) {
     const end = r.points[r.points.length - 1];
@@ -1421,13 +1428,13 @@
       const full = ms(r.empty_at);
       return { outlook: Number.isFinite(full)
         ? { value: full <= now ? "Empty now" : "Runs out " + dayHm(full), sub: r.reason || "If recent demand holds" }
-        : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: r.reason || "If recent demand holds" },
+        : usedUp(r, cap, now) || { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: r.reason || "If recent demand holds" },
         basis: { value: `Up to ${r.lookback_hours} h of readings`, sub: "Uses the last hour when it gives a pace" } };
     }
     const full = r.stop.why === "full" ? end : null;
-    const outlook = full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, if the last ${r.lookback_hours} h pace holds` }
+    const outlook = usedUp(r, cap, now) ?? (full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, if the last ${r.lookback_hours} h pace holds` }
       : r.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(r.stop.at) + `, if the last ${r.lookback_hours} h pace holds` }
-      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: (r.stop.why === "first-full" ? "when the first account runs out, " : "") + `if the last ${r.lookback_hours} h pace holds` };
+      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: (r.stop.why === "first-full" ? "when the first account runs out, " : "") + `if the last ${r.lookback_hours} h pace holds` });
     const hours = r.span_hours >= 1 ? `${r0(r.span_hours)} h` : `${r0(r.span_hours * 60)} min`;
     if (r.parts) return { outlook, basis: { value: `${r1(r.rate_per_hour)}%/h together`,
       sub: r.parts.map((p) => `${p.label}: ${r1(p.rate_per_hour)}%/h over ${p.span_hours >= 1 ? r1(p.span_hours) + " h" : r0(p.span_hours * 60) + " min"} (${count(p.readings, "reading")})`).join("; ") +
@@ -1442,10 +1449,10 @@
       return { outlook: { value: "Empty now", sub: "No eligible account has quota left" }, basis: null };
     if (!f || !f.points) return { outlook: { value: "No prediction yet", sub: f && f.reason ? whyWords(f) : "not enough history to predict yet" }, basis: null,
       need: f && f.next ? f.next : null, roughWhy: f && f.rough && !f.rough.points && f.rough.reason ? f.rough.reason : null };
-    const full = f.points.find((p) => p.t > now && p.v >= cap - 0.05), end = f.points[f.points.length - 1];
-    const outlook = full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, in a usual week` }
+    const full = f.points.find((p) => p.t > now && p.v >= cap), end = f.points[f.points.length - 1];
+    const outlook = usedUp(f, cap, now) ?? (full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, in a usual week` }
       : f.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(f.stop.at) + ", in a usual week" }
-      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: f.stop.why === "support" ? `not enough history past ${dayHm(end.t)}` : "as far as it predicts" };
+      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: f.stop.why === "support" ? `not enough history past ${dayHm(end.t)}` : "as far as it predicts" });
     const weeks = f.weeks.min === f.weeks.max ? count(f.weeks.min, "earlier week") : `${f.weeks.min} to ${f.weeks.max} earlier weeks`;
     return { outlook, basis: { value: weeks, sub: `same hour of the week, ${r0(f.history_days)} days of readings${f.inferred_from ? "; full start inferred from reset" : ""}` } };
   }
@@ -1465,13 +1472,19 @@
     if (next && prev && prev.t < T1) out.push({ t: T1, v: prev.v + (next.v - prev.v) * (T1 - prev.t) / (next.t - prev.t) });
     return out;
   }
+  /** The part of a line from `T0` on, starting exactly there: the page's clock can be a moment after the forecast's. Both
+   * points of a reset stay. */
+  function clipFrom(points, T0) {
+    const out = points.filter((p) => p.t >= T0), v = out.length && out[0].t > T0 ? valueAt(points, T0) : null;
+    return v === null ? out : [{ t: T0, v }, ...out];
+  }
   /** A lab model with its dashed line, drain and coming reset step taken from the usual-week line `f` instead of the pace. */
   function usualLab(lab, f, rng, measured, meter) {
     const cap = lab.cap || 100;
     // The drawn line: the usual week's, else (marked rough) the recent-pace estimate served beside it, else none.
     const g = f && f.points ? f : f && f.rough && f.rough.points ? f.rough : null;
     const rough = !!g && g !== f;
-    const used = g ? clipTo(g.points.filter(p=>p.t >= rng.now), rng.T1) : [];
+    const used = g ? clipTo(clipFrom(g.points, rng.now), rng.T1) : [];
     const m = rough || measured === null ? null : measured !== undefined ? measured : f && f.measured;
     // Reset stats use the forecast, independent of the visible chart window.
     // For a pool only the shares resetting first return, not the entire pool level.

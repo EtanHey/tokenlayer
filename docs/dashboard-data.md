@@ -191,8 +191,11 @@ the feed reports (keyed by window, so the page draws the window it binds at its 
 meter values are still served. Absent with no error is an older server. Every earlier field is unchanged, so older
 clients read the same response.
 
-U2 adds, to every abstaining meter: `cause` (`no-readings`, `stale`, `unknown-reset`, `past-reset`, `short-history`,
-`sparse-hour`), `last_at` (the newest reading known at the origin, or null), `hour_weeks` (earlier weeks with a usable
+A line that reaches 100 between two hours has that moment as a point of its own, and 100 is exact (a sum that rounding
+leaves a hair below it is served as 100), so a reader compares with 100 itself.
+
+U2 adds, to every abstaining meter: `cause` (`no-readings`, `stale`, `unknown-reset`, `past-reset`, `reset-mismatch`,
+`short-history`, `sparse-hour`), `last_at` (the newest reading known at the origin, or null), `hour_weeks` (earlier weeks with a usable
 pair at the origin's hour) and `next` (the evidence that would bring the line back, in words). Every meter, line or
 not, also carries `rough` (`src/forecast/rough.ts`): `{method:"recent-pace", origin, points:[{t,v}], stop:{at,
 why:"full"|"reset"|"horizon"}, rate_per_hour, lookback_hours, span_hours, readings, anchor:"fresh"|"held"}`, or
@@ -204,6 +207,8 @@ against the reset the card's current reading shows for the same account, pool an
 weekly and Fable, the snapshot's `resets_at` per window for Codex and Grok Build, each pool meter's `refreshes_at` for
 Antigravity): a current reset more than a minute from the recorded one abstains as `reset-mismatch`, none as
 `unknown-reset`, one already passed as `past-reset`; within the minute, the line stops by the earlier of the two.
+The usual-week line of Codex, Grok Build and Antigravity has the same `reset-mismatch` check, with the same minute; a
+current reading without a reset does not stop that line.
 History stores only the binding allowance's readings, by length, so a vendor window's current reset is the binding
 allowance's own (`resets_at` on the vendor entry, after the reader re-chooses the binding at its clock), never the first
 listed window of that length. Each vendor line carries `current_reset`, the reset it was made for. A non-binding length

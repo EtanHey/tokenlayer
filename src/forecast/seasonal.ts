@@ -14,7 +14,12 @@ export type Reading = { at: number; pct: number; reset: number | null };
 export type Episode = { start: number; stop: number; reset: number | null };
 export type Point<R extends Reading = Reading> = { row: R; episode: Episode };
 
-const clamp = (pct: number) => Math.max(0, Math.min(100, pct));
+/** Two reports of one reset may differ by header rounding; further apart, they are different reset cycles. */
+export const RESET_TOLERANCE_MS = MIN;
+/** Hourly rates that add up to 100 can stop a hair below it in floating point. Within this many points it is 100, so a
+ * crossing exactly on the hour is not found an hour late, and every reader can compare with 100 itself. */
+const ROUNDING = 1e-6;
+const clamp = (pct: number) => pct > 100 - ROUNDING ? 100 : Math.max(0, pct);
 export const activeReset = (r: Reading) => r.reset !== null && r.reset > r.at ? r.reset : null;
 
 /** Split readings into reset episodes. Keep every observation, including those that disprove continuity.
@@ -129,7 +134,9 @@ export type SeasonalPath = {
   method: "hour-of-week";
   /** The forecast origin (the serving time): the line starts here at the latest reading's value. */
   origin: number;
-  /** The line, % used: the origin, then each hour tick, then the reset or the last supported hour. */
+  /** The line, % used, in time order: the origin (an inferred full start comes before it), each hour tick, and the reset
+   * or the last supported hour. A line that reaches 100 between two of these has that moment as a point of its own; one
+   * that starts at 100 is used up at the origin. */
   points: { t: number; v: number }[];
   /** Why the line ends where it does. "support": the next hour has fewer than MIN_WEEKS earlier weeks. */
   stop: { at: number; why: "reset" | "support" | "horizon" };
@@ -139,7 +146,7 @@ export type SeasonalPath = {
   history_days: number;
 };
 /** Why there is no line, in one word the page can branch on. */
-export type Cause = "no-readings" | "stale" | "unknown-reset" | "past-reset" | "short-history" | "sparse-hour";
+export type Cause = "no-readings" | "stale" | "unknown-reset" | "past-reset" | "reset-mismatch" | "short-history" | "sparse-hour";
 export type SeasonalAbstain = { method: "hour-of-week"; points: null; reason: string; cause: Cause; history_days: number;
   /** The newest reading known at the origin (ISO), or null. */
   last_at: string | null;
@@ -162,6 +169,7 @@ const nextFor = (c: Cause, freshMinutes: number, days: number) => ({
   stale: `a reading newer than ${freshMinutes} minutes`,
   "unknown-reset": "a reading that reports its reset time",
   "past-reset": "a reading after its reset",
+  "reset-mismatch": "a reading from this cycle",
   "short-history": `${Math.max(0.1, Math.round((MIN_WEEKS * 7 - days) * 10) / 10)} more days of readings`,
   "sparse-hour": `readings at this hour in ${MIN_WEEKS} earlier weeks`,
 })[c];
@@ -173,7 +181,10 @@ const nextFor = (c: Cause, freshMinutes: number, days: number) => ({
  * A crossing between ticks adds one point at the instant usage reaches 100%.
  */
 export function seasonalPath(rows: Observation[], now: number,
-  o: { claude: boolean; freshMinutes: number; horizonHours: number; inferred?: InferredAnchor }): SeasonalResult {
+  o: { claude: boolean; freshMinutes: number; horizonHours: number; inferred?: InferredAnchor;
+    /** The reset the card's current reading shows for this meter. Recorded readings whose cycle ends at another time are
+     * not of the present one, so they give no line. Null (no reset reported) contradicts nothing. */
+    current?: { reset: number | null } }): SeasonalResult {
   const from = historyFrom(now);
   const own = rows.filter(r => r.at >= from && Number.isFinite(r.pct)).sort((a, b) => a.at - b.at);
   const inferred = inferredAnchor(o.inferred, now);
@@ -200,6 +211,8 @@ export function seasonalPath(rows: Observation[], now: number,
     return abstain(CAUSE[b.abstain], why(b.abstain, o.freshMinutes), hour);
   }
   const { anchor, reset, slots } = b.basis;
+  if (typeof o.current?.reset === "number" && Math.abs(o.current.reset - reset) > RESET_TOLERANCE_MS)
+    return abstain("reset-mismatch", "the recorded readings belong to a different reset cycle than the current reading", seasonSupport(slots, 1)[0]!);
   const tick = Math.floor(now / HOUR) * HOUR;
   const support = seasonSupport(slots, o.horizonHours);
   const rates = support.map(s => s.rate);

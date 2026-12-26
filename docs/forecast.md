@@ -17,7 +17,8 @@ to load leaves the shown one in place, with a way back.
 
 ## What the cards show
 
-- **Usual week**: where the line ends (at the reset, or where support runs out) and the reset.
+- **Usual week**: when the line reaches 100%, else where it ends (at the reset, or where support runs out), and the reset.
+  A meter that is used up already says "Empty now" and when it resets, as Recent pace does.
 - **Learned from**: the days of history used and how many earlier weeks support each hour.
 - **No usual-week line**: the card says why (no recent reading, too little history, this hour too thin, reset unknown or
   passed), the last reading, the history on record and what would bring the line back. When the meter's current level is
@@ -27,9 +28,10 @@ to load leaves the shown one in place, with a way back.
   and distinguishes missing hour slots from unknown or changed resets and pairs that cannot establish a pace. A line running past the chart's last date is cut at the
   edge; its summary still describes the whole line. With neither line, the card says why each is missing. An
   Antigravity pool too new for a chart still states its weekly forecast state beside the five-hour one.
-- **Rough line and the current reset**: a rough line is drawn only from readings of the reset cycle the card's current
+- **The line and the current reset**: a rough line is drawn only from readings of the reset cycle the card's current
   reading is in (its reset within a minute of the recorded one), and never past the earlier of the two resets. Readings
-  from another cycle give no line and say it needs readings from this one. The shared fill-first estimate
+  from another cycle give no line and say it needs readings from this one. The usual-week line of Codex, Grok Build and
+  Antigravity follows the same rule: a line that starts from another cycle's last reading is not drawn. The shared fill-first estimate
   includes reported refills over its seven-day horizon.
 - **History did not load**: when the forecast history read fails, Antigravity, Codex and Grok Build keep their current
   meters (and an Antigravity meter's off state and chart) and say the forecast history did not load. The time and that

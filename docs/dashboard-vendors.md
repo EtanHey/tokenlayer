@@ -124,7 +124,8 @@ same reported window and reset establish the match. A mismatch, failed
 verification with both handles present, or missing reset evidence gives the
 local observations their own `-m1` series. The existing M4 series retain their
 names. When the M4 snapshot is stale, a current local reading can use its own
-history even when the streams cannot be joined.
+history even when the streams cannot be joined. The weekly check scores an `-m1`
+series on its own readings, under its own key.
 
 The card then says which Mac took the reading, under its title: "Read on the M1
 while the M4 is not reporting." for a matched account, or "Read on the M1. Its
@@ -172,7 +173,9 @@ The recent-pace line goes on past a reset only for a window named in days (`7d`,
 nobody knows when the next one begins: its line ends at the reset, and no run-out
 after that is claimed ("None before reset"). The same holds for a window named in
 minutes or only by kind. A window of hours or minutes sent without a reset time is
-drawn no further than its own length after the reading.
+drawn no further than its own length after the reading. The run-out is looked for
+over the next 14 days, or up to the reset when that is later, so a 30-day window
+that runs out on day 16 says so. The chart still ends at its own last date.
 
 ### M4-only reads
 

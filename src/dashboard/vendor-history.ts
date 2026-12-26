@@ -6,8 +6,8 @@ import { VENDOR_RETENTION_DAYS, type readVendorInbox } from '../usage/vendor-que
 import { readVendorSnapshot } from './vendors';
 import type { VendorReading } from '../usage/vendors';
 import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
-import { AGY_FRESH_MINUTES, FRESH_MINUTES, historyFrom, seasonalPath, type Observation } from '../forecast/seasonal';
-import { RESET_TOLERANCE_MS, roughPath } from '../forecast/rough';
+import { AGY_FRESH_MINUTES, FRESH_MINUTES, RESET_TOLERANCE_MS, historyFrom, seasonalPath, type Observation } from '../forecast/seasonal';
+import { roughPath } from '../forecast/rough';
 import { groupObservations, vendorLiveSQL, vendorObservation, type VendorRow } from '../forecast/history';
 import { measuredFor, readScores } from '../forecast/scores';
 
@@ -274,9 +274,11 @@ export function vendorForecast(readings: Map<string, Observation[]> | null, key:
       next: 'this allowance to be the binding one', current_reset: null,
       rough: { method: 'recent-pace' as const, points: null, cause: 'ambiguous-allowance' as const, reason }, measured };
   }
-  // The rough line must be in, and stop by, the reset the current snapshot shows for this same window. `current_reset`
-  // names that reset, so the page can tell whether the meter it shows (after its own rebind) is the one forecast.
-  return { ...seasonalPath(rows, now, opts), rough: roughPath(rows, now, { ...opts, ...(currentReset === undefined ? {} : { current: { reset: currentReset } }) }),
+  // Both lines must be in the cycle of the reset the current snapshot shows for this same window, and the rough one stops
+  // by it. `current_reset` names that reset, so the page can tell whether the meter it shows (after its own rebind) is
+  // the one forecast.
+  const cycle = currentReset === undefined ? opts : { ...opts, current: { reset: currentReset } };
+  return { ...seasonalPath(rows, now, cycle), rough: roughPath(rows, now, cycle),
     ...(currentReset === undefined ? {} : { current_reset: currentReset === null ? null : new Date(currentReset).toISOString() }), measured };
 }
 /** Codex and Grok Build: a line per window the feed reports, so the browser draws the one it binds at its own clock. */

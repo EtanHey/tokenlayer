@@ -76,6 +76,18 @@ test("seasonal cap already reached starts at 100 without an extra point", () => 
     { t: origin + 2 * HOUR, v: 100 }]);
 });
 
+test("seasonal cap crossing exactly on the hour is not lost to rounding", () => {
+  // 96.8 and two hours of 1.6 are 100, but floating point stops a hair below it and used to add an hour.
+  for (const [hours, step, start] of [[2, 1.6, 96.8], [3, 0.8, 97.6], [3, 3.8, 88.6], [4, 0.1, 99.6]] as const) {
+    const rows = [2, 1].flatMap(w => Array.from({ length: 7 }, (_, i) =>
+      row(weeksAgo(w) + i * HOUR, Math.round((20 + i * step) * 10) / 10, weeksAgo(w) + 9 * HOUR)));
+    const p = path([...rows, row(origin, start, origin + 8 * HOUR)], origin, 6) as SeasonalPath;
+    expect({ start, full: (p.points.find(x => x.v === 100)!.t - origin) / HOUR }).toEqual({ start, full: hours });
+    expect(new Set(p.points.map(x => x.t)).size).toBe(p.points.length);
+  }
+  expect(seasonalAt([10], 89.999, origin, origin + HOUR)).toBeCloseTo(99.999, 9); // a real near miss stays one
+});
+
 test("seasonal cap near misses keep the model value until a real crossing", () => {
   expect(usual(59.97).at(-1)!.v).toBeCloseTo(99.97, 10);
   expect(usual(79.98).find(p => p.v === 100)?.t).toBe(origin + HOUR + 3600);

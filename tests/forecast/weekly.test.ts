@@ -98,6 +98,22 @@ test("vendor series map to the evaluator's meter names and the dashboard's keys"
   expect(vendorMeter("kiro", "7d")).toBeNull();
 });
 
+test("a separate M1 meter is scored on its own readings, under its own key", async () => {
+  expect(vendorMeter("codex-m1", "7d")).toEqual({ key: "codex-m1/7d", provider: "codex", meter: "binding-7d" });
+  expect(vendorMeter("cursor-m1", "monthly")).toEqual({ key: "cursor-m1/monthly", provider: "cursor", meter: "binding-monthly" });
+  expect(vendorMeter("antigravity-other-m1", "7d")).toEqual({ key: "antigravity-other-m1/7d", provider: "antigravity", meter: "other" });
+  expect(vendorMeter("antigravity-m1", "7d")).toEqual({ key: "antigravity-m1/7d", provider: "antigravity", meter: "binding-7d" });
+  for (const id of ["kiro-m1", "codex-m1-m1", "codex-m2"]) expect(vendorMeter(id, "7d")).toBeNull();
+  const f = fixture(), dir = fresh();
+  // The M1's own account stands still: its error is its own, never mixed into the M4's meter.
+  const m1 = f.codex.map(r => ({ ...r, vendor: "codex-m1", pct: 40 }));
+  expect(await weeklyRun({ ch: fakeCH({ ...f, codex: [...f.codex, ...m1] }), dir, now })).toEqual({ ok: true, series: 4 });
+  const alone = fresh();
+  await weeklyRun({ ch: fakeCH(f), dir: alone, now });
+  expect(measuredFor(readScores(dir), "codex/7d")).toEqual(measuredFor(readScores(alone), "codex/7d"));
+  expect(measuredFor(readScores(dir), "codex-m1/7d").horizons!["6h"]).toMatchObject({ mae: 0, thin: false });
+});
+
 // #295 round one, finding 4: separate counts and a like-for-like comparison, kept readable for version-1 files.
 test("each horizon stores eligible, target, predicted and matched counts and paired errors on the same targets", async () => {
   const dir = fresh();

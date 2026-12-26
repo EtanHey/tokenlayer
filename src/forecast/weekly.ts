@@ -15,17 +15,19 @@ export { claudeSQL, vendorSQL } from "./history";
 const DAY = 24 * HOUR;
 type Query = { queryJSON<T>(sql: string): Promise<T[]> };
 
-/** The dashboard key and the evaluator's meter name for one vendor_usage series. */
+/** The dashboard key and the evaluator's meter name for one vendor_usage series. An M1 meter kept apart (`codex-m1`,
+ * src/dashboard/vendor-history.ts) is the same kind of meter. Its key keeps the suffix, so its readings stay its own. */
 export function vendorMeter(vendor: string, window: string | null): { key: string; provider: Series["provider"]; meter: string } | null {
   const w = window ?? "other";
   const binding = (p: Series["provider"]) => ({ key: `${vendor}/${w}`, provider: p,
     meter: `binding-${["5h", "7d", "30d", "monthly"].includes(w) ? w : "other"}` });
-  if (vendor === "codex" || vendor === "cursor") return binding(vendor);
+  const kind = vendor.replace(/-m1$/, "");
+  if (kind === "codex" || kind === "cursor") return binding(kind);
   const agy = /^antigravity-(gemini|other)-(weekly|5h)$/.exec(vendor);
   if (agy) return { key: `${vendor}/${w}`, provider: "antigravity", meter: `${agy[1]}-${agy[2]}` };
-  const pool = /^antigravity-(gemini|other)$/.exec(vendor);
+  const pool = /^antigravity-(gemini|other)$/.exec(kind);
   if (pool) return { key: `${vendor}/${w}`, provider: "antigravity", meter: pool[1]! };
-  if (vendor === "antigravity") return binding("antigravity");
+  if (kind === "antigravity") return binding("antigravity");
   return null;
 }
 
