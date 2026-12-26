@@ -81,15 +81,21 @@ line when there are not several:
 | missing, good before | shared `cleared` | own `FAIL` | nothing | nothing |
 | missing, over its limit before | own `cleared` | own `FAIL` | nothing | nothing |
 
-So whoever reads only the lines knows the state of every row after each run. The states in the state file are `pass`,
-`fail`, `missing` and `fail, missing`. A `fail` in a file from before this rule can mean either kind of failure; it is
-read as over its limit, so a row that was missing at the install, and still is, is posted once more. `fail` in the job's
-log line has all rows that are not good, missing ones included.
+A row taken out of `ratchet/rows.json`, or renamed, while its alarm is open posts `cleared <row>: no longer checked`: it
+closes the alarm and does not say the row is good. Under a new name, or when it returns, the row starts as good.
+
+So whoever reads only the lines knows the state of every row after each run. The one exception is
+`ch_live_query_p95_ms`, whose first failing run is only in the log. The states in the state file are `pass`, `fail`,
+`missing` and `fail, missing`. A file without a `version` is from before this rule, when `fail` meant either kind of
+failure. It is read as missing: still missing posts nothing (its `FAIL` is open already), good posts `cleared`, and over
+its limit posts an own `FAIL`, at worst a second time. `fail` in the job's log line has all rows that are not good,
+missing ones included.
 
 The new state is saved together with its lines (`unsent`) before they are appended to the outbox, and without them
 after. A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the
-outbox does not have yet, with their old time, and then its own. If the state cannot be saved, the lines are posted
-anyway and the job fails; they may then repeat. A power cut is not covered (nothing is flushed to the disk by force).
+outbox does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of
+the append, or if the outbox was emptied before the next run. If the state cannot be saved, the lines are posted anyway
+and the job fails; they may then repeat too. A power cut is not covered (nothing is flushed to the disk by force).
 
 `claude_burn_2h` catches an idle Claude week (whatever is left at the weekly reset is lost) and a week burnt too fast.
 It reads the hub's own `anthropic-ratelimit-unified-7d-utilization` and `-7d-reset` in `proxy_usage.ratelimit`

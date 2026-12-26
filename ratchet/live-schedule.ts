@@ -81,6 +81,9 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
     else if (status === 'pass' && was === 'missing') back.push({ ...result, line });
     else lines.push(line);
   }
+  // A row taken out of the table (or renamed) with its alarm open: nothing would ever close it. Not called good.
+  const listed = new Set(results.map(r => r.row.id));
+  for (const id of Object.keys(previous)) if (previous[id] !== 'pass' && !listed.has(id)) lines.push(post('cleared', `${id}: no longer checked`));
   // After the lines above, so a real alarm is never below this one.
   const list = (ids: string[]) => ids.join(', ');
   const share = (word: 'FAIL' | 'cleared', news: News[], text: string, more: string) => {
@@ -127,13 +130,16 @@ export function main(env = process.env, now = new Date()) {
   const read = (path: string, none: string) => {
     try { return readFileSync(path, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return none; }
   };
-  const { rows: previous = {}, waiting: before = {}, unsent = [] } = JSON.parse(read(statePath, '{}')) as { rows?: State; waiting?: Waiting; unsent?: string[] };
+  const { version, rows: saved = {}, waiting: before = {}, unsent = [] } = JSON.parse(read(statePath, '{}')) as { version?: number; rows?: State; waiting?: Waiting; unsent?: string[] };
+  // Without a version the job before this one wrote it, and its 'fail' also meant "could not be measured". Read as
+  // missing, a row that is over its limit posts (at worst twice); read as over, it would stay silent.
+  const previous: State = version ? saved : Object.fromEntries(Object.entries(saved).map(([id, s]) => [id, s === 'fail' ? 'missing' : s]));
   // The load is read right after each row: a run can take minutes, and the load at its end may say nothing of the cause.
   const results = rows.map(row => ({ row, ...(row.id in overrides ? { value: overrides[row.id]!, override: true } : measure(row, repo)), load: loadavg()[0]! }));
   const { lines, state, waiting = {}, reports } = plan(results, previous, now, before);
   const save = (unsent: string[]) => {
     mkdirSync(dirname(statePath), { recursive: true });
-    writeFileSync(`${statePath}.tmp`, JSON.stringify({ updated_at: now.toISOString(), rows: state, waiting, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
+    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 2, updated_at: now.toISOString(), rows: state, waiting, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
     renameSync(`${statePath}.tmp`, statePath);
   };
   // The new state is saved with its lines before they are appended, and without them after. A run that finds lines there

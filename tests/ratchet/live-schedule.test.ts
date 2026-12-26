@@ -325,7 +325,7 @@ test("an outbox that cannot be written loses nothing: its lines are posted by th
     run(0, 45);
   } finally { quiet.mockRestore(); }
   expect(posts(readFileSync(outbox, "utf8")).map((l) => l.slice(PREFIX.length).split(":").slice(1, 3).join(":"))).toEqual([`00:00Z FAIL ${B}`, `15:00Z cleared ${B}`]);
-  expect(JSON.parse(readFileSync(state, "utf8")).rows).toEqual({ [A]: "fail", [B]: "pass" });
+  expect(JSON.parse(readFileSync(state, "utf8")).rows).toEqual({ [A]: "missing", [B]: "pass" });
 });
 
 test("the job itself: one line with the Mac's real load, and its log counts a missing row as failing", () => {
@@ -349,6 +349,51 @@ test("a state that cannot be saved does not silence an alarm: it is posted, and 
   const values = { ...Object.fromEntries(liveRows(rows).map((r) => [r.id, "skip"])), [B]: 1 };
   expect(() => main({ TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values) })).toThrow();
   expect(posts(readFileSync(outbox, "utf8"))).toEqual([expect.stringContaining(` FAIL ${B}: value 1, `)]);
+});
+
+/** The job over a state file from before missing rows were a state: a `fail` there can mean either. */
+function afterInstall(old: string[], steps: Record<string, Reading>[]) {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md"), state = join(dir, "state.json");
+  writeFileSync(outbox, "");
+  writeFileSync(state, JSON.stringify({ updated_at: "2026-12-26T02:42:00Z", rows: all(old, "fail" as "skip"), waiting: {} }));
+  const quiet = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    return steps.map((step, i) => {
+      const before = posts(readFileSync(outbox, "utf8")).length;
+      main({ TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify({ ...all(liveRows(rows).map((r) => r.id), "skip"), ...step }) },
+        new Date(Date.UTC(2026, 11, 26, 3, i * 15)));
+      return posts(readFileSync(outbox, "utf8")).slice(before).map((l) => l.slice(PREFIX.length + "2026-12-26T03:00:00Z ".length));
+    });
+  } finally { quiet.mockRestore(); }
+}
+
+test("after the install: a row that failed in an old state file and is now over its limit posts its FAIL, once", () => {
+  // The old job may have posted "value MISSING" for it, so silence here would hide a real alarm for as long as it lasts.
+  const FAIL = `FAIL ${B}: value 2, threshold ≤ 0 calls (override)`, cleared = `cleared ${B}: value 0, threshold ≤ 0 calls (override)`;
+  expect(afterInstall([B], [{ [B]: 2 }, { [B]: 3 }, { [B]: 0 }])).toEqual([[FAIL], [], [cleared]]);
+  expect(afterInstall([B], [{}, { [B]: 2 }])).toEqual([[], [FAIL]]);
+  expect(afterInstall([B], [{ [B]: 0 }])).toEqual([[cleared]]);
+});
+
+test("after the install: rows that failed in an old state file and stay missing post nothing until they can be measured", () => {
+  const three = all([A, B, C], null);
+  const [first, second, third] = afterInstall([A, B, C], [three, three, { [A]: 60, [B]: 0, [C]: null }]);
+  expect([first, second]).toEqual([[], []]);
+  expect(third).toEqual([expect.stringMatching(new RegExp(`^cleared 2 rows, measured again and good: ${A}, ${B}; .*still not measured: ${C} `))]);
+});
+
+test("a row taken out of the table with its alarm open is closed once, not called good, and starts fresh if it returns", () => {
+  const less = liveRows(rows).filter((r) => ![A, B, C, D, slowRow.id].includes(r.id));
+  const at = new Date("2026-12-26T03:00:00Z"), good = less.map((row) => ({ row, value: row.ceiling }));
+  const open: State = { [A]: "fail", [B]: "missing", [C]: "fail, missing", [D]: "pass", [slowRow.id]: "pass" };
+  const gone = plan(good, open, at, { [slowRow.id]: 300 });
+  expect(gone.lines).toEqual([A, B, C].map((id) => `${PREFIX}2026-12-26T03:00:00Z cleared ${id}: no longer checked`));
+  expect(gone.waiting).toBeUndefined();
+  expect(plan(good, gone.state, at).lines).toEqual([]);
+  const row = plain.find((r) => r.id === A)!;
+  expect(plan([...good, { row, value: 60 }], gone.state, at).lines).toEqual([]);
+  expect(plan([...good, { row, value: 61 }], gone.state, at).lines).toEqual([expect.stringContaining(`FAIL ${A}: value 61, `)]);
 });
 
 test("refuses to run without an explicit outbox", () => {
