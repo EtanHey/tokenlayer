@@ -23,6 +23,24 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 const drain = () => drainOnce({ machine: "fixture", roots: [dir], maxDepth: 1, statePath,
   clickhouse: { async insert(_, rows) { sent.push(...rows as SystemoneCall[]); } } });
 
+test("the job logs ledger loss once and logs recovery once", async () => {
+  writeFileSync(a, reservation);
+  await drain();
+  const run = () => {
+    const job = Bun.spawnSync([process.execPath, "src/jev/main.ts"], {
+      env: { HOME: dir, TOKENLAYER_ENV_FILES: "", TOKENLAYER_MACHINE: "fixture",
+        TOKENLAYER_JEV_ROOTS: dir, TOKENLAYER_JEV_STATE: statePath, CLICKHOUSE_URL: "http://127.0.0.1:1" },
+    });
+    expect(job.exitCode).toBe(0);
+    return job.stdout.toString();
+  };
+  renameSync(a, a + ".away");
+  const loss = run() + run();
+  renameSync(a + ".away", a);
+  const recovery = run() + run();
+  expect((loss + recovery).match(/missingLedgers=\d+/g)).toEqual(["missingLedgers=1", "missingLedgers=0"]);
+});
+
 test("losing the reconciled copy cannot replace measured tokens, but a correction can", async () => {
   writeFileSync(a, reservation);
   writeFileSync(b, reservation + reconcile(1000));

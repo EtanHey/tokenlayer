@@ -40,7 +40,8 @@ replay can overwrite a measurement. Separate Macs do not share this protection.
 `missingLedgers` counts previously known paths with no readable Jev lines this pass, including
 removed roots, empty files and malformed ledgers. It clears as paths recover. `readErrors` counts
 failed file reads, even for unidentified files. A known unreadable file counts in both.
-Either count makes the job log the pass. A new empty root or an unrelated readable file stays quiet.
+The job logs changes in either count, including recovery to zero. Inserts and invalid lines still
+trigger their own reports. A new empty root or an unrelated readable file stays quiet.
 The first pass after state loss rebuilds the path list. `unreconciled` describes the current scan,
 which can differ from the rows retained in ClickHouse.
 

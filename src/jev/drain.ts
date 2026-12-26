@@ -21,9 +21,13 @@ export type JevDrainResult = {
   ledgers: number; lines: number; reservations: number; reconciliations: number; invalid: number;
   duplicates: number; calls: number; inserted: number; unreconciled: number;
   missingLedgers: number; readErrors: number;
+  ledgerCountsChanged?: true;
 };
 
-type State = { version: 1; rows: Record<string, string>; ledgers?: string[] };
+type State = {
+  version: 1; rows: Record<string, string>; ledgers?: string[];
+  missingLedgers?: number; readErrors?: number;
+};
 
 /** Every `usage.jsonl` under the roots, at most maxDepth directories down, without following symlinks. */
 export function findLedgers(roots: string[], maxDepth: number): string[] {
@@ -88,7 +92,8 @@ export async function drainOnce(opts: JevDrainOptions): Promise<JevDrainResult> 
     ledgers.push({ path, lines: parsed.lines });
   }
   const { calls, duplicates } = foldCalls(opts.machine, ledgers);
-  let dirty = known.size !== (state.ledgers?.length ?? 0);
+  const ledgerCountsChanged = missing.size !== (state.missingLedgers ?? 0) || readErrors !== (state.readErrors ?? 0);
+  let dirty = ledgerCountsChanged || known.size !== (state.ledgers?.length ?? 0);
   const changed = calls.filter((row) => {
     const previous = state.rows[row.reservation_id];
     const hash = rowHash(row);
@@ -110,11 +115,14 @@ export async function drainOnce(opts: JevDrainOptions): Promise<JevDrainResult> 
   }
   if (dirty && !opts.dryRun) {
     state.ledgers = [...known];
+    state.missingLedgers = missing.size;
+    state.readErrors = readErrors;
     saveState(opts.statePath, state);
   }
   const all = ledgers.flatMap((l) => l.lines);
   return {
     ledgers: ledgers.length, lines, missingLedgers: missing.size, readErrors,
+    ...(ledgerCountsChanged && { ledgerCountsChanged: true as const }),
     reservations: all.filter((l) => l.kind === "reservation").length,
     reconciliations: all.filter((l) => l.kind === "reconciliation").length,
     invalid, duplicates, calls: calls.length,
