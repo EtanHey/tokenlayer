@@ -132,6 +132,12 @@ test("a run reads only the files that changed, and first fill, late lines, relab
     expect(moved.rows.filter((r) => r.client === "claude-code-scripted").map((r) => r.day)).toEqual([d3, d1]);
     await t.same();
 
+    // A session that goes on past midnight: its only new line is in a partition where the file had none, the others are as before.
+    await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: recentDay(2) })]);
+    const next = await t.run();
+    await t.same();
+    expect(next.read.pathsRead).toBe(1);
+
     // Rows that leave without any insert: the session id and folder that later lines took over from them go as well.
     await t.ch.insert("session_events", [line({ path: "/old.jsonl", day: d1, session_id: "", cwd: "", message_id: "", type: "event_msg", role: "token_count", harness: "codex",
       raw: JSON.stringify({ payload: { info: { total_token_usage: { input_tokens: 1 } } } }) })]);
