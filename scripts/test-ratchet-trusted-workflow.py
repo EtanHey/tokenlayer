@@ -32,6 +32,10 @@ assert.equal(process.argv[2], 'ratchet/rows.json');
 const runner = process.env.RATCHET_SUITE_RUNNER;
 assert.ok(runner.includes('/.local/trusted-') && runner.endsWith('/ratchet/ci-unit-suite.mjs'));
 assert.match(readFileSync(runner, 'utf8'), /^\\/\\/ base suite runner$/m);
+// An older runner starts the suites here. They must not see variables of results that nobody made: this PR's own
+// tests start this PR's runner, which would then look for a result instead of running.
+const handed = Object.keys(process.env).filter(name => /^RATCHET_SUITE_(BASE|CANDIDATE)_/.test(name));
+assert.equal(handed.length, readFileSync(runner, 'utf8').includes('checkHandedOver') ? 4 : 0);
 console.log('ARCHIVED_BASE_REF_JUDGE');
 process.exit(23);
 """
@@ -100,7 +104,9 @@ def scenario(runner, script, **env):
 
 
 def judged(expected, code, runner, **env):
-    result, _ = scenario(runner, ratchet, **env)
+    # GitHub sets all four always; they are empty when the suite jobs of an older base had nothing to do.
+    results = {f'RATCHET_SUITE_{side}_{phase}': '' for side in ('BASE', 'CANDIDATE') for phase in ('PARALLEL', 'SERIAL')}
+    result, _ = scenario(runner, ratchet, **results, **env)
     assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
     assert result.stdout.split() == expected, result.stdout
 

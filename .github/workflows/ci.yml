@@ -13,30 +13,12 @@ concurrency:
   cancel-in-progress: true
 # Each job has its own machine:
 #
-#   main-commit -> suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial -> ratchet -> ci
-#   property -------------------------------------------------------------------------------------------> ci
+#   property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial -> ci
 #
+# Only two jobs ever follow each other: under load, every job waits for a free machine once more.
 # A suite job hands its result over in its own job output. Only the job itself can set that; an artifact
 # or a cache entry could be written by any job of the run, including one that runs the PR's code.
 jobs:
-  # Main can move while the jobs start. One job reads it, so that all of them measure the same commit.
-  main-commit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs: { sha: '${{ steps.main.outputs.sha }}' }
-    steps:
-      - name: Read main's commit
-        id: main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for wait in 2 10 0; do
-            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) && break
-            sleep "$wait"
-          done
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
   property:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -111,22 +93,42 @@ jobs:
       - &clickhouse-phases
         name: Summarize local ClickHouse phases (including timed-out suites)
         if: always()
-        run: node scripts/summarize-local-clickhouse.mjs "$TOKENLAYER_CH_TIMING_FILE"
+        # Nothing is checked out when `ci` is red at its first step.
+        run: if test -f scripts/summarize-local-clickhouse.mjs; then node scripts/summarize-local-clickhouse.mjs "$TOKENLAYER_CH_TIMING_FILE"; fi
   # One phase of one tree's suite. The files in ratchet/ci-unit-serial-files.json have their machine to themselves.
   suite-main-parallel:
-    needs: main-commit
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env: { SIDE: base, PHASE: parallel }
     outputs: &suite-outputs { record: '${{ steps.suite.outputs.record }}' }
     steps: &suite-steps
       - *timing-files
+      # A PR runs as GitHub's merge of it into main. The first parent of that commit is main as it was then, and the
+      # same for every job of the run, however late a job starts.
+      - name: Read the commit of main that this PR is merged into
+        id: main
+        if: env.SIDE == 'base'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          sha=$GITHUB_SHA
+          if test "$EVENT" = pull_request; then
+            for wait in 2 10 0; do
+              sha=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq '.parents[0].sha') && break
+              sha=
+              sleep "$wait"
+            done
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo '::error title=Unit suite::Main has no commit to measure.'; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       # Main's jobs check out main itself: the PR's code never reaches the machine that makes main's number.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ env.SIDE == 'base' && needs.main-commit.outputs.sha || '' }}
+          ref: ${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}
       - *setup-bun
       - *tools
       - *clickhouse
@@ -152,14 +154,14 @@ jobs:
           # base.sha stays what it was when the PR was opened, so an open PR can bring a runner from before
           # the phases. Its judge then runs both suites itself, as it always did, and this job has no part.
           if ! grep -qsF checkHandedOver "$trusted/ratchet/ci-unit-suite.mjs"; then
-            echo "::notice title=Unit suite::This PR's base has the older suite runner; the ratchet job runs both suites."
+            echo "::notice title=Unit suite::This PR's base has the older suite runner; the job ci runs both suites."
             exit 0
           fi
           status=0
           node "$trusted/ratchet/ci-unit-suite.mjs" "$PHASE" "$trusted/record.json" || status=$?
           record=$(<"$trusted/record.json")
           echo "record=$record" >> "$GITHUB_OUTPUT"
-          # A red suite on main does not block the PR that repairs it; the ratchet job judges both results.
+          # A red suite on main does not block the PR that repairs it; the judge gets both results.
           if test "$status" != 0 && test "$SIDE" = base; then
             echo "::warning title=Unit suite::Main's $PHASE suite is red."
             exit 0
@@ -177,37 +179,48 @@ jobs:
             awk 'sub(/^candidate warning /, "") { print "::warning title=Unit suite::" $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
           fi
   suite-main-serial:
-    needs: main-commit
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env: { SIDE: base, PHASE: serial }
     outputs: *suite-outputs
     steps: *suite-steps
   suite-pr-parallel:
-    needs: main-commit
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env: { SIDE: candidate, PHASE: parallel }
     outputs: *suite-outputs
     steps: *suite-steps
   suite-pr-serial:
-    needs: main-commit
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env: { SIDE: candidate, PHASE: serial }
     outputs: *suite-outputs
     steps: *suite-steps
-  # The judge, and every row that is not the suite, on both trees. The timed rows compare the trees on this one
-  # machine, a minute apart instead of five; ingest alternates between them.
-  ratchet:
-    needs: [main-commit, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial]
-    # Also after a red suite, for the table of all rows.
-    if: ${{ !cancelled() }}
+  # The one check that main requires: every job above ended with success, and then the judge with every row that is
+  # not the suite, on both trees. The timed rows compare the trees on this one machine; ingest alternates between them.
+  # It runs always, because GitHub counts a skipped required check as passed.
+  ci:
+    needs: [property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial]
+    if: always()
+    # GitHub shows this check only once the jobs above have ended; until then the last `ci` on the same commit counts.
+    # A PR on another base is judged by that base, and must not bring that result along when it is moved to main.
+    name: ${{ (github.event_name == 'push' || github.base_ref == 'main') && 'ci' || 'ci (base is not main)' }}
     runs-on: ubuntu-latest
     # Holds two full suites: an older base's judge runs them here.
     timeout-minutes: 25
     outputs: { median: '${{ steps.ratchet.outputs.median }}' }
     steps:
+      # First, before any code of the PR runs here. A step that failed keeps the job red, whatever comes later.
+      - name: Every other job ended with success
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EXPECTED: property suite-main-parallel suite-main-serial suite-pr-parallel suite-pr-serial
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e --arg expected "$EXPECTED" '
+            (keys == ($expected | split(" ") | sort)) and all(.[]; .result == "success")
+          ' <<<"$NEEDS" >/dev/null || { echo '::error title=ci::Not every job ended with success.'; exit 1; }
       - *timing-files
       - *checkout
       - *setup-bun
@@ -220,7 +233,7 @@ jobs:
         id: ratchet
         env:
           TOKENLAYER_CH_PREWARM: '0'
-          RATCHET_MEASURE_REF: ${{ needs.main-commit.outputs.sha }}
+          RATCHET_MEASURE_REF: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}
           RATCHET_BASE_REF: *base-ref
           RATCHET_SUITE_BASE_PARALLEL: ${{ needs.suite-main-parallel.outputs.record }}
           RATCHET_SUITE_BASE_SERIAL: ${{ needs.suite-main-serial.outputs.record }}
@@ -267,6 +280,9 @@ jobs:
             # another commit, must stop here instead. A runner from before the phases runs the suites itself.
             if grep -qsF checkHandedOver "$trusted/ratchet/ci-unit-suite.mjs"; then
               node "$trusted/ratchet/ci-unit-suite.mjs" check
+            else
+              # Nobody made these results, so the suites that start here must not see their empty variables.
+              unset RATCHET_SUITE_BASE_PARALLEL RATCHET_SUITE_BASE_SERIAL RATCHET_SUITE_CANDIDATE_PARALLEL RATCHET_SUITE_CANDIDATE_SERIAL
             fi
             node "$trusted/ratchet/table.mjs" ratchet/rows.json
           else
@@ -285,24 +301,6 @@ jobs:
           fi
       - *clickhouse-phases
       - *test-times
-  # The one check that main requires. It runs always, because GitHub counts a skipped required check as passed.
-  ci:
-    needs: [main-commit, property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial, ratchet]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs: { median: '${{ needs.ratchet.outputs.median }}' }
-    steps:
-      - name: Every job ended with success
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          EXPECTED: main-commit property suite-main-parallel suite-main-serial suite-pr-parallel suite-pr-serial ratchet
-        run: |
-          set -euo pipefail
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          jq -e --arg expected "$EXPECTED" '
-            (keys == ($expected | split(" ") | sort)) and all(.[]; .result == "success")
-          ' <<<"$NEEDS" >/dev/null || { echo '::error title=ci::Not every job ended with success.'; exit 1; }
   raise-floor:
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
