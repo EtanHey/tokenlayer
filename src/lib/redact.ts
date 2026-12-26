@@ -11,7 +11,6 @@ export const REDACTED = "[redacted]";
 const KEY_NAME = "[a-z_][a-z0-9_.-]*";
 const ASSIGNMENT = new RegExp(String.raw`(?:\\+[nrt]|(?<![\w.-]))(?:--(${KEY_NAME})(?:[ \t]+|(?:\\+t)+|=[ \t]*)|(${KEY_NAME})(?:\\*["'])?[ \t]*[=:][ \t]*)`, "gi");
 const SENSITIVE_NAME = /password|passwd|passphrase|pwd|secret|token|key|auth|cookie|credential|session|bearer/i;
-const AUTH_SCHEME = /^(["']?)(?:bearer|basic|token|digest|negotiate|ntlm|oauth|apikey|dpop)\1$/i;
 const normalizeKey = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, "");
 const withoutProductName = (text: string) => text.replace(/tokenlayer/gi, ' ');
 const sensitiveKey = (key: string) => SENSITIVE_NAME.test(normalizeKey(withoutProductName(key))) && !/^(?:(?:input|output|total|cached|cachereadinput|cachecreationinput)tokens(?:details)?|tokencount|totaltokenusage|lasttokenusage|sessionid|parentsessionid|clientkeyhash|authtype)$/.test(normalizeKey(key));
@@ -101,6 +100,7 @@ function redactAssignments(text: string, nesting = 0): string {
   const strings = /"(?:[^"\\\r\n]|\\.)*"/g;
   const counter = /\d{1,9}(?=[ \r\n]|$)/y;
   const tabAfterDigits = /\d+\t[ \t]*/y;
+  const scheme = /(["']?)(?:bearer|basic|token|digest|negotiate|ntlm|oauth|apikey|dpop)\1[ \t]+/iy;
   let string: RegExpExecArray | null | undefined;
   for (let match = assignment.exec(text); match; match = assignment.exec(text)) {
     const rawKey = match[1] ?? match[2];
@@ -151,18 +151,16 @@ function redactAssignments(text: string, nesting = 0): string {
       ? { start, end: shellArgumentEnd(text, tabTailAt || start) }
       : valueEnd(text, start, header || env, match.index - 1, header);
     // A flag can split the scheme and credential across two shell words on the same line.
-    if (match[1] && AUTH_SCHEME.test(text.slice(start, span.end))) {
-      let next = span.end;
-      while (text[next] === " " || text[next] === "\t") next++;
-      if (next > span.end && text[next] !== "-") {
-        const end = shellArgumentEnd(text, next);
-        // Don't swallow a field name and leave its previously hidden value behind.
-        assignment.lastIndex = next;
-        const field = assignment.exec(text);
-        const ownsValue = field?.index === next && field[2] && sensitiveKey(field[2])
-          && (field[0].includes(":") || assignment.lastIndex > end);
-        if (end > next && !ownsValue) span.end = end;
-      }
+    scheme.lastIndex = start;
+    if (match[1] && scheme.test(text) && text[scheme.lastIndex] !== "-") {
+      const next = scheme.lastIndex;
+      const end = shellArgumentEnd(text, next);
+      // Don't swallow a field name and leave its previously hidden value behind.
+      assignment.lastIndex = next;
+      const field = assignment.exec(text);
+      const ownsValue = field?.index === next && field[2] && sensitiveKey(field[2])
+        && (field[0].includes(":") || assignment.lastIndex > end);
+      if (end > next && !ownsValue) span.end = end;
     }
     // A shell word may cross physical lines inside quotes or after a backslash.
     if (env) span.end = Math.max(span.end, shellArgumentEnd(text, start));
