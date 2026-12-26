@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { refusedUrl } from "../support/refused-port";
 import { costOf, priceFor } from "../../src/dashboard/prices";
 
 const model = "claude-sonnet-5-5";
@@ -131,7 +132,7 @@ test("query errors and unreachable ClickHouse return exit 2 without diagnostics 
   } finally {
     server.stop(true);
   }
-  const result = await run(url, ["--model", model]);
+  const result = await run(refusedUrl, ["--model", model]);
   expect(result.code).toBe(2);
   expect(JSON.parse(result.out).error).toStartWith("TOKENLAYER_UNREACHABLE:");
 });
