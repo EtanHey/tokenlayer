@@ -73,15 +73,16 @@ export async function auditParts(expected: string[], parts: Part[], minimum: num
 
 async function auditPhase(phase: 'parallel' | 'serial') {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  const memory = process.env.CI && process.platform === 'linux';
-  const root = memory ? process.env.TEST_SCRATCH ?? '/dev/shm' : resolve('.local');
+  const memory = process.env.CI && process.platform === 'linux' && process.env.TEST_SCRATCH;
+  const root = memory || resolve('.local');
   mkdirSync(root, { recursive: true });
   let peak = 0;
   const sample = () => {
     const { blocks, bsize, bavail } = statfsSync(root);
     peak = Math.max(peak, (blocks - bavail) * bsize);
-    if (bavail * bsize < 128 * 1024 ** 2) {
-      console.error('Test scratch space on /dev/shm is full or below the 128 MiB reserve. Stopping the job.');
+    // Limit actual RAM separately from the capacity seen by ClickHouse's space checks.
+    if (peak >= 4 * 1024 ** 3 || bavail * bsize < 128 * 1024 ** 2) {
+      console.error('Test tmpfs reached its 4 GiB usage limit or has less than 128 MiB free. Stopping the job.');
       process.exit(1);
     }
     return blocks * bsize;
@@ -90,10 +91,7 @@ async function auditPhase(phase: 'parallel' | 'serial') {
   const scratch = mkdtempSync(join(root, 'cleanup-'));
   const monitor = memory ? setInterval(sample, 250) : undefined;
   const timing = join(scratch, 'starts.jsonl');
-  if (memory) {
-    process.env.TMPDIR = process.env.TEMP = process.env.TMP = scratch;
-    process.env.TOKENLAYER_CH_TIMING_FILE = timing;
-  }
+  if (memory) process.env.TOKENLAYER_CH_TIMING_FILE = timing;
   const checkout = (name: string) => {
     const cwd = join(scratch, name);
     execFileSync('git', ['clone', '--quiet', '--template=', '--shared', '--no-tags', '--no-checkout', process.cwd(), cwd]);
@@ -113,7 +111,9 @@ async function auditPhase(phase: 'parallel' | 'serial') {
     const parts = Array.from({ length: phase === 'parallel' ? 4 : 1 }, (_, index) => {
       const report = join(scratch, `${index}.xml`);
       const shard = phase === 'parallel' ? [`--shard=${index + 1}/4`, `--timings=${resolve('tests/fixtures/ci-unit-timings.json')}`] : [];
-      return { label: phase === 'parallel' ? `shard ${index + 1}` : phase, cwd: checkout(String(index)), report, parent: scratch,
+      // Keep auditSuite's private /tmp directories. Git stops at a tmpfs boundary
+      // with a different diagnostic, which the outside-repository guard rejects.
+      return { label: phase === 'parallel' ? `shard ${index + 1}` : phase, cwd: checkout(String(index)), report,
         command: [process.execPath, 'test', '--no-orphans', '--reporter=junit', `--reporter-outfile=${report}`,
           ...shard, ...files.map(file => './' + file)] };
     });

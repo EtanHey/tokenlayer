@@ -59,11 +59,11 @@ jobs:
           TIMEFORMAT='runner hostname lookup after: %3R seconds'
           time timeout 10s getent hosts "$runner_host"
       - &scratch
-        name: Allow test fixtures to run in a private memory directory
+        name: Put the test checkouts and ClickHouse data on a private tmpfs
         run: |
           scratch=$(mktemp -d /dev/shm/tl-XXXXXX)
-          sudo mount --bind "$scratch" "$scratch"
-          sudo mount -o remount,bind,exec,nosuid,nodev "$scratch"
+          # The backfill test reserves 35 GiB. This ceiling allocates no pages up front.
+          sudo mount -t tmpfs -o "size=48G,uid=$(id -u),gid=$(id -g),mode=0700,nosuid,nodev" tmpfs "$scratch"
           echo "TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
       - run: bun scripts/test-temp-cleanup.ts parallel
   test-serial:
