@@ -226,7 +226,75 @@ test("a reading made just before the full hour and stored after it is not lost; 
     // Until ten past from the start of the hour before, then from the full hour. The late row stays.
     asked.length = 0;
     for (const minutes of [9, 11, 12]) expect(await left(minutes * 60_000)).toBe(55);
-    expect(asked).toEqual([-1, -1, 0]);
+    expect(asked).toEqual([-1, -168, 0]);
+  } finally { setSystemTime(); }
+});
+
+test("unmatched M1 readings stay separate through snapshot loss and M4 return", async () => {
+  const now = Date.now(), old = now - H, local = now - 5*60_000, reset = now + H;
+  let phase = 0;
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => [] } as any,
+    vendorSnapshot: async () => {
+      if (phase === 1) return { error: "offline" };
+      const row = { observed_at: new Date(phase ? now : local).toISOString(),
+        account_handle: phase ? "a".repeat(32) : undefined };
+      return { series: phase ? {} : { codex: "codex-m1", cursor: "cursor-m1" },
+        vendors: { codex: row, cursor: { ...row, windows: [{ id: "apiPercentUsed", pct: phase ? 15 : 55 }] } } } as any;
+    },
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      if (sql.includes("session_events")) return [{ at: now - 60_000, pct: 80 }] as T[];
+      if (!sql.includes("vendor_usage")) return [];
+      return ["codex","cursor"].flatMap(vendor => [
+        { vendor, at: old, pct: 40, reset }, { vendor: vendor + "-m1", at: local, pct: 25, reset },
+        ...(phase === 2 ? [{ vendor, at: now, pct: 85, reset }] : [])
+      ]) as T[];
+    } }
+  });
+  for (phase = 0; phase < 3; phase++) {
+    const cards = await renewed(handler);
+    for (const card of cards.slice(1,3)) {
+      const line = card.limits[0];
+      expect(line.left).toBe(phase === 2 ? 15 : 75);
+      expect(line.past.flatMap((s: any) => s.pts.map(([t]: number[]) => t))).not.toContain(phase === 2 ? local : old);
+      expect(card.who[card.provider]?.handle).toBe(phase === 2 ? "a".repeat(32) : undefined);
+    }
+    expect(cards[2].extra[0]?.left).toBe(phase === 2 ? 85 : 45);
+  }
+});
+
+test("hourly reads retry after failure and recover late vendor and Claude rows with a silent account", async () => {
+  const hour = Math.floor(Date.now()/H)*H, reset = hour + 40*H;
+  let late = false, fail = false;
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => ["active","silent"].map(id => ({ id, auth_index: id })) } as any,
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      const from = Number(sql.match(/>= fromUnixTimestamp64Milli\((\d+)/)![1]);
+      if (fail && from < hour - H) throw Error("offline");
+      const samples = [{ at: hour - 4*H, pct: 20 }, ...(late ? [{ at: hour - 2*H, pct: 50 }] : [])];
+      const rows = sql.includes("proxy_usage") ? [
+        { credential: labelHash("silent"), meter: "weekly", at: hour - 190*H, u: 1, reset: hour - 48*H },
+        ...samples.map(({ at, pct }) => ({ credential: labelHash("active"), meter: "weekly", at, u: pct/100, reset }))
+      ] : sql.includes("vendor_usage") ? samples.map(r => ({ ...r, vendor: "cursor", reset })) : [];
+      return rows.filter(r => r.at >= from) as T[];
+    } }
+  });
+  const levels = (cards: any[]) => [cards[0].limits[0].left, cards[2].limits[0].left];
+  try {
+    setSystemTime(hour + H/4);
+    expect(levels(await renewed(handler))).toEqual([180,80]);
+    late = true;
+    expect(levels(await renewed(handler))).toEqual([180,80]);
+    setSystemTime(hour + H + H/4);
+    fail = true;
+    const stale = await renewed(handler);
+    expect(levels(stale)).toEqual([180,80]);
+    fail = false;
+    expect(levels(await renewed(handler))).toEqual([150,50]);
+    expect(stale[2].stale_since).toBeNumber();
+    expect(levels(await renewed(handler))).toEqual([150,50]);
   } finally { setSystemTime(); }
 });
 
