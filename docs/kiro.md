@@ -38,7 +38,8 @@ Legacy `~/Library/Application Support/kiro-cli/data.sqlite3` is not ingested: it
 join. The IDE store and old empty `sessions/cli/*.jsonl` are not ingested.
 
 After the lead applies the schema, query `tokenlayer.v_provider_usage_compare`.
-It returns each UTC day and all four providers. Kiro credits deduplicate native
+It returns each UTC day and all five providers: kiro, codex, claude, antigravity
+and typesafe ([Jev](jev.md)). Kiro credits deduplicate native
 turns across retained revisions. At equal ingestion time, the later byte offset
 wins over an earlier summary for the same turn. `credits_used` sums known turns;
 `unknown_kiro_turns` counts summaries without usable credit telemetry. A partial

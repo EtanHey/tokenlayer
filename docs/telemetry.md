@@ -20,7 +20,8 @@ Drain identity columns use hashes: `credential` = `labelHash(auth_index)`,
 Quota history (5h, 7d and Fable `7d_oi` utilization, resets, status) is the `ratelimit` map of `proxy_usage`:
 the hub's rate-limit headers from every served response. There is no per-credential snapshot table.
 `credentials_snap` (schema 003) was meant for steer snapshots, but steer was never deployed, so it never had a row;
-it was removed from the schema on 2026-11-19. A hub that already has the table keeps it until a lead runs the guarded maintenance step:
+it was removed from the schema on 2026-11-19. A hub that already has the table keeps it until the guarded maintenance step.
+The first line only looks; `--apply` deletes, so it needs [the owner's decision](../LEAD.md#data-nobody-touches) each time:
 
 ```sh
 bun run schema:drop-scratch
@@ -34,7 +35,7 @@ reads, and the command refuses before dropping anything. Re-apply current views 
 retrying if an installed view still reads a retired table. They print the BEFORE/AFTER table list (name, engine, total_rows),
 count `credentials_snap` exactly first, and refuse with a nonzero exit before any drop if it
 has a row. Otherwise they count `r7_session_events_narrow` and `r7_session_events_day`;
-`--apply` drops all three. Absent tables are harmless on rerun. Run only after review,
+`--apply` drops all three. Absent tables are harmless on rerun. Run it only
 with writers to these retired tables absent throughout the maintenance window; the count
 and DROP are separate statements, not a transaction. `schema:apply` does not recreate them.
 
@@ -222,8 +223,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   Reapplying after success is safe. An existing scratch/archive table blocks a new migration; after a crash,
   keep `session_events_hash_next` and inspect whether EXCHANGE completed before any manual recovery.
   Retain both archives until counts, stored-content variants and late harness winners are verified and an
-  external backup is confirmed. Then an operator may run `DROP TABLE tokenlayer.session_events_pre_content_hash`
-  and, if present, `DROP TABLE tokenlayer.session_events_legacy`. They have no TTL; schema apply never drops them.
+  external backup is confirmed. They have no TTL and schema apply never drops them: that is
+  [the owner's decision](../LEAD.md#data-nobody-touches).
   Startup checks the full key and column types and refuses incompatible tables.
 - A file failure is isolated until the end of the pass; acknowledged progress for other files is saved before
   the pass reports failure. All progress after intermediate saves is included in the final checkpoint.
@@ -252,8 +253,15 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
 
   The shipper recognizes `\uXXXX` escapes in keys on the line itself. It does not recursively decode keys in
   JSON embedded inside a string. A bare quote ends a torn value. A number, array or object under a sensitive
-  key is not masked as a unit. In valid JSON, string values are checked individually, so a private key block
-  split across array elements can escape detection. Other limits include unlabeled secrets in prose and a
+  key is not masked as a unit.
+
+  In a JSON list, the shipper masks private keys across strings or across the same top-level text field
+  in successive records, keeping prose around a complete key within one value. If the end marker is missing,
+  it hides all later strings or later values of that field in the list. It can miss key material across
+  separate or nested lists, inside a record among plain strings, one level deeper in a record, or in a
+  replacement diff stored as one string.
+
+  Other limits include unlabeled secrets in prose and a
   standalone `Basic` value without an `Authorization:` label. The `PWD` key names a path.
   Blank lines are skipped; an unterminated trailing line waits for LF.
   Every parsed column is a pure function of the **source** line: absent text is empty, absent/invalid time is
@@ -378,19 +386,26 @@ backfilled, and 2.8–3.7 GiB / 7.5 s on a copy where every row carries the colu
 `bun run schema:apply` adds the columns with `ADD COLUMN IF NOT EXISTS`, which is metadata only: no mutation, and
 existing parts are untouched. Parts written before that compute the columns from `raw` on read, so the views are
 correct at once and only the speed waits for the backfill. Merges and the 30-day TTL rewrite old parts over time.
-To backfill now, in an announced window (one mutation; it hard-links `raw` and writes only the new columns):
+To backfill now, in an announced window, first list the partitions. Each is one UTC day, such as `20261201` (a table
+not yet [converted](#session-text-retention) has months, such as `202611`):
+
+```sql
+SELECT DISTINCT partition FROM system.parts
+WHERE database = 'tokenlayer' AND table = 'session_events' AND active ORDER BY partition
+```
+
+Then put one returned value in every clause (one mutation; it hard-links `raw` and writes only the new columns):
 
 ```sql
 ALTER TABLE tokenlayer.session_events
-    MATERIALIZE COLUMN raw_has_created_at IN PARTITION 202611, MATERIALIZE COLUMN raw_has_message IN PARTITION 202611,
-    MATERIALIZE COLUMN token_total IN PARTITION 202611,
-    MATERIALIZE COLUMN codex_primary_pct IN PARTITION 202611, MATERIALIZE COLUMN codex_primary_minutes IN PARTITION 202611,
-    MATERIALIZE COLUMN codex_secondary_pct IN PARTITION 202611, MATERIALIZE COLUMN codex_secondary_minutes IN PARTITION 202611
+    MATERIALIZE COLUMN raw_has_created_at IN PARTITION 20261201, MATERIALIZE COLUMN raw_has_message IN PARTITION 20261201,
+    MATERIALIZE COLUMN token_total IN PARTITION 20261201,
+    MATERIALIZE COLUMN codex_primary_pct IN PARTITION 20261201, MATERIALIZE COLUMN codex_primary_minutes IN PARTITION 20261201,
+    MATERIALIZE COLUMN codex_secondary_pct IN PARTITION 20261201, MATERIALIZE COLUMN codex_secondary_minutes IN PARTITION 20261201
 ```
 
-Every command carries its own `IN PARTITION`; one left without it covers the whole table. Run one partition at a
-time (`SELECT DISTINCT partition FROM system.parts WHERE database = 'tokenlayer' AND table = 'session_events' AND
-active`) and wait for `system.mutations` to show `is_done` before the next.
+One clause without its `IN PARTITION` covers the whole table. Run one partition at a time and wait for
+`system.mutations` to show `is_done` before the next.
 
 Activity per machine / harness / project: the context view reads the archive with `FINAL` and derives attribution/usage credit.
 Rewound/abandoned branches with different content remain distinct. Legacy migration or lineage loss can increase sums.
@@ -415,7 +430,7 @@ SELECT day, repo, model, sum(sessions) AS sessions FROM tokenlayer.v_sessions_da
 `v_sessions_daily(day, repo, model, harness, machine, sessions)` reads the context view over `session_events FINAL`.
 Days are UTC activity days. `repo` is the inherited normalized `project` from `projectFromCwd` (including T3 and
 repo-local worktrees). Models are attributed per event, inheriting the latest nonempty model in that source file;
-empty/unattributed models and epoch timestamps are excluded. A session active under several models counts once
+a session with no model at all that day counts under `(none)`, and epoch timestamps are excluded. A session active under several models counts once
 per model per day, so summing across models is not a unique-session total. Codex child native IDs count separately
 from parents (F-1); parent aliases never collapse them. The query sums the per-harness/per-machine groups.
 
@@ -427,8 +442,8 @@ bun -e 'import {loadEnvFiles} from "./src/lib/env"; import {ClickHouse} from "./
 ```
 
 For deployment verification include `machine,harness` in SELECT/GROUP BY to confirm both feeds. This view is a
-content-free query convenience, not an access-control boundary. Backfill covers eligible uncompressed files;
-see the runbook's compressed-history gap before claiming all 90 days are present.
+content-free query convenience, not an access-control boundary. The first import covers Claude and Codex files only
+(compressed Codex included): see [the first install](deploy-d1.md#ordered-installation) before claiming all 90 days are present.
 
 ## Session text retention
 
@@ -453,7 +468,8 @@ reports under `deletion` the rows the run keeps, the expired rows it deletes for
 frees as an estimate (`freedBytes`), and the bytes certain to go, in parts that keep no row
 (`certainFreedBytes`);
 `--floor-gib`, default 30; `--max-parts` to stop early; `--disk-multiplier`, default 3). A flag that is
-not a plain number refuses before connecting. It does the following:
+not a plain number refuses before connecting. The real run deletes those rows and the old table, so show the dry run's
+`deletion` to the owner first: it is [their decision](../LEAD.md#data-nobody-touches). It does the following:
 1. Refuses, changing nothing, unless both Macs' running shippers load a client that sets
    `max_partitions_per_insert_block = 0` (it reads launchd on this Mac and, over ssh, on the M4
    (`TOKENLAYER_M4_HOST`, default `macbook-pro`); an older shipper would retry a batch spanning
@@ -511,7 +527,8 @@ run `SESSION_INSERTS_SQL` until it returns nothing once: an insert that started 
 still writes to the backed-out table, and its rows would be lost if they landed between a day's check
 and its drop. Then copy it back day by day with `copyBackSQL(day)` (insert, a check that must read 0, then drop that day), each day
 only while `df` free is at least the floor + 2 GiB + 3 times the day's bytes (`COPY_BACK_DAYS_SQL`),
-then drop the empty table. Never drop it before that. If `schema:folders` refused during the window, run it again now
+then drop the empty table. Never drop it before that. Exchanging back deletes nothing and can be done at once;
+dropping the days and the table is [the owner's decision](../LEAD.md#data-nobody-touches). If `schema:folders` refused during the window, run it again now
 ([why](#which-folder-a-session-worked-in-session_folder_days)).
 
 Rerunning resumes from what the database shows. Until a part is copied, views show only the days
