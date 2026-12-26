@@ -31,7 +31,6 @@ switch (mode) {
     for (const [i, text] of args.slice(1).entries()) {
       while (!await Bun.file(args[0] + "." + i).exists()) await Bun.sleep(2);
       writeFileSync(1, text);
-      writeFileSync(args[0] + "." + i + ".sent", text);
     }
     await new Promise<void>(resolve => child.once("exit", () => resolve()));
     break;

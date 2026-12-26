@@ -11,12 +11,12 @@ for (const exit of [true,false]) {
     const ready = join(home,'written');
     try {
       await mkdir(join(home,'.local/bin'), {recursive:true});
-      // $$ in a POSIX subshell still names the original shell. After it exits, only the helper
-      // can write this partial line. A closed reader makes printf fail before the marker.
+      // $$ in a POSIX subshell still names the original shell. Only write after it exits.
+      // The hanging case stays silent so the deadline must start before the first byte.
       await writeFile(join(home,'.local/bin/codex'), `#!/bin/sh
 (
   ${exit ? 'while kill -0 "$$" 2>/dev/null; do /bin/sleep 0.01; done' : ''}
-  printf '{' || exit 1
+  ${exit ? "printf '{' || exit 1" : ''}
   if kill -0 "$$" 2>/dev/null; then echo alive; else echo gone; fi > "${ready}"
   exec /bin/sleep 6
 ) &
@@ -27,7 +27,7 @@ ${exit ? 'exit 0' : 'wait'}
       const answer = await codexLimits(home,home,800);
       const elapsed = Date.now() - start;
       // ask kills and reaps even a hanging shell. Check its state at the helper's write.
-      expect(Bun.file(ready).size, "helper did not write to the open pipe before timeout").toBeGreaterThan(0);
+      expect(Bun.file(ready).size, "helper did not record shell state before timeout").toBeGreaterThan(0);
       expect((await readFile(ready, 'utf8')).trim()).toBe(exit ? 'gone' : 'alive');
       expect(answer).toBeUndefined();
       expect(elapsed).toBeGreaterThanOrEqual(700);

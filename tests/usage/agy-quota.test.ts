@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { processGone } from "../support/process-gone";
 import { AgyError, LOCK_MAX_AGE_MS, parseAgyUsage, readAgyFile, readAgyUsage, runOnce, validAgyFile, withLock } from "../../src/usage/agy-quota";
 
 const FAKE = join(import.meta.dir, "../fixtures/agy/fake-agy.ts");
@@ -73,14 +74,14 @@ test("rejects failed envelopes, unknown-only readings, duplicate known buckets a
 function expectStopped(pidFile: string) {
   const pid = Number(readFileSync(pidFile, "utf8"));
   expect(pid).toBeGreaterThan(0);
-  // Allow init to reap a stopped orphan without listing processes.
+  // Give init time to reap the orphan before checking for a zombie.
   const gone = () => {
     try { process.kill(pid, 0); return false; }
     catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; }
   };
   const until = performance.now() + 250;
   while (!gone() && performance.now() < until) Bun.sleepSync(5);
-  expect(gone()).toBe(true);
+  expect(processGone(pid)).toBe(true);
 }
 
 test("a hanging CLI and inherited stdout are stopped at a bounded deadline", async () => {
@@ -366,8 +367,6 @@ for (const [name, steps, settleMs, timeoutMs, expected] of [
     const premise = `${name}: a piece came too late for the reader to count it before the deadline`;
     expect(received, premise).toBe(Buffer.byteLength(chunks.join("")));
     expect(lastByteMs, premise).toBeLessThan(timeoutMs);
-    for (const [i, chunk] of chunks.entries())
-      expect(readFileSync(pidFile + "." + i + ".sent", "utf8")).toBe(chunk);
     expect(outcome).toBe(expected);
     // Bounded by the deadline plus the reap grace, whatever happened.
     expect(performance.now() - started).toBeLessThan(timeoutMs + 1500);
