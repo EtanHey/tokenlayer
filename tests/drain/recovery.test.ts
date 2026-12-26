@@ -74,6 +74,32 @@ test("a silent insert is aborted before polling and retried intact next pass", a
   }
 }, 24_000);
 
+test("the insert signal still cancels a stalled HTTP 200 response body", async () => {
+  let started = false;
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    await req.text();
+    return new Response(new ReadableStream({
+      start(controller) {
+        started = true;
+        controller.enqueue(new TextEncoder().encode(" "));
+        // No end of body, so this is not yet a confirmation.
+      },
+    }));
+  } });
+  const client = new ClickHouse({ database: "tokenlayer", url: store.url.origin, user: "", password: "" });
+  const signal = AbortSignal.timeout(500);
+  let expired = false;
+  const watchdog = setTimeout(() => { expired = true; store.stop(true); }, 2_000);
+  try {
+    await expect(client.insert("proxy_usage", [{}], "test", signal)).rejects.toThrow();
+    expect(started && signal.aborted).toBe(true);
+    expect(expired).toBe(false);
+  } finally {
+    clearTimeout(watchdog);
+    store.stop(true);
+  }
+});
+
 test("500 slow replays cannot expire the next queued request", async () => {
   let now = 0;
   const polls: number[] = [];
