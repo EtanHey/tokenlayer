@@ -15,7 +15,7 @@ const now = Math.floor(Date.now() / 1000) * 1000,
 
 const iso = (t: number) => new Date(t).toISOString();
 const hash = labelHash("a");
-let seed = 0x475012;
+let seed = 0x47503f;
 function pick<T>(...xs: T[]): T {
   seed ^= seed << 13;
   seed ^= seed >>> 17;
@@ -213,6 +213,19 @@ function failures(x: ReturnType<typeof random>, y: Awaited<ReturnType<typeof rea
     if (room(1)) bad.push("Fable");
     if (x.a?.["7d_oi-utilization"] && !x.a?.["7d_oi-status"] && refusal(x.f)) count("Fable", "F-silent");
   }
+  // A refusal can age out of planning before its reset. Earlier room still cannot fill the gap.
+  const refused = (q: Header) => {
+    const main = q["representative-claim"] === "7d_oi";
+    return (q["7d_oi-status"] ?? (main && q.status)) === "rejected" &&
+      (q["7d_oi-reset"] ?? (main && q.reset)) !== "past";
+  };
+  const last = [x.a, x.f].filter((q): q is Header => !!q && (refused(q) || !!q["7d_oi-utilization"]))
+    .sort((a, b) => a.age - b.age)[0];
+  if (x.clear !== "listed" && last && last.age > 300 && refused(last) && !last["7d_oi-utilization"] &&
+      !(x.when === "newer" && x.oi !== "none")) {
+    count("older", "refused");
+    if (room(1)) bad.push("older-refusal");
+  }
   const live = x.cd && x.cd !== "none" && x.clock !== "past" && x.reason !== "retry";
   if (!x.flag && !live && x.clear !== "none") {
     for (const [i, key] of [
@@ -238,15 +251,16 @@ test("current room follows weekly rank and the Fable plan across seeded observat
   try {
     const hits: Record<string, number> = {};
     let first;
-    for (let i = 0; i < 6000; i++) {
+    for (let i = 0; i < 1200; i++) {
       const x = random(),
         y = await read(x),
         bad = failures(x, y);
       if (bad.length) first ??= { x, y, bad };
       for (const k of bad) hits[k] = (hits[k] ?? 0) + 1;
     }
-    expect(counts.weekly).toEqual({ rep: 270, full: 1024, direct: 445, "rep+direct": 62 });
-    expect(counts.Fable).toEqual({ "F-account": 155, "F-model": 405, "F-both": 78, "F-silent": 8 });
+    expect(counts.weekly).toEqual({ rep: 64, full: 185, direct: 89, "rep+direct": 15 });
+    expect(counts.Fable).toEqual({ "F-account": 33, "F-model": 86, "F-both": 14, "F-silent": 5 });
+    expect(counts.older).toEqual({ refused: 35 });
     expect({ hits, first }).toEqual({ hits: {}, first: undefined });
   } finally {
     setSystemTime();

@@ -77,16 +77,18 @@ export function currentReadings(r: RecoveryCheck | undefined, c: Observation, no
       else shown.quota = display;
       return;
     }
+    // Aging out of the plan does not make room measured before a refusal usable again.
+    // Withhold history even if an idle reading below returns before the saved meter check.
+    const olderRefusal = scoped && fableStatus(q, now).status === "rejected";
+    if (blocked || rejected || olderRefusal) withheld[window] = "blocked";
     // An unused window is free only when a request could start it now.
     const idle = own?.idle;
     if (idle?.unused?.includes(window) && idle.five < 1 && idle.weekly < 1 && !blocked &&
         /^(active|unknown|pending|refreshing)?$/.test(c.status ?? "") && !quotaFacts({ ...account, cooldowns: waiting }, now).block)
       return { utilization: 0, reset: null, observedAt: idle.at, source: "usage" as const };
-    if (blocked || rejected) withheld[window] = "blocked";
-    else if (own?.superseded?.length || idle?.unused?.includes(window)) withheld[window] = "unknown";
-    const unexplained = blocked && (!c.quota || waiting.some(x => x.scope === "model") ||
-      scoped && fableStatus(q, now).status === "rejected");
-    return m && m.utilization < 1 && unexplained ? undefined : m;
+    if (!withheld[window] && (own?.superseded?.length || idle?.unused?.includes(window))) withheld[window] = "unknown";
+    const unexplained = blocked && (!c.quota || waiting.some(x => x.scope === "model") || olderRefusal);
+    return m && m.utilization < 1 && (unexplained || olderRefusal && m.observedAt <= time(q)) ? undefined : m;
   };
   return { account, shown, weekly: meter("weekly"), fable: meter("fable"), withheld };
 }

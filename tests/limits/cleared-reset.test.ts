@@ -170,6 +170,7 @@ for (const fable of [false, true]) test("refused week at 99% with Fable header="
   a.quota = { observed_at: new Date(now - 1000).toISOString(), signals: {
     [prefix + "7d-status"]: "rejected", [prefix + "7d-utilization"]: ".99" } };
   if (!fable) delete a.model_quotas;
+  else a.model_quotas![models[0]!]!.observed_at = new Date(now - 1000).toISOString();
   const result = await readings(a, { index: "a", checkedAt: now, result: "checked" }, now, [{ meter: "fable", u: .4 }], true);
   expect(result).toMatchObject({ rank: 2, routing: [1, fable ? .2 : null], file: [0, fable ? 80 : null], page: [0, 0] });
   expect(result.history!.find(r => r.window === "weekly")?.pct).toBe(99);
@@ -179,10 +180,35 @@ test("a five-hour header cannot hide a full usage week behind stored room", asyn
   const now = Date.now(), at = now - 60000, a = observed("a");
   Object.assign(a, { provider: "claude", account_type: "oauth" });
   a.quota = { observed_at: new Date(now - 1000).toISOString(), signals: { [prefix + "5h-status"]: "allowed" } };
+  a.model_quotas![models[0]!]!.observed_at = new Date(now - 1000).toISOString();
   const check: RecoveryCheck = { index: "a", checkedAt: at, result: "checked",
     meters: { weekly: { source: "usage", observedAt: at, utilization: 1, reset: now + H } } };
   expect(await readings(a, check, now, [{ meter: "weekly", u: .4 }]))
     .toEqual({ rank: 2, routing: [1, .2], file: [0, 80], page: [0, 0] });
+});
+
+for (const kind of ["account", "model", "stored", "idle", "newer", "full", "expired", "week", "week-stored"] as const)
+test("room before an older refusal cannot return: " + kind, async () => {
+  const now = Date.now(), a = observed("a"), week = kind.startsWith("week");
+  const window = week ? "weekly" : "fable", i = week ? 0 : 1;
+  const age = kind === "model" ? 7200 : kind === "stored" ? 301 : 600;
+  const reset = String(Math.floor((now + (kind === "expired" ? -1000 : H)) / 1000));
+  Object.assign(a, { provider: "claude", account_type: "oauth" });
+  const q = { observed_at: new Date(now - age * 1000).toISOString(), signals: {
+    [prefix + "representative-claim"]: week ? "seven_day" : "7d_oi", [prefix + "status"]: "rejected",
+    ...kind === "stored" ? { [prefix + "7d-status"]: "allowed" } : { [prefix + "reset"]: reset },
+    ...kind === "account" ? { [prefix + "utilization"]: ".99" } : {} } };
+  a.quota = kind === "model" ? undefined : q;
+  a.model_quotas = kind === "model" ? { [models[0]!]: { observed_at: q.observed_at, signals: {
+    [prefix + "7d_oi-status"]: "rejected", [prefix + "7d_oi-reset"]: reset } } } : {};
+  const at = now - (kind === "newer" ? 1000 : 3 * H);
+  const check: RecoveryCheck = { index: "a", checkedAt: at, result: "checked" };
+  if (kind === "idle") check.idle = { at, five: 0, weekly: .05, fable: 0, unused: ["fable"] };
+  else if (!kind.endsWith("stored")) check.meters = { [window]: {
+    source: "usage", observedAt: at, utilization: kind === "full" ? 1 : .05, reset: now + H } };
+  const result = await readings(a, check, now, [{ meter: window, u: .4 }]);
+  const left = kind === "newer" || kind === "expired" ? 95 : kind === "full" || kind === "week" ? 0 : null;
+  expect([result.file[i], result.page[i], result.routing[i]]).toEqual([left, left, left === null ? null : (100 - left) / 100]);
 });
 
 test("a prior Fable window cannot supply a percentage for a fresh refusal", async () => {
