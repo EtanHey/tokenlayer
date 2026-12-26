@@ -263,6 +263,15 @@ header, independently for weekly and Fable. Recovery polls adopted OAuth
 accounts every five minutes in all routing modes, including OFF, and about every
 minute while no account can serve a cooled model; unadopted, disabled or changed identities are not read. Missing state falls back to headers.
 
+When the controller clears a hold after an early reset, the hub still lists the
+header that said "used up". `currentReadings` (`src/fable/current-readings.ts`)
+drops exactly the readings that clear superseded, on the hub, before anything is
+sent; the page and the controller's own planner use the same function. A newer
+header, another account index, or a quota hold still running keeps the header.
+A later dated reading is then shown. If the last usage read said 0% with no reset
+time, the week has not begun: `left_pct: 100`, `basis: "measured"` and
+`next_reset: null`. With neither, `left_pct` is null.
+
 When a known reset passes without a later reading, capacity is 100% left with
 `basis: "inferred"`; the next reset advances by whole seven-day windows. This
 keeps the original observation time and does not invent a pace sample. The

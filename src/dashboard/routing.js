@@ -720,7 +720,8 @@ function routingPage() {
   function laneRow(groups, a, fableHere) {
     const w = left(a.weekly?.utilization), f = left(a.fable?.utilization);
     const read = (m) => (m && Number.isFinite(toMs(m.observed_at)) ? "Read " + readWhen(toMs(m.observed_at)) +
-      (m.held ? "; unchanged since, as nothing has gone through this account since" : m.stale ? "; may be out of date" : "") : "No reading yet");
+      (m.held ? "; unchanged since, as nothing has gone through this account since" : m.stale ? "; may be out of date"
+        : m.idle ? "; nothing used yet, the week starts with the next request" : "") : "No reading yet");
     const rs = resetFact(state?.state?.resets?.[a.email] ?? a.resets, Date.now());
     const cool = cooldownWords(a.cooldowns);
     // A name wraps inside its own mark (a long unknown id breaks at its hyphens, or anywhere), never past the column.

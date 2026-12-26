@@ -1,14 +1,17 @@
+import { currentReadings, quotaKey } from '../fable/current-readings';
 import { labelHash } from '../lib/hash';
 import { recoveryMeter } from './claude-meter';
-/** Fixed fields only. Never transfer baseline identities, reset ledgers, emails or error text. */
-export function recoveryEnvelope(state: any, now = Date.now()) {
+/** Fixed fields only. Never transfer baseline identities, reset ledgers, emails or error text. `files` is the hub's own list,
+ * before the readings a clear superseded are taken out of it. */
+export function recoveryEnvelope(state: any, now = Date.now(), files: any[] = []) {
   const result: Record<string, Record<string, ReturnType<typeof recoveryMeter>>> = {};
   for (const [id, raw] of Object.entries(state?.recovery ?? {})) {
     const r = raw as any, b = state?.baseline?.[id];
     if (!b || typeof b.auth_index !== 'string' || r?.index !== b.auth_index) continue;
     const meters: Record<string, ReturnType<typeof recoveryMeter>> = {};
-    for (const key of ['weekly','fable']) {
-      const m = recoveryMeter(r.meters?.[key], now);
+    const current = currentReadings(r, files.find(c => c.id === id) ?? b, now);
+    for (const key of ['weekly','fable'] as const) {
+      const m = recoveryMeter(current[key], now);
       if (m) meters[key] = {utilization:m.utilization, reset:m.reset, observedAt:m.observedAt, source:m.source};
     }
     const hash = labelHash(b.auth_index);
@@ -32,7 +35,10 @@ export function routingEnvelope(state: any, files: any[]) {
 }
 // Self-contained remote program. Reduce each effective catalog to a boolean on the hub.
 const program = `const {createHash}=require('node:crypto');
-const labelHash=v=>{v=(v??'').trim();return v?createHash('sha256').update('tokenlayer:v1:'+v).digest('hex').slice(0,16):'';};
+const sha256Hex=v=>createHash('sha256').update(v).digest('hex');
+const labelHash=v=>{v=(v??'').trim();return v?sha256Hex('tokenlayer:v1:'+v).slice(0,16):'';};
+${quotaKey.toString()}
+${currentReadings.toString()}
 ${recoveryMeter.toString()}
 ${recoveryEnvelope.toString()}
 ${compareRoutes.toString()}
@@ -50,8 +56,13 @@ if(process.env.TOKENLAYER_USAGE_TRANSFER==='1') {
     if(!r.ok) throw 0;
     return r.json();
   }
-  const {files}=await get().catch(()=>process.exit(1));
+  let {files}=await get().catch(()=>process.exit(1));
   output={files,recovery_meters:output};
+  try {
+    const now=Date.now();
+    output.recovery_meters=recoveryEnvelope(state,now,files);
+    files=output.files=files.map(c=>currentReadings(state.recovery?.[c.id],c,now).account);
+  } catch {}
   try { output.routing=routingEnvelope(state,files); } catch {}
   await Promise.all(files.filter(claude).map(async c=>{
     c.ordinary=null;

@@ -191,7 +191,7 @@
       const last = read ? r1(Math.max(0, 100 - m.pct)) : null;
       const kind = a.status === "disabled" || a.disabled === true ? "disabled"
         : !read ? "unknown" : m.state === "stale" ? "dated" : "current";
-      return { label: a.label, credential: a.credential, kind, left: kind === "current" ? last : null, last, state: m.state, reset,
+      return { label: a.label, credential: a.credential, kind, ...(kind === "current" && notBegun(m) ? { idle: true } : {}), left: kind === "current" ? last : null, last, state: m.state, reset,
         age_s: read ? m.age_s : null, held: kind === "current" ? heldWords(m) : null,
         why: read ? null : "No Fable reading yet" };
     });
@@ -207,6 +207,7 @@
     const m = acct.weekly || {};
     if (m.state === "inferred-full") return `${acct.label}: 100% left · inferred; no measured pace yet`;
     if (m.state === "none" || m.pct === null) return `${acct.label}: no reading yet`;
+    if (notBegun(m)) return `${acct.label}: nothing used yet, so no pace`;
     if (b && Number.isFinite(b.span_min) && b.span_min < minSpan) return `${acct.label}: only ${b.span_min} min of readings (needs ${minSpan})`;
     return `${acct.label}'s pace unknown`;
   }
@@ -316,7 +317,7 @@
     const next = resets[0];
     const nextReset = next ? { gain: next.gain === null ? null : "+" + r0(next.gain) + "%", value: dayHm(next.at),
       sub: `${next.acct.label}, in ${span(next.at - now)}` + (next.gain !== null && !next.projected ? ", at today's level" : "") }
-      : { gain: null, value: "Unknown", sub: "no reset time reported" };
+      : view.length && view.every((x) => notBegun(x.acct.weekly)) ? { ...NO_RESET_YET } : { gain: null, value: "Unknown", sub: "no reset time reported" };
     if (o.burnFailed) return { poolEmpty: { value: "Unknown", sub: failed }, firstEmpty: { value: "Unknown", sub: failed },
       nextReset, burn: { value: "Unknown", sub: failed } };
 
@@ -598,7 +599,7 @@
     if (m && m.state === "inferred-full") return {value:"100% left · inferred", sub:"Full; resets " + dayHm(ms(m.reset_at))};
     if (!m || m.pct === null) return { value: "Unknown", sub: "no reading" };
     const reset = ms(m.reset_at);
-    const sub = Number.isFinite(reset) ? "Resets " + dayHm(reset) : "Reset time unknown";
+    const sub = Number.isFinite(reset) ? "Resets " + dayHm(reset) : notBegun(m) ? "The week starts with the next request" : "Reset time unknown";
     if (!b || b.per_hour === null || b.per_hour === undefined) return { value: "Pace unknown", sub };
     const p = projection({ t: ms(m.observed_at), v: m.pct }, b.per_hour, reset, now + horizonDays * D);
     const empty = p.pts.find((q) => q.v >= 100 && q.t >= now);
@@ -608,7 +609,10 @@
 
   /** Secondary line for a meter whose unchanged value is proved by the overview request count. */
   const inferenceWords = (m) => (m.words || "inferred from reset").replace(/^100% left · /, "");
-  function heldWords(m) { return m && (m.state === "held" || m.state === "inferred-full") ? m.words : null; }
+  function heldWords(m) { return m && (m.state === "held" || m.state === "inferred-full" || notBegun(m)) ? m.words : null; }
+  /** A week with nothing used in it has no reset time until the next request starts it. Known, so never "unknown". */
+  const notBegun = (m) => !!m && m.idle === true && m.state === "fresh";
+  const NO_RESET_YET = { gain: null, value: "Not set yet", sub: "the week starts with the next request" };
 
   // ---------- the chart's one-line tooltip ----------
   /** "Wed 18:19 · 48% left · projected · 49% at the 24 h pace". `v24` null on a projected point: that pace is unavailable. */
@@ -1505,7 +1509,7 @@
     const resetProj = projection(start, b?.per_hour, reset, Math.max(rng.T1, reset));
     const ownGain = acct.weekly.pct >= 100 ? 100 : resetProj ? valueAt(resetProj.pts, reset, 'before') : null;
     const nextReset = Number.isFinite(reset) && reset > now ? { gain: ownGain === null ? null : '+'+r0(ownGain)+'%',
-      value: dayHm(reset), sub: `in ${span(reset - now)}`+(!routed && ownGain === null ? "; gain unknown" : "") } : { gain: null, value: "Unknown", sub: "no reset time reported" };
+      value: dayHm(reset), sub: `in ${span(reset - now)}`+(!routed && ownGain === null ? "; gain unknown" : "") } : notBegun(acct.weekly) ? { ...NO_RESET_YET } : { gain: null, value: "Unknown", sub: "no reset time reported" };
     const burnStat = b && b.per_hour !== null && b.per_hour !== undefined ? { value: r1(b.per_hour) + "%/h", sub: paceCoverage(b) || "this account" }
       : { value: "Unknown", sub: paceWhy(acct, b) };
     if (routed) {
@@ -1976,7 +1980,7 @@
     const rows = p.parts.map((x) => {
       const value = x.kind === "current" ? `<span class="fable-val${x.left <= 15 ? " low" : ""}">${r0(x.left)}% left</span>`
         : `<span class="fable-val none">${VALUE[x.kind]}</span>`;
-      const subs = x.kind === "current" ? [esc(resetLine(x)), ...(x.held ? [esc(x.held)] : [])]
+      const subs = x.kind === "current" ? [...(x.idle ? [] : [esc(resetLine(x))]), ...(x.held ? [esc(x.held)] : [])]
         : x.kind === "dated" ? [`<span class="stale">${ICON.clock}Last read ${esc(ago(x))} ago: ${r0(x.last)}% left then. It may be out of date, so it is not in the total</span>`, esc(resetLine(x))]
         : x.kind === "disabled" ? [esc("Account disabled, so not in the total" + (x.last === null ? "" : `; last reading ${r0(x.last)}% left, read ${ago(x)} ago`)),
           ...(Number.isFinite(x.reset) ? [esc(resetLine(x))] : [])]

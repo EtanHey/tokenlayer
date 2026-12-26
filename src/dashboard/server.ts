@@ -33,7 +33,8 @@ import {
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { defaults, intent, type Observation } from "../fable/core";
+import { currentQuota, defaults, intent, type Observation } from "../fable/core";
+import { currentReadings } from "../fable/current-readings";
 import { type ExecutorHub, locked, statePath } from "../fable/io";
 import { applyRouting, routingHub } from "../fable/routing";
 import { eventPath } from "../fable/storage";
@@ -80,11 +81,19 @@ export function quota(q: Observation["quota"], window: string) {
   return {
     utilization: raw === undefined ? null : Number(raw),
     status: String(signals[prefix + "status"] ?? "UNKNOWN").toLowerCase(),
-    reset: signals[prefix + "reset"] ?? null,
+    reset: (signals[prefix + "reset"] ?? null) as string | null,
     observed_at: q?.observed_at ?? null,
     // Like the controller's planner (#254), a reading more than 60 s in the future is not current either.
     stale: !q?.observed_at || Date.now() - Date.parse(q.observed_at) > STALE_MS || Date.parse(q.observed_at) - Date.now() > 60_000,
   };
+}
+/** The controller's last reading in `quota`'s shape, for a window the hub has no reading of. `idle`: the week has not begun. */
+function orOwn(q: ReturnType<typeof quota>, m: ReturnType<typeof currentReadings>["weekly"]): ReturnType<typeof quota> & { idle?: true } {
+  const now = Date.now();
+  if (q.observed_at !== null || !m || m.observedAt > now || m.reset !== null && m.reset <= now) return q;
+  return { utilization: m.utilization, status: m.utilization >= 1 ? "rejected" : "allowed",
+    reset: m.reset === null ? null : String(m.reset / 1000), observed_at: new Date(m.observedAt).toISOString(),
+    stale: now - m.observedAt > STALE_MS, ...(m.reset === null ? { idle: true } : {}) };
 }
 // Quota readings land in proxy_usage.ratelimit (the drain stores every response's headers).
 // No per-credential snapshot table exists; this is the only quota history.
@@ -485,10 +494,15 @@ export function createHandler(o: {
         fable: hold(a.fable, c.fable, Number(row?.fable_requests ?? 0)) };
     });
   }
+  /** The hub's accounts without the readings a clear superseded. */
+  function currentAccounts(s: ReturnType<typeof load>, all: Observation[]) {
+    return all.map(c => currentQuota(s, c, Date.now()));
+  }
   async function accounts(held = false) {
     const all = await o.hub.observations();
     const label = labeller(all.map(c => c.email));
     const list = await Promise.all(all.map(async function accountReadback(c) {
+      // Outside use is measured between two hub readings, so it goes by every reading the hub took.
       const weekly = quota(c.quota, "7d"), fable = quota(c.model_quotas?.[FABLE_MODEL], "7d_oi");
       const at = Math.max(Date.parse(weekly.observed_at ?? ""), Date.parse(fable.observed_at ?? ""));
       const hash = labelHash(c.auth_index);
@@ -513,6 +527,7 @@ export function createHandler(o: {
       const state = load();
       const reset = state.resets?.[c.email ?? c.id];
       const other = Object.values(state.baseline).find(b => b.email !== c.email)?.email ?? "the other account";
+      const own = currentReadings(state.recovery?.[c.id], c, Date.now());
       return {
         outside: outside.get(hash) ?? [],
         outsideCoverage: coverage,
@@ -527,21 +542,21 @@ export function createHandler(o: {
         cooldowns: c.cooldowns,
         next_retry_after: c.next_retry_after,
         quota_blocked: c.quota_blocked,
-        weekly,
-        fable,
+        weekly: orOwn(quota(own.account.quota, "7d"), own.weekly),
+        fable: orOwn(quota(own.account.model_quotas?.[FABLE_MODEL], "7d_oi"), own.fable),
         catalog: await o.hub.catalog(c.id),
         priority: c.priority ?? null,
         exclusionsSource: "management API exact catalog and priority",
       };
     }));
-    return held ? holdIdle(list, all) : list;
+    return held ? holdIdle(list, currentAccounts(load(), all)) : list;
   }
   async function tools() {
     // A hub failure becomes one Claude UNKNOWN row; it must not hide the vendor rows.
     const [snap, obs, use] = await Promise.all([m4(), o.hub.observations().catch(() => null),
       o.ch.queryJSON<any>(claudeUseSQL).catch(() => null)]);
     return {
-      rows: toolRows({ m4: snap, claude: obs, claudeUse: use }),
+      rows: toolRows({ m4: snap, claude: obs && currentAccounts(load(), obs), claudeUse: use }),
       m4: { state: snap.state, generated_at: snap.usage?.generated_at ?? null,
         fetched_at: snap.fetched_at === null ? null : new Date(snap.fetched_at).toISOString() },
     };
@@ -574,14 +589,18 @@ export function createHandler(o: {
     // A source failure is explicit in its section, never a fabricated successful empty aggregate.
     // Do not return dependency exception text: it can contain private paths, addresses or query details.
     const state = load();
-    const observations = o.hub.observations();
+    const observations = o.hub.observations().then(all => all.map(raw => {
+      const own = currentReadings(state.recovery?.[raw.id], raw, Date.now());
+      return { ...own, c: own.account, gone: { weekly: !!raw.quota && !own.account.quota,
+        fable: !!raw.model_quotas?.[FABLE_MODEL] && !own.account.model_quotas?.[FABLE_MODEL] } };
+    }));
     const accountData = async () => {
       const obs = await observations;
-      const label = labeller(obs.map(c => c.email));
-      return Promise.all(obs.map(async c => ({ c, label: label(c.email), models: lean ? [] : await o.hub.catalog(c.id) })));
+      const label = labeller(obs.map(({c}) => c.email));
+      return Promise.all(obs.map(async own => ({ ...own, label: label(own.c.email), models: lean ? [] : await o.hub.catalog(own.c.id) })));
     };
     // A week's read is split at each live reading's timestamp, so it waits for the readings; shorter reads send every row.
-    const marks = async () => windowHours <= 24 ? [] : (await observations).map(c => {
+    const marks = async () => windowHours <= 24 ? [] : (await observations).map(({c}) => {
       const at = (v: unknown) => Number.isSafeInteger(toMs(v)) ? toMs(v) : null;
       return { credential: labelHash(c.auth_index), weekly: at(c.quota?.observed_at), fable: at(c.model_quotas?.[FABLE_MODEL]?.observed_at) };
     }).filter(c => c.credential);
@@ -614,9 +633,9 @@ export function createHandler(o: {
     // Selector priority descending, then Auth.ID byte order (Go string comparison).
     // Identities stay server-side; the browser only gets each credential's ordinal.
     const routeRanks = selectorRanks((accountReads ?? []).map(({c}) => c));
-    const current = accountReads?.map(({c, label, models}) => {
-      const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.weekly : undefined);
-      const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" }, state.recovery?.[c.id]?.index === c.auth_index ? state.recovery?.[c.id]?.meters?.fable : undefined);
+    const current = accountReads?.map(({c, label, models, ...own}) => {
+      const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" }, own.weekly);
+      const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" }, own.fable);
       const cooldown = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === 'credential').map(x =>
         Math.max(Date.parse(x.retry_at ?? '') || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       return { label, credential: labelHash(c.auth_index), status: c.status,
@@ -670,8 +689,10 @@ export function createHandler(o: {
         const scores = forecastScores();
         return { method: "hour-of-week", accounts: current.map(c => ({ credential: c.credential,
           ...Object.fromEntries((["weekly", "fable"] as const).map(window => {
-            const rows = [...(seasonal.get(`${c.credential}/${window}`) ?? [])];
             const live = c[window], at = toMs(live.observed_at);
+            // No line starts from a reading that a clear superseded. With none since, all the history is from before the clear.
+            const gone = live.state === "none" && accountReads!.some(a => labelHash(a.c.auth_index) === c.credential && a.gone[window]);
+            const rows = gone ? [] : (seasonal.get(`${c.credential}/${window}`) ?? []).filter(r => !live.idle || r.at < at);
             if (live.source === "usage" && live.basis === "measured" && live.pct !== null && at <= now && at > (rows.at(-1)?.at ?? -Infinity))
               rows.push({at, available:at, pct:live.pct, reset:Number.isFinite(toMs(live.reset_at)) ? toMs(live.reset_at) : null});
             const inferred = live.state === "inferred-full" ? {at:toMs(live.inferred_from),reset:toMs(live.reset_at)} : undefined;

@@ -288,6 +288,7 @@ export async function reconcile(
       if (r.idle) r.answeredAt = checkedAt;
       usage = usageMeters(body, checkedAt, !!r.idle);
       if (!usage.week && !usage.fable) throw Error();
+      if (r.idle) r.idle.unused = (["weekly", "fable"] as const).filter(w => usage[w === "weekly" ? "week" : w]?.reset === UNDATED);
       r.failures = 0;
       r.answeredAt = checkedAt;
     } catch {

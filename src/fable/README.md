@@ -322,6 +322,7 @@ Readback records `cleared` or
 `unconfirmed`; neither proves a successful inference. Superseded passive quota
 snapshots become UNKNOWN for policy decisions until new upstream observations
 arrive, restoring normal routing instead of reapplying a stale rejection.
+The page and the usage file drop the same snapshots (`current-readings.ts`).
 An unconfirmed clear retains cap policy while its quota cooldown remains active.
 On the fallback path, natural weekly advancement permits one attempt without
 proving that a separate Fable meter recovered; an early window move requires
