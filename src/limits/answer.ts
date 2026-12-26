@@ -31,15 +31,33 @@ const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimestamp64M
 const LATE = 10 * 60_000;
 function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cutoff: number) => string,
   anchorKey?: (row: T) => string) {
-  let through = 0, closed: T[] = [];
+  let through = 0, swept = 0, retryAt = 0, closed: T[] = [];
   return async (now: number, signal: AbortSignal) => {
     const start = Math.floor(now / H) * H;
     const from = start - WEEK;
     // Replace the week at each close to catch delayed deliveries. Only a cold read
     // needs the preceding week too: keep Claude's pre-window seeds across replacements.
     const close = Math.floor((now - LATE) / H) * H;
-    const startRead = anchorKey && through < from ? from - WEEK : close !== through ? from : through;
-    const fresh = await store.queryJSON<T>(sql(startRead, now + 1) + ", max_threads=2", { signal });
+    const cold = through < from;
+    let full = cold || (close !== swept && now >= retryAt);
+    let startRead = cold && anchorKey ? from - WEEK : full ? from : through;
+    const query = (signal: AbortSignal) => store.queryJSON<T>(sql(startRead, now + 1) + ", max_threads=2", { signal });
+    let fresh: T[];
+    if (full && !cold) {
+      // Reserve half the build for the tail, even if the store ignores cancellation.
+      const budget = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+      const timeout = new Promise<never>((_, reject) =>
+        budget.addEventListener("abort", () => reject(budget.reason), { once: true }));
+      try {
+        fresh = await Promise.race([query(budget), timeout]);
+      } catch {
+        signal.throwIfAborted();
+        retryAt = now + 5 * 60_000;
+        full = false;
+        startRead = through;
+        fresh = await query(signal);
+      }
+    } else fresh = await query(signal);
     signal.throwIfAborted();
     const anchors = new Map<string,T>();
     const rows = closed.filter(r => Number(r.at) < startRead).concat(fresh).filter(r => {
@@ -51,6 +69,7 @@ function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cut
       return false;
     });
     rows.unshift(...anchors.values());
+    if (full) swept = close;
     through = close;
     closed = rows.filter(r => Number(r.at) < through);
     return rows;
@@ -154,6 +173,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
   const levels = reader<Level>(store, sessionsSQL);
   const owner = owners();
   const series: Series = { codex: "codex", cursor: "cursor" };
+  const requested = { ...series };
   let kept: Level[] = [];
   async function build(startup: boolean): Promise<Answer> {
     const at = Date.now(), signal = AbortSignal.timeout(10_000);
@@ -167,8 +187,11 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
       ]))
     ]);
     if (startup && (!accounts || !rows || !vendor)) throw Error("Warmup unavailable");
-    if (snapshot?.vendors) {
-      for (const id of ["codex", "cursor"] as const) series[id] = snapshot.series?.[id] ?? id;
+    for (const id of ["codex", "cursor"] as const) {
+      if (snapshot?.vendors) requested[id] = snapshot.series?.[id] ?? id;
+      // The collector publishes its choice before the insert completes.
+      if (requested[id] !== series[id] && vendor?.some(r => r.vendor === requested[id] &&
+        Number(r.at) <= at && (toMs(r.reset) ?? Infinity) > Number(r.at))) series[id] = requested[id];
     }
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
     const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], at);
@@ -176,7 +199,9 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     const details = (provider: string): Pick<Card, "who" | "extra"> => {
       if (provider === "claude") return { who: rows && accounts ? source.who?.(accounts) ?? {} : {}, extra: [] };
       const id = ({ codex: "codex", grok: "cursor" } as const)[provider];
-      const own = id && owner(id, series[id], vendor ?? [], snapshot, at);
+      const pendingChoice = id && series[id] !== requested[id];
+      if (pendingChoice) owner(id, requested[id], vendor ?? [], snapshot, at);
+      const own = id && owner(id, series[id], vendor ?? [], pendingChoice ? null : snapshot, at);
       return { who: own ? { [provider]: { handle: own.handle } } : {}, extra: own?.extra ?? [] };
     };
     const failed = [!accounts || !rows, !vendor, !vendor, !vendor];
