@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, jest, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,9 +73,14 @@ test("rejects failed envelopes, unknown-only readings, duplicate known buckets a
 function expectStopped(pidFile: string) {
   const pid = Number(readFileSync(pidFile, "utf8"));
   expect(pid).toBeGreaterThan(0);
-  const state = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim();
-  // An orphan may briefly be a zombie until init reaps it.
-  expect(state === "" || state.startsWith("Z")).toBe(true);
+  // Allow init to reap a stopped orphan without listing processes.
+  const gone = () => {
+    try { process.kill(pid, 0); return false; }
+    catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; }
+  };
+  const until = performance.now() + 250;
+  while (!gone() && performance.now() < until) Bun.sleepSync(5);
+  expect(gone()).toBe(true);
 }
 
 test("a hanging CLI and inherited stdout are stopped at a bounded deadline", async () => {
@@ -316,25 +321,53 @@ test("a complete answer followed by a failing exit inside the settle time still 
 });
 
 // Review #302 B1/N1/N2: the answer is judged from ALL of stdout at the moment it is kept, never from an earlier parse.
-const staged = (pidFile: string, ...steps: (string | number)[]) => options("staged", [pidFile, ...steps.map(String)]);
+const answer = JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{
+  name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly", remaining_fraction: 0.5 }],
+}] } } });
 for (const [name, steps, settleMs, timeoutMs, expected] of [
   // A valid answer, then bytes that make the whole of stdout invalid: never kept, even with no failing exit.
-  ["trailing non-JSON after a valid answer", [0, "JSON\\n", 80, "THIS IS NOT JSON"], 400, 1500, "timeout"],
+  ["trailing non-JSON after a valid answer", [0, answer + "\n", 80, "THIS IS NOT JSON"], 400, 1500, "timeout"],
   // Wrong bytes before the answer are not ignored either.
-  ["leading non-JSON before a valid answer", [0, "x", 10, "JSON\\n"], 200, 1200, "timeout"],
+  ["leading non-JSON before a valid answer", [0, "x", 10, answer + "\n"], 200, 1200, "timeout"],
   // Whitespace with no newline after the answer is still a complete answer.
-  ["whitespace tail without a newline", [0, "JSON   "], 200, 5000, "resolved"],
+  ["whitespace tail without a newline", [0, answer + "   "], 200, 5000, "resolved"],
   // An answer split across chunks is judged once it is whole.
-  ["answer split across chunks", [0, "JSON_A", 150, "JSON_B\\n"], 200, 5000, "resolved"],
+  ["answer split across chunks", [0, answer.slice(0, 40), 150, answer.slice(40) + "\n"], 200, 5000, "resolved"],
   // The answer lands near the deadline, inside the settle wait: the deadline keeps it, and stays the hard wall.
-  ["answer inside the last settle window before the deadline", [700, "JSON\\n"], 2000, 1200, "resolved"],
+  ["answer inside the last settle window before the deadline", [700, answer + "\n"], 2000, 1200, "resolved"],
   // Nothing complete by the deadline: a timeout, as before.
-  ["half an answer at the deadline", [0, "JSON_A"], 200, 800, "timeout"],
+  ["half an answer at the deadline", [0, answer.slice(0, 40)], 200, 800, "timeout"],
 ] as const) {
   test(`reader: ${name}`, async () => {
     const dir = scratch(), pidFile = join(dir, "child.pid");
     const started = performance.now();
-    const outcome = await code(readAgyUsage({ ...staged(pidFile, ...steps), settleMs, timeoutMs }));
+    const receipt = { spawn: "UNKNOWN", pid: null, first_byte_ms: null, stdout_bytes: 0,
+      elapsed_ms: null, exit_code: null, signal: null, error: null };
+    const chunks = steps.filter((s): s is string => typeof s === "string");
+    const sleep = globalThis.setTimeout;
+    jest.useFakeTimers();
+    const reading = code(readAgyUsage({ ...options("staged", [pidFile, ...chunks]), settleMs, timeoutMs }, receipt));
+    let elapsed = 0, bytes = 0;
+    try {
+      // Release one literal write at a time. Only advance the reader's clock once its data handler ran.
+      for (const [i, chunk] of chunks.entries()) {
+        const delay = Number(steps[2 * i]);
+        jest.advanceTimersByTime(delay);
+        elapsed += delay;
+        writeFileSync(pidFile + "." + i, "");
+        bytes += Buffer.byteLength(chunk);
+        const sent = pidFile + "." + i + ".sent";
+        while ((receipt.stdout_bytes < bytes || !existsSync(sent) || !statSync(sent).size)
+          && performance.now() - started < timeoutMs + 1000)
+          await new Promise<void>(resolve => sleep(resolve, 2));
+        expect(receipt.stdout_bytes).toBe(bytes);
+        expect(readFileSync(sent, "utf8")).toBe(chunk);
+      }
+    } finally {
+      jest.advanceTimersByTime(timeoutMs - elapsed);
+      jest.useRealTimers();
+    }
+    const outcome = await reading;
     expect(outcome).toBe(expected);
     // Bounded by the deadline plus the reap grace, whatever happened.
     expect(performance.now() - started).toBeLessThan(timeoutMs + 1500);
