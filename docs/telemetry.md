@@ -59,8 +59,12 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 - `vendor_usage` still uses insert tokens. The collector can miss an existing key because its formatted
   timestamp alias shadows the timestamp in the lookup. Disabling deduplication would store repeat polls.
   Without a version column, the last insert wins even if it replays an older value.
-  `fable_switch_events` keeps token deduplication because its plain MergeTree retains both copies.
-- **The price of not losing the row:** when an insert was stored but its answer was lost, the retry stores the row again
+- `fable_switch_events` disables insert deduplication. The shipper retries the pinned JSONL batch until
+  ClickHouse confirms it. A lost reply can leave permanent copies in this plain MergeTree, even after merges.
+  Count events with `uniqExact(event_id)`, or group by `event_id` before aggregating. The ID is the SHA-256
+  of the original JSON line. For older rows with an empty ID, use `if(event_id = '', lower(hex(SHA256(payload))), event_id)`
+  in place of `event_id`.
+- **On replacing tables**, when an insert was stored but its answer was lost, the retry stores the row again
   with a later `ingested_at`, and after a merge only that copy stays. A forecast replay then sees the reading as known
   later, by the retry's delay (`min(ingested_at)` in `src/forecast/history.ts`). In `session_events`, when two events of
   one session have the same time and different folders, the tie can go to the other folder. Sums, levels and resets do

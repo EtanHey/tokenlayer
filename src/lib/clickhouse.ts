@@ -32,10 +32,10 @@ export function encodeRow(row: unknown): Buffer {
  * Tables where a retried batch is stored again instead of being skipped. ClickHouse 26.10 writes an insert's token
  * before it commits the rows, so after a kill between the two it answers OK to the retry and stores nothing
  * (https://github.com/ClickHouse/ClickHouse/issues/122275), and ship and drain then drop their own copy.
- * Readers must tolerate both copies before a merge (insert-kill and retry-kill integration tests).
+ * Readers must tolerate both copies, permanently for Fable (insert-kill and retry-kill integration tests).
  * See docs/telemetry.md, "Drain guarantees", for which copy survives.
  */
-const RETRIES_STORE_AGAIN = new Set(["session_events", "proxy_usage", "systemone_calls", "raw_documents"]);
+const RETRIES_STORE_AGAIN = new Set(["session_events", "proxy_usage", "systemone_calls", "raw_documents", "fable_switch_events"]);
 
 export function setInsertDeduplication(params: URLSearchParams, table: string, dedupToken?: string) {
   if (dedupToken) params.set("insert_deduplication_token", dedupToken);
