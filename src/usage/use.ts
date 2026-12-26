@@ -41,6 +41,28 @@ export function useBlocks(rows: Record<string, any>[], observed_at: string | nul
   }));
 }
 
+// Only these two counted providers are published. Never copy unknown fields from the prior file.
+function validWindow(w?: UseWindow) {
+  return w && Object.keys(w).length === 5 && w.credits === null &&
+    [w.sessions, w.requests, w.input_tokens, w.output_tokens].every(n => n !== null && Number.isSafeInteger(n) && n >= 0);
+}
+
+export async function publishedUse(path: string, now = Date.now()): Promise<Record<string, Use>> {
+  try {
+    const { vendors } = await Bun.file(path).json();
+    const codex: Use = vendors.codex.use, antigravity: Use = vendors.antigravity.use;
+    const at = codex.observed_at ?? '';
+    const age = now - Date.parse(at);
+    // Allow ten seconds of timer jitter so the fifth tick doesn't slip to the sixth.
+    if (age >= 0 && age < 290_000 && new Date(at).toISOString() === at &&
+      [codex, antigravity].every(u => u.observed_at === at && u.source === source &&
+        Object.keys(u).length === 4 && validWindow(u['24h']) && validWindow(u['7d']))) {
+      return { codex, antigravity };
+    }
+  } catch { /* Missing or unreadable snapshot. */ }
+  return readUse(now);
+}
+
 const files = () => Object.assign({}, ...['ship', 'clickhouse'].map(f => {
   try { return parseEnv(readFileSync(`${homedir()}/.config/tokenlayer/${f}.env`, 'utf8')); } catch { return {}; }
 }));
