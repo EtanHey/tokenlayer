@@ -29,7 +29,7 @@ function finite(value: unknown): value is number {
   return Number.isFinite(value);
 }
 /** The hub's account list, or an error when any entry has a part of the wrong kind. */
-export function credentials(input: unknown): (Credential & { excluded_models?: unknown; ordinary?: unknown })[] {
+export function credentials(input: unknown): (Credential & { excluded_models?: unknown; ordinary?: unknown; quota_blocked?: unknown })[] {
   const files = (input as {files?:unknown} | null)?.files;
   valid(Array.isArray(files), 'credentials');
   return files.map(c => {
@@ -93,7 +93,7 @@ export function snapshot(input: unknown, now = Date.now()) {
     }
     const fields = signals(c);
     // quotaFacts expires each saved refusal at that window's own reset.
-    const rejected = a.block !== 0 || c.status === 'rejected';
+    const rejected = a.block !== 0 || c.status === 'rejected' || c.quota_blocked === true;
     return { c, a, fields, rejected };
   });
   const ranked = rows.filter(r => !r.rejected).sort((x, y) => compareRoutes(x.c, y.c));

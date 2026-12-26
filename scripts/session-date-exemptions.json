@@ -67,7 +67,7 @@
   },
   {
     "path": "src/fable/recovery.ts",
-    "sha256": "4522cffebe588a0bbcf9e398c9e3220b9398f3768fdbed7661c5a127f47e1623",
+    "sha256": "ec0c045e2022b9ca08833f2de10141a774de02a9045fc8eb5372594ad1ce5c2f",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },

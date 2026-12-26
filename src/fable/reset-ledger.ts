@@ -15,6 +15,9 @@ export type ResetMeter = {
   reset: number;
   observedAt: number;
   source: "usage" | "hub";
+  /** A copy of a hub header: that header's `quotaKey`, and when a clear superseded it. Absent on older state. */
+  from?: string;
+  supersededAt?: number;
 };
 export type ResetMeters = {
   fable?: ResetMeter & { weeklyShareUsed?: number };

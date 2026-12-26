@@ -78,3 +78,7 @@ export function quotaFacts(c: Credential, now: number, check = true, checkWeekly
     : checkWeekly && d7.exhausted ? 5 : h5.exhausted ? 6 : unified.exhausted && !representsFable(s) ? 7 : 0;
   return { reset5hMs: h5.resetMs, reset7dMs: d7.resetMs, util5h: h5.util, util7d: d7.util, block };
 }
+
+/** `fableStatus` and `quotaFacts` with all they call, as program text: the usage writer runs them on the hub. */
+export const headerReaders = () =>
+  [`const PREFIX=${JSON.stringify(PREFIX)}`, signalsOf, representsFable, fableStatus, num, isFuture, window, quotaFacts].join("\n");

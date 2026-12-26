@@ -33,8 +33,9 @@ import {
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { currentQuota, defaults, intent, type Observation } from "../fable/core";
+import { defaults, intent, type Observation } from "../fable/core";
 import { currentReadings } from "../fable/current-readings";
+import { claudeReading } from "../usage/claude-meter";
 import { type ExecutorHub, locked, statePath } from "../fable/io";
 import { applyRouting, routingHub } from "../fable/routing";
 import { eventPath } from "../fable/storage";
@@ -87,13 +88,14 @@ export function quota(q: Observation["quota"], window: string) {
     stale: !q?.observed_at || Date.now() - Date.parse(q.observed_at) > STALE_MS || Date.parse(q.observed_at) - Date.now() > 60_000,
   };
 }
-/** The controller's last reading in `quota`'s shape, for a window the hub has no reading of. `idle`: the week has not begun. */
+/** The hub's reading, or the controller's in the same shape, by the choice every other output makes (`claudeReading`).
+ * `idle`: the week has not begun. */
 function orOwn(q: ReturnType<typeof quota>, m: ReturnType<typeof currentReadings>["weekly"]): ReturnType<typeof quota> & { idle?: true } {
   const now = Date.now();
-  if (q.observed_at !== null || !m || m.observedAt > now || m.reset !== null && m.reset <= now) return q;
-  return { utilization: m.utilization, status: m.utilization >= 1 ? "rejected" : "allowed",
-    reset: m.reset === null ? null : String(m.reset / 1000), observed_at: new Date(m.observedAt).toISOString(),
-    stale: now - m.observedAt > STALE_MS, ...(m.reset === null ? { idle: true } : {}) };
+  const r = claudeReading({ utilization: q.utilization, status: q.status, reset: toMs(q.reset), observedAt: toMs(q.observed_at) }, m, now);
+  if (r.source === "header" || r.basis !== "measured") return q;
+  return { utilization: r.utilization, status: r.status, reset: r.reset === null ? null : String(r.reset / 1000),
+    observed_at: new Date(r.observedAt!).toISOString(), stale: now - r.observedAt! > STALE_MS, ...(r.reset === null ? { idle: true } : {}) };
 }
 // Quota readings land in proxy_usage.ratelimit (the drain stores every response's headers).
 // No per-credential snapshot table exists; this is the only quota history.
@@ -494,9 +496,9 @@ export function createHandler(o: {
         fable: hold(a.fable, c.fable, Number(row?.fable_requests ?? 0)) };
     });
   }
-  /** The hub's accounts without the readings a clear superseded. */
+  /** The hub's accounts as this page shows them: without the readings a clear superseded. */
   function currentAccounts(s: ReturnType<typeof load>, all: Observation[]) {
-    return all.map(c => currentQuota(s, c, Date.now()));
+    return all.map(c => currentReadings(s.recovery?.[c.id], c, Date.now()).shown);
   }
   async function accounts(held = false) {
     const all = await o.hub.observations();
@@ -542,8 +544,8 @@ export function createHandler(o: {
         cooldowns: c.cooldowns,
         next_retry_after: c.next_retry_after,
         quota_blocked: c.quota_blocked,
-        weekly: orOwn(quota(own.account.quota, "7d"), own.weekly),
-        fable: orOwn(quota(own.account.model_quotas?.[FABLE_MODEL], "7d_oi"), own.fable),
+        weekly: orOwn(quota(own.shown.quota, "7d"), own.weekly),
+        fable: orOwn(quota(own.shown.model_quotas?.[FABLE_MODEL], "7d_oi"), own.fable),
         catalog: await o.hub.catalog(c.id),
         priority: c.priority ?? null,
         exclusionsSource: "management API exact catalog and priority",
@@ -591,8 +593,8 @@ export function createHandler(o: {
     const state = load();
     const observations = o.hub.observations().then(all => all.map(raw => {
       const own = currentReadings(state.recovery?.[raw.id], raw, Date.now());
-      return { ...own, c: own.account, gone: { weekly: !!raw.quota && !own.account.quota,
-        fable: !!raw.model_quotas?.[FABLE_MODEL] && !own.account.model_quotas?.[FABLE_MODEL] } };
+      return { ...own, c: own.shown, gone: { weekly: !!raw.quota && !own.shown.quota,
+        fable: !!raw.model_quotas?.[FABLE_MODEL] && !own.shown.model_quotas?.[FABLE_MODEL] } };
     }));
     const accountData = async () => {
       const obs = await observations;

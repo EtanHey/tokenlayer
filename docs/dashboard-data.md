@@ -33,6 +33,7 @@ Its response contains:
   A genuine 100% used is 0% left and counts. Each account's row keeps its own reset beside its held or stale
   evidence; the tile names a reset "first" only when every account's next reset is known, else the "earliest known".
   A header that a controller clear superseded is not a reading here ([the shared rule](usage-json.md#claude-capacity-after-a-reset)).
+  `/api/accounts` picks between the hub's and the controller's reading by the same `claudeReading`, so both routes agree.
   `idle: true` marks a week that has not begun: 0% used by a usage read, with `reset_at` null until the next request.
 - `routing`: saved mode, spill setting and applied state. Effective catalogs in each account are the
   models actually available; a saved role alone does not establish successful routing. Roles are

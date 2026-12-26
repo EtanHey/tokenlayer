@@ -268,9 +268,26 @@ header that said "used up". `currentReadings` (`src/fable/current-readings.ts`)
 drops exactly the readings that clear superseded, on the hub, before anything is
 sent; the page and the controller's own planner use the same function. A newer
 header, another account index, or a quota hold still running keeps the header.
-A later dated reading is then shown. If the last usage read said 0% with no reset
-time, the week has not begun: `left_pct: 100`, `basis: "measured"` and
-`next_reset: null`. With neither, `left_pct` is null.
+The hub's `quota_blocked` flag is such a hold, dated or not. A later dated reading
+is then shown. If the last usage read said 0% with no reset time, the week has not
+begun: `left_pct: 100`, `basis: "measured"` and `next_reset: null`. With neither,
+`left_pct` is null.
+
+The page and this file never show more room than the planner would use at that
+moment; `currentReadings` holds that rule for both, with the planner's own header
+readers (`src/steer/quota.ts`):
+
+- A week not yet begun is not called free while a hold, any cooldown, a retry
+  time, an account error or a refusal keeps the planner off the account. It is
+  then null.
+- Fable shows the newest header that speaks of it: a Fable answer, or the
+  account's own header. A refusal there needs no percentage; without one
+  `fable_left_pct` is null, not 100.
+- A dated usage reading with room does not end a quota hold, and does not beat a
+  refusal the hub saw in the last five minutes.
+- The controller's saved copy of a hub header names that header and the time a
+  clear superseded it, so it stays gone after the hub lists another. Neither mark
+  is sent.
 
 When a known reset passes without a later reading, capacity is 100% left with
 `basis: "inferred"`; the next reset advances by whole seven-day windows. This

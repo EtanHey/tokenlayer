@@ -1,5 +1,6 @@
 import { currentReadings, quotaKey } from '../fable/current-readings';
 import { labelHash } from '../lib/hash';
+import { headerReaders } from '../steer/quota';
 import { recoveryMeter } from './claude-meter';
 /** Fixed fields only. Never transfer baseline identities, reset ledgers, emails or error text. `files` is the hub's own list,
  * before the readings a clear superseded are taken out of it. */
@@ -37,6 +38,7 @@ export function routingEnvelope(state: any, files: any[]) {
 const program = `const {createHash}=require('node:crypto');
 const sha256Hex=v=>createHash('sha256').update(v).digest('hex');
 const labelHash=v=>{v=(v??'').trim();return v?sha256Hex('tokenlayer:v1:'+v).slice(0,16):'';};
+${headerReaders()}
 ${quotaKey.toString()}
 ${currentReadings.toString()}
 ${recoveryMeter.toString()}
@@ -61,7 +63,7 @@ if(process.env.TOKENLAYER_USAGE_TRANSFER==='1') {
   try {
     const now=Date.now();
     output.recovery_meters=recoveryEnvelope(state,now,files);
-    files=output.files=files.map(c=>currentReadings(state.recovery?.[c.id],c,now).account);
+    files=output.files=files.map(c=>currentReadings(state.recovery?.[c.id],c,now).shown);
   } catch {}
   try { output.routing=routingEnvelope(state,files); } catch {}
   await Promise.all(files.filter(claude).map(async c=>{
