@@ -197,6 +197,7 @@ test("a bad earlier interval stays red without delaying a newer cut or repeating
     await step(end === "crash" ? "crash" : "pass");
     expect(calls).toEqual(end === "open" ? ["new"] : []);
     if (end === "crash") expect(crash).toBeFalse();
+    await step("pass");
     for (let i = 0; i < 8; i++) {
       seed = (seed * 16807) % (2 ** 31 - 1);
       await step(["restart", "offline", "pass"][seed % 3]!);
@@ -205,7 +206,40 @@ test("a bad earlier interval stays red without delaying a newer cut or repeating
     expect(calls).toEqual(end === "open" ? ["new"] : []);
   }
 });
-test("only due cuts stay open on the next restart", async () => {
+test("a snoozed older cut wakes once when its snooze ends", async () => {
+  await relaunched([interrupted()]);
+  restart(2);
+  t3State(state, [{ ...interrupted(), snoozedUntil: now + 10 * minute }]);
+  await pass(deps());
+  expect(json("wake-relaunch.json").relaunch.olderOpen).toBe(0);
+  now += 10 * minute;
+  await pass(deps()); await pass(deps());
+  expect(sent).toEqual(["work"]);
+});
+test("late replay cannot shorten a newer cut's 48 hours", async () => {
+  serves = false;
+  const broken = { ...interrupted(), without: ["createdBy"] };
+  await relaunched([broken]);
+  const newer = { id: "newer", runs: [cut(start + 24 * hour - minute)] };
+  t3State(state, [broken, newer]);
+  restart(24 * 60); await pass(deps());
+  restart(25 * 60); await pass(deps());
+  now = start + 47 * hour;
+  t3State(state, [interrupted(), newer]); await pass(deps());
+  expect(sent).toEqual([]);
+  now = start + 50 * hour; serves = true;
+  await pass(deps()); await pass(deps());
+  expect(sent).toEqual(["newer"]);
+});
+test("a broken row in the wider scan still lets another older cut wake", async () => {
+  const other = { ...interrupted(), id: "other" };
+  await relaunched([interrupted(), other]);
+  t3State(state, [interrupted(), { ...other, without: ["createdBy"] }]);
+  restart(2, WAIT_MS);
+  expect((await pass(deps())).status.problem).toBeTruthy();
+  expect(sent).toEqual(["work"]);
+});
+test("only due cuts count as open on the next restart", async () => {
   await relaunched([interrupted(), ...[
     { createdBy: "user" }, { title: "coach" }, { from: "outside" as const },
     { snoozedUntil: start + hour }, { parent: "parent" },

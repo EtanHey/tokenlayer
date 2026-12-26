@@ -200,9 +200,13 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
     const open: OpenCuts = { ...memory.open };
     for (const interval of pending) try {
-      for (const t of d.cuts(Date.parse(interval.previous), Date.parse(interval.at)))
+      for (const t of d.cuts(Date.parse(interval.previous), Date.parse(interval.at))) {
+        // The replay also sees later cuts. Keep their original retry window.
+        const known = open[t.id];
+        if (known?.run === t.run && Date.parse(known.relaunch) > Date.parse(interval.at)) continue;
         if (!current.some(c => c.id === t.id) && d.now() - t.cutAt < RELAUNCH_MS)
           open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch: interval.at };
+      }
     } catch (error) {
       trouble(error, "T3 state unreadable");
       failed.push(interval);
@@ -251,14 +255,16 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
           const open: OpenCuts = Object.fromEntries(Object.entries(memory.open ?? {}).filter(([, c]) =>
             recent(c.relaunch) && d.now() - c.cutAt < RELAUNCH_MS));
           for (const { thread: t, kind, relaunch } of cuts) {
-            if (kind === "due")
+            if (kind !== "continued" && t.latest && !t.stopped && !t.archived && !t.settled && !t.over && !t.asked)
               open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch };
             else delete open[t.id];
           }
           if (JSON.stringify(open) !== JSON.stringify(memory.open)) { memory.open = open; save("memory", memory); }
           const at = relaunch.at;
           relaunch = tally(relaunch, cuts.filter(v => v.relaunch === at));
-          relaunch.olderOpen = Object.values(open).filter(c => c.relaunch !== at).length;
+          // Keep temporary exclusions for retry, but count only due or unseen cuts.
+          const left = new Set(cuts.filter(v => v.kind === "left").map(v => v.thread.id));
+          relaunch.olderOpen = Object.entries(open).filter(([id, c]) => c.relaunch !== at && !left.has(id)).length;
           seen = { version: 1, server: seen.server, relaunch };
           if (failed.length) seen.pending = failed;
         } else if (memory.open && Object.keys(memory.open).length && relaunch) {
