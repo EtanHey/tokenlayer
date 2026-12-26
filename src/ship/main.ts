@@ -87,7 +87,7 @@ do {
   let pass: PassOutcome = { files: 0, lines: 0, bytes: 0, durationMs: 0 };
   try {
     const r = await shipOnce({ ...opts, shouldStop: () => stopping });
-    pass = { files: r.files, lines: r.lines, bytes: r.bytes, durationMs: Date.now() - started };
+    pass = { ...r, durationMs: Date.now() - started };
     if (r.lines || r.resets) {
       writeOut(`${new Date().toISOString()} files=${r.files} lines=${r.lines} bytes=${r.bytes} resets=${r.resets} deferred=${r.deferred ?? 0}`);
     }

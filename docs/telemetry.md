@@ -262,6 +262,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   and the two names would have two locks. `setup.sh backfill` (`backfill-state.json`) and the Jev drain (`jev-state.json`) do the same.
 - Heartbeat: after each pass the daemon writes one row to `tokenlayer.ship_heartbeat` (schema/012): machine, pass
   time, `ok`/`error`, an error class (`store_unreachable`, `file_errors` or `other`), files, lines, bytes and duration.
+  A pass that ships no lines while failed files wait for retry reports `file_errors`. An otherwise successful
+  pass stays `ok` if it ships other lines, retries successfully or has no work and no deferred failures.
   No paths, messages or content. It writes at most once a minute while the class stays the same, and at once when it
   changes; a write that fails is logged once by class and retried next pass, with no unsent retries, so a down store
   never stalls the loop. Rows expire after 30 days. A `--backfill` never beats. The live rows

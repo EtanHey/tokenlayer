@@ -7,7 +7,7 @@ import { toClickHouseTime } from "../lib/time";
 export const HEARTBEAT_EVERY_MS = 60_000;
 
 export type ErrorClass = "" | "store_unreachable" | "file_errors" | "other";
-export type PassOutcome = { files: number; lines: number; bytes: number; durationMs: number; error?: unknown };
+export type PassOutcome = { files: number; lines: number; bytes: number; deferred?: number; durationMs: number; error?: unknown };
 export type HeartbeatRow = {
   machine: string; ts: string; result: "ok" | "error"; error_class: ErrorClass;
   files: number; lines: number; bytes: number; duration_ms: number;
@@ -25,7 +25,8 @@ export function errorClass(err: unknown): ErrorClass {
 }
 
 export function heartbeatRow(machine: string, pass: PassOutcome, nowMs: number): HeartbeatRow {
-  const error_class = errorClass(pass.error);
+  // Waiting out a failed file's retry delay is healthy only if another file made progress.
+  const error_class = errorClass(pass.error) || (pass.deferred && pass.lines === 0 ? "file_errors" : "");
   return {
     machine, ts: toClickHouseTime(nowMs), result: error_class ? "error" : "ok", error_class,
     files: pass.files, lines: pass.lines, bytes: pass.bytes, duration_ms: Math.max(0, Math.round(pass.durationMs)),
