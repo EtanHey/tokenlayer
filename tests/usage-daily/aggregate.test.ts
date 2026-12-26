@@ -460,6 +460,21 @@ describe("aggregateLocalRoots across harnesses", () => {
   });
 });
 
+test("client input totals combine days within a month and stay separate across months", () => {
+  const first = recentDay().slice(0, 7) + "-01";
+  const last = addDays(first, -1);
+  const row = (day: string, input_tokens: number) => ({
+    day, machine: "test", harness: "codex", client: "codex-cli", project: "demo", model: "test",
+    sessions: 1, messages: 1, input_tokens, output_tokens: 0, cache_read_tokens: 0,
+    cache_creation_tokens: 0, reasoning_tokens: 0, source: "backfill" as const, source_paths: 1,
+  });
+  const totals = summarizeByClientMonth([row(addDays(last, -1), 4), row(last, 6), row(first, 11)]);
+  expect(totals).toHaveLength(2);
+  expect(Object.fromEntries(totals.map(r => [r.month, r.input_tokens]))).toEqual({
+    [last.slice(0, 7)]: 10, [first.slice(0, 7)]: 11,
+  });
+});
+
 describe("CLI flag validation", () => {
   test("rejects conflicting modes, bad --since, bad --days, bad --replace/--allow-lower, and unknown flags", () => {
     const valid = recentDay(10);

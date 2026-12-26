@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "../support/clickhouse-gate";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
@@ -7,7 +7,7 @@ import { applySchema } from "../../src/lib/schema";
 import { ClickHouse } from "../../src/lib/clickhouse";
 import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { rollupDaily, type RollupOptions } from "../../src/usage-daily/rollup";
-import { batches, loadState, saveState } from "../../src/usage-daily/shares";
+import { batches, loadState, saveState, type State } from "../../src/usage-daily/shares";
 import { readExistingDaily, writeDailyDiff } from "../../src/usage-daily/store";
 import type { UsageDailyRow } from "../../src/usage-daily/types";
 
@@ -50,8 +50,9 @@ async function setUp() {
   const kept = new Client(local.client, clock);
   const reference = new Client(local.client, clock, true);
   const warnings: string[] = [];
+  // Without the zeroed rows, as every reader of the table does: only the rollup that saw a line come and go has zeroed its row.
   const daily = (table: string) => local.client.queryJSON(
-    `SELECT * EXCEPT updated_at FROM tokenlayer.${table} FINAL ORDER BY day, machine, harness, client, project, model`);
+    `SELECT * EXCEPT updated_at FROM tokenlayer.${table} FINAL WHERE messages > 0 OR sessions > 0 ORDER BY day, machine, harness, client, project, model`);
   return {
     ch: local.client, kept, reference, clock, file, warnings,
     run: (o: RollupOptions = {}) => rollupDaily(kept, { statePath: file, onWarning: (m) => warnings.push(m), ...o }),
@@ -61,12 +62,23 @@ async function setUp() {
       expect(await daily("usage_daily")).toEqual(await daily(REFERENCE));
       return full;
     },
+    state: () => loadState(file)!,
+    edit(change: (s: State) => void) {
+      const s = loadState(file)!;
+      change(s);
+      saveState(file, s);
+    },
     async stop() {
       await local.stop();
       rmSync(dir, { recursive: true, force: true });
     },
   };
 }
+
+const READS_SHARES = "groupUniqArray(context_session)";
+const FULL = "GROUPING SETS";
+const SIGNATURES = "hash_of_all_files";
+const hoursAgo = (n: number) => new Date(Date.now() - n * 3_600_000);
 
 let serial = 0;
 /** One line of a session file. Its number `n` makes offset, hash and message new, so a line is only repeated on purpose. */
@@ -95,14 +107,14 @@ test("a run reads only the files that changed, and first fill, late lines, relab
     // An existing installation: usage_daily was filled by the full computation. The first run finds nothing to write.
     await rollupDaily(t.kept, {});
     const first = await t.run();
-    expect(first.read).toEqual({ mode: "rebuilt", pathsRead: 2, check: "none" });
+    expect(first.read).toEqual({ mode: "rebuilt", pathsRead: 2, check: "none", fault: false });
     expect(first.rowsWritten).toBe(0);
     await t.same();
     expect(statSync(t.file).mode & 0o777).toBe(0o600);
 
     // The second run compares itself with the full computation, once per day.
-    expect((await t.run()).read).toEqual({ mode: "changed", pathsRead: 0, check: "same" });
-    expect((await t.run()).read).toEqual({ mode: "changed", pathsRead: 0, check: "none" });
+    expect((await t.run()).read).toEqual({ mode: "changed", pathsRead: 0, check: "same", fault: false });
+    expect((await t.run()).read).toEqual({ mode: "changed", pathsRead: 0, check: "none", fault: false });
 
     // Another file's line reads that file only. So does a new generation of the same lines, which must count once.
     await t.ch.insert("session_events", [line({ path: "/b.jsonl", day: d1, harness: "codex" })]);
@@ -119,6 +131,12 @@ test("a run reads only the files that changed, and first fill, late lines, relab
     expect(moved.read.pathsRead).toBe(1);
     expect(moved.rows.filter((r) => r.client === "claude-code-scripted").map((r) => r.day)).toEqual([d3, d1]);
     await t.same();
+
+    // A session that goes on past midnight: its only new line is in a partition where the file had none, the others are as before.
+    await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: recentDay(2) })]);
+    const next = await t.run();
+    await t.same();
+    expect(next.read.pathsRead).toBe(1);
 
     // Rows that leave without any insert: the session id and folder that later lines took over from them go as well.
     await t.ch.insert("session_events", [line({ path: "/old.jsonl", day: d1, session_id: "", cwd: "", message_id: "", type: "event_msg", role: "token_count", harness: "codex",
@@ -137,13 +155,15 @@ test("the scheduled command keeps its state under the home folder, says what it 
   const t = await setUp();
   try {
     const home = join(t.file, "..", "..", "home");
-    const command = async (args: string[] = [], env: Record<string, string> = {}) => {
+    const command = async (args: string[] = [], env: Record<string, string> = {}, complaint = "") => {
       const p = Bun.spawn([process.execPath, "src/usage-daily/main.ts", "rollup", "--days", "7", ...args], {
         stdout: "pipe", stderr: "pipe",
         env: { PATH: process.env.PATH, HOME: home, TOKENLAYER_ENV_FILES: join(home, "none.env"), CLICKHOUSE_URL: t.ch.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", ...env },
       });
       const [out, err] = [await new Response(p.stdout).text(), await new Response(p.stderr).text()];
-      expect([await p.exited, err]).toEqual([0, ""]);
+      expect(await p.exited).toBe(0);
+      if (complaint) expect(err).toContain(complaint);
+      else expect(err).toBe("");
       return out.trim();
     };
     await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: recentDay(1) })]);
@@ -155,6 +175,11 @@ test("the scheduled command keeps its state under the home folder, says what it 
     expect(await command()).toEndWith("read=changed paths_read=0 check=same");
     expect(await command()).toEndWith("read=changed paths_read=0 check=none");
     expect(await command(["--full"])).toEndWith("read=changed paths_read=0 check=same");
+    await t.same();
+    const wrong = loadState(state)!;
+    for (const p of wrong.paths.values()) for (const share of p.shares ?? []) share.input_tokens += 7;
+    saveState(state, wrong);
+    expect(await command(["--full"], {}, "differed from the full computation")).toEndWith("check=different ROLLUP_FAULT");
     await t.same();
   } finally { await t.stop(); }
 }, 30_000);
@@ -181,46 +206,73 @@ test("rows that land while a run reads are in the next run, whatever their inges
       expect(statements).toBeGreaterThan(6);
     }
 
-    // An already expired part lands in an older partition while its file is read, and retention takes it away again: the
-    // partition looks as it did before, but the share was read with that part in it.
+    // A part lands between a file's checksum and its read, and is gone before the next run: the partition looks as it did
+    // before, and the share was read with that part in it. In a partition of the window, and in an older one that retention cleans up.
     const old = recentDay(12);
     await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: old, byte_offset: 1, session_id: "first" })]);
     await t.run();
-    const parts = async () => (await t.ch.queryJSON<{ name: string }>(`SELECT name FROM system.parts WHERE table = 'session_events' AND active AND toDate(min_time) = '${old}' ORDER BY name`)).map((r) => r.name);
-    const before = await parts();
-    await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1, session_id: "", message_id: "x" })]);
+    await t.ch.exec("SYSTEM STOP MERGES tokenlayer.session_events");
+    const parts = async (day: string) => (await t.ch.queryJSON<{ name: string }>(`SELECT name FROM system.parts WHERE table = 'session_events' AND active AND toDate(min_time) = '${day}' ORDER BY name`)).map((r) => r.name);
+    for (const [i, day] of [d1, old].entries()) {
+      await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1, session_id: "", message_id: `x${i}` })]);
+      const before = await parts(day);
+      t.kept.before = async (sql) => {
+        if (!sql.includes(READS_SHARES)) return;
+        t.kept.before = null;
+        await t.ch.insert("session_events", [line({ path: "/a.jsonl", day, byte_offset: 2 + i, message_id: `x${i}`, input_tokens: 1234 })]);
+      };
+      await t.run();
+      const extra = (await parts(day)).filter((p) => !before.includes(p));
+      expect(extra).toHaveLength(1);
+      await t.ch.exec(`ALTER TABLE tokenlayer.session_events DROP PART '${extra[0]}'`);
+      expect(await parts(day)).toEqual(before);
+      const next = await t.run();
+      await t.same();
+      expect(next.read.pathsRead).toBe(1);
+      expect((await t.run()).read.pathsRead).toBe(0);
+    }
+
+    // If it stays, it is in the share already, and does not make the next run read the file again.
+    await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 })]);
     t.kept.before = async (sql) => {
-      if (!sql.includes("groupUniqArray(context_session)")) return;
+      if (!sql.includes(READS_SHARES)) return;
       t.kept.before = null;
-      await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: old, byte_offset: 2, message_id: "x" })]);
+      await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 })]);
     };
-    await t.run();
-    const extra = (await parts()).filter((p) => !before.includes(p));
-    expect(extra).toHaveLength(1);
-    await t.ch.exec(`ALTER TABLE tokenlayer.session_events DROP PART '${extra[0]}'`);
-    await t.run();
+    expect((await t.run()).read.pathsRead).toBe(1);
     await t.same();
+    expect((await t.run()).read.pathsRead).toBe(0);
   } finally { await t.stop(); }
 }, 60_000);
 
-test("a run killed at any statement, a file that cannot be written and two runs at once leave nothing wrong behind", async () => {
+test("a run killed at any statement, a statement that fails, a file that cannot be written and two runs at once leave nothing wrong behind", async () => {
   const t = await setUp();
   try {
     const d1 = recentDay(1);
     await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 }), line({ path: "/b.jsonl", day: recentDay(40), harness: "antigravity" })]);
     await t.run();
     await t.run();
-    for (let at = 0, statements = 1; at < statements; at++) {
-      await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 }), line({ path: `/k${at}.jsonl`, day: recentDay(at % 3) })]);
-      let n = 0;
-      t.kept.before = () => { if (n++ === at) throw new Error("killed"); };
-      await t.run().then(() => {}, (err) => expect(String(err)).toContain("killed"));
-      t.kept.before = null;
-      statements = Math.max(statements, n + (n > at ? 1 : 0));
-      if (n <= at) break;
-      await t.run();
-      await t.same();
+    // Killed: nothing gets through any more. Or one statement fails, and the run goes on if it can.
+    let wentOn = 0;
+    for (const killed of [true, false]) {
+      for (let at = 0, n = 0; n >= at; at++) {
+        await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 }), line({ path: `/k${at}.jsonl`, day: recentDay(at % 3) })]);
+        n = 0;
+        t.kept.before = () => { if (killed ? n++ >= at : n++ === at) throw new Error("killed"); };
+        const done = await t.run().catch((err) => { expect(String(err)).toContain("killed"); });
+        t.kept.before = null;
+        if (done && n > at) {
+          // It computed everything instead, and published the right rows at once.
+          expect(done.read).toEqual({ mode: "full", pathsRead: null, check: "none", fault: true });
+          wentOn++;
+        }
+        if (done) await t.same();
+        await t.run();
+        await t.same();
+      }
     }
+    // The four reads of the shares: the table itself, its parts, the checksums and the files.
+    expect(wentOn).toBe(4);
     expect(readdirSync(join(t.file, "..")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
 
     await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 }), line({ path: "/c.jsonl", day: d1, machine: "m4" })]);
@@ -228,6 +280,18 @@ test("a run killed at any statement, a file that cannot be written and two runs 
     expect(both.map((r) => r.read.pathsRead)).toEqual([2, 2]);
     await t.same();
     expect((await t.run()).read.pathsRead).toBe(0);
+
+    // What a hard kill left behind goes after an hour: only this file's own, and nothing that may still be written.
+    const leave = (name: string, age: number) => {
+      const file = join(t.file, "..", name);
+      writeFileSync(file, "");
+      utimesSync(file, hoursAgo(age), hoursAgo(age));
+      return name;
+    };
+    leave(`usage-daily.json.4711.${crypto.randomUUID()}.tmp`, 2);
+    const stay = [leave(`usage-daily.json.4712.${crypto.randomUUID()}.tmp`, 0), leave("other.json.1.tmp", 2), leave("usage-daily.json.mine.tmp", 2), "usage-daily.json"];
+    await t.run();
+    expect(readdirSync(join(t.file, "..")).sort()).toEqual(stay.sort());
 
     // The state's folder is a file: the rows are published all the same, with a warning.
     writeFileSync(join(t.file, "..", "blocked"), "");
@@ -247,7 +311,6 @@ test("a file that is damaged, from other code, for another table or too short a 
     await t.run();
     await t.run();
     const good = readFileSync(t.file, "utf8");
-    const state = () => loadState(t.file)!;
     for (const bad of ["", good.slice(0, -20), "null", "[]", "{}", JSON.stringify({ ...JSON.parse(good), origin: "other code" })]) {
       writeFileSync(t.file, bad);
       expect((await t.run()).read.mode).toBe("rebuilt");
@@ -270,21 +333,16 @@ test("a file that is damaged, from other code, for another table or too short a 
     await t.same();
 
     // Shares that are wrong in a way no signature shows: the next comparison finds them.
-    const spoil = () => {
-      const s = state();
-      for (const p of s.paths.values()) for (const share of p.shares ?? []) share.input_tokens += 7;
-      saveState(t.file, s);
-    };
-    spoil();
+    t.edit((s) => { for (const p of s.paths.values()) for (const share of p.shares ?? []) share.input_tokens += 7; });
     const caught = await t.run({ full: true });
     expect(caught.read.check).toBe("different");
     expect(t.warnings.at(-1)).toContain("differed from the full computation");
     await t.same();
-    expect((await t.run()).read).toEqual({ mode: "changed", pathsRead: 1, check: "none" });
+    expect((await t.run()).read).toEqual({ mode: "changed", pathsRead: 1, check: "none", fault: false });
     await t.same();
 
     // The full computation cannot run (its memory limit): the rows of the shares go out, and all files are read again.
-    t.kept.before = (sql) => { if (sql.includes("GROUPING SETS")) throw new Error("MEMORY_LIMIT_EXCEEDED"); };
+    t.kept.before = (sql) => { if (sql.includes(FULL)) throw new Error("MEMORY_LIMIT_EXCEEDED"); };
     expect((await t.run({ full: true })).read.check).toBe("failed");
     expect((await t.run()).read).toMatchObject({ pathsRead: 1, check: "none" });
     t.kept.before = null;
@@ -297,14 +355,144 @@ test("a file that is damaged, from other code, for another table or too short a 
   } finally { await t.stop(); }
 }, 60_000);
 
-test("a read stays under the server's limits: at most 250,000 rows and 100 kB of paths, each file whole and once", () => {
-  const path = (i: number, rows: number) => ({ machine: "m1", path: `/${"x".repeat(200)}/it's ${String(i).padStart(5, "0")}`, seen: { a: ["1", recentDay(1), rows] as [string, string, number] }, shares: null });
+test("the daily comparison finds wrong shares also while lines arrive, says when it could not decide, and does not come back every run", async () => {
+  const t = await setUp();
+  try {
+    const d1 = recentDay(1);
+    const add = (path: string, project: string) => t.ch.insert("session_events", [line({ path, day: d1, cwd: `${FIXTURE_HOME}/Gits/${project}` })]);
+    const spoil = () => t.edit((s) => { for (const p of s.paths.values()) if (p.path.startsWith("/quiet")) for (const share of p.shares ?? []) share.input_tokens += 7; });
+    await add("/quiet-a.jsonl", "tokenlayer");
+    await add("/quiet-b.jsonl", "brainlayer");
+    await t.run();
+    expect((await t.run()).read.check).toBe("same");
+
+    // New files in both rows, before each of the first `rounds` full computations and again after it.
+    let n = 0;
+    const disturb = (rounds: number) => {
+      let full = 0;
+      t.kept.before = async (sql) => {
+        if (sql.includes(FULL)) full++;
+        else if (!full || !sql.includes(SIGNATURES)) return;
+        if (full <= rounds) for (const project of ["tokenlayer", "brainlayer"]) await add(`/new-${++n}.jsonl`, project);
+      };
+      return () => { t.kept.before = null; return full; };
+    };
+    spoil();
+    let stop = disturb(1);
+    const found = (await t.run({ full: true })).read;
+    expect(stop()).toBeLessThan(3);
+    expect(found.check).toBe("different");
+    expect(found.fault).toBe(true);
+    expect((await t.run()).read.pathsRead).toBe(6);
+    await t.same();
+
+    stop = disturb(1);
+    expect((await t.run({ full: true })).read).toMatchObject({ check: "same", fault: false });
+    expect(stop()).toBe(2);
+    await t.run();
+    await t.same();
+
+    // It never gets quiet: three times, then not decided. The day stays unchecked, and the next hour is left alone.
+    t.edit((s) => { s.checkedDay = recentDay(1); s.triedAt = null; });
+    spoil();
+    stop = disturb(9);
+    expect((await t.run()).read).toMatchObject({ check: "undecided", fault: false });
+    expect(stop()).toBe(3);
+    expect(t.state().checkedDay).toBe(recentDay(1));
+    expect((await t.run()).read.check).toBe("none");
+    t.edit((s) => { s.checkedDay = recentDay(2); s.triedAt = hoursAgo(1.1).toISOString(); });
+    stop = disturb(9);
+    expect((await t.run()).read).toMatchObject({ check: "undecided", fault: true });
+    stop();
+    t.edit((s) => { s.triedAt = hoursAgo(1.1).toISOString(); });
+    expect((await t.run()).read).toMatchObject({ check: "different", fault: true });
+    await t.run();
+    await t.same();
+
+    // The refresh after the full computation fails: its rows go out, and this comparison waits an hour as well.
+    t.edit((s) => { s.checkedDay = recentDay(1); s.triedAt = null; });
+    let full = false;
+    t.kept.before = async (sql) => {
+      if (sql.includes(FULL)) { full = true; await add("/late.jsonl", "tokenlayer"); }
+      else if (full && sql.includes(SIGNATURES)) throw new Error("no answer");
+    };
+    expect((await t.run()).read).toMatchObject({ check: "failed", fault: true });
+    t.kept.before = null;
+    await t.same();
+    expect((await t.run()).read).toMatchObject({ check: "none", fault: false });
+    // A clock that went back does not put it off.
+    t.edit((s) => { s.triedAt = hoursAgo(-5).toISOString(); });
+    expect((await t.run()).read.check).toBe("same");
+    await t.same();
+  } finally { await t.stop(); }
+}, 60_000);
+
+test("lines corrected in place are read again, whichever stored column of the rule was changed", async () => {
+  const t = await setUp();
+  try {
+    const d1 = recentDay(1);
+    const total = (n: number) => JSON.stringify({ payload: { info: { total_token_usage: { input_tokens: n } } } });
+    await t.ch.insert("session_events", [
+      line({ path: "/a.jsonl", day: d1, message_id: "one" }), line({ path: "/a.jsonl", day: d1, message_id: "two" }),
+      ...[1, 2].map((n) => line({ path: "/b.jsonl", day: d1, harness: "codex", type: "event_msg", role: "token_count", message_id: "", raw: total(n) })),
+    ]);
+    await t.run();
+    await t.run();
+    const changes: [path: string, set: string][] = [
+      ...["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "reasoning_tokens"].map((c): [string, string] => ["/a.jsonl", `${c} = 77`]),
+      ["/a.jsonl", "model = 'model-b'"], ["/a.jsonl", "message_id = 'one'"], ["/a.jsonl", "session_id = 'other'"], ["/a.jsonl", `cwd = '${FIXTURE_HOME}/Gits/brainlayer'`],
+      ["/b.jsonl", `raw = '${total(2)}'`], ["/b.jsonl", "role = 'other'"], ["/b.jsonl", "type = 'other'"],
+    ];
+    for (const [path, set] of changes) {
+      await t.ch.exec(`ALTER TABLE tokenlayer.session_events UPDATE ${set} WHERE path = '${path}' SETTINGS mutations_sync = 2`);
+      expect([set, (await t.run()).read.pathsRead]).toEqual([set, 1]);
+      await t.same();
+    }
+  } finally { await t.stop(); }
+}, 60_000);
+
+test("a read of many files with long names, or of files with many lines, stays under the server's limits", async () => {
+  const t = await setUp();
+  try {
+    const d1 = recentDay(1);
+    await t.ch.insert("session_events", Array.from({ length: 700 }, (_, i) => line({ path: `/${"x".repeat(150)}/it's ${i}.jsonl`, day: d1 })));
+    for (const path of ["/y-1.jsonl", "/y-2.jsonl"]) {
+      await t.ch.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, byte_offset, content_hash, ts, type, input_tokens)
+        SELECT 'm1', 'claude', '${path}', number, toString(number), toDateTime64('${d1} 10:00:00', 3, 'UTC'), 'assistant', 1 FROM numbers(150000)`);
+    }
+    // One of the reads fails: that run computes everything and leaves the state as it was, and the next one makes it good.
+    const reads: string[] = [];
+    let fail = true;
+    t.kept.before = (sql) => {
+      if (!sql.includes(READS_SHARES)) return;
+      reads.push(sql);
+      if (fail && reads.length === 2) throw new Error("no answer");
+    };
+    expect((await t.run()).read).toEqual({ mode: "full", pathsRead: null, check: "none", fault: true });
+    expect(existsSync(t.file)).toBe(false);
+    await t.same();
+    fail = false;
+    reads.length = 0;
+    expect((await t.run()).read).toEqual({ mode: "rebuilt", pathsRead: 702, check: "none", fault: false });
+    await t.same();
+    const longest = Math.max(...reads.map((sql) => Buffer.byteLength(sql)));
+    expect(longest).toBeGreaterThan(130_000);
+    expect(longest).toBeLessThan(262_144);
+    expect(reads.map((sql) => ["/y-1", "/y-2"].filter((p) => sql.includes(p)).length)).not.toContain(2);
+    expect(reads.length).toBeLessThan(8);
+  } finally { await t.stop(); }
+}, 60_000);
+
+test("files are cut into reads of at most 250,000 lines and of the longest statement allowed, each file whole and once", () => {
+  const path = (i: number, rows: number) => ({ machine: "m1", path: `/${String(i).padStart(5, "0")}`, seen: { a: ["1", recentDay(1), rows] as [string, string, number] }, shares: null });
   const paths = [...Array.from({ length: 2000 }, (_, i) => path(i, 10)), path(9000, 900_000), path(9001, 200_000), path(9002, 60_000)];
-  const cut = batches([...paths].reverse());
+  const statement = (batch: readonly { path: string }[]) => batch.map((p) => p.path).join();
+  const cut = batches([...paths].reverse(), statement, 1000);
   expect(cut.flat().map((p) => p.path)).toEqual(paths.map((p) => p.path));
   expect(cut.slice(-3).map((b) => b.length)).toEqual([1, 1, 1]);
-  for (const b of cut) expect(Buffer.byteLength(b.map((p) => p.path).join())).toBeLessThan(100_000);
-  expect(batches([])).toEqual([]);
+  for (const b of cut) expect(statement(b).length).toBeLessThanOrEqual(1000);
+  expect(batches(paths.slice(0, 3), statement, 1)).toHaveLength(3);
+  expect(batches([], statement, 1000)).toEqual([]);
 });
 
 /** Small, seeded and good enough to pick events: the same seed gives the same run on every machine. */
@@ -389,10 +577,35 @@ async function randomEvents(seed: number) {
       "a run is killed": async () => {
         await add(lines(r.pick(files), 3, 5));
         let left = r.int(14);
+        t.kept.before = () => { if (left-- <= 0) throw new Error("killed"); };
+        await t.run({ full: r.chance(0.3) }).catch((err) => { if (!String(err).includes("killed")) throw err; });
+        t.kept.before = null;
+      },
+      "one statement fails": async () => {
+        await add(lines(r.pick(files), 3, 5));
+        let left = r.int(14);
         t.kept.before = () => { if (left-- === 0) throw new Error("killed"); };
         await t.run({ full: r.chance(0.3) }).catch((err) => { if (!String(err).includes("killed")) throw err; });
         t.kept.before = null;
       },
+      "lines come and go while a run reads": async () => {
+        const f = r.pick(files);
+        const parts = async () => (await t.ch.queryJSON<{ name: string }>("SELECT name FROM system.parts WHERE table = 'session_events' AND active")).map((p) => p.name);
+        await t.ch.exec("SYSTEM STOP MERGES tokenlayer.session_events");
+        await add(lines(f, 2, 3));
+        const before = await parts();
+        t.kept.before = async (sql) => {
+          if (!sql.includes(READS_SHARES)) return;
+          t.kept.before = null;
+          await add(lines(f, 6, 3));
+        };
+        await t.run();
+        t.kept.before = null;
+        for (const p of (await parts()).filter((name) => !before.includes(name))) await t.ch.exec(`ALTER TABLE tokenlayer.session_events DROP PART '${p}'`);
+        await t.ch.exec("SYSTEM START MERGES tokenlayer.session_events");
+      },
+      "a repair in place": () => t.ch.exec(`ALTER TABLE tokenlayer.session_events UPDATE output_tokens = ifNull(output_tokens, 0) + 1
+        WHERE path = '${r.pick(files).path.replaceAll("'", "\\'")}' SETTINGS mutations_sync = 2`),
       "two runs at once": async () => {
         await add(lines(r.pick(files), 3, 5));
         await Promise.all([t.run(), t.run()]);
@@ -421,17 +634,17 @@ async function randomEvents(seed: number) {
     let read = 0;
     for (let step = 0; step < STEPS; step++) {
       // Every event at least once, in an order of the seed's own; then any.
-      const name = step < names.length ? names[(step * 7 + seed * 5) % names.length]! : r.pick(names);
+      const name = step < names.length ? names[(step * 11 + seed * 5) % names.length]! : r.pick(names);
       log.push(name);
       await events[name]!();
-      const o = { days: r.chance(0.1) ? 10 : 7, full: r.chance(0.1) };
+      const o = { days: r.chance(0.1) ? 10 : 7, full: r.chance(0.25) };
       const result = await t.run(o);
       if (result.read.mode === "changed") read += result.read.pathsRead!;
       // Its own comparison with the full computation must never find a difference either.
       expect(result.read.check).not.toBe("different");
       await t.same({ days: o.days });
     }
-    // A kill inside the daily comparison is reported as a failed one; nothing else may be.
+    // A statement that was made to fail is reported; nothing else may be.
     expect(t.warnings.filter((w) => !w.endsWith(": killed"))).toEqual([]);
     expect(read).toBeGreaterThan(0);
     expect(new Set(log).size).toBe(names.length);

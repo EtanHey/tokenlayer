@@ -222,7 +222,7 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
 - Every retry and replay (for example after a lost checkpoint) therefore inserts duplicate rows that only a
   background merge collapses. Read `session_events` with `FINAL` for archive counts; use the context view for attributed, credited sums.
 - `raw` is the source line, including LF and any CR, with high-confidence secrets replaced by `[redacted]`
-  (#81, `src/ship/archive-redact.ts`). Only JSON string values are rewritten. Keys, numbers, framing and every
+  (#81, `src/ship/archive-redact.ts`). In valid JSON only string values are rewritten. Keys, numbers, framing and every
   other byte are kept, so a valid line stays valid and the MATERIALIZED facts (token totals, rate limits) are
   unchanged. What is replaced:
   - values of sensitive keys (`password`, `secret`, `api_key`, `access_token`, `authorization`, `cookie`, …);
@@ -231,11 +231,20 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
     (`sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`, `AIza`, `ya29.`, `glpat-`, JWTs), URL passwords,
     and `…password/secret/api_key/…_token = value` assignments.
   
-  A torn or non-JSON line is redacted as plain text. Lines with invalid UTF-8 bytes, and lines with nothing to
-  redact, are archived byte-exact. Not caught: unlabeled secrets in prose, a standalone `Basic` value with no
-  `Authorization:` label, keys spelled with `\uXXXX` escapes, and an array under a sensitive key (for example a
-  `set-cookie` list), whose strings get the in-string rules but are not replaced whole. A `PWD` key is a path, not
-  a password.
+  For torn records and other non-JSON text, the shipper sets the line ending aside and applies the text
+  rules first, before masking a field can remove the start of a larger match. It then finds quoted
+  sensitive names up to 128 UTF-16 code units long followed by a colon and a quoted value, regardless of
+  earlier quotes. It masks the value up to the next unescaped quote or the end of the text. It then checks
+  the entire text for secret patterns, including private key blocks split across quoted pieces. These two
+  steps repeat until the text stops changing. If it still changes on pass four or the scan fails unexpectedly,
+  the whole line is masked. The original line ending is restored. Invalid UTF-8 and lines with nothing to
+  hide keep their original bytes.
+
+  The shipper recognizes `\uXXXX` escapes in keys on the line itself. It does not recursively decode keys in
+  JSON embedded inside a string. A bare quote ends a torn value. A number, array or object under a sensitive
+  key is not masked as a unit. In valid JSON, string values are checked individually, so a private key block
+  split across array elements can escape detection. Other limits include unlabeled secrets in prose and a
+  standalone `Basic` value without an `Authorization:` label. The `PWD` key names a path.
   Blank lines are skipped; an unterminated trailing line waits for LF.
   Every parsed column is a pure function of the **source** line: absent text is empty, absent/invalid time is
   Unix epoch, and token columns retain each line's reported usage. `content_hash`, `line_bytes`, offsets and the
@@ -262,6 +271,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   and the two names would have two locks. `setup.sh backfill` (`backfill-state.json`) and the Jev drain (`jev-state.json`) do the same.
 - Heartbeat: after each pass the daemon writes one row to `tokenlayer.ship_heartbeat` (schema/012): machine, pass
   time, `ok`/`error`, an error class (`store_unreachable`, `file_errors` or `other`), files, lines, bytes and duration.
+  A pass that ships no lines while failed inserts wait for retry reports `file_errors`. An otherwise successful
+  pass stays `ok` if it ships other lines, retries successfully or waits only on local file failures.
+  A single file whose inserts always fail can still trigger the alarm on a quiet Mac.
   No paths, messages or content. It writes at most once a minute while the class stays the same, and at once when it
   changes; a write that fails is logged once by class and retried next pass, with no unsent retries, so a down store
   never stalls the loop. Rows expire after 30 days. A `--backfill` never beats. The live rows
@@ -320,6 +332,7 @@ Spilling cannot guarantee that joins, windows or aggregate states fit. A read th
 fails with code 241. A failed rollup SELECT leaves the previous rows in place for the next 15-minute run.
 An ordinary scheduled run stays far below these limits, because it reads
 [only the files that changed](#what-a-scheduled-rollup-reads); its once-a-day full computation runs one machine at a time.
+If that one fails, the changed files still give the rows; if reading those fails, the run does the full computation.
 The server limits cover both logins. The writer has its own password in
 `~/.config/tokenlayer/clickhouse-writer.env` (mode 600, loaded last by their plists), so the reader's password cannot
 lift the cap. Its hash is rendered into `clickhouse.xml`; `scripts/deploy/setup.sh config` applies a template or
@@ -554,9 +567,12 @@ and works out again only the files whose rows changed (`src/usage-daily/shares.t
 
 1. It compares each partition's parts (`system.parts`: names and hashes) with the last run's. An insert, a merge, retention
    or a dropped or replaced partition all show there.
-2. For changed partitions only, it takes one checksum per file, from narrow columns and never from `raw`.
-3. Files with another checksum are read again, whole, by the same SQL rule as the full computation. The daily rows are the
-   sum of all shares, and are then compared with `usage_daily` as before.
+2. For changed partitions only, it takes one checksum per file, over every stored column the rule reads except `raw`. So a
+   correction in place (`ALTER TABLE ... UPDATE`) is seen, but not one of `raw` alone that changes only the launcher's name
+   (`entrypoint`, `originator`): run `--full` after such a repair, or wait for the daily check.
+3. Files with another checksum are read again, whole, by the same SQL rule as the full computation, and the same statement
+   takes the checksums of the lines it read. The daily rows are the sum of all shares, and are then compared with
+   `usage_daily` as before.
 
 `ingested_at` plays no part in this. It is set when an insert starts, so a slow insert or a clock step can land behind any
 "last run", and rows that retention removes never show in it.
@@ -564,12 +580,24 @@ and works out again only the files whose rows changed (`src/usage-daily/shares.t
 - **The state is a cache:** `~/.local/state/tokenlayer/usage-daily.json` on the M1 (mode 600; it holds file paths and session
   ids, like the shipper's state). Without it, after a change of the rule, a ClickHouse upgrade or a new `session_events` table,
   and for a longer window than it covers, the next run reads every file of the window again, in batches. Nothing else is lost,
-  and `usage_daily` keeps its rows meanwhile. Deleting the file is always safe.
-- **Once per Israel day** the full computation runs as well, one machine after the other, and must give the same rows. If it does not,
-  its rows are published, the log says `differed from the full computation`, and the next run reads every file again.
-  `bin/tokenlayer rollup-daily --days 7 --full` does this at once.
-- **Always the full computation, without the file:** `--all`, `--machine` and `--dry-run`, or an empty
-  `TOKENLAYER_USAGE_DAILY_STATE` for the job. That variable can also name another file.
-- **The log line** ends in `read=changed paths_read=12 check=none`. `read=rebuilt` on every run means the file cannot be written
-  or read.
+  and `usage_daily` keeps its rows meanwhile. Deleting the file is always safe. A `usage-daily.json.*.tmp` beside it is from a
+  run that was killed while writing; a later run removes it once it is an hour old.
+- **If the changed files cannot be read** (any error), that run does the full computation instead, logs `read=full` and the
+  reason, and leaves the file as it was.
+- **Once per Israel day** the full computation runs as well, one machine after the other, and must give the same rows. Rows
+  that differ because lines arrived meanwhile are compared again without the files that moved, three times at most.
+  `bin/tokenlayer rollup-daily --days 7 --full` does this at once. `check=` in the log line says how it ended:
+  - `same`: nothing more until the next day.
+  - `different`: the full computation's rows were published. The next run reads every file again, so it logs `read=changed`
+    with a large `paths_read`.
+  - `failed`: if the full computation itself failed (its memory limit), the shares' rows were published and the next run
+    reads every file again, as above. If a later step of the check failed, the full computation's rows were published, and
+    the check runs again after an hour.
+  - `undecided`: new lines kept arriving. The full computation's rows were published, and the check runs again after an hour.
+- **Off switch:** an empty `TOKENLAYER_USAGE_DAILY_STATE` makes every run the full computation; the variable can also name
+  another file. Set it in the env file the job loads (its plist names it); an edit of the plist itself is drift. `--all`,
+  `--machine` and `--dry-run` never use the file.
+- **The log line** ends in `read=changed paths_read=12 check=none`, plus the word `ROLLUP_FAULT` when something needs a look
+  if it stays: the changed files could not be read, a check ended `different` or `failed`, no check was decided for a whole
+  day, or the file could not be written. The error log has the reason.
 - **Roll back** needs nothing: an older release ignores the file, and a newer one compares it with the store again.

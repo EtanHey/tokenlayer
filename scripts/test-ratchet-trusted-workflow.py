@@ -1,4 +1,4 @@
-"""Execute the workflow shell: repaired bases run only their archived judge."""
+"""Execute the workflow's own shell: the judge and the suite runner are the base's archived files, never the PR's."""
 import os
 from pathlib import Path
 import subprocess
@@ -7,19 +7,21 @@ import textwrap
 
 workflow = Path('.github/workflows/ci.yml').read_text()
 # Candidate correctness is still required by the base-owned pass row. Avoid a
-# third full-suite execution before the two ratchet measurements.
+# third full-suite execution beside the two ratchet measurements.
 assert '      - run: bun test\n' not in workflow
-step = textwrap.dedent(workflow.split('      - name: Ratchet (trusted base versus this PR)\n', 1)[1]
-                       .split('        run: |\n', 1)[1].split('      - name: Summarize local ClickHouse', 1)[0].split('  raise-floor:', 1)[0])
 
-with TemporaryDirectory(prefix='trusted-workflow-') as tmp:
-    root = Path(tmp)
 
-    def git(*args):
-        return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+def shell(name):
+    """The one step of that name, up to the next step."""
+    assert workflow.count(f'      - name: {name}\n') == 1, name
+    step = workflow.split(f'      - name: {name}\n', 1)[1].split('        run: |\n', 1)[1]
+    return textwrap.dedent(step.split('\n      - ', 1)[0] + '\n')
 
-    git('init', '-q', '--template=')
-    judge = """import assert from 'node:assert/strict';
+
+ratchet = shell('Ratchet (trusted base versus this PR)')
+suite = shell("Run one phase of this tree's suite with the base's runner")
+
+JUDGE = """import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -29,38 +31,106 @@ assert.equal(readFileSync(fileURLToPath(import.meta.url), 'utf8'),
 assert.equal(process.argv[2], 'ratchet/rows.json');
 const runner = process.env.RATCHET_SUITE_RUNNER;
 assert.ok(runner.includes('/.local/trusted-') && runner.endsWith('/ratchet/ci-unit-suite.mjs'));
-assert.equal(readFileSync(runner, 'utf8').trim(), '// base suite runner');
+assert.match(readFileSync(runner, 'utf8'), /^\\/\\/ base suite runner$/m);
+// An older runner starts the suites here. They must not see variables of results that nobody made: this PR's own
+// tests start this PR's runner, which would then look for a result instead of running.
+const handed = Object.keys(process.env).filter(name => /^RATCHET_SUITE_(BASE|CANDIDATE)_/.test(name));
+assert.equal(handed.length, readFileSync(runner, 'utf8').includes('checkHandedOver') ? 4 : 0);
 console.log('ARCHIVED_BASE_REF_JUDGE');
 process.exit(23);
 """
-    files = {
-        'ratchet/table.mjs': judge,
-        'ratchet/guard.mjs': '// repaired supported base\n',
-        'ratchet/ci-unit-suite.mjs': '// base suite runner\n',
-        'ratchet/rows.json': '{}\n',
-        'scripts/bench-redact.ts': '// archive closure fixture\n',
-        'src/lib/local-clickhouse.ts': '// archive closure fixture\n',
-        'src/lib/clickhouse.ts': '// archive closure fixture\n',
-        'src/lib/redact.ts': '// archive closure fixture\n',
-        'src/lib/egress.ts': '// archive closure fixture\n',
-        'tests/fixtures/control': 'archive fixture\n',
-    }
-    for path, value in files.items():
-        target = root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(value)
-    git('add', '.')
-    git('-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid',
-        'commit', '-qm', 'trusted workflow fixture')
-    base = git('rev-parse', 'HEAD')
-    (root / 'ratchet/table.mjs').write_text("throw Error('CANDIDATE_JUDGE_EXECUTED');\n")
-    (root / 'scripts/repair-ratchet-context.py').write_text("raise RuntimeError('CANDIDATE_BRIDGE_EXECUTED')\n")
-    (root / 'hashlib.py').write_text("raise RuntimeError('CANDIDATE_HASHLIB_EXECUTED')\n")
-    (root / 'ratchet/ci-unit-suite.mjs').write_text("throw Error('CANDIDATE_SUITE_RUNNER_EXECUTED');\n")
-    result = subprocess.run(['bash', '-c', step], cwd=root, capture_output=True, text=True,
-                            env={**os.environ, 'RATCHET_BASE_REF': base})
-    assert result.returncode == 23, (result.returncode, result.stdout, result.stderr)
-    assert result.stdout.strip() == 'ARCHIVED_BASE_REF_JUDGE', result.stdout
-    assert 'CANDIDATE_' not in result.stderr, result.stderr
+OLDER_RUNNER = """// base suite runner
+if (process.argv[2]) throw Error('an older runner knows no modes');
+"""
+# It stands in for the base's runner, and answers as FAKE says.
+RUNNER = """// base suite runner
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+function checkHandedOver() { console.log('ARCHIVED_BASE_REF_CHECK'); }
+assert.match(fileURLToPath(import.meta.url), /\\/.local\\/trusted-[^/]+\\/ratchet\\/ci-unit-suite.mjs$/);
+const [mode, target] = process.argv.slice(2);
+if (mode === 'check') checkHandedOver();
+else {
+  assert.equal(mode, process.env.PHASE);
+  assert.ok(target.includes('/.local/trusted-'));
+  if (process.env.FAKE !== 'no-record') writeFileSync(target, `{"by":"the base's runner"}`);
+}
+if (process.env.FAKE) process.exit(9);
+"""
 
-print('trusted workflow: archived judge and adopted suite runner selected; candidate judge/bridge/modules ignored; judge exit propagated')
+
+def scenario(runner, script, **env):
+    """Run one workflow step in a repository whose base has `runner` and whose working tree is hostile."""
+    with TemporaryDirectory(prefix='trusted-workflow-') as tmp:
+        root = Path(tmp)
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+        git('init', '-q', '--template=')
+        files = {
+            'ratchet/table.mjs': JUDGE,
+            'ratchet/guard.mjs': '// repaired supported base\n',
+            'ratchet/ci-unit-suite.mjs': runner,
+            'ratchet/rows.json': '{}\n',
+            'scripts/bench-redact.ts': '// archive closure fixture\n',
+            'src/lib/local-clickhouse.ts': '// archive closure fixture\n',
+            'src/lib/clickhouse.ts': '// archive closure fixture\n',
+            'src/lib/redact.ts': '// archive closure fixture\n',
+            'src/lib/egress.ts': '// archive closure fixture\n',
+            'tests/fixtures/control': 'archive fixture\n',
+        }
+        for path, value in files.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(value)
+        git('add', '.')
+        git('-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid',
+            'commit', '-qm', 'trusted workflow fixture')
+        base = git('rev-parse', 'HEAD')
+        (root / 'ratchet/table.mjs').write_text("throw Error('CANDIDATE_JUDGE_EXECUTED');\n")
+        (root / 'scripts/repair-ratchet-context.py').write_text("raise RuntimeError('CANDIDATE_BRIDGE_EXECUTED')\n")
+        (root / 'hashlib.py').write_text("raise RuntimeError('CANDIDATE_HASHLIB_EXECUTED')\n")
+        # The word that marks a runner with phases must not be believed from the PR's copy either.
+        (root / 'ratchet/ci-unit-suite.mjs').write_text("throw Error('CANDIDATE_SUITE_RUNNER_EXECUTED checkHandedOver');\n")
+        output = root / 'github-output'
+        output.write_text('')
+        result = subprocess.run(['bash', '-c', script], cwd=root, capture_output=True, text=True,
+                                env={**os.environ, 'RATCHET_BASE_REF': base, 'RATCHET_MEASURE_REF': base,
+                                     'GITHUB_OUTPUT': str(output), **env})
+        assert 'CANDIDATE_' not in result.stderr, result.stderr
+        return result, output.read_text()
+
+
+def judged(expected, code, runner, **env):
+    # GitHub sets all four always; they are empty when the suite jobs of an older base had nothing to do.
+    results = {f'RATCHET_SUITE_{side}_{phase}': '' for side in ('BASE', 'CANDIDATE') for phase in ('PARALLEL', 'SERIAL')}
+    result, _ = scenario(runner, ratchet, **results, **env)
+    assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
+    assert result.stdout.split() == expected, result.stdout
+
+
+judged(['ARCHIVED_BASE_REF_JUDGE'], 23, OLDER_RUNNER)
+judged(['ARCHIVED_BASE_REF_CHECK', 'ARCHIVED_BASE_REF_JUDGE'], 23, RUNNER)
+# A result that does not check out ends the job before the judge can take it for a red main.
+judged(['ARCHIVED_BASE_REF_CHECK'], 9, RUNNER, FAKE='refused')
+judged([], 1, RUNNER, RATCHET_MEASURE_REF='')
+
+RECORD = """record={"by":"the base's runner"}\n"""
+for side, phase, fake, code, output in (
+    ('base', 'parallel', '', 0, RECORD),
+    ('candidate', 'serial', '', 0, RECORD),
+    ('base', 'serial', 'red', 0, RECORD),
+    ('candidate', 'parallel', 'red', 9, RECORD),
+    # No result at all is a broken job on either side, not a red suite.
+    ('base', 'parallel', 'no-record', 1, ''),
+    ('candidate', 'parallel', 'no-record', 1, ''),
+):
+    result, written = scenario(RUNNER, suite, SIDE=side, PHASE=phase, FAKE=fake)
+    assert (result.returncode, written) == (code, output), (side, phase, fake, result.returncode, written, result.stderr)
+result, written = scenario(OLDER_RUNNER, suite, SIDE='base', PHASE='parallel')
+assert (result.returncode, written) == (0, ''), (result.returncode, written, result.stderr)
+
+print('trusted workflow: archived judge and suite runner selected in every job; candidate judge/bridge/modules/runner ignored; '
+      'judge exit propagated; refused results stop before the judge; a phase without a result is red')

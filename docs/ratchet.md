@@ -19,6 +19,62 @@ helper. `python3 scripts/test-ratchet-archive.py` exercises the actual CI shell
 with an oversized fixture in both states, fault cleanup, source parity and
 policy rejection; its dependency-free fixture stubs only `bun install`.
 
+### The jobs of a CI run
+
+`ci` is the only check that `main` requires. It runs always and is green only when every other job ended with
+exactly `success`; failed, cancelled, skipped, missing and unreadable are red. A PR whose base is not `main` gets
+`ci (base is not main)` instead: its judge is that base's, and moving the PR to `main` must not carry the result over.
+
+**After a label or body edit.** The edit starts a new run on the same commit, and GitHub creates that run's `ci` only
+when the other jobs have ended. Until then the check list still shows the earlier `ci`, perhaps green, but GitHub does
+not let it count: it takes a required check from the newest run of the workflow, and there it is missing. Seen on
+26 December 2026 on a throwaway PR (#455) with one job before `ci`:
+
+| State of the same commit | GitHub's merge state |
+|---|---|
+| `ci` green, all ended | `CLEAN` |
+| Body edited; new run going, its `ci` not there yet, the earlier `ci` still green | `BLOCKED`, at the first reading 8 seconds after the edit and at every reading until the new `ci` ended |
+| `ci` green, a job that is not required still running (the control) | `UNSTABLE` |
+
+Between the edit and the start of its run (4 seconds there) the earlier result counts. Meanwhile
+`gh pr checks --required` prints the earlier `ci` and says "pass": do not merge on that command alone. Plain
+`gh pr checks` says "pending", and by its code `merge-preflight` refuses while a job runs.
+
+Do not add an early check named `ci` to make this visible. Three forms were tried there. A first job that is also
+named `ci`, whether it fails or is cancelled, counts beside the real one, and the PR stays `BLOCKED` after a green
+result. A check made through the API needs a write right, waited 2 minutes for a machine, landed among the checks of
+another workflow and stays pending until something ends it.
+
+| Job | What it runs |
+|---|---|
+| `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow |
+| `suite-main-parallel`, `suite-main-serial` | One phase each of the unit suite on `main`'s tree |
+| `suite-pr-parallel`, `suite-pr-serial` | The same on the PR's tree |
+| `ci`, after all of them | First that each job above succeeded, then the judge and every other row, on both trees, on one machine |
+
+There are only two stages, because every stage waits for a free machine again when many PRs run at once. "Main" is the
+commit that GitHub merged the PR into (the first parent of the merge commit), which is the same for every job of a run.
+
+The four suite jobs use the base's runner, `ci-unit-suite.mjs parallel` or `serial`. Each prints its result (commit,
+side, phase, passed count, and passed and skipped tests per file) into its own job output. In the job `ci` the
+same runner takes the two results of a tree instead of running it, lists the tree's test files itself, and accepts
+only results that together hold exactly those files. A failed suite on `main` stays "main is red". A result that is
+missing, malformed or about another commit fails the job before the judge starts (`ci-unit-suite.mjs check`). After a
+red job the judge does not run: the red job's own log names the failed tests, and a warning says when `main`'s suite
+is red as well.
+
+**Who can write a result.** GitHub ties a job output to the job that set it. `main`'s two jobs check out `main` and run
+the base's runner, so no code of the PR runs on the machine that makes `main`'s number. Artifacts and caches are not
+used for results: any job of a run can write those. As before, a PR can change `.github/workflows/ci.yml` itself, so
+workflow changes need review.
+
+**PRs with an older base.** GitHub keeps a PR's `base.sha` from when it was opened, while its workflow comes from the
+merge with today's `main`. When that base has a runner without phases, the four suite jobs say so and end, and the
+job `ci` runs both suites itself, one after the other. That run is right but slow.
+
+The timed rows stay together in the job `ci`: redactor speed is measured on both trees on that machine, and ingest
+alternates between them.
+
 First-adoption boundary: base `e1cd4224f3d6adc84f46c899cf043f5702104667` predates this guard. Only that SHA runs its own trusted legacy measurements and then the new candidate judge; that reviewed bootstrap cannot prove the new guard's trust until merged. Every later base must supply the guard; there is no generic fallback. Workflow changes still require review; the lead must separately require this check in branch protection.
 
 Bun and ClickHouse on PATH are required. Under Node, the runner looks up Bun once per batch of rows that includes direct `bun` commands. It skips relative and empty PATH entries, so a tree under measurement can never supply its own `bun`, and it skips any `bun` linked to the vite-plus executable `vp`. If no usable Bun remains, direct Bun rows report missing measurements and independent rows still run. The baseline install still requires Bun before measurements begin.
@@ -31,7 +87,7 @@ Local: `RATCHET_BASE_REF=origin/main node /path/to/trusted/ratchet/table.mjs rat
 
 R1 numeric max rows may specify `allowance` (absolute units), `growth` (fraction of main), or both; the budget is main plus the smaller allowance. Missing main measurements fail. All changes to these fields on existing rows require the existing `ratchet-change` label and exact per-row disclosure; they cannot silently relax a ceiling.
 
-The trusted base archives its R1 harness and fixtures, then imports each source tree's serializers, shipper and schema. Policy is checked against the PR base; measurements use `origin/main` in the same job, including stacks. One run-scoped receipt per tree shares the expensive replay across rows and never reuses a previous invocation.
+The trusted base archives its R1 harness and fixtures, then imports each source tree's serializers, shipper and schema. Policy is checked against the PR base; measurements use the commit that `main` had when the run started, including stacks. One run-scoped receipt per tree shares the expensive replay across rows and never reuses a previous invocation.
 
 The replay generates 50,000 deterministic lines and verifies every row through FINAL. The judge samples `ship-ingest-rows-s` using five alternating base/PR pairs through the same trusted harness, comparing the two medians and printing all ten samples. Each sample includes production parsing, batching and confirmed inserts at unlimited replay rate. `--ingest-sample` never reuses a receipt. Keep ingest throughput report-only until three CI runs justify a band of at least 25%; local measurements do not establish shared-runner variance. Append-to-FINAL lag is one observed replay per tree.
 
@@ -195,7 +251,7 @@ TOKENLAYER_RATCHET_OUTBOX=$OUTBOX scripts/deploy/setup.sh ratchet-live   # later
 
 Normal tests retain 40-trial shipper property smoke checks (`TOKENLAYER_PROPERTY_N` defaults to 40).
 Long `*.property.test.ts` entries are excluded from default discovery. `bun run test:property` explicitly
-runs them with `TOKENLAYER_PROPERTY_N=300`; the required `ci` job gives that step its own 10-minute budget.
+runs them with `TOKENLAYER_PROPERTY_N=300`; the `property` job, which the required `ci` check waits for, gives that step its own 10-minute budget.
 The full step retains all archive assertions and checks 300 completed operation sequences / 1,200 SIGKILLs.
 Ratchet commands and limits stay unchanged; their default measurements include the short smoke checks.
 
@@ -243,7 +299,7 @@ Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.
 
 ### Local ClickHouse phase evidence
 
-The baseline and candidate suites run sequentially. The CI job sets
+The baseline and candidate suites run on separate machines. Every CI job that starts ClickHouse sets
 `TOKENLAYER_CH_TIMING_FILE` to a runner-temporary JSONL file and always renders it
 with `scripts/summarize-local-clickhouse.mjs`, including after a suite timeout.
 Each owned server records spawn-to-ready and teardown milliseconds. Teardown also

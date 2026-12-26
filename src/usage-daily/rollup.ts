@@ -15,7 +15,7 @@ import {
 } from "./types";
 import { formerGitsSQL, repoSQL } from "../lib/repo";
 import { foldWorktreeSQL } from "./project";
-import { loadState, refreshShares, saveState, sumShares, type State } from "./shares";
+import { loadState, pathPairs, refreshShares, saveState, sumShares, sweepState, type PathName, type Refreshed, type State } from "./shares";
 
 export type RollupOptions = {
   /** Number of recent Israel days to recompute (default 7). Ignored when `all: true`. */
@@ -44,8 +44,13 @@ export type RollupRead = {
    */
   mode: "full" | "changed" | "rebuilt";
   pathsRead: number | null;
-  /** How the full computation compared, when it ran beside the shares. */
-  check: "none" | "same" | "different" | "failed";
+  /**
+   * How the full computation compared, when it ran beside the shares. `undecided`: new lines kept arriving in the rows that
+   * differed. `failed`: it, or the refresh after it, could not run.
+   */
+  check: "none" | "same" | "different" | "undecided" | "failed";
+  /** Something went wrong that a person should see if it stays. The log line then ends in the word ROLLUP_FAULT. */
+  fault: boolean;
 };
 
 export type RollupResult = {
@@ -103,8 +108,11 @@ export function buildRollupSQL(
     machine?: string;
     readonly?: boolean;
     floors?: ReadonlyMap<string, MachineLiveFloor>;
+    /** Session files to leave out. */
+    without?: readonly PathName[];
   } = {},
 ): string {
+  const withoutClause = opts.without?.length ? ` AND (e.machine, e.path) NOT IN (${pathPairs(opts.without)})` : "";
   const machineClause = opts.machine ? ` AND machine = '${assertValidMachine(opts.machine)}'` : "";
   const eMachineClause = opts.machine ? ` AND e.machine = '${assertValidMachine(opts.machine)}'` : "";
 
@@ -140,7 +148,7 @@ export function buildRollupSQL(
     ownedClause = `\n      AND (${predicates.join(" OR ")})`;
   }
 
-  return `WITH ${activeCte}${creditedCTEs(eMachineClause + pathFilter, dayFilter + ownedClause)}
+  return `WITH ${activeCte}${creditedCTEs(eMachineClause + pathFilter + withoutClause,dayFilter + ownedClause)}
 SELECT grouping(day) AS is_total,
        toString(day) AS day,
        machine, harness, client, project, model,
@@ -296,7 +304,7 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
 }
 
 export type Computed = { rows: RollupQueryRow[]; sourcePaths: number };
-const NOT_KEPT: RollupRead = { mode: "full", pathsRead: null, check: "none" };
+const NOT_KEPT: RollupRead = { mode: "full", pathsRead: null, check: "none", fault: false };
 
 /** Every row by its key, written the same way whether its numbers came from the server as text or from the shares. */
 function comparable(c: Computed): Map<string, string> {
@@ -306,54 +314,109 @@ function comparable(c: Computed): Map<string, string> {
   ]));
 }
 
+/** A comparison that failed or stayed undecided begins again after this long at the earliest. */
+const CHECK_AGAIN_MS = 3_600_000;
+/** How often one comparison may run the full computation. From the second time on, only for the machines not decided yet. */
+const CHECK_ROUNDS = 3;
+
+/** A part of the full computation: some machines, without some session files, in statements of at most `maxText` bytes. */
+type Part = { machines: ReadonlySet<string>; without: readonly PathName[]; maxText: number };
+
 /**
  * The rows added up from the stored shares, refreshed first. Once per Israel day (and with `full`) the full computation
- * runs between two refreshes. A row that both refreshes agree on had no arrivals in between, so the full computation must
- * agree as well. If it does not, its rows are the ones published and the next run works every share out again.
+ * runs between two refreshes and must agree with one of them, row by row. Lines that arrive meanwhile can make a row differ
+ * in all three. Such a row is not decided: the full computation runs again without the files that moved, whose shares this
+ * run has just read anew. Unless the comparison ends in `same`, the rows of the full computation are the ones published.
+ * An error in the shares never stops the table: that run computes everything, as it would without them.
  */
 async function computeFromShares(
   ch: ClickHouse,
   o: {
     file: string; sinceDay: string; today: string; full: boolean;
     owned: (r: Pick<UsageDailyRow, "machine" | "harness" | "client" | "day">) => boolean;
-    computeFull: () => Promise<Computed>;
+    /** Null when the statement for a part would be too long. */
+    computeFull: (part?: Part) => Promise<Computed | null>;
     warn: (msg: string) => void;
   },
 ): Promise<Computed & { read: RollupRead }> {
-  const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+  let fault = false;
+  const warn = (what: string, err?: unknown) => {
+    fault = true;
+    o.warn(`rollup-daily: ${what}${err === undefined ? "" : `: ${err instanceof Error ? err.message : String(err)}`}`);
+  };
   const save = (state: State) => {
     // The rows are right without the file. The next run only has more to read.
-    try { saveState(o.file, state); } catch (err) { o.warn(`rollup-daily: could not write ${o.file}: ${message(err)}`); }
+    try { saveState(o.file, state); } catch (err) { warn(`could not write ${o.file}`, err); }
   };
   const forget = (state: State): State => ({ ...state, checkedDay: o.today, partitions: {}, paths: new Map() });
 
-  const first = await refreshShares(ch, loadState(o.file), o.sinceDay);
-  const computed = sumShares(first.shares.values(), o.owned);
-  const read: RollupRead = { mode: first.rebuilt ? "rebuilt" : "changed", pathsRead: first.pathsRead, check: "none" };
-  save(first.state);
+  sweepState(o.file);
+  let first: Refreshed;
+  try {
+    first = await refreshShares(ch, loadState(o.file), o.sinceDay);
+  } catch (err) {
+    warn("the changed files could not be read; this run computes everything instead", err);
+    return { ...(await o.computeFull())!, read: { ...NOT_KEPT, fault } };
+  }
+  const result = (c: Computed, check: RollupRead["check"]) =>
+    ({ ...c, read: { mode: first.rebuilt ? "rebuilt" as const : "changed" as const, pathsRead: first.pathsRead, check, fault } });
+  const sinceTried = Date.now() - Date.parse(first.state.triedAt ?? "");
   // A rebuild has just read everything; the run after it does the comparison.
-  if (!o.full && (first.rebuilt || first.state.checkedDay === o.today)) return { ...computed, read };
+  const due = o.full || (!first.rebuilt && first.state.checkedDay !== o.today && !(sinceTried >= 0 && sinceTried < CHECK_AGAIN_MS));
+  // Stored before it begins, so that a run killed in it does not make the next one begin it again.
+  if (due) first.state.triedAt = new Date().toISOString();
+  save(first.state);
+  const computed = sumShares(first.shares.values(), o.owned);
+  if (!due) return result(computed, "none");
 
   let full: Computed;
   try {
-    full = await o.computeFull();
+    full = (await o.computeFull())!;
   } catch (err) {
     // It may have outgrown its memory limit. Reading every file again, in batches, is a repair as well.
-    o.warn(`rollup-daily: the full computation failed; the next run reads every file again instead: ${message(err)}`);
+    warn("the full computation failed; the next run reads every file again instead", err);
     save(forget(first.state));
-    return { ...computed, read: { ...read, check: "failed" } };
+    return result(computed, "failed");
   }
-  const second = await refreshShares(ch, first.state, o.sinceDay);
-  const later = sumShares(second.shares.values(), o.owned);
-  const [a, b, c] = [comparable(computed), comparable(full), comparable(later)];
-  const wrong = [...new Set([...a.keys(), ...b.keys(), ...c.keys()])].filter((k) => a.get(k) === c.get(k) && a.get(k) !== b.get(k));
-  if (wrong.length > 0) {
-    o.warn(`rollup-daily: ${wrong.length} row(s) differed from the full computation. Its rows were published; the next run reads every file again. First: ${wrong[0]!.replaceAll("\0", " ")}`);
-    save(forget(second.state));
-    return { ...full, read: { ...read, check: "different" } };
+
+  let [from, reference]: [Refreshed, Computed | null] = [first, full];
+  let machines: ReadonlySet<string> | null = null;
+  const without = new Map<string, PathName>();
+  try {
+    for (let round = 1; reference; round++) {
+      const to = await refreshShares(ch, from.state, o.sinceDay);
+      const rowsOf = (r: Refreshed, keep: (key: string) => boolean) =>
+        comparable(sumShares([...r.shares].filter(([key, p]) => keep(key) && (!machines || machines.has(p.machine))).map(([, p]) => p), o.owned));
+      const compared = (key: string) => !without.has(key);
+      const moved = new Set([...to.moved].filter(compared));
+      const [a, b, c] = [rowsOf(from, compared), comparable(reference), rowsOf(to, compared)];
+      const open = [...new Set([...a.keys(), ...b.keys(), ...c.keys()])].filter((k) => b.get(k) !== a.get(k) && b.get(k) !== c.get(k));
+      if (open.length === 0) {
+        save({ ...to.state, checkedDay: o.today });
+        return result(sumShares(to.shares.values(), o.owned), "same");
+      }
+      // A file that moved explains a difference in its own rows, and may explain a row that only the full computation has.
+      const touched = new Set([from, to].flatMap((r) => [...rowsOf(r, (key) => moved.has(key)).keys()]));
+      const wrong = open.filter((k) => moved.size === 0 || ((a.has(k) || c.has(k)) && !touched.has(k)));
+      if (wrong.length > 0) {
+        warn(`${wrong.length} row(s) differed from the full computation. Its rows were published; the next run reads every file again. First: ${wrong[0]!.replaceAll("\0", " ")}`);
+        save(forget(to.state));
+        return result(full, "different");
+      }
+      save(to.state);
+      if (round === CHECK_ROUNDS) break;
+      for (const key of moved) without.set(key, (to.shares.get(key) ?? from.shares.get(key))!);
+      const undecided = new Set(open.map((k) => k.split("\0")[1]!));
+      reference = await o.computeFull({ machines: undecided, without: [...without.values()], maxText: to.maxText });
+      [from, machines] = [to, undecided];
+    }
+  } catch (err) {
+    warn("the comparison with the full computation could not end; its rows were published", err);
+    return result(full, "failed");
   }
-  save({ ...second.state, checkedDay: o.today });
-  return { ...later, read: { ...read, check: "same" } };
+  // It begins again in an hour. A whole day without an answer is worth a look.
+  if ((first.state.checkedDay ?? "") < addDays(o.today, -1)) warn("new lines kept arriving in the rows that differ from the full computation; its rows were published");
+  return result(full, "undecided");
 }
 
 export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Promise<RollupResult> {
@@ -396,10 +459,10 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     return minLiveDay !== null && r.day >= minLiveDay;
   };
 
-  const computeFull = async (machine: string | undefined): Promise<Computed> => {
-    const rawRows = await ch.queryJSON<RollupQueryRow & { is_total: string | number }>(
-      buildRollupSQL({ windowStartDay, machine, readonly, floors: floor.byMachine }),
-    );
+  const fullSQL = (machine: string | undefined, without?: readonly PathName[]) =>
+    buildRollupSQL({ windowStartDay, machine, readonly, floors: floor.byMachine, without });
+  const computeFull = async (sql: string): Promise<Computed> => {
+    const rawRows = await ch.queryJSON<RollupQueryRow & { is_total: string | number }>(sql);
     return {
       rows: rawRows.filter((r) => Number(r.is_total) === 0 && isOwnedByRollup(r)),
       sourcePaths: Number(rawRows.find((r) => Number(r.is_total) === 1)?.source_paths ?? 0),
@@ -412,17 +475,20 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
           owned: isOwnedByRollup, warn: opts.onWarning ?? (() => {}),
           // One machine after the other: every row and every path belongs to one, and all of them together come close to
           // the statement's memory limit.
-          computeFull: async () => {
+          computeFull: async (part) => {
+            const statements = [...floor.byMachine.keys()].sort().filter((m) => part?.machines.has(m) ?? true)
+              .map((m) => fullSQL(m, part?.without.filter((p) => p.machine === m)));
+            if (part && statements.some((sql) => Buffer.byteLength(sql) > part.maxText)) return null;
             const all: Computed = { rows: [], sourcePaths: 0 };
-            for (const machine of [...floor.byMachine.keys()].sort()) {
-              const one = await computeFull(machine);
+            for (const sql of statements) {
+              const one = await computeFull(sql);
               all.rows.push(...one.rows);
               all.sourcePaths += one.sourcePaths;
             }
             return all;
           },
         })
-      : { ...(await computeFull(opts.machine)), read: NOT_KEPT };
+      : { ...(await computeFull(fullSQL(opts.machine))), read: NOT_KEPT };
   const toRow = (r: RollupQueryRow, prefix: "" | "gits_"): UsageDailyRow => ({
     day: r.day,
     machine: r.machine,

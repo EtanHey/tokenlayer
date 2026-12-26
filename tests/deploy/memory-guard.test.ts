@@ -37,7 +37,7 @@ test('writer rollup and dry run both bound the expensive SELECT', () => {
     expect(sql.includes('readonly=1')).toBe(readonly);
   }
   // The scheduled run's own reads of session_events carry the same limits.
-  for (const sql of [checksumsSQL(['p']), sharesSQL([{ machine: 'm1', path: '/a' }], ['p'], recentDay(7))]) expect(sql).toEndWith(readLimits());
+  for (const sql of [checksumsSQL(['p']), sharesSQL([{ machine: 'm1', path: '/a' }], ['p'], recentDay(7))]) expect(sql).toContain(`\n${readLimits()}`);
 });
 
 test('the rollup carries the repo rule itself, so an install or a rollback cannot pair it with another version', () => {
