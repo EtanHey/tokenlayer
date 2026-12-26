@@ -1,11 +1,11 @@
-import { expect, test as unit } from "bun:test";
+import { afterAll, expect, test as unit } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "../support/clickhouse-gate";
+import { concurrentTest as test } from "../support/clickhouse-gate";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { applySchema } from "../../src/lib/schema";
 import { ClickHouse } from "../../src/lib/clickhouse";
-import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
+import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 import { rollupDaily, type RollupOptions } from "../../src/usage-daily/rollup";
 import { batches, loadState, refreshShares, saveState, sharesSQL, type State } from "../../src/usage-daily/shares";
 import { readExistingDaily, writeDailyDiff } from "../../src/usage-daily/store";
@@ -21,7 +21,17 @@ const REFERENCE = "usage_daily_reference";
 /** A client that can publish to the reference table, move the server's clock, and act before or fail a statement. */
 class Client extends ClickHouse {
   before: ((what: string) => Promise<void> | void) | null = null;
-  constructor(base: ClickHouse, readonly clock: { days: number }, readonly reference = false) { super(base.config); }
+  constructor(base: ClickHouse, readonly prefix: string, readonly clock = { days: 0 }, readonly reference = false) { super(base.config); }
+  // Scope table names in queries (including system.parts and system.tables predicates)
+  // and the INSERT statement in the URL. Leave the JSON body and insert settings intact.
+  protected override post(...args: Parameters<ClickHouse["post"]>) {
+    const [, params, body] = args;
+    const scope = (sql: string) => sql.replace(/\b(session_events|usage_daily(?:_reference)?(?:_runs)?|exchanged)\b/g, this.prefix + "$1");
+    const query = params.get("query");
+    if (query) params.set("query", scope(query));
+    else if (typeof body === "string") args[2] = scope(body);
+    return super.post(...args);
+  }
   private name(sql: string) {
     const clocked = this.clock.days ? sql.replace(/\bnow(64)?\((3?)\)/g, (call) => `(${call} + INTERVAL ${this.clock.days} DAY)`) : sql;
     return this.reference ? clocked.replaceAll(/\busage_daily\b/g, REFERENCE).replaceAll(/\busage_daily_runs\b/g, `${REFERENCE}_runs`) : clocked;
@@ -38,23 +48,34 @@ class Client extends ClickHouse {
 
 type Line = Record<string, unknown> & { machine: string; path: string; ts: string };
 
-async function setUp() {
-  const local = await startLocalClickHouse({ prepare: applySchema });
-  await local.client.exec(`CREATE TABLE tokenlayer.${REFERENCE} AS tokenlayer.usage_daily`);
-  await local.client.exec(`CREATE TABLE tokenlayer.${REFERENCE}_runs AS tokenlayer.usage_daily_runs`);
+let server: Promise<LocalClickHouse> | undefined;
+let nextCase = 0;
+afterAll(async () => { if (server) await (await server).stop(); });
+
+async function setUp(command = false) {
+  const local = await (server ??= startLocalClickHouse({ prepare: applySchema }));
+  // Only the CLI child needs the original names. Each other case owns empty copies
+  // with the same engines, partition keys and TTLs until the server is stopped.
+  const prefix = command ? "" : `case${++nextCase}_`;
+  const ch = new Client(local.client, prefix);
+  if (prefix) for (const table of ["session_events", "usage_daily", "usage_daily_runs"]) {
+    await local.client.exec(`CREATE TABLE tokenlayer.${prefix}${table} AS tokenlayer.${table}`);
+  }
+  await ch.exec(`CREATE TABLE tokenlayer.${REFERENCE} AS tokenlayer.usage_daily`);
+  await ch.exec(`CREATE TABLE tokenlayer.${REFERENCE}_runs AS tokenlayer.usage_daily_runs`);
   mkdirSync(".local", { recursive: true });
   const dir = mkdtempSync(join(process.cwd(), ".local/usage-daily-shares-"));
   const file = join(dir, "state", "usage-daily.json");
   /** Days added to the server's clock, for both rollups. */
   const clock = { days: 0 };
-  const kept = new Client(local.client, clock);
-  const reference = new Client(local.client, clock, true);
+  const kept = new Client(local.client, prefix, clock);
+  const reference = new Client(local.client, prefix, clock, true);
   const warnings: string[] = [];
   // Without the zeroed rows, as every reader of the table does: only the rollup that saw a line come and go has zeroed its row.
-  const daily = (table: string) => local.client.queryJSON(
+  const daily = (table: string) => ch.queryJSON(
     `SELECT * EXCEPT updated_at FROM tokenlayer.${table} FINAL WHERE messages > 0 OR sessions > 0 ORDER BY day, machine, harness, client, project, model`);
   return {
-    ch: local.client, kept, reference, clock, file, warnings,
+    ch, kept, reference, clock, file, warnings,
     run: (o: RollupOptions = {}) => rollupDaily(kept, { statePath: file, onWarning: (m) => warnings.push(m), ...o }),
     /** The full computation, then the comparison of both daily tables. */
     async same(o: RollupOptions = {}) {
@@ -69,7 +90,6 @@ async function setUp() {
       saveState(file, s);
     },
     async stop() {
-      await local.stop();
       rmSync(dir, { recursive: true, force: true });
     },
   };
@@ -152,7 +172,7 @@ test("a run reads only the files that changed, and first fill, late lines, relab
 }, 30_000);
 
 test("the scheduled command keeps its state under the home folder, says what it read, and an empty path turns that off", async () => {
-  const t = await setUp();
+  const t = await setUp(true);
   try {
     const home = join(t.file, "..", "..", "home");
     const command = async (args: string[] = [], env: Record<string, string> = {}, complaint = "") => {
