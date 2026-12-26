@@ -1,4 +1,5 @@
 import { authBlocked } from "../lib/credential-serving";
+import { limitsAnswer } from "../limits/answer";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
@@ -146,6 +147,8 @@ export function createHandler(o: {
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
+  const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), mode: () => load().mode,
+    ranks: selectorRanks, quota, model: FABLE_MODEL });
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
@@ -325,6 +328,10 @@ export function createHandler(o: {
         }
         if (u.pathname === "/api/state") return json(routingState(await status(load(), o.hub)));
         if (u.pathname === "/api/accounts") return json(await accounts(true));
+        if (u.pathname === "/api/limits") {
+          server?.timeout(r, 20);
+          return json(await limits(r.headers.get("X-Tokenlayer-Refresh") === "1"));
+        }
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
           if (!isSpan(Object.keys(TOKEN_SPANS) as TokenSpan[], window)) return json({ error: "Invalid window" }, 400);
