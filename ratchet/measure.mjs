@@ -6,7 +6,11 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 const mode = process.argv[2];
 if (!['unit', 'integration', 'redactor'].includes(mode)) throw Error('unknown measurement');
-const integrationFiles = mode === 'integration' ? ['tests/integration', 'tests/archaeology'].flatMap(dir => readdirSync(dir).filter(name => name.endsWith('.it.test.ts')).map(name => join(dir, name))) : [];
+const integrationFiles = mode === 'integration'
+  ? readdirSync('tests', { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.it.test.ts'))
+    .map(entry => join(entry.parentPath, entry.name)).sort()
+  : [];
 const args = mode === 'unit' ? ['test'] : mode === 'integration' ? ['test', ...integrationFiles]
   : [new URL('../scripts/bench-redact.ts', import.meta.url).pathname];
 // Count from the passing `bun test` row's own output when run-rows recorded it; it is only written on exit zero.
