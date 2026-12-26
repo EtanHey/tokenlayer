@@ -10,7 +10,7 @@ import { HEARTBEAT_MACHINES, readHeartbeatAge, readHeartbeatFailing, type Heartb
 import { burnSQL, burnVerdict, parsePoints, readReserve } from './burn';
 import { readHubRefusals } from './hub-refusals';
 import { readHubTruth } from './hub-truth';
-import { LiveMoment } from './live-moment';
+import { LiveLoad, LiveMoment } from './live-moment';
 import { Hub } from '../src/fable/io';
 const env = loadEnvFiles(['~/.config/tokenlayer/hub.env', '~/.config/tokenlayer/clickhouse.env']);
 const ch = ClickHouse.fromEnv(env);
@@ -51,7 +51,8 @@ if (id === 'claude_burn_2h') {
 } else if (id?.startsWith('ship_heartbeat_age_s_')) {
   const machine = id.slice('ship_heartbeat_age_s_'.length) as HeartbeatMachine;
   if (!HEARTBEAT_MACHINES.includes(machine)) throw Error('unknown heartbeat machine');
-  const age = await readHeartbeatAge(machine, (sql) => ch.queryJSON(sql));
+  const age = await readHeartbeatAge(machine, (sql, signal) => ch.queryJSON(sql, signal));
+  if (age && typeof age === 'object') { console.log(JSON.stringify(age)); process.exit(0); }
   // 'skip': the M4 is asleep, off the tailnet or just woke; live-schedule holds the row's state.
   if (age === 'skip') { console.log('skip'); process.exit(0); }
   value = age ?? NaN;
@@ -70,16 +71,40 @@ if (id === 'claude_burn_2h') {
   process.exit(0);
 } else if (id?.startsWith('hub_mgmt_latency_')) {
   if (!env.CLIPROXY_MGMT_KEY) throw Error('management credential unavailable');
-  const samples: number[] = [];
+  const samples: number[] = [], load = new LiveLoad();
+  let timedOut = 0;
+  const finish = (value: number | null, why: string): never => {
+    load.sample();
+    console.log(JSON.stringify({ value, say: `${why}; ${load.say()}` }));
+    process.exit(0);
+  };
   for (let i = 0; i < 20; i++) {
+    load.sample();
+    // Count the first 200 among the 20 at its actual duration, even above 1 s. Never retry an unconfirmed key.
+    const limit = i === 0 ? 5000 : 1000;
+    const signal = AbortSignal.timeout(limit);
     const start = performance.now();
-    const response = await fetch(`${env.TOKENLAYER_HUB_URL ?? 'http://127.0.0.1:8317'}/v8/management/credentials`, {
-      headers: { Authorization: `Bearer ${env.CLIPROXY_MGMT_KEY}` }, signal: AbortSignal.timeout(1000),
-    });
-    if (!response.ok || !Array.isArray((await response.json() as { files: unknown[] }).files)) throw Error('management probe failed');
-    samples.push(performance.now() - start);
+    let response: Response | undefined;
+    try {
+      response = await fetch(`${env.TOKENLAYER_HUB_URL ?? 'http://127.0.0.1:8317'}/v8/management/credentials`, {
+        headers: { Authorization: `Bearer ${env.CLIPROXY_MGMT_KEY}` }, signal, redirect: 'manual',
+      });
+      if (response.status !== 200) finish(null, `the hub answered ${response.status}`);
+      if (!Array.isArray((await response.json() as { files?: unknown } | null)?.files)) finish(null, 'the hub answered 200 with no files list');
+      samples.push(performance.now() - start);
+    } catch (error) {
+      if (!response) {
+        if (!signal.aborted) finish(null, 'hub connection failed');
+        if (!i) finish(null, 'no answer in 5 s');
+      } else if (!signal.aborted) {
+        finish(null, error instanceof SyntaxError ? 'the hub answered 200 with no files list' : 'hub connection broke during the 200 response');
+      }
+      samples.push(limit);
+      // Eleven timeouts put even the tenth sample at or above one second.
+      if (++timedOut === 11) finish(1000, `stopped after ${timedOut} of 20 timed out`);
+    }
   }
-  value = samples.sort((a, b) => a - b)[id.includes('p50') ? 9 : 18]!;
+  finish(samples.sort((a, b) => a - b)[id.includes('p50') ? 9 : 18]!, `${timedOut} of 20 timed out`);
 } else if (id === 'shipper_live_lag_s') {
   value = await scalar(shipperLagSQL());
 } else if (id === 'jev_unreconciled_24h') {
