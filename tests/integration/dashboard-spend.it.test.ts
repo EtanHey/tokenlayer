@@ -4,7 +4,8 @@
 import { afterAll, expect } from "bun:test";
 import { applySchema } from "../../src/lib/schema";
 import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
-import { addDays, spendAll, spendDays, spendMetaSQL, spendRowsSQL, SPEND_BUCKET, type SpendQueryRow } from "../../src/dashboard/spend";
+import { addDays, CLIENT_GROUPS, COVERED_AGENTS, spendAll, spendDays, spendMetaSQL, spendRowsSQL, SPEND_BUCKET,
+  type SpendQueryRow } from "../../src/dashboard/spend";
 import { beforeAll, test } from "../support/clickhouse-gate";
 
 let ch: LocalClickHouse;
@@ -63,4 +64,38 @@ test("the Spend query preserves harnesses with the same T3 client, project and m
     tokens: 51, agents: { claude: 11, codex: 17, other: 23 }, locations: { t3: 17, "t3-or-sdk": 34 },
   });
   expect(spend.unattributed_t3_tokens).toBe(23);
+});
+
+// Spend takes "No Claude records before <day>" from one query and Claude's tokens from another. Each client below starts
+// its agent's history on Tuesday, two days before a client both have always known. Both must name Tuesday, or a bar with
+// that agent's tokens says the agent was not recorded yet.
+const KNOWN = { claude: "claude-code", codex: "codex-cli", antigravity: "agy", other: "kiro" } as const;
+const CASES: { client: string; agent: keyof typeof KNOWN; harness: string; model: string }[] = [
+  ...Object.entries(CLIENT_GROUPS).map(([client, [agent]]) => ({ client, agent, harness: agent, model: "" })),
+  // Older generic T3 rows name their agent by harness, or by model id where the harness is only "t3".
+  { client: "t3-code", agent: "claude", harness: "claude", model: "" },
+  { client: "t3-code", agent: "claude", harness: "t3", model: "claude-opus-5-5" },
+  { client: "t3-code", agent: "codex", harness: "codex", model: "" },
+  { client: "t3-code", agent: "codex", harness: "t3", model: "gpt-6.1-sol" },
+  { client: "t3-code", agent: "antigravity", harness: "antigravity", model: "" },
+  { client: "t3-code", agent: "other", harness: "t3", model: "" },
+];
+for (const c of CASES) test(`first recorded day and token total agree: ${[c.client, c.harness, c.model].filter(Boolean).join(", ")}`, async () => {
+  await ch.client.exec("TRUNCATE TABLE tokenlayer.usage_daily"); // This file's own throwaway store.
+  const [clock] = await ch.client.queryJSON<any>(spendMetaSQL);
+  const today: string = clock.today, { from, to } = spendDays("lastweek", today, null);
+  const first = addDays(from, 1), later = addDays(from, 3), at = `${today} 00:00:00.000`;
+  await ch.client.insert("usage_daily", [
+    { ...row(from, "p", "other", "", 5, at), harness: "other" }, // The history starts on Monday, without the agent.
+    { ...row(first, "p", c.client, c.model, 50, at), harness: c.harness },
+    { ...row(later, "p", KNOWN[c.agent], "", 50, at), harness: c.agent },
+  ]);
+  const [read] = await ch.client.queryJSON<any>(spendMetaSQL);
+  const spend = spendAll(await ch.client.queryJSON<SpendQueryRow>(spendRowsSQL(from, to, "day")), { ...read, today }, "lastweek");
+  expect(spend.periods.find(p => p.start === first)!.agents).toEqual({ [c.agent]: 50 });
+  const firstByTokens = COVERED_AGENTS.map(a => spend.periods.find(p => p.agents[a])?.start ?? "");
+  expect(String(read.agent_first).split("|")).toEqual(firstByTokens);
+  // Only Monday lacks the agent; no bar that holds its tokens says so.
+  expect(spend.periods.filter(p => p.uncovered.length).map(p => [p.start, ...p.uncovered]))
+    .toEqual(c.agent === "other" ? [] : [[from, c.agent]]);
 });
