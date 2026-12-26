@@ -25,7 +25,7 @@ for (const [id, main, regression, limit] of [
 test("small bundles allow their row's stated growth; missing baseline and malformed policies fail closed", () => {
   // Raised once for PRs 415, 418, 424 and 460, back to 0.01 with the last PR of the batch.
   for (const [id, growth, limit] of [
-    ['bundle-usage-bytes', 0.015, 1015],
+    ['bundle-usage-bytes', 0.025, 1025],
     ['bundle-steer-bytes', 0.035, 1035],
     ['bundle-drain-bytes', 0.025, 1025],
     ['bundle-ship-bytes', 0.035, 1035],
@@ -35,7 +35,7 @@ test("small bundles allow their row's stated growth; missing baseline and malfor
     expect(budget(bundle, 1000)).toBe(limit);
   }
   const row = rows.find(r => r.id === 'bundle-usage-bytes');
-  expect(budget(row, 50000)).toBe(50750);
+  expect(budget(row, 50000)).toBe(51250);
   expect(budget(row, 200000)).toBe(202048);
   expect(evaluate(row, 1000, undefined)).toBe(false);
   for (const growth of [-1, NaN, Infinity]) expect(() => parseRows({ schema: 1, rows: [{ ...row, growth }] })).toThrow();

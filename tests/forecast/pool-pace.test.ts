@@ -29,19 +29,27 @@ test('one steady stream that changes account is counted once', () => {
   expect(value.accounts.map(a => a.rate)).toEqual([10, 10]); // each row keeps its own pace
 });
 
-test('usage.json publishes the single stream too', () => {
+test('usage.json counts a handoff once and omits a Fable cap after the serving account refills', () => {
   const at = (t: number) => new Date(t).toJSON();
+  const refill = now + HOUR;
   const rows = { a: line(-60, -30, 10, 100), b: line(-30, 0, 10, 80) };
   const files = (['a', 'b'] as const).map(id => ({ id, auth_index: id, provider: 'claude', account_type: 'oauth', status: 'active',
+    model_quotas: id === 'b' ? { 'claude-fable-5-2': { observed_at: at(now), signals: {
+      'anthropic-ratelimit-unified-7d_oi-utilization': '0.6',
+      'anthropic-ratelimit-unified-7d_oi-status': 'allowed',
+      'anthropic-ratelimit-unified-7d_oi-reset': String(refill / 1000) } } } : undefined,
     quota: { observed_at: at(rows[id].at(-1)!.at), signals: {
       'anthropic-ratelimit-unified-7d-utilization': String(rows[id].at(-1)!.pct / 100),
       'anthropic-ratelimit-unified-7d-status': id === 'a' ? 'rejected' : 'allowed',
       'anthropic-ratelimit-unified-7d-reset': String(reset / 1000) } } }));
   const history = (['a', 'b'] as const).flatMap(id => rows[id].map(r => ({
     label: labelHash(id), window: 'weekly' as const, observed_at: at(r.at)!, pct: r.pct, resets_at: at(reset) })));
-  const value = enrich({ files, routing: { ...routing, ranks: { [labelHash('a')]: 0, [labelHash('b')]: 1 } } }, history, now) as any;
-  expect(value.claude.pool_demand_pct_per_hour).toBeCloseTo(10, 6);
-  expect(Date.parse(value.claude.pool_empty_at) - now).toBeCloseTo(2 * HOUR, -1);
+  const prior = { label: labelHash('b'), window: 'fable' as const, observed_at: at(now - 30 * MIN)!, pct: 50, resets_at: at(refill) };
+  const value = enrich({ files, routing: { ...routing, ranks: { [labelHash('a')]: 0, [labelHash('b')]: 1 } } }, [...history, prior], now);
+  expect(value.accounts.find(a => a.label === labelHash('b'))).toMatchObject({
+    burn_fable_pct_per_hour: 20, fable_resets_at: at(refill), projected_fable_cap_at: null,
+  });
+  expect(value.claude).toMatchObject({ pool_demand_pct_per_hour: 10, pool_empty_at: at(now + 2 * HOUR) });
 });
 
 test('an account quiet for two hours no longer adds its pace from the day', () => {
