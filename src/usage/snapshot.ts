@@ -78,10 +78,16 @@ const fableOnly = (pattern: string) => pattern.split('*').some(piece => piece.in
 
 export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(claude).map(c => {
-    // Active describes an ordinary request. Keep every account-wide block.
-    const cooldowns = c.cooldowns?.filter(cd =>
-      cd.scope !== 'model' || typeof cd.model_key !== 'string' || !isFable(cd.model_key));
-    const a = quotaFacts({...c, cooldowns}, now), fields = signals(c);
+    let a = quotaFacts(c, now);
+    // Like weekFull, a live shared window can stop at 99% just before the refusal.
+    const sharedFull = (a.reset7dMs !== null && (a.util7d ?? 0) >= 0.99) ||
+      (a.reset5hMs !== null && (a.util5h ?? 0) >= 0.99);
+    if (a.block && !sharedFull && c.cooldowns?.length) {
+      const cooldowns = c.cooldowns.filter(cd =>
+        cd.reason !== 'quota' || cd.scope !== 'model' || typeof cd.model_key !== 'string' || !isFable(cd.model_key));
+      if (cooldowns.length !== c.cooldowns.length) a = quotaFacts({...c, cooldowns}, now);
+    }
+    const fields = signals(c);
     // quotaFacts expires each saved refusal at that window's own reset.
     const rejected = a.block !== 0 || c.status === 'rejected';
     return { c, a, fields, rejected };

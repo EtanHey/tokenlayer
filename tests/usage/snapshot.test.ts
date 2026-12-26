@@ -28,13 +28,30 @@ const fb21 = account('fb21', 100, 1), dc7e = account('dc7e', 50, 2);
 const ordinary = ['claude-opus-4-6', 'claude-sonnet-4-6'];
 const active = (...files: unknown[]) => snapshot({files}, now).accounts.map(c => c.active);
 
-const fableCooldown = {scope:'model', model_key:'claude-fable-5', remaining_seconds:60};
+const fableCooldown = {scope:'model', model_key:'claude-fable-5', reason:'quota', remaining_seconds:60};
 test('a Fable-only cooldown leaves the ordinary winner allowed and active', () => {
   const files = [{...fb21, status:'active', unavailable:false, cooldowns:[fableCooldown]}, dc7e];
   expect(snapshot({files}, now).accounts.map(c => [c.status, c.active])).toEqual([
     ['allowed', true], ['allowed', false],
   ]);
 });
+for (const reason of ['unauthorized', 'payment_required', 'credential_quota', 'unknown', undefined]) {
+  test(`Fable cooldown with reason ${reason} rejects the account`, () => {
+    const files = [{...fb21, cooldowns:[{...fableCooldown, reason}]}, dc7e];
+    expect(snapshot({files}, now).accounts[0]).toMatchObject({status:'rejected', active:false});
+  });
+}
+for (const window of ['5h', '7d']) {
+  test(`a Fable quota cooldown blocks at 99% until the shared ${window} reset`, () => {
+    const prefix = 'anthropic-ratelimit-unified-' + window;
+    const signals = {...fb21.quota.signals, [prefix+'-utilization']:'0.99', [prefix+'-reset']:String(now/1000+30)};
+    const file = {...fb21, quota:{...fb21.quota, signals}};
+    const files = [{...file, cooldowns:[fableCooldown]}, dc7e];
+    expect(active(file, dc7e)).toEqual([true, false]);
+    expect(snapshot({files}, now).accounts[0]).toMatchObject({status:'rejected', active:false});
+    expect(snapshot({files}, now+30_000).accounts[0]).toMatchObject({status:'allowed', active:true});
+  });
+}
 for (const [name, block] of Object.entries({
   'credential scope': {cooldowns:[{...fableCooldown, scope:'credential'}]},
   'missing scope': {cooldowns:[{...fableCooldown, scope:undefined}]},
