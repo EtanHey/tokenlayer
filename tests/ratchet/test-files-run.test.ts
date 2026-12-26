@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // `bun test` (the unit suite) sees only bunfig's root, minus its ignored patterns. Any other test file runs only if a
 // workflow names it, directly or through a package script. Only commands that surely run count: anything this file
@@ -7,16 +9,22 @@ import { readFileSync, readdirSync } from "node:fs";
 const bunfig = Bun.TOML.parse(readFileSync("bunfig.toml", "utf8")) as { test: { root: string; pathIgnorePatterns: string[] } };
 const root = `${bunfig.test.root.replace(/^\.\//, "")}/`;
 const ignored = (file: string) => bunfig.test.pathIgnorePatterns.some((pattern) => new Bun.Glob(pattern).match(file));
-const workflows = readdirSync(".github/workflows").map((name) => readFileSync(`.github/workflows/${name}`, "utf8"));
+function readWorkflows(dir: string) {
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.ya?ml$/.test(entry.name))
+    .map((entry) => readFileSync(join(dir, entry.name), "utf8"));
+}
+const workflows = readWorkflows(".github/workflows");
 const packageScripts: Record<string, string> = JSON.parse(readFileSync("package.json", "utf8")).scripts;
 
 /** The commands of a script from its start up to the first one that is not plain, such as `||`, `if`, `exit` or quoted text. */
 function plainCommands(script: string) {
   const found: string[] = [];
-  for (const line of script.replace(/\\\n/g, " ").split("\n")) {
-    const code = line.replace(/(^|\s)#.*/, "");
-    if (code.includes("||")) return found;
-    for (const part of code.split(/&&|[;|]/)) {
+  const lines = script.replace(/\\\n/g, " ").split("\n").map((line) => line.replace(/(^|\s)#.*/, "").trim()).filter(Boolean);
+  for (const [index, code] of lines.entries()) {
+    // A failed left side skips the test. Only a final, standalone && chain must return that failure.
+    if (code.includes("|") || (code.includes("&&") && (code.includes(";") || index !== lines.length - 1))) return found;
+    for (const part of code.split(/&&|;/)) {
       const command = part.trim().replace(/\s+/g, " ").replace(/^(\w+=[\w./-]* )+/, "");
       if (command && !/^(bun|node|python3|echo|mkdir)( ([\w@.,:=/*-]+|"[\w@.,:=/*-]+"))*$/.test(command)) return found;
       if (command) found.push(command);
@@ -37,7 +45,7 @@ function workflowCommands(yaml: string) {
   return Object.values(jobs).filter(sure).flatMap((job) => job.steps ?? []).filter(sure).flatMap((step) => plainCommands(String(step.run ?? "")));
 }
 
-function notRun(files: string[], ci = workflows, scripts = packageScripts) {
+function notRun(files: string[], ci = workflows, scripts = packageScripts, serial: string[] = []) {
   const named = new Set<string>(), followed = new Set<string>();
   const follow = (command: string) => {
     const script = command.match(/^bun run ([\w:-]+)$/)?.[1];
@@ -50,16 +58,26 @@ function notRun(files: string[], ci = workflows, scripts = packageScripts) {
     for (const word of call?.[2]!.trim().split(" ") ?? []) if (call![1] || !ignored(word.slice(2))) named.add(word.slice(2));
   };
   ci.flatMap(workflowCommands).forEach(follow);
-  return files.filter((file) => !named.has(file) && (!file.startsWith(root) || ignored(file)));
+  const missed = files.filter((file) => !named.has(file) && (!file.startsWith(root) || ignored(file)));
+  return missed.concat(serial.filter((file) => !files.includes(file) || !file.startsWith(root) || ignored(file)));
 }
 
-test("CI runs every tracked test file", () => {
-  const listed = Bun.spawnSync(["git", "ls-files"]);
+function trackedTests(cwd: string) {
+  const listed = Bun.spawnSync(["git", "ls-files", "-z"], { cwd, env: process.env });
   expect(listed.exitCode).toBe(0);
-  const files = listed.stdout.toString().split("\n").filter((file) => /[._](test|spec)\.[cm]?[jt]sx?$/.test(file));
+  return listed.stdout.toString().split("\0").filter((file) => /[._](test|spec)\.[cm]?[jt]sx?$/.test(file));
+}
+
+test("a stale serial test is reported by name", () => {
+  expect(notRun(["tests/new.test.ts"], [], {}, ["tests/old.test.ts"])).toEqual(["tests/old.test.ts"]);
+});
+
+test("CI runs every tracked test file", () => {
+  const files = trackedTests(process.cwd());
   expect(files).toContain("tests/ratchet/test-files-run.test.ts");
-  expect(workflows.flatMap(workflowCommands), "the step that runs all of bunfig's root").toContain("bun scripts/test-temp-cleanup.ts");
-  expect(notRun(files), "move these under tests/, or name them as `bun test ./file` in a plain workflow step").toEqual([]);
+  expect(workflows.flatMap(workflowCommands)).toEqual(expect.arrayContaining(["bun scripts/test-temp-cleanup.ts parallel", "bun scripts/test-temp-cleanup.ts serial"]));
+  const serial = Object.keys(JSON.parse(readFileSync("ratchet/ci-unit-serial-files.json", "utf8")));
+  expect(notRun(files, workflows, packageScripts, serial), "Check stale serial entries and tests missing from CI.").toEqual([]);
 });
 
 const property = "tests/property/ship.property.test.ts", outside = "ratchet/new.test.ts";
@@ -75,7 +93,36 @@ test("a file outside the root and an ignored one count as run only when a workfl
 });
 
 const run = `bun test ./${outside}`;
+test("inventory keeps test paths that Git quotes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "inventory-"));
+  try {
+    const file = "שלום.test.ts";
+    writeFileSync(join(dir, file), "");
+    const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: dir, env: process.env });
+    expect(git("init", "--quiet").exitCode).toBe(0);
+    expect(git("config", "core.quotePath", "true").exitCode).toBe(0);
+    expect(git("add", "--", file).exitCode).toBe(0);
+    expect(notRun(trackedTests(dir), [])).toEqual([file]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("inventory ignores a retired workflow and reads both YAML extensions", () => {
+  const dir = mkdtempSync(join(tmpdir(), "workflows-"));
+  try {
+    writeFileSync(join(dir, "old.yml.bak"), workflow({ run })[0]);
+    writeFileSync(join(dir, "a.yml"), workflow({ run: "bun test ./a.test.ts" })[0]);
+    writeFileSync(join(dir, "b.yaml"), workflow({ run: "bun test ./b.test.ts" })[0]);
+    expect(notRun([outside, "a.test.ts", "b.test.ts"], readWorkflows(dir))).toEqual([outside]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 for (const [name, ci] of Object.entries({
+  "a failed && chain followed by a successful line": workflow({ run: `node missing.js && ${run}\necho done` }),
+  "a failed && chain followed by a semicolon": workflow({ run: `node missing.js && ${run}; echo done` }),
   "a YAML comment at the end of a line": [`on: pull_request\njobs:\n  ci:\n    steps:\n      - run: true # ${run}\n`],
   "a shell comment at the end of a line": workflow({ run: `echo a # ${run} \necho b` }),
   "an echo": workflow({ run: `echo ${run}` }),

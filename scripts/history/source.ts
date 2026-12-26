@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, sep } from 'node:path';
 import { recordLimit, HISTORY_DEFAULT_RECORD_BYTES } from '../../src/ship/record-limit';
 import { spawnZstd } from '../../src/ship/zst';
 import { logicalSessionPath, ownsSessionPath, type ShipRoot } from '../../src/ship/ship';
 import { antigravitySession, isAntigravity } from '../../src/ship/antigravity';
-import { saveState, type ShipState } from '../../src/ship/state';
+import { loadState, saveState } from '../../src/ship/state';
 export type Source = {
     path: string;
     kind: ShipRoot['kind'];
@@ -21,6 +21,14 @@ export type Manifest = {
     sources: Source[];
 };
 export const signature = (path: string) => { const s = statSync(path); return `${s.dev}:${s.ino}:${s.birthtimeMs}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`; };
+function codexOwner(head: string[]): unknown {
+    // Short marker records can precede the header. Later headers are embedded history.
+    for (const line of head) {
+        let record;
+        try { record = JSON.parse(line); } catch { continue; }
+        if (record?.type === 'session_meta') return record.payload?.id;
+    }
+}
 /** Verify immutable original-path input in bounded chunks; no decoded payload touches disk. */
 export async function verifySource(s: Source, roots: ShipRoot[], shouldStop = () => false, maxRecordBytes = HISTORY_DEFAULT_RECORD_BYTES) {
     recordLimit(maxRecordBytes);
@@ -97,14 +105,11 @@ export async function verifySource(s: Source, roots: ShipRoot[], shouldStop = ()
         throw Error('source pin mismatch or mutation');
     // Native UUID header and filename agree; no attribution from the custody directory alone.
     const head = Buffer.concat(first).toString('utf8').split('\n').slice(0, -1);
-    if (s.kind === 'codex' && (!basename(s.path).includes(s.sessionId) || !head.some(l => { try {
-        const o = JSON.parse(l);
-        return o.type === 'session_meta' && o.payload?.id === s.sessionId;
+    if (s.kind === 'codex') {
+        const uuid = /(?:^|-)([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i.exec(basename(logicalSessionPath(s.path)))?.[1];
+        if (uuid !== s.sessionId || codexOwner(head) !== s.sessionId)
+            throw Error('native Codex identity mismatch');
     }
-    catch {
-        return false;
-    } })))
-        throw Error('native Codex identity mismatch');
     if (s.kind === 'claude' && !head.some(l => { try {
         return JSON.parse(l).sessionId === s.sessionId;
     }
@@ -118,18 +123,17 @@ export async function verifySource(s: Source, roots: ShipRoot[], shouldStop = ()
 /** Read live files without loadState's legacy-upgrade side effect. Seed only owned lineage. */
 export function seedLineage(source: Source, statePath: string, livePaths: string[], writeState = saveState) {
     const path = logicalSessionPath(source.path);
-    const checkpoints = livePaths.flatMap(p => [p, `${p}.generations`]).filter(existsSync).flatMap(p => {
-        if (statSync(p).size > 32 * 1024 ** 2)
+    const size = (p: string) => statSync(p, { throwIfNoEntry: false })?.size ?? 0;
+    const checkpoints = livePaths.flatMap(p => [p, `${p}.generations`]).flatMap(p => {
+        if (size(p) + (p.endsWith('.generations') ? size(p + '.log') : 0) > 32 * 1024 ** 2)
             throw Error('lineage scratch cap');
-        const s = JSON.parse(readFileSync(p, 'utf8')) as ShipState;
-        if (s.version !== 3)
-            throw Error('legacy lineage needs reconciliation');
+        const s = loadState(p, 'legacy lineage needs reconciliation');
         return s.files[path] ? [s.files[path]] : [];
     });
     if (new Set(checkpoints.map(c => c.generation)).size > 1)
         throw Error('conflicting original generations');
-    if (existsSync(`${statePath}.generations`)) {
-        const s = JSON.parse(readFileSync(`${statePath}.generations`, 'utf8')) as ShipState;
+    if (existsSync(`${statePath}.generations`) || size(`${statePath}.generations.log`)) {
+        const s = loadState(`${statePath}.generations`, 'legacy importer state needs reconciliation');
         if (checkpoints.some(c => s.files[path] && s.files[path].generation !== c.generation))
             throw Error('import/live generation conflict');
         return;

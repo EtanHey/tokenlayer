@@ -9,6 +9,7 @@
   "tests/integration/repartition.it.test.ts": "Reads real ClickHouse free space and observes copy and cancellation within fixed watchdog windows.",
   "tests/integration/ship-heartbeat.it.test.ts": "Waits for a real daemon heartbeat, sends SIGTERM, and asserts process exit and heartbeat age.",
   "tests/integration/ttl-drop.it.test.ts": "Requires the real ClickHouse background TTL scheduler to drop a part by a wall-clock deadline.",
+  "tests/integration/usage-daily-shares.it.test.ts": "Runs 40 steps of real ClickHouse rollups per seed within 60 s. Beside three other shards, seed 1 took 52 s and then timed out at 60 s.",
   "tests/lib/local-clickhouse-phases.test.ts": "Starts a real ClickHouse server, queries it, reloads its config and stops it within the 5 s Bun test deadline.",
   "tests/lib/local-clickhouse-prewarm.test.ts": "Signals a real pool owner and checks that ready and preparing spare PIDs and directories are already gone.",
   "tests/lib/local-clickhouse-shutdown.test.ts": "Uses real child exit observations and short shutdown and kill deadlines.",

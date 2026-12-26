@@ -1,25 +1,47 @@
-# D1 deploy kit
+# First install (D1)
 
-Status: code kit only. No M1 deployment is claimed. Execute the M1 steps only after its reserved lane is released.
-The operator needs the logged-in `happycampr` GUI domain on M1, Bun and Tailscale already installed, tailnet HTTPS enabled,
-and the existing mode-600 `~/.config/tokenlayer/hub.env` with `CLIPROXY_MGMT_KEY`. Do not print that file.
+For a Mac without tokenlayer: a first install or a rebuild. A Mac that already runs it gets a new commit through the
+[after-merge install](after-merge-install.md).
 
-## Ordered deployment
+Each Mac needs git, Tailscale, `zstd` (for step 5) and Bun at `/opt/homebrew/bin/bun`. The M1 also needs the logged-in `happycampr` GUI domain,
+tailnet HTTPS enabled, and the existing mode-600 `~/.config/tokenlayer/hub.env` with `CLIPROXY_MGMT_KEY`. Do not print that file.
 
-1. On M4, use the reviewed commit in a durable checkout (not a disposable T3 worktree). Stop any existing M4 shipper
-   before schema migration: `launchctl bootout gui/$(id -u)/com.tokenlayer.ship` (absent service is normal).
-   Transfer source without invoking M1 git/xcrun. Substitute the reviewed SHA:
+## Ordered installation
 
-   ```sh
-   git archive <reviewed-SHA> | ssh m1 'mkdir -p ~/Gits/tokenlayer-d1; tar -x -C ~/Gits/tokenlayer-d1'
-   ```
+Every job here runs the [pinned copy](pinned-installs.md). Without a pin, `hub` stops half-way: it has already paused the
+ship and drain jobs and written its config. So both Macs are pinned before anything is stopped or installed.
 
-2. On M1 as `happycampr`, from `~/Gits/tokenlayer-d1`:
+1. On each Mac, make a lasting Git checkout (never a T3 worktree or an unpacked archive: `pin` needs `origin/main`) and
+   pin it. If the checkout exists, `git clone` says so and the rest goes on:
 
    ```sh
    export PATH="/opt/homebrew/bin:$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-   bun install --frozen-lockfile
-   scripts/deploy/setup.sh hub
+   git clone https://github.com/EtanHey/tokenlayer.git ~/Gits/tokenlayer
+   cd ~/Gits/tokenlayer && git fetch origin && git merge --ff-only origin/main &&
+     bun install --frozen-lockfile && scripts/deploy/setup.sh pin HEAD
+   ```
+
+   The last line names the pinned commit (`current: <sha>`). Go on only when both Macs name the same one, and keep each
+   Mac's shell open: the steps below need its folder and PATH.
+
+2. On M4, stop its shipper before the schema migration. "Could not find service" or "No such process" is normal:
+
+   ```sh
+   launchctl bootout gui/$(id -u)/com.tokenlayer.ship
+   ```
+
+3. On M1, only while drain is not loaded, on every try. `hub` would boot drain out at once, without waiting for its pass
+   or its lock, and could cut the pass off. launchd answers 113 when the job is absent:
+
+   ```sh
+   launchctl print gui/$(id -u)/com.tokenlayer.drain >/dev/null 2>&1; answer=$?
+   if [ $answer -eq 113 ]; then scripts/deploy/setup.sh hub; else echo "STOP: drain is loaded or launchd failed ($answer)" >&2; false; fi
+   ```
+
+   On `STOP`, end here and ask the lead for a [maintenance window](after-merge-install.md#check-launchd-jobs-under-load):
+   no command in this repo only unloads drain. After a good `hub`:
+
+   ```sh
    tailscale status --json
    tailscale serve status
    ```
@@ -30,16 +52,15 @@ and the existing mode-600 `~/.config/tokenlayer/hub.env` with `CLIPROXY_MGMT_KEY
    `tailscale serve --bg --https=8123 http://127.0.0.1:8123`, then restores the ship/drain agents it stopped (also on failure).
    Setup checks all required binaries on PATH before changing anything. Teardown waits up to 10 seconds; bootstrap
    retries launchd error 5 five times with bounded backoff and never kickstarts a newly bootstrapped job. No git, brew, sudo or xcrun is used.
-   This matches the hub's documented 127.0.0.1:8317 + Serve boundary; the repo has no captured live Serve mapping.
    Verify the pre-existing :8317 mapping remains unchanged. The setup never resets Serve or enables Funnel.
    Record `Self.DNSName` from status (trim its trailing dot); the M4 URL is `https://<DNSName>:8123`.
 
-3. On M4, copy the password file without displaying it. Preserve an existing file and stop to reconcile if it differs;
-   do not overwrite an existing credential. For a first deployment:
+4. On M4, copy the password file without displaying it. Preserve an existing file and stop to reconcile if it differs;
+   do not overwrite an existing credential. For a first deployment (the second file is ship's own uncapped login):
 
    ```sh
    bash scripts/deploy/copy-password.sh m1
-   bash scripts/deploy/copy-password.sh m1 clickhouse-writer.env   # ship's own uncapped login
+   bash scripts/deploy/copy-password.sh m1 clickhouse-writer.env
    ```
 
    The helper uses umask 077, writes to a same-directory temporary file, requires a successful nonempty transfer,
@@ -47,17 +68,30 @@ and the existing mode-600 `~/.config/tokenlayer/hub.env` with `CLIPROXY_MGMT_KEY
    Setup forces the owned config directory to 0700 and env files to 0600, including existing files;
    symlinks and foreign ownership are refused. Never paste or echo the password.
 
-4. On each Mac, from its durable checkout, install sidecars and backfill. Jobs run the pinned copy, so pin the
-   reviewed commit first (`docs/pinned-installs.md`):
+5. Install the sidecars and import the history. Each line begins with the check for `zstd` and stops when it prints no
+   path. If the chosen history has compressed Codex files and `zstd` is missing, `backfill.sh` stops before it sends
+   anything and writes the number of those files to `backfill.err.log`. Install it and run `backfill.sh` again.
+   First on M1 (this also installs drain, with the existing `hub.env`):
 
    ```sh
-   scripts/deploy/setup.sh pin <reviewed-SHA>
-   # M1 only (also installs drain, using existing hub.env):
-   scripts/deploy/setup.sh ship m1
-   scripts/deploy/backfill.sh --days 90 --rate-mb 2
-   # M4 only; replace the placeholder with Self.DNSName from step 2:
-   scripts/deploy/setup.sh ship m4 https://<DNSName>:8123
-   scripts/deploy/backfill.sh --days 90 --rate-mb 2
+   command -v zstd && scripts/deploy/setup.sh ship m1 && scripts/deploy/backfill.sh --days 90 --rate-mb 2
+   ```
+
+   Then on M4, with `Self.DNSName` from step 3 in place of `<DNSName>`:
+
+   ```sh
+   command -v zstd && scripts/deploy/setup.sh ship m4 https://<DNSName>:8123 && scripts/deploy/backfill.sh --days 90 --rate-mb 2
+   ```
+
+   This import reads Claude and Codex files only. The daemon ships all six sources, but takes a file it has not seen only
+   when it changed in the last day. For older Cursor, Kiro and Antigravity files, run this on each Mac afterwards. It has
+   its own state file, because the daemon holds the default one, and the empty folder leaves Claude and Codex out.
+   It has none of the disk checks below, so look at the M1's free space first:
+
+   ```sh
+   TOKENLAYER_CLAUDE_DIR=/var/empty TOKENLAYER_CODEX_DIR=/var/empty \
+     TOKENLAYER_SHIP_STATE=~/.config/tokenlayer/backfill-others-state.json \
+     bun src/ship/main.ts --backfill --rate-mb 2
    ```
 
    Run the two Macs' backfills sequentially, one process at a time, so they do not budget the same hub free space.
@@ -70,83 +104,39 @@ and the existing mode-600 `~/.config/tokenlayer/hub.env` with `CLIPROXY_MGMT_KEY
    empty table), the conservative fallback is `ceil(decoded_inventory_bytes * 2)`.
    Codex archives use the decompressed frame content size from `zstd -lv` (summing concatenated frames); unknown
    content sizes or an unavailable CLI fall back to **6x compressed bytes**, before the projection factor.
-   Sizing retains one `zstd -lv` per eligible archive: 200 synthetic archives (3.36 MB decoded each) took
-   606 ms on the M1 hub, about 12 seconds extrapolated to 4,000 files, so no sampled-ratio estimate is used.
-   The measured 2.43 GiB stored / 5.76 GiB uncompressed ratio projects 108 GB decoded to about **56.95 GB**
-   including headroom, which fits against 97 GiB real free while retaining 35 GiB. The runner refuses unless
-   `free_space + keep_free_space - projected_bytes >= 35 GiB`. Local throwaway-server tests on ClickHouse
-   26.10.2.103, with reserves of zero and 35 GiB, verified that `system.disks.free_space` and idle
-   `unreserved_space` already exclude `keep_free_space`; adding it back reconstructs real filesystem free bytes.
-   Thus the floor is counted once: 65.55 GiB reported + 35 GiB reserve - 32.76 GiB projected = 67.79 GiB real free,
-   which passes. A zero reserve still requires 35 GiB after projection.
+   The runner refuses unless `free_space + keep_free_space - projected_bytes >= 35 GiB`: ClickHouse 26.10 reports
+   `free_space` without the reserve, so adding `keep_free_space` back gives the real free bytes and counts the floor once.
    Every `BackfillClient.insert` batch rechecks the hub volume with the same formula on serialized batch bytes,
    failing closed before the insert on a real shortfall or unknown disk data. This hard backstop covers source growth,
-   older checkpoint replays, and concurrent writes. ClickHouse's default disk reserves `keep_free_space_bytes=16106127360` (15 GiB),
-   including daemon/drain writes, matching the reviewed M1 hot reload so future hub setup preserves that reserve.
-   The manual-backfill post-import floor remains a separate conservative 35 GiB. This measures M1 disk space even when backfill runs on M4.
+   older checkpoint replays, and concurrent writes. ClickHouse's default disk also reserves
+   `keep_free_space_bytes=16106127360` (15 GiB) for every writer. These checks measure M1 disk space even when backfill runs on M4.
    It uses `backfill-state.json` separately from the daemon's `ship-state.json`
-   and retains both `.generations` sidecars. Stable source identity plus the replacement key and FINAL make replay
+   and retains each state's `.generations` snapshot and `.generations.log`. Back up all three together
+   with the writer stopped. Before a downgrade follow the offline fold in [telemetry](telemetry.md).
+   Stable source identity plus the replacement key and FINAL make replay
    safe; losing both progress and lineage, or copying source files to new inodes, can add archive histories.
    The runner requires a valid `--since` date and a finite positive `--rate-mb`; invalid or missing values fail
    before loading credentials or querying the hub. `--since` selects files by mtime, not individual event dates. The UTC cutoff is today minus N days; an eligible
    file may contribute older events. The 2 MiB/s cap applies to shipped bytes, with extra disk reads for verification.
    Logs are `~/Library/Logs/tokenlayer/backfill{,.err}.log` (replaced each invocation); daemon logs are adjacent.
 
-## Named LaunchAgents: render and reload
+## Names in Login Items
 
-**reload only when no golems run-1 attempt is running**. The lead checks that lane before any reload.
-Use the reviewed commit in the durable `~/Gits/tokenlayer` checkout, never a disposable worktree.
 The renderer pins Bun to `/opt/homebrew/bin/bun` (the unversioned Homebrew symlink), refuses `/Cellar/`
 paths, and makes `"bin/tokenlayer database"`, `"bin/tokenlayer usage recorder"`, and `"bin/tokenlayer session uploader"` the launch executables. Each wrapper execs
 that stable Bun with the existing arguments; ClickHouse still goes through `deploy.ts server` for
-password hashing and signal forwarding. The session uploader uploads Claude/Codex/T3 session logs;
-the usage recorder records proxy per-request usage. Quote these executable paths when invoking them from a shell.
-Env-file loading, zstd PATH, ship LowPriorityIO/Nice, and logs stay unchanged.
+password hashing and signal forwarding. Quote these executable paths when invoking them from a shell.
 
-For macOS 15/26, [Apple documents the macOS 13+ naming rules](https://developer.apple.com/documentation/servicemanagement/updating-helper-executables-from-earlier-versions-of-macos):
-an unsigned, unattributed legacy agent displays the executable name from `Program`/`ProgramArguments`.
-A signed helper without an app association displays its signing organization; a valid app association
-can show the app name. `AssociatedBundleIdentifiers` requires a real Launch Services-registered app
-and a matching signing Team Identifier. There is no TokenLayer app bundle, so no association is added.
-Expected names are **tokenlayer database**, **tokenlayer usage recorder**, **tokenlayer session uploader**; the unidentified-developer
-subtitle remains. UI verification is deferred until the lead reloads; old cached entries may remain.
+macOS shows an unsigned agent under its executable's name
+([Apple's rules](https://developer.apple.com/documentation/servicemanagement/updating-helper-executables-from-earlier-versions-of-macos)).
+Expect **tokenlayer database**, **tokenlayer usage recorder** and **tokenlayer session uploader**, each marked as from an
+unidentified developer. Old cached entries may remain.
 
-M1, after the run-1 lane is clear (rendering alone does not reload):
-
-```sh
-cd ~/Gits/tokenlayer
-export PATH="/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
-bun scripts/deploy/render.ts m1 .local/launchd-m1 "$HOME/.local/bin/clickhouse-d1-26.10.2.103"
-plutil -lint .local/launchd-m1/com.tokenlayer.clickhouse.plist .local/launchd-m1/com.tokenlayer.drain.plist .local/launchd-m1/com.tokenlayer.ship.plist
-# Stop dependents first; an already absent service is normal. Stop on any other error.
-launchctl bootout "gui/$(id -u)/com.tokenlayer.ship"
-# A bare drain bootout can stop a pass mid-insert; `setup.sh ship m1` waits for it (docs/after-merge-install.md).
-launchctl bootout "gui/$(id -u)/com.tokenlayer.drain"
-launchctl bootout "gui/$(id -u)/com.tokenlayer.clickhouse"
-cp .local/launchd-m1/com.tokenlayer.clickhouse.plist "$HOME/Library/LaunchAgents/com.tokenlayer.clickhouse.plist"
-cp .local/launchd-m1/com.tokenlayer.drain.plist "$HOME/Library/LaunchAgents/com.tokenlayer.drain.plist"
-cp .local/launchd-m1/com.tokenlayer.ship.plist "$HOME/Library/LaunchAgents/com.tokenlayer.ship.plist"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.tokenlayer.clickhouse.plist"
-curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8123/ping
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.tokenlayer.drain.plist"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.tokenlayer.ship.plist"
-```
-
-M4, after its run-1 lane is clear:
-
-```sh
-cd ~/Gits/tokenlayer
-export PATH="/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
-bun scripts/deploy/render.ts m4 .local/launchd-m4
-plutil -lint .local/launchd-m4/com.tokenlayer.ship.plist
-launchctl bootout "gui/$(id -u)/com.tokenlayer.ship"
-cp .local/launchd-m4/com.tokenlayer.ship.plist "$HOME/Library/LaunchAgents/com.tokenlayer.ship.plist"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.tokenlayer.ship.plist"
-```
-
-These commands preserve credentials, XML config, data, checkpoints, and the existing backfill process;
-they do not rerun setup, schema migration, or Tailscale configuration. Check Login Items / Background
-Activity after reload on each Mac and confirm the names, plus the runtime checks below.
+- **Reload a job whose template changed:** with `setup.sh` ([which command for which job](pinned-installs.md#every-job-from-the-repo-and-drift)).
+- **Never `bootout` a job by hand for that:** it can cut off a drain pass.
+- **ClickHouse** restarts only in an approved window, through the after-merge install's `--clickhouse-window`.
+- **Read the plists without loading them:** `bun scripts/deploy/render.ts m1 .local/launchd-m1` writes the clickhouse,
+  drain and ship ones into that folder.
 
 ## Verify and roll back
 

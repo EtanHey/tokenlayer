@@ -14,7 +14,8 @@
 
   const to = moved(location.pathname, location.hash);
   if (to) { location.replace(to); return; }
-  if (cleansLimits(location.pathname, location.hash)) history.replaceState(null, "", "/");
+  // Only the fragment goes: the query is the prediction the reader chose, and overview.js has not read it yet.
+  if (cleansLimits(location.pathname, location.hash)) history.replaceState(null, "", location.pathname + location.search);
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   // A page restored from the back/forward cache keeps its old scroll; open it at the top like any other page.
   addEventListener("pageshow", (e) => { if (e.persisted) scrollTo(0, 0); });

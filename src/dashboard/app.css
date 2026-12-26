@@ -982,3 +982,135 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .refresh-note.stale svg { width: 13px; height: 13px; color: var(--warning); vertical-align: -2px; margin-right: 5px; }
 @media (pointer: coarse) { .refresh-usage { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .refresh-usage[aria-busy="true"] svg { animation: none; opacity: 0.4; } }
+
+/* ---------- Usage limits (limits.js). Scoped under .limits, so no other page changes. ---------- */
+#usage-view > .top { margin-bottom: 6px; }
+.limits { --facts: 268px; --pad: 24px; --gut: 48px; position: relative; }
+.pool[data-p="claude"] { --accent: var(--claude); }
+.pool[data-p="codex"] { --accent: var(--codex); }
+.pool[data-p="antigravity"] { --accent: var(--antigravity); }
+.pool[data-p="grok"] { --accent: var(--cursor); }
+/* One ruler for every card: the days are printed once and stay in sight while the page scrolls. */
+.limits .ruler { position: sticky; top: 0; z-index: 4; height: 32px; background: var(--page); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.limits .days { position: absolute; inset: 0 var(--pad) 0 calc(var(--pad) + var(--facts) + var(--gut)); }
+.limits .d { position: absolute; bottom: 8px; transform: translateX(-50%); color: var(--ink-3); white-space: nowrap; line-height: 16px; text-align: center; }
+.limits .d.is-now { color: var(--ink); font-weight: 600; }
+.limits .d.under { visibility: hidden; }
+.limits .at { position: absolute; bottom: 4px; transform: translateX(-50%); padding: 0 9px; border-radius: 7px; line-height: 24px; white-space: nowrap;
+  background: #2a2a2a; color: var(--ink); font-weight: 600; }
+/* Now, and the hand that reads all cards at one time, run through the whole stack. This pair shows only between the
+   cards; inside a card each chart draws its own piece, under its words. */
+.limits .through { position: absolute; top: 32px; bottom: 0; left: 0; width: 1px; pointer-events: none; background: #8d8d8d; }
+.limits .through.is-now { background: #474747; }
+
+.pool { position: relative; display: grid; grid-template-columns: var(--facts) minmax(0, 1fr); padding: 16px var(--pad) 14px; min-height: 188px; scroll-margin-top: 44px; }
+.pool + .pool { margin-top: 10px; }
+.pool .facts { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.pool .title { display: flex; align-items: center; gap: 9px; min-height: 24px; }
+.pool h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.pool .lab-mark { width: 15px; height: 15px; }
+.pool .accts { display: flex; align-items: center; gap: 5px; border: 0; background: none; padding: 4px 6px; margin: -4px -6px; color: var(--ink-3); font-size: 13.5px; cursor: pointer; border-radius: 6px;
+  transition: color 120ms ease, transform 120ms var(--ease-out); }
+.pool .accts[hidden] { display: none; }
+.pool .accts:active { transform: scale(0.97); }
+.pool .accts svg { width: 10px; height: 10px; margin-top: 1px; }
+.pool .accts[aria-expanded="true"] { color: var(--ink); }
+.pool .left { margin: 4px 0 0; min-height: 58px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
+.pool .left b { font-size: 58px; line-height: 1; font-weight: 600; letter-spacing: -0.045em; }
+.pool .left b.none { font-size: 30px; line-height: 58px; letter-spacing: -0.025em; color: var(--ink-2); }
+.pool .left span { color: var(--ink-3); font-size: 15px; }
+.pool .note { margin: 5px 0 0; min-height: 20px; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 7px; }
+.pool .note svg { width: 11px; height: 11px; flex: none; }
+.pool .note.paused { color: var(--ink); }
+.pool .note.paused svg { color: var(--warning); }
+.pool .note svg.late { width: 13px; height: 13px; }
+[data-page="usage"] .updated.stale svg { color: inherit; }
+.pool .seg { margin-top: auto; height: 32px; }
+.pool .seg button { height: 28px; padding: 0 8px; font-size: 13px; }
+.pool .seg .n { color: var(--ink-3); margin-left: 2px; }
+.pool .seg button[aria-pressed="true"] .n { color: var(--ink-2); }
+
+.pool .plot { position: relative; min-width: 0; touch-action: pan-y; cursor: crosshair; border-radius: 8px; -webkit-tap-highlight-color: transparent; }
+.pool .plot svg { display: block; width: 100%; height: 158px; overflow: visible; }
+.pool .plot text { font: 500 13px var(--sans); fill: var(--ink); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--card); stroke-width: 5px; stroke-linejoin: round; }
+.pool .plot text.y { fill: var(--ink-3); font-weight: 400; font-size: 12px; stroke: none; }
+.pool .plot text.soft { fill: var(--ink-2); font-weight: 400; }
+.pool .plot text.quiet { fill: var(--ink-3); font-weight: 400; font-size: 12px; }
+.pool .plot .waste { fill: var(--ink-3); }
+/* Amber: something to act on within two days, and nothing else on this page. */
+.pool .plot .act { fill: var(--warning); }
+.pool .plot .grid { stroke: rgba(255, 255, 255, 0.05); }
+.pool .plot .edge { stroke: rgba(255, 255, 255, 0.1); }
+.pool .plot .today { stroke: #474747; }
+.pool .plot .hand { position: absolute; top: -16px; bottom: -14px; left: 0; width: 1px; pointer-events: none; background: #8d8d8d; }
+.pool .plot .meet { position: absolute; top: -4px; left: -4px; width: 8px; height: 8px; border-radius: 50%; pointer-events: none; background: var(--ink); box-shadow: 0 0 0 2px var(--card); }
+.limits.reading .plot text:not(.y) { opacity: 0.28; }
+.pool .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.pool .line.next { stroke-dasharray: 5 5; stroke-linecap: butt; stroke-width: 1.8; opacity: 0.85; }
+.pool .line.gap { stroke-width: 1.2; opacity: 0.45; }
+.pool .ring { fill: var(--card); stroke: var(--ink); stroke-width: 2.2; }
+.pool .dot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+/* The value under the hand: one per card. */
+.pool .val { position: absolute; z-index: 3; pointer-events: none; width: max-content; padding: 3px 8px; border-radius: 7px; background: #242424; font-size: 13px;
+  font-weight: 600; font-variant-numeric: tabular-nums; line-height: 18px; box-shadow: 0 0 0 1px var(--hair-strong); }
+.pool .val small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-2); }
+
+/* Accounts: on hover, focus or tap. It grows out of its button and leaves a little faster than it came. */
+.pool .pop { position: absolute; z-index: 5; left: calc(var(--pad) - 14px); top: 46px; width: calc(var(--facts) + 8px); padding: 14px 14px 12px; border-radius: 12px;
+  background: #1c1c1c; box-shadow: 0 0 0 1px var(--hair-strong), 0 14px 36px rgba(0, 0, 0, 0.55); font-size: 13.5px; font-variant-numeric: tabular-nums;
+  visibility: hidden; opacity: 0; transform: scale(0.97); transform-origin: 110px 0; transition: opacity 110ms var(--ease-out), transform 110ms var(--ease-out), visibility 0s 110ms; }
+.pool .pop.on { visibility: visible; opacity: 1; transform: none; transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out); }
+.pool .pop.up { top: auto; bottom: calc(100% - 10px); transform-origin: 110px 100%; }
+.pool .pop.at-once { transition: none; }
+.pool .pop ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.pool .pop li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; }
+.pool .pop li.extra { margin-top: 1px; padding-top: 10px; border-top: 1px solid var(--hair); }
+.pool .pop .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pool .pop .amount { font-weight: 600; text-align: right; }
+.pool .pop .sub { color: var(--ink-2); }
+.pool .pop .sub.end { text-align: right; }
+.pool .pop p { margin: 11px 0 0; padding-top: 9px; border-top: 1px solid var(--hair); color: var(--ink-2); }
+/* The sign-in address: a quiet word until it is asked for, then the address in the same place. */
+.pool .mail { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.pool .mail span { min-width: 0; overflow-wrap: anywhere; }
+.pool .mail span:empty { display: none; }
+.pool .mail button { flex: none; border: 0; background: none; padding: 2px 6px; margin: 0 -6px; border-radius: 6px; color: var(--ink-3); cursor: pointer; transition: color 120ms ease, opacity 120ms ease; }
+.pool .mail button[aria-busy="true"] { opacity: 0.5; cursor: progress; }
+@media (hover: hover) and (pointer: fine) { .pool .accts:hover, .pool .mail button:hover { color: var(--ink); } }
+
+@media (max-width: 1100px) {
+  .limits { --facts: 0px; --pad: 16px; --gut: 0px; }
+  .pool { grid-template-columns: minmax(0, 1fr); padding: 15px var(--pad) 12px; min-height: 0; }
+  .pool .facts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  .pool .title { grid-column: 1 / -1; }
+  .pool .left { min-height: 50px; }
+  .pool .left b { font-size: 50px; }
+  .pool .left b.none { font-size: 28px; line-height: 50px; }
+  .pool .note { margin: 0 0 6px; }
+  .pool .note.wide { grid-column: 1 / -1; margin: 6px 0 0; }
+  .pool .seg { grid-column: 1 / -1; margin-top: 12px; justify-self: start; }
+  .pool .plot { margin-top: 12px; }
+  .pool .plot svg { height: 142px; }
+  .pool .plot text.y { display: none; }
+  .pool .pop { left: 16px; right: 16px; width: auto; top: 100px; transform-origin: 40px 0; }
+  .limits .through { display: none; }
+  .pool .plot .hand { top: 0; bottom: 0; }
+}
+/* Days too narrow for "Wed 30" on one line: the weekday stands over the date. */
+.limits.tight .ruler { height: 42px; font-size: 11px; }
+.limits.tight .d { line-height: 14px; bottom: 6px; }
+.limits.tight .at { bottom: 9px; font-size: 12.5px; }
+@media (max-width: 560px) {
+  .pool .seg { justify-self: stretch; }
+  .pool .seg button { flex: 1; }
+}
+/* "193% left of 200%" and the burn beside it, on the narrowest phone. */
+@media (max-width: 374px) { .pool .left b { font-size: 44px; } }
+@media (pointer: coarse) {
+  .pool .seg { height: 48px; }
+  .pool .seg button { height: 44px; }
+  .pool .accts { min-height: 44px; margin-block: -12px; }
+  .pool .mail button { min-height: 44px; }
+  [data-page="usage"] .btn.refresh { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .pool .pop, .pool .accts:active { transform: none; } }

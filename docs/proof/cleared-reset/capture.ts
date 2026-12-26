@@ -1,4 +1,4 @@
-// Usage limits and Routing after a cleared early reset, before and after this change. Both sides get the same invented
+// Routing after a cleared early reset, before and after this change. Both sides get the same invented
 // hub list and the same controller state, written by the real `reconcile`; only the source that serves the page differs.
 // From the repo root, first unpack the base source into the git-ignored .local folder:
 //   mkdir -p .local/proof-base && git archive 3ad5e77b162d377f24c8cc1941196d81ec849ab3 src ratchet package.json | tar -x -C .local/proof-base
@@ -68,15 +68,6 @@ try {
           const res = await handler(new Request(url, { headers: { "Tailscale-User-Login": "fixture" } }));
           await route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
         });
-        const card = tab.locator('#limits [data-lab="claude"]');
-        await tab.goto("https://dash.test/");
-        for (const [name, key] of [["pool", "pool"], ["account", labelHash("a")]]) {
-          await card.locator(`[data-acct="${key}"]`).click({ timeout: 8000 });
-          await tab.evaluate(() => document.fonts.ready);
-          await card.screenshot({ animations: "disabled", path: `${dir}/${name}-${width}-${side}.png` });
-          console.log(`--- ${name} ${width} ${side}\n${await card.innerText()}`);
-          assert(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        }
         await tab.goto("https://dash.test/routing");
         const lanes = tab.locator(".lane").first().locator("xpath=..");
         await lanes.waitFor({ timeout: 8000 });

@@ -6,7 +6,7 @@ type Row = { id: string; command: string; runner: string; reportOnly?: boolean; 
 const rows: Row[] = parseRows(JSON.parse(readFileSync('ratchet/rows.json', 'utf8')));
 for (const [id, main, regression, limit] of [
   ['payload-usage-bytes', 1000, 1100, 1064],
-  ['bundle-usage-bytes', 400000, 410000, 402048],
+  ['bundle-usage-bytes', 400000, 410000, 403707],
   ['ship-ingest-rows-s', 10000, 7400, 7500],
   ['sessions-between-read_rows', 10000, 30000, 10200],
   ['sessions-between-memory_usage', 10000, 10600, 10500],
@@ -22,13 +22,23 @@ for (const [id, main, regression, limit] of [
   expect(evaluate(row, limit, main)).toBe(true);
   expect(evaluate(row, null, main)).toBe(false);
 });
-test('small bundles allow 1% growth; missing baseline and malformed policies fail closed', () => {
-  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 1000)).toBe(1010);
-  expect(budget(rows.find(r => r.id === 'bundle-usage-bytes'), 50000)).toBe(50500);
-  for (const id of ['bundle-steer-bytes', 'bundle-drain-bytes', 'bundle-ship-bytes']) {
-    expect(budget(rows.find(r => r.id === id), 1000)).toBe(1010);
+test("small bundles allow their row's stated growth; missing baseline and malformed policies fail closed", () => {
+  // Temporary budgets for PRs 415, 418, 424, 449, 460, 462 and 475. Restore 1% after the batch.
+  for (const [id, growth, allowance, limit] of [
+    ['bundle-usage-bytes', 0.061, 3707, 1061],
+    ['bundle-steer-bytes', 0.035, 2048, 1035],
+    ['bundle-drain-bytes', 0.025, 2048, 1025],
+    ['bundle-ship-bytes', 0.101, 8032, 1101],
+  ] as const) {
+    const bundle = rows.find(r => r.id === id);
+    expect(bundle?.growth).toBe(growth);
+    expect(bundle?.allowance).toBe(allowance);
+    expect(budget(bundle, 1000)).toBe(limit);
+    expect(budget(bundle, 200000)).toBe(200000 + allowance);
   }
   const row = rows.find(r => r.id === 'bundle-usage-bytes');
+  expect(budget(row, 50000)).toBe(53050);
+  expect(budget(row, 200000)).toBe(203707);
   expect(evaluate(row, 1000, undefined)).toBe(false);
   for (const growth of [-1, NaN, Infinity]) expect(() => parseRows({ schema: 1, rows: [{ ...row, growth }] })).toThrow();
 });

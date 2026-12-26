@@ -59,6 +59,46 @@ test('a failed dependency install leaves current and the release dir untouched',
   expect(require('node:fs').readdirSync(f.root).filter((n: string) => n.startsWith('.staging-'))).toEqual([]);
 });
 
+test('a second restart failure stops the list and leaves the new release selected', async () => {
+  const { repo, root, one, two, deps } = fixture();
+  await installRelease({ repo, root, rev: two, ...deps });
+  await installRelease({ repo, root, rev: one, ...deps });
+  const seen: string[][] = [];
+  await expect(installRelease({
+    repo, root, rev: two, install: deps.install, labels: ['first', 'second', 'third'],
+    kickstart(label) {
+      seen.push([label, current(root)]);
+      if (label === 'second') throw Error('second restart failed');
+    },
+  })).rejects.toThrow('second restart failed');
+  expect(seen).toEqual([['first', two], ['second', two]]);
+  expect(current(root)).toBe(two);
+  for (const [sha, version] of [[one, 'one'], [two, 'two']]) {
+    expect(readFileSync(join(root, sha, 'version.txt'), 'utf8')).toBe(`${version}\n`);
+    expect(readFileSync(join(root, sha, '.tokenlayer-commit'), 'utf8')).toBe(`${sha}\n`);
+  }
+});
+
+test('rollback and cached install refuse a marker from a different release', async () => {
+  const { repo, root, one, two, deps, calls } = fixture();
+  await installRelease({ repo, root, rev: two, ...deps });
+  await installRelease({ repo, root, rev: one, ...deps });
+  const marker = join(root, two, '.tokenlayer-commit');
+  writeFileSync(marker, `${one}\n`);
+  calls.length = 0;
+  const options = { root, ...deps, labels: ['job'] };
+  expect(() => useRelease({ ...options, sha: two })).toThrow('not an installed release');
+  expect(current(root)).toBe(one);
+  await expect(installRelease({ ...options, repo, rev: two })).rejects.toThrow('.tokenlayer-commit');
+  expect(current(root)).toBe(one);
+  expect(calls).toEqual([]);
+
+  writeFileSync(marker, `${two}\n`);
+  useRelease({ ...options, sha: two });
+  expect(current(root)).toBe(two);
+  expect(calls).toEqual([['kickstart', 'job']]);
+});
+
 test('install refuses a revision that is not a commit and changes nothing', async () => {
   const f = fixture();
   await installRelease({ repo: f.repo, rev: f.one, root: f.root, ...f.deps });
@@ -113,7 +153,7 @@ test('rollback flips back to an installed commit and kickstarts only after the f
   expect(f.calls.at(-1)).toEqual(['kickstart', 'com.tokenlayer.ship']);
   f.calls.length = 0;
   const seen: string[] = [];
-  useRelease({ root: f.root, sha: f.one, labels: ['com.tokenlayer.ship', 'com.tokenlayer.drain'], kickstart: label => { seen.push(`${label}@${current(f.root)}`); } });
+  await useRelease({ root: f.root, sha: f.one, labels: ['com.tokenlayer.ship', 'com.tokenlayer.drain'], kickstart: label => { seen.push(`${label}@${current(f.root)}`); } });
   expect(seen).toEqual([`com.tokenlayer.ship@${f.one}`, `com.tokenlayer.drain@${f.one}`]);
 });
 

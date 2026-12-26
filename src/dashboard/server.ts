@@ -1,13 +1,14 @@
 import { authBlocked } from "../lib/credential-serving";
+import { limitsAnswer, type Who } from "../limits/answer";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
 import { readAgyFile, refreshAgy, type AgyRefresh } from "../usage/agy-quota";
 import { usageSummary } from "./usage-api";
 import { assetResponse, textBody } from "./http-text";
-import { readCache } from "./read-cache";
+import { readCache, readHeaders } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
-import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
+import { readVendorsWithHistory, startVendorCollection, type Collected } from "./vendor-history";
 import { localVendorSource } from "./vendor-sources";
 import { readVendorInbox } from "../usage/vendor-queue";
 import { FRESH_MINUTES, seasonalPath, type Observation as Reading } from "../forecast/seasonal";
@@ -33,7 +34,7 @@ import {
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { defaults, intent, type Observation } from "../fable/core";
+import { currentQuota, defaults, drainRank, hasWeekly, intent, plan, usesResetOrder, type Observation, type State } from "../fable/core";
 import { currentReadings } from "../fable/current-readings";
 import { claudeReading } from "../usage/claude-meter";
 import { type ExecutorHub, locked, statePath } from "../fable/io";
@@ -98,6 +99,34 @@ function orOwn(q: ReturnType<typeof quota>, m: ReturnType<typeof currentReadings
   return { utilization: r.utilization, status: r.status, reset: r.reset === null ? null : String(r.reset / 1000),
     observed_at: new Date(r.observedAt!).toISOString(), stale: now - r.observedAt! > STALE_MS, ...(r.reset === null ? { idle: true } : {}) };
 }
+/** Whether Fable's own limit keeps Fable off this account now, by asking the controller's real plan(), so the dashboard
+ * never decides for itself which refusal still counts. The account is asked about with its other limits taken away, so the
+ * answer also holds while the whole account is out for a shorter time. The question depends on the rule in force.
+ * Reset order: would a first account that can't serve Fable hand it to this one?
+ * Fixed split: does Fable leave this account? */
+export function fableLimited(s: State, raw: Observation, timed: boolean, now = Date.now()): boolean | null {
+  const c = currentQuota(s, raw, now), signals = Object.fromEntries(Object.entries(c.quota?.signals ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+  const id = "beside:" + c.id, soon = String(Math.floor(now / 1000) + 1), p = "anthropic-ratelimit-unified-";
+  const beside: Observation = { ...c, id, name: id, auth_index: id, email: id, status: "active", disabled: false, unavailable: false,
+    quota_blocked: false, next_retry_after: undefined, last_weekly: undefined, model_quotas: {},
+    cooldowns: timed ? [{ scope: "model", model_key: FABLE_MODEL, retry_at: new Date(now + 3_600_000).toISOString() }] : [],
+    quota: { observed_at: new Date(now).toISOString(), signals: { [p + "7d-utilization"]: "0", [p + "7d-status"]: "allowed",
+      [p + "7d-reset"]: soon, [p + "5h-utilization"]: "0", [p + "5h-status"]: "allowed", [p + "5h-reset"]: soon } } };
+  // The week reads as open, the five-hour window is dropped, and so is a general status that speaks for either of them.
+  if (signals[p + "7d-utilization"] !== undefined) signals[p + "7d-utilization"] = "0";
+  if (signals[p + "7d-status"] !== undefined) signals[p + "7d-status"] = "allowed";
+  const general = /^(5h|five_hour|7d|seven_day)$/i.test(signals[p + "representative-claim"] ?? "") ? ["representative-claim", "status", "reset", "utilization"] : [];
+  for (const k of ["5h-status", "5h-reset", "5h-utilization", ...general]) delete signals[p + k];
+  const own: Observation = { ...c, status: "active", disabled: false, unavailable: false, quota_blocked: false, next_retry_after: undefined,
+    last_weekly: undefined, cooldowns: [], quota: c.quota && { ...c.quota, signals } };
+  const asked: State = { ...s, mode: "partition", fableSplit: timed ? "reset-first" : "fable-on-a", fableAccount: timed ? id : c.id, recovery: {},
+    baseline: Object.fromEntries([own, beside].map(x => [x.id, { schemaVersion: 2, provenance: "dashboard", id: x.id, name: x.name,
+      auth_index: x.auth_index, email: x.email, excluded_models: null, priority: null, models: [FABLE_MODEL] }])) as State["baseline"] };
+  if (timed && drainRank(asked, own, now).rank === 2) return null;
+  const answer = plan(asked, [own, beside], now);
+  if (answer.applied !== "ON") return null;
+  return timed ? !answer.desired[id]!.excluded_models?.includes(FABLE_MODEL) : answer.desired[c.id]!.priority === 50;
+}
 // Quota readings land in proxy_usage.ratelimit (the drain stores every response's headers).
 // No per-credential snapshot table exists; this is the only quota history.
 export const burnSQL = `SELECT credential, window, toStartOfFifteenMinutes(at) AS ts, max(u) AS utilization
@@ -122,7 +151,7 @@ export function metricsSQL(span: TokenSpan) {
  SETTINGS max_execution_time=10`;
 }
 /** A long span changes slowly: its read is shared for longer than the 48 h chart's (Routing reads every 30 s). */
-const METRICS_TTL: Record<TokenSpan, number> = { "48h": 15_000, "7d": 60_000, "30d": 120_000 };
+export const METRICS_TTL: Record<TokenSpan, number> = { "48h": 15_000, "7d": 60_000, "30d": 120_000 };
 export function createHandler(o: {
   logins: string[];
   origin: string;
@@ -136,6 +165,7 @@ export function createHandler(o: {
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
+  warmLimits?: boolean;
   identityKey?: Buffer | string | null;
   /** Explicit reveal only. */
   vendorIdentity?: (provider: IdentityProvider, handle: string) => Promise<string | null>;
@@ -145,6 +175,10 @@ export function createHandler(o: {
   agyQuota?: () => ReturnType<typeof readAgyFile>;
   /** Refresh usage for Antigravity: one locked agy usage --json run (docs/agy-quota.md); tests inject a fixture. */
   agyRefresh?: () => Promise<AgyRefresh>;
+  /** One vendor collection that starts after the call, so a reading agy just wrote is in the history the limits are worked
+   * out from. It says which of agy's readings the history holds now. Refresh waits for it at most `collectLimit` ms (8 s). */
+  collectVendors?: () => Promise<Collected>;
+  collectLimit?: number;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
@@ -158,6 +192,9 @@ export function createHandler(o: {
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
+  const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), who: claudeWho, state: load,
+    ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
+    events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
@@ -165,7 +202,7 @@ export function createHandler(o: {
   let usageGen = 0;
   let overviewState = "";
   /** The Antigravity refresh in progress: overlapping clicks, from any tab, share it. */
-  let agyRefreshing: Promise<AgyRefresh> | null = null;
+  let agyRefreshing: Promise<AgyRefresh & { stored?: boolean }> | null = null;
   /** The state file's identity: a rename-on-save changes the inode and mtime; a missing file reads as "none". */
   const stateSignature = () => { try { const st = statSync(path); return `${st.ino}:${st.mtimeMs}:${st.size}`; } catch { return "none"; } };
   const t3Threads = o.t3Threads ?? t3ThreadSource();
@@ -196,7 +233,7 @@ export function createHandler(o: {
     return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : defaults();
   }
   function publicState(s: ResetState) {
-    return { ...intent(s), requested: intent(s.requested), applied: s.applied, reason: s.reason,
+    return { ...intent(s), requested: intent(s.requested), applied: s.applied, reason: s.reason, thresholds: s.thresholds,
       resets: readResets(s.resets), resetOps: s.resetOps && Object.fromEntries(
         Object.entries(s.resetOps).map(([op, r]) => [op, { account: r.account, recovery: r.recovery, hint: r.hint }])) };
   }
@@ -209,23 +246,33 @@ export function createHandler(o: {
     if (!maskKey || !c.auth_index || c.disabled || !signedIn) return null;
     return accountHandle(maskKey, ["hub-claude", c.auth_index], c.email);
   }
+  function claudeWho(obs: Observation[]): Who {
+    const label = labeller(obs.map(c => c.email));
+    return Object.fromEntries(obs.map(c => [labelHash(c.auth_index), { name: label(c.email), handle: claudeHandle(c) }]));
+  }
   function history() {
     const p = o.events ?? eventPath();
-    return existsSync(p)
-      ? readFileSync(p, "utf8")
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-          .slice(-50)
-          .map(function callback2(x) {
-            const { index, auth_index, baseline, ...entry } = JSON.parse(x);
-            return { ...entry, actor: whoWords(entry.who, o.logins) };
-          })
-      : [];
+    let text: string;
+    try {
+      text = readFileSync(p, "utf8");
+    } catch (error) {
+      // A missing log is normal. For other read errors the number lost is unknown.
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? { events: [] } : { events: [], skippedEvents: null };
+    }
+    const lines = text.trim().split("\n").filter(Boolean).slice(-50);
+    const events = lines.flatMap(line => {
+      let value;
+      try { value = JSON.parse(line); } catch { return []; }
+      if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+      const { index, auth_index, baseline, ...entry } = value;
+      return [{ ...entry, actor: whoWords(entry.who, o.logins) }];
+    });
+    const skippedEvents = lines.length - events.length;
+    return skippedEvents ? { events, skippedEvents } : { events };
   }
   function routingState(s: ResetState) {
     return { state: publicState(s), requested: s.requested, applied: s.applied,
-      reason: s.reason, events: history(), coverage, routing: s.policy };
+      reason: s.reason, ...history(), coverage, routing: s.policy };
   }
   return async function handle(r: Request, server?: { timeout(r: Request, seconds: number): void }): Promise<Response> {
     const login = r.headers.get("Tailscale-User-Login") ?? "";
@@ -280,7 +327,16 @@ export function createHandler(o: {
         // agy can take up to its 30 s deadline, longer than Bun's 10 s idle limit for a silent response.
         server?.timeout(r, 60);
         const joined = agyRefreshing !== null;
-        agyRefreshing ??= (o.agyRefresh ?? (() => refreshAgy()))().finally(() => {
+        agyRefreshing ??= (o.agyRefresh ?? (() => refreshAgy()))().then(async result => {
+          if (result.outcome !== "read" || !o.collectVendors) return result;
+          // A slow store never holds Refresh back: `stored: false` says the reading comes with the next minute's collection.
+          // A collection can end well without it (agy's file unreadable at that moment), so it is asked for this very reading.
+          const limit = Promise.withResolvers<boolean>(), timer = setTimeout(() => limit.resolve(false), o.collectLimit ?? 8_000);
+          const holds = (c: Collected) => c.agy !== null && c.agy === result.read_at;
+          const stored = await Promise.race([o.collectVendors().then(holds, () => false), limit.promise]);
+          clearTimeout(timer);
+          return { ...result, stored };
+        }).finally(() => {
           agyRefreshing = null;
           // The next read of either route goes back to the file this run wrote.
           cache.drop(key => JSON.parse(key)[1] === "/api/vendors");
@@ -330,13 +386,17 @@ export function createHandler(o: {
         }
         async function cached(window: string, ttl: number, read: () => Promise<unknown>, store = cache) {
           const key = JSON.stringify([login, u.pathname, window]);
-          const { body, stale } = await store.get(key, ttl, r.headers.get("X-Tokenlayer-Refresh") === "1", read);
-          const headers = jsonHeaders();
-          if (stale) headers.set("X-Tokenlayer-Data-Stale", stale);
-          return body(r, headers);
+          const { body, ...copy } = await store.get(key, ttl, r.headers.get("X-Tokenlayer-Refresh") === "1", read);
+          return body(r, readHeaders(jsonHeaders(), copy));
         }
         if (u.pathname === "/api/state") return json(routingState(await status(load(), o.hub)));
         if (u.pathname === "/api/accounts") return json(await accounts(true));
+        if (u.pathname === "/api/limits") {
+          server?.timeout(r, 20);
+          const response = json(await limits(r.headers.get("X-Tokenlayer-Refresh") === "1"));
+          if (limits.working()) response.headers.set("X-Tokenlayer-Pending", "1");
+          return response;
+        }
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
           if (!isSpan(Object.keys(TOKEN_SPANS) as TokenSpan[], window)) return json({ error: "Invalid window" }, 400);
@@ -389,9 +449,11 @@ export function createHandler(o: {
           return await cached(span, 20_000, () => spendRead(span));
         }
         if (u.pathname === "/api/agents") {
+          // `stale` and `heartbeat_result` mean what they mean in /api/overview: a recent beat can still report a failure.
           const data = await macs(false);
           return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
-            running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
+            running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s,
+            heartbeat_result: m.heartbeat_result, stale: m.stale })) });
         }
         if (u.pathname === "/api/usage") {
           // BrainBar's read (src/dashboard/usage-api.ts, docs/dashboard-data.md). Its own short cache never replays an
@@ -476,8 +538,8 @@ export function createHandler(o: {
   async function holdIdle<T extends { weekly: ReturnType<typeof quota>; fable: ReturnType<typeof quota> }>(
     list: T[], all: Observation[]): Promise<(T & { weekly: { held?: boolean }; fable: { held?: boolean } })[]> {
     const now = Date.now();
-    const cut = all.map(c => ({ credential: labelHash(c.auth_index), weekly: toMs(c.quota?.observed_at),
-      fable: toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at) }));
+    const cut = list.map((a, i) => ({ credential: labelHash(all[i]!.auth_index), weekly: toMs(a.weekly.observed_at),
+      fable: toMs(a.fable.observed_at) }));
     const old = (at: number) => Number.isFinite(at) && at <= now - STALE_MS && at >= now - REQUEST_LOOKBACK_MS;
     const eligible = cut.filter(c => c.credential && (old(c.weekly) || old(c.fable)))
       .map(c => ({ ...c, weekly: Number.isFinite(c.weekly) ? c.weekly : now, fable: Number.isFinite(c.fable) ? c.fable : now }));
@@ -501,10 +563,27 @@ export function createHandler(o: {
   function currentAccounts(s: ReturnType<typeof load>, all: Observation[]) {
     return all.map(c => currentReadings(s.recovery?.[c.id], c, Date.now()).shown);
   }
+  /** What the controller's own rules read for each account, so the page can say why it goes first: whether it is out, its
+   * next weekly and five-hour resets (epoch ms, null when unknown), and whether Fable's own limit keeps Fable off it. The
+   * stored weekly history counts only in the modes in which the controller reads it, and a failed read counts as none there
+   * too: the same condition as in `observe` (src/fable/io.ts), so change both together. */
+  async function resetOrders(s: ResetState, all: Observation[]) {
+    const now = Date.now(), known = (at: number) => Number.isFinite(at) ? at : null;
+    const useHistory = s.mode === "manual" || s.mode === "auto";
+    const read = await Promise.all(all.map(async raw => {
+      const last_weekly = useHistory && !hasWeekly(raw.quota) ? await o.hub.lastWeekly?.(raw).catch(() => undefined) : undefined;
+      const c = last_weekly ? { ...raw, last_weekly } : raw;
+      return { c, rank: drainRank(s, c, now) };
+    }));
+    const timed = usesResetOrder({ ...s, mode: "partition" }, read.map(r => r.rank));
+    return read.map(({ c, rank }) => ({ out: rank.rank === 2, week: known(rank.reset), five: known(rank.five),
+      fable: fableLimited(s, c, timed, now) }));
+  }
   async function accounts(held = false) {
     const all = await o.hub.observations();
     const label = labeller(all.map(c => c.email));
-    const list = await Promise.all(all.map(async function accountReadback(c) {
+    const state = load(), orders = await resetOrders(state, all);
+    const list = await Promise.all(all.map(async function accountReadback(c, i) {
       // Outside use is measured between two hub readings, so it goes by every reading the hub took.
       const weekly = quota(c.quota, "7d"), fable = quota(c.model_quotas?.[FABLE_MODEL], "7d_oi");
       const at = Math.max(Date.parse(weekly.observed_at ?? ""), Date.parse(fable.observed_at ?? ""));
@@ -527,7 +606,6 @@ export function createHandler(o: {
         }
         persistOutside();
       }
-      const state = load();
       const reset = state.resets?.[c.email ?? c.id];
       const other = Object.values(state.baseline).find(b => b.email !== c.email)?.email ?? "the other account";
       const own = currentReadings(state.recovery?.[c.id], c, Date.now());
@@ -549,10 +627,11 @@ export function createHandler(o: {
         fable: orOwn(quota(own.shown.model_quotas?.[FABLE_MODEL], "7d_oi"), own.fable),
         catalog: await o.hub.catalog(c.id),
         priority: c.priority ?? null,
+        order: orders[i],
         exclusionsSource: "management API exact catalog and priority",
       };
     }));
-    return held ? holdIdle(list, currentAccounts(load(), all)) : list;
+    return held ? holdIdle(list, all) : list;
   }
   async function tools() {
     // A hub failure becomes one Claude UNKNOWN row; it must not hide the vendor rows.
@@ -639,7 +718,6 @@ export function createHandler(o: {
     const current = accountReads?.map(({c, label, models, ...own}) => {
       const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" }, own.weekly);
       const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" }, own.fable);
-      if (fable.idle && fable.state === "fresh" && !weekly.idle) fable.words = "Nothing used yet"; // The week itself may already run.
       const cooldown = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === 'credential').map(x =>
         Math.max(Date.parse(x.retry_at ?? '') || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       return { label, credential: labelHash(c.auth_index), status: c.status,
@@ -696,7 +774,7 @@ export function createHandler(o: {
             const live = c[window], at = toMs(live.observed_at);
             // No line starts from a reading that a clear superseded. With none since, all the history is from before the clear.
             const gone = live.state === "none" && accountReads!.some(a => labelHash(a.c.auth_index) === c.credential && a.gone[window]);
-            const rows = gone ? [] : (seasonal.get(`${c.credential}/${window}`) ?? []).filter(r => !live.idle || r.at < at);
+            const rows = gone ? [] : (seasonal.get(`${c.credential}/${window}`) ?? []).filter(r => live.source !== "usage" || live.reset_at !== null || r.at < at);
             if (live.source === "usage" && live.basis === "measured" && live.pct !== null && at <= now && at > (rows.at(-1)?.at ?? -Infinity))
               rows.push({at, available:at, pct:live.pct, reset:Number.isFinite(toMs(live.reset_at)) ? toMs(live.reset_at) : null});
             const inferred = live.state === "inferred-full" ? {at:toMs(live.inferred_from),reset:toMs(live.reset_at)} : undefined;
@@ -771,6 +849,7 @@ export function start(page?: (token: string, view: View) => string) {
     maxRequestBodySize: 8192,
     port: Number(env.TOKENLAYER_DASHBOARD_PORT ?? 8448),
     fetch: createHandler({
+      warmLimits: true,
       logins: (env.TOKENLAYER_DASHBOARD_LOGINS ?? "")
         .split(",")
         .map(function callback13(x) {
@@ -782,6 +861,7 @@ export function start(page?: (token: string, view: View) => string) {
       secret: crypto.randomUUID(),
       identityKey: accountKey(config),
       vendorSnapshot: async () => current ?? readVendorSnapshot(),
+      collectVendors: () => stopCollection.fresh(),
       hub: routingHub(env, ch),
       fableAccount: env.TOKENLAYER_FABLE_ACCOUNT,
       ch,

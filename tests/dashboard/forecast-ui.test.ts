@@ -95,17 +95,6 @@ test("a line that stops for want of history says up to when, in plain words", ()
   expect(TL.usualStats(null, 100, now).outlook.sub).toBe("not enough history to predict yet");
 });
 
-test("a forecast that ends about a week ahead names the date, so it never reads as now", () => {
-  const near = now + 6 * 24 * H - H, far = now + 7 * 24 * H, p = TL.il(far), date = `${p.d} ${p.mon} ${TL.hm(far)}`;
-  const said = (t: number) => [
-    TL.usualStats(line(40, 0.1, (t - now) / H, "support"), 100, now).outlook,
-    TL.roughStats(rough(40, 0.1, (t - now) / H, "horizon"), 100, now).outlook,
-    TL.roughStats({ ...rough(40, 0.1, (t - now) / H), method: "shared-pace" }, 100, now).outlook];
-  for (const o of said(far)) expect(o.value).toEndWith("% left by " + date);
-  expect(said(far)[0].sub).toBe("not enough history past " + date);
-  for (const o of said(near)) expect(o.value).toEndWith("% left by " + TL.dayHm(near));
-});
-
 // U2-forecast: a meter the usual week cannot predict shows a rough line marked rough, or says why and what it needs.
 const rough = (v0: number, perHour: number, hours: number, why = "reset") => ({ method: "recent-pace", origin: now,
   points: [{ t: now, v: v0 }, { t: now + hours * H, v: v0 + perHour * hours }], stop: { at: now + hours * H, why },

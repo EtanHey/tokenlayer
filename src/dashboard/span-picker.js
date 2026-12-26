@@ -37,6 +37,9 @@ globalThis.spanPicker = function spanPicker({ initial, label, sync, focus, read,
     refreshButton?.removeAttribute("aria-busy");
   }
 
+  // While an older answer for the same key is still shown, only its refresh failed.
+  const failure = (key) => (key === shown ? "Could not refresh." : "Could not load " + label(key) + ".");
+
   async function load(force, picking = false) {
     const key = selected, controller = new AbortController();
     const request = { controller };
@@ -58,14 +61,14 @@ globalThis.spanPicker = function spanPicker({ initial, label, sync, focus, read,
       const response = await read(key, force, controller.signal);
       if (active !== request) return;
       if (!show(response, key, shown)) {
-        fail("Could not load " + label(key) + ".");
+        fail(failure(key));
         return;
       }
       shown = key;
       finish();
       paint("", false);
     } catch {
-      if (active === request) fail("Could not load " + label(key) + ".");
+      if (active === request) fail(failure(key));
     }
   }
 

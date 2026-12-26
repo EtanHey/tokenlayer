@@ -13,11 +13,92 @@ test('restart preserves persisted partition intent', async () => {
 
 import { defaults, plan, allowed, isFable } from '../../src/fable/core';
 import { execute } from '../../src/fable/io';
+import { executeDrain } from '../../src/fable/drain';
 import { models, observed } from './fixtures';
 function setup() {
   const s = state(); s.mode = 'partition';
   return {s, hub: fakeHub()};
 }
+
+const pair = models.slice(0, 2);
+function transitionFixture(first: string, mask: number) {
+  const {s, hub} = setup();
+  s.lastReloadAttemptAt = Date.now(); // Keep the journal visible.
+  for (const c of hub.obs) {
+    s.baseline[c.id].models = pair;
+    if (first !== 'untimed' && c.id === first)
+      c.quota!.signals!['Anthropic-Ratelimit-Unified-7d-Reset'] = String(Date.now()/1000 + 3600);
+    if (c.id === first || (first === 'untimed' && c.id === 'a'))
+      c.cooldowns = pair.filter((_, i) => mask & (1 << i))
+        .map(model_key => ({scope:'model', model_key, remaining_seconds:60}));
+  }
+  const catalog = hub.catalog;
+  hub.catalog = async id => (await catalog(id)).filter(m => pair.includes(m));
+  return {s, hub, desired: plan(s, hub.obs).desired};
+}
+
+test('every partition plan pair keeps both models registered across each write and failure', async () => {
+  // Either timed leader can exclude any subset. Untimed A can exclude Opus even when B leads.
+  const cases = ['a','b'].flatMap(first => [0,1,2,3].map(mask => ({first, mask})));
+  cases.push({first:'untimed', mask:1});
+  const plans = cases.map(({first,mask}) => transitionFixture(first,mask).desired);
+  expect(new Set(plans.map(p => JSON.stringify(p))).size).toBe(9);
+  for (const before of plans) for (const {first,mask} of cases) {
+    const {desired} = transitionFixture(first,mask);
+    const writes = Object.keys(before).filter(id => JSON.stringify(before[id]) !== JSON.stringify(desired[id])).length;
+    for (let fail = 0; fail <= writes; fail++) {
+      const {s,hub} = transitionFixture(first,mask);
+      for (const c of hub.obs) await hub.patch(c.id,before[c.id]);
+      hub.calls.length = 0;
+      const counts: number[][] = [];
+      const count = async () => {
+        const catalogs = await Promise.all(hub.obs.map(c => hub.catalog(c.id)));
+        counts.push(pair.map(m => catalogs.filter(ms => ms.includes(m)).length));
+      };
+      const api = {...hub, patch: async (...args: Parameters<typeof hub.patch>) => {
+        if (hub.calls.length + 1 === fail) throw Error('lost write');
+        await hub.patch(...args);
+        await count();
+      }};
+      const run = executeDrain(s,api,()=>{});
+      if (fail) await expect(run).rejects.toThrow('lost write');
+      else await run;
+      await count();
+      expect(counts.flat()).not.toContain(0);
+      expect(hub.calls.length).toBe(fail ? fail-1 : writes);
+      expect(s.applied).toBe(fail ? 'DEGRADED' : 'ON');
+      if (!fail) for (const c of hub.obs) {
+        expect(c.priority).toBe(desired[c.id].priority!);
+        expect(await hub.catalog(c.id)).toEqual(allowed(pair,desired[c.id]));
+      }
+    }
+  }
+});
+
+test('a peer listing only Fable cannot cover removal of both models', async () => {
+  const {s,hub} = transitionFixture('b',3);
+  const api = {...hub, catalog: async (id:string) => id === 'a' ? [pair[0]] : hub.catalog(id)};
+  await expect(executeDrain(s,api,()=>{})).rejects.toThrow('alternate catalog unconfirmed');
+  expect(hub.calls.map(c=>c.id)).not.toContain('b');
+});
+
+for (const fault of ['stale catalog', 'changed identity']) test(`${fault} stops the shrink and retains the release journal`, async () => {
+  const {s,hub} = transitionFixture('b',2);
+  const previous = transitionFixture('a',2).desired;
+  for (const c of hub.obs) await hub.patch(c.id,previous[c.id]);
+  hub.calls.length = 0;
+  const api = {...hub, catalog: async (id:string) => {
+    if (hub.calls.length && id === 'a') {
+      if (fault === 'stale catalog') return [pair[0]];
+      hub.obs[0].auth_index = 'replacement';
+    }
+    return hub.catalog(id);
+  }};
+  await expect(executeDrain(s,api,()=>{})).rejects.toThrow(
+    fault === 'stale catalog' ? 'alternate catalog unconfirmed' : 'inventory changed');
+  expect(hub.calls.map(c=>c.id)).toEqual(['a']);
+  expect(s.reload?.from).toBe('b');
+});
 const weekCap = (hub: ReturnType<typeof fakeHub>, value: string) => {
   hub.obs[1].quota!.signals!['Anthropic-Ratelimit-Unified-7d-Utilization'] = value;
 };

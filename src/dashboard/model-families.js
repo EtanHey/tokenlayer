@@ -13,6 +13,25 @@
     const m = /^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(String(model ?? ""));
     return m ? m[1].toLowerCase() : "other";
   }
+  /** Names for a list of models, out of `all` the models in play: a family's name when the list holds the whole family, and
+   * each model by its version ("Opus 5.5") when the family is divided, so a name never covers a model that is elsewhere.
+   * Families come in `order` (chart keys). An unknown model keeps its id. */
+  function namedModels(models, all = models, order = ["opus", "sonnet", "haiku", "other", "fable"]) {
+    const version = (m) => {
+      const [, before, after] = /^claude-(?:(\d{1,2}(?:-\d{1,2})?)-)?[a-z]+(?:-(\d{1,2}(?:-\d{1,2})?)(?=-|$))?/i.exec(m) ?? [];
+      return (before ?? after)?.replace("-", ".");
+    };
+    const out = new Map(), list = [...new Set(models.map((m) => String(m ?? "")))];
+    for (const m of list) {
+      const key = modelFamily(m), family = key === "other" ? m : FAMILIES.find((f) => f.key === key).name;
+      const kin = all.filter((x) => modelFamily(x) === key);
+      const whole = key === "other" || kin.every((x) => list.includes(x));
+      const twin = kin.some((x) => x !== m && version(x) === version(m));
+      const name = whole ? family : version(m) && !twin ? family + " " + version(m) : m;
+      out.set(key + ":" + name, { key, name });
+    }
+    return [...out.values()].sort((x, y) => order.indexOf(x.key) - order.indexOf(y.key));
+  }
   // The historical two-segment response supplies only fable_tokens and the total.
   function tokenSegments(row) {
     const segments = FAMILIES.map(f => ({
@@ -36,5 +55,5 @@
     }).join("");
   }
 
-  globalThis.ModelFamilies = { FAMILIES, modelFamily, tokenSegments, tokenDetails, tokenBar };
+  globalThis.ModelFamilies = { FAMILIES, modelFamily, namedModels, tokenSegments, tokenDetails, tokenBar };
 })();

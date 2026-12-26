@@ -9,7 +9,7 @@ import { redactArchiveLine } from "./archive-redact";
 import { StoreUnreachableError } from "../lib/clickhouse-retry";
 import { sha256Hex } from "../lib/hash";
 import { detectHarness, newFileState, parseLine, type Harness, type SourceKind } from "./parse";
-import { loadState, saveState, type FileCheckpoint, type ShipState } from "./state";
+import { generationJournal, loadState, saveState, type FileCheckpoint, type ShipState } from "./state";
 import { boundedRowsBytes, MAX_SERIALIZED_BATCH_BYTES } from "../lib/row-size";
 import { recordLimit } from "./record-limit";
 import { readCompleteLines } from "./tail";
@@ -22,8 +22,17 @@ import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "./kiro";
 
 export type ShipRoot = { kind: SourceKind; dir: string };
 
+// The deadline lives only in this daemon. Losing the cache makes outstanding checks due immediately.
+type Progress = FileCheckpoint & { verifyPrefix?: boolean };
+type Prefix = Pick<FileCheckpoint, "identity" | "generation" | "offset" | "fingerprint"> & {
+  verified: number; size: number; hash: ReturnType<typeof createHash>; tail: Buffer;
+};
+const VERIFY_INTERVAL_MS = 10 * 60_000;
+const MAX_PREFIXES = 64;
+const TAIL_BYTES = 64 * 1024;
+
 export type ShipOptions = {
-  cache?: DiscoveryCache;
+  cache?: DiscoveryCache & { prefixes?: Map<string, Prefix> };
   /** Persist per-file retry deadlines for the daemon; one-shot callers default to immediate retry. */
   fileFailureBackoff?: boolean;
   /** Wall clock seam for persisted per-file retry deadlines. */
@@ -62,7 +71,7 @@ export type ShipOptions = {
   log?: (msg: string) => void;
 };
 
-export type ShipResult = { files: number; lines: number; bytes: number; resets: number; deferred?: number };
+export type ShipResult = { files: number; lines: number; bytes: number; resets: number; deferred?: number; deferredStore?: number };
 
 const HEAD_LINES_BYTES = 64 * 1024;
 let warnedMissingZstd = false;
@@ -104,8 +113,8 @@ function headLines(path: string): string[] {
   return readAt(path, 0, HEAD_LINES_BYTES).toString("utf8").split("\n").slice(0, -1);
 }
 
-/** Stream the entire acknowledged prefix in bounded buffers; never sample the middle away. */
-function prefixHash(path: string, end: number, start = 0, hash = createHash("sha256")) {
+/** A full check always streams the entire acknowledged prefix, including the middle. */
+function prefixHash(path: string, end: number, start = 0, hash = createHash("sha256"), tail?: Buffer) {
   const fd = openSync(path, "r");
   try {
     const buf = Buffer.allocUnsafe(64 * 1024);
@@ -114,6 +123,11 @@ function prefixHash(path: string, end: number, start = 0, hash = createHash("sha
       if (!n) throw new Error("file shortened during prefix verification");
       hash.update(buf.subarray(0, n));
       pos += n;
+      // Capture the overlap with [end - tail.length, end), including across short reads.
+      if (tail && pos > end - tail.length) {
+        const offset = pos - n - (end - tail.length);
+        buf.copy(tail, Math.max(0, offset), Math.max(0, -offset), n);
+      }
     }
     return hash;
   } finally { closeSync(fd); }
@@ -157,14 +171,26 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   const now = opts.now ?? Date.now;
   const state: ShipState = loadState(opts.statePath);
   const cache = opts.cache ?? {};
+  const prefixes = opts.cache && (opts.cache.prefixes ??= new Map<string, Prefix>());
+  if (prefixes?.size) {
+    const time = now();
+    for (const [path, p] of prefixes) {
+      if (time < p.verified || time - p.verified >= VERIFY_INTERVAL_MS) prefixes.delete(path);
+    }
+  }
   const readFolder = folderReader(opts.cache, now);
   const missing = new Set<string>();
   const cursorRegistry = registryReader(cache.cursor, opts.cursorT3StatePath, cursorWorkspaces, value => cache.cursor = value, now, missing);
   const kiroRegistry = registryReader(cache.kiro, opts.kiroT3StatePath, kiroT3Sessions, value => cache.kiro = value, now, missing);
   let cursorUnavailable = false;
   // Separate write-ahead generation record retains revision lineage across progress checkpoint loss.
-  const generationPath = `${opts.statePath}.generations`;
-  const generations = loadState(generationPath);
+  const journal = generationJournal(`${opts.statePath}.generations`, opts.writeState);
+  const generations = journal.state;
+  let journalFailed = false;
+  const reserve = (path: string, acknowledged?: string) => {
+    try { journal.reserve(path, acknowledged); }
+    catch (error) { journalFailed = true; throw error; }
+  };
   const rate = opts.rateBytesPerSec ?? 5 * 1024 * 1024;
   const batchBytes = opts.batchBytes ?? 4 * 1024 * 1024;
   const saveEveryMs = opts.saveEveryMs ?? 5000;
@@ -189,11 +215,13 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         }
         if (opts.files && !opts.files.includes(physical)) continue;
         const path = logicalSessionPath(physical);
-        const retryAt = state.failures?.[path]?.nextRetryAt;
+        const failure = state.failures?.[path];
+        const retryAt = failure?.nextRetryAt;
         const admissionNow = now();
         // A future clock jump or foreign writer must not defer a file beyond the cap.
         if (opts.fileFailureBackoff && retryAt !== undefined && admissionNow < retryAt && retryAt <= admissionNow + 30 * 60_000) {
           result.deferred = (result.deferred ?? 0) + 1;
+          if (failure?.source === "store") result.deferredStore = (result.deferredStore ?? 0) + 1;
           continue;
         }
         const clearFailure = () => {
@@ -215,6 +243,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         // Restore only unacknowledged mutations if processing this file fails.
         let inserting = false;
         let goodCheckpoint = state.files[path] ? structuredClone(state.files[path]) : undefined;
+        const acknowledged = goodCheckpoint?.generation;
         try {
           let st: Stats;
           try {
@@ -222,7 +251,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           } catch {
             continue;
           }
-          let cp: FileCheckpoint | undefined = state.files[path];
+          // The reboot test seam can supply a synthetic checkpoint identity.
+          const original = opts.stat && !compressed ? statSync(physical) : st;
+          let cp: Progress | undefined = state.files[path];
           const recorded = generations.files[path];
           const replay = !cp || (recorded && (recorded.generation !== cp.generation || recorded.offset > cp.offset));
           if (replay && recorded) cp = structuredClone(recorded);
@@ -253,33 +284,42 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             return checkpoint;
           };
           // Bootstrap the journal for checkpoints created before this version, including unchanged files.
-          if (cp && !recorded) {
+          if (cp && (!recorded || (cp.generation === recorded.generation && cp.offset > recorded.offset))) {
             generations.files[path] = structuredClone(cp);
-            writeState(generationPath, generations);
+            reserve(path, acknowledged);
           }
-          if (cursorMeta && cp && cp.parser.cwd !== cursorMeta.cwd) {
-            const generation = cp.generation;
-            cp = fresh();
-            cp.generation = generation;
-            result.resets++;
-          }
-          if (kiro && cp && cp.parser.harness !== kiroHarness) {
-            const generation = cp.generation;
-            cp = fresh();
-            cp.generation = generation;
-            result.resets++;
-          }
+          // A registry correction replays from zero. Verify the old offset first so
+          // a pending middle edit cannot be replayed under the old generation.
+          const attributionChanged = (file: FileCheckpoint) =>
+            (cursorMeta && file.parser.cwd !== cursorMeta.cwd) || (kiro && file.parser.harness !== kiroHarness);
+          const cached = prefixes?.get(path);
+          const stable = cp && !compressed && !cp.compressed && !replay && !state.failures?.[path] && !attributionChanged(cp)
+            && cp.birthtimeMs !== undefined && matchesIdentity(cp, st);
+          const warm = stable && cached && st.size >= cached.size && st.size >= cp.offset
+            && cached.identity === cp.identity && cached.generation === cp.generation
+            && cached.offset === cp.offset && cached.fingerprint === cp.fingerprint
+            && admissionNow >= cached.verified && admissionNow - cached.verified < VERIFY_INTERVAL_MS;
           if (!cp) {
             if (st.size === 0) { clearFailure(); continue; }
-          } else if (!compressed && !replay && !cp.compressed && st.size === cp.offset && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
-            clearFailure();
+          } else if (stable && (!cp.verifyPrefix || warm) && st.size === cp.offset
+            && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
             continue;
           }
 
-          // Touched since the last pass: verify identity before trusting the offset, even when the size is unchanged.
+          // Take the entry out until this file succeeds. A retry must verify the complete prefix.
+          prefixes?.delete(path);
+          let tail: Buffer = Buffer.alloc(0);
+          const full = (end: number) => {
+            if (prefixes) tail = Buffer.allocUnsafe(Math.min(end, TAIL_BYTES));
+            return prefixHash(path, end, 0, undefined, prefixes && tail);
+          };
+          const reuse = warm && readAt(path, cached.offset - cached.tail.length, cached.tail.length).equals(cached.tail);
           let hash = createHash("sha256");
           const sameFile = cp && size >= cp.offset && (matchesIdentity(cp, st) || root.kind === "codex");
-          if (sameFile) hash = decoded?.prefix ?? prefixHash(path, cp.offset);
+          if (reuse) {
+            hash = cached.hash.copy();
+            tail = cached.tail;
+          } else if (sameFile) hash = decoded?.prefix ?? full(cp.offset);
           const prefixMatches = !cp || cp.offset === 0 || hash.copy().digest("hex") === cp.fingerprint;
           // Legacy identities cannot use the metadata-only shortcut: verify the entire
           // acknowledged prefix before upgrading, including the authorized reboot fallback.
@@ -294,7 +334,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             // Preserve the journal's verified offset and generation, even when ahead
             // of acknowledged progress. A later checkpoint loss must not migrate again.
             generations.files[path] = structuredClone(cp);
-            writeState(generationPath, generations);
+            reserve(path, acknowledged);
           }
           const migratedBy = cp?.migratedBy;
           if (cp && (!sameFile || !prefixMatches)) {
@@ -315,7 +355,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             const acked = state.files[path];
             const resumable = acked && !compressed && !acked.compressed && acked.generation === cp.generation
               && acked.offset > 0 && acked.offset < cp.offset && acked.parser.harness === cp.parser.harness;
-            const ackedHash = resumable ? prefixHash(path, acked.offset) : undefined;
+            const ackedHash = resumable ? full(acked.offset) : undefined;
             if (resumable && ackedHash!.copy().digest("hex") === acked.fingerprint) {
               cp = structuredClone(acked);
               hash = ackedHash!;
@@ -326,10 +366,12 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               hash = createHash("sha256");
             }
           }
-          if (cp && !cp.harnessDecided) {
-            const decided = detectHarness(root.kind, head());
-            if (decided && decided !== cp.parser.harness) {
-              // Earlier rows carry the default harness; reship the file so every row agrees.
+          // A cached prefix already covers the whole detection window. Only a rewrite
+          // could change that head, so verify it before reclassifying the generation.
+          if (cp && !reuse) {
+            const decided = cp.harnessDecided ? null : detectHarness(root.kind, head());
+            if (attributionChanged(cp) || (decided && decided !== cp.parser.harness)) {
+              // Only attribution changed. Replace earlier rows under their original keys.
               const generation = cp.generation;
               cp = fresh();
               cp.generation = generation;
@@ -340,6 +382,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             }
           }
           if (!cp) cp = fresh();
+          if (!cp.offset) tail = Buffer.alloc(0);
+          if (reuse && cp.offset) cp.verifyPrefix = true;
+          else delete cp.verifyPrefix;
           // Fill legacy blank attribution for new lines only; retain the acknowledged offset.
           if (agy && !cp.parser.cwd) cp.parser.cwd = antigravityCwd(root.dir, path, session, root.kind);
           if (kiro) Object.assign(cp.parser, kiroMetadata(path, cp.parser));
@@ -354,9 +399,11 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           dirty = true;
 
           let shippedFromFile = false;
+          let opened: Stats | undefined;
           async function* plainBatches(offset: number) {
             for (;;) {
               const chunk = readCompleteLines(path, offset, batchBytes, maxRecordBytes);
+              opened = chunk.opened;
               if (!chunk.raw.length) break;
               yield chunk;
               offset = chunk.nextOffset;
@@ -410,11 +457,29 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             // Replay progress may trail the verified archive prefix. Never discard its
             // fingerprint: a crash here must still detect rewrites of the archived suffix.
             if (opts.shouldStop?.()) break;
-            const protectedPrefix = generations.files[path];
-            if (!protectedPrefix || protectedPrefix.generation !== cp.generation || nextOffset >= protectedPrefix.offset) {
+            const saved = generations.files[path];
+            if (opened) {
+              const current = statSync(path);
+              if ([opened, current].some(s => s.dev !== original.dev || s.ino !== original.ino ||
+                s.birthtimeMs !== original.birthtimeMs) || opened.size < original.size || current.size < opened.size)
+                throw Error("file replaced or shortened during read");
+              // Growth can also be a longer rewrite. Only a concurrent change needs
+              // another hash. Compare the actual parser bytes and any journal ahead.
+              if (current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
+                const check = prefixHash(path, nextOffset);
+                // The lost insert can end inside this retry or beyond it.
+                const end = saved?.offset;
+                if (check.copy().digest("hex") !== fingerprint ||
+                  (saved?.generation === cp.generation && end > cp.offset &&
+                    (end > nextOffset ? prefixHash(path, end, nextOffset, check)
+                      : hash.copy().update(raw.subarray(0, end - cp.offset))).digest("hex") !== saved.fingerprint))
+                  throw Error("file rewritten during read");
+              }
+            }
+            if (!saved || saved.generation !== cp.generation || nextOffset >= saved.offset) {
               generations.files[path] = { ...cp, offset: nextOffset, fingerprint, parser };
             }
-            writeState(generationPath, generations);
+            reserve(path, acknowledged);
             if (rows.length) {
               inserting = true;
               await opts.clickhouse.insert("session_events", rows, token);
@@ -431,6 +496,10 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             const shippedBytes = nextOffset - cp.offset;
             cp.parser = parser;
             hash = nextHash;
+            if (prefixes && !compressed) {
+              tail = raw.length >= TAIL_BYTES ? Buffer.from(raw.subarray(-TAIL_BYTES))
+                : Buffer.concat([tail.subarray(Math.max(0, tail.length + raw.length - TAIL_BYTES)), raw]);
+            }
             cp.offset = nextOffset;
             cp.fingerprint = fingerprint;
             goodCheckpoint = structuredClone(cp);
@@ -450,12 +519,19 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             if (identity(after) !== identity(st) || after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs) break;
           }
           if (cp.compressed) {
-            cp.compressed.complete = cp.offset === size;
+            // The reservation still references the pre-insert metadata until fold.
+            cp.compressed = { ...cp.compressed, complete: cp.offset === size };
             dirty = true;
+          } else if (prefixes && cp.offset > Math.max(TAIL_BYTES, HEAD_LINES_BYTES)) {
+            const { identity, generation, offset, fingerprint } = cp;
+            prefixes.set(path, { identity, generation, offset, fingerprint, hash, tail, size,
+              verified: reuse ? cached.verified : admissionNow });
+            if (prefixes.size > MAX_PREFIXES) prefixes.delete(prefixes.keys().next().value!);
           }
           if (shippedFromFile) result.files++;
           clearFailure();
         } catch (err) {
+          prefixes?.delete(path);
           const reason = err instanceof Error ? err.message : String(err);
           const message = compressed ? `${sanitizeOutput(physical)}: ${sanitizeOutput(reason)}` : redactText(reason);
           // Keep the class (never the cause's text) so the heartbeat can tell an outage from a bad file.
@@ -465,6 +541,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           if (err instanceof StoreUnreachableError) throw new AggregateError(failures, "ship failed for some files");
           if (goodCheckpoint) state.files[path] = goodCheckpoint;
           else delete state.files[path];
+          // Never append after an uncertain short write. The next pass repairs the tail.
+          if (journalFailed) throw new AggregateError(failures, `generation reservation failed: ${message}`);
           if (!opts.fileFailureBackoff) continue;
           const count = (state.failures?.[path]?.failures ?? 0) + 1;
           const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
@@ -479,6 +557,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
     }
   } finally {
     if (dirty) save();
+    // One-shot callers stop here. The daemon retains the log between cached passes.
+    if (!opts.cache && !journalFailed) journal.fold();
   }
   if (failures.length) throw new AggregateError(failures, "ship failed for some files");
   return result;

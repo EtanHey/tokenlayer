@@ -67,9 +67,9 @@ async function page(p: Pass) {
       return (sql.includes("AS now") ? [{ now: at }] : []) as any;
     } } });
   const get = async (route: string) => (await handle(new Request("https://dash.test" + route, { headers: { "Tailscale-User-Login": "owner" } }))).json();
-  const [overview, accounts, usage, tools] = await Promise.all(["/api/overview", "/api/accounts", "/api/usage", "/api/tools"].map(get));
+  const [overview, accounts, usage, tools, limits] = await Promise.all(["/api/overview", "/api/accounts", "/api/usage", "/api/tools", "/api/limits"].map(get));
   const mine = (rows: any[]) => rows.find(r => r.credential === labelHash(p.a.auth_index));
-  return { a: mine(overview.accounts), outlook: mine(overview.burn).weekly.outlook, prediction: overview.prediction,
+  return { limits: limits.cards[0].limits, a: mine(overview.accounts), outlook: mine(overview.burn).weekly.outlook, prediction: overview.prediction,
     forecast: mine(overview.forecast.accounts).weekly, routing: accounts.find((c: any) => c.id === "a"),
     usage: usage.claude.find((c: any) => c.account === "a").weekly, tool: tools.rows.find((r: any) => r.name === "Claude · a") };
 }
@@ -99,10 +99,8 @@ test("a cleared account whose week has not begun is free on the page and in the 
   expect(p).toMatchObject({ posts: 1, result: "cleared" });
   expect(drainRank(p.s, p.a).rank).toBe(0); // Routing was right all along.
   const seen = await page(p);
-  for (const window of ["weekly", "fable"]) expect(seen.a[window]).toMatchObject({ state: "fresh", pct: 0, idle: true, reset_at: null, basis: "measured",
-    words: "Nothing used yet. The week starts with the next request." });
+  for (const window of ["weekly", "fable"]) expect(seen.a[window]).toMatchObject({ state: "fresh", pct: 0, reset_at: null, basis: "measured" });
   expect(seen.a.stale).toBe(false);
-  expect(seen.outlook).toMatchObject({ kind: "unknown", words: "Nothing used yet. The week starts with the next request." });
   expect(seen.prediction.pool_empty_at).toBeNull();
   expect(seen.forecast.points).toBeNull();
   expect(seen.routing).toMatchObject({ weekly: { utilization: 0, status: "allowed", reset: null, stale: false, idle: true }, fable: { utilization: 0, idle: true } });
@@ -110,6 +108,12 @@ test("a cleared account whose week has not begun is free on the page and in the 
   expect(seen.tool.pct).toBeNull();
   const file = await written(p);
   expect(file.a).toMatchObject({ left_pct: 100, fable_left_pct: 100, weekly_pct: 0, next_reset: null, basis: "measured", active: true, stale: false });
+  for (const [i, window] of ["weekly", "fable"].entries()) {
+    const account = seen.limits[i].each.find((a: any) => a.account === labelHash(p.a.auth_index));
+    expect(account.left).toBe(100 - seen.routing[window!].utilization * 100);
+    expect(account.left).toBe(i ? file.a.fable_left_pct : file.a.left_pct);
+    expect(account.reset).toBeNull();
+  }
   expect(file.a.status).not.toBe("rejected");
   expect(file.claude).toMatchObject({ left_pct_total: 100, pool_empty_at: null });
 });
@@ -119,7 +123,6 @@ test("a cleared account with a dated reading shows that reading, and can win aga
   expect(p.result).toBe("cleared");
   const seen = await page(p);
   expect(seen.a.weekly).toMatchObject({ pct: 5, basis: "measured", state: "fresh" });
-  expect(seen.a.weekly.idle).toBeUndefined();
   expect(Date.parse(seen.a.weekly.reset_at)).toBeGreaterThan(p.now);
   expect(seen.routing.weekly).toMatchObject({ utilization: 0.05, stale: false });
   // Nobody read a Fable limit since the reset, so it is unknown: neither used up nor free.
@@ -172,7 +175,6 @@ for (const [name, change, clears] of [
   const file = await written(p);
   expect(file.a).toMatchObject({ left_pct: 0, weekly_status: "rejected", active: false });
   // Fable runs on the same week, so its own unused window is not free either.
-  expect(seen.a.fable.idle).toBeUndefined();
   expect([null, 0]).toContain(file.a.fable_left_pct);
 });
 
@@ -238,7 +240,6 @@ test(`a newer Fable refusal in the account's header is not hidden, ${kind}`, asy
   expect(plan({ ...p.s, mode: "partition" }, [p.a, other], Date.now()).desired.a).toEqual({ priority: 100, excluded_models: [FABLE] });
   const seen = await page(p), file = await written(p), level = kind === "with its level" ? 100 : null;
   expect(seen.a.fable.pct).toBe(level);
-  expect(seen.a.fable.idle).toBeUndefined();
   expect(seen.routing.fable.utilization).toBe(level && 1);
   expect(file.a.fable_left_pct).toBe(level && 0);
   if (kind !== "as the header's main claim") {
@@ -304,6 +305,9 @@ test(`every output shows the same, newest reading: ${name}`, async () => {
   expect(p.posts).toBe(0);
   if (seen < 0) { await Bun.sleep(5); for (const q of [p.a.quota!, p.a.model_quotas![FABLE]!]) q.observed_at = iso(Date.now()); }
   for (const window of ["weekly", "fable"] as const) expect(await outputs(p, window)).toEqual(all(used, Math.floor((p.now + hours * HOUR) / 1000)));
+  const { weekly, order } = (await page(p)).routing;
+  expect(order.week).toBe(Number(weekly.reset) * 1000);
+  expect(order.out).toBe(false);
   // Use outside the hub is still measured between the hub's own readings.
   expect(p.a.quota!.signals![PREFIX + "7d-Utilization"]).toBe("0.6");
 });
@@ -315,6 +319,9 @@ test(`a dated reading ${clears ? "counts after a confirmed clear" : "alone never
   expect(drainRank(p.s, p.a).rank).toBe(clears ? 0 : 2);
   for (const window of ["weekly", "fable"] as const)
     expect(await outputs(p, window)).toEqual(all(clears ? 5 : 100, Math.floor((clears ? p.now + 36 * HOUR : p.reset) / 1000)));
+  const { weekly, order } = (await page(p)).routing;
+  expect(order.out).toBe(!clears);
+  if (clears) expect(order.week).toBe(Number(weekly.reset) * 1000);
   expect((await written(p)).a.active).toBe(clears);
 });
 
@@ -360,7 +367,8 @@ test("an unused Fable window in a week that runs: nothing used yet, and no word 
   const p = await pass(now => [{ kind: "weekly_all", percent: 40, resets_at: iso(now + 24 * HOUR) }, unusedFable], nearly);
   const seen = await page(p);
   expect(seen.a.weekly.pct).toBe(40);
-  expect(seen.a.fable).toMatchObject({ pct: 0, idle: true, words: "Nothing used yet" });
+  expect(seen.routing.fable).toMatchObject({ utilization: 0, idle: true, reset: null });
+  expect(seen.routing.weekly.idle).toBeUndefined();
   expect((await written(p)).a).toMatchObject({ left_pct: 60, fable_left_pct: 100 });
   p.s.recovery!.a!.idle!.at -= HOUR; // An old reading of it says that it is old.
   expect((await page(p)).a.fable).toMatchObject({ state: "stale", words: "Last read 1 h ago. It may be out of date" });

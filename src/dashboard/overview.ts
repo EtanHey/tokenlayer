@@ -59,11 +59,10 @@ const WEBMAIL = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.
   "me.com", "yahoo.com", "proton.me", "protonmail.com"]);
 /** The short name the page shows for an account: its own domain, or the mailbox name on a webmail domain. */
 export function shortLabel(email?: string | null) {
-  if (!email) return "unnamed account";
-  const at = email.lastIndexOf("@");
-  if (at < 0) return email;
-  const local = email.slice(0, at), domain = email.slice(at + 1).toLowerCase();
-  return WEBMAIL.has(domain) ? local : domain;
+  // Whatever is written there, no name holds an "@".
+  const [local = "", domain] = (email ?? "").split("@");
+  const short = domain === undefined || WEBMAIL.has(domain.toLowerCase()) ? local : domain.toLowerCase();
+  return short || "unnamed account";
 }
 export function labeller(emails: (string | undefined)[]) {
   const short = emails.map(shortLabel);
@@ -89,10 +88,7 @@ export type Meter = {
   observed_at: string | null;
   age_s: number | null;
   words: string;
-  /** Set only when a usage read showed this week has not begun: 0% used, and no reset time until the next request. */
-  idle?: true;
 };
-const IDLE_WORDS = "Nothing used yet. The week starts with the next request.";
 export function meter(q: Quota, now: number, proof?: { requests: number | null; model: "Fable" | "Claude" }, recovery?: unknown): Meter {
   const selected = claudeReading({utilization:q.utilization, status:q.status, reset:toMs(q.reset), observedAt:toMs(q.observed_at)}, recovery, now);
   q = {utilization:selected.utilization, status:selected.status, reset:selected.reset, observed_at:iso(selected.observedAt!)};
@@ -109,10 +105,9 @@ export function meter(q: Quota, now: number, proof?: { requests: number | null; 
   if (stale && proof?.requests === 0 && reset > now)
     return { ...base, state: "held", pct: round1(q.utilization * 100),
       words: `Unchanged since ${clock(observed)}: no ${proof.model} request has gone through tokenlayer to this account since then` };
-  const idle = selected.source === "usage" && selected.reset === null;
-  return { ...base, state: stale ? "stale" : "fresh", pct: round1(q.utilization * 100), ...(idle ? { idle } : {}),
+  return { ...base, state: stale ? "stale" : "fresh", pct: round1(q.utilization * 100),
     words: stale ? `Last read ${ago(age)}. It may be out of date`
-      : idle ? IDLE_WORDS : `Read ${ago(age)}` };
+      : `Read ${ago(age)}` };
 }
 
 /** One bounded aggregate for all stale meters. The caller only trusts covered readings; failed queries are unknown. */
@@ -212,7 +207,7 @@ export type Outlook = {
 export function outlook(m: Meter, p: Pace, now: number): Outlook {
   const reset = toMs(m.reset_at), empty = toMs(p.empty_at);
   if (m.state === "inferred-full") return { kind:"full", words:`Full; resets ${clock(reset)} (inferred)`, at_reset_pct:null };
-  if (m.state === "none" || m.idle) return { kind: "unknown", words: m.words, at_reset_pct: null };
+  if (m.state === "none") return { kind: "unknown", words: m.words, at_reset_pct: null };
   if (m.pct! >= 100 || m.status === "rejected")
     return { kind: "out", words: `Used up. It comes back at its reset, ${clock(reset)}`, at_reset_pct: null };
   if (p.per_hour === null)

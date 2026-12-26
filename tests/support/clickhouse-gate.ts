@@ -22,6 +22,7 @@ function gatedTest(register: typeof bunTest): typeof bunTest {
 }
 
 export const test = gatedTest(bunTest);
+export const concurrentTest = gatedTest(bunTest.concurrent);
 export const serialTest = gatedTest(bunTest.serial);
 
 /** `beforeAll` that does not start ClickHouse when every test in the file is skipped. */

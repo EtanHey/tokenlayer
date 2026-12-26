@@ -502,26 +502,6 @@ test('inferred reset draws a step to full and a separate inferred run to Now, al
  expect(TL.fablePool([{...a,fable:a.weekly}],now).left).toBe(100);
 });
 
-test('a week that has not begun says so: no reset time is missing, and none is invented', () => {
-  const T0 = now - 8 * D, T1 = now + 7 * D, words = "Nothing used yet. The week starts with the next request.";
-  const a = account("fixture-a", "a", 0, 5 * D), b = account("fixture-b", "b", 40, 5 * D);
-  a.weekly = { ...a.weekly, reset_at: null, idle: true, words } as any;
-  a.fable = a.weekly as any; b.fable = b.weekly;
-  const burn = burnOf(null, null), models = [a, b].map(x => TL.accountModel(x, burn, [], T1));
-  expect(TL.heldWords(a.weekly)).toBe(words);
-  expect(TL.runway(a.weekly, burn.weekly, now)).toEqual({ value: "Pace unknown", sub: "The week starts with the next request" });
-  const notSet = { gain: null, value: "Not set yet", sub: "the week starts with the next request" };
-  expect(TL.accountLab(models[0], { T0, T1, now }).st.nextReset).toEqual(notSet);
-  expect(TL.poolStats([models[0]], null, now, T1, "").nextReset).toEqual(notSet);
-  expect(TL.poolStats(models, null, now, T1, "").nextReset.sub).toStartWith("fixture-b, in 5 d"); // A known reset still leads.
-  expect(TL.poolStats(models, null, now, T1, "").burn.sub).toContain("fixture-a: nothing used yet, so no pace");
-  expect(TL.fablePool([a, b], now)).toMatchObject({ left: 160, cap: 200, parts: [{ idle: true, held: words }, { held: null }] });
-  // An old reading of it is only an old reading.
-  const old = { ...a, fable: { ...a.weekly, state: "stale" } };
-  expect(TL.heldWords(old.fable)).toBeNull();
-  expect(TL.fablePool([old], now).parts[0].idle).toBeUndefined();
-});
-
 test('Fable pool includes a measured half allowance and a full inferred account (150 of 200 left)',()=>{
  const a=account('fixture-a','a',70,4*D),b=account('fixture-b','b',0,5*D);
  a.fable={...a.weekly,pct:50};

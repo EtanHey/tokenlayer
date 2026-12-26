@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { plan, prelude, quote, run } from '../../scripts/after-merge-install';
@@ -321,11 +321,263 @@ test('KeepAlive rejects a terminating signal on a later run even without an exit
   expect(drain(spawning + '; if (( elapsed == 45 )); then result="last terminating signal = Abort trap: 6"; fi')).toBe(1);
 });
 
+for (const marker of [false, true]) {
+  for (const state of ['other branch', 'tracked edit', 'untracked file']) {
+    test(`root checkout with ${state}, marker=${marker}`, async () => {
+      const home = mkdtempSync(join(tmpdir(), 'checkout-'));
+      const shell = (script: string) => {
+        const r = spawnSync('/bin/bash', ['-c', 'sysctl() { echo booted; }\n' + script], { encoding: 'utf8', env: { HOME: home } });
+        return { code: r.status ?? 99, out: r.stdout.trim() };
+      };
+      try {
+        const init = shell(`set -e
+          mkdir -p "$HOME/Gits/tokenlayer"; cd "$HOME/Gits/tokenlayer"
+          git init -q -b main
+          echo original > tracked; git add tracked
+          git -c user.name=test -c user.email=someone@example.com commit -qm initial
+          git rev-parse HEAD`);
+        expect(init.code).toBe(0);
+        const opts = { ...options, sha: init.out };
+        const setup = state === 'other branch' ? 'git branch -m other' :
+          state === 'tracked edit' ? 'echo changed > tracked' : 'echo extra > untracked';
+        const prefix = prelude('m4', opts);
+        expect(shell(`${prefix}\ncd "$REPO"\n${setup}\n${marker ? 'mkdir -p "$MARK"; touch "$MARK/m4-checkout"' : ''}`).code).toBe(0);
+        const writes: string[] = [];
+        const result = await run({ ...opts, self: '/repo', apply: true, log: () => {},
+          exec: async (mac, script, kind, id) => {
+            if (kind === 'apply' && id !== 'lock') writes.push(id);
+            if (mac === 'm4' && (id === 'm4-reachable' || id === 'm4-checkout') && kind !== 'apply') return shell(script);
+            return { code: 0, out: '' };
+          } });
+        const valid = state === 'untracked file';
+        expect(result.ok).toBe(valid);
+        if (!valid) expect(writes).toEqual([]);
+        const checkout = step('m4-checkout');
+        for (const check of [checkout.done, checkout.verify])
+          expect(shell(`${prefix}\n${check}`).code === 0).toBe(valid);
+      } finally { rmSync(home, { recursive: true, force: true }); }
+    });
+  }
+}
+
+// Persist only this step's fake Mac between runs. Setup can stop after writing the plist.
+function retryFixture(id: string, busyAtApply = 0) {
+  const home = mkdtempSync(join(tmpdir(), 'retry-'));
+  const lines: string[] = [];
+  const shell = (script: string) => {
+    const r = spawnSync('/bin/bash', ['-c', `
+      launchctl() {
+        if [[ $1 == print && -f $HOME/race ]]; then
+          case $(cat "$HOME/phase") in
+            build) printf '\\truns = 41\\n' ;;
+            moving) printf '\\truns = 42\\n\\tpid = 77\\n' ;;
+            finished) printf '\\truns = 42\\n' ;;
+            next) printf '\\truns = 43\\n\\tlast exit code = %s\\n' "$(cat "$HOME/race")"; return ;;
+          esac
+          printf '\\tlast exit code = 0\\n'; return
+        fi
+        if [[ $1 == kickstart && $2 == -k ]]; then echo killed >> "$HOME/actions"; fi
+        case $1 in
+          print) printf '\\tprogram = /opt/homebrew/bin/bun\\n\\truns = %s\\n\\tlast exit code = 0\\n' "$(wc -l < "$HOME/actions")"
+            if [[ -f $HOME/busy ]] && (( $(cat "$HOME/busy") > 0 )); then printf '\\tpid = 77\\n'; fi ;;
+          *) echo "$1" >> "$HOME/actions" ;;
+        esac
+      }
+      sleep() {
+        if [[ -f $HOME/race ]]; then
+          if [[ $(cat "$HOME/phase") == moving ]]; then echo finished > "$HOME/phase"; else echo next > "$HOME/phase"; fi
+        elif [[ -f $HOME/busy ]]; then echo $(( $(cat "$HOME/busy") - $1 )) > "$HOME/busy"
+        else echo scheduled >> "$HOME/actions"; fi
+      }
+      plutil() { cat "$4"; }
+      git() { tar -cf - -C "$APP" .; }
+      bun() { case $1 in build) echo moving > "$HOME/phase"; echo built > "\${!#}" ;; ratchet/live.ts)
+        if [[ -f $HOME/late ]]; then echo 999
+        elif [[ $2 == ship_heartbeat_age_s_m1 || -f $HOME/awake ]]; then echo 12.5
+        else echo skip; fi ;; esac; }
+      ${script.replace(/\/opt\/homebrew\/bin\/bun(?= (build|-e|ratchet\/live.ts) )/g, 'bun')}
+    `], { encoding: 'utf8', env: { HOME: home } });
+    return { code: r.status ?? 99, out: r.stdout.trim() };
+  };
+  const init = shell(`${prelude(step(id).mac, options)}
+    mkdir -p "$APP/scripts/deploy" "$LA" "$TL/bin" "$TL/ratchet-live"
+    echo old > "$TL/bin/jev.js"; echo old > "$TL/bin/usage.js"
+    echo shim > "$LA/com.tokenlayer.usage.plist"
+    echo old > "$HOME/actions"
+    cat > "$APP/scripts/deploy/setup.sh" <<'SETUP'
+#!/bin/bash
+echo /opt/homebrew/bin/bun > "$HOME/Library/LaunchAgents/com.tokenlayer.$1.plist"
+[[ ! -f $HOME/stop ]] || exit 42
+echo reload >> "$HOME/actions"
+SETUP
+    chmod +x "$APP/scripts/deploy/setup.sh"`);
+  expect(init.code).toBe(0);
+  return {
+    home, shell, lines,
+    actions: () => readFileSync(join(home, 'actions'), 'utf8').trim().split('\n'),
+    install: (stopAfter = false) => run({ ...options, self: '/repo', apply: true, log: l => lines.push(l),
+      exec: async (_, script, kind, key) => {
+        if (key !== id) return { code: stopAfter && key === 'm4-drift' && kind === 'verify' ? 1 : 0, out: '' };
+        if (kind === 'apply' && busyAtApply) {
+          writeFileSync(join(home, 'busy'), String(busyAtApply));
+          busyAtApply = 0;
+        }
+        return shell(script);
+      } }),
+    close: () => rmSync(home, { recursive: true, force: true }),
+  };
+}
+
+for (const id of ['m4-usage-plist', 'm1-ratchet-live']) {
+  test(`${id} retries after the file write, then skips a finished reload`, async () => {
+    const f = retryFixture(id);
+    try {
+      writeFileSync(join(f.home, 'stop'), '');
+      expect((await f.install()).failed?.id).toBe(id);
+      rmSync(join(f.home, 'stop'));
+      expect((await f.install()).ok).toBe(true);
+      expect((await f.install()).ok).toBe(true);
+      expect(f.actions()).toEqual(['old', 'reload']);
+    } finally { f.close(); }
+  });
+  test(`${id} waits for an active job then reloads once`, async () => {
+    const f = retryFixture(id);
+    try {
+      writeFileSync(join(f.home, 'busy'), '15');
+      expect((await f.install()).ok).toBe(true);
+      expect(f.lines.filter(l => l.includes('waited 15 s'))).toHaveLength(1);
+      expect(f.actions()).toEqual(['old', 'reload']);
+    } finally { f.close(); }
+  });
+  test(`${id} leaves files untouched at the idle deadline`, async () => {
+    const f = retryFixture(id);
+    const limit = id === 'm4-usage-plist' ? 90 : 300;
+    try {
+      writeFileSync(join(f.home, 'busy'), String(limit + 5));
+      expect((await f.install()).failed?.id).toBe(id);
+      expect(readFileSync(join(f.home, 'busy'), 'utf8').trim()).toBe('5');
+      expect(f.lines.join('\n')).toContain(`waited ${limit} s`);
+      expect(f.lines.join('\n')).toContain('is running: reload skipped');
+      expect(existsSync(join(f.home, '.config/tokenlayer/after-merge'))).toBe(false);
+      expect(existsSync(join(f.home, '.config/tokenlayer/backups'))).toBe(false);
+      expect(readFileSync(join(f.home, 'Library/LaunchAgents/com.tokenlayer.usage.plist'), 'utf8')).toBe('shim\n');
+      expect(existsSync(join(f.home, '.config/tokenlayer/ratchet-live/scripts'))).toBe(false);
+      expect(f.actions()).toEqual(['old']);
+    } finally { f.close(); }
+  });
+}
+
+test('a second busy period shares the probe budget and offers no rollback for untouched files', async () => {
+  const f = retryFixture('m4-usage-plist', 80);
+  try {
+    writeFileSync(join(f.home, 'busy'), '15');
+    const result = await f.install();
+    expect(result.failed?.id).toBe('m4-usage-plist');
+    expect(result.changed.map(s => s.id)).not.toContain('m4-usage-plist');
+    expect(f.lines.filter(l => l.includes('waited 90 s'))).toHaveLength(1);
+    expect(existsSync(join(f.home, '.config/tokenlayer/after-merge'))).toBe(false);
+    expect(f.actions()).toEqual(['old']);
+  } finally { f.close(); }
+});
+
+test('a skipped heartbeat names the Mac in the receipt and DONE until a measured retry', async () => {
+  const f = retryFixture('m1-ratchet-live');
+  const receipt = () => readFileSync(join(f.home, '.config/tokenlayer/after-merge', options.sha, 'm1-ratchet-live'), 'utf8');
+  try {
+    expect((await f.install()).ok).toBe(true);
+    expect(f.lines.find(l => l.includes('DONE:'))).toContain('not measured on M4');
+    expect(receipt()).toContain('not measured on M4');
+    expect(receipt()).toContain('ship_heartbeat_age_s_m1 12.5');
+    f.lines.length = 0;
+    writeFileSync(join(f.home, 'awake'), '');
+    expect((await f.install()).ok).toBe(true);
+    expect(f.lines.join('\n')).not.toContain('not measured on M4');
+    expect(receipt()).not.toContain('not measured');
+    expect(receipt()).toContain('ship_heartbeat_age_s_m4 12.5');
+    expect(f.actions()).toEqual(['old', 'reload']);
+  } finally { f.close(); }
+});
+
+test('retry after ratchet setup checks the heartbeat without posting twice', async () => {
+  const f = retryFixture('m1-ratchet-live');
+  try {
+    writeFileSync(join(f.home, 'late'), '');
+    expect((await f.install()).failed?.id).toBe('m1-ratchet-live');
+    rmSync(join(f.home, 'late'));
+    expect((await f.install()).ok).toBe(true);
+    expect(f.actions()).toEqual(['old', 'reload']);
+  } finally { f.close(); }
+});
+
+for (const code of [1, 0])
+  test(`a run started during the build cannot certify the move, next exit ${code}`, async () => {
+    const id = 'm1-jev-bundle', f = retryFixture(id);
+    try {
+      writeFileSync(join(f.home, 'race'), String(code));
+      writeFileSync(join(f.home, 'phase'), 'build');
+      expect((await f.install()).ok).toBe(code === 0);
+      expect(existsSync(join(f.home, '.config/tokenlayer/after-merge', options.sha, id))).toBe(code === 0);
+      expect(readFileSync(join(f.home, 'phase'), 'utf8').trim()).toBe('next');
+      expect(f.actions()).not.toContain('killed');
+    } finally { f.close(); }
+  });
+
+for (const field of ['pid = 77', 'state = xpcproxy'])
+  test(`fresh_runs rejects a previous exit during ${field} in one sample`, () => {
+    expect(check('m1-jev-bundle', `
+      launchctl() { echo sample >> "$HOME/reads"; printf '\\truns = 42\\n\\t${field}\\n\\tlast exit code = 0\\n'; }`, `
+      fresh_runs com.tokenlayer.jev 41 && exit 91
+      [[ $(wc -l < "$HOME/reads") -eq 1 ]]`)).toBe(0);
+  });
+
+test('idle wait counts xpcproxy without a PID as busy', () => {
+  expect(check('m4-usage-plist', `
+    launchctl() { if (( elapsed < 10 )); then printf '\\tstate = xpcproxy\\n'; fi; }`, `
+    wait_idle com.tokenlayer.usage
+    [[ $elapsed == 10 ]]`)).toBe(0);
+});
+
+test('ratchet rollback restores a missing live folder and explains a missing backup', async () => {
+  const f = retryFixture('m1-ratchet-live');
+  try {
+    await f.install(true);
+    const undo = f.lines.find(l => l.startsWith('  m1 m1-ratchet-live: '))!.slice('  m1 m1-ratchet-live: '.length);
+    const live = join(f.home, '.config/tokenlayer/ratchet-live');
+    rmSync(live, { recursive: true });
+    expect(f.shell(undo).code).toBe(0);
+    expect(existsSync(live)).toBe(true);
+    expect(f.shell(undo).out).toContain('backups/after-merge-');
+  } finally { f.close(); }
+});
+
+for (const id of ['m1-jev-bundle', 'm4-jev-bundle', 'm4-usage-bundle'])
+  test(`${id} checks marked bytes, retires the marker on rollback and reinstalls`, async () => {
+    const f = retryFixture(id);
+    try {
+      const bin = join(f.home, '.config/tokenlayer/bin');
+      const file = join(bin, id.includes('usage') ? 'usage.js' : 'jev.js');
+      expect((await f.install(true)).failed?.id).toBe('m4-drift');
+      const undo = f.lines.find(l => l.startsWith(`  ${step(id).mac} ${id}: `))!.split(': ')[1];
+      expect((await f.install()).ok).toBe(true);
+      expect(f.actions()).toEqual(['old', 'kickstart']);
+      expect(f.shell(undo).code).toBe(0);
+      expect(readFileSync(file, 'utf8')).toBe('old\n');
+      expect(existsSync(join(bin, '..', 'after-merge', options.sha, id))).toBe(false);
+      expect((await f.install()).ok).toBe(true);
+      expect(readFileSync(file, 'utf8')).toBe('built\n');
+      for (const path of id.includes('usage') ? [file, join(bin, 'threads-m4.js')] : [file]) {
+        writeFileSync(path, 'wrong');
+        expect((await f.install()).ok).toBe(true);
+        expect(readFileSync(path, 'utf8')).toBe('built\n');
+      }
+    } finally { f.close(); }
+  });
+
 test('usage ignores pre-reload bytes but catches a new shim failure even outside the last five lines', () => {
   const usage = step('m4-usage-plist');
   const verify = (line: string, rotate = false) => check(usage.id, `
     plutil() { echo /opt/homebrew/bin/bun; }
-    lf() { echo 0; }
+    launchctl() { printf '\\tprogram = /opt/homebrew/bin/bun\\n\\truns = 1\\n\\tlast exit code = 0\\n'; }
     # GNU stat in CI uses different format codes from the Macs.
     if [[ $OSTYPE == linux* ]]; then
       stat() { command stat -c "\${2//%z/%s}" "$3"; }
@@ -443,10 +695,14 @@ for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelc
     const launchd = (pid: string) => `${scheduled(name, 900)}
       launchctl() { [[ $1 != print ]] || printf '\\tprogram = %s/bin/job\\n${pid}' "$CUR"; }`;
     expect(check(job.id, launchd('\\tpid = 4242\\n'), `
-      out=$(${job.apply.join('\n')})
+      out=$(set -e; ${job.apply.join('\n')}) && exit 93
       [[ $out != *'reload com.tokenlayer.${name}'* && $out == *'com.tokenlayer.${name} is running'* ]] || exit 95
       ! grep -qx '${name} m1' "$HOME/actions" || exit 94
       ${job.verify}`)).toBe(0);
+    expect(check(job.id, `${scheduled(name, 900)}
+      launchctl() { if [[ $1 == print && $elapsed -lt 10 ]]; then printf '\\tpid = 4242\\n'; fi; }`, `
+      out=$(${job.apply.join('\n')})
+      [[ $out == *'waited 10 s'*'reload com.tokenlayer.${name}' ]] || exit 95`)).toBe(0);
     expect(check(job.id, launchd(''), `
       [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]]`)).toBe(0);
   });

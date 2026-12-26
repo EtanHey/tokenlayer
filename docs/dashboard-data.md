@@ -1,8 +1,48 @@
 # Dashboard data API
 
-Both endpoints require the existing Tailscale login allowlist and return `Cache-Control: no-store`.
-They perform reads only. The page that reads them (`src/dashboard/page.ts`, `overview.js`, `app.css`) is
-described in its PR; it calls only these GETs plus `/api/vendors` (or `/api/tools` until that exists).
+Every endpoint requires the existing Tailscale login allowlist and returns `Cache-Control: no-store`.
+The GETs perform reads only.
+
+## Usage limits: `GET /api/limits`
+
+The Usage limits page (`/`: `src/dashboard/limits.js`, `src/limits/`) asks only this endpoint. One answer holds four
+cards (`claude`, `codex`, `antigravity`, `grok`), each with its limits: the level now, the last four days, the forecast
+for the next ten, the resets, and when it runs out. The page draws these numbers. From them it reads the level at a time
+on the line, and when the forecast is above 0 again ("Back"); it rounds what it says. It works out no use, pace or forecast.
+
+- The server hands out its last answer at once and works out the next one behind it when that is 20 s old, or when the
+  request carries `X-Tokenlayer-Refresh: 1`. While it does, the answer has the header `X-Tokenlayer-Pending: 1`, and the
+  page comes back for the newer one, up to five times within about 9 s. A forced read that finds one being worked out, also
+  the very first, is followed by another that starts after it.
+- Closed hours of the past are read once and kept. An hour closes ten minutes after its end, because a reading made just
+  before the full hour is stored only after it.
+- The page asks once a minute while it is visible, and at once when it is looked at again with an answer older than 15 s.
+  Hidden, it asks for nothing. A late answer never replaces a newer one: not when something was asked after it, and not
+  when its `at` is before that of the drawn one.
+- An answer is checked whole before anything changes. When one of the four cards, one of their limits or one of the fields
+  the page draws is missing, of the wrong kind or not a value it can have (an `@` in a name, id, handle or allowance; a
+  `kind` or `blocked_by` outside their lists), the last good answer stays and is marked late.
+- Between two answers the Now line and the ruler move with the browser's clock; the readings stay at their times.
+- `left: null` means the level is not known, and the page says "No reading". An unknown is never sent or drawn as 0.
+- `stale_since` marks a card whose source failed: it keeps its last numbers, and the page shows when they were read.
+- `cards[].who` maps each `each[].account` to what the page calls it: `name` (the short account name every view shows; the
+  hub's accounts only) and `handle` (the opaque value a "Show email" press sends to `POST /api/identity`). No address is in
+  the answer, and no name holds an `@`. They come from the reading the card is made of: a kept card keeps its own.
+  `vendor_usage` names no account, so a vendor's handle and `extra` go with a card only when a snapshot showed the very
+  reading it stands on (the same `observed_at`). Otherwise, for example just after a change of account, they are left out.
+- The browser keeps the last answer (`localStorage`, `tokenlayer.limits.1`), only the fields the page draws, and draws it
+  before it asks. One older than four days is thrown away. A revealed address is never kept: it goes when its panel closes
+  or the page is hidden.
+- The page's one Refresh also posts `/api/refresh` for Antigravity. After agy's read the server waits up to 8 s for a
+  collection into `vendor_usage` that started after it. `stored: true` says that collection stored agy's reading or found
+  it there, so the read that follows has it; `stored: false` that it comes with the next minute's collection. In the
+  browser, an answer older than the kept one (another tab asked since) does not replace it.
+
+## Agents, Spend and the older reads
+
+`GET /api/overview` serves the Agents and Spend pages (`overview.js`). Its account, meter and forecast fields, and
+`/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`. No page reads those two any more;
+they still answer. BrainBar reads `/api/usage`, which is worked out from the same readings and is unchanged.
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
@@ -25,19 +65,23 @@ Its response contains:
   The page's Both accounts view adds the Fable meters in the browser, with no API change. Each account counts as
   its own percentage left of its own Fable allowance (the hub's per-account `7d_oi` utilization). The total is in those
   per-account points, out of 100% per current account; the hub sends no allowance sizes, so it is not a weighted
-  amount, and the tile says so. Only current readings count: `fresh`, or `held` (no Fable request since the reading).
+  amount, and the tile says so. Only current readings count: `fresh`, `held` (no Fable request since the reading)
+  or `inferred-full` ([full since its reset](usage-json.md#claude-capacity-after-a-reset)).
   A `stale` reading is shown as dated last-known usage with its age, out of the total. An account whose `status` is
   `disabled` is shown as disabled with its last reading, out of the total. The hub sends no Fable entitlement signal,
-  so `state: "none"` (no Fable reading) and `"reset-since"` (no reading since its reset) are unknown: out of the total,
+  so `state: "none"` (no Fable reading) is unknown: out of the total,
   named, never counted as 0% or as full, and never shown as "not on this account" on the account's own view either.
   A genuine 100% used is 0% left and counts. Each account's row keeps its own reset beside its held or stale
   evidence; the tile names a reset "first" only when every account's next reset is known, else the "earliest known".
   A header that a controller clear superseded is not a reading here ([the shared rule](usage-json.md#claude-capacity-after-a-reset)).
   `/api/accounts` picks between the hub's and the controller's reading by the same `claudeReading`, so both routes agree.
-  `idle: true` marks a week that has not begun: 0% used by a usage read, with `reset_at` null until the next request.
+  On `/api/accounts`, `idle: true` marks an unused window. `/api/limits` counts 100 left with no reset time. It keeps the old measurement in history and leaves the pool unknown if a cleared account has no current reading.
 - `routing`: saved mode, spill setting and applied state. Effective catalogs in each account are the
   models actually available; a saved role alone does not establish successful routing. Roles are
-  `fable`/`other` only in partition mode; drain/off report `all models (by priority)`.
+  `fable`/`other` only in partition mode; drain/off report `all models (by priority)`. A role only names the Fable
+  account of the fixed split. It does not say what an account serves: under the normal reset-first rule both accounts
+  serve every model. An account's card therefore says what it serves now from `models` and `priority` ("Serves every
+  Claude model first", "Next in line after …", "Serves Opus and Sonnet only"), never from its role.
 - `burn[]`: each account's weekly/Fable `per_hour` in percentage points, `empty_at`, `outlook`,
   `run_out` (timestamp, `"not before reset"`, or null), and `next_reset` (`at`, `pct`, `projected`).
   Reset gain is percentage points restored when the meter resets to zero. With no measured pace,
@@ -163,10 +207,9 @@ with the last percentage and an Israel-time "Unchanged since …" line, without 
 This proves absence of recorded hub traffic only, not usage outside the hub or requests not drained yet.
 The scan is bounded to eight days with `max_execution_time=5`; older observations, failed queries,
 unknown resets or positive counts stay `stale`. A fresh reading stays `fresh`.
-The existing `reset-since` state and null percentage are retained when the reset has passed.
 Other quota readings become stale after ten minutes; heartbeat data after three minutes; spend after
 fifteen minutes without a request. Each threshold is returned in `limits`. A passed reset without
-new quota metadata gives null utilization and an explicit `reset-since` state. Burn restarts on
+a newer reading gives 0% used and the state `inferred-full`. Burn restarts on
 reset changes or a drop of two points or more below the line's high (overlapping requests interleave
 readings either side of a 1% tick, so a one-point dip is noise), requires a 15-minute span, and uses the first-to-last
 linear method from `src/usage/projection.ts`. These are estimates of hub-visible traffic.
@@ -226,8 +269,12 @@ readings that are not their hour's last (`liveOnly`), which leaves the line at t
 data at one reading per 10 s for two accounts, it returned 3,940 rows in about 300 ms against 1.04 million raw rows.
 Vendor readings (about 26 ms) are read on every refresh. The chart's recorded lines keep their hourly display queries.
 
-`GET /api/agents` returns `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s}]}` for m1
-and m4. Missing heartbeats have null age. This poll omits the seven-day hourly query and hub reads.
+`GET /api/agents` (read by BrainBar) returns
+`{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s, heartbeat_result, stale}]}` for m1 and m4.
+`heartbeat_result` is the last beat's `"ok"` or `"error"`. `stale` is true when the last beat reported an error, is over
+three minutes old or is missing, so the counts may be low; a small `heartbeat_age_s` alone does not mean healthy. Both
+have the same values as in `/api/overview` and were added later: a reader that does not know them can ignore them.
+Missing heartbeats have null age and result. This poll omits the seven-day hourly query and hub reads.
 
 ## Usage summary for menu-bar apps (`GET /api/usage`, `src/dashboard/usage-api.ts`)
 
@@ -261,7 +308,11 @@ can still get it.
   is null, and the lab's value is its tightest current pool. When every live pool (or a single meter) is past its
   reset, Antigravity falls back to the hand reading; any other lab is stale with null. Codex and Grok Build re-choose
   their binding window at `as_of`: when it has reset since the snapshot was read, the tightest window still current
-  gives the lab's value, provided the reading is at most 10 minutes old and at most 60 s ahead of `as_of`.
+  gives the lab's value.
+- Every reading from the M4 transfer (Codex, Grok Build and Antigravity alike) counts only while it is at most 10 minutes
+  old and at most 60 s ahead of `as_of`, whatever the snapshot's own `stale` flag says: that flag was set when the
+  snapshot was taken. Outside those limits, or without a read time, Antigravity takes the hand reading and any other lab
+  is stale with null. agy's own file (30 minutes) and the hand reading (its window lengths) keep their own limits.
 - Antigravity falls back to the hand reading (`source: "hand"`): used = 100 − left; each window counts for its own
   length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
   since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live
@@ -307,27 +358,52 @@ the default, and the default drops out of the address). `/api/metrics` buckets b
 `spanBuckets`, held equal by a test across both clock changes) and snaps each row onto the last bar at or before it.
 `freshness[0].first_at` (`min(ts)`, read in the same query as `last_at`) is where the hub's records begin: bars that
 end before it are drawn as "no records", never as zeros. The 48 h read is cached 15 s, 7 d 60 s and 30 d 120 s.
-The hub moves traffic between the two accounts by itself: Fable goes to the Fable account
-first and everything else to the other account first, and when one runs out the other takes over. The controller
-watches resets by itself. The Fable split card asks for confirmation and sends
+The hub moves traffic between the two accounts by itself. The rule is the state's `fableSplit`:
+- `reset-first`, the normal one: everything, Fable included, goes to the account whose week resets first. When it runs
+  out, the other takes over. Equal weeks are decided by the five-hour limit, then by the Fable account. If only one
+  model is refused there, only that model moves. While no reset time is known for either account, the controller runs the
+  fixed split below, and the page says so.
+- `fable-on-a`, set by hand with `tokenlayer fable partition --fable-on-a`: Fable goes to the Fable account first and
+  everything else to the other account first, and when one runs out the other takes over.
+
+The controller watches resets by itself. The Fable split card asks for confirmation and sends
 `POST /api/fable-split` with `{"mode":"off"}` or `{"mode":"partition"}`. Both modes use
 the same controller as the CLI and report success after the hub reads back the change.
 The retired POST paths (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`)
 return 410. Requests that fail the login or CSRF checks return 403. Confirmed count seeding uses the CLI.
 
-The Fable split card has one plain line for the rule and one for what is happening now. It states only what the hub has
-confirmed, from reads of the same refresh:
+The Fable split card has one plain line for the rule and one for what is happening now. The rule line, the lanes, the now
+line and the on/off dialog all follow `fableSplit`; a state without it is said as such, never guessed. The card states
+only what the hub has confirmed, from reads of the same refresh:
 - **Where traffic goes** comes from the hub's read-back routing in `/api/accounts` (each account's `catalog` and
   `priority`), resolved per model: each model goes to the one highest-priority account whose catalog has it (two at the
   same priority: no account is first). The lanes then group those models by account, so a single-model spill (an
   Opus-only cooldown on the other account moves Opus to the Fable account while Sonnet stays) shows exactly that mix.
-- **Why, and until when**, comes from current evidence only, with the controller's own limits (weekly at 95%, Fable at
-  99%): the account's status, a live cooldown that applies to that model (credential-wide, or on that model), a current
-  weekly reading at its cap, and for Fable a current Fable reading at its cap. A stale reading is neutral, as in the
-  planner; a held one (idle account, true until its reset) counts. The time is when the lane-wide block clears (a
-  narrower model cooldown never replaces it); separate model cooldowns give a time only when they agree. With no such
-  time, none is shown. When the hub moved traffic but no current reading says why, the line says it moved and does not
-  guess the reason.
+- **Why, under the reset order**, comes from each account's `order` in `/api/accounts`: `{ out, week, five, fable }`,
+  the controller's own ranking of that account (`drainRank`: whether it is out, and its next weekly and five-hour
+  reset in epoch ms, null when unknown). The stored weekly history counts only in the modes `manual` and `auto`, as in
+  the controller, never in `partition` or `drain`. When `order` is missing, the page says who serves and that it
+  cannot say why. A single model's move is explained by its own live cooldown or by `order.fable`; a high weekly or
+  Fable meter moves nothing under this rule and is never given as a cause.
+- **Whether Fable's own limit counts** is the controller's answer under both rules: `order.fable`, which the server gets
+  by asking the real `plan()`. The controller counts a refusal for five minutes, so an idle account's old refusal is not
+  given as a reason. The account's other limits are set aside for the question, so it also holds while the account is out.
+  It is null when `plan()` gave no answer; without it, only a fresh reading counts.
+- **Names.** A family is named as a whole ("Opus") only when all its models are together. When it is divided, each model
+  is named by its version ("Opus 5.5"), on the now line, in the lanes and on the account cards.
+- **Until when, and why under the fixed split**, comes from current evidence only, with the controller's own limits
+  (`thresholds` in the state; by default weekly at 95%, Fable at 99%): the account's status, a live cooldown that
+  applies to that model (credential-wide, or on that model), a current weekly reading at its cap, and Fable's own
+  limit (above). A stale reading is neutral, as in the planner; a held weekly one (idle account, true until its reset)
+  counts. "Both accounts are out" is said only when neither can take any model; otherwise each limit is said as it is
+  ("a is out of Fable", "b has used 96% of its week") and where everything goes. This rule moves Fable only as a
+  whole, and the line says so when one Fable model waits. The time is when that cause ends (a narrower model cooldown
+  never replaces it). When another limit on the whole lane ends later, it is said too ("a is out until 15:00 today and
+  out of Fable until Sun 10:05"), under both rules, so no time is named before the lane can return; separate model
+  cooldowns give a time only when they agree. With no such time, none is shown. When the hub moved traffic but no
+  current reading says why, the line says it moved and does not guess the reason.
+- **Old sessions.** When routing is on but the hub has not yet released the sessions bound to the old order (its reason
+  says "affinity refresh pending"), a notice says so, with the hub's own words when a hub upgrade holds it back.
 - **Off** is said only when the hub confirms it (`applied: "OFF"`). A requested OFF the hub has not confirmed (status
   `UNKNOWN` or `APPLYING` with mode `off`) reads "turning off, but the hub hasn't confirmed it yet", and the lanes show
   the catalogs it still reads back. Any other unconfirmed applied state is "not confirmed".
@@ -335,8 +411,9 @@ confirmed, from reads of the same refresh:
   not be read, and the lanes stay as last read, with their route marks greyed and their label saying when. The read
   clock moves only on a full routing read.
 The lanes table has one row per account, showing what each one serves first right now. A group that spilled moves to
-the other account's row with a dashed arrow and "spilled from <account>". An account serving nothing first gets a
-faint dashed line.
+the other account's row with a dashed arrow and "spilled from <account>". Under the reset order all models share one
+home, the account that goes first when nothing is out, so the usual picture is "Every model" on one row. An account
+serving nothing first gets a faint dashed line.
 
 The Resets cell reads `state.resets[account]` under V9's contract (`left`, `kind`, `expiresAt`, `confirmedByEtan`,
 `confirmedZero`, `checkedAt`, `lastUsedAt`, `source`):
@@ -393,6 +470,15 @@ hub", older is "Not confirmed". The controller's `reset-used` event (V9, `source
 "A Fable reset was used on <account>; detected from the meters", marked "Detected", with the count it left. "Confirmed
 by the hub at" beside the On/Off chip is the time of the operation's last matching readback, and only for the newest
 confirmed change that matches the hub's state.
+
+If the hub confirms an explicit `partition` or `off` change but the history append fails, the dashboard and CLI
+keep the confirmed state and report the warning in `reason`. The controller's periodic `run` saves the confirmed
+state before reporting a failed append as a general controller error. Later passes retry the original readback
+after routing, so a broken history file cannot block quota changes. An already confirmed OFF retries its missing
+line without failing the pass or changing the hub again.
+
+When present, `skippedEvents` on `/api/state` or `/api/fable-split` counts malformed records skipped among the last
+50 nonempty history lines. A value of `null` means the log could not be read, so the number skipped is unknown.
 
 ## Automatic routing and reset inventory
 
@@ -470,7 +556,7 @@ versioned assets can stay in the browser's private cache for a year. Unversioned
 URLs revalidate with an ETag.
 
 The dashboard process keeps a short per-login cache, keyed by endpoint and validated window.
-Routing metrics and sessions use 15 seconds (Routing reads every 30 seconds), overview uses 20
+Routing metrics and sessions use 15 seconds (Routing reads them every 30 and 60 seconds), overview uses 20
 seconds (Usage, Agents and Spend poll every minute), and vendors and the tools fallback use 25 seconds
 (the vendor collector and M4 reader run at minute-scale). This shares work across nearby navigations
 and overlapping requests. Each key has one refresh in flight. Between one and two TTLs, the server
@@ -478,10 +564,41 @@ can serve the prior response with `X-Tokenlayer-Data-Stale: refreshing`. At two 
 page's refresh button sends `X-Tokenlayer-Refresh: 1`, the request waits for that refresh. Returned
 section errors are cached alongside the current readings. If a whole read throws, the last returned
 response retains its original source timestamps and is marked `X-Tokenlayer-Data-Stale: refresh-failed`.
+Every answer from this cache says how old its copy is, in milliseconds, in `X-Tokenlayer-Data-Age`. The age counts from
+the end of the read. It is an age and not a clock time, so a browser whose clock is off still gets it right.
 The server waits five seconds before retrying a failed refresh when it has a fallback. Dashboard
 routing writes clear the overview cache for every login and window when they persist state.
 Routing state, account readback, recommendation and writes stay uncached. A finished Refresh usage
 (`POST /api/refresh`, below) drops every login's vendors copy and the `/api/usage` copy.
+
+### When the Routing page reads and draws
+
+- **In view:** state, accounts and metrics every 30 seconds; sessions once a minute, on every second beat. A minute is
+  the slowest beat that keeps "the last 3 hours" true, because that card and the page's clock both speak in minutes. It
+  is also more than two of the server's 15-second lives for sessions, so each read is a new one. That is 7 requests a
+  minute.
+- **Hidden tab:** no request and no drawing. An answer still on its way is kept and drawn on coming back. Coming back
+  also reads all four once, and the beat starts again from there. A page opened in a background tab still loads once and
+  draws when it is first looked at.
+- **A part tells its own age** once its last good read is two minutes old (three on the 7-day chart and four on the 30-day
+  one, whose copies the server shares for one and two minutes): "Last read at 15:58." under Tokens per hour,
+  "in the 3 hours to 15:58, when they were last read" under Top threads, with the day when that is not today. The
+  time comes from `X-Tokenlayer-Data-Age`, never from the mark: with one poll every 30 seconds the 48-hour answer is nearly
+  always marked `refreshing`, because each poll gets the copy the one before it asked for. Without that header (an older
+  server) an unmarked answer counts from its arrival and a marked one does not count as a new read. The header's clock
+  still tells only the routing read.
+  A failed read, or one that never ends, does not hold these words back.
+- **The traffic chart** is drawn when its traffic read lands, and by the routing read only when that changed an account's
+  name or a stretch with the split off. A slow or failed read therefore never holds back the other one. The chart ends at
+  the time its traffic was read, so hours nobody read are not drawn as hours without use. Keyboard focus and an open
+  readout stay on their account and hour; when the account's row goes, the readout closes. The thread and log lists are
+  drawn only when their content changed.
+- **The chart's right end** says "Now" with the clock only while the traffic read is not late (above). After that it
+  shows the read's own time, and the legend ("Last bar: up to 23:59"), the last bar's readout and the chart's label for
+  screen readers say up to when too. When the first answer is an older copy without its age, only the server knows when it was
+  read: the chart then ends no later than the answer came, names no time, and calls its last bar "not complete".
+- **Copy** says "Copied" only when the browser confirmed it. Otherwise the id appears beside the button, selected, until
+  the next copy.
 
 ## Refresh usage (`POST /api/refresh`)
 
@@ -493,7 +610,8 @@ same login, `Origin` and CSRF checks as every dashboard write, and its body must
 60 seconds for this request only.
 
 The answer: `provider`, `outcome` (`read`, `failed` or `busy`), `joined`, `requested_at`,
-`attempted_at`, `read_at` (the newest good reading) and `error` (the collector's fixed code).
+`attempted_at`, `read_at` (the newest good reading), `error` (the collector's fixed code) and, after a
+good read, `stored` (whether the reading is in the history already, or comes with the next round).
 Overlapping clicks from any tab share one run; the later ones answer with `joined: "click"`. When the
 scheduled job holds the lock, the request waits up to 35 seconds for that run and reports its result
 as `joined: "scheduled"` without starting agy again; if it is still running then, the outcome is
@@ -540,5 +658,6 @@ The card shows the lower remaining percentage among the windows that still apply
 the observation time in Israel time. Each window expires at its entered reset time or after its full
 length (five hours or seven days), whichever comes first. The card adds the elapsed age after seven days.
 Hand readings do not enter quota history or pace calculations. When the JSON usage command has succeeded in
-the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically"; otherwise
-it shows the hand reading and names why the automatic one is not shown.
+the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically". After that, a hand
+reading takes over only if it is newer than every automatic reading and T3 Code has sent no current one; the card then
+names why the automatic one is not shown. Otherwise the automatic card stays, with the age of its old readings.

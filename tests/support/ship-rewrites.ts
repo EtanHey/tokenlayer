@@ -32,7 +32,7 @@ export async function trials(count: number, seed: number, run: (index: number, r
   for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
-export const killAt = async (o: ShipOptions, phase: string, batch: number, dir: string) => {
+export const killAt = async (o: ShipOptions, phase: string, batch: number, dir: string, serverBoundary?: Promise<void>) => {
   const { clickhouse, ...options } = o;
   const child = Bun.spawn([process.execPath, join(import.meta.dir, "../support/ship-crash-child.ts"),
     JSON.stringify({ config: clickhouse.config, options, phase, batch })], { stdout: "pipe", stderr: "pipe" });
@@ -42,7 +42,7 @@ export const killAt = async (o: ShipOptions, phase: string, batch: number, dir: 
     timer = setTimeout(() => reject(Error(`ship crash boundary timed out: pid=${child.pid}, phase=${phase}`)), 15_000);
   });
   try {
-    await Promise.race([(async () => {
+    await Promise.race([serverBoundary ?? (async () => {
       let output = "";
       while (!output.includes("CRASH_BOUNDARY")) {
         const chunk = await reader.read();
