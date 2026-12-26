@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { locked, Hub } from "../../src/fable/io";
 import { readFileSync, readdirSync } from "node:fs";
 test("two concurrent writers never interleave", async () => {
@@ -6,16 +6,27 @@ test("two concurrent writers never interleave", async () => {
   const { tmpdir } = await import("node:os");
   const dir = mkdtempSync(tmpdir() + "/fable-lock-");
   const seen: number[] = [];
+  const path = dir + "/state";
+  let second: Promise<void> | undefined;
   try {
-    await Promise.all(
-      [1, 2].map((n) =>
-        locked(async () => {
-          seen.push(n);
-          await Bun.sleep(20);
-          seen.push(n);
-        }, dir + "/state"),
-      ),
-    );
+    await locked(async () => {
+      seen.push(1);
+      // Only the contender sleeps here, after flock refused it.
+      const busy = Promise.withResolvers<void>(), sleep = Bun.sleep;
+      const retry = spyOn(Bun, "sleep").mockImplementationOnce(ms => {
+        busy.resolve();
+        return sleep(ms);
+      });
+      try {
+        second = locked(async () => { seen.push(2, 2); }, path);
+        await Promise.race([busy.promise, second]);
+        expect(retry).toHaveBeenCalled();
+        seen.push(1);
+      } finally {
+        retry.mockRestore();
+      }
+    }, path);
+    await second;
     expect(seen).toEqual([1, 1, 2, 2]);
   } finally {
     rmSync(dir, { recursive: true });
