@@ -3,15 +3,26 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 type Launchctl = (args: string[]) => { status: number | null; stderr: string };
-const ctl: Launchctl = args => spawnSync('launchctl', args, { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+const ctl: Launchctl = args => spawnSync('launchctl', args, {
+  encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: args[0] === 'print' ? 1000 : 5000,
+});
 const domain = `gui/${process.getuid!()}`;
 const pause = (ms: number) => Bun.sleep(ms);
+async function isLoaded(label: string, command: Launchctl, sleep: typeof pause) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await sleep(250);
+    const { status, stderr } = command(['print', `${domain}/${label}`]);
+    if (status === 0) return true;
+    if (status === 113 || (status === 1 && /^Could not find service\b/m.test(stderr))) return false;
+  }
+  throw Error(`Cannot inspect ${label}. Check launchd and retry the install.`);
+}
 async function stop(label: string, command: Launchctl, sleep: typeof pause, onStopped?: () => void) {
-  if (command(['print', `${domain}/${label}`]).status !== 0) return false;
+  if (!await isLoaded(label, command, sleep)) return false;
   if (command(['bootout', `${domain}/${label}`]).status !== 0) throw Error(`bootout ${label} failed`);
   onStopped?.(); // A successful bootout requires restoration even if teardown later fails.
   for (let i = 0; i < 40; i++) {
-    if (command(['print', `${domain}/${label}`]).status !== 0) return true;
+    if (!await isLoaded(label, command, sleep)) return true;
     await sleep(250);
   }
   throw Error(`teardown ${label} timed out after 10 seconds`);

@@ -93,6 +93,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tokenlayer.<job>.pli
 For `<job>` = drain, a bare `bootout` can stop a pass mid-insert. Use `setup.sh ship m1`, which waits for the
 pass and holds drain's spool lock through the reload, or reload drain only when its log shows it idle.
 
+Before hub maintenance, setup checks ship and then drain. It skips absent jobs and confirms each
+loaded job is gone after bootout. If launchd cannot report a job's state in three attempts, setup
+stops before maintenance and tries to restart every job it unloaded.
+
 `repoint` rewrites every plist string that names `~/Gits/tokenlayer`, a direct release directory
 `~/.config/tokenlayer/app/<40-hex-sha>`, or a path inside either. It refuses a plist with no matches.
 `setup.sh hub` and `setup.sh ship` render new plists against `app/current` and refuse to run before a `pin`.

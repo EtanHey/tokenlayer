@@ -97,7 +97,7 @@ test('launchd waits for teardown, retries error 5, and never kickstarts a fresh 
   const calls: string[][] = []; let prints = 0, boots = 0;
   const ctl = (args: string[]) => {
     calls.push(args);
-    if (args[0] === 'print') return { status: ++prints < 3 ? 0 : 1, stderr: '' };
+    if (args[0] === 'print') return { status: ++prints < 3 ? 0 : 113, stderr: '' };
     if (args[0] === 'bootstrap') return { status: ++boots === 1 ? 5 : 0, stderr: 'Bootstrap failed: 5: Input/output error' };
     return { status: 0, stderr: '' };
   };
@@ -106,7 +106,7 @@ test('launchd waits for teardown, retries error 5, and never kickstarts a fresh 
 });
 test('launchd teardown and bootstrap failures are bounded and clear', async () => {
   let calls = 0;
-  await expect(replaceService('test', 'test.plist', args => { calls++; return { status: args[0] === 'bootstrap' ? 5 : 1, stderr: 'Bootstrap failed: 5' }; }, async () => {})).rejects.toThrow('bootstrap test failed after 5 attempts');
+  await expect(replaceService('test', 'test.plist', args => { calls++; return { status: args[0] === 'bootstrap' ? 5 : 113, stderr: 'Bootstrap failed: 5' }; }, async () => {})).rejects.toThrow('bootstrap test failed after 5 attempts');
   expect(calls).toBe(6);
   await expect(replaceService('test', 'test.plist', () => ({ status: 0, stderr: '' }), async () => {})).rejects.toThrow('teardown test timed out');
 });
@@ -117,7 +117,7 @@ test('hub reruns restore stopped ship and drain agents even when hub setup fails
   const ctl = (args: string[]) => {
     calls.push(args);
     const label = args.at(-1)!.split('/').pop()!.replace('.plist', '');
-    if (args[0] === 'print') return { status: loaded.has(label) ? 0 : 1, stderr: '' };
+    if (args[0] === 'print') return { status: loaded.has(label) ? 0 : 113, stderr: '' };
     if (args[0] === 'bootout') loaded.delete(label);
     if (args[0] === 'bootstrap') loaded.add(label);
     return { status: 0, stderr: '' };
@@ -134,7 +134,7 @@ function pausedFixture(initial = sidecars, failures = new Map<string, unknown>()
   const command = (args: string[]) => {
     calls.push(args);
     const label = args.at(-1)!.split('/').pop()!.replace('.plist', '');
-    if (args[0] === 'print') return { status: loaded.has(label) ? 0 : 1, stderr: '' };
+    if (args[0] === 'print') return { status: loaded.has(label) ? 0 : 113, stderr: '' };
     if (args[0] === 'bootout') loaded.delete(label);
     if (args[0] === 'bootstrap') {
       if (failures.has(label)) throw failures.get(label);
@@ -144,6 +144,35 @@ function pausedFixture(initial = sidecars, failures = new Map<string, unknown>()
   };
   return { home, loaded, calls, command };
 }
+for (const status of [null, 1]) for (const after of [false, true]) {
+  test(`launchd print status ${status} ${after ? 'after' : 'before'} bootout blocks work and restores stopped jobs`, async () => {
+    const fixture = pausedFixture();
+    let worked = false, attempts = 0;
+    const command = (args: string[]) => {
+      if (args[0] === 'print' && args[1].endsWith('/com.tokenlayer.drain') && fixture.loaded.has(sidecars[1]) !== after) {
+        attempts++;
+        return { status, stderr: 'Permission denied' };
+      }
+      return fixture.command(args);
+    };
+    await expect(withPausedSidecars(async () => { worked = true; }, fixture.home, command, async () => {}))
+      .rejects.toThrow('Cannot inspect com.tokenlayer.drain');
+    expect(worked).toBe(false);
+    expect(attempts).toBe(3);
+    expect(fixture.calls.filter(c => c[0] === 'bootstrap')).toHaveLength(after ? 2 : 1);
+    expect(fixture.loaded).toEqual(new Set(sidecars));
+  });
+}
+test('launchd retries a failed print before first install', async () => {
+  const calls: string[] = [];
+  await replaceService('test', 'test.plist', ([op]) => {
+    calls.push(op);
+    if (calls.length === 1) return { status: null, stderr: '' };
+    if (op === 'print') return { status: 1, stderr: 'Bad request.\nCould not find service "test" in domain for user gui: 501' };
+    return { status: 0, stderr: '' };
+  }, async () => {});
+  expect(calls).toEqual(['print', 'print', 'bootstrap']);
+});
 const workFailures: [string, unknown][] = [
   ['Error', Error('private-work-fixture')], ['undefined', undefined], ['null', null],
   ['false', false], ['zero', 0], ['empty string', ''],
