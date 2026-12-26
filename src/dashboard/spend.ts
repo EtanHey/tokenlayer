@@ -71,7 +71,8 @@ const LOCATIONS = [
   ran_as_source: string | null }[];
 type AgentKey = typeof AGENTS[number]["key"];
 type LocationKey = typeof LOCATIONS[number]["key"];
-const CLIENT_GROUPS = {
+/** Whose each client is, said here only: the token totals and each agent's first recorded day (AGENT_RULE) both read it. */
+export const CLIENT_GROUPS = {
   "claude-code": ["claude", "terminal"],
   "claude-code-scripted": ["claude", "headless"],
   // Entrypoint sdk-ts: Claude ran through the Agent SDK and no app named itself, so it is not counted as T3.
@@ -147,11 +148,13 @@ export function bucketStarts(from: string, to: string, bucket: "day" | "week" | 
 // view uses (CLIENT_GROUPS and t3Agent). A later start than the history's says that agent was not recorded before it;
 // it never says the agent was unused.
 const TOKENS = "(input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens) > 0";
+const agentRule = (agent: AgentKey, legacyT3: string) => `client IN (${Object.entries(CLIENT_GROUPS)
+  .filter(([, [owner]]) => owner === agent).map(([client]) => `'${client}'`).join(", ")}) OR (client = 't3-code' AND (${legacyT3}))`;
 const AGENT_RULE = {
-  claude: `client IN ('claude-code', 'claude-code-scripted', 'claude-cloud') OR (client = 't3-code' AND (harness = 'claude' OR (harness = 't3' AND match(model, '^claude-'))))`,
-  codex: `client IN ('codex-cli', 'codex-scripted', 'codex-desktop') OR (client = 't3-code' AND (harness = 'codex' OR (harness = 't3' AND match(model, '^(gpt-|codex-|o[0-9])'))))`,
-  antigravity: `client = 'agy' OR (client = 't3-code' AND harness = 'antigravity')`,
-} as const;
+  claude: agentRule("claude", "harness = 'claude' OR (harness = 't3' AND match(model, '^claude-'))"),
+  codex: agentRule("codex", "harness = 'codex' OR (harness = 't3' AND match(model, '^(gpt-|codex-|o[0-9])'))"),
+  antigravity: agentRule("antigravity", "harness = 'antigravity'"),
+} satisfies Record<Exclude<AgentKey, "other">, string>;
 // One scan for all three, as "claude|codex|antigravity" ('' where an agent has no tokens yet).
 const AGENT_FIRST_SQL = `(SELECT concat(${Object.values(AGENT_RULE).map(rule =>
   `if(countIf(${TOKENS} AND (${rule})) = 0, '', toString(minIf(day, ${TOKENS} AND (${rule}))))`).join(", '|', ")})
