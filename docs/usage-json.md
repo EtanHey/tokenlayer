@@ -143,14 +143,13 @@ overrides `ship.env`. The writer never falls back to a default store.
 Each window has:
 
 - `sessions`: session files.
-- `requests`: model responses. These are Antigravity planner responses, Kiro assistant messages and Codex `token_count` events with real usage. Repeated cumulative totals and rate-limit-only refreshes contribute neither requests nor tokens.
-- `input_tokens` and `output_tokens`: Antigravity and Codex only. Kiro rows carry none, so they are null.
-- `credits`: Kiro only. This is the sum of known `usage_summary` credits; it is null when no turn reported any.
+- `requests`: model responses. These are Antigravity planner responses and Codex `token_count` events with real usage. Repeated cumulative totals and rate-limit-only refreshes contribute neither requests nor tokens.
+- `input_tokens`, `output_tokens` and `credits`. Credits are always null here: only Kiro has them, and its counts stay internal because `vendors` has no Kiro slot.
 
-Vendor roots are `/.kiro/sessions/`, `/.gemini/antigravity-cli/brain/`,
-`/.t3/userdata/providers/antigravity/` and `/.codex/sessions/` (including T3-run
-Codex sessions). Similar words elsewhere in a path do not select a vendor. A replayed line or a later revision of the same Kiro turn counts once,
-at its latest value. Cursor sessions are not shipped, so `vendors.cursor` has no `use`. On any
+Vendor roots are `/.gemini/antigravity-cli/brain/`, `/.t3/userdata/providers/antigravity/`
+and `/.codex/sessions/` (including T3-run Codex sessions). Similar words elsewhere in a path
+do not select a vendor. A replayed line counts once, at its latest value. `vendors.cursor` is Grok Build, whose sessions are not shipped, so it has no `use`.
+[Cursor's own transcripts](cursor.md) are shipped, but not counted here. On any
 failure, `use` is `{observed_at: null, source, last_error: "store unavailable"}`.
 
 ## Private M4 thread titles
@@ -193,10 +192,10 @@ Accounts also publish `weekly_pct`, `weekly_status`, `weekly_resets_at`,
 Percentages use 0–100 with one decimal of precision; missing values remain null.
 Fable comes specifically from `model_quotas["claude-fable-5-2"]` and its `7d_oi` headers.
 
-`usage-history.jsonl`, beside the snapshot, retains two hours of content-free,
-hashed-account observations. Duplicate observation timestamps do not add samples.
-`burn_weekly_pct_per_hour` and `burn_fable_pct_per_hour` use the first and last
-distinct observations within the last hour, requiring at least 15 minutes.
+`usage-history.jsonl`, beside the snapshot, retains 24 hours of weekly and two hours of
+Fable observations, content-free and by hashed account. Duplicate observation timestamps do not add samples.
+`burn_weekly_pct_per_hour` and `burn_fable_pct_per_hour` use the first and last distinct observations
+within the last hour, at least 15 minutes apart. Without such a pair, only weekly falls back to 24 hours.
 A reset change or utilization decrease starts a new series. Positive burn projects
 `projected_weekly_empty_at` and `projected_fable_cap_at`; otherwise they are null.
 The top-level `projection` identifies this linear pace estimate. Routed weekly

@@ -146,8 +146,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   its old generation cannot be reconstructed from compressed content. Restore the journal before replay; otherwise
   pause backfill and reconcile the logical path's existing generations using an operator-approved occurrence/hash
   export before importing. Do not silently replay under a new generation and claim unique counts.
-  Archaeology's `shipperCovers(.zst)` remains false until this reader is deployed and the collab's F-3 replay/coverage
-  prerequisites are satisfied; installing source alone must not suppress historical recovery.
+  Do not wait for archaeology to import a live `.jsonl.zst`: the shipper [owns it](../src/archaeology/README.md),
+  whether or not the installed shipper can read it yet. Backfill it with the shipper.
 - `harness`: Claude files whose lines carry `entrypoint: "sdk-ts"` or `"t3-code"` → `t3` (T3 drives Claude Code via the Agent SDK).
   Only `t3-code` is T3's own stamp (T3 Code sets `CLAUDE_CODE_ENTRYPOINT=t3-code`); `sdk-ts` is the Agent SDK's default,
   written by any TypeScript SDK app, so `usage_daily` rolls those files up as `claude / agent-sdk`, not T3 (see below).
@@ -237,10 +237,11 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   `set-cookie` list), whose strings get the in-string rules but are not replaced whole. A `PWD` key is a path, not
   a password.
   Blank lines are skipped; an unterminated trailing line waits for LF.
-  Every parsed column is a pure function of the **source** line: absent text is empty, absent/invalid time is
-  Unix epoch, and token columns retain each line's reported usage. `content_hash`, `line_bytes`, offsets and the
-  replacement key are over the source bytes, so replay and dedup are unchanged. File history, birthtime and
-  earlier message IDs cannot change an unchanged line's archived columns. Parsed columns use UTF-8 decoding.
+  `content_hash`, `line_bytes`, offsets and the replacement key are over the **source** bytes, so replay and dedup are
+  unchanged. For Claude and Codex, every parsed column depends on the source line alone: absent text is empty,
+  absent/invalid time is Unix epoch, and token columns retain each line's reported usage. The others also use the path
+  and session or workspace metadata for session, cwd, project and [Kiro](kiro.md)'s model, and an
+  [Antigravity](antigravity.md) line without a time takes the last one before it. Parsed columns use UTF-8 decoding.
   Rows archived before #81 keep their unredacted text (historical redaction is a separate decision).
 - `v_session_events_context` derives inherited session/cwd/project/model/time and usage credit at query time,
   exposing `(session_id, ordinal)` (ordinal is unique within the session across archive identities).

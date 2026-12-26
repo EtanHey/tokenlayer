@@ -132,15 +132,17 @@ is never deleted.
 hub URL, env file and key names, probe command, state dir, enable file, timings) has the live hub as default and
 can be overridden from a JSON file, which is how the stand-in rehearsal ran the same code.
 
-**Schedule.** The launchd template runs `run` every 30 minutes (`StartInterval` 1800); it is not installed.
+**Schedule.** The launchd template runs `run` every 30 minutes (`StartInterval` 1800), not at load.
 
 ## Lead deploy steps
 
-1. On the M1, check that the updater is idle. If the scheduled job is loaded, pause it with
-   `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. The updater job runs `bin/tokenlayer hubupdate run`
-   from the M1 checkout (`~/Gits/tokenlayer`, see its plist's `ProgramArguments`), so installing means fast-forwarding
-   that checkout to the merge commit and checking `git -C ~/Gits/tokenlayer rev-parse HEAD`. Do not run
-   `scripts/deploy/setup.sh pin` for this: it moves `app/current`, which on the M1 is the shipper's pinned release.
+1. On the M1, check that the updater is idle. It runs from the pinned release, not from a checkout. If
+   `~/.config/tokenlayer/app/current/.tokenlayer-commit` is not the commit you need, run the
+   [after-merge install](../../docs/after-merge-install.md), never a pin by hand: every pinned M1 job shares it.
+   The install loads the updater even if you had stopped it (first run after 30 minutes), so pause it afterwards
+   with `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. Go on when
+   `~/.config/tokenlayer/app/current/scripts/deploy/setup.sh drift m1` prints `ok    hubupdate`; on `DRIFT`, run that
+   script with `hubupdate m1` and pause again. "Installed" below means `bin/tokenlayer` in `app/current`.
    Leave the CLIProxyAPI job running.
 2. Read the halt and journal status from `~/.config/tokenlayer/hubupdate-run/state.json`. If an existing
    halted rollback has a journal, use the installed `bin/tokenlayer hubupdate clear --halt`, then run
