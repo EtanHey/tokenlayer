@@ -263,8 +263,8 @@ export function main(env = process.env, now = new Date()) {
   // missing, a row that is over its limit posts (at worst twice); read as over, it would stay silent.
   const previous: State = version ? { ...saved } : Object.fromEntries(Object.entries(saved).map(([id, s]) => [id, s === 'fail' ? 'missing' : s]));
   // A FAIL newer than the state comes from a run that could not save. The state knows nothing of it, so whatever that row
-  // is now is told; else an alarm that was seen would never end.
-  const newer = told(outbox).filter(l => l.word === 'FAIL' && l.at > Date.parse(String(updated_at))).map(l => l.line);
+  // is now is told; else an alarm that was seen would never end. One dated after now proves nothing: the clock was set back.
+  const newer = told(outbox).filter(l => l.word === 'FAIL' && l.at > Date.parse(String(updated_at)) && l.at <= now.getTime()).map(l => l.line);
   for (const { id, reportOnly } of rows) if (!reportOnly && newer.some(line => line.split(/[^\w.-]+/).includes(id))) previous[id] = 'unknown';
   // Before version 3 the row in TWICE was timed by the probe's own clock, not by the store's. A slow run by that clock is
   // not the first of two; a run that could not measure is one by either.

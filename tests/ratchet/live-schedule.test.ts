@@ -430,10 +430,10 @@ function stubborn() {
   let runs = 0;
   return {
     state, outbox,
-    run(step: Record<string, Reading>, stuck = false) {
+    run(step: Record<string, Reading>, stuck = false, at = Date.UTC(2026, 11, 26, 3, runs++ * 15)) {
       const was = text().length, quiet = spyOn(console, "log").mockImplementation(() => {});
       const env = { TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify({ ...all(liveRows(rows).map((r) => r.id), "skip"), ...step }) };
-      const once = () => main(env, new Date(Date.UTC(2026, 11, 26, 3, runs++ * 15)));
+      const once = () => main(env, new Date(at));
       try {
         if (stuck) { mkdirSync(`${state}.tmp`); try { expect(once).toThrow(/state\.json\.tmp/); } finally { rmdirSync(`${state}.tmp`); } } else once();
       } finally { quiet.mockRestore(); }
@@ -469,6 +469,29 @@ test("a mixed run whose state cannot be saved posts only what fails, and every r
   w.run(all([A, B, C], null));
   expect(w.run({ [A]: 1, [B]: 0, [C]: 30 }, true)).toEqual([]);
   expect(brief(w.run({ [A]: 1, [B]: 0, [C]: 30 }))).toEqual([expect.stringMatching(/^cleared 3 rows, measured again and good: /)]);
+});
+
+test("a clock that was set back does not make a saved alarm look unsaved: no line is repeated at every run", () => {
+  const at = (hour: number, min: number) => Date.UTC(2026, 11, 26, hour, min), quarters = [0, 1, 2, 3, 4, 5, 6, 7];
+  for (const [value, lines] of [[0, [`cleared ${B}`]], [1, []]] as const) {
+    const w = stubborn();
+    expect(brief(w.run({ [B]: 1 }, false, at(14, 0)))).toEqual([`FAIL ${B}`]);
+    // The clock goes back two hours: runs from 12:00 to 13:45.
+    expect({ value, lines: brief(quarters.flatMap((q) => w.run({ [B]: value }, false, at(12, q * 15)))) }).toEqual({ value, lines: [...lines] });
+    // When it passes the old alarm's time again the row is told once more, truly, and then never again.
+    expect(quarters.flatMap((q) => w.run({ [B]: value }, false, at(14, q * 15))).length).toBeLessThanOrEqual(1);
+  }
+  // What the look into the outbox is for: an alarm of a run that could not save still gets its end, once.
+  const w = stubborn();
+  w.run({ [B]: 0 }, false, at(12, 0));
+  expect(brief(w.run({ [B]: 1 }, true, at(12, 15)))).toEqual([`FAIL ${B}`]);
+  expect(brief(quarters.flatMap((q) => w.run({ [B]: 0 }, false, at(12, 30 + q * 15))))).toEqual([`cleared ${B}`]);
+});
+
+test("without a state file, alarms in an old outbox say nothing about now", () => {
+  const w = stubborn();
+  writeFileSync(w.outbox, `\n${PREFIX}2026-12-25T03:00:00Z FAIL ${B}: value 1, threshold ≤ 0 calls\n\n${PREFIX}2026-12-25T03:15:00Z cleared ${B}: value 0, threshold ≤ 0 calls\n`);
+  expect(w.run({ [B]: 0 })).toEqual([]);
 });
 
 test("lines that were waiting to be sent are not lost by a state that cannot be saved, nor sent twice", () => {
