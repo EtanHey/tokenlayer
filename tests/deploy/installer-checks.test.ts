@@ -51,6 +51,21 @@ test('schema applies and checks both first-ingest objects before the lag reader,
   expect(schema.verify).toContain(`$(chq "SELECT ${FOLDERS_READY_SQL}") == 1`);
 });
 
+test('schema retry restores the first views after a stop before the mark', () => {
+  const schema = step('m1-schema');
+  const save = schema.apply.slice(0, schema.apply.findIndex(line => line.includes('repoFunctionsSQL'))).join('\n');
+  expect(check(schema.id, `
+    mkdir -p "$MARK"; touch "$MARK/006.sql"; echo CLICKHOUSE_USER=synthetic > "$TL/clickhouse.env"
+    chq() { echo "CREATE VIEW $1 AS SELECT $version"; }
+    CH=fake; fake() { cat >> "$HOME/restored"; }`, `
+    version=1
+    ${save}
+    version=2; B=$B-retry
+    ${save}
+    ${schema.rollback}
+    [[ $(grep -c 'AS SELECT 1' "$HOME/restored") == 2 ]]`)).toBe(0);
+});
+
 test('schema recreates the repo rule from the pinned tree before the view that copies it', () => {
   const { apply } = step('m1-schema');
   const functions = apply.findIndex(line => line.includes('repoFunctionsSQL'));
@@ -391,8 +406,10 @@ function retryFixture(id: string, busyAtApply = 0) {
       }
       plutil() { cat "$4"; }
       git() { tar -cf - -C "$APP" .; }
-      bun() { case $1 in build) echo moving > "$HOME/phase"; echo built > "\${!#}" ;; ratchet/live.ts)
-        if [[ -f $HOME/late ]]; then echo 999
+      bun() { case $1 in -e) if [[ -n \${ROW:-} ]]; then ${quote(process.execPath)} "$@"; fi ;; build) echo moving > "$HOME/phase"; echo built > "\${!#}" ;; ratchet/live.ts)
+        echo "$2" >> "$HOME/asked"
+        if [[ -f $HOME/$2 ]]; then cat "$HOME/$2"; if [[ -f $HOME/recover ]]; then rm "$HOME/$2"; fi
+        elif [[ -f $HOME/late ]]; then echo 999
         elif [[ $2 == ship_heartbeat_age_s_m1 || -f $HOME/awake ]]; then echo 12.5
         else echo skip; fi ;; esac; }
       ${script.replace(/\/opt\/homebrew\/bin\/bun(?= (build|-e|ratchet\/live.ts) )/g, 'bun')}
@@ -477,6 +494,36 @@ test('a second busy period shares the probe budget and offers no rollback for un
     expect(f.lines.filter(l => l.includes('waited 90 s'))).toHaveLength(1);
     expect(existsSync(join(f.home, '.config/tokenlayer/after-merge'))).toBe(false);
     expect(f.actions()).toEqual(['old']);
+  } finally { f.close(); }
+});
+
+for (const mac of ['m1', 'm4']) test(`unreadable heartbeat on ${mac} retries then stops the install`, async () => {
+  const f = retryFixture('m1-ratchet-live');
+  try {
+    writeFileSync(join(f.home, 'awake'), '');
+    writeFileSync(join(f.home, 'ship_heartbeat_age_s_' + mac), '{"value":null,"say":"store failed"}');
+    expect((await f.install()).failed?.id).toBe('m1-ratchet-live');
+    if (mac === 'm1') expect(readFileSync(join(f.home, 'asked'), 'utf8')).not.toContain('m4');
+    expect(f.lines.join('\n').match(/store failed/g)?.length).toBeGreaterThan(1);
+  } finally { f.close(); }
+});
+
+for (const recover of [false, true]) test(`heartbeat ssh timeout records the reason after store retry=${recover}`, async () => {
+  const f = retryFixture('m1-ratchet-live');
+  try {
+    const row = '{"value":"skip","unreadable":"M4 ssh timed out"}';
+    if (recover) {
+      writeFileSync(join(f.home, 'recover'), '');
+      writeFileSync(join(f.home, 'ship_heartbeat_age_s_m1'), '{"value":null,"say":"store failed"}');
+    }
+    writeFileSync(join(f.home, 'ship_heartbeat_age_s_m4'), row);
+    expect((await f.install()).ok).toBe(true);
+    const receipt = readFileSync(join(f.home, '.config/tokenlayer/after-merge', options.sha, 'm1-ratchet-live'), 'utf8');
+    if (recover) expect(receipt).toContain('store failed');
+    expect(receipt).toContain('ship_heartbeat_age_s_m1 12.5');
+    expect(receipt).toContain(row);
+    expect(receipt).toContain('not measured on M4');
+    expect(f.lines.find(l => l.includes('DONE:'))).toContain('M4 ssh timed out');
   } finally { f.close(); }
 });
 
