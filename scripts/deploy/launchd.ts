@@ -32,7 +32,7 @@ async function stop(label: string, command: Launchctl, sleep: typeof pause, onSt
   }
   throw Error(`teardown ${label} timed out after 40 checks`);
 }
-async function bootstrap(label: string, target: string, command: Launchctl, sleep: typeof pause, wasAbsent: boolean) {
+export async function bootstrap(label: string, target: string, wasAbsent: boolean, command = ctl, sleep = pause) {
   for (let i = 0; i < 5; i++) {
     const result = command(['bootstrap', domain, target]);
     if (result.status === 0) return; // Loaded, not health-checked. RunAtLoad starts it once; do not kill/restart it.
@@ -62,7 +62,7 @@ export async function replaceService(label: string, target: string, command = ct
       throw Error(`${reason} ${label} may now be stopped. Rerun the original setup.sh command.`, { cause });
     }
   }
-  await bootstrap(label, target, command, sleep, true);
+  await bootstrap(label, target, true, command, sleep);
 }
 export async function withPausedSidecars(work: () => Promise<void>, home = homedir(), command = ctl, sleep = pause) {
   const stopped = new Map<string, boolean>();
@@ -78,7 +78,7 @@ export async function withPausedSidecars(work: () => Promise<void>, home = homed
   } finally {
     const failures: unknown[] = [];
     for (const [label, wasAbsent] of stopped) {
-      try { await bootstrap(label, join(home, 'Library/LaunchAgents', `${label}.plist`), command, sleep, wasAbsent); }
+      try { await bootstrap(label, join(home, 'Library/LaunchAgents', `${label}.plist`), wasAbsent, command, sleep); }
       catch (err) { failures.push(err); }
     }
     if (failures.length) throw new AggregateError([...primaryFailures, ...failures], 'failed to restore stopped sidecars; rerun setup.sh ship m1');

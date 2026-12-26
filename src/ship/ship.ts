@@ -519,7 +519,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             if (identity(after) !== identity(st) || after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs) break;
           }
           if (cp.compressed) {
-            cp.compressed.complete = cp.offset === size;
+            // The reservation still references the pre-insert metadata until fold.
+            cp.compressed = { ...cp.compressed, complete: cp.offset === size };
             dirty = true;
           } else if (prefixes && cp.offset > Math.max(TAIL_BYTES, HEAD_LINES_BYTES)) {
             const { identity, generation, offset, fingerprint } = cp;

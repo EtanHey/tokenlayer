@@ -75,6 +75,13 @@ test('every partition plan pair keeps both models registered across each write a
   }
 });
 
+test('a peer listing only Fable cannot cover removal of both models', async () => {
+  const {s,hub} = transitionFixture('b',3);
+  const api = {...hub, catalog: async (id:string) => id === 'a' ? [pair[0]] : hub.catalog(id)};
+  await expect(executeDrain(s,api,()=>{})).rejects.toThrow('alternate catalog unconfirmed');
+  expect(hub.calls.map(c=>c.id)).not.toContain('b');
+});
+
 for (const fault of ['stale catalog', 'changed identity']) test(`${fault} stops the shrink and retains the release journal`, async () => {
   const {s,hub} = transitionFixture('b',2);
   const previous = transitionFixture('a',2).desired;

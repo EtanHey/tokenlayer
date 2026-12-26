@@ -193,7 +193,8 @@ function redactAssignments(text: string, nesting = 0, finish = false): string {
   return copied ? parts.join("") + text.slice(copied) : text;
 }
 
-const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+// With no closing marker, every later opening would scan the same suffix.
+const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 // Keep all slashes before an escape in place. Only its final slash needs to match.
 const RULES: [RegExp, string][] = [
   [/(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(bearer\s+)[\w.~+/=-]{8,}/gi, `$1$2${REDACTED}`],
@@ -205,7 +206,6 @@ const RULES: [RegExp, string][] = [
     `$1${REDACTED}`,
   ],
   [/(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)1\/\/0[\w-]{20,}/g, `$1${REDACTED}`],
-  [/(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]{5,}/g, `$1${REDACTED}`],
 ];
 
 /** Defense in depth for opaque tails near a sensitive name; never a global entropy scrub. */
@@ -230,8 +230,11 @@ function redactTails(text: string): string {
 
 function redact(text: string, tails: boolean): string {
   // Recognize the entire PEM block before a header assignment can consume its opening line.
-  let out = redactAssignments(text.replace(PRIVATE_KEY, REDACTED));
+  let out = redactAssignments(text.replace(PRIVATE_KEY, (block, end) => end ? REDACTED : block));
   for (const [re, replacement] of RULES) out = out.replace(re, replacement);
+  // All starts in a failed header share its next dot. Leave that whole header intact.
+  out = out.replace(/(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)eyJ[\w-]{5,}(\.[\w-]{5,}\.[\w-]{5,})?/g,
+    (run, prefix, tail) => tail ? prefix + REDACTED : run);
   // Skip long failed local parts in one match. Short words need no callback,
   // and requiring a left boundary would miss adjacent addresses.
   if (out.includes("@")) out = out.replace(/[\w.%+-]+(@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})|[\w.%+-]{24,}/gi,
