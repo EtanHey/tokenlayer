@@ -1,4 +1,4 @@
--- Local JSONL remains durable if ClickHouse is unavailable. Retries use deterministic batch tokens.
+-- Local JSONL survives outages. ClickHouse ignores the batch token, so count distinct event_id values.
 CREATE TABLE IF NOT EXISTS tokenlayer.fable_switch_events
 (
     ts DateTime64(3, 'UTC') CODEC(Delta, ZSTD(3)),

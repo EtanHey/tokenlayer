@@ -2,6 +2,7 @@ import { expect, test as bunTest } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { shipEvents } from "../../src/fable/events";
 import { readFinalCoverage } from "../../src/history-file-chunks/coverage";
 import { describe } from "../../src/history-file-chunks/durable";
 import { drainOnce } from "../../src/jev/drain";
@@ -24,6 +25,32 @@ async function interrupt(server: Server, table: string, partition: string, write
   await server.client.exec(`SYSTEM STOP MERGES tokenlayer.${table}`);
   return async () => Number(await server.client.exec(`SELECT count() FROM tokenlayer.${table}`));
 }
+
+test("Fable survives a killed insert and counts each event once after a lost reply", async () => {
+  const server = await startKillableClickHouse(), ch = server.client;
+  const dir = mkdtempSync(join(tmpdir(), "fable-kill-"));
+  try {
+    await applySchema(ch);
+    const at = new Date().toISOString(), path = join(dir, "events.jsonl");
+    const lines = ["start", "finish"].map(stage => JSON.stringify({ at, op: "switch", stage }));
+    writeFileSync(path, lines.join("\n") + "\n");
+    const write = () => shipEvents(ch, path);
+    const count = await interrupt(server, "fable_switch_events", at.slice(0, 7).replace("-", ""), write);
+    const ids = () => ch.queryJSON("SELECT DISTINCT event_id FROM tokenlayer.fable_switch_events ORDER BY event_id");
+    const expected = lines.map(sha256Hex).sort().map(event_id => ({ event_id }));
+    await expect(shipEvents({ async insert(...args) {
+      await ch.insert(...args);
+      throw Error("lost reply");
+    } }, path)).rejects.toThrow("lost reply");
+    expect(await count()).toBe(2);
+    expect(await ids()).toEqual(expected);
+    await write();
+    expect(await count()).toBe(4);
+    expect(await ids()).toEqual(expected);
+    await write();
+    expect(await count()).toBe(4);
+  } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
 
 test("Jev retries before checkpointing and counts only the latest reconciliation", async () => {
   const dir = mkdtempSync(join(tmpdir(), "jev-kill-"));
