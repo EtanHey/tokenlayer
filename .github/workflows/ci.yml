@@ -289,6 +289,9 @@ jobs:
   ci:
     needs: [main-commit, property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial, ratchet]
     if: always()
+    # GitHub shows this check only once the jobs above have ended; until then the last `ci` on the same commit counts.
+    # A PR on another base is judged by that base, and must not bring that result along when it is moved to main.
+    name: ${{ (github.event_name == 'push' || github.base_ref == 'main') && 'ci' || 'ci (base is not main)' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs: { median: '${{ needs.ratchet.outputs.median }}' }
