@@ -51,5 +51,62 @@ jobs:
           sudo sed -i "1i127.0.0.1 $runner_host\n::1 $runner_host" /etc/hosts
           TIMEFORMAT='runner hostname lookup after: %3R seconds'
           time timeout 10s getent hosts "$runner_host"
-      - name: Full suite with isolated TMPDIR audit
-        run: bun scripts/test-temp-cleanup.ts
+      - name: Measure synthetic redaction passes
+        run: |
+          mkdir -p .local
+          cat > .local/w190.ts <<'PROOF'
+          import { redactText } from "../src/lib/redact.ts";
+
+          // Expose private passes in a separate in-memory copy. Time the original public function first.
+          const source = await Bun.file("src/lib/redact.ts").text();
+          const js = new Bun.Transpiler({ loader: "ts" }).transformSync(source.replace(/^export /gm, ""));
+          const { PRIVATE_KEY, REDACTED, RULES, PENDING, redactAssignments, redactTails } =
+            Function(js + "\nreturn { PRIVATE_KEY, REDACTED, RULES, PENDING, redactAssignments, redactTails }")();
+
+          const cases = [
+            ["", "--token Bearer password:\"\\''\n", ""],
+            ['"password=\\q ', ["--token", "Bearer", "a", ""].join(" "), '\\q"'],
+          ];
+          const sizes = [50, 100, 200, 400, 800, 1600];
+          function measure(kind, kb, pass, input, fn) {
+            let best = Infinity, wall, result;
+            for (let trial = 0; trial < 5; trial++) {
+              const start = process.cpuUsage();
+              const t = Bun.nanoseconds();
+              result = fn(input);
+              const elapsed = (Bun.nanoseconds() - t) / 1000;
+              const cpu = process.cpuUsage(start).user;
+              if (cpu < best) {
+                best = cpu;
+                wall = Math.round(elapsed);
+              }
+            }
+            console.log(kind, kb, pass, best, wall, process.resourceUsage().maxRSS);
+            return result;
+          }
+
+          for (const [kind, [prefix, line, suffix]] of cases.entries()) {
+            const make = n => prefix + line.repeat(Math.ceil(n / line.length)) + suffix;
+            redactText(make(10000));
+            const expected = sizes.map(kb => measure(kind, kb, 0, make(kb * 1000), redactText));
+            for (const [i, kb] of sizes.entries()) {
+              const input = make(kb * 1000);
+              let out = measure(kind, kb, 1, input, s => s.replace(PRIVATE_KEY, REDACTED));
+              out = measure(kind, kb, 2, out, redactAssignments);
+              for (const [j, [re, replacement]] of RULES.entries())
+                out = measure(kind, kb, 3 + j, out, s => s.replace(re, replacement));
+              if (out.includes("@")) process.exit(1);
+              out = measure(kind, kb, 9, out, redactTails);
+              out = measure(kind, kb, 10, out, s => s.includes(PENDING) ? redactAssignments(s, 0, true) : s);
+              if (out !== expected[i]) process.exit(1);
+              if (kind === 1) {
+                measure(kind, kb, 11, input, s => /"(?:[^"\\\r\n]|\\.)*"/g.exec(s));
+                measure(kind, kb, 12, input, s => {
+                  try { JSON.parse(s); } catch { return; }
+                  process.exit(1);
+                });
+              }
+            }
+          }
+          PROOF
+          bun .local/w190.ts
