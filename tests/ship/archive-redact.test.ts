@@ -79,6 +79,23 @@ test("redaction is stable: a second pass changes nothing", () => {
   for (const line of [claude, codex, kiro]) expect(red(red(line))).toBe(red(line));
 });
 
+test("redacts before, inside and after a multi-megabyte JSON string", () => {
+  const pad = "x".repeat(8 * 1024 * 1024);
+  const line = JSON.stringify({ password: word, before: ghToken, text: pad + " " + apiKey, after: ghToken, cookie: word });
+  const expected = JSON.stringify({ password: "[redacted]", before: "[redacted]", text: pad + " [redacted]", after: "[redacted]", cookie: "[redacted]" });
+  expect(red(line) === expected).toBe(true);
+});
+
+test("redacts a long escape-filled value under an escaped key", () => {
+  const value = '\\"'.repeat(2 * 1024 * 1024) + word;
+  const line = '{"pa\\u0073sword":' + JSON.stringify(value) + ',"tail":"😀"}\n';
+  expect(red(line) === '{"pa\\u0073sword":"[redacted]","tail":"😀"}\n').toBe(true);
+});
+
+test("a torn short cookie cannot pass through when text rules miss it", () => {
+  for (const ending of ["\\", '"']) expect(red('{"cookie":"abc' + ending)).toBe("[redacted]");
+});
+
 test("Neon r1: private_key spellings, escaped-slash URLs and a non-JSON line ending in } are redacted", () => {
   const leaks = [
     JSON.stringify({ private_key: "deadbeef0123456789" }),

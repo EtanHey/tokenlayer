@@ -15,7 +15,6 @@ const SHAPES: [RegExp, string][] = [
   [/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:(?:\\?\/){2}[^\s/@:"'\\]+:)[^\s/@"']+@/gi, `$1${MARK}@`],
   [/(?<![\w.-])(?!1password)([\w.-]*(?:password|passwd|passphrase|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key)\\*["']?\s*[:=]\s*\\*["']?)(?!\[redacted\])[^\s"'\\,;&]{6,}/gi, `$1${MARK}`],
 ];
-const STRING = /"(?:[^"\\]|\\.)*"/g;
 const norm = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, "");
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const COLON = /\s*:/y, SPACE = /\s*/y;
@@ -26,15 +25,19 @@ export function redactText(text: string): string {
   return text;
 }
 
-const parses = (s: string) => { try { JSON.parse(s); return true; } catch { return false; } };
-
-/** Rewrite only the JSON string tokens that hold a secret; null when the line is not JSON text. */
+/** Rewrite only JSON strings that hold a secret. The caller handles malformed lines as text. */
 function redactJson(line: string): string | null {
   let out = "", copied = 0, key = "", keyEnd = -1;
-  for (const m of line.matchAll(STRING)) {
-    const at = m.index!, end = at + m[0].length;
-    let value: string;
-    try { value = JSON.parse(m[0]); } catch { return null; }
+  // A repeated regex alternation can silently stop matching on multi-megabyte strings.
+  // Visit every opening quote and skip exactly one code unit after each backslash.
+  for (let end = 0; end < line.length;) {
+    const at = line.indexOf('"', end);
+    if (at < 0) break;
+    end = at + 1;
+    while (end < line.length && line[end] !== '"') end += line[end] === "\\" ? 2 : 1;
+    if (end >= line.length) return null;
+    end++;
+    const value: string = JSON.parse(line.slice(at, end));
     COLON.lastIndex = end;
     if (COLON.test(line)) { key = value; keyEnd = COLON.lastIndex; continue; }
     // A string that directly follows `"key":` is that key's value.
@@ -46,18 +49,28 @@ function redactJson(line: string): string | null {
     out += line.slice(copied, at) + JSON.stringify(next);
     copied = end;
   }
-  // Nothing to rewrite in the strings: keep the line only if it really is JSON, else redact it as text.
-  if (!copied) return parses(line) ? line : null;
   out += line.slice(copied);
-  return parses(out) ? out : null;
+  try { JSON.parse(out); } catch (error) {
+    // A complete scan can still be prose with quoted fragments. If we found
+    // a secret before the record tore, the text fallback must hide it too.
+    if (copied || !(error instanceof SyntaxError)) return null;
+    return redactText(line);
+  }
+  return out;
 }
 
 /** Return the line with secrets replaced, or the same Buffer when nothing changes. */
 export function redactArchiveLine(raw: Buffer): Buffer {
   let line: string;
   try { line = decoder.decode(raw); } catch { return raw; }
-  if (!HINT.test(line)) return raw;
-  // A torn or non-JSON line has no framing to keep: redact it as plain text.
-  const out = redactJson(line) ?? redactText(line);
+  // Escapes can hide the hint itself, including inside a key.
+  if (!HINT.test(line) && !line.includes("\\")) return raw;
+  let out: string | null;
+  try { out = redactJson(line); } catch { out = null; }
+  if (out === null) {
+    out = redactText(line);
+    // Plain-text rules can miss short JSON values. Never keep an unscanned record verbatim.
+    if (out === line) out = MARK + (line.match(/\r?\n$/)?.[0] ?? "");
+  }
   return out === line ? raw : Buffer.from(out, "utf8");
 }
