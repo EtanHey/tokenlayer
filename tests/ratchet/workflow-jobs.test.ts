@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // `ci` is the only check that main requires, so it must stand for every other job of the workflow, and the judge
 // must read each suite result from the job that made it. `problems` says what is wrong with a workflow's text;
@@ -23,8 +25,13 @@ const [merge, ...parents] = ["a", "b", "c"].map((digit) => digit.repeat(40)) as 
 /** Runs the script that tells main's jobs what to check out, with GitHub's answer about the merge commit. */
 function mainCommit(step: Step, event: string, answer = JSON.stringify({ parents: parents.map((sha) => ({ sha })) })) {
   const github = `gh() { test "$1 $2 $3" = "api repos/o/r/git/commits/${merge} --jq" && jq -er "$4" <<<"$ANSWER"; }\nsleep() { :; }\n`;
-  const run = Bun.spawnSync(["bash", "-e", "-c", github + step.run!], { env: { PATH: process.env.PATH!, EVENT: event, ANSWER: answer, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: merge, GITHUB_OUTPUT: "/dev/stdout" } });
-  return run.exitCode === 0 ? run.stdout.toString().match(/^sha=(.*)$/m)?.[1] : undefined;
+  // A file, as on GitHub: Linux cannot open /dev/stdout again when it is the socket of a spawned process.
+  const dir = mkdtempSync(join(tmpdir(), "main-commit-"));
+  try {
+    const output = join(dir, "output");
+    const run = Bun.spawnSync(["bash", "-e", "-c", github + step.run!], { env: { PATH: process.env.PATH!, EVENT: event, ANSWER: answer, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: merge, GITHUB_OUTPUT: output } });
+    return run.exitCode === 0 ? readFileSync(output, "utf8").match(/^sha=(.*)$/m)?.[1] : undefined;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 function problems(yaml: string) {
