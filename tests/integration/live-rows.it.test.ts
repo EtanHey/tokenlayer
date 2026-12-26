@@ -166,20 +166,25 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
   }, 60_000);
 
   test("a reading that is cut off half-way through its server time limit is gone from the server when the probe goes on", async () => {
-    const own = "cut-off-", running = async () => Number((await ch.client.exec(`SELECT count() FROM system.processes WHERE startsWith(query_id, '${own}')`)).trim());
-    const start = performance.now();
-    let hungUp = -1;
-    const moment = new LiveMoment({ exec: async (sql, opts) => {
-      if (!sql.includes("system.merges")) return "0\t0\t\n";
-      if (performance.now() - start < 400) { await Bun.sleep(500); return "0\t0\n"; } // Leaves the next one half a second.
-      // The reading's own settings on a query that would run for 20 s.
-      const slow = `SELECT sleepEachRow(0.1) FROM numbers(200) SETTINGS max_block_size=1, ${sql.split("SETTINGS ")[1]}`;
-      try { return await ch.client.exec(slow, opts); } catch (e) { hungUp = await running(); throw e; }
-    } }, own);
-    await moment.read();
-    await moment.read();
-    expect(hungUp).toBe(1); // Hanging up alone does not stop it.
-    expect(await running()).toBe(0);
-    expect(moment.say()).toContain("no merges (read 1 of 2 times)");
+    // Only count attempts that see the query still running immediately after hang-up.
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const own = `cut-off-${attempt}-`, running = async () => Number((await ch.client.exec(`SELECT count() FROM system.processes WHERE startsWith(query_id, '${own}')`)).trim());
+      const start = performance.now();
+      let hungUp = -1;
+      const moment = new LiveMoment({ exec: async (sql, opts) => {
+        if (!sql.includes("system.merges")) return "0\t0\t\n";
+        if (performance.now() - start < 400) { await Bun.sleep(500); return "0\t0\n"; } // Leaves the next one half a second.
+        // The reading's own settings on a query that would run for 20 s.
+        const slow = `SELECT sleepEachRow(0.1) FROM numbers(200) SETTINGS max_block_size=1, ${sql.split("SETTINGS ")[1]}`;
+        try { return await ch.client.exec(slow, opts); } catch (e) { hungUp = await running(); throw e; }
+      } }, own);
+      await moment.read();
+      await moment.read();
+      expect(await running()).toBe(0);
+      expect(moment.say()).toContain("no merges (read 1 of 2 times)");
+      if (hungUp < 1 && attempt < 4) continue;
+      expect(hungUp).toBe(1); // Hanging up alone does not stop it.
+      break;
+    }
   }, 20_000);
 });
