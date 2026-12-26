@@ -54,12 +54,12 @@ export function readServer(path: string, state: string, now: number, isAlive = a
   return isAlive(v.pid) ? { pid: v.pid, startedAt: v.startedAt } : "off";
 }
 
-const same = (a: Server, b: Server) => a.pid === b.pid && a.startedAt === b.startedAt;
+export const sameServer = (a: Server, b: Server) => a.pid === b.pid && a.startedAt === b.startedAt;
 const NONE = { cut: 0, continued: 0, due: 0, left: 0, why: {} };
 /** Remember who runs. The first look ever is no relaunch; the same server seen again is none either. */
 export function notice(seen: Seen | undefined, server: Server): { seen: Seen; fresh: boolean } {
   if (!seen) return { seen: { version: 1, server, relaunch: null }, fresh: false };
-  if (same(seen.server, server)) return { seen, fresh: false };
+  if (sameServer(seen.server, server)) return { seen, fresh: false };
   return { seen: { version: 1, server, relaunch: { at: server.startedAt, previous: seen.server.startedAt, ...NONE } }, fresh: true };
 }
 export function parseSeen(text: string): Seen {
