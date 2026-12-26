@@ -69,6 +69,11 @@ jobs:
           # The 48 GiB ceiling leaves room for writes and allocates no pages up front.
           sudo mount -t tmpfs -o "size=48G,uid=$(id -u),gid=$(id -g),mode=0700,nosuid,nodev" tmpfs "$scratch"
           echo "TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          # Concurrent ClickHouse sensor reads can block in the kernel past the exit deadline.
+          for sensor in /sys/class/hwmon /sys/class/thermal /sys/devices/system/edac; do
+            sudo mount -t tmpfs -o ro,nosuid,nodev,noexec tmpfs "$sensor" 2>/dev/null ||
+              echo "::warning::Could not hide $sensor from ClickHouse"
+          done
       - run: bun scripts/test-temp-cleanup.ts parallel
   test-serial:
     runs-on: ubuntu-latest
