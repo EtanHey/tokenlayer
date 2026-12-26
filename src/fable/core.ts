@@ -105,6 +105,10 @@ export type State = Intent & {
   drainTop?: string;
   /** Set after appending a partition readback, cleared when an OFF restore starts. */
   partitionReadbackLogged?: boolean;
+  pendingReadbacks?: {
+    op: string; stage: "partition" | "off"; status: "readback"; at: string;
+    observed?: boolean; who?: "dashboard";
+  }[];
   policy?: Pick<Plan, "desired" | "exceptions" | "reserve">;
   pending?: { op: string; plan: Plan };
 };

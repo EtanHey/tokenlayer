@@ -79,11 +79,13 @@ const left = (u) => (u === null || u === undefined || !Number.isFinite(Number(u)
   : Math.max(0, Math.min(100, Math.round((1 - Number(u)) * 100))));
 
 const { FAMILIES, modelFamily, namedModels, tokenSegments, tokenDetails, tokenBar } = globalThis.ModelFamilies;
-/** The span picker on Tokens per hour: what each span reads and how its title, bars and axis read. The default is 48 h. */
+/** The span picker on Tokens per hour: what each span reads and how its title, bars and axis read. The default is 48 h.
+ * `late` is the age from which its read counts as late. The server shares one copy for a while (METRICS_TTL in server.ts:
+ * 15 s, 1 min, 2 min), so in normal use the shown copy gets one such life plus two polls old: 75 s, 2 min, 3 min. */
 const TOKEN_SPANS = {
-  "48h": { label: "48 h", title: "Tokens per hour, last 48 hours", per: "hour", over: "the last 48 hours" },
-  "7d": { label: "7 d", title: "Tokens per 6 hours, last 7 days", per: "6 hours", over: "the last 7 days" },
-  "30d": { label: "30 d", title: "Tokens per day, last 30 days", per: "day", over: "the last 30 days" },
+  "48h": { label: "48 h", title: "Tokens per hour, last 48 hours", per: "hour", over: "the last 48 hours", late: 2 * 60000 },
+  "7d": { label: "7 d", title: "Tokens per 6 hours, last 7 days", per: "6 hours", over: "the last 7 days", late: 3 * 60000 },
+  "30d": { label: "30 d", title: "Tokens per day, last 30 days", per: "day", over: "the last 30 days", late: 4 * 60000 },
 };
 const DEFAULT_TOKEN_SPAN = "48h";
 /** Top threads' window (`?threads=`), in the same words the feedback line uses. The default is 3 h. */
@@ -273,11 +275,12 @@ function axisTicks(start, end, step) {
 }
 
 /** A bar's time in words for the tooltip: "Mon 14:00 to 15:00", "Mon 12:00 to 18:00", or "Mon 30 Nov" for a day (with
- * "so far" while it is still going). `end` is now; a bar never claims time after it. */
-function barWords(t, bucketHours, end) {
-  const next = barEnd(t, bucketHours), to = Math.min(next, end);
-  if (bucketHours >= 24) return dayLong(t) + (next > end ? ", so far" : "");
-  return `${F_WD.format(t)} ${hm(t)} to ${hm(to)}`;
+ * "so far" while it is still going). `end` is where the chart ends; a bar never claims time after it. `read` is that end's
+ * readUpTo(): a late read's last day goes "up to" its time, and an older copy's last bar only says it is not complete. */
+function barWords(t, bucketHours, end, read = "now") {
+  const next = barEnd(t, bucketHours), cut = next > end, unknown = cut && read === null;
+  if (bucketHours >= 24) return dayLong(t) + (!cut ? "" : unknown ? ", not complete" : read === "now" ? ", so far" : ", up to " + hm(end));
+  return `${F_WD.format(t)} ${hm(t)} to ${hm(cut && !unknown ? end : next)}` + (unknown ? ", not complete" : "");
 }
 
 /** What a catalog change leaves the account serving, from its excluded models. */
@@ -618,11 +621,11 @@ function planMatches(desired, accounts) {
  * sources; without that, no route is claimed. */
 function nowLine({ applied, mode, split, limits, accounts, fableAccount, labelOf, now, read }) {
   if (read && !read.current && read.changing)
-    return "Now: the routing changed while it was being read at " + hm(read.at ?? now) + "; reading again.";
+    return "Now: the routing changed while it was being read at " + readTime(read.at ?? now, now) + "; reading again.";
   if (read && !read.current) {
     const what = (read.failed ?? []).map((p) => "the " + p).join(" and ") || "the hub";
-    return "Now: not confirmed. Could not read " + what + " at " + hm(read.at ?? now) +
-      (Number.isFinite(read.last) ? "; the lanes below are as last read at " + hm(read.last) + "." : ".");
+    return "Now: not confirmed. Could not read " + what + " at " + readTime(read.at ?? now, now) +
+      (Number.isFinite(read.last) ? "; the lanes below are as last read at " + readTime(read.last, now) + "." : ".");
   }
   if (applied === "OFF")
     return "Now: the split is off, so both accounts serve every model.";
@@ -786,7 +789,48 @@ function copyTarget(row) {
   return { value: c.value, label: c.kind === "thread" ? "Copy the T3 thread id" : "Copy the session id" };
 }
 
-globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, TOKEN_SPANS, THREAD_WINDOWS, spanFromURL, spanQuery, spanBars, barStart, barEnd, barIndex, barWords, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
+/* ---------------- how old each part is ---------------- */
+/** Routing is read every 30 s; Top threads every second time, so once a minute. Everything that card says is to the minute
+ * ("last 3 hours", Active 13:05 – 15:58, the page's own clock), so a slower beat would let it disagree with that clock,
+ * and a faster one would change nothing a reader can see. */
+const BEAT = 30000, THREAD_BEATS = 2;
+/** Two minutes without a new read is two missed readings of the slowest part: from then on a part says when it was read. */
+const LATE = 2 * 60000;
+const isLate = (at, now, late = LATE) => at !== null && now - at >= late;
+/** "15:58", with its day when that is not today. */
+const readTime = (at, now) => (dayLong(at) === dayLong(now) ? hm(at) : readWhen(at));
+/** Up to when the traffic chart is read: "now", a late read's time, or null when only the server knows (an older copy). */
+const readUpTo = (at, now, late) => (at === null ? null : isLate(at, now, late) ? readTime(at, now) : "now");
+/** The legend beside the lighter last bar, and the stretch a chart's own label names, for each of those. */
+function lastBarWords(bucketHours, read) {
+  if (read === "now") return bucketHours === 1 ? "Current hour so far" : bucketHours === 6 ? "Current 6 hours so far" : "Today so far";
+  return "Last bar: " + (read === null ? "not complete" : "up to " + read);
+}
+function overWords(over, read) {
+  if (read === "now") return over;
+  return over.replace("the last ", read === null ? "" : "the ") + (read === null ? ", from an older copy" : " to " + read);
+}
+/** The line under Tokens per hour. `at` is when the shown answer was read, null when only the server knows. */
+function trafficWords(at, stale, now, late) {
+  const failed = stale === "refresh-failed" ? " The refresh failed." : "";
+  return "Every Claude request through the hub, by the account that served it." +
+    (isLate(at, now, late) ? " Last read at " + readTime(at, now) + "." + failed
+      : stale ? " Showing the last traffic read." + (failed || " Refreshing traffic.") : "");
+}
+/** The stretch the thread rows cover: "the last 3 hours", or "the 3 hours to 15:58" once that is no longer the last. */
+function threadsSpan(window, at, now) {
+  const hours = window === "24h" ? "24 hours" : "3 hours";
+  return isLate(at, now) ? "the " + hours + " to " + readTime(at, now) : "the last " + hours;
+}
+/** The line under Top threads. It says how to read Active only when a row names a day (`dated`). */
+function threadsWords(window, at, stale, dated, now) {
+  const late = isLate(at, now), failed = stale === "refresh-failed" ? " The refresh failed." : "";
+  return "The 10 threads that used the most Claude tokens in " + threadsSpan(window, at, now) + (late ? ", when they were last read" : "") +
+    (dated ? ". Active times are today's unless a day is shown." : ".") +
+    (late ? failed : stale ? " Showing the last read." + (failed || " Refreshing threads.") : "");
+}
+
+globalThis.RT = { trafficWords, readUpTo, lastBarWords, overWords, threadsSpan, threadsWords, israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, TOKEN_SPANS, THREAD_WINDOWS, spanFromURL, spanQuery, spanBars, barStart, barEnd, barIndex, barWords, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
   serves, logEntries, confirmedLine, ruleLine, ruleNow, powerWords, noticeWords, routesNow, lanesNow, laneOut, routingRead, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
@@ -801,25 +845,46 @@ function routingPage() {
   // `route`: the state and accounts read together by one refresh (R-255 #4); the lanes and the now line come from it.
   let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null, changing: false }, changeRetry = null;
   let inflight = null, writing = false, lastRead = null;
-  let logKind = "All", keyHour = null;
+  let logKind = "All";
+  // When the shown traffic and thread answers were read, as the server says it. An older server says nothing: then it is
+  // when they came, and an answer marked as an older copy does not move them.
+  let trafficAt = null, threadsAt = null;
+  // Where the traffic chart ends: when its answer was read, or for an older copy when it came, which is that or later. It
+  // only keeps the chart from drawing hours nobody read; it never says how old the answer is.
+  let chartEnd = null;
+  // The traffic chart: the hour the arrow keys are on (the bar's start time) and the open readout (its account and that
+  // time), so both stay when the chart is drawn again; what is on the page now; and an answer still to be drawn, because
+  // it came while the tab was hidden.
+  let keyHour = null, readout = null, redrawing = false, drawn = null, owed = false;
   const open = new Set();
 
   // `refresh` (Read now) asks the server to skip its short read cache (#252).
   async function api(path, refresh = false, signal) {
     const r = await fetch("/api/" + path, { signal, headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
+    const stale = r.headers.get("X-Tokenlayer-Data-Stale"), age = r.headers.get("X-Tokenlayer-Data-Age"), came = Date.now();
     const data = await r.json();
     if (!r.ok) throw Error(data.error || "Request failed (" + r.status + ")");
-    const stale = r.headers.get("X-Tokenlayer-Data-Stale");
-    return stale ? { ...data, stale } : data;
+    if (stale) data.stale = stale;
+    if (age !== null) data.readAt = came - Number(age);
+    return data;
   }
   const labelOf = (key) => accounts.find((a) => a.email === key || a.id === key)?.label ?? shortName(key);
 
   /* ---------------- reading ---------------- */
-  function refresh(revalidate = false) {
+  function refresh(revalidate = false, withThreads = false) {
+    // Whatever is behind the page's clock by now says so first: a read that fails, or never ends, cannot hold that back.
+    sayTraffic();
+    drawThreads();
     if (writing) return;
     trafficPicker.refresh(revalidate);
+    if (withThreads) threadsPicker.refresh(revalidate);
     return inflight ??= readRouting(revalidate).finally(() => { inflight = null; });
   }
+  /** When an answer was read. If the server does not say: now, or for an older copy the time already known for that window. */
+  const readAt = (before, response, same) => response.readAt ?? (!response.stale ? Date.now() : same ? before : null);
+  /** The server could not read and sent the copy this part already shows: there is nothing new to draw. A copy read more
+   * than a second later is another one; the same copy's time moves by less, with each answer's way here. */
+  const nothingNew = (before, response, same) => same && response.stale === "refresh-failed" && !(response.readAt - before > 1000);
   async function readRouting(revalidate) {
     const btn = $("#refresh-now");
     btn.setAttribute("aria-busy", "true");
@@ -831,29 +896,36 @@ function routingPage() {
       if (a) accounts = a;
       if (s) state = s;
       route = routingRead(route, s, a, at);
-      routeMiss = { failed: [s ? null : "state", a ? null : "accounts"].filter(Boolean), at, changing: !!route.changing };
+      routeMiss = { failed: [s ? null : "state", a ? null : "accounts"].filter(Boolean), at, changing: !!route.changing,
+        error: s ? null : got[0].reason.message };
       // Caught mid-change (R-255b #2): read once more shortly, rather than waiting for the next poll.
-      if (route.changing && !changeRetry) changeRetry = setTimeout(() => { changeRetry = null; refresh(true); }, 3000);
-      const failed = got.map((x, i) => (x.status === "rejected" ? paths[i].split("?")[0] : null)).filter(Boolean);
+      if (route.changing && !changeRetry) changeRetry = setTimeout(() => { changeRetry = null; if (!document.hidden) refresh(true); }, 3000);
       // The read clock is the last time the routing (state and accounts together) was read, never a metrics-only read.
       if (route.current) lastRead = at;
-      const status = $("#load-status");
-      const notices = [];
-      if (failed.length) notices.push((lastRead ? "Last full read " + hm(lastRead) + "; " : "") +
-        "could not read " + failed.join(", ") + " at " + hm(at));
-      status.hidden = !notices.length;
-      // The same banner as every page: the warning mark, then what failed.
-      status.innerHTML = notices.length ? `<svg aria-hidden="true"><use href="#i-warn"/></svg>${esc(notices.join(" "))}` : "";
-      const updated = $("#updated");
-      updated.className = "updated" + (failed.length ? " stale" : "");
-      updated.innerHTML = (failed.length ? `<svg aria-hidden="true"><use href="#i-clock"/></svg>` : "") +
-        esc(lastRead ? "Updated " + hm(lastRead) : failed.length ? "Not read" : "Reading…");
-      drawSplit(got[0].status === "rejected" ? got[0].reason.message : null);
-      drawTraffic();
-      drawLog();
+      drawRouting();
     } finally {
       btn.removeAttribute("aria-busy");
     }
+  }
+  /** Everything the last routing read says: the clock, what could not be read, the split and the log. */
+  function drawRouting() {
+    if (document.hidden || routeMiss.at === null) return;
+    const { failed, at, error } = routeMiss, now = Date.now();
+    const status = $("#load-status");
+    const notices = [];
+    if (failed.length) notices.push((lastRead ? "Last full read " + readTime(lastRead, now) + "; " : "") +
+      "could not read " + failed.join(", ") + " at " + readTime(at, now));
+    status.hidden = !notices.length;
+    // The same banner as every page: the warning mark, then what failed.
+    status.innerHTML = notices.length ? `<svg aria-hidden="true"><use href="#i-warn"/></svg>${esc(notices.join(" "))}` : "";
+    const updated = $("#updated");
+    updated.className = "updated" + (failed.length ? " stale" : "");
+    updated.innerHTML = (failed.length ? `<svg aria-hidden="true"><use href="#i-clock"/></svg>` : "") +
+      esc(lastRead ? "Updated " + readTime(lastRead, now) : failed.length ? "Not read" : "Reading…");
+    drawSplit(error);
+    // The traffic read draws the chart. This one draws it only when it changed what the chart takes from it.
+    if (drawn && fromRouting(drawn.start, drawn.end) !== drawn.routing) drawTraffic();
+    drawLog();
   }
   /* ---------------- Fable split ---------------- */
   function meterCell(label, value, quiet, title) {
@@ -932,7 +1004,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const head = `<div class="lane-head" role="row"><span role="columnheader">Models</span><span></span><span role="columnheader">Account</span><span role="columnheader">Weekly left</span><span role="columnheader">Fable left</span><span role="columnheader">Resets</span><span role="columnheader">Hub cooldown</span></div>`;
     const lanes = $("#lanes");
     lanes.toggleAttribute("data-stale", !route.current && ra.length > 0);
-    lanes.setAttribute("aria-label", route.current || !route.at ? "Where each model goes" : "Where each model went, as last read at " + hm(route.at));
+    lanes.setAttribute("aria-label", route.current || !route.at ? "Where each model goes" : "Where each model went, as last read at " + readTime(route.at, now));
     if (!ra.length) { lanes.innerHTML = `<p class="empty">${error || routeMiss.failed.length ? "Could not read the accounts." : "Reading…"}</p>`; return; }
     if (rApplied !== "OFF" && (rst?.mode === "partition" || rst?.mode === "off") && fa && ob) {
       const byEmail = new Map(ra.map((a) => [a.email, a]));
@@ -964,27 +1036,56 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
     return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 4 ? 4 : n <= 5 ? 5 : 10) * p;
   }
+  /** What the chart takes from the routing read: the accounts' names and the stretches with the split off. */
+  const fromRouting = (start, end) => JSON.stringify([accounts.map((a) => [a.email, a.label]), offBands(state?.events, state?.applied, start, end)]);
+  /** Changes the chart without its own focus and leave handlers opening or closing the readout. */
+  function quietly(change) {
+    redrawing = true;
+    try { change(); } finally { redrawing = false; }
+  }
+  // An older server answers without `span`: 48 hourly bars.
+  const tokenSpan = () => metrics.span ?? { id: DEFAULT_TOKEN_SPAN, bucket_hours: 1, bars: 48 };
+  /** How old the shown traffic is, everywhere the card says it: its line, the legend, and what the chart itself says. */
+  function sayTraffic() {
+    if (!metrics || document.hidden) return;
+    const { late } = TOKEN_SPANS[tokenSpan().id] ?? TOKEN_SPANS[DEFAULT_TOKEN_SPAN], now = Date.now(), read = readUpTo(trafficAt, now, late);
+    $("#traffic-sub").textContent = trafficWords(trafficAt, metrics.stale, now, late);
+    $("#lg-sofar").lastChild.textContent = lastBarWords(tokenSpan().bucket_hours, read);
+    // Only when it changed: an open readout is read out again each time it is written.
+    if (!drawn || drawn.read === read) return;
+    drawn.read = read;
+    drawn.say?.(read);
+  }
+  function closeReadout() {
+    readout = null;
+    $("#traffic-tip").classList.remove("on");
+  }
   function drawTraffic() {
     const box = $("#traffic-rows");
     if (!metrics) return;
-    const now = Date.now(), end = now;
-    // An older server answers without `span`: 48 hourly bars.
-    const sp = metrics.span ?? { id: DEFAULT_TOKEN_SPAN, bucket_hours: 1, bars: 48 };
+    owed = document.hidden;
+    if (owed) return;
+    // Later hours were not read, so they are not drawn as hours without use.
+    const end = chartEnd;
+    const sp = tokenSpan();
     const words = TOKEN_SPANS[sp.id] ?? TOKEN_SPANS[DEFAULT_TOKEN_SPAN];
-    const bars = spanBars(sp.bucket_hours, sp.bars, now), n = bars.length, barMs = sp.bucket_hours * HOUR, start = bars[0];
+    const bars = spanBars(sp.bucket_hours, sp.bars, end), n = bars.length, barMs = sp.bucket_hours * HOUR, start = bars[0];
     $("#traffic-h").textContent = words.title;
-    $("#lg-sofar").lastChild.textContent = sp.bucket_hours === 1 ? "Current hour so far" : sp.bucket_hours === 6 ? "Current 6 hours so far" : "Today so far";
-    $("#traffic-sub").textContent = "Every Claude request through the hub, by the account that served it." + (metrics.stale
-      ? " Showing the last traffic read. " + (metrics.stale === "refresh-failed" ? "The refresh failed." : "Refreshing traffic.") : "");
-    if (!accounts.length) { box.innerHTML = `<p class="empty">No Claude accounts read yet.</p>`; return; }
+    // A reader's place survives the re-read: the same account keeps focus, and an open readout stays on its hour.
+    const focused = [...(drawn?.charts ?? [])].find(([, c]) => c.svg === document.activeElement)?.[0], kept = readout, charts = new Map();
+    drawn = { start, end, charts, routing: fromRouting(start, end) };
+    if (!accounts.length) {
+      quietly(() => { box.innerHTML = `<p class="empty">No Claude accounts read yet.</p>`; });
+      closeReadout();
+      sayTraffic();
+      return;
+    }
     const data = foldTraffic(metrics.rows || [], accounts, bars, metrics.freshness?.[0]?.first_at);
     const bands = offBands(state?.events, state?.applied, start, end);
     // Bars before the hub's first record: said once, over the empty stretch, never drawn as zeros.
     const noneBars = data[0] ? data[0].hours.findIndex((h) => !h.none) : 0;
     const firstAt = toMs(metrics.freshness?.[0]?.first_at);
-    // A keyboard reader's place survives the 30 s re-read: the same row keeps focus and the same hour stays shown.
-    const kept = box.contains(document.activeElement) ? { row: Number(document.activeElement.dataset.row), i: keyHour } : null;
-    box.replaceChildren();
+    quietly(() => box.replaceChildren());
     const narrow = innerWidth <= 760;
     const hourTotal = (h) => FAMILIES.reduce((s, f) => s + h[f.key], 0);
     const max = niceMax(Math.max(0, ...data.flatMap((d) => d.hours.map(hourTotal))));
@@ -1010,8 +1111,9 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       const W = Math.max(200, wrap.clientWidth), Hh = narrow ? 96 : 118;
       // Focusable: ←/→ (Home/End) move the same hover column and tooltip as the pointer, for keyboard readers.
       const svg = svgEl("svg", { class: "rt-chart", width: W, height: Hh, viewBox: `0 0 ${W} ${Hh}`, role: "img", tabindex: 0,
-        "data-row": row, "aria-label": `${d.label}: tokens per ${words.per} over ${words.over}, ${tokens(d.total)} in total${said ? ": " + said.replace(/<1%/g, "under 1%") : ""}. ` +
-        `Use the arrow keys to read each ${sp.bucket_hours === 1 ? "hour" : "bar"}.` }, wrap);
+        "data-row": row }, wrap);
+      const name = (read) => svg.setAttribute("aria-label", `${d.label}: tokens per ${words.per} over ${overWords(words.over, read)}, ${tokens(d.total)} in total${said ? ": " + said.replace(/<1%/g, "under 1%") : ""}. ` +
+        `Use the arrow keys to read each ${sp.bucket_hours === 1 ? "hour" : "bar"}.`);
       const plotW = W - padL, plotH = Hh - padT - padB, base = padT + plotH;
       const x = (t) => padL + ((t - start) / (n * barMs)) * plotW;
       const y = (v) => base - (v / max) * plotH;
@@ -1054,32 +1156,40 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
       // The keyboard focus ring wraps the plot only, clear of the y labels on its left ("500 M", "0"), which an outline on the
       // whole svg crossed. CSS shows it on :focus-visible; the svg keeps a transparent outline for forced-colours mode.
       svgEl("rect", { class: "focus-ring", x: padL - 5, y: 1, width: plotW + 6, height: Hh, rx: 6 }, svg);
-      const show = (i, ev) => {
+      // `pointer` is the pointer's place inside the chart; the keyboard's readout sits over its bar.
+      const show = (i, pointer) => {
         hl.setAttribute("x", padL + i * slot);
         hl.setAttribute("opacity", 1);
-        showTip(d, d.hours[i], bands, ev, end, other, sp.bucket_hours, firstAt);
+        readout = { account: d.email, t: bars[i], pointer };
+        const rect = svg.getBoundingClientRect(), at = pointer ?? { x: padL + (i + 0.5) * slot, y: padT };
+        showTip(d, d.hours[i], barWords(bars[i], sp.bucket_hours, end, drawn.read), bands, { clientX: rect.left + at.x, clientY: rect.top + at.y }, other, sp.bucket_hours, firstAt);
       };
-      const hide = () => { hl.setAttribute("opacity", 0); $("#traffic-tip").classList.remove("on"); };
+      const hide = () => {
+        if (redrawing) return;
+        hl.setAttribute("opacity", 0);
+        closeReadout();
+      };
       hit.addEventListener("pointermove", (ev) => {
-        const rect = svg.getBoundingClientRect();
-        show(Math.max(0, Math.min(n - 1, Math.floor((ev.clientX - rect.left - padL) / slot))), ev);
+        const rect = svg.getBoundingClientRect(), pointer = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+        show(Math.max(0, Math.min(n - 1, Math.floor((pointer.x - padL) / slot))), pointer);
       });
       hit.addEventListener("pointerleave", hide);
       const atKey = (i) => {
-        keyHour = i;
-        const rect = svg.getBoundingClientRect();
-        show(i, { clientX: rect.left + padL + (i + 0.5) * slot, clientY: rect.top + padT });
+        keyHour = bars[i];
+        show(i, null);
       };
-      svg.addEventListener("focus", () => atKey(keyHour ?? n - 1));
+      // The hour the keys are on: the current one until a key is pressed, the first once it has left the chart.
+      const keyIndex = () => (keyHour === null ? n - 1 : Math.max(0, bars.indexOf(keyHour)));
+      svg.addEventListener("focus", () => { if (!redrawing) atKey(keyIndex()); });
       svg.addEventListener("blur", hide);
       svg.addEventListener("keydown", (ev) => {
-        const i = keyHour ?? n - 1;
+        const i = keyIndex();
         const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[ev.key];
         if (to === undefined) return;
         ev.preventDefault();
         atKey(Math.max(0, Math.min(n - 1, to)));
       });
-      if (kept && kept.row === row) queueMicrotask(() => svg.focus({ preventScroll: true }));
+      charts.set(d.email, { svg, show, name });
     });
     // One shared Israel-time axis under both rows.
     const ax = document.createElement("div");
@@ -1093,23 +1203,34 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const { ticks, now: nowTick } = axisTicks(start, start + n * barMs, step);
     for (const t of ticks) {
       const xx = padL + t.frac * plotW;
-      if (xx > W - (narrow ? 70 : 64)) continue; // the right end is "Now"
+      if (xx > W - (narrow ? 70 : 64)) continue; // the right end has its own words
       const anchor = xx - padL < 20 ? "start" : "middle";
       svgEl("line", { x1: xx, x2: xx, y1: 0, y2: 5, class: "tick-line" }, svg);
       svgEl("text", { x: xx, y: 19, "text-anchor": anchor, class: "tick-time" }, svg).textContent = t.label;
       if (t.day) svgEl("text", { x: xx, y: 34, "text-anchor": anchor }, svg).textContent = t.day;
     }
-    svgEl("text", { x: W, y: 19, "text-anchor": "end", class: "tick-time" }, svg).textContent = nowTick.label;
-    // The bars run to the end of the current bar; the clock under "Now" is the time now.
-    svgEl("text", { x: W, y: 34, "text-anchor": "end" }, svg).textContent = hm(end);
+    // The bars run to the end of the last bar; the words at its end tell up to when it was read. "Now" stands over the
+    // time now, a late read's own time stands alone like every other tick, and an older copy names no time.
+    const endWord = svgEl("text", { x: W, y: 19, "text-anchor": "end", class: "tick-time" }, svg), endClock = svgEl("text", { x: W, y: 34, "text-anchor": "end" }, svg);
+    drawn.say = (read) => {
+      endWord.textContent = read === "now" ? nowTick.label : read === null ? "" : hm(end);
+      endClock.textContent = read === "now" ? hm(end) : "";
+      for (const c of charts.values()) c.name(read);
+      const at = readout ? bars.indexOf(readout.t) : -1, chart = at < 0 ? null : charts.get(readout.account);
+      if (chart) chart.show(at, readout.pointer); else closeReadout();
+    };
+    quietly(() => charts.get(focused)?.svg.focus({ preventScroll: true }));
+    readout = kept;
+    sayTraffic();
   }
-  function showTip(d, h, bands, ev, end, other, bucketHours = 1, firstAt = NaN) {
+  /** `when` is the bar's time in words (barWords). */
+  function showTip(d, h, when, bands, ev, other, bucketHours = 1, firstAt = NaN) {
     const tip = $("#traffic-tip"), barMs = bucketHours * HOUR;
     const off = bands.some(([a, b]) => Math.min(b, h.t + barMs) - Math.max(a, h.t) > barMs / 2);
     // Every family, top of the stack first (see tipLines); one seen with no tokens names its requests.
-    tip.innerHTML = h.none ? `<div class="t">${esc(d.label)}, ${esc(barWords(h.t, bucketHours, end))}</div>
+    tip.innerHTML = h.none ? `<div class="t">${esc(d.label)}, ${esc(when)}</div>
 <div class="r q">No records yet: the hub's records start ${esc(dayLong(firstAt))}</div>`
-      : `<div class="t">${esc(d.label)}, ${esc(barWords(h.t, bucketHours, end))}${off ? ", Fable routing off" : ""}</div>
+      : `<div class="t">${esc(d.label)}, ${esc(when)}${off ? ", Fable routing off" : ""}</div>
 ${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-family="${f.key}"><i class="sw ${f.key}"></i>${f.name}` +
   (!f.tokens && f.req ? `<span class="rq">${f.req.toLocaleString("en")} request${f.req === 1 ? "" : "s"}</span>` : "") + `<b>${tokens(f.tokens)}</b></div>`).join("\n")}
 <div class="r q">Requests<b>${h.req.toLocaleString("en")}</b></div>` +
@@ -1126,19 +1247,14 @@ ${tipLines(h, other).map((f) => `<div class="r${f.zero ? " zero" : ""}" data-fam
 
   /* ---------------- top threads ---------------- */
   function drawThreads() {
-    const rows = threads.rows;
+    if (!threads || document.hidden) return;
+    const rows = threads.rows, now = Date.now();
     const box = $("#threads-rows");
-    const hours = threads.window === "24h" ? "24 hours" : "3 hours";
-    // One plain line; it says how to read Active only when a row names a day.
-    const dated = rows.some((r) => /^[A-Z]/.test(activeSpan(r.first_at, r.last_at, Date.now())));
-    $("#threads-sub").textContent = "The 10 threads that used the most Claude tokens in the last " +
-      hours + (dated ? ". Active times are today's unless a day is shown." : ".");
-    if (threads.stale) $("#threads-sub").textContent += " Showing the last read. " +
-      (threads.stale === "refresh-failed" ? "The refresh failed." : "Refreshing threads.");
-    if (!rows.length) { box.innerHTML = `<p class="empty">No Claude requests through the hub in the last ${hours}.</p>`; return; }
+    const dated = rows.some((r) => /^[A-Z]/.test(activeSpan(r.first_at, r.last_at, now)));
+    $("#threads-sub").textContent = threadsWords(threads.window, threadsAt, threads.stale, dated, now);
+    if (!rows.length) { setList(box, `<p class="empty">No Claude requests through the hub in ${threadsSpan(threads.window, threadsAt, now)}.</p>`); return; }
     const max = Math.max(1, ...rows.map((r) => Number(r.tokens) || 0));
-    const now = Date.now();
-    box.innerHTML = rows.map((r) => {
+    setList(box, rows.map((r) => {
       const tok = Number(r.tokens) || 0, segments = tokenSegments(r);
       const details = [`${tokens(tok)} tokens`, tokenDetails(segments, tokens)].filter(Boolean).join(": ");
       const fablePercent = r.family_fable_tokens == null ? Number(r.fable_pct) || 0
@@ -1158,7 +1274,7 @@ ${copy ? `<button class="icon-btn copy" type="button" data-copy="${esc(copy.valu
 <div class="acc${acc.many ? " both" : ""}" role="cell" data-label="Account" title="${esc(acc.title)}">${esc(acc.text)}</div>
 <div class="when" role="cell" data-label="Active">${activeSpan(r.first_at, r.last_at, now)}</div>
 </div>`;
-    }).join("");
+    }).join(""));
     widths(box);
   }
 
@@ -1173,7 +1289,7 @@ ${copy ? `<button class="icon-btn copy" type="button" data-copy="${esc(copy.valu
     const list = all.filter((e) => logKind === "All" || e.kind === logKind);
     const box = $("#log-list");
     if (!state) return;
-    if (!list.length) { box.innerHTML = `<p class="empty">Nothing recorded yet.</p>`; return; }
+    if (!list.length) { setList(box, `<p class="empty">Nothing recorded yet.</p>`); return; }
     // Yesterday ends where today starts in Israel. "24 hours ago" misses it around a 23- or 25-hour clock-change day.
     const now = Date.now(), today = dayLong(now), yday = dayLong(barStart(now, 24) - 1);
     let day = "", html = "";
@@ -1195,23 +1311,67 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
 </div></div></div>
 </div>`;
     }
-    box.innerHTML = html;
+    setList(box, html);
   }
 
   let resizeTimer;
   addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawTraffic, 80); });
 
   /* ---------------- copy, tabs, window, log lines ---------------- */
+  // How the last copy ended, by the id it was for: a list drawn again meanwhile shows the same end on its new button.
+  let copied = null, copyTry = 0, copyTimer;
   document.addEventListener("click", async (ev) => {
     const b = ev.target.closest("[data-copy]");
     if (!b) return;
     ev.stopPropagation();
-    try { await navigator.clipboard.writeText(b.dataset.copy); } catch { /* clipboard refused: the id is still in the title */ }
-    const u = b.querySelector("use");
-    u.setAttribute("href", "#i-check");
-    b.title = "Copied";
-    setTimeout(() => { u.setAttribute("href", "#i-copy"); b.title = b.dataset.copyLabel; }, 1400);
+    const value = b.dataset.copy, mine = ++copyTry;
+    let ok = true;
+    // Refused, or no clipboard at all (a page not served over https).
+    try { await navigator.clipboard.writeText(value); } catch { ok = false; }
+    if (mine !== copyTry) return; // a later click tells how it ended
+    clearTimeout(copyTimer);
+    copied = { value, ok, said: false };
+    paintCopies();
+    // "Copied" passes by itself. A failure stays until the next copy: the reader still has to take the id by hand.
+    if (ok) copyTimer = setTimeout(() => { copied = null; paintCopies(); }, 1400);
+    else selectId($("[data-copy-id]"));
   }, true);
+  function selectId(id) { if (id) getSelection().selectAllChildren(id); }
+  /** Puts the last copy's end on its button: a check and "Copied", or beside it the id itself, ready to be copied by hand. */
+  function paintCopies(root = document) {
+    for (const b of root.querySelectorAll("[data-copy]")) {
+      const end = copied?.value === b.dataset.copy ? copied : null, box = b.parentElement, failed = end?.ok === false;
+      b.querySelector("use").setAttribute("href", end?.ok ? "#i-check" : "#i-copy");
+      b.title = end?.ok ? "Copied" : b.dataset.copyLabel;
+      b.setAttribute("aria-label", b.title);
+      // In a thread's row the note takes the place of the line that says where the thread ran.
+      const where = box.querySelector(".where"), old = box.querySelector(".copy-failed");
+      if (where) where.hidden = failed;
+      if (!failed) { old?.remove(); continue; }
+      if (old) continue;
+      const note = document.createElement("span");
+      note.className = "copy-failed" + (where ? "" : " s-d");
+      if (!end.said) note.setAttribute("role", "alert"); // read out once, not again with every redraw
+      end.said = true;
+      note.innerHTML = `Couldn't copy. Copy it by hand: <span data-copy-id>${esc(end.value)}</span>`;
+      Object.assign(note.style, { display: "block", fontSize: "13px", overflowWrap: "anywhere" });
+      Object.assign(note.lastElementChild.style, { display: "block", userSelect: "all", webkitUserSelect: "all" });
+      if (where) where.after(note); else b.after(note);
+    }
+  }
+  /** Draws a list only when it changed. The copy button in focus and an id selected to be copied by hand are kept. */
+  const lists = new Map();
+  function setList(box, html) {
+    if (lists.get(box) === html) return;
+    lists.set(box, html);
+    const focus = box.contains(document.activeElement) ? document.activeElement.dataset.copy : undefined;
+    const id = $("[data-copy-id]", box), selection = getSelection();
+    const selected = !!id && !selection.isCollapsed && selection.containsNode(id, true);
+    box.innerHTML = html;
+    paintCopies(box);
+    if (focus !== undefined) [...box.querySelectorAll("[data-copy]")].find((b) => b.dataset.copy === focus)?.focus({ preventScroll: true });
+    if (selected) selectId($("[data-copy-id]", box));
+  }
   // Every span picker keeps its choice in the address: `?span=` for Tokens per hour, `?threads=` for Top threads.
   function routingPicker(control, field, id, spans, fallback, param, path, show) {
     const group = $(control), buttons = [...group.children];
@@ -1237,12 +1397,28 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
   }
   const threadsPicker = routingPicker("#threads-window", "window", "threads", THREAD_WINDOWS, DEFAULT_THREAD_WINDOW, "threads", "sessions", (response, key, shown) => {
     if (response.window !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
-    threads = response;
+    const same = key === shown;
+    if (nothingNew(threadsAt, response, same)) threads.stale = response.stale;
+    else {
+      threadsAt = readAt(threadsAt, response, same);
+      threads = response;
+    }
     drawThreads();
     return true;
   });
   const trafficPicker = routingPicker("#traffic-span", "span", "traffic", TOKEN_SPANS, DEFAULT_TOKEN_SPAN, "span", "metrics", (response, key, shown) => {
     if ((response.span?.id ?? DEFAULT_TOKEN_SPAN) !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
+    const same = key === shown;
+    if (nothingNew(trafficAt, response, same)) {
+      metrics.stale = response.stale;
+      sayTraffic();
+      return true;
+    }
+    trafficAt = readAt(trafficAt, response, same);
+    // Without a time, the same older copy sent again is not newer for having come later.
+    const again = () => same && JSON.stringify(response.rows) === JSON.stringify(metrics.rows);
+    chartEnd = trafficAt ?? (again() ? chartEnd : Date.now());
+    if (!same) readout = null; // another span has other bars
     metrics = response;
     drawTraffic();
     return true;
@@ -1303,12 +1479,26 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
       writing = false;
       power.removeAttribute("aria-busy");
       power.removeAttribute("aria-disabled");
-      drawSplit(null);
+      if (!document.hidden) drawSplit(null);
       await refresh(true);
     }
   });
-  $("#refresh-now").addEventListener("click", () => { refresh(true); threadsPicker.refresh(true); });
-  refresh();
-  threadsPicker.refresh();
-  setInterval(refresh, 30000);
+  $("#refresh-now").addEventListener("click", () => refresh(true, true));
+  // A hidden tab reads and draws nothing: an answer still on its way is kept. Coming back draws what was kept (the traffic
+  // first: it takes the accounts' new names with it), reads everything once, and the beat starts again from there.
+  let timer;
+  function keepCurrent() {
+    let beats = 0;
+    clearInterval(timer);
+    if (!document.hidden) timer = setInterval(() => refresh(false, ++beats % THREAD_BEATS === 0), BEAT);
+  }
+  document.addEventListener("visibilitychange", () => {
+    keepCurrent();
+    if (document.hidden) return;
+    if (owed) drawTraffic();
+    drawRouting();
+    refresh(false, true);
+  });
+  refresh(false, true);
+  keepCurrent();
 }

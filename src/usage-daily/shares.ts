@@ -10,10 +10,9 @@
 //    computation (creditedCTEs). Other paths keep their shares.
 // 4. The daily rows are the sum of all shares. rollup.ts compares them with usage_daily, as it always did.
 //
-// Rows may arrive or leave while a run reads. The signatures are read first, so whatever lands later changes them again for
-// the next run. A share is stored with the checksums of the very rows it was worked out from, taken by the same statement.
-// Where those are not the ones seen just before, the partition's signature is not kept, so the next run compares it again.
-// A path may be read twice, never missed, and rows that came and went in between do not stay counted.
+// A run can see a temporary part. If a partition's signature differs before and after the checksum query, or if the
+// checksums read in the shares' own snapshot differ from that query, we forget its signature. The next run checks
+// that partition again even if the part has gone. A change undone between both signature reads can escape detection.
 //
 // The file is a cache. Nothing is ever added to it, so losing it, an older copy of it, or two runs that write it at once
 // cost time and never change a row. Missing, damaged, from other code or for another table: every path is read again.
@@ -55,7 +54,7 @@ export type State = {
 };
 type StoredState = Omit<State, "paths"> & { paths: PathState[] };
 
-const FORMAT = 1;
+const FORMAT = 2; // Discard shares cached before signatures were checked on both sides of the checksum read.
 const TABLE = "tokenlayer.session_events";
 const pathKey = (machine: string, path: string) => `${machine}\0${path}`;
 const list = (values: readonly string[]) => values.map(sqlString).join(", ");
@@ -210,6 +209,7 @@ export async function refreshShares(ch: ClickHouse, stored: State | null, sinceD
   const { origin, maxText } = await originOf(ch);
   const usable = stored !== null && stored.origin === origin && stored.sinceDay <= sinceDay ? stored : null;
   const before = await readSignatures(ch);
+  const partitions = { ...before };
   const known = usable?.partitions ?? {};
   const unchanged = (id: string) => id in before && known[id] === before[id];
   const changed = Object.keys(before).filter((id) => !unchanged(id)).sort();
@@ -217,6 +217,10 @@ export async function refreshShares(ch: ClickHouse, stored: State | null, sinceD
   const sums = new Map<string, PathName & { seen: Record<string, Seen> }>();
   if (changed.length > 0) {
     const rows = await ch.queryJSON<{ partition: string; machine: string; path: string; checksum: string; last_day: string; n: string | number }>(checksumsSQL(changed));
+    const after = await readSignatures(ch);
+    for (const id of Object.keys(before)) {
+      if (before[id] !== after[id]) delete partitions[id];
+    }
     for (const r of rows) {
       const key = pathKey(r.machine, r.path);
       const entry = sums.get(key) ?? { machine: r.machine, path: r.path, seen: {} };
@@ -252,7 +256,6 @@ export async function refreshShares(ch: ClickHouse, stored: State | null, sinceD
   const toRead = [...paths.values()].filter((p) => p.shares === null && isActive(p));
   const statement = (batch: readonly PathState[]) =>
     sharesSQL(batch, [...new Set(batch.flatMap((p) => Object.keys(p.seen)))].sort(), sinceDay);
-  const partitions = { ...before };
   for (const batch of batches(toRead, statement, maxText)) {
     const rows = await ch.queryJSON<ShareRow>(statement(batch));
     const expected = batch.map((p) => p.seen);

@@ -5,7 +5,7 @@ import { readHandReading } from "./hand-reading";
 import { readAgyFile, refreshAgy, type AgyRefresh } from "../usage/agy-quota";
 import { usageSummary } from "./usage-api";
 import { assetResponse, textBody } from "./http-text";
-import { readCache } from "./read-cache";
+import { readCache, readHeaders } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
 import { localVendorSource } from "./vendor-sources";
@@ -138,7 +138,7 @@ export function metricsSQL(span: TokenSpan) {
  SETTINGS max_execution_time=10`;
 }
 /** A long span changes slowly: its read is shared for longer than the 48 h chart's (Routing reads every 30 s). */
-const METRICS_TTL: Record<TokenSpan, number> = { "48h": 15_000, "7d": 60_000, "30d": 120_000 };
+export const METRICS_TTL: Record<TokenSpan, number> = { "48h": 15_000, "7d": 60_000, "30d": 120_000 };
 export function createHandler(o: {
   logins: string[];
   origin: string;
@@ -352,10 +352,8 @@ export function createHandler(o: {
         }
         async function cached(window: string, ttl: number, read: () => Promise<unknown>, store = cache) {
           const key = JSON.stringify([login, u.pathname, window]);
-          const { body, stale } = await store.get(key, ttl, r.headers.get("X-Tokenlayer-Refresh") === "1", read);
-          const headers = jsonHeaders();
-          if (stale) headers.set("X-Tokenlayer-Data-Stale", stale);
-          return body(r, headers);
+          const { body, ...copy } = await store.get(key, ttl, r.headers.get("X-Tokenlayer-Refresh") === "1", read);
+          return body(r, readHeaders(jsonHeaders(), copy));
         }
         if (u.pathname === "/api/state") return json(routingState(await status(load(), o.hub)));
         if (u.pathname === "/api/accounts") return json(await accounts(true));

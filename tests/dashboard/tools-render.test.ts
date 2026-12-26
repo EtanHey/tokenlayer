@@ -653,6 +653,8 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and no
     await q(`document.querySelector('#log-list .entry').querySelector('button').click()`);
     expect(await q(`document.querySelector('#log-list .entry .steps').innerText`)).toContain("a resets left → 1");
     // The copy button swaps to a check for a moment, once the clipboard has answered.
+    // Headless Chrome refuses the real one; routing-refresh.test.ts has the refused copy.
+    await q(`Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} } }); true`);
     await click("#threads-rows [data-copy]");
     expect((await until(b, `JSON.stringify({ icon: document.querySelector('#threads-rows [data-copy] use').getAttribute('href') })`, (x) => x.icon === "#i-check")).icon).toBe("#i-check");
     // Refresh only re-reads; a full minute of the page's own timers sends no write either.
