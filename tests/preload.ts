@@ -11,6 +11,10 @@ const ambientGit = Object.keys(process.env).filter(name => name.startsWith('GIT_
 for (const name of ambientGit) delete process.env[name];
 if (ambientGit.length) console.error(`[tokenlayer tests] removed ambient ${ambientGit.join(', ')} so tests see a clean Git environment`);
 
+// CI's judge has the suite results of other machines in these variables, and a row's command runs in its environment.
+// A test that starts ratchet/ci-unit-suite.mjs must start it without them, or it takes a result instead of running.
+for (const name of Object.keys(process.env)) if (/^RATCHET_SUITE_(BASE|CANDIDATE)_/.test(name)) delete process.env[name];
+
 // The M1 keeps a real agy quota file in ~/.config/tokenlayer (docs/agy-quota.md). Tests never read it: they point the
 // reader at a folder that does not exist, and tests that need a reading inject one.
 process.env.TOKENLAYER_AGY_DIR ??= `/nonexistent/tokenlayer-tests-${process.pid}`;
