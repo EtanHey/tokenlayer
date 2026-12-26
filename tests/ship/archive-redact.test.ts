@@ -161,7 +161,7 @@ const TORN_CASES = 400;
 test("seeded non-JSON cuts hide sensitive fields and text matches on the first pass", () => {
   let seed = 454;
   const pick = (items: string[]) => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    seed = (Math.imul(seed, 1664525) + 12345) >>> 0;
     return items[(seed >>> 8) % items.length];
   };
   let named = 0, visible = 0, changed = 0, checked = 0, erased = 0;
