@@ -143,10 +143,10 @@ directions depend on the awake Mac's T3 cache continuing to refresh.
 or `'m4'`, including `'m1'` for the existing agy CLI readings. Existing
 `snapshot` and backfill provenance remain readable. Invalid observations,
 ones over a minute in the future, and ones outside retention are excluded.
-Each tick looks up the existing keys before inserting. Retry tokens and FINAL
-preserve logical uniqueness after acknowledgement loss or overlapping
-processes. Failures log only `Vendor history collection unavailable` and
-collection retries on the next minute.
+Each tick looks up the existing keys and inserts only the missing ones. A retry
+after an unclear failure does the same, and `FINAL` hides the extra copy that
+overlapping processes can store. Failures log only `Vendor history collection
+unavailable` and collection retries on the next minute.
 
 `GET /api/vendors` remains read-only. Each vendor's `history` contains
 `{hour, read_at, pct, reset_at, window}` in hour order, using the last
@@ -211,9 +211,11 @@ simultaneous window values are skipped rather than collapsed into one vendor/tim
 
 The plan checks existing rows in the complete source time range with FINAL;
 existing vendor/five-minute buckets win, and the first source reading in each
-remaining bucket wins. Apply sends one batch per UTC day; stable payload-based
-batch tokens cover lost acknowledgements, and durable bucket checks make replays
-insert zero. Apply is a single lead operation, not concurrent with another backfill. The table's replacement key still handles exact-key retries;
+remaining bucket wins, until the collector stores a real reading of exactly the
+same time, which replaces the backfilled one. Apply sends one batch per UTC day.
+After a lost acknowledgement, run it again: the bucket check skips what is stored
+and stores what is missing. ClickHouse ignores the batch tokens for this table.
+Apply is a single lead operation, not concurrent with another backfill. The table's replacement key still handles exact-key retries;
 it does not provide a lock against concurrent sampler/backfill bucket races.
 The CLI excludes future readings and readings outside the existing 30-day TTL.
 Keep the manifest private and review its skips before applying. Hashes/tokens are

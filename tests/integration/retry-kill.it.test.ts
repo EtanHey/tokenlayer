@@ -2,15 +2,20 @@ import { expect, test as bunTest } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readVendorsWithHistory, vendorCollector } from "../../src/dashboard/vendor-history";
+import { readVendorSnapshot } from "../../src/dashboard/vendors";
 import { shipEvents } from "../../src/fable/events";
+import { vendorLiveSQL, vendorSQL } from "../../src/forecast/history";
 import { readFinalCoverage } from "../../src/history-file-chunks/coverage";
 import { describe } from "../../src/history-file-chunks/durable";
 import { drainOnce } from "../../src/jev/drain";
 import { unreconciledSQL } from "../../src/jev/unreconciled";
 import { sha256Hex } from "../../src/lib/hash";
 import { applySchema } from "../../src/lib/schema";
+import { insertVendorBackfill, planVendorBackfill } from "../../src/lib/vendor-backfill";
 import { RawClickHouse } from "../../src/raw-document/client";
 import { RawDocumentStore } from "../../src/raw-document/storage";
+import { envelope } from "../../src/usage/vendor-transfer";
 import { test } from "../support/clickhouse-gate";
 import { startKillableClickHouse } from "../support/killable-clickhouse";
 
@@ -82,6 +87,63 @@ test("Jev retries before checkpointing and counts only the latest reconciliation
     expect(await count()).toBe(3);
     await check(0, 1, 10);
   } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+for (const writer of ["collector", "backfill"]) test(`vendor ${writer} stores a killed insert again, once, and readers ignore a second copy`, async () => {
+  const server = await startKillableClickHouse(), ch = server.client;
+  try {
+    await ch.exec("CREATE DATABASE tokenlayer");
+    for (const file of ["013_vendor_usage", "014_vendor_history_source"])
+      await ch.exec(readFileSync(join(import.meta.dir, "../../schema", file + ".sql"), "utf8"));
+    const now = Date.now(), at = now - 60000, observed_at = new Date(at).toISOString();
+    const reading = { vendor: "codex" as const, window: "7d", pct: 12, observed_at, source: "fixture", rule: "test" };
+    const snapshot = (pct: number) => JSON.stringify(envelope({ codex: { ...reading, pct, resets_at: null, stale: false } }, now));
+    const read = (pct = 12) => readVendorSnapshot(async () => ({ mtimeMs: now, text: snapshot(pct) }), now);
+    const stored = async () => Number(await ch.exec("SELECT count() FROM tokenlayer.vendor_usage"));
+    let inserts = 0;
+    const counted = { queryJSON: ch.queryJSON.bind(ch), insert: (...args: Parameters<typeof ch.insert>) => { inserts++; return ch.insert(...args); } };
+    // An acknowledged inbox file is deleted for good, so record how many rows were stored at that moment.
+    const storedAtAck: number[] = [];
+    const poll = vendorCollector(counted, read, () => now, undefined, {
+      inbox: async () => ({ snapshots: [snapshot(12)], ack: async () => { storedAtAck.push(await stored()); } }),
+    });
+    const write = writer === "collector" ? poll : () => insertVendorBackfill(counted, [reading]);
+    await interrupt(server, "vendor_usage", observed_at.slice(0, 10).replaceAll("-", ""), write);
+    expect(storedAtAck).toEqual([]);
+    await write();
+    expect({ stored: await stored(), storedAtAck }).toEqual({ stored: 1, storedAtAck: writer === "collector" ? [1] : [] });
+
+    // The first poll stores nothing after the collector's own row, and replaces a backfilled one with a second copy.
+    const copies = writer === "collector" ? 1 : 2;
+    inserts = 0;
+    await poll();
+    expect({ inserts, stored: await stored() }).toEqual({ inserts: copies - 1, stored: copies });
+    inserts = 0;
+    for (let i = 0; i < 10; i++) await poll();
+    expect(await insertVendorBackfill(counted, [reading])).toBe(0);
+    expect({ inserts, stored: await stored() }).toEqual({ inserts: 0, stored: copies });
+
+    const answers = async () => ({
+      weekly: await ch.queryJSON(vendorSQL(now - 120000, now)),
+      live: await ch.queryJSON(vendorLiveSQL(now - 120000, now)),
+      backfill: await planVendorBackfill(ch, [reading]),
+      api: await readVendorsWithHistory(ch, read, undefined, () => ({ scores: null, last: null }), () => now),
+    });
+    const one = await answers();
+    const row = (pct: number) => [{ vendor: "codex", window: "7d", at, pct, reset: null }];
+    expect(one).toMatchObject({ weekly: row(12), live: row(12), backfill: { accepted: [] },
+      api: { vendors: { codex: { history: [{ pct: 12 }], history_coverage: [{ from_pct: 12 }] } } } });
+    // Two collectors can both look before either stores: this one saw no key.
+    const late = (pct: number) => vendorCollector({ queryJSON: async () => [], insert: ch.insert.bind(ch) }, () => read(pct), () => now)();
+    await late(12);
+    expect(await stored()).toBe(copies + 1);
+    expect(await answers()).toEqual(one);
+    // No version column: the copy inserted last wins.
+    await late(42);
+    expect(await stored()).toBe(copies + 2);
+    expect(await answers()).toMatchObject({ weekly: row(42), live: row(42), backfill: { accepted: [] },
+      api: { vendors: { codex: { history: [{ pct: 42 }], history_coverage: [{ from_pct: 42 }] } } } });
+  } finally { await server.stop(); }
 }, 60_000);
 
 const fs = statfsSync(import.meta.dir);
