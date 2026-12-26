@@ -142,10 +142,17 @@ proven, so the line says both numbers.
   the probe's arrives in one.
 - **No header, or one that cannot be read, in any of the 20 answers is `MISSING`**, never the other clock.
 - **What this row cannot see:** a slow way to the store. That is a busy Mac, a store too busy to take up a connection, or
-  a slow answer on its way back, and the dashboard would feel all three. Nothing else here watches it, so the line says
-  it: `20 trips took up to 277 ms here` is the slowest of the 20 by the probe's own clock. It is report only: it is in
-  every line and in the job's log, no limit judges it and it posts nothing by itself. Only trips so slow that the 20
-  do not fit in `timeout_s` fail the row, as `MISSING`.
+  a slow answer on its way back, and the dashboard would feel all three. The line says it beside the value
+  (`20 trips took up to 277 ms here`, the slowest of the 20 by the probe's own clock), but only trips so slow that the
+  20 do not fit in `timeout_s` fail the row, as `MISSING`.
+- **The job's own time has its own row, `ch_live_query_trip_p95_ms`:** the second slowest of 20 more trips of the same
+  query, by the job's own clock. It is report only. Limit 5 s: over ten times the worst reading of 26 December, so it
+  marks a job that is starved and not one that is merely busy. Nothing posts it, so a slow way to the store is seen
+  only by whoever reads the log.
+
+A live row with `reportOnly: true` in `ratchet/rows.json` is only in the job's log, under `say`, at every run: `value
+302.2, threshold ≤ 5000 ms; load 24.5; report only`, with `over the limit` when it is, and `value MISSING` when there is
+no reading. It has no state, never fails or posts, and is not counted when several rows are missing.
 
 The line also says what else was going on (`ratchet/live-moment.ts`), for example
 `FAIL ch_live_query_p95_ms: value 271.4, threshold ≤ 250 ms; 20 trips took up to 290 ms here; load 19.2; at most 2

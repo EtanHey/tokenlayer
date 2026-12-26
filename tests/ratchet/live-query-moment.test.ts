@@ -188,6 +188,14 @@ test("the 15-minute job: slow trips to a quick store never post, and stay in its
   }
 }, 15_000);
 
+test("the job's own time is a row of its own: the second slowest trip, by this program's clock only", async () => {
+  tripMs = (n) => n < 2 ? 300 : 0; storeMs = () => null; // It does not need the store's number.
+  const { exit, last } = await spawn(["ratchet/live.ts", "ch_live_query_trip_p95_ms"]);
+  expect(exit).toBe(0);
+  expect(Number(last)).toBeGreaterThanOrEqual(300);
+  expect(seen.map((s) => s.what)).toEqual(Array(RUNS).fill("run"));
+});
+
 test("the 15-minute job: a store that stops saying how long it took posts MISSING on the second run", async () => {
   const job = jobs("no-header"), err = `${ID}: measurement failed (exit 1)\n`;
   storeMs = () => null;

@@ -79,6 +79,14 @@ if (id === 'claude_burn_2h') {
   value = await scalar(shipperLagSQL());
 } else if (id === 'jev_unreconciled_24h') {
   value = await scalar(unreconciledSQL());
+} else if (id === 'ch_live_query_trip_p95_ms') {
+  const trips: number[] = [];
+  for (let i = 0; i < 20; i++) {
+    const start = performance.now();
+    await ch.exec(LIVE_QUERY_SQL);
+    trips.push(performance.now() - start);
+  }
+  value = trips.sort((a, b) => a - b)[18]!;
 } else if (id === 'ch_live_query_p95_ms') {
   const own = `ratchet-live-${crypto.randomUUID()}-`, moment = new LiveMoment(ch, own);
   const times: number[] = [], trips: number[] = [];

@@ -31,7 +31,7 @@
   },
   {
     "path": "ratchet/live.ts",
-    "sha256": "c40d2a75016598c3cbf3296daf29fa3c1f579e85dd10a302102d4ad89b2e4b52",
+    "sha256": "0e4e891e846501583d6dd471b3df50fa098e20b918c0a18b8cc035b8d8b702ca",
     "classification": "audited numeric/date candidate",
     "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },
@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "4b0f7ce8b49909e4ef5a2a296e54703b55052a1ce2985f4c075ff7bbdbb351e0",
+    "sha256": "618ea9ec80ccb749f91508aad1e1bc3640724b39daaed3f34a5732a420274ce1",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -367,7 +367,7 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "afd4cda2b776038c50dfc42582260bfab44659f120ad45d809bef2dd5f6fa91c",
+    "sha256": "beee7ab4a7f42ea0dde21a00ba608be8b8f5f7dababca029de3c3d65ce74110a",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },
