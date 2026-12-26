@@ -222,7 +222,7 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
 - Every retry and replay (for example after a lost checkpoint) therefore inserts duplicate rows that only a
   background merge collapses. Read `session_events` with `FINAL` for archive counts; use the context view for attributed, credited sums.
 - `raw` is the source line, including LF and any CR, with high-confidence secrets replaced by `[redacted]`
-  (#81, `src/ship/archive-redact.ts`). Only JSON string values are rewritten. Keys, numbers, framing and every
+  (#81, `src/ship/archive-redact.ts`). In valid JSON only string values are rewritten. Keys, numbers, framing and every
   other byte are kept, so a valid line stays valid and the MATERIALIZED facts (token totals, rate limits) are
   unchanged. What is replaced:
   - values of sensitive keys (`password`, `secret`, `api_key`, `access_token`, `authorization`, `cookie`, …);
@@ -231,11 +231,20 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
     (`sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`, `AIza`, `ya29.`, `glpat-`, JWTs), URL passwords,
     and `…password/secret/api_key/…_token = value` assignments.
   
-  A torn or non-JSON line is redacted as plain text. Lines with invalid UTF-8 bytes, and lines with nothing to
-  redact, are archived byte-exact. Not caught: unlabeled secrets in prose, a standalone `Basic` value with no
-  `Authorization:` label, keys spelled with `\uXXXX` escapes, and an array under a sensitive key (for example a
-  `set-cookie` list), whose strings get the in-string rules but are not replaced whole. A `PWD` key is a path, not
-  a password.
+  For torn records and other non-JSON text, the shipper sets the line ending aside and applies the text
+  rules first, before masking a field can remove the start of a larger match. It then finds quoted
+  sensitive names up to 128 UTF-16 code units long followed by a colon and a quoted value, regardless of
+  earlier quotes. It masks the value up to the next unescaped quote or the end of the text. It then checks
+  the entire text for secret patterns, including private key blocks split across quoted pieces. These two
+  steps repeat until the text stops changing. If it still changes on pass four or the scan fails unexpectedly,
+  the whole line is masked. The original line ending is restored. Invalid UTF-8 and lines with nothing to
+  hide keep their original bytes.
+
+  The shipper recognizes `\uXXXX` escapes in keys on the line itself. It does not recursively decode keys in
+  JSON embedded inside a string. A bare quote ends a torn value. A number, array or object under a sensitive
+  key is not masked as a unit. In valid JSON, string values are checked individually, so a private key block
+  split across array elements can escape detection. Other limits include unlabeled secrets in prose and a
+  standalone `Basic` value without an `Authorization:` label. The `PWD` key names a path.
   Blank lines are skipped; an unterminated trailing line waits for LF.
   Every parsed column is a pure function of the **source** line: absent text is empty, absent/invalid time is
   Unix epoch, and token columns retain each line's reported usage. `content_hash`, `line_bytes`, offsets and the
