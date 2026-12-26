@@ -30,11 +30,12 @@ function setup(list = models, stuck = false) {
   }
   if (stuck) {
     hub.rules.a = [...list];
-    s.policy = { exceptions: {}, desired: {
-      a: {priority: 100, excluded_models: [...list]}, b: {priority: 50, excluded_models: null},
-    }};
+    // The old writer journaled the shrink, then readback failed before it could save the plan.
+    s.reload = {from:"a", to:"b", retryAt:0, failures:0};
+    s.applied = "DEGRADED";
+    s.reason = "catalog unreadable or empty";
   }
-  return { s, hub, api, parser, run, rest };
+  return { s, hub, api, run, rest };
 }
 
 for (const size of [1,3]) for (const refused of [false,true]) {
@@ -55,14 +56,14 @@ for (const size of [1,3]) for (const refused of [false,true]) {
   });
 }
 
-test("only widen a saved full exclusion, even when a fresh plan would narrow", async () => {
-  const {s, hub, run, rest} = setup(models, true);
-  rest([models[0]]);
-  await run();
-  expect(hub.calls).toEqual([{id:"a", fields:{excluded_models:null}}]);
-  expect(s.applied).not.toBe("ON");
-  rest([]);
-  expect([await run(), await run()]).toEqual([0,0]);
+test("an old empty catalog with a journal but no saved plan stops the pass without writes", async () => {
+  const {s, hub, run} = setup(models, true);
+  expect(s.policy).toBeUndefined();
+  await expect(run()).rejects.toThrow("catalog unreadable or empty");
+  expect(hub.calls).toHaveLength(0);
+  expect(s.applied).toBe("DEGRADED");
+  expect(s.reason).toBe("catalog unreadable or empty");
+  expect(s.reload).toEqual({from:"a", to:"b", retryAt:0, failures:0});
 });
 
 test("keep the uncovered model and skip exclusions when the peer is out", async () => {
@@ -84,18 +85,18 @@ test("untimed split without Fable keeps both lists open", async () => {
   expect([await run(), hub.rules.a, s.drainTop]).toEqual([2, [], "b"]);
 });
 
-for (const kind of ["unknown", "partial", "foreign", "unreadable", "changed"]) {
-  test(`no empty catalog repair for ${kind} evidence`, async () => {
-    const {s, hub, parser, run} = setup(models, true);
-    if (kind === "unknown") delete s.policy;
-    if (kind === "partial") s.policy!.desired.a.excluded_models = models.slice(1);
-    if (kind === "foreign") hub.obs[0].excluded_models = ["*"];
-    if (kind === "unreadable") parser.request = async <T>() => ({} as T);
-    if (kind === "changed") hub.obs[1].auth_index = "different";
-    await expect(run()).rejects.toThrow();
-    expect(hub.calls).toHaveLength(0);
-  });
-}
+test("fixed split without Fable releases sessions once when b returns", async () => {
+  const {s, hub, api, run} = setup(models.slice(1));
+  s.fableSplit = "fable-on-a";
+  let releases = 0;
+  api.reloadBindings = async () => { releases++; };
+  hub.obs[1].unavailable = true;
+  await run();
+  expect(s.drainTop).toBe("a");
+  hub.obs[1].unavailable = false;
+  expect([await run(), await run(), s.drainTop]).toEqual([2,0,"b"]);
+  expect(releases).toBe(1);
+});
 
 test("OFF clears the rules and ON converges after a lost second write", async () => {
   const {s, hub, api, run, rest} = setup(models, true);
