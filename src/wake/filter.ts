@@ -38,7 +38,7 @@ export type Stopped = Thread & {
 export type Exclude = { project?: string; title?: string };
 export const EXCLUDE: Exclude[] = [{ project: "coach" }, { title: "coach" }, { title: "usage" }];
 /** One entry per thread: the last wake, the return (an ISO time) it was for, and the refused run it was about. */
-export type Woken = Record<string, { at: string; since: string; run: number }>;
+export type Woken = Record<string, { at: string; since: string; run: number; refusedAt?: number; outcome?: "unconfirmed" | "ended" }>;
 export type Verdict = {
   thread: Stopped; wake: boolean; reason: string;
   /** Set when the thread is this job's to bring back and its model is served again: since when it should be going. */
@@ -128,6 +128,8 @@ export function judge(threads: Stopped[], serving: Serving, woken: Woken, exclud
     const back = returned(thread, serving, woken);
     if ("why" in back) return { ...leave(back.why), ...(back.unsure ? { unsure: true } : {}) };
     const last = woken[thread.id], t3 = t3Time(thread);
+    if (last?.run === thread.run && last.outcome === "ended") return leave("somebody ended it");
+    if (last?.run === thread.run && last.outcome === "unconfirmed") return { ...leave("continuation unconfirmed"), since: last.since };
     if (last?.since !== back.since) return t3 && now > t3 - T3_NEAR_MS && now < t3 + T3_SLACK_MS
       ? { thread, wake: false, since: back.since, reason: "left to T3, which may go on with it itself about now" }
       : { thread, wake: true, reason: "an account serves its model again", since: back.since };

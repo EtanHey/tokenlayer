@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hubTarget } from "../hubupdate/target";
 import type { ClickHouse } from "../lib/clickhouse";
@@ -7,9 +8,9 @@ import { controllerIntent, plan, type State } from "./core";
 import { shipBestEffort } from "./events";
 import { routingActivity, weeklyHistory } from "./history";
 import { execute, Hub, type ExecutorHub } from "./io";
-import { offReadback, restoreOff } from "./off";
+import { flushReadbacks, offReadback, restoreOff } from "./off";
 import { reloadWithHubupdateLock } from "./reload";
-import { event, save } from "./storage";
+import { event, eventPath, save } from "./storage";
 
 /** The lock every hub upgrade holds from start to end; the upgrade's state file lies beside it. */
 export const hubupdateLock = (env: Record<string, string | undefined>) =>
@@ -34,8 +35,22 @@ export async function applyRouting(
   command: "off" | "partition" | "run",
   hub: ExecutorHub,
   options: { account?: string; path?: string; events?: string; who?: "dashboard"; ch?: Pick<ClickHouse, "insert"> },
-) {
+): Promise<State & { historyWriteFailed?: boolean }> {
+  let historyFailure: { error: unknown } | undefined;
   const persist = (state: State) => save(state, options.path);
+  const owed = new Set(s.pendingReadbacks);
+  const flush = (state: State) => flushReadbacks(state, persist, entry => {
+    const path = options.events ?? eventPath();
+    // A previous process may have appended the line and stopped before clearing it.
+    if (owed.has(entry)) {
+      try {
+        if (readFileSync(path, "utf8").split("\n").includes(JSON.stringify(entry))) return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    event(entry, path);
+  });
   const emit = (entry: unknown) => event(options.who ? { ...entry as object, who: options.who } : entry, options.events);
   const before = JSON.stringify(s);
   const wasOff = s.applied === "OFF";
@@ -43,7 +58,12 @@ export async function applyRouting(
   if (s.mode === "off" || command === "off") {
     const confirmed = command === "run" && s.applied === "OFF" && !s.pending &&
       await offReadback(s, hub).then(() => true, () => false);
-    if (!confirmed) await restoreOff(s, hub, s.pending?.op ?? crypto.randomUUID(), persist, emit);
+    if (confirmed) {
+      // An already confirmed OFF needs no further hub writes, even if history is still down.
+      flush(s);
+    } else {
+      historyFailure = await restoreOff(s, hub, s.pending?.op ?? crypto.randomUUID(), persist, emit, options.who, flush);
+    }
   } else {
     s = await migrate(s, hub);
     controllerIntent(s, options.account, command === "partition");
@@ -53,7 +73,8 @@ export async function applyRouting(
       delete s.pending;
     }
     const proposed = plan(s, await hub.observations());
-    const recordPartition = command === "partition" || !s.partitionReadbackLogged || wasOff;
+    const retry = s.pendingReadbacks?.at(-1)?.stage === "partition";
+    const recordPartition = command === "partition" || wasOff || (!s.partitionReadbackLogged && !retry);
     // The first readback on legacy state can discover an existing ON. Its timestamp
     // confirms the current state without dating the original transition.
     const observation = !wasOff && !s.partitionReadbackLogged ? { observed: true } : {};
@@ -63,13 +84,27 @@ export async function applyRouting(
     }
     const op = s.pending?.op ?? crypto.randomUUID();
     if (recordPartition) emit({ op, stage: "partition", status: "intent", at: new Date().toISOString() });
-    await execute(s, proposed, hub, op, persist);
-    if (recordPartition) {
-      emit({ op, stage: "partition", status: "readback", at: new Date().toISOString(), ...observation });
-      s.partitionReadbackLogged = true;
-      persist(s);
-    }
+    let applying = false;
+    await execute(s, proposed, hub, op, state => {
+      if (state.applied === "APPLYING") applying = true;
+      if (recordPartition && applying && state.applied === "ON") {
+        state.partitionReadbackLogged = false;
+        (state.pendingReadbacks ??= []).push({
+          op, stage: "partition", status: "readback", at: new Date().toISOString(), who: options.who, ...observation,
+        });
+        applying = false;
+      }
+      persist(state);
+    });
+    historyFailure = flush(s);
   }
+  if (historyFailure && command === "run") throw historyFailure.error;
   if (options.ch) await shipBestEffort(options.ch, writeErr, options.events);
+  if (historyFailure) {
+    return {
+      ...s, historyWriteFailed: true,
+      reason: `${s.reason}. The hub confirmed the change. The controller could not write routing history.`,
+    };
+  }
   return s;
 }

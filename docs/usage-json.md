@@ -126,6 +126,13 @@ in their own series, so the page can say “account not matched” when only the
 
 ### Counted use (`vendors.<v>.use`)
 
+The writer still publishes every minute. It refreshes counted use for both providers
+in one query about every five minutes. It reuses both blocks unchanged while their
+shared `observed_at` is less than 290 seconds old, allowing ten seconds of timer
+jitter. Missing, unreadable, inconsistent, future or failed readings trigger a new
+query. A failed query publishes the error below and retries on the next minute.
+Use `use.observed_at` to check the age of counts independently of quota readings.
+
 Counted use complements vendor quota readings: `vendors.{antigravity,codex}.use` counts
 what the shippers recorded in `tokenlayer.session_events`. Recent events are bounded
 to the last 7 days. Codex additionally looks behind that boundary for the first
@@ -143,14 +150,13 @@ overrides `ship.env`. The writer never falls back to a default store.
 Each window has:
 
 - `sessions`: session files.
-- `requests`: model responses. These are Antigravity planner responses, Kiro assistant messages and Codex `token_count` events with real usage. Repeated cumulative totals and rate-limit-only refreshes contribute neither requests nor tokens.
-- `input_tokens` and `output_tokens`: Antigravity and Codex only. Kiro rows carry none, so they are null.
-- `credits`: Kiro only. This is the sum of known `usage_summary` credits; it is null when no turn reported any.
+- `requests`: model responses. These are Antigravity planner responses and Codex `token_count` events with real usage. Repeated cumulative totals and rate-limit-only refreshes contribute neither requests nor tokens.
+- `input_tokens`, `output_tokens` and `credits`. Credits are always null here: only Kiro has them, and its counts stay internal because `vendors` has no Kiro slot.
 
-Vendor roots are `/.kiro/sessions/`, `/.gemini/antigravity-cli/brain/`,
-`/.t3/userdata/providers/antigravity/` and `/.codex/sessions/` (including T3-run
-Codex sessions). Similar words elsewhere in a path do not select a vendor. A replayed line or a later revision of the same Kiro turn counts once,
-at its latest value. Cursor sessions are not shipped, so `vendors.cursor` has no `use`. On any
+Vendor roots are `/.gemini/antigravity-cli/brain/`, `/.t3/userdata/providers/antigravity/`
+and `/.codex/sessions/` (including T3-run Codex sessions). Similar words elsewhere in a path
+do not select a vendor. A replayed line counts once, at its latest value. `vendors.cursor` is Grok Build, whose sessions are not shipped, so it has no `use`.
+[Cursor's own transcripts](cursor.md) are shipped, but not counted here. On any
 failure, `use` is `{observed_at: null, source, last_error: "store unavailable"}`.
 
 ## Private M4 thread titles
@@ -193,12 +199,13 @@ Accounts also publish `weekly_pct`, `weekly_status`, `weekly_resets_at`,
 Percentages use 0–100 with one decimal of precision; missing values remain null.
 Fable comes specifically from `model_quotas["claude-fable-5-2"]` and its `7d_oi` headers.
 
-`usage-history.jsonl`, beside the snapshot, retains two hours of content-free,
-hashed-account observations. Duplicate observation timestamps do not add samples.
-`burn_weekly_pct_per_hour` and `burn_fable_pct_per_hour` use the first and last
-distinct observations within the last hour, requiring at least 15 minutes.
+`usage-history.jsonl`, beside the snapshot, retains 24 hours of weekly and two hours of
+Fable observations, content-free and by hashed account. Duplicate observation timestamps do not add samples.
+`burn_weekly_pct_per_hour` and `burn_fable_pct_per_hour` use the first and last distinct observations
+within the last hour, at least 15 minutes apart. Without such a pair, only weekly falls back to 24 hours.
 A reset change or utilization decrease starts a new series. Positive burn projects
 `projected_weekly_empty_at` and `projected_fable_cap_at`; otherwise they are null.
+`projected_fable_cap_at` is also null when the measured pace would reach the cap at or after the next known refill.
 The top-level `projection` identifies this linear pace estimate. Routed weekly
 forecasts use that pace as combined demand as described below; own-pace forecasts
 use observation time rather than poll time. Both are estimates, not promised exhaustion times.
@@ -227,7 +234,8 @@ successor rather than treating these feature measurements as its proof.
 
 ## Readers in this repository
 
-- `src/usage/main.ts` reloads the previous file during an outage through
+- `src/usage/main.ts` checks the previous file for reusable counts through
+  `src/usage/use.ts` and reloads it during an outage through
   `src/usage/snapshot.ts`; that validator accepts the added fields and stale status,
   allowlists the raw status, and recomputes freshness rather than freezing ages.
 - `src/dashboard/tools.ts` reads only `generated_at` and `vendors`, called by

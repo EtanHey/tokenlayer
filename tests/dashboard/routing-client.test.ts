@@ -102,25 +102,26 @@ const scene = {
   faceOut: [acct(HEY, 100, ALL), acct(FACE, 50, ALL, { weekly: 1, weeklyReset: 30 })],
   // heyman used up its Fable: face is first for Fable.
   heyFableOut: [acct(HEY, 50, [FABLE], { fable: 1, fableReset: 50 }), acct(FACE, 100, ALL)],
-  // Both out: face is first for everything, and both meters say out.
+  // heyman is out of Fable and face is out: face is first for everything.
   bothOut: [acct(HEY, 50, ALL, { fable: 1, fableReset: 50 }), acct(FACE, 100, ALL, { weekly: 1, weeklyReset: 30 })],
 };
 const until = (hAhead: number) => {
   const t = Math.floor((now + hAhead * H) / 1000) * 1000;
   return RT.dayLong(t) === RT.dayLong(now) ? RT.hm(t) + " today" : new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", weekday: "short" }).format(t) + " " + RT.hm(t);
 };
-const nowLine = (accounts: any[], applied = "ON", mode = "partition") => RT.nowLine({ applied, mode, accounts, fableAccount: HEY, labelOf, now });
+// These scenes are the fixed split (--fable-on-a). The reset order runs through the real plan() in routing-rule.test.ts.
+const nowLine = (accounts: any[], applied = "ON", mode = "partition") => RT.nowLine({ applied, mode, split: "fable-on-a", accounts, fableAccount: HEY, labelOf, now });
 
 test("V10: the rule is said once, in plain words, with the two accounts' names", () => {
-  expect(RT.ruleLine("heyman", "face")).toBe("Automatic: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
-  expect(RT.ruleLine("heyman", "face", true)).toBe("When on: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
+  expect(RT.ruleLine("fable-on-a", "heyman", "face")).toBe("Automatic: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
+  expect(RT.ruleLine("fable-on-a", "heyman", "face", true)).toBe("When on: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
 });
 
 test("V10: the 'now' line says what the hub is doing, from its read-back routing", () => {
   expect(nowLine(scene.normal)).toBe("Now: normal. Fable is on heyman, everything else on face.");
   expect(nowLine(scene.faceOut)).toBe(`Now: face is out until ${until(30)}, so everything is on heyman.`);
   expect(nowLine(scene.heyFableOut)).toBe(`Now: heyman is out of Fable until ${until(50)}, so Fable is on face.`);
-  expect(nowLine(scene.bothOut)).toBe(`Now: both accounts are out (heyman until ${until(50)}, face until ${until(30)}). Everything tries face first.`);
+  expect(nowLine(scene.bothOut)).toBe(`Now: heyman is out of Fable until ${until(50)}, and face is out until ${until(30)}. Everything tries face first.`);
   expect(nowLine(scene.normal, "OFF", "off")).toBe("Now: the split is off, so both accounts serve every model.");
   // Nothing the hub has not confirmed is claimed.
   expect(nowLine(scene.normal, "UNKNOWN")).toBe("Now: not confirmed. The hub has not read back where traffic goes.");

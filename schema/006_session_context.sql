@@ -6,8 +6,8 @@
 -- they read in table order without a sort. raw (51 GiB uncompressed) stays out of every window: the planner moved
 -- the token_count JSON extraction above the sort, so the old view sorted raw and passed the 8 GiB cap even for
 -- one day. Credit for message and token_count lines (~1.8M of 11M) is computed apart and joined after the windows.
--- raw is the same in every version of a key (content_hash is its SHA-256), so the totals are read without FINAL,
--- only from token_count lines (PREWHERE), and keyed to the FINAL rows. R5 receipt, 2026-11-19.
+-- content_hash is over the source line and masking leaves numbers alone, so every version of a key has the same
+-- totals. They are read without FINAL, only from token_count lines (PREWHERE), and keyed to the FINAL rows. R5 receipt, 2026-11-19.
 -- R7: the total is session_events.token_total, extracted from raw at insert; no view reads raw.
 CREATE OR REPLACE VIEW tokenlayer.v_session_events_context AS
 WITH token_lines AS (

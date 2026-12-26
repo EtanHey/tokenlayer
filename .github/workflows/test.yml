@@ -1,5 +1,13 @@
 name: test
-on: [push, pull_request]
+# Once per push of a PR. A branch without a PR gets its first run when the PR opens.
+on:
+  pull_request:
+  push:
+    branches: [main]
+# As in ci.yml: a newer push of a PR cancels the older run; a run on main is never cancelled.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest

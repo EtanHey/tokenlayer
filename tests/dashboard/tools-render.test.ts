@@ -331,7 +331,7 @@ for (const width of [390, 1440])
       await until(b, `JSON.stringify({ now: document.getElementById('now').textContent })`, x => x.now.startsWith("Now: the split is off"));
       await screenshot("off");
       await click("power-btn");
-      expect(await confirmation()).toContain("Fable will prefer the Fable account");
+      expect(await confirmation()).toContain("Everything will go to the account whose week resets first.");
       expect(posted).toHaveLength(1);
       await screenshot("confirm-on");
       await click("power-go");
@@ -440,8 +440,8 @@ for (const width of [390, 1440])
       expect(m.families).toEqual(["opus", "sonnet", "haiku", "other", "fable"]);
       expect(m.familyTitle).toContain("Sonnet");
       expect(m.controls).toEqual(["Turn off"]);
-      expect(m.rule).toBe("Automatic: Fable goes to a first, everything else to b first. When one runs out, the other takes over.");
-      expect(m.now).toBe("Now: normal. Fable is on a, everything else on b.");
+      expect(m.rule).toBe("Automatic: everything goes to the account whose week resets first. When it runs out, the other takes over.");
+      expect(m.now).toBe("Now: no reset time is known, so Fable is on a and everything else on b."); // these fixtures carry no reset
       // The two lanes: Fable → its account; the other models → the other account, with the readings beside them.
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable", "a"], ["Opus, Sonnet", "b"]]);
       expect(m.wires).toEqual([["fable"], ["mixed"]]); // V13: a mixed group's arrow is neutral, not the unknown-model grey
@@ -653,6 +653,8 @@ test.skipIf(!chrome)("Routing: the chart hover, the log lines and filter, and no
     await q(`document.querySelector('#log-list .entry').querySelector('button').click()`);
     expect(await q(`document.querySelector('#log-list .entry .steps').innerText`)).toContain("a resets left → 1");
     // The copy button swaps to a check for a moment, once the clipboard has answered.
+    // Headless Chrome refuses the real one; routing-refresh.test.ts has the refused copy.
+    await q(`Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} } }); true`);
     await click("#threads-rows [data-copy]");
     expect((await until(b, `JSON.stringify({ icon: document.querySelector('#threads-rows [data-copy] use').getAttribute('href') })`, (x) => x.icon === "#i-check")).icon).toBe("#i-check");
     // Refresh only re-reads; a full minute of the page's own timers sends no write either.
@@ -677,19 +679,19 @@ for (const width of [390, 1440])
       const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
       expect(m.controls).toEqual(["Turn off"]);
       expect(m.now).toMatch(/^Now: b is out until (\w{3} \d\d:\d\d|\d\d:\d\d today), so everything is on a\.$/);
-      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus, Sonnet spilled from b", "a"], ["Nothing first right now", "b"]]);
-      expect(m.wires).toEqual([["fable", "mixed moved"], ["idle"]]);
+      expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Every model spilled from b", "a"], ["Nothing first right now", "b"]]);
+      expect(m.wires).toEqual([["mixed moved"], ["idle"]]);
       expect(m.lanes[1][3]).toBe("0%"); // b's weekly meter shows why
       expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
       if (width >= 1440) {
-        // Each arrow meets its own group's label line (the spilled arrow is not centred between the two groups).
+        // The arrow meets its group's label line, not the "spilled from" line under it.
         const gap = JSON.parse(await b.evaluate(`JSON.stringify((() => {
           const lane = document.querySelector('#lanes .lane'), mid = (r) => r.top + r.height / 2;
           // The label's own line: a range over its first text node, not the block that also holds "spilled from".
           const labels = [...lane.querySelectorAll('.models .grp > span')].map((s) => { const g = document.createRange(); g.selectNodeContents(s.firstChild); return mid(g.getBoundingClientRect()); });
           return [...lane.querySelectorAll('.wire i')].map((i, k) => Math.abs(mid(i.getBoundingClientRect()) - labels[k]));
         })())`));
-        expect(gap.length).toBe(2);
+        expect(gap.length).toBe(1);
         expect(gap.every((d: number) => d <= 3)).toBe(true);
       }
       expect(posted).toEqual([]);
@@ -761,10 +763,10 @@ for (const [scene, variant, width] of [["normal", null, 1440], ["normal", null, 
           .toEqual(Array(2).fill(["opus true", "sonnet true", ...(unknown ? ["other true"] : []), "fable true"]));
         expect(c.wires).toEqual([["mixed", c.rgb], ["mixed", c.rgb]]);
       } else {
-        // b is out: Opus and Sonnet spill to a, green + pink, under a dashed neutral arrow that still says where from.
-        expect(c.lanes.map((l: any[]) => l.map((g) => [g.fams.map((f: string[]) => f[0]), g.small]))).toEqual([
-          [[["fable"], null], [["opus", "sonnet"], "spilled from b"]], []]);
-        expect(c.wires).toEqual([["fable", "rgb(152, 135, 239)"], ["mixed moved", c.rgb]]);
+        // b goes first by its reset but is out: every model is on a, under one dashed neutral arrow that says where from.
+        expect(c.lanes.map((l: any[]) => l.map((g) => [g.fams.map((f: string[]) => f[1]), g.small]))).toEqual([
+          [[["Every model"], "spilled from b"]], []]);
+        expect(c.wires).toEqual([["mixed moved", c.rgb]]);
       }
       // Only a group of unknown models alone wears the grey arrow.
       expect(c.wires.every(([cls, colour]: string[]) => colour !== c.legend.other || cls.split(" ")[0] === "other")).toBe(true);
@@ -799,7 +801,7 @@ test.skipIf(!chrome)("Routing: Fable spills over to b when a is out of Fable, an
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await b.goto(`http://127.0.0.1:${server.port}/routing`);
     const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-    expect(m.now).toMatch(/^Now: a is out of Fable until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Fable is on b\.$/);
+    expect(m.now).toMatch(/^Now: no reset time is known, so Fable goes to a first and everything else to b first\. a is out of Fable until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Fable is on b\.$/);
     expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Nothing first right now", "a"], ["Fable spilled from a Opus, Sonnet", "b"]]);
     expect(m.wires).toEqual([["idle"], ["fable moved", "mixed"]]);
     expect(m.lanes[0][4]).toBe("0%"); // a's Fable meter shows why
@@ -828,7 +830,7 @@ for (const width of [390, 1440])
       await b.goto(`http://127.0.0.1:${server.port}/routing`);
       const m = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
       expect(m.chip).toBe("On");
-      expect(m.now).toMatch(/^Now: b is out for Opus until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Opus is on a; Sonnet stays on b\.$/);
+      expect(m.now).toMatch(/^Now: no reset time is known, so Fable goes to a first and everything else to b first\. b is out for Opus until (\w{3} \d\d:\d\d|\d\d:\d\d today), so Opus is on a; Sonnet stays on b\.$/);
       expect(m.lanes.map((l: string[]) => [l[0], l[2]])).toEqual([["Fable Opus spilled from b", "a"], ["Sonnet", "b"]]);
       expect(m.wires).toEqual([["fable", "opus moved"], ["sonnet"]]); // V13: one family, its own colour
       expect({ scroll: m.scroll, wide: m.wide, spill: m.spillOut }).toEqual({ scroll: Math.min(m.scroll, width), wide: [], spill: [] });
@@ -878,7 +880,7 @@ for (const width of [390, 1440])
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await b.goto(`http://127.0.0.1:${server.port}/routing`);
       const first = await until(b, `${READY} ? ${ROUTING} : "{}"`, (x) => x.log?.length > 0);
-      expect(first.now).toBe("Now: normal. Fable is on a, everything else on b.");
+      expect(first.now).toBe("Now: no reset time is known, so Fable is on a and everything else on b.");
       const before = JSON.parse(await b.evaluate(`JSON.stringify({ stale: document.querySelector('#lanes').hasAttribute('data-stale'), read: document.querySelector('#updated').textContent })`));
       expect(before.stale).toBe(false);
       const bq = hub.obs[1]! as any;
@@ -907,7 +909,7 @@ for (const width of [390, 1440])
       await b.evaluate(`document.querySelector('#refresh-now').click()`);
       const after = await until(b, `JSON.stringify({ now: document.querySelector('#now').textContent, stale: document.querySelector('#lanes').hasAttribute('data-stale') })`,
         (x) => !/^Now: not confirmed/.test(x.now ?? ""));
-      expect(after.now).toMatch(/^Now: b is out( until .+)?, so everything is on a\.$/);
+      expect(after.now).toMatch(/^Now: no reset time is known, so .+ first\. b is out( until .+)?, so everything is on a\.$/);
       expect(after.stale).toBe(false);
       expect(posted).toEqual([]);
     } finally {

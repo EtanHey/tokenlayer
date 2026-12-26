@@ -16,6 +16,24 @@ const env = loadEnvFiles(['~/.config/tokenlayer/hub.env', '~/.config/tokenlayer/
 const ch = ClickHouse.fromEnv(env);
 const id = process.argv[2];
 const scalar = async (sql: string) => Number((await ch.exec(sql)).trim());
+/**
+ * How long the store took for one query, by its own clock: `elapsed_ns` in the answer's X-ClickHouse-Summary. It runs
+ * from the request being there to the whole result being ready (the client sets wait_end_of_query). An answer without it
+ * is MISSING: this program's clock is no stand-in, since on a busy Mac it also times this program waiting its turn.
+ */
+function storeMs(headers: Headers): number {
+  let ns: unknown;
+  try { ns = JSON.parse(headers.get('x-clickhouse-summary') ?? '').elapsed_ns; } catch { /* the check below */ }
+  if (typeof ns !== 'string' || !/^[1-9]\d*$/.test(ns)) throw Error('the answer does not say how long the store took');
+  return Number(ns) / 1e6;
+}
+/**
+ * The live query answers with one line per session, its name (tabs and line ends escaped, may be empty) and a count, and
+ * at least one. Nothing else was a run of it: an error can come with status 200 and stand after good lines.
+ */
+function checkLiveAnswer(text: string): void {
+  if (!/^(?:[^\t\n]*\t[1-9]\d*\n)+$/.test(text)) throw Error("the answer is not the live query's result");
+}
 let value: number;
 if (id === 'claude_burn_2h') {
   // Judged against a target computed fresh from the week left and orc's reserve: one JSON line that live-schedule reads.
@@ -46,11 +64,9 @@ if (id === 'claude_burn_2h') {
   process.exit(0);
 } else if (id === 'hub_refuses_with_room' || id === 'hub_tells_the_truth') {
   if (!env.CLIPROXY_MGMT_KEY) throw Error('management credential unavailable');
-  // One JSON line, so the posted line names the models, or says what is wrong; 'skip' (reason on stderr) holds the state.
+  // One JSON line, so the posted line names the models, or says what is wrong; the value "skip" holds the state.
   const hub = new Hub(env.TOKENLAYER_HUB_URL ?? 'http://127.0.0.1:8317', env.CLIPROXY_MGMT_KEY);
-  const m = await (id === 'hub_refuses_with_room' ? readHubRefusals(hub) : readHubTruth(hub));
-  if ('skip' in m) console.error(`${id}: ${m.skip}`);
-  console.log('skip' in m ? 'skip' : JSON.stringify(m));
+  console.log(JSON.stringify(await (id === 'hub_refuses_with_room' ? readHubRefusals(hub) : readHubTruth(hub))));
   process.exit(0);
 } else if (id?.startsWith('hub_mgmt_latency_')) {
   if (!env.CLIPROXY_MGMT_KEY) throw Error('management credential unavailable');
@@ -68,16 +84,31 @@ if (id === 'claude_burn_2h') {
   value = await scalar(shipperLagSQL());
 } else if (id === 'jev_unreconciled_24h') {
   value = await scalar(unreconciledSQL());
+} else if (id === 'ch_live_query_trip_p95_ms') {
+  const trips: number[] = [];
+  for (let i = 0; i < 20; i++) {
+    const start = performance.now();
+    const text = await ch.exec(LIVE_QUERY_SQL);
+    trips.push(performance.now() - start);
+    checkLiveAnswer(text);
+  }
+  value = trips.sort((a, b) => a - b)[18]!;
 } else if (id === 'ch_live_query_p95_ms') {
   const own = `ratchet-live-${crypto.randomUUID()}-`, moment = new LiveMoment(ch, own);
-  const times: number[] = [];
+  const times: number[] = [], trips: number[] = [];
   await moment.read();
   for (let i = 0; i < 20; i++) {
-    const start = performance.now(); await ch.exec(LIVE_QUERY_SQL, { queryId: `${own}run-${i}` }); times.push(performance.now() - start);
+    let answer = new Headers();
+    const start = performance.now();
+    const text = await ch.exec(LIVE_QUERY_SQL, { queryId: `${own}run-${i}`, headers: (h) => { answer = h; } });
+    trips.push(performance.now() - start);
+    checkLiveAnswer(text);
+    times.push(storeMs(answer));
     await moment.read();
   }
   // One JSON line, so the posted line says what else was going on; no `threshold`, so the row's own ceiling judges.
-  console.log(JSON.stringify({ value: times.sort((a, b) => a - b)[18]!, say: moment.say() }));
+  // The trips by this program's clock are said and never judged: a busy Mac, or a slow way to the store, shows there.
+  console.log(JSON.stringify({ value: times.sort((a, b) => a - b)[18]!, say: `20 trips took up to ${Math.max(...trips).toFixed(0)} ms here; ${moment.say()}` }));
   process.exit(0);
 } else {
   value = await scalar(liveRatioSQL(id ?? ''));
