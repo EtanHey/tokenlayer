@@ -23,6 +23,8 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
   the page draws is missing, of the wrong kind or not a value it can have (an `@` in a name, id, handle or allowance; a
   `kind` or `blocked_by` outside their lists), the last good answer stays and is marked late.
 - Between two answers the Now line and the ruler move with the browser's clock; the readings stay at their times.
+- In Fable an account counts 0 while its All models week is empty, now (`each[].blocked_by`) and in the forecast: from the
+  moment the All models forecast has it run out until its All models reset. What it had left then comes back.
 - `left: null` means the level is not known, and the page says "No reading". An unknown is never sent or drawn as 0.
 - `stale_since` marks a card whose source failed: it keeps its last numbers, and the page shows when they were read.
 - `cards[].who` maps each `each[].account` to what the page calls it: `name` (the short account name every view shows; the

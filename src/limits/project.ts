@@ -1,7 +1,10 @@
 export const H = 3_600_000, WEEK = 168 * H;
 export type Point = [number, number];
+// From the first moment up to, not including, the second.
+export type Span = [from: number, until: number];
+// `closed`: later stretches in which the All models forecast has this account at 0.
 export type Account = { account: string; left: number; reset: number | null; cool?: number;
-  read_at?: number; blockedUntil?: number };
+  read_at?: number; blockedUntil?: number; closed?: Span[] };
 export type Short = { left: number; reset: number | null; share: number };
 
 export const nextWeek = (reset: number, now: number) =>
@@ -12,8 +15,10 @@ export function project(input: Account[], now: number, demand: number, mode?: st
   const state = input.map(a => a.reset !== null && a.reset < now
     ? { ...a, left: 100, reset: nextWeek(a.reset, now) } : { ...a });
   const resets: { account: string; t: number; gain: number }[] = [];
-  let t = now, empty_at: number | null = null;
-  const blocked = (a: Account) => (a.blockedUntil ?? 0) > t;
+  const outages = new Map<string, Span[]>(); // from running out here to the account's own reset
+  let t = now, empty_at: number | null = null, spent = 0;
+  const emptyNow = (a: Account) => (a.blockedUntil ?? 0) > t;
+  const blocked = (a: Account) => emptyNow(a) || !!a.closed?.some(([from, until]) => from <= t && t < until);
   const total = () => state.reduce((sum, a) => sum + (blocked(a) ? 0 : a.left), 0);
   const future: Point[] = state.length ? [[now, total()]] : [];
   const end = now + 240 * H;
@@ -29,6 +34,8 @@ export function project(input: Account[], now: number, demand: number, mode?: st
   };
   function refill() {
     for (const a of state) if (a.reset === t) {
+      // A reset inside a closed stretch gives nothing back yet, but what was left is lost here all the same.
+      if (!resets.length) spent = 100 - a.left;
       resets.push({ t, account: a.account, gain: blocked(a) ? 0 : 100 - a.left });
       a.left = 100;
       a.reset += WEEK;
@@ -47,22 +54,28 @@ export function project(input: Account[], now: number, demand: number, mode?: st
     const pause = serving && rate ? t + budget * H / rate : Infinity;
     const next = Math.min(end, refresh, exhaust, pause, ...state.map(a => a.reset!),
       ...state.map(a => a.cool && a.cool > t ? a.cool : Infinity),
-      ...state.map(a => blocked(a) ? a.blockedUntil! : Infinity));
+      ...state.map(a => emptyNow(a) ? a.blockedUntil! : Infinity),
+      ...state.flatMap(a => a.closed?.flat() ?? []).filter(edge => edge > t));
     if (serving) {
       const used = rate * (next - t) / H;
       serving.left = next === exhaust ? 0 : Math.max(0, serving.left - used);
       budget = next === pause ? 0 : Math.max(0, budget - used);
+      if (!serving.left && serving.reset! > next)
+        outages.set(serving.account, [...outages.get(serving.account) ?? [], [next, serving.reset!]]);
     }
     const before = total();
     t = next;
     future.push([t, before]);
     if (before === 0) empty_at ??= t;
-    if (total() !== before) future.push([t, total()]);
+    // A drop to 0 waits for the refills of the same moment: with one, the pool is never empty.
+    if (total() && total() !== before) future.push([t, total()]);
     if (t === refresh) budget = refresh = Infinity;
     refill();
+    if (!total()) empty_at ??= t;
+    if (total() !== future.at(-1)![1]) future.push([t, total()]);
   }
   const next = resets[0];
-  const unused_at_reset = state.length === 1 && next && next.gain < 100
-    ? { t: next.t, left: 100 - next.gain } : null;
-  return { left, each, future, resets, empty_at, unused_at_reset, hold };
+  const unused_at_reset = state.length === 1 && next && spent < 100
+    ? { t: next.t, left: 100 - spent } : null;
+  return { left, each, future, resets, empty_at, unused_at_reset, hold, outages };
 }
