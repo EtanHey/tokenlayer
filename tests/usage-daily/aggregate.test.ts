@@ -484,6 +484,8 @@ describe("CLI flag validation", () => {
     expect(parseCliArgs(["backfill", "--apply", "--replace", "--allow-lower"])).toMatchObject({ command: "backfill", apply: true, replace: true, allowLower: true });
     expect(parseCliArgs(["rollup", "--days", "7"])).toMatchObject({ command: "rollup", days: 7, all: false, apply: true });
     expect(parseCliArgs(["rollup", "--all", "--dry-run"])).toMatchObject({ command: "rollup", all: true, apply: false });
+    expect(parseCliArgs(["rollup", "--days", "7", "--full"])).toMatchObject({ command: "rollup", days: 7, full: true });
+    expect(() => parseCliArgs(["backfill", "--full"])).toThrow("unknown option: --full");
     expect(() => parseCliArgs(["backfill", "--dry-run", "--apply"])).toThrow();
     expect(() => parseCliArgs(["backfill", "--apply", "--allow-lower"])).toThrow(/--allow-lower requires --replace/);
     expect(() => parseCliArgs(["backfill", "--offline", "--replace"])).toThrow(/--offline/);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { redactArchiveLine } from "../../src/ship/archive-redact";
+import { redactArchiveLine, redactText } from "../../src/ship/archive-redact";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 
 // Invented fixtures only: none of these is a real credential.
@@ -77,6 +77,142 @@ test("a torn or non-JSON line is redacted as plain text", () => {
 
 test("redaction is stable: a second pass changes nothing", () => {
   for (const line of [claude, codex, kiro]) expect(red(red(line))).toBe(red(line));
+});
+
+test("redacts before, inside and after a multi-megabyte JSON string", () => {
+  const pad = "x".repeat(8 * 1024 * 1024);
+  const line = JSON.stringify({ password: word, before: ghToken, text: pad + " " + apiKey, after: ghToken, cookie: word });
+  const expected = JSON.stringify({ password: "[redacted]", before: "[redacted]", text: pad + " [redacted]", after: "[redacted]", cookie: "[redacted]" });
+  expect(red(line) === expected).toBe(true);
+});
+
+test("redacts a long escape-filled value under an escaped key", () => {
+  const value = '\\"'.repeat(2 * 1024 * 1024) + word;
+  const line = '{"pa\\u0073sword":' + JSON.stringify(value) + ',"tail":"😀"}\n';
+  expect(red(line) === '{"pa\\u0073sword":"[redacted]","tail":"😀"}\n').toBe(true);
+});
+
+test("torn lines and prose with nothing to hide keep the original Buffer", () => {
+  for (const line of ['{"note":"unfinished\\', '{"note":"\\q"}', '{"text":"the token budget for this ta{"type":"user"}\n',
+    'a 5" screen and a password prompt\n', '{"text":"Bearer [redacted]\n']) {
+    const raw = Buffer.from(line);
+    expect(redactArchiveLine(raw) === raw).toBe(true);
+  }
+});
+
+test("torn and malformed values keep their surroundings and stay redacted on a second pass", () => {
+  for (const [line, expected] of [
+    ['{"cookie":"abc\\\r\n', '{"cookie":"[redacted]\r\n'],
+    ['{"cookie":"abc","keep":1', '{"cookie":"[redacted]","keep":1'],
+    ['{"pa\\u0073sword":"abc"', '{"pa\\u0073sword":"[redacted]"'],
+    ['{"cookie":"a\\q","keep":1}', '{"cookie":"[redacted]","keep":1}'],
+    ['{"text":"password=' + "q".repeat(10) + ' ta\n', '{"text":"password=[redacted] ta\n'],
+    ['{"text":"\\q Bearer ' + bearer + '"}', '{"text":"\\q Bearer [redacted]"}'],
+    ['{"text":"Bearer ' + bearer + '\n', '{"text":"Bearer [redacted]\n'],
+    ['prefix "ok" Bearer ' + bearer + '\n', 'prefix "ok" Bearer [redacted]\n'],
+  ]) {
+    const once = red(line);
+    expect(once === expected).toBe(true);
+    expect(red(once) === once).toBe(true);
+  }
+});
+
+test("non-JSON key blocks span quoted pieces and keep the line ending", () => {
+  const b = pemLine("BEGIN"), e = pemLine("END");
+  for (const line of [
+    '{"lines":' + JSON.stringify([b, word, e]) + ',"x":"to\n',
+    '{"lines":' + JSON.stringify([b, word]) + ',"x":"to\r\n',
+    "printf " + [b, word, e].map(s => JSON.stringify(s)).join(" "),
+  ]) {
+    const once = red(line);
+    expect(once.includes(word)).toBe(false);
+    expect(once.endsWith(line.match(/\r?\n$/)?.[0] ?? "")).toBe(true);
+    expect(red(once) === once).toBe(true);
+  }
+});
+
+test("non-JSON fields cannot erase the start of a text match before it is hidden", () => {
+  const lines = [
+    '"clientSecret":"s\\\\one...Secret":  "[' + word + '"}',
+    '"cookie": "t one' + pemLine("BEGIN") + '","' + word + '","' + pemLine("END") + '"]',
+  ];
+  expect(lines.map(line => redactText(line).includes(word))).toEqual([false, false]);
+  expect(lines.map(line => red(line).includes(word))).toEqual([false, false]);
+});
+
+test("non-JSON sensitive fields survive missing or stray earlier quotes", () => {
+  for (const key of ["cookie", "token", "id_token", "password", "authorization"]) {
+    for (const prefix of ['{"text":"the budget for this ta{"type":"user",', 'rest of text",', '{"text":"B\\{"type":"user",']) {
+      for (const suffix of ['","y":1}\n', "\n"]) {
+        const start = prefix + JSON.stringify(key) + ' : "';
+        const once = red(start + word.slice(0, 3) + suffix);
+        expect(once === start + "[redacted]" + suffix).toBe(true);
+        expect(red(once) === once).toBe(true);
+      }
+    }
+  }
+  const joined = '{"text":"' + pemLine("BEGIN") + '\\{"type":"user","token":"' + word + '"}\n';
+  const once = red(joined);
+  expect(once.includes(word)).toBe(false);
+  expect(red(once) === once).toBe(true);
+});
+
+const TORN_CASES = 400;
+test("seeded non-JSON cuts hide sensitive fields and text matches on the first pass", () => {
+  let seed = 454;
+  const pick = (items: string[]) => {
+    seed = (Math.imul(seed, 1664525) + 12345) >>> 0;
+    return items[(seed >>> 8) % items.length];
+  };
+  let named = 0, visible = 0, changed = 0, checked = 0, erased = 0;
+  for (let i = 0; i < TORN_CASES; i++) {
+    const secret = word + i, body = "orchidBody" + i;
+    const key = pick(["token", "cookie", "id_token", "password", "authorization", "api_key"]);
+    const value = pick(['a\\"b', "c\\", 'd"', ""]) + secret;
+    const shape = pick(["Bearer " + bearer, apiKey, ghToken, "password=" + body, "https://bot:" + body + "@example.invalid"]);
+    const fields = JSON.stringify({ [key]: value, text: shape });
+    const block = JSON.stringify([pemLine("BEGIN"), body, pemLine("END")]);
+    const line = [
+      fields.slice(0, -1), 'tail",' + fields.slice(1), '{"note":"ok"}' + fields,
+      fields + ',"lines":' + block, '{"note":"\\' + fields.slice(0, -2),
+    ][i % 5] + pick(["\n", "\r\n", ""]);
+    expect(() => JSON.parse(line)).toThrow();
+    const plain = redactText(line), once = red(line);
+    if (once.trim() === "[redacted]") erased++;
+    if (once.includes(secret)) named++;
+    for (const plant of [bearer, apiKey, ghToken, body]) {
+      if (line.includes(plant) && !plain.includes(plant)) {
+        checked++;
+        if (once.includes(plant)) visible++;
+      }
+    }
+    if (red(once) !== once) changed++;
+  }
+  expect(checked).toBeGreaterThanOrEqual(TORN_CASES);
+  expect({ named, visible, changed, erased }).toEqual({ named: 0, visible: 0, changed: 0, erased: 0 });
+});
+
+test("non-JSON scans stay fast across 4 MiB of sensitive fields or quotes", () => {
+  const field = '"cookie":"' + word + "x".repeat(500) + '",';
+  for (const part of [field, '"']) {
+    const raw = Buffer.from("token " + part.repeat(Math.ceil(4 * 1024 * 1024 / part.length)));
+    const start = performance.now();
+    const out = redactArchiveLine(raw);
+    expect(performance.now() - start).toBeLessThan(1500);
+    expect(out.includes(word)).toBe(false);
+    expect(out.toString().startsWith("token ")).toBe(true);
+  }
+});
+
+test("repeated JWT prefixes stay linear and tokens after hyphens and dots are hidden", () => {
+  const part = ["ey", "J", word].join("");
+  const jwt = [part, part, word].join(".");
+  const run = "eyJ-".repeat(32768);
+  const start = performance.now();
+  expect(red(run) === run).toBe(true);
+  expect(performance.now() - start).toBeLessThan(250);
+  expect(red("x-" + jwt + " x." + jwt) === "x-[redacted] x.[redacted]").toBe(true);
+  expect(red("Bearer x-" + jwt) === "Bearer [redacted]").toBe(true);
 });
 
 test("Neon r1: private_key spellings, escaped-slash URLs and a non-JSON line ending in } are redacted", () => {
