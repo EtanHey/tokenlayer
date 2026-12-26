@@ -5,6 +5,47 @@ import { newFileState, parseLine } from "../../src/ship/parse";
 // Synthetic only. Each of these shapes leaked at the issue #5 baseline.
 const secret = "syntheticOpaqueCredential";
 
+describe("long redaction inputs", () => {
+  test("keep the original match boundaries after failed and adjacent addresses", () => {
+    const address = "someone@example.com";
+    expect(redactText("left@invalid " + address + "+" + address)).toBe("left@invalid " + REDACTED.repeat(2));
+    const url = "9.prefix+ssh://someone:" + secret.slice(0, 5) + ":extra@localhost";
+    expect(redactText(url)).toBe("9.prefix+ssh://" + REDACTED + "@localhost");
+  });
+
+  test("preserve every slash before an escaped boundary", () => {
+    const prefix = "\\".repeat(64);
+    const key = ["s", "k", "-", secret].join("");
+    expect(redactText(prefix + "n" + key)).toBe(prefix + "n" + REDACTED);
+    expect(redactText(prefix + "npassword=" + secret)).toBe(prefix + "npassword=" + REDACTED);
+    expect(redactText("--format" + prefix + "tpassword=" + secret)).toBe("--format" + prefix + "tpassword=" + REDACTED);
+  });
+
+  // User CPU excludes time waiting on a busy runner. The base takes hundreds
+  // of milliseconds per case, while a single pass needs only a few.
+  const base64 = "Ac7+FhS2".repeat(5000);
+  for (const [shape, value] of [
+    ["word", "word123_".repeat(5000)],
+    ["base64", base64],
+    ["padded base64", base64.slice(1) + "="],
+    ["hex", "0123456789abcdef".repeat(2500)],
+    ["letters", "x".repeat(40000)],
+    ["invalid address", "x".repeat(40000) + "@invalid"],
+    ["scheme and backslashes", "--token Bearer " + "\\".repeat(10000)],
+  ] as const) {
+    for (const json of [false, true]) {
+      test(shape + (json ? " in JSON" : " in text"), () => {
+        const input = json ? JSON.stringify({ message: value }) : value;
+        const start = process.cpuUsage();
+        const out = redactText(input);
+        expect(process.cpuUsage(start).user).toBeLessThan(75000);
+        const safe = shape === "scheme and backslashes" ? "--token " + REDACTED : value;
+        expect(out).toBe(json ? JSON.stringify({ message: safe }) : safe);
+      });
+    }
+  }
+});
+
 describe("review round 1 persistence regressions", () => {
   const probes = [
     `tool --password first\\ ${secret} --count 123`,
