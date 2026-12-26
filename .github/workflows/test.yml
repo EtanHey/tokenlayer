@@ -1,55 +1,9 @@
 name: test
-# Once per push of a PR. A branch without a PR gets its first run when the PR opens.
+# Throwaway experiment, never merged: a second workflow, so that a check run made through the API has two suites to land in.
 on:
   pull_request:
-  push:
-    branches: [main]
-# As in ci.yml: a newer push of a PR cancels the older run; a run on main is never cancelled.
-concurrency:
-  group: test-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      # Keep the Bun and ClickHouse pins in sync with ci.yml.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.3'
-      - run: bun install --frozen-lockfile
-      - name: Install ClickHouse for required integrations
-        # The release and build must match the package in ci.yml.
-        env:
-          CH_RELEASE: '26.10.3'
-          CH_BUILD: '7'
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/clickhouse-bin"
-          cd "$RUNNER_TEMP/clickhouse-bin"
-          pkg="clickhouse-common-static-${CH_RELEASE}.${CH_BUILD}-amd64.tgz"
-          curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"
-          curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg.sha512"
-          sha512sum -c "$pkg.sha512"
-          tar -xzf "$pkg" --strip-components=3 "${pkg%-amd64.tgz}/usr/bin/clickhouse"
-          rm -- "$pkg" "$pkg.sha512"
-          echo "$RUNNER_TEMP/clickhouse-bin" >> "$GITHUB_PATH"
-      - run: bun run typecheck
-      # Same as ci.yml: without it, each local ClickHouse start can wait out a resolver timeout
-      # for the runner's own hostname (about 5 s), which pushed #282's cold starts past test limits.
-      - name: Resolve the runner host locally before ClickHouse tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          runner_host=$(hostname)
-          [[ "$runner_host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
-          TIMEFORMAT='runner hostname lookup before: %3R seconds'
-          time timeout 10s getent hosts "$runner_host" || true
-          # Prepend so an existing mapping cannot win. Cover both families:
-          # getent hosts tries IPv6 first, even when IPv4 is already in hosts.
-          sudo sed -i "1i127.0.0.1 $runner_host\n::1 $runner_host" /etc/hosts
-          TIMEFORMAT='runner hostname lookup after: %3R seconds'
-          time timeout 10s getent hosts "$runner_host"
-      - name: Full suite with isolated TMPDIR audit
-        run: bun scripts/test-temp-cleanup.ts
+      - run: 'true'
