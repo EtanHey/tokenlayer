@@ -2,9 +2,10 @@
   "version": 1,
   "files": {
     "tests/integration/usage-daily-shares.it.test.ts": 93434,
+    "tests/dashboard/routing-refresh.test.ts": 80896,
+    "tests/lib/session-fixture-dates.test.ts": 65283,
     "tests/integration/repartition.it.test.ts": 33574,
     "tests/dashboard/tools-render.test.ts": 32476,
-    "tests/lib/session-fixture-dates.test.ts": 30846,
     "tests/integration/history.it.test.ts": 26918,
     "tests/integration/session-folders.it.test.ts": 26627,
     "tests/integration/ship.it.test.ts": 24650,

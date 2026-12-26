@@ -143,6 +143,16 @@ Details live in the [steering](docs/steer.md), [usage snapshot](docs/usage-json.
 [Kiro capture and comparison](docs/kiro.md), and
 [what the hub says when no account can serve](docs/hub-answers.md) docs.
 
+## Test runner memory
+
+The Linux `test` workflow puts checkouts and ClickHouse data on a 48 GiB
+tmpfs so the tests can reserve up to 35 GiB of free space. A runner with
+less than 48 GiB of RAM can still run the jobs. The mount uses memory as
+files are written. The runner checks usage every 250 ms and fails the job
+at 4 GiB used or below 128 MiB free. If the host runs out of memory sooner,
+Linux may kill a process and the job fails. Each test process gets its own
+audited directory under `/tmp`.
+
 ## Rules
 
 - Claude subscriptions are used only by Claude Code.
