@@ -105,6 +105,8 @@ describe('order', () => {
   test('the preflights come first and change nothing', () => {
     expect(ids().slice(0, 2)).toEqual(['m1-commit', 'm4-reachable']);
     for (const s of plan(o).slice(0, 2)) expect(s.apply).toEqual([]);
+    const [commit, reachable, checkout, ...rest] = plan(o);
+    expect(orderProblems([commit!, checkout!, reachable!, ...rest])).toContain('m1-checkout runs before m4-reachable');
   });
 });
 
@@ -178,7 +180,8 @@ describe('dry run', () => {
 });
 
 describe('apply', () => {
-  const applied = (calls: Call[]) => [...new Set(calls.filter(c => c.kind === 'apply' && c.id !== 'lock' && !c.script.includes('touch "$MARK/')).map(c => c.id))];
+  // Saving a marker or refreshing the heartbeat receipt does not apply the step.
+  const applied = (calls: Call[]) => [...new Set(calls.filter(c => c.kind === 'apply' && c.id !== 'lock' && !c.script.includes('mkdir -m 700 -p "$MARK" && ')).map(c => c.id))];
 
   // Only the lock scripts run in Bash, against a disposable HOME. Record even failed mkdir/rmdir attempts.
   async function lockRun(owner: string | undefined, held?: string, free = 40, fixture: {

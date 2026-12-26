@@ -122,11 +122,14 @@ continued, which may be what takes the server down.
 
 Each new server gets five minutes to resume older cuts too. The job keeps each open cut for up to 48 hours from
 the original interruption and checks the thread again before sending. Older cuts, new cuts and account returns
-share the same three messages per pass.
+share the same three messages per pass. The inbox counts older open cuts separately. If T3's state is unreadable,
+the job retries the missed interval on the next readable pass, even across another restart.
 
 The job records the attempt before sending. If the sender starts but fails, the job keeps the original problem time
 in `wake-status.json` and sends no second message for that turn. A later run or a decision to stop, settle or archive
-the thread clears the problem. Only the local `wake-memory.json` needs the thread and turn numbers for these checks.
+the thread clears the problem. Reporting also ends when the cut leaves the 48-hour window or the refusal leaves
+the eight-day window. The attempt stays in local `wake-memory.json`. A dry run identifies an unanswered send
+by thread ID alone.
 
 ### Install
 
