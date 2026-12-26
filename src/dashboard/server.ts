@@ -33,7 +33,7 @@ import {
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { defaults, intent, type Observation } from "../fable/core";
+import { defaults, drainRank, hasWeekly, intent, type Observation } from "../fable/core";
 import { type ExecutorHub, locked, statePath } from "../fable/io";
 import { applyRouting, routingHub } from "../fable/routing";
 import { eventPath } from "../fable/storage";
@@ -184,7 +184,7 @@ export function createHandler(o: {
     return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : defaults();
   }
   function publicState(s: ResetState) {
-    return { ...intent(s), requested: intent(s.requested), applied: s.applied, reason: s.reason,
+    return { ...intent(s), requested: intent(s.requested), applied: s.applied, reason: s.reason, thresholds: s.thresholds,
       resets: readResets(s.resets), resetOps: s.resetOps && Object.fromEntries(
         Object.entries(s.resetOps).map(([op, r]) => [op, { account: r.account, recovery: r.recovery, hint: r.hint }])) };
   }
@@ -485,6 +485,16 @@ export function createHandler(o: {
         fable: hold(a.fable, c.fable, Number(row?.fable_requests ?? 0)) };
     });
   }
+  /** What the controller's own ranking reads for one account, so the page can say why it goes first: whether it is out, and
+   * its next weekly and five-hour resets (epoch ms, null when unknown). Null when the history behind it could not be read. */
+  async function resetOrder(state: ResetState, c: Observation) {
+    try {
+      const last_weekly = hasWeekly(c.quota) ? undefined : await o.hub.lastWeekly?.(c);
+      const { rank, reset, five } = drainRank(state, last_weekly ? { ...c, last_weekly } : c);
+      const known = (at: number) => Number.isFinite(at) ? at : null;
+      return { out: rank === 2, week: known(reset), five: known(five) };
+    } catch { return null; }
+  }
   async function accounts(held = false) {
     const all = await o.hub.observations();
     const label = labeller(all.map(c => c.email));
@@ -531,6 +541,7 @@ export function createHandler(o: {
         fable,
         catalog: await o.hub.catalog(c.id),
         priority: c.priority ?? null,
+        order: await resetOrder(state, c),
         exclusionsSource: "management API exact catalog and priority",
       };
     }));

@@ -109,11 +109,12 @@ const until = (hAhead: number) => {
   const t = Math.floor((now + hAhead * H) / 1000) * 1000;
   return RT.dayLong(t) === RT.dayLong(now) ? RT.hm(t) + " today" : new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", weekday: "short" }).format(t) + " " + RT.hm(t);
 };
-const nowLine = (accounts: any[], applied = "ON", mode = "partition") => RT.nowLine({ applied, mode, accounts, fableAccount: HEY, labelOf, now });
+// These scenes are the fixed split (--fable-on-a). The reset order runs through the real plan() in routing-rule.test.ts.
+const nowLine = (accounts: any[], applied = "ON", mode = "partition") => RT.nowLine({ applied, mode, split: "fable-on-a", accounts, fableAccount: HEY, labelOf, now });
 
 test("V10: the rule is said once, in plain words, with the two accounts' names", () => {
-  expect(RT.ruleLine("heyman", "face")).toBe("Automatic: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
-  expect(RT.ruleLine("heyman", "face", true)).toBe("When on: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
+  expect(RT.ruleLine("fable-on-a", "heyman", "face")).toBe("Automatic: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
+  expect(RT.ruleLine("fable-on-a", "heyman", "face", true)).toBe("When on: Fable goes to heyman first, everything else to face first. When one runs out, the other takes over.");
 });
 
 test("V10: the 'now' line says what the hub is doing, from its read-back routing", () => {

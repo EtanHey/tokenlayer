@@ -414,9 +414,42 @@ function accountCell(labels) {
 /** "Tue 1 Dec 01:12": a reading's time with its day, never a numeric day/month that reads both ways. */
 const readWhen = (t) => dayLong(t) + " " + hm(t);
 /* ---------------- the automatic rule, what the hub does now, and resets as facts ---------------- */
-/** The rule, one line: the controller runs it by itself (BRIEF-V9 § fixed rule). */
-function ruleLine(fableLabel, otherLabel, off = false) {
-  return (off ? "When on: " : "Automatic: ") + "Fable goes to " + fableLabel + " first, everything else to " + otherLabel + " first. When one runs out, the other takes over.";
+/** Which rule the controller's plan() runs (src/fable/core.ts): "reset" (the account whose week resets first takes every
+ * model), "no-clock" (the same setting, but no reset time is known, so it falls back to the fixed split), "split" (the
+ * fixed split, set with --fable-on-a), or null when the setting or the reset times could not be read. */
+function ruleNow(split, accounts) {
+  if (split === "fable-on-a") return "split";
+  if (split !== "reset-first") return null;
+  const orders = (accounts ?? []).map((a) => a.order);
+  if (!orders.length || !orders.every(Boolean)) return null;
+  return orders.some((o) => Number.isFinite(o.week) || Number.isFinite(o.five)) ? "reset" : "no-clock";
+}
+const RESET_RULE = "to the account whose week resets first. When it runs out, the other takes over.";
+/** The rule, one line: the controller runs it by itself. `split` is the state's fableSplit. */
+function ruleLine(split, fableLabel, otherLabel, off = false) {
+  const lead = off ? "When on: " : "Automatic: ";
+  if (split === "reset-first") return lead + "everything goes " + RESET_RULE;
+  if (split !== "fable-on-a") return lead + "the hub did not say which rule it uses.";
+  return lead + "Fable goes to " + fableLabel + " first, everything else to " + otherLabel + " first. When one runs out, the other takes over.";
+}
+/** What the button will do, said before it is pressed. */
+function powerWords(on, split, rule, fableLabel, otherLabel) {
+  if (!on) return "Every model will use both accounts at normal priority. " + (split === "reset-first"
+    ? "The account whose week resets first will no longer go first." : split === "fable-on-a"
+    ? "Fable can use the other account’s weekly allowance too." : "The hub did not say which rule this turns off.");
+  if (split === "reset-first") return "Everything will go " + RESET_RULE + (rule === "no-clock"
+    ? " No reset time is known now. Until one is, Fable goes to " + fableLabel + " first and everything else to " + otherLabel + " first." : "");
+  if (split === "fable-on-a") return "Fable will prefer the Fable account, and other models will prefer the other account. If one runs out, the other takes over.";
+  return "The hub did not say which rule this turns on.";
+}
+/** The hub's own reason, when a person should see it: any unconfirmed or partial state, and a routing that is on but has
+ * not yet released the sessions bound to the old order (src/fable/README.md, "affinity refresh pending"). */
+function noticeWords(applied, reason) {
+  if (["UNKNOWN", "DEGRADED"].includes(applied)) return reason ? "The hub says: " + reason : "";
+  const waiting = /(?:affinity refresh|routing reload retry) pending(?: \((.+)\))?$/.exec(reason ?? "");
+  if (!waiting || applied === "OFF") return "";
+  return "Sessions that are already open may stay on their old account for now: the hub has not released them yet." +
+    (waiting[1] ? " The hub says: " + waiting[1] + "." : "");
 }
 /** Where each model goes first now, resolved per model from the hub's read-back catalogs and priorities (the applied
  * plan): the one highest-priority account whose catalog has it, or null when two tie (no account is first). `home` is
@@ -441,6 +474,9 @@ function families(models, and = false) {
   if (!names.length) return "Unknown models";
   return and && names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names.join(", ");
 }
+/** "Fable is on ", "Opus and Sonnet are on ". */
+const several = (models) => new Set(models.map(family)).size > 1;
+const areOn = (models) => families(models, true) + (several(models) ? " are on " : " is on ");
 /** A lane group's model families, in the order its name lists them, keyed exactly like the hourly chart (modelFamily's
  * id prefixes, never a substring): the lanes paint each with the chart's colour, so grey ("other") means an unknown model
  * on the whole page. An unknown model keeps its literal id as its name ("vendor-opus-preview" is not Opus). */
@@ -455,12 +491,21 @@ function laneFamilies(models) {
 }
 /** A group's arrow colour: its one family's, or a neutral ink ("mixed") for more than one. */
 const laneColor = (fams) => (new Set(fams.map((f) => f.key)).size === 1 ? fams[0].key : "mixed");
+/** The account the reset order puts first when nothing is out: earliest week, then earliest five-hour limit, then the
+ * Fable account (compareWeekly in src/steer/weekly-order.ts, without its "out" tier). */
+function resetHome(accounts, fableAccount) {
+  const at = (t) => (Number.isFinite(t) ? t : Infinity), order = (a, b) => (at(a) === at(b) ? 0 : at(a) - at(b));
+  const fable = (a) => a.email === fableAccount || a.id === fableAccount;
+  return [...accounts].sort((x, y) => order(x.order?.week, y.order?.week) || order(x.order?.five, y.order?.five) ||
+    Number(fable(y)) - Number(fable(x)))[0];
+}
 /** One row per account (the Fable account, the other, then any more): what it serves first now, grouped. A group that
- * left its home account carries `from`, that account's label. Resolved per model, so a single-model spill moves only it.
+ * left its home account carries `from`, that account's label. Under the reset order all models share one home, so a row
+ * is one group; with no rule read (`rule` null) nothing is called a spill. Resolved per model, so a single-model spill moves only it.
  * `kind` is the routing group ("fable" or "other", by the hub's own Fable test, which decides routing and spill
  * ownership); `fams`, `name` and `color` describe its models the chart's way (laneFamilies, laneColor), so a lookalike id
  * the hub routes with Fable is still drawn and named as an unknown model. */
-function lanesNow(accounts, fableAccount, labelOf) {
+function lanesNow(accounts, fableAccount, labelOf, rule = "split") {
   const r = routesNow(accounts, fableAccount);
   const A = accounts.find((a) => a.email === r.home.fable), B = accounts.find((a) => a.email === r.home.other);
   const ordered = [A, B, ...accounts.filter((a) => a !== A && a !== B)].filter(Boolean);
@@ -473,6 +518,11 @@ function lanesNow(accounts, fableAccount, labelOf) {
       const fams = laneFamilies(models);
       return { kind, name: fams.map((f) => f.name).join(", "), color: laneColor(fams), fams, from: a === home || !home ? null : labelOf(home.email), models };
     };
+    if (rule === "reset" || rule === null) {
+      if (!here.length) return { email: a.email, groups };
+      const g = group("all", here, rule && resetHome(accounts, fableAccount));
+      return { email: a.email, groups: [here.length === models.length ? { ...g, name: "Every model", named: false } : g] };
+    }
     if (fable.length) groups.push(group("fable", fable, A));
     if (other.length) groups.push(group("other", other, B));
     return { email: a.email, groups };
@@ -481,12 +531,13 @@ function lanesNow(accounts, fableAccount, labelOf) {
 /** A meter the planner would act on: present and current. A stale reading is neutral (#254's planner ignores it); a held
  * one (the account was idle, so the reading is true until its reset) counts. */
 const current = (m) => !!m && m.utilization !== null && m.utilization !== undefined && !(m.stale === true && !m.held);
-const atCap = (m, now) => current(m) && !(toMs(m.reset) <= now) &&
-  (String(m.status).toLowerCase() === "rejected" || Number(m.utilization) >= 1);
+const rejected = (m) => String(m.status).toLowerCase() === "rejected";
+const atCap = (m, now, limit = 1) => current(m) && !(toMs(m.reset) <= now) && (rejected(m) || Number(m.utilization) >= limit);
 /** What blocks account `a` for one model now, from current evidence only: [{ wide, cause, until }]. `wide` is true when
  * it blocks the whole lane (status, a credential cooldown, the weekly cap, or for Fable its own meter), false for a
- * cooldown on that one model. `until` is NaN when nothing says. */
-function blockers(a, model, now) {
+ * cooldown on that one model. `until` is NaN when nothing says. `limits` are the fixed split's own thresholds, which move
+ * traffic before a limit is reached; `near` is then the share used. */
+function blockers(a, model, now, limits) {
   const out = [];
   if (a.status && a.status !== "active") out.push({ wide: true, cause: "account", until: NaN });
   const retry = toMs(a.next_retry_after);
@@ -498,8 +549,9 @@ function blockers(a, model, now) {
     if (!wide && c.model_key !== model) continue;
     out.push({ wide, cause: wide ? "account" : "model", until: t > now ? t : NaN });
   }
-  if (atCap(a.weekly, now)) out.push({ wide: true, cause: "account", until: toMs(a.weekly.reset) });
-  if (isFable(model) && atCap(a.fable, now)) out.push({ wide: true, cause: "fable", until: toMs(a.fable.reset) });
+  const near = (m) => (rejected(m) || Number(m.utilization) >= 1 ? undefined : Number(m.utilization));
+  if (atCap(a.weekly, now, limits?.weeklyExhaustedAt)) out.push({ wide: true, cause: "account", until: toMs(a.weekly.reset), near: near(a.weekly) });
+  if (isFable(model) && atCap(a.fable, now, limits?.fableCapAt)) out.push({ wide: true, cause: "fable", until: toMs(a.fable.reset), near: near(a.fable) });
   return out;
 }
 /** The time every one of these blocks clears, or NaN when one has no time (or it is not ahead). */
@@ -507,21 +559,27 @@ const clears = (list, now) => list.some((b) => !(b.until > now)) ? NaN : Math.ma
 /** Whether account `a` is out for these models now, why, and until when (ms, or NaN when it can't be attributed). Every
  * model needs current evidence, or it is not called out. Lane-wide blocks give the time; a narrower cooldown never
  * replaces it. Without a lane-wide block, the models' own cooldowns give one time only when they agree. */
-function laneOut(a, models, now) {
+function laneOut(a, models, now, limits) {
   const none = { out: false, cause: null, until: NaN };
   if (!a || !models.length) return none;
-  const each = models.map((m) => blockers(a, m, now));
+  const each = models.map((m) => blockers(a, m, now, limits));
   if (each.some((b) => !b.length)) return none;
   const wide = each[0].filter((b) => b.wide);
-  if (wide.length) return { out: true, cause: wide.every((b) => b.cause === "fable") ? "fable" : "account", until: clears(wide, now) };
+  if (wide.length) return { out: true, cause: wide.every((b) => b.cause === "fable") ? "fable" : "account", until: clears(wide, now),
+    ...(wide.every((b) => b.near) ? { near: Math.max(...wide.map((b) => b.near)) } : {}) };
   const times = each.map((b) => clears(b, now));
   return { out: true, cause: "model", until: times.every((t) => t === times[0]) ? times[0] : NaN };
 }
-/** " until Thu 09:00", " until 09:00 today", " until 9 Dec 09:00" a week or more out; "" when unknown. */
-function untilWords(t, now) {
-  if (!Number.isFinite(t)) return "";
-  return " until " + (dayLong(t) === dayLong(now) ? hm(t) + " today" : t - now < 6 * 24 * HOUR ? F_WD.format(t) + " " + hm(t)
-    : F_DM.format(t) + " " + hm(t));
+/** "Thu 09:00", "09:00 today", "9 Dec 09:00" a week or more out. */
+const dayTime = (t, now) => dayLong(t) === dayLong(now) ? hm(t) + " today" : t - now < 6 * 24 * HOUR ? F_WD.format(t) + " " + hm(t)
+  : F_DM.format(t) + " " + hm(t);
+/** " until Thu 09:00"; "" when unknown. */
+const untilWords = (t, now) => (Number.isFinite(t) ? " until " + dayTime(t, now) : "");
+/** "heyman is out of Fable until Thu 09:00", or "heyman has used 96% of its week" when the fixed split moves early. */
+function outWords(label, why, now, scope = "") {
+  if (why.near) return label + " has used " + Math.floor(why.near * 100) + "% of its " + (why.cause === "fable" ? "Fable week" : "week") +
+    (Number.isFinite(why.until) ? " (resets " + dayTime(why.until, now) + ")" : "");
+  return label + " is out" + (why.cause === "fable" ? " of Fable" : scope) + untilWords(why.until, now);
 }
 /** The pair the lanes and the now line are drawn from: state and accounts from the SAME refresh. When either read
  * fails, or comes back marked stale by the server's read cache (#252), the last full pair is kept (as last read,
@@ -552,7 +610,7 @@ function planMatches(desired, accounts) {
 /** The "now" line: what the hub is doing, in plain words, from its read-back routing (resolved per model); the meters
  * only say why and until when, and only from current readings. `read` says whether this refresh read both routing
  * sources; without that, no route is claimed. */
-function nowLine({ applied, mode, accounts, fableAccount, labelOf, now, read }) {
+function nowLine({ applied, mode, split, limits, accounts, fableAccount, labelOf, now, read }) {
   if (read && !read.current && read.changing)
     return "Now: the routing changed while it was being read at " + hm(read.at ?? now) + "; reading again.";
   if (read && !read.current) {
@@ -572,34 +630,103 @@ function nowLine({ applied, mode, accounts, fableAccount, labelOf, now, read }) 
     const firsts = [...new Set(models.map((m) => r.to[m]))];
     return firsts.length === 1 && firsts[0] ? "Now: every model goes to " + labelOf(firsts[0]) + " first." : unconfirmed;
   }
+  const rule = ruleNow(split, accounts);
+  if (rule === "reset") return resetLine(accounts, r.to, fableAccount, labelOf, now) ?? unconfirmed;
+  if (!rule) {
+    if (!models.length || models.some((m) => !r.to[m])) return unconfirmed;
+    const goes = accounts.map((x) => [x, models.filter((m) => r.to[m] === x.email)]).filter(([, list]) => list.length)
+      .map(([x, list]) => (list.length === models.length ? "everything is on " : areOn(list)) + labelOf(x.email));
+    return "Now: " + goes.join(", ") + ". " + (split === "reset-first" ? "The reset times could not be read" : "The hub did not say which rule it uses") +
+      ", so this page can't say why.";
+  }
   const A = accounts.find((x) => x.email === r.home.fable), B = accounts.find((x) => x.email === r.home.other);
   const fm = models.filter(isFable), om = models.filter((m) => !isFable(m));
   if (!A || !B || !fm.length || fm.some((m) => !r.to[m])) return unconfirmed;
   const a = labelOf(A.email), b = labelOf(B.email);
   const fableMoved = fm.filter((m) => r.to[m] !== A.email);
   const otherMoved = om.filter((m) => r.to[m] && r.to[m] !== B.email), otherStay = om.filter((m) => r.to[m] === B.email);
-  if (!fableMoved.length && !otherMoved.length) return "Now: normal. Fable is on " + a + ", everything else on " + b + ".";
-  const aOut = laneOut(A, fm, now), bOut = laneOut(B, om, now);
+  // The reset order with no reset time to order by runs the fixed split: say so first, as the rule line says otherwise.
+  const noClock = rule === "no-clock";
+  if (!fableMoved.length && !otherMoved.length) return noClock
+    ? "Now: no reset time is known, so Fable is on " + a + " and everything else on " + b + "."
+    : "Now: normal. Fable is on " + a + ", everything else on " + b + ".";
+  const lead = "Now: " + (noClock ? "no reset time is known, so Fable goes to " + a + " first and everything else to " + b + " first. " : "");
+  const aOut = laneOut(A, fm, now, limits), bOut = laneOut(B, om, now, limits);
   if (aOut.out && bOut.out) {
     const firsts = [...new Set(models.map((m) => r.to[m]))];
     const tries = firsts.length === 1 && firsts[0] ? "Everything tries " + labelOf(firsts[0]) + " first."
       : "Fable tries " + labelOf(r.to[fm[0]]) + " first, everything else " + (otherStay.length ? b : a) + ".";
-    return "Now: both accounts are out (" + a + untilWords(aOut.until, now) + ", " + b + untilWords(bOut.until, now) + "). " + tries;
+    return lead + (noClock ? "Both" : "both") + " accounts are out (" + a + untilWords(aOut.until, now) + ", " + b + untilWords(bOut.until, now) + "). " + tries;
   }
   const said = [];
   if (fableMoved.length) {
-    const why = laneOut(A, fableMoved, now);
-    said.push(why.out ? a + " is out" + (why.cause === "fable" ? " of Fable" : "") + untilWords(why.until, now) + ", so Fable is on " + b + "."
+    const why = laneOut(A, fableMoved, now, limits);
+    said.push(why.out ? outWords(a, why, now) + ", so Fable is on " + b + "."
       : "Fable is on " + b + ". The hub moved it off " + a + "; its current readings don't say why.");
   }
   if (otherMoved.length) {
-    const why = laneOut(B, otherMoved, now);
+    const why = laneOut(B, otherMoved, now, limits);
     const what = otherStay.length ? families(otherMoved, true) : "everything";
     const stays = otherStay.length ? "; " + families(otherStay, true) + " stays on " + b : "";
-    said.push(why.out ? b + " is out" + (otherStay.length || why.cause === "model" ? " for " + families(otherMoved, true) : "") +
-        untilWords(why.until, now) + ", so " + what + " is on " + a + stays + "."
-      : (said.length ? what[0].toUpperCase() + what.slice(1) : what) + " is on " + a + stays + ". The hub moved it off " + b + "; its current readings don't say why.");
+    said.push(why.out ? outWords(b, why, now, otherStay.length || why.cause === "model" ? " for " + families(otherMoved, true) : "") +
+        ", so " + what + " is on " + a + stays + "."
+      : (said.length || noClock ? what[0].toUpperCase() + what.slice(1) : what) + " is on " + a + stays + ". The hub moved it off " + b + "; its current readings don't say why.");
   }
+  return lead + said.join(" ");
+}
+/** What blocks these models alone on account `a` under the reset order, in words, or null: a cooldown on the model, or a
+ * current refusal of Fable. Unlike the fixed split, a full Fable meter without a refusal moves nothing here. */
+function modelsOut(a, models, now) {
+  const refused = a.fable && rejected(a.fable) && !(a.fable.stale && !a.fable.held) && !(toMs(a.fable.reset) <= now);
+  const each = models.map((m) => [...blockers(a, m, now).filter((b) => b.cause === "model"),
+    ...(refused && isFable(m) ? [{ cause: "fable", until: toMs(a.fable.reset) }] : [])]);
+  if (!each.length || each.some((b) => !b.length)) return null;
+  const ends = each.map((b) => clears(b, now));
+  return " is out " + (each.flat().every((b) => b.cause === "fable") ? "of Fable" : "for " + families(models, true)) +
+    untilWords(ends.every((t) => t === ends[0]) ? ends[0] : NaN, now);
+}
+/** The now line under the reset order: who serves, and why. Each account's `order` is what the controller's own ranking
+ * reads (drainRank): whether the account is out, and its next weekly and five-hour resets. A cause is said only when that
+ * or a current meter shows it. Null when no single account is first. */
+function resetLine(accounts, to, fableAccount, labelOf, now) {
+  const models = Object.keys(to), best = Math.max(...accounts.map((a) => a.priority ?? 0));
+  const firsts = accounts.filter((a) => (a.priority ?? 0) === best), top = firsts[0], other = accounts.find((a) => a !== top);
+  if (firsts.length !== 1 || !other || !models.length || models.some((m) => !to[m])) return null;
+  const t = labelOf(top.email), o = labelOf(other.email), home = resetHome(accounts, fableAccount);
+  // Out as the controller ranks it. The time comes from the meters, and only while the weekly one is current: an unread
+  // week could be what really holds the account back.
+  const until = (a) => {
+    const wide = blockers(a, "", now).filter((b) => b.wide);
+    return untilWords(wide.length && current(a.weekly) ? clears(wide, now) : NaN, now);
+  };
+  const topOut = top.order?.out === true, otherOut = other.order?.out === true;
+  if (topOut && otherOut) return "Now: both accounts are out (" + t + until(top) + ", " + o + until(other) + "). Everything tries " + t + " first.";
+  const kinds = (list) => [list.filter(isFable), list.filter((m) => !isFable(m))].filter((x) => x.length);
+  const moved = models.filter((m) => to[m] !== top.email), stay = models.filter((m) => to[m] === top.email);
+  const said = kinds(moved).map((list) => {
+    const why = modelsOut(top, list, now), on = areOn(list) + o + ".";
+    return why ? t + why + ", so " + on : on + " The hub moved " + (several(list) ? "them" : "it") + " off " + t + "; its current readings don't say why.";
+  });
+  if (!stay.length) return "Now: " + said.join(" ");
+  // Out on the first account too, but the other can't take them either, so they stay.
+  const stuck = topOut ? [] : stay.filter((m) => modelsOut(top, [m], now) && (otherOut || modelsOut(other, [m], now)));
+  const rest = moved.length ? "everything else" : "everything", Rest = moved.length ? "Everything else" : rest;
+  if (topOut) said.push(t + " is out" + until(top) + ", but the hub still sends " + rest + " there.");
+  else if (home !== top) said.push(otherOut ? o + " is out" + until(other) + ", so " + rest + " is on " + t + "."
+    : Rest + " is on " + t + ". " + o + " should go first by its reset time; the readings don't say why it doesn't.");
+  else {
+    const at = (v) => (Number.isFinite(v) ? v : Infinity);
+    const week = at(top.order.week), five = at(top.order.five);
+    const why = week < at(other.order?.week)
+      ? (at(other.order?.week) < Infinity ? "whose week resets first (" : "the only account with a known weekly reset (") + dayTime(week, now) + ")"
+      : five < at(other.order?.five) ? "whose five-hour limit resets first (" + dayTime(five, now) + "); " +
+        (week < Infinity ? "both weeks reset at the same time" : "no weekly reset is known")
+      : "the Fable account; both accounts reset at the same time";
+    const normal = !moved.length && !otherOut && !stuck.length;
+    said.push((normal ? "normal. Everything" : Rest) + " is on " + t + ", " + why + ".");
+    if (otherOut) said.push(o + " is out" + until(other) + ", so it can't take over.");
+  }
+  for (const list of kinds(stuck)) said.push(t + modelsOut(top, list, now) + ", and " + o + " can't take it now.");
   return "Now: " + said.join(" ");
 }
 /** "just now", "2 min ago", "3 h ago", "4 d ago". */
@@ -635,7 +762,7 @@ function copyTarget(row) {
 }
 
 globalThis.RT = { israelZone, time, when, toMs, tokens, family, left, FAMILIES, modelFamily, laneFamilies, TOKEN_SPANS, THREAD_WINDOWS, spanFromURL, spanQuery, spanBars, barStart, barEnd, barIndex, barWords, foldTraffic, familyShares, withOther, tipLines, stackBar, transitions, offBands, axisTicks,
-  serves, logEntries, confirmedLine, ruleLine, routesNow, lanesNow, laneOut, routingRead, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
+  serves, logEntries, confirmedLine, ruleLine, ruleNow, powerWords, noticeWords, routesNow, lanesNow, laneOut, routingRead, nowLine, resetFact, readWhen, activeSpan, accountCell, copyTarget, shortName, hm, hms, dayLong };
 
 if (typeof document !== "undefined" && document.getElementById("routing")) routingPage();
 
@@ -761,18 +888,18 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     power.hidden = !state;
     power.textContent = applied === "OFF" ? "Turn on" : "Turn off";
     const notice = $("#notice");
-    const problem = state && ["UNKNOWN", "DEGRADED"].includes(applied) ? state.reason : "";
+    const problem = state ? noticeWords(applied, state.reason) : "";
     notice.hidden = !problem;
-    notice.textContent = problem ? "The hub says: " + problem : "";
+    notice.textContent = problem;
     // The rule and what is happening now: one plain line each. Both come from the routing pair one refresh read together;
     // when this refresh missed either half, the lanes stay as last read and the now line says so (R-255 #4).
     const ra = route.accounts, rst = route.state?.state, rApplied = route.state?.applied ?? "UNKNOWN";
     const r = routesNow(ra, rst?.fableAccount);
     const fa = ra.find((a) => a.email === r.home.fable), ob = ra.find((a) => a.email === r.home.other);
-    const off = rApplied === "OFF";
-    $("#rule").textContent = fa && ob ? ruleLine(fa.label, ob.label, off) : st ? ruleLine("the Fable account", "the other account", off) : "";
+    const off = rApplied === "OFF", split = (rst ?? st)?.fableSplit, rule = ruleNow(split, ra), pair = fa && ob;
+    $("#rule").textContent = st ? ruleLine(split, pair ? fa.label : "the Fable account", pair ? ob.label : "the other account", off) : "";
     const read = { current: route.current, changing: routeMiss.changing, failed: routeMiss.failed, at: routeMiss.at, last: route.at };
-    $("#now").textContent = route.current ? nowLine({ applied: rApplied, mode: rst?.mode, accounts: ra, fableAccount: rst?.fableAccount, labelOf, now, read })
+    $("#now").textContent = route.current ? nowLine({ applied: rApplied, mode: rst?.mode, split, limits: rst?.thresholds, accounts: ra, fableAccount: rst?.fableAccount, labelOf, now, read })
       : routeMiss.at ? nowLine({ now, read }) : "";
     // The lanes, one row per account: what it serves first now, resolved per model (R-255 #2), so a spill moves exactly
     // the models that moved. OFF is drawn only when the hub confirms OFF (R-255 #1); a requested OFF the hub has not
@@ -784,8 +911,8 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     if (!ra.length) { lanes.innerHTML = `<p class="empty">${error || routeMiss.failed.length ? "Could not read the accounts." : "Reading…"}</p>`; return; }
     if (rApplied !== "OFF" && (rst?.mode === "partition" || rst?.mode === "off") && fa && ob) {
       const byEmail = new Map(ra.map((a) => [a.email, a]));
-      lanes.innerHTML = head + lanesNow(ra, rst.fableAccount, labelOf).map((l) =>
-        laneRow(l.groups, byEmail.get(l.email), l.email === fa.email || l.groups.some((g) => g.kind === "fable"))).join("");
+      lanes.innerHTML = head + lanesNow(ra, rst.fableAccount, labelOf, rule).map((l) =>
+        laneRow(l.groups, byEmail.get(l.email), rule === "reset" || rule === null || l.email === fa.email || l.groups.some((g) => g.kind === "fable"))).join("");
     } else {
       const ordered = [...ra].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
       const ranked = rApplied !== "OFF" && new Set(ra.map((a) => a.priority ?? 0)).size > 1;
@@ -1116,9 +1243,9 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
     confirmPower.value = on ? "partition" : "off";
     confirmPower.textContent = power.textContent;
     $("#power-h").textContent = power.textContent + " the Fable split?";
-    $("#power-body").textContent = on
-      ? "Fable will prefer the Fable account, and other models will prefer the other account. If one runs out, the other takes over."
-      : "Every model will use both accounts at normal priority. Fable can use the other account’s weekly allowance too.";
+    const split = state.state?.fableSplit, home = routesNow(accounts, state.state?.fableAccount).home;
+    $("#power-body").textContent = powerWords(on, split, ruleNow(split, accounts),
+      home.fable ? labelOf(home.fable) : "the Fable account", home.other ? labelOf(home.other) : "the other account");
     dialog.showModal();
   });
   dialog.addEventListener("close", () => power.focus());

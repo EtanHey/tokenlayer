@@ -34,7 +34,10 @@ Its response contains:
   evidence; the tile names a reset "first" only when every account's next reset is known, else the "earliest known".
 - `routing`: saved mode, spill setting and applied state. Effective catalogs in each account are the
   models actually available; a saved role alone does not establish successful routing. Roles are
-  `fable`/`other` only in partition mode; drain/off report `all models (by priority)`.
+  `fable`/`other` only in partition mode; drain/off report `all models (by priority)`. A role only names the Fable
+  account of the fixed split. It does not say what an account serves: under the normal reset-first rule both accounts
+  serve every model. An account's card therefore says what it serves now from `models` and `priority` ("Serves every
+  Claude model first", "Next in line after …", "Serves Opus and Sonnet only"), never from its role.
 - `burn[]`: each account's weekly/Fable `per_hour` in percentage points, `empty_at`, `outlook`,
   `run_out` (timestamp, `"not before reset"`, or null), and `next_reset` (`at`, `pct`, `projected`).
   Reset gain is percentage points restored when the meter resets to zero. With no measured pace,
@@ -304,27 +307,42 @@ the default, and the default drops out of the address). `/api/metrics` buckets b
 `spanBuckets`, held equal by a test across both clock changes) and snaps each row onto the last bar at or before it.
 `freshness[0].first_at` (`min(ts)`, read in the same query as `last_at`) is where the hub's records begin: bars that
 end before it are drawn as "no records", never as zeros. The 48 h read is cached 15 s, 7 d 60 s and 30 d 120 s.
-The hub moves traffic between the two accounts by itself: Fable goes to the Fable account
-first and everything else to the other account first, and when one runs out the other takes over. The controller
-watches resets by itself. The Fable split card asks for confirmation and sends
+The hub moves traffic between the two accounts by itself. The rule is the state's `fableSplit`:
+- `reset-first`, the normal one: everything, Fable included, goes to the account whose week resets first. When it runs
+  out, the other takes over. Equal weeks are decided by the five-hour limit, then by the Fable account. If only one
+  model is refused there, only that model moves. While no reset time is known for either account, the controller runs the
+  fixed split below, and the page says so.
+- `fable-on-a`, set by hand with `tokenlayer fable partition --fable-on-a`: Fable goes to the Fable account first and
+  everything else to the other account first, and when one runs out the other takes over.
+
+The controller watches resets by itself. The Fable split card asks for confirmation and sends
 `POST /api/fable-split` with `{"mode":"off"}` or `{"mode":"partition"}`. Both modes use
 the same controller as the CLI and report success after the hub reads back the change.
 The retired POST paths (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`)
 return 410. Requests that fail the login or CSRF checks return 403. Confirmed count seeding uses the CLI.
 
-The Fable split card has one plain line for the rule and one for what is happening now. It states only what the hub has
-confirmed, from reads of the same refresh:
+The Fable split card has one plain line for the rule and one for what is happening now. The rule line, the lanes, the now
+line and the on/off dialog all follow `fableSplit`; a state without it is said as such, never guessed. The card states
+only what the hub has confirmed, from reads of the same refresh:
 - **Where traffic goes** comes from the hub's read-back routing in `/api/accounts` (each account's `catalog` and
   `priority`), resolved per model: each model goes to the one highest-priority account whose catalog has it (two at the
   same priority: no account is first). The lanes then group those models by account, so a single-model spill (an
   Opus-only cooldown on the other account moves Opus to the Fable account while Sonnet stays) shows exactly that mix.
-- **Why, and until when**, comes from current evidence only, with the controller's own limits (weekly at 95%, Fable at
-  99%): the account's status, a live cooldown that applies to that model (credential-wide, or on that model), a current
-  weekly reading at its cap, and for Fable a current Fable reading at its cap. A stale reading is neutral, as in the
+- **Why, under the reset order**, comes from each account's `order` in `/api/accounts`: `{ out, week, five }`, the
+  controller's own ranking of that account (`drainRank`: whether it is out, and its next weekly and five-hour reset in
+  epoch ms, null when unknown). `order` is null when the history behind it could not be read; then the page says who
+  serves and that it cannot say why. A single model's move is explained by its own live cooldown or a current refusal of
+  Fable; a high weekly or Fable meter moves nothing under this rule and is never given as a cause.
+- **Until when, and why under the fixed split**, comes from current evidence only, with the controller's own limits
+  (`thresholds` in the state; by default weekly at 95%, Fable at 99%): the account's status, a live cooldown that applies
+  to that model (credential-wide, or on that model), a current weekly reading at its cap, and for Fable a current Fable
+  reading at its cap. A stale reading is neutral, as in the
   planner; a held one (idle account, true until its reset) counts. The time is when the lane-wide block clears (a
   narrower model cooldown never replaces it); separate model cooldowns give a time only when they agree. With no such
   time, none is shown. When the hub moved traffic but no current reading says why, the line says it moved and does not
   guess the reason.
+- **Old sessions.** When routing is on but the hub has not yet released the sessions bound to the old order (its reason
+  says "affinity refresh pending"), a notice says so, with the hub's own words when a hub upgrade holds it back.
 - **Off** is said only when the hub confirms it (`applied: "OFF"`). A requested OFF the hub has not confirmed (status
   `UNKNOWN` or `APPLYING` with mode `off`) reads "turning off, but the hub hasn't confirmed it yet", and the lanes show
   the catalogs it still reads back. Any other unconfirmed applied state is "not confirmed".
@@ -332,8 +350,9 @@ confirmed, from reads of the same refresh:
   not be read, and the lanes stay as last read, with their route marks greyed and their label saying when. The read
   clock moves only on a full routing read.
 The lanes table has one row per account, showing what each one serves first right now. A group that spilled moves to
-the other account's row with a dashed arrow and "spilled from <account>". An account serving nothing first gets a
-faint dashed line.
+the other account's row with a dashed arrow and "spilled from <account>". Under the reset order all models share one
+home, the account that goes first when nothing is out, so the usual picture is "Every model" on one row. An account
+serving nothing first gets a faint dashed line.
 
 The Resets cell reads `state.resets[account]` under V9's contract (`left`, `kind`, `expiresAt`, `confirmedByEtan`,
 `confirmedZero`, `checkedAt`, `lastUsedAt`, `source`):
