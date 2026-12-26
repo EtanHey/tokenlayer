@@ -40,6 +40,47 @@ const labels = (rows: UsageDailyRow[]) =>
   rows.map(r => `${r.day} ${r.harness}/${r.client} ${r.project}/${r.model || "-"} ${r.input_tokens} ${r.source}`).sort();
 
 describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
+  const usage = (project: string, n: number, harness = "codex", patch: Patch = {}) =>
+    row(0, { project, harness, input_tokens: n, ...patch });
+  const old = usage("A", 300, "t3"), a = usage("A", 300), b = usage("B", 300);
+  const backfill = { ...old, source: "backfill" as const };
+  const extraOutput = { ...old, output_tokens: 1 };
+  const controls = [{ ...old, machine: "m2" }, { ...old, model: "other" }];
+  const cases: [string, UsageDailyRow[], UsageDailyRow[], UsageDailyRow[], UsageDailyRow[]?, string?][] = [
+    ["both keys change", [old], [b], [b]],
+    ["split or lost history", [old], [usage("A", 200), usage("B", 150)], [old, usage("B", 150)], [], "300 tokens kept"],
+    ["history gone", [old], [], [old], [], ""],
+    ["same project", [old], [a], [a]],
+    ["same project grows", [old], [usage("A", 350)], [usage("A", 350)]],
+    ["generic remainder", [old], [usage("A", 100, "t3"), usage("A", 250)], [usage("A", 100, "t3"), usage("A", 250)]],
+    ["short by one", [old], [usage("A", 299)], [old]],
+    ["known arrival", [{ ...old, project: "Gits" }], [usage("B", 350)], [usage("B", 350)], [b]],
+    ["backfilled", [backfill], [a], [backfill]],
+    ["already native", [a], [b], [b]],
+    ["never reverse", [a], [usage("B", 300, "t3")], [a, usage("B", 300, "t3")]],
+    ["different clients", [a], [agy(0, { project: "B", input_tokens: 300 })], [a, agy(0, { project: "B", input_tokens: 300 })]],
+    ["surplus at named repo", [old], [usage("B", 350)], [old, usage("B", 350)]],
+    ["short at new repo", [old], [usage("B", 299)], [old, usage("B", 299)]],
+    ["two destinations", [old], [b, usage("C", 300)], [old, b, usage("C", 300)]],
+    ["two losses", [old, usage("C", 300, "t3")], [b], [old, usage("C", 300, "t3"), b]],
+    ["counter short", [extraOutput], [b], [extraOutput, b]],
+    ["held destination", [old, { ...backfill, project: "B" }], [b], [old, { ...backfill, project: "B" }]],
+    ["unknown destination", [old], [usage("(other)", 400, "t3")], [usage("(other)", 400, "t3")]],
+    ["Gits destination", [old], [usage("Gits", 400, "t3")], [usage("Gits", 400, "t3")]],
+  ];
+  for (const [name, stored, computed, expected, arrivals, warning] of cases) {
+    test(`daily moves: ${name}`, () => {
+      const next = [...computed, ...controls];
+      const { after, plan } = run([...stored, ...controls], next, undefined, arrivals);
+      const total = (rows: UsageDailyRow[]) => rows.reduce((sum, r) => sum + r.input_tokens, 0);
+      expect(total(after) - total(controls)).toBe(total(expected));
+      expect(new Set(after)).toEqual(new Set([...expected, ...controls]));
+      expect(plan.held.length).toBe(expected.some(r => stored.includes(r)) ? stored.length : 0);
+      if (warning !== undefined) expect(plan.held[0]?.warning ?? "").toBe(warning);
+      expect(run(after, next, undefined, arrivals).after).toEqual(after);
+    });
+  }
+
   test("a legacy day survives missing history, then moves to Codex and its corrected project once", () => {
     const stored = [row(300)];
     const codex = [row(300, { harness: "codex" })];

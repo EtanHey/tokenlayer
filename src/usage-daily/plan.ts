@@ -1,4 +1,4 @@
-// A coincidentally equal loss and gain under one label is taken for a project move.
+// A coincidentally equal loss and gain can look like a project move, even during a T3 relabel.
 // Compare each project's five counters together and each label that left generic T3 on its own.
 // Only legacy Gits and its known destinations share a decision. An ambiguous loss elsewhere
 // stays under its old key, even at the risk of double counting it. Other projects still publish.
@@ -122,11 +122,17 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   const unverified = new Set<string>();
   const moved = new Set<Change>();
   const labels = groupBy(changes.values(), c => unitLabel(c.row));
+  const t3Units = groupBy([...changes.values()].filter(c => isT3(c.row)), c => unitOf(c.row));
   for (const group of labels.values()) {
     const losses = group.filter(loses);
     if (losses.length !== 1) continue;
     const loss = losses[0]!;
-    const gains = group.filter(c => c.family !== loss.family && c.delta.some((n, i) => n > 0 && loss.delta[i]! < 0));
+    // A native gain can already be paying for a native loss. Only widen the search
+    // for a lone generic loss, and never let a new label fund another new label.
+    const unit = t3Units.get(unitOf(loss.row));
+    const candidates = isGeneric(loss.row) && loss.row.source === "rollup" && unit?.filter(loses).length === 1
+      ? [...group, ...unit.filter(c => isNewLabel(c.row))] : group;
+    const gains = candidates.filter(c => c.family !== loss.family && c.delta.some((n, i) => n > 0 && loss.delta[i]! < 0));
     const exact = gains.filter(c => c.delta.every((n, i) => n === -loss.delta[i]!));
     const match = exact.length === 1 ? exact[0] : gains.length === 1 ? gains[0] : undefined;
     if (!match || held.has(match.family)) continue;
@@ -140,23 +146,27 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
       match.delta.every((n, i) => n + loss.delta[i]! >= 0))) moved.add(loss);
   }
 
+  for (const [f, reason] of held) {
+    if (reason === "would-lower" && !lowers(families.get(f)!.filter(c => !moved.has(c)))) held.delete(f);
+  }
+
   const report: HeldGroup[] = [];
   for (const [f, reason] of held) {
     const own = families.get(f)!;
-    const remaining = own.filter(c => !moved.has(c));
-    if (reason === "would-lower" && !lowers(remaining)) {
-      held.delete(f);
-      continue;
-    }
     const losses = own.filter(c => loses(c) && !unverified.has(dailyRowKey(c.row)));
     const { machine, day, client, project, model } = (own.find(c => isGits(c.row)) ?? losses[0] ?? own[0]!).row;
     const item: HeldGroup = { machine, day, client, project, model, reason };
-    // Generic-to-native relabelling within one project already holds both rows together.
-    const warnings = losses.filter(c => !isGeneric(c.row) || !own.some(d => isNewLabel(d.row))).map(c => {
+    const warnings = losses.flatMap(c => {
+      // Local twins are withheld together. A different project may still publish
+      // part of the same usage, even on a retry when its delta is zero.
+      const split = isGeneric(c.row) && own.some(d => isNewLabel(d.row));
+      if (isGeneric(c.row) && !t3Units.get(unitOf(c.row))?.some(d =>
+        d.family !== f && computed.has(dailyRowKey(d.row)) && !held.has(d.family) &&
+        !unverified.has(dailyRowKey(d.row)))) return [];
       const size = c.delta.reduce((sum, n, i) => DAILY_COUNTERS[i] === "reasoning_tokens" ? sum : sum + Math.max(0, -n), 0);
       const where = c.row.project === project ? "" : `project=${c.row.project} `;
       const count = size || -c.delta[DAILY_COUNTERS.indexOf("reasoning_tokens")]!;
-      return `${where}${count}${size ? "" : " reasoning"} token${count === 1 ? "" : "s"} may be counted twice`;
+      return `${where}${count}${size ? "" : " reasoning"} token${count === 1 ? "" : "s"} ${split ? "kept" : "may be counted twice"}`;
     });
     if (warnings.length) item.warning = warnings.join(", ");
     report.push(item);
