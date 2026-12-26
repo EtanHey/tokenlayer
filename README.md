@@ -17,7 +17,8 @@ tokenlayer records requests, session logs, and account usage in one place.
 - `src/usage` writes each Claude account's 5-hour and weekly usage to
   `~/.config/tokenlayer/usage.json` for other tools to read.
 - `src/hubupdate` runs every 30 minutes and, when it is enabled and the hub is idle, upgrades
-  and restarts the hub. Only its `check` command changes nothing. See [hub updates](src/hubupdate/README.md).
+  and restarts the hub. `hubupdate check` never does: it writes a state file, and with `--refresh`
+  runs `brew update`. See [hub updates](src/hubupdate/README.md).
 
 Usage tracking is telemetry only. It never blocks, slows, or pauses an agent.
 

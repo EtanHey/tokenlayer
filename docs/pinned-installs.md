@@ -14,9 +14,11 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
 
 ### Pin a single Mac
 
-From any checkout that has the commit (fetch first; the checkout's branch is never changed):
+From any checkout that has the commit (fetch first; the checkout's branch is never changed). The first line prints the
+release to [roll back](#roll-back) to, so note it before you pin; on a new Mac it prints nothing:
 
 ```sh
+readlink ~/.config/tokenlayer/app/current
 scripts/deploy/setup.sh pin <sha> [--restart com.tokenlayer.ship ...]
 ```
 
@@ -35,8 +37,7 @@ The install takes four steps:
 
 If a step before the flip fails, `current` is left as it was. The flip is never undone: when a restart fails, the new
 release stays selected, and that job and the labels after it (drain is always last) may still run the old code. Fix the
-cause and run the same command again, or [roll back](#roll-back): note `readlink ~/.config/tokenlayer/app/current` first.
-The flip is for the whole Mac: scheduled jobs you did not name run the new release from their next start. Pinning an
+cause and run the same command again, or roll back to the release you noted. The flip is for the whole Mac: scheduled jobs you did not name run the new release from their next start. Pinning an
 installed commit again only flips and restarts; it does not repair a changed `app/<sha>`.
 
 ## Roll back

@@ -20,7 +20,8 @@ Drain identity columns use hashes: `credential` = `labelHash(auth_index)`,
 Quota history (5h, 7d and Fable `7d_oi` utilization, resets, status) is the `ratelimit` map of `proxy_usage`:
 the hub's rate-limit headers from every served response. There is no per-credential snapshot table.
 `credentials_snap` (schema 003) was meant for steer snapshots, but steer was never deployed, so it never had a row;
-it was removed from the schema on 2026-11-19. A hub that already has the table keeps it until a lead runs the guarded maintenance step:
+it was removed from the schema on 2026-11-19. A hub that already has the table keeps it until the guarded maintenance step.
+The first line only looks; `--apply` deletes, so it needs [the owner's decision](../LEAD.md#data-nobody-touches) each time:
 
 ```sh
 bun run schema:drop-scratch
@@ -34,7 +35,7 @@ reads, and the command refuses before dropping anything. Re-apply current views 
 retrying if an installed view still reads a retired table. They print the BEFORE/AFTER table list (name, engine, total_rows),
 count `credentials_snap` exactly first, and refuse with a nonzero exit before any drop if it
 has a row. Otherwise they count `r7_session_events_narrow` and `r7_session_events_day`;
-`--apply` drops all three. Absent tables are harmless on rerun. Run only after review,
+`--apply` drops all three. Absent tables are harmless on rerun. Run it only
 with writers to these retired tables absent throughout the maintenance window; the count
 and DROP are separate statements, not a transaction. `schema:apply` does not recreate them.
 
@@ -212,8 +213,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   Reapplying after success is safe. An existing scratch/archive table blocks a new migration; after a crash,
   keep `session_events_hash_next` and inspect whether EXCHANGE completed before any manual recovery.
   Retain both archives until counts, stored-content variants and late harness winners are verified and an
-  external backup is confirmed. They have no TTL and schema apply never drops them: the owner decides each
-  deletion (LEAD.md, "Data nobody touches").
+  external backup is confirmed. They have no TTL and schema apply never drops them: that is
+  [the owner's decision](../LEAD.md#data-nobody-touches).
   Startup checks the full key and column types and refuses incompatible tables.
 - A file failure is isolated until the end of the pass; acknowledged progress for other files is saved before
   the pass reports failure. All progress after intermediate saves is included in the final checkpoint.
@@ -435,7 +436,8 @@ reports under `deletion` the rows the run keeps, the expired rows it deletes for
 frees as an estimate (`freedBytes`), and the bytes certain to go, in parts that keep no row
 (`certainFreedBytes`);
 `--floor-gib`, default 30; `--max-parts` to stop early; `--disk-multiplier`, default 3). A flag that is
-not a plain number refuses before connecting. It does the following:
+not a plain number refuses before connecting. The real run deletes those rows and the old table, so show the dry run's
+`deletion` to the owner first: it is [their decision](../LEAD.md#data-nobody-touches). It does the following:
 1. Refuses, changing nothing, unless both Macs' running shippers load a client that sets
    `max_partitions_per_insert_block = 0` (it reads launchd on this Mac and, over ssh, on the M4
    (`TOKENLAYER_M4_HOST`, default `macbook-pro`); an older shipper would retry a batch spanning
@@ -493,7 +495,8 @@ run `SESSION_INSERTS_SQL` until it returns nothing once: an insert that started 
 still writes to the backed-out table, and its rows would be lost if they landed between a day's check
 and its drop. Then copy it back day by day with `copyBackSQL(day)` (insert, a check that must read 0, then drop that day), each day
 only while `df` free is at least the floor + 2 GiB + 3 times the day's bytes (`COPY_BACK_DAYS_SQL`),
-then drop the empty table. Never drop it before that. If `schema:folders` refused during the window, run it again now
+then drop the empty table. Never drop it before that. Exchanging back deletes nothing and can be done at once;
+dropping the days and the table is [the owner's decision](../LEAD.md#data-nobody-touches). If `schema:folders` refused during the window, run it again now
 ([why](#which-folder-a-session-worked-in-session_folder_days)).
 
 Rerunning resumes from what the database shows. Until a part is copied, views show only the days

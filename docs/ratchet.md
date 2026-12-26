@@ -190,13 +190,20 @@ while a problem is younger than its limit, unless another part already proves a 
 
 The [after-merge install](after-merge-install.md) replaces this copy of a merged tree and keeps the old one in its backups.
 Never replace it by hand: a failure half-way leaves no alarm job. Only an M1 without a copy needs this, after a
-[pin](pinned-installs.md#pin-a-single-mac). Set `OUTBOX` to the orc outbox file first; its path stays out of this public repo:
+[pin](pinned-installs.md#pin-a-single-mac). First make the copy:
 
 ```sh
 dest=~/.config/tokenlayer/ratchet-live
-test -n "$OUTBOX" && test ! -e "$dest" && mkdir "$dest.new" &&
-  cp -Rp ~/.config/tokenlayer/app/current/. "$dest.new" && test -s "$dest.new/ratchet/live-schedule.ts" &&
-  mv "$dest.new" "$dest" && TOKENLAYER_RATCHET_OUTBOX=$OUTBOX ~/Gits/tokenlayer/scripts/deploy/setup.sh ratchet-live
+test ! -e "$dest" && test -s ~/.config/tokenlayer/app/current/ratchet/live-schedule.ts && mkdir "$dest.new" &&
+  cp -Rp ~/.config/tokenlayer/app/current/. "$dest.new" && mv "$dest.new" "$dest" && echo copied
+```
+
+Without `copied`, look at what is there. A `ratchet-live.new` is an unfinished copy: look into it, rename it, and run the
+block again. After `copied`, install the job. If only this fails, repeat only this. `OUTBOX` is the orc outbox file; its
+path stays out of this public repo:
+
+```sh
+test -n "$OUTBOX" && TOKENLAYER_RATCHET_OUTBOX=$OUTBOX ~/Gits/tokenlayer/scripts/deploy/setup.sh ratchet-live m1
 ```
 
 Normal tests retain 40-trial shipper property smoke checks (`TOKENLAYER_PROPERTY_N` defaults to 40).

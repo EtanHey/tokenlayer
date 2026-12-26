@@ -3,7 +3,7 @@
 For a Mac without tokenlayer: a first install or a rebuild. A Mac that already runs it gets a new commit through the
 [after-merge install](after-merge-install.md).
 
-Each Mac needs git, Tailscale and Bun at `/opt/homebrew/bin/bun`. The M1 also needs the logged-in `happycampr` GUI domain,
+Each Mac needs git, Tailscale, `zstd` (for step 5) and Bun at `/opt/homebrew/bin/bun`. The M1 also needs the logged-in `happycampr` GUI domain,
 tailnet HTTPS enabled, and the existing mode-600 `~/.config/tokenlayer/hub.env` with `CLIPROXY_MGMT_KEY`. Do not print that file.
 
 ## Ordered installation
@@ -30,10 +30,18 @@ ship and drain jobs and written its config. So both Macs are pinned before anyth
    launchctl bootout gui/$(id -u)/com.tokenlayer.ship
    ```
 
-3. On M1. If drain is loaded there, this needs a [maintenance window](after-merge-install.md#check-launchd-jobs-under-load):
+3. On M1, only while drain is not loaded, on every try. `hub` would boot drain out at once, without waiting for its pass
+   or its lock, and could cut the pass off. launchd answers 113 when the job is absent:
 
    ```sh
-   scripts/deploy/setup.sh hub
+   launchctl print gui/$(id -u)/com.tokenlayer.drain >/dev/null 2>&1; answer=$?
+   if [ $answer -eq 113 ]; then scripts/deploy/setup.sh hub; else echo "STOP: drain is loaded or launchd failed ($answer)"; fi
+   ```
+
+   On `STOP`, end here and ask the lead for a [maintenance window](after-merge-install.md#check-launchd-jobs-under-load):
+   no command in this repo only unloads drain. After a good `hub`:
+
+   ```sh
    tailscale status --json
    tailscale serve status
    ```
@@ -60,21 +68,30 @@ ship and drain jobs and written its config. So both Macs are pinned before anyth
    Setup forces the owned config directory to 0700 and env files to 0600, including existing files;
    symlinks and foreign ownership are refused. Never paste or echo the password.
 
-5. Install the sidecars and import the history. First on M1 (this also installs drain, with the existing `hub.env`):
+5. Install the sidecars and import the history. Each line begins with the check for `zstd` and stops when it prints no
+   path: without `zstd` the import leaves out every compressed Codex file, says nothing and succeeds. If that happened,
+   install it and run `backfill.sh` again. First on M1 (this also installs drain, with the existing `hub.env`):
 
    ```sh
-   scripts/deploy/setup.sh ship m1 && scripts/deploy/backfill.sh --days 90 --rate-mb 2
+   command -v zstd && scripts/deploy/setup.sh ship m1 && scripts/deploy/backfill.sh --days 90 --rate-mb 2
    ```
 
    Then on M4, with `Self.DNSName` from step 3 in place of `<DNSName>`:
 
    ```sh
-   scripts/deploy/setup.sh ship m4 https://<DNSName>:8123 && scripts/deploy/backfill.sh --days 90 --rate-mb 2
+   command -v zstd && scripts/deploy/setup.sh ship m4 https://<DNSName>:8123 && scripts/deploy/backfill.sh --days 90 --rate-mb 2
    ```
 
    This import reads Claude and Codex files only. The daemon ships all six sources, but takes a file it has not seen only
-   when it changed in the last day. So older Cursor, Kiro and Antigravity files need `src/ship/main.ts --backfill`, with
-   a state file of its own (see its header). That run has none of the disk checks below.
+   when it changed in the last day. For older Cursor, Kiro and Antigravity files, run this on each Mac afterwards. It has
+   its own state file, because the daemon holds the default one, and the empty folder leaves Claude and Codex out.
+   It has none of the disk checks below, so look at the M1's free space first:
+
+   ```sh
+   TOKENLAYER_CLAUDE_DIR=/var/empty TOKENLAYER_CODEX_DIR=/var/empty \
+     TOKENLAYER_SHIP_STATE=~/.config/tokenlayer/backfill-others-state.json \
+     bun src/ship/main.ts --backfill --rate-mb 2
+   ```
 
    Run the two Macs' backfills sequentially, one process at a time, so they do not budget the same hub free space.
    Before importing, the runner inventories `.jsonl` and Codex `.jsonl.zst` source bytes with `mtime >= sinceMs`,
@@ -112,10 +129,11 @@ macOS shows an unsigned agent under its executable's name
 Expect **tokenlayer database**, **tokenlayer usage recorder** and **tokenlayer session uploader**, each marked as from an
 unidentified developer. Old cached entries may remain.
 
-To reload a job whose template changed, use `setup.sh` ([which command for which job](pinned-installs.md#every-job-from-the-repo-and-drift)),
-never a `bootout` by hand: that can cut off a drain pass. ClickHouse restarts only in an approved window, through the
-after-merge install's `--clickhouse-window`. To read the clickhouse, drain and ship plists without
-loading them, `bun scripts/deploy/render.ts m1 .local/launchd-m1` writes them into that folder.
+- **Reload a job whose template changed:** with `setup.sh` ([which command for which job](pinned-installs.md#every-job-from-the-repo-and-drift)).
+- **Never `bootout` a job by hand for that:** it can cut off a drain pass.
+- **ClickHouse** restarts only in an approved window, through the after-merge install's `--clickhouse-window`.
+- **Read the plists without loading them:** `bun scripts/deploy/render.ts m1 .local/launchd-m1` writes the clickhouse,
+  drain and ship ones into that folder.
 
 ## Verify and roll back
 
