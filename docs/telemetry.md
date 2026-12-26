@@ -343,6 +343,8 @@ can reuse the old generation and mix rows from different revisions.
    truncated and reused). If the log was copied, use the original time or an earlier known date.
    For daemon state, set the cutoff one day earlier. It filters uncheckpointed files by modification time, not event date.
    For backfill state, replace the calculated `since` below with the original backfill's `--since` date.
+   If it had none, leave `--since` and its value out. For `setup.sh backfill --days N`, use the UTC
+   date of the original run minus N days.
 
    From the previous release that writes v3 snapshots without a log, use the same machine, roots and store:
 

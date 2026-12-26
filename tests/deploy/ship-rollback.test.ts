@@ -51,6 +51,7 @@ case "$1" in
     rm loaded
     if test -f loseSight; then touch uncertain; fi ;;
   bootstrap)
+    if test -f loseBootstrap; then touch uncertain; exit 36; fi
     if test -f busy; then mv busy retried; echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi
     test ! -f loaded && test ! -s custom.generations.log && test ! -s .config/tokenlayer/backfill-state.json.generations.log || exit 8
     grep -q reserved custom.generations || exit 7
@@ -125,19 +126,24 @@ test("printed ship and pin rollback use the guarded commands on each Mac", async
   expect(f.events()).toEqual(["stop " + next, "start " + next + " old"]);
 });
 
-for (const after of [false, true]) test("unreadable rollback status after bootout=" + after, async () => {
+for (const fault of ["uncertain", "loseSight", "loseBootstrap"]) test("unreadable rollback status: " + fault, async () => {
   const f = fixture();
-  fs.writeFileSync(join(f.home, after ? "loseSight" : "uncertain"), "");
+  fs.writeFileSync(join(f.home, fault), "");
   const result = await f.pin("use", old);
   expect(result.code).not.toBe(0);
   expect(result.err).toContain("Rerun the same rollback command");
   expect(result.err).not.toContain("retry the install");
-  if (after) {
+  if (fault !== "uncertain") {
     expect(result.err).toContain(label + " may be stopped");
     expect(f.events()).toEqual(["stop " + next]);
   }
-  expect(f.current()).toBe(next);
-  expect(fs.statSync(f.log).size).toBeGreaterThan(0);
+  if (fault === "loseBootstrap") {
+    expect(f.current()).toBe(old);
+    expect(result.err).toContain("rollback applied");
+  } else {
+    expect(f.current()).toBe(next);
+    expect(fs.statSync(f.log).size).toBeGreaterThan(0);
+  }
 });
 
 test("a writer still holding its lock before its first reservation prevents a pin change", async () => {

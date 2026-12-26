@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { lockShipState } from '../../src/lib/state-lock';
 import { generationJournal } from '../../src/ship/state';
-import { bootstrap, inspectService } from './launchd';
+import { bootstrap, inspectService, ServiceInspectionError } from './launchd';
 
 const label = 'com.tokenlayer.ship';
 const domain = `gui/${process.getuid!()}`;
@@ -27,11 +27,16 @@ function statePath(file: string) {
   return path;
 }
 
+function inspectionAdvice(afterBootout: boolean) {
+  const warning = afterBootout ? ` ${label} may be stopped.` : '';
+  return `Cannot inspect ${label}.${warning} Check launchd. Rerun the same rollback command.`;
+}
+
 async function inspectShip(afterBootout: boolean) {
   try { return await inspectService(label); }
-  catch {
-    const warning = afterBootout ? ` ${label} may be stopped.` : '';
-    throw Error(`Cannot inspect ${label}.${warning} Check launchd. Rerun the same rollback command.`);
+  catch (cause) {
+    if (cause instanceof ServiceInspectionError) throw Error(inspectionAdvice(afterBootout));
+    throw cause;
   }
 }
 
@@ -62,7 +67,10 @@ export async function rollbackShip(change: () => void, restart: boolean, backup?
   }
   if (!loaded && !restart) return 'stopped';
   try { await bootstrap(label, plist, true); }
-  catch (cause) { throw Error(`rollback applied but bootstrap of ${label} failed`, { cause }); }
+  catch (cause) {
+    if (cause instanceof ServiceInspectionError) throw Error(`rollback applied. ${inspectionAdvice(true)}`);
+    throw Error(`rollback applied but bootstrap of ${label} failed`, { cause });
+  }
   return 'loaded';
 }
 
