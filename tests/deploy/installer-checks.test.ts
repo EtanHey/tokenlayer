@@ -321,6 +321,45 @@ test('KeepAlive rejects a terminating signal on a later run even without an exit
   expect(drain(spawning + '; if (( elapsed == 45 )); then result="last terminating signal = Abort trap: 6"; fi')).toBe(1);
 });
 
+for (const marker of [false, true]) {
+  for (const state of ['other branch', 'tracked edit', 'untracked file']) {
+    test(`root checkout with ${state}, marker=${marker}`, async () => {
+      const home = mkdtempSync(join(tmpdir(), 'checkout-'));
+      const shell = (script: string) => {
+        const r = spawnSync('/bin/bash', ['-c', 'sysctl() { echo booted; }\n' + script], { encoding: 'utf8', env: { HOME: home } });
+        return { code: r.status ?? 99, out: r.stdout.trim() };
+      };
+      try {
+        const init = shell(`set -e
+          mkdir -p "$HOME/Gits/tokenlayer"; cd "$HOME/Gits/tokenlayer"
+          git init -q -b main
+          echo original > tracked; git add tracked
+          git -c user.name=test -c user.email=someone@example.com commit -qm initial
+          git rev-parse HEAD`);
+        expect(init.code).toBe(0);
+        const opts = { ...options, sha: init.out };
+        const setup = state === 'other branch' ? 'git branch -m other' :
+          state === 'tracked edit' ? 'echo changed > tracked' : 'echo extra > untracked';
+        const prefix = prelude('m4', opts);
+        expect(shell(`${prefix}\ncd "$REPO"\n${setup}\n${marker ? 'mkdir -p "$MARK"; touch "$MARK/m4-checkout"' : ''}`).code).toBe(0);
+        const writes: string[] = [];
+        const result = await run({ ...opts, self: '/repo', apply: true, log: () => {},
+          exec: async (mac, script, kind, id) => {
+            if (kind === 'apply' && id !== 'lock') writes.push(id);
+            if (mac === 'm4' && (id === 'm4-reachable' || id === 'm4-checkout') && kind !== 'apply') return shell(script);
+            return { code: 0, out: '' };
+          } });
+        const valid = state === 'untracked file';
+        expect(result.ok).toBe(valid);
+        if (!valid) expect(writes).toEqual([]);
+        const checkout = step('m4-checkout');
+        for (const check of [checkout.done, checkout.verify])
+          expect(shell(`${prefix}\n${check}`).code === 0).toBe(valid);
+      } finally { rmSync(home, { recursive: true, force: true }); }
+    });
+  }
+}
+
 // Persist only this step's fake Mac between runs. Setup can stop after writing the plist.
 function retryFixture(id: string, busyAtApply = 0) {
   const home = mkdtempSync(join(tmpdir(), 'retry-'));
@@ -352,7 +391,10 @@ function retryFixture(id: string, busyAtApply = 0) {
       }
       plutil() { cat "$4"; }
       git() { tar -cf - -C "$APP" .; }
-      bun() { case $1 in build) echo moving > "$HOME/phase"; echo built > "\${!#}" ;; ratchet/live.ts) if [[ -f $HOME/late ]]; then echo 999; else echo skip; fi ;; esac; }
+      bun() { case $1 in build) echo moving > "$HOME/phase"; echo built > "\${!#}" ;; ratchet/live.ts)
+        if [[ -f $HOME/late ]]; then echo 999
+        elif [[ $2 == ship_heartbeat_age_s_m1 || -f $HOME/awake ]]; then echo 12.5
+        else echo skip; fi ;; esac; }
       ${script.replace(/\/opt\/homebrew\/bin\/bun(?= (build|-e|ratchet\/live.ts) )/g, 'bun')}
     `], { encoding: 'utf8', env: { HOME: home } });
     return { code: r.status ?? 99, out: r.stdout.trim() };
@@ -435,6 +477,24 @@ test('a second busy period shares the probe budget and offers no rollback for un
     expect(f.lines.filter(l => l.includes('waited 90 s'))).toHaveLength(1);
     expect(existsSync(join(f.home, '.config/tokenlayer/after-merge'))).toBe(false);
     expect(f.actions()).toEqual(['old']);
+  } finally { f.close(); }
+});
+
+test('a skipped heartbeat names the Mac in the receipt and DONE until a measured retry', async () => {
+  const f = retryFixture('m1-ratchet-live');
+  const receipt = () => readFileSync(join(f.home, '.config/tokenlayer/after-merge', options.sha, 'm1-ratchet-live'), 'utf8');
+  try {
+    expect((await f.install()).ok).toBe(true);
+    expect(f.lines.find(l => l.includes('DONE:'))).toContain('not measured on M4');
+    expect(receipt()).toContain('not measured on M4');
+    expect(receipt()).toContain('ship_heartbeat_age_s_m1 12.5');
+    f.lines.length = 0;
+    writeFileSync(join(f.home, 'awake'), '');
+    expect((await f.install()).ok).toBe(true);
+    expect(f.lines.join('\n')).not.toContain('not measured on M4');
+    expect(receipt()).not.toContain('not measured');
+    expect(receipt()).toContain('ship_heartbeat_age_s_m4 12.5');
+    expect(f.actions()).toEqual(['old', 'reload']);
   } finally { f.close(); }
 });
 
