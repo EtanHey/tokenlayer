@@ -1,4 +1,4 @@
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHandler } from "../../src/dashboard/server";
 import { labelHash } from "../../src/lib/hash";
 import { H } from "../../src/limits/project";
@@ -226,8 +226,215 @@ test("a reading made just before the full hour and stored after it is not lost; 
     // Until ten past from the start of the hour before, then from the full hour. The late row stays.
     asked.length = 0;
     for (const minutes of [9, 11, 12]) expect(await left(minutes * 60_000)).toBe(55);
-    expect(asked).toEqual([-1, -1, 0]);
+    expect(asked).toEqual([-1, -1, -168, 0]);
   } finally { setSystemTime(); }
+});
+
+test("unmatched M1 readings stay separate through snapshot loss and M4 return", async () => {
+  const now = Date.now(), old = now - H, local = now - 5*60_000, reset = now + H;
+  let phase = 0;
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => [] } as any,
+    vendorSnapshot: async () => {
+      if (phase === 1) return { error: "offline" };
+      const remote = phase === 2;
+      const row = { observed_at: new Date(remote ? now : local).toISOString(),
+        account_handle: remote ? "a".repeat(32) : undefined };
+      return { series: remote ? {} : { codex: "codex-m1", cursor: "cursor-m1" },
+        vendors: { codex: row, cursor: { ...row, windows: [{ id: "apiPercentUsed", pct: remote ? 15 : 55 }] } } } as any;
+    },
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      if (sql.includes("session_events")) return [{ at: now - 60_000, pct: 80 }] as T[];
+      if (!sql.includes("vendor_usage")) return [];
+      return ["codex","cursor"].flatMap(vendor => [
+        { vendor, at: old, pct: 40, reset },
+        ...(phase >= 0 ? [{ vendor: vendor + "-m1", at: local, pct: 25, reset }] : []),
+        ...(phase === 2 ? [{ vendor, at: now, pct: 85, reset }] : [])
+      ]) as T[];
+    } }
+  });
+  phase = -1;
+  const waiting = await renewed(handler);
+  expect(waiting[2].limits[0].left).toBe(60);
+  expect(waiting[2].extra).toEqual([]);
+  for (phase = 0; phase < 3; phase++) {
+    const cards = await renewed(handler);
+    for (const card of cards.slice(1,3)) {
+      const line = card.limits[0];
+      expect(line.left).toBe(phase === 2 ? 15 : 75);
+      expect(line.past.flatMap((s: any) => s.pts.map(([t]: number[]) => t))).not.toContain(phase === 2 ? local : old);
+      expect(card.who[card.provider]?.handle).toBe(phase === 2 ? "a".repeat(32) : undefined);
+    }
+    expect(cards[2].extra[0]?.left).toBe(phase === 2 ? 85 : 45);
+  }
+});
+
+test("hourly reads retry after failure and recover late vendor and Claude rows with a silent account", async () => {
+  const hour = Math.floor(Date.now()/H)*H, reset = hour + 40*H;
+  let late = false, fail = false;
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => ["active","silent"].map(id => ({ id, auth_index: id })) } as any,
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      const from = Number(sql.match(/>= fromUnixTimestamp64Milli\((\d+)/)![1]);
+      if (fail && from < hour - H) throw Error("offline");
+      const samples = [{ at: hour - 4*H, pct: 20 }, ...(late ? [{ at: hour - 2*H, pct: 50 }] : [])];
+      const rows = sql.includes("proxy_usage") ? [
+        { credential: labelHash("silent"), meter: "weekly", at: hour - 190*H, u: 1, reset: hour - 48*H },
+        ...samples.map(({ at, pct }) => ({ credential: labelHash("active"), meter: "weekly", at, u: pct/100, reset }))
+      ] : sql.includes("vendor_usage") ? samples.map(r => ({ ...r, vendor: "cursor", reset })) : [];
+      return rows.filter(r => r.at >= from) as T[];
+    } }
+  });
+  const levels = (cards: any[]) => [cards[0].limits[0].left, cards[2].limits[0].left];
+  try {
+    setSystemTime(hour + H/4);
+    expect(levels(await renewed(handler))).toEqual([180,80]);
+    late = true;
+    expect(levels(await renewed(handler))).toEqual([180,80]);
+    setSystemTime(hour + H + H/4);
+    fail = true;
+    const fallback = await renewed(handler);
+    expect(levels(fallback)).toEqual([180,80]);
+    expect(fallback[2].stale_since).toBeNull();
+    fail = false;
+    setSystemTime(hour + H + H/3);
+    expect(levels(await renewed(handler))).toEqual([150,50]);
+    expect(levels(await renewed(handler))).toEqual([150,50]);
+  } finally { setSystemTime(); }
+});
+
+test("busy hour keeps all cards current and retries each failed week every five minutes", async () => {
+  const hour = Math.floor(Date.now()/H)*H, reset = hour + 40*H;
+  let minute = 9;
+  const attempts: number[] = [], stale: number[] = [], levels: number[] = [];
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => [] } as any,
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      const from = Number(sql.match(/>= fromUnixTimestamp64Milli\((\d+)/)![1]);
+      if (minute > 9 && Date.now() - from > 24*H) {
+        attempts.push(minute);
+        if (minute < 50) throw Error("busy");
+      }
+      if (sql.includes("session_events")) return [{ at: Date.now(), pct: minute }] as T[];
+      if (!sql.includes("vendor_usage")) return [];
+      return [{ vendor: "codex", at: hour - H/2, pct: 1, reset },
+        ...(minute > 9 ? [{ vendor: "cursor", at: hour - 3*H, pct: 30, reset }] : [])
+      ].filter(r => r.at >= from) as T[];
+    } }
+  });
+  try {
+    for (; minute <= 50; minute++) {
+      setSystemTime(hour + minute*60_000);
+      const cards = await renewed(handler);
+      if (cards.some((c: any) => c.stale_since !== null)) stale.push(minute);
+      levels.push(cards[1].limits[0].left);
+      expect(cards[2].limits[0].left).toBe(minute < 50 ? null : 70);
+    }
+    expect(stale.length).toBe(0);
+    expect(levels).toEqual(Array.from({ length: 42 }, (_,i) => 91-i));
+    expect(attempts).toEqual([10,15,20,25,30,35,40,45,50].flatMap(m => [m,m,m]));
+  } finally { setSystemTime(); }
+});
+
+for (const [tail, week] of [[6,12], [8,20], [8,2], [6,0], [0,3], [1,4]]) {
+  test(`warm read with tail ${tail}s and week ${week}s (zero fails immediately)`, async () => {
+    const hour = Math.floor(Date.now()/H)*H, jobs = new Map<number, (() => void)[]>();
+    let second = 0, minute = 9, cancelled = 0, stale = 0;
+    const schedule = (delay: number, run: () => void) => {
+      const at = second + delay;
+      jobs.set(at, [...jobs.get(at) ?? [], run]);
+    };
+    const limits: string[][] = [];
+    const timer = spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const control = new AbortController();
+      schedule(ms/1000, () => control.abort());
+      return control.signal;
+    });
+    try {
+      const handler = createHandler({
+        logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+        hub: { observations: async () => [] } as any,
+        ch: { async queryJSON<T>(sql: string, options?: AbortSignal | { signal?: AbortSignal }): Promise<T[]> {
+          if (minute === 9) return [];
+          const wide = Number(sql.match(/>= fromUnixTimestamp64Milli\((\d+)/)![1]) < hour - H;
+          if (wide) limits.push(sql.match(/max_execution_time=\d+/g) ?? []);
+          const delay = wide ? week : tail;
+          if (!delay) throw Error("busy");
+          const signal = options instanceof AbortSignal ? options : options?.signal;
+          const vendor = sql.includes("vendor_usage");
+          if (vendor && !wide) signal?.addEventListener("abort", () => { if (second < 10) cancelled++; });
+          const row = { vendor: "cursor", at: Date.now(), pct: wide ? 50 : minute };
+          return new Promise(resolve => schedule(delay, () => resolve(vendor ? [row] as T[] : [])));
+        } }
+      });
+      setSystemTime(hour + minute*60_000);
+      await handler(viewer(true));
+      const count = week > 5 ? 20 : 1;
+      for (minute = 10; minute < 10 + count; minute++) {
+        second = 0;
+        jobs.clear();
+        setSystemTime(hour + minute*60_000);
+        await handler(viewer(true));
+        const deadline = week && week < tail ? week : 10;
+        for (second = 1; second <= deadline; second++) {
+          for (const run of jobs.get(second) ?? []) run();
+          await Bun.sleep(0);
+        }
+        const card = (await (await handler(viewer(false))).json() as any).cards[2];
+        if (card.stale_since !== null) stale++;
+        else expect(card.limits[0].left).toBe(week && week <= 5 ? 50 : 100-minute);
+      }
+      expect(stale).toBe(0);
+      if (week && week < tail) expect(cancelled).toBe(1);
+      expect(limits).toEqual(Array(count === 20 ? 12 : 3).fill(["max_execution_time=5"]));
+    } finally { timer.mockRestore(); setSystemTime(); }
+  });
+}
+
+for (const arrived of [false,true]) test("pending series keeps its own allowances " + (arrived ? "after snapshot loss" : "at a shared timestamp"), async () => {
+  const at = Date.now() - 1000;
+  let stored = false;
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => [] } as any,
+    vendorSnapshot: async () => stored ? { error: "offline" } : { series: { cursor: "cursor-m1" },
+      vendors: { cursor: { observed_at: new Date(at).toISOString(), windows: [{ id: "apiPercentUsed", pct: 55 }] } } } as any,
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      return (sql.includes("vendor_usage") ? [{ vendor: stored ? "cursor-m1" : "cursor", at, pct: 25 }] : []) as T[];
+    } }
+  });
+  const waiting = await renewed(handler);
+  stored = arrived;
+  if (arrived) expect((await renewed(handler))[2].extra[0]?.left).toBe(45);
+  else expect(waiting[2].extra).toEqual([]);
+});
+
+test("a hung week leaves time for the small read", async () => {
+  const hour = Math.floor(Date.now()/H)*H;
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const timer = spyOn(AbortSignal, "timeout").mockImplementation(ms => timeout(ms === 5000 ? 5 : ms));
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => [] } as any,
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      if (!sql.includes("vendor_usage")) return [];
+      const from = Number(sql.match(/>= fromUnixTimestamp64Milli\((\d+)/)![1]);
+      if (Date.now() > hour && from < hour - H) return new Promise<never>(() => {});
+      return [{ vendor: "cursor", at: Date.now(), pct: Date.now() > hour ? 40 : 10 }] as T[];
+    } }
+  });
+  try {
+    setSystemTime(hour - H/2);
+    expect((await renewed(handler))[2].limits[0].left).toBe(90);
+    setSystemTime(hour + H/4);
+    await handler(viewer(true));
+    await Bun.sleep(50);
+    const response = await handler(viewer(false));
+    expect((await response.json() as any).cards[2].limits[0].left).toBe(60);
+  } finally { timer.mockRestore(); setSystemTime(); }
 });
 
 test("a handle and allowances go only with the reading of their own account, also around a change of account", async () => {
