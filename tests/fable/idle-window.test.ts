@@ -1,5 +1,4 @@
-// After a reset nobody has used, a window is 0% with no reset time. That is room for "an account serves again", and only for
-// that: it clears no cooldown and spends no reset.
+// An idle window shows room. A cooldown still blocks service until the hub confirms it cleared.
 import { expect, test } from "bun:test";
 import type { Observation } from "../../src/fable/core";
 import { reconcile, servedNow } from "../../src/fable/recovery";
@@ -45,12 +44,14 @@ for (const [name, body, models] of [
 ] as const) test(`idle in one place is not room everywhere: ${name}`, async () => {
   const r = await read(body); for (const model of models) expect(r.serves(model)).toBe(false);
 });
-test("the hub's own cooldown still counts, and an idle window neither clears it nor spends a reset", async () => {
+test("an idle window needs direct evidence to clear and readback before serving", async () => {
   const cooldowns = [{ scope: "credential", reason: "quota", retry_at: later }];
   const quota = observed("a", 0.99).quota!; quota.signals!["Anthropic-Ratelimit-Unified-7d-Reset"] = String(Date.parse(later) / 1000); quota.signals!["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
   for (const body of [{ five_hour: idle, seven_day: idle, limits: null }, { five_hour: idle, seven_day: week(0), limits: [limit("session", 0, null), limit("weekly_all", 0, null)] }, { five_hour: idle, seven_day: week(0), limits: [limit("weekly_all", 0)] }]) {
     const r = await read(body, { cooldowns, quota });
-    expect(r.serves()).toBe(false); expect(r.posts).toEqual([]); expect(r.recovery.attempted).toBeUndefined();
+    expect(r.serves()).toBe(false);
+    expect(r.posts).toEqual(body.limits ? ["/routing/cooldown/reset"] : []);
+    expect(r.recovery.attempted?.outcome).toBe(body.limits ? "unconfirmed" : undefined);
   }
 });
 test("the next ordinary reading replaces the idle one", async () => {

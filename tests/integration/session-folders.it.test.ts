@@ -40,11 +40,13 @@ const ready = async (ch: ClickHouse) => Number((await ch.exec(`SELECT ${FOLDERS_
 const folders = async (ch: ClickHouse, session: string) => (await ch.queryJSON<{ folder: string }>(
   `SELECT DISTINCT folder FROM tokenlayer.session_folder_days WHERE session_id = '${session}' ORDER BY folder`)).map(r => r.folder);
 /** Both reads of every span, as rows in a fixed order. */
-async function expectSame(ch: ClickHouse, what: string) {
+async function expectSame(ch: ClickHouse, what: string, asOf?: number) {
   for (const span of SPEND_SPANS) {
-    const rows = async (sql: string) => (await ch.queryJSON(sql)).map(r => JSON.stringify(r)).sort();
+    const rows = async (sql: string) => (await ch.queryJSON(asOf === undefined ? sql :
+      sql.replaceAll("now64(3)", `fromUnixTimestamp64Milli(${asOf})`))).map(r => JSON.stringify(r)).sort();
     const [fast, full] = [await rows(spendSpanSQL(span)), await rows(spendFullReadSQL(span))];
     expect(fast, `${what}, ${span}`).toEqual(full);
+    if (asOf !== undefined && span === "week") expect(full.length, `${what} compared an empty week`).toBeGreaterThan(0);
     if (span === "30d") expect(full.length, `${what} compared nothing`).toBeGreaterThan(1);
   }
 }
@@ -54,7 +56,7 @@ const spent = async (ch: ClickHouse, span: typeof SPEND_SPANS[number] = "30d") =
 test("named cases: the same rows as the full read, before and after merges, late rows and a missing view", async () => {
   const ch = await server(), now = Date.now(), week = await weekStart(ch), day = 6 * D;
   await ch.exec("SYSTEM STOP MERGES"); // Both versions of a replaced row stay visible until the OPTIMIZE below.
-  const twice = event("twice", now - 2 * D, "Old name");
+  const twice = event("twice", now - 2 * D, "Old name", { ingested_at: at(now) });
   const rows = [
     event("one", now - day, "Solo"), event("one", now - day + H, "Solo"),
     event("moved", now - day, "A"), event("moved", now - day + 2 * H, "B"),
@@ -120,7 +122,8 @@ test("400 random sessions: the same rows as the full read, also once the oldest 
   let seed = 20_161;
   const random = () => (seed = seed * 16_807 % prime) / prime;
   const pick = (n: number) => Math.floor(random() * n);
-  const events: ReturnType<typeof event>[] = [], requests: ReturnType<typeof request>[] = [];
+  const events: (ReturnType<typeof event> & { ingested_at?: string })[] = [];
+  const requests: ReturnType<typeof request>[] = [];
   for (let s = 0; s < 400; s++) {
     // Five minutes clear of the 30 and 32 day edges, which move while the two reads run.
     const id = "s" + s, start = now - 32.9 * D + random() * 32.8 * D, length = random() < 0.2 ? 3 * D : 6 * H, moves = random() < 0.3;
@@ -129,8 +132,9 @@ test("400 random sessions: the same rows as the full read, also once the oldest 
       const ms = Math.round(start + random() * length);
       if (!clear(ms)) continue;
       const e = event(id, ms, random() < 0.3 ? "" : "f" + (moves ? pick(3) : s % 20), random() < 0.1 ? { cwd: "/elsewhere" } : {});
-      events.push(e);
-      if (random() < 0.15) events.push({ ...e, project: random() < 0.5 ? e.project : "f" + pick(20), ...{ ingested_at: at(now + pick(9000)) } });
+      // Equal ingestion times leave argMax free to pick either folder. Keep both version orders.
+      events.push({ ...e, ingested_at: at(now) });
+      if (random() < 0.15) events.push({ ...e, project: random() < 0.5 ? e.project : "f" + pick(20), ingested_at: at(now + (pick(2) ? 1 : -1)) });
     }
     for (let i = 0; i < 4; i++) {
       const ms = Math.round(start - H + random() * (length + 2 * H));
@@ -215,7 +219,8 @@ test("no row the shippers can send makes the view fail, and a retry after a fail
 }, 60_000);
 
 test("the first fill waits for inserts from before the view, runs once, and until then the page reads in full", async () => {
-  const ch = await server(true), now = Date.now();
+  // Keep the page's requests just before Monday in Jerusalem, even when the test runs later in the week.
+  const ch = await server(true), now = await weekStart(ch);
   await ch.exec("DROP TABLE tokenlayer.mv_session_folder_days");
   await ch.exec("DROP TABLE tokenlayer.session_folder_days SYNC");
   await ch.insert("session_events", [event("old", now - 3 * H, "A"), event("old", now - 2 * H, "B"), event("still", now - 2 * H, "C")]);
@@ -224,7 +229,7 @@ test("the first fill waits for inserts from before the view, runs once, and unti
   // A missing table is an error on the page's section, never a number.
   const hub = fakeHub() as any, path = `/nonexistent/${process.pid}`;
   const page = async () => (await (await createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "test", path, hub, ch })(
-    new Request("https://dash.test/api/overview", { headers: { "Tailscale-User-Login": "owner" } }))).json()).spend;
+    new Request("https://dash.test/api/overview?spend=30d", { headers: { "Tailscale-User-Login": "owner" } }))).json()).spend;
   expect(Object.keys(await page())).toEqual(["error"]);
 
   // The view is new and an insert from before it still runs: it will not pass through the view. It ends when released below.
@@ -233,15 +238,17 @@ test("the first fill waits for inserts from before the view, runs once, and unti
   for (const statement of ddl.split(";").map(s => s.trim()).filter(Boolean)) await ch.exec(statement);
   await expect(fillSessionFolders(ch, { waitMs: 100, pollMs: 20 })).rejects.toThrow("still run");
   expect(await ready(ch)).toBe(0);
-  await expectSame(ch, "not filled yet");
   expect((await page()).total).toBeGreaterThan(0);
+  // Only now add a Monday request. Compare both reads at the same instant even if the real week rolls over.
+  await ch.insert("proxy_usage", [request("still", now + 1)]);
+  await expectSame(ch, "not filled yet", now + MIN);
   const filling = fillSessionFolders(ch, { pollMs: 20 });
   expect(await Promise.race([filling, Bun.sleep(300).then(() => "still waiting")])).toBe("still waiting");
   await slow.release();
   expect(await filling).toBe("filled");
   expect(await folders(ch, "slow")).toEqual(["Slow", "Slow end"]);
   expect(await folders(ch, "old")).toEqual(["A", "B"]);
-  await expectSame(ch, "filled");
+  await expectSame(ch, "filled", now + MIN);
 
   // Every later install finds the mark and reads no event.
   await ch.exec("SYSTEM FLUSH LOGS");
