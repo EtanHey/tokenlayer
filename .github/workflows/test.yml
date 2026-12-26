@@ -62,7 +62,9 @@ jobs:
         name: Put the test checkouts and ClickHouse data on a private tmpfs
         run: |
           scratch=$(mktemp -d /dev/shm/tl-XXXXXX)
-          # The backfill test reserves 35 GiB. This ceiling allocates no pages up front.
+          # ClickHouse keeps 35 GiB free for backfill tests and 15 GiB for history tests.
+          # On a smaller mount it refused even a 1 MiB insert with code 243.
+          # The 48 GiB ceiling leaves room for writes and allocates no pages up front.
           sudo mount -t tmpfs -o "size=48G,uid=$(id -u),gid=$(id -g),mode=0700,nosuid,nodev" tmpfs "$scratch"
           echo "TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
       - run: bun scripts/test-temp-cleanup.ts parallel
