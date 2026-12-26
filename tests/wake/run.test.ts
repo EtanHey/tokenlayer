@@ -162,7 +162,8 @@ test("a bad earlier interval stays red without delaying a newer cut or repeating
     const base = start + n++ * hour;
     const folder = join(dir, end); mkdirSync(folder);
     const work = { id: "new", runs: [cut(base + minute)] };
-    const broken = { id: "old", runs: [cut(base - minute)], without: ["createdBy"] };
+    const old = { id: "old", runs: [cut(base - minute)] };
+    const broken = { ...old, without: ["createdBy"] };
     t3State(state, []);
     const calls: string[] = [];
     let bad = false, crash = false, serverAt = base - hour;
@@ -170,11 +171,12 @@ test("a bad earlier interval stays red without delaying a newer cut or repeating
       now += minute;
       if (event === "restart") serverAt = now;
       if (event === "bad") { bad = true; t3State(state, [broken]); }
+      if (event === "replay" && bad) { bad = false; t3State(state, [old, latest]); }
       if (event === "crash") crash = true;
       const result = await pass(deps({
         dir: folder, other: undefined, server: () => ({ pid: 1, startedAt: iso(serverAt) }),
         cuts: (from, at, only) => {
-          if (event === "offline") throw Error("unreadable");
+          if (event === "offline" || event === "replay" && from === at) throw Error("unreadable");
           return cutThreads(state, from, at, only);
         },
         save: (file, text) => {
@@ -186,13 +188,13 @@ test("a bad earlier interval stays red without delaying a newer cut or repeating
         send: async id => { calls.push(id); },
       }));
       if (bad) expect(result.status.problem).toBeTruthy();
-      expect(calls.length).toBeLessThanOrEqual(1);
+      expect(new Set(calls).size).toBe(calls.length);
     };
     now = base - 2 * minute;
     await step("pass"); await step("restart"); await step("bad");
     t3State(state, [broken, work]); await step("restart");
-    if (end === "settled" || end === "snoozed")
-      t3State(state, [broken, { ...work, settled: end === "settled", snoozedUntil: end === "snoozed" ? now + hour : null }]);
+    const latest = { ...work, settled: end === "settled", snoozedUntil: end === "snoozed" ? now + hour : null };
+    t3State(state, [broken, latest]);
     now += WAIT_MS - minute;
     await step(end === "crash" ? "crash" : "pass");
     expect(calls).toEqual(end === "open" ? ["new"] : []);
@@ -200,11 +202,36 @@ test("a bad earlier interval stays red without delaying a newer cut or repeating
     await step("pass");
     for (let i = 0; i < 8; i++) {
       seed = (seed * 16807) % (2 ** 31 - 1);
-      await step(["restart", "offline", "pass"][seed % 3]!);
+      await step(["restart", "offline", "pass", "replay"][seed % 4]!);
     }
     now += WAIT_MS; await step("pass");
-    expect(calls).toEqual(end === "open" ? ["new"] : []);
+    expect(calls).toEqual([...(end === "open" ? ["new"] : []), ...(bad ? [] : ["old"])]);
   }
+});
+for (const source of ["old memory", "pending interval"]) test(`replay from ${source} survives two failed refreshes`, async () => {
+  const first = new Date(start).setHours(10, 0);
+  const turn = { id: "work", runs: [cut(first - minute)] };
+  now = first - hour;
+  await pass(deps());
+  t3State(state, [turn]);
+  const interval = { previous: iso(start - 10 * hour), at: iso(first) };
+  const seen = { version: 1, server: { pid: 202, startedAt: iso(first) } };
+  const legacy = source === "old memory";
+  writeFileSync(join(dir, "wake-memory.json"), JSON.stringify({ woken: {}, continued: {}, posted: {}, open: legacy ? undefined : {} }));
+  writeFileSync(join(dir, "wake-relaunch.json"), JSON.stringify({ ...seen, pending: legacy ? undefined : [interval],
+    relaunch: legacy ? { ...interval, cut: 1, continued: 0, due: 1, left: 0, why: {} } : null }));
+  runs(303, first + 10 * minute); alive = [303]; now = first + 10 * minute + WAIT_MS;
+  const failed: (string | undefined)[] = [];
+  await pass(deps({ cuts: (from, at, only) => {
+    if (from === at) { failed.push(only); throw Error("unreadable"); }
+    return cutThreads(state, from, at, only);
+  } }));
+  expect(failed).toEqual([undefined, "work"]);
+  expect(sent).toEqual([]);
+  expect(json("wake-relaunch.json").relaunch.olderOpen).toBe(1);
+  await pass(deps()); await pass(deps());
+  expect(sent).toEqual(["work"]);
+  expect(json("wake-memory.json").open).toEqual({});
 });
 test("a snoozed older cut wakes once when its snooze ends", async () => {
   await relaunched([interrupted()]);
