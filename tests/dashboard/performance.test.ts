@@ -93,6 +93,7 @@ test("coalesces cold and expired API reads, serves last good on failure, then re
     expect(overlapping).not.toBeNull();
     for (const stale of overlapping ?? []) {
       expect(stale.headers.get("X-Tokenlayer-Data-Stale")).toBe("refreshing");
+      expect(Math.floor(Number(stale.headers.get("X-Tokenlayer-Data-Age")) / 1000)).toBe(16);
       expect(await stale.json()).toEqual(body);
     }
     expect(reads).toBe(2);
@@ -101,6 +102,7 @@ test("coalesces cold and expired API reads, serves last good on failure, then re
   }
   const fallback = await get(path, { "X-Tokenlayer-Refresh": "1" });
   expect(fallback.headers.get("X-Tokenlayer-Data-Stale")).toBe("refresh-failed");
+  expect(Number(fallback.headers.get("X-Tokenlayer-Data-Age"))).toBeGreaterThanOrEqual(16_000);
   expect(await fallback.json()).toEqual(body);
   expect(reads).toBe(2);
 
@@ -109,6 +111,7 @@ test("coalesces cold and expired API reads, serves last good on failure, then re
   pending.resolve();
   const recovered = await get(path, { "X-Tokenlayer-Refresh": "1" });
   expect(recovered.headers.get("X-Tokenlayer-Data-Stale")).toBeNull();
+  expect(Number(recovered.headers.get("X-Tokenlayer-Data-Age"))).toBeLessThan(1000);
   expect(await recovered.json()).not.toEqual(body);
   expect(reads).toBe(3);
   await get("/api/metrics?window=7d");
