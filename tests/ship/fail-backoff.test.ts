@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClickHouse } from "../../src/lib/clickhouse";
@@ -33,38 +33,49 @@ function fixture() {
     recover: () => { failure = undefined; }, advance: (ms: number) => { now += ms; }, now: () => now };
 }
 
-for (const mode of ["stuck", "idle", "mixed", "recovery"]) test(`15-minute heartbeat during file backoff: ${mode}`, async () => {
+for (const mode of ["stuck", "idle", "mixed", "recovery", "unreadable", "occasional"]) test(`15-minute heartbeat during file backoff: ${mode}`, async () => {
   const f = fixture();
   const beats: HeartbeatRow[] = [];
   const heartbeat = new Heartbeat({ async insert(_table, rows) { beats.push(rows[0] as HeartbeatRow); } }, "m1");
-  if (mode === "idle") await shipOnce(f.opts);
+  const unreadable = mode === "unreadable" || mode === "occasional";
+  if (unreadable) chmodSync(f.path, 0);
+  else if (mode === "idle") await shipOnce(f.opts);
   else if (mode === "mixed") {
     f.opts.maxRecordBytes = 1024;
     writeFileSync(join(f.opts.roots[0].dir, "bad.jsonl"), "x".repeat(2048) + "\n");
   } else f.fail();
 
   let deferred = 0;
-  for (let tick = 0; tick < 90; tick++) {
+  for (let tick = 0; tick < (unreadable ? 180 : 90); tick++) {
+    if (mode === "occasional" && tick === 120) writeFileSync(join(f.opts.roots[0].dir, "good.jsonl"), f.line("good"));
     if (mode === "mixed") appendFileSync(f.path, f.line("good"));
     if (mode === "recovery" && tick === 3) f.recover();
     let pass: PassOutcome;
     try {
       const result = await shipOnce(f.opts);
       deferred += result.deferred ?? 0;
-      pass = { ...result, durationMs: 0 };
+      pass = { ...result, deferredStore: result.deferredStore, durationMs: 0 };
     } catch (error) {
       expect(error).toBeInstanceOf(AggregateError);
-      pass = { files: 0, lines: 0, bytes: 0, durationMs: 0, error };
+      pass = { files: 0, lines: 0, bytes: 0, deferredStore: 0, durationMs: 0, error };
     }
     await heartbeat.beat(pass, f.now());
     f.advance(10_000);
+    if (unreadable && tick === 89) {
+      expect(f.state().failures?.[f.path]?.source).toBe("file");
+      expect(beats.some(b => b.result === "ok")).toBe(true);
+      beats.length = 0;
+    }
   }
   const ok = beats.filter(b => b.result === "ok").length;
   const classes = [...new Set(beats.filter(b => b.result === "error").map(b => b.error_class))];
   const verdict = heartbeatFailing("local", { n: beats.length, ok, classes });
   expect(verdict).toMatchObject({ value: mode === "stuck" ? 15 : 0 });
   expect(classes).toEqual(mode === "idle" ? [] : ["file_errors"]);
-  if (mode === "stuck") {
+  if (unreadable) {
+    expect(f.rows).toHaveLength(mode === "occasional" ? 1 : 0);
+    expect(beats.some(b => b.result === "ok" && !b.lines)).toBe(true);
+  } else if (mode === "stuck") {
     expect(deferred).toBe(85);
     expect(f.attempts()).toBe(5);
     expect(ok).toBe(0);
