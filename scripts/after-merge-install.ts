@@ -85,6 +85,12 @@ export function prelude(mac: Mac, o: Options) {
     'REPO=$HOME/Gits/tokenlayer; TL=$HOME/.config/tokenlayer; APP=$TL/app/$S; CUR=$TL/app/current',
     `LA=$HOME/Library/LaunchAgents; D=gui/$(id -u); B=$TL/backups/after-merge-${quote(o.stamp)}; MARK=$TL/after-merge/$S`,
     `CH="$HOME"/${quote(o.clickhouse)}`,
+    `root_ready() {
+  [[ $(git -C "$REPO" symbolic-ref -q HEAD) == refs/heads/main ]] || { echo "root checkout is not on main"; return 1; }
+  git -C "$REPO" diff --cached --quiet HEAD && git -C "$REPO" diff --quiet HEAD || {
+    echo "root checkout has local changes"; return 1
+  }
+}`,
     // Reader (capped) login unless a second env file is named; clickhouse-writer.env sets the writer.
     'chq() { ( set +x; set -a; . "$TL/clickhouse.env"; [[ -n ${2:-} ]] && . "$TL/$2"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" -q "$1" ); }',
     // One top-level field of a loaded job (pid, runs, state, program, "last exit code"); empty when not loaded.
@@ -308,6 +314,7 @@ export function drift(mac: Mac, allowClickhouse: boolean) {
 
 /** The steps, in the order they run. Every M1 step runs here; every M4 step over ssh macbook-pro. */
 export function plan(o: Options): Step[] {
+  const checkoutDone = 'root_ready && [[ $(git -C "$REPO" rev-parse HEAD) == "$S" ]]';
   const snapshot = 'diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null';
   const ratchetLoaded = '[[ -f "$MARK/m1-ratchet-live.loaded" && $(lf com.tokenlayer.ratchet-live program) == /opt/homebrew/bin/bun ]]';
   const steps: Step[] = [
@@ -315,25 +322,25 @@ export function plan(o: Options): Step[] {
     {
       id: 'm1-commit', mac: 'm1', title: 'the commit is a full SHA on origin/main', from: 'R10 §4 A (pin a main SHA)', after: [],
       apply: [],
-      verify: '[[ $S =~ ^[0-9a-f]{40}$ ]] && git -C "$SELF" cat-file -e "$S^{commit}" && git -C "$SELF" merge-base --is-ancestor "$S" origin/main',
-      checks: 'full SHA, present here, an ancestor of origin/main (fetch first)', rollback: '',
+      verify: '[[ $S =~ ^[0-9a-f]{40}$ ]] && git -C "$SELF" cat-file -e "$S^{commit}" && git -C "$SELF" merge-base --is-ancestor "$S" origin/main && root_ready',
+      checks: 'full SHA on origin/main (fetch first), root on main with no tracked changes', rollback: '',
     },
     {
       id: 'm4-reachable', mac: 'm4', title: 'the M4 answers over ssh', from: 'R2 §2 (same ssh options)', after: [],
-      apply: [], verify: 'echo "reachable; booted $(sysctl -n kern.boottime | sed "s/.*} //")"', checks: 'ssh -o BatchMode=yes -o ConnectTimeout=5 exits 0', rollback: '',
+      apply: [], verify: 'echo "reachable; booted $(sysctl -n kern.boottime | sed "s/.*} //")" && root_ready',
+      checks: 'ssh exits 0, root on main with no tracked changes', rollback: '',
     },
     // ── Code on disk: root checkouts at S, then the pinned release (nothing runs it until a job is repointed) ──
     ...(['m1', 'm4'] as const).map((mac): Step => ({
-      id: `${mac}-checkout`, mac, title: 'root checkout fast-forwarded to the commit', from: 'Sol brief §5 (pull the root checkout), R10 §4 A', after: [mac === 'm1' ? 'm1-commit' : 'm4-reachable'],
-      done: '[[ $(git -C "$REPO" rev-parse HEAD) == "$S" ]]',
+      id: `${mac}-checkout`, mac, title: 'root checkout fast-forwarded to the commit', from: 'Sol brief §5 (pull the root checkout), R10 §4 A', after: ['m1-commit', 'm4-reachable'],
+      done: checkoutDone, markerValid: checkoutDone,
       capture: 'git -C "$REPO" rev-parse HEAD',
       apply: [
         'git -C "$REPO" fetch -q origin',
-        '[[ $(git -C "$REPO" symbolic-ref --short HEAD) == main ]] || { echo "root checkout is not on main"; exit 1; }',
-        'git -C "$REPO" diff --quiet HEAD || { echo "root checkout has local changes"; exit 1; }',
+        'root_ready',
         'git -C "$REPO" merge --ff-only "$S"',
       ],
-      verify: '[[ $(git -C "$REPO" rev-parse HEAD) == "$S" ]]', checks: 'HEAD is the commit, on main',
+      verify: checkoutDone, checks: 'HEAD is the commit, on main with no tracked changes',
       rollback: 'git -C ~/Gits/tokenlayer reset --keep $BEFORE   # only until the jobs leave the checkout',
     })),
     ...(['m1', 'm4'] as const).map((mac): Step => ({
@@ -507,7 +514,7 @@ fi`,
         'within 300 ran_ok com.tokenlayer.ratchet-live',
         'for r in ship_heartbeat_age_s_m1 ship_heartbeat_age_s_m4; do v=$(cd "$TL/ratchet-live" && /opt/homebrew/bin/bun ratchet/live.ts $r); echo "$r $v"; [[ $v == skip ]] || awk -v v="$v" "BEGIN { exit !(v <= 900) }"; done',
       ].join(' && '),
-      checks: 'snapshot = the pinned tree; its run at load exits 0; both heartbeat rows read ≤ 900 s, not MISSING',
+      checks: 'snapshot = the pinned tree; its run at load exits 0; measured heartbeat ages are ≤ 900 s',
       rollback: 'if [[ -d "$B/ratchet-live" ]]; then { [[ ! -e "$TL/ratchet-live" ]] || mv "$TL/ratchet-live" "$B/failed-snapshot"; } && mv "$B/ratchet-live" "$TL/ratchet-live" && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"; else echo "No snapshot backup for this retry. Use the first run’s $TL/backups/after-merge-<stamp>/ratchet-live"; fi',
     },
     // ── Drift last, per Mac ──
@@ -575,6 +582,7 @@ export async function run(o: RunOptions): Promise<Outcome> {
   const script = (mac: Mac, body: string, before = '', applied = false) =>
     `${prelude(mac, o)}\nSELF=${mac === 'm1' ? quote(o.self) : '$REPO'}; BEFORE=${quote(before)}; APPLIED=${applied ? 1 : 0}\n${body}`;
   const changed: Step[] = [];
+  const unmeasured: string[] = [];
   const before: Record<string, string> = {};
   let failed: Step | undefined;
   let releaseLock: string | undefined;
@@ -719,7 +727,20 @@ free=$(df -g / | awk 'NR==2{print $4}')
         if (h.code !== 0) { failed = s; log(`      CHECK FAILED on ${s.health.mac} (exit ${h.code}): ${s.health.checks}`); break; }
       }
       if (s.apply.length && (!already || s.done)) {
-        const saved = await o.exec(s.mac, script(s.mac, `mkdir -m 700 -p "$MARK" && { [[ -f "$MARK/${s.id}" ]] || touch "$MARK/${s.id}"; }`), 'apply', s.id);
+        const path = `"$MARK/${s.id}"`;
+        let save = `{ [[ -f ${path} ]] || touch ${path}; }`;
+        if (s.id === 'm1-ratchet-live') {
+          // Refresh the receipt even when the posting job did not need another reload.
+          const rows = Array.from(v.out.matchAll(/^ship_heartbeat_age_s_(m[14]) (skip|\d+(?:\.\d+)?)$/gm), ([row, mac, age]) => {
+            if (age !== 'skip') return row;
+            const note = `heartbeat age not measured on ${mac.toUpperCase()}`;
+            log(indent(note));
+            unmeasured.push(note);
+            return note;
+          });
+          save = `printf '%s\\n' ${quote(rows.join('\n'))} > ${path}`;
+        }
+        const saved = await o.exec(s.mac, script(s.mac, `mkdir -m 700 -p "$MARK" && ${save}`), 'apply', s.id);
         if (saved.code !== 0) { failed = s; log('      FAILED to save marker'); break; }
       }
       log(`      ok: ${s.checks}`);
@@ -732,7 +753,7 @@ free=$(df -g / | awk 'NR==2{print $4}')
     if (!changed.length) log('  (nothing was changed)');
     for (const s of [...changed].reverse()) if (s.rollback) log(`  ${s.mac} ${s.id}: ${paste(s.rollback, o, before[s.id])}`);
     log('Steps already in place before this run were not changed and need no rollback. Fix the cause and rerun: finished steps are skipped.');
-  } else if (o.apply) log('\nDONE: every step is in place and checked.');
+  } else if (o.apply) log(unmeasured.length ? `\nDONE: installed with ${unmeasured.join(', ')}.` : '\nDONE: every step is in place and checked.');
   log(`\nNot part of this run: R12's repartition (own window, receipts/R12.md §5)${o.clickhouseWindow ? '' : '; the ClickHouse job repoint (approved window, --clickhouse-window)'}; dropping credentials_snap and R7's scratch tables (Etan); the bundle-usage-bytes tighten-back PR.`);
   return { ok: !failed, changed, failed, before };
 }

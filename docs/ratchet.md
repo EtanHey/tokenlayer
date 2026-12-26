@@ -154,8 +154,9 @@ outbox does not have yet, with their old time, and then its own. A line may be r
 the append, or if the outbox was emptied before the next run. If the state cannot be saved, the lines are posted anyway
 and the job fails; they may then repeat too. A power cut is not covered (nothing is flushed to the disk by force).
 
-Before rolling back `ratchet-live`, post any lines under `unsent` in `ratchet-live-state.json` by hand.
-The old job drops them. After rollback, compare the `fail` list in the job log with the open alarms.
+Before rolling `ratchet-live` back to a job whose state file has no `version`, post by hand those lines under `unsent` in
+`ratchet-live-state.json` that the outbox does not have yet: the old job drops them. It also posts a second `FAIL` for a
+row that was missing already. After the rollback, compare the `fail` list in the job log with the open alarms.
 The old job can leave the `ch_live_query_p95_ms` alarm open after recovery.
 A rollback to the version before the store's clock counts a reading by that clock still under `waiting` together with the
 next one by the old clock: remove nothing, but check the first `ch_live_query_p95_ms` line after the rollback by hand.
@@ -274,12 +275,24 @@ It prints `skip`, with the reason on stderr, while the M4 sleeps, is away or jus
 while a problem is younger than its limit, unless another part already proves a fault. A hub that cannot be read is
 `MISSING`. The posted line says in words what is wrong and names no thread or account.
 
-Install from a merged tree (the job runs from a snapshot, so a worktree cleanup cannot break it). Set `OUTBOX` to the orc outbox file first; its path stays out of this public repo:
+#### The snapshot the job runs from
+
+The [after-merge install](after-merge-install.md) replaces this copy of a merged tree and keeps the old one in its backups.
+Never replace it by hand: a failure half-way leaves no alarm job. Only an M1 without a copy needs this, after a
+[pin](pinned-installs.md#pin-a-single-mac). First make the copy:
 
 ```sh
-dest=~/.config/tokenlayer/ratchet-live; rm -rf "$dest.new"; mkdir -p "$dest.new"
-git archive origin/main | tar -x -C "$dest.new" && rm -rf "$dest" && mv "$dest.new" "$dest"
-TOKENLAYER_RATCHET_OUTBOX=$OUTBOX scripts/deploy/setup.sh ratchet-live   # later runs keep the installed outbox
+dest=~/.config/tokenlayer/ratchet-live
+test ! -e "$dest" && test -s ~/.config/tokenlayer/app/current/ratchet/live-schedule.ts && mkdir "$dest.new" &&
+  cp -Rp ~/.config/tokenlayer/app/current/. "$dest.new" && mv "$dest.new" "$dest" && echo copied
+```
+
+Without `copied`, look at what is there. A `ratchet-live.new` is an unfinished copy: look into it, rename it, and run the
+block again. After `copied`, install the job. If only this fails, repeat only this. `OUTBOX` is the orc outbox file; its
+path stays out of this public repo:
+
+```sh
+test -n "$OUTBOX" && TOKENLAYER_RATCHET_OUTBOX=$OUTBOX ~/Gits/tokenlayer/scripts/deploy/setup.sh ratchet-live m1
 ```
 
 Normal tests retain 40-trial shipper property smoke checks (`TOKENLAYER_PROPERTY_N` defaults to 40).

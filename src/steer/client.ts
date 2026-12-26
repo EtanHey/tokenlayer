@@ -33,7 +33,7 @@ export class HubClient implements SteerHub {
 
   /** Retained as a fail-closed boundary for old callers: steer never writes. */
   async setPriority(id: string, priority: number): Promise<void> {
-    throw Error("steer is read-only; use fable drain");
+    throw Error("steer is read-only; use fable partition");
   }
 
   private async request(method: string, path: string, body?: unknown): Promise<unknown> {
