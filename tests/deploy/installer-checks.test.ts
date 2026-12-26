@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { plan, prelude, quote, run } from '../../scripts/after-merge-install';
@@ -321,11 +321,111 @@ test('KeepAlive rejects a terminating signal on a later run even without an exit
   expect(drain(spawning + '; if (( elapsed == 45 )); then result="last terminating signal = Abort trap: 6"; fi')).toBe(1);
 });
 
+// Persist only this step's fake Mac between runs. Setup can stop after writing the plist.
+function retryFixture(id: string) {
+  const home = mkdtempSync(join(tmpdir(), 'retry-'));
+  const lines: string[] = [];
+  const shell = (script: string) => {
+    const r = spawnSync('/bin/bash', ['-c', `
+      launchctl() {
+        case $1 in
+          print) printf '\\tprogram = /opt/homebrew/bin/bun\\n\\truns = %s\\n\\tlast exit code = 0\\n' "$(wc -l < "$HOME/actions")"
+            if [[ -f $HOME/busy ]]; then printf '\\tpid = 77\\n'; fi ;;
+          *) echo "$1" >> "$HOME/actions" ;;
+        esac
+      }
+      sleep() { echo scheduled >> "$HOME/actions"; }
+      plutil() { cat "$4"; }
+      git() { tar -cf - -C "$APP" .; }
+      bun() { case $1 in build) echo built > "\${!#}" ;; ratchet/live.ts) if [[ -f $HOME/late ]]; then echo 999; else echo skip; fi ;; esac; }
+      ${script.replace(/\/opt\/homebrew\/bin\/bun(?= (build|-e|ratchet\/live.ts) )/g, 'bun')}
+    `], { encoding: 'utf8', env: { HOME: home } });
+    return { code: r.status ?? 99, out: r.stdout.trim() };
+  };
+  const init = shell(`${prelude(step(id).mac, options)}
+    mkdir -p "$APP/scripts/deploy" "$LA" "$TL/bin" "$TL/ratchet-live"
+    echo old > "$TL/bin/jev.js"; echo old > "$TL/bin/usage.js"
+    echo shim > "$LA/com.tokenlayer.usage.plist"
+    echo old > "$HOME/actions"
+    cat > "$APP/scripts/deploy/setup.sh" <<'SETUP'
+#!/bin/bash
+echo /opt/homebrew/bin/bun > "$HOME/Library/LaunchAgents/com.tokenlayer.$1.plist"
+[[ ! -f $HOME/stop ]] || exit 42
+echo reload >> "$HOME/actions"
+SETUP
+    chmod +x "$APP/scripts/deploy/setup.sh"`);
+  expect(init.code).toBe(0);
+  return {
+    home, shell, lines,
+    actions: () => readFileSync(join(home, 'actions'), 'utf8').trim().split('\n'),
+    install: (stopAfter = false) => run({ ...options, self: '/repo', apply: true, log: l => lines.push(l),
+      exec: async (_, script, kind, key) => key === id ? shell(script) :
+        { code: stopAfter && key === 'm4-drift' && kind === 'verify' ? 1 : 0, out: '' } }),
+    close: () => rmSync(home, { recursive: true, force: true }),
+  };
+}
+
+for (const id of ['m4-usage-plist', 'm1-ratchet-live']) {
+  test(`${id} retries after the file write, then skips a finished reload`, async () => {
+    const f = retryFixture(id);
+    try {
+      writeFileSync(join(f.home, 'stop'), '');
+      expect((await f.install()).failed?.id).toBe(id);
+      rmSync(join(f.home, 'stop'));
+      expect((await f.install()).ok).toBe(true);
+      expect((await f.install()).ok).toBe(true);
+      expect(f.actions()).toEqual(['old', 'reload']);
+    } finally { f.close(); }
+  });
+  test(`${id} leaves an active job alone and retries later`, async () => {
+    const f = retryFixture(id);
+    try {
+      writeFileSync(join(f.home, 'busy'), '');
+      expect((await f.install()).failed?.id).toBe(id);
+      expect(f.actions()).toEqual(['old']);
+    } finally { f.close(); }
+  });
+}
+
+test('retry after ratchet setup checks the heartbeat without posting twice', async () => {
+  const f = retryFixture('m1-ratchet-live');
+  try {
+    writeFileSync(join(f.home, 'late'), '');
+    expect((await f.install()).failed?.id).toBe('m1-ratchet-live');
+    rmSync(join(f.home, 'late'));
+    expect((await f.install()).ok).toBe(true);
+    expect(f.actions()).toEqual(['old', 'reload']);
+  } finally { f.close(); }
+});
+
+for (const id of ['m1-jev-bundle', 'm4-jev-bundle', 'm4-usage-bundle'])
+  test(`${id} checks marked bytes, retires the marker on rollback and reinstalls`, async () => {
+    const f = retryFixture(id);
+    try {
+      const bin = join(f.home, '.config/tokenlayer/bin');
+      const file = join(bin, id.includes('usage') ? 'usage.js' : 'jev.js');
+      expect((await f.install(true)).failed?.id).toBe('m4-drift');
+      const undo = f.lines.find(l => l.startsWith(`  ${step(id).mac} ${id}: `))!.split(': ')[1];
+      expect((await f.install()).ok).toBe(true);
+      expect(f.actions()).toEqual(['old', 'kickstart']);
+      expect(f.shell(undo).code).toBe(0);
+      expect(readFileSync(file, 'utf8')).toBe('old\n');
+      expect(existsSync(join(bin, '..', 'after-merge', options.sha, id))).toBe(false);
+      expect((await f.install()).ok).toBe(true);
+      expect(readFileSync(file, 'utf8')).toBe('built\n');
+      for (const path of id.includes('usage') ? [file, join(bin, 'threads-m4.js')] : [file]) {
+        writeFileSync(path, 'wrong');
+        expect((await f.install()).ok).toBe(true);
+        expect(readFileSync(path, 'utf8')).toBe('built\n');
+      }
+    } finally { f.close(); }
+  });
+
 test('usage ignores pre-reload bytes but catches a new shim failure even outside the last five lines', () => {
   const usage = step('m4-usage-plist');
   const verify = (line: string, rotate = false) => check(usage.id, `
     plutil() { echo /opt/homebrew/bin/bun; }
-    lf() { echo 0; }
+    launchctl() { printf '\\tprogram = /opt/homebrew/bin/bun\\n\\truns = 1\\n\\tlast exit code = 0\\n'; }
     # GNU stat in CI uses different format codes from the Macs.
     if [[ $OSTYPE == linux* ]]; then
       stat() { command stat -c "\${2//%z/%s}" "$3"; }
@@ -443,7 +543,7 @@ for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelc
     const launchd = (pid: string) => `${scheduled(name, 900)}
       launchctl() { [[ $1 != print ]] || printf '\\tprogram = %s/bin/job\\n${pid}' "$CUR"; }`;
     expect(check(job.id, launchd('\\tpid = 4242\\n'), `
-      out=$(${job.apply.join('\n')})
+      out=$(set -e; ${job.apply.join('\n')}) && exit 93
       [[ $out != *'reload com.tokenlayer.${name}'* && $out == *'com.tokenlayer.${name} is running'* ]] || exit 95
       ! grep -qx '${name} m1' "$HOME/actions" || exit 94
       ${job.verify}`)).toBe(0);

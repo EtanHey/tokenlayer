@@ -26,8 +26,10 @@ export type Step = {
   after: string[];
   /** Read-only. Exit 0: already in place, so apply is skipped (the check still runs). */
   done?: string;
-  /** A previously successful restart is only reusable while the plist still follows the pin. */
+  /** Read-only evidence required to reuse this commit's marker. */
   markerValid?: string;
+  /** Refuse to reload a running interval job before touching its files. */
+  idleJob?: string;
   /** Read-only. Its output is handed to verify and rollback as $BEFORE (a PID, a run count, the old pin). */
   capture?: string;
   apply: string[];
@@ -127,9 +129,16 @@ export function prelude(mac: Mac, o: Options) {
     // Job $1's own result in that scan: ok, -- (ignored) or DRIFT. Empty when the scan stopped before naming the job.
     'drift_state() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); sed -nE "s/^(ok|--|DRIFT) +$1(:.*)?$/\\1/p" <<<"$out"; }',
     // An interval job ran again since $2 runs (kickstart keeps the count) and exited 0.
-    'fresh_runs() { [[ $(lf $1 runs) -gt ${2:-0} && $(lf $1 "last exit code") == 0 ]]; }',
-    // A reloaded job (bootout + bootstrap resets the count) finished a run with exit 0.
-    'ran_ok() { [[ $(lf $1 "last exit code") == 0 ]]; }',
+    'fresh_runs() { [[ $(lf $1 runs) -gt ${2:-0} && -z $(lf $1 pid) && $(lf $1 "last exit code") == 0 ]]; }',
+    // Successful setup bootstraps a new service with no exit history. Sample one generation.
+    `ran_ok() {
+  launchctl print "$D/$1" 2>/dev/null | awk -F ' = ' '
+    $1 == "\\tprogram" && $2 == "/opt/homebrew/bin/bun" { bun=1 }
+    $1 == "\\truns" && $2 + 0 > 0 { ran=1 }
+    $1 == "\\tlast exit code" && $2 == "0" { ok=1 }
+    $1 == "\\tpid" || $1 == "\\tlast terminating signal" { busy=1 }
+    END { exit !(bun && ran && ok && !busy) }'
+}`,
     // The newest ship heartbeat of Mac $1 in the last 2 min is ok.
     "beat_ok() { [[ $(chq \"SELECT argMax(result, ingested_at) FROM tokenlayer.ship_heartbeat WHERE machine = '$1' AND ingested_at > now() - 120\") == ok ]]; }",
     'ping_ok() { curl -fsS -m 5 http://127.0.0.1:8123/ping >/dev/null; }',
@@ -156,6 +165,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
     id: `${mac}-${name}`,
     mac,
     done: absent,
+    idleJob: interval ? label : undefined,
     markerValid: current,
     capture: interval ? `echo $(lf ${label} runs)` : `echo $(lf ${label} pid)`,
     apply: [
@@ -165,7 +175,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
         // setup.sh reloads what it renders. Reload an unchanged plist too: an earlier run may have stopped before its reload.
         // But not while the job is running: the bootout would kill that run (for hubupdate, perhaps mid-upgrade).
         // A scan that failed before naming this job says nothing about its plist: stop, never render on a guess.
-        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; elif [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; elif [[ -n $(lf ${label} pid) ]]; then echo "${label} is running: reload skipped"; else ${reload}; fi` :
+        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; elif [[ -n $(lf ${label} pid) ]]; then echo "${label} is running: reload skipped"; exit 1; elif [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; else ${reload}; fi` :
         `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; else ${restart}; fi`,
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
@@ -215,20 +225,27 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
   const titles = '$TL/bin/threads-m4.js';
   const withTitles = name === 'usage';
   const label = job(name);
+  const receipt = `"$MARK/${mac}-${name}-bundle.sha256"`;
+  const digest = (built: boolean) => (withTitles ? [name, 'threads-m4'] : [name])
+    .map(n => `shasum -a 256 < "$TL/bin/${built ? `.${n}.js.new` : `${n}.js`}"`).join(' && ');
   return {
     id: `${mac}-${name}-bundle`,
     mac,
+    markerValid: `[[ -s ${receipt} ]] && actual=$(${digest(false)}) && [[ $actual == "$(cat ${receipt})" ]]`,
     capture: `echo $(lf ${label} runs)`,
     apply: [
       'mkdir -m 700 -p "$B"',
       `(cd "$APP" && /opt/homebrew/bin/bun build ${entry} --target=bun --outfile "$TL/bin/.${name}.js.new")`,
       ...(withTitles ? [
         '(cd "$APP" && /opt/homebrew/bin/bun build src/usage/m4-main.ts --target=bun --outfile "$TL/bin/.threads-m4.js.new")',
+      ] : []),
+      `{ ${digest(true)}; } > ${receipt} || exit 1`,
+      ...(withTitles ? [
         `if [[ -f "${titles}" ]]; then cp -p "${titles}" "$B/threads-m4.js"; fi`,
         `mv -f "$TL/bin/.threads-m4.js.new" "${titles}"`,
       ] : []),
       `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; ` +
-        `else cp -p "${live}" "$B/${name}.js" 2>/dev/null || true; mv "$TL/bin/.${name}.js.new" "${live}"; launchctl kickstart -k "$D/${label}"; fi`,
+        `else cp -p "${live}" "$B/${name}.js" 2>/dev/null || true; mv "$TL/bin/.${name}.js.new" "${live}"; launchctl kickstart "$D/${label}"; fi`,
       `shasum -a 256 "${live}" | cut -c1-16`,
     ],
     // StartInterval 60: a run after the install must exit 0 within 90 s, whether or not the bundle changed.
@@ -258,6 +275,8 @@ export function drift(mac: Mac, allowClickhouse: boolean) {
 
 /** The steps, in the order they run. Every M1 step runs here; every M4 step over ssh macbook-pro. */
 export function plan(o: Options): Step[] {
+  const snapshot = 'diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null';
+  const ratchetLoaded = '[[ -f "$MARK/m1-ratchet-live.loaded" && $(lf com.tokenlayer.ratchet-live program) == /opt/homebrew/bin/bun ]]';
   const steps: Step[] = [
     // ── Preflight: read-only, before anything changes ──
     {
@@ -332,7 +351,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       done: '[[ $(stat -f %Lp "$TL/clickhouse-writer.env") == 600 ]] && grep -qx CLICKHOUSE_USER=tokenlayer_writer "$TL/clickhouse-writer.env"',
       apply: ['"$APP/scripts/deploy/copy-password.sh" m1 clickhouse-writer.env </dev/null'],
       verify: '[[ $(stat -f %Lp "$TL/clickhouse-writer.env") == 600 ]] && grep -qx CLICKHOUSE_USER=tokenlayer_writer "$TL/clickhouse-writer.env"',
-      checks: 'clickhouse-writer.env mode 600, user tokenlayer_writer (value of the password never read)', rollback: 'nothing reads it until the M4 ship restarts; leave it',
+      checks: 'clickhouse-writer.env mode 600, user tokenlayer_writer (value of the password never read)', rollback: 'echo "nothing reads it until the M4 ship restarts; leave it"',
     },
     {
       id: 'm1-schema', mac: 'm1', title: 'tables 008a, 010a and 016 (each with its materialized view) and 012, the repo rule, views 006 and 009 (one file each, as tokenlayer)', from: 'J2 (#175 008a), R5 (#181), C1 (#187), R7 (#191), R2 (010a), H1 (#200 012), Sol §5', after: ['m1-clickhouse-config'],
@@ -414,10 +433,11 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     },
     {
       id: 'm4-usage-plist', mac: 'm4', title: 'usage plist back to its template: /opt/homebrew/bin/bun, not the vite-plus shim', from: 'R9 (after merge), R11 §4.3', after: ['m4-usage-bundle'],
-      done: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]]',
+      idleJob: job('usage'),
+      markerValid: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun && $(lf com.tokenlayer.usage program) == /opt/homebrew/bin/bun ]]',
       capture: 'log="$HOME/Library/Logs/tokenlayer/usage.log"; if [[ -f $log ]]; then stat -f "%i %z" "$log"; else echo "0 0"; fi',
       apply: ['mkdir -m 700 -p "$B"', 'cp -p "$LA/com.tokenlayer.usage.plist" "$B/"', '"$APP/scripts/deploy/setup.sh" usage'],
-      verify: `[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]]
+      verify: `[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]] || exit 1
 within 90 ran_ok com.tokenlayer.usage
 log="$HOME/Library/Logs/tokenlayer/usage.log"
 if [[ -f $log ]]; then
@@ -433,22 +453,29 @@ fi`,
     // ── The ratchet-live snapshot last: both ships beat first, or the heartbeat rows read MISSING and post a false FAIL ──
     {
       id: 'm1-ratchet-live', mac: 'm1', title: 'ratchet-live snapshot of the commit, plist re-rendered (its run at load posts real state)', from: 'R1 (docs/ratchet.md), R2/R3 snapshots, H1/H2 order, Sol §5', after: ['m1-ship', 'm4-ship', 'm1-schema', 'm1-jev-bundle'],
-      done: '[[ -d $APP ]] || exit 3; diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null',
-      capture: 'echo $(lf com.tokenlayer.ratchet-live runs)',
+      idleJob: job('ratchet-live'),
+      // Setup already starts one posting run. Resume its checks after an interrupted wait.
+      done: `${ratchetLoaded} && ${snapshot}`,
+      markerValid: `${ratchetLoaded} && ${snapshot}`,
       apply: [
         'mkdir -m 700 -p "$B"',
+        'rm -f "$MARK/m1-ratchet-live.loaded"',
+        `if ! ${snapshot}; then`,
         'rm -rf "$TL/ratchet-live.new" && mkdir -p "$TL/ratchet-live.new"',
         'git -C "$REPO" archive "$S" | tar -x -C "$TL/ratchet-live.new"',
         'mv "$TL/ratchet-live" "$B/ratchet-live" && mv "$TL/ratchet-live.new" "$TL/ratchet-live"',
+        'fi',
+        'if [[ -n $(lf com.tokenlayer.ratchet-live pid) ]]; then echo "com.tokenlayer.ratchet-live is running: reload skipped"; exit 1; fi',
         '"$APP/scripts/deploy/setup.sh" ratchet-live',
+        'touch "$MARK/m1-ratchet-live.loaded"',
       ],
       verify: [
-        'diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null',
+        snapshot,
         'within 300 ran_ok com.tokenlayer.ratchet-live',
         'for r in ship_heartbeat_age_s_m1 ship_heartbeat_age_s_m4; do v=$(cd "$TL/ratchet-live" && /opt/homebrew/bin/bun ratchet/live.ts $r); echo "$r $v"; [[ $v == skip ]] || awk -v v="$v" "BEGIN { exit !(v <= 900) }"; done',
       ].join(' && '),
       checks: 'snapshot = the pinned tree; its run at load exits 0; both heartbeat rows read ≤ 900 s, not MISSING',
-      rollback: 'rm -rf ~/.config/tokenlayer/ratchet-live && mv "$B/ratchet-live" ~/.config/tokenlayer/ratchet-live && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"',
+      rollback: 'if [[ -d "$B/ratchet-live" ]]; then mv "$TL/ratchet-live" "$B/failed-snapshot" && mv "$B/ratchet-live" "$TL/ratchet-live" && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"; fi',
     },
     // ── Drift last, per Mac ──
     {
@@ -469,6 +496,12 @@ fi`,
       rollback: '',
     })),
   ];
+  for (const s of steps) {
+    if (s.id.endsWith('-bundle')) s.verify = `(${s.markerValid}) || exit 1\n${s.verify}`;
+    if (!s.rollback) continue;
+    const marker = `$HOME/.config/tokenlayer/after-merge/${o.sha}/${s.id}`;
+    s.rollback = `rm -f "${marker}"${s.id === 'm1-ratchet-live' ? ` "${marker}.loaded"` : ''}; ${s.rollback}`;
+  }
   return steps;
 }
 
@@ -629,8 +662,12 @@ free=$(df -g / | awk 'NR==2{print $4}')
       }
       const applied = !already && s.apply.length > 0;
       if (applied) {
+        if (s.idleJob) {
+          const idle = await o.exec(s.mac, script(s.mac, `[[ -z $(lf ${s.idleJob} pid) ]]`), 'probe', s.id);
+          if (idle.code !== 0) { failed = s; log(`      ${s.idleJob} is running: reload skipped`); break; }
+        }
         changed.push(s);
-        const a = await o.exec(s.mac, script(s.mac, ['mkdir -m 700 -p "$MARK"', ...s.apply].join('\n'), before[s.id]), 'apply', s.id);
+        const a = await o.exec(s.mac, script(s.mac, ['mkdir -m 700 -p "$MARK"', `rm -f "$MARK/${s.id}"`, ...s.apply].join('\n'), before[s.id]), 'apply', s.id);
         if (a.out) log(indent(a.out));
         if (a.code !== 0) { failed = s; log(`      FAILED (exit ${a.code})`); break; }
       } else if (already) log('      already in place: skipped');
@@ -642,7 +679,10 @@ free=$(df -g / | awk 'NR==2{print $4}')
         if (h.out) log(indent(h.out));
         if (h.code !== 0) { failed = s; log(`      CHECK FAILED on ${s.health.mac} (exit ${h.code}): ${s.health.checks}`); break; }
       }
-      if (s.apply.length) await o.exec(s.mac, script(s.mac, `mkdir -m 700 -p "$MARK" && touch "$MARK/${s.id}"`), 'apply', s.id);
+      if (s.apply.length && (!already || s.done)) {
+        const saved = await o.exec(s.mac, script(s.mac, `mkdir -m 700 -p "$MARK" && { [[ -f "$MARK/${s.id}" ]] || touch "$MARK/${s.id}"; }`), 'apply', s.id);
+        if (saved.code !== 0) { failed = s; log('      FAILED to save marker'); break; }
+      }
       log(`      ok: ${s.checks}`);
     }
   } finally {
