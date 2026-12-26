@@ -178,7 +178,7 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
       const timely = age <= VENDOR_LIMITS.reading_stale_s && age >= -VENDOR_LIMITS.future_tolerance_s;
       const until = (w: { resets_at: string | null }) => iso(w.resets_at) === null ? Infinity : Date.parse(iso(w.resets_at)!);
       const binding = !past(iso(v.resets_at)) ? { pct: num(v.pct), resets_at: iso(v.resets_at) }
-        : (v.windows ?? []).filter(w => num(w.pct) !== null && until(w) > now).sort((a, b) => b.pct - a.pct || until(b) - until(a))
+        : (v.windows ?? []).filter(w => num(w.pct) !== null && until(w) > now).sort((a, b) => b.pct - a.pct || (Date.parse(b.resets_at ?? "") || 0) - (Date.parse(a.resets_at ?? "") || 0))
           .map(w => ({ pct: num(w.pct), resets_at: iso(w.resets_at) }))[0];
       if (binding && timely) return { id, used_pct: binding.pct, resets_at: binding.resets_at, read_at, stale: false, source: "live" as const,
         pools, ...limitWindows(id, v, true, now) };
