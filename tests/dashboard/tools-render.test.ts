@@ -4112,6 +4112,78 @@ for (const width of [1440, 390])
     expect(got).toEqual(want);
   }, 90_000);
 
+// s14 finding 3: the project rows are drawn again every minute inside a part of the page that stays, and each drawing
+// used to add its own three handlers to it. 61 drawings later there is still one set, no handler reads rows that are
+// gone, and the readouts still work. Chrome itself counts the handlers.
+test.skipIf(!chrome)("Spend: 61 drawings of the project rows leave one set of handlers, and no old one runs", async () => {
+  const segments = spendSegments(israelDay(now), now);
+  let only: string | null = "golems";
+  const server = serveOverview(true, undefined, undefined, undefined, null, {}, { spend: (sql) => {
+    const out: any = segments(sql);
+    return only && Array.isArray(out) && !sql.includes("first_day") ? out.filter((r: any) => r.project === only) : out;
+  } });
+  const b = shared;
+  const handlers = async () => {
+    const { result } = await b.send("Runtime.evaluate", { expression: "document.querySelector('#spend-rows')" });
+    const { listeners } = await b.send("DOMDebugger.getEventListeners", { objectId: result.objectId });
+    const by: Record<string, number> = {};
+    for (const l of listeners) by[l.type] = (by[l.type] ?? 0) + 1;
+    return by;
+  };
+  const ONE = { pointerdown: 1, pointerleave: 1, pointermove: 1 };
+  const rows = (ok: (m: any) => boolean) => until(b, `JSON.stringify({ n: document.querySelectorAll('#spend-rows .track[data-r]').length,
+    hub: !!document.querySelector('#spend-rows .row:not(.apps)') })`, ok);
+  const click = (sel: string) => b.evaluate(`document.querySelector(${JSON.stringify(sel)}).click(); true`);
+  // The last project's bar: its middle, read by the pointer or a finger. `state` is the open readout.
+  const last = async () => JSON.parse(await b.evaluate(`(() => { const t = [...document.querySelectorAll('#spend-rows .track[data-r]')].at(-1);
+    t.scrollIntoView({ block: 'center' }); const r = t.getBoundingClientRect(); return JSON.stringify({ x: r.left + 4, y: r.top + r.height / 2 }); })()`));
+  const state = (ok: (m: any) => boolean) => until(b, `(() => { const tip = document.querySelector('#spend-rows .rows-tip');
+    return JSON.stringify({ on: tip.classList.contains('on'), n: tip.querySelector('.r-n')?.textContent ?? null, step: tip.querySelector('.r-step')?.textContent ?? null,
+      open: document.querySelectorAll('#spend-rows .row.apps.on').length }); })()`, ok);
+  const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.faults = []; addEventListener('error', (e) => faults.push(e.message));" });
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await b.goto(`http://127.0.0.1:${server.port}/spend?span=lastweek`);
+    await rows((m) => m.n === 1);
+    const counts = [await handlers()];
+    // 60 more drawings by regrouping, then one with more projects than any of the earlier ones had.
+    await b.evaluate(`for (let i = 0; i < 60; i++) document.querySelector('#spend-by button[data-value=' + (i % 2 ? 'agent' : 'model') + ']').click(); true`);
+    counts.push(await handlers());
+    only = null;
+    await click("#refresh-now");
+    const { n } = await rows((m) => m.n > 1);
+    const p = await last();
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
+    const read = await state((m) => m.on);
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+    const closed = await state((m) => !m.on);
+    expect({ faults: await b.evaluate("faults.length"), counts, open: read.open, closed: closed.open }).toEqual({ faults: 0, counts: [ONE, ONE], open: 1, closed: 0 });
+    // Each further tap still steps to the project's next part, once.
+    await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    try {
+      const steps: (string | null)[] = [];
+      const at = await last();
+      for (let i = 0; i < 3; i++) {
+        await b.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+        await b.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        steps.push((await state((m) => m.on && (i === 0 || m.step !== steps.at(-1)))).step);
+      }
+      expect(new Set(steps).size).toBeGreaterThan(1);
+    } finally { await b.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+    // Changing the source takes the handlers away with the rows they read; coming back brings one set.
+    await click("#spend-source button[data-value=hub]");
+    await rows((m) => m.hub);
+    expect(await handlers()).toEqual({});
+    await click("#spend-source button[data-value=apps]");
+    await rows((m) => m.n === n);
+    expect([await handlers(), await b.evaluate("faults.length")]).toEqual([ONE, 0]);
+  } finally {
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await b.send("Page.navigate", { url: "about:blank" });
+    server.stop(true);
+  }
+}, 60_000);
+
 // Review #302 B2: a current agy read that did not report Gemini's weekly window; the M4 transfer has it. The tile shows
 // the transfer's number with its source, and every other tile keeps agy's own current read.
 test.skipIf(!chrome)("Antigravity agy-gap: a missing agy window takes the transfer's current window at desktop and phone widths", async () => {
