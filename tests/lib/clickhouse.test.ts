@@ -125,12 +125,12 @@ describe("fixed-schema database admission", () => {
     });
   }
   // The other tables keep the token: fable_switch_events is a plain MergeTree, where a second copy would stay.
-  test("only the shipper's and the drain's tables ask ClickHouse to store a retry again", async () => {
+  test("only tables with replay-safe readers ask ClickHouse to store a retry again", async () => {
     const { s, seen, client } = server(() => new Response(""));
     try {
-      for (const table of ["session_events", "proxy_usage", "fable_switch_events", "systemone_calls", "vendor_usage", "usage_daily"])
+      for (const table of ["session_events", "proxy_usage", "systemone_calls", "raw_documents", "vendor_usage", "fable_switch_events", "usage_daily"])
         await client.insert(table, [{ a: 1 }], "fixture-token");
-      expect(seen.map(u => u.searchParams.get("deduplicate_insert"))).toEqual(["disable", "disable", null, null, null, null]);
+      expect(seen.map(u => u.searchParams.get("deduplicate_insert"))).toEqual(["disable", "disable", "disable", "disable", null, null, null]);
     } finally { s.stop(true); }
   });
   test("generic env, direct construction and raw-client cloning retain arbitrary database and raw bytes", async () => {

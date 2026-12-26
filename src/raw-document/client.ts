@@ -1,4 +1,4 @@
-import { ClickHouse, encodeRow, RAW_BYTES, type ClickHouseConfig } from '../lib/clickhouse';
+import { ClickHouse, encodeRow, RAW_BYTES, setInsertDeduplication, type ClickHouseConfig } from '../lib/clickhouse';
 
 /** Explicit raw-only HTTP profile. The shared live client has no bounded transport dependency. */
 export type RawClickHouseConfig = ClickHouseConfig & {
@@ -52,7 +52,7 @@ export class RawClickHouse {
     try {
     if (rows.length === 0) return;
     const params = new URLSearchParams({ query: `INSERT INTO ${this.config.database}.${table} FORMAT JSONEachRow`, async_insert: "0" });
-    if (dedupToken) params.set("insert_deduplication_token", dedupToken);
+    setInsertDeduplication(params, table, dedupToken);
     const parts: Buffer[] = []; let size = 0;
     for (const row of rows) {
       if (Buffer.isBuffer((row as { [RAW_BYTES]?: Buffer })?.[RAW_BYTES]) && (row as { [RAW_BYTES]: Buffer })[RAW_BYTES].length > this.#limits.maxRequestBytes) throw Error('CLICKHOUSE_BOUNDED_REFUSED');
