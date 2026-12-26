@@ -61,16 +61,16 @@ function redactJson(line: string): string {
 function redactTorn(text: string) {
   // Match fields independently of earlier quotes. Leave the value's opening
   // quote available as a possible key start if this name isn't sensitive.
-  const field = /("[^"]{1,128}")\s*:\s*(?=")/g;
+  const key = /("[^"]{1,128}")\s*:\s*(?=")/g;
   for (let pass = 0; pass < 4; pass++) {
     let out = "", from = 0, m;
-    while ((m = field.exec(text))) {
+    while ((m = key.exec(text))) {
       if (!isKey(parse(m[1]) ?? m[1])) continue;
-      const at = field.lastIndex + 1;
-      field.lastIndex = quoteEnd(text, at);
-      if (at === field.lastIndex) continue;
+      const at = key.lastIndex + 1;
+      key.lastIndex = quoteEnd(text, at);
+      if (at === key.lastIndex) continue;
       out += text.slice(from, at) + MARK;
-      from = field.lastIndex;
+      from = key.lastIndex;
     }
     // A key block can span multiple quoted pieces or expose another match.
     const next = redactText(out + text.slice(from));
@@ -86,7 +86,10 @@ export function redactArchiveLine(raw: Buffer): Buffer {
   try { line = decoder.decode(raw); } catch { return raw; }
   const eol = line.match(/\r?\n$/)?.[0] ?? "";
   try {
-    const out = parse(line) === undefined ? redactTorn(line.replace(/\r?\n$/, "")) + eol : redactJson(line);
+    // A field value may contain the start of a larger text match.
+    const out = parse(line) === undefined
+      ? redactTorn(redactText(line.replace(/\r?\n$/, ""))) + eol
+      : redactJson(line);
     return out === line ? raw : Buffer.from(out);
   } catch {
     return Buffer.from(MARK + eol);

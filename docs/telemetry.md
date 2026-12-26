@@ -231,7 +231,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
     (`sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`, `AIza`, `ya29.`, `glpat-`, JWTs), URL passwords,
     and `…password/secret/api_key/…_token = value` assignments.
   
-  For torn records and other non-JSON text, the shipper sets the line ending aside. It finds quoted
+  For torn records and other non-JSON text, the shipper sets the line ending aside and applies the text
+  rules first, before masking a field can remove the start of a larger match. It then finds quoted
   sensitive names up to 128 UTF-16 code units long followed by a colon and a quoted value, regardless of
   earlier quotes. It masks the value up to the next unescaped quote or the end of the text. It then checks
   the entire text for secret patterns, including private key blocks split across quoted pieces. These two

@@ -131,6 +131,15 @@ test("non-JSON key blocks span quoted pieces and keep the line ending", () => {
   }
 });
 
+test("non-JSON fields cannot erase the start of a text match before it is hidden", () => {
+  const lines = [
+    '"clientSecret":"s\\\\one...Secret":  "[' + word + '"}',
+    '"cookie": "t one' + pemLine("BEGIN") + '","' + word + '","' + pemLine("END") + '"]',
+  ];
+  expect(lines.map(line => redactText(line).includes(word))).toEqual([false, false]);
+  expect(lines.map(line => red(line).includes(word))).toEqual([false, false]);
+});
+
 test("non-JSON sensitive fields survive missing or stray earlier quotes", () => {
   for (const key of ["cookie", "token", "id_token", "password", "authorization"]) {
     for (const prefix of ['{"text":"the budget for this ta{"type":"user",', 'rest of text",', '{"text":"B\\{"type":"user",']) {
