@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error untyped ratchet guard
@@ -12,6 +12,50 @@ type Step = Record<string, unknown> & { name?: string; run?: string; env?: Recor
 type Job = Record<string, unknown> & { needs?: string | string[]; if?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
 
 const text = readFileSync(".github/workflows/ci.yml", "utf8");
+const sensors = ["/sys/class/hwmon", "/sys/class/thermal", "/sys/devices/system/edac"];
+function startsClickHouse({ run = "" }: Step) {
+  return run.split(/\n|&&|;/).some(part => {
+    const command = part.trim().replace(/^(?:\w+=\S+\s+)+/, "").replace(/^timeout\s+(?:-\S+\s+)*\S+\s+/, "");
+    return /^(?:bun (?:run test\b|test\b|scripts\/test-temp-cleanup\.ts)|node .*ratchet\/(?:ci-unit-suite|table)\.mjs|(?:\S*\/)?clickhouse(?:-server)?\b)/.test(command);
+  });
+}
+function sensorLoop({ run = "", ...step }: Step) {
+  const before = run.split(/^for sensor in /m)[0]!;
+  if ("if" in step || (before.match(/^\s*if\b/gm)?.length ?? 0) !== (before.match(/^\s*fi\b/gm)?.length ?? 0)) return;
+  return run.match(/^for sensor in [\s\S]*?^done$/m)?.[0];
+}
+test("wrapped starts count and a conditional sensor loop does not", () => {
+  for (const run of ["N=20 bun test ./a.test.ts", "timeout 5m bun test", "bun run typecheck && bun test", "true; bun test"])
+    expect(startsClickHouse({ run }), run).toBe(true);
+  expect(sensorLoop({ run: "if false; then\nfor sensor in x; do\n:\ndone\nfi" })).toBeUndefined();
+});
+const workflowFiles = readdirSync(".github/workflows", { withFileTypes: true })
+  .filter(entry => entry.isFile() && /\.ya?ml$/.test(entry.name));
+for (const { name: file } of workflowFiles) test(`${file} hides sensors before each job's first ClickHouse start`, () => {
+  const { jobs } = Bun.YAML.parse(readFileSync(join(".github/workflows", file), "utf8")) as { jobs: Record<string, Job> };
+  const checked = new Set<string>();
+  for (const [name, { steps = [] }] of Object.entries(jobs)) {
+    const first = steps.findIndex(startsClickHouse);
+    // A new installer with an unfamiliar launch command needs an explicit ordering check too.
+    if (first < 0 && !steps.some(s => /pkg=["']?clickhouse-common-static/.test(s.run ?? ""))) continue;
+    expect(first, name).toBeGreaterThanOrEqual(0);
+    const loop = steps.slice(0, first).map(sensorLoop).find(Boolean);
+    expect(loop, name).toBeDefined();
+    if (checked.has(loop!)) continue;
+    checked.add(loop!);
+    // Refuse every mount, including the last one, under the runner's errexit setting.
+    const result = Bun.spawnSync(["bash", "-eu", "-c", `sudo() {
+      echo "$*" >&2
+      printf 'denied\\r\\nreason\\n' >&2
+      return 1
+    }
+    ${loop}`]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString().trim().split("\n")).toEqual(sensors.map(path =>
+      `::warning::Could not hide ${path} from ClickHouse: mount -t tmpfs -o ro,nosuid,nodev,noexec tmpfs ${path} denied reason`));
+  }
+  if (file === "ci.yml" || file === "test.yml") expect(checked.size).toBeGreaterThan(0);
+});
 const after = ["ci", "raise-floor"];
 const suites = { "suite-main-parallel": ["base", "parallel"], "suite-main-serial": ["base", "serial"], "suite-pr-parallel": ["candidate", "parallel"], "suite-pr-serial": ["candidate", "serial"] };
 const needs = (job: Job) => [job.needs ?? []].flat().sort();
