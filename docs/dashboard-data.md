@@ -26,10 +26,11 @@ Its response contains:
   The page's Both accounts view adds the Fable meters in the browser, with no API change. Each account counts as
   its own percentage left of its own Fable allowance (the hub's per-account `7d_oi` utilization). The total is in those
   per-account points, out of 100% per current account; the hub sends no allowance sizes, so it is not a weighted
-  amount, and the tile says so. Only current readings count: `fresh`, or `held` (no Fable request since the reading).
+  amount, and the tile says so. Only current readings count: `fresh`, `held` (no Fable request since the reading)
+  or `inferred-full` ([full since its reset](usage-json.md#claude-capacity-after-a-reset)).
   A `stale` reading is shown as dated last-known usage with its age, out of the total. An account whose `status` is
   `disabled` is shown as disabled with its last reading, out of the total. The hub sends no Fable entitlement signal,
-  so `state: "none"` (no Fable reading) and `"reset-since"` (no reading since its reset) are unknown: out of the total,
+  so `state: "none"` (no Fable reading) is unknown: out of the total,
   named, never counted as 0% or as full, and never shown as "not on this account" on the account's own view either.
   A genuine 100% used is 0% left and counts. Each account's row keeps its own reset beside its held or stale
   evidence; the tile names a reset "first" only when every account's next reset is known, else the "earliest known".
@@ -161,10 +162,9 @@ with the last percentage and an Israel-time "Unchanged since …" line, without 
 This proves absence of recorded hub traffic only, not usage outside the hub or requests not drained yet.
 The scan is bounded to eight days with `max_execution_time=5`; older observations, failed queries,
 unknown resets or positive counts stay `stale`. A fresh reading stays `fresh`.
-The existing `reset-since` state and null percentage are retained when the reset has passed.
 Other quota readings become stale after ten minutes; heartbeat data after three minutes; spend after
 fifteen minutes without a request. Each threshold is returned in `limits`. A passed reset without
-new quota metadata gives null utilization and an explicit `reset-since` state. Burn restarts on
+a newer reading gives 0% used and the state `inferred-full`. Burn restarts on
 reset changes or a drop of two points or more below the line's high (overlapping requests interleave
 readings either side of a 1% tick, so a one-point dip is noise), requires a 15-minute span, and uses the first-to-last
 linear method from `src/usage/projection.ts`. These are estimates of hub-visible traffic.
@@ -546,5 +546,6 @@ The card shows the lower remaining percentage among the windows that still apply
 the observation time in Israel time. Each window expires at its entered reset time or after its full
 length (five hours or seven days), whichever comes first. The card adds the elapsed age after seven days.
 Hand readings do not enter quota history or pace calculations. When the JSON usage command has succeeded in
-the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically"; otherwise
-it shows the hand reading and names why the automatic one is not shown.
+the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically". After that, a hand
+reading takes over only if it is newer than every automatic reading and T3 Code has sent no current one; the card then
+names why the automatic one is not shown. Otherwise the automatic card stays, with the age of its old readings.

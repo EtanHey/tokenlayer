@@ -81,7 +81,7 @@ Bun and ClickHouse on PATH are required. Under Node, the runner looks up Bun onc
 
 Unit-test count must be at least main's passing count, so removed/skipped tests reduce it. Integration tests must execute without skips.
 
-Throughput uses a trusted median-of-five benchmark on both source trees: >=15 MB/s and >=75% of main. A green main push measures the trusted main tree, then a separate main-only write job commits `max(existing floor, floor(0.8 * median * 100) / 100)`. It never lowers the floor, refuses nonfinite medians, and rejects a push if main advanced meanwhile. The token is read-only on PR runs. The bot's floor-only commit does not trigger another Actions run. The M1 floor remains 20 MB/s, report-only until R1.
+Throughput uses a trusted median-of-five benchmark on both source trees: >=15 MB/s and >=75% of main. After a green main push, a separate read-only job puts a raised floor, `max(existing floor, floor(0.8 * median * 100) / 100)`, in its job summary as a diff. It commits nothing: apply the diff with a normal PR. Nonfinite medians are refused. The M1 floor remains 20 MB/s, report-only until R1.
 
 Local: `RATCHET_BASE_REF=origin/main node /path/to/trusted/ratchet/table.mjs ratchet/rows.json`. Approved migrations also need a saved PR event in `GITHUB_EVENT_PATH`; omit it to verify fail-closed behavior. Main push runs compare main against itself, since PR policy was checked before merge.
 
@@ -89,7 +89,7 @@ R1 numeric max rows may specify `allowance` (absolute units), `growth` (fraction
 
 The trusted base archives its R1 harness and fixtures, then imports each source tree's serializers, shipper and schema. Policy is checked against the PR base; measurements use the commit that `main` had when the run started, including stacks. One run-scoped receipt per tree shares the expensive replay across rows and never reuses a previous invocation.
 
-The replay generates 50,000 deterministic lines and verifies every row through FINAL. The judge samples `ship-ingest-rows-s` using five alternating base/PR pairs through the same trusted harness, comparing the two medians and printing all ten samples. Each sample includes production parsing, batching and confirmed inserts at unlimited replay rate. `--ingest-sample` never reuses a receipt. Keep ingest throughput report-only until three CI runs justify a band of at least 25%; local measurements do not establish shared-runner variance. Append-to-FINAL lag is one observed replay per tree.
+The replay generates 50,000 deterministic lines and verifies every row through FINAL. The judge samples `ship-ingest-rows-s` using five alternating base/PR pairs through the same trusted harness, comparing the two medians and printing all ten samples. Each sample includes production parsing, batching and confirmed inserts at unlimited replay rate. `--ingest-sample` never reuses a receipt. A PR whose median is below 75% of the base's fails. Append-to-FINAL lag is one observed replay per tree.
 
 Numeric CI rows may set `reportOnly: true`: they still run, display main/PR values, budget and delta, and show REPORT ONLY without gating on the threshold. Missing/failed measurements still fail. Changing this flag on an existing row requires the same exact disclosure and label as other policy changes. Use report-only CI wall times alongside `runner: m1` twins until deployment activates hardware measurements; CI still reports M1 rows as pending deploy.
 
@@ -435,12 +435,11 @@ same option sequence and assertions while limiting the number of simultaneous
 starts. Hosted CI prints file wall times for these three suites after grading,
 including completed file timings from a timed-out suite.
 
-The `ci` workflow prepends the runner's own hostname to `/etc/hosts` on IPv4 and IPv6 loopback
-before the property and ratchet suites. It logs bounded `getent hosts` timings
+The `ci` and `test` workflows prepend the runner's own hostname to `/etc/hosts` on IPv4 and IPv6 loopback
+before their ClickHouse tests. They log bounded `getent hosts` timings
 before and after; the before probe may fail, while the after probe must succeed.
-The `test` workflow runs the ClickHouse tests without this hosts step.
-This tests the self-hostname DNS hypothesis on both suites without server flags.
-Revert that workflow step independently of the expanded boot diagnostics.
+Without the step, a ClickHouse start can wait out a resolver timeout of about 5 s.
+Revert it independently of the expanded boot diagnostics.
 Milestones distinguish DNS updates, metadata loading and listener protocols using
 fixed prefixes only. The trusted base keeps its older milestone vocabulary until
 adoption. Acceptance requires eight consecutive green hosted CI runs, recording
