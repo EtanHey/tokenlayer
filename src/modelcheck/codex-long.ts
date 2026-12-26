@@ -4,6 +4,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { ClickHouse } from "../lib/clickhouse";
+import { codexTotalSql } from "../lib/codex-total";
 import { sanitizeOutput, writeOut } from "../lib/egress";
 import { loadEnvFiles } from "../lib/env";
 import { repoFromCwd } from "../lib/repo";
@@ -23,24 +24,34 @@ type Query = (sql: string) => Promise<Record<string, unknown>[]>;
 const limits = `SETTINGS max_execution_time=${QUERY_LIMIT_S}, readonly=1`;
 
 /**
- * A turn is one prompt with everything it set off: one task_started line. A model call is one token_count line.
- * Lines count by content hash, so a rewritten file that shipped its lines again counts once. Lines dated after `now`
- * (a Mac's clock ahead) are left out everywhere.
+ * A recent token_count only makes a file a candidate. Count the first time each total appeared over its
+ * whole life, even when a refresh crosses the cutoff. Older lines with only last_token_usage (missing or
+ * null total) and task_started turns still count by content hash. Ignore future lines throughout.
  */
 const threadsSQL = (now: Date) => {
   const table = "tokenlayer.session_events", at = `toDateTime64('${toClickHouseTime(now.getTime())}', 3, 'UTC')`;
-  return `WITH active AS (
+  const cutoff = `${at} - INTERVAL ${ACTIVE_MS / HOUR} HOUR`;
+  return `WITH candidates AS (
   SELECT DISTINCT machine, path FROM ${table}
-  WHERE type = 'event_msg' AND role = 'token_count' AND ts > ${at} - INTERVAL ${ACTIVE_MS / HOUR} HOUR AND ts <= ${at}
+  WHERE type = 'event_msg' AND role = 'token_count' AND ts > ${cutoff} AND ts <= ${at}
+), firsts AS (
+  WITH if(role = 'token_count', ${codexTotalSql}, '{}') AS total
+  SELECT machine, path, role, min(ts) AS first_ts
+  FROM ${table}
+  PREWHERE type = 'event_msg' AND role IN ('task_started', 'token_count') AND ts <= ${at} AND (machine, path) IN candidates
+  WHERE role = 'task_started' OR total != '{}'
+    OR (token_total = 'null' AND notEmpty(JSONExtractKeys(raw, 'payload', 'info', 'last_token_usage')))
+  GROUP BY machine, path, role, if(total = '{}', content_hash, total)
 ), life AS (
-  SELECT machine, path, uniqExactIf(content_hash, role = 'task_started') AS turns,
-    arraySort(groupUniqArrayIf(toUnixTimestamp64Milli(ts), role = 'token_count')) AS calls
-  FROM ${table} WHERE type = 'event_msg' AND role IN ('task_started', 'token_count') AND ts <= ${at} AND (machine, path) IN active
+  SELECT machine, path, countIf(role = 'task_started') AS turns,
+    arraySort(groupUniqArrayIf(toUnixTimestamp64Milli(first_ts), role = 'token_count')) AS calls
+  FROM firsts
   GROUP BY machine, path
+  HAVING maxIf(first_ts, role = 'token_count') > ${cutoff}
 ), context AS (
   SELECT machine, path, argMax(cwd, ts) AS cwd, argMax(ifNull(model, ''), ts) AS model,
     argMax(JSONExtractString(raw, 'payload', 'effort'), ts) AS effort
-  FROM ${table} WHERE type = 'turn_context' AND ts <= ${at} AND (machine, path) IN active GROUP BY machine, path
+  FROM ${table} WHERE type = 'turn_context' AND ts <= ${at} AND (machine, path) IN candidates GROUP BY machine, path
 )
 SELECT machine, path, turns, calls, cwd, model, effort FROM life LEFT JOIN context USING (machine, path) ${limits}`;
 };

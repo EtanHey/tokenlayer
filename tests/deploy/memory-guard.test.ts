@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { clickhouseConfig, configureClient, render } from '../../scripts/deploy/deploy';
-import { buildRollupSQL } from '../../src/usage-daily/rollup';
+import { buildRollupSQL, readLimits } from '../../src/usage-daily/rollup';
+import { checksumsSQL, sharesSQL } from '../../src/usage-daily/shares';
+import { recentDay } from '../support/recent-day';
 import { parseEnv } from '../../src/lib/env';
 
 const GiB = 1024 ** 3;
@@ -34,6 +36,8 @@ test('writer rollup and dry run both bound the expensive SELECT', () => {
     expect(sql).toContain('max_bytes_ratio_before_external_sort=0');
     expect(sql.includes('readonly=1')).toBe(readonly);
   }
+  // The scheduled run's own reads of session_events carry the same limits.
+  for (const sql of [checksumsSQL(['p']), sharesSQL([{ machine: 'm1', path: '/a' }], ['p'], recentDay(7))]) expect(sql).toContain(`\n${readLimits()}`);
 });
 
 test('the rollup carries the repo rule itself, so an install or a rollback cannot pair it with another version', () => {
