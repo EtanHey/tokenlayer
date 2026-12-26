@@ -225,7 +225,7 @@ if (import.meta.main) {
         writeOut(JSON.stringify({ ...res, rows: undefined }, null, 2));
       } else {
         writeOut(
-          `rollup-daily mode=${res.mode} applied=${res.applied} window_start=${res.windowStartDay ?? "all"} today_il=${res.todayIl} rows_computed=${res.rowsComputed} rows_written=${res.rowsWritten} tombstones=${res.tombstonesWritten} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} source_paths=${res.sourcePaths} read=${res.read.mode} paths_read=${res.read.pathsRead ?? "all"} check=${res.read.check}`,
+          `rollup-daily mode=${res.mode} applied=${res.applied} window_start=${res.windowStartDay ?? "all"} today_il=${res.todayIl} rows_computed=${res.rowsComputed} rows_written=${res.rowsWritten} tombstones=${res.tombstonesWritten} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} source_paths=${res.sourcePaths} read=${res.read.mode} paths_read=${res.read.pathsRead ?? "all"} check=${res.read.check}${res.read.fault ? " ROLLUP_FAULT" : ""}`,
         );
         if (res.heldGroups.length > 0) {
           writeOut(`held groups (left unchanged, not relabelled): ${res.heldGroups.length}`);

@@ -320,6 +320,7 @@ Spilling cannot guarantee that joins, windows or aggregate states fit. A read th
 fails with code 241. A failed rollup SELECT leaves the previous rows in place for the next 15-minute run.
 An ordinary scheduled run stays far below these limits, because it reads
 [only the files that changed](#what-a-scheduled-rollup-reads); its once-a-day full computation runs one machine at a time.
+If that one fails, the changed files still give the rows; if reading those fails, the run does the full computation.
 The server limits cover both logins. The writer has its own password in
 `~/.config/tokenlayer/clickhouse-writer.env` (mode 600, loaded last by their plists), so the reader's password cannot
 lift the cap. Its hash is rendered into `clickhouse.xml`; `scripts/deploy/setup.sh config` applies a template or
@@ -553,9 +554,12 @@ and works out again only the files whose rows changed (`src/usage-daily/shares.t
 
 1. It compares each partition's parts (`system.parts`: names and hashes) with the last run's. An insert, a merge, retention
    or a dropped or replaced partition all show there.
-2. For changed partitions only, it takes one checksum per file, from narrow columns and never from `raw`.
-3. Files with another checksum are read again, whole, by the same SQL rule as the full computation. The daily rows are the
-   sum of all shares, and are then compared with `usage_daily` as before.
+2. For changed partitions only, it takes one checksum per file, over every stored column the rule reads except `raw`. So a
+   correction in place (`ALTER TABLE ... UPDATE`) is seen, but not one of `raw` alone that changes only the launcher's name
+   (`entrypoint`, `originator`): run `--full` after such a repair, or wait for the daily check.
+3. Files with another checksum are read again, whole, by the same SQL rule as the full computation, and the same statement
+   takes the checksums of the lines it read. The daily rows are the sum of all shares, and are then compared with
+   `usage_daily` as before.
 
 `ingested_at` plays no part in this. It is set when an insert starts, so a slow insert or a clock step can land behind any
 "last run", and rows that retention removes never show in it.
@@ -563,12 +567,24 @@ and works out again only the files whose rows changed (`src/usage-daily/shares.t
 - **The state is a cache:** `~/.local/state/tokenlayer/usage-daily.json` on the M1 (mode 600; it holds file paths and session
   ids, like the shipper's state). Without it, after a change of the rule, a ClickHouse upgrade or a new `session_events` table,
   and for a longer window than it covers, the next run reads every file of the window again, in batches. Nothing else is lost,
-  and `usage_daily` keeps its rows meanwhile. Deleting the file is always safe.
-- **Once per Israel day** the full computation runs as well, one machine after the other, and must give the same rows. If it does not,
-  its rows are published, the log says `differed from the full computation`, and the next run reads every file again.
-  `bin/tokenlayer rollup-daily --days 7 --full` does this at once.
-- **Always the full computation, without the file:** `--all`, `--machine` and `--dry-run`, or an empty
-  `TOKENLAYER_USAGE_DAILY_STATE` for the job. That variable can also name another file.
-- **The log line** ends in `read=changed paths_read=12 check=none`. `read=rebuilt` on every run means the file cannot be written
-  or read.
+  and `usage_daily` keeps its rows meanwhile. Deleting the file is always safe. A `usage-daily.json.*.tmp` beside it is from a
+  run that was killed while writing; a later run removes it once it is an hour old.
+- **If the changed files cannot be read** (any error), that run does the full computation instead, logs `read=full` and the
+  reason, and leaves the file as it was.
+- **Once per Israel day** the full computation runs as well, one machine after the other, and must give the same rows. Rows
+  that differ because lines arrived meanwhile are compared again without the files that moved, three times at most.
+  `bin/tokenlayer rollup-daily --days 7 --full` does this at once. `check=` in the log line says how it ended:
+  - `same`: nothing more until the next day.
+  - `different`: the full computation's rows were published. The next run reads every file again, so it logs `read=changed`
+    with a large `paths_read`.
+  - `failed`: if the full computation itself failed (its memory limit), the shares' rows were published and the next run
+    reads every file again, as above. If a later step of the check failed, the full computation's rows were published, and
+    the check runs again after an hour.
+  - `undecided`: new lines kept arriving. The full computation's rows were published, and the check runs again after an hour.
+- **Off switch:** an empty `TOKENLAYER_USAGE_DAILY_STATE` makes every run the full computation; the variable can also name
+  another file. Set it in the env file the job loads (its plist names it); an edit of the plist itself is drift. `--all`,
+  `--machine` and `--dry-run` never use the file.
+- **The log line** ends in `read=changed paths_read=12 check=none`, plus the word `ROLLUP_FAULT` when something needs a look
+  if it stays: the changed files could not be read, a check ended `different` or `failed`, no check was decided for a whole
+  day, or the file could not be written. The error log has the reason.
 - **Roll back** needs nothing: an older release ignores the file, and a newer one compares it with the store again.
