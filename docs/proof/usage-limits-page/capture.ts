@@ -33,12 +33,11 @@ async function open(side: Side, scene: SceneName, width: number, height: number,
   await tab.evaluate(() => document.fonts.ready);
   return { tab, context };
 }
-async function picture(name: string, side: Side, scene: SceneName, width: number, act?: (tab: any) => Promise<unknown>) {
+async function picture(name: string, side: Side, scene: SceneName, width: number, act?: (tab: any) => Promise<unknown>, fullPage = false) {
   const { tab, context } = await open(side, scene, width, width < 600 ? 1440 : 920);
   if (act) { await act(tab); await tab.waitForTimeout(250); }
   if (side === "after") assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, name);
-  // The before page is longer than any screen; the after page is taken at the window's own size, so an open readout stays.
-  await tab.screenshot({ path: `${dir}/${name}.png`, animations: "disabled", fullPage: side === "before" });
+  await tab.screenshot({ path: `${dir}/${name}.png`, animations: "disabled", fullPage });
   await context.close();
 }
 const over = (share: number) => async (tab: any) => {
@@ -48,7 +47,13 @@ const over = (share: number) => async (tab: any) => {
 try {
   for (const width of [1440, 390]) {
     await picture(`${width}-before`, "before", "usual", width);
+    await picture(`${width}-before-whole-page`, "before", "usual", width, undefined, true);
     await picture(`${width}-after`, "after", "usual", width);
+    for (const fuzz of [0, 5]) {
+      const base = `${dir}/${width}`, r = Bun.spawnSync(["magick", "compare", "-metric", "AE", "-fuzz", fuzz + "%", base + "-before.png", base + "-after.png", `${base}-diff-${fuzz}.png`]);
+      console.log(`${width} px, ${fuzz}%: ${r.stderr.toString().trim()} pixels differ`);
+      assert.equal(r.exitCode, 1);
+    }
     for (const scene of ["empty", "unknown"] as const) await picture(`${width}-${scene}`, "after", scene, width);
     await picture(`${width}-accounts`, "after", "usual", width, (tab) => tab.locator("#claude .accts").click());
   }

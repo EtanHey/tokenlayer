@@ -25,7 +25,8 @@ for the next ten, the resets, and when it runs out. The page draws these numbers
 ## Agents, Spend and the older reads
 
 `GET /api/overview` serves the Agents and Spend pages (`overview.js`). Its account, meter and forecast fields, and
-`/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`; they stay for their other readers.
+`/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`. No page reads those two any more;
+they still answer. BrainBar reads `/api/usage`, which is worked out from the same readings and is unchanged.
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
