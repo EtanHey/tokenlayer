@@ -4,13 +4,12 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseEnv } from 'node:util';
+import { codexTotalSql as totalSql } from '../lib/codex-total';
 
 export type UseWindow = { sessions: number; requests: number; input_tokens: number | null; output_tokens: number | null; credits: number | null };
 export type Use = { observed_at: string | null; source: string; last_error?: string; '24h'?: UseWindow; '7d'?: UseWindow };
 const VENDORS = ['antigravity', 'kiro', 'codex'], source = 'clickhouse:session_events';
 
-// Canonical cumulative usage, so JSON key order cannot re-credit a refresh.
-const totalSql = `toString(mapSort(JSONExtract(raw,'payload','info','total_token_usage','Map(String,UInt64)')))`;
 // Recent replay/revision dedup plus capped history for active Codex paths (both window cuts).
 export const useSql = (now: number) => `WITH fromUnixTimestamp64Milli(${Math.trunc(now)})-INTERVAL 1 DAY AS d,
 recent AS (SELECT if(match(path,'/[.](gemini/antigravity-cli/brain|t3/userdata/providers/antigravity)/'),
@@ -40,6 +39,28 @@ export function useBlocks(rows: Record<string, any>[], observed_at: string | nul
     const r = rows.find(x => x.v === v) ?? {};
     return [v, { observed_at, source, ...(observed_at ? { '24h': win(r, '1', v === 'kiro'), '7d': win(r, '7', v === 'kiro') } : { last_error: 'store unavailable' }) }];
   }));
+}
+
+// Only these two counted providers are published. Never copy unknown fields from the prior file.
+function validWindow(w?: UseWindow) {
+  return w && Object.keys(w).length === 5 && w.credits === null &&
+    [w.sessions, w.requests, w.input_tokens, w.output_tokens].every(n => n !== null && Number.isSafeInteger(n) && n >= 0);
+}
+
+export async function publishedUse(path: string, now = Date.now()): Promise<Record<string, Use>> {
+  try {
+    const { vendors } = await Bun.file(path).json();
+    const codex: Use = vendors.codex.use, antigravity: Use = vendors.antigravity.use;
+    const at = codex.observed_at ?? '';
+    const age = now - Date.parse(at);
+    // Allow ten seconds of timer jitter so the fifth tick doesn't slip to the sixth.
+    if (age >= 0 && age < 290_000 && new Date(at).toISOString() === at &&
+      [codex, antigravity].every(u => u.observed_at === at && u.source === source &&
+        Object.keys(u).length === 4 && validWindow(u['24h']) && validWindow(u['7d']))) {
+      return { codex, antigravity };
+    }
+  } catch { /* Missing or unreadable snapshot. */ }
+  return readUse(now);
 }
 
 const files = () => Object.assign({}, ...['ship', 'clickhouse'].map(f => {

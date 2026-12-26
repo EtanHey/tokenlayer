@@ -158,7 +158,7 @@ export async function dryRun(entries: Entry[], options: {
   const report = { import_rows: 0, import_bytes: 0, import_sessions: 0, skip_live: 0, skip_copy: 0, skip_shipper: 0, needs_shipper_backfill: 0, blocked_live: 0, live_rows: 0, needs_fetch: 0, source_changed: 0, read_errors: 0, not_transcript: 0, invalid_member_hash: 0, divergent_sessions: 0, divergent_streams: 0, unterminated_bytes: 0, sample: [] as Event[], groups: {} as Record<string, { rows: number; bytes: number; skip_live: number; skip_copy: number }> };
   const sessions = new Set<string>(), divergent = new Map<string, string>();
   const prefixes = new Map<string, Map<number, string>>();
-  const verified = new Map<string, Entry[]>();
+  const verified = new Map<string, { entry: Entry; digest: string }[]>();
   const lengths = new Map<string, number[]>();
   const sizeSets = new Map<string, Set<number>>();
   for (const e of entries) { const sizes = sizeSets.get(e.stream) ?? new Set<number>(); sizes.add(Number(e.bytes)); sizeSets.set(e.stream, sizes); }
@@ -184,7 +184,7 @@ export async function dryRun(entries: Entry[], options: {
       // an inferred or conflicting label. No archive declaration certifies itself.
       if (e.origin !== origin(e)) e.origin = "unknown";
       if (e.status === "invalid_member_hash") { report.invalid_member_hash++; blockLive(e); options.onEntry?.(e); continue; }
-      const source = e.origin === "unknown" || (e.source_kind === "live" && e.machine.toLowerCase() !== e.origin) || e.source_kind === "t3_sqlite" ? null : await options.read(e);
+      const source = e.origin === "unknown" || (e.source_kind === "live" && e.machine.toLowerCase() !== e.origin) || e.source_kind === "t3_sqlite" || /note=dataless/.test(e.sha256) ? null : await options.read(e);
       if (!source) { e.status = "needs_fetch_or_export"; report.needs_fetch++; blockLive(e); options.onEntry?.(e); continue; }
       const digest = createHash("sha256"), checkpoints = new Map<number, string>();
       let size = 0, checkpointIndex = 0; const boundaries = lengths.get(e.stream) ?? [];
@@ -200,10 +200,11 @@ export async function dryRun(entries: Entry[], options: {
         digest.update(chunk.subarray(start)); size += chunk.length;
       }
       const fullHash = digest.digest("hex");
-      if ((hashOK(e.sha256) && e.sha256 !== fullHash) || (e.bytes && Number(e.bytes) !== size)) {
+      if ((e.sha256 !== "" && e.sha256 !== fullHash) || (e.bytes && Number(e.bytes) !== size)) {
         e.status = "source_changed"; report.source_changed++; blockLive(e); options.onEntry?.(e); continue;
       }
-      e.sha256 = fullHash; e.bytes = String(size);
+      // Keep the caller's pin intact across replays. Copy comparisons use observed digests.
+      e.bytes = String(size);
       const again = await options.read(e);
       if (!again) throw new Error("source disappeared between verification and reading");
       const st = newFileState(e.harness === "codex" || /rollout-/.test(e.member_path) ? "codex" : "claude", e.harness === "t3" ? "t3" : e.harness === "codex" ? "codex" : "claude", Date.parse(e.first_ts) || 0);
@@ -266,13 +267,14 @@ export async function dryRun(entries: Entry[], options: {
       if (known?.get(size) === fullHash) e.relation = "prefix";
       else if (known && checkpoints.get(Math.max(...known.keys())) === known.get(Math.max(...known.keys()))) {
         e.relation = "canonical_verified";
-        for (const prior of verified.get(e.stream) ?? []) if (checkpoints.get(Number(prior.bytes)) === prior.sha256) { prior.relation = "prefix"; prior.selected = false; }
+        for (const { entry, digest } of verified.get(e.stream) ?? []) if (checkpoints.get(Number(entry.bytes)) === digest) { entry.relation = "prefix"; entry.selected = false; }
       }
       else if (known) { e.relation = "divergent"; divergent.set(e.stream, e.session_id); e.selected = true; }
       else { e.relation = "canonical_verified"; }
       if (!known || size > Math.max(...known.keys())) prefixes.set(e.stream, checkpoints);
-      const priorCopies = verified.get(e.stream) ?? []; priorCopies.push(e); verified.set(e.stream, priorCopies);
-      e.status = needsBackfill ? "needs_shipper_backfill" : "verified"; report.needs_shipper_backfill += needsBackfill; report.skip_shipper += skipShipper; report.import_rows += rows; report.import_bytes += bytes; report.skip_live += skipLive; report.skip_copy += skipCopy; report.live_rows += liveRows; report.unterminated_bytes += carry.length;
+      const priorCopies = verified.get(e.stream) ?? []; priorCopies.push({ entry: e, digest: fullHash }); verified.set(e.stream, priorCopies);
+      e.status = needsBackfill ? "needs_shipper_backfill" : e.sha256 ? "verified" : "unpinned";
+      report.needs_shipper_backfill += needsBackfill; report.skip_shipper += skipShipper; report.import_rows += rows; report.import_bytes += bytes; report.skip_live += skipLive; report.skip_copy += skipCopy; report.live_rows += liveRows; report.unterminated_bytes += carry.length;
       if (rows) sessions.add(e.session_id);
       report.sample.push(...sample.slice(0, Math.max(0, (options.sampleSize ?? 100) - report.sample.length)));
       const key = [e.origin, e.harness, e.repo || "unresolved"].join("\t"), group = report.groups[key] ?? { rows: 0, bytes: 0, skip_live: 0, skip_copy: 0 };
@@ -283,7 +285,7 @@ export async function dryRun(entries: Entry[], options: {
     if (pendingLive.size) throw Error("live sources must precede archives");
     const best = new Map<string, Entry>();
     for (const e of entries) if (e.status !== "not_transcript" && (!best.has(e.stream) || Number(e.bytes) > Number(best.get(e.stream)?.bytes))) best.set(e.stream, e);
-    for (const e of entries) e.selected = best.get(e.stream) === e || (e.status === "verified" && e.relation === "divergent");
+    for (const e of entries) e.selected = best.get(e.stream) === e || (["verified", "unpinned"].includes(e.status) && e.relation === "divergent");
     report.import_sessions = sessions.size; report.divergent_sessions = new Set(divergent.values()).size; report.divergent_streams = divergent.size;
     return report;
   } finally { db.close(); }
