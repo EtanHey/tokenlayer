@@ -44,12 +44,12 @@ function redactJson(line: string): string {
   // Only inspect structural bytes between quoted strings. Each array owns
   // its open blocks, keyed by field for records or null for plain strings.
   const track = /BEGIN|\\/.test(line);
-  const stack: (Set<string | null> | null)[] = [];
+  const stack: (Map<string | null, boolean> | null)[] = [];
   let field = "";
   let out = "", from = 0, secretAt = -1;
   for (let end = 0, at; (at = line.indexOf('"', end)) >= 0;) {
     if (track) for (const c of line.slice(end, at)) {
-      if (c === "[" || c === "{") stack.push(c === "[" ? new Set() : null);
+      if (c === "[" || c === "{") stack.push(c === "[" ? new Map() : null);
       else if (c === "]" || c === "}") stack.pop();
     }
     end = quoteEnd(line, at + 1) + 1;
@@ -62,14 +62,12 @@ function redactJson(line: string): string {
     }
     const key = stack.at(-1) ? null : field;
     const blocks = stack.at(-1) ?? stack.at(-2);
-    let hide = blocks?.has(key);
-    if (blocks) {
-      for (const [, edge] of value.matchAll(/-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g)) {
-        if (edge === "BEGIN") {
-          blocks.add(key);
-          hide = true;
-        } else blocks.delete(key);
-      }
+    // redactText keeps prose on the opening line. Only continuations need a full mask.
+    const hide = blocks?.has(key);
+    if (blocks) for (const [, removed, edge] of value.matchAll(/(^-)?-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g)) {
+      // A deleted closing line can only end a block opened on a deleted line.
+      if (edge === "BEGIN") blocks.set(key, !!removed);
+      else if (!removed || blocks.get(key)) blocks.delete(key);
     }
     const next = hide || (at === secretAt && value) ? MARK : redactText(value);
     if (next === value) continue;

@@ -242,8 +242,15 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
 
   The shipper recognizes `\uXXXX` escapes in keys on the line itself. It does not recursively decode keys in
   JSON embedded inside a string. A bare quote ends a torn value. A number, array or object under a sensitive
-  key is not masked as a unit. In valid JSON, string values are checked individually, so a private key block
-  split across array elements can escape detection. Other limits include unlabeled secrets in prose and a
+  key is not masked as a unit.
+
+  In a JSON list, the shipper masks private keys across strings or across the same top-level text field
+  in successive records, keeping prose around a complete key within one value. If the end marker is missing,
+  it hides all later strings or later values of that field in the list. It can miss key material across
+  separate or nested lists, inside a record among plain strings, one level deeper in a record, or in a
+  replacement diff stored as one string.
+
+  Other limits include unlabeled secrets in prose and a
   standalone `Basic` value without an `Authorization:` label. The `PWD` key names a path.
   Blank lines are skipped; an unterminated trailing line waits for LF.
   Every parsed column is a pure function of the **source** line: absent text is empty, absent/invalid time is
