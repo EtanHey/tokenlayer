@@ -46,9 +46,18 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
   const backfill = { ...old, source: "backfill" as const };
   const extraOutput = { ...old, output_tokens: 1 };
   const controls = [{ ...old, machine: "m2" }, { ...old, model: "other" }];
-  const cases: [string, UsageDailyRow[], UsageDailyRow[], UsageDailyRow[], UsageDailyRow[]?, string?][] = [
+  const kept = "300 tokens kept, some may be counted twice";
+  const cases: [string, UsageDailyRow[], UsageDailyRow[], UsageDailyRow[], UsageDailyRow[]?, string?, number?][] = [
     ["both keys change", [old], [b], [b]],
-    ["split or lost history", [old], [usage("A", 200), usage("B", 150)], [old, usage("B", 150)], [], "300 tokens kept"],
+    ["split or lost history", [old], [usage("A", 200), usage("B", 150)], [old, usage("B", 150)], [], kept],
+    ["one gain for two labels", [old, usage("D", 300)], [b], [old, b], [], undefined, 1],
+    ["backfilled sender", [backfill], [b], [backfill, b]],
+    ["whole loss exceeds net", [old], [usage("A", 100), b], [old, b], [], kept],
+    ["net match", [old], [usage("A", 200), usage("B", 100)], [usage("A", 200), usage("B", 100)]],
+    ["net output short", [extraOutput], [usage("A", 200), usage("B", 100)], [extraOutput, usage("B", 100)], [], "301 tokens kept, some may be counted twice"],
+    ["no computed peer", [old, usage("D", 50, "claude")], [], [old], [], "", 1],
+    ["unverified twin", [old, { ...b, project: "D", source: "backfill" }], [b],
+      [old, { ...b, project: "D", source: "backfill" }], [], ""],
     ["history gone", [old], [], [old], [], ""],
     ["same project", [old], [a], [a]],
     ["same project grows", [old], [usage("A", 350)], [usage("A", 350)]],
@@ -64,22 +73,32 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
     ["two destinations", [old], [b, usage("C", 300)], [old, b, usage("C", 300)]],
     ["two losses", [old, usage("C", 300, "t3")], [b], [old, usage("C", 300, "t3"), b]],
     ["counter short", [extraOutput], [b], [extraOutput, b]],
-    ["held destination", [old, { ...backfill, project: "B" }], [b], [old, { ...backfill, project: "B" }]],
+    ["held destination", [old, { ...backfill, project: "B" }], [b], [old, { ...backfill, project: "B" }], [], ""],
     ["unknown destination", [old], [usage("(other)", 400, "t3")], [usage("(other)", 400, "t3")]],
     ["Gits destination", [old], [usage("Gits", 400, "t3")], [usage("Gits", 400, "t3")]],
   ];
-  for (const [name, stored, computed, expected, arrivals, warning] of cases) {
+  for (const [name, stored, computed, expected, arrivals, warning, held] of cases) {
     test(`daily moves: ${name}`, () => {
       const next = [...computed, ...controls];
       const { after, plan } = run([...stored, ...controls], next, undefined, arrivals);
       const total = (rows: UsageDailyRow[]) => rows.reduce((sum, r) => sum + r.input_tokens, 0);
       expect(total(after) - total(controls)).toBe(total(expected));
       expect(new Set(after)).toEqual(new Set([...expected, ...controls]));
-      expect(plan.held.length).toBe(expected.some(r => stored.includes(r)) ? stored.length : 0);
+      expect(plan.held.length).toBe(held ?? (expected.some(r => stored.includes(r)) ? stored.length : 0));
       if (warning !== undefined) expect(plan.held[0]?.warning ?? "").toBe(warning);
       expect(run(after, next, undefined, arrivals).after).toEqual(after);
     });
   }
+
+  test("daily moves: a later hold keeps the warning for a published destination", () => {
+    const peer = usage("B", 10, "t3");
+    const first = run([old, peer], [peer, usage("B", 299)]);
+    const second = run(first.after, [peer, usage("B", 250)]);
+    expect(second.after).toEqual([old, peer, usage("B", 299)]);
+    for (const { plan } of [first, second]) {
+      expect(plan.held.find(h => h.project === "A")?.warning).toBe("300 tokens may be counted twice");
+    }
+  });
 
   test("a legacy day survives missing history, then moves to Codex and its corrected project once", () => {
     const stored = [row(300)];
@@ -565,11 +584,14 @@ describe("#307 R1-1: each label that already stood apart keeps every counter, wh
     expect(labels(run(after, computed).after)).toEqual(labels(after));
   });
 
-  test("another project's growth cannot fund this family's loss", () => {
+  test("an SDK gain must match the generic project's net loss exactly", () => {
     const stored = [t3(300)];
-    const { plan, after } = run(stored, [sdk(100), sdk(200, { project: "brainlayer" })]);
+    const exact = [sdk(100), sdk(200, { project: "brainlayer" })];
+    expect(run(stored, exact).after).toEqual(exact);
+    const surplus = sdk(201, { project: "brainlayer" });
+    const { plan, after } = run(stored, [sdk(100), surplus]);
     expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
-    expect(vectors(after)).toEqual({ ...vectors(stored), ...vectors([sdk(200, { project: "brainlayer" })]) });
+    expect(after).toEqual([...stored, surplus]);
   });
 
   test("mixed sources: a backfill-written legacy row beside rollup-written native rows holds the family on every retry", () => {

@@ -130,10 +130,16 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
     // A native gain can already be paying for a native loss. Only widen the search
     // for a lone generic loss, and never let a new label fund another new label.
     const unit = t3Units.get(unitOf(loss.row));
-    const candidates = isGeneric(loss.row) && loss.row.source === "rollup" && unit?.filter(loses).length === 1
-      ? [...group, ...unit.filter(c => isNewLabel(c.row))] : group;
-    const gains = candidates.filter(c => c.family !== loss.family && c.delta.some((n, i) => n > 0 && loss.delta[i]! < 0));
-    const exact = gains.filter(c => c.delta.every((n, i) => n === -loss.delta[i]!));
+    let candidates = group;
+    let delta = loss.delta;
+    if (isGeneric(loss.row) && loss.row.source === "rollup" && unit?.filter(loses).length === 1) {
+      candidates = [...group, ...unit.filter(c => isNewLabel(c.row))];
+      // Usage relabelled in place has already covered part of the generic loss.
+      const local = unit.filter(c => c.row.project === loss.row.project);
+      delta = DAILY_COUNTERS.map((_, i) => Math.min(0, local.reduce((sum, c) => sum + c.delta[i]!, 0)));
+    }
+    const gains = candidates.filter(c => c.family !== loss.family && c.delta.some((n, i) => n > 0 && delta[i]! < 0));
+    const exact = gains.filter(c => c.delta.every((n, i) => n === -delta[i]!));
     const match = exact.length === 1 ? exact[0] : gains.length === 1 ? gains[0] : undefined;
     if (!match || held.has(match.family)) continue;
     if (loss.row.source !== "rollup") {
@@ -143,13 +149,14 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
       continue;
     }
     if (exact.length === 1 || ((unknown(loss.row) || unknown(match.row)) &&
-      match.delta.every((n, i) => n + loss.delta[i]! >= 0))) moved.add(loss);
+      match.delta.every((n, i) => n + delta[i]! >= 0))) moved.add(loss);
   }
 
   for (const [f, reason] of held) {
     if (reason === "would-lower" && !lowers(families.get(f)!.filter(c => !moved.has(c)))) held.delete(f);
   }
 
+  const owned = new Set(stored.map(dailyRowKey));
   const report: HeldGroup[] = [];
   for (const [f, reason] of held) {
     const own = families.get(f)!;
@@ -160,19 +167,21 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
       // Local twins are withheld together. A different project may still publish
       // part of the same usage, even on a retry when its delta is zero.
       const split = isGeneric(c.row) && own.some(d => isNewLabel(d.row));
-      if (isGeneric(c.row) && !t3Units.get(unitOf(c.row))?.some(d =>
-        d.family !== f && computed.has(dailyRowKey(d.row)) && !held.has(d.family) &&
-        !unverified.has(dailyRowKey(d.row)))) return [];
+      if (isGeneric(c.row) && !t3Units.get(unitOf(c.row))?.some(d => {
+        const key = dailyRowKey(d.row);
+        // A later hold preserves a previously published row in another project.
+        return computed.has(key) && !unverified.has(key) &&
+          (!held.has(d.family) || (d.row.project !== c.row.project && owned.has(key)));
+      })) return [];
       const size = c.delta.reduce((sum, n, i) => DAILY_COUNTERS[i] === "reasoning_tokens" ? sum : sum + Math.max(0, -n), 0);
       const where = c.row.project === project ? "" : `project=${c.row.project} `;
       const count = size || -c.delta[DAILY_COUNTERS.indexOf("reasoning_tokens")]!;
-      return `${where}${count}${size ? "" : " reasoning"} token${count === 1 ? "" : "s"} ${split ? "kept" : "may be counted twice"}`;
+      return `${where}${count}${size ? "" : " reasoning"} token${count === 1 ? "" : "s"} ${split ? "kept, some may be counted twice" : "may be counted twice"}`;
     });
     if (warnings.length) item.warning = warnings.join(", ");
     report.push(item);
   }
 
-  const owned = new Set(stored.map(dailyRowKey));
   const withheld = (r: UsageDailyRow) => held.has(familyOf(r)) || unverified.has(dailyRowKey(r));
   return {
     rows: input.computed.filter(r => !withheld(r)),
