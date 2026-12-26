@@ -1545,10 +1545,8 @@
     };
     const models = [...new Set(all.flatMap((a) => a.models))];
     if (models.some((m) => !top(m))) return "No account goes first now";
-    const FAMILY = ["Fable", "Opus", "Sonnet", "Haiku"];
     const names = (list) => {
-      const found = new Set(list.map((m) => { const f = /^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(m); return f ? cap1(f[1].toLowerCase()) : m; }));
-      const out = [...FAMILY.filter((f) => found.has(f)), ...[...found].filter((f) => !FAMILY.includes(f))];
+      const out = root.ModelFamilies.namedModels(list, models, ["fable", "opus", "sonnet", "haiku", "other"]).map((f) => f.name);
       return out.length > 1 ? out.slice(0, -1).join(", ") + " and " + out[out.length - 1] : out[0];
     };
     const mine = (m) => top(m).credential === acct.credential;

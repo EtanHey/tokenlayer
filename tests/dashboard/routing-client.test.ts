@@ -102,7 +102,7 @@ const scene = {
   faceOut: [acct(HEY, 100, ALL), acct(FACE, 50, ALL, { weekly: 1, weeklyReset: 30 })],
   // heyman used up its Fable: face is first for Fable.
   heyFableOut: [acct(HEY, 50, [FABLE], { fable: 1, fableReset: 50 }), acct(FACE, 100, ALL)],
-  // Both out: face is first for everything, and both meters say out.
+  // heyman is out of Fable and face is out: face is first for everything.
   bothOut: [acct(HEY, 50, ALL, { fable: 1, fableReset: 50 }), acct(FACE, 100, ALL, { weekly: 1, weeklyReset: 30 })],
 };
 const until = (hAhead: number) => {
@@ -121,7 +121,7 @@ test("V10: the 'now' line says what the hub is doing, from its read-back routing
   expect(nowLine(scene.normal)).toBe("Now: normal. Fable is on heyman, everything else on face.");
   expect(nowLine(scene.faceOut)).toBe(`Now: face is out until ${until(30)}, so everything is on heyman.`);
   expect(nowLine(scene.heyFableOut)).toBe(`Now: heyman is out of Fable until ${until(50)}, so Fable is on face.`);
-  expect(nowLine(scene.bothOut)).toBe(`Now: both accounts are out (heyman until ${until(50)}, face until ${until(30)}). Everything tries face first.`);
+  expect(nowLine(scene.bothOut)).toBe(`Now: heyman is out of Fable until ${until(50)}, and face is out until ${until(30)}. Everything tries face first.`);
   expect(nowLine(scene.normal, "OFF", "off")).toBe("Now: the split is off, so both accounts serve every model.");
   // Nothing the hub has not confirmed is claimed.
   expect(nowLine(scene.normal, "UNKNOWN")).toBe("Now: not confirmed. The hub has not read back where traffic goes.");
