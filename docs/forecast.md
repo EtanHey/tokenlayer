@@ -48,8 +48,11 @@ to load leaves the shown one in place, with a way back.
 
 ## Claude Recent pace and routing
 
-When Fable routing is requested **off** and confirmed **OFF**, Recent pace sums the accounts' known measured paces into combined demand,
-then dispatches that demand one account at a time in the selector's priority-descending, auth-ID byte order. An exhausted account is skipped;
+When Fable routing is requested **off** and confirmed **OFF**, Recent pace works out one combined demand for the pool,
+then dispatches that demand one account at a time in the selector's priority-descending, auth-ID byte order. This view
+still adds up each account's own pace over the chosen lookback (`src/dashboard/overview.js`). After a change of account
+it can therefore count one stream of use twice until the old account's readings leave the lookback. The default view and
+`usage.json` do not: they use the [shared estimate](#shared-claude-exhaustion-estimate). An exhausted account is skipped;
 a credential-wide cooling deadline defers it until recovery. A refill restores its allowance and the first available
 account in that fixed order serves again. The pool line, each account's dashed line, Runway and predicted reset gain
 use the same dispatch. A waiting account inherits pool demand when it takes over; its missing individual pace does not
@@ -66,8 +69,9 @@ exclude those blocked accounts. Each account's pace stays its own measurement; c
 separately beneath it. An unconfirmed routing state keeps independent projections and discloses its applied state.
 
 No known pace on any account means **Pool demand unknown**, with no Recent pace line or predicted reset gain.
-A measured zero remains a valid zero-demand forecast. Account percentages are summed points, not weighted tokens;
-the hub does not report allowance sizes. Unknown current quota still prevents a pooled projection.
+A measured zero remains a valid zero-demand forecast. Account percentages are added as if every account were the same
+size: one point of a large account counts as much as one point of a small one, because the hub does not report
+allowance sizes. Unknown current quota still prevents a pooled projection.
 
 ## Shared Claude exhaustion estimate
 
@@ -79,9 +83,27 @@ polled observations from `usage-history.jsonl`. The readings and eligible accoun
 two callers, so live exhaustion times can differ slightly. The **Recent pace** view compares a user-selected
 lookback separately.
 
-The shared estimate prefers the last hour and falls back to up to 24 h. It needs two readings at least 15 minutes
-apart ending at the current reading, with a known reset and no decrease or reset change in between.
-Confirmed fill-first projects the combined measured demand through the routes. An idle waiting account supplies
+Each account's own pace, shown on its own row, prefers the last hour and falls back to up to 24 h. It needs two
+readings at least 15 minutes apart ending at the current reading, with a known reset and no decrease or reset change
+in between.
+
+The pool's demand is not the sum of those paces. It is **what all accounts used together over one common span, divided
+by that span**, so a stream of use that moves from one account to another is counted once:
+
+- The span is the last hour for every account, or the last 24 h for every account when the hour has under 15 minutes
+  of readings. Accounts used at the same time still add up.
+- The divisor is the time the readings of the accounts that moved cover, each minute once. Time that none of them was
+  read is left out instead of counted as quiet, so a gap never makes the pool look slower and its life longer.
+- An account whose readings did not move adds nothing. While only one account moved, the pool's demand is exactly that
+  account's own pace.
+- A refill inside the span splits the account's readings into two cycles. The use in each counts; the step between them
+  does not, so it is never negative use. A dip of one point is overlapping requests, not a refill.
+- A waiting account without readings in the span is unknown. It adds no use and no time, and only its capacity counts.
+  If the account serving now has no reading in the last hour, the larger of the hour's and the day's demand is used.
+  With nothing measured at all, demand is unknown and there is no date.
+- A disabled account's readings still count as use, since the stream may just have left it. Its capacity does not.
+
+Confirmed fill-first projects that demand through the routes. An idle waiting account supplies
 capacity without an individual pace. A missing reset leaves the date blank and keeps the line based on
 reported refills only. A measured zero on a waiting route cannot establish demand when the serving
 route is unknown. Missing current capacity or unknown demand leaves the date blank and the dashboard says why.

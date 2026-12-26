@@ -307,7 +307,8 @@ when unknown or outside the horizon. Credential cooling skips a route temporaril
 it does not exhaust capacity. If every account is blocked or used up, the pool is empty now even when demand is unknown.
 Authentication failures use the same classifier as the dashboard; model cooling and temporary upstream errors do not by themselves remove account capacity.
 For confirmed routing, `claude.pool_demand_pct_per_hour` is the measured combined
-demand, or null when demand is unknown. The summary explicitly says `pool demand
+demand, or null when demand is unknown. It is the use of all accounts over one common span, not the sum of
+the accounts' `burn_weekly_pct_per_hour` ([rule](forecast.md#shared-claude-exhaustion-estimate)). The summary explicitly says `pool demand
 unknown`; a measured zero stays zero. This field also survives validated outage
 fallback. Other modes retain own-pace account forecasts and publish no pool exhaustion estimate. When
 pool exhaustion is known, `claude.summary` appends `pool empty <Israel time> IST`.
