@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { redactArchiveLine } from "../../src/ship/archive-redact";
+import { redactArchiveLine, redactText } from "../../src/ship/archive-redact";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 
 // Invented fixtures only: none of these is a real credential.
@@ -114,6 +114,84 @@ test("torn and malformed values keep their surroundings and stay redacted on a s
     const once = red(line);
     expect(once === expected).toBe(true);
     expect(red(once) === once).toBe(true);
+  }
+});
+
+test("non-JSON key blocks span quoted pieces and keep the line ending", () => {
+  const b = pemLine("BEGIN"), e = pemLine("END");
+  for (const line of [
+    '{"lines":' + JSON.stringify([b, word, e]) + ',"x":"to\n',
+    '{"lines":' + JSON.stringify([b, word]) + ',"x":"to\r\n',
+    "printf " + [b, word, e].map(s => JSON.stringify(s)).join(" "),
+  ]) {
+    const once = red(line);
+    expect(once.includes(word)).toBe(false);
+    expect(once.endsWith(line.match(/\r?\n$/)?.[0] ?? "")).toBe(true);
+    expect(red(once) === once).toBe(true);
+  }
+});
+
+test("non-JSON sensitive fields survive missing or stray earlier quotes", () => {
+  for (const key of ["cookie", "token", "id_token", "password", "authorization"]) {
+    for (const prefix of ['{"text":"the budget for this ta{"type":"user",', 'rest of text",', '{"text":"B\\{"type":"user",']) {
+      for (const suffix of ['","y":1}\n', "\n"]) {
+        const start = prefix + JSON.stringify(key) + ' : "';
+        const once = red(start + word.slice(0, 3) + suffix);
+        expect(once === start + "[redacted]" + suffix).toBe(true);
+        expect(red(once) === once).toBe(true);
+      }
+    }
+  }
+  const joined = '{"text":"' + pemLine("BEGIN") + '\\{"type":"user","token":"' + word + '"}\n';
+  const once = red(joined);
+  expect(once.includes(word)).toBe(false);
+  expect(red(once) === once).toBe(true);
+});
+
+const TORN_CASES = 400;
+test("seeded non-JSON cuts hide sensitive fields and text matches on the first pass", () => {
+  let seed = 454;
+  const pick = (items: string[]) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return items[(seed >>> 8) % items.length];
+  };
+  let named = 0, visible = 0, changed = 0, checked = 0, erased = 0;
+  for (let i = 0; i < TORN_CASES; i++) {
+    const secret = word + i, body = "orchidBody" + i;
+    const key = pick(["token", "cookie", "id_token", "password", "authorization", "api_key"]);
+    const value = pick(['a\\"b', "c\\", 'd"', ""]) + secret;
+    const shape = pick(["Bearer " + bearer, apiKey, ghToken, "password=" + body, "https://bot:" + body + "@example.invalid"]);
+    const fields = JSON.stringify({ [key]: value, text: shape });
+    const block = JSON.stringify([pemLine("BEGIN"), body, pemLine("END")]);
+    const line = [
+      fields.slice(0, -1), 'tail",' + fields.slice(1), '{"note":"ok"}' + fields,
+      fields + ',"lines":' + block, '{"note":"\\' + fields.slice(0, -2),
+    ][i % 5] + pick(["\n", "\r\n", ""]);
+    expect(() => JSON.parse(line)).toThrow();
+    const plain = redactText(line), once = red(line);
+    if (once.trim() === "[redacted]") erased++;
+    if (once.includes(secret)) named++;
+    for (const plant of [bearer, apiKey, ghToken, body]) {
+      if (line.includes(plant) && !plain.includes(plant)) {
+        checked++;
+        if (once.includes(plant)) visible++;
+      }
+    }
+    if (red(once) !== once) changed++;
+  }
+  expect(checked).toBeGreaterThanOrEqual(TORN_CASES);
+  expect({ named, visible, changed, erased }).toEqual({ named: 0, visible: 0, changed: 0, erased: 0 });
+});
+
+test("non-JSON scans stay fast across 4 MiB of sensitive fields or quotes", () => {
+  const field = '"cookie":"' + word + "x".repeat(500) + '",';
+  for (const part of [field, '"']) {
+    const raw = Buffer.from("token " + part.repeat(Math.ceil(4 * 1024 * 1024 / part.length)));
+    const start = performance.now();
+    const out = redactArchiveLine(raw);
+    expect(performance.now() - start).toBeLessThan(1500);
+    expect(out.includes(word)).toBe(false);
+    expect(out.toString().startsWith("token ")).toBe(true);
   }
 });
 
