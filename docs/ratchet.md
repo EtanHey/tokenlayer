@@ -22,10 +22,28 @@ policy rejection; its dependency-free fixture stubs only `bun install`.
 ### The jobs of a CI run
 
 `ci` is the only check that `main` requires. It runs always and is green only when every other job ended with
-exactly `success`; failed, cancelled, skipped, missing and unreadable are red. GitHub creates the check when those
-jobs have ended, so after a label or body edit the previous result of the same commit stands for some minutes. A PR
-whose base is not `main` gets `ci (base is not main)` instead: its judge is that base's, and moving the PR to `main`
-must not carry the result over.
+exactly `success`; failed, cancelled, skipped, missing and unreadable are red. A PR whose base is not `main` gets
+`ci (base is not main)` instead: its judge is that base's, and moving the PR to `main` must not carry the result over.
+
+**After a label or body edit.** The edit starts a new run on the same commit, and GitHub creates that run's `ci` only
+when the other jobs have ended. Until then the check list still shows the earlier `ci`, perhaps green, but GitHub does
+not let it count: it takes a required check from the newest run of the workflow, and there it is missing. Seen on
+26 December 2026 on a throwaway PR (#455) with one job before `ci`:
+
+| State of the same commit | GitHub's merge state |
+|---|---|
+| `ci` green, all ended | `CLEAN` |
+| Body edited; new run going, its `ci` not there yet, the earlier `ci` still green | `BLOCKED`, at the first reading 8 seconds after the edit and at every reading until the new `ci` ended |
+| `ci` green, a job that is not required still running (the control) | `UNSTABLE` |
+
+Between the edit and the start of its run (4 seconds there) the earlier result counts. Meanwhile
+`gh pr checks --required` prints the earlier `ci` and says "pass": do not merge on that command alone. Plain
+`gh pr checks` says "pending", and by its code `merge-preflight` refuses while a job runs.
+
+Do not add an early check named `ci` to make this visible. Three forms were tried there. A first job that is also
+named `ci`, whether it fails or is cancelled, counts beside the real one, and the PR stays `BLOCKED` after a green
+result. A check made through the API needs a write right, waited 2 minutes for a machine, landed among the checks of
+another workflow and stays pending until something ends it.
 
 | Job | What it runs |
 |---|---|

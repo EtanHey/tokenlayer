@@ -35,7 +35,7 @@ function mainCommit(step: Step, event: string, answer = JSON.stringify({ parents
 }
 
 function problems(yaml: string) {
-  const { jobs } = Bun.YAML.parse(yaml) as { jobs: Record<string, Job> };
+  const { jobs, permissions, on } = Bun.YAML.parse(yaml) as { jobs: Record<string, Job>; permissions: unknown; on: { pull_request: { types: string[] } } };
   const found: string[] = [];
   const must = (ok: boolean, problem: string) => { if (!ok) found.push(problem); };
   const others = Object.keys(jobs).filter((name) => !after.includes(name)).sort();
@@ -54,7 +54,14 @@ function problems(yaml: string) {
   }
   for (const unreadable of ["", "{", "null", "{}", "[]"]) must(!gate(ci, unreadable), `ci is green for needs = ${unreadable}`);
 
+  // After a label or body edit GitHub blocks the merge because the new run has no `ci` yet. That needs a new run
+  // for each such edit, and one job named `ci`: GitHub counts every check of that name in the newest run.
+  for (const type of ["opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"]) must(on.pull_request.types.includes(type), `${type} starts no run`);
+  const readOnly = (rights: unknown) => Bun.deepEquals(rights, { contents: "read" });
+  must(readOnly(permissions), "the workflow may write");
   for (const [name, job] of Object.entries(jobs)) {
+    must(job.permissions === undefined || readOnly(job.permissions), `${name} may write`);
+    if (name !== "ci") must(job.name === undefined, `${name} has another name for its check`);
     must(![job, ...job.steps].some((part) => "continue-on-error" in part), `${name} may fail without anyone noticing`);
     if (others.includes(name)) must(job.if === undefined, `${name} can be skipped`);
     // Every stage of jobs waits for free machines once more.
@@ -101,6 +108,10 @@ for (const [name, before, broken, problem] of [
   ["main's job runs the PR's tree", "env: { SIDE: base, PHASE: serial }", "env: { SIDE: candidate, PHASE: serial }", "suite-main-serial runs something else"],
   ["main's jobs check out the PR", "          ref: ${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}\n", "", "suite-main-parallel checks out something else"],
   ["the judge reads main again", "RATCHET_MEASURE_REF: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "RATCHET_MEASURE_REF: origin/main", "the judge measures another main than the suite jobs"],
+  ["a body edit leaves the old result", "reopened, edited, ", "reopened, ", "edited starts no run"],
+  ["a second job reports ci", "  property:\n    runs-on", "  property:\n    name: ci\n    runs-on", "property has another name for its check"],
+  ["every job may write checks", "permissions:\n  contents: read\n", "permissions:\n  contents: read\n  checks: write\n", "the workflow may write"],
+  ["one job may write", "permissions: { contents: read }", "permissions: { contents: write }", "raise-floor may write"],
   ["the median is lost on the way", "median: '${{ steps.ratchet.outputs.median }}'", "median: ''", "raise-floor does not get the measured median"],
 ] as const) test(`a workflow where ${name} is refused`, () => {
   expect(text.split(before)).toHaveLength(2);
