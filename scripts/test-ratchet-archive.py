@@ -12,19 +12,19 @@ REPO = Path.cwd()
 BASE = 'b86639695423aefd8d500a94665080a717818133'
 workflow = (REPO / '.github/workflows/ci.yml').read_text()
 step = textwrap.dedent(workflow.split('      - name: Ratchet (trusted base versus this PR)\n', 1)[1]
-                       .split('        run: |\n', 1)[1].split('      - name: Summarize local ClickHouse', 1)[0])
+                       .split('        run: |\n', 1)[1].split('\n      - ', 1)[0] + '\n')
 old_table = subprocess.check_output(['git', 'show', f'{BASE}:ratchet/table.mjs'])
 new_table = (REPO / 'ratchet/table.mjs').read_bytes()
-real_git, real_tar = shutil.which('git'), shutil.which('tar')
+real_git, real_tar, real_bun = shutil.which('git'), shutil.which('tar'), shutil.which('bun')
 
 with TemporaryDirectory(prefix='ratchet-archive-') as tmp:
     root = Path(tmp)
     bins = root / 'bin'
     bins.mkdir()
-    # Only the synthetic fixture's dependency-free install is stubbed. Git, tar,
-    # Node, judge, guard and row execution all run for real through the CI shell.
+    # Only the synthetic fixture's dependency-free install is stubbed. Git, tar, Bun's list of
+    # test files, Node, judge, guard and row execution all run for real through the CI shell.
     shims = {
-        'bun': 'test "$*" = "install --frozen-lockfile" || exit 91\nexit 0\n',
+        'bun': f'if test "$*" = "install --frozen-lockfile"; then exit 0; fi\ntest "$1" = test || exit 91\nexec {real_bun} "$@"\n',
         'git': f'''if test "$1" = archive && test "${{ARCHIVE_FAULT:-}}" = trusted-git; then exit 70; fi
 case "$*" in
   *archive*--output=*)
@@ -62,11 +62,14 @@ exec {real_tar} "$@"\n''',
 
     git('init', '-q', '--template=')
     for path in ('ratchet/table.mjs', 'ratchet/guard.mjs', 'ratchet/run-rows.mjs',
-                 'ratchet/bun-path.mjs', 'ratchet/paired.mjs', 'ratchet/ci-unit-suite.mjs', 'scripts/bench-redact.ts',
+                 'ratchet/bun-path.mjs', 'ratchet/paired.mjs', 'ratchet/ci-unit-suite.mjs',
+                 'ratchet/ci-unit-serial-files.json', 'scripts/bench-redact.ts',
                  'src/lib/local-clickhouse.ts', 'src/lib/egress.ts', 'src/lib/clickhouse.ts', 'src/lib/redact.ts'):
         put(path, (REPO / path).read_bytes())
     put('ratchet/table.mjs', old_table)
     put('tests/fixtures/control', 'fixture\n')
+    for name in ('a', 'b'):
+        put(f'tests/{name}.test.ts', "import { test } from 'bun:test';\ntest('one', () => {});\n")
     put('.gitignore', '.local/\n')
     put('bytes-crlf', b'original\r\n\x00\xff')
     put('executable', '#!/bin/sh\nexit 0\n', 0o755)
@@ -122,13 +125,20 @@ console.log('1');
     put('ratchet/ci-unit-suite.mjs', "throw Error('CANDIDATE_RUNNER_EXECUTED');\n")
     put('hashlib.py', "raise RuntimeError('CANDIDATE_HASHLIB_EXECUTED')\n")
 
-    def run(label, base, measured, fault='', weakened=False, expected=0, error=None):
+    def handed_over(measured, head, parallel=('a', 'b')):
+        # What the four suite jobs hand over. The real runner checks it before the judge starts.
+        files = {'parallel': {f'tests/{name}.test.ts': [1, 0] for name in parallel}, 'serial': {}}
+        return {f'RATCHET_SUITE_{side}_{phase}'.upper(): json.dumps(
+                    {'version': 1, 'side': side, 'phase': phase, 'commit': commit, 'pass': len(files[phase]), 'files': files[phase]})
+                for side, commit in (('base', measured), ('candidate', head)) for phase in ('parallel', 'serial')}
+
+    def run(label, base, measured, fault='', weakened=False, expected=0, error=None, suites=None):
         # Capture the complete expected measured index directly from Git.
         index = git('ls-tree', '-r', measured).replace(' blob ', ' ').splitlines()
         index = '\n'.join(line.split('\t')[0] + ' 0\t' + line.split('\t')[1] for line in index)
         event = root / 'event.json'
         event.write_text('{}')
-        env = {**os.environ, 'PATH': str(bins) + os.pathsep + os.environ['PATH'],
+        env = {**os.environ, **handed_over(measured, git('rev-parse', 'HEAD')), **(suites or {}), 'PATH': str(bins) + os.pathsep + os.environ['PATH'],
                'RATCHET_BASE_REF': base, 'RATCHET_MEASURE_REF': measured,
                'EXPECTED_MEASURED': measured, 'EXPECTED_INDEX': index,
                'EXPECTED_RUNNER': hashlib.sha256((REPO / 'ratchet/ci-unit-suite.mjs').read_bytes()).hexdigest(),
@@ -151,6 +161,12 @@ console.log('1');
     run('steady state >32 MiB', new, new)
     run('unknown buffered judge refused', unknown, old, expected=1, error='unknown buffered judge')
     run('distinct policy/measured refs', policy, new)
+    run('main suite result missing', policy, new, expected=1, error='no serial result for base',
+        suites={'RATCHET_SUITE_BASE_SERIAL': ''})
+    run('main suite result about another commit', policy, new, expected=1, error='the parallel result for base is about',
+        suites={'RATCHET_SUITE_BASE_PARALLEL': handed_over(policy, policy)['RATCHET_SUITE_BASE_PARALLEL']})
+    run('main suite result without one of its files', policy, new, expected=1, error='missing: tests/b.test.ts',
+        suites={'RATCHET_SUITE_BASE_PARALLEL': handed_over(new, new, ('a',))['RATCHET_SUITE_BASE_PARALLEL']})
     run('git partial archive failure', old, old, fault='git', expected=1, error='git archive failed')
     run('tar partial extraction failure', old, old, fault='tar', expected=1, error='extract base failed')
     run('trusted guard refuses weakened floor', old, old, weakened=True, expected=1, error='row removed or loosened')
