@@ -142,8 +142,10 @@ function recordWeights(reports, parallelFiles) {
   } catch { /* Timing diagnostics do not decide the test verdict. */ }
 }
 
-async function discover(scratch, head) {
-  const discovered = await discoverFiles(checkout(join(scratch, 'inventory'), head), join(scratch, 'inventory.json'));
+async function discover(scratch, head, prepare = () => {}) {
+  const cwd = checkout(join(scratch, 'inventory'), head);
+  prepare(cwd, head);
+  const discovered = await discoverFiles(cwd, join(scratch, 'inventory.json'));
   // Intersect with discovery because the base and candidate can have
   // different files. Explicit relative paths retain Bun's exact inventory.
   const serial = new Set([...discovered].filter(file => Object.hasOwn(serialReasons, file)));
@@ -185,6 +187,7 @@ function handedOver(tree, phase, commit) {
   const whole = 'failed' in record ? typeof record.failed === 'string' && record.failed !== ''
     : count(record.pass) && record.files !== null && typeof record.files === 'object'
       && Object.values(record.files).every(cases => Array.isArray(cases) && cases.length === 2 && cases.every(count))
+      && record.pass === Object.values(record.files).reduce((total, [pass]) => total + pass, 0)
       && (record.pass > 0) === (Object.keys(record.files).length > 0);
   if (!whole) throw Error(`the ${phase} result for ${tree} is not whole`);
   return record;
@@ -246,20 +249,34 @@ async function runSuite() {
   });
 }
 
+// Loading a test file needs the packages of its own commit; a checkout only links those of the current tree.
+function ownPackages(cwd, commit) {
+  if (!git('diff', '--name-only', 'HEAD', commit, '--', 'package.json', 'bun.lock')) return;
+  rmSync(join(cwd, 'node_modules'), { force: true });
+  execFileSync(bunPath(), ['install', '--frozen-lockfile'], { cwd, stdio: 'ignore' });
+}
+
 // The judge reads a failed suite on main as "main is red", and that does not block a PR. A result that never
-// arrived must not pass for that, so the workflow asks for this check before it starts the judge.
-function checkHandedOver() {
+// arrived, or a green one that lacks files of main, must not pass for that, so the workflow asks for this check
+// before it starts the judge. A PR's own result with missing files fails later, in the judge's suite row.
+async function checkHandedOver() {
   const commits = { base: git('rev-parse', '--verify', `${process.env.RATCHET_MEASURE_REF}^{commit}`), candidate: git('rev-parse', 'HEAD') };
+  const green = [];
   for (const tree of SIDES) for (const phase of PHASES) {
-    const { pass, failed } = handedOver(tree, phase, commits[tree]);
-    console.error(`${tree} ${phase}: ${failed ? 'failed' : `${pass} pass`} at ${commits[tree]}`);
+    const record = handedOver(tree, phase, commits[tree]);
+    if (tree === 'base' && !record.failed) green.push(record);
+    console.error(`${tree} ${phase}: ${record.failed ? 'failed' : `${record.pass} pass`} at ${commits[tree]}`);
   }
+  if (green.length) await inScratch(async scratch => {
+    const files = await discover(scratch, commits.base, ownPackages);
+    for (const record of green) verifyCoverage(record.phase, [record], files[record.phase]);
+  });
 }
 
 const [mode, target] = process.argv.slice(2);
 try {
   if (mode === undefined) await runSuite();
-  else if (mode === 'check') checkHandedOver();
+  else if (mode === 'check') await checkHandedOver();
   else if (PHASES.includes(mode)) await runOnePhase(mode, target);
   else throw Error(`unknown mode: ${mode}`);
 } catch (error) { console.error(error.message); process.exitCode = 1; }

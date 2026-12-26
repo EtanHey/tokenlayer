@@ -169,12 +169,15 @@ test("the phases of two machines give the judge the same counts as one machine, 
     writeFileSync(join(cwd, parallel), cases("parallel"));
     writeFileSync(join(cwd, skipping), cases("skipping", 'test.skip("not here", () => {});'));
     for (const file of Object.keys(plain)) writeFileSync(join(cwd, file), 'import { test } from "bun:test"; test("one", () => {});');
-    const other = commit("main"), head = (writeFileSync(join(cwd, "a"), ""), commit("the PR"));
+    const other = commit("main");
+    // Only the PR has this one: each tree has its own list of files.
+    writeFileSync(join(cwd, "tests/new.test.ts"), 'import { test } from "bun:test"; test("new", () => {});');
+    const head = commit("the PR"), added = { "tests/new.test.ts": [1, 0] };
 
     const here = node([runner]);
     expect(here.exitCode, here.stderr.toString()).toBe(0);
     const expected = counts();
-    expect(expected).toEqual([8, 4]);
+    expect(expected).toEqual([9, 4]);
     expect(readFileSync(ran, "utf8").trim().split("\n").sort()).toEqual(["parallel", "serial", "skipping"]);
 
     const records: Record<string, string> = {};
@@ -184,12 +187,14 @@ test("the phases of two machines give the judge the same counts as one machine, 
       records[phase] = readFileSync(file, "utf8");
     }
     const about = { version: 1, side: "candidate", commit: head };
-    expect(JSON.parse(records.parallel!)).toEqual({ ...about, phase: "parallel", pass: 6, files: { ...plain, [parallel]: [2, 0], [skipping]: [2, 1] } });
+    const ofMain = { ...plain, [parallel]: [2, 0], [skipping]: [2, 1] };
+    expect(JSON.parse(records.parallel!)).toEqual({ ...about, phase: "parallel", pass: 7, files: { ...ofMain, ...added } });
     expect(JSON.parse(records.serial!)).toEqual({ ...about, phase: "serial", pass: 2, files: { [serial]: [2, 0] } });
 
     const handed = { RATCHET_SUITE_CANDIDATE_PARALLEL: records.parallel!, RATCHET_SUITE_CANDIDATE_SERIAL: records.serial! };
-    const main = { RATCHET_MEASURE_REF: other, ...Object.fromEntries(Object.entries(handed).map(([name, record]) =>
-      [name.replace("CANDIDATE", "BASE"), JSON.stringify({ ...JSON.parse(record), side: "base", commit: other })])) };
+    const base = (phase: string, result: object) => JSON.stringify({ version: 1, side: "base", phase, commit: other, ...result });
+    const main = { RATCHET_MEASURE_REF: other, RATCHET_SUITE_BASE_PARALLEL: base("parallel", { pass: 6, files: ofMain }),
+      RATCHET_SUITE_BASE_SERIAL: base("serial", { pass: 2, files: { [serial]: [2, 0] } }) };
     rmSync(ran);
     const taken = node([runner], handed), checked = node([runner, "check"], { ...handed, ...main });
     expect(taken.exitCode, taken.stderr.toString()).toBe(0);
@@ -205,18 +210,28 @@ test("the phases of two machines give the judge the same counts as one machine, 
       "main's result": change({ side: "base" }),
       "another commit": change({ commit: other }),
       "another format": change({ version: 2 }),
-      "a count that is text": change({ pass: "6" }),
+      "a count that is text": change({ pass: "7" }),
       "no count": change({ pass: undefined }),
+      "a total that is not the sum of its files": change({ pass: 8 }),
       "tests without files": change({ files: {} }),
-      "a negative count": change({ files: { ...plain, [parallel]: [-1, 0], [skipping]: [2, 1] } }),
+      "a negative count": change({ pass: 4, files: { ...ofMain, ...added, [parallel]: [-1, 0] } }),
       "an empty failure": change({ failed: "" }),
     };
-    // The tree itself says which files had to run, so these two only fail once the judge asks.
+    // The PR's tree itself says which files had to run, so these only fail once the judge asks.
     const judged = {
       "a failed phase": JSON.stringify({ ...about, phase: "parallel", failed: "unit shard 1/4 failed: 1" }),
-      "a file that did not run": change({ files: { ...plain, [parallel]: [2, 0] } }),
-      "a file that is not there": change({ files: { ...plain, [parallel]: [2, 0], [skipping]: [2, 1], "tests/no.test.ts": [1, 0] } }),
+      "a file that did not run": change({ pass: 6, files: ofMain }),
+      "a file that is not there": change({ pass: 8, files: { ...ofMain, ...added, "tests/no.test.ts": [1, 0] } }),
     };
+    // A red suite on main does not block a PR. A green one that lacks a file of main would be excused in the same way
+    // by the judge, so it has to stop here.
+    const { [skipping]: _, ...lacking } = ofMain;
+    for (const [name, record, exit] of [
+      ["a red suite", base("parallel", { failed: "unit shard 1/4 failed: 1" }), 0],
+      ["a file of main that did not run", base("parallel", { pass: 4, files: lacking }), 1],
+      ["a file that only the PR has", base("parallel", { pass: 7, files: { ...ofMain, ...added } }), 1],
+      ["no file at all", base("parallel", { pass: 0, files: {} }), 1],
+    ] as const) expect(node([runner, "check"], { ...handed, ...main, RATCHET_SUITE_BASE_PARALLEL: record }).exitCode, `main: ${name}`).toBe(exit);
     for (const [name, record] of Object.entries({ ...refused, ...judged })) {
       const env = { ...handed, RATCHET_SUITE_CANDIDATE_PARALLEL: record };
       expect(node([runner], env).exitCode, name).toBe(1);
