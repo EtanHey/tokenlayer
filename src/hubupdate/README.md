@@ -22,7 +22,7 @@ in the counter comparison and remain counted in JSON. This is observation data, 
 
 Refresh failures leave the version read running and report `refresh` as `ok`, `failed` or `skipped`.
 `brew update` has a 120-second timeout and one try. A loaded Mac makes Homebrew slow (`brew info` hit 15 s in 6 of
-39 runs on 2026-11-15/16, against 0.5 s normally), so the read-only queries `brew info --json=v2` and `brew --cellar`
+39 runs over two days in mid-November 2026, against 0.5 s normally), so the read-only queries `brew info --json=v2` and `brew --cellar`
 are tried again when they time out: three tries with limits of 15, 45 and 90 seconds. A nonzero exit or unparsable
 output is final. `brew link` and `brew unlink` (in `run`) get 120 seconds and one try: they change the prefix, and
 the runner waits only for the process it spawned, not for anything that process started, so a second try could
