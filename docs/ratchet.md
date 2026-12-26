@@ -68,9 +68,18 @@ the base's runner, so no code of the PR runs on the machine that makes `main`'s 
 used for results: any job of a run can write those. As before, a PR can change `.github/workflows/ci.yml` itself, so
 workflow changes need review.
 
-**PRs with an older base.** GitHub keeps a PR's `base.sha` from when it was opened, while its workflow comes from the
-merge with today's `main`. When that base has a runner without phases, the four suite jobs say so and end, and the
-job `ci` runs both suites itself, one after the other. That run is right but slow.
+**PRs with an older base.** The event's `base.sha` can lag behind the base GitHub merged into. Using it for policy
+would charge the PR for limits already raised on the base. The judge, rows, trusted files, suite runner and baseline
+measurements all use the first parent of this run's merge commit. The judge resolves `github.sha^1` locally.
+Both sides of the suite read that parent through the API before checkout. A push to main uses `github.sha` itself.
+
+GitHub builds `refs/pull/N/merge` with the target branch first and the PR head second. Even a fork or a head that
+is itself a merge supplies only the second parent. Like the event's base SHA, the first parent comes from GitHub
+and stays fixed for the run. [Conflicts prevent a pull_request run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+
+A stacked PR uses its target branch's judge. Its check is named `ci (base is not main)`, so moving it to main
+requires a fresh `ci` result. If that branch predates phases, the four suite jobs say so and leave both suites
+to run in sequence in `ci`.
 
 The timed rows stay together in the job `ci`: redactor speed is measured on both trees on that machine, and ingest
 alternates between them.

@@ -73,6 +73,7 @@ function problems(yaml: string) {
   must(judge.if === undefined, "the judge can be skipped, or run after a red job");
   // Main is the first parent of GitHub's merge commit, for the judge and for the suite jobs.
   must(judge.env!.RATCHET_MEASURE_REF === "${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "the judge measures another main than the suite jobs");
+  must(judge.env!.RATCHET_BASE_REF === judge.env!.RATCHET_MEASURE_REF, "the judge reads policy from another commit");
   for (const [name, [side, phase]] of Object.entries(suites)) {
     const job = jobs[name]!;
     must(Bun.deepEquals(job.env, { SIDE: side, PHASE: phase }), `${name} runs something else`);
@@ -81,8 +82,10 @@ function problems(yaml: string) {
     const checkouts = job.steps.filter((step) => String(step.uses).startsWith("actions/checkout@"));
     must(checkouts.length === 1 && checkouts[0]!.with?.ref === "${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}", `${name} checks out something else`);
     const main = job.steps.find((step) => step.id === "main");
-    must(main?.if === "env.SIDE == 'base'" && mainCommit(main, "pull_request") === parents[0] && mainCommit(main, "push") === merge
+    must(main !== undefined && main.if === undefined && mainCommit(main, "pull_request") === parents[0] && mainCommit(main, "push") === merge
       && mainCommit(main, "pull_request", "") === undefined, `${name} takes another commit for main`);
+    const suite = job.steps.find((step) => step.id === "suite");
+    must(suite?.env?.RATCHET_BASE_REF === "${{ steps.main.outputs.sha }}", `${name} reads another runner`);
   }
 
   must(needs(jobs["raise-floor"]!).join() === "ci" && ci.outputs?.median === "${{ steps.ratchet.outputs.median }}" && judge.id === "ratchet",
@@ -101,13 +104,16 @@ for (const [name, before, broken, problem] of [
   ["a stage of jobs comes back", "    env: { SIDE: base, PHASE: parallel }\n", "    needs: property\n    env: { SIDE: base, PHASE: parallel }\n", "suite-main-parallel waits for another job"],
   ["the judge runs after a red job", "        id: ratchet\n", "        id: ratchet\n        if: always()\n", "the judge can be skipped, or run after a red job"],
   ["main is the PR's own commit", "'.parents[0].sha'", "'.parents[1].sha'", "suite-main-serial takes another commit for main"],
+  ["only main resolves the parent", "        id: main\n", "        id: main\n        if: env.SIDE == 'base'\n", "suite-pr-parallel takes another commit for main"],
+  ["the suite uses stale policy", "RATCHET_BASE_REF: ${{ steps.main.outputs.sha }}", "RATCHET_BASE_REF: ${{ github.event.pull_request.base.sha }}", "suite-pr-serial reads another runner"],
+  ["the judge uses stale policy", "RATCHET_BASE_REF: *base-ref", "RATCHET_BASE_REF: ${{ github.event.pull_request.base.sha }}", "the judge reads policy from another commit"],
   ["ci accepts any end but a failure", '.result == "success"', '.result != "failure"', "ci is green with property: cancelled"],
   ["ci accepts a missing job", '(keys == ($expected | split(" ") | sort)) and ', "", "ci is green without property"],
   ["a red property suite is excused", "        timeout-minutes: 10\n", "        continue-on-error: true\n", "property may fail without anyone noticing"],
   ["the PR's count stands in for main's", "BASE_SERIAL: ${{ needs.suite-main-serial.", "BASE_SERIAL: ${{ needs.suite-pr-serial.", "the judge does not take base serial from suite-main-serial"],
   ["main's job runs the PR's tree", "env: { SIDE: base, PHASE: serial }", "env: { SIDE: candidate, PHASE: serial }", "suite-main-serial runs something else"],
   ["main's jobs check out the PR", "          ref: ${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}\n", "", "suite-main-parallel checks out something else"],
-  ["the judge reads main again", "RATCHET_MEASURE_REF: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "RATCHET_MEASURE_REF: origin/main", "the judge measures another main than the suite jobs"],
+  ["the judge reads main again", "RATCHET_MEASURE_REF: &base-ref ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "RATCHET_MEASURE_REF: &base-ref origin/main", "the judge measures another main than the suite jobs"],
   ["a body edit leaves the old result", "reopened, edited, ", "reopened, ", "edited starts no run"],
   ["a second job reports ci", "  property:\n    runs-on", "  property:\n    name: ci\n    runs-on", "property has another name for its check"],
   ["every job may write checks", "permissions:\n  contents: read\n", "permissions:\n  contents: read\n  checks: write\n", "the workflow may write"],
