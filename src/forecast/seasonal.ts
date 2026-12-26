@@ -169,7 +169,7 @@ const nextFor = (c: Cause, freshMinutes: number, days: number) => ({
 /**
  * The dashboard's prediction for one meter at `now`: `forecastBasis` at origin `now`, over the weekly check's window,
  * carried by each coming hour's usual rate (`seasonalAt`, elapsed time only) until its reset, the first hour without
- * support, or `horizonHours`. At an hour tick every point equals the backtest's prediction from the same readings.
+ * support, or `horizonHours`. The card reserves the last 0.05 points for a confirmed crossing. Scoring uses seasonalAt.
  */
 export function seasonalPath(rows: Observation[], now: number,
   o: { claude: boolean; freshMinutes: number; horizonHours: number; inferred?: InferredAnchor }): SeasonalResult {
@@ -203,6 +203,7 @@ export function seasonalPath(rows: Observation[], now: number,
   const support = seasonSupport(slots, o.horizonHours);
   const rates = support.map(s => s.rate);
   const out = [{ t: now, v: clamp(anchor.pct) }];
+  let used = out[0]!.v;
   let min = Infinity, max = 0;
   let stop: SeasonalPath["stop"] = { at: tick + o.horizonHours * HOUR, why: "horizon" };
   for (let k = 0; k < o.horizonHours; k++) {
@@ -210,12 +211,21 @@ export function seasonalPath(rows: Observation[], now: number,
     const end = tick + (k + 1) * HOUR;
     if (rate === null) { stop = { at: Math.max(now, tick + k * HOUR), why: "support" }; break; }
     min = Math.min(min, weeks); max = Math.max(max, weeks);
+    const t = Math.min(reset, end);
+    const v = seasonalAt(rates, anchor.pct, now, t)!;
+    const start = Math.max(now, end - HOUR);
+    // Solve on the unclipped slope. The card only scans future points, even when already full.
+    if (v === 100 && (used < 100 || k === 0)) {
+      const crossing = used === 100 ? now + 1 : start + (100 - used) * HOUR / rate;
+      if (crossing > start && crossing < t) out.push({ t: crossing, v: 100 });
+    }
+    // Keep near misses below usualStats' inclusive 99.95 threshold, without changing the next segment's slope.
+    out.push({ t, v: v === 100 ? v : Math.min(v, 99.949999) });
+    used = v;
     if (reset <= end) {
-      out.push({ t: reset, v: seasonalAt(rates, anchor.pct, now, reset)! });
       stop = { at: reset, why: "reset" };
       break;
     }
-    out.push({ t: end, v: seasonalAt(rates, anchor.pct, now, end)! });
   }
   if (out.length < 2) return history_days < MIN_WEEKS * 7
     ? abstain("short-history", `needs two earlier weeks of readings; has ${history_days} days`, support[0]!)

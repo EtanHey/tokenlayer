@@ -427,7 +427,7 @@
   },
   {
     "path": "tests/usage/projection.test.ts",
-    "sha256": "e6067cdb42c5ead1f59a04e990f3a3b1f5630f502cffc5f27f90126b7ffec9e5",
+    "sha256": "e239dc5abec3a5e7f9da8f77caf14babee26f7d9c9822b38d6703c0d804f0456",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },

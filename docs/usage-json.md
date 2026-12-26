@@ -199,6 +199,7 @@ hashed-account observations. Duplicate observation timestamps do not add samples
 distinct observations within the last hour, requiring at least 15 minutes.
 A reset change or utilization decrease starts a new series. Positive burn projects
 `projected_weekly_empty_at` and `projected_fable_cap_at`; otherwise they are null.
+`projected_fable_cap_at` is also null when the measured pace would reach the cap at or after the next known refill.
 The top-level `projection` identifies this linear pace estimate. Routed weekly
 forecasts use that pace as combined demand as described below; own-pace forecasts
 use observation time rather than poll time. Both are estimates, not promised exhaustion times.
