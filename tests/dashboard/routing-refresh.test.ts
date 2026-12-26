@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { page } from "../../src/dashboard/page";
+import { METRICS_TTL } from "../../src/dashboard/server";
 import { test } from "./fixtures/wait";
 
 const chrome = [process.env.CHROME_BIN,
@@ -26,7 +27,7 @@ const start = (() => {
 })();
 
 /** Runs in the page before its own scripts: a clock that moves only in advance(), and a server made of plain answers. */
-function stage(start: number) {
+function stage(start: number, ttl: Record<string, number>) {
   const w = window as any, H = 3_600_000;
   const T = w.T = { now: start, hidden: false, asked: [] as string[], draws: 0, fail: [] as string[], hold: [] as string[], held: [] as (() => void)[],
     // "#older" opens the page on answers the server marks as an older copy; `copy` is the time such a copy was read.
@@ -78,7 +79,8 @@ function stage(start: number) {
     accounts: () => [account(NORTH, T.north, 100, [FABLE]), account(SOUTH, "south", 50, [FABLE, OPUS])].slice(T.alone ? 1 : 0),
     metrics: (q) => {
       const hours = Array.from({ length: 48 }, (_, i) => Math.floor((T.copy ?? T.now) / H) * H - i * H);
-      return { span: { id: q.get("window"), bucket_hours: 1, bars: 48 }, freshness: [{ first_at: iso(start - 900 * H) }],
+      const [bucket_hours, bars] = ({ "7d": [6, 28], "30d": [24, 30] } as Record<string, number[]>)[q.get("window")!] ?? [1, 48];
+      return { span: { id: q.get("window"), bucket_hours, bars }, freshness: [{ first_at: iso(start - 900 * H) }],
         rows: hours.flatMap((t) => [{ account: NORTH, model: FABLE, hour: iso(t), requests: 4, tokens: 4e6 }, { account: SOUTH, model: OPUS, hour: iso(t), requests: 9, tokens: 9e6 }]) };
     },
     sessions: (q) => {
@@ -88,9 +90,21 @@ function stage(start: number) {
         name: { title: "Invented thread " + n, where: "Terminal, M4", t3: true, threadId: "thread:invented-" + n, copy: { kind: "thread", value: "thread:invented-" + n } } })) };
     },
   };
-  w.fetch = async (url: string) => {
+  // "#cache": metrics and sessions come through the server's own readCache, on the page's clock, from a query of 400 ms.
+  // Without it the stand-in is an older server: it never says how old an answer is.
+  const cache = location.hash === "#cache" ? w.ReadCache.readCache() : null;
+  w.fetch = async (url: string, init?: RequestInit) => {
     const u = new URL(url, location.href), path = u.pathname.replace("/api/", "");
     T.asked.push(path);
+    if (cache && ["metrics", "sessions"].includes(path)) try {
+      const { body, ...copy } = await cache.get(path + u.search, path === "metrics" ? ttl[u.searchParams.get("window")!] : 15_000, !!(init?.headers as any)?.["X-Tokenlayer-Refresh"], async () => {
+        const answer = answers[path]!(u.searchParams);
+        await new Promise((done) => w.setTimeout(done, 400));
+        if (T.fail.includes(path)) throw Error("Could not read (test)");
+        return answer;
+      });
+      return body(null, w.ReadCache.readHeaders(new Headers(), copy));
+    } catch { return { ok: false, status: 503, headers: new Headers(), json: async () => ({ error: "Could not read (test)" }) }; }
     if (T.hold.includes(path)) await new Promise<void>((go) => T.held.push(go));
     if (T.fail.includes(path)) return { ok: false, status: 503, headers: new Headers(), json: async () => ({ error: "Could not read (test)" }) };
     const body = answers[path]!(u.searchParams);
@@ -146,7 +160,12 @@ beforeAll(async () => {
   };
   await send("Page.enable");
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
-  await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stage})(${start})` });
+  // The real cache for the page; only the gzipped body it hands out is replaced, by the plain text.
+  const built = await Bun.build({ entrypoints: [join(src, "read-cache.ts")], target: "browser", format: "cjs", plugins: [{ name: "plain-body", setup(b) {
+    b.onLoad({ filter: /http-text\.ts$/ }, () => ({ loader: "js", contents: `export const textBody = (text) => (request, headers) => ({ ok: true, status: 200, headers, json: async () => JSON.parse(text) });` }));
+  } }] });
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `window.ReadCache = (() => { const module = { exports: {} }, exports = module.exports; ${await built.outputs[0]!.text()}\nreturn module.exports; })();
+    (${stage})(${start}, ${JSON.stringify(METRICS_TTL)})` });
 }, 65_000);
 afterAll(async () => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 0, method: "Browser.close" }));
@@ -362,6 +381,63 @@ test.skipIf(!chrome)("a first answer that is an older copy ends the chart no lat
   await pass(0.5);
   expect(await says()).toMatchObject({ end: "Now 03:02", legend: "Current hour so far", sub: "" });
 }, 60_000);
+
+/** Lets `minutes` pass in steps of 10 s; at each one, how far the chart's end is behind the page's clock and what the page says. */
+const watch = (minutes: number, otherTab = -1) => run<{ behind: number; said: string[]; threads: string[]; asked: number }>(`(async () => {
+  // Another tab is, to the server, the same requests again, some seconds later.
+  const other = () => { fetch("/api/metrics?window=48h"); fetch("/api/sessions?window=3h"); };
+  if (${otherTab} >= 0) { await advance(${otherTab}); other(); setInterval(other, 30000); }
+  const said = new Set(), threads = new Set(), minute = (t) => { const [h, m] = t.split(":"); return h * 60 + +m; };
+  let behind = 0;
+  for (let i = 0; i < ${minutes * 6}; i++) {
+    await advance(10000);
+    const [word, clock] = [...document.querySelectorAll("#traffic-rows .axis text")].slice(-2).map((x) => x.textContent);
+    said.add(word + ", " + document.querySelector("#lg-sofar").textContent);
+    threads.add(document.querySelector("#threads-sub").textContent.match(/tokens in (.*? hours)/)[1]);
+    behind = Math.max(behind, (minute(RT.hm(T.now)) - minute(clock || word) + 1440) % 1440);
+  }
+  return { behind, said: [...said], threads: [...threads], asked: T.asked.length };
+})()`);
+
+for (const [tabs, offset] of [["one tab", -1], ["two tabs", 10_000], ["two tabs, just before the page's own read", 29_000]] as const)
+  test.skipIf(!chrome)(`with the server's own cache the chart's end follows the clock for four hours in view: ${tabs}`, async () => {
+    await open("#cache");
+    const seen = await watch(240, offset);
+    console.log(`[routing] four hours behind the real cache, ${tabs}:`, JSON.stringify(seen));
+    expect(seen).toMatchObject({ said: ["Now, Current hour so far"], threads: ["the last 3 hours"] });
+    expect(seen.behind).toBeLessThanOrEqual(1);
+  }, 60_000);
+
+for (const [span, legend, most] of [["7d", "Current 6 hours so far", 2], ["30d", "Today so far", 3]] as const)
+  test.skipIf(!chrome)(`the ${span} chart, whose copy the server shares for longer, is never called late while its reads succeed`, async () => {
+    await open("#cache");
+    await run(`document.querySelector("#traffic-span [data-span='${span}']").click(); advance(1000)`);
+    const seen = await watch(60);
+    expect(seen.said).toEqual(["Now, " + legend]);
+    expect(seen.behind).toBeLessThanOrEqual(most);
+  }, 60_000);
+
+test.skipIf(!chrome)("behind the server's cache a late read still says so, at the time the copy was read, and a newer copy is drawn though the refresh after it failed", async () => {
+  await open("#cache");
+  await pass(1); // the page shows the copy of 23:59; the server has begun to read another, ready just after midnight
+  expect((await says()).end).toBe("Now 23:59");
+  await run(`(async () => { await advance(20000); T.fail = ["metrics"]; await fetch("/api/metrics?window=48h"); await advance(10000); })()`);
+  expect(await says()).toMatchObject({ end: "Now 00:00", sub: "Showing the last traffic read. The refresh failed." });
+  await pass(5);
+  expect(await says()).toMatchObject({ end: "00:00", legend: "Last bar: up to 00:00", sub: "Last read at 00:00. The refresh failed." });
+}, 60_000);
+
+test.skipIf(!chrome)("an old routing read is named with its day everywhere, and a failed refresh of a shown chart is called a refresh", async () => {
+  await run(`T.fail = ["state", "accounts", "metrics"]; true`);
+  await pass(10);
+  const at = `${day(start)} 23:59`, status = () => run(`document.querySelector("#traffic-feedback [role=status]").textContent`);
+  expect(await run(`document.querySelector("#updated").textContent`)).toBe("Updated " + at);
+  expect(await run(`document.querySelector("#now").textContent`)).toBe(`Now: not confirmed. Could not read the state and the accounts at 00:09; the lanes below are as last read at ${at}.`);
+  expect(await run(`document.querySelector("#lanes").getAttribute("aria-label")`)).toBe("Where each model went, as last read at " + at);
+  expect(await status()).toBe("Could not refresh.");
+  await run(`document.querySelector("#traffic-span [data-span='7d']").click(); settle()`);
+  expect(await status()).toBe("Could not load 7 d.");
+}, 30_000);
 
 test.skipIf(!chrome)("focus and an open readout follow their account when another row goes, and close with their own", async () => {
   const place = () => run(`({ readout: document.querySelector("#traffic-tip").classList.contains("on") ? document.querySelector("#traffic-tip .t").textContent.split(",")[0] : null,

@@ -504,6 +504,8 @@ can serve the prior response with `X-Tokenlayer-Data-Stale: refreshing`. At two 
 page's refresh button sends `X-Tokenlayer-Refresh: 1`, the request waits for that refresh. Returned
 section errors are cached alongside the current readings. If a whole read throws, the last returned
 response retains its original source timestamps and is marked `X-Tokenlayer-Data-Stale: refresh-failed`.
+Every answer from this cache says how old its copy is, in milliseconds, in `X-Tokenlayer-Data-Age`. The age counts from
+the end of the read. It is an age and not a clock time, so a browser whose clock is off still gets it right.
 The server waits five seconds before retrying a failed refresh when it has a fallback. Dashboard
 routing writes clear the overview cache for every login and window when they persist state.
 Routing state, account readback, recommendation and writes stay uncached. A finished Refresh usage
@@ -518,19 +520,23 @@ Routing state, account readback, recommendation and writes stay uncached. A fini
 - **Hidden tab:** no request and no drawing. An answer still on its way is kept and drawn on coming back. Coming back
   also reads all four once, and the beat starts again from there. A page opened in a background tab still loads once and
   draws when it is first looked at.
-- **A part tells its own age** once its last good read is two minutes old: "Last read at 15:58." under Tokens per hour,
-  "in the 3 hours to 15:58, when they were last read" under Top threads, with the day when that is not today. An answer
-  marked `X-Tokenlayer-Data-Stale` does not count as a new read. The header's clock still tells only the routing read.
+- **A part tells its own age** once its last good read is two minutes old (three on the 7-day chart and four on the 30-day
+  one, whose copies the server shares for one and two minutes): "Last read at 15:58." under Tokens per hour,
+  "in the 3 hours to 15:58, when they were last read" under Top threads, with the day when that is not today. The
+  time comes from `X-Tokenlayer-Data-Age`, never from the mark: with one poll every 30 seconds the 48-hour answer is nearly
+  always marked `refreshing`, because each poll gets the copy the one before it asked for. Without that header (an older
+  server) an unmarked answer counts from its arrival and a marked one does not count as a new read. The header's clock
+  still tells only the routing read.
   A failed read, or one that never ends, does not hold these words back.
 - **The traffic chart** is drawn when its traffic read lands, and by the routing read only when that changed an account's
   name or a stretch with the split off. A slow or failed read therefore never holds back the other one. The chart ends at
   the time its traffic was read, so hours nobody read are not drawn as hours without use. Keyboard focus and an open
   readout stay on their account and hour; when the account's row goes, the readout closes. The thread and log lists are
   drawn only when their content changed.
-- **The chart's right end** says "Now" with the clock only while the traffic read is under two minutes old. After that it
+- **The chart's right end** says "Now" with the clock only while the traffic read is not late (above). After that it
   shows the read's own time, and the legend ("Last bar: up to 23:59"), the last bar's readout and the chart's label for
-  screen readers say up to when too. When the first answer is an older copy, only the server knows when it was read: the
-  chart then ends no later than the answer came, names no time, and calls its last bar "not complete".
+  screen readers say up to when too. When the first answer is an older copy without its age, only the server knows when it was
+  read: the chart then ends no later than the answer came, names no time, and calls its last bar "not complete".
 - **Copy** says "Copied" only when the browser confirmed it. Otherwise the id appears beside the button, selected, until
   the next copy.
 

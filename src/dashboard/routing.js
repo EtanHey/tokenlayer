@@ -79,11 +79,13 @@ const left = (u) => (u === null || u === undefined || !Number.isFinite(Number(u)
   : Math.max(0, Math.min(100, Math.round((1 - Number(u)) * 100))));
 
 const { FAMILIES, modelFamily, namedModels, tokenSegments, tokenDetails, tokenBar } = globalThis.ModelFamilies;
-/** The span picker on Tokens per hour: what each span reads and how its title, bars and axis read. The default is 48 h. */
+/** The span picker on Tokens per hour: what each span reads and how its title, bars and axis read. The default is 48 h.
+ * `late` is the age from which its read counts as late. The server shares one copy for a while (METRICS_TTL in server.ts:
+ * 15 s, 1 min, 2 min), so in normal use the shown copy gets one such life plus two polls old: 75 s, 2 min, 3 min. */
 const TOKEN_SPANS = {
-  "48h": { label: "48 h", title: "Tokens per hour, last 48 hours", per: "hour", over: "the last 48 hours" },
-  "7d": { label: "7 d", title: "Tokens per 6 hours, last 7 days", per: "6 hours", over: "the last 7 days" },
-  "30d": { label: "30 d", title: "Tokens per day, last 30 days", per: "day", over: "the last 30 days" },
+  "48h": { label: "48 h", title: "Tokens per hour, last 48 hours", per: "hour", over: "the last 48 hours", late: 2 * 60000 },
+  "7d": { label: "7 d", title: "Tokens per 6 hours, last 7 days", per: "6 hours", over: "the last 7 days", late: 3 * 60000 },
+  "30d": { label: "30 d", title: "Tokens per day, last 30 days", per: "day", over: "the last 30 days", late: 4 * 60000 },
 };
 const DEFAULT_TOKEN_SPAN = "48h";
 /** Top threads' window (`?threads=`), in the same words the feedback line uses. The default is 3 h. */
@@ -619,11 +621,11 @@ function planMatches(desired, accounts) {
  * sources; without that, no route is claimed. */
 function nowLine({ applied, mode, split, limits, accounts, fableAccount, labelOf, now, read }) {
   if (read && !read.current && read.changing)
-    return "Now: the routing changed while it was being read at " + hm(read.at ?? now) + "; reading again.";
+    return "Now: the routing changed while it was being read at " + readTime(read.at ?? now, now) + "; reading again.";
   if (read && !read.current) {
     const what = (read.failed ?? []).map((p) => "the " + p).join(" and ") || "the hub";
-    return "Now: not confirmed. Could not read " + what + " at " + hm(read.at ?? now) +
-      (Number.isFinite(read.last) ? "; the lanes below are as last read at " + hm(read.last) + "." : ".");
+    return "Now: not confirmed. Could not read " + what + " at " + readTime(read.at ?? now, now) +
+      (Number.isFinite(read.last) ? "; the lanes below are as last read at " + readTime(read.last, now) + "." : ".");
   }
   if (applied === "OFF")
     return "Now: the split is off, so both accounts serve every model.";
@@ -794,11 +796,11 @@ function copyTarget(row) {
 const BEAT = 30000, THREAD_BEATS = 2;
 /** Two minutes without a new read is two missed readings of the slowest part: from then on a part says when it was read. */
 const LATE = 2 * 60000;
-const isLate = (at, now) => at !== null && now - at >= LATE;
+const isLate = (at, now, late = LATE) => at !== null && now - at >= late;
 /** "15:58", with its day when that is not today. */
 const readTime = (at, now) => (dayLong(at) === dayLong(now) ? hm(at) : readWhen(at));
 /** Up to when the traffic chart is read: "now", a late read's time, or null when only the server knows (an older copy). */
-const readUpTo = (at, now) => (at === null ? null : isLate(at, now) ? readTime(at, now) : "now");
+const readUpTo = (at, now, late) => (at === null ? null : isLate(at, now, late) ? readTime(at, now) : "now");
 /** The legend beside the lighter last bar, and the stretch a chart's own label names, for each of those. */
 function lastBarWords(bucketHours, read) {
   if (read === "now") return bucketHours === 1 ? "Current hour so far" : bucketHours === 6 ? "Current 6 hours so far" : "Today so far";
@@ -809,10 +811,10 @@ function overWords(over, read) {
   return over.replace("the last ", read === null ? "" : "the ") + (read === null ? ", from an older copy" : " to " + read);
 }
 /** The line under Tokens per hour. `at` is when the shown answer was read, null when only the server knows. */
-function trafficWords(at, stale, now) {
+function trafficWords(at, stale, now, late) {
   const failed = stale === "refresh-failed" ? " The refresh failed." : "";
   return "Every Claude request through the hub, by the account that served it." +
-    (isLate(at, now) ? " Last read at " + readTime(at, now) + "." + failed
+    (isLate(at, now, late) ? " Last read at " + readTime(at, now) + "." + failed
       : stale ? " Showing the last traffic read." + (failed || " Refreshing traffic.") : "");
 }
 /** The stretch the thread rows cover: "the last 3 hours", or "the 3 hours to 15:58" once that is no longer the last. */
@@ -844,7 +846,8 @@ function routingPage() {
   let route = routingRead(null, null, null, null), routeMiss = { failed: [], at: null, changing: false }, changeRetry = null;
   let inflight = null, writing = false, lastRead = null;
   let logKind = "All";
-  // When the shown traffic and thread answers were read. An answer the server marks as an older copy does not move them.
+  // When the shown traffic and thread answers were read, as the server says it. An older server says nothing: then it is
+  // when they came, and an answer marked as an older copy does not move them.
   let trafficAt = null, threadsAt = null;
   // Where the traffic chart ends: when its answer was read, or for an older copy when it came, which is that or later. It
   // only keeps the chart from drawing hours nobody read; it never says how old the answer is.
@@ -858,10 +861,12 @@ function routingPage() {
   // `refresh` (Read now) asks the server to skip its short read cache (#252).
   async function api(path, refresh = false, signal) {
     const r = await fetch("/api/" + path, { signal, headers: refresh ? { "X-Tokenlayer-Refresh": "1" } : {} });
+    const stale = r.headers.get("X-Tokenlayer-Data-Stale"), age = r.headers.get("X-Tokenlayer-Data-Age"), came = Date.now();
     const data = await r.json();
     if (!r.ok) throw Error(data.error || "Request failed (" + r.status + ")");
-    const stale = r.headers.get("X-Tokenlayer-Data-Stale");
-    return stale ? { ...data, stale } : data;
+    if (stale) data.stale = stale;
+    if (age !== null) data.readAt = came - Number(age);
+    return data;
   }
   const labelOf = (key) => accounts.find((a) => a.email === key || a.id === key)?.label ?? shortName(key);
 
@@ -875,10 +880,11 @@ function routingPage() {
     if (withThreads) threadsPicker.refresh(revalidate);
     return inflight ??= readRouting(revalidate).finally(() => { inflight = null; });
   }
-  /** When the shown answer was read: now, or for an older copy the time already known for that same window. */
-  const readAt = (before, response, same) => (!response.stale ? Date.now() : same ? before : null);
-  /** The server could not read and sent the copy this part already shows: there is nothing new to draw. */
-  const nothingNew = (response, same) => same && response.stale === "refresh-failed";
+  /** When an answer was read. If the server does not say: now, or for an older copy the time already known for that window. */
+  const readAt = (before, response, same) => response.readAt ?? (!response.stale ? Date.now() : same ? before : null);
+  /** The server could not read and sent the copy this part already shows: there is nothing new to draw. A copy read more
+   * than a second later is another one; the same copy's time moves by less, with each answer's way here. */
+  const nothingNew = (before, response, same) => same && response.stale === "refresh-failed" && !(response.readAt - before > 1000);
   async function readRouting(revalidate) {
     const btn = $("#refresh-now");
     btn.setAttribute("aria-busy", "true");
@@ -998,7 +1004,7 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
     const head = `<div class="lane-head" role="row"><span role="columnheader">Models</span><span></span><span role="columnheader">Account</span><span role="columnheader">Weekly left</span><span role="columnheader">Fable left</span><span role="columnheader">Resets</span><span role="columnheader">Hub cooldown</span></div>`;
     const lanes = $("#lanes");
     lanes.toggleAttribute("data-stale", !route.current && ra.length > 0);
-    lanes.setAttribute("aria-label", route.current || !route.at ? "Where each model goes" : "Where each model went, as last read at " + hm(route.at));
+    lanes.setAttribute("aria-label", route.current || !route.at ? "Where each model goes" : "Where each model went, as last read at " + readTime(route.at, now));
     if (!ra.length) { lanes.innerHTML = `<p class="empty">${error || routeMiss.failed.length ? "Could not read the accounts." : "Reading…"}</p>`; return; }
     if (rApplied !== "OFF" && (rst?.mode === "partition" || rst?.mode === "off") && fa && ob) {
       const byEmail = new Map(ra.map((a) => [a.email, a]));
@@ -1042,8 +1048,8 @@ ${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.st
   /** How old the shown traffic is, everywhere the card says it: its line, the legend, and what the chart itself says. */
   function sayTraffic() {
     if (!metrics || document.hidden) return;
-    const now = Date.now(), read = readUpTo(trafficAt, now);
-    $("#traffic-sub").textContent = trafficWords(trafficAt, metrics.stale, now);
+    const { late } = TOKEN_SPANS[tokenSpan().id] ?? TOKEN_SPANS[DEFAULT_TOKEN_SPAN], now = Date.now(), read = readUpTo(trafficAt, now, late);
+    $("#traffic-sub").textContent = trafficWords(trafficAt, metrics.stale, now, late);
     $("#lg-sofar").lastChild.textContent = lastBarWords(tokenSpan().bucket_hours, read);
     // Only when it changed: an open readout is read out again each time it is written.
     if (!drawn || drawn.read === read) return;
@@ -1348,7 +1354,7 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
       end.said = true;
       note.innerHTML = `Couldn't copy. Copy it by hand: <span data-copy-id>${esc(end.value)}</span>`;
       Object.assign(note.style, { display: "block", fontSize: "13px", overflowWrap: "anywhere" });
-      Object.assign(note.lastElementChild.style, { userSelect: "all", webkitUserSelect: "all" });
+      Object.assign(note.lastElementChild.style, { display: "block", userSelect: "all", webkitUserSelect: "all" });
       if (where) where.after(note); else b.after(note);
     }
   }
@@ -1391,24 +1397,26 @@ ${e.op ? `<span class="op">Operation ${esc(e.op.slice(0, 8))}<button class="icon
   const threadsPicker = routingPicker("#threads-window", "window", "threads", THREAD_WINDOWS, DEFAULT_THREAD_WINDOW, "threads", "sessions", (response, key, shown) => {
     if (response.window !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
     const same = key === shown;
-    threadsAt = readAt(threadsAt, response, same);
-    if (nothingNew(response, same)) threads.stale = response.stale;
-    else threads = response;
+    if (nothingNew(threadsAt, response, same)) threads.stale = response.stale;
+    else {
+      threadsAt = readAt(threadsAt, response, same);
+      threads = response;
+    }
     drawThreads();
     return true;
   });
   const trafficPicker = routingPicker("#traffic-span", "span", "traffic", TOKEN_SPANS, DEFAULT_TOKEN_SPAN, "span", "metrics", (response, key, shown) => {
     if ((response.span?.id ?? DEFAULT_TOKEN_SPAN) !== key || (response.stale === "refresh-failed" && key !== shown)) return false;
     const same = key === shown;
-    trafficAt = readAt(trafficAt, response, same);
-    // The same older copy sent again is not newer for having come later.
-    const again = same && response.stale && JSON.stringify(response.rows) === JSON.stringify(metrics.rows);
-    chartEnd = trafficAt ?? (again || nothingNew(response, same) ? chartEnd : Date.now());
-    if (nothingNew(response, same)) {
+    if (nothingNew(trafficAt, response, same)) {
       metrics.stale = response.stale;
       sayTraffic();
       return true;
     }
+    trafficAt = readAt(trafficAt, response, same);
+    // Without a time, the same older copy sent again is not newer for having come later.
+    const again = () => same && JSON.stringify(response.rows) === JSON.stringify(metrics.rows);
+    chartEnd = trafficAt ?? (again() ? chartEnd : Date.now());
     if (!same) readout = null; // another span has other bars
     metrics = response;
     drawTraffic();

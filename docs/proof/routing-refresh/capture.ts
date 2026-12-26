@@ -1,7 +1,7 @@
 // Two states of the Routing page, before and after, for the same invented accounts and threads: Top threads right after a
 // copy the browser refused, and Tokens per hour three hours after its last good read, with the other reads still working.
 // From the repo root, first unpack the base source into the git-ignored .local folder:
-//   mkdir -p .local/base .local/home && git archive 51fb3de5d5c7374a8708f64940965d841e9dfde4 src ratchet | tar -x -C .local/base
+//   mkdir -p .local/base .local/home && git archive 54b001af2c3968fe1bdb4d2c4d5811d21a32ac5c src ratchet | tar -x -C .local/base
 // then, with an empty HOME so that no live file can be read:
 //   HOME=$PWD/.local/home PLAYWRIGHT_BROWSERS_PATH=<browsers> bun docs/proof/routing-refresh/capture.ts <installed playwright module>
 import assert from "node:assert/strict";
@@ -45,7 +45,7 @@ try {
       const late = await browser.newContext(looks);
       try {
         const tab = await late.newPage();
-        await tab.clock.install({ time: new Date(now) });
+        await tab.clock.install({ time: new Date(now + 30_000) });
         await tab.route("**/*", serve);
         await tab.goto("https://dash.test/routing");
         await tab.locator("#traffic-rows [data-so-far]").first().waitFor({ state: "attached", timeout: 8000 });
