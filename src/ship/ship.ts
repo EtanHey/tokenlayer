@@ -1,7 +1,7 @@
 import { retainSessionRow } from "../lib/session-retention";
 import { redactText } from "../lib/redact";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readSync, statSync, type Stats } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, statSync, type Stats } from "node:fs";
 import { folderReader, isSessionPath, registryReader, type DiscoveryCache } from "./discovery";
 import { join } from "node:path";
 import { RAW_BYTES, type ClickHouse } from "../lib/clickhouse";
@@ -114,8 +114,8 @@ function headLines(path: string): string[] {
 }
 
 /** A full check always streams the entire acknowledged prefix, including the middle. */
-function prefixHash(path: string, end: number, start = 0, hash = createHash("sha256"), tail?: Buffer) {
-  const fd = openSync(path, "r");
+function prefixHash(path: string | number, end: number, start = 0, hash = createHash("sha256"), tail?: Buffer) {
+  const fd = typeof path === "number" ? path : openSync(path, "r");
   try {
     const buf = Buffer.allocUnsafe(64 * 1024);
     for (let pos = start; pos < end;) {
@@ -130,7 +130,7 @@ function prefixHash(path: string, end: number, start = 0, hash = createHash("sha
       }
     }
     return hash;
-  } finally { closeSync(fd); }
+  } finally { if (typeof path === "string") closeSync(fd); }
 }
 
 const legacyIdentity = (st: Stats) => sha256Hex(`${st.dev}:${st.ino}:${st.birthtimeMs}`).slice(0, 16);
@@ -400,13 +400,17 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
 
           let shippedFromFile = false;
           let opened: Stats | undefined;
+          let fd: number, gone = false;
           async function* plainBatches(offset: number) {
-            for (;;) {
-              const chunk = readCompleteLines(path, offset, batchBytes, maxRecordBytes);
-              opened = chunk.opened;
-              if (!chunk.raw.length) break;
-              yield chunk;
-              offset = chunk.nextOffset;
+            while (!gone) {
+              fd = openSync(path, "r");
+              try {
+                const chunk = readCompleteLines(fd, offset, batchBytes, maxRecordBytes);
+                opened = chunk.opened;
+                if (!chunk.raw.length) break;
+                yield chunk;
+                offset = chunk.nextOffset;
+              } finally { closeSync(fd); }
             }
           }
           const batches = compressed ? readZstd(physical, cp.offset, batchBytes, opts.zstd?.spawn, decoded?.blocks, maxRecordBytes) : plainBatches(cp.offset);
@@ -459,19 +463,26 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             if (opts.shouldStop?.()) break;
             const saved = generations.files[path];
             if (opened) {
-              const current = statSync(path);
+              let current: Stats;
+              try { current = statSync(path); }
+              catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+                current = fstatSync(fd!);
+                gone = true;
+              }
               if ([opened, current].some(s => s.dev !== original.dev || s.ino !== original.ino ||
                 s.birthtimeMs !== original.birthtimeMs) || opened.size < original.size || current.size < opened.size)
                 throw Error("file replaced or shortened during read");
               // Growth can also be a longer rewrite. Only a concurrent change needs
               // another hash. Compare the actual parser bytes and any journal ahead.
-              if (current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
-                const check = prefixHash(path, nextOffset);
+              if (gone || current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
+                const source = gone ? fd! : path;
+                const check = prefixHash(source, nextOffset);
                 // The lost insert can end inside this retry or beyond it.
                 const end = saved?.offset;
                 if (check.copy().digest("hex") !== fingerprint ||
                   (saved?.generation === cp.generation && end > cp.offset &&
-                    (end > nextOffset ? prefixHash(path, end, nextOffset, check)
+                    (end > nextOffset ? prefixHash(source, end, nextOffset, check)
                       : hash.copy().update(raw.subarray(0, end - cp.offset))).digest("hex") !== saved.fingerprint))
                   throw Error("file rewritten during read");
               }
@@ -514,6 +525,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               if (ahead > 0) await Bun.sleep(ahead * 1000);
             }
             if (performance.now() - lastSave > saveEveryMs) save();
+            // Finish any slices already read, then stop before reopening the missing path.
+            if (gone) continue;
             const after = (opts.stat ?? statSync)(physical);
             // Re-enter identity verification next pass if the source changed while insertion was pending.
             if (identity(after) !== identity(st) || after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs) break;
