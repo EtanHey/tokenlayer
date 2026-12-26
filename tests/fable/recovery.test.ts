@@ -286,6 +286,83 @@ test("a new weekly reset window gets a new direct-attempt count", async () => {
   expect(f.s.recovery!.a).toMatchObject({ directAttempts: { reset: Math.floor(Date.parse(nextReset) / 1000) * 1000, count: 1 } });
 });
 const idleSession = { kind: "session", percent: 0, resets_at: null };
+const idleWeekLimits = [{ kind: "weekly_all", percent: 0 }, limits()[1]];
+for (const count of [1, 3]) test(`legacy read after ${count} idle attempts cannot repeat the refusal`, async () => {
+  const f = fixture();
+  f.clear = false;
+  f.usage(0, { limits: idleWeekLimits });
+  for (let i = 0; i < count; i++) await rejectAgain(f, i);
+  expect(f.posts).toBe(count);
+  f.restart(); f.advance();
+  f.usage(0, { limits: null });
+  await f.run();
+  expect(f.posts).toBe(count);
+});
+test("legacy then idle attempts share the weekly cap", async () => {
+  const f = fixture();
+  await f.run();
+  expect(f.posts).toBe(1);
+  f.usage(0, { limits: idleWeekLimits });
+  for (let i = 0; i < 3; i++) await rejectAgain(f, i);
+  expect(f.posts).toBe(3);
+});
+test("a dated drop after three direct attempts cannot buy a fourth legacy attempt", async () => {
+  const f = fixture();
+  f.clear = false;
+  f.usage(50, { limits: limits(50) });
+  for (let i = 0; i < 3; i++) await rejectAgain(f, i);
+  f.advance(); f.usage(0, { limits: null }); await f.run();
+  expect(f.posts).toBe(3);
+});
+for (const offset of [-1, 0, 1, 17 * 86400000]) test(`idle cap expires at the dated boundary, offset ${offset}ms`, async () => {
+  const f = fixture();
+  f.usage(0, { limits: limits(0) });
+  for (let i = 0; i < 3; i++) await rejectAgain(f, i);
+  expect(f.posts).toBe(3);
+  const at = Math.floor(Date.parse(reset) / 1000) * 1000 + offset;
+  f.advance(at - now - 3 * 1800000);
+  const later = new Date(at + 86400000).toISOString();
+  f.c.cooldowns = [{ scope: "model", model_key: models[0], reason: "quota", retry_at: later }];
+  f.c.model_quotas![models[0]].observed_at = new Date(at).toISOString();
+  f.usage(0, { limits: [idleWeekLimits[0], { ...limits()[1], resets_at: later }] });
+  await f.run();
+  expect(f.posts).toBe(offset < 0 ? 3 : 4);
+});
+test("idle cap keeps ordinary cadence on a fresh refusal after a blocked read", async () => {
+  const f = fixture();
+  delete f.s.baseline.b;
+  f.usage(0, { limits: idleWeekLimits });
+  for (let i = 0; i < 4; i++) await rejectAgain(f, i);
+  expect(f.s.recovery!.a.result).toBe("unchanged");
+  f.advance(60000); await f.run();
+  expect(f.checks).toBe(4);
+  f.advance(240000); await f.run();
+  expect(f.checks).toBe(5);
+});
+test("a scoped debit during an idle week discards the old weekly comparison", async () => {
+  const f = fixture();
+  f.c.cooldowns = [];
+  f.usage(100, { limits: limits(100, 50) }); await f.run();
+  f.advance(); f.usage(0, { limits: idleWeekLimits }); await f.run();
+  const debit = f.s.resets!.a.lastUsedAt;
+  expect(debit).toBeDefined();
+  f.restart(); f.advance(); f.usage(0, { limits: limits(0) }); await f.run();
+  expect(f.s.resets!.a.lastUsedAt).toBe(debit);
+});
+for (const same of [true, false]) test(`weekly debit across idle needs matching dates: ${same}`, async () => {
+  const f = fixture();
+  f.s.resets!.a.kind = "weekly";
+  f.c.cooldowns = [];
+  f.usage(100, { limits: limits(100) }); await f.run();
+  f.advance(); f.usage(0, { limits: idleWeekLimits }); await f.run();
+  expect(f.s.resets!.a.left).toBe(2);
+  expect(f.s.recovery!.a.meters?.weekly).toBeUndefined();
+  f.restart(); f.advance();
+  const date = same ? reset : new Date(Date.parse(reset) + 86400000).toISOString();
+  f.usage(0, { limits: [{ ...limits(0)[0], resets_at: date }, limits()[1]] });
+  await f.run();
+  expect(f.s.resets!.a.left).toBe(same ? 1 : 2);
+});
 for (const idleWeek of [false, true]) test(`early reset clears after six hours with idle ${idleWeek ? "week" : "session"}`, async () => {
   const f = fixture();
   delete f.s.baseline.b;

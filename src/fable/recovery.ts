@@ -179,7 +179,8 @@ function stranded(s: State, c: Observation, observations: Observation[], now: nu
   if (r && r.index === c.auth_index) {
     // No clear can come yet: this week's attempts are spent, or one already used this very refusal.
     const tried = r.directAttempts;
-    if (tried && tried.count >= MAX_ATTEMPTS && (tried.reset === r.meters?.weekly?.reset || !r.meters?.weekly && r.idle)) return false;
+    if (tried && tried.count >= MAX_ATTEMPTS && (tried.reset === UNDATED || tried.reset > now) &&
+        (tried.reset === r.meters?.weekly?.reset || !r.meters?.weekly && r.idle)) return false;
     if (c.cooldowns!.some(x => r.superseded?.includes(quotaKey(refusal(c, x))))) return false;
   }
   const models = c.cooldowns!.some(x => x.scope === "credential")
@@ -298,7 +299,11 @@ export async function reconcile(
     const current = resetMeters(currentQuota(s, c, checkedAt), usage, checkedAt);
     const entry: ResetEntry = { left: null, confirmedByEtan: false, ...s.resets?.[account] };
     entry.kind ??= "unknown";
-    const kind = detectedReset(r.meters ?? {}, current, entry.kind);
+    // Keep the week's original scoped contribution with it. Mixing samples could misclassify a drop.
+    const baseline = r.beforeIdleWeek ?? r.meters;
+    const kind = detectedReset(r.meters ?? {}, current, entry.kind) ??
+      (r.beforeIdleWeek && current.weekly?.reset === r.beforeIdleWeek.weekly?.reset &&
+       detectedReset(r.beforeIdleWeek, current, entry.kind) === "weekly" ? "weekly" : undefined);
     if (kind) {
       // Bind a debit to the same adopted identity after the network await.
       const refreshed = await hub.observations().catch(() => []);
@@ -320,14 +325,20 @@ export async function reconcile(
     }
     entry.checkedAt = new Date(checkedAt).toISOString();
     (s.resets ??= {})[account] = entry;
+    r.beforeIdleWeek = !kind && usage.week?.reset === UNDATED && baseline?.weekly && baseline.weekly.reset > checkedAt
+      ? baseline : undefined;
     r.meters = current;
     const idleFive = !!r.idle && object(body.five_hour) && idleWindow(body.five_hour.utilization, body.five_hour.resets_at);
     r.five = body.five_hour == null || idleFive ? undefined : usage.five;
     r.session = usage.meters?.filter(m => m.kind === "session" && m.reset !== UNDATED).sort((a, b) => b.utilization - a.utilization)
       .map(({ utilization, reset }) => ({ utilization, reset }))[0];
     // Bind undated attempts on the first dated read, even if the cap prevents another POST.
-    if (r.directAttempts?.reset === UNDATED && usage.week && usage.week.reset !== UNDATED)
-      r.directAttempts.reset = usage.week.reset;
+    if (r.directAttempts && r.directAttempts.reset !== UNDATED && r.directAttempts.reset <= checkedAt)
+      delete r.directAttempts;
+    if (usage.week && usage.week.reset !== UNDATED) {
+      if (r.directAttempts?.reset === UNDATED) r.directAttempts.reset = usage.week.reset;
+      if (r.attempted?.reset === UNDATED) r.attempted.reset = usage.week.reset;
+    }
     r.result = "unchanged";
     persist();
     flushResetEvent(s, persist, emit);
@@ -340,8 +351,9 @@ export async function reconcile(
           body.five_hour != null && !idleFive && (!five || five.reset <= clock() || five.utilization >= 1)) throw Error();
       const directCount = r.directAttempts && (week.reset === UNDATED || r.directAttempts.reset === week.reset)
         ? r.directAttempts.count : 0;
+      if (directCount >= MAX_ATTEMPTS) continue;
       let eligible: boolean;
-      if (meters) eligible = directCount < MAX_ATTEMPTS && recovered(c, meters, r.superseded ?? []);
+      if (meters) eligible = recovered(c, meters, r.superseded ?? []);
       else {
         if (week.reset === UNDATED) continue; // No dates to compare on the legacy path.
         if (!before) throw Error();
@@ -360,7 +372,7 @@ export async function reconcile(
         r.result = "stale"; persist(); continue;
       }
       r.attempted = { utilization: week.utilization, reset: week.reset, outcome: "attempted" };
-      if (meters) r.directAttempts = { reset: week.reset, count: directCount + 1 };
+      r.directAttempts = { reset: week.reset, count: directCount + 1 };
       r.superseded = [...new Set([...(r.superseded ?? []), ...[c.quota, ...Object.values(c.model_quotas ?? {})].filter(Boolean).map(quotaKey)])].slice(-100);
       r.result = "attempted";
       persist();

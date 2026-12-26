@@ -291,8 +291,12 @@ an exhausted meter cannot prove recovery, even when all provider meters are low.
 Every list entry needs a string kind and a finite numeric percent in [0, 100].
 Only 0% with a missing or null reset time counts as idle. It counts as a
 successful read and shows room, but supplies no dated meter for reset detection.
-An attempt while the week is idle carries the previous count forward. The first
-dated week inherits that count, even if all three attempts were used.
+During an idle week the controller keeps the last dated pair separately for
+weekly reset detection. Only a matching dated week can prove the drop. A reset
+already detected during the gap discards that pair.
+An idle attempt carries forward the count unless its dated week has ended.
+The first dated read binds both the count and the last attempt to that week,
+even when the provider omits the list.
 All other entries need a valid future ISO reset time. One malformed or stale
 entry makes the whole list unusable and the check UNKNOWN, with no reset attempt.
 An empty list or a list without a needed meter refuses recovery.
@@ -312,7 +316,7 @@ Only the exact credential's local routing cooldown is reset. Durable attempt
 snapshot hashes allow only one direct-meter attempt per latching snapshot, across
 restarts and ambiguous attempts. A new rejection snapshot can qualify again in
 the same weekly window; the fallback still suppresses repeats by allowance.
-Direct recovery permits at most three attempts per credential per validated
+Both response shapes share at most three attempts per credential per validated
 weekly reset window, persisting the count before each POST across restarts.
 Readback records `cleared` or
 `unconfirmed`; neither proves a successful inference. Superseded passive quota
