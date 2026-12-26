@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { expandHome, loadEnvFiles, parseEnv } from '../../src/lib/env';
 import { flockLock } from '../../src/lib/flock';
 import { render } from './deploy';
-import { replaceService } from './launchd';
+import { ctl, inspectService, replaceService } from './launchd';
 import { appCurrent, repoint } from './pin';
 
 // Every tokenlayer launchd job, the Macs it runs on, and the values its template needs, so that
@@ -175,12 +175,9 @@ export function drift(o: DriftOptions) {
 }
 const drainLabel = 'com.tokenlayer.drain';
 const service = `gui/${process.getuid!()}/${drainLabel}`;
-const ctl = (args: string[]) => spawnSync('launchctl', args, { encoding: 'utf8' });
-function drainPid() {
-  const r = ctl(['print', service]);
-  if (r.status === 113) return ''; // service absent on first install
-  if (r.status !== 0) throw Error('Cannot inspect drain. Check launchd and retry the install.');
-  return /^\tpid = (\d+)$/m.exec(r.stdout)?.[1] ?? '';
+async function drainPid() {
+  const r = await inspectService(drainLabel);
+  return /^\tpid = (\d+)$/m.exec(r?.stdout ?? '')?.[1] ?? '';
 }
 
 // Pin flips can keep a replacement PID. Bootout must wait for it too. Hold drain's
@@ -199,7 +196,7 @@ async function restartDrain(action: 'restart' | 'reload' | 'repoint', home = hom
   let signaled = '';
   let release: (() => void) | undefined;
   for (;;) {
-    const pid = drainPid();
+    const pid = await drainPid();
     if (!lock && (!pid || signaled && pid !== signaled)) {
       if (ctl(['kickstart', service]).status !== 0) throw Error('Drain kickstart failed. Check launchd and retry the install.');
       return;
@@ -207,7 +204,7 @@ async function restartDrain(action: 'restart' | 'reload' | 'repoint', home = hom
     if (!pid && lock && (release = flockLock(lock))) break;
     if (Date.now() >= deadline) throw Error('Drain exit unconfirmed after 30 seconds. Check launchd and retry the install.');
     if (pid && pid !== signaled) {
-      if (ctl(['kill', 'SIGTERM', service]).status !== 0 && drainPid() === pid)
+      if (ctl(['kill', 'SIGTERM', service]).status !== 0 && await drainPid() === pid)
         throw Error('launchctl kill SIGTERM failed for drain. Check launchd and retry the install.');
       signaled = pid;
     } else await Bun.sleep(250);

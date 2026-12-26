@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "5309baa21ccac7292c5d27e62e9015cb62ad13d3a49585279b600b64993741aa",
+    "sha256": "2eed64df1e27ebfdad9ec1bf7984f611986cb271fc49fb8f00b8a679c68d1075",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -73,13 +73,13 @@
   },
   {
     "path": "src/hubupdate/README.md",
-    "sha256": "5ef895c22edebf620a121da131c4e2d87a4e141a6751e89bc78abfa98f03b4b9",
+    "sha256": "767f2ab872728ed3a1464f09a05d6caaf967e2126e8b7b5787aea2ae126d5e82",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
     "path": "src/hubupdate/probe.ts",
-    "sha256": "56a4e186317ca20f95aa77292b7c84d661535f800623ce805bb0a84f1db8b0fd",
+    "sha256": "c173b13d1eb57596d672d34c4858a969d19e5d267787631352ea1da2895cee0f",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
