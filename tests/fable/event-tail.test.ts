@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shipBestEffort, shipEvents } from "../../src/fable/events";
 import { event } from "../../src/fable/storage";
+import { applyRouting } from "../../src/fable/routing";
+import { fakeHub, state } from "./fixtures";
 import * as egress from "../../src/lib/egress";
 
 const row = (op: string) => ({ at: new Date().toISOString(), op, stage: "start" });
@@ -83,13 +85,17 @@ test.each(["before", "after"])("retry after interruption %s the cut keeps one pr
   const tail = Buffer.from([0x7b, 0x22, 0xc3]);
   fs.appendFileSync(path, tail);
   const { ftruncateSync } = { ...fs };
+  let copyAtCut: Buffer | undefined;
   const cut = spyOn(fs, "ftruncateSync").mockImplementation((fd, size) => {
-    expect(savedTail()).toEqual(tail);
+    copyAtCut = savedTail();
     if (when === "after") ftruncateSync(fd, size);
-    throw Error("interrupted");
+    throw Error("cut interrupted");
   });
+  // A dead writer cannot fall back to appending after a failed cut.
+  const append = spyOn(fs, "appendFileSync").mockImplementation(() => { throw Error("interrupted"); });
   try { expect(() => event(row("lost"), path)).toThrow("interrupted"); }
-  finally { cut.mockRestore(); }
+  finally { append.mockRestore(); cut.mockRestore(); }
+  expect(copyAtCut).toEqual(tail);
   expect(contents()).toBe(prefix + (when === "before" ? tail.toString() : ""));
   event(row("retry"), path);
   expect(savedTail()).toEqual(tail);
@@ -98,27 +104,69 @@ test.each(["before", "after"])("retry after interruption %s the cut keeps one pr
   expect(logs).toHaveLength(1);
 });
 
+async function checkFallback(old: string, next: ReturnType<typeof row>) {
+  const later = row("later");
+  event(later, path);
+  expect(contents()).toBe([old, JSON.stringify(next), JSON.stringify(later), ""].join("\n"));
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toContain("repair");
+  expect(logs[0]).not.toContain(old);
+  await ship();
+  expect(sent).toEqual([]);
+  // A bad offset can stop the shipper before it even sees the malformed line.
+  if (logs.at(-1)?.includes("cursor_mismatch")) {
+    fs.writeFileSync(path + ".cursor", JSON.stringify({ offset: 0, lineHash: "" }));
+    await ship();
+  }
+  expect(logs.at(-1)).toContain("malformed_event");
+  expect(sent).toEqual([]);
+}
+
 test.each([{ offset: 2 }, { offset: 0, pendingEnd: 3 }, { offset: "bad" }])(
-  "a protected or unverifiable tail needs operator repair (%j)", cursor => {
+  "a protected or unverifiable tail stays on its own line (%j)", async cursor => {
     fs.writeFileSync(path, fragment);
-    fs.writeFileSync(path + ".cursor", JSON.stringify({ lineHash: "", ...cursor }));
-    expect(() => event(row("next"), path)).toThrow(/repair/);
-    expect(contents()).toBe(fragment);
-    expect(logs.join(" ")).toContain("repair");
+    const prior = JSON.stringify({ lineHash: "", ...cursor });
+    fs.writeFileSync(path + ".cursor", prior);
+    const next = row("next");
+    event(next, path);
+    expect(fs.readFileSync(path + ".cursor", "utf8")).toBe(prior);
+    await checkFallback(fragment, next);
   });
 
-test.each(["file", "directory"])("a failed backup %s sync leaves the fragment in place", kind => {
+test.each(["file", "directory"])("a failed backup %s sync leaves the fragment in place", async kind => {
   fs.writeFileSync(path, "{}");
+  const next = row("next");
   const { fsyncSync } = { ...fs };
+  const log = fs.statSync(path);
   const sync = spyOn(fs, "fsyncSync").mockImplementation(fd => {
-    if (fs.fstatSync(fd).isDirectory() === (kind === "directory")) throw Error("disk failure");
+    const stat = fs.fstatSync(fd);
+    if (stat.ino !== log.ino && stat.isDirectory() === (kind === "directory")) throw Error("disk failure");
     fsyncSync(fd);
   });
-  try { expect(() => event(row("next"), path)).toThrow(); }
+  try { event(next, path); }
   finally { sync.mockRestore(); }
-  expect(contents()).toBe("{}");
-  event(row("next"), path);
-  expect(savedTail().toString()).toBe("{}");
+  await checkFallback("{}", next);
+});
+
+test("OFF restores routing even when the event tail is protected", async () => {
+  const hub = fakeHub();
+  hub.rules.b = ["claude-fable-*"];
+  hub.obs[0].priority = 50;
+  fs.writeFileSync(path, fragment);
+  fs.writeFileSync(path + ".cursor", JSON.stringify({ offset: 0, lineHash: "", pendingEnd: 3 }));
+  const result = await applyRouting(state(), "off", hub, { path: join(dir, "state"), events: path });
+  expect(result.applied).toBe("OFF");
+  expect(hub.calls).toHaveLength(2);
+  expect(hub.rules.b).toEqual([]);
+  expect(hub.obs[0].priority).toBeUndefined();
+  const [first, ...events] = contents().trimEnd().split("\n");
+  expect(first).toBe(fragment);
+  expect(events.map(line => JSON.parse(line).status)).toEqual(["intent", "intent", "readback"]);
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toContain("repair");
+  await ship();
+  expect(logs.at(-1)).toContain("malformed_event");
+  expect(sent).toEqual([]);
 });
 
 test("invalid UTF-8 in otherwise complete JSON is kept byte for byte", async () => {

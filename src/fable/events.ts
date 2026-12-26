@@ -69,38 +69,38 @@ function keepFragment(path: string, start: number, tail: Buffer) {
   syncDirectory(path);
 }
 
-/** The controller lock covers the cursor, the private copy and the following append. */
-export function finishEventTail(fd: number, path: string) {
-  const { size } = fstatSync(fd);
-  if (!size) return;
-  const last = Buffer.alloc(1);
-  if (readSync(fd, last, 0, 1, size - 1) !== 1) throw Error("unreadable event tail");
-  if (last[0] === 10) return;
-
-  let start: number;
+/** The controller lock covers this decision and the append. Only the last case needs operator repair. */
+export function finishEventTail(fd: number, path: string): "ready" | "missing-newline" | "needs-repair" {
   try {
+    const { size } = fstatSync(fd);
+    if (!size) return "ready";
+    const last = Buffer.alloc(1);
+    if (readSync(fd, last, 0, 1, size - 1) !== 1) throw Error();
+    if (last[0] === 10) return "ready";
+
     const data = readFileSync(path);
     if (data.length !== size) throw Error();
-    start = data.lastIndexOf(10) + 1;
-    const tail = data.subarray(start);
-    if (isUtf8(tail) && parseEvent(tail.toString("utf8"))) {
-      writeFileSync(fd, "\n");
-      return;
-    }
+    const boundary = data.lastIndexOf(10) + 1;
+    const tail = data.subarray(boundary);
+    if (isUtf8(tail) && parseEvent(tail.toString("utf8"))) return "missing-newline";
     const { offset, pendingEnd = offset } = readCursor(path + ".cursor", data);
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(pendingEnd) ||
-        pendingEnd < offset || pendingEnd > start ||
+        pendingEnd < offset || pendingEnd > boundary ||
         (offset && data[offset - 1] !== 10) || (pendingEnd && data[pendingEnd - 1] !== 10))
       throw Error();
 
-    keepFragment(path, start, tail);
+    keepFragment(path, boundary, tail);
+    try {
+      ftruncateSync(fd, boundary);
+    } catch {
+      // A failed cut may already have taken effect. Never insert a blank record there.
+      if (fstatSync(fd).size !== boundary) return "needs-repair";
+    }
+    return "ready";
   } catch {
-    const message = "fable: event log tail recovery failed; operator repair required";
-    writeErr(message);
-    throw Error(message);
+    // History can wait for repair. An intent write must still let routing proceed.
+    return "needs-repair";
   }
-  ftruncateSync(fd, start);
-  fsyncSync(fd);
 }
 
 /** Cursor advances only after acknowledgement; a persisted pending batch pins ambiguous retries. */

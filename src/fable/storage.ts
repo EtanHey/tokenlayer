@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import type { State } from "./core";
 import { finishEventTail } from "./events";
+import { writeErr } from "../lib/egress";
 export const statePath = () =>
   process.env.TOKENLAYER_FABLE_STATE ??
   join(homedir(), ".config/tokenlayer/fable-switch.json");
@@ -70,11 +71,16 @@ export const eventPath = () =>
   join(homedir(), ".local/state/tokenlayer/fable/events.jsonl");
 export function event(value: unknown, path = eventPath()) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const fd = openSync(path, "a+", 0o600);
+  let fd: number;
+  try { fd = openSync(path, "a+", 0o600); }
+  catch { fd = openSync(path, "a", 0o600); } // A write-only history file can still take an intent.
   try {
-    finishEventTail(fd, path);
-    appendFileSync(fd, JSON.stringify(value) + "\n");
+    const line = JSON.stringify(value) + "\n";
+    const tail = finishEventTail(fd, path);
+    appendFileSync(fd, (tail === "ready" ? "" : "\n") + line);
     fsyncSync(fd);
+    if (tail === "needs-repair")
+      writeErr("fable: incomplete event left in the log, history needs operator repair");
   } finally {
     closeSync(fd);
   }
