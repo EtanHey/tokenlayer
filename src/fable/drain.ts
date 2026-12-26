@@ -53,6 +53,9 @@ export async function releaseBindings(s: State, hub: ExecutorHub, persist: (s:St
   }
   s.lastReloadAt=now; delete s.reload; persist(s);
 }
+/** Only a valid empty array can be evidence of a previous full exclusion. */
+export class EmptyCatalog extends Error {}
+
 /** One writer: clear latent exclusions even when effective catalogs already look unrestricted. */
 export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State)=>void) {
   if(s.mode!=='drain' && s.mode!=='partition') return;
@@ -64,9 +67,33 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   if(p.applied!=='ON') throw Error(p.reason);
   const top=planTop(p);
   const old=s.drainTop ?? [...obs].sort((a,b)=>(b.priority??0)-(a.priority??0))[0]?.id;
+  const catalogs: Record<string,string[]> = Object.fromEntries(await Promise.all(obs.map(async c =>
+    [c.id, await hub.catalog(c.id).catch(error => {
+      if (error instanceof EmptyCatalog) return [];
+      throw error;
+    })])));
+  const empty = obs.find(c => !catalogs[c.id].length);
+  if (empty) {
+    const id = empty.id, peer = obs.find(c => c !== empty)!.id;
+    const saved = s.policy?.desired;
+    const owns = (c: Observation) => c.excluded_models === undefined ||
+      same(c.excluded_models ?? [], s.baseline[id].models);
+    if (s.mode !== 'partition' || !saved || !same(Object.keys(saved), [id, peer]) ||
+        !same(saved[id]?.excluded_models ?? [], s.baseline[id].models) ||
+        saved[peer]?.excluded_models !== null || !same(catalogs[peer], s.baseline[peer].models) || !owns(empty))
+      throw Error('catalog unreadable or empty');
+    const current = await hub.observations();
+    if (!inventory(s,current) || !owns(current.find(c => c.id === id)!)) throw Error('credential inventory changed');
+    await hub.patch(id, {excluded_models:null});
+    if (!same(await hub.catalog(id), s.baseline[id].models)) throw Error('catalog restore unconfirmed');
+    saved[id].excluded_models = null;
+    s.applied = 'DEGRADED';
+    s.reason = 'catalog restored; routing pending next pass';
+    persist(s);
+    return;
+  }
   // Journal every shrink BEFORE its write. A crash or failed readback must not lose
   // the release obligation; repeated ticks preserve a pending, rate-limited release.
-  const catalogs: Record<string,string[]> = Object.fromEntries(await Promise.all(obs.map(async c => [c.id, await hub.catalog(c.id)])));
   let shrink: {id:string, peer:string, removed:string[]} | undefined;
   for (const c of obs) {
     const expected = allowed(s.baseline[c.id].models, p.desired[c.id]);

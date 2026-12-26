@@ -12,7 +12,7 @@ import {
   type Plan,
   type Fields,
 } from "./core";
-import { executeDrain } from "./drain";
+import { EmptyCatalog, executeDrain } from "./drain";
 import { expansionOrder } from "./transitions";
 import { restoreOff } from "./off";
 import { save, event } from "./storage";
@@ -63,6 +63,7 @@ export class Hub {
       "GET",
       "/credentials/models?name=" + encodeURIComponent(id),
     );
+    if (Array.isArray(r.models) && !r.models.length) throw new EmptyCatalog("catalog unreadable or empty");
     const models = r.models?.map((m: { id: string }) => m.id);
     if (
       !Array.isArray(models) ||
