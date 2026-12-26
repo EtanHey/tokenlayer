@@ -37,7 +37,9 @@ try {
     clickhouse: fixed(ClickHouse.fromEnv(env)),
     dryRun,
   });
-  if (r.inserted || r.invalid || dryRun) writeOut(`${new Date().toISOString()} ${Object.entries(r).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+  if (r.inserted || r.invalid || r.missingLedgers || r.readErrors || dryRun) {
+    writeOut(`${new Date().toISOString()} ${Object.entries(r).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+  }
 } catch (err) {
   writeErr(`${new Date().toISOString()} tokenlayer-jev: ${(err as Error).message}`);
   process.exit(1);

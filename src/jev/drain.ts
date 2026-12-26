@@ -20,9 +20,10 @@ export type JevDrainOptions = {
 export type JevDrainResult = {
   ledgers: number; lines: number; reservations: number; reconciliations: number; invalid: number;
   duplicates: number; calls: number; inserted: number; unreconciled: number;
+  missingLedgers: number; readErrors: number;
 };
 
-type State = { version: 1; rows: Record<string, string> };
+type State = { version: 1; rows: Record<string, string>; ledgers?: string[] };
 
 /** Every `usage.jsonl` under the roots, at most maxDepth directories down, without following symlinks. */
 export function findLedgers(roots: string[], maxDepth: number): string[] {
@@ -53,36 +54,67 @@ function saveState(path: string, state: State): void {
 
 const rowHash = (row: SystemoneCall) => sha256Hex(JSON.stringify(row));
 
+// Keep the common (complete) case as a bare hash. A legacy bare hash could also
+// be partial, so only learn its kind from an exact match or a complete replacement.
+function stamp(row: SystemoneCall, hash: string): string {
+  if (row.reserved_at === null) return "O" + hash;
+  if (row.reconciled_at === null) return "R" + hash;
+  return hash;
+}
+
 /**
  * Read every Jev ledger whole (they are small), fold to one row per call, and insert only rows whose
  * content changed since ClickHouse last confirmed them. ReplacingMergeTree(ingested_at) keyed by
- * reservation_id keeps the newest row, so a lost state file re-inserts identical rows that FINAL collapses.
+ * reservation_id keeps the newest row, so never send a partial replacement for a complete call.
  */
 export async function drainOnce(opts: JevDrainOptions): Promise<JevDrainResult> {
   const ledgers: { path: string; lines: LedgerLine[] }[] = [];
+  const state = loadState(opts.statePath);
+  const known = new Set(state.ledgers);
+  const missing = new Set(known);
+  let readErrors = 0;
   let lines = 0;
   let invalid = 0;
   for (const path of findLedgers(opts.roots, opts.maxDepth)) {
     let text: string;
-    try { text = readFileSync(path, "utf8"); } catch { continue; }
+    try { text = readFileSync(path, "utf8"); } catch { readErrors++; continue; }
     const parsed = parseLedgerText(text);
-    if (parsed.lines.length === 0) continue; // another tool's usage.jsonl
-    ledgers.push({ path, lines: parsed.lines });
+    if (!parsed.lines.length && !known.has(path)) continue; // another tool's usage.jsonl
     lines += parsed.total;
     invalid += parsed.invalid;
+    if (!parsed.lines.length) continue;
+    known.add(path);
+    missing.delete(path);
+    ledgers.push({ path, lines: parsed.lines });
   }
   const { calls, duplicates } = foldCalls(opts.machine, ledgers);
-  const state = loadState(opts.statePath);
-  const changed = calls.filter((row) => state.rows[row.reservation_id] !== rowHash(row));
+  let dirty = known.size !== (state.ledgers?.length ?? 0);
+  const changed = calls.filter((row) => {
+    const previous = state.rows[row.reservation_id];
+    const hash = rowHash(row);
+    const next = stamp(row, hash);
+    if (previous === next) return false;
+    if (previous === hash) {
+      state.rows[row.reservation_id] = next;
+      dirty = true;
+      return false;
+    }
+    // Partial rows may correct their own kind, but cannot discard either half.
+    return !previous || next === hash || previous[0] === next[0];
+  });
   if (changed.length && !opts.dryRun) {
     const hashes = changed.map((row) => `${row.reservation_id}:${rowHash(row)}`);
     await opts.clickhouse.insert(TABLE, changed, `jev:${sha256Hex(hashes.join("\n"))}`);
-    for (const row of changed) state.rows[row.reservation_id] = rowHash(row);
+    for (const row of changed) state.rows[row.reservation_id] = stamp(row, rowHash(row));
+    dirty = true;
+  }
+  if (dirty && !opts.dryRun) {
+    state.ledgers = [...known];
     saveState(opts.statePath, state);
   }
   const all = ledgers.flatMap((l) => l.lines);
   return {
-    ledgers: ledgers.length, lines,
+    ledgers: ledgers.length, lines, missingLedgers: missing.size, readErrors,
     reservations: all.filter((l) => l.kind === "reservation").length,
     reconciliations: all.filter((l) => l.kind === "reconciliation").length,
     invalid, duplicates, calls: calls.length,
