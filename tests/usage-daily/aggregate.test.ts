@@ -410,7 +410,7 @@ describe("aggregateLocalRoots across harnesses", () => {
       expect(byKey.get(`${d1}|t3|t3-stamped|tokenlayer|claude-opus-5-5`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 3, output_tokens: 9,
       });
-      expect(byKey.get(`${d1}|t3|t3-code|brainlayer|gpt-6.1-sol`)).toMatchObject({
+      expect(byKey.get(`${d1}|codex|t3-code|brainlayer|gpt-6.1-sol`)).toMatchObject({
         sessions: 1, messages: 1, input_tokens: 100, output_tokens: 50, cache_read_tokens: 400, reasoning_tokens: 12,
       });
       expect(byKey.get(`${d1}|codex|other|brainlayer|gpt-6.1-sol`)).toMatchObject({

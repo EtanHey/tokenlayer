@@ -54,7 +54,8 @@ const restart = (minutes: number, elapsed = minute) => {
 test("another restart during T3's grace period keeps the cut and gives T3 five minutes again", async () => {
   await relaunched([interrupted()]);
   restart(2); await pass(deps());
-  expect(posts()[1]).toEndWith("No turn was cut.");
+  expect(json("wake-relaunch.json").relaunch).toMatchObject({ cut: 0, olderOpen: 1 });
+  expect(posts()[1]).toEndWith("No new turn was cut. 1 cut from an earlier relaunch is still open.");
   now = start + WAIT_MS; await pass(deps());
   expect(sent).toEqual([]);
   now = start + 8 * minute; await pass(deps());
@@ -130,16 +131,44 @@ test("lost reply with a later run already visible clears quietly, even across an
   restart(10); await pass(deps());
   expect(sent).toEqual(["work"]);
 });
-test("a lost reply survives the end of the scan window, until Stop", async () => {
-  const t = interrupted();
-  await relaunched([t]); now = start + WAIT_MS;
-  const since = iso(now);
+test("lost cut reply stops reporting at the cut deadline even for an auto-settled child", async () => {
+  const t: Fixture = { ...interrupted(), parent: "lead", settled: true, settledBy: ["T3"], title: "private" };
+  await relaunched([lead, t]); now = start + WAIT_MS;
   await pass(deps({ send: async id => { sent.push(id); throw Error("lost"); } }));
-  now += 49 * hour;
-  expect((await pass(deps())).status.problemSince).toBe(since);
-  t.runs[0]!.stop = true; t3State(state, [t]);
-  expect((await pass(deps())).status).toMatchObject({ problem: null, problemSince: null });
+  now = start - 5000 + 48 * hour - minute;
+  expect((await pass(deps())).status.problemSince).toBe(iso(start + WAIT_MS));
+  now += minute; servingText = "{";
+  expect((await pass(deps())).status).toMatchObject({ problem: "which models are served: unreadable", problemSince: iso(now) });
+  servingText = undefined; now += 60 * 24 * hour;
+  expect((await pass(deps())).status.problem).toBeNull();
+  expect(json("wake-memory.json").continued.work.outcome).toBe("unconfirmed");
   expect(sent).toEqual(["work"]);
+});
+test("lost refusal reply names only the id and ages out even after the parent disappears", async () => {
+  const t = { ...parked("child"), parent: "lead", title: "private" };
+  t3State(state, [lead, t]);
+  await pass(deps({ send: async id => { sent.push(id); throw Error("lost"); } }));
+  t3State(state, [{ ...lead, deleted: true }, t]);
+  const dry = describe(await pass(deps({ dryRun: true }))).join("\n");
+  expect(dry).toContain("child"); expect(dry).not.toContain("private");
+  now += 8 * 24 * hour - hour + 1;
+  expect((await pass(deps())).status.problem).toBeNull();
+  expect(json("wake-memory.json").woken.child.outcome).toBe("unconfirmed");
+  expect(sent).toEqual(["child"]);
+});
+test("unreadable cuts are recovered after a second restart, once per cut", async () => {
+  await relaunched([]);
+  t3State(state, [{ id: "work", runs: [cut(start + minute)] }, { id: "recovered", runs: [cut(start + 2 * minute + 1000, "Server restarted")] }]);
+  const unreadable = deps({ cuts: () => { throw Error("unreadable"); } });
+  restart(2); await pass(unreadable);
+  restart(12); await pass(unreadable);
+  restart(22); await pass(deps());
+  expect(sent).toEqual([]);
+  now += WAIT_MS; await pass(deps()); await pass(deps());
+  expect(sent.sort()).toEqual(["recovered", "work"]);
+  expect(posts()[1]).toContain("could not read");
+  expect(posts()[3]).toContain("2 cuts from earlier relaunches are still open");
+  expect(json("wake-relaunch.json").pending).toBeUndefined();
 });
 test("the old memory and relaunch records carry both a pending and an already sent turn through upgrade", async () => {
   await relaunched([interrupted(), { ...interrupted(), id: "sent" }]);
@@ -173,7 +202,7 @@ test("all wake event sequences through length five send once when eligible and n
     for (const [event, minutes] of steps ? steps.slice(0, 1) : choices) {
       count++;
       const path = [...events, event], at = time + minutes * minute;
-      if (event !== "pass" && event !== "fail") {
+      if (event !== "pass" && event !== "fail" && event !== "unreadable") {
         await visit(path, saved, event === "restart" ? at : serverAt, attempted, at, steps?.slice(1));
         continue;
       }
@@ -185,7 +214,10 @@ test("all wake event sequences through length five send once when eligible and n
       let calls = 0;
       await pass(deps({
         other: undefined, server: () => ({ pid: 202, startedAt: iso(serverAt) }),
-        cuts: previous => cut.cutAt >= previous ? [cut] : [], threads: () => [], outcome: () => result,
+        cuts: previous => {
+          if (event === "unreadable") throw Error("unreadable");
+          return cut.cutAt >= previous ? [cut] : [];
+        }, threads: () => [], outcome: () => result,
         save: (file, text) => { next[file] = text; },
         send: async () => { calls++; if (event === "fail") throw Error("lost reply"); },
       }));
@@ -199,6 +231,8 @@ test("all wake event sequences through length five send once when eligible and n
   // One extra path checks the new server at four minutes and again at its five-minute deadline.
   await visit([], initial, start, false, start, [["serves", 6], ["restart", 1], ["pass", 4], ["pass", 1]]);
   expect(count).toBe(9334);
+  const unseen = { ...initial, [files[1]!]: JSON.stringify({ ...JSON.parse(initial[files[1]!]!), open: {} }) };
+  await visit([], unseen, start, false, start, [["unreadable", 1], ["restart", 1], ["serves", 1], ["pass", 4], ["pass", 1]]);
 }, 30_000);
 test("a new serving problem does not inherit the age of a resolved send", async () => {
   const t = interrupted();
