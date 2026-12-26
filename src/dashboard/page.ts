@@ -25,7 +25,7 @@ export function viewFor(pathname: string): View | null {
 const REFRESH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4"/><path d="M12.5 1.8v2.6H9.9"/></svg>';
 const chevron = (d: string) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 
-function shell(token: string, view: View, title: string, body: string, scripts: ("/routing.js" | "/overview.js" | "/model-families.js")[]) {
+function shell(token: string, view: View, title: string, body: string, scripts: ("/limits.js" | "/routing.js" | "/overview.js" | "/model-families.js" | "/span-picker.js")[]) {
   const nav = PAGES.map((p) => `<a href="${p.path}" title="${p.title}"${p.view === view ? ' aria-current="page"' : ""}>` +
     `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">${p.icon}</svg>` +
     `<span class="label">${p.title}</span></a>`).join("\n");
@@ -53,7 +53,6 @@ ${nav}
 ${body}
 </main>
 </div>
-${scripts.length ? `<script src="${assetURL("/span-picker.js")}" defer></script>` : ""}
 ${scripts.map((s) => `<script src="${assetURL(s)}" defer></script>`).join("\n")}
 </body>
 </html>`;
@@ -76,23 +75,12 @@ const spanSeg = (id: string, label: string, field: string, spans: readonly (read
 const spanFeedback = (id: string) => `<div class="span-feedback" id="${id}-feedback"><span role="status"></span><button type="button" class="btn ghost" hidden></button></div>`;
 
 const USAGE = `<div id="usage-view" class="wrap">
-${header("Usage limits", "Reading…")}
-<div class="controls usage-bar">
-<div class="tabs" role="tablist" aria-label="Labs" id="provider-tabs"></div>
-<div class="seg" role="group" aria-label="Chart shows" id="show-mode"><button type="button" data-mode="remaining" aria-pressed="true">Remaining</button><button type="button" data-mode="drain" aria-pressed="false">Drain rate</button></div>
-<div class="ctl-group forecast-group"><div class="seg" role="group" aria-label="Prediction" id="forecast-view"><button type="button" data-view="usual" aria-pressed="true">Usual week</button><button type="button" data-view="pace" aria-pressed="false">Recent pace</button></div>
-<span class="ctl-group" id="burn-group" hidden><span class="ctl-label" id="burn-label">Pace over</span>
-<div class="seg span-seg" role="group" aria-labelledby="burn-label" id="burn-window">${["1h", "3h", "6h", "24h", "7d"].map((w) => `<button type="button" data-window="${w}" aria-pressed="${w === "3h"}">${w}</button>`).join("")}</div></span></div>
-<div class="range"><span id="range"></span><button class="icon-btn" type="button" id="range-prev" aria-label="One week earlier">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="btn" type="button" id="range-today">Today</button><button class="icon-btn" type="button" id="range-next" aria-label="One week later">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button></div>
-</div>
-${spanFeedback("burn")}
-<div class="list-filter"><label class="search"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><input id="acct-search" type="search" placeholder="Search providers and accounts" aria-label="Search providers and accounts" autocomplete="off"></label><select id="acct-sort" class="pick" aria-label="Sort providers and accounts"><option value="default">Default</option><option value="left">Least left first</option><option value="reset">Soonest reset first</option><option value="runway">Shortest runway first</option></select></div>
-<section class="busy-region" id="limits-region" aria-label="Usage limits per lab">
-<div class="busy-veil" aria-hidden="true"><span class="busy-pill"><i class="spinner"></i><span id="busy-words">Loading…</span></span></div>
-<div id="limits"></div>
-<p class="empty" id="cards-empty" hidden></p>
+${header("Usage limits", "")}
+<section class="limits" id="limits" aria-label="Usage limits per provider">
+<div class="ruler" aria-hidden="true"><div class="days" id="days"><span class="at" id="at" hidden></span></div></div>
+<div class="through is-now" id="now-line"></div><div class="through" id="hand-line" hidden></div>
+<div id="cards"></div>
 </section>
-<p class="sr-only" id="cards-announce" aria-live="polite"></p>
 </div>`;
 
 const AGENTS = `<div id="agents-view" class="wrap">
@@ -205,8 +193,9 @@ const MISSING = `<div class="wrap narrow missing">
 export function page(token: string, view: View = "usage") {
   const name = PAGES.find((p) => p.view === view)?.title;
   const title = view === "usage" ? "Tokenlayer" : `${name ?? "Page not found"} – Tokenlayer`;
-  if (view === "routing") return shell(token, view, title, ROUTING, ["/model-families.js", "/routing.js"]);
+  if (view === "routing") return shell(token, view, title, ROUTING, ["/span-picker.js", "/model-families.js", "/routing.js"]);
   if (view === "missing") return shell(token, view, title, MISSING, []);
-  if (view === "spend") return shell(token, view, title, SPEND, ["/model-families.js", "/overview.js"]);
-  return shell(token, view, title, view === "agents" ? AGENTS : USAGE, ["/overview.js"]);
+  if (view === "spend") return shell(token, view, title, SPEND, ["/span-picker.js", "/model-families.js", "/overview.js"]);
+  if (view === "agents") return shell(token, view, title, AGENTS, ["/span-picker.js", "/overview.js"]);
+  return shell(token, view, title, USAGE, ["/limits.js"]);
 }
