@@ -44,8 +44,8 @@ function fixture() {
       folder = current;
     }
     cleanup.push(() => unlinkSync(path));
-    return (record: object) => {
-      const bytes = Buffer.from(JSON.stringify(record) + "\n");
+    return (...records: object[]) => {
+      const bytes = Buffer.from(records.map(record => JSON.stringify(record)).join("\n") + "\n");
       writeFileSync(path, name.endsWith(".zst") ? Bun.zstdCompressSync(bytes) : bytes);
     };
   }
@@ -58,6 +58,26 @@ function fixture() {
   claude(60);
   return { opts, rows, writes, source, claude, warnings };
 }
+
+test("a stored T3 day stays put unless replacement moves its usage to Codex once", async () => {
+  const { opts, rows, source } = fixture();
+  opts.roots.length = 0;
+  const usage = { input_tokens: 300, output_tokens: 0 };
+  source("codex", "rollout-one.jsonl")(
+    { type: "session_meta", timestamp, payload: { id: "one", originator: "T3 Code" } },
+    { type: "event_msg", timestamp, payload: { type: "token_count", info: { total_token_usage: usage, last_token_usage: usage } } },
+  );
+  await backfillDaily(opts);
+  expect(rows).toMatchObject([{ harness: "codex", client: "t3-code", input_tokens: 300 }]);
+  rows[0]!.harness = "t3"; // Same bucket as stored before the relabel.
+  expect(await backfillDaily(opts)).toMatchObject({ skippedExistingRows: 1, rowsWritten: 0 });
+  expect(rows).toHaveLength(1);
+  expect(await backfillDaily({ ...opts, replace: true })).toMatchObject({ tombstonesWritten: 1, lowerGroups: [] });
+  expect(rows.slice(1)).toMatchObject([
+    { harness: "codex", client: "t3-code", input_tokens: 300 },
+    { harness: "t3", client: "t3-code", input_tokens: 0, messages: 0, sessions: 0 },
+  ]);
+});
 
 test("repair then ordinary apply fills the entire day once", async () => {
   const { opts, rows, writes, source, warnings } = fixture();

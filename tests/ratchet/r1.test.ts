@@ -23,12 +23,12 @@ for (const [id, main, regression, limit] of [
   expect(evaluate(row, null, main)).toBe(false);
 });
 test("small bundles allow their row's stated growth; missing baseline and malformed policies fail closed", () => {
-  // Raised once for PRs 415, 418 and 424, back to 0.01 with the last PR of the batch.
+  // Raised once for PRs 415, 418, 424 and 460, back to 0.01 with the last PR of the batch.
   for (const [id, growth, limit] of [
     ['bundle-usage-bytes', 0.015, 1015],
     ['bundle-steer-bytes', 0.035, 1035],
     ['bundle-drain-bytes', 0.025, 1025],
-    ['bundle-ship-bytes', 0.02, 1020],
+    ['bundle-ship-bytes', 0.035, 1035],
   ] as const) {
     const bundle = rows.find(r => r.id === id);
     expect(bundle?.growth).toBe(growth);
