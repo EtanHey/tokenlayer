@@ -6,7 +6,7 @@ import { wakePart } from "../../ratchet/hub-truth";
 import type { Serving } from "../../src/fable/serving";
 import { readServer, WAIT_MS } from "../../src/wake/relaunch";
 import { describe, MESSAGE, NotStarted, pass, type Deps } from "../../src/wake/run";
-import { cutThreads, stoppedThreads } from "../../src/wake/threads";
+import { cutThreads, outcome, stoppedThreads } from "../../src/wake/threads";
 import { childEnv } from "../support/child-process";
 import { cut, shown, t3State, type Fixture } from "./t3-state";
 
@@ -31,6 +31,7 @@ const deps = (o: Partial<Deps> = {}): Deps => ({
   server: () => readServer(server, state, now, pid => alive.includes(pid)),
   serving: async () => servingText ?? JSON.stringify(serving()),
   threads: (since, only) => stoppedThreads(state, since, only), cuts: (a, b, only) => cutThreads(state, a, b, only),
+  outcome: (id, run) => outcome(state, id, run),
   send: async (id, message) => { expect(message).toBe(MESSAGE); sent.push(id); },
   other: async () => JSON.stringify({ version: 1, server: { pid: 7, startedAt: iso(start - 20 * hour) }, relaunch: null }),
   post: (path, text) => writeFileSync(path, readFileSync(path, "utf8") + text), ...o,
@@ -44,6 +45,230 @@ async function relaunched(threads: Fixture[], o: Partial<Deps> = {}) {
   return pass(deps(o));
 }
 const reasons = (r: Awaited<ReturnType<typeof pass>>) => Object.fromEntries(r.cuts.map(v => [v.thread.id, v.reason]));
+
+const interrupted = (): Fixture => ({ id: "work", runs: [cut(start - 5000)] });
+const restart = (minutes: number, elapsed = minute) => {
+  now = start + minutes * minute;
+  runs(303, now); alive = [303]; now += elapsed;
+};
+test("another restart during T3's grace period keeps the cut and gives T3 five minutes again", async () => {
+  await relaunched([interrupted()]);
+  restart(2); await pass(deps());
+  expect(json("wake-relaunch.json").relaunch).toMatchObject({ cut: 0, olderOpen: 1 });
+  expect(posts()[1]).toEndWith("No new turn was cut. 1 cut from an earlier relaunch is still open.");
+  now = start + WAIT_MS; await pass(deps());
+  expect(sent).toEqual([]);
+  now = start + 8 * minute; await pass(deps());
+  expect(sent).toEqual(["work"]);
+});
+
+test("T3 was off before the first wait ended and gets five minutes on the new server", async () => {
+  await relaunched([interrupted()]);
+  now = start + 2 * minute; alive = [];
+  expect((await pass(deps())).status.t3).toBe(false);
+  restart(9, 5000); await pass(deps());
+  expect(sent).toEqual([]);
+  now = start + 9 * minute + WAIT_MS; await pass(deps());
+  expect(sent).toEqual(["work"]);
+});
+test("an account returns after three hours as T3 restarts and resumes the cut itself", async () => {
+  const t = interrupted();
+  serves = false; await relaunched([t]);
+  now = start + 3 * hour; await pass(deps());
+  serves = true; restart(181, 5000); await pass(deps());
+  expect(sent).toEqual([]);
+  t.runs.push({ status: "running", at: now, continues: 1 }); t3State(state, [t]);
+  now += WAIT_MS; await pass(deps());
+  expect(sent).toEqual([]);
+});
+
+test("three restarts share three places with refused threads, across an outage", async () => {
+  serves = false;
+  const threads = [interrupted(), parked("refused")];
+  await relaunched(threads);
+  for (const m of [6, 12]) {
+    restart(m);
+    threads.push({ id: "cut-" + m, runs: [cut(start + m * minute - 1000)] });
+    t3State(state, threads); await pass(deps());
+  }
+  expect(sent).toEqual([]);
+  serves = true; now += 5 * minute;
+  await pass(deps());
+  expect(sent.sort()).toEqual(["cut-12", "cut-6", "work"]);
+  expect(json("wake-relaunch.json").relaunch.cut).toBe(1);
+  now += minute; await pass(deps());
+  expect(sent.slice(3)).toEqual(["refused"]);
+});
+test("a second restart does not extend a cut's 48 hours", async () => {
+  serves = false; await relaunched([interrupted()]);
+  restart(47 * 60); await pass(deps());
+  serves = true; now = start + 48 * hour; await pass(deps());
+  expect(sent).toEqual([]);
+});
+test("retained cuts check Stop, a newer run and exclusions again before sending", async () => {
+  const threads = ["a", "b", "c", "d"].map(id => ({ ...interrupted(), id }));
+  await relaunched(threads); restart(2); await pass(deps());
+  now += 4 * minute;
+  await pass(deps({ send: async id => {
+    sent.push(id);
+    threads[1]!.runs[0]!.stop = true;
+    threads[2]!.runs.push({ status: "running", at: now });
+    threads[3]!.title = "coach";
+    t3State(state, threads);
+  } }));
+  await pass(deps());
+  expect(sent).toEqual(["a"]);
+});
+test("lost reply with a later run already visible clears quietly, even across another restart", async () => {
+  const t = interrupted(); await relaunched([t]);
+  now = start + WAIT_MS;
+  const r = await pass(deps({ send: async id => {
+    sent.push(id);
+    t.runs.push({ status: "running", at: now }); t3State(state, [t]);
+    throw Error("lost reply");
+  } }));
+  expect(r.status).toMatchObject({ problem: null, problemSince: null });
+  restart(10); await pass(deps());
+  expect(sent).toEqual(["work"]);
+});
+test("lost cut reply stops reporting at the cut deadline even for an auto-settled child", async () => {
+  const t: Fixture = { ...interrupted(), parent: "lead", settled: true, settledBy: ["T3"], title: "private" };
+  await relaunched([lead, t]); now = start + WAIT_MS;
+  await pass(deps({ send: async id => { sent.push(id); throw Error("lost"); } }));
+  now = start - 5000 + 48 * hour - minute;
+  expect((await pass(deps())).status.problemSince).toBe(iso(start + WAIT_MS));
+  now += minute; servingText = "{";
+  expect((await pass(deps())).status).toMatchObject({ problem: "which models are served: unreadable", problemSince: iso(now) });
+  servingText = undefined; now += 60 * 24 * hour;
+  expect((await pass(deps())).status.problem).toBeNull();
+  expect(json("wake-memory.json").continued.work.outcome).toBe("unconfirmed");
+  expect(sent).toEqual(["work"]);
+});
+test("lost refusal reply names only the id and ages out even after the parent disappears", async () => {
+  const t = { ...parked("child"), parent: "lead", title: "private" };
+  t3State(state, [lead, t]);
+  await pass(deps({ send: async id => { sent.push(id); throw Error("lost"); } }));
+  t3State(state, [{ ...lead, deleted: true }, t]);
+  const dry = describe(await pass(deps({ dryRun: true }))).join("\n");
+  expect(dry).toContain("child"); expect(dry).not.toContain("private");
+  now += 8 * 24 * hour - hour + 1;
+  expect((await pass(deps())).status.problem).toBeNull();
+  expect(json("wake-memory.json").woken.child.outcome).toBe("unconfirmed");
+  expect(sent).toEqual(["child"]);
+});
+test("unreadable cuts are recovered after a second restart, once per cut", async () => {
+  await relaunched([]);
+  t3State(state, [{ id: "work", runs: [cut(start + minute)] }, { id: "recovered", runs: [cut(start + 2 * minute + 1000, "Server restarted")] }]);
+  const unreadable = deps({ cuts: () => { throw Error("unreadable"); } });
+  restart(2); await pass(unreadable);
+  restart(12); await pass(unreadable);
+  restart(22); await pass(deps());
+  expect(sent).toEqual([]);
+  now += WAIT_MS; await pass(deps()); await pass(deps());
+  expect(sent.sort()).toEqual(["recovered", "work"]);
+  expect(posts()[1]).toContain("could not read");
+  expect(posts()[3]).toContain("2 cuts from earlier relaunches are still open");
+  expect(json("wake-relaunch.json").pending).toBeUndefined();
+});
+test("the old memory and relaunch records carry both a pending and an already sent turn through upgrade", async () => {
+  await relaunched([interrupted(), { ...interrupted(), id: "sent" }]);
+  const old = { woken: {}, continued: { sent: { at: iso(start + WAIT_MS), relaunch: iso(start) } }, posted: { m4: iso(start), m1: null } };
+  writeFileSync(join(dir, "wake-memory.json"), JSON.stringify(old));
+  restart(7); await pass(deps());
+  expect(sent).toEqual([]);
+  now = start + 7 * minute + WAIT_MS; await pass(deps());
+  expect(sent).toEqual(["work"]);
+  expect(json("wake-memory.json")).toMatchObject({ ...old, posted: { m4: iso(start + 7 * minute), m1: null } });
+});
+
+test("all wake event sequences through length five send once when eligible and never after Stop", async () => {
+  // Branch from the same first pass. Cache reads of the three immutable SQLite fixtures, never pass decisions.
+  serves = false;
+  await relaunched([interrupted()]);
+  const snapshots = ["open", "stop", "continued"].map(kind => {
+    const t = interrupted();
+    if (kind === "stop") t.runs[0]!.stop = true;
+    if (kind === "continued") t.runs.push({ status: "running", at: start + minute, continues: 1 });
+    t3State(state, [t]);
+    return { cut: cutThreads(state, start - hour, start)[0]!, result: outcome(state, t.id, 1) };
+  });
+  const files = ["relaunch", "memory", "status"].map(name => join(dir, "wake-" + name + ".json"));
+  const initial = Object.fromEntries(files.map(f => [f, readFileSync(f, "utf8")]));
+  type Step = [event: string, minutes: number];
+  const choices: Step[] = ["restart", "pass", "T3", "serves", "fail", "Stop"].map(event => [event, 6]);
+  let count = 0;
+  async function visit(events: string[], saved: Record<string, string>, serverAt: number, attempted: boolean, time: number, steps?: Step[]) {
+    if (events.length === 5) return;
+    for (const [event, minutes] of steps ? steps.slice(0, 1) : choices) {
+      count++;
+      const path = [...events, event], at = time + minutes * minute;
+      if (event !== "pass" && event !== "fail" && event !== "unreadable") {
+        await visit(path, saved, event === "restart" ? at : serverAt, attempted, at, steps?.slice(1));
+        continue;
+      }
+      const stopped = path.includes("Stop"), resumed = path.includes("T3");
+      const { cut, result } = snapshots[stopped ? 1 : resumed ? 2 : 0]!;
+      now = at; serves = path.includes("serves");
+      for (const file of files) writeFileSync(file, saved[file]!);
+      const next = { ...saved };
+      let calls = 0;
+      await pass(deps({
+        other: undefined, server: () => ({ pid: 202, startedAt: iso(serverAt) }),
+        cuts: previous => {
+          if (event === "unreadable") throw Error("unreadable");
+          return cut.cutAt >= previous ? [cut] : [];
+        }, threads: () => [], outcome: () => result,
+        save: (file, text) => { next[file] = text; },
+        send: async () => { calls++; if (event === "fail") throw Error("lost reply"); },
+      }));
+      const due = serves && !stopped && !resumed && !attempted && at - serverAt >= WAIT_MS;
+      expect({ path, calls }).toEqual({ path, calls: due ? 1 : 0 });
+      await visit(path, next, serverAt, attempted || calls > 0, at, steps?.slice(1));
+    }
+  }
+  await visit([], initial, start, false, start);
+  expect(count).toBe(9330);
+  // One extra path checks the new server at four minutes and again at its five-minute deadline.
+  await visit([], initial, start, false, start, [["serves", 6], ["restart", 1], ["pass", 4], ["pass", 1]]);
+  expect(count).toBe(9334);
+  const unseen = { ...initial, [files[1]!]: JSON.stringify({ ...JSON.parse(initial[files[1]!]!), open: {} }) };
+  await visit([], unseen, start, false, start, [["unreadable", 1], ["restart", 1], ["serves", 1], ["pass", 4], ["pass", 1]]);
+}, 30_000);
+test("a new serving problem does not inherit the age of a resolved send", async () => {
+  const t = interrupted();
+  await relaunched([t]);
+  now = start + 6 * minute;
+  await pass(deps({ send: async () => { throw Error("lost reply"); } }));
+  now = start + 119 * minute;
+  expect((await pass(deps())).status.problemSince).toBe(iso(start + 6 * minute));
+  now += minute;
+  t.runs.push({ status: "running", at: now }); t3State(state, [t]);
+  servingText = "{";
+  const { status } = await pass(deps());
+  expect(status).toMatchObject({ problem: "which models are served: unreadable", problemSince: iso(now) });
+  expect(wakePart("M4", JSON.stringify(status), now)).toHaveProperty("skip");
+  now += minute;
+  expect((await pass(deps())).status.problemSince).toBe(status.problemSince);
+});
+test("a lost reply stays unconfirmed across passes and restarts until a later run", async () => {
+  const t = interrupted();
+  await relaunched([t]);
+  now = start + 6 * minute;
+  const failed = await pass(deps({ send: async id => { sent.push(id); throw Error("lost reply"); } }));
+  expect(failed.status).toMatchObject({ problem: "t3 did not take a message", problemSince: iso(now), woke: 0 });
+  const since = iso(now);
+  now += minute;
+  const next = await pass(deps());
+  expect(next.status.problem).toBe(failed.status.problem);
+  expect(json("wake-relaunch.json").relaunch.continued).toBe(0);
+  restart(17);
+  const late = await pass(deps());
+  expect(late.status).toMatchObject({ problem: failed.status.problem, problemSince: since });
+  expect(wakePart("M4", JSON.stringify(late.status), now)).toHaveProperty("wrong");
+  t.runs.push({ status: "running", at: now }); t3State(state, [t]);
+  expect((await pass(deps())).status).toMatchObject({ problem: null, problemSince: null });
+  expect(sent).toEqual(["work"]);
+});
 
 test("relaunch: told once, with what became of the cut turns; T3 gets its time before anything is sent", async () => {
   const threads: Fixture[] = [
@@ -142,6 +367,11 @@ test("cut again right after this job continued it: left for a person", async () 
   const again = start + 20 * minute;
   t3State(state, [{ id: "t", runs: [cut(start - 5000), cut(again - 1000)] }]); runs(303, again); alive = [303]; now = again + WAIT_MS + 1000;
   expect(reasons(await pass(deps()))).toEqual({ t: "cut again soon after it was continued" }); expect(sent).toHaveLength(1);
+  // An hour later the second cut is still unsafe. A different turn cut outside the hour is eligible.
+  now += hour; await pass(deps()); expect(sent).toEqual(["t"]);
+  restart(90);
+  t3State(state, [{ id: "t", runs: [cut(start - 5000), cut(again - 1000), cut(start + 90 * minute - 1000)] }]);
+  now += WAIT_MS; await pass(deps()); expect(sent).toEqual(["t", "t"]);
 });
 test("a parked thread: a relaunch changes nothing while its limit stands; it goes on when an account serves", async () => {
   const parked: Fixture = { id: "parked", runs: [{ status: "failed", at: start - hour, ...shown[429]() }] }, stuck: Fixture = { id: "cut", runs: [cut(start - 5000)] };

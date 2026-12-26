@@ -7,26 +7,27 @@ tokenlayer records requests, session logs, and account usage in one place.
 
 ## What it does
 
-- `src/steer` gives priority to the available Claude account whose weekly limit
-  resets soonest. The 5-hour reset breaks ties.
+- `src/fable` gives priority on the hub to the Claude account whose weekly limit
+  resets soonest. `src/steer` only reads and ranks ([steering](docs/steer.md)).
 - `src/drain` saves a row per proxied request in ClickHouse `proxy_usage`, with the
   model, token counts, cache reads and writes, account hash, latency, and auth type
   (subscription or API key).
-- `src/ship` uploads Claude Code, Codex, T3 Code, Antigravity, and Kiro session logs from
+- `src/ship` uploads Claude Code, Codex, T3 Code, Antigravity, Cursor, and Kiro session logs from
   each Mac into ClickHouse `session_events`.
 - `src/usage` writes each Claude account's 5-hour and weekly usage to
   `~/.config/tokenlayer/usage.json` for other tools to read.
-- `src/hubupdate` reports Homebrew versions and sampled hub activity without upgrading
-  or restarting anything. See the [check command](src/hubupdate/README.md).
+- `src/hubupdate` runs every 30 minutes and, when it is enabled and the hub is idle, upgrades
+  and restarts the hub. `hubupdate check` never does: it writes a state file, and with `--refresh`
+  runs `brew update`. See [hub updates](src/hubupdate/README.md).
 
 Usage tracking is telemetry only. It never blocks, slows, or pauses an agent.
 
 ## Is there a UI?
 
-No. UI planned. There are no screenshots because there is no UI today.
-You read the data with SQL. The `tokenlayer.v_sessions_daily` view counts sessions
-per day, repo, and model. [Telemetry docs](docs/telemetry.md) explain the tables
-and how to run queries from a Mac.
+Yes: a dashboard on the M1 Pro, inside the tailnet ([its data API](docs/dashboard-data.md)).
+You can also read the data with SQL. The `tokenlayer.v_sessions_daily` view counts
+sessions per day, repo, and model. [Telemetry docs](docs/telemetry.md) explain the
+tables and how to run queries from a Mac.
 
 ## Example query
 
@@ -53,7 +54,8 @@ Days are UTC. A session that uses several models counts once under each model.
 ## Measure the cost of reading images
 
 ```sh
-./bin/tokenlayer read-cost --model claude-sonnet-5-5 --session session-id:6
+TOKENLAYER_ENV_FILES=~/.config/tokenlayer/ship.env:~/.config/tokenlayer/clickhouse.env \
+  ./bin/tokenlayer read-cost --model claude-sonnet-5-5 --session SESSION_ID:6
 ```
 
 The command reports the model's observed auth route as JSON. The route window
@@ -68,13 +70,13 @@ error object to stdout and exits with status 2.
 
 ## Restore a session
 
-The restore command is intended for either Mac with the same ClickHouse configuration.
-CLI execution has been verified on M1; M4 source files were only hashed read-only over SSH.
-
 ```sh
-./bin/tokenlayer session restore <session_id> --to ~/session-restores
-# Disambiguate copies or rewrites with --machine m1 --path /original/file.jsonl --generation <id>
+TOKENLAYER_ENV_FILES=~/.config/tokenlayer/ship.env:~/.config/tokenlayer/clickhouse.env \
+  ./bin/tokenlayer session restore SESSION_ID
 ```
+
+On the M4 only `ship.env` has the database address; without it the command asks the M4 itself.
+Pick one of several copies or rewrites with `--machine`, `--path` and `--generation`.
 
 This reads `~/.config/tokenlayer/clickhouse.env` (or `TOKENLAYER_ENV_FILES` / process env).
 It discovers native ids and aliases. Giving both `--machine` and `--path` avoids scanning all files for the ID.
@@ -133,8 +135,9 @@ The LaunchAgent executables use these names for macOS Login Items:
 
 ## Setup
 
-Follow the [deploy guide](docs/deploy-d1.md) and use the
-[hub config template](config/cliproxyapi.conf.template).
+For a new Mac, follow the [first install](docs/deploy-d1.md) and use the
+[hub config template](config/cliproxyapi.conf.template). A new commit on a running Mac
+goes through the [after-merge install](docs/after-merge-install.md).
 Details live in the [steering](docs/steer.md), [usage snapshot](docs/usage-json.md),
 [archaeology](docs/archaeology.md), [Antigravity capture](docs/antigravity.md),
 [Kiro capture and comparison](docs/kiro.md), and

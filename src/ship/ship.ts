@@ -224,6 +224,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           } catch {
             continue;
           }
+          // The reboot test seam can supply a synthetic checkpoint identity.
+          const original = opts.stat && !compressed ? statSync(physical) : st;
           let cp: FileCheckpoint | undefined = state.files[path];
           const recorded = generations.files[path];
           const replay = !cp || (recorded && (recorded.generation !== cp.generation || recorded.offset > cp.offset));
@@ -356,9 +358,11 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           dirty = true;
 
           let shippedFromFile = false;
+          let opened: Stats | undefined;
           async function* plainBatches(offset: number) {
             for (;;) {
               const chunk = readCompleteLines(path, offset, batchBytes, maxRecordBytes);
+              opened = chunk.opened;
               if (!chunk.raw.length) break;
               yield chunk;
               offset = chunk.nextOffset;
@@ -412,8 +416,26 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             // Replay progress may trail the verified archive prefix. Never discard its
             // fingerprint: a crash here must still detect rewrites of the archived suffix.
             if (opts.shouldStop?.()) break;
-            const protectedPrefix = generations.files[path];
-            if (!protectedPrefix || protectedPrefix.generation !== cp.generation || nextOffset >= protectedPrefix.offset) {
+            const saved = generations.files[path];
+            if (opened) {
+              const current = statSync(path);
+              if ([opened, current].some(s => s.dev !== original.dev || s.ino !== original.ino ||
+                s.birthtimeMs !== original.birthtimeMs) || opened.size < original.size || current.size < opened.size)
+                throw Error("file replaced or shortened during read");
+              // Growth can also be a longer rewrite. Only a concurrent change needs
+              // another hash. Compare the actual parser bytes and any journal ahead.
+              if (current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
+                const check = prefixHash(path, nextOffset);
+                // The lost insert can end inside this retry or beyond it.
+                const end = saved?.offset;
+                if (check.copy().digest("hex") !== fingerprint ||
+                  (saved?.generation === cp.generation && end > cp.offset &&
+                    (end > nextOffset ? prefixHash(path, end, nextOffset, check)
+                      : hash.copy().update(raw.subarray(0, end - cp.offset))).digest("hex") !== saved.fingerprint))
+                  throw Error("file rewritten during read");
+              }
+            }
+            if (!saved || saved.generation !== cp.generation || nextOffset >= saved.offset) {
               generations.files[path] = { ...cp, offset: nextOffset, fingerprint, parser };
             }
             writeState(generationPath, generations);
