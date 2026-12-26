@@ -107,6 +107,17 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 
 Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics: [Cursor source](cursor.md).
 
+- Each daemon pass stats every known folder and transcript. It lists a folder again when its
+  identity or metadata changes. It samples metadata before listing and discards listings from
+  the last two seconds of folder changes. New files and appends stay eligible on the next pass.
+  A restart, backfill or daily aggregation starts with a full walk.
+- Cursor and Kiro each refresh their T3 lookup on the first new or changed transcript in a pass,
+  or after ten minutes on idle sources. A registry-only change can leave an existing row with an
+  old or unknown workspace or a native Kiro label until refresh. Changed files use fresh data.
+  Earlier files in that pass see the refreshed lookup next pass. The existing replay rules correct
+  changed Cursor paths and promote Kiro sessions to T3 without changing the generation.
+  A failed read drops the lookup. Cursor ships with unknown attribution and retries next pass.
+  Kiro reports the file failure and follows normal retry rules.
 - Sources: `~/.claude/projects/**/*.jsonl` (includes `<session>/subagents/agent-*.jsonl`) and `~/.codex/sessions/**/*.{jsonl,jsonl.zst}` (including T3-origin Codex rollouts).
 - Compressed Codex rollouts require `zstd` on the shipper's PATH (`brew install zstd` on macOS).
   The launchd template includes Homebrew in PATH. If unavailable, the process emits one sanitized warning,

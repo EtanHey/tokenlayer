@@ -1,0 +1,162 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import * as fs from "node:fs";
+import { dirname, join } from "node:path";
+import { shipOnce, type ShipOptions } from "../../src/ship/ship";
+import { loadState } from "../../src/ship/state";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function fixture() {
+  fs.mkdirSync(".local", { recursive: true });
+  const dir = fs.mkdtempSync(join(process.cwd(), ".local/idle-"));
+  dirs.push(dir);
+  const rows: unknown[] = [];
+  let time = Date.now() + 5000;
+  const opts: ShipOptions = {
+    machine: "fixture", statePath: join(dir, "state"), roots: [], now: () => time,
+    clickhouse: { async insert(_table: string, batch: unknown[]) { rows.push(...batch); } } as ShipOptions["clickhouse"],
+    cache: {},
+  };
+  const add = (path: string) => {
+    fs.mkdirSync(dirname(path), { recursive: true });
+    fs.appendFileSync(path, "{}\n");
+  };
+  return { dir, opts, add, rows, tick: () => time += 600_000 };
+}
+
+test("idle pass skips listings and both SQLite opens, growth refreshes and late attribution replays", async () => {
+  const { dir, opts, add, tick } = fixture();
+  const cursor = join(dir, "cursor/repo/agent-transcripts/c/c.jsonl");
+  const kiro = join(dir, "kiro/project/k/messages.jsonl");
+  add(cursor);
+  add(kiro);
+  opts.roots = [{ kind: "cursor", dir: join(dir, "cursor") }, { kind: "kiro", dir: join(dir, "kiro") }];
+  const path = opts.cursorT3StatePath = opts.kiroT3StatePath = join(dir, "registry");
+  const db = new Database(path);
+  db.run("CREATE TABLE projection_projects (workspace_root TEXT)");
+  db.run("CREATE TABLE orchestration_v2_projection_provider_threads (driver TEXT, payload_json TEXT)");
+  db.close();
+  const lists = spyOn(fs, "readdirSync");
+  const closes = spyOn(Database.prototype, "close");
+  try {
+    expect((await shipOnce(opts)).lines).toBe(2);
+    expect([lists.mock.calls.length, closes.mock.calls.length]).toEqual([7, 2]);
+    lists.mockClear();
+    closes.mockClear();
+    await shipOnce(opts);
+    expect([lists.mock.calls.length, closes.mock.calls.length]).toEqual([0, 0]);
+    const writer = new Database(path);
+    writer.run("INSERT INTO projection_projects VALUES ('/repo')");
+    writer.run("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('kiro', ?)",
+      [JSON.stringify({ nativeThreadRef: { nativeId: "k" } })]);
+    writer.close();
+    add(cursor);
+    expect((await shipOnce(opts)).lines).toBe(2);
+    expect(loadState(opts.statePath).files[cursor].parser.cwd).toBe("/repo");
+    tick();
+    expect((await shipOnce(opts)).lines).toBe(1);
+    expect(loadState(opts.statePath).files[kiro].parser.harness).toBe("t3");
+    fs.writeFileSync(path, "invalid");
+    add(cursor);
+    add(kiro);
+    await expect(shipOnce(opts)).rejects.toThrow("ship failed");
+    expect(loadState(opts.statePath).files[cursor].parser.cwd).toBe("");
+    fs.unlinkSync(path);
+    expect((await shipOnce(opts)).lines).toBe(1);
+  } finally {
+    lists.mockRestore();
+    closes.mockRestore();
+  }
+});
+
+test("cached and plain passes agree after each tree change", async () => {
+  const { dir, opts, rows, add } = fixture();
+  const root = join(dir, "rollouts");
+  opts.roots = [{ kind: "codex", dir: root }];
+  const plain = { ...opts, statePath: join(dir, "plain"), cache: undefined };
+  async function compare() {
+    const expected = await shipOnce(plain);
+    const batch = rows.splice(0);
+    expect(await shipOnce(opts)).toEqual(expected);
+    expect(rows.splice(0)).toEqual(batch);
+    return expected.lines;
+  }
+  const file = join(root, "a/file.jsonl");
+  add(file);
+  expect(await compare()).toBe(1);
+  add(file);
+  expect(await compare()).toBe(1);
+  add(join(root, "a/new.jsonl"));
+  expect(await compare()).toBe(1);
+  add(join(root, "b/x.jsonl"));
+  expect(await compare()).toBe(1);
+  fs.renameSync(join(root, "b"), join(root, "c"));
+  expect(await compare()).toBe(1);
+  fs.renameSync(join(root, "c"), join(dir, "moved"));
+  const visited: string[] = [];
+  opts.stat = path => { visited.push(path); return fs.statSync(path); };
+  expect(await compare()).toBe(0);
+  expect(visited).not.toContain(join(root, "c/x.jsonl"));
+  delete opts.stat;
+  fs.renameSync(join(root, "a"), join(dir, "old"));
+  fs.renameSync(join(dir, "moved"), join(root, "a"));
+  expect(await compare()).toBe(1);
+  fs.symlinkSync(join(dir, "old"), join(root, "link"));
+  fs.symlinkSync(join(dir, "old/file.jsonl"), join(root, "link.jsonl"));
+  expect(await compare()).toBe(0);
+  const x = join(root, "a/x.jsonl");
+  if (Bun.which("zstd")) {
+    add(x);
+    expect(Bun.spawnSync(["zstd", "-q", x]).exitCode).toBe(0);
+    fs.unlinkSync(x);
+    expect(await compare()).toBe(1);
+  }
+  let seed = 109;
+  for (let i = 0; i < 40; i++) {
+    // xorshift32 gives a repeatable sequence of edits.
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed = (seed ^ (seed << 5)) >>> 0;
+    const path = join(root, String(seed % 3), (seed >>> 8) % 4 + ".jsonl");
+    if (fs.existsSync(path) && seed % 2) fs.unlinkSync(path);
+    else add(path);
+    await compare();
+  }
+});
+
+test("a listing from the modification tick is never reused", async () => {
+  const { dir, opts, add } = fixture();
+  const root = join(dir, "root");
+  opts.roots = [{ kind: "codex", dir: root }];
+  add(join(root, "first.jsonl"));
+  opts.now = () => fs.statSync(root).mtimeMs;
+  await shipOnce(opts);
+  const lists = spyOn(fs, "readdirSync");
+  try {
+    opts.now = () => Date.now() + 5000;
+    await shipOnce(opts);
+    expect(lists).toHaveBeenCalledTimes(1);
+  } finally { lists.mockRestore(); }
+});
+
+test("a file created just after enumeration appears next pass", async () => {
+  const { dir, opts, add } = fixture();
+  const root = join(dir, "root");
+  opts.roots = [{ kind: "codex", dir: root }];
+  add(join(root, "first.jsonl"));
+  const original = fs.readdirSync;
+  const lists = spyOn(fs, "readdirSync");
+  try {
+    lists.mockImplementationOnce(((path: string) => {
+      const entries = original(path, { withFileTypes: true });
+      add(join(root, "second.jsonl"));
+      return entries;
+    }) as unknown as typeof fs.readdirSync);
+    expect((await shipOnce(opts)).lines).toBe(1);
+    expect((await shipOnce(opts)).lines).toBe(1);
+  } finally { lists.mockRestore(); }
+});

@@ -1,7 +1,8 @@
 import { retainSessionRow } from "../lib/session-retention";
 import { redactText } from "../lib/redact";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync, type Stats } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, statSync, type Stats } from "node:fs";
+import { folderReader, isSessionPath, registryReader, type DiscoveryCache } from "./discovery";
 import { join } from "node:path";
 import { RAW_BYTES, type ClickHouse } from "../lib/clickhouse";
 import { redactArchiveLine } from "./archive-redact";
@@ -22,6 +23,7 @@ import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "./kiro";
 export type ShipRoot = { kind: SourceKind; dir: string };
 
 export type ShipOptions = {
+  cache?: DiscoveryCache;
   /** Persist per-file retry deadlines for the daemon; one-shot callers default to immediate retry. */
   fileFailureBackoff?: boolean;
   /** Wall clock seam for persisted per-file retry deadlines. */
@@ -66,23 +68,23 @@ const HEAD_LINES_BYTES = 64 * 1024;
 let warnedMissingZstd = false;
 
 /** Shared discovery and logical identity for plain files and Codex compressed rollouts. */
-export const isSessionPath = (path: string, compressed: boolean) => path.endsWith(".jsonl") || compressed && path.endsWith(".jsonl.zst");
+export { isSessionPath };
 export const logicalSessionPath = (path: string) => path.endsWith(".jsonl.zst") ? path.slice(0, -4) : path;
 export const ownsSessionPath = (path: string, compressed: boolean, plainExists = existsSync) =>
   isSessionPath(path, compressed) && (path === logicalSessionPath(path) || !plainExists(logicalSessionPath(path)));
 
-export function listJsonl(dir: string, compressed = false): string[] {
+export function listJsonl(dir: string, compressed = false, read = folderReader(undefined, Date.now)): string[] {
   const out: string[] = [];
   let entries;
   try {
-    entries = readdirSync(dir, { withFileTypes: true });
+    entries = read(dir).entries;
   } catch {
     return out;
   }
   for (const e of entries) {
     const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...listJsonl(p, compressed));
-    else if (e.isFile() && ownsSessionPath(p, compressed)) out.push(p);
+    if (e.isDirectory()) out.push(...listJsonl(p, compressed, read));
+    else if (ownsSessionPath(p, compressed)) out.push(p);
   }
   return out;
 }
@@ -154,8 +156,11 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   const writeState = opts.writeState ?? saveState;
   const now = opts.now ?? Date.now;
   const state: ShipState = loadState(opts.statePath);
-  let cursorPaths: Map<string, string> | undefined;
-  let t3Kiro: Set<string> | undefined;
+  const cache = opts.cache ?? {};
+  const readFolder = folderReader(opts.cache, now);
+  const cursorRegistry = registryReader(cache.cursor, opts.cursorT3StatePath, cursorWorkspaces, value => cache.cursor = value, now);
+  const kiroRegistry = registryReader(cache.kiro, opts.kiroT3StatePath, kiroT3Sessions, value => cache.kiro = value, now);
+  let cursorUnavailable = false;
   // Separate write-ahead generation record retains revision lineage across progress checkpoint loss.
   const generationPath = `${opts.statePath}.generations`;
   const generations = loadState(generationPath);
@@ -176,7 +181,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
 
   try {
     for (const root of opts.roots) {
-      for (const physical of listJsonl(root.dir, root.kind === "codex")) {
+      for (const physical of listJsonl(root.dir, root.kind === "codex", readFolder)) {
         if (opts.shouldStop?.() || result.lines >= (opts.maxLines ?? Infinity)) {
           if (failures.length) throw new AggregateError(failures, "ship failed for some files");
           return result;
@@ -195,17 +200,6 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         };
         const agy = isAntigravity(root.kind);
         const cursor = root.kind === "cursor";
-        if (cursor && !cursorPaths) {
-          try { cursorPaths = cursorWorkspaces(opts.cursorT3StatePath); }
-          catch {
-            // Registry metadata is optional. Keep shipping all sources with
-            // unknown Cursor attribution, and retry the registry next pass.
-            cursorPaths = new Map();
-            opts.log?.("warning: Cursor workspace registry unavailable; cwd/project unknown for this pass");
-          }
-        }
-        const cursorMeta = cursor ? cursorIdentity(root.dir, physical, cursorPaths) : null;
-        if (cursor && !cursorMeta) continue;
         const kiro = root.kind === "kiro";
         const session = kiro ? kiroSession(root.dir, physical) : agy ? antigravitySession(root.dir, physical, root.kind) : "";
         if ((agy || kiro) && !session) continue;
@@ -231,7 +225,17 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const recorded = generations.files[path];
           const replay = !cp || (recorded && (recorded.generation !== cp.generation || recorded.offset > cp.offset));
           if (replay && recorded) cp = structuredClone(recorded);
-          const kiroHarness = kiro && ((t3Kiro ??= kiroT3Sessions(opts.kiroT3StatePath)).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
+          let cursorPaths;
+          if (cursor && !cursorUnavailable) {
+            try { cursorPaths = cursorRegistry(physical, st); }
+            catch {
+              cursorUnavailable = true;
+              opts.log?.("warning: Cursor workspace registry unavailable; cwd/project unknown for this pass");
+            }
+          }
+          const cursorMeta = cursor ? cursorIdentity(root.dir, physical, cursorPaths) : null;
+          if (cursor && !cursorMeta) continue;
+          const kiroHarness = kiro && (kiroRegistry(physical, st).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
           if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !(opts.fileFailureBackoff && state.failures?.[path]) && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
           if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) { clearFailure(); continue; }
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
