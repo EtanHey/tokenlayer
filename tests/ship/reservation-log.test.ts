@@ -41,8 +41,9 @@ async function fixture() {
     const statePath = join(dir, name), journal = statePath + ".generations";
     saveState(statePath, seed);
     // Put the size threshold between reservations three and four.
-    const record = JSON.stringify({ path: paths[0], checkpoint: seed.files[paths[0]] });
-    saveState(journal, { ...seed, legacyReplay: ["x".repeat(Math.floor(Buffer.byteLength(record) * .65))] });
+    const record = JSON.stringify({ path: paths[0], checkpoint: seed.files[paths[0]], snapshot: "f".repeat(64) });
+    const pad = Math.floor(Buffer.byteLength(record) * 3.5) - Buffer.byteLength(JSON.stringify(seed));
+    saveState(journal, { ...seed, legacyReplay: ["x".repeat(pad)] });
     return { options: { ...opts, statePath, cache: {} }, journal, log: journal + ".log", received, release };
   }
   return { start, dir, paths, rows };

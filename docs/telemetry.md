@@ -177,16 +177,23 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   even if generation/offset recur. Generation tracks device/inode/birthtime and rewrite lineage, not archive safety.
 - The write-ahead journal consists of a v3 `<statePath>.generations` snapshot and its `.log` file.
   The shipper appends one JSON line per reservation and fsyncs it before sending the insert. On the first
-  append of a pass it also syncs the directory. Readers apply complete lines in order, last per path wins.
+  append of a pass it also syncs the directory. Each line names its v3 snapshot by SHA-256 (or `missing`
+  before initial creation). A rewrite also records the previous acknowledged generation, so restoring
+  that generation cannot conceal a pending rewrite. Readers apply complete lines in order only to
+  the named snapshot, last per path wins.
   Only a final fragment without LF is ignored. The writer trims it before continuing. A broken complete line
   stops recovery. The longest verified prefix still protects earlier chunks through repeated crashes.
 - At the smaller of 1 MiB and the snapshot size, and on clean shutdown, the writer fsyncs a new snapshot,
   renames it and syncs its directory before truncating and syncing the log. A crash before truncation
-  replays the same last checkpoint per path. The history importer reads both files and keeps its own
+  leaves the last record for each path already in the snapshot. Recovery checks this before trimming.
+  The history importer reads both files and keeps its own
   space-checked whole snapshots for rollback. All ship writes and folds share the progress lock.
 - Stop the writer before backup or restore. Keep progress and both private journal files together (0600).
-  Reset only progress to replay the current generation. Lost snapshot entries can be rebuilt from surviving
-  progress and log records. Losing a nonempty log can hide a newer revision or a longer protected prefix,
+  Reset only progress to replay the current generation. If the snapshot was deleted, restored from an older
+  backup or replaced by an old binary, a mismatched log cannot override it. With surviving evidence of
+  coverage the writer reports the mismatch, preserves the log as `.log.unmatched-<id>` and can rebuild
+  missing entries from progress. If a reservation could be ahead, recovery stops with the original log intact.
+  Restore the matching snapshot and retry. Losing a nonempty log can hide a newer revision or a longer protected prefix,
   including an insert whose reply was lost. Restore it before replay. Content hashes still distinguish rows.
 - **Downgrade** after a clean stop with an empty log loses nothing. After a crash, older binaries ignore the log
   and can reuse stale generations or create extra revisions. With the writer stopped, use the newer checkout

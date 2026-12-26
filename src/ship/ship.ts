@@ -166,8 +166,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   const journal = generationJournal(`${opts.statePath}.generations`, opts.writeState);
   const generations = journal.state;
   let journalFailed = false;
-  const reserve = (path: string) => {
-    try { journal.reserve(path); }
+  const reserve = (path: string, acknowledged?: string) => {
+    try { journal.reserve(path, acknowledged); }
     catch (error) { journalFailed = true; throw error; }
   };
   const rate = opts.rateBytesPerSec ?? 5 * 1024 * 1024;
@@ -220,6 +220,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         // Restore only unacknowledged mutations if processing this file fails.
         let inserting = false;
         let goodCheckpoint = state.files[path] ? structuredClone(state.files[path]) : undefined;
+        const acknowledged = goodCheckpoint?.generation;
         try {
           let st: Stats;
           try {
@@ -262,7 +263,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           // Bootstrap the journal for checkpoints created before this version, including unchanged files.
           if (cp && (!recorded || (cp.generation === recorded.generation && cp.offset > recorded.offset))) {
             generations.files[path] = structuredClone(cp);
-            reserve(path);
+            reserve(path, acknowledged);
           }
           if (cursorMeta && cp && cp.parser.cwd !== cursorMeta.cwd) {
             const generation = cp.generation;
@@ -301,7 +302,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             // Preserve the journal's verified offset and generation, even when ahead
             // of acknowledged progress. A later checkpoint loss must not migrate again.
             generations.files[path] = structuredClone(cp);
-            reserve(path);
+            reserve(path, acknowledged);
           }
           const migratedBy = cp?.migratedBy;
           if (cp && (!sameFile || !prefixMatches)) {
@@ -441,7 +442,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             if (!saved || saved.generation !== cp.generation || nextOffset >= saved.offset) {
               generations.files[path] = { ...cp, offset: nextOffset, fingerprint, parser };
             }
-            reserve(path);
+            reserve(path, acknowledged);
             if (rows.length) {
               inserting = true;
               await opts.clickhouse.insert("session_events", rows, token);
@@ -493,7 +494,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           if (goodCheckpoint) state.files[path] = goodCheckpoint;
           else delete state.files[path];
           // Never append after an uncertain short write. The next pass repairs the tail.
-          if (journalFailed) throw new AggregateError(failures, "generation reservation failed");
+          if (journalFailed) throw new AggregateError(failures, `generation reservation failed: ${message}`);
           if (!opts.fileFailureBackoff) continue;
           const count = (state.failures?.[path]?.failures ?? 0) + 1;
           const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);

@@ -15,8 +15,10 @@ export function lockState(who: string, path: string, whatToDo: string, sidecars:
     const entry = lstatSync(file, { throwIfNoEntry: false });
     if (file === path && entry?.isSymbolicLink())
       refuse("a link, and a save would put a file in its place. Nothing was changed. Name the file itself.");
-    if (entry && file !== path && (!entry.isFile() || entry.nlink !== 1 || (entry.mode & 0o077)))
-      refuse("paired with an unsafe generation file. Nothing was changed.");
+    if (entry && file !== path) {
+      if (!entry.isFile() || entry.nlink !== 1) refuse(`paired with ${file}, which must be a regular file with one link.`);
+      if (entry.mode & 0o077) refuse(`paired with ${file}, which grants group or other access. Run chmod 600 "${file}".`);
+    }
   }
   const lock = `${path}.lock`;
   mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });

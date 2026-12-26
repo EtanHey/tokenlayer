@@ -383,7 +383,7 @@ ${script}`], {
     expect(out.failed?.id).toBe('m4-ship');
     expect(calls.some(c => c.id === 'm4-ship' && c.kind === 'verify')).toBe(false);
     expect(applied(calls).at(-1)).toBe('m4-ship');
-    expect(lines.join('\n')).toContain('m4 m4-ship: cp -p "$HOME/.config/tokenlayer/backups/after-merge-20261120T000000Z/com.tokenlayer.ship.plist" "$HOME/Library/LaunchAgents/"');
+    expect(lines.join('\n')).toContain(`m4 m4-ship: /opt/homebrew/bin/bun "$HOME/.config/tokenlayer/app/${o.sha}/scripts/deploy/pin.ts" restore-ship "$HOME/.config/tokenlayer/backups/after-merge-${o.stamp}/com.tokenlayer.ship.plist"`);
   });
 
   test('a health check on the other Mac counts: the M4 ship without an M4 heartbeat stops the run', async () => {

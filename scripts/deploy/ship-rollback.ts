@@ -1,0 +1,61 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { expandHome, loadEnvFiles } from '../../src/lib/env';
+import { lockShipState } from '../../src/lib/state-lock';
+import { generationJournal } from '../../src/ship/state';
+
+const label = 'com.tokenlayer.ship';
+const domain = `gui/${process.getuid!()}`;
+const service = domain + '/' + label;
+const plist = join(homedir(), 'Library/LaunchAgents', label + '.plist');
+const config = join(homedir(), '.config/tokenlayer');
+const ctl = (...args: string[]) => spawnSync('launchctl', args, { stdio: 'ignore' }).status;
+
+// Use the job's environment, not the operator's shell. Never print plist or env contents.
+function statePath(file: string) {
+  const result = spawnSync('plutil', ['-extract', 'EnvironmentVariables', 'json', '-o', '-', file], { encoding: 'utf8' });
+  if (result.status !== 0) throw Error(`cannot read ship environment from ${file}`);
+  const vars = JSON.parse(result.stdout);
+  const files = (vars.TOKENLAYER_ENV_FILES ?? '~/.config/tokenlayer/ship.env:~/.config/tokenlayer/clickhouse.env').split(':');
+  if (files.some((p: string) => p && !isAbsolute(expandHome(p)))) throw Error('relative ship env path, fold manually');
+  const env = loadEnvFiles(files, vars);
+  const path = expandHome(env.TOKENLAYER_SHIP_STATE ?? join(config, 'ship-state.json'));
+  if (!isAbsolute(path)) throw Error('relative ship state path, fold manually');
+  return path;
+}
+
+/** A KeepAlive job could respawn on the old pin at any moment after the flip.
+ * Remove it first. On any failure leave it stopped and propagate the error. */
+export function rollbackShip(change: () => void, restart: boolean, backup?: string) {
+  const paths = new Set([join(config, 'ship-state.json'), join(config, 'backfill-state.json')]);
+  if (existsSync(plist)) paths.add(statePath(plist));
+  if (backup) paths.add(statePath(backup));
+  const loaded = ctl('print', service);
+  if (loaded === 0) {
+    if (!existsSync(plist) || ctl('bootout', service) !== 0) throw Error(`cannot boot out ${label}`);
+    for (let n = 0; n < 40 && ctl('print', service) === 0; n++) Bun.sleepSync(250);
+  }
+  // Only "service not found" proves absence. A generic launchctl error does not.
+  if ((loaded !== 0 && loaded !== 113) || ctl('print', service) !== 113) throw Error(`cannot confirm ${label} stopped`);
+  const unlocks: (() => void)[] = [];
+  try {
+    for (const path of paths) {
+      // Even a writer without a first checkpoint may still be exiting.
+      unlocks.push(lockShipState(label, path, 'Retry rollback after the writer exits.'));
+      generationJournal(path + '.generations').fold();
+    }
+    change();
+  } finally {
+    for (const unlock of unlocks) unlock();
+  }
+  if ((loaded === 0 || restart) && ctl('bootstrap', domain, plist) !== 0)
+    throw Error(`rollback applied but bootstrap of ${label} failed`);
+}
+
+export function restoreShip(backup: string) {
+  rollbackShip(() => {
+    if (spawnSync('cp', ['-p', backup, plist]).status !== 0) throw Error('could not restore ship plist');
+  }, true, backup);
+}

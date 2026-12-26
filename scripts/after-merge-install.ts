@@ -45,6 +45,9 @@ export type Options = { sha: string; stamp: string; clickhouse: string; clickhou
 
 const LANE = 'tokenlayer-after-merge';
 const job = (name: string) => `com.tokenlayer.${name}`;
+// Run the rollback-aware copy even if the checkout has since moved. A failed
+// first install may not have finished copying it, so retain the checkout route.
+const restorePin = (sha: string) => `if [[ -f "$TL/app/${sha}/scripts/deploy/ship-rollback.ts" ]]; then /opt/homebrew/bin/bun "$TL/app/${sha}/scripts/deploy/pin.ts" use $BEFORE --restart com.tokenlayer.ship; else ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE; fi`;
 /** A made-up home folder for checking the live repo rule. */
 const SAMPLE_HOME = '/Users/synthetic';
 /** FOLDERS_READY_SQL of src/lib/session-folders.ts, written out: this file runs alone and imports nothing from the repo. */
@@ -175,6 +178,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
     ].join(' && '),
     checks: `${absent ? 'if installed, ' : ''}${interval ? 'plist matches its template and launchd uses' : 'plist and launchd use'} app/current${interval ? '' : ', new PID after restart, running or cleanly respawning within 60 s'}`,
     rollback: drain ? `cp -p "$B/${label}.plist" "$LA/" && /opt/homebrew/bin/bun "$TL/app/${o.sha}/scripts/deploy/jobs.ts" drain reload` :
+      name === 'ship' ? `/opt/homebrew/bin/bun "$TL/app/${o.sha}/scripts/deploy/pin.ts" restore-ship "$B/${label}.plist"` :
       `cp -p "$B/${label}.plist" "$LA/" && launchctl bootout "$D/${label}"; launchctl bootstrap "$D" "$LA/${label}.plist"   # restore previous paths`,
     ...extra,
   };
@@ -291,8 +295,8 @@ export function plan(o: Options): Step[] {
       apply: ['"$REPO/scripts/deploy/setup.sh" pin "$S"'],
       verify: '[[ $(readlink "$CUR") == "$S" && $(cat "$APP/.tokenlayer-commit") == "$S" ]]', checks: 'current → <sha>, marker matches',
       // Only the M1 runs the rollup.
-      rollback: mac === 'm4' ? '[[ $BEFORE == none ]] || ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE' :
-        `[[ $BEFORE == none ]] || { ${STOP_ROLLUP}; if ${ROLLUP_STAYS_AWAY}; then ~/Gits/tokenlayer/scripts/deploy/setup.sh use $BEFORE; ${KEEP_ROLLUP_STOPPED}; else echo "launchd does not confirm that ${job('usage-daily')} is both disabled and gone, so the pin was left alone. Run this line again."; fi; }`,
+      rollback: mac === 'm4' ? `[[ $BEFORE == none ]] || { ${restorePin(o.sha)}; }` :
+        `[[ $BEFORE == none ]] || { ${STOP_ROLLUP}; if ${ROLLUP_STAYS_AWAY}; then ${restorePin(o.sha)} && ${KEEP_ROLLUP_STOPPED}; else echo "launchd does not confirm that ${job('usage-daily')} is both disabled and gone, so the pin was left alone. Run this line again."; fi; }`,
     })),
     // ── ClickHouse (M1): config before views (R5's views fit the cap only with the reader profile), tables before code ──
     {

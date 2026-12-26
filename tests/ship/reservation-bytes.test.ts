@@ -41,7 +41,8 @@ async function measure(changed: number) {
     expect(inserts).toBe(changed);
     expect(bytes).toBeGreaterThan(progress);
     if (changed === 30) {
-      const records = Object.entries(state.files).map(([path, cp]) => JSON.stringify({ path, checkpoint: { ...cp, generation: "a".repeat(16) } }) + "\n");
+      const snapshot = sha256Hex(fs.readFileSync(journal, "utf8"));
+      const records = Object.entries(state.files).map(([path, cp]) => JSON.stringify({ path, checkpoint: { ...cp, generation: "a".repeat(16) }, snapshot }) + "\n");
       let size = 0;
       const full = records.filter(line => (size += Buffer.byteLength(line)) <= 1024 * 1024).join("");
       fs.writeFileSync(journal + ".log", full, { mode: 0o600 });
