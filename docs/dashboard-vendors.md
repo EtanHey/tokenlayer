@@ -143,10 +143,10 @@ directions depend on the awake Mac's T3 cache continuing to refresh.
 or `'m4'`, including `'m1'` for the existing agy CLI readings. Existing
 `snapshot` and backfill provenance remain readable. Invalid observations,
 ones over a minute in the future, and ones outside retention are excluded.
-Each tick looks up the existing keys before inserting. Retry tokens and FINAL
-preserve logical uniqueness after acknowledgement loss or overlapping
-processes. Failures log only `Vendor history collection unavailable` and
-collection retries on the next minute.
+Each tick looks up the existing keys and inserts only the missing ones. A retry
+after an unclear failure does the same, and `FINAL` hides the extra copy that
+overlapping processes can store. Failures log only `Vendor history collection
+unavailable` and collection retries on the next minute.
 
 `GET /api/vendors` remains read-only. Each vendor's `history` contains
 `{hour, read_at, pct, reset_at, window}` in hour order, using the last

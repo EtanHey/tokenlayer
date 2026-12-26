@@ -35,7 +35,7 @@ export function encodeRow(row: unknown): Buffer {
  * Readers must tolerate both copies, permanently for Fable (insert-kill and retry-kill integration tests).
  * See docs/telemetry.md, "Drain guarantees", for which copy survives.
  */
-const RETRIES_STORE_AGAIN = new Set(["session_events", "proxy_usage", "systemone_calls", "raw_documents", "fable_switch_events"]);
+const RETRIES_STORE_AGAIN = new Set(["session_events", "proxy_usage", "systemone_calls", "raw_documents", "fable_switch_events", "vendor_usage"]);
 
 export function setInsertDeduplication(params: URLSearchParams, table: string, dedupToken?: string) {
   if (dedupToken) params.set("insert_deduplication_token", dedupToken);

@@ -129,7 +129,7 @@ describe("fixed-schema database admission", () => {
     try {
       for (const table of ["session_events", "proxy_usage", "systemone_calls", "raw_documents", "vendor_usage", "fable_switch_events", "usage_daily"])
         await client.insert(table, [{ a: 1 }], "fixture-token");
-      expect(seen.map(u => u.searchParams.get("deduplicate_insert"))).toEqual(["disable", "disable", "disable", "disable", null, "disable", null]);
+      expect(seen.map(u => u.searchParams.get("deduplicate_insert"))).toEqual(["disable", "disable", "disable", "disable", "disable", "disable", null]);
     } finally { s.stop(true); }
   });
   test("generic env, direct construction and raw-client cloning retain arbitrary database and raw bytes", async () => {

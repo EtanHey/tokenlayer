@@ -89,8 +89,8 @@ export async function insertVendorBackfill(ch:Pick<ClickHouse,'queryJSON'|'inser
   const columns = await ch.queryJSON<{name:string}>("SELECT name FROM system.columns WHERE database='tokenlayer' AND table='vendor_usage' AND name='source'");
   if (!columns.length) throw Error('Apply schema 014 before backfilling');
   const plan = await planVendorBackfill(ch,rows);
-  // One batch per UTC partition. Hash the canonical payload: retries of the same
-  // batch share a token; a partially populated/replanned day cannot lose new rows.
+  // One batch per UTC partition. A rerun stores what the plan above did not find; the token only names the batch
+  // (RETRIES_STORE_AGAIN in ./clickhouse.ts).
   const days = new Map<string,BackfillReading[]>();
   for (const r of plan.accepted) {
     const day = r.observed_at.slice(0,10);

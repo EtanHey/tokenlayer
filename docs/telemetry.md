@@ -56,9 +56,12 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   use `FINAL` to pick the greatest `ingested_at` for each reservation, including late reconciliations.
   Raw storage reports `ACK_UNKNOWN` and leaves replay to the caller. Changed bytes produce a new revision.
   Coverage checks the last row per key with `FINAL` and rejects mismatched metadata or bytes.
-- `vendor_usage` still uses insert tokens. The collector can miss an existing key because its formatted
-  timestamp alias shadows the timestamp in the lookup. Disabling deduplication would store repeat polls.
-  Without a version column, the last insert wins even if it replays an older value.
+- `vendor_usage` disables insert deduplication too. Before each insert the collector looks up the
+  `(vendor, observed_at)` keys already stored and sends only the missing ones, so polling an unchanged snapshot
+  inserts nothing and the first stored value of a key stays. It deletes delivered inbox files only after that insert
+  is confirmed or every key was found. The history backfill skips a reading whose vendor already has one in the same
+  five minutes, so a rerun stores only what is missing. Two writers that both look before either stores can still
+  leave two copies. The table has no version column: the copy inserted last wins, whatever its value. Read with `FINAL`.
 - `fable_switch_events` disables insert deduplication. The shipper retries the pinned JSONL batch until
   ClickHouse confirms it. While replies keep getting lost, each successful retry adds another permanent copy
   of the batch about every 30 seconds. This plain MergeTree keeps all copies with no limit.
