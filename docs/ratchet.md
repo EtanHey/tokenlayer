@@ -94,9 +94,11 @@ missing ones included.
 The new state is saved together with its lines (`unsent`) before they are appended to the outbox, and without them
 after. A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the
 outbox does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of
-the append, or if the outbox was emptied before the next run. If the state cannot be saved, the lines are posted anyway
-and the job fails; they may then repeat too, and `ch_live_query_p95_ms`, which cannot count two runs without a saved
-state, posts nothing. A power cut is not covered (nothing is flushed to the disk by force).
+the append, or if the outbox was emptied before the next run. If the state cannot be saved, the job fails, and of
+its new lines only `FAIL` is posted; that may repeat at every run. `cleared` waits for a run that can save: a row whose end
+was told but not saved would fail again unheard. The next run also reads the outbox for a `FAIL` newer than the state, and
+then tells how that row is. `ch_live_query_p95_ms`, which cannot count two runs without a saved state, posts nothing. A
+power cut is not covered (nothing is flushed to the disk by force).
 
 Before rolling back `ratchet-live`, post any lines under `unsent` in `ratchet-live-state.json` by hand.
 The old job drops them. After rollback, compare the `fail` list in the job log with the open alarms.
@@ -127,7 +129,7 @@ Four things once kept it quiet without that being so. What the owner sees now:
   from the damaged text; one that is cut off is lost, and nothing else in the file is ever posted. `ch_live_query_p95_ms`
   still needs two failing runs: the first after the damage counts as the first of two.
   A damaged file that also cannot be replaced (a full disk, say) is found again by every run. The `NOTE` then comes once a day,
-  read back from the outbox, and between two of them only rows that fail are posted, at every run. The job exits 1 each time.
+  read back from the outbox, and apart from it only rows that fail are posted, at every run. The job exits 1 each time.
 - **An answer cannot be read.** Not the same as `skip`, which means that there is nothing to measure (the M4 sleeps, T3 is
   closed) and holds the row for as long as that lasts. A probe that got an answer that says nothing prints
   `{"value": "skip", "unreadable": "<why>"}`. The row is held, with the reason in the log, and when that has lasted 60 minutes
@@ -229,7 +231,8 @@ one of the failures it is for. It reads usage once for each account that holds s
 none does. A cooldown that ends within 10 minutes, a stated reason other than quota, and a disabled account do not
 count; a cooldown of the whole account (the hub calls it `credential_quota`) counts once. "Room" means the five-hour window, the shared week and any other
 account-wide limit are all under 99% (the provider reports whole percents, and the switch calls 99% spent). A model
-with its own weekly limit (Fable) needs room there too, and that limit never holds back another model. An unreadable
+with its own weekly limit (Fable) needs room there too, and that limit never holds back another model. A window
+that has not begun (exactly 0% and no reset time) has room, by the same rule as the switch daemon's. An unreadable
 cooldown (one without a reason included) or usage read makes the answer unreadable (missing after an hour, above), unless
 another reading already proves a refusal. So does a list without any Claude account; when all are switched off it is zero. An
 unreadable credential list fails the probe. The posted line names the models, never the

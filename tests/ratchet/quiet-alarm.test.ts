@@ -187,10 +187,13 @@ describe("the job, the real probe, a stand-in hub and a stand-in ssh", () => {
   const account = (o: object = {}) => ({ ...observed("a"), provider: "claude", account_type: "oauth", cooldowns: [], ...o });
   const status = (o: object = {}) => JSON.stringify({ version: 1, at: ago(0.5), t3: true, problem: null, problemSince: null, waiting: 0, waitingSince: null, upSince: ago(600), unsure: 0, held: 0, heldUntil: null, woke: 0, byHand: 0, ...o });
   const parked = (n: number) => status({ waiting: n, waitingSince: ago(30 + n) });
-  type World = { files?: unknown; m1?: string; m4?: string; ssh?: string };
-  let server: ReturnType<typeof Bun.serve>, files: unknown;
+  type World = { usage?: object; files?: unknown; m1?: string; m4?: string; ssh?: string };
+  let server: ReturnType<typeof Bun.serve>, files: unknown, usage: object | undefined;
   beforeAll(() => {
-    server = Bun.serve({ port: 0, fetch: (req) => Response.json(new URL(req.url).pathname.endsWith("/credentials") ? { files } : {}) });
+    server = Bun.serve({ port: 0, fetch: (req) => {
+      const path = new URL(req.url).pathname;
+      return Response.json(path.endsWith("/credentials") ? { files } : path.endsWith("/requests/api-call") ? { status_code: 200, body: JSON.stringify(usage) } : {});
+    } });
   });
   afterAll(() => { server.stop(true); });
 
@@ -209,7 +212,7 @@ describe("the job, the real probe, a stand-in hub and a stand-in ssh", () => {
         writeFileSync(state, JSON.stringify(s));
       },
       async run(w: World = {}) {
-        files = "files" in w ? w.files : [account()];
+        files = "files" in w ? w.files : [account()]; usage = w.usage;
         const now = Math.floor(Date.now() / 1000), before = said(outbox).length;
         writeFileSync(join(dir, ".config/tokenlayer/hub-serving.json"), JSON.stringify({ version: 1, at: ago(0.5), signIn: { missing: false, since: ago(600) }, models: {}, outages: [] }));
         writeFileSync(join(dir, ".config/tokenlayer/wake-status.json"), w.m1 ?? status());
@@ -242,6 +245,38 @@ describe("the job, the real probe, a stand-in hub and a stand-in ssh", () => {
     expect(await w.run()).toEqual([expect.stringMatching(new RegExp(`^cleared ${REFUSES}: `))]);
     expect(w.state().unreadable).toBeUndefined();
   }, 20_000);
+
+  const until = ago(-180), limit = (kind: string, percent: unknown, resets_at: unknown = until) => ({ kind, percent, resets_at, scope: null }), week = limit("weekly_all", 40);
+  const idle = { utilization: 0, resets_at: null }, refused = [account({ cooldowns: [{ scope: "credential", reason: "credential_quota", retry_at: until }] })];
+  for (const [name, usage] of [
+    ["the session in the list of limits", { five_hour: null, limits: [limit("session", 0, null), week] }],
+    ["the five hours at the top", { five_hour: idle, limits: [week] }],
+    ["the five hours at the top, without a date at all", { five_hour: { utilization: 0 }, seven_day: { utilization: 40, resets_at: until }, limits: null }],
+    ["the week", { five_hour: null, limits: [limit("weekly_all", 0, null)] }],
+    ["everything", { five_hour: idle, seven_day: idle, limits: null }],
+  ] as [string, object][]) test(`a refusal although there is room is posted at once when ${name} has not begun`, async () => {
+    const w = world(REFUSES);
+    expect(await w.run({ files: refused, usage })).toEqual([expect.stringMatching(new RegExp(`^FAIL ${REFUSES}: the hub holds 1 account and model pair in a quota cooldown although a usage read shows room`))]);
+    expect(await w.run({ files: refused, usage })).toEqual([]);
+  }, 20_000);
+
+  test("next to a window that has not begun: a dated session still counts, a full one still explains the refusal, and a used one without a date stays unreadable", async () => {
+    for (const [usage, posted, held] of [
+      [{ five_hour: null, limits: [limit("session", 0), week] }, 1, false],
+      [{ five_hour: null, limits: [limit("session", 100), week] }, 0, false],
+      [{ five_hour: idle, limits: [limit("session", 100), week] }, 0, false],
+      [{ five_hour: idle, limits: [limit("weekly_all", 99)] }, 0, false],
+      [{ five_hour: null, limits: [limit("session", 3, null), week] }, 0, true],
+      [{ five_hour: { utilization: 3, resets_at: null }, limits: [week] }, 0, true],
+      [{ five_hour: { utilization: 3, resets_at: null }, limits: [limit("session", 0, null), week] }, 0, true],
+      [{ five_hour: idle, limits: [limit("session", "0", null), week] }, 0, true],
+      [{ five_hour: null, limits: [limit("session", 0, "soon"), week] }, 0, true],
+      [{ five_hour: idle, limits: [] }, 0, true],
+    ] as [object, number, boolean][]) {
+      const w = world(REFUSES);
+      expect({ usage, posted: (await w.run({ files: refused, usage })).length, held: !!w.state().unreadable }).toEqual({ usage, posted, held });
+    }
+  }, 30_000);
 
   test("one readable run in between starts the hour again", async () => {
     const w = world(REFUSES), broken = [account({ cooldowns: null })];

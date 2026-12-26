@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAUSES, liveRows, main, plan, type Cause, type Row, type State, type Waiting } from "../../ratchet/live-schedule";
 
@@ -421,6 +421,98 @@ test("a state that cannot be saved does not silence an alarm: it is posted, and 
   expect(() => main({ TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(values) })).toThrow();
   expect(posts(readFileSync(outbox, "utf8"))).toEqual([expect.stringContaining(` FAIL ${B}: value 1, `)]);
 });
+
+/** The job, a run every 15 minutes over one state file; in a run that is `stuck` the state cannot be saved, and the job throws. */
+function stubborn() {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md"), state = join(dir, "state.json");
+  const text = () => existsSync(outbox) ? readFileSync(outbox, "utf8") : "";
+  let runs = 0;
+  return {
+    state, outbox,
+    run(step: Record<string, Reading>, stuck = false) {
+      const was = text().length, quiet = spyOn(console, "log").mockImplementation(() => {});
+      const env = { TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify({ ...all(liveRows(rows).map((r) => r.id), "skip"), ...step }) };
+      const once = () => main(env, new Date(Date.UTC(2026, 11, 26, 3, runs++ * 15)));
+      try {
+        if (stuck) { mkdirSync(`${state}.tmp`); try { expect(once).toThrow(/state\.json\.tmp/); } finally { rmdirSync(`${state}.tmp`); } } else once();
+      } finally { quiet.mockRestore(); }
+      return posts(text().slice(was));
+    },
+  };
+}
+const brief = (lines: string[]) => lines.map((l) => l.slice(PREFIX.length + "2026-12-26T03:00:00Z ".length).split(": value")[0]);
+
+test("a cleared line waits until its state is saved, so the next failure is never kept quiet", () => {
+  const again = stubborn();
+  expect(brief(again.run({ [B]: 1 }))).toEqual([`FAIL ${B}`]);
+  expect(again.run({ [B]: 0 }, true)).toEqual([]);
+  // It fails again: the last word anyone saw is still FAIL.
+  expect([...again.run({ [B]: 1 }), ...again.run({ [B]: 1 })]).toEqual([]);
+  expect(brief(again.run({ [B]: 0 }))).toEqual([`cleared ${B}`]);
+
+  const good = stubborn();
+  good.run({ [B]: 1 });
+  expect([...good.run({ [B]: 0 }, true), ...good.run({ [B]: 0 }, true)]).toEqual([]);
+  expect(brief(good.run({ [B]: 0 }))).toEqual([`cleared ${B}`]);
+  expect(good.run({ [B]: 0 })).toEqual([]);
+});
+
+test("a mixed run whose state cannot be saved posts only what fails, and every row's last word comes right after", () => {
+  const w = stubborn();
+  w.run({ [A]: 61, [B]: 0, [C]: 30 });
+  expect(brief(w.run({ [A]: 1, [B]: 1, [C]: 30 }, true))).toEqual([`FAIL ${B}`]);
+  // The alarm of B was seen although no state has it, so its end is told too.
+  expect(brief(w.run({ [A]: 1, [B]: 0, [C]: 30 }))).toEqual([expect.stringMatching(new RegExp(`^cleared ${A}`)), `cleared ${B}`]);
+  expect(w.run({ [A]: 1, [B]: 0, [C]: 30 })).toEqual([]);
+  // Alarms that end together, in one line: that waits as well.
+  w.run(all([A, B, C], null));
+  expect(w.run({ [A]: 1, [B]: 0, [C]: 30 }, true)).toEqual([]);
+  expect(brief(w.run({ [A]: 1, [B]: 0, [C]: 30 }))).toEqual([expect.stringMatching(/^cleared 3 rows, measured again and good: /)]);
+});
+
+test("lines that were waiting to be sent are not lost by a state that cannot be saved, nor sent twice", () => {
+  const w = stubborn();
+  w.run({ [A]: 61, [B]: 1 });
+  // Killed before the append: the state has B as good, and the line that says so is still to be sent.
+  const pending = `${PREFIX}2026-12-26T03:05:00Z cleared ${B}: value 0, threshold ≤ 0 calls`, saved = JSON.parse(readFileSync(w.state, "utf8"));
+  writeFileSync(w.state, JSON.stringify({ ...saved, rows: { ...saved.rows, [B]: "pass" }, unsent: [pending] }));
+  expect(brief(w.run({ [A]: 1, [B]: 1 }, true))).toEqual([`cleared ${B}`, `FAIL ${B}`]);
+  expect(brief(w.run({ [A]: 1, [B]: 0 }))).toEqual([`cleared ${A}`, `cleared ${B}`]);
+  expect(JSON.parse(readFileSync(w.state, "utf8")).unsent).toBeUndefined();
+});
+
+test("a damaged file that was moved aside is put back when the new state cannot be saved, so no open alarm is forgotten", () => {
+  const w = stubborn();
+  // It cannot be opened or copied, only moved.
+  mkdirSync(w.state);
+  expect(w.run({ [B]: 0 }, true)).toEqual([expect.stringContaining(" NOTE ")]);
+  expect(brief(w.run({ [B]: 0 }))).toEqual([expect.stringContaining("NOTE "), `cleared ${B}`]);
+});
+
+test("whatever runs cannot save, a reader never takes a failing row for good, and knows every row after a run that could save", () => {
+  const w = stubborn(), known: Record<string, string> = {}, seen = { late: 0, stuck: 0 };
+  let seed = 7;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  const good: Record<string, number> = { [A]: 1, [B]: 0, [C]: 30 }, over: Record<string, number> = { [A]: 61, [B]: 1, [C]: 9 };
+  w.run(good);
+  for (let run = 0; run < 400; run++) {
+    const stuck = random() < 0.4, truth: Record<string, string> = {}, step: Record<string, Reading> = {};
+    for (const id of [A, B, C]) {
+      const what = random();
+      truth[id] = what < 0.5 ? "good" : what < 0.75 ? "missing" : overFor([]);
+      step[id] = truth[id] === "good" ? good[id]! : truth[id] === "missing" ? null : over[id]!;
+    }
+    // A run with nothing to post saves too, and fails when it cannot.
+    read(w.run(step, stuck), known);
+    if (stuck) seen.stuck++;
+    for (const id of [A, B, C]) {
+      const told = known[id] ?? "good";
+      if (truth[id] === "good" && stuck) { if (told !== "good") seen.late++; } else expect({ run, id, told }).toEqual({ run, id, told: truth[id]! });
+    }
+  }
+  expect(Math.min(...Object.values(seen))).toBeGreaterThan(50);
+}, 30_000);
 
 /** The job over a state file from before missing rows were a state: a `fail` there can mean either. */
 function afterInstall(old: string[], steps: Record<string, Reading>[]) {

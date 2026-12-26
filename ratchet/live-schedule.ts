@@ -3,7 +3,7 @@
 // TOKENLAYER_RATCHET_OUTBOX is required (no default, so tests never touch the real outbox).
 // TOKENLAYER_RATCHET_OVERRIDE='{"row_id": value}' replaces measurements for a forced proof run (a value, or what a probe
 // prints as JSON); never real data.
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, loadavg } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 // @ts-expect-error untyped ratchet judge
@@ -188,7 +188,7 @@ function measure(row: Row, repo: string): Measured {
 const areTexts = (v: unknown) => Array.isArray(v) && v.every(x => typeof x === 'string');
 const areCauses = (v: unknown) => Array.isArray(v) && v.every(x => CAUSES.includes(x));
 
-type Saved = Memory & { version?: number; rows?: State; waiting?: Waiting; unsent?: string[] };
+type Saved = Memory & { version?: number; updated_at?: unknown; rows?: State; waiting?: Waiting; unsent?: string[] };
 /** The state file, or undefined when any part of it is not what this job (or one before it) writes. */
 function readState(text: string): Saved | undefined {
   let s: Record<string, unknown>;
@@ -232,14 +232,14 @@ function keepDamaged(path: string): boolean {
   for (const keep of [copyFileSync, renameSync]) try { keep(path, `${path}.damaged`); return true; } catch { /* The other one, or none. */ }
   return false;
 }
-/** An outbox that cannot be read has no note: twice is better than not at all. */
-function notedToday(outbox: string, now: Date): boolean {
+/** This job's own lines in the outbox. One that cannot be read has none: a line told twice is better than one not told. */
+function told(outbox: string): { at: number; word?: string; line: string }[] {
   try {
-    return readFileSync(outbox, 'utf8').split('\n').some(line => {
+    return readFileSync(outbox, 'utf8').split('\n').flatMap(line => {
       const own = OWN.exec(line);
-      return !!own && !own[2] && Math.abs(now.getTime() - Date.parse(own[1]!)) < 24 * 60 * 60_000;
+      return own ? [{ at: Date.parse(own[1]!), word: own[2], line }] : [];
     });
-  } catch { return false; }
+  } catch { return []; }
 }
 
 export function main(env = process.env, now = new Date()) {
@@ -258,10 +258,14 @@ export function main(env = process.env, now = new Date()) {
   const note = found ? [] : [outboxLine(now, 'NOTE', `${DAMAGED} (${keepDamaged(statePath) ? `kept as ${basename(statePath)}.damaged` : 'no copy could be kept'}): `
     + 'every row is posted afresh when it is next measured, so an open alarm may be repeated')];
   // Every row unknown, not only those that cannot be read: a file that is wrong in one place vouches for no other.
-  const { version, rows: saved = {}, waiting: before = {}, unsent = [], causes, unreadable } = found ?? { version: 3, rows: Object.fromEntries(rows.filter(r => !r.reportOnly).map(r => [r.id, 'unknown' as const])), unsent: linesIn(text) };
+  const { version, updated_at, rows: saved = {}, waiting: before = {}, unsent = [], causes, unreadable }: Saved = found ?? { version: 3, rows: Object.fromEntries(rows.filter(r => !r.reportOnly).map(r => [r.id, 'unknown' as const])), unsent: linesIn(text) };
   // Without a version the job before this one wrote it, and its 'fail' also meant "could not be measured". Read as
   // missing, a row that is over its limit posts (at worst twice); read as over, it would stay silent.
-  const previous: State = version ? saved : Object.fromEntries(Object.entries(saved).map(([id, s]) => [id, s === 'fail' ? 'missing' : s]));
+  const previous: State = version ? { ...saved } : Object.fromEntries(Object.entries(saved).map(([id, s]) => [id, s === 'fail' ? 'missing' : s]));
+  // A FAIL newer than the state comes from a run that could not save. The state knows nothing of it, so whatever that row
+  // is now is told; else an alarm that was seen would never end.
+  const newer = told(outbox).filter(l => l.word === 'FAIL' && l.at > Date.parse(String(updated_at))).map(l => l.line);
+  for (const { id, reportOnly } of rows) if (!reportOnly && newer.some(line => line.split(/[^\w.-]+/).includes(id))) previous[id] = 'unknown';
   // Before version 3 the row in TWICE was timed by the probe's own clock, not by the store's. A slow run by that clock is
   // not the first of two; a run that could not measure is one by either.
   const failedBefore: Waiting = (version ?? 0) >= 3 ? before : Object.fromEntries(Object.entries(before).filter(([, v]) => v === null));
@@ -277,17 +281,23 @@ export function main(env = process.env, now = new Date()) {
   // The new state is saved with its lines before they are appended, and without them after. A run that finds lines there
   // was preceded by one that was killed or could not append: it posts those the outbox does not have yet.
   const sent = unsent.length ? read(outbox, '') : '';
-  let due = [...unsent.filter(line => !sent.includes(`\n${line}\n`)), ...note, ...lines];
-  // A state that cannot be saved must not silence an alarm: it is posted, and the save below reports the error.
+  const pending = unsent.filter(line => !sent.includes(`\n${line}\n`));
+  let due = [...pending, ...note, ...lines], held: string[] = [];
   try { save(due); } catch (e) {
-    // A damaged file that cannot be replaced is found again by every run. Told once a day; between, only what fails is
-    // posted. The first run that can save says which rows are good.
-    if (note.length && notedToday(outbox, now)) due = due.filter(line => OWN.exec(line)?.[2] === 'FAIL');
+    // A state that cannot be saved must not silence an alarm: it is posted, and the save below reports the error. But a
+    // "cleared" waits: the state still says 'fail', so after it the row's next failure would be no news. The pending lines
+    // go out, because the state they belong to is saved.
+    held = lines.filter(line => OWN.exec(line)?.[2] !== 'FAIL');
+    // A damaged file that cannot be replaced is found again by every run, so the note is made once a day. One that was
+    // moved aside goes back: without it the next run would be a first one, and no open alarm would ever end.
+    const noted = told(outbox).some(l => !l.word && Math.abs(now.getTime() - l.at) < 24 * 60 * 60_000);
+    due = [...pending, ...(noted ? [] : note), ...lines.filter(line => !held.includes(line))];
+    if (note.length && !existsSync(statePath)) try { renameSync(`${statePath}.damaged`, statePath); } catch { /* None was kept. */ }
     if (!due.length) throw e;
   }
   if (due.length) {
     appendFileSync(outbox, due.map(line => `\n${line}\n`).join(''));
-    save([]);
+    save(held);
   }
   console.log(JSON.stringify({ at: now.toISOString(), posted: due.length, fail: Object.keys(state).filter(id => state[id] !== 'pass'), ...(reports ? { say: reports } : {}) }));
 }

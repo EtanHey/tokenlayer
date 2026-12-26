@@ -3,7 +3,7 @@
 // clears it. A dead or wrong daemon is what this row is for, so it never reads the daemon's state: only the hub's own
 // credential list, and one live usage read for each account that holds a lasting quota cooldown.
 import type { Hub } from '../src/fable/io';
-import { requestUsage, usageMeters } from '../src/fable/recovery';
+import { idleReading, requestUsage, usageMeters } from '../src/fable/recovery';
 import type { Measured } from './live-schedule';
 
 /** A cooldown that ends sooner frees itself before anyone could act on the row. */
@@ -20,8 +20,10 @@ const slug = (text: string) => `-${text.toLowerCase().replace(/[^a-z0-9]+/g, '-'
 
 /** Is any limit that applies to this model used up? Throws when the reading cannot say. */
 function full(body: Record<string, unknown>, held: string, now: number) {
-  const { meters, week, five } = usageMeters(body, now);
-  if (!week || (body.five_hour != null && !five)) throw Error('usage unreadable');
+  // A window that has not begun, exactly 0% without a reset time, has room. An idle reading has no part that cannot be
+  // read, so five hours without a date are such a window there; anywhere else they say nothing.
+  const idle = !!idleReading(body, now), { meters, week, five } = usageMeters(body, now, idle);
+  if (!week || (body.five_hour != null && !five && !idle)) throw Error('usage unreadable');
   if (week.utilization >= FULL || (five && five.reset > now && five.utilization >= FULL)) return true;
   return (meters ?? []).filter(m => m.utilization >= FULL).some(m => {
     if (m.kind !== 'weekly_scoped') return true;
