@@ -194,7 +194,7 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   backup or replaced by an old binary, a mismatched log cannot override it. With surviving evidence of
   coverage the writer reports the mismatch, preserves the log as `.log.unmatched-<id>` and can rebuild
   missing entries from progress. If a reservation could be ahead, recovery stops with the original log intact.
-  Restore the matching snapshot and retry. Losing a nonempty log can hide a newer revision or a longer protected prefix,
+  See [Journal recovery](#journal-recovery). Losing a nonempty log can hide a newer revision or a longer protected prefix,
   including an insert whose reply was lost. Restore it before replay. Content hashes still distinguish rows.
 - **Downgrade** after a clean stop with an empty log loses nothing. After a crash, older binaries ignore the log
   and can reuse stale generations or create extra revisions. With the writer stopped, use the newer checkout
@@ -327,6 +327,25 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
 Agents default to `v_session_events_meta` (an explicit metadata allowlist) and `v_requests`
 (request metadata without failure bodies/codes, headers, endpoint, IP or user agent). These views
 are query conveniences, not access controls. Raw text needs an explicit query on the base table.
+
+### Journal recovery
+
+If the log does not match the snapshot, stop the shipper and any backfill. Keep a private backup
+of progress, the snapshot and the log together. Restore the matching snapshot if possible.
+If it is gone, choose one of these recovery paths. **Both can lose rewrite protection.** An old
+release ignores the log. If a file changed after an insert whose reply was lost, its replacement
+can reuse the old generation and mix rows from different revisions.
+
+1. From the previous release that writes v3 snapshots without a log, run one full pass
+   (`TOKENLAYER_SHIP_STATE="<statePath>" bun src/ship/main.ts --backfill`) with the same
+   machine, roots and store. Leave the log in place. If the pass succeeds but still fails
+   to cover a reservation, the newer release will refuse the fold again.
+2. If you accept the risk, rename `<statePath>.generations.log` to a unique unused name
+   beside it, keeping it private. Never delete it. The writer can now use only the surviving
+   snapshot and progress to detect rewrites.
+
+Retry `bun src/ship/main.ts --fold-generations <statePath>` from the newer checkout.
+Resume shipping or [retry rollback](pinned-installs.md) only after the fold succeeds.
 
 ## Example queries
 

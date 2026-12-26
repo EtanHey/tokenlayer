@@ -6,7 +6,7 @@ import { ClickHouse } from "../../src/lib/clickhouse";
 import { listJsonl, shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { compressedHash, spawnZstd, readZstd } from "../../src/ship/zst";
 import { redactText } from "../../src/lib/redact";
-import { loadState } from "../../src/ship/state";
+import { loadState, saveState } from "../../src/ship/state";
 
 const scratch = join(import.meta.dir, "../../.local");
 mkdirSync(scratch, { recursive: true });
@@ -22,6 +22,15 @@ function options(name: string): ShipOptions {
   return {machine:"m4",roots:[{kind:"codex",dir:root}],statePath:join(dir,name+".state"),clickhouse:new ClickHouse({url:`http://127.0.0.1:${server.port}`,user:"default",password:"",database:"tokenlayer"}),rateBytesPerSec:0,batchBytes:64,log:m=>logs.push(m)};
 }
 function compressed(path:string, data=bytes) {writeFileSync(path,Bun.zstdCompressSync(data));}
+
+test("fold preserves the compressed reservation even after progress completes", async () => {
+ const o = options("fold"), path = join(o.roots[0].dir, "r.jsonl"), journal = o.statePath + ".generations";
+ compressed(path + ".zst");
+ saveState(journal, { version: 3, files: {}, legacyReplay: ["x".repeat(16384)] });
+ await shipOnce(o);
+ expect(loadState(o.statePath).files[path].compressed?.complete).toBe(true);
+ expect(loadState(journal).files[path].compressed?.complete).toBe(false);
+});
 
 test("missing zstd warns once per process, preserves compressed checkpoints and keeps shipping plain files", async () => {
  const o = options("missing-decoder"), p = join(o.roots[0].dir, "old.jsonl");

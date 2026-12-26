@@ -48,6 +48,7 @@ case "$1" in
     test ! -f fail || exit 1
     rm loaded ;;
   bootstrap)
+    if test -f busy; then mv busy retried; echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi
     test ! -f loaded && test ! -s custom.generations.log && test ! -s .config/tokenlayer/backfill-state.json.generations.log || exit 8
     grep -q reserved custom.generations || exit 7
     echo "start $link $(cat "$3")" >> events ;;
@@ -62,6 +63,23 @@ for (const restart of [false, true]) test("use stops and folds before switching 
   const f = fixture();
   expect(await f.pin("use", old, ...(restart ? ["--restart", label] : []))).toMatchObject({ code: 0 });
   expect(f.events()).toEqual(["stop " + next, "start " + old + " new"]);
+});
+
+test("rollback retries launchd error 5 after bootout", async () => {
+  const f = fixture();
+  fs.writeFileSync(join(f.home, "busy"), "");
+  expect((await f.pin("use", old)).code).toBe(0);
+  expect(f.events()).toEqual(["stop " + next, "start " + old + " new"]);
+});
+
+test("use leaves an unloaded shipper stopped and prints the restart command last", async () => {
+  const f = fixture();
+  fs.unlinkSync(join(f.home, "loaded"));
+  const result = await f.pin("use", old);
+  expect(result.code).toBe(0);
+  expect(result.out.trim().split("\n").at(-1)).toContain("ship remains stopped. Run scripts/deploy/setup.sh use " + old + " --restart " + label);
+  expect((await f.pin("use", old, "--restart", label)).code).toBe(0);
+  expect(f.events()).toEqual(["start " + old + " new"]);
 });
 
 for (const fault of ["bootout", "fold"]) test("no pin change or bootstrap after failed " + fault, async () => {
