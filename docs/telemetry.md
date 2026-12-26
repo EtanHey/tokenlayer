@@ -42,7 +42,10 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 ## Drain guarantees
 
 - The usage queue is destructive on read and keeps items for `redis-usage-queue-retention-seconds` (300 on the hub),
-  so the drain polls every 15 s and pages with `?count=1000` until a short page.
+  so the drain targets a poll every 15 s and pages with `?count=1000` until a short page.
+  Before and after polling, it tries the oldest saved batch and stops starting new inserts
+  after 15 s per flush. An insert already in flight can run longer. Even `--once` can leave
+  rows for the next pass. The log reports how many remain as `spooled`.
 - The polling drain and `--once` hold an exclusive lock on `drain.lock` beside the spool for the entire run.
   A second drain exits before reading the spool or popping a page. The kernel releases the lock on process death.
 - Every popped page is fsynced to `~/.local/state/tokenlayer/drain/spool.ndjson` before any insert. A batch leaves the
