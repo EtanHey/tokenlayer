@@ -1,7 +1,7 @@
 import { accountEmail } from "../lib/account-email";
 import { SIGNIN } from "../lib/egress";
 import { labelHash } from "../lib/hash";
-import type { State } from "../fable/core";
+import { isFable, type State } from "../fable/core";
 import { USAGE_CHECK_MS } from "../fable/recovery";
 import { weekFull } from "../steer/quota";
 import { assess } from "../steer/rank";
@@ -81,7 +81,38 @@ export function signinCommand(f: Account, all: Account[]) {
   return SIGNIN + " " + (email && same.length === 1 ? email : shortId(f, all));
 }
 
-/** Labels, dates, numbers and the account's own plain email. The email reaches the inbox, so the owner knows which account
+// CLIProxyAPI v8.1.37 sets a 30-minute timer per refused model. Quota headers can come from
+// failed requests too. Only a verified completion after that model's refusal clears the suspicion.
+function refusalDetails(f: Account, now: number) {
+  if (!claude(f) || !Array.isArray(f.cooldowns)) return;
+  const served = date(f.last_inference_verified_at);
+  const faults = new Set<string>();
+  let latest = 0;
+  for (const c of f.cooldowns) {
+    if (c?.reason !== "payment_required" || (c.scope !== "model" && c.scope !== "credential")) continue;
+    const model = typeof c.model_key === "string" ? c.model_key : "";
+    if (c.scope === "model" && (!model || isFable(model))) continue;
+    const code = c.http_status, retry = date(c.retry_at);
+    if (code !== undefined && code !== 400 && code !== 402 && code !== 403) continue;
+    if (!(retry > now) || served > retry - 30 * 60_000) continue;
+    latest = Math.max(latest, retry);
+    const plain = model.length <= 48 && /^claude-(opus|sonnet|haiku)(-[0-9]+)+$/.test(model);
+    const target = c.scope === "credential" ? "account" : plain ? model : "model";
+    faults.add(target + (code ? " (HTTP " + code + ")" : ""));
+  }
+  if (!faults.size) return;
+  const local = (ms: number) => new Date(ms).toLocaleString("en-GB", {
+    timeZone: "Asia/Jerusalem", weekday: "long", hour: "2-digit", minute: "2-digit",
+  }) + " Israel time";
+  return [
+    "Claude refused " + [...faults].join(", ") + ". This may affect the whole account.",
+    "The hub shows no verified completion since " + local(latest - 30 * 60_000)
+      + ". The latest cooldown ends at " + local(latest) + ".",
+    "A new sign-in may not fix this. Check account access, organisation status and billing with Claude.",
+  ];
+}
+
+/** Labels, dates, numbers, plain Claude model IDs and the account's own plain email. The email reaches the inbox, so the owner knows which account
  * to sign in; the log's redactor still removes it there. The hub's own text never reaches either.
  * `full` comes from `storedFull`, `answered` from `storedAnswers`, `models` holds what the hub serves on each account, by its id.
  * Without them more accounts count as stale. */
@@ -140,7 +171,12 @@ export function troubles(files: unknown[], now: number, full: Set<string>, answe
       ] });
       continue;
     }
-    // Quota is read from served requests, so silence means trouble only while another Claude account is being read.
+    const details = refusalDetails(f, now);
+    if (details) {
+      found.push({ id: "refused " + name, email, title: "ACCOUNT REFUSED: " + shown, details });
+      continue;
+    }
+    // Check for stale quota only while another Claude account is being read.
     const busy = live.some(o => o !== f && claude(o) && reading(o));
     // Negated, so an account with no usable date at all counts as stale too.
     // Routing sends nothing to an account whose week is used up, so its silence is expected until the reset.
