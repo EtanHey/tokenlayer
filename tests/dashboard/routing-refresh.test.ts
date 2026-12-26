@@ -29,7 +29,8 @@ const start = (() => {
 function stage(start: number) {
   const w = window as any, H = 3_600_000;
   const T = w.T = { now: start, hidden: false, asked: [] as string[], draws: 0, fail: [] as string[], hold: [] as string[], held: [] as (() => void)[],
-    stale: "", north: "north", clipboard: "works", copied: [] as string[], thread: true };
+    // "#older" opens the page on answers the server marks as an older copy; `copy` is the time such a copy was read.
+    stale: location.hash === "#older" ? "refreshing" : "", copy: null as number | null, north: "north", alone: false, clipboard: "works", copied: [] as string[], thread: true };
   const RealDate = Date;
   w.Date = class extends RealDate {
     constructor(...a: any[]) { super(...((a.length ? a : [T.now]) as [number])); }
@@ -74,9 +75,9 @@ function stage(start: number) {
   const events = [{ op: "0f0f0f0f-invented-operation", stage: "partition", status: "readback", at: iso(start - 50 * H), actor: "the controller" }];
   const answers: Record<string, (q: URLSearchParams) => unknown> = {
     state: () => ({ applied: "ON", state: { mode: "partition", fableAccount: NORTH, resets: {} }, events }),
-    accounts: () => [account(NORTH, T.north, 100, [FABLE]), account(SOUTH, "south", 50, [FABLE, OPUS])],
+    accounts: () => [account(NORTH, T.north, 100, [FABLE]), account(SOUTH, "south", 50, [FABLE, OPUS])].slice(T.alone ? 1 : 0),
     metrics: (q) => {
-      const hours = Array.from({ length: 48 }, (_, i) => Math.floor(T.now / H) * H - i * H);
+      const hours = Array.from({ length: 48 }, (_, i) => Math.floor((T.copy ?? T.now) / H) * H - i * H);
       return { span: { id: q.get("window"), bucket_hours: 1, bars: 48 }, freshness: [{ first_at: iso(start - 900 * H) }],
         rows: hours.flatMap((t) => [{ account: NORTH, model: FABLE, hour: iso(t), requests: 4, tokens: 4e6 }, { account: SOUTH, model: OPUS, hour: iso(t), requests: 9, tokens: 9e6 }]) };
     },
@@ -160,12 +161,15 @@ afterAll(async () => {
     try { rmSync(dir, { recursive: true, force: true }); break; } catch (error) { if (attempt >= 9) throw error; await Bun.sleep(100); }
   }
 }, 20_000);
+const open = async (hash = "") => {
+  await send("Page.navigate", { url: "about:blank" });
+  await send("Page.navigate", { url: `http://127.0.0.1:${server!.port}/routing${hash}` });
+  for (let i = 0; i < 400 && !(await run(`document.readyState === "complete" && !!window.T?.draws && !!document.querySelector("#threads-rows")?.children.length`)); i++) await Bun.sleep(10);
+};
 beforeEach(async () => {
   if (!chrome) return;
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await send("Page.navigate", { url: "about:blank" });
-  await send("Page.navigate", { url: `http://127.0.0.1:${server!.port}/routing` });
-  for (let i = 0; i < 400 && !(await run(`document.readyState === "complete" && !!window.T?.draws && !!document.querySelector("#threads-rows")?.children.length`)); i++) await Bun.sleep(10);
+  await open();
 });
 
 /** Lets `minutes` pass and returns what the page asked for and how often it drew the traffic chart meanwhile. */
@@ -175,6 +179,14 @@ const pass = async (minutes: number) => {
   return { requests: r.asked.length, draws: r.draws, state: count("state"), accounts: count("accounts"), metrics: count("metrics"), sessions: count("sessions") };
 };
 const sub = () => run<string>(`document.querySelector("#threads-sub").textContent`);
+const key = (name: string) => run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "${name}", bubbles: true, cancelable: true })); true`);
+const focusRow = (row: number) => run(`document.querySelectorAll("#traffic-rows svg[data-row]")[${row}].focus(); true`);
+/** Everything that says up to when the traffic is read, and the open readout. */
+const says = () => run(`(() => { const t = document.querySelector("#traffic-tip"), svg = document.querySelector("#traffic-rows svg[data-row]");
+  return { end: [...document.querySelectorAll("#traffic-rows .axis text")].slice(-2).map((x) => x.textContent).filter(Boolean).join(" "),
+    legend: document.querySelector("#lg-sofar").textContent, label: svg.getAttribute("aria-label").split(/, \\d+ M in total/)[0],
+    readout: t.classList.contains("on") ? t.querySelector(".t").textContent : null, total: t.querySelector("[data-family=opus] b")?.textContent,
+    sub: document.querySelector("#traffic-sub").textContent.split("served it.")[1].trim() }; })()`);
 const day = (t: number) => israel(t, { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
 
 test.skipIf(!chrome)("ten minutes in view: every part is read, the threads once a minute, and the chart is drawn once per traffic read", async () => {
@@ -212,14 +224,14 @@ test.skipIf(!chrome)("a part whose reads fail tells its own age under a clock th
   await pass(238.5);
   const words = await run(`({ clock: document.querySelector("#updated").textContent, threads: document.querySelector("#threads-sub").textContent,
     traffic: document.querySelector("#traffic-sub").textContent, active: document.querySelector("#threads-rows .when").textContent,
-    rows: document.querySelectorAll("#threads-rows .th-row").length, end: [...document.querySelectorAll("#traffic-rows .axis text")].at(-1).textContent })`);
+    rows: document.querySelectorAll("#threads-rows .th-row").length })`);
   console.log("[routing] threads unread for four hours:", JSON.stringify(words));
   expect(words.clock).toBe("Updated " + israel(start + 4 * H, { hour: "2-digit", minute: "2-digit" }));
   expect(words.rows).toBe(2);
   expect(words.threads).toBe(`The 10 threads that used the most Claude tokens in the 3 hours to ${day(start)} 23:59, when they were last read. Active times are today's unless a day is shown.`);
   expect(words.active).toMatch(/^\w{3} 23:09 – \w{3} 23:49$/);
   expect(words.traffic).toBe(`Every Claude request through the hub, by the account that served it. Last read at ${day(start)} 23:59.`);
-  expect(words.end).toBe("23:59"); // no hours without use were made up after the last read
+  expect((await says()).end).toBe("23:59"); // no hours without use were made up after the last read
   // The next good read is current again, without a word about age.
   await run(`T.fail = []; true`);
   await pass(1);
@@ -254,8 +266,7 @@ test.skipIf(!chrome)("the keyboard's place and an open readout stay on their hou
   const tip = () => run(`(() => { const t = document.querySelector("#traffic-tip"), svg = document.activeElement;
     return { on: t.classList.contains("on"), hour: t.querySelector(".t")?.textContent, row: svg.dataset?.row ?? null,
       lit: [...document.querySelectorAll("#traffic-rows .hover-col")].map((c) => c.getAttribute("opacity")).join() }; })()`);
-  const key = (name: string) => run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "${name}", bubbles: true, cancelable: true })); true`);
-  await run(`document.querySelectorAll("#traffic-rows svg[data-row]")[1].focus(); true`);
+  await focusRow(1);
   for (let i = 0; i < 3; i++) await key("ArrowLeft");
   const at = await tip();
   expect(at).toMatchObject({ on: true, row: "1", lit: "0,1" });
@@ -273,6 +284,114 @@ test.skipIf(!chrome)("the keyboard's place and an open readout stay on their hou
   await run(`[...document.querySelector("#traffic-rows svg[data-row='0']").children].find((c) => c.getAttribute("fill") === "transparent").dispatchEvent(new PointerEvent("pointerleave")); true`);
   await pass(1);
   expect(await tip()).toMatchObject({ on: false, lit: "0,0" });
+}, 30_000);
+
+test.skipIf(!chrome)("answers that come while the tab is hidden are kept: every part is drawn on coming back, the chart once", async () => {
+  await pass(0.9);
+  const parts = ["state", "accounts", "metrics", "sessions"], release = `T.hold = []; T.held.splice(0).forEach((go) => go())`;
+  const look = () => run<string[]>(`["#updated", "#lanes", "#traffic-rows", "#threads-rows", "#traffic-sub", "#threads-sub"].map((s) => document.querySelector(s).textContent)`);
+  const before = await look();
+  await run(`(async () => { T.hold = ${JSON.stringify(parts)}; T.north = "renamed"; T.draws = 0; document.querySelector("#refresh-now").click(); await setHidden(true); await advance(10000); ${release}; await settle(); await settle(); })()`);
+  expect({ draws: await run(`T.draws`), look: await look() }).toEqual({ draws: 0, look: before });
+  // Coming back shows them before any new read has ended.
+  await run(`T.hold = ${JSON.stringify(parts)}; setHidden(false)`);
+  const back = await look();
+  expect(await run(`T.draws`)).toBe(1);
+  expect(back[0]).toBe("Updated 00:00");
+  expect(back[1]).toContain("renamed");
+  expect(back[2]).toContain("renamed");
+  expect(back[3]).not.toBe(before[3]!);
+  await run(`(async () => { ${release}; await settle(); await settle(); })()`);
+  expect(await run(`T.draws`)).toBe(2);
+}, 30_000);
+
+test.skipIf(!chrome)("a resize while the tab is hidden draws on coming back, not before", async () => {
+  await run(`(async () => { T.draws = 0; T.fail = ["metrics"]; await setHidden(true); dispatchEvent(new Event("resize")); await advance(200); })()`);
+  expect(await run(`T.draws`)).toBe(0);
+  await run(`setHidden(false)`);
+  expect(await run(`T.draws`)).toBe(1);
+}, 30_000);
+
+test.skipIf(!chrome)("a late traffic read is never called now: the chart's end, legend, label and open readout say up to when, until the next good read", async () => {
+  const hour = israel(start, { weekday: "short" }) + " 23:00 to 23:59";
+  await focusRow(1);
+  const fresh = { end: "Now 23:59", legend: "Current hour so far", label: "north: tokens per hour over the last 48 hours", readout: "south, " + hour, total: "9 M", sub: "" };
+  expect(await says()).toEqual(fresh);
+  await run(`T.fail = ["metrics"]; true`);
+  await pass(1.5);
+  expect(await says()).toEqual(fresh); // still under two minutes old
+  const seen = await pass(8.5), at = `${day(start)} 23:59`;
+  expect(seen.draws).toBe(0); // only the words changed
+  const late = { end: "23:59", legend: "Last bar: up to " + at, label: "north: tokens per hour over the 48 hours to " + at, readout: "south, " + hour, total: "9 M", sub: `Last read at ${at}.` };
+  expect(await run(`document.querySelector("#updated").textContent`)).toBe("Updated 00:09");
+  expect(await says()).toEqual(late);
+  // A chart drawn meanwhile (here for a new name) says the same.
+  await run(`T.north = "renamed"; true`);
+  await pass(0.5);
+  expect(await says()).toEqual({ ...late, label: late.label.replace("north", "renamed") });
+  await run(`T.fail = []; true`);
+  await pass(0.5);
+  expect(await says()).toMatchObject({ end: "Now 00:10", legend: "Current hour so far", label: "renamed: tokens per hour over the last 48 hours", readout: "south, " + hour.replace("23:59", "00:00"), sub: "" });
+}, 30_000);
+
+test.skipIf(!chrome)("a read that never ends does not keep the page from saying how old the traffic is", async () => {
+  await run(`T.hold = ["state", "accounts", "metrics"]; true`);
+  await pass(5);
+  expect(await says()).toMatchObject({ end: "23:59", sub: `Last read at ${day(start)} 23:59.` });
+}, 30_000);
+
+test.skipIf(!chrome)("a first answer that is an older copy ends the chart no later than it came, and says nothing of when it was read", async () => {
+  await open("#older");
+  const hour = israel(start, { weekday: "short" }) + " 23:00 to 00:00, not complete";
+  const older = { end: "", legend: "Last bar: not complete", label: "north: tokens per hour over 48 hours, from an older copy", readout: "south, " + hour, total: "9 M", sub: "Showing the last traffic read. Refreshing traffic." };
+  await focusRow(1);
+  expect(await says()).toEqual(older);
+  // The same copy again after midnight is no newer.
+  await run(`T.copy = ${start}; true`);
+  await pass(3);
+  expect(await says()).toEqual(older);
+  // Then every read fails, and the window changes its size three hours later.
+  await run(`T.fail = ["metrics"]; true`);
+  await pass(180);
+  await run(`dispatchEvent(new Event("resize")); advance(200)`);
+  expect(await says()).toEqual(older);
+  await key("End");
+  expect(await says()).toEqual(older);
+  // The first good read ends it.
+  await run(`T.fail = []; T.stale = ""; T.copy = null; true`);
+  await pass(0.5);
+  expect(await says()).toMatchObject({ end: "Now 03:02", legend: "Current hour so far", sub: "" });
+}, 60_000);
+
+test.skipIf(!chrome)("focus and an open readout follow their account when another row goes, and close with their own", async () => {
+  const place = () => run(`({ readout: document.querySelector("#traffic-tip").classList.contains("on") ? document.querySelector("#traffic-tip .t").textContent.split(",")[0] : null,
+    focus: document.activeElement.closest(".traffic-row")?.querySelector("h3").textContent ?? null, lit: [...document.querySelectorAll("#traffic-rows .hover-col")].map((c) => c.getAttribute("opacity")).join() })`);
+  await focusRow(1);
+  expect(await place()).toEqual({ readout: "south", focus: "south", lit: "0,1" });
+  await run(`T.alone = true; true`);
+  await pass(0.5);
+  expect(await place()).toEqual({ readout: "south", focus: "south", lit: "1" });
+  await run(`T.alone = false; true`);
+  await pass(0.5);
+  expect(await place()).toEqual({ readout: "south", focus: "south", lit: "0,1" });
+  await focusRow(0);
+  expect(await place()).toEqual({ readout: "north", focus: "north", lit: "1,0" });
+  await run(`T.alone = true; true`);
+  await pass(0.5);
+  expect(await place()).toEqual({ readout: null, focus: null, lit: "0" });
+}, 30_000);
+
+test.skipIf(!chrome)("the last bar in words, for hours, six hours and days: now, read late, or an older copy", async () => {
+  const words = (bucket: number, t: number, read: string) => run(`RT.barWords(${t}, ${bucket}, ${start}, ${read}) + " | " + RT.lastBarWords(${bucket}, ${read})`);
+  const wd = israel(start, { weekday: "short" }), hour = start - 59 * MIN;
+  expect([await words(1, hour, `"now"`), await words(1, hour, `"23:59"`), await words(1, hour, "null")]).toEqual([
+    `${wd} 23:00 to 23:59 | Current hour so far`, `${wd} 23:00 to 23:59 | Last bar: up to 23:59`, `${wd} 23:00 to 00:00, not complete | Last bar: not complete`]);
+  expect([await words(6, hour - 5 * H, `"now"`), await words(6, hour - 5 * H, `"23:59"`), await words(6, hour - 5 * H, "null")]).toEqual([
+    `${wd} 18:00 to 23:59 | Current 6 hours so far`, `${wd} 18:00 to 23:59 | Last bar: up to 23:59`, `${wd} 18:00 to 00:00, not complete | Last bar: not complete`]);
+  expect([await words(24, hour - 23 * H, `"now"`), await words(24, hour - 23 * H, `"23:59"`), await words(24, hour - 23 * H, "null")]).toEqual([
+    `${day(start)}, so far | Today so far`, `${day(start)}, up to 23:59 | Last bar: up to 23:59`, `${day(start)}, not complete | Last bar: not complete`]);
+  // A bar that ended before the chart does reads the same in all three.
+  for (const read of [`"now"`, `"23:59"`, "null"]) expect(await words(1, hour - H, read)).toStartWith(`${wd} 22:00 to 23:00 |`);
 }, 30_000);
 
 const COPY = `(() => { const b = document.querySelectorAll("#threads-rows [data-copy]"), one = (x) => ({ icon: x.querySelector("use").getAttribute("href"), title: x.title });

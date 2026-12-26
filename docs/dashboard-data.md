@@ -512,15 +512,22 @@ Routing state, account readback, recommendation and writes stay uncached. A fini
   the slowest beat that keeps "the last 3 hours" true, because that card and the page's clock both speak in minutes. It
   is also more than two of the server's 15-second lives for sessions, so each read is a new one. That is 7 requests a
   minute.
-- **Hidden tab:** no request and no drawing. Coming back reads all four once, and the beat starts again from there. A
-  page opened in a background tab still loads once.
+- **Hidden tab:** no request and no drawing. An answer still on its way is kept and drawn on coming back. Coming back
+  also reads all four once, and the beat starts again from there. A page opened in a background tab still loads once and
+  draws when it is first looked at.
 - **A part tells its own age** once its last good read is two minutes old: "Last read at 15:58." under Tokens per hour,
   "in the 3 hours to 15:58, when they were last read" under Top threads, with the day when that is not today. An answer
   marked `X-Tokenlayer-Data-Stale` does not count as a new read. The header's clock still tells only the routing read.
+  A failed read, or one that never ends, does not hold these words back.
 - **The traffic chart** is drawn when its traffic read lands, and by the routing read only when that changed an account's
   name or a stretch with the split off. A slow or failed read therefore never holds back the other one. The chart ends at
   the time its traffic was read, so hours nobody read are not drawn as hours without use. Keyboard focus and an open
-  readout stay on their hour. The thread and log lists are drawn only when their content changed.
+  readout stay on their account and hour; when the account's row goes, the readout closes. The thread and log lists are
+  drawn only when their content changed.
+- **The chart's right end** says "Now" with the clock only while the traffic read is under two minutes old. After that it
+  shows the read's own time, and the legend ("Last bar: up to 23:59"), the last bar's readout and the chart's label for
+  screen readers say up to when too. When the first answer is an older copy, only the server knows when it was read: the
+  chart then ends no later than the answer came, names no time, and calls its last bar "not complete".
 - **Copy** says "Copied" only when the browser confirmed it. Otherwise the id appears beside the button, selected, until
   the next copy.
 
