@@ -67,11 +67,15 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   // Journal every shrink BEFORE its write. A crash or failed readback must not lose
   // the release obligation; repeated ticks preserve a pending, rate-limited release.
   const catalogs: Record<string,string[]> = Object.fromEntries(await Promise.all(obs.map(async c => [c.id, await hub.catalog(c.id)])));
+  let shrink: {id:string, peer:string, removed:string[]} | undefined;
   for (const c of obs) {
     const expected = allowed(s.baseline[c.id].models, p.desired[c.id]);
     if (s.mode==='partition' && catalogs[c.id].some(m => !s.baseline[c.id].models.includes(m))) throw Error('catalog changed');
-    if (catalogs[c.id].some(m => !expected.includes(m))) {
-      s.reload = {retryAt:0,failures:0,...s.reload,from:c.id,to:obs.find(x=>x.id!==c.id)!.id};
+    const removed = catalogs[c.id].filter(m => !expected.includes(m));
+    if (removed.length) {
+      const peer = obs.find(x=>x.id!==c.id)!.id;
+      if (s.mode==='partition') shrink = {id:c.id,peer,removed};
+      s.reload = {retryAt:0,failures:0,...s.reload,from:c.id,to:peer};
       persist(s);
     }
   }
@@ -84,7 +88,15 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
     }
   }
   s.applied='APPLYING'; persist(s);
-  for(const c of [...obs].sort((a,b)=>(p.desired[b.id].priority??0)-(p.desired[a.id].priority??0))) {
+  // Partition restricts at most one of two accounts. Restore its peer first.
+  const order = [...obs].sort((a,b)=>(p.desired[b.id].priority??0)-(p.desired[a.id].priority??0));
+  if (shrink && order[0].id===shrink.id) order.reverse();
+  for(const c of order) {
+    if (shrink && c.id===shrink.id) {
+      const registered = await hub.catalog(shrink.peer);
+      if (!inventory(s,await hub.observations())) throw Error('credential inventory changed');
+      if (!shrink.removed.every(m=>registered.includes(m))) throw Error('partition alternate catalog unconfirmed');
+    }
     const expected = allowed(s.baseline[c.id].models, p.desired[c.id]);
     if((c.priority??null)!==p.desired[c.id].priority || !same(catalogs[c.id],expected) ||
        (s.mode==='drain' && c.excluded_models?.length))

@@ -195,3 +195,42 @@ test('2b CLI: a red unit suite on main does not block the PR that fixes it; its 
     expect(fixed.stdout).toContain('Main is red on unit-tests-pass, unit-tests-count');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);
+
+test('2b CLI: with the suite results of other machines, a red main still does not block the PR and a red PR still fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ratchet-2b-handed-'));
+  const command = (args: string[]) => {
+    const p = spawnSync(args[0]!, args.slice(1), { cwd: dir, encoding: 'utf8' });
+    if (p.status !== 0) throw Error(p.stderr);
+    return p.stdout.trim();
+  };
+  try {
+    command(['git', 'init', '-q']);
+    mkdirSync(join(dir, 'ratchet'));
+    mkdirSync(join(dir, 'tests'));
+    // It fails wherever it runs, so a green row can only come from the results.
+    writeFileSync(join(dir, 'tests/red.test.ts'), "import { test } from 'bun:test';\ntest('red', () => { throw Error('ran'); });\n");
+    writeFileSync(join(dir, 'ratchet/rows.json'), JSON.stringify({ schema: 1, rows: [
+      { id: 'unit-tests-pass', direction: 'pass', ceiling: true, kind: 'unit', runner: 'ci', metric: 'suite passes', command: 'exec node "$RATCHET_SUITE_RUNNER"', timeout_s: 60 },
+      { id: 'unit-tests-count', direction: 'min', ceiling: 1, maxRegression: 0, kind: 'unit', runner: 'ci', metric: 'passing tests', command: 'node ratchet/measure.mjs unit', timeout_s: 60 },
+    ] }));
+    writeFileSync(join(dir, 'package.json'), '{"name":"ratchet-fixture","dependencies":{}}');
+    command([process.execPath, 'install']);
+    command(['git', 'add', '.']);
+    command(['git', '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'main']);
+    const commit = command(['git', 'rev-parse', 'HEAD']);
+    const passed = (pass: number) => ({ pass, files: { 'tests/red.test.ts': [pass, 0] } });
+    const run = (base: object, candidate: object) => spawnSync('node', [resolve('ratchet/table.mjs'), 'ratchet/rows.json'], {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, RATCHET_BASE_REF: 'HEAD', RATCHET_MEASURE_REF: 'HEAD', GITHUB_STEP_SUMMARY: '', GITHUB_OUTPUT: '',
+        ...Object.fromEntries(Object.entries({ base, candidate }).flatMap(([side, parallel]) => Object.entries({ parallel, serial: { pass: 0, files: {} } })
+          .map(([phase, result]) => [`RATCHET_SUITE_${side}_${phase}`.toUpperCase(), JSON.stringify({ version: 1, side, phase, commit, ...result })]))) },
+    });
+    const same = run(passed(5), passed(5));
+    expect(same.status, same.stderr).toBe(0);
+    expect(same.stdout).toContain('| unit-tests-count | passing tests | 5 | 5 | 5 | +0 | PASS |');
+    expect(run(passed(5), passed(4)).status).toBe(1); // one test fewer than main
+    const mainRed = run({ failed: 'unit shard 1/4 failed: 1' }, passed(5));
+    expect(mainRed.status, mainRed.stderr).toBe(0);
+    expect(mainRed.stdout).toContain('Main is red on unit-tests-pass, unit-tests-count');
+    expect(run(passed(5), { failed: 'unit shard 1/4 failed: 1' }).status).toBe(1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
