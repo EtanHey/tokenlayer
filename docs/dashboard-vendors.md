@@ -68,7 +68,11 @@ and future timestamps also mark the row stale. Reasons use plain words, such
 as `No reading for 3 h (limit 10 min)`. Stale percentages remain last
 observations and must be displayed as stale by the UI.
 
-The Usage limits table names each provider's own limits as its columns,
+The Usage limits page now draws `GET /api/limits` (docs/dashboard-data.md). The
+rest of this section describes the table it had before; that code is still in
+`overview.js` until its clean-up PR, and no page shows it.
+
+That table named each provider's own limits as its columns,
 longest period first (Codex "Monthly credit limit", "Weekly limit", "5-hour
 limit"; Grok Build "Monthly limit, all models", "Monthly limit, Grok, Composer
 & Auto" and "Monthly limit, other models", the pools as T3 Code describes them;

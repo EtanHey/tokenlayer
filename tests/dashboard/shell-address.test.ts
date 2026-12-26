@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { overviewSource } from "../../src/dashboard/overview-source";
-import { page, viewFor } from "../../src/dashboard/page";
+import { viewFor } from "../../src/dashboard/page";
+import { page } from "./fixtures/old-usage-page"; // the pickers overview.js reads; the page of today has none
 
 const source = (name: string) => readFileSync(`src/dashboard/${name}`, "utf8");
 
@@ -33,7 +34,7 @@ function open(link: string, opts: { storage?: () => Pick<Storage, "getItem" | "s
   let url = new URL(link, "https://dash.test");
   const html = element(), rail = element(), ready: (() => void)[] = [], moves: string[] = [], reads: string[] = [];
   const view = viewFor(url.pathname);
-  // The two pickers' buttons, as the served page has them.
+  // The two pickers' buttons, as the old Usage limits page had them.
   const seg = (id: string, key: string) => [...page("t").matchAll(new RegExp(`<button type="button" data-${key}="([^"]+)"`, "g"))]
     .map((m) => ({ id, el: element({ [key]: m[1]! }) }));
   const segments = [...seg("forecast-view", "view"), ...seg("burn-window", "window")];

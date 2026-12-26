@@ -59,11 +59,10 @@ const WEBMAIL = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.
   "me.com", "yahoo.com", "proton.me", "protonmail.com"]);
 /** The short name the page shows for an account: its own domain, or the mailbox name on a webmail domain. */
 export function shortLabel(email?: string | null) {
-  if (!email) return "unnamed account";
-  const at = email.lastIndexOf("@");
-  if (at < 0) return email;
-  const local = email.slice(0, at), domain = email.slice(at + 1).toLowerCase();
-  return WEBMAIL.has(domain) ? local : domain;
+  // Whatever is written there, no name holds an "@".
+  const [local = "", domain] = (email ?? "").split("@");
+  const short = domain === undefined || WEBMAIL.has(domain.toLowerCase()) ? local : domain.toLowerCase();
+  return short || "unnamed account";
 }
 export function labeller(emails: (string | undefined)[]) {
   const short = emails.map(shortLabel);

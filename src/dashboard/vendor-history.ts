@@ -137,13 +137,16 @@ export function agyRows(file: AgyFile | null, now = Date.now()): Row[] {
   }));
 }
 
+/** What one sample left in the store: the `read_at` of agy's reading, stored now or found there; null without one. */
+export type Collected = { agy: string | null };
+
 /** One in-flight sample per process. The key lookup stops repeats, also after a restart; FINAL hides the copy two
  * processes store when both look before either has stored. */
 export function vendorCollector(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
   read:() => Promise<Snapshot> = readVendorSnapshot, clock = Date.now, agy:AgyRead = noAgy,
   {local, match, inbox, publish}: Sources = {}) {
-  let active:Promise<void>|undefined;
-  async function sample() {
+  let active:Promise<Collected>|undefined;
+  async function sample(): Promise<Collected> {
     const now = clock();
     const [snapshot, file, localSnapshot, batch] = await Promise.all([read(), agy().catch(() => null),
       local ? readVendorSnapshot(async () => ({text:JSON.stringify(envelope(await local(now), now)), mtimeMs:now}), now) : null,
@@ -151,9 +154,10 @@ export function vendorCollector(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
     const m1 = localSnapshot ? await localHistoryRows(localSnapshot, snapshot, now, match) : [];
     if (publish) publish(visibleVendorSnapshot(snapshot, localSnapshot, m1));
     const delivered = await Promise.all((batch?.snapshots ?? []).map(text => deliveredSnapshot(text, now)));
+    const own = agyRows(file,now), collected = {agy:own.length ? file!.read_at : null};
     const rows = [...[...delivered, snapshot].flatMap(s => vendorRows(s,now).map(r => ({...r, source:'m4' as const}))),
-      ...m1, ...agyRows(file,now).map(r => ({...r, source:'m1' as const}))];
-    if (!rows.length) return batch?.ack();
+      ...m1, ...own.map(r => ({...r, source:'m1' as const}))];
+    if (!rows.length) { await batch?.ack(); return collected; }
     const rowKey = (row: Pick<Row,'vendor'|'observed_at'>) => `${row.vendor}/${row.observed_at}`;
     const unique = new Map<string, Row>();
     for (const row of rows) if (!unique.has(rowKey(row))) unique.set(rowKey(row), row);
@@ -172,8 +176,14 @@ export function vendorCollector(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
       await ch.insert('vendor_usage',[...unique.values()],token);
     }
     await batch?.ack();
+    return collected;
   }
-  return () => active ??= sample().finally(() => {active=undefined;});
+  let next:Promise<Collected>|undefined;
+  const collect = () => active ??= sample().finally(() => {active=undefined;});
+  /** A sample that starts after this call. One already running may have read agy's file before it was written: the next
+   * one follows it, and callers that come meanwhile share that one. */
+  const fresh = () => !active ? collect() : next ??= active.catch(() => {}).then(() => {next=undefined; return collect();});
+  return Object.assign(collect, {fresh});
 }
 
 export const vendorHistorySQL = `SELECT vendor, hour, read_at,
@@ -345,5 +355,5 @@ export function startVendorCollection(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
   const timer = setInterval(tick,60000);
   timer.unref();
   tick();
-  return () => clearInterval(timer);
+  return Object.assign(() => clearInterval(timer), {fresh:collect.fresh});
 }

@@ -3,13 +3,13 @@ import { overviewSource } from "../../src/dashboard/overview-source";
 // emulation. The Routing fixture records every POST and passes it to the real handler with fake services.
 // Skips (and says so) when no Chrome/Chromium is installed;
 // set CHROME_BIN to point at one. D2_SHOTS=<dir> also writes the screenshots there.
-import { expect, beforeAll, afterAll } from "bun:test";
+import { expect, beforeAll, afterAll, setSystemTime } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeHub, state } from "../fable/fixtures";
 import { createHandler } from "../../src/dashboard/server";
-import { page } from "../../src/dashboard/page";
+import { page } from "./fixtures/old-usage-page"; // "/" is drawn by overview.js here; the page of today: serveLimits, at the end
 import { readHandReading } from "../../src/dashboard/hand-reading";
 import { macNote, vendorCollector } from "../../src/dashboard/vendor-history";
 import { readVendorSnapshot } from "../../src/dashboard/vendors";
@@ -22,6 +22,7 @@ import { spendApps } from "./fixtures/spend-apps";
 import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segments";
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
+import { limitsDashboard, SATURDAY, type SceneName } from "./fixtures/limits";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 import { leavePage, serve, test, until } from "./fixtures/wait";
 import { replay as replayRecordedClaude } from "../forecast/recorded-claude";
@@ -4695,3 +4696,719 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
     await b.send("Emulation.setEmulatedMedia", { features: [] });
   }
 }, 30_000);
+
+// ---------- the Usage limits page of today (limits.js), over invented readings (fixtures/limits.ts) ----------
+/** One origin over a dashboard that can be swapped for another scene; `hold` keeps the next answers back until it is let go. */
+function serveLimits(scene: SceneName = "usual") {
+  const posted: string[] = [], state = { asked: 0, fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>>,
+    reply: null as null | ((body: any) => Response | Promise<Response>) }; // gets the real answer and sends its own
+  const server = serve(async (r) => {
+    const { pathname } = new URL(r.url);
+    if (r.method === "POST") posted.push(pathname);
+    if (pathname === "/api/limits") {
+      state.asked++;
+      if (state.gate) await state.gate.promise;
+      if (state.fail) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
+    }
+    const headers = new Headers(r.headers);
+    headers.set("Tailscale-User-Login", "fixture");
+    if (state.reply) headers.delete("Accept-Encoding");
+    const answer = await dashboard.handler(new Request(r, { headers }));
+    return pathname === "/api/limits" && state.reply ? state.reply(await answer.json()) : answer;
+  });
+  const make = (name: SceneName) => limitsDashboard({ scene: name, origin: server.url.origin });
+  let dashboard = make(scene);
+  return { url: server.url.origin + "/", posted, state, stop: () => { state.gate?.resolve(); server.stop(true); }, swap: (name: SceneName) => { dashboard = make(name); },
+    hold() { state.gate = Promise.withResolvers<void>(); }, release() { state.gate?.resolve(); state.gate = null; } };
+}
+type LimitsView = Record<"claude" | "codex" | "antigravity" | "grok", { left: string; note: string; words: string[]; quiet: string[]; amber: string[]; val: string | null; panel: string | null; seg: string[] }> &
+  { updated: string; at: string | null; focus: string; days: number; ruler: string[]; wide: number };
+const LIMITS = `JSON.stringify({ ...Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => [c.id, {
+    left: c.querySelector(".left").innerText.replace(/\\s+/g, " ").trim(), note: c.querySelector(".note").innerText,
+    words: [...c.querySelectorAll(".plot text:not(.y, .quiet)")].map((t) => t.textContent), quiet: [...c.querySelectorAll(".plot .quiet")].map((t) => t.textContent), amber: [...c.querySelectorAll(".plot .act")].map((t) => t.textContent), val: c.querySelector(".val")?.innerText ?? null,
+    panel: getComputedStyle(c.querySelector(".pop")).visibility === "visible" ? c.querySelector(".pop").innerText : null,
+    seg: [...c.querySelectorAll(".seg button")].map((x) => x.innerText.replace(/\\s+/g, " ") + (x.getAttribute("aria-pressed") === "true" ? "*" : "")) }])),
+  updated: document.getElementById("updated").innerText, at: document.getElementById("at").hidden ? null : document.getElementById("at").textContent,
+  focus: document.activeElement?.closest(".pool")?.id + " " + (document.activeElement?.className || document.activeElement?.innerText),
+  days: document.querySelectorAll(".limits .d").length, ruler: [...document.querySelectorAll(".limits .d")].map((d) => d.textContent), wide: document.documentElement.scrollWidth - innerWidth })`;
+const limitsView = (ok: (m: LimitsView) => boolean) => until(shared, LIMITS, (m) => !!m.claude && ok(m)) as Promise<LimitsView>;
+const limitsRead = async () => JSON.parse(await shared.evaluate(LIMITS)) as LimitsView;
+/** A minute passes and the page is looked at again: what makes a visible page ask for the next answer. */
+const minuteLater = `{ const real = Date.now; Date.now = () => real() + 60e3; document.dispatchEvent(new Event("visibilitychange")); } true`;
+const pageClock = (ms: number) => shared.evaluate(`{ const real = Date.now; Date.now = () => real() + ${ms}; } true`);
+const pageMinute = () => shared.evaluate(`window.minute(); true`); // the page's own minute, without waiting for it
+const lookAway = (away: boolean) => shared.evaluate(`${away ? `Object.defineProperty(document, "hidden", { configurable: true, get: () => true })` : "delete document.hidden"}; document.dispatchEvent(new Event("visibilitychange")); true`);
+const keptAnswer = async () => JSON.parse(await shared.evaluate(`localStorage.getItem("tokenlayer.limits.1") ?? "null"`));
+/** The page's words depend on the weekday and the hour, so both sides stand at one time (LIMITS_CLOCK picks another). */
+const LIMITS_NOW = Number(process.env.LIMITS_CLOCK) || SATURDAY;
+function limitsTest(name: string, body: (s: ReturnType<typeof serveLimits>) => Promise<void>, o: { scene?: SceneName; width?: number; ms?: number } = {}) {
+  test.skipIf(!chrome)("Usage limits: " + name, async () => {
+    const s = serveLimits(o.scene), width = o.width ?? 1440;
+    setSystemTime(LIMITS_NOW);
+    const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${LIMITS_NOW};
+      { const every = setInterval; window.setInterval = (f, ms) => { if (ms === 60e3) window.minute = f; return every(f, ms); }; }` });
+    try {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      await body(s);
+    } finally {
+      s.release();
+      setSystemTime();
+      await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await shared.send("Page.navigate", { url: "about:blank" });
+      s.stop();
+    }
+  }, o.ms ?? 30_000);
+}
+
+limitsTest("the kept answer is drawn while the next one is still on its way, which then lands in the same elements", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left === "66% left of 200%");
+  s.swap("never");
+  s.hold();
+  const asked = s.state.asked;
+  await shared.goto(s.url);
+  // No waiting here: what the page holds at its load event, with the request still open.
+  const kept = await limitsRead();
+  expect(kept.claude).toMatchObject({ left: "66% left of 200%", note: "Burn 2.3%/h", seg: ["All models 66%*", "Fable 131%"] });
+  expect(kept.claude.words).toEqual(["Back Mon 04:18", "Empty Sun 22:00"]);
+  expect(kept.updated).toBe("Updated 17:00");
+  expect(kept.days).toBeGreaterThan(9);
+  await until(shared, `"{}"`, () => s.state.asked > asked);
+  await shared.evaluate(`window.first = document.getElementById("claude"); true`);
+  s.release();
+  expect((await limitsView((m) => m.claude.left === "193% left of 200%")).codex.left).toBe("97% left");
+  expect(await shared.evaluate(`window.first === document.getElementById("claude")`)).toBe(true);
+});
+
+limitsTest("a new answer keeps the open panel, the address shown in it, the switch and the focus", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await shared.evaluate(`document.querySelector("#claude [data-limit=fable]").click(); document.querySelector("#claude .accts").click(); true`);
+  await shared.evaluate(`{ const b = document.querySelectorAll("#claude .mail button")[1]; b.focus(); b.click(); } true`);
+  const open = await limitsView((m) => !!m.claude.panel?.includes("@"));
+  expect(open.claude.panel).toContain("south@lantern.example");
+  expect(open.claude.panel).not.toContain("north@harbor.example");
+  s.swap("never");
+  await shared.evaluate(minuteLater);
+  const after = await limitsView((m) => m.claude.left.startsWith("197%"));
+  expect(after.claude.panel).toContain("south@lantern.example");
+  expect(after.claude.panel).toContain("98%");
+  expect(after.claude.seg[1]).toBe("Fable 197%*");
+  expect(after.focus).toBe("claude Hide");
+  // Closed, the address is gone from the page; it was never in the kept answer.
+  await shared.evaluate(`document.querySelector("#codex h2").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); true`);
+  await limitsView((m) => m.claude.panel === null);
+  expect(await shared.evaluate(`document.body.textContent.includes("@") || JSON.stringify(localStorage).includes("@")`)).toBe(false);
+});
+
+limitsTest("a new answer keeps the readout at its time and gives it the new numbers", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.9, y: box.y + 40 });
+  const before = await limitsView((m) => m.at !== null);
+  for (const id of ["claude", "codex", "antigravity", "grok"] as const) expect(before[id].val).toMatch(/^\d+%/);
+  s.swap("never");
+  await shared.evaluate(minuteLater);
+  const after = await limitsView((m) => m.claude.left.startsWith("193%"));
+  expect(after.at).toBe(before.at);
+  expect(after.codex.val).toMatch(/^9\d%/);
+  expect(after.codex.val).not.toBe(before.codex.val);
+});
+
+limitsTest("both accounts empty", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.claude.left !== "");
+  expect(m.claude).toMatchObject({ left: "0% left of 200%", note: "Back Sun 04:00", amber: ["Empty now"], seg: ["All models 0%*", "Fable 0%"] });
+  expect(m.claude.words[0]).toBe("Back Sun 04:00");
+  expect(m.claude.words[1]).toBe("Empty now");
+  expect(m.claude.quiet).toHaveLength(2); // the second reset is two days on: its label moves aside of "Back"
+  expect(m.antigravity).toMatchObject({ left: "58% left" });
+  expect(m.antigravity.note).toMatch(/^Paused until \d\d:\d\d, 5-hour limit$/);
+  await shared.evaluate(`document.querySelector("#claude [data-limit=fable]").click(); document.querySelector("#claude .accts").click(); true`);
+  expect((await limitsView((v) => v.claude.panel !== null)).claude.panel).toContain("All models empty");
+}, { scene: "empty" });
+
+limitsTest("nothing runs out", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.claude.left !== "");
+  for (const id of ["claude", "codex", "antigravity", "grok"] as const) {
+    expect(m[id].words.at(-1)).toMatch(/^Not empty by \w{3} \d+$/);
+    expect(m[id].words.join()).not.toMatch(/Empty|Back/);
+  }
+  expect(m.codex.words[0]).toMatch(/^Resets .* 9\d% unused$/);
+}, { scene: "never" });
+
+limitsTest("an unknown number says No reading, never 0, in the card, the switch and the readout", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.codex.left !== "");
+  for (const id of ["claude", "antigravity"] as const) expect(m[id]).toMatchObject({ left: "No reading", note: "", words: [] });
+  expect(m.claude.seg).toEqual(["All models –*", "Fable –"]);
+  expect(m.grok.words).toEqual(["Reset not known"]);
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
+  for (const [share, words, grok] of [[0.1, "No reading", /^8\d%$/], [0.9, "Not known", /^Not known$/]] as const) {
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 60 + (box.width - 60) * share, y: box.y + 40 });
+    const r = await limitsView((v) => v.claude.val === words);
+    expect(r.claude.val).toBe(words);
+    expect(r.grok.val).toMatch(grok);
+  }
+}, { scene: "unknown" });
+
+limitsTest("the first visit shows its empty frames in place, and says No reading only once the read failed", async (s) => {
+  s.hold();
+  s.state.fail = true;
+  await shared.goto(s.url);
+  const waiting = await limitsRead(), box = `JSON.stringify([...document.querySelectorAll(".pool")].map((c) => { const r = c.getBoundingClientRect(); return [r.top, r.height]; }))`;
+  const frames = await shared.evaluate(box);
+  expect([waiting.updated, waiting.claude.left, waiting.grok.left]).toEqual(["Reading…", "", ""]);
+  s.release();
+  const failed = await limitsView((m) => m.claude.left !== "");
+  expect([failed.updated, failed.claude.left, failed.grok.left]).toEqual(["No reading", "No reading", "No reading"]);
+  s.state.fail = false;
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  // Nothing jumps from the first frame to the numbers.
+  expect(await shared.evaluate(box)).toBe(frames);
+});
+
+limitsTest("a failed read keeps the numbers and marks when they are from", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  s.state.fail = true;
+  await shared.evaluate(minuteLater);
+  await until(shared, `JSON.stringify({ stale: !!document.querySelector("#updated.stale svg") })`, (m) => m.stale);
+  const m = await limitsRead();
+  expect(m.claude.left).toBe("66% left of 200%");
+  expect(m.updated).toMatch(/^Updated \d\d:\d\d$/);
+});
+
+limitsTest("one Refresh also asks agy; a hidden page asks for nothing", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const idle = `JSON.stringify({ busy: document.getElementById("refresh-now").getAttribute("aria-busy") })`;
+  await until(shared, idle, (m) => m.busy === "false");
+  expect(await shared.evaluate(`document.querySelectorAll("main button[id], main .refresh").length`)).toBe(1);
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+  await until(shared, idle, (m) => m.busy === "false");
+  expect(s.posted).toEqual(["/api/refresh"]);
+  const asked = s.state.asked;
+  await shared.evaluate(`Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); true`);
+  await shared.evaluate(minuteLater);
+  await shared.evaluate(`window.minute(); true`); // the page's own minute, without waiting for it
+  await Bun.sleep(150);
+  expect(s.state.asked).toBe(asked);
+  await shared.evaluate(`delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); true`);
+  await until(shared, `"{}"`, () => s.state.asked > asked);
+  expect(s.state.asked).toBeGreaterThan(asked);
+});
+
+limitsTest("the keyboard: panel, switch and the line, moment to moment", async (s) => {
+  const key = async (name: string, code: number, modifiers = 0) => {
+    await shared.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, modifiers, ...(name === "Enter" ? { text: "\r" } : {}) });
+    await shared.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+  };
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await shared.evaluate(`document.getElementById("refresh-now").focus(); true`);
+  await key("Tab", 9);
+  let m = await limitsRead();
+  expect(m.focus).toBe("claude accts");
+  expect(m.claude.panel).toContain("harbor.example");
+  await key("Tab", 9);
+  m = await limitsRead();
+  expect([m.focus, !!m.claude.panel]).toEqual(["claude Show email", true]);
+  await key("Escape", 27);
+  m = await limitsRead();
+  expect([m.focus, m.claude.panel]).toEqual(["claude accts", null]);
+  await shared.evaluate(`document.querySelector("#claude [data-limit=fable]").focus(); true`);
+  await key("Enter", 13);
+  expect((await limitsView((v) => v.claude.left.startsWith("131%"))).claude.seg[1]).toBe("Fable 131%*");
+  await key("Tab", 9);
+  const said = () => shared.evaluate(`document.querySelector("#claude .plot").getAttribute("aria-valuetext")`);
+  const seen = [await said()];
+  for (const [name, code] of [["PageDown", 34], ["PageUp", 33], ["ArrowRight", 39], ["Home", 36]] as const) { await key(name, code); seen.push(await said()); }
+  expect(seen[0]).toMatch(/: 131%$/);
+  expect(seen[1]).toMatch(/: 18\d%, harbor\.example resets, \+\d+%$/);
+  expect(seen[2]).toBe(seen[0]);
+  expect(seen[3]).toMatch(/^Sat \d+ \w+, 18:00: 130%$/);
+  expect(seen[4]).toBe(seen[0]);
+  for (const id of ["codex", "grok"] as const) expect((await limitsRead())[id].val).toMatch(/^\d+%$/);
+  await key("Escape", 27);
+  expect((await limitsRead()).at).toBeNull();
+});
+
+limitsTest("reduced motion moves nothing", async (s) => {
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try {
+    await shared.goto(s.url);
+    await limitsView((m) => m.claude.left.startsWith("66%"));
+    const running = await shared.evaluate(`{ const b = document.querySelector("#claude [data-limit=fable]"), a = document.querySelector("#codex .accts");
+      for (const x of [b, a]) x.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      JSON.stringify(document.getAnimations().map((x) => x.transitionProperty ?? "script")); }`);
+    expect(JSON.parse(running).filter((p: string) => !/color|shadow|opacity|visibility/.test(p))).toEqual([]);
+  } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+});
+
+limitsTest("old links land on the page, at their provider", async (s) => {
+  for (const hash of ["#limits", "#codex", "#grok"]) {
+    await shared.goto("about:blank");
+    await shared.goto(s.url + hash);
+    await limitsView((m) => m.claude.left.startsWith("66%"));
+  }
+  expect(await shared.evaluate(`document.querySelector(":target")?.id ?? location.hash`)).toBe(await shared.evaluate(`document.getElementById("grok") && "grok"`));
+});
+
+limitsTest("a late answer never replaces a newer one, on the page or in the store", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  // The page's minute asks and is held up; Refresh asks after it and is answered first.
+  const slow = Promise.withResolvers<void>();
+  let held = 0;
+  s.state.reply = async (body) => { held++; await slow.promise; return Response.json({ ...body, at: body.at + 1000 }); };
+  await pageClock(60e3);
+  await pageMinute();
+  await until(shared, `"{}"`, () => held === 1);
+  s.state.reply = (body) => Response.json({ ...body, at: body.at + 2000 });
+  s.swap("never");
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+  await limitsView((m) => m.claude.left.startsWith("193%"));
+  const kept = await keptAnswer();
+  slow.resolve();
+  await Bun.sleep(150);
+  expect((await limitsRead()).claude.left).toBe("193% left of 200%");
+  expect(await keptAnswer()).toEqual(kept);
+  // Asked last, but worked out before what is drawn.
+  s.swap("usual");
+  s.state.reply = (body) => Response.json({ ...body, at: body.at - 60e3 });
+  const asked = s.state.asked;
+  await pageClock(60e3);
+  await pageMinute();
+  await until(shared, `"{}"`, () => s.state.asked > asked);
+  await Bun.sleep(150);
+  expect((await limitsRead()).claude.left).toBe("193% left of 200%");
+  expect(await keptAnswer()).toEqual(kept);
+});
+
+limitsTest("half an answer, or one of the wrong kind, changes nothing: the last good one stays, marked late", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const kept = await keptAnswer(), cards = `document.getElementById("cards").innerHTML`, drawn = await shared.evaluate(cards);
+  const damage: Record<string, (b: any) => void> = {
+    "only the Claude card": (b) => { b.cards = b.cards.slice(0, 1); },
+    "a limit without left": (b) => { delete b.cards[1].limits[0].left; },
+    "a limit is missing": (b) => { b.cards[0].limits.pop(); },
+    "a burn without its number": (b) => { b.cards[1].limits[0].burn = {}; },
+    "a burn that is a word": (b) => { b.cards[1].limits[0].burn = { per_h: "2" }; },
+    "a point without a level": (b) => { b.cards.find((c: any) => c.provider === "grok").limits[0].future[0] = [b.at]; },
+    "no resets": (b) => { b.cards.find((c: any) => c.provider === "antigravity").limits[1].resets = null; },
+    "markup for a number": (b) => { b.cards[1].limits[0].capacity = '100"/><image class="in"/>'; },
+    "a time that is none": (b) => { b.cards[0].limits[0].resets[0].t = Number.MAX_VALUE; },
+    "no answer": (b) => { b.at = null; },
+    "an address as an allowance": (b) => { b.cards.find((c: any) => c.provider === "grok").extra[0].label = "someone@example.com"; },
+    "another kind of line": (b) => { b.cards[1].limits[0].past[0].kind = "guessed"; },
+  };
+  for (const [name, harm] of Object.entries(damage)) {
+    s.state.reply = (body) => { body.at += 1000; for (const c of body.cards) for (const l of c.limits) if (l.left !== null) l.left = 1; harm(body); return Response.json(body); };
+    await shared.evaluate(`document.getElementById("updated").classList.remove("stale"); document.getElementById("refresh-now").click(); true`);
+    await until(shared, `JSON.stringify({ stale: !!document.querySelector("#updated.stale") && document.getElementById("refresh-now").getAttribute("aria-busy") === "false" })`, (m) => m.stale);
+    expect([name, await shared.evaluate(cards) === drawn]).toEqual([name, true]);
+    expect([name, await keptAnswer()]).toEqual([name, kept]);
+  }
+  s.state.reply = null;
+  s.swap("never");
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+  await limitsView((m) => m.claude.left.startsWith("193%"));
+}, { ms: 60_000 });
+
+limitsTest("words from the answer are only ever text", async (s) => {
+  const evil = '"><img class="in" src="/favicon.ico"><b class="in">x</b>';
+  s.state.reply = (body) => {
+    const [claude, codex, grok] = body.cards, who = claude.who ?? body.who;
+    for (const id of Object.keys(who)) who[id].name = evil;
+    claude.name = claude.limits[0].label = codex.limits[0].label = evil;
+    grok.extra[0].label = evil;
+    body.cards.push({ ...codex, provider: evil });
+    return Response.json(body);
+  };
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await shared.evaluate(`for (const b of document.querySelectorAll(".accts")) b.click(); document.querySelector("#claude .plot").focus(); true`);
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#claude .plot").getBoundingClientRect())`));
+  for (const m of (await keptAnswer()).cards[0].limits[0].resets.slice(0, 1))
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 48 + (box.width - 48) * (4 * 24 * 36e5 + m.t - LIMITS_NOW) / (14 * 24 * 36e5), y: box.y + 40 });
+  expect((await limitsView((m) => m.claude.val !== null)).claude.panel).toContain(evil);
+  expect(await shared.evaluate(`document.querySelectorAll(".in").length + ":" + document.querySelectorAll(".pool").length`)).toBe("0:4");
+});
+
+limitsTest("looked at again, the page asks at once when its answer is older than 15 s", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await until(shared, `JSON.stringify({ busy: document.getElementById("refresh-now").getAttribute("aria-busy") })`, (m) => m.busy === "false");
+  const asked = s.state.asked;
+  await lookAway(true);
+  await pageClock(10e3);
+  await lookAway(false);
+  await Bun.sleep(100);
+  expect(s.state.asked).toBe(asked);
+  await lookAway(true);
+  await pageClock(6e3);
+  await lookAway(false);
+  await until(shared, `"{}"`, () => s.state.asked > asked);
+  expect(s.state.asked).toBe(asked + 1);
+});
+
+limitsTest("a hidden page asks for nothing: not at its first load, and not between two tries", async (s) => {
+  const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(document, "hidden", { configurable: true, get: () => true });` });
+  try { await shared.goto(s.url); } finally { await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+  await Bun.sleep(150);
+  expect(s.state.asked).toBe(0);
+  // The server says a newer answer is on its way, so the page would come back for it.
+  s.state.reply = (body) => Response.json({ ...body, at: body.at - 30e3 }, { headers: { "X-Tokenlayer-Pending": "1" } });
+  await lookAway(false);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await until(shared, `"{}"`, () => s.state.asked >= 2);
+  await lookAway(true);
+  await Bun.sleep(50); // one that was already on its way
+  const asked = s.state.asked;
+  await Bun.sleep(1800);
+  expect(s.state.asked).toBe(asked);
+});
+
+limitsTest("without an answer the Now line and the ruler go on with the clock, over midnight too; the readings stay at their times", async (s) => {
+  const where = `JSON.stringify((() => { const x = (e) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; }, plot = document.querySelector("#codex .plot");
+    return { now: x(document.querySelector(".is-now")), line: x(document.getElementById("now-line")), today: x(plot.querySelector(".today")), dot: x(plot.querySelector(".dot")),
+      ring: x(plot.querySelector(".ring")), days: [...document.querySelectorAll(".limits .d:not(.is-now)")].map((d) => d.textContent), first: x(document.querySelector(".limits .d:not(.is-now)")), hour: document.getElementById("days").clientWidth / 336 }; })())`;
+  await shared.goto(s.url);
+  await limitsView((m) => m.codex.left.startsWith("37%"));
+  const before = JSON.parse(await shared.evaluate(where)), { words } = (await limitsRead()).codex;
+  s.state.fail = true;
+  await pageClock(8 * 36e5); // 17:00 on Saturday to 01:00 on Sunday
+  await pageMinute();
+  const after = JSON.parse(await shared.evaluate(where));
+  for (const k of ["now", "line", "today"]) expect(Math.abs(after[k] - before[k])).toBeLessThan(1.5); // Now keeps its place, the times move past it
+  for (const k of ["dot", "ring", "first"]) expect(Math.abs(before[k] - after[k] - 8 * before.hour)).toBeLessThan(1.5);
+  expect(after.days.at(-1)).not.toBe(before.days.at(-1));
+  const m = await limitsRead();
+  expect([m.codex.left, m.codex.words]).toEqual(["37% left", words]);
+  expect(m.updated).toBe("Updated Sat 17:00");
+});
+
+limitsTest("a kept account whose reset has passed names its next one, not the old time", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await shared.evaluate(`document.querySelector("#claude .accts").click(); true`);
+  expect((await limitsView((m) => m.claude.panel !== null)).claude.panel).toContain("Resets Mon 04:18");
+  s.state.fail = true;
+  await pageClock(40 * 36e5); // Monday 09:00
+  await pageMinute();
+  const m = await limitsRead(), monday = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric" }).format(LIMITS_NOW + 9 * 24 * 36e5);
+  expect(m.claude.panel).toContain(`Resets Mon ${monday}, 04:18`);
+  expect(m.claude.panel).not.toContain("Resets Mon 04:18");
+  expect(m.claude.words.join()).not.toContain("Back Mon 04:18");
+  // The vendor's plan rows have no forecast behind them: once passed, that is all that is known of them.
+  await shared.evaluate(`document.querySelector("#grok .accts").click(); true`);
+  await pageClock(48 * 36e5);
+  await pageMinute();
+  const { panel } = (await limitsView((v) => v.grok.panel !== null)).grok;
+  expect(panel).toContain("Reset passed");
+  expect(panel).not.toContain("Reset not known");
+});
+
+limitsTest("an empty card kept from an outage names no pace", async (s) => {
+  s.state.reply = (body) => { body.cards[0].stale_since = body.at; return Response.json(body); };
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("0%"));
+  await shared.evaluate(`document.querySelector("#claude .accts").click(); true`);
+  const { claude } = await limitsView((m) => m.claude.panel !== null);
+  expect(claude.panel).toMatch(/(Read \d\d:\d\d|No reading)$/);
+  expect(claude.panel).not.toMatch(/burn/i);
+}, { scene: "empty" });
+
+limitsTest("two tabs: an answer older than the one in the store does not replace it there", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const kept = await keptAnswer(), newer = { ...kept, at: kept.at + 120e3 }; // another tab has asked since
+  await shared.evaluate(`localStorage.setItem("tokenlayer.limits.1", ${JSON.stringify(JSON.stringify(newer))}); true`);
+  const next = async (ms: number, left: string) => {
+    s.state.reply = (body) => { body.at = kept.at + ms; body.cards[1].limits[0].left = ms / 1000; return Response.json(body); };
+    await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+    await limitsView((m) => m.codex.left === left);
+  };
+  await next(60e3, "60% left");
+  expect(await keptAnswer()).toEqual(newer);
+  await next(121e3, "121% left");
+  expect((await keptAnswer()).at).toBe(kept.at + 121e3);
+});
+
+limitsTest("a second finger changes nothing, and a finger that went up or down opens nothing, also without a pointercancel", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  // Pointer events by hand: a real vertical swipe always ends in a pointercancel here, and not on every phone.
+  const pointer = (type: string, id: number, share: number, down = 60, on = "#codex .plot") => shared.evaluate(`{ const plot = document.querySelector("${on}"), r = plot.getBoundingClientRect();
+    plot.dispatchEvent(new PointerEvent("pointer${type}", { bubbles: true, pointerType: "touch", pointerId: ${id}, isPrimary: ${id === 1}, clientX: r.left + r.width * ${share}, clientY: r.top + ${down} })); true }`);
+  const at = async () => (await limitsRead()).at;
+  await pointer("down", 1, 0.6);
+  for (const down of [70, 90, 110]) await pointer("move", 1, 0.6, down);
+  await pointer("up", 1, 0.6, 110);
+  expect(await at()).toBeNull();
+  await pointer("down", 1, 0.6);
+  await pointer("up", 1, 0.6, 110); // no movement was reported in between
+  expect(await at()).toBeNull();
+  await pointer("down", 1, 0.5);
+  await pointer("move", 1, 0.6);
+  const read = await at();
+  expect(read).not.toBeNull();
+  for (const on of ["#codex .plot", "#claude .plot", ".title"]) {
+    for (const [type, share] of [["down", 0.8], ["move", 0.9], ["up", 0.9], ["down", 0.8], ["cancel", 0.8]] as const) await pointer(type, 2, share, 60, on);
+    expect([on, await at()]).toEqual([on, read]);
+  }
+  await pointer("move", 1, 0.7); // the first one still reads
+  expect(await at()).not.toBe(read);
+  await pointer("up", 1, 0.7);
+  expect(await at()).not.toBeNull();
+}, { width: 390 });
+
+limitsTest("a finger: scrolling over a chart opens nothing and closes what was open; a tap or a sideways drag reads it", async (s) => {
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  try {
+    await shared.goto(s.url);
+    await limitsView((m) => m.claude.left.startsWith("66%"));
+    const middle = async () => JSON.parse(await shared.evaluate(`JSON.stringify((() => { const r = document.querySelector("#codex .plot").getBoundingClientRect(); return { x: r.left + r.width * 0.6, y: r.top + 60 }; })())`));
+    const place = `JSON.stringify({ scrollY, page: document.documentElement.scrollHeight, window: innerHeight, painted: performance.getEntriesByType("paint").length > 0 })`;
+    // The page's place once it is ok, or after 5 s as it is then: the assertion that follows says what was there.
+    const placed = (ok: (m: any) => boolean) => { const end = performance.now() + 5000; return until(shared, place, (m) => ok(m) || performance.now() > end); };
+    // The chart is brought into view first, so the finger comes down on it whatever the fonts make of the page's height.
+    // A page just loaded can answer before its first paint, and Chrome may drop a finger that comes down before that.
+    const show = async () => { await shared.evaluate(`document.querySelector("#codex .plot").scrollIntoView({ block: "center" }); true`); await placed((m) => m.painted); };
+    const finger = (type: string, x?: number, y?: number) => shared.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+    const swipe = async () => {
+      const from = await middle(), before = JSON.parse(await shared.evaluate(place));
+      const on = await shared.evaluate(`!!document.elementFromPoint(${from.x}, ${from.y})?.closest("#codex .plot")`);
+      const said = (after = before) => JSON.stringify({ before, after, from, on });
+      expect(on && before.page - before.window - before.scrollY > 160, `a finger on the chart, with room to scroll: ${said()}`).toBe(true);
+      // The finger's own steps: Input.synthesizeScrollGesture moves nothing in headless Chrome on Linux. It rests before it lifts (see below).
+      await finger("touchStart", from.x, from.y);
+      for (const dy of [20, 40, 60, 80, 100, 120, 140, 160, 160, 160]) { await finger("touchMove", from.x, from.y - dy); await Bun.sleep(30); }
+      await finger("touchEnd");
+      // Chrome scrolls beside the page's own thread; the page can learn its place later.
+      const moved = (m: any) => m.scrollY > before.scrollY + 50, after = await placed(moved);
+      expect(moved(after), `the page scrolled under the finger: ${said(after)}`).toBe(true);
+    };
+    await show();
+    await swipe();
+    expect(await shared.evaluate(`document.querySelectorAll(".val").length + ":" + document.getElementById("limits").classList.contains("reading")`)).toBe("0:false");
+    const at = await middle();
+    await finger("touchStart", at.x, at.y);
+    expect((await limitsRead()).at).toBeNull(); // not before it is known what the finger wants
+    await finger("touchEnd");
+    const tapped = await limitsView((m) => m.at !== null);
+    for (const id of ["claude", "codex", "grok"] as const) expect(tapped[id].val).toMatch(/^\d+%/);
+    await finger("touchStart", at.x, at.y);
+    // The finger rests before it lifts. Lifted in full motion it is a flick to Chrome, which then now and then ends the
+    // next scroll early, while that finger is still down: 3 of 14 swipes came to 27 to 122 px instead of 160.
+    for (const dx of [10, 20, 40, 40, 40]) { await finger("touchMove", at.x + dx, at.y + 2); await Bun.sleep(30); }
+    await finger("touchEnd");
+    // It stands where the finger left, and stays.
+    await until(shared, `JSON.stringify(document.querySelector("#codex .hand").getBoundingClientRect().left)`, (x) => Math.abs(x - at.x - 40) < 12);
+    expect((await limitsRead()).at).not.toBe(tapped.at);
+    await show();
+    expect((await limitsRead()).at).not.toBeNull(); // still open: it is the finger that closes it
+    await swipe();
+    expect((await limitsView((m) => m.at === null)).codex.val).toBeNull();
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
+
+limitsTest("Reset not known is said only when the vendor named none: not after an hour offline, not on a card kept for three", async (s) => {
+  await shared.goto(s.url);
+  const all = (m: LimitsView) => (["claude", "codex", "antigravity", "grok"] as const).flatMap((id) => m[id].words).join();
+  const fresh = await limitsView((m) => m.claude.left.startsWith("66%"));
+  s.state.fail = true;
+  await pageClock(90 * 60e3);
+  await pageMinute();
+  expect(all(await limitsRead())).toBe(all(fresh));
+  // The server answers again, but the vendors' store has failed since: their cards are the old ones.
+  s.state.fail = false;
+  s.state.reply = (body) => { for (const c of body.cards) if (c.provider !== "claude") c.stale_since = body.at + 60e3; body.at += 3 * 36e5; return Response.json(body); };
+  await pageClock(90 * 60e3);
+  await pageMinute();
+  const m = await limitsView((v) => v.updated === "Updated 20:00");
+  expect(all(m)).toBe(all(fresh));
+  expect(m.grok.note).toMatch(/^Read 16:\d\d$/);
+  // At Now the readout says the card's own number, however old it is.
+  await shared.evaluate(`document.querySelector("#grok .plot").focus(); true`);
+  await shared.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+  expect((await limitsView((v) => v.grok.val !== null)).grok.val).toBe("74%");
+});
+
+limitsTest("every later reset has its time where there is room; amber is only for the next two days", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.claude.left.startsWith("66%"));
+  // Two accounts: which jump is whose size. The next one is named already.
+  expect(m.claude.quiet).toHaveLength(2);
+  for (const q of m.claude.quiet) expect(q).toMatch(/^\w{3}( \d+,)? \d\d:\d\d \+\d+%$/);
+  expect(m.codex.quiet).toHaveLength(1);
+  expect(m.codex.quiet[0]).toMatch(/^\w{3} \d+, 03:42$/);
+  expect(m.claude.amber).toEqual(["Empty Sun 22:00"]); // in 29 h
+  expect(m.antigravity.amber).toEqual(["33% unused"]); // in 47 h
+  expect(m.grok.words[0]).toMatch(/^Resets Wed 02:12 \d+% unused$/); // in 81 h
+  expect(m.grok.amber).toEqual([]);
+});
+
+limitsTest("accounts: only their own button opens them, over the facts and never over the chart; Grok's 74% stands there once", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const point = async (at: string) => { const p = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const r = document.querySelector("${at}").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })())`));
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...p }); };
+  for (const quiet of ["#claude h2", "#claude .left b"]) { await point(quiet); await Bun.sleep(200); expect((await limitsRead()).claude.panel).toBeNull(); }
+  for (const id of ["claude", "codex", "antigravity", "grok"] as const) {
+    await point(`#${id} .accts`);
+    const m = await limitsView((v) => v[id].panel !== null);
+    const [pop, plot, inside] = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const p = document.querySelector("#${id} .pop").getBoundingClientRect(); return [p.right, document.querySelector("#${id} .plot").getBoundingClientRect().left, p.top >= 0 && p.bottom <= innerHeight]; })())`));
+    expect([id, pop <= plot, inside]).toEqual([id, true, true]);
+    if (id === "grok") expect(m.grok.panel!.match(/74%/g)).toHaveLength(1);
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+    await limitsView((v) => v[id].panel === null);
+  }
+});
+
+for (const width of [430, 390, 360])
+  limitsTest(`the ruler names the day a card speaks of, also right beside Now, ${width} px`, async (s) => {
+    await shared.goto(s.url);
+    const m = await limitsView((v) => v.claude.left.startsWith("66%")), sunday = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric" }).format(LIMITS_NOW + 24 * 36e5);
+    expect(m.claude.words).toContain("Empty Sun 22:00");
+    if (width >= 390) expect(m.claude.quiet).toEqual([expect.stringMatching(/^(Thu 04:00|Mon \d+, 04:18)( \+100%)?$/)]);
+    expect(m.ruler.some((d) => d.startsWith("Su") && d.endsWith(sunday))).toBe(true);
+  }, { width });
+
+limitsTest("switching fades the line and its words, not the axis; a dot stands where the readout meets the line", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const faded = await shared.evaluate(`{ const b = document.querySelector("#claude [data-limit=fable]"); b.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    const parts = document.getAnimations().filter((a) => !a.transitionProperty).map((a) => a.effect.target); JSON.stringify([parts.length, parts.every((p) => p.closest(".data") && !p.querySelector(".y, .today, .grid"))]); }`);
+  expect(faded).toBe("[1,true]");
+  await limitsView((m) => m.claude.left.startsWith("131%"));
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.45, y: box.y + 40 });
+  await limitsView((m) => m.at !== null);
+  const off = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".pool")].map((c) => { const d = c.querySelector(".meet").getBoundingClientRect(), svg = c.querySelector(".plot svg").getBoundingClientRect(), x = d.left + 4 - svg.left, y = d.top + 4 - svg.top;
+    let best = Infinity; for (const p of c.querySelectorAll(".line")) for (let q = 0, far = p.getTotalLength(); q <= far; q++) { const at = p.getPointAtLength(q); best = Math.min(best, Math.hypot(at.x - x, at.y - y)); } return best; }))`));
+  for (const d of off) expect(d).toBeLessThan(1.5);
+});
+
+limitsTest("the store holds only what the page draws, and nothing older than four days is drawn from it", async (s) => {
+  s.state.reply = (body) => { body.note = "someone@example.com"; body.cards[0].seat = body.cards[0].limits[0].each[0].seat = "someone@example.com"; return Response.json(body); };
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  const kept = await keptAnswer(), text = JSON.stringify(kept);
+  expect(text).not.toMatch(/@|seat|note|basis_h/);
+  expect(Object.keys(kept)).toEqual(["at", "cards"]);
+  for (const [days, left] of [[3.9, "66% left of 200%"], [4.1, ""]] as const) {
+    await shared.evaluate(`localStorage.setItem("tokenlayer.limits.1", ${JSON.stringify(JSON.stringify({ ...kept, at: kept.at - days * 24 * 36e5 }))}); true`);
+    s.hold();
+    await shared.goto(s.url);
+    expect((await limitsRead()).claude.left).toBe(left);
+    s.release();
+    await limitsView((m) => m.updated === "Updated 17:00");
+  }
+});
+
+limitsTest("two accounts that change places keep the focus and the open address", async (s) => {
+  const turned = (l: any) => { l.each.reverse(); };
+  for (const [row, name] of [[0, "north@harbor.example"], [1, "south@lantern.example"]] as const) {
+    s.state.reply = null;
+    await shared.goto(s.url);
+    await limitsView((m) => m.claude.left.startsWith("66%"));
+    await shared.evaluate(`document.querySelector("#claude .accts").click(); { const b = document.querySelectorAll("#claude .mail button")[${row}]; b.focus(); b.click(); } true`);
+    const open = await limitsView((m) => !!m.claude.panel?.includes(name));
+    expect(open.claude.panel!.indexOf("harbor")).toBeLessThan(open.claude.panel!.indexOf("lantern"));
+    s.state.reply = (body) => { body.at += 1000; body.cards[0].limits.forEach(turned); return Response.json(body); };
+    await pageClock(60e3);
+    await pageMinute();
+    const after = await limitsView((m) => m.claude.panel === null || m.claude.panel.indexOf("lantern") < m.claude.panel.indexOf("harbor"));
+    expect(after.claude.panel).toContain(name);
+    expect(after.focus).toBe("claude Hide");
+    await shared.evaluate(`localStorage.clear(); true`);
+  }
+});
+
+limitsTest("an address shown is gone after a reload", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await shared.evaluate(`document.querySelector("#claude .accts").click(); document.querySelector("#claude .mail button").click(); true`);
+  await limitsView((m) => !!m.claude.panel?.includes("@"));
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await shared.evaluate(`document.querySelector("#claude .accts").click(); true`);
+  const m = await limitsView((v) => v.claude.panel !== null);
+  expect(m.claude.panel).toContain("Show email");
+  expect(await shared.evaluate(`document.body.textContent.includes("@") || JSON.stringify(localStorage).includes("@")`)).toBe(false);
+});
+
+for (const width of [390, 1024])
+  limitsTest(`every control is at least 44 px high and wide to a finger, ${width} px`, async (s) => {
+    await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    try {
+      await shared.goto(s.url);
+      await limitsView((m) => m.claude.left.startsWith("66%"));
+      expect(await shared.evaluate(`matchMedia("(pointer: coarse)").matches`)).toBe(true);
+      await shared.evaluate(`document.querySelector("#claude .accts").click(); true`);
+      await limitsView((m) => m.claude.panel !== null);
+      const small = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("main button, main .plot")].filter((b) => b.checkVisibility({ visibilityProperty: true })).map((b) => [b.className || b.id || b.textContent, b.offsetWidth, b.offsetHeight]).filter(([, w, h]) => w < 44 || h < 44))`));
+      expect(small).toEqual([]);
+    } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+  }, { width });
+
+// "wide": CI's Linux Chrome, and any machine without SF Pro, falls back to a wider face. The words must hold their places in it too.
+for (const [scene, font] of [["usual", ""], ["empty", ""], ["never", ""], ["unknown", ""], ["usual", "wide"], ["empty", "wide"], ["never", "wide"]] as const)
+  limitsTest(`every width, ${scene}${font && ", in a wide fallback font"}: no words meet, leave their card or push the page sideways`, async (s) => {
+    const bad: string[] = [];
+    for (const width of [1920, 1440, 1280, 1101, 1100, 1024, 900, 768, 761, 760, 430, 390, 375, 360]) {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.goto(s.url);
+      await limitsView((m) => m.codex.left !== "");
+      if (font) {
+        await shared.evaluate(`{ const sheet = new CSSStyleSheet(); sheet.replaceSync('* { font-family: "DejaVu Sans", "Verdana", sans-serif !important; letter-spacing: .02em !important; }');
+          document.adoptedStyleSheets = [sheet]; window.dispatchEvent(new Event("resize")); } true`);
+        await pageMinute();
+        expect(await shared.evaluate(`getComputedStyle(document.querySelector("#claude .note")).fontFamily`)).toContain("DejaVu Sans");
+      }
+      const found = JSON.parse(await shared.evaluate(`JSON.stringify((() => {
+        const out = [], shown = (e) => getComputedStyle(e).display !== "none" && e.getBoundingClientRect().width > 0, meet = (a, b) => a.left < b.right && b.left < a.right && a.top + 2 < b.bottom && b.top + 2 < a.bottom;
+        const days = [...document.querySelectorAll(".limits .d")].map((e) => e.getBoundingClientRect());
+        if (days.some((a, i) => days.slice(i + 1).some((b) => meet(a, b)))) out.push("days meet");
+        if (document.documentElement.scrollWidth > innerWidth) out.push("sideways scroll");
+        const check = (when) => { for (const c of document.querySelectorAll(".pool")) {
+          const box = c.getBoundingClientRect(), words = [...c.querySelectorAll(".plot text")].filter(shown).map((t) => t.getBoundingClientRect());
+          const facts = [...c.querySelectorAll(".title, .left, .note, .seg")].filter(shown).map((t) => { const r = document.createRange(), e = t.getBoundingClientRect(); r.selectNodeContents(t); const { left, right, width } = r.getBoundingClientRect(); return { left, right, width, top: e.top, bottom: e.bottom }; }).filter((r) => r.width);
+          const all = [...words, ...facts, ...[...c.querySelectorAll(".val")].map((v) => v.getBoundingClientRect())];
+          if (all.some((r) => r.right > box.right || r.left < box.left || r.bottom > box.bottom || r.top < box.top)) out.push(c.id + " words outside the card" + when + " " + all.filter((r) => r.right > box.right || r.left < box.left || r.bottom > box.bottom || r.top < box.top).map((r) => [r.left - box.left, box.right - r.right, r.top - box.top, box.bottom - r.bottom].map(Math.round)).join("/"));
+          if (words.some((a, i) => words.slice(i + 1).some((b) => meet(a, b)))) out.push(c.id + " labels meet");
+          const today = c.querySelector(".today").getBoundingClientRect().left, svg = c.querySelector("svg.lab-mark ~ svg, .plot svg").getBoundingClientRect();
+          for (const t of c.querySelectorAll(".plot text:not(.y)")) {
+            const b = t.getBoundingClientRect();
+            if (b.left < today && b.right > today) out.push(c.id + " words on the Now line: " + t.textContent);
+            for (const p of c.querySelectorAll(".plot .line")) for (let q = 0, far = p.getTotalLength(); q <= far; q += 2) {
+              const { x, y } = p.getPointAtLength(q);
+              if (x + svg.left > b.left && x + svg.left < b.right && y + svg.top > b.top + 3 && y + svg.top < b.bottom - 3) { out.push(c.id + " words on the line: " + t.textContent); break; }
+            }
+          }
+          if (facts.some((a) => words.some((b) => meet(a, b)))) out.push(c.id + " a fact meets a label " + facts.filter((a) => words.some((b) => meet(a, b))).map((a) => Math.round(a.right - a.left)));
+          if (facts.some((a, i) => facts.slice(i + 1).some((b) => meet(a, b)))) out.push(c.id + " facts meet");
+        } };
+        check("");
+        const press = (i) => { for (const seg of document.querySelectorAll(".seg")) seg.children[i].click(); };
+        press(1);
+        check(" on the other limit");
+        press(0);
+        const plot = document.querySelector("#claude .plot"), r = plot.getBoundingClientRect();
+        for (const share of [0.02, 0.45, 0.64, 0.98]) {
+          for (const type of ["pointerdown", "pointerup"]) plot.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch", clientX: r.left + r.width * share, clientY: r.top + 40 }));
+          check(" in the readout at " + share);
+        }
+        return [...new Set(out)];
+      })())`));
+      bad.push(...found.map((x: string) => `${width}: ${x}`));
+    }
+    expect(bad).toEqual([]);
+  }, { scene });

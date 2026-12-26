@@ -1,4 +1,5 @@
 import { authBlocked } from "../lib/credential-serving";
+import { limitsAnswer, type Who } from "../limits/answer";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
@@ -7,7 +8,7 @@ import { usageSummary } from "./usage-api";
 import { assetResponse, textBody } from "./http-text";
 import { readCache, readHeaders } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
-import { readVendorsWithHistory, startVendorCollection } from "./vendor-history";
+import { readVendorsWithHistory, startVendorCollection, type Collected } from "./vendor-history";
 import { localVendorSource } from "./vendor-sources";
 import { readVendorInbox } from "../usage/vendor-queue";
 import { FRESH_MINUTES, seasonalPath, type Observation as Reading } from "../forecast/seasonal";
@@ -152,6 +153,7 @@ export function createHandler(o: {
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
+  warmLimits?: boolean;
   identityKey?: Buffer | string | null;
   /** Explicit reveal only. */
   vendorIdentity?: (provider: IdentityProvider, handle: string) => Promise<string | null>;
@@ -161,6 +163,10 @@ export function createHandler(o: {
   agyQuota?: () => ReturnType<typeof readAgyFile>;
   /** Refresh usage for Antigravity: one locked agy usage --json run (docs/agy-quota.md); tests inject a fixture. */
   agyRefresh?: () => Promise<AgyRefresh>;
+  /** One vendor collection that starts after the call, so a reading agy just wrote is in the history the limits are worked
+   * out from. It says which of agy's readings the history holds now. Refresh waits for it at most `collectLimit` ms (8 s). */
+  collectVendors?: () => Promise<Collected>;
+  collectLimit?: number;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
@@ -174,6 +180,9 @@ export function createHandler(o: {
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
+  const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), who: claudeWho, state: load,
+    ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
+    events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
@@ -181,7 +190,7 @@ export function createHandler(o: {
   let usageGen = 0;
   let overviewState = "";
   /** The Antigravity refresh in progress: overlapping clicks, from any tab, share it. */
-  let agyRefreshing: Promise<AgyRefresh> | null = null;
+  let agyRefreshing: Promise<AgyRefresh & { stored?: boolean }> | null = null;
   /** The state file's identity: a rename-on-save changes the inode and mtime; a missing file reads as "none". */
   const stateSignature = () => { try { const st = statSync(path); return `${st.ino}:${st.mtimeMs}:${st.size}`; } catch { return "none"; } };
   const t3Threads = o.t3Threads ?? t3ThreadSource();
@@ -224,6 +233,10 @@ export function createHandler(o: {
     const signedIn = !authBlocked(c, now) && ["active", "error", "pending", "refreshing"].includes(c.status ?? "");
     if (!maskKey || !c.auth_index || c.disabled || !signedIn) return null;
     return accountHandle(maskKey, ["hub-claude", c.auth_index], c.email);
+  }
+  function claudeWho(obs: Observation[]): Who {
+    const label = labeller(obs.map(c => c.email));
+    return Object.fromEntries(obs.map(c => [labelHash(c.auth_index), { name: label(c.email), handle: claudeHandle(c) }]));
   }
   function history() {
     const p = o.events ?? eventPath();
@@ -302,7 +315,16 @@ export function createHandler(o: {
         // agy can take up to its 30 s deadline, longer than Bun's 10 s idle limit for a silent response.
         server?.timeout(r, 60);
         const joined = agyRefreshing !== null;
-        agyRefreshing ??= (o.agyRefresh ?? (() => refreshAgy()))().finally(() => {
+        agyRefreshing ??= (o.agyRefresh ?? (() => refreshAgy()))().then(async result => {
+          if (result.outcome !== "read" || !o.collectVendors) return result;
+          // A slow store never holds Refresh back: `stored: false` says the reading comes with the next minute's collection.
+          // A collection can end well without it (agy's file unreadable at that moment), so it is asked for this very reading.
+          const limit = Promise.withResolvers<boolean>(), timer = setTimeout(() => limit.resolve(false), o.collectLimit ?? 8_000);
+          const holds = (c: Collected) => c.agy !== null && c.agy === result.read_at;
+          const stored = await Promise.race([o.collectVendors().then(holds, () => false), limit.promise]);
+          clearTimeout(timer);
+          return { ...result, stored };
+        }).finally(() => {
           agyRefreshing = null;
           // The next read of either route goes back to the file this run wrote.
           cache.drop(key => JSON.parse(key)[1] === "/api/vendors");
@@ -357,6 +379,12 @@ export function createHandler(o: {
         }
         if (u.pathname === "/api/state") return json(routingState(await status(load(), o.hub)));
         if (u.pathname === "/api/accounts") return json(await accounts(true));
+        if (u.pathname === "/api/limits") {
+          server?.timeout(r, 20);
+          const response = json(await limits(r.headers.get("X-Tokenlayer-Refresh") === "1"));
+          if (limits.working()) response.headers.set("X-Tokenlayer-Pending", "1");
+          return response;
+        }
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
           if (!isSpan(Object.keys(TOKEN_SPANS) as TokenSpan[], window)) return json({ error: "Invalid window" }, 400);
@@ -798,6 +826,7 @@ export function start(page?: (token: string, view: View) => string) {
     maxRequestBodySize: 8192,
     port: Number(env.TOKENLAYER_DASHBOARD_PORT ?? 8448),
     fetch: createHandler({
+      warmLimits: true,
       logins: (env.TOKENLAYER_DASHBOARD_LOGINS ?? "")
         .split(",")
         .map(function callback13(x) {
@@ -809,6 +838,7 @@ export function start(page?: (token: string, view: View) => string) {
       secret: crypto.randomUUID(),
       identityKey: accountKey(config),
       vendorSnapshot: async () => current ?? readVendorSnapshot(),
+      collectVendors: () => stopCollection.fresh(),
       hub: routingHub(env, ch),
       fableAccount: env.TOKENLAYER_FABLE_ACCOUNT,
       ch,
