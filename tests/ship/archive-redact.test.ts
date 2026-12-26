@@ -96,6 +96,13 @@ test("a torn short cookie cannot pass through when text rules miss it", () => {
   for (const ending of ["\\", '"']) expect(red('{"cookie":"abc' + ending)).toBe("[redacted]");
 });
 
+test("torn lines with escapes but no hint keep the original Buffer", () => {
+  for (const line of ['{"note":"unfinished\\', '{"note":"\\q"}', '{"pa\\u0073sword":"abc"']) {
+    const raw = Buffer.from(line);
+    expect(redactArchiveLine(raw) === raw).toBe(true);
+  }
+});
+
 test("Neon r1: private_key spellings, escaped-slash URLs and a non-JSON line ending in } are redacted", () => {
   const leaks = [
     JSON.stringify({ private_key: "deadbeef0123456789" }),

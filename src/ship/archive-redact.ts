@@ -64,12 +64,20 @@ export function redactArchiveLine(raw: Buffer): Buffer {
   let line: string;
   try { line = decoder.decode(raw); } catch { return raw; }
   // Escapes can hide the hint itself, including inside a key.
-  if (!HINT.test(line) && !line.includes("\\")) return raw;
+  const hinted = HINT.test(line);
+  if (!hinted && !line.includes("\\")) return raw;
   let out: string | null;
   try { out = redactJson(line); } catch { out = null; }
   if (out === null) {
+    // A backslash alone is no reason to erase non-JSON text. Check the
+    // original independently so a failed scan of valid JSON still masks.
+    if (!hinted) {
+      try { JSON.parse(line); } catch (error) {
+        if (error instanceof SyntaxError) return raw;
+      }
+    }
     out = redactText(line);
-    // Plain-text rules can miss short JSON values. Never keep an unscanned record verbatim.
+    // Plain-text rules can miss short JSON values.
     if (out === line) out = MARK + (line.match(/\r?\n$/)?.[0] ?? "");
   }
   return out === line ? raw : Buffer.from(out, "utf8");
