@@ -43,6 +43,9 @@ installed commit again only flips and restarts; it does not repair a changed `ap
 
 ## Roll back
 
+Before going back, check `relaunch.olderOpen` in `~/.config/tokenlayer/wake-relaunch.json` on each Mac.
+If it is positive, let those turns wake or wake them by hand first because the older wake job drops the list the first time it saves `wake-memory.json`.
+
 On the M1, first look whether the older release knows T3's newer worktrees:
 
 ```sh
