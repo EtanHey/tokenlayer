@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-type Options = { command?: string[]; parent?: string; minimum?: number; quiet?: boolean; cwd?: string };
+type Options = { command?: string[]; parent?: string; minimum?: number; quiet?: boolean; cwd?: string; onStderr?: (text: string) => void };
 /** One suite run, outside Bun's test runner: no nested full-suite load. */
 export async function auditSuite(options: Options = {}) {
   const parent = options.parent ?? (process.env.CI && process.platform === 'linux' ? '/tmp' : resolve('docs.local/temp-cleanup'));
@@ -14,7 +14,14 @@ export async function auditSuite(options: Options = {}) {
       env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch },
       stdout: options.quiet ? 'ignore' : 'inherit', stderr: 'pipe',
     });
-    const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    let stderr = '';
+    const decoder = new TextDecoder();
+    for await (const chunk of child.stderr) {
+      stderr += decoder.decode(chunk, { stream: true });
+      options.onStderr?.(stderr);
+    }
+    stderr += decoder.decode();
+    const code = await child.exited;
     if (!options.quiet) process.stderr.write(stderr);
     const entries = readdirSync(scratch);
     const passed = Number([...stderr.matchAll(/^ *(\d+) pass\b/gm)].at(-1)?.[1] ?? 0);
@@ -47,13 +54,15 @@ function reportedFiles(report: string) {
 }
 
 type Part = Options & { label: string; report: string; command: string[] };
-export async function auditParts(expected: string[], parts: Part[], minimum: number) {
+export async function auditParts(expected: string[], parts: Part[], minimum: number, running = new Map<string, string>()) {
   if (!expected.length) throw Error('empty test phase');
   const results = await Promise.allSettled(parts.map(async part => {
     try {
-      const { passed } = await auditSuite({ ...part, minimum: 1 });
+      running.set(part.label, '');
+      const { passed } = await auditSuite({ ...part, minimum: 1, onStderr: text => running.set(part.label, text) });
       return { passed, files: reportedFiles(part.report) };
     } catch (error) { throw Error(`${part.label}: ${error}`); }
+    finally { running.delete(part.label); }
   }));
   const failures = results.filter(result => result.status === 'rejected');
   if (failures.length) throw Error(failures.map(result => result.reason).join('\n'));
@@ -71,20 +80,29 @@ export async function auditParts(expected: string[], parts: Part[], minimum: num
   return total;
 }
 
+export function checkScratch(peak: number, free: number, running: Map<string, string>) {
+  // Limit actual RAM separately from the capacity seen by ClickHouse's space checks.
+  if (peak >= 4 * 1024 ** 3 || free < 128 * 1024 ** 2) {
+    writeFileSync(2, 'Test tmpfs reached its 4 GiB usage limit or has less than 128 MiB free. Stopping the job.\n');
+    for (const [label, text] of running) {
+      const tail = text.trimEnd().split('\n').slice(-40).join('\n');
+      writeFileSync(2, `${label}\n${tail}\n`);
+    }
+    process.exit(1);
+  }
+}
+
 async function auditPhase(phase: 'parallel' | 'serial') {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const memory = process.env.CI && process.platform === 'linux' && process.env.TEST_SCRATCH;
   const root = memory || resolve('.local');
   mkdirSync(root, { recursive: true });
   let peak = 0;
+  const running = new Map<string, string>();
   const sample = () => {
     const { blocks, bsize, bavail } = statfsSync(root);
     peak = Math.max(peak, (blocks - bavail) * bsize);
-    // Limit actual RAM separately from the capacity seen by ClickHouse's space checks.
-    if (peak >= 4 * 1024 ** 3 || bavail * bsize < 128 * 1024 ** 2) {
-      console.error('Test tmpfs reached its 4 GiB usage limit or has less than 128 MiB free. Stopping the job.');
-      process.exit(1);
-    }
+    checkScratch(peak, bavail * bsize, running);
     return blocks * bsize;
   };
   if (memory) console.log('/dev/shm capacity (bytes)', sample());
@@ -118,7 +136,7 @@ async function auditPhase(phase: 'parallel' | 'serial') {
           ...shard, ...files.map(file => './' + file)] };
     });
     // Keep the old floor on the large group alone. The serial files have over 150 test declarations.
-    const total = await auditParts(files, parts, phase === 'parallel' ? 1000 : 100);
+    const total = await auditParts(files, parts, phase === 'parallel' ? 1000 : 100, running);
     console.log(`${phase}: ${total} pass across ${files.length} files`);
   } finally {
     clearInterval(monitor);
