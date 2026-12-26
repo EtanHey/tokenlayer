@@ -231,11 +231,17 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
     (`sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`, `AIza`, `ya29.`, `glpat-`, JWTs), URL passwords,
     and `…password/secret/api_key/…_token = value` assignments.
   
-  A torn or non-JSON line is redacted as plain text. Lines with invalid UTF-8 bytes, and lines with nothing to
-  redact, are archived byte-exact. Not caught: unlabeled secrets in prose, a standalone `Basic` value with no
-  `Authorization:` label, keys spelled with `\uXXXX` escapes, and an array under a sensitive key (for example a
-  `set-cookie` list), whose strings get the in-string rules but are not replaced whole. A `PWD` key is a path, not
-  a password.
+  Torn records and plain text keep their surrounding content. The shipper applies the same rules to each
+  readable quoted string. A malformed or unfinished value under a sensitive key is masked through its
+  closing quote or the end of the line, preserving the line ending. Other unreadable strings get the
+  plain-text rules without decoding. The shipper then checks the entire non-JSON result as plain text.
+  Only an unexpected scan error masks the whole line. Invalid UTF-8 and lines with nothing to hide keep
+  their original bytes.
+
+  The shipper recognizes `\uXXXX` escapes in keys on the line itself. It does not recursively decode keys in
+  JSON embedded inside a string. Other limits include unlabeled secrets in prose, a standalone `Basic` value
+  without an `Authorization:` label, and arrays under sensitive keys. For example, strings in a `set-cookie`
+  list get the in-string rules individually. The `PWD` key names a path.
   Blank lines are skipped; an unterminated trailing line waits for LF.
   Every parsed column is a pure function of the **source** line: absent text is empty, absent/invalid time is
   Unix epoch, and token columns retain each line's reported usage. `content_hash`, `line_bytes`, offsets and the

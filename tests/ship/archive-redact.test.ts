@@ -92,15 +92,40 @@ test("redacts a long escape-filled value under an escaped key", () => {
   expect(red(line) === '{"pa\\u0073sword":"[redacted]","tail":"😀"}\n').toBe(true);
 });
 
-test("a torn short cookie cannot pass through when text rules miss it", () => {
-  for (const ending of ["\\", '"']) expect(red('{"cookie":"abc' + ending)).toBe("[redacted]");
-});
-
-test("torn lines with escapes but no hint keep the original Buffer", () => {
-  for (const line of ['{"note":"unfinished\\', '{"note":"\\q"}', '{"pa\\u0073sword":"abc"']) {
+test("torn lines and prose with nothing to hide keep the original Buffer", () => {
+  for (const line of ['{"note":"unfinished\\', '{"note":"\\q"}', '{"text":"the token budget for this ta{"type":"user"}\n',
+    'a 5" screen and a password prompt\n', '{"text":"Bearer [redacted]\n']) {
     const raw = Buffer.from(line);
     expect(redactArchiveLine(raw) === raw).toBe(true);
   }
+});
+
+test("torn and malformed values keep their surroundings and stay redacted on a second pass", () => {
+  for (const [line, expected] of [
+    ['{"cookie":"abc\\\r\n', '{"cookie":"[redacted]\r\n'],
+    ['{"cookie":"abc","keep":1', '{"cookie":"[redacted]","keep":1'],
+    ['{"pa\\u0073sword":"abc"', '{"pa\\u0073sword":"[redacted]"'],
+    ['{"cookie":"a\\q","keep":1}', '{"cookie":"[redacted]","keep":1}'],
+    ['{"text":"password=' + "q".repeat(10) + ' ta\n', '{"text":"password=[redacted] ta\n'],
+    ['{"text":"\\q Bearer ' + bearer + '"}', '{"text":"\\q Bearer [redacted]"}'],
+    ['{"text":"Bearer ' + bearer + '\n', '{"text":"Bearer [redacted]\n'],
+    ['prefix "ok" Bearer ' + bearer + '\n', 'prefix "ok" Bearer [redacted]\n'],
+  ]) {
+    const once = red(line);
+    expect(once === expected).toBe(true);
+    expect(red(once) === once).toBe(true);
+  }
+});
+
+test("repeated JWT prefixes stay linear and tokens after hyphens and dots are hidden", () => {
+  const part = ["ey", "J", word].join("");
+  const jwt = [part, part, word].join(".");
+  const run = "eyJ-".repeat(32768);
+  const start = performance.now();
+  expect(red(run) === run).toBe(true);
+  expect(performance.now() - start).toBeLessThan(250);
+  expect(red("x-" + jwt + " x." + jwt) === "x-[redacted] x.[redacted]").toBe(true);
+  expect(red("Bearer x-" + jwt) === "Bearer [redacted]").toBe(true);
 });
 
 test("Neon r1: private_key spellings, escaped-slash URLs and a non-JSON line ending in } are redacted", () => {
