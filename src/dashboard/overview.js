@@ -595,14 +595,14 @@
     return out;
   }
 
-  /** Runway: how long this meter lasts at its pace, through its resets, up to `horizonDays`. A current reading that says
-   * used up (the server's `outlook` rule: 100%, or Claude refuses the account) is empty now, whatever the pace. */
+  /** Runway: how long this meter lasts at its pace, through its resets, up to `horizonDays`. A used-up meter is
+   * empty now, whatever the pace, by the server's `outlook` rule: 100% until its reset, or a fresh reading Claude refused. */
   function runway(m, b, now, horizonDays = 14) {
     if (m && m.state === "inferred-full") return {value:"100% left · inferred", sub:"Full; resets " + dayHm(ms(m.reset_at))};
     if (!m || m.pct === null) return { value: "Unknown", sub: "no reading" };
     const reset = ms(m.reset_at);
     const sub = Number.isFinite(reset) ? "Resets " + dayHm(reset) : "Reset time unknown";
-    if ((m.state === "fresh" || m.state === "held") && !(reset <= now) && (m.pct >= 100 || m.status === "rejected"))
+    if (!(reset <= now) && (m.pct >= 100 || (m.state === "fresh" && m.status === "rejected")))
       return { value: "Empty now", sub, at: now };
     if (!b || b.per_hour === null || b.per_hour === undefined) return { value: "Pace unknown", sub };
     const p = projection({ t: ms(m.observed_at), v: m.pct }, b.per_hour, reset, now + horizonDays * D);

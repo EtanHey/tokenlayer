@@ -1,7 +1,7 @@
 import { modelTokenSums } from "./model-tokens";
 import { israelClock } from "./israel-time";
 import type { Credential } from "../steer/types";
-type Meter = { utilization: number | null; stale: boolean; reset: unknown; status?: string };
+type Meter = { utilization: number | null; stale: boolean; held?: boolean; reset: unknown; status?: string };
 type Account = Pick<Credential, "status" | "priority" | "cooldowns" | "next_retry_after"> & {
   email?: string; weekly: Meter; fable: Meter; quota_blocked?: boolean;
   resets?: { left: number | null } };
@@ -9,11 +9,12 @@ function resetAt(reset: unknown) {
   const text = String(reset ?? "");
   return /^\d+(\.\d+)?$/.test(text) ? Number(text) * 1000 : reset == null ? NaN : Date.parse(text);
 }
+/** Used up: 100%, or a refusal below it while the reading is fresh. An older refusal (held or stale) can have ended unseen. */
 export function meterCapped(m: Meter) {
-  return String(m.status).toLowerCase() === "rejected" ||
+  return (!m.stale && !m.held && String(m.status).toLowerCase() === "rejected") ||
     (m.utilization !== null && m.utilization >= 1);
 }
-/** A capped weekly reading stays true until its reset, even after it goes stale (a capped account
+/** A full weekly reading stays true until its reset, even after it goes stale (a capped account
  * serves no traffic, so nothing refreshes it). Returns the reset time, or null. */
 export function cappedUntil(weekly: Meter, now = Date.now()) {
   const at = resetAt(weekly.reset);

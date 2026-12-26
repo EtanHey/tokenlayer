@@ -5,6 +5,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { overviewSource } from "../../src/dashboard/overview-source";
+import { arrangement, cappedUntil, meterCapped } from "../../src/dashboard/advice";
+import { meter, outlook, pace as paceOf, type Meter } from "../../src/dashboard/overview";
+import { recommend } from "../../src/dashboard/server";
 import { usageSummary } from "../../src/dashboard/usage-api";
 import { bindingWindow } from "../../src/dashboard/vendors";
 
@@ -28,17 +31,60 @@ test("a current reading at 100% is empty now, whatever the pace says", () => {
   }
   expect(TL.runway(weekly(), undefined, now).value).toBe("Empty now"); // the pace readings did not load
   expect(TL.runway(weekly({ reset_at: null }), pace(2), now)).toEqual({ value: "Empty now", sub: "Reset time unknown", at: now });
-  // The server calls an account Claude refuses used up below 100% too (overview.ts outlook), and so does First empty.
+  // An account Claude refuses now is used up below 100% too, on the server (overview.ts outlook) and in First empty.
   expect(TL.runway(weekly({ pct: 97, status: "rejected" }), pace(0), now).value).toBe("Empty now");
   expect(TL.runway(weekly({ pct: 99.9 }), pace(null), now).value).toBe("Pace unknown"); // nearly used up is not used up
 });
 
-test("only current evidence says empty now: stale, inferred, unread and past-reset meters stay as they were", () => {
-  expect(TL.runway(weekly({ state: "stale" }), pace(2), now).value).toBe("24 h");
-  expect(TL.runway(weekly({ state: "stale" }), pace(null), now).value).toBe("Pace unknown");
+test("inferred, unread and past-reset meters never say empty now", () => {
   expect(TL.runway(weekly({ state: "inferred-full", pct: 0 }), pace(null), now).value).toBe("100% left · inferred");
   expect(TL.runway(weekly({ state: "none", pct: null }), pace(2), now).value).toBe("Unknown");
   expect(TL.runway(weekly({ reset_at: iso(now - 1000) }), pace(null), now).value).toBe("Pace unknown");
+});
+
+// One rule, said in two places (outlook on the server, runway on the page): 100% is used up until its reset, at any age of
+// the reading; a refusal below 100% only while the reading is fresh, since a refusal can end with nothing here seeing it.
+test("the server and the page agree on what is used up, for every kind of reading", () => {
+  const resets = { ahead: iso(now + 24 * H), past: iso(now - H), missing: null };
+  const out: string[] = [];
+  let walked = 0;
+  for (const state of ["fresh", "held", "stale"] as const) for (const status of ["allowed", "rejected"]) for (const pct of [0, 97, 100])
+    for (const [reset, reset_at] of Object.entries(resets)) for (const per of [null, 0, 0.1]) {
+      const m = { ...weekly({ state, status, pct, reset_at }), age_s: 60, words: "" } as Meter;
+      const p = { ...paceOf([], m, now), per_hour: per, empty_at: per ? iso(now + (100 - pct) / per * H) : null };
+      const server = outlook(m, p, now), page = TL.runway(m, p, now), row = `${state} ${status} ${pct} ${reset} ${per}`;
+      const want = reset !== "past" && (pct === 100 || (state === "fresh" && status === "rejected"));
+      expect({ row, server: server.kind === "out", page: page.value === "Empty now" && page.at === now }).toEqual({ row, server: want, page: want });
+      if (want) out.push(row);
+      walked++;
+    }
+  expect([walked, out.length]).toEqual([162, 48]);
+});
+
+test("yesterday's refusal at 97% with no request since is judged by its percent and pace", () => {
+  const reading = { utilization: 0.97, status: "rejected", reset: iso(now + 24 * H), observed_at: iso(now - 20 * H) };
+  const m = meter(reading, now, { requests: 0, model: "Claude" });
+  expect([m.state, m.pct, m.status]).toEqual(["held", 97, "rejected"]);
+  const p = paceOf([], m, now);
+  expect(outlook(m, p, now).kind).toBe("unknown");
+  expect(TL.runway(m, p, now).value).toBe("Pace unknown");
+  // The same refusal read a minute ago still says used up.
+  const fresh = meter({ ...reading, observed_at: iso(now - MIN) }, now);
+  expect([outlook(fresh, p, now).kind, TL.runway(fresh, p, now).value]).toEqual(["out", "Empty now"]);
+});
+
+test("the routing advice takes a refusal below 100% as true only while its reading is current", () => {
+  const reset = iso(now + 48 * H), q = (o: object = {}) => ({ utilization: 0.97, status: "rejected", reset, stale: false, ...o });
+  const fresh = q(), held = q({ held: true }), stale = q({ stale: true }), full = q({ utilization: 1, stale: true });
+  expect([fresh, held, stale, full].map((m) => meterCapped(m))).toEqual([true, false, false, true]);
+  expect([fresh, held, stale, full].map((m) => cappedUntil(m, now))).toEqual([Date.parse(reset), null, null, Date.parse(reset)]);
+  const room = q({ utilization: 0.1, status: "allowed" });
+  const plan = (weekly: any) => arrangement([{ email: "a", status: "active", weekly: room, fable: room },
+    { email: "b", status: "active", weekly, fable: room }] as any, now);
+  expect([fresh, held, stale, full].map((m) => plan(m).why)).toEqual(["room", null, "stale", "room"]);
+  const rescue = (weekly: any) => recommend({ email: "b", weekly, fable: room }, now);
+  expect([fresh, held, stale, full].map((m) => rescue(m).reason.includes("weekly cap reached"))).toEqual([true, false, false, true]);
+  expect(rescue(stale).verdict).toBe("UNKNOWN");
 });
 
 test("the account card and the shortest-runway order follow the reading", () => {

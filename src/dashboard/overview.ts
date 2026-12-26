@@ -209,7 +209,9 @@ export function outlook(m: Meter, p: Pace, now: number): Outlook {
   const reset = toMs(m.reset_at), empty = toMs(p.empty_at);
   if (m.state === "inferred-full") return { kind:"full", words:`Full; resets ${clock(reset)} (inferred)`, at_reset_pct:null };
   if (m.state === "none") return { kind: "unknown", words: m.words, at_reset_pct: null };
-  if (m.pct! >= 100 || m.status === "rejected")
+  // The page's `runway` has the same rule. 100% holds until its reset, at any age of the reading. A refusal below 100%
+  // can end with nothing here seeing it, so it counts only while the reading is fresh.
+  if (!(reset <= now) && (m.pct! >= 100 || (m.state === "fresh" && m.status === "rejected")))
     return { kind: "out", words: `Used up. It comes back at its reset, ${clock(reset)}`, at_reset_pct: null };
   if (p.per_hour === null)
     return { kind: "unknown", words: `Resets ${clock(reset)}; pace unknown`, at_reset_pct: null };
