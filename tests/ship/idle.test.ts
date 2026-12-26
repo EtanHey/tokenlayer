@@ -154,6 +154,9 @@ test("idle pass skips listings and both SQLite opens, growth refreshes and late 
 
 test("cached and plain passes agree after each tree change", async () => {
   const { dir, opts, rows, add } = fixture();
+  const tick = Date.now();
+  const ahead = opts.now;
+  opts.now = () => tick;
   const root = join(dir, "rollouts");
   opts.roots = [{ kind: "codex", dir: root }];
   const plain = { ...opts, statePath: join(dir, "plain"), cache: undefined };
@@ -166,16 +169,40 @@ test("cached and plain passes agree after each tree change", async () => {
   }
   const file = join(root, "a/file.jsonl");
   add(file);
-  expect(await compare()).toBe(1);
-  add(file);
-  expect(await compare()).toBe(1);
-  add(join(root, "a/new.jsonl"));
-  expect(await compare()).toBe(1);
+  const parent = dirname(file);
+  const stat = fs.statSync;
+  // Start with a cacheable folder, then unlink and recreate in the same directory tick.
+  const stamp = Object.assign(stat(parent), { mtimeMs: tick - 5000, ctimeMs: tick - 5000 });
+  const stats = spyOn(fs, "statSync").mockImplementation(((...args: Parameters<typeof stat>) =>
+    args[0] === parent ? stamp : stat(...args)) as typeof stat);
+  try {
+    expect(await compare()).toBe(1);
+    add(file);
+    expect(await compare()).toBe(1);
+    add(join(root, "a/new.jsonl"));
+    stamp.mtimeMs = stamp.ctimeMs = tick - 3000;
+    expect(await compare()).toBe(1);
+    fs.unlinkSync(file);
+    stamp.mtimeMs = stamp.ctimeMs = tick;
+    expect(await compare()).toBe(0);
+    add(file); // Six bytes became three, so the checkpoint must reset.
+    expect(await compare()).toBe(1);
+  } finally { stats.mockRestore(); }
+  // Exercise stable listings again. Give each name change a distinct stamp even on coarse clocks.
+  opts.now = plain.now = ahead;
+  let seconds = 0;
+  function changed(folder: string) {
+    seconds++;
+    fs.utimesSync(folder, seconds, seconds);
+  }
   add(join(root, "b/x.jsonl"));
+  changed(root);
   expect(await compare()).toBe(1);
   fs.renameSync(join(root, "b"), join(root, "c"));
+  changed(root);
   expect(await compare()).toBe(1);
   fs.renameSync(join(root, "c"), join(dir, "moved"));
+  changed(root);
   const visited: string[] = [];
   opts.stat = path => { visited.push(path); return fs.statSync(path); };
   expect(await compare()).toBe(0);
@@ -183,28 +210,41 @@ test("cached and plain passes agree after each tree change", async () => {
   delete opts.stat;
   fs.renameSync(join(root, "a"), join(dir, "old"));
   fs.renameSync(join(dir, "moved"), join(root, "a"));
+  changed(root);
   expect(await compare()).toBe(1);
   fs.symlinkSync(join(dir, "old"), join(root, "link"));
   fs.symlinkSync(join(dir, "old/file.jsonl"), join(root, "link.jsonl"));
+  changed(root);
   expect(await compare()).toBe(0);
   const x = join(root, "a/x.jsonl");
   if (Bun.which("zstd")) {
     add(x);
     expect(Bun.spawnSync(["zstd", "-q", x]).exitCode).toBe(0);
     fs.unlinkSync(x);
+    changed(dirname(x));
     expect(await compare()).toBe(1);
   }
   let seed = 109;
+  let reused = 0;
   for (let i = 0; i < 40; i++) {
     // xorshift32 gives a repeatable sequence of edits.
     seed ^= seed << 13;
     seed ^= seed >>> 17;
     seed = (seed ^ (seed << 5)) >>> 0;
     const path = join(root, String(seed % 3), (seed >>> 8) % 4 + ".jsonl");
-    if (fs.existsSync(path) && seed % 2) fs.unlinkSync(path);
+    const newFolder = !fs.existsSync(dirname(path));
+    const exists = fs.existsSync(path);
+    if (exists && seed % 2) fs.unlinkSync(path);
     else add(path);
+    if (newFolder) changed(root);
+    if (!exists || seed % 2) changed(dirname(path));
+    const previous = opts.cache?.folders;
     await compare();
+    for (const [folder, listing] of opts.cache?.folders ?? []) {
+      if (previous?.get(folder) === listing) reused++;
+    }
   }
+  expect(reused).toBeGreaterThan(0);
 });
 
 test("a listing from the modification tick is never reused", async () => {
