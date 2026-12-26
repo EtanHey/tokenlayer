@@ -81,12 +81,13 @@
     return { pts, steps, outs };
   }
 
-  /** The dashed line: a straight line at `perHour` from `start`, full at 100% used, back to 0 at each reset. */
+  /** The dashed line: a straight line at `perHour` from `start`, full at 100% used, back to 0 at each reset. It goes on past
+   * a reset only when `resetPeriod` says when the next one comes; a window that starts at its first use has none (NaN). */
   function projection(start, perHour, resetAt, T1, resetPeriod = 7 * D) {
     if (!start || perHour === null || perHour === undefined || !Number.isFinite(perHour)) return null;
     const pts = [{ t: start.t, v: start.v }], resets = [];
     let t = start.t, v = start.v, z = resetAt, empty = null;
-    for (let guard = 0; guard < 8 && t < T1; guard++) {
+    while (t < T1) { // each round moves t to a later reset or ends the line
       const end = Number.isFinite(z) && z > t ? Math.min(z, T1) : T1;
       if (perHour > 0 && v < 100) {
         const full = t + ((100 - v) / perHour) * H;
@@ -100,6 +101,7 @@
       if (end === z && z < T1) {
         resets.push({ t: z, gain: vEnd });
         pts.push({ t: z, v: 0 });
+        if (!(resetPeriod > 0)) break;
         t = z; v = 0; z = z + resetPeriod;
       } else break;
     }
@@ -593,12 +595,15 @@
     return out;
   }
 
-  /** Runway: how long this meter lasts at its pace, through its resets, up to `horizonDays`. */
+  /** Runway: how long this meter lasts at its pace, through its resets, up to `horizonDays`. A used-up meter is
+   * empty now, whatever the pace, by the server's `outlook` rule: 100% until its reset, or a fresh reading Claude refused. */
   function runway(m, b, now, horizonDays = 14) {
     if (m && m.state === "inferred-full") return {value:"100% left · inferred", sub:"Full; resets " + dayHm(ms(m.reset_at))};
     if (!m || m.pct === null) return { value: "Unknown", sub: "no reading" };
     const reset = ms(m.reset_at);
     const sub = Number.isFinite(reset) ? "Resets " + dayHm(reset) : "Reset time unknown";
+    if (!(reset <= now) && (m.pct >= 100 || (m.state === "fresh" && m.status === "rejected")))
+      return { value: "Empty now", sub, at: now };
     if (!b || b.per_hour === null || b.per_hour === undefined) return { value: "Pace unknown", sub };
     const p = projection({ t: ms(m.observed_at), v: m.pct }, b.per_hour, reset, now + horizonDays * D);
     const empty = p.pts.find((q) => q.v >= 100 && q.t >= now);
@@ -960,12 +965,12 @@
     return { id, name, count: live.count, read, why, hand: true, used: null, pools };
   }
   /** Codex and Grok Build: when the binding window has passed its reset since the feed chose it, the tightest window
-   * still current takes its place at this clock. Only the binding changes: age, time and source checks still apply. */
+   * still current takes its place at this clock; ties go as in boundLimit and the server's bindingWindow, a missing reset
+   * last. Only the binding changes: age, time and source checks still apply. */
   function rebind(id, r, now) {
     if (!r || (id !== "codex" && id !== "cursor") || !Array.isArray(r.windows) || !(ms(r.resets_at) <= now)) return r;
-    const until = (w) => (Number.isFinite(ms(w.resets_at)) ? ms(w.resets_at) : Infinity);
-    const live = r.windows.filter((w) => Number.isFinite(w.pct) && w.pct >= 0 && w.pct <= 100 && until(w) > now)
-      .sort((a, b) => b.pct - a.pct || until(b) - until(a))[0];
+    const live = r.windows.filter((w) => Number.isFinite(w.pct) && w.pct >= 0 && w.pct <= 100 && !(ms(w.resets_at) <= now))
+      .sort((a, b) => b.pct - a.pct || (ms(b.resets_at) || 0) - (ms(a.resets_at) || 0))[0];
     return live ? { ...r, pct: live.pct, window: live.window ?? null, kind: live.kind ?? null, resets_at: live.resets_at ?? null } : r;
   }
   function liveVendorLab(id, name, v, rng, paceHours) {
@@ -1043,14 +1048,17 @@
     const per24 = !failed && reading && paceHours !== 24 ? vendorPace(samples,obs,24,gaps).per : null;
     const period = r && /^(\d+)d$/.exec(r.window || "");
     const repeat = period ? Number(period[1])*D : NaN;
+    // A window of hours or minutes sent without a reset time still ends within its own length of this reading.
+    const short = r && !Number.isFinite(reset) && /^(\d+)([mh])$/.exec(r.window || "");
+    const ends = short ? obs + short[1]*(short[2] === "h" ? H : MIN) : Infinity;
     const start = reading ? {t:obs,v:r.pct} : null;
-    const p = start && per !== null ? projection(start,per,reset,rng.T1,repeat) : null;
-    const p24 = start && per24 !== null ? projection(start,per24,reset,rng.T1,repeat) : null;
-    const run = start && per !== null ? projection(start,per,reset,rng.now+14*D,repeat) : null;
+    const line = (rate, to) => start && rate !== null ? projection(start,rate,reset,Math.min(to,ends),repeat) : null;
+    const p = line(per, rng.T1), p24 = line(per24, rng.T1), run = line(per, rng.now+14*D);
     const empty = run && run.pts.find(q=>q.v>=100);
-    const exhaustion = reading && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:Number.isFinite(reset) && reset>rng.now && (!empty || empty.t>=reset) ? "None before reset"
+    const lasts = Number.isFinite(reset) ? reset>rng.now && (!empty || empty.t>=reset) : !empty && ends < rng.now+14*D;
+    const exhaustion = reading && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:lasts ? "None before reset"
       : empty ? (empty.t<=rng.now ? "Empty now" : span(empty.t-rng.now)) : "Over 14 days",
-      sub:empty && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${lookbackLabel(paceHours)} pace` : `at the last ${lookbackLabel(paceHours)} pace`}
+      sub:empty && repeat>0 && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${lookbackLabel(paceHours)} pace` : `at the last ${lookbackLabel(paceHours)} pace`}
       : afterGap ? { value: "Unknown", sub: null } : unknown;
     const d = drain(rec.pts, rng.T0, obs, gaps), dp = p ? drain(p.pts,obs,rng.T1) : [];
     return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r?.window, kind: r?.kind, read: obs,
@@ -2610,6 +2618,7 @@
   const SPECIAL = SPEND_SPECIAL;
   const tokens = tokenWords;
   function renderSpend(spend, now) {
+    rowsWired?.abort(); // the live hub's rows, an empty span and a failed read have no readouts
     if (spend && spend.source === "apps") return renderSpendApps(spend);
     const host = $("spend-rows"), panel = $("spend");
     host.replaceChildren();
@@ -2653,6 +2662,8 @@
   // One readout at a time: opening one closes whichever was open (a tapped bar's readout stays until then).
   let closeReadout = null;
   let outsideWatched = false;
+  // The project rows' handlers on #spend-rows, as one AbortController per drawing: the element outlives its rows.
+  let rowsWired = null;
   const takeReadout = (close) => {
     if (closeReadout && closeReadout !== close) closeReadout();
     closeReadout = close;
@@ -2807,6 +2818,9 @@
    * x, so a 6 px bar is easy to hit; a tap steps through the project's parts; a focused bar steps them with Left/Right.
    */
   function inspectRows(host, s, rows, parts, cls, groupName) {
+    rowsWired?.abort();
+    rowsWired = new AbortController();
+    const { signal } = rowsWired;
     const tip = host.querySelector(".rows-tip"), when = spanWords(s);
     const read = (r, k) => {
       const row = rows[r], name = SPECIAL[row.project] || row.project, x = k === null ? null : parts[r][k];
@@ -2843,15 +2857,15 @@
       const h = hit(e);
       if (!h) { if (at && !host.contains(document.activeElement)) hide(); return; }
       if (!at || at.r !== h.r || at.k !== h.k) show(h.r, h.k);
-    });
-    host.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") hide(); });
+    }, { signal });
+    host.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") hide(); }, { signal });
     host.addEventListener("pointerdown", (e) => {
       if (e.pointerType !== "touch" || link.inTip(e.target)) return;
       const h = hit(e);
       if (!h) { hide(); return; }
       const count = parts[h.r].length;
       show(h.r, at && at.r === h.r && count ? (at.k === null ? 0 : at.k + 1 < count ? at.k + 1 : null) : h.k);
-    });
+    }, { signal });
     for (const track of host.querySelectorAll(".track[data-r]")) {
       const r = Number(track.dataset.r);
       // The same tap that picks a part also focuses the bar: keep the part it picked. Plain keyboard entry reads the bar.

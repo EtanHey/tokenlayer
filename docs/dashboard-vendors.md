@@ -34,6 +34,8 @@ consumer re-chooses again at its own clock: when the binding window resets
 after the feed read it, the page (card and table cells, drawn at one display
 time, not Claude's `as_of`) and `/api/usage` (at its `as_of`, which also
 re-checks the reading's age) take the tightest window still current.
+Equal readings go to the later known reset, and a window without a reset time
+comes last: the same order in the feed, on the card and in `/api/usage`.
 Antigravity sends its two fixed pools as before. A reported 0% is a reading.
 All dates are normalized UTC timestamps. Extra keys, unknown vendor names,
 source identifiers, labels, notes, errors and counted-use blocks are discarded.
@@ -164,6 +166,13 @@ of an observed reset is unknown.
 The existing projection and run-out display use that pace. Stale or failed history
 keeps pace/projection unknown. Pace and forecasts use the series that supplied
 the displayed reading.
+
+The recent-pace line goes on past a reset only for a window named in days (`7d`,
+`30d`), which starts again at once. A five-hour window starts at its first use, so
+nobody knows when the next one begins: its line ends at the reset, and no run-out
+after that is claimed ("None before reset"). The same holds for a window named in
+minutes or only by kind. A window of hours or minutes sent without a reset time is
+drawn no further than its own length after the reading.
 
 ### M4-only reads
 
