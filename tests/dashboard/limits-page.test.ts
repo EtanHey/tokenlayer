@@ -92,7 +92,7 @@ test("a reset exactly now: the level after it counts, and the next one is a week
   const l = limit("weekly", "Codex", one(12, now), now);
   expect(l.left).toBe(100);
   expect(TL.valueAt(l, now, now)).toMatchObject({ v: 100 });
-  expect(TL.moments(l, now).every((m: any) => m.t > now)).toBe(true);
+  expect(TL.moments({ ...l, resets: [{ account: "x", t: now, gain: 88 }, ...l.resets] }, now).every((m: any) => m.t > now)).toBe(true);
   expect(plain(TL.stops(l, now)).filter((t: number) => t === now)).toHaveLength(1);
 });
 

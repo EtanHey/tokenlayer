@@ -24,9 +24,8 @@
   /** The line's last known point: what is said when the level now is not known. */
   const lastRead = (l) => l.past.length ? l.past[l.past.length - 1].pts.slice(-1)[0] : null;
 
-  /** What the line says at a time. The later point wins on a step, and at Now the level itself, so a reset at this very moment counts. */
+  /** What the line says at a time. The later point wins on a step, so a reset at this very moment counts. */
   function valueAt(l, now, t) {
-    if (t === now) return typeof l.left === "number" ? { v: l.left, kind: "read" } : null;
     const run = t < now ? l.past : [{ kind: "next", pts: l.future }];
     for (let i = run.length - 1; i >= 0; i--) {
       const p = run[i].pts;

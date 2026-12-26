@@ -4736,7 +4736,8 @@ function limitsTest(name: string, body: (s: ReturnType<typeof serveLimits>) => P
   test.skipIf(!chrome)("Usage limits: " + name, async () => {
     const s = serveLimits(o.scene), width = o.width ?? 1440;
     setSystemTime(LIMITS_NOW);
-    const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${LIMITS_NOW};` });
+    const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${LIMITS_NOW};
+      { const every = setInterval; window.setInterval = (f, ms) => { if (ms === 60e3) window.minute = f; return every(f, ms); }; }` });
     try {
       await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
@@ -4884,6 +4885,7 @@ limitsTest("one Refresh also asks agy; a hidden page asks for nothing", async (s
   const asked = s.state.asked;
   await shared.evaluate(`Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); true`);
   await shared.evaluate(minuteLater);
+  await shared.evaluate(`window.minute(); true`); // the page's own minute, without waiting for it
   await Bun.sleep(150);
   expect(s.state.asked).toBe(asked);
   await shared.evaluate(`delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); true`);
