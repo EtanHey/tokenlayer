@@ -67,12 +67,14 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
   if(p.applied!=='ON') throw Error(p.reason);
   const top=planTop(p);
   const old=s.drainTop ?? [...obs].sort((a,b)=>(b.priority??0)-(a.priority??0))[0]?.id;
+  // A returned list, even [], follows normal reconciliation. Only Hub's explicit error permits repair.
+  const rejectedCatalog: string[] = [];
   const catalogs: Record<string,string[]> = Object.fromEntries(await Promise.all(obs.map(async c =>
     [c.id, await hub.catalog(c.id).catch(error => {
-      if (error instanceof EmptyCatalog) return [];
+      if (error instanceof EmptyCatalog) return rejectedCatalog;
       throw error;
     })])));
-  const empty = obs.find(c => !catalogs[c.id].length);
+  const empty = obs.find(c => catalogs[c.id] === rejectedCatalog);
   if (empty) {
     const id = empty.id, peer = obs.find(c => c !== empty)!.id;
     const saved = s.policy?.desired;
