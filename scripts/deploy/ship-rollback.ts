@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { lockShipState } from '../../src/lib/state-lock';
 import { generationJournal } from '../../src/ship/state';
-import { bootstrap, inspectService } from './launchd';
+import { bootstrap, inspectService, ServiceInspectionError } from './launchd';
 
 const label = 'com.tokenlayer.ship';
 const domain = `gui/${process.getuid!()}`;
@@ -27,16 +27,29 @@ function statePath(file: string) {
   return path;
 }
 
+function inspectionAdvice(afterBootout: boolean) {
+  const warning = afterBootout ? ` ${label} may be stopped.` : '';
+  return `Cannot inspect ${label}.${warning} Check launchd. Rerun the same rollback command.`;
+}
+
+async function inspectShip(afterBootout: boolean) {
+  try { return await inspectService(label); }
+  catch (cause) {
+    if (cause instanceof ServiceInspectionError) throw Error(inspectionAdvice(afterBootout));
+    throw cause;
+  }
+}
+
 /** A KeepAlive job could respawn on the old pin at any moment after the flip.
  * Remove it first. On any failure leave it stopped and propagate the error. */
 export async function rollbackShip(change: () => void, restart: boolean, backup?: string) {
   const paths = new Set([join(config, 'ship-state.json'), join(config, 'backfill-state.json')]);
   if (existsSync(plist)) paths.add(statePath(plist));
   if (backup) paths.add(statePath(backup));
-  const loaded = await inspectService(label);
+  const loaded = await inspectShip(false);
   if (loaded) {
     if (!existsSync(plist) || ctl('bootout', service) !== 0) throw Error(`cannot boot out ${label}`);
-    for (let n = 0; await inspectService(label); n++) {
+    for (let n = 0; await inspectShip(true); n++) {
       if (n === 40) throw Error(`cannot confirm ${label} stopped`);
       await Bun.sleep(250);
     }
@@ -54,7 +67,10 @@ export async function rollbackShip(change: () => void, restart: boolean, backup?
   }
   if (!loaded && !restart) return 'stopped';
   try { await bootstrap(label, plist, true); }
-  catch (cause) { throw Error(`rollback applied but bootstrap of ${label} failed`, { cause }); }
+  catch (cause) {
+    if (cause instanceof ServiceInspectionError) throw Error(`rollback applied. ${inspectionAdvice(true)}`);
+    throw Error(`rollback applied but bootstrap of ${label} failed`, { cause });
+  }
   return 'loaded';
 }
 

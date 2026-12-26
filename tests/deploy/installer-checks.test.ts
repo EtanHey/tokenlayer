@@ -51,6 +51,23 @@ test('schema applies and checks both first-ingest objects before the lag reader,
   expect(schema.verify).toContain(`$(chq "SELECT ${FOLDERS_READY_SQL}") == 1`);
 });
 
+test('schema retry replaces a partial view read with the complete definition', () => {
+  const save = step('m1-schema').apply.find(line => line.includes('save_view'))!;
+  expect(check('m1-schema', '', `
+    set +e
+    (
+      set -e
+      chq() { echo 'CREATE VIEW'; return 7; }
+      ${save}
+    )
+    failed=$?
+    set -e
+    [[ $failed != 0 ]]
+    chq() { echo 'CREATE VIEW synthetic AS SELECT 1'; }
+    ${save}
+    [[ $(cat "$MARK/006.sql") == 'CREATE VIEW synthetic AS SELECT 1' ]]`)).toBe(0);
+});
+
 test('schema retry restores the first views after a stop before the mark', () => {
   const schema = step('m1-schema');
   const save = schema.apply.slice(0, schema.apply.findIndex(line => line.includes('repoFunctionsSQL'))).join('\n');
@@ -381,6 +398,8 @@ function retryFixture(id: string, busyAtApply = 0) {
   const lines: string[] = [];
   const shell = (script: string) => {
     const r = spawnSync('/bin/bash', ['-c', `
+      # Make SECONDS a normal variable so the virtual clock never advances on its own.
+      unset SECONDS; SECONDS=0
       launchctl() {
         if [[ $1 == print && -f $HOME/race ]]; then
           case $(cat "$HOME/phase") in
@@ -399,6 +418,7 @@ function retryFixture(id: string, busyAtApply = 0) {
         esac
       }
       sleep() {
+        if [[ -f $HOME/elapsed && -f $HOME/asked ]]; then SECONDS=$((started + $(cat "$HOME/elapsed"))); fi
         if [[ -f $HOME/race ]]; then
           if [[ $(cat "$HOME/phase") == moving ]]; then echo finished > "$HOME/phase"; else echo next > "$HOME/phase"; fi
         elif [[ -f $HOME/busy ]]; then echo $(( $(cat "$HOME/busy") - $1 )) > "$HOME/busy"
@@ -494,6 +514,16 @@ test('a second busy period shares the probe budget and offers no rollback for un
     expect(f.lines.filter(l => l.includes('waited 90 s'))).toHaveLength(1);
     expect(existsSync(join(f.home, '.config/tokenlayer/after-merge'))).toBe(false);
     expect(f.actions()).toEqual(['old']);
+  } finally { f.close(); }
+});
+
+for (const [elapsed, probes] of [[30, 2], [35, 1]] as const) test(`heartbeat deadline at ${elapsed}s limits probes`, async () => {
+  const f = retryFixture('m1-ratchet-live');
+  try {
+    writeFileSync(join(f.home, 'elapsed'), String(elapsed));
+    writeFileSync(join(f.home, 'ship_heartbeat_age_s_m1'), '{"value":null}');
+    expect((await f.install()).failed?.id).toBe('m1-ratchet-live');
+    expect(readFileSync(join(f.home, 'asked'), 'utf8').trim().split('\n')).toHaveLength(probes);
   } finally { f.close(); }
 });
 
