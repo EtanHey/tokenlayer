@@ -135,6 +135,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   try { last = read(path("status")) as Partial<Status>; } catch { /* Starts over. */ }
   /** The pass before this one, unless the Mac slept or the job did not run in between. */
   const before = last && time(last.at) && Math.abs(d.now() - Date.parse(last.at!)) < APART_MS ? last : undefined;
+  let ongoingProblemSince = before?.problemSince;
   status.upSince = before?.upSince ?? status.at;
   let verdicts: Verdict[] = [], cuts: CutVerdict[] = [];
   const posted: string[] = [];
@@ -149,7 +150,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (first) {
       status.problem ??= "t3 did not take a message";
       status.problemSince = first;
-    } else if (status.problem) status.problemSince = before?.problemSince ?? status.at;
+    } else if (status.problem) status.problemSince = ongoingProblemSince ?? status.at;
     save("status", status);
     return { verdicts, cuts, status, posted };
   };
@@ -174,6 +175,8 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     for (const [id, attempt] of unresolved()) {
       const result = d.outcome(id, attempt.run!);
       if (result === "unconfirmed") continue;
+      // The previous clock belonged to this send. A different problem cannot inherit it.
+      if (ongoingProblemSince === attempt.at) ongoingProblemSince = null;
       attempt.outcome = result === "ended" ? "ended" : undefined;
       changed = true;
     }

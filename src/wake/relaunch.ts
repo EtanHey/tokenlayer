@@ -91,7 +91,8 @@ export function judgeCut(threads: Cut[], current: string, serving: Serving | und
     if (thread.over) return say("left", "its turn was finished");
     if (thread.asked) return say("left", "it was waiting for a person's answer");
     if (thread.continuation || last && thread.cutAt - Date.parse(last.at) < AGAIN_MS) return say("left", "cut again soon after it was continued");
-    if (now < Date.parse(relaunch) + WAIT_MS) return say("due", "T3 may still continue it itself");
+    // Each new server gets its own chance to resume even a cut from an older restart.
+    if (now < Math.max(Date.parse(relaunch), Date.parse(current)) + WAIT_MS) return say("due", "T3 may still continue it itself");
     // Only Claude goes through the hub. For its models a relaunch changes nothing about a limit that still stands.
     if (thread.model.startsWith("claude-")) {
       if (!serving) return say("due", "it is not known whether an account serves");
