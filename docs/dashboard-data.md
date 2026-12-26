@@ -391,6 +391,9 @@ hub", older is "Not confirmed". The controller's `reset-used` event (V9, `source
 by the hub at" beside the On/Off chip is the time of the operation's last matching readback, and only for the newest
 confirmed change that matches the hub's state.
 
+When present, `skippedEvents` on `/api/state` or `/api/fable-split` counts malformed records skipped among the last
+50 nonempty history lines. A value of `null` means the log could not be read, so the number skipped is unknown.
+
 ## Automatic routing and reset inventory
 
 The controller prefers heyman.net for Fable and etanface for other models.

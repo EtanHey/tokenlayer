@@ -5,6 +5,57 @@ import { join } from "node:path";
 import { applyRouting } from "../../src/fable/routing";
 import { fakeHub, state } from "./fixtures";
 
+for (const mode of ["partition", "off"] as const) {
+  test(`${mode} keeps confirmation when only the history readback fails`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "routing-events-"));
+    const path = join(dir, "state"), events = join(dir, "events");
+    const hub = { ...fakeHub(), reloadBindings: async () => {} };
+    const initial = state();
+    initial.partitionReadbackLogged = true;
+    const intents = mode === "partition" ? 1 : hub.obs.length;
+    let writes = 0;
+    try {
+      const result = await applyRouting(initial, mode, hub, {
+        path, who: "dashboard",
+        // A directory rejects the append, leaving the intent log readable.
+        get events() { return ++writes === intents + 1 ? dir : events; },
+      });
+      expect(writes).toBe(intents + 1);
+      expect(hub.calls.length).toBeGreaterThan(0);
+      expect(result.applied).toBe(mode === "partition" ? "ON" : "OFF");
+      expect(result).toMatchObject({ historyWriteFailed: true });
+      expect(result.reason).toContain("could not write");
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      expect(saved.applied).toBe(result.applied);
+      expect(saved.pending).toBeUndefined();
+      expect(saved.partitionReadbackLogged).toBeFalsy();
+      expect(readFileSync(events, "utf8")).not.toContain("readback");
+      if (mode === "partition") {
+        await applyRouting(saved, "run", hub, { path, events });
+        expect(readFileSync(events, "utf8")).toContain('"status":"readback"');
+      }
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  test(`${mode} refuses a failed history intent and an unconfirmed patch`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "routing-events-"));
+    const path = join(dir, "state");
+    const hub = { ...fakeHub(), reloadBindings: async () => {} };
+    try {
+      await expect(applyRouting(state(), mode, hub, { path, events: dir })).rejects.toThrow();
+      expect(hub.calls).toHaveLength(0);
+      hub.obs[0].priority = 42;
+      hub.patch = async () => {};
+      await expect(applyRouting(state(), mode, hub, { path, events: join(dir, "events") }))
+        .rejects.toThrow(/unconfirmed/);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+}
+
 test.each(["OFF", "ON"] as const)("daemon run records partition once when it starts from %s without a recorded ON", async (applied) => {
   const dir = mkdtempSync(join(tmpdir(), "routing-events-"));
   const options = { path: join(dir, "state"), events: join(dir, "events") };

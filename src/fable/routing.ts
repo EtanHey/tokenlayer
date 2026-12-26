@@ -34,7 +34,8 @@ export async function applyRouting(
   command: "off" | "partition" | "run",
   hub: ExecutorHub,
   options: { account?: string; path?: string; events?: string; who?: "dashboard"; ch?: Pick<ClickHouse, "insert"> },
-) {
+): Promise<State & { historyWriteFailed?: boolean }> {
+  let historyWriteFailed = false;
   const persist = (state: State) => save(state, options.path);
   const emit = (entry: unknown) => event(options.who ? { ...entry as object, who: options.who } : entry, options.events);
   const before = JSON.stringify(s);
@@ -43,7 +44,10 @@ export async function applyRouting(
   if (s.mode === "off" || command === "off") {
     const confirmed = command === "run" && s.applied === "OFF" && !s.pending &&
       await offReadback(s, hub).then(() => true, () => false);
-    if (!confirmed) await restoreOff(s, hub, s.pending?.op ?? crypto.randomUUID(), persist, emit);
+    if (!confirmed) {
+      const result = await restoreOff(s, hub, s.pending?.op ?? crypto.randomUUID(), persist, emit);
+      historyWriteFailed = !!result?.historyWriteFailed;
+    }
   } else {
     s = await migrate(s, hub);
     controllerIntent(s, options.account, command === "partition");
@@ -65,11 +69,22 @@ export async function applyRouting(
     if (recordPartition) emit({ op, stage: "partition", status: "intent", at: new Date().toISOString() });
     await execute(s, proposed, hub, op, persist);
     if (recordPartition) {
-      emit({ op, stage: "partition", status: "readback", at: new Date().toISOString(), ...observation });
-      s.partitionReadbackLogged = true;
+      try {
+        emit({ op, stage: "partition", status: "readback", at: new Date().toISOString(), ...observation });
+      } catch {
+        historyWriteFailed = true;
+      }
+      // Even a previously logged partition needs a fresh observation after a failed append.
+      s.partitionReadbackLogged = !historyWriteFailed;
       persist(s);
     }
   }
   if (options.ch) await shipBestEffort(options.ch, writeErr, options.events);
+  if (historyWriteFailed) {
+    return {
+      ...s, historyWriteFailed,
+      reason: `${s.reason}. The hub confirmed the change. The controller could not write routing history.`,
+    };
+  }
   return s;
 }

@@ -103,12 +103,6 @@ export async function restoreOff(
     s.ops[op] = "done";
     const done = Object.keys(s.ops).filter((key) => s.ops[key] === "done");
     for (const key of done.slice(0, -200)) delete s.ops[key];
-    emit({
-      op,
-      stage: "off",
-      status: "readback",
-      at: new Date().toISOString(),
-    });
     persist(s);
   } catch (error) {
     s.applied = "UNKNOWN";
@@ -116,5 +110,11 @@ export async function restoreOff(
       error instanceof Error ? error.message : "OFF readback unconfirmed";
     persist(s);
     throw error;
+  }
+  // Only the history append is optional after a confirmed, durable OFF.
+  try {
+    emit({ op, stage: "off", status: "readback", at: new Date().toISOString() });
+  } catch {
+    return { historyWriteFailed: true };
   }
 }
