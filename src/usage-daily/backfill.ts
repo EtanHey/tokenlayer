@@ -22,6 +22,7 @@ export type BackfillOptions = {
   roots: ShipRoot[];
   clickhouse?: ClickHouse;
   apply: boolean;
+  allowPartial?: boolean;
   /** Rewrite whole machine-days (tombstoning all existing in-scope rows before writing). */
   replace?: boolean;
   /** Permit `--replace` to lower a machine-day's total tokens. Requires `replace: true`. */
@@ -64,6 +65,7 @@ export type BackfillResult = {
   filesScanned: number;
   filesSkippedBySince: number;
   filesFailed: number;
+  failuresByKind: Record<string, number>;
   /** Distinct contributing source paths for the planned (writable) rows. */
   sourcePaths: number;
   totalLocalRows: number;
@@ -135,6 +137,12 @@ export async function backfillDaily(opts: BackfillOptions): Promise<BackfillResu
     zstdSpawn: opts.zstdSpawn,
     onWarning: opts.onWarning,
   });
+
+  // An unreadable file can span multiple days. Once written, a day is skipped on ordinary retries.
+  if (opts.apply && agg.filesFailed && opts.allowPartial !== true) {
+    const kinds = Object.entries(agg.failuresByKind).sort().map(([kind, n]) => `${kind}=${n}`).join(", ");
+    throw new Error(`refusing --apply: files_failed=${agg.filesFailed} (${kinds}). Repair and retry, or pass --allow-partial to accept incomplete days.`);
+  }
 
   const beforeCutoff = filterBeforeLiveCutoff(agg.rows, floor);
   const beforeCutoffDays = beforeCutoff.map((r) => r.day).sort();
@@ -258,6 +266,7 @@ export async function backfillDaily(opts: BackfillOptions): Promise<BackfillResu
     filesScanned: agg.filesScanned,
     filesSkippedBySince: agg.filesSkippedBySince,
     filesFailed: agg.filesFailed,
+    failuresByKind: agg.failuresByKind,
     sourcePaths: plannedFileIds.size,
     totalLocalRows: agg.rows.length,
     plannedRows: planned.length,

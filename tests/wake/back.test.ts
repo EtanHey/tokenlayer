@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Outage, Serving } from "../../src/fable/serving";
 import { NOBODY, safeTitle, type Back } from "../../src/wake/back";
 import { pass, type Deps } from "../../src/wake/run";
-import { cutThreads, stoppedThreads } from "../../src/wake/threads";
+import { cutThreads, outcome, stoppedThreads } from "../../src/wake/threads";
 import { childEnv } from "../support/child-process";
 import { shown, t3State, type Fixture } from "./t3-state";
 
@@ -33,6 +33,7 @@ const deps = (o: Partial<Deps> = {}): Deps => ({
   server: () => { if (t3) return { pid: 101, startedAt: iso(start - 10 * hour) }; return "off"; },
   serving: async () => { if (!hub) throw Error("ssh"); return JSON.stringify(serving()); },
   threads: (since, only) => stoppedThreads(state, since, only), cuts: (a, b, only) => cutThreads(state, a, b, only),
+  outcome: (id, run) => outcome(state, id, run),
   send: async id => { sent.push(id); },
   other: async () => { if (m1 === "gone") throw Error("ssh"); return m1 ? `${seen}\n${JSON.stringify(record(m1))}\n` : seen + "\n"; },
   post: (path, text) => writeFileSync(path, readFileSync(path, "utf8") + text), ...o,
