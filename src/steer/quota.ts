@@ -32,10 +32,9 @@ function num(v: string | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function isFuture(ts: string | null | undefined, now: number): boolean {
-  if (!ts) return false;
-  const ms = Date.parse(ts);
-  return Number.isFinite(ms) && ms > now;
+function isFuture(ts: string | null | undefined, now: number, remainingSeconds = 0): boolean {
+  const ms = Date.parse(ts ?? "");
+  return Number.isFinite(ms) ? ms > now : remainingSeconds > 0;
 }
 
 interface Window {
@@ -74,7 +73,7 @@ export function quotaFacts(c: Credential, now: number, check = true, checkWeekly
     : status === "error" ? 2
     : c.unavailable ? 3
     : isFuture(c.next_retry_after, now) || (c.cooldowns ?? []).some(cd =>
-      isFuture(cd.retry_at, now) || (!cd.retry_at && (cd.remaining_seconds ?? 0) > 0)) ? 4
+      isFuture(cd.retry_at, now, cd.remaining_seconds)) ? 4
     : checkWeekly && d7.exhausted ? 5 : h5.exhausted ? 6 : unified.exhausted && !representsFable(s) ? 7 : 0;
   return { reset5hMs: h5.resetMs, reset7dMs: d7.resetMs, util5h: h5.util, util7d: d7.util, block };
 }

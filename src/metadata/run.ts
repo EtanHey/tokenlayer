@@ -180,6 +180,7 @@ export async function project(manifestPath: string, outputPath: string) {
           gaps: ["UNINSPECTED_UPSTREAM_RECEIPT"], fullSourceContinuity: "UNKNOWN", basis: "UPSTREAM_HASHED_RECEIPT_ONLY" });
         source.uninspected++; receipt.uninspected++;
       }
+      if (!c.owner) source.unresolved.push("OWNING_HEADER_UNKNOWN");
       source.unresolved = [...new Set(source.unresolved)];
       source.continuity = source.unresolved.length || source.uninspected || c.continuity !== "OBSERVED" ? "UNKNOWN" : "OBSERVED";
       source.gapCoordinates = "metadata.ndjson:coordinate";

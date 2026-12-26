@@ -120,7 +120,7 @@ test("only verified local restore receipts use the structured path channel", asy
       const bytes = Buffer.from('synthetic transcript\\n');
       writeFileSync(file, bytes, {mode:0o600});
       const receipt = { file, sha256:createHash('sha256').update(bytes).digest('hex'), bytes:bytes.length,
-        rows:1, scope:'archived-contiguous-prefix', sourceComplete:'unknown' };
+        rows:1, scope:'archived-contiguous-prefix', sourceComplete:'unknown', redactedLines:0, byteExact:true };
       writeFileSync(join(dir,'receipt.json'), JSON.stringify(receipt), {mode:0o600});
       const mode = process.argv.at(-1);
       if (mode === 'changed') writeFileSync(file, Buffer.alloc(bytes.length, 120));
