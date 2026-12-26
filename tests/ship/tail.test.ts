@@ -53,6 +53,46 @@ test("daily aggregation counts a mid-read truncation as a failed file", async ()
   });
 });
 
+for (const mode of ["first", "equal", "inside", "longer", "ahead"]) {
+  test(`lost insert reply protects journal during rewrite: ${mode}`, async () => {
+    const path = join(dir, "retry.jsonl"), statePath = join(dir, "state");
+    const line = (tag: string) => JSON.stringify({ type: "user", text: tag.repeat(53) }) + "\n";
+    const [a, b, c, d, x] = ["A", "B", "C", "D", "X"].map(line);
+    const stored: string[] = [];
+    let loseReply = false;
+    const opts: ShipOptions = {
+      machine: "fixture", statePath, roots: [{ kind: "claude", dir }], rateBytesPerSec: 0,
+      clickhouse: { insert: async (_: string, rows: { generation: string }[]) => {
+        stored.push(...rows.map(r => r.generation));
+        if (loseReply) throw Error("reply lost after insert");
+      } } as ShipOptions["clickhouse"],
+    };
+    writeFileSync(path, a);
+    if (mode !== "first") await shipOnce(opts);
+    appendFileSync(path, b + c + d);
+    loseReply = true;
+    await expect(shipOnce(opts)).rejects.toBeInstanceOf(AggregateError);
+    loseReply = false;
+    const journal = () => readFileSync(statePath + ".generations", "utf8");
+    const before = journal();
+    expect(stored).toHaveLength(4);
+    // A later append puts the reserved end strictly inside the retry batch.
+    const extra = mode === "inside" ? a : "";
+    appendFileSync(path, extra);
+    const retry = mode === "first" ? a + b + c + d : mode === "ahead" ? b : b + c + d + extra;
+    const rewritten = a + b + c + x + extra + (mode === "longer" ? b : "");
+    await duringRead(retry.length, () => writeFileSync(path, rewritten), async () => {
+      await expect(shipOnce({ ...opts, batchBytes: retry.length })).rejects.toBeInstanceOf(AggregateError);
+    });
+    expect(journal()).toBe(before);
+    expect(stored).toHaveLength(4);
+    expect((await shipOnce(opts)).resets).toBe(1);
+    expect(stored[4]).toBeDefined();
+    expect(stored[4]).not.toBe(stored[0]);
+    expect((await shipOnce(opts)).lines).toBe(0);
+  });
+}
+
 for (const seed of [17, 59, 127]) {
   for (const mode of ["zero", "middle", "same", "longer", "replace", "append"]) {
     test(`ship checks ${mode} during read, seed ${seed}`, async () => {

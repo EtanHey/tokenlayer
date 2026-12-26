@@ -204,7 +204,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   last line waits for LF. Daily aggregation counts premature EOF as a failed file.
   Appends between passes cost one extra stat per batch and no extra data reads. If a write
   overlaps a read, growth alone cannot distinguish an append from a longer rewrite. In that
-  case the shipper verifies the bytes through the batch and any longer reserved prefix again.
+  case the shipper verifies the bytes through the batch and checks the reserved fingerprint
+  even when a retry crosses the end of the reservation. Only a longer reservation needs
+  additional reads beyond the batch.
   Matching bytes can ship immediately. A mismatch leaves the batch unreserved and unsent.
 - v1/v2 state upgrades atomically to v3 by discarding incompatible checkpoints and replaying files once.
   A durable replay list keeps previously tracked files eligible even under the daemon's 24-hour cutoff and

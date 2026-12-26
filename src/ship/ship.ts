@@ -414,7 +414,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             // Replay progress may trail the verified archive prefix. Never discard its
             // fingerprint: a crash here must still detect rewrites of the archived suffix.
             if (opts.shouldStop?.()) break;
-            const protectedPrefix = generations.files[path];
+            const saved = generations.files[path];
             if (opened) {
               const current = statSync(path);
               if ([opened, current].some(s => s.dev !== original.dev || s.ino !== original.ino ||
@@ -424,13 +424,16 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               // another hash. Compare the actual parser bytes and any journal ahead.
               if (current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
                 const check = prefixHash(path, nextOffset);
+                // The lost insert can end inside this retry or beyond it.
+                const end = saved?.offset;
                 if (check.copy().digest("hex") !== fingerprint ||
-                  (protectedPrefix?.generation === cp.generation && protectedPrefix.offset > nextOffset &&
-                    prefixHash(path, protectedPrefix.offset, nextOffset, check).digest("hex") !== protectedPrefix.fingerprint))
+                  (saved?.generation === cp.generation && end > cp.offset &&
+                    (end > nextOffset ? prefixHash(path, end, nextOffset, check)
+                      : hash.copy().update(raw.subarray(0, end - cp.offset))).digest("hex") !== saved.fingerprint))
                   throw Error("file rewritten during read");
               }
             }
-            if (!protectedPrefix || protectedPrefix.generation !== cp.generation || nextOffset >= protectedPrefix.offset) {
+            if (!saved || saved.generation !== cp.generation || nextOffset >= saved.offset) {
               generations.files[path] = { ...cp, offset: nextOffset, fingerprint, parser };
             }
             writeState(generationPath, generations);
