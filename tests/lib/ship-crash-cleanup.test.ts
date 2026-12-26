@@ -8,14 +8,17 @@ test("ship crash helper finishes when the owned child's Bun exit promise stalls"
   const child = Bun.spawn([process.execPath, "-e", `
     const spawn = Bun.spawn;
     let owned;
-    let kills = 0;
+    let kills = 0, deadline;
     Bun.spawn = () => {
       owned = spawn([process.execPath, '-e', 'console.log("CRASH_BOUNDARY"); setInterval(() => {}, 1000)'], { stdout: 'pipe', stderr: 'pipe' });
       return { pid: owned.pid, stdout: owned.stdout, stderr: owned.stderr,
         exitCode: null, signalCode: null, exited: new Promise(() => {}),
-        kill(signal) { if (signal !== 'SIGKILL') throw Error('wrong signal'); kills++; owned.kill(signal); } };
+        kill(signal) {
+          if (signal !== 'SIGKILL') throw Error('wrong signal');
+          if (++kills === 1) deadline = setTimeout(() => { console.error('crash helper stalled'); process.exit(86); }, 500);
+          owned.kill(signal);
+        } };
     };
-    const deadline = setTimeout(() => { console.error('crash helper stalled'); process.exit(86); }, 500);
     const { killAt } = await import(${JSON.stringify(module)});
     try {
       await killAt({ clickhouse: { config: {} } }, 'after', 1, 'synthetic-owned-directory');
