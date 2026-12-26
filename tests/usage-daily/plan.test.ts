@@ -137,6 +137,115 @@ describe("days stored under `Gits`, T3's newer worktree folder, move to the real
   });
 });
 
+describe("a session's folder appears or disappears", () => {
+  const use = (project: string, output_tokens = 100, patch: Patch = {}) =>
+    row(0, { client: "t3-stamped", project, output_tokens, ...patch });
+  const total = (rows: UsageDailyRow[]) => rows.reduce((sum, r) => sum + r.output_tokens, 0);
+
+  for (const [before, now, fromGits] of [
+    ["Gits", "(other)", false], ["(other)", "repo", true], ["repo", "(other)", false],
+    ["Gits", "repo", true], // control: the former rule still accounts for the whole move
+  ] as const) {
+    test(`${before} to ${now} counts 100 once, even on retry`, () => {
+      let stored = [use(before)];
+      const computed = [use(now)];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { after, plan } = run(stored, computed, undefined, fromGits ? computed : []);
+        expect(total(after)).toBe(100);
+        expect(after).toEqual(computed);
+        expect(plan.held).toEqual([]);
+        stored = after;
+      }
+    });
+  }
+
+  test("one of two sessions moves into an existing key while another project grows", () => {
+    const stored = [use("(other)", 120, { sessions: 2, messages: 2 }), use("repo", 30), use("third", 8)];
+    const computed = [use("(other)", 20), use("repo", 130, { sessions: 2, messages: 2 }), use("third", 15)];
+    const { after, plan } = run(stored, computed, undefined, [use("repo")]);
+    expect(total(after)).toBe(165);
+    expect(after).toEqual(computed);
+    expect(plan.held).toEqual([]);
+  });
+
+  test("partial evidence holds both sides and still publishes distinct usage", () => {
+    const old = use("(other)", 100, { input_tokens: 10 });
+    const growth = use("repo", 13, { model: "another" });
+    const computed = [use("repo", 100, { input_tokens: 9 }), growth];
+    const { after, plan } = run([old], computed);
+    expect(after).toEqual([old, growth]);
+    expect(plan.held).toMatchObject([{ project: "(other)", reason: "would-lower" }]);
+  });
+
+  test("new use in the sending and receiving projects is still published", () => {
+    const stored = [use("repo"), use("(other)", 30)];
+    const computed = [use("repo", 17), use("(other)", 141)];
+    expect(run(stored, computed).after).toEqual(computed);
+  });
+
+  test("two indistinguishable destinations stay held, even on retry", () => {
+    const stored = [use("(other)")];
+    const computed = [use("one"), use("two")];
+    for (let i = 0; i < 2; i++) {
+      const { after, plan } = run(stored, computed);
+      expect(after).toEqual(stored);
+      expect(plan.held).toMatchObject([{ project: "(other)", reason: "would-lower" }]);
+    }
+  });
+
+  test("a hold in the receiving project also keeps the sending key", () => {
+    const stored = [use("(other)"), use("repo", 30, { client: "agent-sdk", harness: "claude" })];
+    const { after, plan } = run(stored, [use("repo")]);
+    expect(after).toEqual(stored);
+    expect(plan.held).toMatchObject([{ project: "repo", reason: "would-lower" }]);
+  });
+
+  test("the known Gits share moves alongside a session that lost its folder", () => {
+    const known = use("repo", 40);
+    const computed = [known, use("(other)", 60)];
+    for (const name of ["Gits", "gits"]) {
+      const { after, plan } = run([use(name)], computed, undefined, [known]);
+      expect(after).toEqual(computed);
+      expect(plan.held).toEqual([]);
+    }
+  });
+
+  for (const label of [{ client: "t3-stamped" }, { client: "agent-sdk", harness: "claude" }]) {
+    test(`a backfilled ${label.client} can refresh but cannot move`, () => {
+      for (const project of ["Gits", "(other)", "repo"]) {
+        const stored = [use(project, 100, { ...label, source: "backfill" })];
+        const computed = [use("destination", 100, label)];
+        const { after, plan } = run(stored, computed, undefined, computed);
+        expect(after).toEqual(stored);
+        expect(plan.held).toMatchObject([{ reason: "unverified-source" }]);
+        const refreshed = [use(project, 125, label)];
+        expect(run(stored, refreshed).after).toEqual(refreshed);
+      }
+    });
+  }
+
+  test("seed 157: moving sessions never change any token total", () => {
+    let seed = 157;
+    const pick = (n: number) => ((seed = (Math.imul(seed, 1664525) + 0x3c6ef35f) >>> 0) >>> 8) % n;
+    const projects = ["(other)", "alpha", "beta", "gamma"];
+    const sessions = Array.from({ length: 12 }, (_, i) => ({ project: projects[i % 4]!, tokens: i + 1 }));
+    const truth = sessions.reduce((sum, s) => sum + s.tokens, 0);
+    let stored: UsageDailyRow[] = [];
+    for (let step = 0; step < 100; step++) {
+      const session = sessions[pick(sessions.length)]!;
+      session.project = projects[(projects.indexOf(session.project) + 1 + pick(3)) % 4]!;
+      const computed = projects.flatMap(project => {
+        const here = sessions.filter(s => s.project === project);
+        return here.length ? [row(here.reduce((sum, s) => sum + s.tokens, 0),
+          { project, client: "t3-stamped", sessions: here.length, messages: here.length })] : [];
+      });
+      stored = run(stored, computed).after;
+      for (const counter of DAILY_COUNTERS) expect(stored.reduce((sum, r) => sum + r[counter], 0)).toBe(truth);
+      expect(vectors(stored)).toEqual(vectors(computed));
+    }
+  });
+});
+
 describe("legacy rows whose provenance cannot be proven stay as they are, and independent usage still lands", () => {
   test("R1-1: a backfill-written legacy row is kept and its native twin is not added, so nothing counts twice", () => {
     const stored = [row(100, { source: "backfill" })];
