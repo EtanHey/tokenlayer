@@ -12,8 +12,9 @@ import { pairedSamples } from './paired.mjs';
 // With that record in RATCHET_ROWS_RECORD the judge takes its values and measures only the suites' own rows.
 // A record that is missing or does not fit stops the judge: it is no red main, and nothing is measured again.
 const SUITE_ROWS = ['unit-tests-pass', 'unit-tests-count', 'integration-tests-ran'];
-// Linux takes at most 128 KiB in one environment variable.
-const RECORD_LIMIT = 120_000;
+// The first step of `ci` holds this record and the four suite records in one variable, and Linux takes 128 KiB there.
+const RECORD_LIMIT = 16_000;
+const isIngest = r => r.id === 'ship-ingest-rows-s' && r.runner === 'ci' && r.command === 'bun ratchet/r1.ts ship-ingest-rows-s';
 export function budget(row, baseline) {
   if (row.growth !== undefined || row.allowance !== undefined) {
     if (!Number.isFinite(baseline)) return NaN;
@@ -104,7 +105,7 @@ function withMain(path, work) {
 }
 // Both trees' values of these rows, one command after another.
 function measureRows(rows, baseRows, scratch) {
-  const ingest = rows.find(r => r.id === 'ship-ingest-rows-s' && r.runner === 'ci' && r.command === 'bun ratchet/r1.ts ship-ingest-rows-s');
+  const ingest = rows.find(isIngest);
   const regular = rows.filter(r => r !== ingest);
   let baseline = {};
   const skippedOnMain = new Set();
@@ -161,10 +162,15 @@ function handedOver(text, rows, about) {
   if (unknown.length) refuse(`has rows that nobody asked for: ${unknown.join(', ')}`);
   const missing = apart.filter(r => !Object.hasOwn(values, r.id));
   if (missing.length) refuse(`lacks rows: ${missing.map(r => r.id).join(', ')}`);
-  // null is a row that failed to measure. What that means is the judge's to say.
-  const fits = (row, value) => value === null || (row.direction === 'pass' ? value === true : Number.isFinite(value));
+  // Only what the measuring can make. null is a row that failed to measure, and the judge says what that means; ingest
+  // stops the measuring instead. No upper limit: a false but likely number would pass that too.
+  const fits = (row, value) => {
+    if (value === null) return !isIngest(row);
+    if (row.direction === 'pass') return value === true;
+    return Number.isFinite(value) && (isIngest(row) || row.id === 'redactor-throughput-mbps' ? value > 0 : value >= 0);
+  };
   const broken = apart.filter(r => !Array.isArray(values[r.id]) || values[r.id].length !== 2 || !values[r.id].every(value => fits(r, value)));
-  if (broken.length) refuse(`has unreadable values for: ${broken.map(r => r.id).join(', ')}`);
+  if (broken.length) refuse(`has impossible values for: ${broken.map(r => r.id).join(', ')}`);
   return values;
 }
 export function main(path) {
@@ -186,7 +192,8 @@ export function main(path) {
       const limit = budget(row, hasBase && !(mainRed && row.direction !== 'pass') ? before : undefined);
       const delta = Number.isFinite(values[row.id]) && Number.isFinite(before) ? values[row.id] - before : 'n/a';
       const excess = row.direction === 'min' ? limit - values[row.id] : values[row.id] - limit;
-      if (!pass) console.error(`${row.id}: ${Number.isFinite(excess) && Number.isFinite(values[row.id]) ? `+${Number(excess.toFixed(3))} ${row.unit ?? 'units'} ${row.direction === 'min' ? 'below floor' : 'over budget'}` : 'missing measurement'}`);
+      const missing = Object.hasOwn(apart, row.id) ? 'missing measurement. The job property measured this row; run that job again, not only this one.' : 'missing measurement';
+      if (!pass) console.error(`${row.id}: ${Number.isFinite(excess) && Number.isFinite(values[row.id]) ? `+${Number(excess.toFixed(3))} ${row.unit ?? 'units'} ${row.direction === 'min' ? 'below floor' : 'over budget'}` : missing}`);
       lines.push(`| ${[row.id, row.metric, hasBase ? (mainRed ? `main red (${before ?? 'MISSING'})` : before) : 'bootstrap', values[row.id], limit, typeof delta === 'number' ? `${delta >= 0 ? '+' : ''}${Number(delta.toFixed(3))}` : delta, !pass ? 'FAIL' : row.reportOnly === true ? 'REPORT ONLY' : 'PASS'].map(cell).join(' | ')} |`);
     }
     for (const row of rows.filter(r => r.runner === 'm1')) lines.push(`| ${[row.id, row.metric, 'pending deploy', 'pending deploy', row.ceiling, 'n/a', 'REPORT ONLY'].map(cell).join(' | ')} |`);

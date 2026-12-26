@@ -13,7 +13,7 @@ test('max regression, missing values, and pass failures fail closed', () => {
   expect(evaluate({ direction: 'pass' }, false, true)).toBe(false);
 });
 
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -273,9 +273,11 @@ test('measured on one machine and judged on another gives the same table and exi
     expect(measured.ran).toEqual([...apart, ...apart]); // main's tree, then the PR's; no suite
     const judged = run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: readFileSync(file, 'utf8') });
     expect(judged.ran).toEqual(['suite', 'suite']);
-    expect(judged.answer).toEqual(together.answer);
+    // The one difference: here a rerun of `ci` alone would only read the same missing value again.
+    expect(judged.answer).toEqual({ ...together.answer, verdicts: together.answer.verdicts.map(line => line.replace(/(: missing measurement)$/, `$1${again}`)) });
     return judged.answer;
   };
+  const again = '. The job property measured this row; run that job again, not only this one.';
   let main = '';
   try {
     for (const path of ['ratchet', 'tests']) mkdirSync(join(cwd, path), { recursive: true });
@@ -292,7 +294,7 @@ test('measured on one machine and judged on another gives the same table and exi
     let head = commit('the PR');
     const red = bothWays();
     expect(red.status).toBe(1);
-    expect(red.verdicts).toEqual(['over: +1 bytes over budget', 'null-on-main: missing measurement', 'null-here: missing measurement', 'fails-here: missing measurement']);
+    expect(red.verdicts).toEqual(['over: +1 bytes over budget', `null-on-main: missing measurement${again}`, `null-here: missing measurement${again}`, `fails-here: missing measurement${again}`]);
     for (const line of ['| passes | about passes | true | true | true | n/a | PASS |', '| over | about over | 100 | 111 | 110 | +11 | FAIL |',
       '| fixed-here | about fixed-here | main red (MISSING) | true | true | n/a | PASS |', '| null-on-main | about null-on-main | MISSING | 100 | NaN | n/a | FAIL |',
       '| null-here | about null-here | 100 | MISSING | 110 | n/a | FAIL |', '| unit-tests-count | about unit-tests-count | main red (MISSING) | 1 | 1 | n/a | PASS |',
@@ -312,12 +314,32 @@ test('measured on one machine and judged on another gives the same table and exi
     const about = { version: 1, base: main, measured: main, candidate: head, rows: new Bun.CryptoHasher('sha256').update(readFileSync(join(cwd, 'ratchet/rows.json'))).digest('hex') };
     expect(whole).toEqual({ ...about, values: { passes: [true, true], within: [100, 100], over: [100, 100], 'fixed-here': [null, true],
       'null-on-main': [100, 100], 'null-here': [100, 100], 'fails-here': [true, true], 'only-said': [100, 500] } });
+    // Only the suites' rows are measured here, so for them `ci` is the right job to run again.
+    rmSync(join(cwd, 'suite-is-fixed'));
+    expect(run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: JSON.stringify(whole) }).answer.verdicts)
+      .toEqual(['unit-tests-pass', 'unit-tests-count', 'integration-tests-ran'].map(id => `${id}: missing measurement`));
+    put({ 'suite-is-fixed': '' });
+
+    // The two timed rows have rules of their own. Nothing here measures them, so their numbers are invented.
+    const speed = row('redactor-throughput-mbps', { ...min, command: 'node ratchet/measure.mjs redactor' });
+    const ingest = row('ship-ingest-rows-s', { ...min, ceiling: 0, command: 'bun ratchet/r1.ts ship-ingest-rows-s' });
+    put({ 'ratchet/rows.json': JSON.stringify({ schema: 1, rows: [...rows, speed, ingest] }) });
+    whole.rows = new Bun.CryptoHasher('sha256').update(readFileSync(join(cwd, 'ratchet/rows.json'))).digest('hex');
+    Object.assign(whole.values, { [speed.id]: [20, 21.5], [ingest.id]: [40_000.5, 41_000] });
+
     const { over: _, ...lacking } = whole.values;
     const change = (patch: object) => JSON.stringify({ ...whole, ...patch }), value = (id: string, pair: unknown) => change({ values: { ...whole.values, [id]: pair } });
+    const long = (bytes: number) => change({ more: 'x'.repeat(bytes - change({ more: '' }).length) });
+    // The floor report on main gets the speed that was measured there.
+    const largest = run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: long(16_000) });
+    expect([largest.answer.status, largest.answer.output], largest.stderr).toEqual([0, 'median=21.5\n']);
+    // A number can be 0, and the redactor can fail. Both are for the judge.
+    expect(run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: value('over', [0, 0]) }).answer.status).toBe(0);
+    expect(run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: value(speed.id, [20, null]) }).answer.verdicts).toEqual([`${speed.id}: missing measurement${again}`]);
     for (const [name, record, sentence] of [
       ['nothing', '', 'is missing'],
       ['cut short', JSON.stringify(whole).slice(0, -20), 'is cut short'],
-      ['too long', change({ more: 'x'.repeat(120_000) }), 'is over 120000 bytes'],
+      ['too long', long(16_001), 'is over 16000 bytes'],
       ['null', 'null', 'has another format'],
       ['another format', change({ version: 2 }), 'has another format'],
       ['another base', change({ base: head }), `is about another base commit (${head}, not ${main})`],
@@ -329,9 +351,13 @@ test('measured on one machine and judged on another gives the same table and exi
       ['a row too few', change({ values: lacking }), 'lacks rows: over.'],
       ['a row nobody knows', value('other', [1, 1]), 'has rows that nobody asked for: other.'],
       ["a suite's row", value('unit-tests-pass', [true, true]), 'has rows that nobody asked for: unit-tests-pass.'],
-      ['one value', value('over', [100]), 'has unreadable values for: over.'],
-      ['a number as text', value('over', ['100', 100]), 'has unreadable values for: over.'],
-      ['a number for yes', value('passes', [1, 1]), 'has unreadable values for: passes.'],
+      ['one value', value('over', [100]), 'has impossible values for: over.'],
+      ['a number as text', value('over', ['100', 100]), 'has impossible values for: over.'],
+      ['a number for yes', value('passes', [1, 1]), 'has impossible values for: passes.'],
+      ['a negative number', value('over', [100, -1]), 'has impossible values for: over.'],
+      ['no speed of the redactor', value(speed.id, [0, 21.5]), 'has impossible values for: redactor-throughput-mbps.'],
+      ['no speed of ingest', value(ingest.id, [0, 0]), 'has impossible values for: ship-ingest-rows-s.'],
+      ['ingest that failed', value(ingest.id, [40_000, null]), 'has impossible values for: ship-ingest-rows-s.'],
     ] as const) {
       const refused = run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: record });
       expect(refused.answer, name).toEqual({ status: 1, table: '', verdicts: [], output: '', summary: '' });
@@ -341,11 +367,10 @@ test('measured on one machine and judged on another gives the same table and exi
     }
     expect(run(['measure']).answer.status).toBe(1);
 
-    // The floor report on main gets the speed that was measured there. A new row needs a new record.
-    const speed = row('redactor-throughput-mbps', { ...min, command: 'node ratchet/measure.mjs redactor' });
-    put({ 'ratchet/rows.json': JSON.stringify({ schema: 1, rows: [...rows, speed] }) });
-    const hash = new Bun.CryptoHasher('sha256').update(readFileSync(join(cwd, 'ratchet/rows.json'))).digest('hex');
-    const fast = run(['ratchet/rows.json'], { RATCHET_ROWS_RECORD: change({ rows: hash, values: { ...whole.values, [speed.id]: [20, 21.5] } }) });
-    expect([fast.answer.status, fast.answer.output]).toEqual([0, 'median=21.5\n']);
+    // A record that the judge would refuse for its length is not written either.
+    put({ 'ratchet/rows.json': JSON.stringify({ schema: 1, rows: [row('x'.repeat(16_000), { ...max, command: 'echo 1' })] }) });
+    const tooLong = run(['measure', join(dir, 'too-long.json')]);
+    expect([tooLong.answer.status, existsSync(join(dir, 'too-long.json'))]).toEqual([1, false]);
+    expect(tooLong.stderr).toContain('the record of the measured rows is over 16000 bytes');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);

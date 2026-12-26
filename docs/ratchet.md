@@ -37,7 +37,8 @@ If the disclosure was wrong, fix the label or the exact line and choose **Re-run
 The judge checks the four saved suite records and the record of the measured rows against the same commits before using them.
 
 **A rerun of `ci` alone measures nothing again.** When a row was missing or a timed row looks like noise, run the job
-`property` again, from its page or with `gh run rerun --job <job ID>`. `ci` follows by itself.
+`property` again, from its page or with `gh run rerun --job <job ID>`. `ci` follows by itself. The red line of a
+missing row says which job measured it.
 
 The check covers the disclosure at read time. Previously, removing either part started another run. Now even
 removing it after green leaves the check green. A reviewer can notice the removal, and the next PR run reads
@@ -97,15 +98,17 @@ compares two trees on one machine, with no suite beside it. The values go to `ci
 measured commit, the PR's commit and the hash of the PR's `ratchet/rows.json`. A row that failed to measure is `null`
 there and is judged like any missing measurement. If the measuring itself stops, `property` is red.
 
-The judge gets that record in `RATCHET_ROWS_RECORD`. One that is missing, cut short, too long, about another commit or
-rows file, or that has a row too few or too many, stops it with one sentence. It never counts as a red `main`, and
+The judge gets that record in `RATCHET_ROWS_RECORD`. One that is missing, cut short, over 16,000 bytes, about another
+commit or rows file, or that has a row too few or too many or a value that the measuring cannot make (a negative
+number, a speed of 0), stops it with one sentence. It never counts as a red `main`, and
 nothing is measured again. Without the variable, as in a local run, `table.mjs` measures everything itself.
 
 A base from before this has a judge that measures every row in `ci`. `property` says so and hands nothing over. For
 such a base `ci` still installs the packages and ClickHouse.
 
 Unlike the suites of `main`, `main`'s numbers for these rows come from a machine on which the PR's code has already run.
-That was so in `ci` too: the package install came first there, and now the property suite does as well.
+That was so in `ci` too: the package install came first there, and now the property suite does as well. The checks on
+the record find mistakes. They do not stop code that makes up a likely number.
 
 First-adoption boundary: base `e1cd4224f3d6adc84f46c899cf043f5702104667` predates this guard. Only that SHA runs its own trusted legacy measurements and then the new candidate judge; that reviewed bootstrap cannot prove the new guard's trust until merged. Every later base must supply the guard; there is no generic fallback. Workflow changes still require review; the lead must separately require this check in branch protection.
 
