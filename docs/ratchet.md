@@ -194,9 +194,10 @@ Four things once kept it quiet without that being so. What the owner sees now:
   that refuses or a hub that restarts is over in minutes, and two readings with a sleeping Mac or a corrected clock between
   them prove no hour. A readable run, or a `skip`, starts both again.
 - **ssh to the M4 is refused or cut off.** The grace after a wake is given only when the M4's own clock is in the answer.
-  Without it, `usage_json_age_s` and `ship_heartbeat_age_s_m4` are `MISSING` at once and `hub_tells_the_truth` cannot be read
-  (the case above). `ship_heartbeat_failing_m4` stays held: the age row asks the same way and has the alarm. An M4 that is
-  asleep or away never posts.
+  A refused key or broken command makes `usage_json_age_s` and `ship_heartbeat_age_s_m4` missing at once.
+  If the age probe stops ssh at 13 seconds, it counts as unreadable and posts after five consecutive runs over at least
+  60 minutes. When ssh itself reports that the M4 is unreachable, the row stays quiet. `hub_tells_the_truth` treats a
+  broken probe as unreadable. `ship_heartbeat_failing_m4` stays held because the age row raises the alarm.
 
 `claude_burn_2h` catches an idle Claude week (whatever is left at the weekly reset is lost) and a week burnt too fast.
 It reads the hub's own `anthropic-ratelimit-unified-7d-utilization` and `-7d-reset` in `proxy_usage.ratelimit`

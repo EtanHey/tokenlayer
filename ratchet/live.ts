@@ -80,7 +80,9 @@ if (id === 'claude_burn_2h') {
   };
   for (let i = 0; i < 20; i++) {
     load.sample();
-    const signal = AbortSignal.timeout(1000);
+    // Count the first 200 among the 20 at its actual duration, even above 1 s. Never retry an unconfirmed key.
+    const limit = i === 0 ? 5000 : 1000;
+    const signal = AbortSignal.timeout(limit);
     const start = performance.now();
     let response: Response | undefined;
     try {
@@ -90,11 +92,16 @@ if (id === 'claude_burn_2h') {
       if (response.status !== 200) finish(null, `the hub answered ${response.status}`);
       if (!Array.isArray((await response.json() as { files?: unknown } | null)?.files)) finish(null, 'the hub answered 200 with no files list');
       samples.push(performance.now() - start);
-    } catch {
-      if (!signal.aborted) finish(null, response ? 'the hub answered 200 with no files list' : 'hub connection failed');
-      samples.push(1000);
-      // Eleven timeouts put even the tenth sample at or above the limit. Silence alone proves no latency.
-      if (++timedOut === 11) finish(samples.length === timedOut ? null : 1000, `stopped after ${timedOut} of 20 timed out`);
+    } catch (error) {
+      if (!response) {
+        if (!signal.aborted) finish(null, 'hub connection failed');
+        if (!i) finish(null, 'no answer in 5 s');
+      } else if (!signal.aborted) {
+        finish(null, error instanceof SyntaxError ? 'the hub answered 200 with no files list' : 'hub connection broke during the 200 response');
+      }
+      samples.push(limit);
+      // Eleven timeouts put even the tenth sample at or above one second.
+      if (++timedOut === 11) finish(1000, `stopped after ${timedOut} of 20 timed out`);
     }
   }
   finish(samples.sort((a, b) => a - b)[id.includes('p50') ? 9 : 18]!, `${timedOut} of 20 timed out`);

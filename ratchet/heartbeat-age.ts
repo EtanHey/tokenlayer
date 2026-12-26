@@ -33,10 +33,11 @@ export function heartbeatAge(probe: Probe | 'local', beat: { ageS: number | null
 export async function readHeartbeatAge(machine: HeartbeatMachine, query: (sql: string, signal: AbortSignal) => Promise<{ n: number | string; age_s: number | string }[]>,
   host = process.env.TOKENLAYER_M4_HOST || USAGE_HOST): Promise<number | null | 'skip' | Measured> {
   // Probe first: an asleep M4 never needs the query.
-  const probe = machine === 'm1' ? 'local' : sshM4(WAKE_REMOTE, host, 10_000);
+  // Allow two 5 s connection attempts. SSH plus the store take at most 13 + 12 = 25 s of the row's 30 s.
+  const probe = machine === 'm1' ? 'local' : sshM4(WAKE_REMOTE, host, 13_000);
   if (probe !== 'local') {
-    // The store can date a beat but cannot tell whether the M4 slept since it, so a wake timeout holds state.
-    if (probe.timedOut || (unreachable(probe) && /timed out/i.test(probe.stderr))) return { value: 'skip', say: 'M4 ssh timed out' };
+    // Our deadline says nothing about sleep. Let repeated unreadable probes raise the age alarm.
+    if (probe.timedOut) return { value: 'skip', unreadable: 'M4 ssh timed out' };
     if (unreachable(probe)) return 'skip';
     if (probe.exitCode !== 0 || !Number.isFinite(awakeSeconds(probe.stdout))) return { value: null, say: 'M4 ssh probe failed' };
   }
@@ -65,7 +66,7 @@ export type FailingWindow = { n: number; ok: number; classes: string[] };
 /**
  * Fails (value = the failing beats) when every beat in the window carries an error class. 'skip' holds the row's
  * state: no beat in the window (silence is the age row's job, and an asleep M4 must not clear a FAIL), the M4
- * unreachable, a broken probe (the age row reports it), or an M4 awake for less than the window, whose window
+ * unreachable, a broken probe (the age row reports local timeouts after five runs over an hour), or an M4 awake for less than the window, whose window
  * still holds passes from before the network came back.
  */
 export function heartbeatFailing(probe: Probe | 'local', win: FailingWindow): Measured | 'skip' {

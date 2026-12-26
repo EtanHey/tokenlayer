@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIVE_QUERY_SQL } from "../../ratchet/live-sql";
-import { liveRows, type Row } from "../../ratchet/live-schedule";
+import { liveRows, plan, type Row } from "../../ratchet/live-schedule";
+import { readHeartbeatAge } from "../../ratchet/heartbeat-age";
+import * as usage from "../../ratchet/usage-age";
 import { childEnv } from "../support/child-process";
 
 const ID = "ch_live_query_p95_ms", RUNS = 20;
@@ -205,7 +207,7 @@ async function hubJob(name: string, answer: (n: number) => Response | Promise<Re
 const slowHub = async () => { await Bun.sleep(1250); return Response.json({ files: [] }); };
 test("hub timeouts count as slow samples, with the same load reading as the store", async () => {
   for (const id of [p95, p50]) {
-    const { requests, posts, log } = await hubJob(id, n => n <= 2 ? slowHub() : Response.json({ files: [] }), id);
+    const { requests, posts, log } = await hubJob(id, n => n === 2 || n === 3 ? slowHub() : Response.json({ files: [] }), id);
     expect(requests).toBe(20);
     expect(log.say[id]).toMatch(/2 of 20 timed out; load \d+\.\d/);
     if (id === p95) expect(posts[0]).toContain(`FAIL ${id}: value 1000, threshold ≤ 250 ms; 2 of 20 timed out; load `);
@@ -236,23 +238,72 @@ test("hub connection refused says why", async () => {
   const refused = await jobs("refused", undefined, [p95], { TOKENLAYER_HUB_URL: url, CLIPROXY_MGMT_KEY: "private" })();
   expect(refused.posts[0]).toContain("value MISSING, threshold ≤ 250 ms; hub connection failed");
 });
-test("hub silence is MISSING before 20 requests", async () => {
-  const { requests, posts } = await hubJob("silent", slowHub);
-  expect(requests).toBeLessThan(20);
-  expect(posts[0]).toContain(`value MISSING, threshold ≤ 250 ms; stopped after ${requests} of 20 timed out`);
+for (const status of [401, 403]) test(`repair: slow ${status} stops after one request`, async () => {
+  const { requests, posts } = await hubJob("late" + status, async () => { await Bun.sleep(1250); return new Response("", { status }); });
+  expect(requests).toBe(1);
+  expect(posts[0]).toContain(`the hub answered ${status}`);
+}, 18_000);
+const good = () => Response.json({ files: [] });
+test("repair: no first answer stops after one request", async () => {
+  const { requests, posts } = await hubJob("silent", async () => { await Bun.sleep(6000); return good(); });
+  expect(requests).toBe(1);
+  expect(posts[0]).toContain("value MISSING, threshold ≤ 250 ms; no answer in 5 s");
+}, 18_000);
+test("repair: a slow first success counts, a later refusal stops", async () => {
+  const first = await hubJob("late-good", n => n === 1 ? slowHub() : good());
+  expect(first.requests).toBe(20);
+  expect(first.log.say[p95]).toContain("0 of 20 timed out");
+  const mid = await hubJob("mid", n => n === 7 ? new Response("", { status: 403 }) : good());
+  expect(mid.requests).toBe(7);
+  expect(mid.posts[0]).toContain("the hub answered 403");
+});
+test("repair: eleven stalled bodies after a good answer settle even p50", async () => {
+  const { requests, posts } = await hubJob("body", n => n === 1 ? good() : new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode("{")); },
+  })), p50);
+  expect(requests).toBe(12);
+  expect(posts[0]).toContain("value 1000, threshold ≤ 100 ms; stopped after 11 of 20 timed out");
 }, 19_000);
+test("repair: a broken body is distinct from invalid JSON", async () => {
+  const hub = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: {
+    data(socket) {
+      socket.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{");
+      setTimeout(() => socket.end(), 50);
+    },
+  } });
+  try {
+    const { posts } = await jobs("broken", undefined, [p95], { TOKENLAYER_HUB_URL: `http://127.0.0.1:${hub.port}`, CLIPROXY_MGMT_KEY: "private" })();
+    expect(posts[0]).toContain("hub connection broke during the 200 response");
+  } finally { hub.stop(true); }
+});
 
 function heartbeatJob(name: string, script: string) {
   writeFileSync(join(home, "ssh"), "#!/bin/sh\n" + script, { mode: 0o755 });
   return jobs(name, { version: 3, rows: { [beat]: "fail" } }, [beat], { PATH: home, TOKENLAYER_M4_HOST: "fixture.invalid" });
 }
-test("heartbeat holds an open failure while the M4 wake check times out", async () => {
-  processes = () => '{"n":1,"age_s":10}\n';
-  const { posts, log } = await heartbeatJob("wake", "exec /bin/sleep 12")();
-  expect(posts).toEqual([]);
-  expect(log.fail).toEqual([beat]);
-  expect(log.say[beat]).toContain("ssh timed out");
-}, 18_000);
+test("repair: the age alarm survives repeated local ssh timeouts, but sleep stays quiet", async () => {
+  const row = rows.find(r => r.id === beat)!;
+  const ssh = spyOn(usage, "sshM4");
+  try {
+    async function runs(ms: number, reply: usage.Probe) {
+      ssh.mockImplementation((_, __, limit = 0) => ms > limit ? { timedOut: true, exitCode: null, stdout: "", stderr: "" } : reply);
+      const age = await readHeartbeatAge("m4", async () => [{ n: 1, age_s: 5000 }]);
+      const result = { row, ...(age && typeof age === "object" ? age : { value: age }) };
+      let last = plan([], {}, new Date(0));
+      return Array.from({ length: 6 }, (_, i) => {
+        last = plan([result], last.state, new Date(i * 900_000), {}, last);
+        return last.lines.join("");
+      });
+    }
+    const awake = { exitCode: 0, stdout: "wake\nboot\nnow 9000", stderr: "" };
+    expect(await runs(14_000, awake)).toEqual(["", "", "", "", expect.stringContaining("M4 ssh timed out, for 60 min"), ""]);
+    expect((await runs(12_000, awake))[0]).toContain("value 5000");
+    expect(await runs(10_500, { exitCode: 255, stderr: "Operation timed out", stdout: "" })).toEqual(Array(6).fill(""));
+  } finally { ssh.mockRestore(); }
+});
+test("repair: ssh refusal names the probe", async () => {
+  expect((await heartbeatJob("denied", "exit 255")()).posts[0]).toContain("M4 ssh probe failed");
+});
 
 test("heartbeat names a store timeout and still fails on an awake Mac's first stale beat", async () => {
   const awake = "echo wake; echo boot; echo now 5000";
