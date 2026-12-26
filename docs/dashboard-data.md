@@ -223,8 +223,12 @@ readings that are not their hour's last (`liveOnly`), which leaves the line at t
 data at one reading per 10 s for two accounts, it returned 3,940 rows in about 300 ms against 1.04 million raw rows.
 Vendor readings (about 26 ms) are read on every refresh. The chart's recorded lines keep their hourly display queries.
 
-`GET /api/agents` returns `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s}]}` for m1
-and m4. Missing heartbeats have null age. This poll omits the seven-day hourly query and hub reads.
+`GET /api/agents` (read by BrainBar) returns
+`{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s, heartbeat_result, stale}]}` for m1 and m4.
+`heartbeat_result` is the last beat's `"ok"` or `"error"`. `stale` is true when the last beat reported an error, is over
+three minutes old or is missing, so the counts may be low; a small `heartbeat_age_s` alone does not mean healthy. Both
+have the same values as in `/api/overview` and were added later: a reader that does not know them can ignore them.
+Missing heartbeats have null age and result. This poll omits the seven-day hourly query and hub reads.
 
 ## Usage summary for menu-bar apps (`GET /api/usage`, `src/dashboard/usage-api.ts`)
 
@@ -258,7 +262,11 @@ can still get it.
   is null, and the lab's value is its tightest current pool. When every live pool (or a single meter) is past its
   reset, Antigravity falls back to the hand reading; any other lab is stale with null. Codex and Grok Build re-choose
   their binding window at `as_of`: when it has reset since the snapshot was read, the tightest window still current
-  gives the lab's value, provided the reading is at most 10 minutes old and at most 60 s ahead of `as_of`.
+  gives the lab's value.
+- Every reading from the M4 transfer (Codex, Grok Build and Antigravity alike) counts only while it is at most 10 minutes
+  old and at most 60 s ahead of `as_of`, whatever the snapshot's own `stale` flag says: that flag was set when the
+  snapshot was taken. Outside those limits, or without a read time, Antigravity takes the hand reading and any other lab
+  is stale with null. agy's own file (30 minutes) and the hand reading (its window lengths) keep their own limits.
 - Antigravity falls back to the hand reading (`source: "hand"`): used = 100 − left; each window counts for its own
   length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
   since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live

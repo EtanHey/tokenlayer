@@ -377,9 +377,11 @@ export function createHandler(o: {
           return await cached(span, 20_000, () => spendRead(span));
         }
         if (u.pathname === "/api/agents") {
+          // `stale` and `heartbeat_result` mean what they mean in /api/overview: a recent beat can still report a failure.
           const data = await macs(false);
           return json({ as_of: data.as_of, macs: data.macs.map(m => ({ mac: m.mac,
-            running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s })) });
+            running_now: m.running_now, last_hour: m.last_hour, heartbeat_age_s: m.heartbeat_age_s,
+            heartbeat_result: m.heartbeat_result, stale: m.stale })) });
         }
         if (u.pathname === "/api/usage") {
           // BrainBar's read (src/dashboard/usage-api.ts, docs/dashboard-data.md). Its own short cache never replays an
