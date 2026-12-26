@@ -1,4 +1,5 @@
-import { H, WEEK, project, type Point, type Short } from "./project";
+import { RESET_TOLERANCE_MS } from "../forecast/rough";
+import { H, WEEK, nextWeek, project, type Point, type Short } from "./project";
 
 export type Sample = { at: number; left: number; reset: number | null };
 export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[];
@@ -10,25 +11,44 @@ const byTime = (a: { at: number }, b: { at: number }) => a.at - b.at;
 export function codex(vendor: Sample[], sessions: Sample[]) {
   let reset: number | null = null, left = 100;
   const readings = new Set(vendor);
-  return [...vendor, ...sessions].filter(r => !r.reset || r.at < r.reset).sort(byTime).map(row => {
-    if (reset !== null && row.at >= reset) { reset = null; left = 100; }
-    if (readings.has(row) && row.reset !== null) reset = row.reset;
+  let anchored = false, ignoreUntil = 0;
+  const result: Sample[] = [];
+  const endMinute = (at: number) => (Math.floor(at / 60_000) + 1) * 60_000;
+  for (const row of [...vendor, ...sessions].filter(r => !r.reset || r.at < r.reset).sort(byTime)) {
+    if (reset !== null && row.at >= reset) {
+      ignoreUntil = endMinute(reset);
+      reset = null;
+      left = 100;
+    }
+    if (readings.has(row)) {
+      if (!anchored || (reset !== null && row.reset !== null && row.reset > reset + RESET_TOLERANCE_MS)) {
+        left = 100;
+        ignoreUntil = endMinute(row.at);
+      }
+      anchored = true;
+      reset = row.reset ?? reset;
+    } else if (!anchored || row.at < ignoreUntil) continue;
     left = Math.min(left, row.left);
-    return { at: row.at, left, reset };
-  });
+    result.push({ at: row.at, left, reset });
+  }
+  return result;
 }
 
 function timeline(rows: Sample[], now: number, saved: number[] = []) {
   const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
+  const unused = new Set(saved);
   for (const row of [...rows].filter(r => r.at <= now && r.left >= 0 && r.left <= 100 &&
     (r.reset === null || r.reset >= r.at)).sort(byTime)) {
-    const debit = previous && saved.find(t => t > previous!.at && t <= row.at);
-    if (previous && debit !== undefined) {
-      events.push({ at: debit, reset: row.reset, left: 100, step: true, saved: true, gap: "read" });
-    } else if (previous?.reset && previous.reset <= row.at) {
+    if (previous?.reset && previous.reset <= row.at) {
       events.push({ at: previous.reset, reset: null, left: 100, step: true,
-        gap: row.at - previous.at > 2 * H ? "unknown" : "read" });
+        gap: previous.left === 0 ? "same" : row.at - previous.at > 2 * H ? "unknown" : "read" });
+    } else if (previous && row.left - previous.left >= 40) {
+      // Like the ledger's minimum drop. Detection can lag the first refilled reading.
+      const proof = [...unused].find(t => t > previous!.at && t <= Math.min(now, row.at + H));
+      if (proof !== undefined) unused.delete(proof);
+      events.push({ at: row.at, reset: row.reset, left: 100, step: true, saved: proof !== undefined,
+        gap: previous.left === 0 ? "same" : "read" });
     }
     const last = events.at(-1);
     const gap = last && row.at - last.at > 2 * H
@@ -36,14 +56,12 @@ function timeline(rows: Sample[], now: number, saved: number[] = []) {
     events.push({ ...row, gap });
     previous = row;
   }
-  const debit = previous && saved.find(t => t > previous!.at && t <= now);
-  if (previous && debit !== undefined) {
-    events.push({ at: debit, reset: previous.reset, left: 100, step: true, saved: true, gap: "read" });
-  } else if (previous?.reset && previous.reset <= now) {
-    events.push({ at: previous.reset, reset: previous.reset + WEEK, left: 100, step: true,
+  if (previous?.reset && previous.reset <= now) {
+    const reset = nextWeek(previous.reset, now);
+    events.push({ at: previous.reset, reset, left: 100, step: true,
       gap: previous.left === 0 ? "same" : "unknown" });
     if (previous.left === 0 && previous.reset < now)
-      events.push({ at: now, reset: previous.reset + WEEK, left: 100, gap: "same" });
+      events.push({ at: now, reset, left: 100, gap: "same" });
   } else if (previous?.left === 0 && previous.reset && previous.at < now)
     events.push({ ...previous, at: now, gap: "same" });
   return events;
@@ -63,6 +81,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
     return ms / H;
   };
   const levels = new Map<string, number>(), past: Segment[] = [];
+  const low = new Map<string, number>();
   // The all-model gate affects serving time, never the numerator of Fable's own demand.
   const gates = series.flatMap(s => s.all ? timeline(s.all.rows, now, s.all.saved)
     .map(e => ({ at: e.at, account: s.account, blocked: e.left === 0 })) : []).sort(byTime);
@@ -92,6 +111,8 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
   };
   for (const e of events) {
     const old = levels.get(e.account);
+    const priorLow = low.get(e.account) ?? e.left;
+    low.set(e.account, e.step ? 100 : Math.min(priorLow, e.left));
     const split = Math.max(last?.[0] ?? e.at, now - 24 * H);
     if (last && last[1] > 0) {
       const earlier = servingTime(Math.max(last[0], now - WEEK), Math.min(split,e.at));
@@ -110,7 +131,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
         // Another account's intervening reads do not shorten this account's sample interval.
         if (!e.step && e.at > now - span) {
           const fraction = e.since < now - span ? (e.at - now + span) / (e.at - e.since) : 1;
-          bucket.used += Math.max(0, before - sum) * fraction;
+          bucket.used += Math.max(0, priorLow - e.left) * fraction;
         }
       }
     }

@@ -90,7 +90,7 @@ test("each account keeps its observation, but empty accounts do not age the pool
 test("reset markers distinguish a saved reset from a scheduled refill", () => {
   const result = history([{ ...series(row(-10,10),row(-6,95,-2),row(-1,99)), saved: [at(-7)] }],now);
   expect(result.past_resets).toEqual([
-    { account: "a", t: at(-7), gain: 90, used_saved: true },
+    { account: "a", t: at(-6), gain: 90, used_saved: true },
     { account: "a", t: at(-2), gain: 5, used_saved: false }
   ]);
 });
@@ -109,4 +109,46 @@ test("Fable counts only its own use over hours with both allowances", () => {
   const all = series(row(-24,80,-4),row(-10,0,-4),row(0,50));
   const fable = { ...series(row(-24,80),row(0,44)), all };
   expect(history([fable],now).burn).toEqual({ basis_h: 18, per_h: 2 });
+});
+
+test("Codex starts a new cycle on a later reset, ignoring minute jitter", () => {
+  const rows = codex([row(-3,5),row(-2,6,10+1/60),row(-1,99,160)],[]);
+  expect(rows.map(r => r.left)).toEqual([5,5,99]);
+});
+test("sessions before the first vendor anchor cannot poison its cycle", () => {
+  expect(codex([row(-2,98),row(-1,60)], [row(-3,8,null)]).at(-1)!.left).toBe(60);
+});
+test("session summaries in the reset minute cannot import the prior high", () => {
+  const sessions = [row(-1+1/120,1,null),row(0,84,null)];
+  expect(codex([row(-2,2),row(-1,99,150)],sessions).at(-1)!.left).toBe(84);
+});
+test("scheduled reset between session readings drops the entire crossing minute", () => {
+  const sessions = [row(-1+1/120,1,null),row(0,84,null)];
+  expect(codex([row(-2,2,-1),row(-.5,99,150)],sessions).at(-1)!.left).toBe(84);
+});
+test("delayed detection labels the observed rise once and cannot invent a second reset", () => {
+  const rows = series(row(-5,10),row(-4,99),row(-2,98));
+  expect(history([{ ...rows, saved: [at(-3)] }],now).past_resets)
+    .toEqual([{ account: "a", t: at(-4), gain: 90, used_saved: true }]);
+});
+test("unconfirmed early refills show up even when the reset clock changes", () => {
+  const result = history([series(row(-8,1),row(-7,99),row(-4,1),row(-3,100,140))],now);
+  expect(result.past_resets.map(r => [r.gain,r.used_saved])).toEqual([[99,false],[99,false]]);
+});
+test("stale resets roll by whole weeks in both the builder and direct projection", () => {
+  const result = limit("weekly","All",[series(row(-300,0,-200))],now);
+  expect(result.each[0]!.reset).toBe(at(136));
+});
+test("an idle account cannot stop the whole projection", () => {
+  const result = project([a(0,-200),a(60,5,"b")],now,1);
+  expect(result.each[0]!.reset).toBe(at(136));
+  expect(result.future.at(-1)![0]).toBe(at(240));
+});
+test("an exhausted gap is known right up to the refill", () => {
+  const result = history([series(row(-20,0,-5),row(-1,90))],now);
+  expect(result.past.find(s => s.kind === "same")?.pts).toEqual([[at(-20),0],[at(-5),0]]);
+});
+test("a one-point rebound doesn't count the same demand twice", () => {
+  const rows = [44,43,44,43,44,43].map((left,i) => row(i-5,left));
+  expect(history([series(...rows)],now).burn.per_h).toBeCloseTo(1/5);
 });

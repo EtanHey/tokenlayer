@@ -4,9 +4,13 @@ export type Account = { account: string; left: number; reset: number | null; coo
   read_at?: number; blockedUntil?: number };
 export type Short = { left: number; reset: number | null; share: number };
 
+export const nextWeek = (reset: number, now: number) =>
+  reset + Math.max(0, Math.floor((now - reset) / WEEK) + 1) * WEEK;
+
 // Inputs are in hub order. Stable sorting preserves that order for equal deadlines.
 export function project(input: Account[], now: number, demand: number, mode?: string, short?: Short) {
-  const state = input.map(a => ({ ...a }));
+  const state = input.map(a => a.reset !== null && a.reset < now
+    ? { ...a, left: 100, reset: nextWeek(a.reset, now) } : { ...a });
   const resets: { account: string; t: number; gain: number }[] = [];
   let t = now, empty_at: number | null = null;
   const blocked = (a: Account) => (a.blockedUntil ?? 0) > t;

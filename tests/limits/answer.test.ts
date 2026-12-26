@@ -98,7 +98,7 @@ for (const failed of ["hub","proxy_usage","vendor_usage","session_events"]) {
     await Bun.sleep(2);
     const after = await get();
     for (const [i,card] of after.cards.entries()) {
-      const stale = failed === "vendor_usage" ? i > 0 : failed === "session_events" ? i === 1 : i === 0;
+      const stale = failed === "vendor_usage" ? i > 0 : failed !== "session_events" && i === 0;
       expect(card.stale_since !== null).toBe(stale);
       if (stale) expect(card.limits).toEqual(before.cards[i].limits);
       else expect(card.limits[0].left).toBe(40);
@@ -134,4 +134,59 @@ test("closed hours survive refresh, Fable has its own reading, one failed source
   expect(queries).toHaveLength(6);
   expect(queries[3]).toContain("fromUnixTimestamp64Milli(" + start + ")");
   expect(refreshed.cards[0].limits.map((l: any) => l.left)).toEqual([50,75]);
+});
+
+function fixture() {
+  const start = Date.now(), credential = labelHash("test");
+  let phase = 0;
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    events: ".local/no-limits-events",
+    hub: { observations: async () => [{ id: "a", auth_index: "test" }] } as any,
+    vendorSnapshot: async () => {
+      if (phase === 2) return new Promise<never>(() => {});
+      if (phase) return { error: "offline" };
+      return { vendors: { cursor: { windows: [{ id: "apiPercentUsed", pct: 55 }] } } } as any;
+    },
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      if (sql.includes("session_events")) {
+        if (phase) throw Error("offline");
+        return [{ at: start-H, pct: 50 }] as T[];
+      }
+      if (sql.includes("vendor_usage")) return [{ vendor: "codex", at: start-2*H, reset: start+H, pct: 20 },
+        ...(phase ? [{ vendor: "codex", at: start-100, reset: start+H, pct: 40 }] : [])] as T[];
+      const from = Number(sql.match(/ts >= fromUnixTimestamp64Milli\((\d+)/)?.[1]);
+      return [{ credential, meter: "weekly", u: 1, at: start-190*H, reset: start-48*H }]
+        .filter(r => r.at >= from) as T[];
+    } }
+  });
+  return async (next = 0) => {
+    phase = next;
+    const res = await handler(new Request("https://example.test/api/limits", {
+      headers: { "Tailscale-User-Login": "viewer", "X-Tokenlayer-Refresh": next ? "1" : "0" }
+    }));
+    return (await res.json() as any).cards;
+  };
+}
+test("a silent Claude account has a pre-week anchor and refill in view", async () => {
+  const weekly = (await fixture()())[0].limits[0];
+  expect(weekly.left).toBe(100);
+  expect(weekly.past_resets[0].gain).toBe(100);
+});
+test("fresh vendor readings join kept sessions during an outage", async () => {
+  const read = fixture();
+  const before = (await read())[1].limits[0];
+  await read(1);
+  await Bun.sleep(5);
+  const after = (await read())[1].limits[0];
+  expect(after.read_at).toBeGreaterThan(before.read_at);
+  expect(after.left).toBe(50);
+});
+for (const phase of [1,2]) test("Grok keeps extras on snapshot " + (phase === 1 ? "error" : "timeout"), async () => {
+  const read = fixture(), old = (await read())[2];
+  await read(phase);
+  await Bun.sleep(phase === 1 ? 5 : 750);
+  const current = (await read())[2];
+  expect(current.extra).toEqual(old.extra);
+  expect(current.stale_since).toBeNumber();
 });

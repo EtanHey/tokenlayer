@@ -150,7 +150,7 @@ export function createHandler(o: {
   const overviewCache = readCache();
   const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), mode: () => load().mode,
     ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
-    events: o.events || o.warmLimits && !o.path ? history : undefined }, o.warmLimits);
+    events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */

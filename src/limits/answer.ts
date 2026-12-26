@@ -15,20 +15,33 @@ type Source = { observations(): Promise<Observation[]>; mode(): string | undefin
   events?: () => { stage: string; kind: string; at: string; account: string }[] };
 type Level = { at: unknown; pct: unknown };
 const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimestamp64Milli(max(ts)) AS at,
- max(codex_primary_pct) AS pct FROM tokenlayer.session_events
+ argMax(codex_primary_pct, ts) AS pct FROM tokenlayer.session_events
  WHERE ts >= fromUnixTimestamp64Milli(${from}) AND ts < fromUnixTimestamp64Milli(${cutoff})
  AND codex_primary_minutes = 10080 AND codex_primary_pct BETWEEN 0 AND 100
  GROUP BY toStartOfMinute(ts) ORDER BY at SETTINGS max_execution_time=10`;
 
 // Reread the open hour until it closes, including the tail between the last poll and the hour boundary.
-function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cutoff: number) => string) {
+function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cutoff: number) => string,
+  anchorKey?: (row: T) => string) {
   let through = 0, closed: T[] = [];
   return async (now: number, signal: AbortSignal) => {
     const start = Math.floor(now / H) * H;
     const from = start - WEEK;
-    const fresh = await store.queryJSON<T>(sql(Math.max(from, through), now + 1) + ", max_threads=2", { signal });
+    // Cold Claude read only: seed each meter with its last pre-window level. On rollover
+    // retain just the newest such row, so an account silent for a week stays in the pool.
+    const startRead = anchorKey && through < from ? from - WEEK : Math.max(from, through);
+    const fresh = await store.queryJSON<T>(sql(startRead, now + 1) + ", max_threads=2", { signal });
     signal.throwIfAborted();
-    const rows = closed.filter(r => Number(r.at) >= from).concat(fresh);
+    const anchors = new Map<string,T>();
+    const rows = closed.concat(fresh).filter(r => {
+      if (Number(r.at) >= from) return true;
+      if (anchorKey && Number(r.at) >= from - WEEK) {
+        const key = anchorKey(r);
+        if (Number(anchors.get(key)?.at ?? 0) <= Number(r.at)) anchors.set(key,r);
+      }
+      return false;
+    });
+    rows.unshift(...anchors.values());
     through = start;
     closed = rows.filter(r => Number(r.at) < start);
     return rows;
@@ -98,23 +111,30 @@ function allowances(snapshot: Awaited<ReturnType<typeof readVendorSnapshot>> | n
 type Card = ReturnType<typeof claude> & { extra: Extra[]; stale_since: number | null };
 type Answer = { at: number; cards: Card[] };
 export function limitsAnswer(store: Store, source: Source, warm = false) {
-  const weekly = reader<ClaudeRow>(store, claudeLiveSQL);
+  const weekly = reader<ClaudeRow>(store, claudeLiveSQL, row => row.credential + "/" + row.meter);
   const other = reader<VendorRow>(store, vendorLiveSQL);
   const levels = reader<Level>(store, sessionsSQL);
+  let kept: Level[] = [];
   async function build(startup: boolean): Promise<Answer> {
     const at = Date.now(), signal = AbortSignal.timeout(10_000);
     const deadline = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     const safe = <T>(p: Promise<T>) => Promise.race([p, deadline]).catch(() => null);
     const [accounts, rows, vendor, sessions, snapshot] = await Promise.all([
       safe(Promise.resolve().then(() => source.observations())), safe(weekly(at, signal)),
-      safe(other(at, signal)), safe(levels(at, signal)), safe(Promise.resolve().then(() => source.snapshot?.() ?? null))
+      safe(other(at, signal)), safe(levels(at, signal)), safe(Promise.race([
+        Promise.resolve().then(() => source.snapshot?.() ?? null),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 500))
+      ]))
     ]);
-    if (startup && (!accounts || !rows || !vendor || !sessions)) throw Error("Warmup unavailable");
+    if (startup && (!accounts || !rows || !vendor)) throw Error("Warmup unavailable");
+    kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
     const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], at);
-    const failed = [!accounts || !rows, !vendor || !sessions, !vendor, !vendor];
-    const cards = [card, ...vendors(vendor ?? [], vendor && sessions ? sessions : [], at)].map((current,i) => {
+    const failed = [!accounts || !rows, !vendor, !vendor, !vendor];
+    const cards = [card, ...vendors(vendor ?? [], vendor ? kept : [], at)].map((current,i) => {
       const prior = last?.cards[i];
       if (failed[i] && prior) return { ...prior, stale_since: prior.stale_since ?? at };
+      if (current.provider === "grok" && source.snapshot && !snapshot?.vendors)
+        return { ...current, extra: prior?.extra ?? [], stale_since: prior?.stale_since ?? at };
       return { ...current, extra: current.provider === "grok" ? allowances(snapshot) : [],
         stale_since: failed[i] ? at : null };
     });
