@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 // @ts-expect-error untyped ratchet judge
 import { evaluate, parseRows } from './table.mjs';
 
-export type Row = { id: string; command: string; runner: string; direction: 'min' | 'max' | 'pass'; ceiling: number; unit?: string; timeout_s: number };
+export type Row = { id: string; command: string; runner: string; direction: 'min' | 'max' | 'pass'; ceiling: number; unit?: string; timeout_s: number; reportOnly?: boolean };
 /**
  * value: null = MISSING (fails); 'skip' = not measurable right now (the M4 asleep), state held, nothing posted.
  * A probe may judge against its own threshold: `threshold` replaces the row's ceiling, null = report only (never
@@ -49,9 +49,9 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
   type News = Result & { line: string };
   const gone: News[] = [], back: News[] = [], held: News[] = [];
   for (const result of results) {
-    const { row, value, override, threshold, say, fail } = result;
+    const { row, value, override, threshold, say, fail, load } = result;
     if (value === 'skip') {
-      if (previous[row.id]) state[row.id] = previous[row.id]!;
+      if (previous[row.id] && !row.reportOnly) state[row.id] = previous[row.id]!;
       if (row.id in before) waiting[row.id] = before[row.id]!;
       continue;
     }
@@ -59,6 +59,12 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
     const limit = `${row.direction === 'min' ? '≥' : '≤'} ${row.ceiling}${row.unit ? ` ${row.unit}` : ''}`;
     const text = say && (threshold !== undefined || fail !== undefined) ? say : `value ${shown}, threshold ${limit}${say ? `; ${say}` : ''}`;
     if (say) reports[row.id] = text;
+    if (row.reportOnly) {
+      // Its reading is in the job's log at every run, MISSING included. It has no state, so it never fails and never posts.
+      const over = value !== null && !evaluate(row, value) ? '; over the limit' : '';
+      reports[row.id] = `${text}${over}${load === undefined ? '' : `; load ${load.toFixed(1)}`}; report only`;
+      continue;
+    }
     const judged = threshold == null ? row : { ...row, ceiling: threshold };
     const was = previous[row.id] ?? 'pass';
     const status = value === null ? (was.startsWith('fail') ? 'fail, missing' : 'missing')
@@ -81,8 +87,8 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
     else if (status === 'pass' && was === 'missing') back.push({ ...result, line });
     else lines.push(line);
   }
-  // A row taken out of the table (or renamed) with its alarm open: nothing would ever close it. Not called good.
-  const listed = new Set(results.map(r => r.row.id));
+  // A row taken out of the table (renamed, or made report-only) with its alarm open: nothing would ever close it. Not called good.
+  const listed = new Set(results.filter(r => !r.row.reportOnly).map(r => r.row.id));
   for (const id of Object.keys(previous)) if (previous[id] !== 'pass' && !listed.has(id)) lines.push(post('cleared', `${id}: no longer checked`));
   // After the lines above, so a real alarm is never below this one.
   const list = (ids: string[]) => ids.join(', ');
@@ -134,12 +140,15 @@ export function main(env = process.env, now = new Date()) {
   // Without a version the job before this one wrote it, and its 'fail' also meant "could not be measured". Read as
   // missing, a row that is over its limit posts (at worst twice); read as over, it would stay silent.
   const previous: State = version ? saved : Object.fromEntries(Object.entries(saved).map(([id, s]) => [id, s === 'fail' ? 'missing' : s]));
+  // Before version 3 the row in TWICE was timed by the probe's own clock, not by the store's. A slow run by that clock is
+  // not the first of two; a run that could not measure is one by either.
+  const failedBefore: Waiting = (version ?? 0) >= 3 ? before : Object.fromEntries(Object.entries(before).filter(([, v]) => v === null));
   // The load is read right after each row: a run can take minutes, and the load at its end may say nothing of the cause.
   const results = rows.map(row => ({ row, ...(row.id in overrides ? { value: overrides[row.id]!, override: true } : measure(row, repo)), load: loadavg()[0]! }));
-  const { lines, state, waiting = {}, reports } = plan(results, previous, now, before);
+  const { lines, state, waiting = {}, reports } = plan(results, previous, now, failedBefore);
   const save = (unsent: string[]) => {
     mkdirSync(dirname(statePath), { recursive: true });
-    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 2, updated_at: now.toISOString(), rows: state, waiting, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
+    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 3, updated_at: now.toISOString(), rows: state, waiting, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
     renameSync(`${statePath}.tmp`, statePath);
   };
   // The new state is saved with its lines before they are appended, and without them after. A run that finds lines there

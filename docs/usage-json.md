@@ -126,6 +126,13 @@ in their own series, so the page can say “account not matched” when only the
 
 ### Counted use (`vendors.<v>.use`)
 
+The writer still publishes every minute. It refreshes counted use for both providers
+in one query about every five minutes. It reuses both blocks unchanged while their
+shared `observed_at` is less than 290 seconds old, allowing ten seconds of timer
+jitter. Missing, unreadable, inconsistent, future or failed readings trigger a new
+query. A failed query publishes the error below and retries on the next minute.
+Use `use.observed_at` to check the age of counts independently of quota readings.
+
 Counted use complements vendor quota readings: `vendors.{antigravity,codex}.use` counts
 what the shippers recorded in `tokenlayer.session_events`. Recent events are bounded
 to the last 7 days. Codex additionally looks behind that boundary for the first
@@ -226,7 +233,8 @@ successor rather than treating these feature measurements as its proof.
 
 ## Readers in this repository
 
-- `src/usage/main.ts` reloads the previous file during an outage through
+- `src/usage/main.ts` checks the previous file for reusable counts through
+  `src/usage/use.ts` and reloads it during an outage through
   `src/usage/snapshot.ts`; that validator accepts the added fields and stale status,
   allowlists the raw status, and recomputes freshness rather than freezing ages.
 - `src/dashboard/tools.ts` reads only `generated_at` and `vendors`, called by

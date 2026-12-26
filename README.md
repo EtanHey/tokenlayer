@@ -17,7 +17,8 @@ tokenlayer records requests, session logs, and account usage in one place.
 - `src/usage` writes each Claude account's 5-hour and weekly usage to
   `~/.config/tokenlayer/usage.json` for other tools to read.
 - `src/hubupdate` runs every 30 minutes and, when it is enabled and the hub is idle, upgrades
-  and restarts the hub. Only its `check` command changes nothing. See [hub updates](src/hubupdate/README.md).
+  and restarts the hub. `hubupdate check` never does: it writes a state file, and with `--refresh`
+  runs `brew update`. See [hub updates](src/hubupdate/README.md).
 
 Usage tracking is telemetry only. It never blocks, slows, or pauses an agent.
 
@@ -78,16 +79,29 @@ On the M4 only `ship.env` has the database address; without it the command asks 
 Pick one of several copies or rewrites with `--machine`, `--path` and `--generation`.
 
 This reads `~/.config/tokenlayer/clickhouse.env` (or `TOKENLAYER_ENV_FILES` / process env).
-It discovers native ids and aliases, then reads **all** lines of one `(machine, path, generation)`
-from `tokenlayer.session_events FINAL`, ordered by byte offset. It decodes `hex(raw)` to preserve
-non-UTF-8 bytes and checks every source hash, byte length, LF terminator and contiguous offset.
+It discovers native ids and aliases. Giving both `--machine` and `--path` avoids scanning all files for the ID.
+It pins the last archived offset and row count of one `(machine, path, generation)` and reads
+`tokenlayer.session_events FINAL` in byte order. Appends after that point wait for the next restore.
+Pages cover up to 4 MiB of starting offsets or 4,096 rows. Longer lines arrive in slices.
+The 64 MiB result limit applies per query, including hex encoding, with no whole-file size cap.
+The reader buffers a page or a larger line and preserves non-UTF-8 bytes. It checks each
+source hash, byte length, LF terminator and contiguous source offset.
 Missing sessions, multiple identities, gaps, overlaps, conflicts and unverifiable legacy rows fail.
-The query result is capped at 64 MiB (including hex encoding); oversized queries fail without an export.
+
+When a source hash or length differs, the reader accepts a line only if it contains `[redacted]`,
+passes another redaction pass unchanged and, for changed lengths, is valid JSON.
+These lines are written as archived. Stdout and the receipt report the count (`redactedLines`)
+and warn that the file is not byte-exact (`byteExact: false`). The archive cannot prove the
+original content of these lines. Damage to a marked line that passes the same checks
+also counts as a redaction. `sha256` and `bytes` describe the written file.
 
 Each invocation creates a new private directory containing `session.jsonl` and `receipt.json`
 (mode 600; directory 700). The default parent is `~/.local/share/tokenlayer/restores`.
 Unredacted archive data stays in these files; stdout prints `file=`, SHA-256, counts and scope.
 Destinations inside Git worktrees must be gitignored before writing. Existing restores are untouched.
+The reader rechecks the pinned row count, verifies the file hash, renames `session.jsonl.partial`
+to `session.jsonl` and writes the receipt last. SIGINT and SIGTERM clean up the interrupted restore.
+A hard kill can leave a `.partial` file. Only use a bundle with its receipt.
 
 The receipt certifies an **archived contiguous prefix**, with `sourceComplete: "unknown"`:
 there is no source EOF manifest, LF-only blank lines were skipped by the shipper, and unterminated

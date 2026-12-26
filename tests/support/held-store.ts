@@ -17,6 +17,9 @@ export function heldStore(table: string) {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     requests++;
     const body = await req.text(), query = new URL(req.url).searchParams.get("query") ?? "";
+    if (body.includes("FROM system.disks") && !query) return Response.json({
+      free_space: String(100 * 1024 ** 3), keep_free_space: "0", compressed: "0", uncompressed: "0",
+    });
     if (body.includes("system.tables")) return Response.json({ sorting_key: "machine, path, generation, byte_offset, content_hash", engine: "ReplacingMergeTree" });
     if (body.includes("system.columns")) return new Response(columns);
     if (query.startsWith("INSERT INTO tokenlayer.ship_heartbeat ")) {

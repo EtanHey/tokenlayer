@@ -11,5 +11,7 @@ bin/tokenlayer fable partition
 bin/tokenlayer fable status --json
 ```
 
-The old recipe, `fable drain --account <email>`, is `partition` under another name and ignores the address. The Fable
-account is `TOKENLAYER_FABLE_ACCOUNT`, else the saved one.
+By default the earliest weekly reset goes first. A saved `--fable-on-a` split stays until `fable partition --reset-first`.
+The Fable account is `TOKENLAYER_FABLE_ACCOUNT`, else the saved one, else the baseline account on the owner's own domain
+if there is exactly one. The old recipe, `fable drain --account <email>`, is `partition` under another name and ignores
+the address.

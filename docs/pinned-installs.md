@@ -14,9 +14,11 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
 
 ### Pin a single Mac
 
-From any checkout that has the commit (fetch first; the checkout's branch is never changed):
+From any checkout that has the commit (fetch first; the checkout's branch is never changed). The first line prints the
+release to [roll back](#roll-back) to, so note it before you pin; on a new Mac it prints nothing:
 
 ```sh
+readlink ~/.config/tokenlayer/app/current
 scripts/deploy/setup.sh pin <sha> [--restart com.tokenlayer.ship ...]
 ```
 
@@ -35,8 +37,7 @@ The install takes four steps:
 
 If a step before the flip fails, `current` is left as it was. The flip is never undone: when a restart fails, the new
 release stays selected, and that job and the labels after it (drain is always last) may still run the old code. Fix the
-cause and run the same command again, or [roll back](#roll-back): note `readlink ~/.config/tokenlayer/app/current` first.
-The flip is for the whole Mac: scheduled jobs you did not name run the new release from their next start. Pinning an
+cause and run the same command again, or roll back to the release you noted. The flip is for the whole Mac: scheduled jobs you did not name run the new release from their next start. Pinning an
 installed commit again only flips and restarts; it does not repair a changed `app/<sha>`.
 
 ## Roll back
@@ -95,6 +96,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tokenlayer.<job>.pli
 
 For `<job>` = drain, a bare `bootout` can stop a pass mid-insert. Use `setup.sh ship m1`, which waits for the
 pass and holds drain's spool lock through the reload, or reload drain only when its log shows it idle.
+
+Before hub maintenance, setup checks ship and then drain. It skips absent jobs and confirms each
+loaded job is gone after bootout. If launchd cannot report a job's state in three attempts, setup
+stops before maintenance and tries to restart every job it unloaded.
 
 `repoint` rewrites every plist string that names `~/Gits/tokenlayer`, a direct release directory
 `~/.config/tokenlayer/app/<40-hex-sha>`, or a path inside either. It refuses a plist with no matches.
@@ -204,7 +209,9 @@ Process 4711 on the Mac that runs this check is in the way. Once it has ended, t
 
 Once a day, at its first run from 07:30 Israel time, the same job posts the Codex threads of the last 24 hours that
 ran past 40 turns or 2 working hours over their whole life (`src/modelcheck/codex-long.ts`). A turn is one prompt with
-everything it set off; working hours leave out every gap over 30 minutes between model calls. It reads only ClickHouse.
+everything it set off. Working hours leave out every gap over 30 minutes between model calls. Each Mac and file
+counts a running token total only the first time it appears. A limits refresh cannot make a thread active or
+shorten a gap. Older lines with only last-call usage still count at each distinct timestamp. It reads only ClickHouse.
 A day with none posts the heading with 0, so a day without a post means the job is broken. A Mac with no successful
 shipping pass in the last 2 hours is named in the post. A failure is logged by its code only, retried on the next run and never changes
 the model check's result. The day is marked done before the post; if a failed post cannot be unmarked, the log says so

@@ -286,10 +286,11 @@ export function isActiveDailyRow(
 export function rowTotalTokens(
   r: Pick<
     UsageDailyRow,
-    "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens" | "reasoning_tokens"
+    "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens"
   >,
 ): number {
-  return r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_creation_tokens + r.reasoning_tokens;
+  // Output already includes reasoning. counterDrops still checks it separately.
+  return r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_creation_tokens;
 }
 
 export function dailyMetricsEqual(a: UsageDailyRow, b: UsageDailyRow): boolean {

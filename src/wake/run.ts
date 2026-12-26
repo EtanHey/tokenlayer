@@ -4,7 +4,7 @@ import type { Serving } from "../fable/serving";
 import { parseServing } from "../fable/serving";
 import { backLine, heldOf, byHandOf, needsPerson, newestReturn, NOBODY, parseBack, SAME_MS, wokenFor, type Back } from "./back";
 import { BATCH, EXCLUDE, judge, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
-import { judgeCut, line, notice, parseSeen, tally, type Continued, type Cut, type CutVerdict, type Relaunch, type Seen, type Server } from "./relaunch";
+import { judgeCut, line, notice, parseSeen, tally, type Continued, type Cut, type CutVerdict, type Interval, type OpenCuts, type Relaunch, type Seen, type Server } from "./relaunch";
 
 export type Machine = "m1" | "m4";
 /**
@@ -69,6 +69,7 @@ export type Deps = {
   serving: () => Promise<string>;
   threads: (since: number, only?: string) => Stopped[];
   cuts: (previous: number, startedAt: number, only?: string) => Cut[];
+  outcome: (id: string, run: number) => "continued" | "ended" | "unconfirmed";
   save: (path: string, text: string) => void;
   /** `t3 thread send`; throws when T3 did not take it, and NotStarted only when the program never ran. */
   send: (id: string, message: string) => Promise<void>;
@@ -79,7 +80,7 @@ export type Deps = {
   dryRun?: boolean;
 };
 type Memory = {
-  woken: Woken; continued: Continued;
+  woken: Woken; continued: Continued; open?: OpenCuts;
   /** The last relaunch told, per Mac. */
   posted: Partial<Record<Machine, string | null>>;
   /** The last return told, and the one still to tell: its first end when it came and went, and when this Mac first saw it. */
@@ -103,12 +104,19 @@ function readMemory(path: string): Memory {
   let v: Partial<Memory> | undefined;
   try { v = read(path) as typeof v; } catch { throw Error("wake memory unreadable"); }
   if (v === undefined) return { woken: {}, continued: {}, posted: {} };
-  const { woken, continued, posted, back } = v ?? {}, next = back?.next;
+  const { woken, continued, posted, back, open } = v ?? {}, next = back?.next;
+  const validAttempt = (w: Continued[string] | Woken[string]) => w.outcome === undefined ||
+    Number.isInteger(w.run) && (w.outcome === "unconfirmed" || w.outcome === "ended");
   if (!woken || !continued || !posted || back !== undefined && !((back.told === null || time(back.told)) &&
     (next === null || !!next && time(next.since) && time(next.first) && time(next.seen))) || !Object.values(woken).every(w => time(w?.at) && time(w?.since) && Number.isInteger(w.run)) ||
-    !Object.values(continued).every(c => time(c?.at) && time(c?.relaunch)) || !Object.values(posted).every(p => p === null || time(p)))
+    !Object.values(continued).every(c => time(c?.at) && time(c?.relaunch) && (c.run === undefined || Number.isInteger(c.run))) ||
+    !Object.values(woken).every(w => w.refusedAt === undefined || Number.isFinite(w.refusedAt)) ||
+    !Object.values(continued).every(c => c.cutAt === undefined || Number.isFinite(c.cutAt)) ||
+    ![...Object.values(woken), ...Object.values(continued)].every(validAttempt) || !Object.values(posted).every(p => p === null || time(p)) ||
+    open !== undefined && (!open || typeof open !== "object" || Array.isArray(open) ||
+      !Object.values(open).every(c => time(c?.relaunch) && Number.isInteger(c.run) && Number.isFinite(c.cutAt))))
     throw Error("wake memory unreadable");
-  return { woken, continued, posted, back };
+  return { woken, continued, posted, back, open };
 }
 async function readServing(d: Deps): Promise<Serving> {
   let serving: Serving;
@@ -122,27 +130,42 @@ const KNOWN = /^(?:wake (?:config|memory)|which models are served|T3 (?:state|se
  * One pass. A relaunch of T3 is noticed and told even when nobody knows which accounts serve; a message is sent only
  * when everything its thread depends on could be read.
  */
-export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVerdict[]; status: Status; posted: string[] }> {
+export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVerdict[]; status: Status; posted: string[]; unconfirmed: string[] }> {
   const path = (name: string) => join(d.dir, `wake-${name}.json`), iso = () => new Date(d.now()).toISOString();
   const status: Status = { version: 1, at: iso(), t3: false, problem: null, problemSince: null, waiting: 0, waitingSince: null, upSince: null, unsure: 0, held: 0, heldUntil: null, woke: 0, byHand: 0 };
   let last: Partial<Status> | undefined;
   try { last = read(path("status")) as Partial<Status>; } catch { /* Starts over. */ }
   /** The pass before this one, unless the Mac slept or the job did not run in between. */
   const before = last && time(last.at) && Math.abs(d.now() - Date.parse(last.at!)) < APART_MS ? last : undefined;
+  let ongoingProblemSince = before?.problemSince;
   status.upSince = before?.upSince ?? status.at;
   let verdicts: Verdict[] = [], cuts: CutVerdict[] = [];
   const posted: string[] = [];
   const trouble = (error: unknown, otherwise: string) =>
     { status.problem ??= error instanceof Error && KNOWN.test(error.message) ? error.message : otherwise; };
   const save = (name: string, value: object) => { if (!d.dryRun) d.save(path(name), JSON.stringify(value) + "\n"); };
+  let memory: Memory = { woken: {}, continued: {}, posted: {} };
+  // Keep the duplicate guard forever. Only investigate attempts within the original scan window.
+  const unresolved = () => [...Object.entries(memory.woken), ...Object.entries(memory.continued)].filter(([, attempt]) => {
+    if (attempt.outcome !== "unconfirmed") return false;
+    const active = "relaunch" in attempt
+      ? d.now() - (attempt.cutAt ?? Date.parse(attempt.relaunch)) < RELAUNCH_MS
+      : d.now() - (attempt.refusedAt ?? Date.parse(attempt.at)) <= LOOK_BACK_MS;
+    if (!active && ongoingProblemSince === attempt.at) ongoingProblemSince = null;
+    return active;
+  });
   const done = () => {
-    if (status.problem) status.problemSince = before?.problemSince ?? status.at;
+    const pending = unresolved(), first = pending.map(([, attempt]) => attempt.at).sort()[0];
+    if (first) {
+      status.problem ??= "t3 did not take a message";
+      status.problemSince = first;
+    } else if (status.problem) status.problemSince = ongoingProblemSince ?? status.at;
     save("status", status);
-    return { verdicts, cuts, status, posted };
+    return { verdicts, cuts, status, posted, unconfirmed: pending.map(([id]) => id) };
   };
 
-  let config: ReturnType<typeof readConfig>, memory: Memory;
-  try { config = readConfig(join(d.dir, "wake.json")); memory = readMemory(path("memory")); }
+  let config: ReturnType<typeof readConfig>;
+  try { memory = readMemory(path("memory")); config = readConfig(join(d.dir, "wake.json")); }
   catch (error) { trouble(error, "wake memory unreadable"); return done(); }
   const { exclude } = config;
   const [serving, other] = await Promise.all([
@@ -156,8 +179,39 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
 
   // Did T3 start anew here?
   let relaunch: Relaunch | null = null, known = false, off = false;
-  const look = (r: Relaunch, only?: string) =>
-    judgeCut(d.cuts(Date.parse(r.previous), Date.parse(r.at), only), r.at, serving, memory.continued, exclude, d.now());
+  const reconcile = () => {
+    let changed = false;
+    for (const [id, attempt] of unresolved()) {
+      const result = d.outcome(id, attempt.run!);
+      if (result === "unconfirmed") continue;
+      // The previous clock belonged to this send. A different problem cannot inherit it.
+      if (ongoingProblemSince === attempt.at) ongoingProblemSince = null;
+      attempt.outcome = result === "ended" ? "ended" : undefined;
+      changed = true;
+    }
+    if (changed) save("memory", memory);
+  };
+  const recent = (at: string) => d.now() - Date.parse(at) < RELAUNCH_MS;
+  const look = (r: Relaunch, only?: string, pending: Interval[] = []) => {
+    const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
+    const open: OpenCuts = { ...memory.open };
+    for (const interval of pending) {
+      for (const t of d.cuts(Date.parse(interval.previous), Date.parse(interval.at)))
+        if (!current.some(c => c.id === t.id) && d.now() - t.cutAt < RELAUNCH_MS)
+          open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch: interval.at };
+    }
+    // A wider scan can only refresh known turns. It must never nominate another one for a message.
+    const older = new Map(Object.entries(open).filter(([id, c]) => (!only || id === only) && c.relaunch !== r.at && recent(c.relaunch)));
+    const candidates = new Map<string, Cut>();
+    if (older.size) {
+      const from = Math.min(...Array.from(older.values(), c => c.cutAt));
+      for (const t of d.cuts(from, from, only))
+        if (older.get(t.id)?.run === t.run) candidates.set(t.id, t);
+    }
+    for (const t of current) candidates.set(t.id, t);
+    const active = [...candidates.values()].filter(t => d.now() - t.cutAt < RELAUNCH_MS);
+    return judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open);
+  };
   try {
     const server = d.server();
     off = server === "off"; status.t3 = !off; if (off) status.upSince = null;
@@ -167,9 +221,39 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     let seen = before;
     if (server !== "off") seen = notice(before, server).seen;
     relaunch = seen?.relaunch ?? null; known = seen !== undefined;
-    if (seen && relaunch && status.t3 && d.now() - Date.parse(relaunch.at) < RELAUNCH_MS) {
-      try { cuts = look(relaunch); relaunch = tally(relaunch, cuts); seen = { ...seen, relaunch }; }
-      catch (error) { trouble(error, "T3 state unreadable"); }
+    if (status.t3) {
+      // A failed scan (or an upgrade without an open list) leaves the old interval to replay.
+      const pending = [...(before?.pending ?? [])];
+      if (before?.relaunch && (before.relaunch.unreadable || !memory.open) && before.relaunch.at !== relaunch?.at)
+        pending.push({ previous: before.relaunch.previous, at: before.relaunch.at });
+      const retry = pending.filter(i => recent(i.at));
+      try {
+        reconcile();
+        if (seen && relaunch && recent(relaunch.at)) {
+          cuts = look(relaunch, undefined, retry);
+          // A temporarily missing projection is not evidence that a turn ended.
+          const open: OpenCuts = Object.fromEntries(Object.entries(memory.open ?? {}).filter(([, c]) =>
+            recent(c.relaunch) && d.now() - c.cutAt < RELAUNCH_MS));
+          for (const { thread: t, kind, relaunch } of cuts) {
+            if (kind !== "continued" && t.latest && !t.stopped && !t.archived && !t.settled && !t.over && !t.asked)
+              open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch };
+            else delete open[t.id];
+          }
+          if (JSON.stringify(open) !== JSON.stringify(memory.open)) { memory.open = open; save("memory", memory); }
+          const at = relaunch.at;
+          relaunch = tally(relaunch, cuts.filter(v => v.relaunch === at));
+          relaunch.olderOpen = Object.values(open).filter(c => c.relaunch !== at).length;
+          seen = { version: 1, server: seen.server, relaunch };
+        } else if (memory.open && Object.keys(memory.open).length && relaunch) {
+          memory.open = {}; save("memory", memory);
+        }
+      } catch (error) {
+        cuts = []; trouble(error, "T3 state unreadable");
+        if (seen && relaunch) {
+          relaunch = { ...relaunch, unreadable: true };
+          seen = { ...seen, relaunch, pending: retry };
+        }
+      }
     }
     if (seen && JSON.stringify(seen) !== JSON.stringify(before)) save("relaunch", seen);
   } catch (error) { trouble(error, "T3 server file unreadable"); }
@@ -225,27 +309,32 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     return finish();
   }
 
-  /** Remember first. If this stops halfway, a thread waits for the next return instead of getting two messages. */
-  const send = async (id: string, remember: () => void) => {
+  /** Save the uncertainty first so even process death after delivery cannot trigger a duplicate. */
+  const send = async (id: string, remember: () => Continued[string] | Woken[string]) => {
     const woken = { ...memory.woken }, continued = { ...memory.continued };
-    remember();
+    const attempt = remember();
+    attempt.outcome = "unconfirmed";
     for (const list of [memory.woken, memory.continued]) for (const [key, w] of Object.entries(list))
-      if (d.now() - Date.parse(w.at) > 2 * LOOK_BACK_MS) delete list[key];
+      if (w.outcome !== "unconfirmed" && d.now() - Date.parse(w.at) > 2 * LOOK_BACK_MS) delete list[key];
     save("memory", memory);
-    try { await d.send(id, MESSAGE); status.woke++; }
+    try { await d.send(id, MESSAGE); }
     catch (error) {
-      if (!(error instanceof NotStarted)) return trouble(Error("t3 did not take a message"), "");
+      if (!(error instanceof NotStarted)) return reconcile();
       // Nothing was sent for certain, so the thread keeps its turn.
       Object.assign(memory, { woken, continued }); save("memory", memory);
-      trouble(Error("t3 could not be started"), "");
+      return trouble(Error("t3 could not be started"), "");
     }
+    delete attempt.outcome;
+    if ("relaunch" in attempt && memory.open) delete memory.open[id];
+    save("memory", memory);
+    status.woke++;
   };
   try {
     // Each thread is looked at once more right before its message: somebody may have opened, snoozed or settled it.
     if (!d.dryRun) for (const { wake, thread } of cuts) if (wake && relaunch) {
       const again = look(relaunch, thread.id).find(v => v.thread.id === thread.id);
-      if (again?.wake && again.thread.cutAt === thread.cutAt)
-        await send(thread.id, () => { memory.continued[thread.id] = { at: iso(), relaunch: relaunch!.at }; });
+      if (again?.wake && again.thread.run === thread.run && again.thread.cutAt === thread.cutAt)
+        await send(thread.id, () => memory.continued[thread.id] = { at: iso(), relaunch: again.relaunch, run: thread.run, cutAt: thread.cutAt });
     }
     if (!serving) return finish();
     const stopped = (only?: string, room?: number) => judge(d.threads(d.now() - LOOK_BACK_MS, only), serving, memory.woken, exclude, d.now(), room);
@@ -261,7 +350,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (!d.dryRun) for (const { wake, thread, since } of verdicts) if (wake) {
       const again = stopped(thread.id).find(v => v.thread.id === thread.id);
       if (again?.wake && again.since === since && again.thread.refusedAt === thread.refusedAt)
-        await send(thread.id, () => { memory.woken[thread.id] = { at: iso(), since: since!, run: thread.run }; });
+        await send(thread.id, () => memory.woken[thread.id] = { at: iso(), since: since!, run: thread.run, refusedAt: thread.refusedAt });
     }
     // `waiting` is from before the messages, so what a message did shows at the next look.
     leave({ t3: true, ready: !status.waiting, woke: wokenFor(since!, memory.woken), waiting: status.waiting, ...held, unsure, byHand });
@@ -275,10 +364,11 @@ const SOURCE: Record<Source, string> = {
   outside: "started with the t3 command line or another app", moved: "moved here from another Mac",
 };
 /** For a person: every candidate, who started it, what would happen to it and why. */
-export function describe({ verdicts, cuts, status, posted }: Awaited<ReturnType<typeof pass>>) {
+export function describe({ verdicts, cuts, status, posted, unconfirmed }: Awaited<ReturnType<typeof pass>>) {
   const all = [...cuts, ...verdicts], wake = all.filter(v => v.wake).length;
   return [...posted.map(text => `POST   ${text}`),
-    ...all.map(v => `${v.wake ? "WAKE " : "leave"}  ${v.thread.title || v.thread.id}  [${v.thread.project || "no project"}]  (${SOURCE[v.thread.source]})  ${v.reason}`),
+    ...unconfirmed.map(id => `Unconfirmed send for thread ${id}`),
+    ...all.map(v => `${v.wake ? "WAKE " : "leave"}  ${unconfirmed.includes(v.thread.id) ? v.thread.id : v.thread.title || v.thread.id}  [${v.thread.project || "no project"}]  (${SOURCE[v.thread.source]})  ${v.reason}`),
     `${wake} to wake, ${all.length - wake} left alone, ${status.byHand} of them for a person to continue` +
     `${status.t3 ? "" : "; T3 does not run here"}${status.problem ? `; problem: ${status.problem}` : ""}`];
 }
