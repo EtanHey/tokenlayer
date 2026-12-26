@@ -1,7 +1,7 @@
 import { processGone } from "../support/process-gone";
 import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
 import { traceFileTiming } from "../support/file-timing";
-import { afterEach, expect, spyOn } from 'bun:test';
+import { afterEach, expect, spyOn, test as syntheticTest } from 'bun:test';
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/clickhouse-gate';
@@ -123,15 +123,19 @@ const newServerDirs = (before: Set<string>) => [...serverDirs()].filter(name => 
 type Role = 'first' | 'spare1' | 'spare2' | 'second';
 const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean) => `
   const { existsSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
   const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(join(import.meta.dir, '../../src/lib/local-clickhouse.ts'))});
-  const exits = ${JSON.stringify(exits)}, starts = {}, prepared = new Set(), usedUp = new Set();
+  const exits = ${JSON.stringify(exits)}, starts = {}, prepared = new Set(), failed = new Map();
   const spawn = Bun.spawn;
   let servers = [], fresh = [];
   const spares = () => servers.filter(s => s.role.startsWith('spare'));
   const settled = Promise.withResolvers();
-  const settle = () => { if (prepared.size + usedUp.size === 2) settled.resolve(); };
+  const settle = () => { if (prepared.size + failed.size === 2) settled.resolve(); };
   const leave = why => {
-    const kept = spares().filter(s => usedUp.has(s.role)).map(s => s.dir);
+    const kept = spares().filter(s => failed.has(s.role)).map(s => s.dir);
+    for (const { role, dir, proc } of servers) {
+      console.error(role + ' attempt=' + starts[role] + ' dir=' + dir + ' exit=' + proc.exitCode + ' signal=' + proc.signalCode);
+    }
     console.error('only ' + prepared.size + ' of 2 spares prepared: ' + why + '; logs in ' + kept.join(', '));
     process.exit(1);
   };
@@ -142,19 +146,34 @@ const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean) => `
     const role = gone >= 0 ? servers.splice(gone, 1)[0].role : fresh.shift();
     const early = exits[role] > 0 && exits[role]--;
     const proc = spawn(early ? argv.map(a => a.startsWith('--http_port=') ? '--http_port=invalid' : a) : argv, options);
-    servers.push({ role, pid: proc.pid, dir: arg('--path=').replace(/\\/data\\/$/, ''), url: 'http://127.0.0.1:' + arg('--http_port=') });
+    servers.push({ role, pid: proc.pid, proc, dir: resolve(arg('--path='), '..') });
     starts[role] = (starts[role] ?? 0) + 1;
-    // The helper gives up after three starts, and nobody but the pool hears of it.
-    if (role.startsWith('spare') && starts[role] === 3) void proc.exited.then(() => {
-      if (!prepared.has(role)) { usedUp.add(role); settle(); }
-    });
+    if (role.startsWith('spare')) {
+      // During startup the pool kills a still-running child only at the readiness deadline.
+      // Such a start is never retried, even on attempt one. An early exit gets three tries.
+      const attempt = starts[role], kill = proc.kill.bind(proc);
+      let timedOut = false;
+      proc.kill = signal => {
+        timedOut = proc.exitCode === null && proc.signalCode == null;
+        return kill(signal);
+      };
+      void proc.exited.then(() => {
+        if (prepared.has(role) || (!timedOut && attempt < 3)) return;
+        failed.set(role, timedOut ? 'timed out waiting for readiness' : 'used up three starts');
+        settle();
+      });
+    }
     return proc;
   };
   prewarmLocalClickHouse(2);
   const prepare = async client => {
-    // The latest start on this port: one that exited early can have had the same port.
-    const role = servers.findLast(s => s.url === client.config.url).role;
+    // A later start may have lost the same port while this one was binding.
+    const path = await client.exec("SELECT path FROM system.disks WHERE name = 'default'").catch(error => leave(error.message));
+    const server = servers.find(s => s.dir === resolve(path.trim(), '..'));
+    if (!server) leave('unknown data directory ' + path.trim());
+    const { role } = server;
     if (!role.startsWith('spare')) return;
+    if (prepared.has(role)) leave(role + ' prepared twice');
     prepared.add(role);
     settle();
     if (${hold}) await new Promise(() => {});
@@ -167,12 +186,74 @@ const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean) => `
     await local.stop();
   }
   await settled.promise;
-  if (usedUp.size) leave([...usedUp].join(' and ') + ' used up three starts');
+  if (failed.size) leave([...failed].map(([role, reason]) => role + ' ' + reason).join(' and '));
   clearTimeout(limit);
   // Let the preparations that are not held settle.
   await new Promise(resolve => setImmediate(resolve));
   if (Object.values(exits).some(n => n > 0)) throw Error('an early exit was not forced');
+  if (!prepared.has('spare1') || !prepared.has('spare2')) leave('wrong spares');
   for (const s of spares()) console.log('spare:' + s.pid);`;
+
+// Exercise the real retry loop and prepare callback without relying on ephemeral port reuse.
+// The second cold start loses 20204 to spare2 and exits only when spare2 reads its directory.
+const forceStarts = (timeout: boolean) => `
+  const fs = await import('node:fs');
+  delete process.env.TOKENLAYER_SKIP_IT;
+  Bun.which = () => 'synthetic-clickhouse';
+  const ports = ${timeout ? '[20201, 20202, 20203, 20204]' : '[20201, 20202, 20203, 20204, 20204, 20206, 20207]'};
+  let socket = 0, pid = 900000, loser;
+  const owners = new Map();
+  Bun.listen = () => ({ port: socket++ % 2 ? 30000 + socket : ports.shift(), stop() {} });
+  Bun.spawn = (args, options) => {
+    const done = Promise.withResolvers();
+    const port = args.find(a => a.startsWith('--http_port=')).slice(12);
+    const proc = { pid: ++pid, exited: done.promise, exitCode: null, signalCode: null,
+      kill() { if (this.exitCode === null) { this.exitCode = 137; done.resolve(137); } } };
+    if (port === 'invalid') proc.kill();
+    else if (owners.has(port)) loser = proc;
+    else if (${timeout} && port === '20202') {
+      // Leave the first spare without a ready log. Advance past its deadline after all starts.
+      const now = Date.now;
+      queueMicrotask(() => { Date.now = () => now() + 31_000; });
+    } else {
+      owners.set(port, options.cwd + '/data/');
+      fs.writeFileSync(options.cwd + '/server.log', 'Application: Ready for connections.');
+    }
+    return proc;
+  };
+  globalThis.fetch = async (url, options) => {
+    const port = new URL(url).port;
+    if (!owners.has(port)) throw Error('no listener');
+    if (!options.body) return new Response('Ok.');
+    if (port === '20204' && loser) loser.kill();
+    return new Response(owners.get(port));
+  };`;
+
+syntheticTest('a later losing bind cannot take credit for preparing spare2', async () => {
+  const child = Bun.spawn([process.execPath, '-e', forceStarts(false) + askTwice({ first: 1, spare1: 1 }, true) + `
+    if (!loser || loser.exitCode !== 137 || starts.second !== 2) throw Error('missing losing retry');`],
+    { stdout: 'pipe', stderr: 'pipe' });
+  const [output, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  expect(errors).toBe('');
+  expect(await child.exited).toBe(0);
+  expect(output.trim().split('\n').sort()).toEqual(['spare:900004', 'spare:900006']);
+});
+
+syntheticTest('a first-attempt readiness timeout names the spare, directory and exit', async () => {
+  const before = serverDirs();
+  const child = Bun.spawn([process.execPath, '-e', forceStarts(true) + askTwice({}, true)], { stdout: 'pipe', stderr: 'pipe' });
+  const errors = await new Response(child.stderr).text();
+  const kept = /; logs in (\S+)$/m.exec(errors)?.[1];
+  try {
+    expect(await child.exited).toBe(1);
+    expect(errors).toContain('only 1 of 2 spares prepared: spare1 timed out waiting for readiness; logs in ');
+    expect(kept && isOwnedServerDirectory(root, kept, before)).toBe(true);
+    expect(errors).toContain('spare1 attempt=1 dir=' + kept + ' exit=137');
+  } finally {
+    if (kept && isOwnedServerDirectory(root, kept, before)) rmSync(kept, { recursive: true, force: true });
+  }
+  expect(newServerDirs(before)).toEqual([]);
+});
 
 /** Servers of ours that still run although their owner is gone. */
 function leftServers(before: Set<string>): string[] {
@@ -209,6 +290,9 @@ test('a spare that uses up its three starts ends the wait with its name, not wit
     const [output, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect(errors).toContain('only 1 of 2 spares prepared: spare1 used up three starts; logs in ');
     kept = /; logs in (\S+)$/m.exec(errors)?.[1];
+    expect(kept).toBeDefined();
+    expect(errors).toContain('spare1 attempt=3 dir=' + kept + ' exit=');
+    expect(errors).toMatch(/spare1 attempt=3 .* (exit=\d+|signal=SIG\w+)/);
     expect({ code: await child.exited, output }).toEqual({ code: 1, output: '' });
     // The helper keeps the directory of a server that it gave up, for its logs. Nothing else may stay.
     expect(newServerDirs(before).filter(name => join(root, name) !== kept)).toEqual([]);

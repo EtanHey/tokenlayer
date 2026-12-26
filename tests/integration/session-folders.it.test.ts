@@ -215,7 +215,8 @@ test("no row the shippers can send makes the view fail, and a retry after a fail
 }, 60_000);
 
 test("the first fill waits for inserts from before the view, runs once, and until then the page reads in full", async () => {
-  const ch = await server(true), now = Date.now();
+  // Keep all requests just before Monday in Jerusalem, even when the test runs later in the week.
+  const ch = await server(true), now = await weekStart(ch);
   await ch.exec("DROP TABLE tokenlayer.mv_session_folder_days");
   await ch.exec("DROP TABLE tokenlayer.session_folder_days SYNC");
   await ch.insert("session_events", [event("old", now - 3 * H, "A"), event("old", now - 2 * H, "B"), event("still", now - 2 * H, "C")]);
@@ -224,7 +225,7 @@ test("the first fill waits for inserts from before the view, runs once, and unti
   // A missing table is an error on the page's section, never a number.
   const hub = fakeHub() as any, path = `/nonexistent/${process.pid}`;
   const page = async () => (await (await createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "test", path, hub, ch })(
-    new Request("https://dash.test/api/overview", { headers: { "Tailscale-User-Login": "owner" } }))).json()).spend;
+    new Request("https://dash.test/api/overview?spend=30d", { headers: { "Tailscale-User-Login": "owner" } }))).json()).spend;
   expect(Object.keys(await page())).toEqual(["error"]);
 
   // The view is new and an insert from before it still runs: it will not pass through the view. It ends when released below.
