@@ -175,7 +175,9 @@ after that is claimed ("None before reset"). The same holds for a window named i
 minutes or only by kind. A window of hours or minutes sent without a reset time is
 drawn no further than its own length after the reading. The run-out is looked for
 over the next 14 days, or up to the reset when that is later, so a 30-day window
-that runs out on day 16 says so. The chart still ends at its own last date.
+that runs out on day 16 says so. A line that is full exactly at the reset is "None
+before reset", and it names a run-out after the reset only when a later cycle runs
+out. The chart still ends at its own last date.
 
 ### M4-only reads
 

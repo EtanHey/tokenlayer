@@ -192,7 +192,8 @@ meter values are still served. Absent with no error is an older server. Every ea
 clients read the same response.
 
 A line that reaches 100 between two hours has that moment as a point of its own, and 100 is exact (a sum that rounding
-leaves a hair below it is served as 100), so a reader compares with 100 itself.
+leaves a hair below it is served as 100), so a reader compares with 100 itself. Every drawn line, usual week or rough,
+carries `cycle_end` (ms): the reset that ends its cycle, also when the line stops before it.
 
 U2 adds, to every abstaining meter: `cause` (`no-readings`, `stale`, `unknown-reset`, `past-reset`, `reset-mismatch`,
 `short-history`, `sparse-hour`), `last_at` (the newest reading known at the origin, or null), `hour_weeks` (earlier weeks with a usable

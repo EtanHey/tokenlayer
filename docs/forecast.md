@@ -18,7 +18,9 @@ to load leaves the shown one in place, with a way back.
 ## What the cards show
 
 - **Usual week**: when the line reaches 100%, else where it ends (at the reset, or where support runs out), and the reset.
-  A meter that is used up already says "Empty now" and when it resets, as Recent pace does.
+  A meter that is used up already says "Empty now" and when it resets, as Recent pace does. When the page's clock is
+  past the end of a served line, usual week or rough, the line's last point holds until the reset. After the reset the
+  card says it has no reading since then.
 - **Learned from**: the days of history used and how many earlier weeks support each hour.
 - **No usual-week line**: the card says why (no recent reading, too little history, this hour too thin, reset unknown or
   passed), the last reading, the history on record and what would bring the line back. When the meter's current level is

@@ -19,7 +19,7 @@ export const RESET_TOLERANCE_MS = MIN;
 /** Hourly rates that add up to 100 can stop a hair below it in floating point. Within this many points it is 100, so a
  * crossing exactly on the hour is not found an hour late, and every reader can compare with 100 itself. */
 const ROUNDING = 1e-6;
-const clamp = (pct: number) => pct > 100 - ROUNDING ? 100 : Math.max(0, pct);
+export const clamp = (pct: number) => pct > 100 - ROUNDING ? 100 : Math.max(0, pct);
 export const activeReset = (r: Reading) => r.reset !== null && r.reset > r.at ? r.reset : null;
 
 /** Split readings into reset episodes. Keep every observation, including those that disprove continuity.
@@ -140,6 +140,8 @@ export type SeasonalPath = {
   points: { t: number; v: number }[];
   /** Why the line ends where it does. "support": the next hour has fewer than MIN_WEEKS earlier weeks. */
   stop: { at: number; why: "reset" | "support" | "horizon" };
+  // The reset that ends this line's cycle, also when the line stops before it.
+  cycle_end: number;
   /** Fewest earlier weeks behind any drawn hour, and the most. */
   weeks: { min: number; max: number };
   /** Days of this meter's readings in the window before the origin. */
@@ -240,5 +242,5 @@ export function seasonalPath(rows: Observation[], now: number,
   if (out.length < 2) return history_days < MIN_WEEKS * 7
     ? abstain("short-history", `needs two earlier weeks of readings; has ${history_days} days`, support[0]!)
     : abstain("sparse-hour", "this hour had too few readings in earlier weeks", support[0]!);
-  return { method: "hour-of-week", origin: now, points: inferred ? [{t:inferred.at,v:0}, ...out] : out, ...(inferred ? {inferred_from:inferred.at} : {}), stop, weeks: { min, max }, history_days };
+  return { method: "hour-of-week", origin: now, points: inferred ? [{t:inferred.at,v:0}, ...out] : out, ...(inferred ? {inferred_from:inferred.at} : {}), stop, cycle_end: reset, weeks: { min, max }, history_days };
 }

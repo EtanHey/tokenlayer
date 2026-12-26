@@ -1054,11 +1054,13 @@
     const start = reading ? {t:obs,v:r.pct} : null;
     const line = (rate, to) => start && rate !== null ? projection(start,rate,reset,Math.min(to,ends),repeat) : null;
     const p = line(per, rng.T1), p24 = line(per24, rng.T1), run = line(per, Math.max(rng.now+14*D, reset || 0)); // at least to the reset
-    const empty = run && run.pts.find(q=>q.v>=100);
-    const lasts = Number.isFinite(reset) ? reset>rng.now && (!empty || empty.t>=reset) : !empty && ends < rng.now+14*D;
+    // Full at the very moment of a reset, this one or a later one, is not a run-out: the allowance is back at once.
+    const atReset = (t) => { const past = Math.round(t) - reset; return past === 0 || (past > 0 && past % repeat === 0); };
+    const empty = run && run.pts.find(q=>q.v>=100 && !atReset(q.t));
+    const lasts = Number.isFinite(reset) ? reset>rng.now && (!empty || empty.t>reset) : !empty && ends < rng.now+14*D;
     const exhaustion = reading && r.pct >= 100 ? {value:"Empty now",sub:null} : run ? {value:lasts ? "None before reset"
       : empty ? (empty.t<=rng.now ? "Empty now" : span(empty.t-rng.now)) : "Over 14 days",
-      sub:empty && repeat>0 && reset>rng.now && empty.t>=reset ? `projected run-out after the next reset, at the last ${lookbackLabel(paceHours)} pace` : `at the last ${lookbackLabel(paceHours)} pace`}
+      sub:empty && repeat>0 && reset>rng.now && empty.t>reset ? `projected run-out after the next reset, at the last ${lookbackLabel(paceHours)} pace` : `at the last ${lookbackLabel(paceHours)} pace`}
       : afterGap ? { value: "Unknown", sub: null } : unknown;
     const d = drain(rec.pts, rng.T0, obs, gaps), dp = p ? drain(p.pts,obs,rng.T1) : [];
     return { id, name, count: 1, cap: 100, used: reading ? r.pct : null, window: r?.window, kind: r?.kind, read: obs,
@@ -1391,13 +1393,14 @@
     const gain = stop.why === "reset" ? fs.filter((f) => f.stop.why === "reset" && f.stop.at === stop.at)
       .reduce((a, f) => a + (valueAt(f.points, stop.at, "before") ?? f.points[f.points.length - 1].v), 0) : null;
     if (points.length < 2) return null;
+    const cycle_end = Math.min(...fs.map((f) => f.cycle_end)); // the first account to reset ends what the sum can say
     // Rough lines add up to a rough line: the straight-line basis of each, never a usual-week one.
-    if (fs.every((f) => f.method === "recent-pace")) return { ...inference, method: "recent-pace", points, stop: { ...stop, why: stop.why === "full" ? "first-full" : stop.why }, gain,
+    if (fs.every((f) => f.method === "recent-pace")) return { ...inference, method: "recent-pace", points, cycle_end, stop: { ...stop, why: stop.why === "full" ? "first-full" : stop.why }, gain,
       lookback_hours: fs[0].lookback_hours, span_hours: Math.min(...fs.map((f) => f.span_hours)), readings: fs.reduce((a, f) => a + f.readings, 0),
       rate_per_hour: fs.reduce((a, f) => a + f.rate_per_hour, 0), anchor: fs.some((f) => f.anchor === "inferred") ? "inferred" : fs.some((f) => f.anchor === "held") ? "held" : "fresh",
       // Each account's pace covers its own window: kept apart, never presented as one shared span.
       parts: fs.map((f, i) => ({ label: labels && labels[i] ? labels[i] : `account ${i + 1}`, rate_per_hour: f.rate_per_hour, span_hours: f.span_hours, readings: f.readings })) };
-    return { ...inference, points, stop, gain, weeks: { min: Math.min(...fs.map((f) => f.weeks.min)), max: Math.max(...fs.map((f) => f.weeks.max)) },
+    return { ...inference, points, stop, cycle_end, gain, weeks: { min: Math.min(...fs.map((f) => f.weeks.min)), max: Math.max(...fs.map((f) => f.weeks.max)) },
       history_days: Math.min(...fs.map((f) => f.history_days)) };
   }
   /** Why a meter has no usual-week line, with its last reading and the history on record when the server says them. */
@@ -1415,11 +1418,14 @@
     if (f.hour_limits?.length) parts.push(f.hour_limits.join("; "));
     return parts.join("; ");
   }
-  /** What a line that is at its cap at `now` says, or null. A line reaches 100% exactly (src/forecast/seasonal.ts takes
-   * care of rounding), so nearly used up is not used up. */
-  function usedUp(f, cap, now) {
-    const at = clipFrom(f.points, now)[0], reset = f.stop?.why === "reset" ? f.stop.at : f.reset;
-    return at && at.v >= cap ? { value: "Empty now", sub: reset > now ? "Resets " + dayHm(reset) : "Until the next reset" } : null;
+  /** What a line says about `now` itself: used up, or over because its cycle has reset since; else null. The page's clock
+   * can be past the line's end, whose last point then holds until the reset. A line reaches 100% exactly
+   * (src/forecast/seasonal.ts takes care of rounding), so nearly used up is not used up. */
+  function atNow(f, cap, now) {
+    const pts = f.points, end = pts[pts.length - 1].t, reset = f.stop?.why === "reset" ? f.stop.at : f.cycle_end ?? f.reset ?? NaN;
+    if (end <= now && reset <= now) return { value: "No prediction yet", sub: "No reading since its reset" };
+    return valueAt(pts, Math.min(Math.max(now, pts[0].t), end), "after") >= cap
+      ? { value: "Empty now", sub: reset > now ? "Resets " + dayHm(reset) : "Until the next reset" } : null;
   }
   /** The rough line's stats: where it ends, and the straight-line pace it stands on. */
   function roughStats(r, cap, now) {
@@ -1428,11 +1434,11 @@
       const full = ms(r.empty_at);
       return { outlook: Number.isFinite(full)
         ? { value: full <= now ? "Empty now" : "Runs out " + dayHm(full), sub: r.reason || "If recent demand holds" }
-        : usedUp(r, cap, now) || { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: r.reason || "If recent demand holds" },
+        : atNow(r, cap, now) || { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: r.reason || "If recent demand holds" },
         basis: { value: `Up to ${r.lookback_hours} h of readings`, sub: "Uses the last hour when it gives a pace" } };
     }
     const full = r.stop.why === "full" ? end : null;
-    const outlook = usedUp(r, cap, now) ?? (full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, if the last ${r.lookback_hours} h pace holds` }
+    const outlook = atNow(r, cap, now) ?? (full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, if the last ${r.lookback_hours} h pace holds` }
       : r.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(r.stop.at) + `, if the last ${r.lookback_hours} h pace holds` }
       : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: (r.stop.why === "first-full" ? "when the first account runs out, " : "") + `if the last ${r.lookback_hours} h pace holds` });
     const hours = r.span_hours >= 1 ? `${r0(r.span_hours)} h` : `${r0(r.span_hours * 60)} min`;
@@ -1450,7 +1456,7 @@
     if (!f || !f.points) return { outlook: { value: "No prediction yet", sub: f && f.reason ? whyWords(f) : "not enough history to predict yet" }, basis: null,
       need: f && f.next ? f.next : null, roughWhy: f && f.rough && !f.rough.points && f.rough.reason ? f.rough.reason : null };
     const full = f.points.find((p) => p.t > now && p.v >= cap), end = f.points[f.points.length - 1];
-    const outlook = usedUp(f, cap, now) ?? (full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, in a usual week` }
+    const outlook = atNow(f, cap, now) ?? (full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, in a usual week` }
       : f.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(f.stop.at) + ", in a usual week" }
       : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: f.stop.why === "support" ? `not enough history past ${dayHm(end.t)}` : "as far as it predicts" });
     const weeks = f.weeks.min === f.weeks.max ? count(f.weeks.min, "earlier week") : `${f.weeks.min} to ${f.weeks.max} earlier weeks`;

@@ -2,7 +2,7 @@
 // pace over the last day of its current reset cycle. It is not the usual week, is never scored as it, and says so.
 // It needs a known current level (a fresh reading, or a held one: proven unchanged since by zero requests), a reset
 // still ahead, and two distinct readings spread over the minimum span. It never reaches back across a reset or drop, nor past one ahead.
-import { HOUR, MIN, RESET_TOLERANCE_MS, activeReset, episodes, inferredAnchor, type InferredAnchor, type Observation } from "./seasonal";
+import { HOUR, MIN, RESET_TOLERANCE_MS, activeReset, clamp, episodes, inferredAnchor, type InferredAnchor, type Observation } from "./seasonal";
 
 /** How far back the rough pace looks, inside the current reset cycle. */
 export const ROUGH_LOOKBACK_HOURS = 24;
@@ -16,6 +16,8 @@ export type RoughPath = {
   /** % used: now, then (when it gets there before the reset) the moment it is full, else the reset or the horizon. */
   points: { t: number; v: number }[];
   stop: { at: number; why: "full" | "reset" | "horizon" };
+  // The reset that ends this line's cycle, also when the line stops before it.
+  cycle_end: number;
   /** % an hour, never below zero. */
   rate_per_hour: number;
   lookback_hours: number;
@@ -28,8 +30,6 @@ export type RoughPath = {
   rate_read_at?: number;
 };
 export type RoughResult = RoughPath | { method: "recent-pace"; points: null; cause: RoughCause; reason: string };
-
-const clamp = (pct: number) => Math.max(0, Math.min(100, pct));
 
 export function roughPath(rows: Observation[], now: number,
   o: { claude: boolean; freshMinutes: number; horizonHours: number; held?: boolean; lookbackHours?: number; inferred?: InferredAnchor;
@@ -52,7 +52,7 @@ export function roughPath(rows: Observation[], now: number,
     const end = Math.min(full,inferred.reset,now+o.horizonHours*HOUR);
     return {...previous, origin:now, anchor:"inferred", inferred_from:inferred.at, rate_read_at:last.at,
       points:[{t:inferred.at,v:0},{t:now,v:0},{t:end,v:clamp(previous.rate_per_hour*(end-now)/HOUR)}],
-      stop:{at:end,why:end===full?"full":end===inferred.reset?"reset":"horizon"}};
+      stop:{at:end,why:end===full?"full":end===inferred.reset?"reset":"horizon"}, cycle_end:inferred.reset};
   }
   const visible = rows.filter(r => r.available <= now && r.at <= now && Number.isFinite(r.pct)).sort((a, b) => a.at - b.at);
   const anchor = visible.at(-1);
@@ -93,6 +93,6 @@ export function roughPath(rows: Observation[], now: number,
   const stopAt = Math.min(full, bound, horizon);
   const stop = { at: stopAt, why: stopAt === full ? "full" as const : stopAt === bound ? "reset" as const : "horizon" as const };
   return { method: "recent-pace", origin: now, points: [{ t: now, v: v0 }, { t: stopAt, v: clamp(v0 + rate * (stopAt - now) / HOUR) }],
-    stop, rate_per_hour: Math.round(rate * 1000) / 1000, lookback_hours: lookback, span_hours: Math.round(span / HOUR * 10) / 10,
+    stop, cycle_end: bound, rate_per_hour: Math.round(rate * 1000) / 1000, lookback_hours: lookback, span_hours: Math.round(span / HOUR * 10) / 10,
     readings: cycle.length, anchor: fresh ? "fresh" : "held" };
 }
