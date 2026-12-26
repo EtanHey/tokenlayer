@@ -19,11 +19,14 @@ export type Probe = { exitCode: number | null; stdout: string; stderr: string; t
 /** ssh's own error for a Mac that is not there (asleep, offline, off the tailnet): the row holds its state. */
 export const unreachable = (probe: Probe) => probe.exitCode === 255 && UNREACHABLE.test(probe.stderr);
 
-/** Seconds since the M4 last woke or booted, by the M4's own clock, from WAKE_REMOTE's three lines. */
+/**
+ * Seconds since the M4 last woke or booted, by the M4's own clock, from WAKE_REMOTE's three lines. NaN without that clock
+ * in the answer: ssh was refused or cut off, and nobody may call that a Mac that just woke.
+ */
 export function awakeSeconds(stdout: string): number {
   const [wakeLine = '', bootLine = '', nowLine = ''] = stdout.split('\n');
   const seconds = (line: string) => Number(/sec = (\d+)/.exec(line)?.[1] ?? 0);
-  return Number(nowLine.replace(/^now /, '')) - Math.max(seconds(wakeLine), seconds(bootLine));
+  return Number(/^now (\d+)$/.exec(nowLine)?.[1] ?? NaN) - Math.max(seconds(wakeLine), seconds(bootLine));
 }
 
 /** Run `remote` on the M4 with short timeouts; stdin closed, so a stuck host never hangs the 15-minute job. */

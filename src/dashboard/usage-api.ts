@@ -76,12 +76,18 @@ const poolOf = (id: string, weekly: Window, five_hour: Window) => {
   return { id, used_pct: tight?.used_pct ?? null, resets_at: tight?.resets_at ?? null, weekly, five_hour };
 };
 
-/** The M4 transfer's Antigravity windows (T3 Code's own agy read) while that row is current: not marked stale, read at
- * most 10 minutes ago and not over a minute ahead, a percentage in 0–100 and a 5h or 7d window (overview.js
- * `transferMeters`). */
+/** The one age rule for every reading of the M4 transfer, at the answer's own clock. The snapshot's `stale` flag was set
+ * when the snapshot was taken, and stays as it was when the collector stops. A reading without a time is not current. */
+function timely(v: Vendor | undefined, now: number) {
+  const age = (now - Date.parse(v?.observed_at ?? "")) / 1000;
+  return age <= VENDOR_LIMITS.reading_stale_s && age >= -VENDOR_LIMITS.future_tolerance_s;
+}
+
+/** The M4 transfer's Antigravity windows (T3 Code's own agy read) while that row is current: not marked stale, `timely`,
+ * a percentage in 0–100 and a 5h or 7d window (overview.js `transferMeters`). */
 function transferWindows(v: Vendor | undefined, now: number) {
   const obs = Date.parse(v?.observed_at ?? "");
-  if (!v || v.stale || !Array.isArray(v.windows) || !(obs <= now + 60_000) || now - obs > 10 * 60_000) return { obs, windows: [] };
+  if (!v || v.stale || !Array.isArray(v.windows) || !timely(v, now)) return { obs, windows: [] };
   return { obs, windows: v.windows.filter(w => num(w.pct) !== null && w.pct >= 0 && w.pct <= 100 && (w.window === "5h" || w.window === "7d")) };
 }
 
@@ -149,7 +155,7 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
   // Every verdict uses ONE clock, `now` (the response's as_of): the snapshot reader judged freshness a moment earlier,
   // so a reset that fell between the two reads is re-checked here (R-261b).
   const past = (at: string | null) => at !== null && Date.parse(at) <= now;
-  if (v && v.stale === false && num(v.pct) !== null) {
+  if (v && v.stale === false && num(v.pct) !== null && timely(v, now)) {
     const read_at = iso(v.observed_at);
     // One pool per fixed id. The transfer may carry both of a pool's windows (binding first); each goes to its own slot,
     // and the pool's value is its tighter window still current, as in agy's branch. A window past its own reset has
@@ -172,15 +178,12 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
       // Every live pool has reset since its reading: fall through to the hand reading, else stale.
     } else {
       // Codex and Grok Build: a binding window that reset after the snapshot was read gives way to the tightest window
-      // still current at `now` (the page does the same). With none current, or a reading too old or too far ahead at
-      // `now`, the reading is stale.
-      const read = Date.parse(read_at ?? ""), age = (now - read) / 1000;
-      const timely = age <= VENDOR_LIMITS.reading_stale_s && age >= -VENDOR_LIMITS.future_tolerance_s;
+      // still current at `now` (the page does the same). With none current the reading is stale.
       const until = (w: { resets_at: string | null }) => iso(w.resets_at) === null ? Infinity : Date.parse(iso(w.resets_at)!);
       const binding = !past(iso(v.resets_at)) ? { pct: num(v.pct), resets_at: iso(v.resets_at) }
         : (v.windows ?? []).filter(w => num(w.pct) !== null && until(w) > now).sort((a, b) => b.pct - a.pct || until(b) - until(a))
           .map(w => ({ pct: num(w.pct), resets_at: iso(w.resets_at) }))[0];
-      if (binding && timely) return { id, used_pct: binding.pct, resets_at: binding.resets_at, read_at, stale: false, source: "live" as const,
+      if (binding) return { id, used_pct: binding.pct, resets_at: binding.resets_at, read_at, stale: false, source: "live" as const,
         pools, ...limitWindows(id, v, true, now) };
     }
   }

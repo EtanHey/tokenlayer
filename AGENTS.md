@@ -3,7 +3,8 @@
 Sidecars for the CLIProxyAPI hub on the M1 Pro home server (`locals-macbook-pro`, user `happycampr`).
 Plan: `~/Gits/orchestrator/docs.local/plans/2026-10-28-cliproxy-telemetry/PLAN.md`.
 
-- `src/steer/` — soonest-reset-first: poll `GET /v8/management/credentials`, set per-credential `priority`.
+- `src/fable/` — the hub account switch, the only writer of per-credential `priority`: soonest weekly reset first.
+- `src/steer/` — read-only: poll `GET /v8/management/credentials`, rank, report.
 - `src/drain/` — drain `/observability/usage/queue` into ClickHouse `proxy_usage`.
 - `src/ship/` — tail Claude/Codex/T3 session JSONL on each Mac into ClickHouse `session_events`.
 
