@@ -26,11 +26,14 @@ A refusal that belongs only to the Fable window (representative claim
 `seven_day_oi`, or the Fable window rejected while `7d` allows) does not reject
 the account. For ordinary requests the writer ignores model-scoped Fable
 cooldowns for `model_not_supported`, `not_found`, `transient_error` and
-`transient_rate_limit`. These faults give no evidence of shared quota exhaustion.
+`transient_rate_limit`. It also ignores a model-scoped Fable cooldown when the
+hub reports `reason: "unknown"` with numeric `http_status: 529` (overloaded).
+These faults give no evidence of shared quota exhaustion.
 It ignores a Fable model `quota` cooldown only if neither shared window (5 hours
 or 7 days) shows at least 99% used with a future reset. The last reading can
 stop at 99% just before a quota refusal. Credential cooldowns and all other
-reasons, including `credential_quota`, missing or unknown reasons, still block.
+reasons, including `credential_quota`, `cloudflare_challenge`, missing reasons
+and other unknowns, still block.
 If Fable is the only recorded model and the hub reports
 an account error with a retry time, the account stays rejected.
 Stale projection preserves the rollover marker and remains marked stale.
