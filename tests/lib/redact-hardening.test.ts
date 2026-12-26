@@ -15,7 +15,8 @@ function growth(small: string, large: string, factor: number, run: (text: string
   }
   for (let n = 1; n <= 1024; n *= 2) {
     const baseline = Math.min(measure(small, factor * n), measure(small, factor * n));
-    if (baseline < 2000) continue;
+    // Require two 10 ms ticks so one rounded-up sample cannot hide quadratic growth.
+    if (baseline < 20_000) continue;
     const elapsed = Math.min(measure(large, n), measure(large, n));
     if (elapsed > 0) return elapsed / baseline;
   }

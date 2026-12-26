@@ -135,9 +135,13 @@ test("CI2 a row past 75% of its timeout prints a GitHub warning, and its value i
   const script = `import { runRows } from ${JSON.stringify(resolve("ratchet/run-rows.mjs"))};
 // Only this child sees the clock. One row is 1 ms over 75%, the other exactly at it.
 const ticks = [0, 2251, 2251, 4501];
-Date.now = () => ticks.shift();
+Date.now = () => {
+  if (!ticks.length) throw new Error("The warning test ran out of timestamps because runRows read the clock again.");
+  return ticks.shift();
+};
 const values = runRows(${JSON.stringify(rows)}, ${JSON.stringify(dir)}); console.log(JSON.stringify(values));`;
   const run = Bun.spawnSync(["node", "--input-type=module", "-e", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
   const out = run.stdout.toString().trim().split("\n");
   expect(JSON.parse(out.pop()!)).toEqual({ "unit-tests-pass": true, "typecheck-pass": true });
   expect(out.filter((l) => l.startsWith("::warning"))).toHaveLength(1);
