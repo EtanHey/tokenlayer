@@ -25,7 +25,8 @@ policy rejection; its dependency-free fixture stubs only `bun install`.
 exactly `success`; failed, cancelled, skipped, missing and unreadable are red. A PR whose base is not `main` gets
 `ci (base is not main)` instead: its judge is that base's, and moving the PR to `main` must not carry the result over.
 
-**After a label or body edit.** The edit starts a new run on the same commit, and GitHub creates that run's `ci` only
+**After a body edit.** We measured a body edit only. We did not test a label change.
+The edit starts a new run on the same commit, and GitHub creates that run's `ci` only
 when the other jobs have ended. Until then the check list still shows the earlier `ci`, perhaps green, but GitHub does
 not let it count: it takes a required check from the newest run of the workflow, and there it is missing. Seen on
 26 December 2026 on a throwaway PR (#455) with one job before `ci`:

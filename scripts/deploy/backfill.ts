@@ -79,6 +79,14 @@ if (import.meta.main) {
   const factor = await checkSpace(ch, bytes);
   writeOut(`backfill inventory_bytes=${bytes} projected_bytes=${Math.ceil(bytes * factor)}; projected=ceil(decoded_inventory*(uncompressed>=1GiB?max(compressed/uncompressed,0.30)*1.25:2)); floor=35 GiB real free; real_free=free_space+keep_free_space`);
   await verifySessionSchema(ch);
-  const result = await shipOnce({ machine: env.TOKENLAYER_MACHINE, roots, clickhouse: ch, statePath, sinceMs, rateBytesPerSec, log: writeErr });
+  const result = await shipOnce({ machine: env.TOKENLAYER_MACHINE, roots, clickhouse: ch, statePath, sinceMs, rateBytesPerSec, log: writeErr }).catch(error => {
+    // Only name the decoder's fixed failure. Child errors include paths and can contain data.
+    if (error instanceof AggregateError && error.errors.some(e =>
+      e instanceof Error && e.message.endsWith('zstd decode failed (corrupt, truncated or unreadable stream)'))) {
+      writeErr('Backfill failed: corrupt, truncated or unreadable zstd archive.');
+      process.exit(1);
+    }
+    throw error;
+  });
   writeOut(`backfill files=${result.files} lines=${result.lines} bytes=${result.bytes}`);
 }

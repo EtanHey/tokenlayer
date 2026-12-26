@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { heldStore, program } from "../support/held-store";
 
-for (const mode of ["missing", "plain", "old", "installed"]) {
+for (const mode of ["missing", "plain", "old", "installed", "damaged"]) {
   test(`backfill with zstd: ${mode}`, async () => {
     const home = mkdtempSync(join(tmpdir(), "backfill-"));
     const store = heldStore("session_events");
@@ -14,7 +14,7 @@ for (const mode of ["missing", "plain", "old", "installed"]) {
       const line = '{"type":"session_meta","payload":{"id":"synthetic"}}\n';
       writeFileSync(join(home, "plain.jsonl"), line);
       if (mode !== "plain") {
-        const packed = Bun.zstdCompressSync(Buffer.from(line));
+        const packed = mode === "damaged" ? Buffer.from("private contents") : Bun.zstdCompressSync(Buffer.from(line));
         writeFileSync(join(home, "plain.jsonl.zst"), packed); // Plain twin wins.
         const old = join(home, "old.jsonl.zst");
         writeFileSync(old, packed);
@@ -24,9 +24,12 @@ for (const mode of ["missing", "plain", "old", "installed"]) {
       }
       const result = await program("scripts/deploy/backfill.ts", {
         HOME: home, TOKENLAYER_CODEX_DIR: home, CLICKHOUSE_URL: store.url,
-        PATH: mode === "installed" ? process.env.PATH! : home,
+        PATH: mode === "installed" || mode === "damaged" ? process.env.PATH! : home,
       }, ["--since", since.toISOString(), "--rate-mb", "2"]).ended;
-      if (mode === "missing") {
+      if (mode === "damaged") {
+        expect(result.code).toBe(1);
+        expect(result.err).toBe("Backfill failed: corrupt, truncated or unreadable zstd archive.\n");
+      } else if (mode === "missing") {
         expect({ ...result, requests: store.requests() }).toEqual({
           code: 1, out: "", err: "Backfill requires zstd on PATH to read 2 compressed files.\n", requests: 0,
         });

@@ -24,7 +24,10 @@ const output = (run.stdout ?? '') + (run.stderr ?? '');
 if (run.status !== 0) { console.error(output); process.exit(1); }
 let value;
 if (mode === 'integration' || mode === 'unit') {
-  if (mode === 'integration' && !/\b0 skip\b/.test(output) && /\b[1-9]\d* skip\b/.test(output)) throw Error('integrations skipped');
+  if (mode === 'integration' && !/\b0 skip\b/.test(output) && /\b[1-9]\d* skip\b/.test(output)) {
+    const files = junit?.files ?? skippedFiles(output);
+    throw Error('integrations skipped' + (files.size ? ': ' + [...files].join(', ') : ''));
+  }
   value = Number(output.match(/\b(\d+) pass\b/)?.[1]);
 } else if (mode === 'redactor') {
   value = JSON.parse(run.stdout.trim().split('\n').pop()).medianMBps;
@@ -32,15 +35,28 @@ if (mode === 'integration' || mode === 'unit') {
 if (!Number.isFinite(value)) throw Error('missing measurement');
 console.log(value);
 
+function skippedFiles(output) {
+  const files = new Set();
+  let file;
+  for (const line of output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)) {
+    if (line.endsWith('.it.test.ts:')) file = line.slice(0, -1);
+    if (line.startsWith('(skip)') && integrationFiles.includes(file)) files.add(file);
+  }
+  return files;
+}
+
 // Per selected test case: self-closing is a pass, a TODO is neither (as in Bun's summary), any other <skipped> is a skip.
 function fromJunit(xml) {
-  const counts = { pass: 0, skip: 0 }, seen = new Set();
+  const counts = { pass: 0, skip: 0, files: new Set() }, seen = new Set();
   for (const [, attrs, body] of xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const file = attrs.match(/\bfile="([^"]*)"/)?.[1];
     if (!integrationFiles.includes(file)) continue;
     seen.add(file);
     if (!body || !/<(skipped|failure|error)\b/.test(body)) counts.pass++;
-    else if (/<skipped\b(?![^>]*\bmessage="TODO")/.test(body)) counts.skip++;
+    else if (/<skipped\b(?![^>]*\bmessage="TODO")/.test(body)) {
+      counts.skip++;
+      counts.files.add(file);
+    }
   }
   return integrationFiles.every(file => seen.has(file)) ? counts : undefined;
 }

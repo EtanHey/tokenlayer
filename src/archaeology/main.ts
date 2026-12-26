@@ -60,9 +60,10 @@ if (import.meta.main) {
   const keys = Object.keys(entries[0] ?? {});
   output("manifest.tsv", [keys.join("\t"), ...entries.map(e => keys.map(k => String(Reflect.get(e, k)).replace(/[\t\r\n]/g, " ")).join("\t"))].join("\n") + "\n");
   const { sample, ...counts } = report;
-  output("dry-run.json", JSON.stringify({ at: new Date().toISOString(), ...counts, validated, validation_baseline:baseline, source_errors: sources.errors }, null, 2) + "\n");
+  const unpinned = entries.filter(e => e.status === "unpinned").length;
+  output("dry-run.json", JSON.stringify({ at: new Date().toISOString(), ...counts, unpinned, validated, validation_baseline:baseline, source_errors: sources.errors }, null, 2) + "\n");
   const rejected = new Set(entries.filter(e => e.status === "not_transcript").map(e => JSON.stringify([e.machine,e.container,e.member_path])));
   output("classification.tsv", "session\treason\tmachine\tcontainer\tmember_path\n" + rows.map(r => { const c = rejected.has(JSON.stringify([r.machine,r.container,r.member_path])) ? {session:false,reason:"verified content lacks matching transcript identity"} : classify(r); return [c.session, c.reason, r.machine, r.container, r.member_path].join("\t"); }).join("\n") + "\n");
-  writeOut(JSON.stringify({ sessions: new Set(entries.map(e => e.session_id)).size, copies: entries.length, import_rows: report.import_rows, needs_shipper_backfill: report.needs_shipper_backfill, blocked_live: report.blocked_live, validated }));
+  writeOut(JSON.stringify({ sessions: new Set(entries.map(e => e.session_id)).size, copies: entries.length, unpinned, import_rows: report.import_rows, needs_shipper_backfill: report.needs_shipper_backfill, blocked_live: report.blocked_live, validated }));
   if (report.needs_shipper_backfill || report.blocked_live) process.exitCode = 2;
 }

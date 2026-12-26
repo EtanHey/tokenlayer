@@ -20,6 +20,9 @@ A failed or crashed call leaves its reservation unreconciled. The ledger holds n
 2. It folds the ledgers into one row per `reservation_id` and inserts only rows whose content changed
    since ClickHouse last confirmed them (`~/.config/tokenlayer/jev-state.json`).
    It holds `jev-state.json.lock` meanwhile: a second pass is refused with exit 1, a `--dry-run` is not.
+   If a drain pass dies after ClickHouse accepts the insert but before it saves local state,
+   the next pass uses the old hashes. It can resend the same rows or replace a newly measured
+   call with a partial one if a ledger disappeared in between.
 
 The table is a `ReplacingMergeTree(ingested_at)` ordered by `reservation_id`, so count with `FINAL`.
 `FINAL` counts each reservation once, keeping the row with the latest `ingested_at`.
@@ -30,6 +33,8 @@ Two copies of a reservation and one reconciliation still count as one call and o
 Previously, losing the reconciled copy could replace measured tokens and cost with the held maximum.
 Now a complete call stays complete even if either half disappears. A changed complete call still
 replaces it. An orphan reconciliation still gains its reservation when both lines become visible.
+If two complete copies disagree, the first visible path in sorted order wins. If that copy
+disappears, the remaining complete copy can replace it.
 If only the reservation appears and the orphan disappears, the drain keeps the orphan until it sees both.
 
 The local state adds one letter to partial hashes (`R` for reservation, `O` for orphan). An old
@@ -41,7 +46,9 @@ replay can overwrite a measurement. Separate Macs do not share this protection.
 removed roots, empty files and malformed ledgers. It clears as paths recover. `readErrors` counts
 failed file reads, even for unidentified files. A known unreadable file counts in both.
 The job logs changes in either count, including recovery to zero. Inserts and invalid lines still
-trigger their own reports. A new empty root or an unrelated readable file stays quiet.
+trigger their own reports. A permanently removed ledger stays in `missingLedgers` while state
+persists. A known ledger with only malformed complete lines logs every minute because each
+pass counts those lines as invalid. A new empty root or an unrelated readable file stays quiet.
 The first pass after state loss rebuilds the path list. `unreconciled` describes the current scan,
 which can differ from the rows retained in ClickHouse.
 

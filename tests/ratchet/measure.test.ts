@@ -21,7 +21,7 @@ test("integration measurement rejects a raw-document skip and discovers nested f
   const passing = files.map(file => `<testcase file="${file}"/>`).join("");
   writeFileSync(junit, passing.replace(/\/>$/, "><skipped/></testcase>"));
   const skipped = measure();
-  expect(skipped.stderr.toString()).toContain("integrations skipped");
+  expect(skipped.stderr.toString()).toContain("integrations skipped: tests/raw-document/storage.it.test.ts");
   expect(skipped.exitCode).not.toBe(0);
   writeFileSync(junit, passing);
   expect(measure().stdout.toString().trim()).toBe("4");
@@ -32,11 +32,11 @@ test("integration measurement rejects a raw-document skip and discovers nested f
 test("NIT-2 integration measurement rejects an archaeology-only skip", () => {
   mkdirSync(".local", { recursive: true });
   const dir = realpathSync(mkdtempSync(".local/measure-skip-")), bun = join(dir, "bun");
-  writeFileSync(bun, '#!/usr/bin/env node\nprocess.stderr.write(process.argv.some(p => p.startsWith("tests/archaeology")) ? "37 pass\\n1 skip\\n" : "37 pass\\n");\n');
+  writeFileSync(bun, '#!/usr/bin/env node\nprocess.stderr.write(process.argv.some(p => p.startsWith("tests/archaeology")) ? "tests/archaeology/export.it.test.ts:\\n(skip) export\\n37 pass\\n1 skip\\n" : "37 pass\\n");\n');
   chmodSync(bun, 0o755);
   const result = Bun.spawnSync(["node", "ratchet/measure.mjs", "integration"], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
   expect(result.exitCode).not.toBe(0);
-  expect(result.stderr.toString()).toContain("integrations skipped");
+  expect(result.stderr.toString()).toContain("integrations skipped: tests/archaeology/export.it.test.ts");
 });
 
 test("NIT-B integration measurement selects only .it.test.ts files", () => {
