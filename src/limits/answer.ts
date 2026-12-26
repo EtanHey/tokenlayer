@@ -1,4 +1,6 @@
 import type { Observation } from "../fable/core";
+import type { ResetState } from "../fable/reset";
+import { claudeReading } from "../usage/claude-meter";
 import type { readVendorSnapshot } from "../dashboard/vendors";
 import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } from "../forecast/history";
 import type { ClickHouse } from "../lib/clickhouse";
@@ -8,9 +10,9 @@ import { codex, limit, type Sample } from "./history";
 import { H, WEEK } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
-type Source = { observations(): Promise<Observation[]>; mode(): string | undefined;
+type Source = { observations(): Promise<Observation[]>; state(): ResetState;
   ranks(rows: Observation[]): Map<string, number>;
-  quota(q: Observation["quota"], window: string): { observed_at: string | null; reset: unknown; utilization: number | null };
+  quota(q: Observation["quota"], window: string): { observed_at: string | null; reset: unknown; utilization: number | null; status: string };
   model: string; snapshot?: typeof readVendorSnapshot;
   events?: () => { stage: string; kind: string; at: string; account: string }[] };
 type Level = { at: unknown; pct: unknown };
@@ -49,8 +51,8 @@ function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cut
 }
 
 function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: number) {
-  let mode: string | undefined;
-  try { mode = source.mode(); } catch { /* Unknown mode uses the earliest reset. */ }
+  let state: ResetState | undefined;
+  try { state = source.state(); } catch { /* Unknown mode uses the earliest reset. */ }
   const ranks = source.ranks(obs);
   const enabled = obs.filter(c => !c.disabled && c.status !== "disabled" && !authBlocked(c, now) && labelHash(c.auth_index))
     .sort((a,b) => ranks.get(a.id)! - ranks.get(b.id)!);
@@ -65,6 +67,14 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       const q = id === "weekly" ? source.quota(c.quota, "7d") : source.quota(c.model_quotas?.[source.model], "7d_oi");
       if (q.utilization !== null && q.observed_at)
         samples.push({ at: Date.parse(q.observed_at), left: 100 - q.utilization * 100, reset: toMs(q.reset) });
+      // PR 475's currentReadings will take over selection here. Keep the prior header for the reset step.
+      const recovery = state?.recovery?.[c.id];
+      const meter = recovery && recovery.index === c.auth_index ? recovery.meters?.[id] : undefined;
+      const current = claudeReading({ utilization: q.utilization, status: q.status, reset: toMs(q.reset),
+        observedAt: q.observed_at ? Date.parse(q.observed_at) : null }, meter, now);
+      // Record the measured level at its own time. The timeline inserts any later inferred refill.
+      if (meter && current.source !== "header")
+        samples.push({ at: meter.observedAt, left: 100 - meter.utilization * 100, reset: meter.reset });
       const cool = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === "credential").map(x =>
         Math.max(Date.parse(x.retry_at ?? "") || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       const saved = events.filter(e => e.stage === "reset-used" && e.kind === id && e.account === (c.email ?? c.id))
@@ -72,7 +82,7 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       if (id === "weekly") weekly.set(account, { rows: samples, saved });
       return { account, rows: samples, cool, saved, all: id === "fable" ? weekly.get(account) : undefined };
     });
-    return limit(id, id === "weekly" ? "All models" : "Fable", series, now, mode);
+    return limit(id, id === "weekly" ? "All models" : "Fable", series, now, state?.mode);
   });
   return { provider: "claude", name: "Claude", accounts: enabled.length, limits };
 }

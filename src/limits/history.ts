@@ -7,27 +7,47 @@ export type Series = { account: string; rows: Sample[]; cool?: number; saved?: n
 type Segment = { kind: "read" | "same" | "unknown"; pts: Point[] };
 const byTime = (a: { at: number }, b: { at: number }) => a.at - b.at;
 
+function earlyReset(previous: Sample, next: Sample, requireNewDeadline = false) {
+  const moved = previous.reset !== null && next.reset !== null &&
+    next.reset > previous.reset + RESET_TOLERANCE_MS;
+  return (moved && next.left > previous.left) || (!requireNewDeadline && next.left - previous.left >= 40);
+}
+
 // Sessions supply a level only. Never carry a high-water mark through a vendor reset.
 export function codex(vendor: Sample[], sessions: Sample[]) {
   let reset: number | null = null, left = 100;
   const readings = new Set(vendor);
   let anchored = false, ignoreUntil = 0;
+  let candidate: Sample | undefined;
   const result: Sample[] = [];
   const endMinute = (at: number) => (Math.floor(at / 60_000) + 1) * 60_000;
   for (const row of [...vendor, ...sessions].filter(r => !r.reset || r.at < r.reset).sort(byTime)) {
     if (reset !== null && row.at >= reset) {
+      candidate = undefined;
       ignoreUntil = endMinute(reset);
       reset = null;
       left = 100;
     }
     if (readings.has(row)) {
-      if (!anchored || (reset !== null && row.reset !== null && row.reset > reset + RESET_TOLERANCE_MS)) {
+      candidate = undefined;
+      if (!anchored || earlyReset(result.at(-1)!, row, true)) {
         left = 100;
         ignoreUntil = endMinute(row.at);
       }
       anchored = true;
       reset = row.reset ?? reset;
-    } else if (!anchored || row.at < ignoreUntil) continue;
+    } else {
+      if (!anchored || row.at < ignoreUntil) continue;
+      // Require consecutive readings in distinct minutes so a single late line cannot reset a week.
+      if (earlyReset({ at: row.at, left, reset }, row)) {
+        if (!candidate) { candidate = row; continue; }
+        if (row.at < endMinute(candidate.at)) continue;
+        reset = null;
+        left = candidate.left;
+        result.push({ ...candidate, reset });
+      }
+      candidate = undefined;
+    }
     left = Math.min(left, row.left);
     result.push({ at: row.at, left, reset });
   }
@@ -43,7 +63,7 @@ function timeline(rows: Sample[], now: number, saved: number[] = []) {
     if (previous?.reset && previous.reset <= row.at) {
       events.push({ at: previous.reset, reset: null, left: 100, step: true,
         gap: previous.left === 0 ? "same" : row.at - previous.at > 2 * H ? "unknown" : "read" });
-    } else if (previous && row.left - previous.left >= 40) {
+    } else if (previous && earlyReset(previous, row)) {
       // Like the ledger's minimum drop. Detection can lag the first refilled reading.
       const proof = [...unused].find(t => t > previous!.at && t <= Math.min(now, row.at + H));
       if (proof !== undefined) unused.delete(proof);
