@@ -237,7 +237,7 @@ if (import.meta.main) {
         if (res.heldGroups.length > 0) {
           writeOut(`held groups (left unchanged, not relabelled): ${res.heldGroups.length}`);
           for (const g of res.heldGroups) {
-            writeOut(`  ${g.machine} ${g.day} client=${g.client} project=${g.project} model=${g.model || "(none)"} reason=${g.reason}`);
+            writeOut(`  ${g.machine} ${g.day} client=${g.client} project=${g.project} model=${g.model || "(none)"} reason=${g.reason}${g.warning ? " " + g.warning : ""}`);
           }
         }
       }

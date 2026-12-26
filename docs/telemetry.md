@@ -182,6 +182,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   checkpoint loss replays the current generation, and late harness
   classification preserves that generation. Losing both files loses revision lineage and can add replay rows;
   content hashes still protect different archived content. Restore the sidecar to retain lineage.
+- For up to ten minutes between full checks, readers can see the old text of a same-length middle edit
+  alongside new lines under the old generation. The next full check replays the corrected file under a new
+  generation, so readers of the archive can see both versions.
 - A journal ahead of a surviving checkpoint on the same generation (a failed insert, or a stop between the
   journal write and the checkpoint) resumes from the acknowledged checkpoint once both prefixes verify; only the
   unacknowledged suffix re-ships. Before R8 this replayed the whole file from offset 0, so every network blip on
@@ -193,17 +196,20 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   store is still unreachable, the ship pass stops at that file: the other files' journals do not run ahead, and
   the next pass resumes as above. The M4 resolves the hub only through Tailscale's MagicDNS resolver; its router
   has no answer for `*.ts.net`, so a stopped or paused Tailscale shows up as `ENOTFOUND` (R9).
-- Version 3 checkpoints hash the entire acknowledged prefix using streaming 64 KiB buffers. Changed files
-  verify that prefix before resuming; batch hashes extend incrementally, avoiding a full rehash per chunk.
+- Version 3 checkpoints hash the entire acknowledged prefix using streaming 64 KiB buffers. For up to 64
+  recently active plain files, the daemon can extend its running hash after checking identity, size and
+  the last 64 KiB of the prefix. The checkpoint records that a full check is due even if the file goes
+  quiet. Restart, eviction, retry, replay and backfill require full verification before resuming.
+  After a rollback, a pending check on a quiet file runs only when the newer shipper runs again.
   The verified prefix hash is reused to extend batches from their exact source buffers before insertion;
   checkpoint hashes never come from a post-acknowledgement path read. A rewrite additionally hashes the current
   file to derive its revision. The 5 MB/s setting caps shipped
-  bytes; verification reads are additional local disk I/O. Unchanged files skip reads.
+  bytes; verification reads are additional local disk I/O. Unchanged files skip reads until a check is due.
 - Before reserving a plain batch in the journal, the shipper compares the opened file and the
   current path with the file checked at the start of the pass. A replacement, shrink or premature
   EOF fails the file for retry. Positive short reads continue at the next byte. An unfinished
   last line waits for LF. Daily aggregation counts premature EOF as a failed file.
-  Appends between passes cost one extra stat per batch and no extra data reads. If a write
+  After prefix verification, ordinary appends cost one extra stat per batch. If a write
   overlaps a read, growth alone cannot distinguish an append from a longer rewrite. In that
   case the shipper verifies the bytes through the batch and checks the reserved fingerprint
   even when a retry crosses the end of the reservation. Only a longer reservation needs
@@ -583,6 +589,8 @@ read from `session_events`, once, for the moments it moved.
 
 - **Periodic rollup (`bin/tokenlayer rollup-daily`)**: instead of an insert-time materialized view (which fires before `ReplacingMergeTree` merges, cannot collapse multi-generation replays, and cannot carry forward cross-block `model`/`cwd`/`session_id` or `message_id`/`token_count` dedupe), `com.tokenlayer.usage-daily` runs on M1 every 15 minutes (`--days 7`) to bring the last 7 Israel days up to date with `session_events` ([what it reads](#what-a-scheduled-rollup-reads)). Lines are deduplicated across parts and generations by `(machine, path, byte_offset, content_hash)` with file-level latest `harness` and full-file `client` extraction (`entrypoint` for `claude`, `session_meta.payload.originator` across harnesses). Unchanged rows are skipped; vanished keys in the refreshed window are superseded with zeroed rows (Codex sessions started by T3 move to `codex / t3-code`, native T3 Antigravity transcripts now roll up as `antigravity / t3-code`, Agent SDK files that name no app (`sdk-ts`) as `claude / agent-sdk`, and Claude files T3 stamped (`t3-code`) as client `t3-stamped`; besides the pair-wide check, each of those labels is checked on its own, so one label's growth never covers another's loss; a stored legacy `t3 / t3-code` row of the same machine, day, project and model moves to the new label only when the rollup wrote it, its day is inside `session_events` retention, and no counter of the pair, or of its native part, would drop. Otherwise that pair is left exactly as stored, its native twin is not published so nothing counts twice, and it is listed under `held groups`, while every other key on the day is still published; see `src/usage-daily/plan.ts`); per-run nonces keep A→B→A transitions from being dropped by ClickHouse's dedup window; reruns with no changes insert nothing.
   - A Codex file keeps its T3 attribution after retention removes its first line. The shipper only marks a Codex file as `t3` after reading the `T3 Code` originator. The rollup recognizes that harness together with a surviving `event_msg`, `turn_context`, `response_item` or `session_meta` from the same machine and path. Claude transcripts still use their entrypoint.
+  - **When a session's folder changes**, the planner first accounts for known moves out of `Gits`. Within one machine, day, model, harness and client, it treats one project's loss and a unique equal gain in all five counters as a move. Equal changes can coincide by chance. For `(other)` or `Gits`, a single possible destination may also have fresh use if it covers every lost counter. The destination must be able to publish. A rollup cannot move a backfilled row, but can refresh its existing key.
+  - **An uncertain project move can still count twice.** If several projects lose usage, the gains are ambiguous or a counter comes up short, the planner keeps the losing T3 project and publishes independent growth elsewhere. Check `held groups` for the project, day and number of tokens that may be counted twice. This is a warning about the retained amount, not proof of duplication.
   - **Initial seed & TTL edge (`--all`)**: run `bin/tokenlayer rollup-daily --all` once after applying schema 015 to seed the live retention window, and avoid rerunning `--all` casually. Because `session_events` uses `ttl_only_drop_parts`, a day's partition with several unmerged parts can drop its earliest expired part while `min_utc_day` still points at that partition; `--all` (or `--days >= 30`) during that brief window would see a partial oldest day.
   - **Extended shipper outage (>7 days)**: because the periodic job recomputes `--days 7`, if a shipper is down for more than 7 days its late-arriving rows older than 7 days will not be rolled up automatically. Run a manual `bin/tokenlayer rollup-daily --days <N>` (or `--all` while still within the 30-day TTL, or `backfill-daily --apply --replace` once past TTL, since plain `--apply` skips days the rollup already partly wrote) to catch up. Dashboard reads of `usage_daily` must use `FINAL` (or `argMax`): `--replace` hides old rows with newer all-zero rows, which a plain `sum()` still counts until ClickHouse merges.
 - **Historical backfill (`bin/tokenlayer backfill-daily`)**: run per Mac (`--dry-run` first, then `--apply --since <YYYY-MM-DD>`). Reads local session files with the shipper's own parsers (including `.jsonl.zst` Codex rollouts), prints counts per `client × month` and `harness × month` plus provenance (`source_paths`, `first_day`, `last_day`), and on `--apply` writes strictly days older than the first complete Israel day held by `session_events` (advancing past any UTC-partition TTL-truncated boundary day so backfill owns the full 24-hour boundary day and rollup owns complete live days, with TTL-exempt `antigravity` bounded separately).
