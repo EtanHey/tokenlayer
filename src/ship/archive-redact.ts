@@ -41,16 +41,37 @@ function quoteEnd(line: string, i: number) {
 
 function redactJson(line: string): string {
   if (!HINT.test(line) && !line.includes("\\")) return line;
+  // Only inspect structural bytes between quoted strings. Each array owns
+  // its open blocks, keyed by field for records or null for plain strings.
+  const track = /BEGIN|\\/.test(line);
+  const stack: (Set<string | null> | null)[] = [];
+  let field = "";
   let out = "", from = 0, secretAt = -1;
   for (let end = 0, at; (at = line.indexOf('"', end)) >= 0;) {
+    if (track) for (const c of line.slice(end, at)) {
+      if (c === "[" || c === "{") stack.push(c === "[" ? new Set() : null);
+      else if (c === "]" || c === "}") stack.pop();
+    }
     end = quoteEnd(line, at + 1) + 1;
     const value: string = JSON.parse(line.slice(at, end));
     COLON.lastIndex = end;
     if (COLON.test(line)) {
+      field = value;
       if (isKey(value)) secretAt = COLON.lastIndex;
       continue;
     }
-    const next = at === secretAt && value ? MARK : redactText(value);
+    const key = stack.at(-1) ? null : field;
+    const blocks = stack.at(-1) ?? stack.at(-2);
+    let hide = blocks?.has(key);
+    if (blocks) {
+      for (const [, edge] of value.matchAll(/-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g)) {
+        if (edge === "BEGIN") {
+          blocks.add(key);
+          hide = true;
+        } else blocks.delete(key);
+      }
+    }
+    const next = hide || (at === secretAt && value) ? MARK : redactText(value);
     if (next === value) continue;
     out += line.slice(from, at) + JSON.stringify(next);
     from = end;

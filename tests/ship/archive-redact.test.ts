@@ -117,6 +117,26 @@ test("torn and malformed values keep their surroundings and stay redacted on a s
   }
 });
 
+test("archive hides key blocks across array entries and stops at the array boundary", () => {
+  const mark = "[redacted]";
+  for (const prefix of ["", "+", "-", " "]) {
+    const [begin, body, end] = pem.split("\n").map(s => prefix + s);
+    const lines = ["before", begin, body, "", end, "after"];
+    const input = { groups: [lines, [begin, body], ["keep"]], note: "ok" };
+    const hidden = ["before", mark, mark, mark, mark, "after"];
+    const expected = { groups: [hidden, [mark, mark], ["keep"]], note: "ok" };
+    expect(red(JSON.stringify(input)) === JSON.stringify(expected)).toBe(true);
+    const rows = (values: string[]) => values.map((line, i) => ({ i, line, kind: "context" }));
+    expect(red(JSON.stringify(rows(lines))) === JSON.stringify(rows(hidden))).toBe(true);
+  }
+});
+
+test("archive tracks decoded array markers and keeps sibling values intact", () => {
+  const b = pemLine("BEGIN"), e = pemLine("END"), mark = "[redacted]";
+  const raw = JSON.stringify([b, word, e + b, word, e, "keep", pem, "tail"]).replaceAll("BEGIN", "\\u0042EGIN");
+  expect(red(raw) === JSON.stringify([mark, mark, mark, mark, mark, "keep", mark, "tail"])).toBe(true);
+});
+
 test("non-JSON key blocks span quoted pieces and keep the line ending", () => {
   const b = pemLine("BEGIN"), e = pemLine("END");
   for (const line of [
