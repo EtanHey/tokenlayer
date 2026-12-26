@@ -27,32 +27,39 @@ export function measuredPace(rows: Reading[], current: Reading, now: number, hou
     ? (last.pct - first!.pct) * HOUR / span : null;
 }
 
-type Metered = { rows: Reading[]; current: Reading | null };
-/** Points all accounts used per hour of the time their readings cover. Time nobody read is left out, not counted as quiet.
- * While at most one account moved, this is that account's own pace, or the pace of `still` when none did. */
+type Metered = { rows: Reading[]; rate: number | null };
+/** Points all accounts used per hour of the time in which their readings show use. Time nobody read is left out.
+ * An account that stood still says nothing about the others: a flat stretch before its first or after its last rise
+ * counts for at most the time it took per point, and a flat step of over 15 minutes for nothing.
+ * When only `still` moved, or no account did, this is the own pace of `still`. */
 function sharedPace(accounts: Metered[], still: Metered | undefined, now: number, hours: number) {
-  const moved: Metered[] = [], cycles: (Reading & { to: number; high: number })[] = [];
+  // Each run holds its first and last reading, and the rises between: from the reading before the first to the last.
+  const runs: (Reading & { a: Metered; high: number; last: number; from: number; to: number })[] = [];
   for (const a of accounts) {
-    const own: typeof cycles = [];
-    let c: typeof cycles[number] | undefined;
-    if (a.current) for (const r of [...a.rows, a.current].sort((x, y) => x.at - y.at)) {
-      if (r.at < now - hours * HOUR || r.at > a.current.at) continue;
+    let c: typeof runs[number] | undefined;
+    for (const r of a.rows.filter(r => r.at >= now - hours * HOUR).sort((x, y) => x.at - y.at)) {
       // A one-point dip is overlapping requests, not a refill.
-      if (c?.reset !== r.reset || r.pct <= c.high - 2) own.push(c = { ...r, to: r.at, high: r.pct });
-      c.to = r.at;
-      c.high = Math.max(c.high, r.pct);
+      const same = c?.reset === r.reset && r.pct > c.high - 2, high = same ? c!.high : r.pct;
+      if (!same || r.pct <= high && r.at - c!.last > HOUR / 4)
+        runs.push(c = { ...r, a, pct: high, high, last: r.at, from: 0, to: 0 });
+      if (r.pct > high) Object.assign(c!, { from: c!.from || c!.last, to: r.at, high: r.pct });
+      c!.last = r.at;
     }
-    if (own.some(c => c.high > c.pct)) moved.push(a), cycles.push(...own);
   }
-  const only = moved[0] ?? still;
-  if (moved.length < 2) return only?.current ? measuredPace(only.rows, only.current, now, hours) : null;
-  let used = 0, covered = 0, end = 0;
-  for (const c of cycles.sort((x, y) => x.at - y.at)) {
-    used += c.high - c.pct;
-    covered += Math.max(0, c.to - Math.max(c.at, end));
+  const rose = runs.filter(c => c.to);
+  if (rose.every(c => c.a === still)) return still?.rate ?? null;
+  let used = 0, time = 0, end = 0;
+  for (const c of rose) {
+    const points = c.high - c.pct, each = (c.to - c.from) / points;
+    used += points;
+    c.from = Math.max(c.at, c.from - each);
+    c.to = Math.min(c.last, c.to + each);
+  }
+  for (const c of rose.sort((x, y) => x.from - y.from)) {
+    time += Math.max(0, c.to - Math.max(c.from, end));
     end = Math.max(end, c.to);
   }
-  return covered >= HOUR / 4 ? used * HOUR / covered : null;
+  return time >= HOUR / 4 ? used * HOUR / time : null;
 }
 
 /** Canonical weekly exhaustion estimate. Only confirmed fill-first routes pool demand. */
@@ -63,8 +70,9 @@ export function predictClaude(accounts: Account[], routing: { mode?: string; app
   const until = now + 168 * HOUR;
   const estimates = accounts.map(a => {
     const current = a.measured && a.used !== null && a.reset !== null ? { at: a.observed, pct: a.used, reset: a.reset } : null;
-    const rate = current && (measuredPace(a.rows, current, now, 1) ?? measuredPace(a.rows, current, now, CLAUDE_LOOKBACK));
-    return { ...a, current, rate };
+    const hourly = current && measuredPace(a.rows, current, now, 1);
+    const rate = hourly ?? (current && measuredPace(a.rows, current, now, CLAUDE_LOOKBACK));
+    return { ...a, hourly, rate, rows: current ? [...a.rows, current].filter(r => r.at <= current.at) : [] };
   });
   const enabled = estimates.filter(a => a.enabled).sort((a, b) => a.rank! - b.rank!);
   const serving = enabled.find(a => a.used! < 100 && (a.cool ?? 0) <= now) ?? enabled.find(a => a.used! < 100);
@@ -72,9 +80,9 @@ export function predictClaude(accounts: Account[], routing: { mode?: string; app
   // account, because zero on a waiting route alone cannot establish that pool demand is zero.
   const shared = (hours: number) => sharedPace(estimates, serving ?? enabled.find(a => a.rate !== null), now, hours);
   const hour = shared(1);
-  // An hour that never read the serving account may miss its use, so there the day can raise the demand.
-  const day = hour === null || serving && !(serving.observed >= now - HOUR) ? shared(CLAUDE_LOOKBACK) : null;
-  const demand = day === null ? hour : Math.max(hour ?? 0, day);
+  // An hour too thin for the serving account's own pace may miss its use, so there the day can raise the demand.
+  const demand = hour !== null && serving?.hourly !== null ? hour : [shared(CLAUDE_LOOKBACK), serving?.rate]
+    .reduce<number | null>((most, pace) => pace == null ? most : Math.max(most ?? 0, pace), hour);
   const dispatch = routed && enabled.every(a => a.used !== null)
     ? dispatchPool(enabled as DispatchAccount[], demand, now, until) : null;
   const dated = enabled.every(a => a.reset !== null) ? dispatch : null;

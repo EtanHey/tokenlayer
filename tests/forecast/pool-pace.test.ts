@@ -120,3 +120,77 @@ test('every half hour of the day around a change of account shows the true time 
     expect(Math.abs(Date.parse(value.pool_empty_at!) - at - left / 4 * HOUR)).toBeLessThan(MIN);
   }
 });
+
+const at = (...points: [minute: number, pct: number][]): Row[] =>
+  points.map(([m, pct]) => ({ at: now + m * MIN, pct, reset: now + 20 * HOUR }));
+
+test('a flat late reading of the account that was left never slows the pool down', () => {
+  const a = at([-60, 96], [-50, 98], [-40, 100]), b = at([-20, 72], [-10, 74], [0, 76]);
+  const pool = (...late: Row[]) => predictClaude([account('a', 0, [...a, ...late]), account('b', 1, b)], routing, now);
+  expect(pool().pool_demand_pct_per_hour).toBeCloseTo(12, 6);
+  expect(Date.parse(pool().pool_empty_at!) - now).toBeCloseTo(2 * HOUR, -1);
+  for (const minute of [0, -10]) expect(pool(...at([minute, 100])).pool_demand_pct_per_hour).toBeCloseTo(12, 6);
+  // A short flat step may be use that has not reached the next point yet: at most one point's time, here five minutes.
+  expect(pool(...at([-39, 100])).pool_demand_pct_per_hour).toBeCloseTo(8 * 60 / 41, 6);
+  for (const late of [at([-35, 100]), at([-35, 100], [-25, 100], [-12, 100], [0, 100])])
+    expect(pool(...late).pool_demand_pct_per_hour).toBeCloseTo(8 * 60 / 45, 6);
+});
+
+test('one fresh reading does not hide the pace of the serving account', () => {
+  const value = predictClaude([account('a', 0, at([-120, 70], [-90, 75], [0, 90])),
+    account('b', 1, at([-60, 99], [0, 100]))], routing, now);
+  expect(value.accounts[0]!.rate).toBeCloseTo(10, 6);
+  // The day: 21 points in two hours, instead of the hour's one point.
+  expect(value.pool_demand_pct_per_hour).toBeCloseTo(10.5, 6);
+  expect(Date.parse(value.pool_empty_at!) - now).toBeLessThan(HOUR);
+});
+
+test('the first quarter of an hour after a change may show the pace of the day, when that was faster', () => {
+  // 20 points an hour until an hour ago, 4 since; B took over `m` minutes ago.
+  const pace = (m: number) => demand(
+    account('a', 0, [...line(-300, -60, 20, 90), ...line(-60, -m, 4, 90 + 4 * (60 - m) / 60).slice(1)], { enabled: false }),
+    account('b', 1, line(-m, 0, 4, 4 * m / 60)))!;
+  expect(pace(10)).toBeGreaterThan(15);
+  expect(pace(20)).toBeCloseTo(4, 6);
+});
+
+test('searched histories: the pool is never slower than the truth by more than two points of use', () => {
+  let seed = 449;
+  const random = () => { // mulberry32
+    seed = seed + 0x6d2b79f5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 2 ** 32;
+  };
+  const between = (from: number, to: number) => from + random() * (to - from);
+  const gaps = (from: number, to: number, longest: number) => {
+    const minutes: number[] = [];
+    for (let m = from; m <= to; m += between(1, longest)) minutes.push(m);
+    return minutes;
+  };
+  const slow = { flat: 0, thin: 0 }, fast = { flat: 0, thin: 0 };
+  for (let i = 0; i < 3000; i++) {
+    // One stream. A is used up at the change and read a few more times; B is first read some time after it.
+    const pace = between(2, 30), change = between(-55, -1), longest = between(2, 25);
+    const a = gaps(change - 90, change, longest).concat(change).map(m => [m, 100 - pace * (change - m) / 60] as [number, number]);
+    const late = [random(), random(), random()].slice(0, Math.floor(random() * 4)).map(x => change * x).sort((x, y) => x - y);
+    const b = gaps(Math.min(0, change + between(0, 25)), 0, longest).map(m => [m, pace * (m - change) / 60] as [number, number]);
+    const value = demand(account('a', 0, at(...a, ...late.map(m => [m, 100] as [number, number]))), account('b', 1, at(...b)));
+    const points = [a, b].reduce((sum, r) => {
+      const hour = r.filter(([m]) => m >= -60);
+      return sum + (hour.length ? hour.at(-1)![1] - hour[0]![1] : 0);
+    }, 0);
+    if (value !== null && value! < pace * points / (points + 2) - 1e-6) slow.flat++;
+    if (value !== null && value! > pace + 1e-6) fast.flat++;
+  }
+  for (let i = 0; i < 1000; i++) {
+    // The stream stays on A, read once in the last hour; B is used a little beside it.
+    const pace = between(4, 12), little = between(0.2, 2);
+    const a = [...gaps(-180, -61, 30), between(-59, 0)].map(m => [m, 60 + pace * m / 60] as [number, number]);
+    const b = gaps(-60, 0, 10).concat(0).map(m => [m, 90 + little * m / 60] as [number, number]);
+    const value = demand(account('a', 0, at(...a)), account('b', 1, at(...b)))!;
+    if (value < pace - 1e-6) slow.thin++;
+    if (value > pace + little + 1e-6) fast.thin++;
+  }
+  expect({ slow, fast }).toEqual({ slow: { flat: 0, thin: 0 }, fast: { flat: 0, thin: 0 } });
+});

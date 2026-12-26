@@ -92,16 +92,26 @@ by that span**, so a stream of use that moves from one account to another is cou
 
 - The span is the last hour for every account, or the last 24 h for every account when the hour has under 15 minutes
   of readings. Accounts used at the same time still add up.
-- The divisor is the time the readings of the accounts that moved cover, each minute once. Time that none of them was
-  read is left out instead of counted as quiet, so a gap never makes the pool look slower and its life longer.
-- An account whose readings did not move adds nothing. While only one account moved, the pool's demand is exactly that
-  account's own pace.
+- The divisor is the time in which the readings show use, each minute once. Time that nobody read is left out instead
+  of counted as quiet, so a gap never makes the pool look slower and its life longer.
+- An account that stands still says nothing about the others. Its flat readings before its first and after its last rise
+  count for at most the time it took per point, because levels move in whole points and a rise may just be due. A flat
+  step of more than 15 minutes between two readings counts for nothing. So with one stream the pool's pace can be too
+  low by at most two points of use, one per account.
+- An account whose readings did not move adds nothing. While only the account serving now moved, the pool's demand is
+  exactly that account's own pace, as in a pool with one account.
 - A refill inside the span splits the account's readings into two cycles. The use in each counts; the step between them
   does not, so it is never negative use. A dip of one point is overlapping requests, not a refill.
 - A waiting account without readings in the span is unknown. It adds no use and no time, and only its capacity counts.
-  If the account serving now has no reading in the last hour, the larger of the hour's and the day's demand is used.
   With nothing measured at all, demand is unknown and there is no date.
+- One fresh reading does not show recent use. When the serving account's readings in the last hour are too few for a
+  pace of its own, demand is the largest of the hour's, the day's and that account's own pace over the day.
+- **The first 15 minutes after a change of account** are such a case. If the day was faster than the last hour, the pool
+  shows the day's pace until the new account has 15 minutes of readings, so its date is then too early, not too late.
+  The day's pace leaves out long flat steps too, so it is the pace while the accounts were in use, not a day's average.
 - A disabled account's readings still count as use, since the stream may just have left it. Its capacity does not.
+- One case can still read too low: two accounts used at once, with a gap in the readings of only one of them. The use
+  inside that gap is unknown, while the other account's readings cover the time.
 
 Confirmed fill-first projects that demand through the routes. An idle waiting account supplies
 capacity without an individual pace. A missing reset leaves the date blank and keeps the line based on
