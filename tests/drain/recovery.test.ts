@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { drainOnce } from "../../src/drain/drain";
 import { Spool } from "../../src/drain/spool";
@@ -16,6 +16,63 @@ function recovery(poll: () => unknown[]) {
   };
   return { options, close() { hub.stop(true); rmSync(dir, { recursive: true }); } };
 }
+
+test("a silent insert is aborted before polling and retried intact next pass", async () => {
+  const reply = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
+  const replied = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const { options, close } = recovery(() => { events.push("poll"); return []; });
+  const attempts: { body: string; token: string | null; dedup: string | null }[] = [];
+  const byToken = new Map<string | null, string>();
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, async fetch(req) {
+    const params = new URL(req.url).searchParams;
+    const token = params.get("insert_deduplication_token"), body = await req.text();
+    attempts.push({ body, token, dedup: params.get("deduplicate_insert") });
+    byToken.set(token, body); // Only the double keys by token. Real replacement uses the row key.
+    events.push("stored");
+    if (attempts.length === 1) {
+      req.signal.addEventListener("abort", () => disconnected.resolve());
+      await reply.promise;
+      events.push("late reply");
+      replied.resolve();
+    } else {
+      await Bun.sleep(150);
+    }
+    return new Response("");
+  } });
+  options.clickhouse = new ClickHouse({ ...options.clickhouse.config, url: store.url.origin });
+  const row = { execution_id: "retry" };
+  const token = options.spool.append([row]);
+  const saved = readFileSync(options.spool.file, "utf8");
+  const errors: unknown[] = [];
+  const first = drainOnce({ ...options, onInsertError: err => errors.push(err) });
+  // Release even on the old code so a missing deadline fails in seconds, not minutes.
+  const watchdog = setTimeout(() => { events.push("watchdog"); reply.resolve(); }, 19_000);
+  try {
+    const result = await first;
+    expect(events).toEqual(["stored", "poll"]);
+    expect(errors).toHaveLength(1);
+    expect(result).toMatchObject({ inserted: 0, spooled: 1 });
+    await disconnected.promise;
+    clearTimeout(watchdog);
+    reply.resolve();
+    await replied.promise;
+    expect(events.at(-1)).toBe("late reply");
+    expect(result.inserted).toBe(0);
+    expect(readFileSync(options.spool.file, "utf8")).toBe(saved);
+
+    const retry = await drainOnce({ ...options, spool: new Spool(options.spool.dir) });
+    expect(retry).toMatchObject({ inserted: 1, spooled: 0 });
+    const sent = { body: JSON.stringify(row) + "\n", token, dedup: "disable" };
+    expect(attempts).toEqual([sent, sent]);
+    expect(byToken.size).toBe(1);
+  } finally {
+    clearTimeout(watchdog);
+    reply.resolve();
+    store.stop(true);
+    close();
+  }
+}, 24_000);
 
 test("500 slow replays cannot expire the next queued request", async () => {
   let now = 0;

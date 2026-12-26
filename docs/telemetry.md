@@ -44,8 +44,10 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 - The usage queue is destructive on read and keeps items for `redis-usage-queue-retention-seconds` (300 on the hub),
   so the drain targets a poll every 15 s and pages with `?count=1000` until a short page.
   Before and after polling, it tries the oldest saved batch and stops starting new inserts
-  after 15 s per flush. An insert already in flight can run longer. Even `--once` can leave
-  rows for the next pass. The log reports how many remain as `spooled`.
+  after 15 s per flush. Each insert has its own 15 s deadline, including the response body.
+  A send started just before the cutoff can take the flush to 30 s. If it times out before
+  the poll, the drain still polls and saves new rows, then skips the second flush. It retries
+  the same body and token next pass. Even `--once` can leave rows logged as `spooled`.
 - The polling drain and `--once` hold an exclusive lock on `drain.lock` beside the spool for the entire run.
   A second drain exits before reading the spool or popping a page. The kernel releases the lock on process death.
 - Every popped page is fsynced to `~/.local/state/tokenlayer/drain/spool.ndjson` before any insert. A batch leaves the
@@ -53,8 +55,9 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   Its token names the batch, but ClickHouse is told to ignore it (`deduplicate_insert=disable`, `src/lib/clickhouse.ts`):
   a retry after an unclear failure stores the batch again. ClickHouse 26.10 writes a token before it commits the rows, so
   after a hard kill in between it answered OK to the retry and stored nothing
-  ([issue 122275](https://github.com/ClickHouse/ClickHouse/issues/122275)). Replacement removes the extra copy;
-  sums over `proxy_usage` need `FINAL`.
+  ([issue 122275](https://github.com/ClickHouse/ClickHouse/issues/122275)). Even a much later retry keeps
+  the original month and key `(credential, toDate(ts), ts, execution_id)`. `ReplacingMergeTree(ingested_at)`
+  keeps the newest copy when the parts merge. Use `FINAL` for sums even outside the token window.
 - `session_events`, `systemone_calls` and `raw_documents` also disable insert deduplication.
   Jev saves hashes only after confirmation and rereads the ledger next pass. Its alert and provider view
   use `FINAL` to pick the greatest `ingested_at` for each reservation, including late reconciliations.

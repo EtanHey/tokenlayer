@@ -80,7 +80,7 @@ export class ClickHouse {
    * (tables set non_replicated_deduplication_window), except for RETRIES_STORE_AGAIN, where the server ignores it.
    * Resolves only once ClickHouse confirmed the insert.
    */
-  async insert(table: string, rows: readonly unknown[], dedupToken?: string): Promise<void> {
+  async insert(table: string, rows: readonly unknown[], dedupToken?: string, signal?: AbortSignal): Promise<void> {
     // Keep the generic client available for parameterized raw-document storage and exports.
     fixed(this, table);
     if (rows.length === 0) return;
@@ -89,7 +89,7 @@ export class ClickHouse {
     // session_events has a partition per day, and Antigravity rows are kept for ever: a replay can span over 100 days.
     if (table === "session_events") params.set("max_partitions_per_insert_block", "0");
     const body = Buffer.concat(rows.flatMap((r) => [encodeRow(r), Buffer.from("\n")]));
-    await this.post(`insert into ${table}`, params, body, false);
+    await this.post(`insert into ${table}`, params, body, false, signal);
   }
 
   /**

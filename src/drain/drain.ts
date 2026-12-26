@@ -71,16 +71,21 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   const result: DrainResult = { drained: 0, inserted: 0, spooled: 0, rejected: 0 };
 
   const now = opts.nowMs ?? (() => performance.now());
+  let timedOut = false;
   const flush = async () => {
-    // One normal poll interval per flush. Even a post-flush followed by the next
-    // pre-flush spends only 30 of the hub's 300 seconds, plus sends in flight.
+    // Give each send one poll interval too. Even two adjacent flushes with
+    // a last send starting just before each cutoff spend at most 60 s of 300 s on inserts.
     const deadline = now() + 15_000;
+    let signal: AbortSignal | undefined;
     try {
       await opts.spool.flush(async (rows, token) => {
-        await opts.clickhouse.insert("proxy_usage", rows, token);
+        signal = AbortSignal.timeout(15_000);
+        await opts.clickhouse.insert("proxy_usage", rows, token, signal);
+        signal.throwIfAborted();
         result.inserted += rows.length;
       }, () => now() >= deadline);
     } catch (err) {
+      timedOut = signal?.aborted ?? false;
       opts.onInsertError?.(err);
     }
   };
@@ -104,7 +109,8 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
     if (items.length < pageSize) break;
   }
 
-  await flush();
+  // A timed-out insert may still commit. Don't send it twice in this pass.
+  if (!timedOut) await flush();
   result.spooled = opts.spool.batches().reduce((n, b) => n + b.rows.length, 0);
   return result;
 }
