@@ -12,21 +12,22 @@ describe("long redaction inputs", () => {
     ["trailing tab search", "\\", "nfoo=1"],
     ["JWT starts", "eyJ-", ""],
     ["unclosed key blocks", ["-----BEGIN", "PRIVATE KEY-----\n"].join(" "), ""],
-  ])("%s scales linearly", (_, part, suffix) => {
-    const best = (size: number) => {
+  ])("%s scales linearly", (shape, part, suffix) => {
+    const best = (size: number, repeats: number) => {
       const input = part.repeat(Math.floor(size / part.length)) + suffix;
+      expect(redactText(input)).toBe(input);
       const measure = () => {
         const start = process.cpuUsage();
-        const out = redactText(input);
-        const cpu = process.cpuUsage(start).user;
-        expect(out).toBe(input);
-        return cpu;
+        for (let i = 0; i < repeats; i++) redactText(input);
+        return process.cpuUsage(start).user;
       };
       return Math.min(measure(), measure(), measure());
     };
-    best(1000);
-    // Eight times the input separates linear (8x) from quadratic (64x).
-    expect(best(40000)).toBeLessThan(best(5000) * 24);
+    // Batch enough work for coarse CPU clocks. Equal total input costs 1x for linear work and 8x for quadratic.
+    const small = best(5000, 128);
+    const ratio = best(40000, 16) / small;
+    console.log(`${shape}: ${ratio.toFixed(2)}x`);
+    expect(ratio).toBeLessThan(3);
   }, 30000);
 
   test("keep the original match boundaries after failed and adjacent addresses", () => {
