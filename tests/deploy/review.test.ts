@@ -93,6 +93,25 @@ test('representative hub compression fits the measured M4 inventory but refuses 
     expect(await checkSpace(ch, 100)).toBe(2);
   } finally { server.stop(true); }
 });
+test('drain retries a timed out print and accepts a missing service on the next check', () => {
+  const home = root();
+  writeFileSync(join(home, 'launchctl'), `#!/bin/bash
+case "$1" in
+  print) if [[ ! -f "$HOME/asked" ]]; then
+           echo yes > "$HOME/asked"
+           exec /bin/sleep 3
+         fi
+         echo 'Could not find service "com.tokenlayer.drain"' >&2
+         exit 1 ;;
+  kickstart) echo restarted ;;
+  *) exit 99 ;;
+esac`, { mode: 0o700 });
+  const result = spawnSync(process.execPath, ['scripts/deploy/jobs.ts', 'drain', 'restart'], {
+    env: { HOME: home, PATH: home }, timeout: 2500,
+  });
+  expect(result.status).toBe(0);
+  expect(existsSync(join(home, 'asked'))).toBe(true);
+});
 test('launchd waits for teardown, retries error 5, and never kickstarts a fresh bootstrap', async () => {
   const calls: string[][] = []; let prints = 0, boots = 0;
   const ctl = (args: string[]) => {
