@@ -25,6 +25,7 @@ export type CliCommand =
       apply: boolean;
       days: number;
       all: boolean;
+      full: boolean;
       machine?: string;
       json: boolean;
       help: boolean;
@@ -33,7 +34,7 @@ export type CliCommand =
 export const USAGE_TEXT = [
   "Usage:",
   "  bin/tokenlayer backfill-daily [--dry-run | --apply [--allow-partial]] [--replace [--allow-lower]] [--since YYYY-MM-DD] [--machine m1|m4] [--offline] [--json]",
-  "  bin/tokenlayer rollup-daily [--days N | --all] [--dry-run] [--machine m1|m4] [--json]",
+  "  bin/tokenlayer rollup-daily [--days N | --all] [--full] [--dry-run] [--machine m1|m4] [--json]",
 ].join("\n");
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
@@ -56,6 +57,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   let days = 7;
   let hasDays = false;
   let all = false;
+  let full = false;
   let offline = false;
   let json = false;
   let help = false;
@@ -80,6 +82,8 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
       offline = true;
     } else if (arg === "--all" && sub === "rollup") {
       all = true;
+    } else if (arg === "--full" && sub === "rollup") {
+      full = true;
     } else if (arg === "--since" && sub === "backfill") {
       const val = args[++i];
       if (!val || val.startsWith("--")) throw new Error("missing value for --since");
@@ -110,7 +114,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
     return { command: "backfill", apply, replace, allowLower, allowPartial, since, machine, offline, json, help };
   }
   if (all && hasDays) throw new Error("cannot pass both --all and --days");
-  return { command: "rollup", apply: !dryRun, days, all, machine, json, help };
+  return { command: "rollup", apply: !dryRun, days, all, full, machine, json, help };
 }
 
 function defaultRoots(env: Record<string, string | undefined>): ShipRoot[] {
@@ -219,12 +223,16 @@ if (import.meta.main) {
         days: parsed.days,
         machine: parsed.machine,
         apply: parsed.apply,
+        full: parsed.full,
+        // Set but empty: keep nothing and compute everything on every run.
+        statePath: expandHome(env.TOKENLAYER_USAGE_DAILY_STATE ?? "~/.local/state/tokenlayer/usage-daily.json") || undefined,
+        onWarning: (msg) => writeErr(msg),
       });
       if (parsed.json) {
         writeOut(JSON.stringify({ ...res, rows: undefined }, null, 2));
       } else {
         writeOut(
-          `rollup-daily mode=${res.mode} applied=${res.applied} window_start=${res.windowStartDay ?? "all"} today_il=${res.todayIl} rows_computed=${res.rowsComputed} rows_written=${res.rowsWritten} tombstones=${res.tombstonesWritten} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} source_paths=${res.sourcePaths}`,
+          `rollup-daily mode=${res.mode} applied=${res.applied} window_start=${res.windowStartDay ?? "all"} today_il=${res.todayIl} rows_computed=${res.rowsComputed} rows_written=${res.rowsWritten} tombstones=${res.tombstonesWritten} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} source_paths=${res.sourcePaths} read=${res.read.mode} paths_read=${res.read.pathsRead ?? "all"} check=${res.read.check}${res.read.fault ? " ROLLUP_FAULT" : ""}`,
         );
         if (res.heldGroups.length > 0) {
           writeOut(`held groups (left unchanged, not relabelled): ${res.heldGroups.length}`);
