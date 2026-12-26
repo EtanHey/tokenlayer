@@ -131,6 +131,10 @@ Modelcheck compares the Claude models in the latest and installed T3 nightlies w
 `/v1/models` catalog. It alerts once per Jerusalem calendar day for each distinct set of missing
 model IDs, including the short names `claude-haiku-4-5` and `claude-opus-4-5`.
 Every 15 minutes it also reads the hub's accounts and alerts, once a day per account and reason, when:
+- Claude refuses a whole subscription (HTTP 402 or 403). The first active `credential` cooldown marked
+  `payment_required` triggers ACCOUNT REFUSED in place of a sign-in or stale alarm. Waiting another check
+  could miss the 30-minute cooldown. The post gives the retry time. Check access, organisation status and
+  billing. A single model refusal or a Cloudflare challenge does not trigger this alarm.
 - the provider refuses an account and it needs a new sign-in (any provider). While only the renewal is refused, the
   post says until when its sign-in still works;
 - a Claude account has had no reading for 30 minutes while another Claude account is in use. Readings come only
@@ -143,7 +147,7 @@ Every 15 minutes it also reads the hub's accounts and alerts, once a day per acc
   A restarted hub has no readings, so then the week last read by the Fable controller (`fable-switch.json`) decides.
 
 The post names the account by its email, with the provider and short ID in brackets; `modelcheck.log` shows `[redacted]` in its
-place. An account with no plain email keeps its provider and full ID. For a Claude account the post also gives the command
+place. An account with no plain email keeps its provider and full ID. For a Claude sign-in alarm the post also gives the command
 that signs it in. The owner runs it, on either Mac:
 
 ```sh

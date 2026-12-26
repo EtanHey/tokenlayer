@@ -121,6 +121,19 @@ export function troubles(files: unknown[], now: number, full: Set<string>, answe
     const name = provider + " " + label;
     const shown = email ? email + " (" + provider + " " + shortId(f, accounts) + ")" : name;
     const priority = "Hub priority " + rankOf(f) + ".";
+    // v8.1.37 can aggregate model failures into the account status. Only the timer gives the scope.
+    const refused = claude(f) && Array.isArray(f.cooldowns) && f.cooldowns.find(c =>
+      c?.scope === "credential" && c.reason === "payment_required" && date(c.retry_at) > now
+      && (c.http_status === undefined || c.http_status === 402 || c.http_status === 403));
+    if (refused) {
+      const code = refused.http_status ? " (HTTP " + refused.http_status + ")" : "";
+      found.push({ id: "refused " + name, email, title: "ACCOUNT REFUSED: " + shown, details: [
+        "The provider refused the whole account" + code + ". The hub has paused it until "
+          + new Date(date(refused.retry_at)).toISOString() + ".",
+        "A new sign-in may not fix this. Check account access, organisation status and billing with Claude.",
+      ] });
+      continue;
+    }
     if (needsSignIn(f)) {
       const expiry = date(f.access_token_expires_at);
       // When only the renewal is refused, the hub keeps using the account until its token ends.

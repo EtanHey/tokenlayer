@@ -222,6 +222,55 @@ test("a refused account alarms even when an older hub has no sign-in field", asy
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN");
 });
 
+function refusal(now: Date, http_status: number, extra = {}) {
+  return { scope: "credential", reason: "payment_required", http_status, retry_at: minutesAgo(now, -25), ...extra };
+}
+
+test.each([402, 403])("a whole Claude account refused with HTTP %i alarms once", async code => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now, cooldown = refusal(now, code);
+  f.options.accounts = [account("a", now, 1, { status: "error", status_message: "payment_required",
+    email: "someone@example.com", unavailable: true, cooldowns: [cooldown] })];
+  expect(await check(f.routed)).toBe(1);
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm().match(/### /g)).toHaveLength(1);
+  expect(f.alarm()).toContain("ACCOUNT REFUSED: someone@example.com");
+  expect(f.alarm()).toContain("HTTP " + code);
+  expect(f.alarm()).toContain(cooldown.retry_at);
+  expect(f.alarm()).toContain("A new sign-in may not fix this");
+  expect(f.alarm()).toContain("billing");
+});
+
+test.each([
+  ["one model", { scope: "model", model_key: "opus" }],
+  ["a Cloudflare challenge", { reason: "cloudflare_challenge" }],
+  ["an expired timer", { retry_at: minutesAgo(new Date(), 1) }],
+  ["an unreadable timer", { retry_at: "private detail" }],
+  ["a different HTTP error", { http_status: 400 }],
+])("no account refusal alarm for %s", async (_name, extra) => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  f.options.accounts = [account("a", now, 1, { status: "error", status_message: "403 private detail",
+    unavailable: true, cooldowns: [refusal(now, 403, extra)] })];
+  expect(await check(f.routed)).toBe(0);
+  expect(f.alarm()).toBe("");
+});
+
+test("only the refused account alarms, once even with stale readings and a sign-in flag", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now;
+  f.options.accounts = [account("b", now, 1), account("a", now, 45, { requires_sign_in: true,
+    status: "error", status_message: "private detail", cooldowns: [null, refusal(now, 403, { http_status: undefined })] })];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("ACCOUNT REFUSED: claude " + labelHash("a"));
+  expect(f.alarm().match(/ACCOUNT /g)).toHaveLength(1);
+  expect(f.alarm()).not.toContain(labelHash("b"));
+  expect(f.alarm() + f.lines.join(" ")).not.toContain("private detail");
+});
+
 test("a stale account alarms only past 30 minutes and while another Claude account is being read", async () => {
   using f = fixture();
   f.options.get = covered;

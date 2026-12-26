@@ -24,6 +24,7 @@ export interface Credential {
 }
 
 export interface Cooldown {
+  http_status?: number;
   scope?: string;
   model_key?: string;
   reason?: string;
