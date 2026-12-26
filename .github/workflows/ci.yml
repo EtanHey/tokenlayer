@@ -179,7 +179,7 @@ jobs:
   suite-main-serial:
     needs: main-commit
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 1
     env: { SIDE: base, PHASE: serial }
     outputs: *suite-outputs
     steps: *suite-steps
