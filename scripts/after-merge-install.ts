@@ -104,7 +104,7 @@ wait_idle() {
     com.tokenlayer.hubupdate|com.tokenlayer.forecast|com.tokenlayer.usage-daily) limit=60 ;;
     *) return 2 ;;
   esac
-  while [[ -n $(lf "$1" pid) ]]; do
+  while interval_sample "$1" busy; do
     if (( idle_waited >= limit )); then
       echo "$1: waited $idle_waited s"
       echo "$1 is running: reload skipped"
@@ -153,17 +153,23 @@ wait_idle() {
     'drift_ok() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); grep -Eq "^(ok|--) +$1(:|$)" <<<"$out"; }',
     // Job $1's own result in that scan: ok, -- (ignored) or DRIFT. Empty when the scan stopped before naming the job.
     'drift_state() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); sed -nE "s/^(ok|--|DRIFT) +$1(:.*)?$/\\1/p" <<<"$out"; }',
-    // An interval job ran again since $2 runs (kickstart keeps the count) and exited 0.
-    'fresh_runs() { [[ $(lf $1 runs) -gt ${2:-0} && -z $(lf $1 pid) && $(lf $1 "last exit code") == 0 ]]; }',
-    // Successful setup bootstraps a new service with no exit history. Sample one generation.
-    `ran_ok() {
-  launchctl print "$D/$1" 2>/dev/null | awk -F ' = ' '
+    // A starting job can have its new count and the previous exit before it has a PID.
+    `interval_sample() {
+  launchctl print "$D/$1" 2>/dev/null | awk -F ' = ' -v mode="$2" -v before="\${3:-0}" '
     $1 == "\\tprogram" && $2 == "/opt/homebrew/bin/bun" { bun=1 }
-    $1 == "\\truns" && $2 + 0 > 0 { ran=1 }
+    $1 == "\\truns" && $2 ~ /^[[:space:]]*[0-9]+$/ { runs=$2+0; counted=1 }
     $1 == "\\tlast exit code" && $2 == "0" { ok=1 }
-    $1 == "\\tpid" || $1 == "\\tlast terminating signal" { busy=1 }
-    END { exit !(bun && ran && ok && !busy) }'
-}`,
+    $1 == "\\tlast terminating signal" { signaled=1 }
+    $1 == "\\tpid" || ($1 == "\\tstate" && ($2 == "xpcproxy" || $2 == "running")) { busy=1 }
+    END {
+      if (mode == "busy") exit !busy
+      if (!counted) exit 1
+      if (mode == "baseline") { print runs; exit 0 }
+      exit !((mode == "fresh" || bun) && runs > before && ok && !busy && !signaled)
+    }'
+}
+fresh_runs() { [[ $2 =~ ^[0-9]+$ ]] && interval_sample "$1" fresh "$2"; }
+ran_ok() { interval_sample "$1" loaded; }`,
     // The newest ship heartbeat of Mac $1 in the last 2 min is ok.
     "beat_ok() { [[ $(chq \"SELECT argMax(result, ingested_at) FROM tokenlayer.ship_heartbeat WHERE machine = '$1' AND ingested_at > now() - 120\") == ok ]]; }",
     'ping_ok() { curl -fsS -m 5 http://127.0.0.1:8123/ping >/dev/null; }',
@@ -257,7 +263,6 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
     id: `${mac}-${name}-bundle`,
     mac,
     markerValid: `[[ -s ${receipt} ]] && actual=$(${digest(false)}) && [[ $actual == "$(cat ${receipt})" ]]`,
-    capture: `echo $(lf ${label} runs)`,
     apply: [
       'mkdir -m 700 -p "$B"',
       `(cd "$APP" && /opt/homebrew/bin/bun build ${entry} --target=bun --outfile "$TL/bin/.${name}.js.new")`,
@@ -269,12 +274,15 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
         `if [[ -f "${titles}" ]]; then cp -p "${titles}" "$B/threads-m4.js"; fi`,
         `mv -f "$TL/bin/.threads-m4.js.new" "${titles}"`,
       ] : []),
-      `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; ` +
-        `else cp -p "${live}" "$B/${name}.js" 2>/dev/null || true; mv "$TL/bin/.${name}.js.new" "${live}"; launchctl kickstart "$D/${label}"; fi`,
+      `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then changed=0; rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; ` +
+        `else changed=1; cp -p "${live}" "$B/${name}.js" 2>/dev/null || true; mv "$TL/bin/.${name}.js.new" "${live}"; fi`,
+      // Exclude every run started through this sample, even one just after the rename.
+      `interval_sample ${label} baseline > "$B/${label}.runs" || exit 1`,
+      `if (( changed )); then launchctl kickstart "$D/${label}"; fi`,
       `shasum -a 256 "${live}" | cut -c1-16`,
     ],
     // StartInterval 60: a run after the install must exit 0 within 90 s, whether or not the bundle changed.
-    verify: `[[ $APPLIED == 0 ]] || within 90 fresh_runs ${label} "$BEFORE"`,
+    verify: `[[ $APPLIED == 0 ]] || within 90 fresh_runs ${label} "$(cat "$B/${label}.runs")"`,
     checks: 'bundle built from the pinned tree is the installed one; a launchd run after it exits 0',
     rollback: (withTitles ? `if [[ -f "$B/threads-m4.js" ]]; then cp -p "$B/threads-m4.js" "${titles}"; fi; ` : '') +
       `[[ -f "$B/${name}.js" ]] && cp -p "$B/${name}.js" "${live}" && launchctl kickstart -k "$D/${label}"`,
@@ -449,7 +457,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
     bundle(o, 'm4', 'jev', 'src/jev/main.ts', { title: 'jev drain bundle (M4)', from: 'J2, Sol §5', after: ['m4-pin', 'm1-schema'] }),
     {
       ...bundle(o, 'm4', 'usage', 'src/usage/main.ts', { title: 'usage bundle (U2–U4 vendors and counted use)', from: 'U2, U3, U4, Sol §5', after: ['m4-pin'] }),
-      verify: '[[ -s $TL/bin/threads-m4.js ]] && { [[ $APPLIED == 0 ]] || within 90 fresh_runs com.tokenlayer.usage "$BEFORE"; } && /opt/homebrew/bin/bun -e "import { readFileSync } from \'node:fs\'; const u = JSON.parse(readFileSync(process.env.HOME + \'/.config/tokenlayer/usage.json\', \'utf8\')); const age = (Date.now() - Date.parse(u.generated_at)) / 1000; console.log(\'usage.json age\', age); process.exit(age < 120 && !u.stale && u.vendors ? 0 : 1)"',
+      verify: '[[ -s $TL/bin/threads-m4.js ]] && { [[ $APPLIED == 0 ]] || within 90 fresh_runs com.tokenlayer.usage "$(cat "$B/com.tokenlayer.usage.runs")"; } && /opt/homebrew/bin/bun -e "import { readFileSync } from \'node:fs\'; const u = JSON.parse(readFileSync(process.env.HOME + \'/.config/tokenlayer/usage.json\', \'utf8\')); const age = (Date.now() - Date.parse(u.generated_at)) / 1000; console.log(\'usage.json age\', age); process.exit(age < 120 && !u.stale && u.vendors ? 0 : 1)"',
       checks: 'the usage and M4 titles bundles are installed, and a run after install writes fresh usage.json with vendors',
     },
     {
@@ -500,7 +508,7 @@ fi`,
         'for r in ship_heartbeat_age_s_m1 ship_heartbeat_age_s_m4; do v=$(cd "$TL/ratchet-live" && /opt/homebrew/bin/bun ratchet/live.ts $r); echo "$r $v"; [[ $v == skip ]] || awk -v v="$v" "BEGIN { exit !(v <= 900) }"; done',
       ].join(' && '),
       checks: 'snapshot = the pinned tree; its run at load exits 0; both heartbeat rows read ≤ 900 s, not MISSING',
-      rollback: 'if [[ -d "$B/ratchet-live" ]]; then mv "$TL/ratchet-live" "$B/failed-snapshot" && mv "$B/ratchet-live" "$TL/ratchet-live" && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"; fi',
+      rollback: 'if [[ -d "$B/ratchet-live" ]]; then { [[ ! -e "$TL/ratchet-live" ]] || mv "$TL/ratchet-live" "$B/failed-snapshot"; } && mv "$B/ratchet-live" "$TL/ratchet-live" && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"; else echo "No snapshot backup for this retry. Use the first run’s $TL/backups/after-merge-<stamp>/ratchet-live"; fi',
     },
     // ── Drift last, per Mac ──
     {

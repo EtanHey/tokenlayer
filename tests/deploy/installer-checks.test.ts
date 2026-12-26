@@ -328,6 +328,16 @@ function retryFixture(id: string, busyAtApply = 0) {
   const shell = (script: string) => {
     const r = spawnSync('/bin/bash', ['-c', `
       launchctl() {
+        if [[ $1 == print && -f $HOME/race ]]; then
+          case $(cat "$HOME/phase") in
+            build) printf '\\truns = 41\\n' ;;
+            moving) printf '\\truns = 42\\n\\tpid = 77\\n' ;;
+            finished) printf '\\truns = 42\\n' ;;
+            next) printf '\\truns = 43\\n\\tlast exit code = %s\\n' "$(cat "$HOME/race")"; return ;;
+          esac
+          printf '\\tlast exit code = 0\\n'; return
+        fi
+        if [[ $1 == kickstart && $2 == -k ]]; then echo killed >> "$HOME/actions"; fi
         case $1 in
           print) printf '\\tprogram = /opt/homebrew/bin/bun\\n\\truns = %s\\n\\tlast exit code = 0\\n' "$(wc -l < "$HOME/actions")"
             if [[ -f $HOME/busy ]] && (( $(cat "$HOME/busy") > 0 )); then printf '\\tpid = 77\\n'; fi ;;
@@ -335,12 +345,14 @@ function retryFixture(id: string, busyAtApply = 0) {
         esac
       }
       sleep() {
-        if [[ -f $HOME/busy ]]; then echo $(( $(cat "$HOME/busy") - $1 )) > "$HOME/busy"
+        if [[ -f $HOME/race ]]; then
+          if [[ $(cat "$HOME/phase") == moving ]]; then echo finished > "$HOME/phase"; else echo next > "$HOME/phase"; fi
+        elif [[ -f $HOME/busy ]]; then echo $(( $(cat "$HOME/busy") - $1 )) > "$HOME/busy"
         else echo scheduled >> "$HOME/actions"; fi
       }
       plutil() { cat "$4"; }
       git() { tar -cf - -C "$APP" .; }
-      bun() { case $1 in build) echo built > "\${!#}" ;; ratchet/live.ts) if [[ -f $HOME/late ]]; then echo 999; else echo skip; fi ;; esac; }
+      bun() { case $1 in build) echo moving > "$HOME/phase"; echo built > "\${!#}" ;; ratchet/live.ts) if [[ -f $HOME/late ]]; then echo 999; else echo skip; fi ;; esac; }
       ${script.replace(/\/opt\/homebrew\/bin\/bun(?= (build|-e|ratchet\/live.ts) )/g, 'bun')}
     `], { encoding: 'utf8', env: { HOME: home } });
     return { code: r.status ?? 99, out: r.stdout.trim() };
@@ -434,6 +446,47 @@ test('retry after ratchet setup checks the heartbeat without posting twice', asy
     rmSync(join(f.home, 'late'));
     expect((await f.install()).ok).toBe(true);
     expect(f.actions()).toEqual(['old', 'reload']);
+  } finally { f.close(); }
+});
+
+for (const code of [1, 0])
+  test(`a run started during the build cannot certify the move, next exit ${code}`, async () => {
+    const id = 'm1-jev-bundle', f = retryFixture(id);
+    try {
+      writeFileSync(join(f.home, 'race'), String(code));
+      writeFileSync(join(f.home, 'phase'), 'build');
+      expect((await f.install()).ok).toBe(code === 0);
+      expect(existsSync(join(f.home, '.config/tokenlayer/after-merge', options.sha, id))).toBe(code === 0);
+      expect(readFileSync(join(f.home, 'phase'), 'utf8').trim()).toBe('next');
+      expect(f.actions()).not.toContain('killed');
+    } finally { f.close(); }
+  });
+
+for (const field of ['pid = 77', 'state = xpcproxy'])
+  test(`fresh_runs rejects a previous exit during ${field} in one sample`, () => {
+    expect(check('m1-jev-bundle', `
+      launchctl() { echo sample >> "$HOME/reads"; printf '\\truns = 42\\n\\t${field}\\n\\tlast exit code = 0\\n'; }`, `
+      fresh_runs com.tokenlayer.jev 41 && exit 91
+      [[ $(wc -l < "$HOME/reads") -eq 1 ]]`)).toBe(0);
+  });
+
+test('idle wait counts xpcproxy without a PID as busy', () => {
+  expect(check('m4-usage-plist', `
+    launchctl() { if (( elapsed < 10 )); then printf '\\tstate = xpcproxy\\n'; fi; }`, `
+    wait_idle com.tokenlayer.usage
+    [[ $elapsed == 10 ]]`)).toBe(0);
+});
+
+test('ratchet rollback restores a missing live folder and explains a missing backup', async () => {
+  const f = retryFixture('m1-ratchet-live');
+  try {
+    await f.install(true);
+    const undo = f.lines.find(l => l.startsWith('  m1 m1-ratchet-live: '))!.slice('  m1 m1-ratchet-live: '.length);
+    const live = join(f.home, '.config/tokenlayer/ratchet-live');
+    rmSync(live, { recursive: true });
+    expect(f.shell(undo).code).toBe(0);
+    expect(existsSync(live)).toBe(true);
+    expect(f.shell(undo).out).toContain('backups/after-merge-');
   } finally { f.close(); }
 });
 

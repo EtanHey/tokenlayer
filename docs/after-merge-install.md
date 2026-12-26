@@ -19,7 +19,12 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
   - **Never prints a secret value.** Env files are read only inside subshells.
 - Fix the cause of a failure and rerun. Completed jobs are skipped as long as their plists still follow `app/current`.
 - Each printed rollback removes that step's marker first. Jev on both Macs and usage on M4 compare installed bytes with SHA-256 checksums of the build outputs on every retry. This includes `threads-m4.js`. Missing or mismatched files or checksums trigger a rebuild.
+- After installing the files, the bundle step records launchd’s run count before requesting a start. A later run must finish with exit 0 within 90 seconds. A run started during the build cannot qualify. A run started between the move and the sample also waits for the next scheduled run. A plain kickstart leaves an active job alone.
 - Matching files alone cannot finish the M4 usage plist or M1 ratchet step. After setup reloads the job, launchd must show Homebrew Bun and a completed run with exit 0. Ratchet saves a `.loaded` receipt as soon as setup succeeds so retrying the heartbeat checks leaves the posting job alone. Rollback clears that receipt too.
+
+If ratchet stopped between renames, rollback can restore the backup even when the live folder
+is missing. If a retry reused the snapshot, its rollback points to the first run’s
+`~/.config/tokenlayer/backups/after-merge-<stamp>/ratchet-live` instead.
 
 ## Order
 
@@ -50,7 +55,8 @@ The same step creates `session_folder_days` with its view and fills it from `ses
 
 ## Scheduled jobs follow their templates
 
-Before a reload, steps 15–19, 24 and 25 check for an active PID every five seconds. They wait
+Before a reload, steps 15–19, 24 and 25 check launchd every five seconds. A PID or a state of
+`running` or `xpcproxy` means the job is busy, even if the previous exit was zero. They wait
 without changing files or stopping the job. The initial check and the checks during apply share
 one budget. Usage and ratchet-live use their run-check windows of 90 and 300 seconds. Agy-quota
 gets its 35-second collector join window, modelcheck its 30-second Git timeout, and hubupdate,
