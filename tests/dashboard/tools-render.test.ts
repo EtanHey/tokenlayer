@@ -5181,17 +5181,20 @@ limitsTest("a finger: scrolling over a chart opens nothing and closes what was o
     // The chart is brought into view first, so the finger comes down on it whatever the fonts make of the page's height.
     // A page just loaded can answer before its first paint, and Chrome may drop a finger that comes down before that.
     const show = async () => { await shared.evaluate(`document.querySelector("#codex .plot").scrollIntoView({ block: "center" }); true`); await placed((m) => m.painted); };
+    const finger = (type: string, x?: number, y?: number) => shared.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
     const swipe = async () => {
       const from = await middle(), before = JSON.parse(await shared.evaluate(place));
       const on = await shared.evaluate(`!!document.elementFromPoint(${from.x}, ${from.y})?.closest("#codex .plot")`);
       const said = (after = before) => JSON.stringify({ before, after, from, on });
       expect(on && before.page - before.window - before.scrollY > 160, `a finger on the chart, with room to scroll: ${said()}`).toBe(true);
-      await shared.send("Input.synthesizeScrollGesture", { ...from, yDistance: -160, gestureSourceType: "touch", speed: 1600 });
-      // Chrome scrolls beside the page's own thread and answers when the finger is up; the page can learn its place later.
+      // The finger's own steps: Input.synthesizeScrollGesture moves nothing in headless Chrome on Linux. It rests before it lifts (see below).
+      await finger("touchStart", from.x, from.y);
+      for (const dy of [20, 40, 60, 80, 100, 120, 140, 160, 160, 160]) { await finger("touchMove", from.x, from.y - dy); await Bun.sleep(30); }
+      await finger("touchEnd");
+      // Chrome scrolls beside the page's own thread; the page can learn its place later.
       const moved = (m: any) => m.scrollY > before.scrollY + 50, after = await placed(moved);
       expect(moved(after), `the page scrolled under the finger: ${said(after)}`).toBe(true);
     };
-    const finger = (type: string, x?: number, y?: number) => shared.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
     await show();
     await swipe();
     expect(await shared.evaluate(`document.querySelectorAll(".val").length + ":" + document.getElementById("limits").classList.contains("reading")`)).toBe("0:false");
