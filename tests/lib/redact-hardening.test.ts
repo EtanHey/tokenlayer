@@ -178,6 +178,40 @@ test("short opaque values in named fields, flags and authorization headers are r
   }
 });
 
+describe("authentication schemes after secret flags", () => {
+  const word = secret.slice(0, 5);
+  for (const prefix of ["--token ", "--token=", "--client-secret\t"]) {
+    test(`${JSON.stringify(prefix)} hides the scheme and exactly one shell word`, () => {
+      for (const value of [
+        `Bearer ${word}`, `bAsIc\t '${word} two'`, `TOKEN "${word} two"`,
+        `Digest ${word}\\ two`, `Negotiate '${word}'"two"`, `"Bearer ${word}"`, `'Bearer' ${word}`,
+      ]) {
+        const input = `tool ${prefix}${value} next --count 3`;
+        const expected = `tool ${prefix}${REDACTED} next --count 3`;
+        expect(redactText(input)).toBe(expected);
+        expect(redactText(JSON.stringify({ cmd: input }))).toBe(JSON.stringify({ cmd: expected }));
+      }
+    });
+  }
+
+  test("a scheme alone stops at flags, command separators and line ends", () => {
+    for (const tail of ["", "  ", " --count 3", " -v", " ; echo next", "\t\r\nnext", "\nnext"]) {
+      expect(redactText(`--token Bearer${tail}`)).toBe(`--token ${REDACTED}${tail}`);
+    }
+    expect(redactText(`--token Bearer --password ${word} next`)).toBe(`--token ${REDACTED} --password ${REDACTED} next`);
+    expect(redactText("--token --verbose next")).toBe(`--token ${REDACTED} next`);
+    expect(redactText("--token Bearerish next")).toBe(`--token ${REDACTED} next`);
+    expect(redactText("--format Bearer next")).toBe("--format Bearer next");
+  });
+
+  test("a following sensitive field still owns its value", () => {
+    for (const field of ["Authorization: ", "password= "]) {
+      const input = `--token Bearer ${field}${word}\nnext`;
+      expect(redactText(input)).toBe(`--token ${REDACTED} ${field}${REDACTED}\nnext`);
+    }
+  });
+});
+
 test("unquoted env-file values include punctuation and spaces", () => {
   for (const value of ["fakePrefix&syntheticSecretTail", "fakePrefix;syntheticSecretTail", "fakePrefix,syntheticSecretTail", "fakePrefix syntheticSecretTail", "fakePrefix\\syntheticSecretTail"]) {
     expect(redactText(`CLICKHOUSE_PASSWORD=${value}\nnext line`)).not.toContain("syntheticSecretTail");
