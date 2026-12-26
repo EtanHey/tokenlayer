@@ -202,7 +202,7 @@ jobs:
   ci:
     needs: [property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial]
     if: always()
-    # After a body edit the previous green ci stayed visible but stopped counting once the new run started (docs/ratchet.md).
+    # GitHub still shows the last green ci after a body edit, but stops counting it once the new run starts (docs/ratchet.md).
     # A PR on another base is judged by that base, and must not bring that result along when it is moved to main.
     name: ${{ (github.event_name == 'push' || github.base_ref == 'main') && 'ci' || 'ci (base is not main)' }}
     runs-on: ubuntu-latest
