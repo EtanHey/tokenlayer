@@ -111,7 +111,9 @@ ship and drain jobs and written its config. So both Macs are pinned before anyth
    older checkpoint replays, and concurrent writes. ClickHouse's default disk also reserves
    `keep_free_space_bytes=16106127360` (15 GiB) for every writer. These checks measure M1 disk space even when backfill runs on M4.
    It uses `backfill-state.json` separately from the daemon's `ship-state.json`
-   and retains both `.generations` sidecars. Stable source identity plus the replacement key and FINAL make replay
+   and retains each state's `.generations` snapshot and `.generations.log`. Back up all three together
+   with the writer stopped. Before a downgrade follow the offline fold in [telemetry](telemetry.md).
+   Stable source identity plus the replacement key and FINAL make replay
    safe; losing both progress and lineage, or copying source files to new inodes, can add archive histories.
    The runner requires a valid `--since` date and a finite positive `--rate-mb`; invalid or missing values fail
    before loading credentials or querying the hub. `--since` selects files by mtime, not individual event dates. The UTC cutoff is today minus N days; an eligible

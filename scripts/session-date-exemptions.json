@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "a75980f367d5f424ced07d7cb2e7f5e647061b98505f529da8beef4cd96fe332",
+    "sha256": "9bc2f52b93593dfdb37159a19815c5e145ff424574451bbe498510f4b25a3267",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },

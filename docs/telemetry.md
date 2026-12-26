@@ -136,14 +136,14 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   the larger of the budget (capped at 64 MiB) and one line, plus a pipe chunk; decoded lines above 64 MiB fail before insertion.
   Offsets, content hashes, raw bytes and the rate cap use decoded coordinates. Verification reads are additional I/O.
 - `.jsonl.zst` maps to the logical `.jsonl` path. Its verified old prefix reuses the plain-file generation,
-  including existing inode-derived v3 generations. Keep both progress state and the `.generations` journal:
+  including existing inode-derived v3 generations. Keep progress, `.generations` and `.generations.log` together:
   compression and later materialization back to plain can change the inode without changing replacement keys.
   An unseen compressed rollout uses the first 16 hex digits of its complete decoded SHA-256 as generation.
   Rewrites that do not match the protected prefix retain the existing revision rules and archive variants.
   Compressed checkpoints also record compressed size, SHA-256, mtime/ctime and successful completion;
   unchanged completed containers skip decode, changed containers replay. Decode failures report a sanitized path
   and a content-free reason, leave existing checkpoints intact and do not block other files in the pass.
-- There is no automatic migration for lost lineage: if both state files are absent and the old plain inode is gone,
+- There is no automatic migration for lost lineage: if progress and the journal are absent and the old plain inode is gone,
   its old generation cannot be reconstructed from compressed content. Restore the journal before replay; otherwise
   pause backfill and reconcile the logical path's existing generations using an operator-approved occurrence/hash
   export before importing. Do not silently replay under a new generation and claim unique counts.
@@ -176,12 +176,30 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
 - A line is `(machine, path, generation, byte_offset, content_hash)`: the full SHA-256 covers exact source
   bytes including LF (and CR if present), before decoding. Different content cannot replace an archive
   even if generation/offset recur. Generation tracks device/inode/birthtime and rewrite lineage, not archive safety.
-- A write-ahead `<statePath>.generations` sidecar reserves each generation and its source fingerprint before
-  insertion. Recovery retains the longest verified prefix while replaying earlier chunks, even through repeated
-  crashes; progress checkpoints can lag without shortening archive protection. Keep it when resetting progress:
-  checkpoint loss replays the current generation, and late harness
-  classification preserves that generation. Losing both files loses revision lineage and can add replay rows;
-  content hashes still protect different archived content. Restore the sidecar to retain lineage.
+- The write-ahead journal consists of a v3 `<statePath>.generations` snapshot and its `.log` file.
+  The shipper appends one JSON line per reservation and fsyncs it before sending the insert. On the first
+  append of a pass it also syncs the directory. Each line names its v3 snapshot by SHA-256 (or `missing`
+  before initial creation). A rewrite also records the previous acknowledged generation, so restoring
+  that generation cannot conceal a pending rewrite. Readers apply complete lines in order only to
+  the named snapshot, last per path wins.
+  Only a final fragment without LF is ignored. The writer trims it before continuing. A broken complete line
+  stops recovery. The longest verified prefix still protects earlier chunks through repeated crashes.
+- At the smaller of 1 MiB and the snapshot size, and on clean shutdown, the writer fsyncs a new snapshot,
+  renames it and syncs its directory before truncating and syncing the log. A crash before truncation
+  leaves the last record for each path already in the snapshot. Recovery checks this before trimming.
+  The history importer reads both files and keeps its own
+  space-checked whole snapshots for rollback. All ship writes and folds share the progress lock.
+- Stop the writer before backup or restore. Keep progress and both private journal files together (0600).
+  Reset only progress to replay the current generation. If the snapshot was deleted, restored from an older
+  backup or replaced by an old binary, a mismatched log cannot override it. With surviving evidence of
+  coverage the writer reports the mismatch, preserves the log as `.log.unmatched-<id>` and can rebuild
+  missing entries from progress. If a reservation could be ahead, recovery stops with the original log intact.
+  Restore the matching snapshot and retry. Losing a nonempty log can hide a newer revision or a longer protected prefix,
+  including an insert whose reply was lost. Restore it before replay. Content hashes still distinguish rows.
+- **Downgrade** after a clean stop with an empty log loses nothing. After a crash, older binaries ignore the log
+  and can reuse stale generations or create extra revisions. With the writer stopped, use the newer checkout
+  to run `bun src/ship/main.ts --fold-generations <statePath>` for each daemon and backfill state.
+  Require success and an empty or absent log before starting old code. This command takes the lock offline.
 - For up to ten minutes between full checks, readers can see the old text of a same-length middle edit
   alongside new lines under the old generation. The next full check replays the corrected file under a new
   generation, so readers of the archive can see both versions.
