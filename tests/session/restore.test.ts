@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { clickhouseBinary, startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 import { applySchema } from "../../src/lib/schema";
 import { shipOnce } from "../../src/ship/ship";
+import { restoreSession } from "../../src/session/restore";
 
 const root = join(import.meta.dir, "../..");
 const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -53,6 +54,72 @@ describe.skipIf(!clickhouseBinary())("session restore → real ClickHouse and CL
       expect(receipt).toMatchObject({ bytes: bytes.length, rows: 4, sha256: hash(bytes), scope: "archived-contiguous-prefix", sourceComplete: "unknown" });
       expect(statSync(receipt.file).mode & 0o777).toBe(0o600);
       expect(statSync(receipt.directory).mode & 0o777).toBe(0o700);
+    }
+  });
+
+  test("a 12 MiB line survives hex decoding and slice reassembly", async () => {
+    const id = "large-line";
+    const raw = "a".repeat(12 * 1024 * 1024 - 1) + "\n";
+    const line = fixture(id, 0, raw);
+    await ch.client.insert("session_events", [line]);
+    const receipt = await restoreSession(ch.client, id, { to: join(dir, "large-out") });
+    expect(receipt).toMatchObject({ bytes: raw.length, sha256: line.content_hash, byteExact: true });
+  });
+
+  test("shipOnce redactions keep source offsets and report the actual output hash", async () => {
+    const first = '{"sessionId":"masked","password":"invented-long-value"}\n';
+    const tail = '{"sessionId":"masked","text":"[redacted]"}\n';
+    const expected = Buffer.from(first.replace("invented-long-value", "[redacted]") + tail);
+    const input = mkdtempSync(join(dir, "masked-"));
+    writeFileSync(join(input, "sample.jsonl"), first + tail);
+    await shipOnce({ machine: "test", roots: [{ kind: "claude", dir: input }], statePath: join(dir, "masked-state"), clickhouse: ch.client, rateBytesPerSec: 0 });
+    const result = await cli("masked", "--to", join(dir, "masked-out"));
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("1 redacted line");
+    expect(result.stdout).toContain("not byte-exact");
+    const receipt = receiptFrom(result.stdout);
+    expect(receipt).toMatchObject({ redactedLines: 1, byteExact: false, bytes: expected.length, sha256: hash(expected) });
+    expect(readFileSync(receipt.file)).toEqual(expected);
+  });
+
+  const fixture = (id: string, index: number, raw = "{}\n") => ({
+    machine: "pages", path: "/" + id, generation: "g", session_id: id, byte_offset: index * 3,
+    raw, line_bytes: Buffer.byteLength(raw), content_hash: hash(Buffer.from(raw)), ts: `${recentDay(3)} 00:00:00.000`,
+  });
+
+  test("a growing file stops at the pinned offset", async () => {
+    const id = "append";
+    await ch.client.insert("session_events", [0, 1, 2].map(i => fixture(id, i)));
+    const client = Object.create(ch.client);
+    let pages = 0;
+    client.queryJSON = async (sql: string) => {
+      const result = await ch.client.queryJSON(sql);
+      if (sql.includes("AS raw_hex") && ++pages === 1) await ch.client.insert("session_events", [fixture(id, 3)]);
+      return result;
+    };
+    const receipt = await restoreSession(client, id, { to: dir, pageRows: 2 });
+    expect(pages).toBe(2);
+    expect(receipt).toMatchObject({ rows: 3, redactedLines: 0, byteExact: true });
+    expect(readFileSync(receipt.file, "utf8")).toBe("{}\n".repeat(3));
+  });
+
+  test("corruption inside and across pages leaves no output", async () => {
+    for (const index of [1, 2]) {
+      for (const defect of ["gap", "overlap", "changed", "conflict", "invalid-json", "secret", "lf"]) {
+        const id = defect + index, to = join(dir, id);
+        const rows = [0, 1, 2, 3].map(i => fixture(id, i));
+        const row = rows[index];
+        if (defect === "gap") row.byte_offset++;
+        if (defect === "overlap") row.byte_offset--;
+        if (defect === "changed") row.raw = "[]\n";
+        if (defect === "conflict") rows.push(fixture(id, index - 1, "[]\n"));
+        if (defect === "invalid-json") row.raw = "broken [redacted]\n";
+        if (defect === "secret") row.raw = '{"password":"invented","note":"[redacted]"}\n';
+        if (defect === "lf") row.raw = '"[redacted]"\n\n';
+        await ch.client.insert("session_events", rows);
+        await expect(restoreSession(ch.client, id, { to, pageRows: 2 })).rejects.toThrow(/archive/);
+        expect(readdirSync(dir)).not.toContain(id);
+      }
     }
   });
 
