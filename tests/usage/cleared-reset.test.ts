@@ -189,6 +189,15 @@ test(`a usage read with room and a refusal ${minutes} min old: the outputs side 
 });
 
 const dated = (now: number): Limit[] => [{ kind: "weekly_all", percent: 5, resets_at: iso(now + 24 * HOUR) }];
+test("the writer withholds a newer usage reading after a representative weekly refusal", async () => {
+  const p = await pass(dated);
+  expect(p.s.recovery!.a!.meters!.weekly!.utilization).toBe(.05);
+  p.a.quota = { observed_at: iso(p.now - 60_000), signals: {
+    [PREFIX + "Representative-Claim"]: "seven_day", [PREFIX + "Status"]: "rejected",
+    [PREFIX + "Reset"]: String(Math.floor(p.reset / 1000)) } };
+  expect(drainRank(p.s, p.a).rank).toBe(2);
+  expect((await written(p)).a.left_pct).toBeNull();
+});
 for (const [name, answer] of [["an unused week", idleBoth], ["a dated reading", dated]] as const)
 test(`a renewed quota block with the old header is used up again, after ${name}`, async () => {
   const p = await pass(answer);

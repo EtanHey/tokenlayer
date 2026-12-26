@@ -108,8 +108,11 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       const current = claudeReading({ utilization: q.utilization, status: q.status, reset: toMs(q.reset),
         observedAt: q.observed_at ? Date.parse(q.observed_at) : null }, meter, now);
       // Stored history can fill a missing reading, never one withheld by the controller.
-      const selected = current.basis ? { at: current.observedAt!, left: 100 - current.utilization! * 100, reset: current.reset }
-        : own.withheld.includes(id) || q.status === "rejected" ? null : undefined;
+      const all = id === "fable" ? weekly.get(account) : undefined;
+      // An unreadable week gates Fable only when the account is held or refused.
+      const selected = all?.selected === null && own.withheld.weekly === "blocked" ? null
+        : current.basis ? { at: current.observedAt!, left: 100 - current.utilization! * 100, reset: current.reset }
+        : own.withheld[id] || q.status === "rejected" ? null : undefined;
       // Record measurements at their original time, before any inferred refill.
       if (current.basis && (current.source !== "header" || q.observed_at !== raw.observed_at || q.utilization !== raw.utilization))
         samples.push(current.source !== "header" && meter
@@ -119,7 +122,7 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
         Math.max(Date.parse(x.retry_at ?? "") || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       const saved = events.filter(e => e.stage === "reset-used" && e.kind === id && e.account === (c.email ?? c.id))
         .map(e => Date.parse(e.at));
-      const series = { account, rows: samples, selected, cool, saved, all: id === "fable" ? weekly.get(account) : undefined };
+      const series = { account, rows: samples, selected, cool, saved, all };
       if (id === "weekly") weekly.set(account, series);
       return series;
     });

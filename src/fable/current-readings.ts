@@ -1,9 +1,9 @@
 import { sha256Hex } from "../lib/hash";
-import { fableStatus, quotaFacts } from "../steer/quota";
+import { fableStatus, quotaFacts, weekRefused } from "../steer/quota";
 import type { Observation, RecoveryCheck } from "./core";
 
 // The usage writer runs these two functions on the hub from their own text (src/usage/recovery-transfer.ts), so they may
-// call only each other, sha256Hex and the planner's two readers of a header.
+// call only each other, sha256Hex and the shared header readers.
 /** One reading, exactly: when it was taken and every header in it. */
 export function quotaKey(q: Observation["quota"]) {
   return sha256Hex(JSON.stringify([q?.observed_at,
@@ -37,7 +37,7 @@ export function currentReadings(r: RecoveryCheck | undefined, c: Observation, no
     .sort((a, b) => time(b) - time(a))[0];
   const shown = fable ? { ...account, model_quotas: { ...account.model_quotas, [FABLE]: fable } } : account;
   // Without a usable reading, these windows must not fall back to stored history.
-  const withheld: string[] = [];
+  const withheld: Partial<Record<"weekly" | "fable", "blocked" | "unknown">> = {};
   const meter = (window: "weekly" | "fable") => {
     const scoped = window === "fable", m = own?.meters?.[window];
     // Only what holds this window: a hold on Fable alone says nothing of the week.
@@ -49,16 +49,15 @@ export function currentReadings(r: RecoveryCheck | undefined, c: Observation, no
     if (idle?.unused?.includes(window) && idle.five < 1 && idle.weekly < 1 && !blocked &&
         /^(active|unknown|pending|refreshing)?$/.test(c.status ?? "") && !quotaFacts({ ...account, cooldowns: waiting }, now).block)
       return { utilization: 0, reset: null, observedAt: idle.at, source: "usage" as const };
-    const fableRefused = scoped && fableStatus(fable, now) === "rejected";
-    if (own?.superseded?.length || blocked || idle?.unused?.includes(window) || fableRefused || m?.supersededAt)
-      withheld.push(window);
+    const q = scoped ? fable : account.quota;
+    const rejected = scoped ? fableStatus(q, now) === "rejected" : weekRefused(q, now);
+    if (blocked || rejected) withheld[window] = "blocked";
+    else if (own?.superseded?.length || idle?.unused?.includes(window)) withheld[window] = "unknown";
     // The controller's copy of a superseded header is that header, not a newer reading. Older state has no mark on the
     // copy, so there it goes only while the hub still lists its header.
     if (!m || m.source === "hub" && !held && (m.supersededAt || gone.some(q => time(q) === m.observedAt))) return;
     // Room in a usage read does not end a hold, nor a refusal the planner still goes by.
-    const q = scoped ? fable : account.quota;
-    const refused = (blocked || now - time(q) <= 300_000) &&
-      (scoped ? fableRefused : quotaFacts({ id: c.id, quota: q }, now).block === 5); // 5: the week is used up.
+    const refused = (blocked || now - time(q) <= 300_000) && rejected;
     const unexplained = blocked && (!c.quota || waiting.some(x => x.scope === "model"));
     return m.utilization < 1 && (refused || unexplained) ? undefined : m;
   };

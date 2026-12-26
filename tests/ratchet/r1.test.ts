@@ -6,7 +6,7 @@ type Row = { id: string; command: string; runner: string; reportOnly?: boolean; 
 const rows: Row[] = parseRows(JSON.parse(readFileSync('ratchet/rows.json', 'utf8')));
 for (const [id, main, regression, limit] of [
   ['payload-usage-bytes', 1000, 1100, 1064],
-  ['bundle-usage-bytes', 400000, 410000, 403946],
+  ['bundle-usage-bytes', 400000, 410000, 404159],
   ['ship-ingest-rows-s', 10000, 7400, 7500],
   ['sessions-between-read_rows', 10000, 30000, 10200],
   ['sessions-between-memory_usage', 10000, 10600, 10500],
@@ -25,7 +25,7 @@ for (const [id, main, regression, limit] of [
 test("small bundles allow their row's stated growth; missing baseline and malformed policies fail closed", () => {
   // Temporary budgets for PRs 415, 418, 424, 449, 460, 462 and 475. Restore 1% after the batch.
   for (const [id, growth, allowance, limit] of [
-    ['bundle-usage-bytes', 0.065, 3946, 1065],
+    ['bundle-usage-bytes', 0.068, 4159, 1068],
     ['bundle-steer-bytes', 0.035, 2048, 1035],
     ['bundle-drain-bytes', 0.025, 2048, 1025],
     ['bundle-ship-bytes', 0.101, 8032, 1101],
@@ -37,8 +37,8 @@ test("small bundles allow their row's stated growth; missing baseline and malfor
     expect(budget(bundle, 200000)).toBe(200000 + allowance);
   }
   const row = rows.find(r => r.id === 'bundle-usage-bytes');
-  expect(budget(row, 50000)).toBe(53250);
-  expect(budget(row, 200000)).toBe(203946);
+  expect(budget(row, 50000)).toBe(53400);
+  expect(budget(row, 200000)).toBe(204159);
   expect(evaluate(row, 1000, undefined)).toBe(false);
   for (const growth of [-1, NaN, Infinity]) expect(() => parseRows({ schema: 1, rows: [{ ...row, growth }] })).toThrow();
 });

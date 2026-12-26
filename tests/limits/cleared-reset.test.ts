@@ -4,7 +4,7 @@ import { createHandler, quota, selectorRanks } from "../../src/dashboard/server"
 import { currentReadings } from "../../src/fable/current-readings";
 import { recoveryEnvelope } from "../../src/usage/recovery-transfer";
 import { enrich } from "../../src/usage/projection";
-import { quotaKey, type RecoveryCheck } from "../../src/fable/core";
+import { drainRank, quotaKey, type Observation, type RecoveryCheck } from "../../src/fable/core";
 import { labelHash } from "../../src/lib/hash";
 import { limitsAnswer } from "../../src/limits/answer";
 import { H } from "../../src/limits/project";
@@ -82,6 +82,13 @@ test("stored history and current readings without a clear: " + kind, async () =>
     signals: { [prefix + "representative-claim"]: "7d_oi", [prefix + "status"]: "rejected" } };
   if (kind === "rejected") a.quota = { observed_at: new Date(at).toISOString(),
     signals: { [prefix + "7d-status"]: "rejected" } };
+  const result = await readings(a, check, now, [{ meter: window, u: scoped ? .2 : .4 }]);
+  expect(result.file[scoped ? 1 : 0]).toBeNull();
+  expect(result.routing[scoped ? 1 : 0]).toBeNull();
+  expect(result.page[scoped ? 1 : 0]).toBe(kind === "missing" ? 60 : null);
+});
+
+async function readings(a: Observation, check: RecoveryCheck, now: number, rows: { meter: string; u: number }[]) {
   const s = { ...state(), recovery: { a: check } };
   const path = ".local/limits-" + crypto.randomUUID();
   await Bun.write(path, JSON.stringify(s));
@@ -89,15 +96,44 @@ test("stored history and current readings without a clear: " + kind, async () =>
     const handler = createHandler({ logins: ["viewer"], origin: "https://example.test", secret: "fixture", path,
       hub: { observations: async () => [a], catalog: async () => models } as any,
       vendorSnapshot: async () => ({ error: "none" }) as any,
-      ch: { queryJSON: async <T>(sql: string) => (sql.includes("proxy_usage") ? [
-        { credential: labelHash("a"), meter: window, at: now - H, u: scoped ? .2 : .4, reset: now + H }] : []) as T[] } });
+      ch: { queryJSON: async <T>(sql: string) => (sql.includes("proxy_usage") ? rows.map(row =>
+        ({ ...row, credential: labelHash("a"), at: now - H, reset: now + H })) : []) as T[] } });
     const get = async (route: string): Promise<any> => (await handler(new Request("https://example.test/api/" + route,
       { headers: { "Tailscale-User-Login": "viewer" } }))).json();
-    const file = enrich({ files: [currentReadings(check, a, now).shown], recovery_meters: recoveryEnvelope(s, now, [a]) }, [], now);
-    expect(file.accounts[0]![scoped ? "fable_left_pct" : "left_pct"]).toBeNull();
-    expect((await get("accounts"))[0][window].utilization).toBeNull();
-    expect((await get("limits")).cards[0].limits[scoped ? 1 : 0].left).toBe(kind === "missing" ? 60 : null);
+    const transfer = { files: [currentReadings(check, a, now).shown], recovery_meters: recoveryEnvelope(s, now, [a]) };
+    const file = enrich(JSON.parse(JSON.stringify(transfer)), [], now);
+    const account = (await get("accounts"))[0];
+    return { rank: drainRank(s, a, now).rank, routing: [account.weekly.utilization, account.fable.utilization],
+      file: [file.accounts[0]!.left_pct, file.accounts[0]!.fable_left_pct],
+      page: (await get("limits")).cards[0].limits.map((l: { left: number | null }) => l.left) };
   } finally { unlinkSync(path); }
+}
+
+for (const [kind, rank, week, page] of [
+  ["hold", 2, null, [null, null]], ["direct", 2, null, [null, null]],
+  ["seven_day", 2, null, [null, null]], ["7d", 2, null, [null, null]],
+  ["five_hour", 2, .05, [95, 80]], ["clear", 0, null, [null, 80]], ["ordinary", 0, .4, [60, 80]],
+] as const) test("week and Fable beside the planner, Routing and writer: " + kind, async () => {
+  const now = Date.now(), at = now - 1000, p = "anthropic-ratelimit-unified-";
+  const a = observed("a", .4, .2);
+  Object.assign(a, { provider: "claude", account_type: "oauth" });
+  a.model_quotas = { [models[0]!]: { observed_at: new Date(now - 600_000).toISOString(),
+    signals: { [p + "7d_oi-utilization"]: "0.2", [p + "7d_oi-status"]: "allowed" } } };
+  const check: RecoveryCheck = { index: "a", checkedAt: at, result: "checked" };
+  if (kind === "clear" || kind === "hold") {
+    delete a.quota;
+    if (kind === "hold") a.quota_blocked = true;
+    else Object.assign(check, { result: "cleared", superseded: ["old"] });
+  } else if (kind !== "ordinary") {
+    const key = kind === "direct" ? p + "7d-" : p;
+    a.quota = { observed_at: new Date(now - 60_000).toISOString(), signals: {
+      [key + "status"]: "rejected", [key + "reset"]: String(Math.floor((now + H) / 1000)),
+      ...(kind === "direct" ? {} : { [p + "representative-claim"]: kind }) } };
+    if (kind === "7d" || kind === "five_hour")
+      check.meters = { weekly: { source: "usage", observedAt: at, utilization: .05, reset: now + H } };
+  }
+  expect(await readings(a, check, now, [{ meter: "weekly", u: kind === "hold" || kind === "direct" ? 1 : .4 }]))
+    .toEqual({ rank, routing: [week, .2], file: [week === null ? null : 100 - week * 100, 80], page });
 });
 
 test("a header received 50 ms into a build is current even after a clear", async () => {
