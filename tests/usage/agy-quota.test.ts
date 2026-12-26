@@ -1,4 +1,4 @@
-import { afterAll, expect, jest, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -341,36 +341,33 @@ for (const [name, steps, settleMs, timeoutMs, expected] of [
   test(`reader: ${name}`, async () => {
     const dir = scratch(), pidFile = join(dir, "child.pid");
     const started = performance.now();
-    const receipt = { spawn: "UNKNOWN", pid: null, first_byte_ms: null, stdout_bytes: 0,
+    // Timestamp the reader's own byte count, independent of when this test next gets scheduled.
+    let received = 0, lastByteMs = Infinity;
+    const receipt = { spawn: "UNKNOWN", pid: null, first_byte_ms: null,
+      get stdout_bytes() { return received; },
+      set stdout_bytes(bytes: number) {
+        received = bytes;
+        lastByteMs = performance.now() - started;
+      },
       elapsed_ms: null, exit_code: null, signal: null, error: null };
     const chunks = steps.filter((s): s is string => typeof s === "string");
-    const sleep = globalThis.setTimeout;
-    // Virtual time also freezes performance.now(). Bound real I/O independently.
-    let expired = false;
-    const watchdog = sleep(() => { expired = true; }, timeoutMs + 1000);
-    jest.useFakeTimers();
     const reading = code(readAgyUsage({ ...options("staged", [pidFile, ...chunks]), settleMs, timeoutMs }, receipt));
-    let elapsed = 0, bytes = 0;
-    try {
-      // Release one literal write at a time. Only advance the reader's clock once its data handler ran.
-      for (const [i, chunk] of chunks.entries()) {
-        const delay = Number(steps[2 * i]);
-        jest.advanceTimersByTime(delay);
-        elapsed += delay;
-        writeFileSync(pidFile + "." + i, "");
-        bytes += Buffer.byteLength(chunk);
-        const sent = pidFile + "." + i + ".sent";
-        while (!expired && (receipt.stdout_bytes < bytes || !existsSync(sent) || !statSync(sent).size))
-          await new Promise<void>(resolve => sleep(resolve, 2));
-        expect(receipt.stdout_bytes).toBe(bytes);
-        expect(readFileSync(sent, "utf8")).toBe(chunk);
-      }
-    } finally {
-      jest.advanceTimersByTime(timeoutMs - elapsed);
-      jest.useRealTimers();
-      clearTimeout(watchdog);
+    let bytes = 0;
+    for (const [i, chunk] of chunks.entries()) {
+      await Bun.sleep(Number(steps[2 * i]));
+      if (receipt.elapsed_ms !== null || performance.now() - started >= timeoutMs) break;
+      writeFileSync(pidFile + "." + i, "");
+      bytes += Buffer.byteLength(chunk);
+      while (received < bytes && receipt.elapsed_ms === null && performance.now() - started < timeoutMs)
+        await Bun.sleep(2);
+      if (received !== bytes) break;
     }
     const outcome = await reading;
+    const premise = `${name}: a piece came too late for the reader to count it before the deadline`;
+    expect(received, premise).toBe(Buffer.byteLength(chunks.join("")));
+    expect(lastByteMs, premise).toBeLessThan(timeoutMs);
+    for (const [i, chunk] of chunks.entries())
+      expect(readFileSync(pidFile + "." + i + ".sent", "utf8")).toBe(chunk);
     expect(outcome).toBe(expected);
     // Bounded by the deadline plus the reap grace, whatever happened.
     expect(performance.now() - started).toBeLessThan(timeoutMs + 1500);

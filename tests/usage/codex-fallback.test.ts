@@ -1,11 +1,11 @@
-import { expect, jest, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { codexLimits } from '../../src/usage/codex-limits';
 
-for (const controlled of [false, true]) for (const exit of [true,false]) {
-  test(`helper holds stdout after Codex ${exit ? 'exits' : 'hangs'} (${controlled ? 'pipe state' : 'real deadline'})`, async () => {
+for (const exit of [true,false]) {
+  test(`helper holds stdout after Codex ${exit ? 'exits' : 'hangs'}`, async () => {
     const home = await mkdtemp(join(tmpdir(),'usage-helper-'));
     const pidFile = join(home,'helper');
     const ready = join(home,'written');
@@ -15,42 +15,23 @@ for (const controlled of [false, true]) for (const exit of [true,false]) {
       // can write this partial line. A closed reader makes printf fail before the marker.
       await writeFile(join(home,'.local/bin/codex'), `#!/bin/sh
 (
-  ${controlled && exit ? 'while kill -0 "$$" 2>/dev/null; do /bin/sleep 0.01; done' : ''}
+  ${exit ? 'while kill -0 "$$" 2>/dev/null; do /bin/sleep 0.01; done' : ''}
   printf '{' || exit 1
-  echo "$$" > "${ready}"
+  if kill -0 "$$" 2>/dev/null; then echo alive; else echo gone; fi > "${ready}"
   exec /bin/sleep 6
 ) &
 echo $! > "${pidFile}"
 ${exit ? 'exit 0' : 'wait'}
 `, {mode:0o700});
       const start = Date.now();
-      if (!controlled) {
-        expect(await codexLimits(home,home,800)).toBeUndefined();
-        expect(Date.now()-start).toBeGreaterThanOrEqual(700);
-        expect(Date.now()-start).toBeLessThan(2500);
-        return;
-      }
-      const sleep = globalThis.setTimeout;
-      jest.useFakeTimers();
-      let finished = false, advanced = 0;
-      const pending = codexLimits(home,home,800).finally(() => { finished = true; });
-      try {
-        for (let i = 0; i < 400 && !finished && !Bun.file(ready).size; i++)
-          await new Promise<void>(resolve => sleep(resolve, 5));
-        expect(Bun.file(ready).size).toBeGreaterThan(0);
-        const shell = Number(await readFile(ready, 'utf8'));
-        expect(shell).toBeGreaterThan(1);
-        if (exit) expect(() => process.kill(shell, 0)).toThrow(/ESRCH|No such process/i);
-        else process.kill(shell, 0);
-        advanced = 799;
-        jest.advanceTimersByTime(advanced);
-        await new Promise<void>(resolve => sleep(resolve, 5));
-        expect(finished).toBe(false);
-      } finally {
-        jest.advanceTimersByTime(800 - advanced);
-        jest.useRealTimers();
-      }
-      expect(await pending).toBeUndefined();
+      const answer = await codexLimits(home,home,800);
+      const elapsed = Date.now() - start;
+      // ask kills and reaps even a hanging shell. Check its state at the helper's write.
+      expect(Bun.file(ready).size, "helper did not write to the open pipe before timeout").toBeGreaterThan(0);
+      expect((await readFile(ready, 'utf8')).trim()).toBe(exit ? 'gone' : 'alive');
+      expect(answer).toBeUndefined();
+      expect(elapsed).toBeGreaterThanOrEqual(700);
+      expect(elapsed).toBeLessThan(2500);
     } finally {
       const pid = Number(await readFile(pidFile,'utf8'));
       if (pid > 1) try { process.kill(pid,'SIGKILL'); } catch {}
