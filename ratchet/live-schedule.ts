@@ -51,6 +51,7 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
   for (const result of results) {
     const { row, value, override, threshold, say, fail, load } = result;
     if (value === 'skip') {
+      if (say) reports[row.id] = `skipped, state held; ${say}`;
       if (previous[row.id] && !row.reportOnly) state[row.id] = previous[row.id]!;
       if (row.id in before) waiting[row.id] = before[row.id]!;
       continue;
@@ -94,7 +95,8 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
   const list = (ids: string[]) => ids.join(', ');
   const share = (word: 'FAIL' | 'cleared', news: News[], text: string, more: string) => {
     const loads = news.flatMap(n => n.load ?? []);
-    lines.push(post(word, `${text}: ${list(news.map(n => n.row.id))}${loads.length ? `; load ${Math.max(...loads).toFixed(1)}` : ''}${more}`, news.some(n => n.override)));
+    const names = news.map(n => n.value === null && n.say ? `${n.row.id} (${n.say})` : n.row.id);
+    lines.push(post(word, `${text}: ${list(names)}${loads.length ? `; load ${Math.max(...loads).toFixed(1)}` : ''}${more}`, news.some(n => n.override)));
   };
   if (gone.length + held.length > 1 && missing(state).length + held.length >= SEVERAL) {
     // A held row is named here too: this line is posted anyway, and it says how many could not be measured.
@@ -118,6 +120,7 @@ function measure(row: Row, repo: string): Measured {
     let m: Measured;
     // A fixed text, never the parser's own: it quotes the line.
     try { m = JSON.parse(last); } catch { console.error(`${row.id}: last line is not valid JSON`); return { value: null }; }
+    if ((m.value === null || m.value === 'skip') && typeof m.say === 'string') return { value: m.value, say: m.say };
     if (typeof m.value === 'number' && Number.isFinite(m.value) && (m.threshold == null || typeof m.threshold === 'number') && typeof m.say === 'string'
       && (m.fail === undefined || typeof m.fail === 'boolean')) return m;
   }

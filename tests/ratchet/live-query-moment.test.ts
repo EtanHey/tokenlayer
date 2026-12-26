@@ -179,18 +179,89 @@ test("a failing timed query still fails the probe", async () => {
 });
 
 // The 15-minute job with every other row held, on its own outbox and state file; `saved` is the state file it finds.
-function jobs(name: string, saved?: object) {
+function jobs(name: string, saved?: object, ids = [ID], extra = {}) {
   const outbox = join(home, `${name}-outbox.md`), state = join(home, `${name}-state.json`);
-  const others = Object.fromEntries(rows.filter((r) => r.id !== ID).map((r) => [r.id, "skip"]));
+  const others = Object.fromEntries(rows.filter((r) => !ids.includes(r.id)).map((r) => [r.id, "skip"]));
   writeFileSync(outbox, "");
   if (saved) writeFileSync(state, JSON.stringify(saved));
   return async (err = "") => {
     seen = [];
-    const r = await spawn(["ratchet/live-schedule.ts"], { TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(others) });
+    const r = await spawn(["ratchet/live-schedule.ts"], { ...extra, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(others) });
     expect({ exit: r.exit, err: r.err }).toEqual({ exit: 0, err });
     return { log: JSON.parse(r.last), posts: readFileSync(outbox, "utf8").split("\n").filter((l) => l.startsWith("### ")) };
   };
 }
+
+const p95 = "hub_mgmt_latency_p95_ms", p50 = "hub_mgmt_latency_p50_ms", beat = "ship_heartbeat_age_s_m4";
+async function hubJob(name: string, answer: (n: number) => Response | Promise<Response>, id = p95) {
+  let requests = 0;
+  const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => answer(++requests) });
+  try {
+    const run = jobs(name, undefined, [id], { TOKENLAYER_HUB_URL: hub.url.origin, CLIPROXY_MGMT_KEY: "private" });
+    const result = await run();
+    return { ...result, requests };
+  } finally { hub.stop(true); }
+}
+const slowHub = async () => { await Bun.sleep(1250); return Response.json({ files: [] }); };
+test("hub timeouts count as slow samples, with the same load reading as the store", async () => {
+  for (const id of [p95, p50]) {
+    const { requests, posts, log } = await hubJob(id, n => n <= 2 ? slowHub() : Response.json({ files: [] }), id);
+    expect(requests).toBe(20);
+    expect(log.say[id]).toMatch(/2 of 20 timed out; load \d+\.\d/);
+    if (id === p95) expect(posts[0]).toContain(`FAIL ${id}: value 1000, threshold ≤ 250 ms; 2 of 20 timed out; load `);
+    else expect(posts).toEqual([]);
+  }
+}, 15_000);
+
+for (const status of [401, 403, 302, 201, 200]) test(`hub stops at the first bad answer (${status})`, async () => {
+  const { requests, posts } = await hubJob(String(status), () => new Response("private", { status, headers: { Location: "/again" } }));
+  expect(requests).toBe(1);
+  expect(posts[0]).toContain(`value MISSING, threshold ≤ 250 ms; the hub answered ${status}`);
+  if (status === 200) expect(posts[0]).toContain("no files list");
+});
+
+test("hub and heartbeat failures keep their reasons when the job posts one shared line", async () => {
+  processes = () => new Response("private", { status: 403 });
+  const { posts } = await jobs("shared", undefined, [p95, p50, "ship_heartbeat_age_s_m1"],
+    { TOKENLAYER_HUB_URL: server.url.origin, CLIPROXY_MGMT_KEY: "private" })();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toContain("the hub answered 403");
+  expect(posts[0]).toContain("heartbeat store failed");
+});
+
+test("hub connection refused says why", async () => {
+  const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: slowHub });
+  const url = closed.url.origin;
+  closed.stop(true);
+  const refused = await jobs("refused", undefined, [p95], { TOKENLAYER_HUB_URL: url, CLIPROXY_MGMT_KEY: "private" })();
+  expect(refused.posts[0]).toContain("value MISSING, threshold ≤ 250 ms; hub connection failed");
+});
+test("hub silence is MISSING before 20 requests", async () => {
+  const { requests, posts } = await hubJob("silent", slowHub);
+  expect(requests).toBeLessThan(20);
+  expect(posts[0]).toContain(`value MISSING, threshold ≤ 250 ms; stopped after ${requests} of 20 timed out`);
+}, 19_000);
+
+function heartbeatJob(name: string, script: string) {
+  writeFileSync(join(home, "ssh"), "#!/bin/sh\n" + script, { mode: 0o755 });
+  return jobs(name, { version: 3, rows: { [beat]: "fail" } }, [beat], { PATH: home, TOKENLAYER_M4_HOST: "fixture.invalid" });
+}
+test("heartbeat holds an open failure while the M4 wake check times out", async () => {
+  processes = () => '{"n":1,"age_s":10}\n';
+  const { posts, log } = await heartbeatJob("wake", "exec /bin/sleep 12")();
+  expect(posts).toEqual([]);
+  expect(log.fail).toEqual([beat]);
+  expect(log.say[beat]).toContain("ssh timed out");
+}, 18_000);
+
+test("heartbeat names a store timeout and still fails on an awake Mac's first stale beat", async () => {
+  const awake = "echo wake; echo boot; echo now 5000";
+  processes = async () => { await Bun.sleep(14_000); return '{"n":1,"age_s":10}\n'; };
+  const job = heartbeatJob("store", awake);
+  expect((await job()).posts[0]).toContain("value MISSING, threshold ≤ 900 s; heartbeat store timed out");
+  processes = () => '{"n":1,"age_s":901}\n';
+  expect((await job()).posts[1]).toContain(`FAIL ${beat}: value 901, threshold ≤ 900 s`);
+}, 20_000);
 
 test("the 15-minute job: slow trips to a quick store never post, and stay in its log", async () => {
   const job = jobs("busy-mac");
@@ -204,10 +275,11 @@ test("the 15-minute job: slow trips to a quick store never post, and stay in its
 }, 15_000);
 
 test("the job's own time is a row of its own: the second slowest trip, by this program's clock only", async () => {
-  tripMs = (n) => n < 2 ? 300 : 0; storeMs = () => null; // It does not need the store's number.
+  tripMs = (n) => [300, 800][n] ?? 0; storeMs = () => null; // It does not need the store's number.
   const { exit, last } = await spawn(["ratchet/live.ts", "ch_live_query_trip_p95_ms"]);
   expect(exit).toBe(0);
   expect(Number(last)).toBeGreaterThanOrEqual(300);
+  expect(Number(last)).toBeLessThan(800);
   expect(seen.map((s) => s.what)).toEqual(Array(RUNS).fill("run"));
 });
 

@@ -122,7 +122,7 @@ cleared 10 rows, measured again and good: <row>, <row>, …; load 8.2; still not
   went missing in that run share one line; when three or more were missing before a run, all that come back good share
   one. One broken probe takes two rows with it (both hub latencies, a Mac's two heartbeats), and two lines bury nothing.
   Three have a cause in common. With one or two missing rows, or only one piece of news, each row has its own line, with
-  its limit: `FAIL <row>: value MISSING, threshold <limit>`.
+  its limit: `FAIL <row>: value MISSING, threshold <limit>`. Hub and heartbeat probes can append the reason on either line.
 - `load` is the Mac's 1-minute load, read after each row; the line has the highest one read after the rows it names.
 - If other rows were missing already, the line says `2 more rows could not be measured, 6 in all: …`.
 - A row that was measured and is over its limit always has its own line, above the shared one.

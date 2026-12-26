@@ -31,7 +31,7 @@
   },
   {
     "path": "ratchet/live.ts",
-    "sha256": "d34445e77499103b2cec803d7f1d09fbbfc8e557ad91ec18f64bc562cf6fb025",
+    "sha256": "285db7eff409076258a728d472e49319f479169798d984dee9f78e92f96d4758",
     "classification": "audited numeric/date candidate",
     "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },

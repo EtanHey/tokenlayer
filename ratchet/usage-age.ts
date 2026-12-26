@@ -14,7 +14,7 @@ const REMOTE = `${WAKE_REMOTE}; cat ~/.config/tokenlayer/usage.json 2>/dev/null`
 // ssh exits 255 for its own errors; these mean the Mac is not there. Anything else (a refused key) is a broken probe.
 const UNREACHABLE = /Operation timed out|Connection timed out|No route to host|Host is down|Network is unreachable|Could not resolve hostname|Connection refused/;
 
-export type Probe = { exitCode: number | null; stdout: string; stderr: string };
+export type Probe = { exitCode: number | null; stdout: string; stderr: string; timedOut?: boolean };
 
 /** ssh's own error for a Mac that is not there (asleep, offline, off the tailnet): the row holds its state. */
 export const unreachable = (probe: Probe) => probe.exitCode === 255 && UNREACHABLE.test(probe.stderr);
@@ -27,10 +27,10 @@ export function awakeSeconds(stdout: string): number {
 }
 
 /** Run `remote` on the M4 with short timeouts; stdin closed, so a stuck host never hangs the 15-minute job. */
-export function sshM4(remote: string, host: string): Probe {
+export function sshM4(remote: string, host: string, timeout = 20_000): Probe {
   const run = Bun.spawnSync(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2', host, remote],
-    { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', timeout: 20_000 });
-  return { exitCode: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
+    { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', timeout });
+  return { exitCode: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString(), timedOut: run.exitedDueToTimeout };
 }
 
 export function usageAge(probe: Probe, nowMs: number): number | null | 'skip' {

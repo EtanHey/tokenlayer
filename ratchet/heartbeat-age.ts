@@ -30,14 +30,23 @@ export function heartbeatAge(probe: Probe | 'local', beat: { ageS: number | null
   return beat.ageS;
 }
 
-export async function readHeartbeatAge(machine: HeartbeatMachine, query: (sql: string) => Promise<{ n: number | string; age_s: number | string }[]>,
-  host = process.env.TOKENLAYER_M4_HOST || USAGE_HOST): Promise<number | null | 'skip'> {
+export async function readHeartbeatAge(machine: HeartbeatMachine, query: (sql: string, signal: AbortSignal) => Promise<{ n: number | string; age_s: number | string }[]>,
+  host = process.env.TOKENLAYER_M4_HOST || USAGE_HOST): Promise<number | null | 'skip' | Measured> {
   // Probe first: an asleep M4 never needs the query.
-  const probe = machine === 'm1' ? 'local' : sshM4(WAKE_REMOTE, host);
-  if (probe !== 'local' && unreachable(probe)) return 'skip';
-  const [row] = await query(heartbeatAgeSQL(machine));
-  const ageS = row && Number(row.n) > 0 ? Number(row.age_s) : null;
-  return heartbeatAge(probe, { ageS });
+  const probe = machine === 'm1' ? 'local' : sshM4(WAKE_REMOTE, host, 10_000);
+  if (probe !== 'local') {
+    // The store can date a beat but cannot tell whether the M4 slept since it, so a wake timeout holds state.
+    if (probe.timedOut || (unreachable(probe) && /timed out/i.test(probe.stderr))) return { value: 'skip', say: 'M4 ssh timed out' };
+    if (unreachable(probe)) return 'skip';
+    if (probe.exitCode !== 0 || !Number.isFinite(awakeSeconds(probe.stdout))) return { value: null, say: 'M4 ssh probe failed' };
+  }
+  const signal = AbortSignal.timeout(12_000);
+  try {
+    const [row] = await query(heartbeatAgeSQL(machine), signal);
+    return heartbeatAge(probe, { ageS: row && Number(row.n) > 0 ? Number(row.age_s) : null });
+  } catch {
+    return { value: null, say: signal.aborted ? 'heartbeat store timed out' : 'heartbeat store failed' };
+  }
 }
 
 // ship_heartbeat_failing_m1 / _m4: the shipper is alive (it beats) but no pass in the window succeeded, so the age

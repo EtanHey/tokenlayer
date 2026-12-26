@@ -19,9 +19,15 @@ const source = (sql: string): Source => ({ sql, seen: 0, spentMs: 0, missing: 'f
 const reason = (e: unknown, signal: AbortSignal) =>
   signal.aborted || /exception 159\b/.test(String(e)) ? 'timed out' : /exception 497\b/.test(String(e)) ? 'no right' : 'failed';
 
+export class LiveLoad {
+  private load = 0;
+  sample() { this.load = Math.max(this.load, loadavg()[0]!); }
+  say() { return `load ${this.load.toFixed(1)}`; }
+}
+
 export class LiveMoment {
   private taken = 0;
-  private load = 0;
+  private readonly load = new LiveLoad();
   private readonly merges = source(`SELECT count(), sum(total_size_bytes_compressed) FROM system.merges ${LIMIT}`);
   private readonly queries: Source;
 
@@ -32,7 +38,7 @@ export class LiveMoment {
 
   async read(): Promise<void> {
     this.taken++;
-    this.load = Math.max(this.load, loadavg()[0]!);
+    this.load.sample();
     await Promise.all([this.readOne(this.merges, 'merges'), this.readOne(this.queries, 'queries')]);
   }
 
@@ -60,7 +66,7 @@ export class LiveMoment {
         + (s.seen < this.taken ? ` (read ${s.seen} of ${this.taken} times)` : '');
     const mb = this.merges.size / 1e6, { size: seconds, kind } = this.queries;
     return [
-      `load ${this.load.toFixed(1)}`,
+      this.load.say(),
       part(this.merges, 'merge', 'merges', ` (${mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${Math.ceil(mb)} MB`})`),
       part(this.queries, 'other query', 'other queries', `, the longest ${seconds < 0.1 ? 'under 0.1' : seconds.toFixed(1)} s${kind ? ` (${kind})` : ''}`),
     ].join('; ');
