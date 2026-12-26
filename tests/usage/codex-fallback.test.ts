@@ -1,29 +1,63 @@
-import { expect, test } from 'bun:test';
+import { expect, jest, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { codexLimits } from '../../src/usage/codex-limits';
 
-for (const exit of [true,false]) test(`helper holds stdout after Codex ${exit ? 'exits' : 'hangs'}`, async () => {
-  const home = await mkdtemp(join(tmpdir(),'usage-helper-'));
-  const pidFile = join(home,'helper');
-  try {
-    await mkdir(join(home,'.local/bin'), {recursive:true});
-    await writeFile(join(home,'.local/bin/codex'), `#!/bin/sh
-/bin/sleep 6 &
+for (const controlled of [false, true]) for (const exit of [true,false]) {
+  test(`helper holds stdout after Codex ${exit ? 'exits' : 'hangs'} (${controlled ? 'pipe state' : 'real deadline'})`, async () => {
+    const home = await mkdtemp(join(tmpdir(),'usage-helper-'));
+    const pidFile = join(home,'helper');
+    const ready = join(home,'written');
+    try {
+      await mkdir(join(home,'.local/bin'), {recursive:true});
+      // $$ in a POSIX subshell still names the original shell. After it exits, only the helper
+      // can write this partial line. A closed reader makes printf fail before the marker.
+      await writeFile(join(home,'.local/bin/codex'), `#!/bin/sh
+(
+  ${controlled && exit ? 'while kill -0 "$$" 2>/dev/null; do /bin/sleep 0.01; done' : ''}
+  printf '{' || exit 1
+  echo "$$" > "${ready}"
+  exec /bin/sleep 6
+) &
 echo $! > "${pidFile}"
 ${exit ? 'exit 0' : 'wait'}
 `, {mode:0o700});
-    const start = Date.now();
-    expect(await codexLimits(home,home,800)).toBeUndefined();
-    expect(Date.now()-start).toBeGreaterThanOrEqual(700);
-    expect(Date.now()-start).toBeLessThan(2500);
-  } finally {
-    const pid = Number(await readFile(pidFile,'utf8'));
-    if (pid > 1) try { process.kill(pid,'SIGKILL'); } catch {}
-    await rm(home,{recursive:true,force:true});
-  }
-}, 8000);
+      const start = Date.now();
+      if (!controlled) {
+        expect(await codexLimits(home,home,800)).toBeUndefined();
+        expect(Date.now()-start).toBeGreaterThanOrEqual(700);
+        expect(Date.now()-start).toBeLessThan(2500);
+        return;
+      }
+      const sleep = globalThis.setTimeout;
+      jest.useFakeTimers();
+      let finished = false, advanced = 0;
+      const pending = codexLimits(home,home,800).finally(() => { finished = true; });
+      try {
+        for (let i = 0; i < 400 && !finished && !Bun.file(ready).size; i++)
+          await new Promise<void>(resolve => sleep(resolve, 5));
+        expect(Bun.file(ready).size).toBeGreaterThan(0);
+        const shell = Number(await readFile(ready, 'utf8'));
+        expect(shell).toBeGreaterThan(1);
+        if (exit) expect(() => process.kill(shell, 0)).toThrow(/ESRCH|No such process/i);
+        else process.kill(shell, 0);
+        advanced = 799;
+        jest.advanceTimersByTime(advanced);
+        await new Promise<void>(resolve => sleep(resolve, 5));
+        expect(finished).toBe(false);
+      } finally {
+        jest.advanceTimersByTime(800 - advanced);
+        jest.useRealTimers();
+      }
+      expect(await pending).toBeUndefined();
+    } finally {
+      const pid = Number(await readFile(pidFile,'utf8'));
+      if (pid > 1) try { process.kill(pid,'SIGKILL'); } catch {}
+      await rm(home,{recursive:true,force:true});
+    }
+  }, 8000);
+}
 
 // Run a new writer each time. Only SSH is offline. The CLI is a real child on pipes.
 for (const mode of ['stale', 'fresh', 'reset', 'absent', 'over', 'flood', 'exit', 'error', 'junk']) {
