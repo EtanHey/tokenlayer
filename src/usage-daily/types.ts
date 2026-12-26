@@ -289,7 +289,8 @@ export function rowTotalTokens(
     "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens" | "reasoning_tokens"
   >,
 ): number {
-  return r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_creation_tokens + r.reasoning_tokens;
+  // Reasoning is already part of output. Its separate counter still guards replacements.
+  return r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_creation_tokens;
 }
 
 export function dailyMetricsEqual(a: UsageDailyRow, b: UsageDailyRow): boolean {

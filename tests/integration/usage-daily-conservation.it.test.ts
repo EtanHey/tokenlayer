@@ -11,6 +11,7 @@ import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { rollupDaily } from "../../src/usage-daily/rollup";
 import { backfillDaily } from "../../src/usage-daily/backfill";
 import { queryLiveFloor } from "../../src/usage-daily/store";
+import { rowTotalTokens } from "../../src/usage-daily/types";
 
 const COUNTERS = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "reasoning_tokens"] as const;
 type Ch = Awaited<ReturnType<typeof startLocalClickHouse>>["client"];
@@ -93,6 +94,34 @@ test("a legacy group on a day whose earliest events may have expired is held unc
     expect(await vectors(ch.client)).toEqual(before);
   } finally {
     await ch.stop();
+  }
+}, 45000);
+
+test("backfill keeps reasoning inside output while guarding the reasoning counter", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/usage-daily-reasoning-"));
+  try {
+    const day = recentDay(40), timestamp = `${day}T12:00:00Z`, model = "gpt-6.1-sol";
+    const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 10 };
+    writeFileSync(join(dir, "cx.jsonl"), [
+      { type: "session_meta", payload: { id: "cx", originator: "T3 Code", cwd: `${FIXTURE_HOME}/Gits/tokenlayer` } },
+      { type: "turn_context", payload: { model } },
+      { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: usage, last_token_usage: usage } } },
+    ].map(row => JSON.stringify({ timestamp, ...row })).join("\n") + "\n");
+    const previous = stored(day, 0, {
+      harness: "codex", model, source: "backfill", output_tokens: 100, reasoning_tokens: 70,
+    });
+    await ch.client.insert("usage_daily", [previous]);
+    const dry = await backfillDaily({ machine: "fixture", roots: [{ kind: "codex", dir }],
+      clickhouse: ch.client, replace: true, apply: false, since: recentDay(41) });
+    expect(dry.lowerGroups).toEqual([{ day, project: "tokenlayer", model, counter: "reasoning_tokens", oldTokens: 70, newTokens: 10 }]);
+    expect(dry.lowerDays).toEqual([]);
+    expect(rowTotalTokens(previous)).toBe(100);
+    expect(rowTotalTokens({ ...previous, reasoning_tokens: usage.reasoning_output_tokens })).toBe(100);
+  } finally {
+    await ch.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 }, 45000);
 

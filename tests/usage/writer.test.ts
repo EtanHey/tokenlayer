@@ -55,6 +55,7 @@ test('fresh writer processes share one counted use query every five minutes and 
         JSON.stringify({ vendors: { codex: { use: { ...good.codex.use, observed_at } },
           antigravity: { use: { ...good.antigravity.use, observed_at } } } })),
       ...[{ observed_at: new Date(start + 30 * 60000).toISOString() },
+        { source: 'other' }, { '7d': {} }, { '24h': { ...good.antigravity.use['24h'], requests: '3' } },
         { last_error: 'gap' }, { '24h': {} }, { extra: 'private' }].map(patch =>
         JSON.stringify({ vendors: { ...good, antigravity: { use: { ...good.antigravity.use, ...patch } } } })),
     ];
@@ -70,7 +71,7 @@ test('fresh writer processes share one counted use query every five minutes and 
     expect((await run(38)).codex.use['24h'].requests).toBe(3);
     expect(calls.slice(-2)).toEqual([37, 38]);
   } finally { await rm(home, { recursive: true, force: true }); }
-});
+}, 30_000);
 
 test('real writer rejects corrupted private prior state during SSH outage', async () => {
   const home = await mkdtemp(join(tmpdir(), 'tokenlayer-writer-'));
