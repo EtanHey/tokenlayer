@@ -3,8 +3,23 @@ import { limit, type Sample } from "../../src/limits/history";
 import { H } from "../../src/limits/project";
 
 const now = 500 * H;
-const answer = (rows: Sample[], accounts = ["a"]) =>
-  limit("weekly", "All models", accounts.map(account => ({ account, rows })), now);
+const answer = (rows: Sample[], accounts = ["a"], clock = now) =>
+  limit("weekly", "All models", accounts.map(account => ({ account, rows })), clock);
+
+test("the last old-week reading and its predecessor share one reset", () => {
+  const before = { at: now - H, left: 40, reset: now };
+  const on = { ...before, at: now };
+  for (const accounts of [["a"], ["a", "b"]]) {
+    for (const clock of [now, now + H]) {
+      const result = answer([before, on], accounts, clock);
+      expect(result.past_resets.map(r => r.gain)).toEqual(accounts.map(() => 60));
+      expect(result.burn?.per_h).toBe(0);
+      const fresh = answer([before, { ...on, left: 85, reset: now + 168 * H }], accounts, clock);
+      expect(fresh.past_resets.map(r => r.gain)).toEqual(accounts.map(() => 60));
+      expect(fresh.each.map(r => r.left)).toEqual(accounts.map(() => 85));
+    }
+  }
+});
 
 test("a reading at its reset gives each account one gain even with copies", () => {
   const row = { at: now, left: 40, reset: now };
@@ -34,6 +49,9 @@ test("random copies leave the whole weekly answer unchanged", () => {
       return { at, left: pick(101), reset: pick(3) ? at + pick(5) * H : null };
     });
     const copies = rows.flatMap(r => Array.from({ length: pick(3) }, () => ({ ...r })));
-    expect(answer([...rows, ...copies])).toEqual(answer(rows));
+    const original = answer(rows);
+    expect(answer([...rows, ...copies])).toEqual(original);
+    const resets = original.past_resets.map(r => [r.account, r.t].join(":"));
+    expect(new Set(resets).size).toBe(resets.length);
   }
 });

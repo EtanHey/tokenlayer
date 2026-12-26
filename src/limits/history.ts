@@ -65,10 +65,11 @@ function timeline(rows: Sample[], now: number, saved: number[] = []) {
     const key = `${row.left}:${row.reset}`;
     if (seenAtTime.has(key)) continue;
     seenAtTime.add(key);
-    if (previous?.reset && previous.reset <= row.at) {
+    // A reading stamped with its own deadline still belongs to the ending week.
+    if (previous?.reset && previous.reset <= row.at && previous.reset !== row.reset) {
       events.push({ at: previous.reset, reset: null, left: 100, step: true,
         gap: previous.left === 0 ? "same" : row.at - previous.at > 2 * H ? "unknown" : "read" });
-    } else if (previous && earlyReset(previous, row)) {
+    } else if (previous && row.reset !== row.at && earlyReset(previous, row)) {
       // Like the ledger's minimum drop. Detection can lag the first refilled reading.
       const proof = [...unused].find(t => t > previous!.at && t <= Math.min(now, row.at + H));
       if (proof !== undefined) unused.delete(proof);
