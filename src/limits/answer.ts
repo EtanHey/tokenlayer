@@ -10,9 +10,13 @@ import { codex, limit, type Sample } from "./history";
 import { H, WEEK } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
+/** By account: the short name every view shows, and the opaque handle a deliberate reveal sends back. Never an address. */
+export type Who = Record<string, { name?: string; handle?: string | null }>;
 type Source = { observations(): Promise<Observation[]>; state(): ResetState;
   ranks(rows: Observation[]): Map<string, number>;
   quota(q: Observation["quota"], window: string): { observed_at: string | null; reset: unknown; utilization: number | null; status: string };
+  /** What each account of this hub read is called on the page. */
+  who?(rows: Observation[]): Who;
   model: string; snapshot?: typeof readVendorSnapshot;
   events?: () => { stage: string; kind: string; at: string; account: string }[] };
 type Level = { at: unknown; pct: unknown };
@@ -22,7 +26,9 @@ const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimestamp64M
  AND codex_primary_minutes = 10080 AND codex_primary_pct BETWEEN 0 AND 100
  GROUP BY toStartOfMinute(ts) ORDER BY at SETTINGS max_execution_time=10`;
 
-// Reread the open hour until it closes, including the tail between the last poll and the hour boundary.
+// Reread the open hour until it closes, including the tail between the last poll and the hour boundary. It closes ten
+// minutes late: a reading made just before the full hour is stored only after it.
+const LATE = 10 * 60_000;
 function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cutoff: number) => string,
   anchorKey?: (row: T) => string) {
   let through = 0, closed: T[] = [];
@@ -44,8 +50,8 @@ function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cut
       return false;
     });
     rows.unshift(...anchors.values());
-    through = start;
-    closed = rows.filter(r => Number(r.at) < start);
+    through = Math.floor((now - LATE) / H) * H;
+    closed = rows.filter(r => Number(r.at) < through);
     return rows;
   };
 }
@@ -108,7 +114,7 @@ function vendors(rows: VendorRow[], sessions: Level[], now: number) {
 }
 
 type Extra = { label: string; left: number; reset: number | null };
-function allowances(snapshot: Awaited<ReturnType<typeof readVendorSnapshot>> | null): Extra[] {
+function allowances(snapshot: Snapshot): Extra[] {
   const windows = snapshot?.vendors?.cursor.windows ?? [];
   const labels = new Map([["totalPercentUsed","All models (plan total)"],
     ["autoPercentUsed","Grok, Composer & Auto"], ["apiPercentUsed","Other models"]]);
@@ -118,12 +124,30 @@ function allowances(snapshot: Awaited<ReturnType<typeof readVendorSnapshot>> | n
   });
 }
 
-type Card = ReturnType<typeof claude> & { extra: Extra[]; stale_since: number | null };
+type Snapshot = Awaited<ReturnType<typeof readVendorSnapshot>> | null;
+type Owner = { handle?: string | null; extra: Extra[] };
+/** Whose reading a card is made of. The store names no account, so a snapshot speaks only for its own reading: the handle
+ * and the allowances go with the reading of that very time. After a change of account the two differ until both are
+ * renewed; then nothing is said. Snapshots seen before count too, for the reading the store holds until the next one. */
+function owners() {
+  const seen = { codex: new Map<number, Owner>(), cursor: new Map<number, Owner>() };
+  return (id: keyof typeof seen, rows: VendorRow[], snapshot: Snapshot, now: number) => {
+    const reading = snapshot?.vendors?.[id], read = Date.parse(reading?.observed_at ?? "");
+    if (reading && Number.isFinite(read))
+      seen[id].set(read, { handle: reading.account_handle, extra: id === "cursor" ? allowances(snapshot) : [] });
+    const shown = rows.reduce((t,r) => r.vendor === id && (toMs(r.reset) ?? Infinity) >= Number(r.at) ? Math.max(t, Number(r.at)) : t, 0);
+    for (const t of seen[id].keys()) if (t < shown || t !== shown && t < now - 24 * H) seen[id].delete(t);
+    return seen[id].get(shown);
+  };
+}
+
+type Card = ReturnType<typeof claude> & { extra: Extra[]; who: Who; stale_since: number | null };
 type Answer = { at: number; cards: Card[] };
 export function limitsAnswer(store: Store, source: Source, warm = false) {
   const weekly = reader<ClaudeRow>(store, claudeLiveSQL, row => row.credential + "/" + row.meter);
   const other = reader<VendorRow>(store, vendorLiveSQL);
   const levels = reader<Level>(store, sessionsSQL);
+  const owner = owners();
   let kept: Level[] = [];
   async function build(startup: boolean): Promise<Answer> {
     const at = Date.now(), signal = AbortSignal.timeout(10_000);
@@ -139,32 +163,43 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     if (startup && (!accounts || !rows || !vendor)) throw Error("Warmup unavailable");
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
     const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], at);
+    // Names and handles are those of the reading a card is made of. A kept card keeps its own, also when the hub answers again.
+    const details = (provider: string): Pick<Card, "who" | "extra"> => {
+      if (provider === "claude") return { who: rows && accounts ? source.who?.(accounts) ?? {} : {}, extra: [] };
+      const id = ({ codex: "codex", grok: "cursor" } as const)[provider];
+      const own = id && owner(id, vendor ?? [], snapshot, at);
+      return { who: own ? { [provider]: { handle: own.handle } } : {}, extra: own?.extra ?? [] };
+    };
     const failed = [!accounts || !rows, !vendor, !vendor, !vendor];
     const cards = [card, ...vendors(vendor ?? [], vendor ? kept : [], at)].map((current,i) => {
       const prior = last?.cards[i];
       if (failed[i] && prior) return { ...prior, stale_since: prior.stale_since ?? at };
-      if (current.provider === "grok" && source.snapshot && !snapshot?.vendors)
-        return { ...current, extra: prior?.extra ?? [], stale_since: prior?.stale_since ?? at };
-      return { ...current, extra: current.provider === "grok" ? allowances(snapshot) : [],
-        stale_since: failed[i] ? at : null };
+      const late = failed[i] || current.provider === "grok" && source.snapshot && !snapshot?.vendors;
+      return { ...current, ...details(current.provider), stale_since: late ? prior?.stale_since ?? at : null };
     });
     return { at: last && failed.every(Boolean) ? last.at : at, cards };
   }
-  let last: Answer | undefined, pending: Promise<Answer> | undefined;
+  let last: Answer | undefined, pending: Promise<Answer> | undefined, again = false;
+  /** One build at a time. `again`: a forced read came while one ran, also the very first, and wants what was stored since:
+   * one more follows. Who waits for the first answer gets it when it is there, not when the next one is. */
+  function rebuild(startup: boolean): Promise<Answer> {
+    again = false;
+    const run = build(startup).catch(error => { if (last) return last; throw error; }).then(answer => last = answer)
+      .finally(() => { pending = undefined; if (again) rebuild(false); });
+    run.catch(() => {}); // the one that follows may have nobody waiting for it
+    return pending = run;
+  }
   async function read(force = false, startup = false): Promise<Answer> {
-    if (!last || force || Date.now() - last.at >= 20_000) {
-      pending ??= build(startup).then(answer => last = answer).catch(error => {
-        if (last) return last;
-        throw error;
-      }).finally(() => { pending = undefined; });
-    }
+    if (pending) again ||= force;
+    else if (!last || force || Date.now() - last.at >= 20_000) rebuild(startup);
     try { return last ?? await pending!; }
     catch (error) {
-      if (!startup && warming) return read(true);
+      if (!startup && warming) return read();
       throw error;
     }
   }
   let warming = warm;
   if (warm) void read(false, true).catch(() => {}).finally(() => { warming = false; });
-  return read;
+  /** `working`: a newer answer than the last one given is being worked out. */
+  return Object.assign(read, { working: () => pending !== undefined });
 }

@@ -1,9 +1,48 @@
 # Dashboard data API
 
-Both endpoints require the existing Tailscale login allowlist and return `Cache-Control: no-store`.
-They perform reads only. The overview page (`src/dashboard/page.ts`, `overview.js`, `app.css`) reads them and
-`/api/vendors` (or `/api/tools` where that is missing). On a click it also sends a POST: `/api/identity` to show an
-account's address, `/api/refresh` to ask for fresh numbers.
+Every endpoint requires the existing Tailscale login allowlist and returns `Cache-Control: no-store`.
+The GETs perform reads only.
+
+## Usage limits: `GET /api/limits`
+
+The Usage limits page (`/`: `src/dashboard/limits.js`, `src/limits/`) asks only this endpoint. One answer holds four
+cards (`claude`, `codex`, `antigravity`, `grok`), each with its limits: the level now, the last four days, the forecast
+for the next ten, the resets, and when it runs out. The page draws these numbers. From them it reads the level at a time
+on the line, and when the forecast is above 0 again ("Back"); it rounds what it says. It works out no use, pace or forecast.
+
+- The server hands out its last answer at once and works out the next one behind it when that is 20 s old, or when the
+  request carries `X-Tokenlayer-Refresh: 1`. While it does, the answer has the header `X-Tokenlayer-Pending: 1`, and the
+  page comes back for the newer one, up to five times within about 9 s. A forced read that finds one being worked out, also
+  the very first, is followed by another that starts after it.
+- Closed hours of the past are read once and kept. An hour closes ten minutes after its end, because a reading made just
+  before the full hour is stored only after it.
+- The page asks once a minute while it is visible, and at once when it is looked at again with an answer older than 15 s.
+  Hidden, it asks for nothing. A late answer never replaces a newer one: not when something was asked after it, and not
+  when its `at` is before that of the drawn one.
+- An answer is checked whole before anything changes. When one of the four cards, one of their limits or one of the fields
+  the page draws is missing, of the wrong kind or not a value it can have (an `@` in a name, id, handle or allowance; a
+  `kind` or `blocked_by` outside their lists), the last good answer stays and is marked late.
+- Between two answers the Now line and the ruler move with the browser's clock; the readings stay at their times.
+- `left: null` means the level is not known, and the page says "No reading". An unknown is never sent or drawn as 0.
+- `stale_since` marks a card whose source failed: it keeps its last numbers, and the page shows when they were read.
+- `cards[].who` maps each `each[].account` to what the page calls it: `name` (the short account name every view shows; the
+  hub's accounts only) and `handle` (the opaque value a "Show email" press sends to `POST /api/identity`). No address is in
+  the answer, and no name holds an `@`. They come from the reading the card is made of: a kept card keeps its own.
+  `vendor_usage` names no account, so a vendor's handle and `extra` go with a card only when a snapshot showed the very
+  reading it stands on (the same `observed_at`). Otherwise, for example just after a change of account, they are left out.
+- The browser keeps the last answer (`localStorage`, `tokenlayer.limits.1`), only the fields the page draws, and draws it
+  before it asks. One older than four days is thrown away. A revealed address is never kept: it goes when its panel closes
+  or the page is hidden.
+- The page's one Refresh also posts `/api/refresh` for Antigravity. After agy's read the server waits up to 8 s for a
+  collection into `vendor_usage` that started after it. `stored: true` says that collection stored agy's reading or found
+  it there, so the read that follows has it; `stored: false` that it comes with the next minute's collection. In the
+  browser, an answer older than the kept one (another tab asked since) does not replace it.
+
+## Agents, Spend and the older reads
+
+`GET /api/overview` serves the Agents and Spend pages (`overview.js`). Its account, meter and forecast fields, and
+`/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`. No page reads those two any more;
+they still answer. BrainBar reads `/api/usage`, which is worked out from the same readings and is unchanged.
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
@@ -568,7 +607,8 @@ same login, `Origin` and CSRF checks as every dashboard write, and its body must
 60 seconds for this request only.
 
 The answer: `provider`, `outcome` (`read`, `failed` or `busy`), `joined`, `requested_at`,
-`attempted_at`, `read_at` (the newest good reading) and `error` (the collector's fixed code).
+`attempted_at`, `read_at` (the newest good reading), `error` (the collector's fixed code) and, after a
+good read, `stored` (whether the reading is in the history already, or comes with the next round).
 Overlapping clicks from any tab share one run; the later ones answer with `joined: "click"`. When the
 scheduled job holds the lock, the request waits up to 35 seconds for that run and reports its result
 as `joined: "scheduled"` without starting agy again; if it is still running then, the outcome is

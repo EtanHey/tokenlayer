@@ -1,21 +1,22 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { createHandler } from "../../src/dashboard/server";
 import { labelHash } from "../../src/lib/hash";
 import { H } from "../../src/limits/project";
 
 test("failed warmup retries on the first request, with Grok allowances and the All models block", async () => {
   let calls = 0;
-  const reset = Date.now()+H, credential = labelHash("fixture-index");
+  const read = Date.now()-H, reset = Date.now()+H, credential = labelHash("fixture-index");
   const handler = createHandler({
     logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state", warmLimits: true,
     hub: { observations: async () => [{ id: "fixture-id", auth_index: "fixture-index" }] } as any,
-    vendorSnapshot: async () => ({ vendors: { cursor: { windows: [
+    vendorSnapshot: async () => ({ vendors: { cursor: { observed_at: new Date(read).toISOString(), windows: [
       { id: "apiPercentUsed", pct: 65, resets_at: new Date(reset).toISOString() }
     ] } } }) as any,
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
       if (++calls <= 3) throw Error("warmup failed");
       return (sql.includes("proxy_usage") ? ["weekly","fable"].map((meter,i) =>
-        ({ credential, meter, at: Date.now()-H, reset: reset+i*H, u: i ? .25 : 1 })) : []) as T[];
+        ({ credential, meter, at: Date.now()-H, reset: reset+i*H, u: i ? .25 : 1 })) :
+        sql.includes("vendor_usage") ? [{ vendor: "cursor", at: read, reset, pct: 65 }] : []) as T[];
     } }
   });
   await Bun.sleep(2);
@@ -107,7 +108,8 @@ for (const failed of ["hub","proxy_usage","vendor_usage","session_events"]) {
 }
 
 test("closed hours survive refresh, Fable has its own reading, one failed source leaves other cards intact", async () => {
-  const now = Date.now(), start = Math.floor(now / H) * H, queries: string[] = [];
+  // An hour closes ten minutes after its end.
+  const start = Math.floor((Date.now() - H / 6) / H) * H, queries: string[] = [];
   const credential = labelHash("fixture-index");
   const handler = createHandler({
     logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
@@ -146,14 +148,14 @@ function fixture() {
     vendorSnapshot: async () => {
       if (phase === 2) return new Promise<never>(() => {});
       if (phase) return { error: "offline" };
-      return { vendors: { cursor: { windows: [{ id: "apiPercentUsed", pct: 55 }] } } } as any;
+      return { vendors: { cursor: { observed_at: new Date(start-H).toISOString(), windows: [{ id: "apiPercentUsed", pct: 55 }] } } } as any;
     },
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
       if (sql.includes("session_events")) {
         if (phase) throw Error("offline");
         return [{ at: start-H, pct: 50 }] as T[];
       }
-      if (sql.includes("vendor_usage")) return [{ vendor: "codex", at: start-2*H, reset: start+H, pct: 20 },
+      if (sql.includes("vendor_usage")) return [{ vendor: "codex", at: start-2*H, reset: start+H, pct: 20 }, { vendor: "cursor", at: start-H, pct: 55 },
         ...(phase ? [{ vendor: "codex", at: start-100, reset: start+H, pct: 40 }] : [])] as T[];
       const from = Number(sql.match(/ts >= fromUnixTimestamp64Milli\((\d+)/)?.[1]);
       return [{ credential, meter: "weekly", u: 1, at: start-190*H, reset: start-48*H }]
@@ -187,6 +189,82 @@ for (const phase of [1,2]) test("Grok keeps extras on snapshot " + (phase === 1 
   await read(phase);
   await Bun.sleep(phase === 1 ? 5 : 750);
   const current = (await read())[2];
+  expect(old.extra).toHaveLength(1);
   expect(current.extra).toEqual(old.extra);
   expect(current.stale_since).toBeNumber();
+});
+
+const viewer = (refresh: boolean) => new Request("https://example.test/api/limits", {
+  headers: { "Tailscale-User-Login": "viewer", "X-Tokenlayer-Refresh": refresh ? "1" : "0" }
+});
+/** A forced read, and the answer that was worked out for it. */
+async function renewed(handler: (r: Request) => Promise<Response>) {
+  await handler(viewer(true));
+  await Bun.sleep(5);
+  return (await (await handler(viewer(false))).json() as any).cards;
+}
+
+test("a reading made just before the full hour and stored after it is not lost; the hour closes ten minutes late", async () => {
+  const hour = Math.floor(Date.now() / H) * H, asked: number[] = [];
+  const rows = [{ vendor: "antigravity-gemini-weekly", window: "7d", at: hour - 2*H, pct: 20, reset: hour + 50*H }];
+  const handler = createHandler({
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: async () => [] } as any,
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      if (!sql.includes("vendor_usage")) return [];
+      const from = Number(sql.match(/observed_at >= fromUnixTimestamp64Milli\((\d+)/)![1]);
+      asked.push((from - hour) / H);
+      return rows.filter(r => r.at >= from) as T[];
+    } }
+  });
+  const left = async (at: number) => { setSystemTime(hour + at); return (await renewed(handler))[3].limits[0].left; };
+  try {
+    expect(await left(-30_000)).toBe(80);
+    expect(await left(1000)).toBe(80); // agy read at 12:59:59, a build runs at 13:00:01, and only then the row arrives
+    rows.push({ ...rows[0]!, at: hour - 1000, pct: 45 });
+    expect(await left(61_000)).toBe(55);
+    // Until ten past from the start of the hour before, then from the full hour. The late row stays.
+    asked.length = 0;
+    for (const minutes of [9, 11, 12]) expect(await left(minutes * 60_000)).toBe(55);
+    expect(asked).toEqual([-1, -1, 0]);
+  } finally { setSystemTime(); }
+});
+
+test("a handle and allowances go only with the reading of their own account, also around a change of account", async () => {
+  const start = Date.now(), reset = start + 50*H;
+  type Reading = { at: number; pct: number; who: string; other: number };
+  const a: Reading = { at: start - 3000, pct: 30, who: "a".repeat(32), other: 11 }, b: Reading = { at: start - 2000, pct: 80, who: "b".repeat(32), other: 77 };
+  const c: Reading = { at: start - 1000, pct: 90, who: "c".repeat(32), other: 5 };
+  const dashboard = (stored: Reading, shown: Reading | null) => {
+    const state = { stored, shown };
+    const handler = createHandler({
+      logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+      hub: { observations: async () => [] } as any,
+      vendorSnapshot: async () => {
+        const s = state.shown;
+        if (!s) return { error: "offline" } as any;
+        const row = { observed_at: new Date(s.at).toISOString(), pct: s.pct, account_handle: s.who };
+        return { vendors: { codex: row, cursor: { ...row, windows: [{ id: "apiPercentUsed", pct: s.other }] } } } as any;
+      },
+      ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+        return (sql.includes("vendor_usage") ? ["codex","cursor"].map(vendor => ({ vendor, at: state.stored.at, pct: state.stored.pct, reset })) : []) as T[];
+      } }
+    });
+    /** Per card: what is left, whose handle, and which allowance. */
+    const read = async () => { const cards = await renewed(handler);
+      return [cards[1], cards[2]].map(card => [card.limits[0].left, card.who[card.provider]?.handle?.[0] ?? null, card.extra[0]?.left ?? null]); };
+    return { state, read };
+  };
+  const d = dashboard(a, a);
+  expect(await d.read()).toEqual([[70, "a", null], [70, "a", 89]]);
+  d.state.shown = b; // the vendor account changed: the snapshot knows it, the store does not yet
+  expect(await d.read()).toEqual([[70, "a", null], [70, "a", 89]]);
+  d.state.stored = b;
+  expect(await d.read()).toEqual([[20, "b", null], [20, "b", 23]]);
+  d.state.shown = null; // the other way round: a new reading is stored, and the snapshot fails
+  expect(await d.read()).toEqual([[20, "b", null], [20, "b", 23]]);
+  d.state.stored = c;
+  expect(await d.read()).toEqual([[10, null, null], [10, null, null]]);
+  // Never seen together with its reading: nothing is guessed.
+  expect(await dashboard(a, b).read()).toEqual([[70, null, null], [70, null, null]]);
 });

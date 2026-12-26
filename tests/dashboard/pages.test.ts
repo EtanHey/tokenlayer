@@ -1,6 +1,6 @@
 import { overviewSource } from "../../src/dashboard/overview-source";
 // V2-NAV: every sidebar item is a real page with its own URL, the Tokenlayer name goes home from every page, the
-// old one-page anchors land on their pages, the pace control says it is a past window, and "Future usage" is gone.
+// old one-page anchors land on their pages.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -60,18 +60,6 @@ test("an unknown path is a 404 page that leads home; unknown API paths stay JSON
   expect(viewFor("/agents")).toBe("agents");
   expect(viewFor("/agentsx")).toBeNull();
   expect((await get("/shell.js")).headers.get("Content-Type")).toBe("text/javascript");
-});
-
-test("the pace control says it is the past window, and Future usage is gone", () => {
-  const html = page("t");
-  expect(html).not.toContain("Future usage");
-  expect(html).not.toContain('id="future"');
-  expect(html).not.toContain("Same as now");
-  // The lookback belongs to the recent pace only: the default usual week never shows it.
-  expect(html).toContain('<span class="ctl-group" id="burn-group" hidden><span class="ctl-label" id="burn-label">Pace over</span>');
-  expect(html).toMatch(/<div class="seg span-seg" role="group" aria-labelledby="burn-label" id="burn-window">.*>1h<.*>3h<.*>6h<.*>24h<.*>7d</);
-  // The assumption the old control stood for is in the projected line's own label.
-  expect(overviewSource(readFileSync("src/dashboard/overview.js", "utf8"))).toContain("Projected at the last ${esc(wlabel())} pace");
 });
 
 test("old one-page anchors move to their pages; any other address is left alone", () => {
