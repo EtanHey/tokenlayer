@@ -120,6 +120,13 @@ request on the turn, even when the relaunch then cut it, so a thread that somebo
 too: a turn that was finished, one that was waiting for a person's answer, and one that was cut again soon after it was
 continued, which may be what takes the server down.
 
+Another restart does not reset the five-minute wait. The job keeps each open cut for up to 48 hours and checks the
+thread again before sending. Older cuts, new cuts and account returns share the same three messages per pass.
+
+The job records the attempt before sending. If the sender starts but fails, the job keeps the original problem time
+in `wake-status.json` and sends no second message for that turn. A later run or a decision to stop, settle or archive
+the thread clears the problem. Only the local `wake-memory.json` needs the thread and turn numbers for these checks.
+
 ### Install
 
 The controller first (it writes the file the job reads), then the M1, then the M4 with its `wake.json`:
