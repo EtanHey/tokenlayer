@@ -33,8 +33,11 @@ The install takes four steps:
    `com.tokenlayer.drain` gets SIGTERM and a wait for its pass to end (see `docs/after-merge-install.md`);
    every other label, and drain when `pin.ts --restart` is run directly, gets `launchctl kickstart -k`.
 
-If any step fails, the staging copy is removed and `current` is left as it was. Installing a commit that is
-already installed only flips the symlink.
+If a step before the flip fails, `current` is left as it was. The flip is never undone: when a restart fails, the new
+release stays selected, and that job and the labels after it (drain is always last) may still run the old code. Fix the
+cause and run the same command again, or [roll back](#roll-back): note `readlink ~/.config/tokenlayer/app/current` first.
+The flip is for the whole Mac: scheduled jobs you did not name run the new release from their next start. Pinning an
+installed commit again only flips and restarts; it does not repair a changed `app/<sha>`.
 
 ## Roll back
 
@@ -95,7 +98,7 @@ pass and holds drain's spool lock through the reload, or reload drain only when 
 
 `repoint` rewrites every plist string that names `~/Gits/tokenlayer`, a direct release directory
 `~/.config/tokenlayer/app/<40-hex-sha>`, or a path inside either. It refuses a plist with no matches.
-`setup.sh hub` and `setup.sh ship` render new plists against `app/current` and refuse to run before a `pin`.
+`setup.sh hub` and `setup.sh ship` render new plists against `app/current`. `pin` first: without one they fail half-way.
 
 ## Every job from the repo, and drift
 
@@ -106,12 +109,12 @@ serves all of these:
 |---|---|
 | `setup.sh hub` | clickhouse (M1; also writes its config and applies the schema) |
 | `setup.sh ship m1` / `ship m4 <url>` | drain (M1) and ship (both) |
-| `setup.sh <job>` | dashboard, fable, hubupdate, modelcheck, ratchet-live (M1); jev, [wake](hub-answers.md) (both); usage (M4) |
+| `setup.sh <job>` | agy-quota, dashboard, fable, forecast, hubupdate, modelcheck, ratchet-live, steer, usage-daily (M1); jev, [wake](hub-answers.md) (both); usage (M4) |
 
 Each renders the template, runs `plutil -lint`, then boots the job out and in. Values that stay out of this public
 repo (the dashboard's `TOKENLAYER_DASHBOARD_LOGINS` and `TOKENLAYER_DASHBOARD_ORIGIN`, ratchet-live's `TOKENLAYER_RATCHET_OUTBOX`) come from the
-environment, else from the installed plist; with neither, the install refuses. `setup.sh ratchet-live` only
-rewrites the plist: refresh its snapshot first (docs/ratchet.md).
+environment, else from the installed plist; with neither, the install refuses. `setup.sh ratchet-live` leaves the
+[snapshot](ratchet.md#the-snapshot-the-job-runs-from) that job runs from as it is.
 
 ```sh
 scripts/deploy/setup.sh drift [m1|m4]   # read-only; the Mac defaults to TOKENLAYER_MACHINE in ship.env
@@ -135,8 +138,9 @@ Every 15 minutes it also reads the hub's accounts and alerts, once a day per acc
   ACCOUNT MAY BE REFUSED means the whole subscription may be affected. Check access, organisation status and billing.
   The hub usually reports one `payment_required` cooldown per refused model (HTTP 402, 403, low-credit 400
   or no code). A credential-wide timer also counts. Modelcheck estimates the start from the retry time
-  minus 30 minutes and checks `last_inference_verified_at` for a later success. It skips future starts
-  and waits at least five minutes before alerting. It gives the latest qualifying retry in Israel time.
+  minus 30 minutes and checks `last_inference_verified_at` for a later success. It alerts once that start is five
+  minutes ago, and gives the latest such retry in Israel time. A model already on a longer timer stays silent until
+  25 minutes before that timer ends (about 11.5 hours for a 12-hour one). Any other refused model still alerts.
   An ordinary HTTP 400 other than low credit leaves no timer at the hub, so this check stays silent.
   Fable alone and Cloudflare challenges do not trigger this alarm. With cooling off there is no timer
   and no refusal alarm. A sign-in alarm takes precedence, including a 401 or unauthorized error on an older hub.

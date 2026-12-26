@@ -1,11 +1,15 @@
 # tokenlayer-steer (read-only)
 
-Steer now fetches, ranks and optionally emits snapshots only. Neither `tick` nor
-`HubClient.setPriority` can write priority. `--dry-run` remains accepted; every
-run is read-only. The launchd template is Disabled with RunAtLoad and KeepAlive
-false. Existing installations must be booted out by the deploying lead; changing
-a template does not stop a loaded daemon. Even an older loaded template running
-the new binary cannot write.
+Steer fetches and ranks the accounts, and can print snapshots. It never writes a priority. `--dry-run` is still accepted
+and changes nothing. The launchd template is Disabled, with RunAtLoad and KeepAlive false.
 
-The single writer is `tokenlayer fable drain --account <email>`; see
-[src/fable/README.md](../src/fable/README.md). This change has not been deployed.
+The only writer of priorities is the Fable controller ([how it chooses](../src/fable/README.md)). To turn it on and look
+at it, on the M1:
+
+```sh
+bin/tokenlayer fable partition
+bin/tokenlayer fable status --json
+```
+
+The old recipe, `fable drain --account <email>`, is `partition` under another name and ignores the address. The Fable
+account is `TOKENLAYER_FABLE_ACCOUNT`, else the saved one.

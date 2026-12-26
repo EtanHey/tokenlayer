@@ -212,8 +212,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   Reapplying after success is safe. An existing scratch/archive table blocks a new migration; after a crash,
   keep `session_events_hash_next` and inspect whether EXCHANGE completed before any manual recovery.
   Retain both archives until counts, stored-content variants and late harness winners are verified and an
-  external backup is confirmed. Then an operator may run `DROP TABLE tokenlayer.session_events_pre_content_hash`
-  and, if present, `DROP TABLE tokenlayer.session_events_legacy`. They have no TTL; schema apply never drops them.
+  external backup is confirmed. They have no TTL and schema apply never drops them: the owner decides each
+  deletion (LEAD.md, "Data nobody touches").
   Startup checks the full key and column types and refuses incompatible tables.
 - A file failure is isolated until the end of the pass; acknowledged progress for other files is saved before
   the pass reports failure. All progress after intermediate saves is included in the final checkpoint.
@@ -353,19 +353,26 @@ backfilled, and 2.8–3.7 GiB / 7.5 s on a copy where every row carries the colu
 `bun run schema:apply` adds the columns with `ADD COLUMN IF NOT EXISTS`, which is metadata only: no mutation, and
 existing parts are untouched. Parts written before that compute the columns from `raw` on read, so the views are
 correct at once and only the speed waits for the backfill. Merges and the 30-day TTL rewrite old parts over time.
-To backfill now, in an announced window (one mutation; it hard-links `raw` and writes only the new columns):
+To backfill now, in an announced window, first list the partitions. Each is one UTC day, such as `20261201` (a table
+not yet [converted](#session-text-retention) has months, such as `202611`):
+
+```sql
+SELECT DISTINCT partition FROM system.parts
+WHERE database = 'tokenlayer' AND table = 'session_events' AND active ORDER BY partition
+```
+
+Then put one returned value in every clause (one mutation; it hard-links `raw` and writes only the new columns):
 
 ```sql
 ALTER TABLE tokenlayer.session_events
-    MATERIALIZE COLUMN raw_has_created_at IN PARTITION 202611, MATERIALIZE COLUMN raw_has_message IN PARTITION 202611,
-    MATERIALIZE COLUMN token_total IN PARTITION 202611,
-    MATERIALIZE COLUMN codex_primary_pct IN PARTITION 202611, MATERIALIZE COLUMN codex_primary_minutes IN PARTITION 202611,
-    MATERIALIZE COLUMN codex_secondary_pct IN PARTITION 202611, MATERIALIZE COLUMN codex_secondary_minutes IN PARTITION 202611
+    MATERIALIZE COLUMN raw_has_created_at IN PARTITION 20261201, MATERIALIZE COLUMN raw_has_message IN PARTITION 20261201,
+    MATERIALIZE COLUMN token_total IN PARTITION 20261201,
+    MATERIALIZE COLUMN codex_primary_pct IN PARTITION 20261201, MATERIALIZE COLUMN codex_primary_minutes IN PARTITION 20261201,
+    MATERIALIZE COLUMN codex_secondary_pct IN PARTITION 20261201, MATERIALIZE COLUMN codex_secondary_minutes IN PARTITION 20261201
 ```
 
-Every command carries its own `IN PARTITION`; one left without it covers the whole table. Run one partition at a
-time (`SELECT DISTINCT partition FROM system.parts WHERE database = 'tokenlayer' AND table = 'session_events' AND
-active`) and wait for `system.mutations` to show `is_done` before the next.
+One clause without its `IN PARTITION` covers the whole table. Run one partition at a time and wait for
+`system.mutations` to show `is_done` before the next.
 
 Activity per machine / harness / project: the context view reads the archive with `FINAL` and derives attribution/usage credit.
 Rewound/abandoned branches with different content remain distinct. Legacy migration or lineage loss can increase sums.
@@ -390,7 +397,7 @@ SELECT day, repo, model, sum(sessions) AS sessions FROM tokenlayer.v_sessions_da
 `v_sessions_daily(day, repo, model, harness, machine, sessions)` reads the context view over `session_events FINAL`.
 Days are UTC activity days. `repo` is the inherited normalized `project` from `projectFromCwd` (including T3 and
 repo-local worktrees). Models are attributed per event, inheriting the latest nonempty model in that source file;
-empty/unattributed models and epoch timestamps are excluded. A session active under several models counts once
+a session with no model at all that day counts under `(none)`, and epoch timestamps are excluded. A session active under several models counts once
 per model per day, so summing across models is not a unique-session total. Codex child native IDs count separately
 from parents (F-1); parent aliases never collapse them. The query sums the per-harness/per-machine groups.
 
@@ -402,8 +409,8 @@ bun -e 'import {loadEnvFiles} from "./src/lib/env"; import {ClickHouse} from "./
 ```
 
 For deployment verification include `machine,harness` in SELECT/GROUP BY to confirm both feeds. This view is a
-content-free query convenience, not an access-control boundary. Backfill covers eligible uncompressed files;
-see the runbook's compressed-history gap before claiming all 90 days are present.
+content-free query convenience, not an access-control boundary. The first import covers Claude and Codex files only
+(compressed Codex included): see [the first install](deploy-d1.md#ordered-installation) before claiming all 90 days are present.
 
 ## Session text retention
 
