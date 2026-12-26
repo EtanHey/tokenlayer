@@ -19,12 +19,20 @@ function gate(ci: Job, context: string) {
   return Bun.spawnSync(["bash", "-e", "-c", step!.run!], { env: { PATH: process.env.PATH!, ...env } }).exitCode === 0;
 }
 
+const [merge, ...parents] = ["a", "b", "c"].map((digit) => digit.repeat(40)) as [string, string, string];
+/** Runs the script that tells main's jobs what to check out, with GitHub's answer about the merge commit. */
+function mainCommit(step: Step, event: string, answer = JSON.stringify({ parents: parents.map((sha) => ({ sha })) })) {
+  const github = `gh() { test "$1 $2 $3" = "api repos/o/r/git/commits/${merge} --jq" && jq -er "$4" <<<"$ANSWER"; }\nsleep() { :; }\n`;
+  const run = Bun.spawnSync(["bash", "-e", "-c", github + step.run!], { env: { PATH: process.env.PATH!, EVENT: event, ANSWER: answer, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: merge, GITHUB_OUTPUT: "/dev/stdout" } });
+  return run.exitCode === 0 ? run.stdout.toString().match(/^sha=(.*)$/m)?.[1] : undefined;
+}
+
 function problems(yaml: string) {
   const { jobs } = Bun.YAML.parse(yaml) as { jobs: Record<string, Job> };
   const found: string[] = [];
   const must = (ok: boolean, problem: string) => { if (!ok) found.push(problem); };
   const others = Object.keys(jobs).filter((name) => !after.includes(name)).sort();
-  const { ci, ratchet, property } = jobs as { ci: Job; ratchet: Job; property: Job };
+  const { ci, property } = jobs as { ci: Job; property: Job };
 
   must(ci.if === "always()", "ci can be skipped");
   must(ci.name === "${{ (github.event_name == 'push' || github.base_ref == 'main') && 'ci' || 'ci (base is not main)' }}", "ci stands for a judge that is not main's");
@@ -41,24 +49,30 @@ function problems(yaml: string) {
 
   for (const [name, job] of Object.entries(jobs)) {
     must(![job, ...job.steps].some((part) => "continue-on-error" in part), `${name} may fail without anyone noticing`);
-    if (others.includes(name)) must((job.if ?? "") === (name === "ratchet" ? "${{ !cancelled() }}" : ""), `${name} can be skipped`);
+    if (others.includes(name)) must(job.if === undefined, `${name} can be skipped`);
+    // Every stage of jobs waits for free machines once more.
+    if (others.includes(name)) must(job.needs === undefined, `${name} waits for another job`);
   }
   must(property.steps.some((step) => step.run === "bun run test:property"), "the property suite does not run");
 
-  const judge = ratchet.steps.find((step) => step.name === "Ratchet (trusted base versus this PR)")!;
-  must(judge.env!.RATCHET_MEASURE_REF === "${{ needs.main-commit.outputs.sha }}", "the judge measures another main than the suite jobs");
+  const judge = ci.steps.find((step) => step.name === "Ratchet (trusted base versus this PR)")!;
+  must(judge.if === undefined, "the judge can be skipped, or run after a red job");
+  // Main is the first parent of GitHub's merge commit, for the judge and for the suite jobs.
+  must(judge.env!.RATCHET_MEASURE_REF === "${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "the judge measures another main than the suite jobs");
   for (const [name, [side, phase]] of Object.entries(suites)) {
     const job = jobs[name]!;
     must(Bun.deepEquals(job.env, { SIDE: side, PHASE: phase }), `${name} runs something else`);
     must(job.outputs?.record === "${{ steps.suite.outputs.record }}", `${name} hands over something else`);
     must(judge.env![`RATCHET_SUITE_${side}_${phase}`.toUpperCase()] === `\${{ needs.${name}.outputs.record }}`, `the judge does not take ${side} ${phase} from ${name}`);
-    must(needs(job).includes("main-commit") && needs(ratchet).includes(name), `${name} is not in the right order`);
     const checkouts = job.steps.filter((step) => String(step.uses).startsWith("actions/checkout@"));
-    must(checkouts.length === 1 && checkouts[0]!.with?.ref === "${{ env.SIDE == 'base' && needs.main-commit.outputs.sha || '' }}", `${name} checks out something else`);
+    must(checkouts.length === 1 && checkouts[0]!.with?.ref === "${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}", `${name} checks out something else`);
+    const main = job.steps.find((step) => step.id === "main");
+    must(main?.if === "env.SIDE == 'base'" && mainCommit(main, "pull_request") === parents[0] && mainCommit(main, "push") === merge
+      && mainCommit(main, "pull_request", "") === undefined, `${name} takes another commit for main`);
   }
 
-  must(needs(jobs["raise-floor"]!).join() === "ci" && ci.outputs?.median === "${{ needs.ratchet.outputs.median }}"
-    && ratchet.outputs?.median === "${{ steps.ratchet.outputs.median }}" && judge.id === "ratchet", "raise-floor does not get the measured median");
+  must(needs(jobs["raise-floor"]!).join() === "ci" && ci.outputs?.median === "${{ steps.ratchet.outputs.median }}" && judge.id === "ratchet",
+    "raise-floor does not get the measured median");
   return found;
 }
 
@@ -69,15 +83,18 @@ test("ci is green only when every other job ended with success, and each suite r
 for (const [name, before, broken, problem] of [
   ["ci is skipped after a red job", "    if: always()\n    # GitHub", "    # GitHub", "ci can be skipped"],
   ["a stacked PR reports the check that main requires", "github.base_ref == 'main'", "github.base_ref != ''", "ci stands for a judge that is not main's"],
-  ["ci does not wait for the property suite", "needs: [main-commit, property, ", "needs: [main-commit, ", "ci does not wait for every job"],
+  ["ci does not wait for the property suite", "needs: [property, ", "needs: [", "ci does not wait for every job"],
+  ["a stage of jobs comes back", "    env: { SIDE: base, PHASE: parallel }\n", "    needs: property\n    env: { SIDE: base, PHASE: parallel }\n", "suite-main-parallel waits for another job"],
+  ["the judge runs after a red job", "        id: ratchet\n", "        id: ratchet\n        if: always()\n", "the judge can be skipped, or run after a red job"],
+  ["main is the PR's own commit", "'.parents[0].sha'", "'.parents[1].sha'", "suite-main-serial takes another commit for main"],
   ["ci accepts any end but a failure", '.result == "success"', '.result != "failure"', "ci is green with property: cancelled"],
   ["ci accepts a missing job", '(keys == ($expected | split(" ") | sort)) and ', "", "ci is green without property"],
   ["a red property suite is excused", "        timeout-minutes: 10\n", "        continue-on-error: true\n", "property may fail without anyone noticing"],
   ["the PR's count stands in for main's", "BASE_SERIAL: ${{ needs.suite-main-serial.", "BASE_SERIAL: ${{ needs.suite-pr-serial.", "the judge does not take base serial from suite-main-serial"],
   ["main's job runs the PR's tree", "env: { SIDE: base, PHASE: serial }", "env: { SIDE: candidate, PHASE: serial }", "suite-main-serial runs something else"],
-  ["main's jobs check out the PR", "          ref: ${{ env.SIDE == 'base' && needs.main-commit.outputs.sha || '' }}\n", "", "suite-main-parallel checks out something else"],
-  ["the judge reads main again", "RATCHET_MEASURE_REF: ${{ needs.main-commit.outputs.sha }}", "RATCHET_MEASURE_REF: origin/main", "the judge measures another main than the suite jobs"],
-  ["the median is lost on the way", "median: '${{ needs.ratchet.outputs.median }}'", "median: ''", "raise-floor does not get the measured median"],
+  ["main's jobs check out the PR", "          ref: ${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}\n", "", "suite-main-parallel checks out something else"],
+  ["the judge reads main again", "RATCHET_MEASURE_REF: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "RATCHET_MEASURE_REF: origin/main", "the judge measures another main than the suite jobs"],
+  ["the median is lost on the way", "median: '${{ steps.ratchet.outputs.median }}'", "median: ''", "raise-floor does not get the measured median"],
 ] as const) test(`a workflow where ${name} is refused`, () => {
   expect(text.split(before)).toHaveLength(2);
   expect(problems(text.replace(before, () => broken))).toContain(problem);
