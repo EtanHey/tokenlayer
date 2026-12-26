@@ -111,7 +111,7 @@ test("CI2 a skipped integration test in the shared report still fails the row", 
 test("CI2 a report missing an integration file falls back to running the integration subset", () => {
   const { runs, values } = junitFixture({ report: report(suite("tests/integration/a.it.test.ts", pass("tests/integration/a.it.test.ts"))) });
   expect(runs).toHaveLength(2);
-  expect(runs[1]).toBe("test tests/integration/a.it.test.ts tests/archaeology/b.it.test.ts");
+  expect(runs[1]).toBe("test tests/archaeology/b.it.test.ts tests/integration/a.it.test.ts");
   expect(values).toEqual({ "unit-tests-pass": true, "integration-tests-ran": 9 });
 });
 
