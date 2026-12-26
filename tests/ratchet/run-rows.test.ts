@@ -126,13 +126,16 @@ test("CI2 a row past 75% of its timeout prints a GitHub warning, and its value i
   mkdirSync(".local", { recursive: true });
   const dir = realpathSync(mkdtempSync(".local/run-rows-slow-")), bin = join(dir, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "bun"), "#!/bin/sh\nsleep 2.4\nprintf '1 pass\\n' >&2\n");
+  writeFileSync(join(bin, "bun"), "#!/bin/sh\nprintf '1 pass\\n' >&2\n");
   chmodSync(join(bin, "bun"), 0o755);
   const rows = [
     { id: "unit-tests-pass", runner: "ci", direction: "pass", command: "bun test", timeout_s: 3 },
     { id: "typecheck-pass", runner: "ci", direction: "pass", command: "true", timeout_s: 3 },
   ];
   const script = `import { runRows } from ${JSON.stringify(resolve("ratchet/run-rows.mjs"))};
+// Only this child sees the clock. One row is 1 ms over 75%, the other exactly at it.
+const ticks = [0, 2251, 2251, 4501];
+Date.now = () => ticks.shift();
 const values = runRows(${JSON.stringify(rows)}, ${JSON.stringify(dir)}); console.log(JSON.stringify(values));`;
   const run = Bun.spawnSync(["node", "--input-type=module", "-e", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   const out = run.stdout.toString().trim().split("\n");

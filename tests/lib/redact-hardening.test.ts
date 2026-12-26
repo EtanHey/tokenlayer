@@ -5,7 +5,35 @@ import { newFileState, parseLine } from "../../src/ship/parse";
 // Synthetic only. Each of these shapes leaked at the issue #5 baseline.
 const secret = "syntheticOpaqueCredential";
 
+// Compare equal amounts of text. Double both batches if the clock
+// cannot resolve a sample, and never accept an unmeasurable ratio.
+function growth(small: string, large: string, factor: number, run: (text: string) => unknown = redactText) {
+  function measure(input: string, repeats: number) {
+    const start = process.cpuUsage();
+    for (let i = 0; i < repeats; i++) run(input);
+    return process.cpuUsage(start).user;
+  }
+  for (let n = 1; n <= 1024; n *= 2) {
+    const baseline = Math.min(measure(small, factor * n), measure(small, factor * n));
+    if (baseline < 2000) continue;
+    const elapsed = Math.min(measure(large, n), measure(large, n));
+    if (elapsed > 0) return elapsed / baseline;
+  }
+  throw new Error("Could not measure redaction CPU time");
+}
+
 describe("long redaction inputs", () => {
+  test("the linear growth check rejects a quadratic scan", () => {
+    function quadratic(text: string) {
+      let count = 0;
+      for (let i = 0; i < text.length; i++) {
+        for (let j = i; j < text.length; j++) count += text.charCodeAt(j);
+      }
+      return count;
+    }
+    expect(growth("a".repeat(256), "a".repeat(2048), 8, quadratic)).toBeGreaterThanOrEqual(3);
+  }, 30000);
+
   test.each([
     ["URL scheme", "a.", "://x"],
     ["assignment start", "\\", "nfoo!"],
@@ -13,19 +41,12 @@ describe("long redaction inputs", () => {
     ["JWT starts", "eyJ-", ""],
     ["unclosed key blocks", ["-----BEGIN", "PRIVATE KEY-----\n"].join(" "), ""],
   ])("%s scales linearly", (shape, part, suffix) => {
-    const best = (size: number, repeats: number) => {
+    const sample = (size: number) => {
       const input = part.repeat(Math.floor(size / part.length)) + suffix;
       expect(redactText(input)).toBe(input);
-      const measure = () => {
-        const start = process.cpuUsage();
-        for (let i = 0; i < repeats; i++) redactText(input);
-        return process.cpuUsage(start).user;
-      };
-      return Math.min(measure(), measure(), measure());
+      return input;
     };
-    // Batch enough work for coarse CPU clocks. Equal total input costs 1x for linear work and 8x for quadratic.
-    const small = best(5000, 128);
-    const ratio = best(40000, 16) / small;
+    const ratio = growth(sample(5000), sample(40000), 8);
     console.log(`${shape}: ${ratio.toFixed(2)}x`);
     expect(ratio).toBeLessThan(3);
   }, 30000);
@@ -340,18 +361,10 @@ describe("authentication schemes after secret flags", () => {
     ["quoted headers", "", "--token Bearer password:\"\\''\n", ""],
     ["a malformed string", '"password=\\q ', ["--token", "Bearer", "a", ""].join(" "), '\\q"'],
   ])("repeated flags in %s scale linearly from 100 to 1600 kB", (_, prefix, line, suffix) => {
-    const measure = (bytes: number) => {
-      const input = prefix + line.repeat(Math.ceil(bytes / line.length)) + suffix;
-      const start = process.cpuUsage();
-      redactText(input);
-      return process.cpuUsage(start).user;
-    };
-    measure(10000);
-    const small = Math.min(measure(100000), measure(100000), measure(100000));
-    // With 16 times the input, linear work grows 16-fold and quadratic work 256-fold.
-    // Use their geometric mean and the best of three to allow for GC and JIT work.
-    const large = Math.min(measure(1_600_000), measure(1_600_000), measure(1_600_000));
-    expect(large).toBeLessThan(small * 64);
+    const sample = (bytes: number) => prefix + line.repeat(Math.ceil(bytes / line.length)) + suffix;
+    redactText(sample(10000));
+    // Normalize the original 64x limit for 16 small calls per large call.
+    expect(growth(sample(100000), sample(1_600_000), 16)).toBeLessThan(64 / 16);
   }, 30000);
 });
 
