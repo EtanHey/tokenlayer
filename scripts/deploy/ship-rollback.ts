@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { lockShipState } from '../../src/lib/state-lock';
 import { generationJournal } from '../../src/ship/state';
-import { bootstrap } from './launchd';
+import { bootstrap, inspectService } from './launchd';
 
 const label = 'com.tokenlayer.ship';
 const domain = `gui/${process.getuid!()}`;
@@ -33,13 +33,14 @@ export async function rollbackShip(change: () => void, restart: boolean, backup?
   const paths = new Set([join(config, 'ship-state.json'), join(config, 'backfill-state.json')]);
   if (existsSync(plist)) paths.add(statePath(plist));
   if (backup) paths.add(statePath(backup));
-  const loaded = ctl('print', service);
-  if (loaded === 0) {
+  const loaded = await inspectService(label);
+  if (loaded) {
     if (!existsSync(plist) || ctl('bootout', service) !== 0) throw Error(`cannot boot out ${label}`);
-    for (let n = 0; n < 40 && ctl('print', service) === 0; n++) Bun.sleepSync(250);
+    for (let n = 0; await inspectService(label); n++) {
+      if (n === 40) throw Error(`cannot confirm ${label} stopped`);
+      await Bun.sleep(250);
+    }
   }
-  // Only "service not found" proves absence. A generic launchctl error does not.
-  if ((loaded !== 0 && loaded !== 113) || ctl('print', service) !== 113) throw Error(`cannot confirm ${label} stopped`);
   const unlocks: (() => void)[] = [];
   try {
     for (const path of paths) {
@@ -51,7 +52,7 @@ export async function rollbackShip(change: () => void, restart: boolean, backup?
   } finally {
     for (const unlock of unlocks) unlock();
   }
-  if (loaded !== 0 && !restart) return 'stopped';
+  if (!loaded && !restart) return 'stopped';
   try { await bootstrap(label, plist, true); }
   catch (cause) { throw Error(`rollback applied but bootstrap of ${label} failed`, { cause }); }
   return 'loaded';

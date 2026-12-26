@@ -401,8 +401,18 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
       id: 'm1-schema', mac: 'm1', title: 'tables 008a, 010a and 016 (each with its materialized view) and 012, the repo rule, views 006 and 009 (one file each, as tokenlayer)', from: 'J2 (#175 008a), R5 (#181), C1 (#187), R7 (#191), R2 (010a), H1 (#200 012), Sol §5', after: ['m1-clickhouse-config'],
       apply: [
         'mkdir -m 700 -p "$B"',
-        'chq "SHOW CREATE TABLE tokenlayer.v_session_events_context FORMAT TSVRaw" > "$B/006.sql"',
-        'chq "SHOW CREATE TABLE tokenlayer.v_provider_usage_compare FORMAT TSVRaw" > "$B/009.sql"',
+        // Finish both backups before changing either view. A retry keeps the first originals.
+        `mkdir -m 700 -p "$MARK"
+save_view() {
+  local dest="$MARK/$1.sql" tmp
+  [[ ! -s $dest ]] || return 0
+  tmp=$(mktemp "$dest.XXXXXX")
+  chq "SHOW CREATE TABLE tokenlayer.$2 FORMAT TSVRaw" > "$tmp"
+  [[ -s $tmp ]] || exit 1
+  mv "$tmp" "$dest"
+}
+save_view 006 v_session_events_context
+save_view 009 v_provider_usage_compare`,
         // The repo rule (src/lib/repo.ts) before 006: a view copies a function's body when it is created.
         `(cd "$APP" && /opt/homebrew/bin/bun -e "import { repoFunctionsSQL } from './src/lib/repo.ts'; console.log(repoFunctionsSQL().join(';\\n') + ';')") > "$B/repo-functions.sql"`,
         '( set +x; set -a; . "$TL/clickhouse.env"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --queries-file "$B/repo-functions.sql" ); echo "applied repo functions"',
@@ -425,7 +435,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         'chq "SELECT * FROM tokenlayer.v_provider_usage_compare LIMIT 0" && chq "SELECT * FROM tokenlayer.v_session_events_context LIMIT 0"',
       ].join(' && '),
       checks: 'all four tables and both materialized views exist, and session_folder_days is filled; 009 has R7 columns, C1 peaks from proxy_usage and J2 typesafe; 006 reads token_total and carries the repo rule for both T3 worktree layouts; both views bind',
-      rollback: 'for v in 006 009; do sed "1s/^CREATE VIEW/CREATE OR REPLACE VIEW/" "$B/$v.sql" | (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --multiquery); done   # 006.sql holds the old repo rule itself, so tokenlayer_repo_v2 can stay: nothing reads it. 008a/010a/012/016 and the 010a and 016 materialized views stay (new objects; dropping data is Etan\'s call). Only if inserts into session_events fail in mv_session_folder_days: DROP VIEW tokenlayer.mv_session_folder_days. It loses no source data, and the dashboard goes back to the full read; schema:folders brings it back',
+      rollback: 'for v in 006 009; do sed "1s/^CREATE VIEW/CREATE OR REPLACE VIEW/" "$TL/after-merge/' + o.sha + '/$v.sql" | (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --multiquery); done   # 006.sql holds the old repo rule itself, so tokenlayer_repo_v2 can stay: nothing reads it. 008a/010a/012/016 and the 010a and 016 materialized views stay (new objects; dropping data is Etan\'s call). Only if inserts into session_events fail in mv_session_folder_days: DROP VIEW tokenlayer.mv_session_folder_days. It loses no source data, and the dashboard goes back to the full read; schema:folders brings it back',
     },
     // ── Ship code on both Macs after the heartbeat table, before the ratchet snapshot (H1's order) ──
     launchJob(o, 'm1', 'ship', {
@@ -516,7 +526,27 @@ fi`,
       verify: [
         snapshot,
         'within 300 ran_ok com.tokenlayer.ratchet-live',
-        'for r in ship_heartbeat_age_s_m1 ship_heartbeat_age_s_m4; do v=$(cd "$TL/ratchet-live" && /opt/homebrew/bin/bun ratchet/live.ts $r); echo "$r $v"; [[ $v == skip ]] || awk -v v="$v" "BEGIN { exit !(v <= 900) }"; done',
+        `{
+  heartbeat() {
+    local v rc
+    # Leave room for the M4 probe and store read (up to 25 seconds together).
+    (( SECONDS - started < 35 )) || exit 1
+    v=$(cd "$TL/ratchet-live" && /opt/homebrew/bin/bun ratchet/live.ts "$1") || exit 1
+    printf '%s %s\\n' "$1" "$v"
+    ROW="$1" AGE="$v" /opt/homebrew/bin/bun -e '
+      const raw = process.env.AGE;
+      const age = raw === "skip" ? raw : JSON.parse(raw);
+      if (age === null || age.value === null) process.exit(2);
+      if (typeof age === "number" && age >= 0 && age <= 900) process.exit(0);
+      if (process.env.ROW !== "ship_heartbeat_age_s_m4" || (age !== "skip" && age.value !== "skip")) process.exit(1);
+      console.log("heartbeat age not measured on M4" + (age.unreadable ? ": " + age.unreadable : ""));
+    ' || { rc=$?; [[ $rc == 2 ]] && (( SECONDS - started < 30 )) || exit 1; return 1; }
+  }
+  for r in ship_heartbeat_age_s_m1 ship_heartbeat_age_s_m4; do
+    started=$SECONDS
+    within 10 heartbeat "$r" || exit 1
+  done
+}`,
       ].join(' && '),
       checks: 'snapshot = the pinned tree; its run at load exits 0; measured heartbeat ages are ≤ 900 s',
       rollback: 'if [[ -d "$B/ratchet-live" ]]; then { [[ ! -e "$TL/ratchet-live" ]] || mv "$TL/ratchet-live" "$B/failed-snapshot"; } && mv "$B/ratchet-live" "$TL/ratchet-live" && launchctl kickstart -k "$D/com.tokenlayer.ratchet-live"; else echo "No snapshot backup for this retry. Use the first run’s $TL/backups/after-merge-<stamp>/ratchet-live"; fi',
@@ -735,14 +765,8 @@ free=$(df -g / | awk 'NR==2{print $4}')
         let save = `{ [[ -f ${path} ]] || touch ${path}; }`;
         if (s.id === 'm1-ratchet-live') {
           // Refresh the receipt even when the posting job did not need another reload.
-          const rows = Array.from(v.out.matchAll(/^ship_heartbeat_age_s_(m[14]) (skip|\d+(?:\.\d+)?)$/gm), ([row, mac, age]) => {
-            if (age !== 'skip') return row;
-            const note = `heartbeat age not measured on ${mac.toUpperCase()}`;
-            log(indent(note));
-            unmeasured.push(note);
-            return note;
-          });
-          save = `printf '%s\\n' ${quote(rows.join('\n'))} > ${path}`;
+          for (const row of v.out.split('\n')) if (row.startsWith('heartbeat age not measured on M4')) unmeasured.push(row);
+          save = `printf '%s\\n' ${quote(v.out)} > ${path}`;
         }
         const saved = await o.exec(s.mac, script(s.mac, `mkdir -m 700 -p "$MARK" && ${save}`), 'apply', s.id);
         if (saved.code !== 0) { failed = s; log('      FAILED to save marker'); break; }

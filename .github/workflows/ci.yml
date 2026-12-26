@@ -77,6 +77,13 @@ jobs:
           sudo sed -i "1i127.0.0.1 $runner_host\n::1 $runner_host" /etc/hosts
           TIMEFORMAT='runner hostname lookup after: %3R seconds'
           time timeout 10s getent hosts "$runner_host"
+          # Concurrent ClickHouse sensor reads can block in the kernel past the exit deadline.
+          for sensor in /sys/class/hwmon /sys/class/thermal /sys/devices/system/edac; do
+            if ! reason=$(sudo mount -t tmpfs -o ro,nosuid,nodev,noexec tmpfs "$sensor" 2>&1); then
+              reason=${reason//$'\r'/}
+              echo "::warning::Could not hide $sensor from ClickHouse: ${reason//$'\n'/ }"
+            fi
+          done
       - name: Full shipper property suite (300 trials)
         env:
           TOKENLAYER_CH_TIMING_LABEL: property

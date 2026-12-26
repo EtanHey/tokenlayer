@@ -32,17 +32,44 @@ const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimestamp64M
 const LATE = 10 * 60_000;
 function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cutoff: number) => string,
   anchorKey?: (row: T) => string) {
-  let through = 0, closed: T[] = [];
+  let through = 0, swept = 0, retryAt = 0, closed: T[] = [];
   return async (now: number, signal: AbortSignal) => {
     const start = Math.floor(now / H) * H;
     const from = start - WEEK;
-    // Cold Claude read only: seed each meter with its last pre-window level. On rollover
-    // retain just the newest such row, so an account silent for a week stays in the pool.
-    const startRead = anchorKey && through < from ? from - WEEK : Math.max(from, through);
-    const fresh = await store.queryJSON<T>(sql(startRead, now + 1) + ", max_threads=2", { signal });
+    // Replace the week at each close to catch delayed deliveries. Only a cold read
+    // needs the preceding week too: keep Claude's pre-window seeds across replacements.
+    const close = Math.floor((now - LATE) / H) * H;
+    const cold = through < from;
+    let full = cold || (close !== swept && now >= retryAt);
+    let startRead = cold && anchorKey ? from - WEEK : full ? from : through;
+    const query = async (since: number, signal: AbortSignal, seconds = 10) => {
+      const statement = sql(since, now + 1).replace("max_execution_time=10", "max_execution_time=" + seconds);
+      return store.queryJSON<T>(statement + ", max_threads=2", { signal });
+    };
+    let fresh: T[];
+    if (full && !cold) {
+      // Give the tail the entire build budget. Its failure cannot veto a timely week.
+      const cancel = new AbortController();
+      const tail = query(through, AbortSignal.any([signal, cancel.signal])).catch(() => null);
+      const budget = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+      const timeout = new Promise<never>((_, reject) =>
+        budget.addEventListener("abort", () => reject(budget.reason), { once: true }));
+      try {
+        fresh = await Promise.race([query(from, budget, 5), timeout]);
+        cancel.abort();
+      } catch {
+        signal.throwIfAborted();
+        retryAt = now + 5 * 60_000;
+        full = false;
+        startRead = through;
+        const recent = await tail;
+        if (!recent) throw Error("Both limits reads failed");
+        fresh = recent;
+      }
+    } else fresh = await query(startRead, signal);
     signal.throwIfAborted();
     const anchors = new Map<string,T>();
-    const rows = closed.concat(fresh).filter(r => {
+    const rows = closed.filter(r => Number(r.at) < startRead).concat(fresh).filter(r => {
       if (Number(r.at) >= from) return true;
       if (anchorKey && Number(r.at) >= from - WEEK) {
         const key = anchorKey(r);
@@ -51,7 +78,8 @@ function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cut
       return false;
     });
     rows.unshift(...anchors.values());
-    through = Math.floor((now - LATE) / H) * H;
+    if (full) swept = close;
+    through = close;
     closed = rows.filter(r => Number(r.at) < through);
     return rows;
   };
@@ -100,13 +128,15 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
   return { provider: "claude", name: "Claude", accounts: enabled.length, limits };
 }
 
-function vendors(rows: VendorRow[], sessions: Level[], now: number) {
+type Series = { codex: string; cursor: string };
+function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Series) {
   function samples(key: string): Sample[] {
     const matches = rows.filter(r => r.vendor === key).sort((a,b) => Number(a.at) - Number(b.at));
     return matches.filter(r => r.window === matches.at(-1)?.window)
       .map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: toMs(r.reset) }));
   }
-  const joined = codex(samples("codex"), sessions.map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: null })));
+  const joined = codex(samples(series.codex), series.codex === "codex"
+    ? sessions.map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: null })) : []);
   const single = (provider: string, name: string, readings: Sample[]) => ({ provider, name, accounts: 1,
     limits: [limit("weekly", name, [{ account: provider, rows: readings }], now)] });
   const limits = (["gemini", "other"] as const).map(id => {
@@ -116,7 +146,7 @@ function vendors(rows: VendorRow[], sessions: Level[], now: number) {
       [{ account: "antigravity", rows: samples(key + "-weekly") }], now, undefined,
       short && { ...short, share: id === "gemini" ? 26 : 50 }, windows);
   });
-  return [single("codex", "Codex", joined), single("grok", "Grok Build", samples("cursor")),
+  return [single("codex", "Codex", joined), single("grok", "Grok Build", samples(series.cursor)),
     { provider: "antigravity", name: "Antigravity", accounts: 1, limits }];
 }
 
@@ -131,20 +161,22 @@ function allowances(snapshot: Snapshot): Extra[] {
   });
 }
 
-type Snapshot = Awaited<ReturnType<typeof readVendorSnapshot>> | null;
+type Snapshot = (Awaited<ReturnType<typeof readVendorSnapshot>> & { series?: Partial<Series> }) | null;
 type Owner = { handle?: string | null; extra: Extra[] };
 /** Whose reading a card is made of. The store names no account, so a snapshot speaks only for its own reading: the handle
  * and the allowances go with the reading of that very time. After a change of account the two differ until both are
  * renewed; then nothing is said. Snapshots seen before count too, for the reading the store holds until the next one. */
 function owners() {
-  const seen = { codex: new Map<number, Owner>(), cursor: new Map<number, Owner>() };
-  return (id: keyof typeof seen, rows: VendorRow[], snapshot: Snapshot, now: number) => {
+  const seen = new Map<string, Map<number, Owner>>();
+  return (id: keyof Series, key: string, rows: VendorRow[], snapshot: Snapshot, now: number) => {
+    const history = seen.get(key) ?? new Map<number, Owner>();
+    seen.set(key, history);
     const reading = snapshot?.vendors?.[id], read = Date.parse(reading?.observed_at ?? "");
     if (reading && Number.isFinite(read))
-      seen[id].set(read, { handle: reading.account_handle, extra: id === "cursor" ? allowances(snapshot) : [] });
-    const shown = rows.reduce((t,r) => r.vendor === id && (toMs(r.reset) ?? Infinity) >= Number(r.at) ? Math.max(t, Number(r.at)) : t, 0);
-    for (const t of seen[id].keys()) if (t < shown || t !== shown && t < now - 24 * H) seen[id].delete(t);
-    return seen[id].get(shown);
+      history.set(read, { handle: reading.account_handle, extra: id === "cursor" ? allowances(snapshot) : [] });
+    const shown = rows.reduce((t,r) => r.vendor === key && (toMs(r.reset) ?? Infinity) >= Number(r.at) ? Math.max(t, Number(r.at)) : t, 0);
+    for (const t of history.keys()) if (t < shown || t !== shown && t < now - 24 * H) history.delete(t);
+    return history.get(shown);
   };
 }
 
@@ -155,6 +187,8 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
   const other = reader<VendorRow>(store, vendorLiveSQL);
   const levels = reader<Level>(store, sessionsSQL);
   const owner = owners();
+  const series: Series = { codex: "codex", cursor: "cursor" };
+  const requested = { ...series };
   let kept: Level[] = [];
   async function build(startup: boolean): Promise<Answer> {
     const at = Date.now(), signal = AbortSignal.timeout(10_000);
@@ -162,12 +196,18 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     const safe = <T>(p: Promise<T>) => Promise.race([p, deadline]).catch(() => null);
     const [accounts, rows, vendor, sessions, snapshot] = await Promise.all([
       safe(Promise.resolve().then(() => source.observations())), safe(weekly(at, signal)),
-      safe(other(at, signal)), safe(levels(at, signal)), safe(Promise.race([
+      safe(other(at, signal)), safe(levels(at, signal)), safe<Snapshot>(Promise.race([
         Promise.resolve().then(() => source.snapshot?.() ?? null),
         new Promise<null>(resolve => setTimeout(() => resolve(null), 500))
       ]))
     ]);
     if (startup && (!accounts || !rows || !vendor)) throw Error("Warmup unavailable");
+    for (const id of ["codex", "cursor"] as const) {
+      if (snapshot?.vendors) requested[id] = snapshot.series?.[id] ?? id;
+      // The collector publishes its choice before the insert completes.
+      if (requested[id] !== series[id] && vendor?.some(r => r.vendor === requested[id] &&
+        Number(r.at) <= at && (toMs(r.reset) ?? Infinity) > Number(r.at))) series[id] = requested[id];
+    }
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
     // A header can arrive during the read. The database windows still end at build start.
     const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now());
@@ -175,11 +215,13 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     const details = (provider: string): Pick<Card, "who" | "extra"> => {
       if (provider === "claude") return { who: rows && accounts ? source.who?.(accounts) ?? {} : {}, extra: [] };
       const id = ({ codex: "codex", grok: "cursor" } as const)[provider];
-      const own = id && owner(id, vendor ?? [], snapshot, at);
+      const pendingChoice = id && series[id] !== requested[id];
+      if (pendingChoice) owner(id, requested[id], vendor ?? [], snapshot, at);
+      const own = id && owner(id, series[id], vendor ?? [], pendingChoice ? null : snapshot, at);
       return { who: own ? { [provider]: { handle: own.handle } } : {}, extra: own?.extra ?? [] };
     };
     const failed = [!accounts || !rows, !vendor, !vendor, !vendor];
-    const cards = [card, ...vendors(vendor ?? [], vendor ? kept : [], at)].map((current,i) => {
+    const cards = [card, ...vendors(vendor ?? [], vendor ? kept : [], at, series)].map((current,i) => {
       const prior = last?.cards[i];
       if (failed[i] && prior) return { ...prior, stale_since: prior.stale_since ?? at };
       const late = failed[i] || current.provider === "grok" && source.snapshot && !snapshot?.vendors;

@@ -41,7 +41,9 @@ function fixture() {
 cd "$HOME"
 link=$(readlink .config/tokenlayer/app/current)
 case "$1" in
-  print) test ! -f uncertain || exit 1; test -f loaded || exit 113 ;;
+  print) test ! -f uncertain || exit 1
+    if test ! -f loaded && test -f missing; then echo 'Could not find service' >&2; exit 1; fi
+    test -f loaded || exit 113 ;;
   bootout)
     test -s custom.generations.log || exit 9
     echo "stop $link" >> events
@@ -65,6 +67,14 @@ for (const restart of [false, true]) test("use stops and folds before switching 
   expect(f.events()).toEqual(["stop " + next, "start " + old + " new"]);
 });
 
+for (const loaded of [true, false]) test("rollback accepts missing service exit 1, loaded=" + loaded, async () => {
+  const f = fixture();
+  fs.writeFileSync(join(f.home, "missing"), "");
+  if (!loaded) fs.unlinkSync(join(f.home, "loaded"));
+  expect((await f.pin("use", old, "--restart", label)).code).toBe(0);
+  expect(f.events()).toEqual([...(loaded ? ["stop " + next] : []), "start " + old + " new"]);
+});
+
 test("rollback retries launchd error 5 after bootout", async () => {
   const f = fixture();
   fs.writeFileSync(join(f.home, "busy"), "");
@@ -72,11 +82,20 @@ test("rollback retries launchd error 5 after bootout", async () => {
   expect(f.events()).toEqual(["stop " + next, "start " + old + " new"]);
 });
 
-test("use leaves an unloaded shipper stopped and prints the restart command last", async () => {
+for (const action of ["use", "install"]) test(action + " leaves an unloaded shipper stopped and prints the restart command last", async () => {
   const f = fixture();
   fs.unlinkSync(join(f.home, "loaded"));
-  const result = await f.pin("use", old);
+  // Resolve a short install revision to the already staged, pre-journal release.
+  fs.writeFileSync(join(f.home, "git"), `#!/bin/sh
+case "$3" in
+  rev-parse) echo ${old} ;;
+  merge-base) exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  const result = await f.pin(action, action === "install" ? old.slice(0, 9) : old);
   expect(result.code).toBe(0);
+  expect(f.current()).toBe(old);
   expect(result.out.trim().split("\n").at(-1)).toContain("ship remains stopped. Run scripts/deploy/setup.sh use " + old + " --restart " + label);
   expect((await f.pin("use", old, "--restart", label)).code).toBe(0);
   expect(f.events()).toEqual(["start " + old + " new"]);

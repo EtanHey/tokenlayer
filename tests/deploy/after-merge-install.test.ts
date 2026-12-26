@@ -508,7 +508,8 @@ describe('inherited xtrace never exposes credentials', () => {
     const tl = join(home, '.config/tokenlayer');
     const secret = 'fake-i1-password-never-log-7c931';
     const backups = join(tl, 'backups');
-    const schemaBackup = join(backups, `after-merge-${o.stamp}`);
+    const schemaBackup = join(tl, 'after-merge', o.sha);
+    mkdirSync(backups, { recursive: true });
     mkdirSync(schemaBackup, { recursive: true });
     writeFileSync(join(backups, 'clickhouse.xml.synthetic'), '<clickhouse/>');
     // Exceed pipe capacity so a fake client that closes stdin early reliably SIGPIPEs the rollback's sed.
