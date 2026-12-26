@@ -6,24 +6,54 @@ type Step = { uses?: string; with?: Record<string, string>; env?: Record<string,
 function steps(name: string) {
   const yaml = readFileSync(`.github/workflows/${name}.yml`, "utf8");
   const { jobs } = Bun.YAML.parse(yaml) as { jobs: Record<string, { steps: Step[] }> };
-  return jobs[name]!.steps;
+  return { file: `${name}.yml`, steps: Object.values(jobs).flatMap((job) => job.steps ?? []) };
 }
 
 const workflows = ["ci", "test"].map(steps);
 
+function sameVersion(pins: { file: string; version?: string }[]) {
+  const details = pins.map(({ file, version }) => `${file}: ${version}`).join("\n");
+  expect(new Set(pins.map((pin) => pin.version)).size, details).toBe(1);
+  return pins[0].version;
+}
+
 test("ci and test pin the same Bun release", () => {
-  const versions = workflows.map((steps) =>
-    steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"))?.with?.["bun-version"]);
-  expect(versions[0]).toMatch(/^\d+\.\d+\.\d+$/);
-  expect(versions[1]).toBe(versions[0]);
+  const pins = workflows.flatMap(({ file, steps }) => {
+    const setups = steps.filter((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+    expect(setups.length).toBeGreaterThan(0);
+    return setups.map((step) => ({ file, version: step.with?.["bun-version"] }));
+  });
+  expect(sameVersion(pins)).toMatch(/^\d+\.\d+\.\d+$/);
 });
 
-test("ci and test pin the same ClickHouse package", () => {
-  const packages = workflows.map((steps) => {
-    const step = steps.find((step) => step.run?.includes("clickhouse-common-static"));
-    const pkg = step?.run?.match(/^pkg="?([^"\s]+)"?$/m)?.[1];
-    return pkg?.replace(/\$\{(\w+)\}/g, (_, key) => step?.env?.[key] ?? "");
+test("ci and test download, verify and cache the same ClickHouse release", () => {
+  const versions = workflows.flatMap(({ file, steps }) => {
+    const pins: string[] = [];
+    for (const step of steps) {
+      const lines = step.run?.split("\n").map((line) => line.trim().replace(/^(curl(?: -fsSLO)?) --retry \d+ /, "$1 ")) ?? [];
+      const assignments = lines.filter((line) => line.startsWith("pkg="));
+      if (!assignments.length) continue;
+      for (const line of assignments) {
+        const pkg = line.replace(/\$\{(\w+)\}/g, (_, key) => step.env?.[key] ?? "");
+        const match = pkg.match(/^pkg=(["']?)clickhouse-common-static-(\d+\.\d+\.\d+\.\d+)-amd64\.tgz\1$/);
+        expect(match).not.toBeNull();
+        pins.push(match![2]);
+      }
+      expect(lines.filter((line) => /^(pkg=|curl\s|sha512sum\s)/.test(line))).toEqual([
+        ...assignments,
+        'curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"',
+        'curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg.sha512"',
+        'sha512sum -c "$pkg.sha512"',
+      ]);
+    }
+    expect(pins.length).toBeGreaterThan(0);
+    return pins.map((version) => ({ file, version }));
   });
-  expect(packages[0]).toMatch(/^clickhouse-common-static-\d+\.\d+\.\d+\.\d+-amd64\.tgz$/);
-  expect(packages[1]).toBe(packages[0]);
+  const version = sameVersion(versions);
+  for (const { file, steps } of workflows) {
+    const caches = steps.filter((step) =>
+      /^actions\/cache(?:\/restore)?@/.test(step.uses ?? "") && step.with?.key?.includes("-ch-"));
+    if (file === "ci.yml") expect(caches.length).toBeGreaterThan(0);
+    for (const cache of caches) expect(cache.with?.key, file).toContain(`-ch-${version}-`);
+  }
 });
