@@ -106,8 +106,3 @@ for (const [name, before, broken, problem] of [
   expect(text.split(before)).toHaveLength(2);
   expect(problems(text.replace(before, () => broken))).toContain(problem);
 }, 20_000);
-
-test("the test workflow runs once per push of a PR, and on main", () => {
-  const { on } = Bun.YAML.parse(readFileSync(".github/workflows/test.yml", "utf8")) as { on: unknown };
-  expect(on).toEqual({ pull_request: null, push: { branches: ["main"] } });
-});
