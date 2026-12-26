@@ -186,7 +186,7 @@ test("the scheduled command keeps its state under the home folder, says what it 
 
 unit("shares and checksums require a shared snapshot on the finished query", () => {
   const sql = sharesSQL([{ machine: "fixture", path: "/a" }], ["p"], recentDay(1));
-  expect(sql).toMatch(/\bSETTINGS\b[^;]*\benable_shared_storage_snapshot_in_query\s*=\s*1\b/);
+  expect(sql).toMatch(/\bSETTINGS\b[^;]*\benable_shared_storage_snapshot_in_query\s*=\s*1\s*$/);
 });
 
 test("a part arriving before checksums and gone by the next run stops counting", async () => {

@@ -6,6 +6,29 @@ import { newFileState, parseLine } from "../../src/ship/parse";
 const secret = "syntheticOpaqueCredential";
 
 describe("long redaction inputs", () => {
+  test.each([
+    ["URL scheme", "a.", "://x"],
+    ["assignment start", "\\", "nfoo!"],
+    ["trailing tab search", "\\", "nfoo=1"],
+    ["JWT starts", "eyJ-", ""],
+    ["unclosed key blocks", ["-----BEGIN", "PRIVATE KEY-----\n"].join(" "), ""],
+  ])("%s scales linearly", (_, part, suffix) => {
+    const best = (size: number) => {
+      const input = part.repeat(Math.floor(size / part.length)) + suffix;
+      const measure = () => {
+        const start = process.cpuUsage();
+        const out = redactText(input);
+        const cpu = process.cpuUsage(start).user;
+        expect(out).toBe(input);
+        return cpu;
+      };
+      return Math.min(measure(), measure(), measure());
+    };
+    best(1000);
+    // Eight times the input separates linear (8x) from quadratic (64x).
+    expect(best(40000)).toBeLessThan(best(5000) * 24);
+  }, 30000);
+
   test("keep the original match boundaries after failed and adjacent addresses", () => {
     const address = "someone@example.com";
     expect(redactText("left@invalid " + address + "+" + address)).toBe("left@invalid " + REDACTED.repeat(2));
