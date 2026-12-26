@@ -117,7 +117,7 @@ async function auditPhase(phase: 'parallel' | 'serial') {
         command: [process.execPath, 'test', '--no-orphans', '--reporter=junit', `--reporter-outfile=${report}`,
           ...shard, ...files.map(file => './' + file)] };
     });
-    // Keep the old floor on the large group alone. The 21 serial files have over 150 test declarations.
+    // Keep the old floor on the large group alone. The serial files have over 150 test declarations.
     const total = await auditParts(files, parts, phase === 'parallel' ? 1000 : 100);
     console.log(`${phase}: ${total} pass across ${files.length} files`);
   } finally {
