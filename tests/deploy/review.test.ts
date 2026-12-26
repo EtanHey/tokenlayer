@@ -144,6 +144,36 @@ function pausedFixture(initial = sidecars, failures = new Map<string, unknown>()
   };
   return { home, loaded, calls, command };
 }
+for (const op of ['bootout', 'bootstrap']) for (const status of [null, 36]) {
+  test(`launchd confirms ${op} after status ${status} without repeating it`, async () => {
+    const fixture = pausedFixture([sidecars[0]]);
+    let worked = false;
+    const command = (args: string[]) => {
+      const result = fixture.command(args);
+      return args[0] === op ? { status, stderr: '' } : result;
+    };
+    await withPausedSidecars(async () => {
+      expect(fixture.loaded.size).toBe(0);
+      worked = true;
+    }, fixture.home, command, async () => {});
+    expect(worked).toBe(true);
+    expect([...fixture.loaded]).toEqual([sidecars[0]]);
+    expect(fixture.calls.map(c => c[0])).toEqual([
+      'print', 'bootout', 'print', 'print', 'bootstrap', ...(op === 'bootstrap' ? ['print'] : []),
+    ]);
+  });
+}
+for (const delayed of [false, true]) test(`launchd checks for a late bootstrap without resubmitting (loaded=${delayed})`, async () => {
+  let boots = 0, checks = 0;
+  const install = replaceService('test', 'test.plist', ([op]) => {
+    if (op === 'bootstrap') { boots++; return { status: null, stderr: '' }; }
+    return { status: boots && ++checks === 2 && delayed ? 0 : 113, stderr: '' };
+  }, async () => {});
+  if (delayed) await install;
+  else await expect(install).rejects.toThrow('bootstrap test failed');
+  expect(boots).toBe(1);
+  expect(checks).toBe(delayed ? 2 : 5);
+});
 for (const status of [null, 1]) for (const after of [false, true]) {
   test(`launchd print status ${status} ${after ? 'after' : 'before'} bootout blocks work and restores stopped jobs`, async () => {
     const fixture = pausedFixture();

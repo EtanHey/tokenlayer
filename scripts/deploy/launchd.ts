@@ -3,9 +3,13 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 type Launchctl = (args: string[]) => { status: number | null; stderr: string };
+// Ship and drain leave ExitTimeOut to macOS. Allow jobs.ts's 30s drain exit budget plus 10s for launchd.
+const bootoutTimeout = 40_000;
 const ctl: Launchctl = args => spawnSync('launchctl', args, {
-  encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: args[0] === 'print' ? 1000 : 5000,
+  encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'],
+  timeout: args[0] === 'bootout' ? bootoutTimeout : args[0] === 'print' ? 1000 : 5000,
 });
+const uncertain = (status: number | null) => status === null || status === 36; // Darwin EINPROGRESS
 const domain = `gui/${process.getuid!()}`;
 const pause = (ms: number) => Bun.sleep(ms);
 async function isLoaded(label: string, command: Launchctl, sleep: typeof pause) {
@@ -19,8 +23,9 @@ async function isLoaded(label: string, command: Launchctl, sleep: typeof pause) 
 }
 async function stop(label: string, command: Launchctl, sleep: typeof pause, onStopped?: () => void) {
   if (!await isLoaded(label, command, sleep)) return false;
-  if (command(['bootout', `${domain}/${label}`]).status !== 0) throw Error(`bootout ${label} failed`);
-  onStopped?.(); // A successful bootout requires restoration even if teardown later fails.
+  const { status } = command(['bootout', `${domain}/${label}`]);
+  if (status !== 0 && !uncertain(status)) throw Error(`bootout ${label} failed`);
+  onStopped?.(); // Even if the client timed out, launchd may have accepted the stop.
   for (let i = 0; i < 40; i++) {
     if (!await isLoaded(label, command, sleep)) return true;
     await sleep(250);
@@ -31,6 +36,14 @@ async function bootstrap(label: string, target: string, command: Launchctl, slee
   for (let i = 0; i < 5; i++) {
     const result = command(['bootstrap', domain, target]);
     if (result.status === 0) return; // Loaded, not health-checked. RunAtLoad starts it once; do not kill/restart it.
+    if (uncertain(result.status)) {
+      // Observe an outstanding request without submitting a second bootstrap.
+      for (let check = 0; check < 5; check++) {
+        if (check) await sleep(250);
+        if (await isLoaded(label, command, sleep)) return;
+      }
+      throw Error(`bootstrap ${label} failed`);
+    }
     if (!/Bootstrap failed: 5\b/.test(result.stderr)) throw Error(`bootstrap ${label} failed`);
     if (i < 4) await sleep(250 * (i + 1));
   }
