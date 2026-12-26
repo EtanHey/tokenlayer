@@ -85,7 +85,9 @@ and the existing mode-600 `~/.config/tokenlayer/hub.env` with `CLIPROXY_MGMT_KEY
    including daemon/drain writes, matching the reviewed M1 hot reload so future hub setup preserves that reserve.
    The manual-backfill post-import floor remains a separate conservative 35 GiB. This measures M1 disk space even when backfill runs on M4.
    It uses `backfill-state.json` separately from the daemon's `ship-state.json`
-   and retains both `.generations` sidecars. Stable source identity plus the replacement key and FINAL make replay
+   and retains each state's `.generations` snapshot and `.generations.log`. Back up all three together
+   with the writer stopped. Before a downgrade follow the offline fold in [telemetry](telemetry.md).
+   Stable source identity plus the replacement key and FINAL make replay
    safe; losing both progress and lineage, or copying source files to new inodes, can add archive histories.
    The runner requires a valid `--since` date and a finite positive `--rate-mb`; invalid or missing values fail
    before loading credentials or querying the hub. `--since` selects files by mtime, not individual event dates. The UTC cutoff is today minus N days; an eligible

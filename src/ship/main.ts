@@ -14,12 +14,12 @@ installErrorHandlers();
 //   TOKENLAYER_SHIP_STATE (default ~/.config/tokenlayer/ship-state.json), TOKENLAYER_SHIP_RATE_MB (default 5).
 // The daemon only picks up files without a checkpoint if they changed in the last day; run --backfill once for history,
 // with a TOKENLAYER_SHIP_STATE of its own: one process per state file (src/lib/state-lock.ts).
-import { loadState } from "./state";
+import { generationJournal, loadState } from "./state";
 import { verifySessionSchema } from "../lib/session-schema";
 import { ClickHouse, fixed } from "../lib/clickhouse";
 import { RetryingClickHouse } from "../lib/clickhouse-retry";
 import { expandHome, loadEnvFiles } from "../lib/env";
-import { lockState } from "../lib/state-lock";
+import { lockShipState } from "../lib/state-lock";
 import { shipOnce, type ShipOptions } from "./ship";
 import { Heartbeat, HEARTBEAT_EVERY_MS, type PassOutcome } from "./heartbeat";
 
@@ -28,6 +28,14 @@ const flag = (name: string) => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 };
+
+// Offline rollback after an unclean exit. Never start a ship pass in this mode.
+if (args.includes("--fold-generations")) {
+  if (args.length !== 2 || args[0] !== "--fold-generations" || !args[1]) throw Error("expected --fold-generations <statePath>");
+  lockShipState("tokenlayer-ship", args[1], "Stop the writer before folding.");
+  generationJournal(args[1] + ".generations").fold();
+  process.exit(0);
+}
 
 const env = loadEnvFiles(
   (process.env.TOKENLAYER_ENV_FILES ?? "~/.config/tokenlayer/ship.env:~/.config/tokenlayer/clickhouse.env").split(":"),
@@ -69,7 +77,7 @@ const opts: ShipOptions = {
 };
 const intervalMs = Number(env.TOKENLAYER_SHIP_INTERVAL_MS ?? 10_000);
 
-lockState("tokenlayer-ship", opts.statePath, backfill ? "Give this backfill a state file of its own with TOKENLAYER_SHIP_STATE."
+lockShipState("tokenlayer-ship", opts.statePath, backfill ? "Give this backfill a state file of its own with TOKENLAYER_SHIP_STATE."
   : "The launchd job tries again by itself; if this goes on, stop that process.");
 loadState(opts.statePath);
 await verifySessionSchema(opts.clickhouse);
@@ -106,3 +114,4 @@ do {
   const wait = Math.max(0, intervalMs - (Date.now() - started));
   for (let waited = 0; waited < wait && !stopping; waited += 250) await Bun.sleep(Math.min(250, wait - waited));
 } while (!stopping);
+if (!backfill) generationJournal(opts.statePath + ".generations").fold();

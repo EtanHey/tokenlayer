@@ -9,7 +9,7 @@ import { installErrorHandlers, writeOut } from '../../src/lib/egress';
 import { sha256Hex } from '../../src/lib/hash';
 import { verifySessionSchema } from '../../src/lib/session-schema';
 import { logicalSessionPath, shipOnce, type ShipRoot } from '../../src/ship/ship';
-import { loadState, saveState } from '../../src/ship/state';
+import { generationJournal, loadState, saveState } from '../../src/ship/state';
 import { EpochFull, GiB, StreamingHistoryClient, sqlString } from './stream';
 import { AuditLog, localHeadroom, privateSize, STATE_CAP, type LocalSpace } from './journal';
 import { seedLineage, verifySource, type Manifest, type Source } from './source';
@@ -77,8 +77,9 @@ export async function runImport(manifestPath: string, ch: ClickHouse, options: {
     const matrix = () => ch.queryJSON("SELECT machine,harness,toYYYYMM(ts) AS month,count() AS rows,min(ts) AS oldest FROM tokenlayer.session_events FINAL GROUP BY machine,harness,month ORDER BY machine,harness,month SETTINGS max_execution_time=30,max_threads=2,max_memory_usage=536870912,max_result_rows=4096,result_overflow_mode='throw'");
     // Completed checkpoints and immutable audit are retained but are not active
     // scratch. Bound the current source, pilot lineage and in-flight ledger only.
-    const usage = (state: string) => [...new Set([state, state + '.generations', state + '.tmp', state + '.generations.tmp',
-        join(dir, 'pilot.json'), join(dir, 'pilot.json.generations'), join(dir, 'ledger.ndjson'), join(dir, 'ledger.ndjson.next')])]
+    const active = (state: string) => [...new Set([state, join(dir, 'pilot.json')])].flatMap(p => [p, p + '.generations', p + '.generations.log']);
+    const usage = (state: string) => [...active(state), state + '.tmp', state + '.generations.tmp',
+        join(dir, 'ledger.ndjson'), join(dir, 'ledger.ndjson.next')]
         .reduce((n, path) => n + privateSize(path), 0);
     const writeState: typeof saveState = (path, value) => {
         const bytes = Buffer.byteLength(JSON.stringify(value));
@@ -87,10 +88,7 @@ export async function runImport(manifestPath: string, ch: ClickHouse, options: {
         saveState(path, value);
     };
     // Importer state is v3 only. Avoid loadState's legacy-upgrade writes outside the guarded writer.
-    const readState: typeof loadState = path => {
-        if (existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).version !== 3) throw Error('legacy importer state needs reconciliation');
-        return loadState(path);
-    };
+    const readState = (path: string) => loadState(path, 'legacy importer state needs reconciliation');
     try {
         writeFileSync(fd, JSON.stringify({pid:process.pid, manifest:hash, started:new Date().toISOString()}));
         fsyncSync(fd);
@@ -102,8 +100,10 @@ export async function runImport(manifestPath: string, ch: ClickHouse, options: {
             const sourceDir = options.roots.filter(r => existsSync(r.dir));
             const check = await verifySource(s, sourceDir, stop, maxRecordBytes);
             const state = join(dir, (pilot ? 'pilot' : sha256Hex(logicalSessionPath(s.path))) + '.json');
-            if ([state, state + '.generations', join(dir, 'pilot.json'), join(dir, 'pilot.json.generations')].reduce((n, p) => n + privateSize(p), 0) > stateCap)
+            if (active(state).reduce((n, p) => n + privateSize(p), 0) > stateCap)
                 throw Error('active checkpoint cap');
+            // Drain any prior ship log before a guarded rollback can replace the journal.
+            generationJournal(state + '.generations', writeState);
             seedLineage(s, state, [...options.liveStates, ...(!pilot ? [join(dir, 'pilot.json')] : [])], writeState);
             for (let epoch = 1;; epoch++) {
                 const client = new StreamingHistoryClient(ch.config, { ledger: join(dir, 'ledger.ndjson'), manifest: hash, run, sessionId: s.sessionId, epochBytes, shouldStop: stop, stateBytesCap: stateCap, stateBytesUsed: () => usage(state), localSpace: options.localSpace,

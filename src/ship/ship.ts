@@ -9,7 +9,7 @@ import { redactArchiveLine } from "./archive-redact";
 import { StoreUnreachableError } from "../lib/clickhouse-retry";
 import { sha256Hex } from "../lib/hash";
 import { detectHarness, newFileState, parseLine, type Harness, type SourceKind } from "./parse";
-import { loadState, saveState, type FileCheckpoint, type ShipState } from "./state";
+import { generationJournal, loadState, saveState, type FileCheckpoint, type ShipState } from "./state";
 import { boundedRowsBytes, MAX_SERIALIZED_BATCH_BYTES } from "../lib/row-size";
 import { recordLimit } from "./record-limit";
 import { readCompleteLines } from "./tail";
@@ -163,8 +163,13 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   const kiroRegistry = registryReader(cache.kiro, opts.kiroT3StatePath, kiroT3Sessions, value => cache.kiro = value, now, missing);
   let cursorUnavailable = false;
   // Separate write-ahead generation record retains revision lineage across progress checkpoint loss.
-  const generationPath = `${opts.statePath}.generations`;
-  const generations = loadState(generationPath);
+  const journal = generationJournal(`${opts.statePath}.generations`, opts.writeState);
+  const generations = journal.state;
+  let journalFailed = false;
+  const reserve = (path: string) => {
+    try { journal.reserve(path); }
+    catch (error) { journalFailed = true; throw error; }
+  };
   const rate = opts.rateBytesPerSec ?? 5 * 1024 * 1024;
   const batchBytes = opts.batchBytes ?? 4 * 1024 * 1024;
   const saveEveryMs = opts.saveEveryMs ?? 5000;
@@ -255,9 +260,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             return checkpoint;
           };
           // Bootstrap the journal for checkpoints created before this version, including unchanged files.
-          if (cp && !recorded) {
+          if (cp && (!recorded || (cp.generation === recorded.generation && cp.offset > recorded.offset))) {
             generations.files[path] = structuredClone(cp);
-            writeState(generationPath, generations);
+            reserve(path);
           }
           if (cursorMeta && cp && cp.parser.cwd !== cursorMeta.cwd) {
             const generation = cp.generation;
@@ -296,7 +301,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             // Preserve the journal's verified offset and generation, even when ahead
             // of acknowledged progress. A later checkpoint loss must not migrate again.
             generations.files[path] = structuredClone(cp);
-            writeState(generationPath, generations);
+            reserve(path);
           }
           const migratedBy = cp?.migratedBy;
           if (cp && (!sameFile || !prefixMatches)) {
@@ -436,7 +441,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             if (!saved || saved.generation !== cp.generation || nextOffset >= saved.offset) {
               generations.files[path] = { ...cp, offset: nextOffset, fingerprint, parser };
             }
-            writeState(generationPath, generations);
+            reserve(path);
             if (rows.length) {
               inserting = true;
               await opts.clickhouse.insert("session_events", rows, token);
@@ -487,6 +492,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           if (err instanceof StoreUnreachableError) throw new AggregateError(failures, "ship failed for some files");
           if (goodCheckpoint) state.files[path] = goodCheckpoint;
           else delete state.files[path];
+          // Never append after an uncertain short write. The next pass repairs the tail.
+          if (journalFailed) throw new AggregateError(failures, "generation reservation failed");
           if (!opts.fileFailureBackoff) continue;
           const count = (state.failures?.[path]?.failures ?? 0) + 1;
           const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
@@ -501,6 +508,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
     }
   } finally {
     if (dirty) save();
+    // One-shot callers stop here. The daemon retains the log between cached passes.
+    if (!opts.cache && !journalFailed) journal.fold();
   }
   if (failures.length) throw new AggregateError(failures, "ship failed for some files");
   return result;
