@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { USAGE_WAKE_GRACE_S, usageAge } from "../../ratchet/usage-age";
+import { awakeSeconds, USAGE_WAKE_GRACE_S, usageAge } from "../../ratchet/usage-age";
 
 // What the M4 answers: last wake, boot, its clock, then usage.json (the writer runs every 60 s on the M4 only).
 const NOW = Date.parse("2026-11-19T06:00:00Z");
@@ -44,6 +44,13 @@ test("just after a wake the pre-sleep snapshot is skipped until the writer has r
   expect(usageAge({ exitCode: 0, stdout: answer({ wake: woke, generated_at: "2026-11-19T05:59:50.000Z" }), stderr: "" }, NOW)).toBe(10);
   // A fresh boot counts as a wake.
   expect(usageAge({ exitCode: 0, stdout: answer({ wake: "2026-11-01T00:00:00Z", boot: woke, generated_at: "2026-11-19T01:00:00.000Z" }), stderr: "" }, NOW)).toBe("skip");
+});
+
+test("an answer without the M4's clock is no wake: MISSING, not skipped", () => {
+  for (const stdout of ["", "wake \nboot \nnow \n", "wake { sec = 5, usec = 0 }\nboot { sec = 1, usec = 0 }\n"]) {
+    expect(awakeSeconds(stdout)).toBeNaN();
+    expect(usageAge({ exitCode: 0, stdout, stderr: "" }, NOW)).toBeNull();
+  }
 });
 
 test("the row's own command on the M1 skips when the M4 cannot be reached", () => {

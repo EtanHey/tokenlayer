@@ -1,8 +1,9 @@
 # Dashboard data API
 
 Both endpoints require the existing Tailscale login allowlist and return `Cache-Control: no-store`.
-They perform reads only. The page that reads them (`src/dashboard/page.ts`, `overview.js`, `app.css`) is
-described in its PR; it calls only these GETs plus `/api/vendors` (or `/api/tools` until that exists).
+They perform reads only. The overview page (`src/dashboard/page.ts`, `overview.js`, `app.css`) reads them and
+`/api/vendors` (or `/api/tools` where that is missing). On a click it also sends a POST: `/api/identity` to show an
+account's address, `/api/refresh` to ask for fresh numbers.
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
@@ -25,10 +26,11 @@ Its response contains:
   The page's Both accounts view adds the Fable meters in the browser, with no API change. Each account counts as
   its own percentage left of its own Fable allowance (the hub's per-account `7d_oi` utilization). The total is in those
   per-account points, out of 100% per current account; the hub sends no allowance sizes, so it is not a weighted
-  amount, and the tile says so. Only current readings count: `fresh`, or `held` (no Fable request since the reading).
+  amount, and the tile says so. Only current readings count: `fresh`, `held` (no Fable request since the reading)
+  or `inferred-full` ([full since its reset](usage-json.md#claude-capacity-after-a-reset)).
   A `stale` reading is shown as dated last-known usage with its age, out of the total. An account whose `status` is
   `disabled` is shown as disabled with its last reading, out of the total. The hub sends no Fable entitlement signal,
-  so `state: "none"` (no Fable reading) and `"reset-since"` (no reading since its reset) are unknown: out of the total,
+  so `state: "none"` (no Fable reading) is unknown: out of the total,
   named, never counted as 0% or as full, and never shown as "not on this account" on the account's own view either.
   A genuine 100% used is 0% left and counts. Each account's row keeps its own reset beside its held or stale
   evidence; the tile names a reset "first" only when every account's next reset is known, else the "earliest known".
@@ -160,10 +162,9 @@ with the last percentage and an Israel-time "Unchanged since …" line, without 
 This proves absence of recorded hub traffic only, not usage outside the hub or requests not drained yet.
 The scan is bounded to eight days with `max_execution_time=5`; older observations, failed queries,
 unknown resets or positive counts stay `stale`. A fresh reading stays `fresh`.
-The existing `reset-since` state and null percentage are retained when the reset has passed.
 Other quota readings become stale after ten minutes; heartbeat data after three minutes; spend after
 fifteen minutes without a request. Each threshold is returned in `limits`. A passed reset without
-new quota metadata gives null utilization and an explicit `reset-since` state. Burn restarts on
+a newer reading gives 0% used and the state `inferred-full`. Burn restarts on
 reset changes or a drop of two points or more below the line's high (overlapping requests interleave
 readings either side of a 1% tick, so a one-point dip is noise), requires a 15-minute span, and uses the first-to-last
 linear method from `src/usage/projection.ts`. These are estimates of hub-visible traffic.
@@ -223,8 +224,12 @@ readings that are not their hour's last (`liveOnly`), which leaves the line at t
 data at one reading per 10 s for two accounts, it returned 3,940 rows in about 300 ms against 1.04 million raw rows.
 Vendor readings (about 26 ms) are read on every refresh. The chart's recorded lines keep their hourly display queries.
 
-`GET /api/agents` returns `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s}]}` for m1
-and m4. Missing heartbeats have null age. This poll omits the seven-day hourly query and hub reads.
+`GET /api/agents` (read by BrainBar) returns
+`{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s, heartbeat_result, stale}]}` for m1 and m4.
+`heartbeat_result` is the last beat's `"ok"` or `"error"`. `stale` is true when the last beat reported an error, is over
+three minutes old or is missing, so the counts may be low; a small `heartbeat_age_s` alone does not mean healthy. Both
+have the same values as in `/api/overview` and were added later: a reader that does not know them can ignore them.
+Missing heartbeats have null age and result. This poll omits the seven-day hourly query and hub reads.
 
 ## Usage summary for menu-bar apps (`GET /api/usage`, `src/dashboard/usage-api.ts`)
 
@@ -258,7 +263,11 @@ can still get it.
   is null, and the lab's value is its tightest current pool. When every live pool (or a single meter) is past its
   reset, Antigravity falls back to the hand reading; any other lab is stale with null. Codex and Grok Build re-choose
   their binding window at `as_of`: when it has reset since the snapshot was read, the tightest window still current
-  gives the lab's value, provided the reading is at most 10 minutes old and at most 60 s ahead of `as_of`.
+  gives the lab's value.
+- Every reading from the M4 transfer (Codex, Grok Build and Antigravity alike) counts only while it is at most 10 minutes
+  old and at most 60 s ahead of `as_of`, whatever the snapshot's own `stale` flag says: that flag was set when the
+  snapshot was taken. Outside those limits, or without a read time, Antigravity takes the hand reading and any other lab
+  is stale with null. agy's own file (30 minutes) and the hand reading (its window lengths) keep their own limits.
 - Antigravity falls back to the hand reading (`source: "hand"`): used = 100 − left; each window counts for its own
   length (5 h, 7 d) or until its entered reset. A pool whose windows have all run out is null (reset since, not read
   since); the lab's value is its tightest current pool, and it is `stale` with null once no window is current. A live
@@ -537,5 +546,6 @@ The card shows the lower remaining percentage among the windows that still apply
 the observation time in Israel time. Each window expires at its entered reset time or after its full
 length (five hours or seven days), whichever comes first. The card adds the elapsed age after seven days.
 Hand readings do not enter quota history or pace calculations. When the JSON usage command has succeeded in
-the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically"; otherwise
-it shows the hand reading and names why the automatic one is not shown.
+the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically". After that, a hand
+reading takes over only if it is newer than every automatic reading and T3 Code has sent no current one; the card then
+names why the automatic one is not shown. Otherwise the automatic card stays, with the age of its old readings.

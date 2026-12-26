@@ -281,3 +281,52 @@ test("both-window transfer reaches /api/usage as one row per pool, for new and o
   expect(old.pools.map(p => [p.id, p.used_pct, p.resets_at])).toEqual(fresh.pools.map(p => [p.id, p.used_pct, p.resets_at]));
   expect(old.pools[0]).toMatchObject({ five_hour: { used_pct: null, resets_at: null } });
 });
+
+// One age rule, judged at the answer's own clock (`as_of`): the snapshot's `stale` flag was set earlier, when the snapshot
+// was taken, and a collector that stops leaves it standing. Codex runs beside Antigravity as the control.
+test("GET /api/usage: a transfer reading is current from 60 s ahead to 600 s old at as_of, for Codex and Antigravity alike", async () => {
+  const { envelope } = await import("../../src/usage/vendor-transfer");
+  const { readVendorSnapshot } = await import("../../src/dashboard/vendors");
+  writeFileSync(dir + "/age.json", JSON.stringify(state()));
+  const labs = async (readAt: number, takenAt: number, over: { hand?: UsageInput["hand"]; agy?: UsageInput["agy"]; bare?: boolean } = {}) => {
+    const row = (id: string, window: string) => ({ pct: 83, window, resets_at: at(now + 4 * H), observed_at: at(readAt), stale: false,
+      windows: [{ id, pct: 83, resets_at: at(now + 4 * H), window }] });
+    const snapshot = await readVendorSnapshot(async () => ({ mtimeMs: takenAt,
+      text: JSON.stringify(envelope({ codex: row("primary", "5h"), antigravity: row("gemini", "5h") }, takenAt)) }), takenAt);
+    if ("error" in snapshot) throw Error(snapshot.error);
+    // Taken while the reading was current, so the flag the answer must not trust says so.
+    expect([snapshot.vendors.codex.stale, snapshot.vendors.antigravity.stale]).toEqual([false, false]);
+    if (over.bare) (snapshot.vendors.antigravity as any).windows = undefined;
+    const h = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: fakeHub() as any,
+      path: dir + "/age.json", events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
+      ch: { queryJSON: async (sql: string) => sql.includes("AS now") ? [{ now }] as any : [] },
+      vendorSnapshot: async () => snapshot, handReading: async () => over.hand ?? null, agyQuota: async () => over.agy ?? null });
+    const r = await h(new Request("https://dash.test/api/usage", { headers: { "Tailscale-User-Login": "owner" } }));
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    expect(body.as_of).toBe(at(now));
+    return { codex: body.labs[0], antigravity: body.labs[2] };
+  };
+  const seen = [];
+  for (const age of [-61, -60, 599, 600, 601, 959]) {
+    const readAt = now - age * 1000;
+    const { codex, antigravity } = await labs(readAt, age < 0 ? readAt : readAt + 599_000);
+    seen.push([age, codex.used_pct, antigravity.used_pct, antigravity.stale, antigravity.source, antigravity.pools.length]);
+    expect(antigravity.read_at).toBe(at(readAt)); // the reading's time stays, so a client can still say how old it is
+  }
+  expect(seen).toEqual([
+    [-61, null, null, true, null, 0], [-60, 83, 83, false, "live", 1],
+    [599, 83, 83, false, "live", 1], [600, 83, 83, false, "live", 1],
+    [601, null, null, true, null, 0], [959, null, null, true, null, 0],
+  ]);
+  const old = now - 601_000, taken = old + 599_000;
+  // A transfer without pool windows follows the same rule.
+  expect((await labs(old, taken, { bare: true })).antigravity).toMatchObject({ used_pct: null, stale: true, source: null });
+  // The hand reading and agy's own file keep their own, longer rules.
+  const hand = { read_at: at(now - 2 * H), pools: { gemini: { weekly_left: 60, five_hour_left: 90 }, other: { weekly_left: 80, five_hour_left: 90 } } };
+  expect((await labs(old, taken, { hand })).antigravity).toMatchObject({ used_pct: 40, stale: false, source: "hand", read_at: hand.read_at });
+  const agy = (age: number) => ({ read_at: at(now - age), attempted_at: at(now - age), last_error: null, pools: [{ id: "gemini" as const,
+    label: "Gemini models", models: [], weekly: { left_pct: 70, refreshes_at: at(now + 90 * H) }, five_hour: { left_pct: 88, refreshes_at: at(now + 3 * H) } }] });
+  expect((await labs(old, taken, { agy: agy(30 * 60_000) })).antigravity).toMatchObject({ used_pct: 30, stale: false, source: "live" });
+  expect((await labs(old, taken, { agy: agy(30 * 60_000 + 1) })).antigravity).toMatchObject({ used_pct: null, stale: true, source: null });
+});

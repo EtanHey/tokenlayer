@@ -14,9 +14,11 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
 
 ### Pin a single Mac
 
-From any checkout that has the commit (fetch first; the checkout's branch is never changed):
+From any checkout that has the commit (fetch first; the checkout's branch is never changed). The first line prints the
+release to [roll back](#roll-back) to, so note it before you pin; on a new Mac it prints nothing:
 
 ```sh
+readlink ~/.config/tokenlayer/app/current
 scripts/deploy/setup.sh pin <sha> [--restart com.tokenlayer.ship ...]
 ```
 
@@ -29,13 +31,16 @@ The install takes four steps:
 1. `git archive <sha>` into `app/.staging-<sha>-<pid>`.
 2. `bun install --production --frozen-lockfile` in that copy.
 3. Write the `.tokenlayer-commit` marker and rename the copy to `app/<sha>`.
-4. Flip `current` atomically, then restart each label given after `--restart`. Through `setup.sh pin`/`use`,
+4. For a downgrade to a release without the log reader, stop ship and fold its journals before the flip.
+   Flip `current` atomically, then restart each label given after `--restart`. Through `setup.sh pin`/`use`,
    `com.tokenlayer.drain` gets SIGTERM and a wait for its pass to end (see `docs/after-merge-install.md`);
    ship follows the rollback procedure below when going back to a release without the log reader.
    Other restarts use `launchctl kickstart -k`.
 
-If staging fails, the staging copy is removed and `current` is left as it was. Installing a commit that is
-already installed skips staging. A restart failure after the flip leaves the selected release pinned.
+If a step before the flip fails, `current` is left as it was. The flip is never undone: when a restart fails, the new
+release stays selected, and that job and the labels after it (drain is always last) may still run the old code. Fix the
+cause and run the same command again, or roll back to the release you noted. The flip is for the whole Mac: scheduled jobs you did not name run the new release from their next start. Pinning an
+installed commit again only flips and restarts; it does not repair a changed `app/<sha>`.
 
 ## Roll back
 
@@ -106,9 +111,13 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tokenlayer.<job>.pli
 For `<job>` = drain, a bare `bootout` can stop a pass mid-insert. Use `setup.sh ship m1`, which waits for the
 pass and holds drain's spool lock through the reload, or reload drain only when its log shows it idle.
 
+Before hub maintenance, setup checks ship and then drain. It skips absent jobs and confirms each
+loaded job is gone after bootout. If launchd cannot report a job's state in three attempts, setup
+stops before maintenance and tries to restart every job it unloaded.
+
 `repoint` rewrites every plist string that names `~/Gits/tokenlayer`, a direct release directory
 `~/.config/tokenlayer/app/<40-hex-sha>`, or a path inside either. It refuses a plist with no matches.
-`setup.sh hub` and `setup.sh ship` render new plists against `app/current` and refuse to run before a `pin`.
+`setup.sh hub` and `setup.sh ship` render new plists against `app/current`. `pin` first: without one they fail half-way.
 
 ## Every job from the repo, and drift
 
@@ -119,12 +128,12 @@ serves all of these:
 |---|---|
 | `setup.sh hub` | clickhouse (M1; also writes its config and applies the schema) |
 | `setup.sh ship m1` / `ship m4 <url>` | drain (M1) and ship (both) |
-| `setup.sh <job>` | dashboard, fable, hubupdate, modelcheck, ratchet-live (M1); jev, [wake](hub-answers.md) (both); usage (M4) |
+| `setup.sh <job>` | agy-quota, dashboard, fable, forecast, hubupdate, modelcheck, ratchet-live, steer, usage-daily (M1); jev, [wake](hub-answers.md) (both); usage (M4) |
 
 Each renders the template, runs `plutil -lint`, then boots the job out and in. Values that stay out of this public
 repo (the dashboard's `TOKENLAYER_DASHBOARD_LOGINS` and `TOKENLAYER_DASHBOARD_ORIGIN`, ratchet-live's `TOKENLAYER_RATCHET_OUTBOX`) come from the
-environment, else from the installed plist; with neither, the install refuses. `setup.sh ratchet-live` only
-rewrites the plist: refresh its snapshot first (docs/ratchet.md).
+environment, else from the installed plist; with neither, the install refuses. `setup.sh ratchet-live` leaves the
+[snapshot](ratchet.md#the-snapshot-the-job-runs-from) that job runs from as it is.
 
 ```sh
 scripts/deploy/setup.sh drift [m1|m4]   # read-only; the Mac defaults to TOKENLAYER_MACHINE in ship.env
@@ -148,8 +157,9 @@ Every 15 minutes it also reads the hub's accounts and alerts, once a day per acc
   ACCOUNT MAY BE REFUSED means the whole subscription may be affected. Check access, organisation status and billing.
   The hub usually reports one `payment_required` cooldown per refused model (HTTP 402, 403, low-credit 400
   or no code). A credential-wide timer also counts. Modelcheck estimates the start from the retry time
-  minus 30 minutes and checks `last_inference_verified_at` for a later success. It skips future starts
-  and waits at least five minutes before alerting. It gives the latest qualifying retry in Israel time.
+  minus 30 minutes and checks `last_inference_verified_at` for a later success. It alerts once that start is five
+  minutes ago, and gives the latest such retry in Israel time. A model already on a longer timer stays silent until
+  25 minutes before that timer ends (about 11.5 hours for a 12-hour one). Any other refused model still alerts.
   An ordinary HTTP 400 other than low credit leaves no timer at the hub, so this check stays silent.
   Fable alone and Cloudflare challenges do not trigger this alarm. With cooling off there is no timer
   and no refusal alarm. A sign-in alarm takes precedence, including a 401 or unauthorized error on an older hub.
@@ -213,7 +223,9 @@ Process 4711 on the Mac that runs this check is in the way. Once it has ended, t
 
 Once a day, at its first run from 07:30 Israel time, the same job posts the Codex threads of the last 24 hours that
 ran past 40 turns or 2 working hours over their whole life (`src/modelcheck/codex-long.ts`). A turn is one prompt with
-everything it set off; working hours leave out every gap over 30 minutes between model calls. It reads only ClickHouse.
+everything it set off. Working hours leave out every gap over 30 minutes between model calls. Each Mac and file
+counts a running token total only the first time it appears. A limits refresh cannot make a thread active or
+shorten a gap. Older lines with only last-call usage still count at each distinct timestamp. It reads only ClickHouse.
 A day with none posts the heading with 0, so a day without a post means the job is broken. A Mac with no successful
 shipping pass in the last 2 hours is named in the post. A failure is logged by its code only, retried on the next run and never changes
 the model check's result. The day is marked done before the post; if a failed post cannot be unmarked, the log says so

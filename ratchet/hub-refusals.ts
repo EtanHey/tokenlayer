@@ -3,7 +3,7 @@
 // clears it. A dead or wrong daemon is what this row is for, so it never reads the daemon's state: only the hub's own
 // credential list, and one live usage read for each account that holds a lasting quota cooldown.
 import type { Hub } from '../src/fable/io';
-import { requestUsage, usageMeters } from '../src/fable/recovery';
+import { idleReading, requestUsage, usageMeters } from '../src/fable/recovery';
 import type { Measured } from './live-schedule';
 
 /** A cooldown that ends sooner frees itself before anyone could act on the row. */
@@ -20,8 +20,10 @@ const slug = (text: string) => `-${text.toLowerCase().replace(/[^a-z0-9]+/g, '-'
 
 /** Is any limit that applies to this model used up? Throws when the reading cannot say. */
 function full(body: Record<string, unknown>, held: string, now: number) {
-  const { meters, week, five } = usageMeters(body, now);
-  if (!week || (body.five_hour != null && !five)) throw Error('usage unreadable');
+  // A window that has not begun, exactly 0% without a reset time, has room. An idle reading has no part that cannot be
+  // read, so five hours without a date are such a window there; anywhere else they say nothing.
+  const idle = !!idleReading(body, now), { meters, week, five } = usageMeters(body, now, idle);
+  if (!week || (body.five_hour != null && !five && !idle)) throw Error('usage unreadable');
   if (week.utilization >= FULL || (five && five.reset > now && five.utilization >= FULL)) return true;
   return (meters ?? []).filter(m => m.utilization >= FULL).some(m => {
     if (m.kind !== 'weekly_scoped') return true;
@@ -30,8 +32,10 @@ function full(body: Record<string, unknown>, held: string, now: number) {
   });
 }
 
-export async function readHubRefusals(hub: Pick<Hub, 'observations' | 'request'>, clock = Date.now): Promise<Measured | { skip: string }> {
-  const accounts = (await hub.observations()).filter(c => !c.disabled);
+export async function readHubRefusals(hub: Pick<Hub, 'observations' | 'request'>, clock = Date.now): Promise<Measured> {
+  const listed = await hub.observations(), accounts = listed.filter(c => !c.disabled);
+  // Accounts that are switched off are refused nothing. No account at all is a list that lost them, not a zero.
+  if (!listed.length) return { value: 'skip', unreadable: 'the hub lists no Claude account' };
   const held: string[] = [];
   let unreadable = 0, read = 0;
   for (const c of accounts) {
@@ -54,7 +58,7 @@ export async function readHubRefusals(hub: Pick<Hub, 'observations' | 'request'>
     if (!readable) unreadable++;
   }
   // A proven refusal stands whatever else could not be read; without one, an unread account is not a zero.
-  if (!held.length && unreadable) return { skip: `cooldown or usage unreadable for ${unreadable} of ${accounts.length} accounts` };
+  if (!held.length && unreadable) return { value: 'skip', unreadable: `cooldown or usage unreadable for ${unreadable} of ${accounts.length} accounts` };
   const say = held.length
     ? `the hub holds ${held.length} account and model pair${held.length > 1 ? 's' : ''} in a quota cooldown although a usage read shows room (${[...new Set(held.map(printable))].join(', ')})`
     : `no quota cooldown on an account with room (${read} account${read === 1 ? '' : 's'} with a lasting cooldown)`;

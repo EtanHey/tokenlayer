@@ -107,8 +107,10 @@ export async function observe(
   const first = await hub.observations();
   if (!inventory(s, first)) throw Error("credential inventory changed");
   const history: Record<string, LastWeekly | undefined> = {};
+  // Match executeDrain and CLI plan: only legacy policies supplement hub readings.
+  const useHistory = s.mode === "manual" || s.mode === "auto";
   for (const c of first)
-    if (hub.lastWeekly && !hasWeekly(c.quota))
+    if (useHistory && hub.lastWeekly && !hasWeekly(c.quota))
       history[c.id] = await hub.lastWeekly(c).catch(() => undefined);
   const catalogs: Record<string, string[]> = {};
   for (const id of Object.keys(s.baseline)) {

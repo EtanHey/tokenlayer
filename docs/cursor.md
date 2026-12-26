@@ -11,8 +11,8 @@ opened read-only and no message text is selected. Duplicate encodings remain
 unknown. Without an exact registry match, cwd/project remain empty: the lossy
 encoding cannot distinguish nested folders, hyphens, dots or underscores. Registry
 read/query failures emit a warning and leave Cursor attribution unknown for that
-pass; Cursor and the other sources continue shipping. The registry is refreshed
-each ship pass.
+pass; Cursor and the other sources continue shipping. The registry is read again
+at the first new or changed transcript of a pass, or once it is ten minutes old.
 
 The parser inspects only top-level role and optional timestamp. Native records
 observed on 20 November contain only role and message: model and all five token
@@ -21,12 +21,11 @@ model. Undated rows use the archive's Unix epoch sentinel, not filesystem mtime
 as a claimed event time. Existing 30-day replay retention applies; epoch rows
 remain exempt under the established retention rule. Pickup age still uses mtime.
 
-Like Claude/Codex/Kiro, `raw` stores the **complete original source line bytes**,
-including message content and its LF/CRLF terminator. This is an exact archive,
-not a metadata-only raw projection. Content hashes and byte offsets refer to
-those exact bytes. Parser metadata extraction does not traverse message values;
-normal egress redaction still protects diagnostics. Tests use invented identities
-and empty text; no real transcript text or secrets are committed.
+As for every source, `raw` stores the whole line, message content included, with
+secrets masked ([what is masked](telemetry.md#shipper-guarantees-tokenlayer-ship)). Content hashes
+and byte offsets refer to the source line, so a masked `raw` does not match its hash.
+Parser metadata extraction does not traverse message values. Tests use invented
+identities and empty text; no real transcript text or secrets are committed.
 
 The existing archive had nonnullable model/token columns. Before installing this
 shipper, stop shippers and apply the schema: these six columns become nullable

@@ -13,6 +13,8 @@ The library accepts replayable streams. Attributed current live files are read t
 
 Verified content must prove the declared session: Claude identity records match (untagged state markers inherit it), or a subagent is under that parent session; Codex starts with matching session_meta.payload.id. Rejected copies are not_transcript.
 Only LF-terminated lines count. Trailing incomplete bytes are reported. Invalid UTF-8 and changed/unreadable sources fail closed and remain explicit in the manifest. Raw retains all source whitespace and LF; hashes cover those exact bytes.
+
+For readable live files, a nonempty inventory `sha256` must match the lowercase digest or the manifest reports `source_changed`. An empty pin stays empty. Both reads must still agree, and a covered file with no caller pin reports `unpinned`. Missing coverage still reports `needs_shipper_backfill`. A `note=dataless` marker keeps the file on hold without reading it.
 The SQLite scratch index contains session/stream ids, hashes and occurrence maxima. A stream is a session plus its subagent file id (main transcripts use `::main`). Reports never contain raw lines. `--validate` pre-seeds a throwaway local ClickHouse baseline and checks at most 100 rows in a separate schema-identical sample table, verifying that sample insertion leaves the baseline unchanged; no shared endpoint is accepted. There is no apply mode.
 
 Focused verification: `bun test tests/archaeology`. Full verification: `bun run typecheck && bun test`.
