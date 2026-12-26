@@ -58,6 +58,13 @@ jobs:
           sudo sed -i "1i127.0.0.1 $runner_host\n::1 $runner_host" /etc/hosts
           TIMEFORMAT='runner hostname lookup after: %3R seconds'
           time timeout 10s getent hosts "$runner_host"
+      - &scratch
+        name: Allow test fixtures to run in a private memory directory
+        run: |
+          scratch=$(mktemp -d /dev/shm/tl-XXXXXX)
+          sudo mount --bind "$scratch" "$scratch"
+          sudo mount -o remount,bind,exec,nosuid,nodev "$scratch"
+          echo "TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
       - run: bun scripts/test-temp-cleanup.ts parallel
   test-serial:
     runs-on: ubuntu-latest
@@ -69,4 +76,5 @@ jobs:
       - *clickhouse
       - *runner-host
       - run: bun run typecheck
+      - *scratch
       - run: bun scripts/test-temp-cleanup.ts serial

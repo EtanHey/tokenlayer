@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, symlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 type Options = { command?: string[]; parent?: string; minimum?: number; quiet?: boolean; cwd?: string };
@@ -73,8 +73,27 @@ export async function auditParts(expected: string[], parts: Part[], minimum: num
 
 async function auditPhase(phase: 'parallel' | 'serial') {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  mkdirSync('.local', { recursive: true });
-  const scratch = mkdtempSync(resolve('.local/cleanup-'));
+  const memory = process.env.CI && process.platform === 'linux';
+  const root = memory ? process.env.TEST_SCRATCH ?? '/dev/shm' : resolve('.local');
+  mkdirSync(root, { recursive: true });
+  let peak = 0;
+  const sample = () => {
+    const { blocks, bsize, bavail } = statfsSync(root);
+    peak = Math.max(peak, (blocks - bavail) * bsize);
+    if (bavail * bsize < 128 * 1024 ** 2) {
+      console.error('Test scratch space on /dev/shm is full or below the 128 MiB reserve. Stopping the job.');
+      process.exit(1);
+    }
+    return blocks * bsize;
+  };
+  if (memory) console.log('/dev/shm capacity (bytes)', sample());
+  const scratch = mkdtempSync(join(root, 'cleanup-'));
+  const monitor = memory ? setInterval(sample, 250) : undefined;
+  const timing = join(scratch, 'starts.jsonl');
+  if (memory) {
+    process.env.TMPDIR = process.env.TEMP = process.env.TMP = scratch;
+    process.env.TOKENLAYER_CH_TIMING_FILE = timing;
+  }
   const checkout = (name: string) => {
     const cwd = join(scratch, name);
     execFileSync('git', ['clone', '--quiet', '--template=', '--shared', '--no-tags', '--no-checkout', process.cwd(), cwd]);
@@ -94,14 +113,25 @@ async function auditPhase(phase: 'parallel' | 'serial') {
     const parts = Array.from({ length: phase === 'parallel' ? 4 : 1 }, (_, index) => {
       const report = join(scratch, `${index}.xml`);
       const shard = phase === 'parallel' ? [`--shard=${index + 1}/4`, `--timings=${resolve('tests/fixtures/ci-unit-timings.json')}`] : [];
-      return { label: phase === 'parallel' ? `shard ${index + 1}` : phase, cwd: checkout(String(index)), report,
+      return { label: phase === 'parallel' ? `shard ${index + 1}` : phase, cwd: checkout(String(index)), report, parent: scratch,
         command: [process.execPath, 'test', '--no-orphans', '--reporter=junit', `--reporter-outfile=${report}`,
           ...shard, ...files.map(file => './' + file)] };
     });
     // Keep the old floor on the large group alone. The 21 serial files have over 150 test declarations.
     const total = await auditParts(files, parts, phase === 'parallel' ? 1000 : 100);
     console.log(`${phase}: ${total} pass across ${files.length} files`);
-  } finally { rmSync(scratch, { recursive: true, force: true }); }
+  } finally {
+    clearInterval(monitor);
+    if (memory) console.log('/dev/shm sampled peak used (bytes)', peak);
+    if (existsSync(timing)) {
+      const starts = readFileSync(timing, 'utf8').trim().split('\n').flatMap(line => {
+        try { const row = JSON.parse(line); return row.phase === 'ready' ? [row.ms] : []; }
+        catch { return []; }
+      }).sort((a, b) => a - b);
+      console.log('ClickHouse starts', starts.length, 'median ms', starts[Math.floor(starts.length / 2)]);
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 if (import.meta.main) {
