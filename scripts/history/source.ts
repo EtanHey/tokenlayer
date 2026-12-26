@@ -21,6 +21,14 @@ export type Manifest = {
     sources: Source[];
 };
 export const signature = (path: string) => { const s = statSync(path); return `${s.dev}:${s.ino}:${s.birthtimeMs}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`; };
+function codexOwner(head: string[]): unknown {
+    // Short marker records can precede the header. Later headers are embedded history.
+    for (const line of head) {
+        let record;
+        try { record = JSON.parse(line); } catch { continue; }
+        if (record?.type === 'session_meta') return record.payload?.id;
+    }
+}
 /** Verify immutable original-path input in bounded chunks; no decoded payload touches disk. */
 export async function verifySource(s: Source, roots: ShipRoot[], shouldStop = () => false, maxRecordBytes = HISTORY_DEFAULT_RECORD_BYTES) {
     recordLimit(maxRecordBytes);
@@ -97,14 +105,11 @@ export async function verifySource(s: Source, roots: ShipRoot[], shouldStop = ()
         throw Error('source pin mismatch or mutation');
     // Native UUID header and filename agree; no attribution from the custody directory alone.
     const head = Buffer.concat(first).toString('utf8').split('\n').slice(0, -1);
-    if (s.kind === 'codex' && (!basename(s.path).includes(s.sessionId) || !head.some(l => { try {
-        const o = JSON.parse(l);
-        return o.type === 'session_meta' && o.payload?.id === s.sessionId;
+    if (s.kind === 'codex') {
+        const uuid = /(?:^|-)([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i.exec(basename(logicalSessionPath(s.path)))?.[1];
+        if (uuid !== s.sessionId || codexOwner(head) !== s.sessionId)
+            throw Error('native Codex identity mismatch');
     }
-    catch {
-        return false;
-    } })))
-        throw Error('native Codex identity mismatch');
     if (s.kind === 'claude' && !head.some(l => { try {
         return JSON.parse(l).sessionId === s.sessionId;
     }

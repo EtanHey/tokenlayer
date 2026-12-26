@@ -40,6 +40,89 @@ const labels = (rows: UsageDailyRow[]) =>
   rows.map(r => `${r.day} ${r.harness}/${r.client} ${r.project}/${r.model || "-"} ${r.input_tokens} ${r.source}`).sort();
 
 describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
+  const usage = (project: string, n: number, harness = "codex", patch: Patch = {}) =>
+    row(0, { project, harness, input_tokens: n, ...patch });
+  const old = usage("A", 300, "t3"), a = usage("A", 300), b = usage("B", 300);
+  const backfill = { ...old, source: "backfill" as const };
+  const extraOutput = { ...old, output_tokens: 1 };
+  const controls = [{ ...old, machine: "m2" }, { ...old, model: "other" }];
+  const kept = "300 tokens kept, some may be counted twice";
+  const cases: [string, UsageDailyRow[], UsageDailyRow[], UsageDailyRow[], UsageDailyRow[]?, string?, number?][] = [
+    ["both keys change", [old], [b], [b]],
+    ["split or lost history", [old], [usage("A", 200), usage("B", 150)], [old, usage("B", 150)], [], kept],
+    ["one gain for two labels", [old, usage("D", 300)], [b], [old, b], [], undefined, 1],
+    ["backfilled sender", [backfill], [b], [backfill, b]],
+    ["whole loss exceeds net", [old], [usage("A", 100), b], [old, b], [], kept],
+    ["net match", [old], [usage("A", 200), usage("B", 100)], [usage("A", 200), usage("B", 100)]],
+    ["net output short", [extraOutput], [usage("A", 200), usage("B", 100)], [extraOutput, usage("B", 100)], [], "301 tokens kept, some may be counted twice"],
+    ["no computed peer", [old, usage("D", 50, "claude")], [], [old], [], "", 1],
+    ["unverified twin", [old, { ...b, project: "D", source: "backfill" }], [b],
+      [old, { ...b, project: "D", source: "backfill" }], [], ""],
+    ["history gone", [old], [], [old], [], ""],
+    ["same project", [old], [a], [a]],
+    ["same project grows", [old], [usage("A", 350)], [usage("A", 350)]],
+    ["generic remainder", [old], [usage("A", 100, "t3"), usage("A", 250)], [usage("A", 100, "t3"), usage("A", 250)]],
+    ["short by one", [old], [usage("A", 299)], [old]],
+    ["known arrival", [{ ...old, project: "Gits" }], [usage("B", 350)], [usage("B", 350)], [b]],
+    ["backfilled", [backfill], [a], [backfill]],
+    ["already native", [a], [b], [b]],
+    ["never reverse", [a], [usage("B", 300, "t3")], [a, usage("B", 300, "t3")]],
+    ["different clients", [a], [agy(0, { project: "B", input_tokens: 300 })], [a, agy(0, { project: "B", input_tokens: 300 })]],
+    ["surplus at named repo", [old], [usage("B", 350)], [old, usage("B", 350)]],
+    ["short at new repo", [old], [usage("B", 299)], [old, usage("B", 299)]],
+    ["two destinations", [old], [b, usage("C", 300)], [old, b, usage("C", 300)]],
+    ["two losses", [old, usage("C", 300, "t3")], [b], [old, usage("C", 300, "t3"), b]],
+    ["counter short", [extraOutput], [b], [extraOutput, b]],
+    ["held destination", [old, { ...backfill, project: "B" }], [b], [old, { ...backfill, project: "B" }], [], ""],
+    ["unknown destination", [old], [usage("(other)", 400, "t3")], [usage("(other)", 400, "t3")]],
+    ["Gits destination", [old], [usage("Gits", 400, "t3")], [usage("Gits", 400, "t3")]],
+  ];
+  for (const [name, stored, computed, expected, arrivals, warning, held] of cases) {
+    test(`daily moves: ${name}`, () => {
+      const next = [...computed, ...controls];
+      const { after, plan } = run([...stored, ...controls], next, undefined, arrivals);
+      const total = (rows: UsageDailyRow[]) => rows.reduce((sum, r) => sum + r.input_tokens, 0);
+      expect(total(after) - total(controls)).toBe(total(expected));
+      expect(new Set(after)).toEqual(new Set([...expected, ...controls]));
+      expect(plan.held.length).toBe(held ?? (expected.some(r => stored.includes(r)) ? stored.length : 0));
+      if (warning !== undefined) expect(plan.held[0]?.warning ?? "").toBe(warning);
+      expect(run(after, next, undefined, arrivals).after).toEqual(after);
+    });
+  }
+
+  test("daily moves: a later hold keeps the warning for a published destination", () => {
+    const peer = usage("B", 10, "t3");
+    const first = run([old, peer], [peer, usage("B", 299)]);
+    const second = run(first.after, [peer, usage("B", 250)]);
+    expect(second.after).toEqual([old, peer, usage("B", 299)]);
+    for (const { plan } of [first, second]) {
+      expect(plan.held.find(h => h.project === "A")?.warning).toBe("300 tokens may be counted twice");
+    }
+  });
+
+  test("a legacy day survives missing history, then moves to Codex and its corrected project once", () => {
+    const stored = [row(300)];
+    const codex = [row(300, { harness: "codex" })];
+    const corrected = [row(300, { harness: "codex", project: "brainlayer" })];
+    expect(run(stored, []).after).toEqual(stored);
+    expect(run(stored, [row(299, { harness: "codex" })]).after).toEqual(stored);
+    const relabelled = run(stored, codex).after;
+    expect(relabelled).toEqual(codex);
+    const moved = run(relabelled, corrected).after;
+    expect(moved).toEqual(corrected);
+    expect(run(moved, corrected).after).toEqual(corrected);
+  });
+
+  test("T3 Codex cannot double a backfill, erase missing history or fund a loss with new generic usage", () => {
+    const codex = (n: number) => row(n, { harness: "codex" });
+    const backfill = [row(300, { source: "backfill" })];
+    expect(run(backfill, [codex(300)]).after).toEqual(backfill);
+    expect(run([row(300)], []).after).toEqual([row(300)]);
+    const split = [row(100), codex(200)];
+    expect(run([row(300)], split).after).toEqual(split);
+    expect(run(split, [row(200), codex(100)]).after).toEqual(split);
+  });
+
   test("an equal legacy row moves to Antigravity in T3 with every counter, and a retry changes nothing", () => {
     const stored = [row(300)];
     const { plan, after } = run(stored, [agy(300)]);
@@ -133,6 +216,226 @@ describe("days stored under `Gits`, T3's newer worktree folder, move to the real
       const { plan, after } = move(stored, [generic(300, { ...brainlayer, ...day })], [generic(300, { ...brainlayer, ...day })]);
       expect(plan.held.map(h => h.reason)).toEqual([reason]);
       expect(after).toEqual(stored);
+    }
+  });
+});
+
+describe("a session's folder appears or disappears", () => {
+  const use = (project: string, output_tokens = 100, patch: Patch = {}) =>
+    row(0, { client: "t3-stamped", project, output_tokens, ...patch });
+  const total = (rows: UsageDailyRow[]) => rows.reduce((sum, r) => sum + r.output_tokens, 0);
+
+  for (const [before, now, fromGits] of [
+    ["Gits", "(other)", false], ["(other)", "repo", true], ["repo", "(other)", false],
+    ["Gits", "repo", true], // control: the former rule still accounts for the whole move
+  ] as const) {
+    test(`${before} to ${now} counts 100 once, even on retry`, () => {
+      let stored = [use(before)];
+      const computed = [use(now)];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { after, plan } = run(stored, computed, undefined, fromGits ? computed : []);
+        expect(total(after)).toBe(100);
+        expect(after).toEqual(computed);
+        expect(plan.held).toEqual([]);
+        stored = after;
+      }
+    });
+  }
+
+  test("one of two sessions moves into an existing key while another project grows", () => {
+    const stored = [use("(other)", 120, { sessions: 2, messages: 2 }), use("repo", 30), use("third", 8)];
+    const computed = [use("(other)", 20), use("repo", 130, { sessions: 2, messages: 2 }), use("third", 15)];
+    const { after, plan } = run(stored, computed, undefined, [use("repo")]);
+    expect(total(after)).toBe(165);
+    expect(after).toEqual(computed);
+    expect(plan.held).toEqual([]);
+  });
+
+  test("partial evidence keeps only the loss and reports a possible double count", () => {
+    const old = use("(other)", 100, { input_tokens: 10 });
+    const growth = use("repo", 13, { model: "another" });
+    const computed = [use("repo", 100, { input_tokens: 9 }), growth];
+    const { after, plan } = run([old], computed);
+    expect(after).toEqual([old, ...computed]);
+    expect(plan.held).toMatchObject([{ project: "(other)", day: DAY, reason: "would-lower",
+      warning: "110 tokens may be counted twice" }]);
+  });
+
+  test("new use in the sending and receiving projects is still published", () => {
+    const stored = [use("repo"), use("(other)", 30)];
+    const computed = [use("repo", 17), use("(other)", 141)];
+    expect(run(stored, computed).after).toEqual(computed);
+  });
+
+  test("a warning counts reasoning inside output and names a reasoning-only loss", () => {
+    const old = use("repo", 100, { reasoning_tokens: 20 });
+    expect(run([old], [use("repo", 90)]).plan.held[0]?.warning).toBe("10 tokens may be counted twice");
+    expect(run([old], [use("repo")]).plan.held[0]?.warning).toBe("20 reasoning tokens may be counted twice");
+  });
+
+  test("two indistinguishable destinations both publish, even on retry", () => {
+    const old = use("(other)");
+    let stored = [old];
+    const computed = [use("one"), use("two")];
+    for (let i = 0; i < 2; i++) {
+      const { after, plan } = run(stored, computed);
+      expect(after).toEqual([old, ...computed]);
+      expect(plan.held).toMatchObject([{ project: "(other)", reason: "would-lower" }]);
+      stored = after;
+    }
+  });
+
+  test("a hold in the receiving project also keeps the sending key", () => {
+    const stored = [use("(other)"), use("repo", 30, { client: "agent-sdk", harness: "claude" })];
+    const { after, plan } = run(stored, [use("repo")]);
+    expect(after).toEqual(stored);
+    expect(plan.held.map(h => h.project).sort()).toEqual(["(other)", "repo"]);
+  });
+
+  const rows = (amounts: Record<string, number>, patch: Patch = {}) =>
+    Object.entries(amounts).map(([project, n]) => use(project, n, patch));
+  for (const [name, before, first, next, expected, held] of [
+    ["a one-token loss", { A: 100, B: 50 }, { A: 99, B: 50000, C: 90000 }, { A: 99, B: 50000, C: 90000 }, 140100, ["A"]],
+    ["two possible destinations", { "(other)": 100, third: 8 }, { repo: 105, third: 15 }, { repo: 1000, third: 2000 }, 3100, ["(other)"]],
+    ["a surplus between named projects", { A: 100, B: 30 }, { B: 135 }, { B: 5000 }, 5100, ["A"]],
+    ["two losses with exact gains", { A: 100, C: 40 }, { B: 100, D: 40 }, { B: 100, D: 40, E: 7000 }, 7280, ["A", "C"]],
+  ] as const) {
+    test(`unrelated growth still lands after ${name}`, () => {
+      const once = run(rows(before), rows(first));
+      const twice = run(once.after, rows(next));
+      expect(total(twice.after)).toBe(expected);
+      expect(total(once.after)).toBeGreaterThanOrEqual(total(rows(first)));
+      expect(twice.plan.held.map(h => h.project)).toEqual([...held]);
+      if (expected === 140100) expect(twice.plan.held[0]?.warning).toBe("1 token may be counted twice");
+    });
+  }
+
+  test("a backfilled Codex key refreshes even as a second project grows", () => {
+    const codex = { harness: "codex", client: "codex-cli" };
+    const before = [use("A", 100, { ...codex, source: "backfill" }), use("B", 10, codex)];
+    const { after, plan } = run(before, rows({ A: 90, B: 5000 }, codex));
+    expect(total(after)).toBe(5090);
+    expect(plan.held).toEqual([]);
+  });
+
+  test("outside T3 only a vanished backfilled key stops an exact transfer", () => {
+    const codex = { harness: "codex", client: "codex-cli" };
+    const backfilled = use("A", 100, { ...codex, source: "backfill" });
+    expect(run([backfilled], [use("B", 100, codex)]).after).toEqual([backfilled]);
+    const fresh = rows({ A: 90, B: 5000 }, codex);
+    const { after, plan } = run([use("A", 100, codex)], fresh);
+    expect(after).toEqual(fresh);
+    expect(plan.held).toEqual([]);
+  });
+
+  test("the known Gits share moves alongside a session that lost its folder", () => {
+    const known = use("repo", 40);
+    const computed = [known, use("(other)", 60)];
+    for (const name of ["Gits", "gits"]) {
+      const { after, plan } = run([use(name)], computed, undefined, [known]);
+      expect(after).toEqual(computed);
+      expect(plan.held).toEqual([]);
+    }
+  });
+
+  for (const label of [{ client: "t3-stamped" }, { client: "agent-sdk", harness: "claude" }]) {
+    test(`a backfilled ${label.client} can refresh but cannot move`, () => {
+      for (const project of ["Gits", "(other)", "repo"]) {
+        const stored = [use(project, 100, { ...label, source: "backfill" })];
+        const computed = [use("destination", 100, label)];
+        const { after, plan } = run(stored, computed, undefined, computed);
+        expect(after).toEqual(stored);
+        expect(plan.held).toMatchObject([{ reason: "unverified-source" }]);
+        const refreshed = [use(project, 125, label)];
+        expect(run(stored, refreshed).after).toEqual(refreshed);
+      }
+    });
+  }
+
+  for (const label of [{ harness: "codex", client: "codex-cli" }, { client: "t3-stamped" }]) {
+    test(`a withheld ${label.client} arrival keeps its existing 50 tokens on both runs`, () => {
+      const initial = [use("A", 100, { ...label, source: "backfill" }), use("B", 50, label)];
+      let stored = initial;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { after, plan } = run(stored, [use("B", 150, label)]);
+        expect(total(after)).toBe(150);
+        expect(after).toEqual(initial);
+        expect(plan.held[0]?.warning).toBeUndefined();
+        stored = after;
+      }
+    });
+  }
+
+  for (const label of [{ client: "t3-stamped" }, { harness: "claude", client: "agent-sdk" }]) {
+    test(`a backfilled ${label.client} Gits row stays while the repo grows`, () => {
+      const old = use("Gits", 100, { ...label, source: "backfill" });
+      const fresh = use("repo", 5000, label);
+      let stored = [old, use("repo", 10, label)];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { after, plan } = run(stored, [fresh], undefined, [use("repo", 100, label)]);
+        expect(total(after)).toBe(5100);
+        expect(after).toEqual([old, fresh]);
+        expect(plan.held).toMatchObject([{ project: "Gits", reason: "unverified-source", warning: "100 tokens may be counted twice" }]);
+        stored = after;
+      }
+    });
+  }
+
+  test("a generic T3 backfill still holds its joined repo", () => {
+    const generic = { client: "t3-code" };
+    const stored = [use("Gits", 100, { ...generic, source: "backfill" }), use("repo", 10, generic)];
+    expect(run(stored, [use("repo", 5000, generic)], undefined, [use("repo", 100, generic)]).after).toEqual(stored);
+  });
+
+  test("seed 157: days with moves, real losses and growth stay between truth and main", () => {
+    let seed = 157;
+    const pick = (n: number) => ((seed = (Math.imul(seed, 1664525) + 0x3c6ef35f) >>> 0) >>> 8) % n;
+    let holds = 0, moves = 0;
+    for (let trial = 0; trial < 60; trial++) {
+      const day = recentDay(1 + pick(20));
+      const projects = ["(other)", "alpha", "beta", "gamma", "sdk"];
+      let truth = projects.map(() => 100 + pick(100));
+      let main = [...truth];
+      const daily = () => projects.map((p, i) => use(p, truth[i]!, p === "sdk"
+        ? { day, client: "agent-sdk", harness: "claude" } : { day }));
+      let stored = daily();
+      for (let step = 0; step < 10; step++) {
+        if (step === 1 || step === 5) {
+          const dest = 1 + pick(2);
+          truth[0]! -= 40;
+          truth[dest]! += 40;
+        }
+        if (step === 3) truth[3]! -= 50; // a correction, not a move
+        if (step !== 1) truth = truth.map(n => n + 1 + pick(20));
+        // With one separate label and one counter per project, main retains each project's high-water mark.
+        main = main.map((n, i) => Math.max(n, truth[i]!));
+        const { after, plan } = run(stored, daily());
+        if (plan.held.length) holds++;
+        const published = total(after);
+        const upper = main.reduce((sum, n) => sum + n, 0);
+        expect(published).toBeGreaterThanOrEqual(truth.reduce((sum, n) => sum + n, 0));
+        expect(published).toBeLessThanOrEqual(upper);
+        if (published < upper) moves++;
+        stored = after;
+      }
+    }
+    expect(holds).toBeGreaterThan(0);
+    expect(moves).toBeGreaterThan(0);
+
+    // Two backfills on the same day. One exact twin is withheld, the other repo has independent growth.
+    for (let trial = 0; trial < 60; trial++) {
+      const day = recentDay(1 + pick(20));
+      const a = 1 + pick(200), b = 1 + pick(100), g = 1 + pick(200);
+      const label = pick(2) ? { day, client: "t3-stamped" } : { day, harness: "claude", client: "agent-sdk" };
+      const codex = { day, harness: "codex", client: "codex-cli" };
+      const old = [use("A", a, { ...codex, source: "backfill" }), use("B", b, codex),
+        use("Gits", g, { ...label, source: "backfill" })];
+      let state = [...old, use("repo", b, label)];
+      for (let step = 0; step < 2; step++) {
+        const repo = use("repo", b + g + 1 + pick(1000) + step * 1000, label);
+        state = run(state, [use("B", a + b, codex), repo], undefined, [use("repo", g, label)]).after;
+        expect(state).toEqual([...old, repo]);
+      }
     }
   });
 });
@@ -281,11 +584,14 @@ describe("#307 R1-1: each label that already stood apart keeps every counter, wh
     expect(labels(run(after, computed).after)).toEqual(labels(after));
   });
 
-  test("another project's growth cannot fund this family's loss", () => {
+  test("an SDK gain must match the generic project's net loss exactly", () => {
     const stored = [t3(300)];
-    const { plan, after } = run(stored, [sdk(100), sdk(200, { project: "brainlayer" })]);
+    const exact = [sdk(100), sdk(200, { project: "brainlayer" })];
+    expect(run(stored, exact).after).toEqual(exact);
+    const surplus = sdk(201, { project: "brainlayer" });
+    const { plan, after } = run(stored, [sdk(100), surplus]);
     expect(plan.held.map(h => h.reason)).toEqual(["would-lower"]);
-    expect(vectors(after)).toEqual({ ...vectors(stored), ...vectors([sdk(200, { project: "brainlayer" })]) });
+    expect(after).toEqual([...stored, surplus]);
   });
 
   test("mixed sources: a backfill-written legacy row beside rollup-written native rows holds the family on every retry", () => {

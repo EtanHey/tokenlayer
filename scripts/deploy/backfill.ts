@@ -3,7 +3,7 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ClickHouse, fixed } from '../../src/lib/clickhouse';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
-import { installErrorHandlers, writeOut } from '../../src/lib/egress';
+import { installErrorHandlers, writeErr, writeOut } from '../../src/lib/egress';
 import { verifySessionSchema } from '../../src/lib/session-schema';
 import { lockShipState } from '../../src/lib/state-lock';
 import { listJsonl, shipOnce, type ShipRoot } from '../../src/ship/ship';
@@ -11,18 +11,26 @@ import { listJsonl, shipOnce, type ShipRoot } from '../../src/ship/ship';
 export const lockBackfill = (statePath: string) => lockShipState('tokenlayer-backfill', statePath, 'Let that backfill end first.');
 
 export const FREE_FLOOR = 35 * 1024 ** 3;
+const spaceRefusal = 'backfill refused: hub free space after projected import must be >= 35 GiB';
+const unreachable = 'The store could not be reached.';
 // Match shipOnce's initial --since file selection; plain files still win over compressed twins.
-export function inventoryBytes(roots: ShipRoot[], sinceMs: number) {
-  return roots.flatMap(root => listJsonl(root.dir, root.kind === 'codex')).reduce((sum, path) => {
+function inventory(roots: ShipRoot[], sinceMs: number) {
+  let compressedFiles = 0;
+  const bytes = roots.flatMap(root => listJsonl(root.dir, root.kind === 'codex')).reduce((sum, path) => {
     const { size, mtimeMs } = statSync(path);
     if (mtimeMs < sinceMs) return sum;
     if (!path.endsWith('.zst')) return sum + size;
+    compressedFiles++;
     // -lv sums frame content sizes, including concatenated frames, without decompressing.
     const info = spawnSync('zstd', ['-lv', '--', path], { encoding: 'utf8', timeout: 30_000 });
     const decoded = info.status === 0 ? info.stdout.match(/^Decompressed Size:.*\((\d+) B\)/m)?.[1] : undefined;
     // Unknown frame size / unavailable CLI: conservatively budget 6x compressed bytes.
     return sum + (decoded === undefined ? size * 6 : Number(decoded));
   }, 0);
+  return { bytes, compressedFiles };
+}
+export function inventoryBytes(roots: ShipRoot[], sinceMs: number) {
+  return inventory(roots, sinceMs).bytes;
 }
 export async function checkSpace(ch: ClickHouse, bytes: number) {
   fixed(ch);
@@ -38,14 +46,21 @@ export async function checkSpace(ch: ClickHouse, bytes: number) {
   const projected = Math.ceil(bytes * factor);
   // ClickHouse 26.10 free_space excludes keep_free_space; add it back to count the 35 GiB floor once.
   const realFree = free + reserve;
-  if (![free, reserve, realFree, compressed, uncompressed, projected].every(Number.isSafeInteger) || projected < 0 || realFree - projected < FREE_FLOOR) throw Error('backfill refused: hub free space after projected import must be >= 35 GiB');
+  if (![free, reserve, realFree, compressed, uncompressed, projected].every(Number.isSafeInteger) || projected < 0 || realFree - projected < FREE_FLOOR) throw Error(spaceRefusal);
   return factor;
 }
 export class BackfillClient extends ClickHouse {
   override async insert(table: string, rows: readonly unknown[], token?: string) {
     // Serialized size also includes derived metadata and escaping, exceeding the source bytes.
-    await checkSpace(this, Buffer.byteLength(JSON.stringify(rows)));
-    return super.insert(table, rows, token);
+    try {
+      await checkSpace(this, Buffer.byteLength(JSON.stringify(rows)));
+      return await super.insert(table, rows, token);
+    } catch (error) {
+      // The plain client has no retries. Preserve a fixed reason before shipOnce drops the code.
+      if (error instanceof Error && 'code' in error && ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(String(error.code)))
+        throw Error(unreachable);
+      throw error;
+    }
   }
 }
 if (import.meta.main) {
@@ -65,9 +80,27 @@ if (import.meta.main) {
     { kind: 'claude', dir: expandHome(env.TOKENLAYER_CLAUDE_DIR ?? '~/.claude/projects') },
     { kind: 'codex', dir: expandHome(env.TOKENLAYER_CODEX_DIR ?? '~/.codex/sessions') },
   ];
-  const bytes = inventoryBytes(roots, sinceMs), factor = await checkSpace(ch, bytes);
+  const { bytes, compressedFiles } = inventory(roots, sinceMs);
+  if (compressedFiles && !Bun.which('zstd')) {
+    writeErr(`Backfill requires zstd on PATH to read ${compressedFiles} compressed file${compressedFiles === 1 ? '' : 's'}.`);
+    process.exit(1);
+  }
+  const factor = await checkSpace(ch, bytes);
   writeOut(`backfill inventory_bytes=${bytes} projected_bytes=${Math.ceil(bytes * factor)}; projected=ceil(decoded_inventory*(uncompressed>=1GiB?max(compressed/uncompressed,0.30)*1.25:2)); floor=35 GiB real free; real_free=free_space+keep_free_space`);
   await verifySessionSchema(ch);
-  const result = await shipOnce({ machine: env.TOKENLAYER_MACHINE, roots, clickhouse: ch, statePath, sinceMs, rateBytesPerSec });
+  const result = await shipOnce({ machine: env.TOKENLAYER_MACHINE, roots, clickhouse: ch, statePath, sinceMs, rateBytesPerSec, log: writeErr }).catch(error => {
+    if (!(error instanceof AggregateError)) throw error;
+    // Child errors can contain paths and data. Emit only fixed descriptions and counts.
+    const others = error.errors.filter(e => !(e instanceof Error &&
+      e.message.endsWith('zstd decode failed (corrupt, truncated or unreadable stream)')));
+    if (others.length === error.errors.length) throw error;
+    writeErr('Backfill failed: corrupt, truncated or unreadable zstd archive.');
+    if (others.length) writeErr(others.length + ' other file' + (others.length === 1 ? '' : 's') + ' also failed.');
+    if (others.some(e => e instanceof Error && (e.name === 'StoreUnreachableError' || e.message.endsWith(unreachable))))
+      writeErr(unreachable);
+    if (others.some(e => e instanceof Error && e.message.endsWith(spaceRefusal)))
+      writeErr('Backfill refused: projected free space below 35 GiB.');
+    process.exit(1);
+  });
   writeOut(`backfill files=${result.files} lines=${result.lines} bytes=${result.bytes}`);
 }

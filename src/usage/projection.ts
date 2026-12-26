@@ -71,7 +71,9 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
       enabled:!account.disabled && !authBlocked(c, now), rows:samples('weekly', weekly, wAt, wReset)});
     const fRows = samples('fable', fable, fAt, fReset);
     const fRate = fable.basis === 'measured' ? measuredPace(fRows, {at:fable.at,pct:fable.pct!,reset:fable.reset}, now, 1) : null;
-    const fEnd = fRate && fRate > 0 ? timestamp(fable.at+(100-fable.pct!)/fRate*HOUR) : null;
+    const capAt = fRate && fRate > 0 ? fable.at+(100-fable.pct!)/fRate*HOUR : null;
+    const fEnd = capAt !== null && fable.reset !== null && fable.reset > now && capAt >= fable.reset
+      ? null : timestamp(capAt);
     return accountFreshness({...account,
       left_pct:weekly.basis === null || weekly.pct === null ? null : round(100-weekly.pct), basis:weekly.basis, next_reset:wReset,
       fable_left_pct:fable.basis === null || fable.pct === null ? null : round(100-fable.pct), fable_basis:fable.basis,

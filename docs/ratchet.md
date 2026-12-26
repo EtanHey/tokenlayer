@@ -1,6 +1,6 @@
 Add a schema-1 row to `ratchet/rows.json`. Commands exit nonzero on failure; numeric measurements print a finite last line. `real` rows include bug/fix SHAs. CI publishes the main-versus-PR table, including report-only M1 rows.
 
-PR CI archives the exact base SHA's `ratchet/` and benchmark into a separate temporary directory. Its table, policy guard, and measurement scripts judge the candidate source. Editing the PR's judge/measurement files cannot disable that gate. Row removal, looser ceilings/regression bands, command/metric/runner/direction/kind changes, and changed provenance require **both** the `ratchet-change` label and the exact `ratchet-change: <id> <field>=<JSON value> ...` line printed by the guard in the PR body (`ratchet-change: <id> removed` for removal). Label/body edits rerun CI. Ordinary improvements need no exception.
+PR CI archives `ratchet/` and the benchmark from the merge commit's first parent into a separate temporary directory. Its table, policy guard, and measurement scripts judge the candidate source. Editing the PR's judge/measurement files cannot disable that gate. Row removal, looser ceilings/regression bands, command/metric/runner/direction/kind changes, and changed provenance require **both** the `ratchet-change` label and the exact `ratchet-change: <id> <field>=<JSON value> ...` line printed by the guard in the PR body (`ratchet-change: <id> removed` for removal). Ordinary improvements need no exception.
 
 The measured source tree is exported with `git archive --output` into a separate
 scratch directory, then extracted from disk. Archive size is not bounded by
@@ -19,21 +19,93 @@ helper. `python3 scripts/test-ratchet-archive.py` exercises the actual CI shell
 with an oversized fixture in both states, fault cleanup, source parity and
 policy rejection; its dependency-free fixture stubs only `bun install`.
 
+### The jobs of a CI run
+
+`ci` is the only check that `main` requires. It runs always and is green only when every other job ended with
+exactly `success`; failed, cancelled, skipped, missing and unreadable are red. A PR whose base is not `main` gets
+`ci (base is not main)` instead: its judge is that base's, and moving the PR to `main` must not carry the result over.
+
+**One run per push.** Opening, reopening or pushing to a PR starts CI. Adding a size label or editing the review
+record leaves the suites running. A second push can still cancel them and leave a red `ci` on the earlier run.
+Keep `if: always()` because GitHub treats a skipped required check as passing.
+
+After the five jobs succeed and before checkout, `ci` reads the current labels and body from GitHub. It fails
+if GitHub doesn't answer after three tries or returns a different head. Only `ci` gets pull request read access.
+If the disclosure was wrong, fix the label or the exact line and choose **Re-run failed jobs** or run
+`gh run rerun <run> --failed` with the run ID. When only the judge failed, only `ci` runs again on the PR.
+[GitHub retains outputs from jobs it skips on rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+The judge checks the four saved suite records against the same commits before using them.
+
+The check covers the disclosure at read time. Previously, removing either part started another run. Now even
+removing it after green leaves the check green. A reviewer can notice the removal, and the next PR run reads
+the changes. The push to main compares main with itself and won't catch a missing disclosure.
+
+**After changing the base to main, take main in and push.** Changing the base alone no longer starts a run.
+The job name selects `ci` only for a push to main or a PR with `github.base_ref == 'main'`. A stacked PR's
+green check therefore cannot satisfy main's requirement. Without a qualifying `ci` the merge stays blocked.
+
+Do not add an early check named `ci` while the suites run. PR #455 tested three alternatives. A first job that is also
+named `ci`, whether it fails or is cancelled, counts beside the real one, and the PR stays `BLOCKED` after a green
+result. A check made through the API needs a write right, waited 2 minutes for a machine, landed among the checks of
+another workflow and stays pending until something ends it.
+
+| Job | What it runs |
+|---|---|
+| `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow |
+| `suite-main-parallel`, `suite-main-serial` | One phase each of the unit suite on `main`'s tree |
+| `suite-pr-parallel`, `suite-pr-serial` | The same on the PR's tree |
+| `ci`, after all of them | First that each job above succeeded, then the judge and every other row, on both trees, on one machine |
+
+There are only two stages, because every stage waits for a free machine again when many PRs run at once. "Main" is the
+commit that GitHub merged the PR into (the first parent of the merge commit), which is the same for every job of a run.
+
+The four suite jobs use the base's runner, `ci-unit-suite.mjs parallel` or `serial`. Each prints its result (commit,
+side, phase, passed count, and passed and skipped tests per file) into its own job output. In the job `ci` the
+same runner takes the two results of a tree instead of running it, lists the tree's test files itself, and accepts
+only results that together hold exactly those files. A failed suite on `main` stays "main is red". A result that is
+missing, malformed or about another commit fails the job before the judge starts (`ci-unit-suite.mjs check`). After a
+red job the judge does not run: the red job's own log names the failed tests, and a warning says when `main`'s suite
+is red as well.
+
+**Who can write a result.** GitHub ties a job output to the job that set it. `main`'s two jobs check out `main` and run
+the base's runner, so no code of the PR runs on the machine that makes `main`'s number. Artifacts and caches are not
+used for results: any job of a run can write those. As before, a PR can change `.github/workflows/ci.yml` itself, so
+workflow changes need review.
+
+**PRs with an older base.** The event's `base.sha` can lag behind the base GitHub merged into. Using it for policy
+would charge the PR for limits already raised on the base. The judge, rows, trusted files, suite runner and baseline
+measurements all use the first parent of this run's merge commit. The judge resolves `github.sha^1` locally.
+Both sides of the suite read that parent through the API before checkout. A push to main uses `github.sha` itself.
+
+GitHub builds `refs/pull/N/merge` with the target first and the PR head second, even for a fork or a head
+that is itself a merge. [Conflicts prevent a pull_request run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+After a base change, GitHub can still run the merge into the old branch. For PRs targeting main, `ci` checks
+immediately after checkout that the first parent lies on main's first-parent history before loading policy.
+A stacked branch can become an ancestor through a merge without ever being main's head. If the check fails,
+merge main into the PR and push. Rerunning keeps the same merge commit.
+
+A stacked PR uses its target branch's judge. Its check is named `ci (base is not main)`, so moving it to main
+requires a fresh `ci` result. If that branch predates phases, the four suite jobs say so and leave both suites
+to run in sequence in `ci`.
+
+The timed rows stay together in the job `ci`: redactor speed is measured on both trees on that machine, and ingest
+alternates between them.
+
 First-adoption boundary: base `e1cd4224f3d6adc84f46c899cf043f5702104667` predates this guard. Only that SHA runs its own trusted legacy measurements and then the new candidate judge; that reviewed bootstrap cannot prove the new guard's trust until merged. Every later base must supply the guard; there is no generic fallback. Workflow changes still require review; the lead must separately require this check in branch protection.
 
 Bun and ClickHouse on PATH are required. Under Node, the runner looks up Bun once per batch of rows that includes direct `bun` commands. It skips relative and empty PATH entries, so a tree under measurement can never supply its own `bun`, and it skips any `bun` linked to the vite-plus executable `vp`. If no usable Bun remains, direct Bun rows report missing measurements and independent rows still run. The baseline install still requires Bun before measurements begin.
 
 Unit-test count must be at least main's passing count, so removed/skipped tests reduce it. Integration tests must execute without skips.
 
-Throughput uses a trusted median-of-five benchmark on both source trees: >=15 MB/s and >=75% of main. A green main push measures the trusted main tree, then a separate main-only write job commits `max(existing floor, floor(0.8 * median * 100) / 100)`. It never lowers the floor, refuses nonfinite medians, and rejects a push if main advanced meanwhile. The token is read-only on PR runs. The bot's floor-only commit does not trigger another Actions run. The M1 floor remains 20 MB/s, report-only until R1.
+Throughput uses a trusted median-of-five benchmark on both source trees: >=15 MB/s and >=75% of main. After a green main push, a separate read-only job puts a raised floor, `max(existing floor, floor(0.8 * median * 100) / 100)`, in its job summary as a diff. It commits nothing: apply the diff with a normal PR. Nonfinite medians are refused. The M1 floor remains 20 MB/s, report-only until R1.
 
 Local: `RATCHET_BASE_REF=origin/main node /path/to/trusted/ratchet/table.mjs ratchet/rows.json`. Approved migrations also need a saved PR event in `GITHUB_EVENT_PATH`; omit it to verify fail-closed behavior. Main push runs compare main against itself, since PR policy was checked before merge.
 
 R1 numeric max rows may specify `allowance` (absolute units), `growth` (fraction of main), or both; the budget is main plus the smaller allowance. Missing main measurements fail. All changes to these fields on existing rows require the existing `ratchet-change` label and exact per-row disclosure; they cannot silently relax a ceiling.
 
-The trusted base archives its R1 harness and fixtures, then imports each source tree's serializers, shipper and schema. Policy is checked against the PR base; measurements use `origin/main` in the same job, including stacks. One run-scoped receipt per tree shares the expensive replay across rows and never reuses a previous invocation.
+The trusted base archives its R1 harness and fixtures, then imports each source tree's serializers, shipper and schema. Policy is checked against the PR base; measurements use the commit that `main` had when the run started, including stacks. One run-scoped receipt per tree shares the expensive replay across rows and never reuses a previous invocation.
 
-The replay generates 50,000 deterministic lines and verifies every row through FINAL. The judge samples `ship-ingest-rows-s` using five alternating base/PR pairs through the same trusted harness, comparing the two medians and printing all ten samples. Each sample includes production parsing, batching and confirmed inserts at unlimited replay rate. `--ingest-sample` never reuses a receipt. Keep ingest throughput report-only until three CI runs justify a band of at least 25%; local measurements do not establish shared-runner variance. Append-to-FINAL lag is one observed replay per tree.
+The replay generates 50,000 deterministic lines and verifies every row through FINAL. The judge samples `ship-ingest-rows-s` using five alternating base/PR pairs through the same trusted harness, comparing the two medians and printing all ten samples. Each sample includes production parsing, batching and confirmed inserts at unlimited replay rate. `--ingest-sample` never reuses a receipt. A PR whose median is below 75% of the base's fails. Append-to-FINAL lag is one observed replay per tree.
 
 Numeric CI rows may set `reportOnly: true`: they still run, display main/PR values, budget and delta, and show REPORT ONLY without gating on the threshold. Missing/failed measurements still fail. Changing this flag on an existing row requires the same exact disclosure and label as other policy changes. Use report-only CI wall times alongside `runner: m1` twins until deployment activates hardware measurements; CI still reports M1 rows as pending deploy.
 
@@ -47,7 +119,7 @@ M1 rows are report-only until deployment; `bun ratchet/live.ts <row-id>` reads l
 A row that turns red appends one line to the orc outbox, `### tokenlayer-ratchet → @tokenlayer-lead @orc — <time> FAIL <row>: value <v>, threshold <limit>`,
 and one `cleared` line when it turns green again; nothing while it stays the same or while a probe prints `skip`. State: `~/.config/tokenlayer/ratchet-live-state.json`.
 Rows that cannot be measured are a state of their own (next section), and several of them share one line.
-`TOKENLAYER_RATCHET_OUTBOX` is required; `TOKENLAYER_RATCHET_OVERRIDE='{"row": value}'` forces values for a proof run (lines say `(override)`).
+`TOKENLAYER_RATCHET_OUTBOX` is required; `TOKENLAYER_RATCHET_OVERRIDE='{"row": value}'` forces values, or what a probe prints as JSON, for a proof run (lines say `(override)`).
 `ch_live_query_p95_ms` posts only on its second failing run in a row (below), so forcing it red takes two runs.
 
 #### Rows that cannot be measured
@@ -66,7 +138,7 @@ cleared 10 rows, measured again and good: <row>, <row>, …; load 8.2; still not
   went missing in that run share one line; when three or more were missing before a run, all that come back good share
   one. One broken probe takes two rows with it (both hub latencies, a Mac's two heartbeats), and two lines bury nothing.
   Three have a cause in common. With one or two missing rows, or only one piece of news, each row has its own line, with
-  its limit: `FAIL <row>: value MISSING, threshold <limit>`.
+  its limit: `FAIL <row>: value MISSING, threshold <limit>`. Hub and heartbeat probes can append the reason on either line.
 - `load` is the Mac's 1-minute load, read after each row; the line has the highest one read after the rows it names.
 - If other rows were missing already, the line says `2 more rows could not be measured, 6 in all: …`.
 - A row that was measured and is over its limit always has its own line, above the shared one.
@@ -86,7 +158,7 @@ closes the alarm and does not say the row is good. Under a new name, or when it 
 
 So whoever reads only the lines knows the state of every row after each run. The one exception is
 `ch_live_query_p95_ms`, whose first failing run is only in the log. The states in the state file are `pass`, `fail`,
-`missing` and `fail, missing`. A file without a `version` is from before this rule, when `fail` meant either kind of
+`missing`, `fail, missing` and `unknown` (after a damaged file, below). A file without a `version` is from before this rule, when `fail` meant either kind of
 failure. It is read as missing: still missing posts nothing (its `FAIL` is open already), good posts `cleared`, and over
 its limit posts an own `FAIL`, at worst a second time. `fail` in the job's log line has all rows that are not good,
 missing ones included.
@@ -94,12 +166,54 @@ missing ones included.
 The new state is saved together with its lines (`unsent`) before they are appended to the outbox, and without them
 after. A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the
 outbox does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of
-the append, or if the outbox was emptied before the next run. If the state cannot be saved, the lines are posted anyway
-and the job fails; they may then repeat too. A power cut is not covered (nothing is flushed to the disk by force).
+the append, or if the outbox was emptied before the next run. If the state cannot be saved, the job fails, and of
+its new lines only `FAIL` is posted; that may repeat at every run. `cleared` waits for a run that can save: a row whose end
+was told but not saved would fail again unheard. The next run also reads the outbox for a `FAIL` newer than the state, and
+then tells how that row is. `ch_live_query_p95_ms`, which cannot count two runs without a saved state, posts nothing. A
+power cut is not covered (nothing is flushed to the disk by force).
 
-Before rolling back `ratchet-live`, post any lines under `unsent` in `ratchet-live-state.json` by hand.
-The old job drops them. After rollback, compare the `fail` list in the job log with the open alarms.
+Before rolling `ratchet-live` back to a job whose state file has no `version`, post by hand those lines under `unsent` in
+`ratchet-live-state.json` that the outbox does not have yet: the old job drops them. It also posts a second `FAIL` for a
+row that was missing already. After the rollback, compare the `fail` list in the job log with the open alarms.
 The old job can leave the `ch_live_query_p95_ms` alarm open after recovery.
+A rollback to the version before the store's clock counts a reading by that clock still under `waiting` together with the
+next one by the old clock: remove nothing, but check the first `ch_live_query_p95_ms` line after the rollback by hand.
+An old job reads the rest of a newer file. It drops `causes` and `unreadable`, so it is quiet again in the cases below, and
+posts a row that is `unknown` when it next measures it, on a line of its own.
+
+#### A quiet job means that it measured and that all is well
+
+Four things once kept it quiet without that being so. What the owner sees now:
+
+- **An alarm turns into another one on the same row.** A row whose one `fail` can mean things that call for different
+  actions also gives its cause, a word from a fixed list (`CAUSES` in `ratchet/live-schedule.ts`), kept under `causes` in
+  the state file. A new cause posts one more `FAIL`; the same cause with other numbers posts nothing. `claude_burn_2h` has
+  `under`, `over` and `no target`. `hub_tells_the_truth` has a set: which answer the accounts call for, and for each Mac
+  its wake job or its threads. Its line lists every fault, so the last one is the whole truth, also when one of two ends.
+  A fault ends when its own Mac was read and is well, also while the other one sleeps: `cleared hub_tells_the_truth: nothing
+  is wrong where the job could look (the M4 is not reachable)`. A Mac that cannot be looked at does not end its own fault: a
+  line posted meanwhile says `not looked at now, still open: M4 threads`. An alarm that is open when this version is
+  installed has no cause yet and is posted once more.
+- **The state file is damaged:** not JSON, or a value in it of a kind this job never writes. The job measures and posts as
+  always. One `NOTE the alarm job's saved state was damaged (kept as ratchet-live-state.json.damaged): …` says so, once; it
+  opens no alarm, so nothing clears it. Every row is `unknown` then and is posted when it is next measured, good ones in one
+  `cleared` line, because an alarm of theirs may have been open; an alarm that was open is posted a second time. The next
+  damaged file replaces the copy. Whole lines in the list `unsent` that have the shape of a line this job writes are posted
+  from the damaged text; one that is cut off is lost, and nothing else in the file is ever posted. `ch_live_query_p95_ms`
+  still needs two failing runs: the first after the damage counts as the first of two.
+  A damaged file that also cannot be replaced (a full disk, say) is found again by every run. The `NOTE` then comes once a day,
+  read back from the outbox, and apart from it only rows that fail are posted, at every run. The job exits 1 each time.
+- **An answer cannot be read.** Not the same as `skip`, which means that there is nothing to measure (the M4 sleeps, T3 is
+  closed) and holds the row for as long as that lasts. A probe that got an answer that says nothing prints
+  `{"value": "skip", "unreadable": "<why>"}`. The row is held, with the reason in the log, and when that has lasted 60 minutes
+  and at least five runs in a row it is missing: `FAIL <row>: value MISSING, threshold <limit>; <why>, for 60 min`. A provider
+  that refuses or a hub that restarts is over in minutes, and two readings with a sleeping Mac or a corrected clock between
+  them prove no hour. A readable run, or a `skip`, starts both again.
+- **ssh to the M4 is refused or cut off.** The grace after a wake is given only when the M4's own clock is in the answer.
+  A refused key or broken command makes `usage_json_age_s` and `ship_heartbeat_age_s_m4` missing at once.
+  If the age probe stops ssh at 13 seconds, it counts as unreadable and posts after five consecutive runs over at least
+  60 minutes. When ssh itself reports that the M4 is unreachable, the row stays quiet. `hub_tells_the_truth` treats a
+  broken probe as unreadable. `ship_heartbeat_failing_m4` stays held because the age row raises the alarm.
 
 `claude_burn_2h` catches an idle Claude week (whatever is left at the weekly reset is lost) and a week burnt too fast.
 It reads the hub's own `anthropic-ratelimit-unified-7d-utilization` and `-7d-reset` in `proxy_usage.ratelimit`
@@ -125,13 +239,39 @@ No quiet hours. Its posts read in words, times in Israel time with IST/IDT:
 `FAIL claude_burn_2h: under half the target: Claude ran 0%/h for the last 2 h and 0%/h for the last hour against a 1%/h
 target (alarm under 0.5%/h for 2 h or over 2%/h for 1 h); target = (45% of the week left − 8% reserve) / 37 h until the
 reset Sat 03:00 IST`. A probe judges against its own threshold by printing `{"value", "threshold", "say"}` as its last
-line; `threshold: null` means report only. A probe that judges two sides adds `"fail"`, which decides the row.
+line; `threshold: null` means report only. A probe that judges two sides adds `"fail"`, which decides the row, and `"cause"`.
 Without `threshold` and `fail` the row's own ceiling judges, and `say` follows `value <v>, threshold <limit>; ` in the post.
 A last line that starts with `{` but is not valid JSON is MISSING for that row only; the line itself is not logged.
 
-`ch_live_query_p95_ms` says what else was going on while it was timed (`ratchet/live-moment.ts`), for example
-`FAIL ch_live_query_p95_ms: value 271.4, threshold ≤ 250 ms; load 19.2; at most 2 merges at once (3.4 GB); at most 3
-other queries at once, the longest 12.4 s (Insert)`. It reads the Mac's 1-minute load, `system.merges` and
+`ch_live_query_p95_ms` judges the store, by the store's own clock: `elapsed_ns` in the `X-ClickHouse-Summary` header of
+each answer. The probe timed the whole trip by its own clock before, so on a busy Mac its own wait for a processor
+counted as query time. On 26 December 2026 it failed three runs in a row (355.7, 441.8 and 276.7 ms); during the third,
+the same query from an ordinary shell had 95 of 100 answers under 122 ms. That the wait was the cause is likely, not
+proven, so the line says both numbers.
+
+- **What the header covers** (measured on 26.10): from the request being there to the whole result being ready. A
+  client that reads slowly does not count: an answer left unread for 1.5 s still said 19 ms, while `query_duration_ms`
+  in `system.query_log` said 1,568. It needs `wait_end_of_query=1`, which `src/lib/clickhouse.ts` always sets; without
+  it the header goes out with the first block and said 305 of 917 ms. A request that arrives in pieces would count, but
+  the probe's arrives in one.
+- **No header, or one that cannot be read, in any of the 20 answers is `MISSING`**, never the other clock. So is an
+  answer that is not the query's result, one or more lines of a session and its count: an error can come with status 200.
+- **What this row cannot see:** a slow way to the store. That is a busy Mac, a store too busy to take up a connection, or
+  a slow answer on its way back, and the dashboard would feel all three. The line says it beside the value
+  (`20 trips took up to 277 ms here`, the slowest of the 20 by the probe's own clock), but only trips so slow that the
+  20 do not fit in `timeout_s` fail the row, as `MISSING`.
+- **The job's own time has its own row, `ch_live_query_trip_p95_ms`:** the second slowest of 20 more trips of the same
+  query, by the job's own clock. It is report only. Limit 5 s: over ten times the worst reading of 26 December, so it
+  marks a job that is starved and not one that is merely busy. Nothing posts it, so a slow way to the store is seen
+  only by whoever reads the log.
+
+A live row with `reportOnly: true` in `ratchet/rows.json` is only in the job's log, under `say`, at every run: `value
+302.2, threshold ≤ 5000 ms; load 24.5; report only`, with `over the limit` when it is, and `value MISSING` when there is
+no reading. It has no state, never fails or posts, and is not counted when several rows are missing.
+
+The line also says what else was going on (`ratchet/live-moment.ts`), for example
+`FAIL ch_live_query_p95_ms: value 271.4, threshold ≤ 250 ms; 20 trips took up to 290 ms here; load 19.2; at most 2
+merges at once (3.4 GB); at most 3 other queries at once, the longest 12.4 s (Insert)`. It reads the Mac's 1-minute load, `system.merges` and
 `system.processes` before the first of the 20 runs, between runs and after the last, never during one, and prints the
 most seen at any reading. Its own queries share a query id prefix and are left out; query text is never read. A failed
 reading leaves the number alone and is named: `merges not read (no right)`, `(timed out)` or `(failed)`, or
@@ -141,8 +281,9 @@ that table's last, and is given a second to end on the server before the next ru
 line in the job's log, to compare a red one with.
 
 This row, and only this one, posts when two runs in a row fail (`TWICE` in `ratchet/live-schedule.ts`). The p95 of 20
-reads is the second slowest, so two reads hit by a moment of load fail a run: on 25 December 2026 five such alarms were
-posted while the query was fine, and four of them were gone at the next run. The limit is still 250 ms.
+reads is the second slowest, so two reads hit by a busy moment fail a run: on 25 December 2026 five such alarms were
+posted while the query was fine (still by the probe's own clock), and four of them were gone at the next run. The limit
+is still 250 ms.
 
 - The first failing run posts nothing. Its value and moment are in the job's log, ending in `not posted: posts if the
   next run fails too`, and the state file keeps the value under `waiting`; the row itself stays `pass` there.
@@ -153,6 +294,9 @@ posted while the query was fine, and four of them were gone at the next run. The
   number. So ClickHouse being away also posts on this row's second run; the other rows that read it post at once.
   If a shared line is posted in that first run, this row is named in it, does not wait, and clears with the others.
 - A query that is slow only now and then, never in two runs in a row, is not posted. The log has every value.
+- A state file from before the store's clock (`version` under 3) can hold a slow run by the old clock under `waiting`. It
+  is dropped, so it is not the first of two; a run that could not measure (`null`) is kept. An alarm the old clock posted
+  ends with `cleared` at the first good run.
 
 `hub_refuses_with_room` catches the hub refusing a model although an account has room, as after an early weekly reset
 that nothing cleared. Value: Claude account and model pairs in a quota cooldown while a live usage read shows room.
@@ -161,9 +305,11 @@ one of the failures it is for. It reads usage once for each account that holds s
 none does. A cooldown that ends within 10 minutes, a stated reason other than quota, and a disabled account do not
 count; a cooldown of the whole account (the hub calls it `credential_quota`) counts once. "Room" means the five-hour window, the shared week and any other
 account-wide limit are all under 99% (the provider reports whole percents, and the switch calls 99% spent). A model
-with its own weekly limit (Fable) needs room there too, and that limit never holds back another model. An unreadable
-cooldown (one without a reason included) or usage read prints `skip` with the reason on stderr, unless another reading
-already proves a refusal. An unreadable credential list fails the probe. The posted line names the models, never the
+with its own weekly limit (Fable) needs room there too, and that limit never holds back another model. A window
+that has not begun (exactly 0% and no reset time) has room, by the same rule as the switch daemon's. An unreadable
+cooldown (one without a reason included) or usage read makes the answer unreadable (missing after an hour, above), unless
+another reading already proves a refusal. So does a list without any Claude account; when all are switched off it is zero. An
+unreadable credential list fails the probe. The posted line names the models, never the
 account; a key that does not look like a Claude model name is printed as `an unrecognised model`.
 
 A red row says what was seen, not that the switch daemon failed. The daemon clears only a plain `quota` hold with at
@@ -181,21 +327,34 @@ can also fall between an early reset and the daemon's clear: it then posts one F
   after T3 and the wake job run there again, if that was later. A delegated child that has its message but that T3 itself holds until the announced time does not count until then.
 - The wake job of a Mac leaves no status, an old one (over 5 minutes), or has had a problem for over 10 minutes.
 
-It prints `skip`, with the reason on stderr, while the M4 sleeps, is away or just woke, while T3 does not run on a Mac, and
-while a problem is younger than its limit, unless another part already proves a fault. A hub that cannot be read is
+It is held (`{"value": "skip", …}` with the reason, and with the parts it could not look at under `unread`) while the M4 sleeps, is away or just woke, while T3 does not run on a Mac, while
+every account is switched off, and while a problem is younger than its limit, unless another part already proves a fault. A
+hub that lists no account, and an M4 that answers without its clock, are unreadable (missing after an hour, above). A hub that cannot be read is
 `MISSING`. The posted line says in words what is wrong and names no thread or account.
 
-Install from a merged tree (the job runs from a snapshot, so a worktree cleanup cannot break it). Set `OUTBOX` to the orc outbox file first; its path stays out of this public repo:
+#### The snapshot the job runs from
+
+The [after-merge install](after-merge-install.md) replaces this copy of a merged tree and keeps the old one in its backups.
+Never replace it by hand: a failure half-way leaves no alarm job. Only an M1 without a copy needs this, after a
+[pin](pinned-installs.md#pin-a-single-mac). First make the copy:
 
 ```sh
-dest=~/.config/tokenlayer/ratchet-live; rm -rf "$dest.new"; mkdir -p "$dest.new"
-git archive origin/main | tar -x -C "$dest.new" && rm -rf "$dest" && mv "$dest.new" "$dest"
-TOKENLAYER_RATCHET_OUTBOX=$OUTBOX scripts/deploy/setup.sh ratchet-live   # later runs keep the installed outbox
+dest=~/.config/tokenlayer/ratchet-live
+test ! -e "$dest" && test -s ~/.config/tokenlayer/app/current/ratchet/live-schedule.ts && mkdir "$dest.new" &&
+  cp -Rp ~/.config/tokenlayer/app/current/. "$dest.new" && mv "$dest.new" "$dest" && echo copied
+```
+
+Without `copied`, look at what is there. A `ratchet-live.new` is an unfinished copy: look into it, rename it, and run the
+block again. After `copied`, install the job. If only this fails, repeat only this. `OUTBOX` is the orc outbox file; its
+path stays out of this public repo:
+
+```sh
+test -n "$OUTBOX" && TOKENLAYER_RATCHET_OUTBOX=$OUTBOX ~/Gits/tokenlayer/scripts/deploy/setup.sh ratchet-live m1
 ```
 
 Normal tests retain 40-trial shipper property smoke checks (`TOKENLAYER_PROPERTY_N` defaults to 40).
 Long `*.property.test.ts` entries are excluded from default discovery. `bun run test:property` explicitly
-runs them with `TOKENLAYER_PROPERTY_N=300`; the required `ci` job gives that step its own 10-minute budget.
+runs them with `TOKENLAYER_PROPERTY_N=300`; the `property` job, which the required `ci` check waits for, gives that step its own 10-minute budget.
 The full step retains all archive assertions and checks 300 completed operation sequences / 1,200 SIGKILLs.
 Ratchet commands and limits stay unchanged; their default measurements include the short smoke checks.
 
@@ -243,7 +402,7 @@ Run `bun test tests/lib/session-fixture-dates.test.ts` to check both rules.
 
 ### Local ClickHouse phase evidence
 
-The baseline and candidate suites run sequentially. The CI job sets
+The baseline and candidate suites run on separate machines. Every CI job that starts ClickHouse sets
 `TOKENLAYER_CH_TIMING_FILE` to a runner-temporary JSONL file and always renders it
 with `scripts/summarize-local-clickhouse.mjs`, including after a suite timeout.
 Each owned server records spawn-to-ready and teardown milliseconds. Teardown also
@@ -293,12 +452,11 @@ same option sequence and assertions while limiting the number of simultaneous
 starts. Hosted CI prints file wall times for these three suites after grading,
 including completed file timings from a timed-out suite.
 
-The `ci` workflow prepends the runner's own hostname to `/etc/hosts` on IPv4 and IPv6 loopback
-before the property and ratchet suites. It logs bounded `getent hosts` timings
+The `ci` and `test` workflows prepend the runner's own hostname to `/etc/hosts` on IPv4 and IPv6 loopback
+before their ClickHouse tests. They log bounded `getent hosts` timings
 before and after; the before probe may fail, while the after probe must succeed.
-The `test` workflow runs the ClickHouse tests without this hosts step.
-This tests the self-hostname DNS hypothesis on both suites without server flags.
-Revert that workflow step independently of the expanded boot diagnostics.
+Without the step, a ClickHouse start can wait out a resolver timeout of about 5 s.
+Revert it independently of the expanded boot diagnostics.
 Milestones distinguish DNS updates, metadata loading and listener protocols using
 fixed prefixes only. The trusted base keeps its older milestone vocabulary until
 adoption. Acceptance requires eight consecutive green hosted CI runs, recording

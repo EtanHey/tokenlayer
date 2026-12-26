@@ -22,7 +22,7 @@ in the counter comparison and remain counted in JSON. This is observation data, 
 
 Refresh failures leave the version read running and report `refresh` as `ok`, `failed` or `skipped`.
 `brew update` has a 120-second timeout and one try. A loaded Mac makes Homebrew slow (`brew info` hit 15 s in 6 of
-39 runs on 2026-11-15/16, against 0.5 s normally), so the read-only queries `brew info --json=v2` and `brew --cellar`
+39 runs over two days in mid-November 2026, against 0.5 s normally), so the read-only queries `brew info --json=v2` and `brew --cellar`
 are tried again when they time out: three tries with limits of 15, 45 and 90 seconds. A nonzero exit or unparsable
 output is final. `brew link` and `brew unlink` (in `run`) get 120 seconds and one try: they change the prefix, and
 the runner waits only for the process it spawned, not for anything that process started, so a second try could
@@ -42,12 +42,19 @@ in this run, no upgrade succeeded in the last 24 hours, the running process is t
 passed, Homebrew is not already working on the formula, and the probe passes on the version running now.
 Otherwise it records the reason (`up_to_date`, `version_failed`, `refresh_failed`, `rate_limited`,
 `running_mismatch`, `brew_busy`, `busy`, `busy_unknown`, `probe_baseline_failed`, `halted`, `locked`,
-`interrupted_run_pending`, `command_still_running`, `rollback_pending`). The last five, and `rollback_failed`,
-exit 1 so launchd's last exit code shows them.
+`interrupted_run_pending`, `command_still_running`, `rollback_pending`).
+
+For operators reading the JSON result, `up_to_date` means the linked version is current or newer and owns
+the listener. A missing listener or a different running keg gives `running_mismatch`. An unreadable listener
+or executable gives `busy_unknown`. This check neither starts the service nor sends a model request.
+
+**Exit 1** signals decisions needing attention in launchd's last exit code:
+`halted`, `locked`, `interrupted_run_pending`, `command_still_running`, `rollback_pending`, `rollback_failed`.
 
 **Enable switch.** Off unless `~/.config/tokenlayer/hubupdate.enabled` contains exactly `enabled`. Off is a full
-dry run: no fetch, upgrade, link, copy or restart; it records `would_upgrade_now` or the reason not. The launchd
-template never creates the file.
+dry run. It still runs `brew update` to refresh metadata before checking available versions. A successful
+refresh is required for `would_upgrade_now`. It skips package fetch, upgrade, link, copy and restart.
+The launchd template never creates the file.
 
 **Idle gate.** `GET /v8/management/observability/requests/in-flight` (CLIProxyAPI >= 8.0.70, management key) must
 read `in_flight: 0` on every poll (2 s) of a 20 s window; a non-zero poll restarts the window; a run waits up to
@@ -73,7 +80,16 @@ with `ANTHROPIC_BASE_URL` = the hub and `ANTHROPIC_API_KEY` = the access key; th
 `subtype: success`, `is_error: false`). After the listener and its version are verified, the probe gets up to three
 attempts, scheduled at 0, 25 and 50 seconds. All attempts share a 60-second window, and each command timeout
 is capped by the remaining time and the 25-second interval. The command runner may take extra time to reap a
-timed-out child before the next attempt. Fast success ends the sequence immediately. The target fields
+timed-out child before the next attempt. After a successful request, both upgrade and rollback check that the
+listener still runs the expected keg. Missing or unreadable observations get another look one second apart
+for up to five seconds. A wrong keg or a second PID change fails immediately.
+
+One replacement PID on the expected keg gets up to two confirmation requests, the first immediately
+and the second 25 seconds later if the first fails. The first needs its full timeout budget (normally
+25 seconds) left. A successful confirmation with the same verified PID ends the check. All observations
+and requests share the original 60-second deadline per phase, including confirmation. The probe report
+records `verificationFailure` as `no_listener`, `unreadable`, `wrong_version`, `second_restart`,
+`deadline` or `confirmation_failed` without including command output. The target fields
 `probeReadyAttempts`, `probeReadyIntervalMs` and `probeReadyWindowMs` configure this schedule.
 Then config and plist must still be byte-identical to the saved copies (the
 new version may rewrite its config on start); a change is a failure that rolls back and halts for a person. Only
@@ -132,15 +148,19 @@ is never deleted.
 hub URL, env file and key names, probe command, state dir, enable file, timings) has the live hub as default and
 can be overridden from a JSON file, which is how the stand-in rehearsal ran the same code.
 
-**Schedule.** The launchd template runs `run` every 30 minutes (`StartInterval` 1800); it is not installed.
+**Schedule.** The launchd template runs `run` every 30 minutes (`StartInterval` 1800), not at load.
 
 ## Lead deploy steps
 
-1. On the M1, check that the updater is idle. If the scheduled job is loaded, pause it with
-   `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. The updater job runs `bin/tokenlayer hubupdate run`
-   from the M1 checkout (`~/Gits/tokenlayer`, see its plist's `ProgramArguments`), so installing means fast-forwarding
-   that checkout to the merge commit and checking `git -C ~/Gits/tokenlayer rev-parse HEAD`. Do not run
-   `scripts/deploy/setup.sh pin` for this: it moves `app/current`, which on the M1 is the shipper's pinned release.
+1. On the M1, check that the updater is idle. It runs from the pinned release, not from a checkout. If
+   `~/.config/tokenlayer/app/current/.tokenlayer-commit` is not the commit you need, run the
+   [after-merge install](../../docs/after-merge-install.md), never a pin by hand: every pinned M1 job shares it.
+   The install loads the updater even if you had stopped it (first run after 30 minutes), so pause it afterwards
+   with `launchctl bootout "gui/$(id -u)/com.tokenlayer.hubupdate"`. Right before every such pause,
+   `launchctl print "gui/$(id -u)/com.tokenlayer.hubupdate"` must say `state = not running`; if a run is going,
+   wait for its end, since a pause can cut off an upgrade. Go on when
+   `~/.config/tokenlayer/app/current/scripts/deploy/setup.sh drift m1` prints `ok    hubupdate`; on `DRIFT`, run that
+   script with `hubupdate m1` and pause again. "Installed" below means `bin/tokenlayer` in `app/current`.
    Leave the CLIProxyAPI job running.
 2. Read the halt and journal status from `~/.config/tokenlayer/hubupdate-run/state.json`. If an existing
    halted rollback has a journal, use the installed `bin/tokenlayer hubupdate clear --halt`, then run

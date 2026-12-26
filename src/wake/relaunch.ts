@@ -6,7 +6,7 @@ import { BATCH, blocked, type Exclude, type Thread } from "./filter";
 export type Server = { pid: number; startedAt: string };
 /** A thread whose turn T3's own restart cut. */
 export type Cut = Thread & {
-  latest: boolean; cutAt: number;
+  run: number; latest: boolean; cutAt: number;
   /** T3 went on with it itself. */
   byT3: boolean;
   /** The cut turn was already T3's continuation of an earlier cut. */
@@ -18,12 +18,15 @@ export type Cut = Thread & {
   /** It was waiting for a person's answer. */
   asked: boolean;
 };
-export type CutVerdict = { thread: Cut; kind: "continued" | "due" | "left"; wake: boolean; reason: string };
+export type CutVerdict = { thread: Cut; relaunch: string; kind: "continued" | "due" | "left"; wake: boolean; reason: string };
 /** What the last relaunch did here. Counts and times only: the other Mac reads this file. */
-export type Relaunch = { at: string; previous: string; cut: number; continued: number; due: number; left: number; why: Record<string, number> };
-export type Seen = { version: 1; server: Server; relaunch: Relaunch | null };
-/** Threads this job continued after a relaunch: when, and which relaunch. */
-export type Continued = Record<string, { at: string; relaunch: string }>;
+export type Relaunch = { at: string; previous: string; cut: number; continued: number; due: number; left: number; why: Record<string, number>; olderOpen?: number; unreadable?: boolean };
+export type Interval = Pick<Relaunch, "previous" | "at">;
+export type Seen = { version: 1; server: Server; relaunch: Relaunch | null; pending?: Interval[] };
+/** Only the latest run of a thread can still need a message. Never put these ids in the shared relaunch record. */
+export type OpenCuts = Record<string, { run: number; cutAt: number; relaunch: string }>;
+/** Older records have no run number and identify the cut by relaunch alone. */
+export type Continued = Record<string, { at: string; relaunch: string; run?: number; cutAt?: number; outcome?: "unconfirmed" | "ended" }>;
 
 /** T3 continues cut turns itself, and tries a failed start again after one and after three more minutes. */
 export const WAIT_MS = 5 * 60_000;
@@ -63,19 +66,26 @@ export function parseSeen(text: string): Seen {
   const v = JSON.parse(text) as Seen, r = v?.relaunch;
   const time = (x: unknown) => typeof x === "string" && Number.isFinite(Date.parse(x));
   if (v?.version !== 1 || !valid(v.server) || r === undefined || r !== null && !(time(r.at) && time(r.previous) &&
-    [r.cut, r.continued, r.due, r.left].every(n => Number.isInteger(n) && n >= 0) && !!r.why && Object.values(r.why).every(Number.isInteger)))
+    [r.cut, r.continued, r.due, r.left, r.olderOpen === undefined ? 0 : r.olderOpen].every(n => Number.isInteger(n) && n >= 0) &&
+    (r.unreadable === undefined || typeof r.unreadable === "boolean") && !!r.why && Object.values(r.why).every(Number.isInteger)) ||
+    v.pending !== undefined && !(Array.isArray(v.pending) && v.pending.every(i => time(i?.previous) && time(i?.at))))
     throw Error("relaunch record unreadable");
   return v;
 }
 
 /** What becomes of each cut thread. "due" ones get the continue line once T3 has had its time and an account serves. */
-export function judgeCut(threads: Cut[], relaunch: string, serving: Serving | undefined, continued: Continued, exclude: Exclude[], now: number): CutVerdict[] {
+export function judgeCut(threads: Cut[], current: string, serving: Serving | undefined, continued: Continued, exclude: Exclude[], now: number, open: OpenCuts): CutVerdict[] {
   let room = BATCH;
   return threads.map((thread): CutVerdict => {
-    const say = (kind: CutVerdict["kind"], reason: string): CutVerdict => ({ thread, kind, wake: false, reason });
+    const prior = open[thread.id], relaunch = prior?.run === thread.run ? prior.relaunch : current;
+    const say = (kind: CutVerdict["kind"], reason: string): CutVerdict => ({ thread, relaunch, kind, wake: false, reason });
     const last = continued[thread.id];
     if (thread.byT3) return say("continued", "T3 continued it itself");
-    if (last?.relaunch === relaunch) return say("continued", "continued by this job after this relaunch");
+    if (last && (last.run === undefined ? last.relaunch === relaunch : last.run === thread.run)) {
+      if (last.outcome === "unconfirmed") return say("left", "continuation unconfirmed");
+      if (last.outcome === "ended") return say("left", "somebody ended it");
+      return say("continued", "continued by this job after this relaunch");
+    }
     const no = blocked(thread, exclude);
     if (no) return say("left", no);
     if (thread.stopped) return say("left", "somebody stopped it");
@@ -83,15 +93,16 @@ export function judgeCut(threads: Cut[], relaunch: string, serving: Serving | un
     if (thread.snoozedUntil !== null && thread.snoozedUntil > now) return say("left", "snoozed");
     if (thread.over) return say("left", "its turn was finished");
     if (thread.asked) return say("left", "it was waiting for a person's answer");
-    if (thread.continuation || last && now - Date.parse(last.at) < AGAIN_MS) return say("left", "cut again soon after it was continued");
-    if (now < Date.parse(relaunch) + WAIT_MS) return say("due", "T3 may still continue it itself");
+    if (thread.continuation || last && thread.cutAt - Date.parse(last.at) < AGAIN_MS) return say("left", "cut again soon after it was continued");
+    // Each new server gets its own chance to resume even a cut from an older restart.
+    if (now < Math.max(Date.parse(relaunch), Date.parse(current)) + WAIT_MS) return say("due", "T3 may still continue it itself");
     // Only Claude goes through the hub. For its models a relaunch changes nothing about a limit that still stands.
     if (thread.model.startsWith("claude-")) {
       if (!serving) return say("due", "it is not known whether an account serves");
       if (!serving.models[thread.model]) return say("due", "the hub's controller does not know this model");
       if (!serving.models[thread.model]!.serves) return say("due", "no account serves this model yet");
     }
-    return room-- > 0 ? { thread, kind: "due", wake: true, reason: "cut by the relaunch and not continued by T3" } : say("due", `waits its turn: ${BATCH} at a time`);
+    return room-- > 0 ? { thread, relaunch, kind: "due", wake: true, reason: "cut by the relaunch and not continued by T3" } : say("due", `waits its turn: ${BATCH} at a time`);
   });
 }
 export function tally(relaunch: Relaunch, verdicts: CutVerdict[]): Relaunch {
@@ -104,8 +115,10 @@ export const clock = (ms: number) => { const d = new Date(ms); return [d.getHour
 /** The one line for the orc inbox. */
 export function line(machine: "m1" | "m4", r: Relaunch, now: number) {
   const at = Date.parse(r.at), why = Object.entries(r.why).map(([reason, n]) => `${n}: ${reason}`).join("; ");
-  const turns = !r.cut ? "No turn was cut." : `${r.cut} turn${r.cut === 1 ? "" : "s"} cut: ${r.continued} continued, ` +
+  const older = !r.olderOpen ? "" : r.olderOpen === 1 ? " 1 cut from an earlier relaunch is still open." :
+    ` ${r.olderOpen} cuts from earlier relaunches are still open.`;
+  const turns = r.unreadable ? "The job could not read the cut turns." : !r.cut ? (older ? "No new turn was cut." : "No turn was cut.") : `${r.cut} turn${r.cut === 1 ? "" : "s"} cut: ${r.continued} continued, ` +
     (r.due ? `${r.due} to be continued from ${clock(at + WAIT_MS)} on if T3 has not and an account serves, ` : "") + `${r.left} left out${why ? ` (${why})` : ""}.`;
   return `### tokenlayer-wake → @orc — ${new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z")} ` +
-    `T3 RELAUNCHED on ${machine.toUpperCase()} at ${clock(at)}. Any hold on new delegated children is gone. ${turns}`;
+    `T3 RELAUNCHED on ${machine.toUpperCase()} at ${clock(at)}. Any hold on new delegated children is gone. ${turns}${older}`;
 }

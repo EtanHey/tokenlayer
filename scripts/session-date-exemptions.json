@@ -25,13 +25,13 @@
   },
   {
     "path": "ratchet/burn.ts",
-    "sha256": "4405ec14da8cb5284ceca16d234c2692702f05c77bd2591a8e803bd8bf315fee",
+    "sha256": "fcee744fb086b6266493aefcb73a672afdea97271c96a3925e8098b4e176d217",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
     "path": "ratchet/live.ts",
-    "sha256": "6e4ffd0adc51dca24f5185343c1325d24f6c0a341ffba2e865df5965bc35a7cb",
+    "sha256": "bb2dd67b3761a7803dd04ec5b4f3e4b9b9e351a9be6f33cebd023d95a3dbfb87",
     "classification": "audited numeric/date candidate",
     "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },
@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "5309baa21ccac7292c5d27e62e9015cb62ad13d3a49585279b600b64993741aa",
+    "sha256": "9bc2f52b93593dfdb37159a19815c5e145ff424574451bbe498510f4b25a3267",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -67,19 +67,19 @@
   },
   {
     "path": "src/fable/recovery.ts",
-    "sha256": "fdb53afb166b558117dd3c0319d0dbd336f4b424ed251ea208553c109de453e1",
+    "sha256": "aa0a1f4ecfdf1987be5f1f32c996cf010efb2bcf52638a85db87138d38132ce9",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
   {
     "path": "src/hubupdate/README.md",
-    "sha256": "5ef895c22edebf620a121da131c4e2d87a4e141a6751e89bc78abfa98f03b4b9",
+    "sha256": "767f2ab872728ed3a1464f09a05d6caaf967e2126e8b7b5787aea2ae126d5e82",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
     "path": "src/hubupdate/probe.ts",
-    "sha256": "56a4e186317ca20f95aa77292b7c84d661535f800623ce805bb0a84f1db8b0fd",
+    "sha256": "c173b13d1eb57596d672d34c4858a969d19e5d267787631352ea1da2895cee0f",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
@@ -169,7 +169,7 @@
   },
   {
     "path": "tests/fable/recovery.test.ts",
-    "sha256": "747a3b4c5e7b614adc430b657c45a7b7d6e36b87fcc37d148b7d6be9911b40b3",
+    "sha256": "5474ac923e9896963d352c589252c02a77c81b1f2e91fd813a443df62cf8aadb",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
@@ -295,7 +295,7 @@
   },
   {
     "path": "tests/jev/drain.test.ts",
-    "sha256": "8fbe29860fb32deaca99641fd015191274154ea15e7f3c41188fe804b17f73fc",
+    "sha256": "8aca84e7233c5589549ebea03765f2aea9e919bafca4f57aaa71440a13727e09",
     "classification": "TTL-exempt fixture",
     "reason": "Jev accounting ledger and systemone_calls rows; neither is session_events and neither has its session TTL."
   },
@@ -349,7 +349,7 @@
   },
   {
     "path": "tests/ratchet/burn.test.ts",
-    "sha256": "4abe9c66e51ee9d2be4e0d0a6284a3f648942b7a8c5446c28890987d0a55c204",
+    "sha256": "e7c3462a01630ca9ed0b359000c388e49f799a733eb4d77fcdf09760c9716bf2",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },
@@ -367,13 +367,13 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "afd4cda2b776038c50dfc42582260bfab44659f120ad45d809bef2dd5f6fa91c",
+    "sha256": "bc1b177d5a146e2126b504ea00e7199ec924c3564b0b758c1f1c2716cfa92186",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },
   {
     "path": "tests/ratchet/usage-age.test.ts",
-    "sha256": "190d36a76978f663f71146de84826d9a576a340c8345f6314acf619b2723c6ad",
+    "sha256": "d48940d5a8521c3a3615c9f089a2453356b6c898d49829af97c2adb17875c161",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },
@@ -427,7 +427,7 @@
   },
   {
     "path": "tests/usage/projection.test.ts",
-    "sha256": "e6067cdb42c5ead1f59a04e990f3a3b1f5630f502cffc5f27f90126b7ffec9e5",
+    "sha256": "e239dc5abec3a5e7f9da8f77caf14babee26f7d9c9822b38d6703c0d804f0456",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },

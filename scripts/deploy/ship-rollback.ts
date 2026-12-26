@@ -52,7 +52,7 @@ export async function rollbackShip(change: () => void, restart: boolean, backup?
     for (const unlock of unlocks) unlock();
   }
   if (loaded !== 0 && !restart) return 'stopped';
-  try { await bootstrap(label, plist); }
+  try { await bootstrap(label, plist, true); }
   catch (cause) { throw Error(`rollback applied but bootstrap of ${label} failed`, { cause }); }
   return 'loaded';
 }

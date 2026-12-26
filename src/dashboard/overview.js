@@ -281,7 +281,7 @@
       for (const a of starts) if (first && enabled(a.acct) && starts.indexOf(a)>starts.indexOf(first)) notes.push(`${a.acct.label} waiting behind ${first.acct.label} (fill-first)`);
       if (demand === null) notes.push('Pool demand unknown; no recent-pace projection');
     } else if (routing) {
-      notes.push('Split by model family; each account projected on its own pace');
+      notes.push('Each account projected on its own pace');
       if (!['OFF','ON'].includes(routing.applied)) notes.push(`Routing state unconfirmed (${routing.applied ?? 'unknown'})`);
     }
     const cap = 100 * models.length;
@@ -1532,6 +1532,30 @@
         held: held ? held.map(({ t }) => ({ t, v: 0 })) : null },
       drainCap: Math.max(2, Math.ceil(Math.max(0, ...dRec.map((p) => p.v), ...dProj.map((p) => p.v)) / 2) * 2) } };
   }
+  /** What an account serves now, from the hub's read-back catalogs and priorities, never from the saved role: each model
+   * goes to the one highest-priority account whose catalog has it. Off keeps its own words. */
+  function servesWords(acct, routing, accounts) {
+    if (!routing || routing.mode !== "partition") return "Serves all Claude models by priority";
+    const all = accounts || [], has = (a, m) => a.models.includes(m);
+    if (!all.length || all.some((a) => !a.models || !a.models.length)) return "What it serves now could not be read";
+    const top = (m) => {
+      const serving = all.filter((a) => has(a, m)), best = Math.max(...serving.map((a) => a.priority ?? 0));
+      const first = serving.filter((a) => (a.priority ?? 0) === best);
+      return first.length === 1 ? first[0] : null;
+    };
+    const models = [...new Set(all.flatMap((a) => a.models))];
+    if (models.some((m) => !top(m))) return "No account goes first now";
+    const names = (list) => {
+      const out = root.ModelFamilies.namedModels(list, models, ["fable", "opus", "sonnet", "haiku", "other"]).map((f) => f.name);
+      return out.length > 1 ? out.slice(0, -1).join(", ") + " and " + out[out.length - 1] : out[0];
+    };
+    const mine = (m) => top(m).credential === acct.credential;
+    const first = models.filter(mine), next = models.filter((m) => has(acct, m) && !mine(m));
+    if (first.length === models.length) return "Serves every Claude model first";
+    if (!first.length) return `Next in line after ${top(next[0]).label}`;
+    return next.length ? `Serves ${names(first)} first; next in line after ${top(next[0]).label} for ${names(next)}` : `Serves ${names(first)} only`;
+  }
+
   /** Sort keys for a card or an account: share left (0..1), next reset, runway; unknown sorts last. */
   function sortKeys(lab, now) {
     const cap = lab.cap || 100, left = lab.used === null || lab.used === undefined ? Infinity : (cap - lab.used) / cap;
@@ -1550,7 +1574,7 @@
     readingGaps, gapWords, segments, vendorPace,
     locationNote,
     refreshWords, agyRefreshWords, newerAgy, keepAgy, usableAgy, claudeLab, vendorLab, MIN_HISTORY_HOURS, markSvg, MARKS,
-    VIEWS, PACE_LOOKBACKS, lookbackHours, lookbackLabel, paceCoverage, vendorCoverage, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, sortKeys, whyWords, roughStats };
+    VIEWS, PACE_LOOKBACKS, lookbackHours, lookbackLabel, paceCoverage, vendorCoverage, measuredWords, measuredRows, meterForecast, sumForecasts, usualStats, usualLab, accountLab, servesWords, sortKeys, whyWords, roughStats };
 
   const PAGE = typeof document !== "undefined" && document.body ? document.body.dataset.page : null;
   if (!["usage", "agents", "spend"].includes(PAGE) || !document.getElementById) return;
@@ -2280,12 +2304,6 @@
         meterTile("5-hour limit", { quiet: "Not reported by the hub" }, now)]) + `<dl class="stats">${statsHtml(shown)}</dl>`);
     appendChart(section, shown, rng, { id: `claude-${acct.credential}`, aria: `${acct.label}: weekly percent left, recorded and predicted`, legend: "Weekly" });
     section.insertAdjacentHTML("beforeend", meterForecastsHtml(others));
-  }
-  function servesWords(acct, routing, accounts) {
-    const fableAcct = (accounts || []).find((a) => a.role === "fable");
-    if (acct.role === "fable") return "Serves Fable only";
-    if (acct.role === "other") return "Serves Opus, Sonnet and Haiku" + (fableAcct && routing && routing.spill ? `; moves to ${fableAcct.label} when out` : "");
-    return "Serves all Claude models by priority";
   }
   /** Antigravity read from agy: per pool, its models, its two meters, then (with 2 h of readings) the weekly line. */
   function agyBody(body, lab, rng) {
