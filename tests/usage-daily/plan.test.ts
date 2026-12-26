@@ -168,13 +168,14 @@ describe("a session's folder appears or disappears", () => {
     expect(plan.held).toEqual([]);
   });
 
-  test("partial evidence holds both sides and still publishes distinct usage", () => {
+  test("partial evidence keeps only the loss and reports a possible double count", () => {
     const old = use("(other)", 100, { input_tokens: 10 });
     const growth = use("repo", 13, { model: "another" });
     const computed = [use("repo", 100, { input_tokens: 9 }), growth];
     const { after, plan } = run([old], computed);
-    expect(after).toEqual([old, growth]);
-    expect(plan.held).toMatchObject([{ project: "(other)", reason: "would-lower" }]);
+    expect(after).toEqual([old, ...computed]);
+    expect(plan.held).toMatchObject([{ project: "(other)", day: DAY, reason: "would-lower",
+      warning: "110 tokens may be counted twice" }]);
   });
 
   test("new use in the sending and receiving projects is still published", () => {
@@ -183,13 +184,21 @@ describe("a session's folder appears or disappears", () => {
     expect(run(stored, computed).after).toEqual(computed);
   });
 
-  test("two indistinguishable destinations stay held, even on retry", () => {
-    const stored = [use("(other)")];
+  test("a warning counts reasoning inside output and names a reasoning-only loss", () => {
+    const old = use("repo", 100, { reasoning_tokens: 20 });
+    expect(run([old], [use("repo", 90)]).plan.held[0]?.warning).toBe("10 tokens may be counted twice");
+    expect(run([old], [use("repo")]).plan.held[0]?.warning).toBe("20 reasoning tokens may be counted twice");
+  });
+
+  test("two indistinguishable destinations both publish, even on retry", () => {
+    const old = use("(other)");
+    let stored = [old];
     const computed = [use("one"), use("two")];
     for (let i = 0; i < 2; i++) {
       const { after, plan } = run(stored, computed);
-      expect(after).toEqual(stored);
+      expect(after).toEqual([old, ...computed]);
       expect(plan.held).toMatchObject([{ project: "(other)", reason: "would-lower" }]);
+      stored = after;
     }
   });
 
@@ -197,7 +206,43 @@ describe("a session's folder appears or disappears", () => {
     const stored = [use("(other)"), use("repo", 30, { client: "agent-sdk", harness: "claude" })];
     const { after, plan } = run(stored, [use("repo")]);
     expect(after).toEqual(stored);
-    expect(plan.held).toMatchObject([{ project: "repo", reason: "would-lower" }]);
+    expect(plan.held.map(h => h.project).sort()).toEqual(["(other)", "repo"]);
+  });
+
+  const rows = (amounts: Record<string, number>, patch: Patch = {}) =>
+    Object.entries(amounts).map(([project, n]) => use(project, n, patch));
+  for (const [name, before, first, next, expected, held] of [
+    ["a one-token loss", { A: 100, B: 50 }, { A: 99, B: 50000, C: 90000 }, { A: 99, B: 50000, C: 90000 }, 140100, ["A"]],
+    ["two possible destinations", { "(other)": 100, third: 8 }, { repo: 105, third: 15 }, { repo: 1000, third: 2000 }, 3100, ["(other)"]],
+    ["a surplus between named projects", { A: 100, B: 30 }, { B: 135 }, { B: 5000 }, 5100, ["A"]],
+    ["two losses with exact gains", { A: 100, C: 40 }, { B: 100, D: 40 }, { B: 100, D: 40, E: 7000 }, 7280, ["A", "C"]],
+  ] as const) {
+    test(`unrelated growth still lands after ${name}`, () => {
+      const once = run(rows(before), rows(first));
+      const twice = run(once.after, rows(next));
+      expect(total(twice.after)).toBe(expected);
+      expect(total(once.after)).toBeGreaterThanOrEqual(total(rows(first)));
+      expect(twice.plan.held.map(h => h.project)).toEqual([...held]);
+      if (expected === 140100) expect(twice.plan.held[0]?.warning).toBe("1 token may be counted twice");
+    });
+  }
+
+  test("a backfilled Codex key refreshes even as a second project grows", () => {
+    const codex = { harness: "codex", client: "codex-cli" };
+    const before = [use("A", 100, { ...codex, source: "backfill" }), use("B", 10, codex)];
+    const { after, plan } = run(before, rows({ A: 90, B: 5000 }, codex));
+    expect(total(after)).toBe(5090);
+    expect(plan.held).toEqual([]);
+  });
+
+  test("outside T3 only a vanished backfilled key stops an exact transfer", () => {
+    const codex = { harness: "codex", client: "codex-cli" };
+    const backfilled = use("A", 100, { ...codex, source: "backfill" });
+    expect(run([backfilled], [use("B", 100, codex)]).after).toEqual([backfilled]);
+    const fresh = rows({ A: 90, B: 5000 }, codex);
+    const { after, plan } = run([use("A", 100, codex)], fresh);
+    expect(after).toEqual(fresh);
+    expect(plan.held).toEqual([]);
   });
 
   test("the known Gits share moves alongside a session that lost its folder", () => {
@@ -224,25 +269,40 @@ describe("a session's folder appears or disappears", () => {
     });
   }
 
-  test("seed 157: moving sessions never change any token total", () => {
+  test("seed 157: days with moves, real losses and growth stay between truth and main", () => {
     let seed = 157;
     const pick = (n: number) => ((seed = (Math.imul(seed, 1664525) + 0x3c6ef35f) >>> 0) >>> 8) % n;
-    const projects = ["(other)", "alpha", "beta", "gamma"];
-    const sessions = Array.from({ length: 12 }, (_, i) => ({ project: projects[i % 4]!, tokens: i + 1 }));
-    const truth = sessions.reduce((sum, s) => sum + s.tokens, 0);
-    let stored: UsageDailyRow[] = [];
-    for (let step = 0; step < 100; step++) {
-      const session = sessions[pick(sessions.length)]!;
-      session.project = projects[(projects.indexOf(session.project) + 1 + pick(3)) % 4]!;
-      const computed = projects.flatMap(project => {
-        const here = sessions.filter(s => s.project === project);
-        return here.length ? [row(here.reduce((sum, s) => sum + s.tokens, 0),
-          { project, client: "t3-stamped", sessions: here.length, messages: here.length })] : [];
-      });
-      stored = run(stored, computed).after;
-      for (const counter of DAILY_COUNTERS) expect(stored.reduce((sum, r) => sum + r[counter], 0)).toBe(truth);
-      expect(vectors(stored)).toEqual(vectors(computed));
+    let holds = 0, moves = 0;
+    for (let trial = 0; trial < 60; trial++) {
+      const day = recentDay(1 + pick(20));
+      const projects = ["(other)", "alpha", "beta", "gamma", "sdk"];
+      let truth = projects.map(() => 100 + pick(100));
+      let main = [...truth];
+      const daily = () => projects.map((p, i) => use(p, truth[i]!, p === "sdk"
+        ? { day, client: "agent-sdk", harness: "claude" } : { day }));
+      let stored = daily();
+      for (let step = 0; step < 10; step++) {
+        if (step === 1 || step === 5) {
+          const dest = 1 + pick(2);
+          truth[0]! -= 40;
+          truth[dest]! += 40;
+        }
+        if (step === 3) truth[3]! -= 50; // a correction, not a move
+        if (step !== 1) truth = truth.map(n => n + 1 + pick(20));
+        // With one separate label and one counter per project, main retains each project's high-water mark.
+        main = main.map((n, i) => Math.max(n, truth[i]!));
+        const { after, plan } = run(stored, daily());
+        if (plan.held.length) holds++;
+        const published = total(after);
+        const upper = main.reduce((sum, n) => sum + n, 0);
+        expect(published).toBeGreaterThanOrEqual(truth.reduce((sum, n) => sum + n, 0));
+        expect(published).toBeLessThanOrEqual(upper);
+        if (published < upper) moves++;
+        stored = after;
+      }
     }
+    expect(holds).toBeGreaterThan(0);
+    expect(moves).toBeGreaterThan(0);
   });
 });
 

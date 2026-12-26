@@ -1,32 +1,8 @@
-// Which recomputed rows the rollup publishes and which stored rows it supersedes. Pure: rollup.ts does the I/O.
-//
-// Outside T3 only a move from an unverified source needs a hold. Inside T3, a native Antigravity transcript
-// now rolls up as harness `antigravity` where it used to be folded
-// into harness `t3` with the same machine, day, client, project and model (one "T3 family"). Moving a stored family to
-// the new labels is allowed only when the stored rows provably came from the events being recomputed:
-// - the rollup wrote the generic T3 row and any row that moves projects. A native row can refresh in place;
-// - the day is inside session_events' retention, so none of its events can have expired;
-// - no token counter of the family, or of its native part alone, would go down.
-// Otherwise the family is held: its stored rows stay exactly as they are (still counted, under their old labels), none of
-// its recomputed rows are published (so the native twin never counts twice), and the hold is reported. Every other key,
-// on the same day or not, is published as usual.
-//
-// The same guard covers the two Claude labels that left the legacy row: Agent SDK runs that named no app (entrypoint
-// sdk-ts, now `claude / agent-sdk`) and runs T3 stamped itself (entrypoint t3-code, now client `t3-stamped`). Before,
-// both rolled up as client `t3-code` under harness `t3` (or `claude`, from the old shipper). The family is keyed without
-// the client. Besides the family-wide check, every label that already stood apart (native Antigravity, agent-sdk,
-// t3-stamped) is checked on its own, so one label's growth can never fund another's loss or disappearance.
-//
-// Work in T3's newer worktrees used to be stored under a project called `Gits`; the same events now roll up under their
-// real repos. Judged per project, a stored `Gits` family would only ever lose, so it would be held while its
-// tokens were published again under the repo. So a stored `Gits` family and the families its own events went to (same
-// machine, day and model) are decided as one unit, always under the guard above: they all move or all stay. Inside it,
-// - the stored `Gits` counters are compared only with what those same events hold now (`fromGits`), never with other
-//   usage in the repos they joined;
-// - each of those repos must keep its stored counters without the tokens that arrived from `Gits`.
-// A folder can also disappear or come back when an earlier line leaves or enters the read. Match the resulting
-// changes by label, after accounting for known Gits arrivals. Keep both ends together even when another guard fires.
-import { counterDrops, DAILY_COUNTERS, dailyRowKey, isActiveDailyRow, type DailyCounter, type UsageDailyRow } from "./types";
+// A coincidentally equal loss and gain under one label is taken for a project move.
+// Compare each project's five counters together and each label that left generic T3 on its own.
+// Only legacy Gits and its known destinations share a decision. An ambiguous loss elsewhere
+// stays under its old key, even at the risk of double counting it. Other projects still publish.
+import { DAILY_COUNTERS, dailyRowKey, isActiveDailyRow, type UsageDailyRow } from "./types";
 
 export type HoldReason = "unverified-source" | "near-expiry" | "would-lower";
 export type HeldGroup = {
@@ -36,6 +12,7 @@ export type HeldGroup = {
   project: string;
   model: string;
   reason: HoldReason;
+  warning?: string;
 };
 
 export type RollupPlanInput = {
@@ -69,149 +46,116 @@ const isGits = (r: UsageDailyRow) => r.project.toLowerCase() === "gits";
 const unitOf = (r: UsageDailyRow) => `${r.machine}\0${r.day}\0${r.model}`;
 const projectFamilyOf = (r: UsageDailyRow) => `${r.machine}\0${r.day}\0${r.project}\0${r.model}`;
 
-type Change = {
-  family: string;
-  old?: UsageDailyRow;
-  next?: UsageDailyRow;
-};
-
-const delta = (change: Change, counter: DailyCounter) =>
-  (change.next?.[counter] ?? 0) - (change.old?.[counter] ?? 0);
-
-function groupBy<T>(items: Iterable<T>, keyOf: (item: T) => string) {
+function groupBy<T>(rows: Iterable<T>, key: (row: T) => string) {
   const groups = new Map<string, T[]>();
-  for (const item of items) {
-    const key = keyOf(item);
-    const group = groups.get(key);
-    if (group) group.push(item);
-    else groups.set(key, [item]);
+  for (const row of rows) {
+    const k = key(row);
+    const group = groups.get(k);
+    if (group) group.push(row);
+    else groups.set(k, [row]);
   }
   return groups;
 }
 
-/** Compare changes, not absolute totals: one session may leave several behind or join an occupied project. */
-function matchMoves(changes: Change[]) {
-  const labels = groupBy(changes, change => {
-    const r = change.old ?? change.next!;
-    return `${unitOf(r)}\0${labelOf(r)}`;
-  });
+type Change = { row: UsageDailyRow; family: string; delta: number[] };
+const loses = (change: Change) => change.delta.some(n => n < 0);
+const unknown = (r: UsageDailyRow) => r.project === "(other)" || isGits(r);
 
-  const links = new Map<string, Set<string>>();
-  const unverified = new Set<string>();
-  for (const group of labels.values()) {
-    const losses = group.filter(a => DAILY_COUNTERS.some(c => delta(a, c) < 0));
-    const gains = group.filter(b => DAILY_COUNTERS.some(c => delta(b, c) > 0));
-    for (const a of losses) {
-      if (!isT3(a.old!) && a.old!.source === "rollup") continue;
-      const possible = gains.filter(b => b.family !== a.family &&
-        DAILY_COUNTERS.some(c => delta(a, c) < 0 && delta(b, c) > 0));
-      if (!possible.length) continue;
-      if (a.old!.source !== "rollup") unverified.add(a.family);
-      // Prefer an exact transfer. Fresh use at either end can leave a surplus when a folder appears or
-      // disappears. Accept that only with one possible destination and no shortfall in any counter.
-      const unknown = (r: UsageDailyRow) => r.project === "(other)" || isGits(r);
-      const exact = possible.filter(b => DAILY_COUNTERS.every(c => delta(a, c) === -delta(b, c)));
-      const sole = possible.length === 1 ? possible[0] : undefined;
-      const covered = sole && (unknown(a.old!) || unknown(sole.next!)) &&
-        DAILY_COUNTERS.every(c => delta(a, c) + delta(sole, c) >= 0);
-      const match = losses.length !== 1 ? undefined : exact.length === 1 ? exact[0] : covered ? sole : undefined;
-      if (match) {
-        // Reserve both sides in the comparison. A gain cannot also fund a legacy label's disappearance.
-        // The rows sent to the writer retain the entire recomputation, including new use.
-        a.old = a.next;
-        match.next = match.old;
-      }
-      for (const b of match ? [match] : possible) {
-        const left = links.get(a.family) ?? new Set<string>();
-        const right = links.get(b.family) ?? new Set<string>();
-        links.set(a.family, left.add(b.family));
-        links.set(b.family, right.add(a.family));
-      }
-    }
+/** A generic T3 row can split into native labels, but one native label cannot pay for another's loss. */
+function lowers(changes: Change[]) {
+  if (changes.some(c => isNewLabel(c.row) && loses(c))) return true;
+  for (const project of groupBy(changes, c => c.row.project).values()) {
+    if (DAILY_COUNTERS.some((_, i) => project.reduce((sum, c) => sum + c.delta[i]!, 0) < 0)) return true;
   }
-  return { links, unverified };
+  return false;
 }
 
 export function planRollupWrites(input: RollupPlanInput): RollupPlan {
-  const stored = [...input.existing].filter((r) => isActiveDailyRow(r) && input.owned(r));
-  const storedGits = stored.filter((r) => isT3(r) && isGits(r));
-  const gitsUnits = new Set(storedGits.map(unitOf));
-  const arrivals = input.fromGits.filter((r) => isT3(r) && gitsUnits.has(unitOf(r)));
-  const joined = new Map(arrivals.map((r) => [projectFamilyOf(r), unitOf(r)]));
+  const stored = [...input.existing].filter(r => isActiveDailyRow(r) && input.owned(r));
+  const computed = new Set(input.computed.map(dailyRowKey));
+  const gits = new Set(stored.filter(r => isT3(r) && isGits(r)).map(unitOf));
+  const arrivals = input.fromGits.filter(r => isT3(r) && gits.has(unitOf(r)));
+  const joined = new Set(arrivals.map(projectFamilyOf));
   const familyOf = (r: UsageDailyRow) => {
     if (!isT3(r)) return dailyRowKey(r);
-    if (isGits(r) && gitsUnits.has(unitOf(r))) return unitOf(r);
-    return joined.get(projectFamilyOf(r)) ?? projectFamilyOf(r);
+    return (isGits(r) && gits.has(unitOf(r))) || joined.has(projectFamilyOf(r)) ? unitOf(r) : projectFamilyOf(r);
   };
-  // Families the new label touches: a native row recomputed now, or one stored by an earlier run. Every `Gits` unit too.
-  const touched = new Set<string>(gitsUnits);
-  for (const r of [...input.computed, ...stored]) {
-    if (isNewLabel(r)) touched.add(familyOf(r));
-  }
-  // Put the known arrivals back under Gits for comparison only. Its balance and each repo's own balance
-  // then face the same per-project checks. The decision to publish them remains indivisible.
+
+  // Compare known Gits arrivals under their former project. They must cover the old Gits counters
+  // without other use in the repos they joined, and vice versa. Never change the rows being published.
   const changes = new Map<string, Change>();
-  const add = (row: UsageDailyRow, side: "old" | "next", subtract?: UsageDailyRow) => {
-    const r = { ...row };
-    if (isT3(r) && isGits(r)) r.project = "Gits";
-    if (subtract) for (const c of DAILY_COUNTERS) r[c] -= subtract[c];
-    const key = dailyRowKey(r);
-    let change = changes.get(key);
-    if (!change) {
-      change = { family: familyOf(r) };
-      changes.set(key, change);
-    }
-    const prev = change[side];
-    if (prev) for (const c of DAILY_COUNTERS) prev[c] += r[c];
-    else change[side] = r;
+  const add = (row: UsageDailyRow, sign: number) => {
+    const key = dailyRowKey(isT3(row) && isGits(row) ? { ...row, project: "Gits" } : row);
+    const change = changes.get(key) ?? { row, family: familyOf(row), delta: DAILY_COUNTERS.map(() => 0) };
+    DAILY_COUNTERS.forEach((c, i) => { change.delta[i]! += sign * row[c]; });
+    changes.set(key, change);
   };
-  const arrived = new Map(arrivals.map((r) => [dailyRowKey(r), r]));
-  const computed = new Map(input.computed.map(r => [dailyRowKey(r), r]));
-  for (const r of stored) add(r, "old");
-  for (const [key, r] of computed) add(r, "next", arrived.get(key));
-  for (const r of arrivals) add({ ...r, project: "Gits" }, "next");
-
-  const { links, unverified } = matchMoves([...changes.values()]);
-  for (const f of links.keys()) touched.add(f);
-  const byFamily = groupBy(changes.values(), change => change.family);
-  const storedByFamily = groupBy(stored, familyOf);
-  const lowers = (f: string) => {
-    const own = byFamily.get(f)!;
-    const old = own.flatMap(change => change.old ?? []);
-    const next = own.flatMap(change => change.next ?? []);
-    const label = (r: UsageDailyRow) => `${r.project}\0${labelOf(r)}`;
-    return counterDrops(old, next, r => r.project).length > 0 ||
-      counterDrops(old.filter(isNewLabel), next.filter(isNewLabel), label).length > 0;
-  };
-
-  const held = new Map<string, HeldGroup>();
-  for (const f of [...touched].sort()) {
-    const old = storedByFamily.get(f);
-    if (!old) continue;
-    const sample = old.find(isGits) ?? old[0]!;
-    const unsafe = old.some(r => {
-      if (r.source === "rollup") return false;
-      const same = computed.get(dailyRowKey(r));
-      return isGeneric(r) || !same || DAILY_COUNTERS.some(c => same[c] < r[c]);
-    });
-    const reason: HoldReason | null =
-      unsafe || unverified.has(f) ? "unverified-source"
-        : sample.day < input.retainedFromDay ? "near-expiry"
-          : lowers(f) ? "would-lower"
-            : null;
-    if (reason) {
-      const { machine, day, client, project, model } = sample;
-      held.set(f, { machine, day, client, project, model, reason });
-    }
+  for (const r of stored) add(r, -1);
+  for (const r of input.computed) add(r, 1);
+  for (const r of arrivals) {
+    add(r, -1);
+    add({ ...r, project: "Gits" }, 1);
   }
-  // If either side fails a guard, keep every linked change out of the write, reporting the original cause.
-  const blocked = new Set(held.keys());
-  for (const f of blocked) for (const peer of links.get(f) ?? []) blocked.add(peer);
-  const isHeld = (r: UsageDailyRow) => blocked.has(familyOf(r));
-  const ownedKeys = new Set(stored.map(dailyRowKey));
+
+  const families = groupBy(changes.values(), c => c.family);
+  const held = new Map<string, HoldReason>();
+  for (const [f, old] of groupBy(stored, familyOf)) {
+    const r = old[0]!;
+    const own = families.get(f)!;
+    if (!isT3(r) && (r.source === "rollup" || computed.has(dailyRowKey(r)))) continue;
+    if (isT3(r) && !gits.has(f) && !own.some(c => isNewLabel(c.row)) &&
+      old.every(o => o.source === "rollup" || computed.has(dailyRowKey(o)))) continue;
+    if (old.some(o => o.source !== "rollup" && (isGeneric(o) || !computed.has(dailyRowKey(o))))) held.set(f, "unverified-source");
+    else if (r.day < input.retainedFromDay) held.set(f, "near-expiry");
+    else if (lowers(own)) held.set(f, "would-lower");
+  }
+
+  // Only release a loss against an independently publishable destination. Other gains never inherit a hold.
+  const unverified = new Set<string>();
+  const moved = new Set<Change>();
+  const labels = groupBy(changes.values(), c => `${unitOf(c.row)}\0${labelOf(c.row)}`);
+  for (const group of labels.values()) {
+    const losses = group.filter(loses);
+    if (losses.length !== 1) continue;
+    const loss = losses[0]!;
+    const gains = group.filter(c => c.family !== loss.family && c.delta.some((n, i) => n > 0 && loss.delta[i]! < 0));
+    const exact = gains.filter(c => c.delta.every((n, i) => n === -loss.delta[i]!));
+    const match = exact.length === 1 ? exact[0] : gains.length === 1 ? gains[0] : undefined;
+    if (!match || held.has(match.family)) continue;
+    if (loss.row.source !== "rollup") {
+      if (exact.length === 1 && !computed.has(dailyRowKey(loss.row))) unverified.add(dailyRowKey(match.row));
+      continue;
+    }
+    if (exact.length === 1 || ((unknown(loss.row) || unknown(match.row)) &&
+      match.delta.every((n, i) => n + loss.delta[i]! >= 0))) moved.add(loss);
+  }
+
+  const report: HeldGroup[] = [];
+  for (const [f, reason] of held) {
+    const own = families.get(f)!;
+    const remaining = own.filter(c => !moved.has(c));
+    if (reason === "would-lower" && !lowers(remaining)) {
+      held.delete(f);
+      continue;
+    }
+    const losses = own.filter(loses);
+    const { machine, day, client, project, model } = (own.find(c => isGits(c.row)) ?? losses[0] ?? own[0]!).row;
+    const item: HeldGroup = { machine, day, client, project, model, reason };
+    // Generic-to-native relabelling within one project already holds both rows together.
+    const warnings = losses.filter(c => !isGeneric(c.row) || !own.some(d => isNewLabel(d.row))).map(c => {
+      const size = c.delta.reduce((sum, n, i) => DAILY_COUNTERS[i] === "reasoning_tokens" ? sum : sum + Math.max(0, -n), 0);
+      const where = c.row.project === project ? "" : `project=${c.row.project} `;
+      const count = size || -c.delta[DAILY_COUNTERS.indexOf("reasoning_tokens")]!;
+      return `${where}${count}${size ? "" : " reasoning"} token${count === 1 ? "" : "s"} may be counted twice`;
+    });
+    if (warnings.length) item.warning = warnings.join(", ");
+    report.push(item);
+  }
+
+  const owned = new Set(stored.map(dailyRowKey));
   return {
-    rows: input.computed.filter((r) => !isHeld(r)),
-    tombstone: (prev) => ownedKeys.has(dailyRowKey(prev)) && !isHeld(prev) && prev.source === "rollup",
-    held: [...held.values()],
+    rows: input.computed.filter(r => !held.has(familyOf(r)) && !unverified.has(dailyRowKey(r))),
+    tombstone: r => r.source === "rollup" && owned.has(dailyRowKey(r)) && !held.has(familyOf(r)),
+    held: report,
   };
 }
