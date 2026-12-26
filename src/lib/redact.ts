@@ -8,8 +8,8 @@
 export const REDACTED = "[redacted]";
 
 // Match key families regardless of case/separators. Usage counters are metadata, not credentials.
-const KEY_NAME = "[a-z_][a-z0-9_.-]*";
-const ASSIGNMENT = new RegExp(String.raw`(?:\\+[nrt]|(?<![\w.-]))(?:--(${KEY_NAME})(?:[ \t]+|(?:\\+t)+|=[ \t]*)|(${KEY_NAME})(?:\\*["'])?[ \t]*[=:][ \t]*)`, "gi");
+const KEY_NAME = "[a-z_][\\w.-]*";
+const ASSIGNMENT = new RegExp(String.raw`(?:(?<!\\)\\+[nrt]|(?<![\w.-]))(?:--(${KEY_NAME})(?:[ \t]+|(?:\\+t)+|=[ \t]*)|(${KEY_NAME})(?:\\*["'])?[ \t]*[=:][ \t]*)`, "gi");
 const SENSITIVE_NAME = /password|passwd|passphrase|pwd|secret|token|key|auth|cookie|credential|session|bearer/i;
 const normalizeKey = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, "");
 const withoutProductName = (text: string) => text.replace(/tokenlayer/gi, ' ');
@@ -119,7 +119,7 @@ function redactAssignments(text: string, nesting = 0, finish = false): string {
   for (let match; (match = scan.exec(text));) {
     const { index, 0: prefix, 1: flag, 2: key } = match;
     if (!finish && !sensitiveKey(flag ?? key)) { // Rescan a flag's trailing tab escape or a backslashed key.
-      const tab = prefix.search(/(?:\\+t)+$/i);
+      const tab = prefix.search(/(?<!\\)(?:\\+t)+$/i);
       if (tab > 0) scan.lastIndex = index + tab;
       else if (prefix[0] === "\\") scan.lastIndex = index + prefix.search(/[^\\]/);
       continue;
@@ -194,22 +194,23 @@ function redactAssignments(text: string, nesting = 0, finish = false): string {
 }
 
 const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+// Keep all slashes before an escape in place. Only its final slash needs to match.
 const RULES: [RegExp, string][] = [
-  [/(\\+(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, `$1$2${REDACTED}`],
-  [/(\\+(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(Basic\s+)[A-Za-z0-9+/]{16,}={0,2}/g, `$1$2${REDACTED}`],
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]*:[^\s/@]*@/gi, `$1${REDACTED}@`],
+  [/(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(bearer\s+)[\w.~+/=-]{8,}/gi, `$1$2${REDACTED}`],
+  [/(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(Basic\s+)[A-Za-z0-9+/]{16,}={0,2}/g, `$1$2${REDACTED}`],
+  // Check the scheme backwards once per separator, even for long runs of dots and pluses.
+  [/:(?<=\b[a-z][a-z0-9+.-]*:)\/\/[^\s/@:]*:[^\s/@]*@/gi, `://${REDACTED}@`],
   [
-    /(\\+(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(?:sk-[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]{10,})/g,
+    /(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)(?:sk-[\w-]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|ya29\.[\w-]{10,})/g,
     `$1${REDACTED}`,
   ],
-  [/(\\+(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)1\/\/0[0-9A-Za-z_-]{20,}/g, `$1${REDACTED}`],
-  [/(\\+(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, `$1${REDACTED}`],
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, REDACTED],
+  [/(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)1\/\/0[\w-]{20,}/g, `$1${REDACTED}`],
+  [/(\\(?:[nrtbf]|u[0-9a-fA-F]{4})|\b)eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]{5,}/g, `$1${REDACTED}`],
 ];
 
 /** Defense in depth for opaque tails near a sensitive name; never a global entropy scrub. */
 function redactTails(text: string): string {
-  return text.replace(/[A-Za-z0-9_+/-]{24,}={0,2}/g, (run, at: number) => {
+  return text.replace(/[\w+/-]{24,}={0,2}/g, (run, at: number) => {
     const before = text.slice(Math.max(0, at - 64), at);
     const after = text.slice(at + run.length, at + run.length + 64);
     const nearby = normalizeKey(withoutProductName(`${before} ${after}`));
@@ -231,6 +232,10 @@ function redact(text: string, tails: boolean): string {
   // Recognize the entire PEM block before a header assignment can consume its opening line.
   let out = redactAssignments(text.replace(PRIVATE_KEY, REDACTED));
   for (const [re, replacement] of RULES) out = out.replace(re, replacement);
+  // Skip long failed local parts in one match. Short words need no callback,
+  // and requiring a left boundary would miss adjacent addresses.
+  if (out.includes("@")) out = out.replace(/[\w.%+-]+(@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})|[\w.%+-]{24,}/gi,
+    (word, domain) => domain ? REDACTED : word);
   if (tails) out = redactTails(out);
   return out.includes(PENDING) ? redactAssignments(out, 0, true) : out;
 }
