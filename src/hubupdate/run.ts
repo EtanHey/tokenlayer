@@ -57,6 +57,8 @@ export type Result = {
 };
 type Opt = { version?: string; runnable: boolean | "unknown"; repaired?: boolean };
 
+export const LOUD = ["rollback_failed", "halted", "rollback_pending", "command_still_running", "locked", "interrupted_run_pending"];
+
 /** The new version failed real requests, its version check, or never came up: its rollback may cut a stream sooner. */
 const UNHEALTHY = new Set(["probe_failed", "version_mismatch", "version_unreadable", "listener_timeout"]);
 
@@ -181,10 +183,11 @@ class Run {
     try { v = versions(await this.read(["info", "--json=v2", t.formula]), t.formula); } catch (error) { versionError = failure(error); }
     const seen: Result = { ...base, refresh, refreshError, versionError, installed: v?.installed ?? null, available: v?.available ?? null };
     if (!v) return { ...seen, reason: "version_unreadable" };
-    if (!v.newer) return { ...seen, decision: "up_to_date", reason: "installed_not_older" };
-    if (state.failed?.[v.available]) return { ...seen, decision: "version_failed", reason: state.failed[v.available].reason };
-    if (refresh !== "ok") return { ...seen, decision: "refresh_failed", reason: "refresh_failed" };
-    if (state.lastSuccessAt && this.d.now() - Date.parse(state.lastSuccessAt) < t.minIntervalMs) return { ...seen, decision: "rate_limited", reason: "upgraded_within_interval" };
+    if (v.newer) {
+      if (state.failed?.[v.available]) return { ...seen, decision: "version_failed", reason: state.failed[v.available].reason };
+      if (refresh !== "ok") return { ...seen, decision: "refresh_failed", reason: "refresh_failed" };
+      if (state.lastSuccessAt && this.d.now() - Date.parse(state.lastSuccessAt) < t.minIntervalMs) return { ...seen, decision: "rate_limited", reason: "upgraded_within_interval" };
+    }
     let rack: string;
     try { rack = await this.rack(); } catch (error) { return { ...seen, reason: "running_unreadable", runningError: failure(error) }; }
     const pid = await this.listener();
@@ -193,6 +196,7 @@ class Run {
     const running = await this.exe(rack, pid);
     if (running === "unknown") return { ...seen, reason: "running_unreadable" };
     if (running !== v.installed) return { ...seen, decision: "running_mismatch", reason: "running_is_not_linked_keg" };
+    if (!v.newer) return { ...seen, decision: "up_to_date", reason: "installed_not_older" };
     const lock = await this.brewLock(rack);
     if (lock !== "free") return { ...seen, decision: "brew_busy", reason: lock === "held" ? "brew_lock_held" : "brew_lock_unknown" };
     const key = this.d.env[t.mgmtKeyVar];
@@ -267,7 +271,7 @@ class Run {
     catch { return false; }
   }
   /** Start on a fixed cadence, with a shared deadline across attempts. Each child is reaped before the next. */
-  async probeReady(j: Journal, phase: "upgrade" | "rollback"): Promise<boolean> {
+  async probeReady(j: Journal, phase: "upgrade" | "rollback", rack: string, pid: number): Promise<boolean> {
     const { probeReadyAttempts, probeReadyIntervalMs, probeReadyWindowMs, probeTimeoutMs } = this.t;
     const start = this.d.now(), deadline = start + probeReadyWindowMs;
     const key = phase === "upgrade" ? "upgradeProbe" : "rollbackProbe";
@@ -276,8 +280,10 @@ class Run {
     const secrets = [this.d.env[this.t.accessKeyVar], this.d.env[this.t.mgmtKeyVar]]
       .filter((value): value is string => !!value).sort((a, b) => b.length - a.length);
     const env = this.probeEnv();
-    for (let i = 0; i < probeReadyAttempts; i++) {
-      const delay = start + i * probeReadyIntervalMs - this.d.now();
+    const expected = phase === "upgrade" ? j.to : j.from;
+    let confirmingRestart = false;
+    for (let i = 0; i < probeReadyAttempts + Number(confirmingRestart); i++) {
+      const delay = confirmingRestart ? 0 : start + i * probeReadyIntervalMs - this.d.now();
       if (delay > 0) await this.d.sleep(delay);
       const remaining = deadline - this.d.now();
       if (remaining <= 0) break;
@@ -293,10 +299,20 @@ class Run {
       report.tries = report.attempts.push(attempt);
       this.save();
       if (attempt.error === undefined) {
+        const current = await this.listener();
+        if (typeof current !== "number" || await this.exe(rack, current) !== expected) return false;
+        if (current !== pid) {
+          // A successful request may belong to the previous process. Confirm one replacement within the same deadline.
+          if (confirmingRestart) return false;
+          confirmingRestart = true;
+          pid = current;
+          continue;
+        }
         if (report.tries > 1) this.log("probe_ready", { id: j.id, phase, probe: report });
         return true;
       }
       this.log("probe_attempt_failed", { id: j.id, phase, try: report.tries, attempt });
+      if (confirmingRestart) return false;
     }
     return false;
   }
@@ -368,9 +384,12 @@ class Run {
     if (running === "unknown") return this.rollback(after, j, "version_unreadable");
     if (running !== to) return this.rollback(after, j, "version_mismatch");
     this.step(j, "probing");
-    if (!(await this.probeReady(j, "upgrade"))) return this.rollback(after, j, "probe_failed");
+    const ready = await this.probeReady(j, "upgrade", rack, newPid);
     // The new version must not have rewritten its config or plist on start: that needs a person.
-    if (!this.sameFiles(j)) return this.rollback(after, j, "config_changed", { halt: "config_changed" });
+    if (j.upgradeProbe?.attempts.some(a => a.error === undefined) && !this.sameFiles(j)) {
+      return this.rollback(after, j, "config_changed", { halt: "config_changed" });
+    }
+    if (!ready) return this.rollback(after, j, "probe_failed");
     const at = this.at();
     this.state.lastSuccessAt = at; this.state.lastSuccess = { id, from, to, at }; delete this.state.journal;
     this.prune(id); this.log("upgraded", { id, from, to });
@@ -407,6 +426,7 @@ class Run {
       if (keg.linked !== j.from || !keg.kegs.includes(j.from) || keg.kegs.some(v => newer(v, j.from))) throw new HubCheckError("rollback_inconsistent");
       this.restoreFiles(j);
       const pid = await this.listener(), running = typeof pid === "number" ? await this.exe(rack, pid) : pid;
+      let verifiedPid = pid;
       if (running !== j.from) {
         // Only verified absence restarts without the gate; a listener or executable we cannot read waits like a busy hub.
         if (pid !== "none") {
@@ -426,8 +446,9 @@ class Run {
         await this.restart(j);
         const fresh = await this.waitListener(typeof pid === "number" ? pid : undefined);
         if (fresh === undefined || (await this.exe(rack, fresh)) !== j.from) throw new HubCheckError("rollback_not_running");
+        verifiedPid = fresh;
       }
-      const ready = await this.probeReady(j, "rollback");
+      const ready = typeof verifiedPid === "number" && await this.probeReady(j, "rollback", rack, verifiedPid);
       upgrade.rollbackProbe = j.rollbackProbe;
       if (!ready) throw new HubCheckError("rollback_probe_failed", j.rollbackProbe);
       if (!this.sameFiles(j)) j.halt ??= "config_changed"; // the old version rewrote it on start: a person looks

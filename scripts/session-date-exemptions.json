@@ -73,7 +73,7 @@
   },
   {
     "path": "src/hubupdate/README.md",
-    "sha256": "5ef895c22edebf620a121da131c4e2d87a4e141a6751e89bc78abfa98f03b4b9",
+    "sha256": "082b6ed1d8c68a1c46df463d6a34ff9cb845328e15ede6ad004fd07ed585c124",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
