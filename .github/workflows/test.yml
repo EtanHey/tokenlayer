@@ -71,8 +71,10 @@ jobs:
           echo "TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
           # Concurrent ClickHouse sensor reads can block in the kernel past the exit deadline.
           for sensor in /sys/class/hwmon /sys/class/thermal /sys/devices/system/edac; do
-            sudo mount -t tmpfs -o ro,nosuid,nodev,noexec tmpfs "$sensor" 2>/dev/null ||
-              echo "::warning::Could not hide $sensor from ClickHouse"
+            if ! reason=$(sudo mount -t tmpfs -o ro,nosuid,nodev,noexec tmpfs "$sensor" 2>&1); then
+              reason=${reason//$'\r'/}
+              echo "::warning::Could not hide $sensor from ClickHouse: ${reason//$'\n'/ }"
+            fi
           done
       - run: bun scripts/test-temp-cleanup.ts parallel
   test-serial:

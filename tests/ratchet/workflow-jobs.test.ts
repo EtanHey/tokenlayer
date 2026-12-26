@@ -12,6 +12,35 @@ type Step = Record<string, unknown> & { name?: string; run?: string; env?: Recor
 type Job = Record<string, unknown> & { needs?: string | string[]; if?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
 
 const text = readFileSync(".github/workflows/ci.yml", "utf8");
+const sensors = ["/sys/class/hwmon", "/sys/class/thermal", "/sys/devices/system/edac"];
+for (const file of ["ci", "test"]) test(`${file} hides sensors before each job's first ClickHouse start`, () => {
+  const { jobs } = Bun.YAML.parse(readFileSync(`.github/workflows/${file}.yml`, "utf8")) as { jobs: Record<string, Job> };
+  const checked = new Set<string>();
+  for (const [name, { steps }] of Object.entries(jobs)) {
+    const first = steps.findIndex(({ run }) =>
+      /^\s*(?:bun (?:run test\b|test\b|scripts\/test-temp-cleanup\.ts)|node .*ratchet\/(?:ci-unit-suite|table)\.mjs|(?:\S*\/)?clickhouse(?:-server)?\b)/m.test(run ?? ""));
+    // A new installer with an unfamiliar launch command needs an explicit ordering check too.
+    if (first < 0 && !steps.some(s => /pkg=["']?clickhouse-common-static/.test(s.run ?? ""))) continue;
+    expect(first, name).toBeGreaterThanOrEqual(0);
+    const setup = steps.slice(0, first).find(s => !("if" in s) && s.run?.includes("for sensor in "));
+    expect(setup, name).toBeDefined();
+    const loop = setup!.run!.match(/^for sensor in [\s\S]*?^done$/m)?.[0];
+    expect(loop, name).toBeDefined();
+    if (checked.has(loop!)) continue;
+    checked.add(loop!);
+    // Refuse every mount, including the last one, under the runner's errexit setting.
+    const result = Bun.spawnSync(["bash", "-eu", "-c", `sudo() {
+      echo "$*" >&2
+      printf 'denied\\r\\nreason\\n' >&2
+      return 1
+    }
+    ${loop}`]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString().trim().split("\n")).toEqual(sensors.map(path =>
+      `::warning::Could not hide ${path} from ClickHouse: mount -t tmpfs -o ro,nosuid,nodev,noexec tmpfs ${path} denied reason`));
+  }
+  expect(checked.size).toBeGreaterThan(0);
+});
 const after = ["ci", "raise-floor"];
 const suites = { "suite-main-parallel": ["base", "parallel"], "suite-main-serial": ["base", "serial"], "suite-pr-parallel": ["candidate", "parallel"], "suite-pr-serial": ["candidate", "serial"] };
 const needs = (job: Job) => [job.needs ?? []].flat().sort();

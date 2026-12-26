@@ -1,8 +1,37 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { auditParts, auditSuite } from '../scripts/test-temp-cleanup';
 const run = (code: string) => auditSuite({ command: [process.execPath, '-e', code], quiet: true });
+test('auditPhase samples memory again while the serial suite runs', () => {
+  mkdirSync('.local', { recursive: true });
+  const cwd = mkdtempSync(resolve('.local/phase-'));
+  try {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd });
+    git('init', '--quiet', '--template=');
+    mkdirSync(resolve(cwd, 'ratchet'));
+    writeFileSync(resolve(cwd, 'ratchet/ci-unit-serial-files.json'), '{"small.test.ts":true}');
+    writeFileSync(resolve(cwd, 'small.test.ts'), `
+      import { test } from 'bun:test';
+      test('small', async () => { await Bun.sleep(800); });
+    `);
+    git('add', 'small.test.ts');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=someone@example.com', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture');
+    // Only the audit process sees the fake Linux mount. Its initial capacity check passes.
+    writeFileSync(resolve(cwd, 'mount.ts'), `
+      import { mock } from 'bun:test';
+      import * as fs from 'node:fs';
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      let free = 8;
+      mock.module('node:fs', () => ({ ...fs, statfsSync: () => ({ blocks: 8, bsize: 2 ** 30, bavail: free -= 2 }) }));
+    `);
+    const probe = Bun.spawnSync([process.execPath, '--preload', './mount.ts', resolve('scripts/test-temp-cleanup.ts'), 'serial'],
+      { cwd, env: { ...process.env, CI: 'true', TEST_SCRATCH: resolve(cwd, 'scratch') }, timeout: 10000 });
+    expect(probe.exitCode, probe.stderr.toString()).toBe(1);
+    expect(probe.stderr.toString()).toContain('4 GiB usage limit or has less than 128 MiB free. Stopping the job.\nserial\n');
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+}, 15000);
 test('tmpfs stop exits immediately even when the stderr reader is gone', () => {
   const code = `
     import { checkScratch } from './scripts/test-temp-cleanup';
