@@ -132,6 +132,16 @@ describe('M4 watchdog (all commands injected)', () => {
     expect(starts(w)).toHaveLength(1); expect(w.alerts[0]).toContain('stop failed');
     w.at(90_000); await w.watchdog.check(); expect(w.state.restarts).toEqual([epoch + 60_000]);
   });
+  test('recovery between outages preserves five minutes between restarts', async () => {
+    const w = await world(); await down(w);
+    w.at(60_000); await w.watchdog.check(); expect(starts(w)).toHaveLength(1);
+    w.at(90_000); w.up(); await w.watchdog.check();
+    w.down();
+    for (const t of [120_000, 180_000, 359_999]) {
+      w.at(t); await w.watchdog.check(); expect(starts(w)).toHaveLength(1);
+    }
+    w.at(360_000); await w.watchdog.check(); expect(starts(w)).toHaveLength(2);
+  });
   test('5-minute backoff, three in 30 minutes then latched until recovery', async () => {
     const w = await world(); await down(w);
     for (const t of [60_000, 359_999, 360_000, 660_000, 690_000, 3_000_000]) { w.at(t); await w.watchdog.check(); }
