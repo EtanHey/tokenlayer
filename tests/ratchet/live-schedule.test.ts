@@ -132,7 +132,7 @@ test("the live query: an alarm that was already posted when this rule is install
 });
 
 test("every other row still posts on its first failing run", () => {
-  for (const row of liveRows(rows).filter((r) => r.id !== slowRow.id)) {
+  for (const row of plain) {
     const bad = row.direction === "min" ? row.ceiling - 1 : row.ceiling + 1;
     expect([row.id, words([row.ceiling, bad, bad, row.ceiling], row)]).toEqual([row.id, ["", "FAIL", "", "cleared"]]);
     expect([row.id, words([null], row)]).toEqual([row.id, ["FAIL"]]);
@@ -160,8 +160,26 @@ test("the job remembers the first failing run between runs, and keeps it out of 
   expect(run(120)).toMatchObject({ saved: { [slowRow.id]: "pass" }, waiting: {}, posts: ["FAIL", "cleared"] });
 }, 15_000);
 
-// Rows that could not be measured. Every other live row can go missing on its first run; ch_live_query_p95_ms waits one.
-const plain = liveRows(rows).filter((r) => r.id !== slowRow.id);
+test("a report-only row is in the job's log at every reading, over its limit and missing too, and never a fail, a post or a state", () => {
+  expect(quietRows.map((r) => r.id)).toEqual(["ch_live_query_trip_p95_ms"]);
+  const row = quietRows[0]!, at = new Date("2026-12-26T03:00:00Z"), jev = plain.find((r) => r.id === B)!;
+  const one = (value: Reading, previous: State = {}) => plan([{ row, value, load: 24.51 }], previous, at);
+  const log = (text: string) => ({ lines: [], state: {}, reports: { [row.id]: `${text}; load 24.5; report only` } });
+  expect(one(302.2)).toEqual(log("value 302.2, threshold ≤ 5000 ms"));
+  expect(one(61_000)).toEqual(log("value 61000, threshold ≤ 5000 ms; over the limit"));
+  expect(one(null)).toEqual(log("value MISSING, threshold ≤ 5000 ms"));
+  expect(one("skip")).toEqual({ lines: [], state: {} });
+  // It does not count among the rows that share one line when several are missing.
+  expect(runs([{ ...all([A, B], null), [row.id]: null }])[0]!.posts).toEqual([A, B].map((id) => expect.stringContaining(`FAIL ${id}: value MISSING`)));
+  // A row made report-only while its alarm is open: nothing else would close the alarm.
+  expect(one(1, { [row.id]: "fail" }).lines).toEqual([`${PREFIX}2026-12-26T03:00:00Z cleared ${row.id}: no longer checked`]);
+  expect(plan([{ row: { ...jev, reportOnly: false }, value: 2 }], {}, at).lines).toHaveLength(1);
+});
+
+// Rows that could not be measured. Every other live row can go missing on its first run; ch_live_query_p95_ms waits one,
+// and a report-only row never posts.
+const quietRows = liveRows(rows).filter((r) => r.reportOnly);
+const plain = liveRows(rows).filter((r) => r.id !== slowRow.id && !r.reportOnly);
 const good = (row: Row) => row.ceiling, over = (row: Row) => row.direction === "min" ? row.ceiling - 1 : row.ceiling + 1;
 /** One run after another over the same rows; each step gives the readings of the rows it names, the others are good. */
 function runs(steps: Record<string, Reading>[], load = 96.04, among = liveRows(rows)) {
@@ -269,6 +287,7 @@ test("over many random runs of the job, whoever reads only the lines knows the s
       const text = existsSync(outbox) ? readFileSync(outbox, "utf8") : "", lines = posts(text.slice(printed));
       printed = text.length;
       read(lines, known);
+      for (const row of quietRows) expect(lines.join()).not.toContain(row.id);
       const told = (id: string) => known[id] ?? "good", truth = (id: string) => real[id] ?? "good";
       expect({ run, told: plain.map((r) => `${r.id} ${told(r.id)}`) }).toEqual({ run, told: plain.map((r) => `${r.id} ${truth(r.id)}`) });
       // The live query may be one failing run behind, never two.

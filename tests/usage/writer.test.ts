@@ -7,6 +7,71 @@ import { snapshot, staleSnapshot } from '../../src/usage/snapshot';
 
 const previous = () => snapshot({ files: [{ id: 'synthetic', provider: 'claude', account_type: 'oauth' }] }, Date.parse(`${recentDay(1)}T09:00:00Z`));
 
+test('fresh writer processes share one counted use query every five minutes and retry errors next minute', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'counted-use-'));
+  const dir = join(home, '.config/tokenlayer'), target = join(dir, 'usage.json');
+  const preload = join(home, 'clock.ts');
+  const calls: number[] = [];
+  const start = Date.parse(previous().generated_at);
+  async function run(minute: number, fail = false) {
+    const now = start + minute * 60000 + (minute % 2 ? 0 : 5000);
+    const proc = Bun.spawn([process.execPath, '--preload', preload, resolve('src/usage/main.ts')], {
+      env: { ...process.env, HOME: home, NOW: String(now), FAIL_STORE: String(fail) }, stdout: 'pipe', stderr: 'pipe',
+    });
+    const out = await new Response(proc.stdout).text();
+    expect(await proc.exited).toBe(0);
+    expect(await new Response(proc.stderr).text()).toBe('');
+    for (const line of out.trim().split('\n').filter(Boolean)) {
+      expect(line).toBe('query');
+      calls.push(minute);
+    }
+    const file = JSON.parse(await readFile(target, 'utf8'));
+    expect(file.generated_at).toBe(new Date(now).toISOString());
+    return file.vendors;
+  }
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'ship.env'), 'CLICKHOUSE_URL=http://store.invalid');
+    await writeFile(preload, `
+      Date.now = () => Number(process.env.NOW);
+      Bun.spawn = () => ({ stdout: new Blob(['{"files":[]}']).stream(), exited: Promise.resolve(0) });
+      globalThis.fetch = async () => {
+        console.log('query');
+        return process.env.FAIL_STORE === 'true' ? new Response('', {status: 503})
+          : Response.json({data: [{v:'codex', r1:3}, {v:'antigravity', s7:4}]});
+      };
+    `);
+    const runs = [];
+    for (let i = 0; i < 30; i++) runs.push(await run(i));
+    expect(calls).toEqual([0, 5, 10, 15, 20, 25]);
+    for (const [i, vendors] of runs.entries()) {
+      for (const id of ['codex', 'antigravity']) expect(vendors[id].use).toEqual(runs[i - i % 5][id].use);
+      expect(vendors.cursor.use).toBeUndefined();
+    }
+    const good = await run(30);
+    const bad = [
+      '{', '{}', JSON.stringify({ vendors: { codex: good.codex } }),
+      ...[new Date(start + 3600000).toISOString(), 'bad'].map(observed_at =>
+        JSON.stringify({ vendors: { codex: { use: { ...good.codex.use, observed_at } },
+          antigravity: { use: { ...good.antigravity.use, observed_at } } } })),
+      ...[{ observed_at: new Date(start + 30 * 60000).toISOString() },
+        { last_error: 'gap' }, { '24h': {} }, { extra: 'private' }].map(patch =>
+        JSON.stringify({ vendors: { ...good, antigravity: { use: { ...good.antigravity.use, ...patch } } } })),
+    ];
+    for (const seed of bad) {
+      await writeFile(target, seed);
+      const before = calls.length;
+      const vendors = await run(31);
+      expect(calls.length).toBe(before + 1);
+      expect(vendors.codex.use.observed_at).toBe(vendors.antigravity.use.observed_at);
+    }
+    const failed = await run(37, true);
+    expect(failed.codex.use).toEqual({ observed_at: null, source: 'clickhouse:session_events', last_error: 'store unavailable' });
+    expect((await run(38)).codex.use['24h'].requests).toBe(3);
+    expect(calls.slice(-2)).toEqual([37, 38]);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
 test('real writer rejects corrupted private prior state during SSH outage', async () => {
   const home = await mkdtemp(join(tmpdir(), 'tokenlayer-writer-'));
   try {

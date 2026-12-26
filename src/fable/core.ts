@@ -13,6 +13,8 @@ export type RecoveryCheck = {
   urgent?: boolean; // Legacy diagnostic from the former variable cadence.
   failures?: number; // Usage reads failed in a row. Absent on state saved before it was counted.
   meters?: ResetMeters;
+  // Dated pair retained only for reset detection across an idle week. Never a live usage reading.
+  beforeIdleWeek?: ResetMeters;
   // The last stored five_hour window. Absent when the field was missing or null, null when present but unreadable.
   // Kept out of `meters`, which detect and record resets.
   five?: { utilization: number; reset: number } | null;
@@ -20,13 +22,15 @@ export type RecoveryCheck = {
   // For an idle reading, idle.five already includes the fuller of the two.
   session?: { utilization: number; reset: number };
   // Set only by a usage read with an idle window in it (0% used, no reset time), which the fields above cannot hold: how full
-  // each window was. An idle reading also sets answeredAt for the model check.
+  // each window was. Used by servedNow and cooldown recovery; it also sets answeredAt for the model check. Idle percentages
+  // cannot debit a reset.
   idle?: { at: number; five: number; weekly: number; fable: number };
   // When the provider answered the last finished usage read, idle windows included. Absent when that read failed, and on state
   // saved before this was noted. A read still out, or cut off, leaves it as it was. The model check alone reads it.
   answeredAt?: number;
   result: "checked" | "unknown" | "unchanged" | "stale" | "attempted" | "cleared" | "unconfirmed";
   attempted?: { reset: number; utilization: number; outcome: "attempted" | "cleared" | "unconfirmed" };
+  // Both response shapes share the cap. Older state counted only direct attempts.
   directAttempts?: { reset: number; count: number };
   superseded?: string[];
 };
