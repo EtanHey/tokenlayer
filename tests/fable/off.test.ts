@@ -1,4 +1,5 @@
 import { spawnFableCli } from "../support/fable-cli";
+import { refusedUrl } from "../support/refused-port";
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,12 +71,9 @@ for (const drift of ["added", "retired", "unreachable"]) {
     const spawn = (cmd: string, url = server.url.origin) =>
       spawnFableCli([cmd], dir, url, path);
     try {
-      const closed = Bun.serve({ port: 0, fetch: () => new Response("") });
-      const unreachable = closed.url.origin;
-      closed.stop(true);
       const proc = spawn(
         "off",
-        drift === "unreachable" ? unreachable : server.url.origin,
+        drift === "unreachable" ? refusedUrl : server.url.origin,
       );
       const [code, out, err] = await Promise.all([
         proc.exited,

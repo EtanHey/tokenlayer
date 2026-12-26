@@ -7,6 +7,7 @@ import { liveRows, plan, type Row } from "../../ratchet/live-schedule";
 import { readHeartbeatAge } from "../../ratchet/heartbeat-age";
 import * as usage from "../../ratchet/usage-age";
 import { childEnv } from "../support/child-process";
+import { refusedUrl } from "../support/refused-port";
 
 const ID = "ch_live_query_p95_ms", RUNS = 20;
 const rows = liveRows(JSON.parse(readFileSync("ratchet/rows.json", "utf8")).rows as Row[]);
@@ -232,10 +233,7 @@ test("hub and heartbeat failures keep their reasons when the job posts one share
 });
 
 test("hub connection refused says why", async () => {
-  const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: slowHub });
-  const url = closed.url.origin;
-  closed.stop(true);
-  const refused = await jobs("refused", undefined, [p95], { TOKENLAYER_HUB_URL: url, CLIPROXY_MGMT_KEY: "private" })();
+  const refused = await jobs("refused", undefined, [p95], { TOKENLAYER_HUB_URL: refusedUrl, CLIPROXY_MGMT_KEY: "private" })();
   expect(refused.posts[0]).toContain("value MISSING, threshold ≤ 250 ms; hub connection failed");
 });
 for (const status of [401, 403]) test(`repair: slow ${status} stops after one request`, async () => {

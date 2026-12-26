@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { fetchTo } from "../support/fetch-to";
+import { refusedUrl } from "../support/refused-port";
 import { ClickHouse, RAW_BYTES } from "../../src/lib/clickhouse";
 import { DEFAULT_UNSENT_RETRY_MS, RetryingClickHouse, StoreUnreachableError } from "../../src/lib/clickhouse-retry";
 import { verifySessionSchema, migrateSessionSchema } from "../../src/lib/session-schema";
@@ -205,9 +206,7 @@ describe("RetryingClickHouse unsent-request retry", () => {
   });
 
   test("a refused connection that never recovers fails as StoreUnreachableError after every retry", async () => {
-    const dead = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
-    const url = `http://127.0.0.1:${dead.port}`;
-    dead.stop(true);
+    const url = refusedUrl;
     // Other in-process work, like a pre-warmed ClickHouse polling /ping (tests/preload.ts), shares globalThis.fetch.
     const { s: other, seen: otherSeen } = server(() => new Response("Ok."));
     const spy = fetchTo(url);
