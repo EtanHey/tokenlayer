@@ -38,7 +38,7 @@ export type Stopped = Thread & {
 export type Exclude = { project?: string; title?: string };
 export const EXCLUDE: Exclude[] = [{ project: "coach" }, { title: "coach" }, { title: "usage" }];
 /** One entry per thread: the last wake, the return (an ISO time) it was for, and the refused run it was about. */
-export type Woken = Record<string, { at: string; since: string; run: number; outcome?: "unconfirmed" | "ended" }>;
+export type Woken = Record<string, { at: string; since: string; run: number; refusedAt?: number; outcome?: "unconfirmed" | "ended" }>;
 export type Verdict = {
   thread: Stopped; wake: boolean; reason: string;
   /** Set when the thread is this job's to bring back and its model is served again: since when it should be going. */
