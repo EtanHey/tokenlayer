@@ -514,20 +514,20 @@ export function createHandler(o: {
     });
   }
   /** What the controller's own rules read for each account, so the page can say why it goes first: whether it is out, its
-   * next weekly and five-hour resets (epoch ms, null when unknown), and whether Fable's own limit keeps Fable off it. Null
-   * for an account whose history could not be read. */
+   * next weekly and five-hour resets (epoch ms, null when unknown), and whether Fable's own limit keeps Fable off it. The
+   * stored weekly history counts only in the modes in which the controller reads it, and a failed read counts as none there
+   * too: the same condition as in `observe` (src/fable/io.ts), so change both together. */
   async function resetOrders(s: ResetState, all: Observation[]) {
     const now = Date.now(), known = (at: number) => Number.isFinite(at) ? at : null;
+    const useHistory = s.mode === "manual" || s.mode === "auto";
     const read = await Promise.all(all.map(async raw => {
-      try {
-        const last_weekly = hasWeekly(raw.quota) ? undefined : await o.hub.lastWeekly?.(raw);
-        const c = last_weekly ? { ...raw, last_weekly } : raw;
-        return { c, rank: drainRank(s, c, now) };
-      } catch { return null; }
+      const last_weekly = useHistory && !hasWeekly(raw.quota) ? await o.hub.lastWeekly?.(raw).catch(() => undefined) : undefined;
+      const c = last_weekly ? { ...raw, last_weekly } : raw;
+      return { c, rank: drainRank(s, c, now) };
     }));
-    const timed = usesResetOrder({ ...s, mode: "partition" }, read.flatMap(r => r ? [r.rank] : []));
-    return read.map(r => r && { out: r.rank.rank === 2, week: known(r.rank.reset), five: known(r.rank.five),
-      fable: fableLimited(s, r.c, timed, now) });
+    const timed = usesResetOrder({ ...s, mode: "partition" }, read.map(r => r.rank));
+    return read.map(({ c, rank }) => ({ out: rank.rank === 2, week: known(rank.reset), five: known(rank.five),
+      fable: fableLimited(s, c, timed, now) }));
   }
   async function accounts(held = false) {
     const all = await o.hub.observations();

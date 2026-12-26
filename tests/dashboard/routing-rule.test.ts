@@ -26,7 +26,7 @@ const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 type Scene = { split?: "reset-first" | "fable-on-a"; mode?: "partition" | "off"; reload?: State["reload"];
-  history?: () => Promise<any>; models?: string[]; store?: (s: any) => void; set?: (a: Tools, b: Tools) => void };
+  history?: (c: Observation) => Promise<any>; saved?: string; models?: string[]; store?: (s: any) => void; set?: (a: Tools, b: Tools) => void };
 type Tools = { c: Observation; week(hours: number): void; five(hours: number): void; used(share: number, status?: string): void;
   fableOut(hours: number): void; readAgo(minutes: number): void; cool(model: string | null, hours: number): void };
 
@@ -54,11 +54,15 @@ async function read(scene: Scene = {}) {
   for (const id of ["a", "b"]) await hub.patch(id, p.desired[id]);
   const dir = mkdtempSync(tmpdir() + "/routing-rule-");
   dirs.push(dir);
-  writeFileSync(dir + "/state.json", JSON.stringify(s));
+  // `saved`: the mode in the file the page reads. plan() refuses "auto", so the routing itself is always partition's or off's.
+  writeFileSync(dir + "/state.json", JSON.stringify({ ...s, mode: scene.saved ?? s.mode }));
   const handle = createHandler({ hub, path: dir + "/state.json", events: dir + "/events.jsonl", logins: ["fixture"], origin: "https://dash.test",
     secret: "s", ch: { queryJSON: async () => [] } as any });
   const get = async (path: string) => (await handle(new Request("https://dash.test" + path, { headers: { "Tailscale-User-Login": "fixture" } }))).json();
-  const [st, accounts, overview] = [await get("/api/state"), await get("/api/accounts"), await get("/api/overview")];
+  const st = await get("/api/state"), asked: string[] = [], history = hub.lastWeekly;
+  // Only what /api/accounts itself asks of the history: /api/state goes through the controller's own observe().
+  if (history) hub.lastWeekly = (c: Observation) => (asked.push(c.id), history(c));
+  const accounts = await get("/api/accounts"), overview = await get("/api/overview");
   // What the plan does, per model: the highest-priority account that is not told to refuse it.
   const goes = Object.fromEntries(models.map((m) => [m, ["a", "b"].filter((id) => allowed(models, p.desired[id]!).includes(m))
     .sort((x, y) => (p.desired[y]!.priority ?? 0) - (p.desired[x]!.priority ?? 0))[0]]));
@@ -90,7 +94,7 @@ async function read(scene: Scene = {}) {
     const other = q.desired.healthy!, own = q.desired[id]!, serves = (f: any) => allowed([m], f).length > 0;
     return serves(own) && (!serves(other) || own.priority! > other.priority!);
   };
-  return { st, accounts, goes, words, cards, when, can, now0: now, ...words() };
+  return { st, accounts, goes, words, cards, when, can, asked, now0: now, ...words() };
 }
 const all = (id: string) => ({ [FABLE]: id, [OPUS]: id, [SONNET]: id });
 
@@ -242,15 +246,38 @@ test("no reset time known: the plan falls back to the fixed split, and the line 
   expect(out.now).toBe(`Now: no reset time is known, so Fable goes to a first and everything else to b first. b is out until ${out.when(2)}, so everything is on a.`);
 });
 
-test("a reset known only from history counts, as it does for the controller", async () => {
-  const last = { u: 0.4, status: "allowed", reset: Date.now() + 24 * H, observed_at: new Date(Date.now() - 48 * H).toISOString() };
-  const idle = (t: Tools) => { t.c.quota = null; t.c.model_quotas = {}; };
-  const known = await read({ history: async () => last, set: (a, b) => { idle(a); idle(b); } });
-  expect(known.accounts.map((c: any) => c.order)).toEqual(Array(2).fill({ out: false, week: last.reset, five: null, fable: false }));
-  // The history could not be read: the page does not know which rule is in force, and says so.
-  const failed = await read({ history: async () => { throw Error("store down"); }, set: (a, b) => { idle(a); idle(b); } });
-  expect(failed.accounts.map((c: any) => c.order)).toEqual([null, null]);
-  expect(failed.now).toBe("Now: Fable is on a, Opus and Sonnet are on b. The reset times could not be read, so this page can't say why.");
+test("the stored weekly history does not count in partition mode, as for the controller: no call, no clock, no spill", async () => {
+  // Both accounts are idle after a restart: no live reading, and a history in which b's week would reset first.
+  const idle = (a: Tools, b: Tools) => { for (const t of [a, b]) { t.c.quota = null; t.c.model_quotas = {}; } };
+  const past = (c: Observation) => ({ u: 0.4, status: "allowed", reset: Date.now() + (c.id === "b" ? 24 : 48) * H, observed_at: new Date(Date.now() - 48 * H).toISOString() });
+  const none = { out: false, week: null, five: null, fable: false };
+  for (const history of [async (c: Observation) => past(c), async () => { throw Error("store down"); }]) {
+    const r = await read({ history, set: idle });
+    expect(r.goes).toEqual({ [FABLE]: "a", [OPUS]: "b", [SONNET]: "b" });
+    expect(r.now).toBe("Now: no reset time is known, so Fable is on a and everything else on b.");
+    expect(r.lanes).toEqual([["Fable"], ["Opus, Sonnet"]]);
+    expect(r.accounts.map((c: any) => c.order)).toEqual([none, none]);
+    expect(r.asked).toEqual([]);
+  }
+  // Live clocks count, and the history is not asked for beside them.
+  const live = await read({ history: async () => { throw Error("not asked"); }, set: (a, b) => { a.week(48); b.week(24); } });
+  expect(live.asked).toEqual([]);
+  expect(live.accounts.map((c: any) => c.order.week)).toEqual([48, 24].map((h) => live.now0 + h * H));
+  expect(live.now).toBe(`Now: normal. Everything is on b, whose week resets first (${live.when(24)}).`);
+  // The older modes still read it; there too a failed read is no history.
+  for (const mode of ["auto", "manual"]) {
+    const kept = await read({ saved: mode, history: async (c) => past(c), set: idle });
+    expect([mode, kept.accounts.map((c: any) => Math.round((c.order.week - kept.now0) / H))]).toEqual([mode, [48, 24]]);
+    expect([mode, kept.asked]).toEqual([mode, ["a", "b"]]);
+    const failed = await read({ saved: mode, history: async () => { throw Error("store down"); }, set: idle });
+    expect([mode, failed.accounts.map((c: any) => c.order)]).toEqual([mode, [none, none]]);
+  }
+});
+
+test("a server that does not send the reset times: the page says who serves, and that it cannot say why", async () => {
+  const r = await read();
+  expect(r.words({}, r.accounts.map((c: any) => ({ ...c, order: undefined }))).now)
+    .toBe("Now: Fable is on a, Opus and Sonnet are on b. The reset times could not be read, so this page can't say why.");
 });
 
 test("the fixed split set by hand keeps its own words, also when it moves before a limit is full", async () => {
@@ -367,4 +394,4 @@ test("over many states, the rule line, the now line, the lanes and the cards all
     }
   expect(seen).toBe(6 * 13 * 13);
   expect(timedClauses).toBeGreaterThan(500);
-});
+}, 60_000); // About 3 s alone; a busy machine passed the default 5 s.

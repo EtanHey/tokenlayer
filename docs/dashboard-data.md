@@ -328,11 +328,12 @@ only what the hub has confirmed, from reads of the same refresh:
   `priority`), resolved per model: each model goes to the one highest-priority account whose catalog has it (two at the
   same priority: no account is first). The lanes then group those models by account, so a single-model spill (an
   Opus-only cooldown on the other account moves Opus to the Fable account while Sonnet stays) shows exactly that mix.
-- **Why, under the reset order**, comes from each account's `order` in `/api/accounts`: `{ out, week, five, fable }`, the
-  controller's own ranking of that account (`drainRank`: whether it is out, and its next weekly and five-hour reset in
-  epoch ms, null when unknown). `order` is null when the history behind it could not be read; then the page says who
-  serves and that it cannot say why. A single model's move is explained by its own live cooldown or by `order.fable`; a
-  high weekly or Fable meter moves nothing under this rule and is never given as a cause.
+- **Why, under the reset order**, comes from each account's `order` in `/api/accounts`: `{ out, week, five, fable }`,
+  the controller's own ranking of that account (`drainRank`: whether it is out, and its next weekly and five-hour
+  reset in epoch ms, null when unknown). The stored weekly history counts only in the modes `manual` and `auto`, as in
+  the controller, never in `partition` or `drain`. When `order` is missing, the page says who serves and that it
+  cannot say why. A single model's move is explained by its own live cooldown or by `order.fable`; a high weekly or
+  Fable meter moves nothing under this rule and is never given as a cause.
 - **Whether Fable's own limit counts** is the controller's answer under both rules: `order.fable`, which the server gets
   by asking the real `plan()`. The controller counts a refusal for five minutes, so an idle account's old refusal is not
   given as a reason. The account's other limits are set aside for the question, so it also holds while the account is out.
