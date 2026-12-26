@@ -1,8 +1,9 @@
-// M1 launchd job (every 15 min): run the live ratchet rows and append one outbox line per row per state change.
+// M1 launchd job (every 15 min): run the live ratchet rows and append an outbox line per change of state;
+// several rows that cannot be measured share one (docs/ratchet.md has every pair of states).
 // TOKENLAYER_RATCHET_OUTBOX is required (no default, so tests never touch the real outbox).
 // TOKENLAYER_RATCHET_OVERRIDE='{"row_id": value}' replaces measurements for a forced proof run; never real data.
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, loadavg } from 'node:os';
 import { dirname, join } from 'node:path';
 // @ts-expect-error untyped ratchet judge
 import { evaluate, parseRows } from './table.mjs';
@@ -16,8 +17,16 @@ export type Row = { id: string; command: string; runner: string; direction: 'min
  * With neither `threshold` nor `fail` the row's ceiling judges, and `say` follows the value/threshold instead.
  */
 export type Measured = { value: number | null | 'skip'; threshold?: number | null; say?: string; fail?: boolean };
-export type Result = Measured & { row: Row; override?: boolean };
-export type State = Record<string, 'fail' | 'pass'>;
+/** `load`: the machine's 1-minute load when the row had been read. */
+export type Result = Measured & { row: Row; override?: boolean; load?: number };
+/** What was posted last. 'fail, missing': over its limit when last measured, and now it cannot be measured. */
+export type State = Record<string, 'fail' | 'pass' | 'missing' | 'fail, missing'>;
+/**
+ * From this many rows that cannot be measured, those that go missing (or come back) in one run share one line. One
+ * broken probe takes two rows with it (both hub latencies, a Mac's two heartbeats), and two lines bury nothing; three
+ * have a cause in common, like an overloaded Mac.
+ */
+const SEVERAL = 3;
 /** Rows in TWICE whose last run failed and was not posted yet: the value of that run (null = it could not measure). */
 export type Waiting = Record<string, number | null>;
 /**
@@ -34,7 +43,13 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
   const stamp = now.toISOString().replace(/\.\d{3}Z$/, 'Z');
   const state: State = {}, waiting: Waiting = {}, lines: string[] = [], reports: Record<string, string> = {};
   const show = (v: number | null) => v === null ? 'MISSING' : String(Number(v.toFixed(3)));
-  for (const { row, value, override, threshold, say, fail } of results) {
+  const post = (word: 'FAIL' | 'cleared', text: string, override?: boolean) => `### tokenlayer-ratchet → @tokenlayer-lead @orc — ${stamp} ${word} ${text}${override ? ' (override)' : ''}`;
+  const missing = (s: State) => Object.keys(s).filter(id => s[id]!.endsWith('missing'));
+  // gone: could not be measured, news. back: measured again and good. held: a first failing run of a row in TWICE, missing.
+  type News = Result & { line: string };
+  const gone: News[] = [], back: News[] = [], held: News[] = [];
+  for (const result of results) {
+    const { row, value, override, threshold, say, fail } = result;
     if (value === 'skip') {
       if (previous[row.id]) state[row.id] = previous[row.id]!;
       if (row.id in before) waiting[row.id] = before[row.id]!;
@@ -45,20 +60,44 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
     const text = say && (threshold !== undefined || fail !== undefined) ? say : `value ${shown}, threshold ${limit}${say ? `; ${say}` : ''}`;
     if (say) reports[row.id] = text;
     const judged = threshold == null ? row : { ...row, ceiling: threshold };
-    const status = typeof fail === 'boolean' && value !== null ? (fail ? 'fail' : 'pass')
-      : threshold === null || (value !== null && evaluate(judged, value)) ? 'pass' : 'fail';
-    const news = status !== (previous[row.id] ?? 'pass'), twice = news && status === 'fail' && TWICE.has(row.id);
+    const was = previous[row.id] ?? 'pass';
+    const status = value === null ? (was.startsWith('fail') ? 'fail, missing' : 'missing')
+      : typeof fail === 'boolean' ? (fail ? 'fail' : 'pass')
+      : threshold === null || evaluate(judged, value) ? 'pass' : 'fail';
+    const twice = TWICE.has(row.id) && was === 'pass' && status !== 'pass';
     if (twice && !(row.id in before)) {
       // The row's state stays 'pass' until something is posted, so a good run after this one posts no "cleared".
       state[row.id] = 'pass';
       waiting[row.id] = value;
       reports[row.id] = `${text}; not posted: posts if the next run fails too`;
+      if (value === null) held.push({ ...result, line: '' });
       continue;
     }
     state[row.id] = status;
-    if (!news) continue;
-    lines.push(`### tokenlayer-ratchet → @tokenlayer-lead @orc — ${stamp} ${status === 'fail' ? 'FAIL' : 'cleared'} ${row.id}: ${text}${twice ? `; the run before: ${show(before[row.id]!)}` : ''}${override ? ' (override)' : ''}`);
+    if (status === was) continue;
+    const line = post(status === 'pass' ? 'cleared' : 'FAIL', `${row.id}: ${text}${twice ? `; the run before: ${show(before[row.id]!)}` : ''}`, override);
+    // A row over its limit has its own line, and so has the end of an alarm that was open when the row went missing.
+    if (value === null) gone.push({ ...result, line });
+    else if (status === 'pass' && was === 'missing') back.push({ ...result, line });
+    else lines.push(line);
   }
+  // After the lines above, so a real alarm is never below this one.
+  const list = (ids: string[]) => ids.join(', ');
+  const share = (word: 'FAIL' | 'cleared', news: News[], text: string, more: string) => {
+    const loads = news.flatMap(n => n.load ?? []);
+    lines.push(post(word, `${text}: ${list(news.map(n => n.row.id))}${loads.length ? `; load ${Math.max(...loads).toFixed(1)}` : ''}${more}`, news.some(n => n.override)));
+  };
+  if (gone.length + held.length > 1 && missing(state).length + held.length >= SEVERAL) {
+    // A held row is named here too: this line is posted anyway, and it says how many could not be measured.
+    for (const { row } of held) { state[row.id] = 'missing'; delete waiting[row.id]; delete reports[row.id]; }
+    const news = [...gone, ...held], total = missing(state).length, open = news.map(n => n.row.id).filter(id => state[id] === 'fail, missing');
+    share('FAIL', news, total > news.length ? `${news.length} more rows could not be measured, ${total} in all` : `${total} rows could not be measured`,
+      open.length ? `; over the limit when last measured: ${list(open)}` : '');
+  } else lines.push(...gone.map(n => n.line));
+  if (back.length > 1 && missing(previous).length >= SEVERAL) {
+    const still = missing(state);
+    share('cleared', back, `${back.length} rows, measured again and good`, still.length ? `; still not measured: ${list(still)}` : '');
+  } else lines.push(...back.map(n => n.line));
   return { lines, state, ...(Object.keys(waiting).length ? { waiting } : {}), ...(Object.keys(reports).length ? { reports } : {}) };
 }
 
@@ -85,17 +124,29 @@ export function main(env = process.env, now = new Date()) {
   const repo = join(import.meta.dir, '..');
   const overrides: Record<string, number | null | 'skip'> = env.TOKENLAYER_RATCHET_OVERRIDE ? JSON.parse(env.TOKENLAYER_RATCHET_OVERRIDE) : {};
   const rows = liveRows(parseRows(JSON.parse(readFileSync(join(repo, 'ratchet/rows.json'), 'utf8'))));
-  let previous: State = {}, before: Waiting = {};
-  try { ({ rows: previous = {}, waiting: before = {} } = JSON.parse(readFileSync(statePath, 'utf8'))); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-  const results = rows.map(row => row.id in overrides ? { row, value: overrides[row.id]!, override: true } : { row, ...measure(row, repo) });
+  const read = (path: string, none: string) => {
+    try { return readFileSync(path, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return none; }
+  };
+  const { rows: previous = {}, waiting: before = {}, unsent = [] } = JSON.parse(read(statePath, '{}')) as { rows?: State; waiting?: Waiting; unsent?: string[] };
+  // The load is read right after each row: a run can take minutes, and the load at its end may say nothing of the cause.
+  const results = rows.map(row => ({ row, ...(row.id in overrides ? { value: overrides[row.id]!, override: true } : measure(row, repo)), load: loadavg()[0]! }));
   const { lines, state, waiting = {}, reports } = plan(results, previous, now, before);
-  // Append before saving state: a failed append is retried next run, never lost.
-  if (lines.length) appendFileSync(outbox, lines.map(line => `\n${line}\n`).join(''));
-  mkdirSync(dirname(statePath), { recursive: true });
-  writeFileSync(`${statePath}.tmp`, JSON.stringify({ updated_at: now.toISOString(), rows: state, waiting }, null, 2) + '\n', { mode: 0o600 });
-  renameSync(`${statePath}.tmp`, statePath);
-  console.log(JSON.stringify({ at: now.toISOString(), posted: lines.length, fail: Object.keys(state).filter(id => state[id] === 'fail'), ...(reports ? { say: reports } : {}) }));
+  const save = (unsent: string[]) => {
+    mkdirSync(dirname(statePath), { recursive: true });
+    writeFileSync(`${statePath}.tmp`, JSON.stringify({ updated_at: now.toISOString(), rows: state, waiting, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
+    renameSync(`${statePath}.tmp`, statePath);
+  };
+  // The new state is saved with its lines before they are appended, and without them after. A run that finds lines there
+  // was preceded by one that was killed or could not append: it posts those the outbox does not have yet.
+  const sent = unsent.length ? read(outbox, '') : '';
+  const due = [...unsent.filter(line => !sent.includes(`\n${line}\n`)), ...lines];
+  // A state that cannot be saved must not silence an alarm: it is posted, and the save below reports the error.
+  try { save(due); } catch (e) { if (!due.length) throw e; }
+  if (due.length) {
+    appendFileSync(outbox, due.map(line => `\n${line}\n`).join(''));
+    save([]);
+  }
+  console.log(JSON.stringify({ at: now.toISOString(), posted: due.length, fail: Object.keys(state).filter(id => state[id] !== 'pass'), ...(reports ? { say: reports } : {}) }));
 }
 
 if (import.meta.main) {
