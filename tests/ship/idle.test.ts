@@ -28,6 +28,85 @@ function fixture() {
   return { dir, opts, add, rows, tick: () => time += 600_000 };
 }
 
+test("a missing registry costs one check and both sources recover next pass", async () => {
+  const { dir, opts, add, rows } = fixture();
+  add(join(dir, "cursor/repo/agent-transcripts/c/c.jsonl"));
+  add(join(dir, "kiro/project/k/messages.jsonl"));
+  opts.roots = [{ kind: "cursor", dir: join(dir, "cursor") }, { kind: "kiro", dir: join(dir, "kiro") }];
+  const path = opts.cursorT3StatePath = opts.kiroT3StatePath = join(dir, "registry");
+  const checks = spyOn(fs, "existsSync");
+  try {
+    await shipOnce(opts);
+    const probes = checks.mock.calls.filter(([file]) => file === path).length;
+    rows.length = 0;
+    const db = new Database(path);
+    db.run("CREATE TABLE projection_projects (workspace_root TEXT)");
+    db.run("INSERT INTO projection_projects VALUES ('/repo')");
+    db.run("CREATE TABLE orchestration_v2_projection_provider_threads (driver TEXT, payload_json TEXT)");
+    db.run("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('kiro', ?)",
+      [JSON.stringify({ nativeThreadRef: { nativeId: "k" } })]);
+    db.close();
+    await shipOnce(opts);
+    expect(rows).toContainEqual(expect.objectContaining({ cwd: "/repo", session_id: "c" }));
+    expect(rows).toContainEqual(expect.objectContaining({ harness: "t3", session_id: "k" }));
+    expect(probes).toBe(1);
+  } finally { checks.mockRestore(); }
+});
+
+test("an unreadable refresh discards the previous workspace even for unchanged files", async () => {
+  const { dir, opts, add, rows } = fixture();
+  const root = join(dir, "cursor");
+  opts.roots = [{ kind: "cursor", dir: root }];
+  const path = opts.cursorT3StatePath = join(dir, "registry");
+  const db = new Database(path);
+  db.run("CREATE TABLE projection_projects (workspace_root TEXT)");
+  db.run("INSERT INTO projection_projects VALUES ('/repo')");
+  db.close();
+  const first = join(root, "repo/agent-transcripts/c/c.jsonl");
+  const second = join(root, "repo/agent-transcripts/d/d.jsonl");
+  add(first);
+  await shipOnce(opts);
+  fs.writeFileSync(path, "invalid");
+  add(second);
+  opts.files = [second];
+  await shipOnce(opts);
+  opts.files = [first];
+  rows.length = 0;
+  await shipOnce(opts);
+  expect(rows).toContainEqual(expect.objectContaining({ cwd: "", session_id: "c" }));
+});
+
+test("a backward clock jump refreshes the registry", async () => {
+  const { dir, opts, add, rows } = fixture();
+  const root = join(dir, "cursor");
+  opts.roots = [{ kind: "cursor", dir: root }];
+  add(join(root, "repo/agent-transcripts/c/c.jsonl"));
+  const path = opts.cursorT3StatePath = join(dir, "registry");
+  const db = new Database(path);
+  try {
+    db.run("CREATE TABLE projection_projects (workspace_root TEXT)");
+    await shipOnce(opts);
+    db.run("INSERT INTO projection_projects VALUES ('/repo')");
+    opts.now = () => 0;
+    await shipOnce(opts);
+    expect(rows).toContainEqual(expect.objectContaining({ cwd: "/repo" }));
+  } finally { db.close(); }
+});
+
+test("a backward clock jump behind the folder timestamp forces a listing", async () => {
+  const { dir, opts, add } = fixture();
+  const root = join(dir, "root");
+  opts.roots = [{ kind: "codex", dir: root }];
+  add(join(root, "first.jsonl"));
+  await shipOnce(opts);
+  opts.now = () => 0;
+  const lists = spyOn(fs, "readdirSync");
+  try {
+    await shipOnce(opts);
+    expect(lists).toHaveBeenCalledTimes(1);
+  } finally { lists.mockRestore(); }
+});
+
 test("idle pass skips listings and both SQLite opens, growth refreshes and late attribution replays", async () => {
   const { dir, opts, add, tick } = fixture();
   const cursor = join(dir, "cursor/repo/agent-transcripts/c/c.jsonl");

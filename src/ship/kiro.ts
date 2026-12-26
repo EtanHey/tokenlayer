@@ -9,8 +9,8 @@ const obj = (v: unknown): Obj => isObj(v) ? v : {};
 const str = (v: unknown) => typeof v === "string" ? v : "";
 
 /** T3 and CLI share ~/.kiro/sessions. Join native ids, never infer harness from cwd. */
-export function kiroT3Sessions(path?: string): Set<string> {
-  if (!path || !existsSync(path)) return new Set();
+export function kiroT3Sessions(path?: string, exists: (path: string) => boolean = existsSync): Set<string> {
+  if (!path || !exists(path)) return new Set();
   const db = new Database(path, { readonly: true });
   try {
     if (!db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_v2_projection_provider_threads'").get()) return new Set();
