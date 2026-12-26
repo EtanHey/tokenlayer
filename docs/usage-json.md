@@ -271,6 +271,36 @@ header, independently for weekly and Fable. Recovery polls adopted OAuth
 accounts every five minutes in all routing modes, including OFF, and about every
 minute while no account can serve a cooled model; unadopted, disabled or changed identities are not read. Missing state falls back to headers.
 
+When the controller clears a hold after an early reset, the hub still lists the
+header that said "used up". `currentReadings` (`src/fable/current-readings.ts`)
+drops exactly the readings that clear superseded, on the hub, before anything is
+sent; the page and the controller's own planner use the same function. A newer
+header, another account index, or a quota hold still running keeps the header.
+The hub's `quota_blocked` flag is such a hold, dated or not. A later dated reading
+is then shown. If the last usage read said 0% with no reset time, the week has not
+begun: `left_pct: 100`, `basis: "measured"` and `next_reset: null`. With neither,
+`left_pct` is null.
+
+The page and this file never show more room than the planner would use at that
+moment; `currentReadings` holds that rule for both, with the planner's own header
+readers (`src/steer/quota.ts`):
+
+- A week not yet begun is not called free while a hold, any cooldown, a retry
+  time, an account error or a refusal keeps the planner off the account, nor while
+  the same usage read says the week or the five-hour limit is used up: no request
+  can start it now. It is then null. A measured, dated percentage stays as read
+  during a five-hour limit; `status` and `active` show that wait once the hub has
+  met the refusal.
+- A hold on Fable alone leaves the account's own week as it was read.
+- Fable shows the newest header that speaks of it: a Fable answer, or the
+  account's own header, which counts when both are from the same moment. A refusal
+  there needs no percentage; without one `fable_left_pct` is null, not 100.
+- A dated usage reading with room does not end a quota hold, and does not beat a
+  refusal the hub saw in the last five minutes.
+- The controller's saved copy of a hub header names that header and the time a
+  clear superseded it, so it stays gone after the hub lists another. Neither mark
+  is sent.
+
 When a known reset passes without a later reading, capacity is 100% left with
 `basis: "inferred"`; the next reset advances by whole seven-day windows. This
 keeps the original observation time and does not invent a pace sample. The

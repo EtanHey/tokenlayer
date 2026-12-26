@@ -43,7 +43,7 @@
   },
   {
     "path": "ratchet/rows.json",
-    "sha256": "a9363effb99e917447e2775e63d5e44b90009bcb536ce89f5d3b99f8e7304921",
+    "sha256": "3d868a071a6cf79e09b00ce348ff5e26c8b06303a0cd9685d27dc3f2faeaa5c2",
     "classification": "audited numeric/date candidate",
     "reason": "Epoch-sized numeric ceilings are measurement budgets (bytes, rows or milliseconds), never event timestamps."
   },
@@ -67,7 +67,7 @@
   },
   {
     "path": "src/fable/recovery.ts",
-    "sha256": "aa0a1f4ecfdf1987be5f1f32c996cf010efb2bcf52638a85db87138d38132ce9",
+    "sha256": "ec0c045e2022b9ca08833f2de10141a774de02a9045fc8eb5372594ad1ce5c2f",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },

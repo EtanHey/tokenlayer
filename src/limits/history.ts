@@ -3,7 +3,9 @@ import { H, WEEK, nextWeek, project, type Point, type Short } from "./project";
 
 export type Sample = { at: number; left: number; reset: number | null };
 export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[];
-  all?: Pick<Series, "rows" | "saved"> };
+  /** Undefined falls back to history. Null means history cannot stand for now. */
+  selected?: Sample | null;
+  all?: Pick<Series, "rows" | "saved" | "selected"> };
 type Segment = { kind: "read" | "same" | "unknown"; pts: Point[] };
 const byTime = (a: { at: number }, b: { at: number }) => a.at - b.at;
 
@@ -54,7 +56,7 @@ export function codex(vendor: Sample[], sessions: Sample[]) {
   return result;
 }
 
-function timeline(rows: Sample[], now: number, saved: number[] = []) {
+function timeline({ rows, saved = [], selected }: Pick<Series, "rows" | "saved" | "selected">, now: number) {
   const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
   const unused = new Set(saved);
@@ -76,6 +78,7 @@ function timeline(rows: Sample[], now: number, saved: number[] = []) {
     events.push({ ...row, gap });
     previous = row;
   }
+  if (selected === null) return events;
   if (previous?.reset && previous.reset <= now) {
     const reset = nextWeek(previous.reset, now);
     events.push({ at: previous.reset, reset, left: 100, step: true,
@@ -103,7 +106,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
   const levels = new Map<string, number>(), past: Segment[] = [];
   const low = new Map<string, number>();
   // The all-model gate affects serving time, never the numerator of Fable's own demand.
-  const gates = series.flatMap(s => s.all ? timeline(s.all.rows, now, s.all.saved)
+  const gates = series.flatMap(s => s.all ? timeline(s.all, now)
     .map(e => ({ at: e.at, account: s.account, blocked: e.left === 0 })) : []).sort(byTime);
   const blocked = new Set<string>();
   let gate = 0;
@@ -120,8 +123,13 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
     }
     return hours + (available() ? covered(from, to) : 0);
   }
-  const events = series.flatMap(s => timeline(s.rows, now, s.saved).map((e,i,rows) =>
-    ({ ...e, account: s.account, since: rows[i-1]?.at ?? e.at }))).sort(byTime);
+  let through = now;
+  const events = series.flatMap(s => {
+    const rows = timeline(s, now);
+    // Another account's later sample cannot extend the pool past a withheld reading.
+    if (s.selected === null) through = Math.min(through, rows.at(-1)?.at ?? -Infinity);
+    return rows.map((e,i) => ({ ...e, account: s.account, since: rows[i-1]?.at ?? e.at }));
+  }).sort(byTime);
   const day = { hours: 0, used: 0 }, week = { hours: 0, used: 0 };
   let last: Point | undefined;
   const append = (kind: Segment["kind"], p: Point) => {
@@ -130,6 +138,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
     else past.push({ kind, pts: last && last[0] >= now - 96 * H ? [last, p] : [p] });
   };
   for (const e of events) {
+    if (e.at > through) break;
     const old = levels.get(e.account);
     const priorLow = low.get(e.account) ?? e.left;
     low.set(e.account, e.step ? 100 : Math.min(priorLow, e.left));
@@ -174,10 +183,10 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
 
 export function limit(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short, windows?: Sample[]) {
   const accounts = series.flatMap(s => {
-    const latest = timeline(s.rows, now, s.saved).at(-1);
-    const all = s.all && timeline(s.all.rows, now, s.all.saved).at(-1);
+    const latest = s.selected === undefined ? timeline(s, now).at(-1) : s.selected;
+    const all = s.all && (s.all.selected === undefined ? timeline(s.all, now).at(-1) : s.all.selected);
     const blockedUntil = all?.left === 0 ? all.reset ?? Infinity : undefined;
-    const read_at = s.rows.reduce((t,r) => r.at <= now && r.left >= 0 && r.left <= 100 &&
+    const read_at = s.selected?.at ?? s.rows.reduce((t,r) => r.at <= now && r.left >= 0 && r.left <= 100 &&
       (r.reset === null || r.reset >= r.at) ? Math.max(t,r.at) : t, 0);
     return latest ? [{ account: s.account, cool: s.cool, left: latest.left, reset: latest.reset,
       blockedUntil, read_at }] : [];

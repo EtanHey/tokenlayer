@@ -1,4 +1,5 @@
 import type { Observation } from "../fable/core";
+import { currentReadings } from "../fable/current-readings";
 import type { ResetState } from "../fable/reset";
 import { claudeReading } from "../usage/claude-meter";
 import type { readVendorSnapshot } from "../dashboard/vendors";
@@ -6,7 +7,7 @@ import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } fr
 import type { ClickHouse } from "../lib/clickhouse";
 import { authBlocked } from "../lib/credential-serving";
 import { labelHash } from "../lib/hash";
-import { codex, limit, type Sample } from "./history";
+import { codex, limit, type Sample, type Series } from "./history";
 import { H, WEEK } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
@@ -92,37 +93,46 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
     .sort((a,b) => ranks.get(a.id)! - ranks.get(b.id)!);
   let events: ReturnType<NonNullable<Source["events"]>> = [];
   try { events = source.events?.() ?? []; } catch { /* No proof of a saved reset. */ }
-  const weekly = new Map<string, { rows: Sample[]; saved: number[] }>();
+  const weekly = new Map<string, Series>();
+  const readings = enabled.map(c => currentReadings(state?.recovery?.[c.id], c, now));
   const limits = (["weekly", "fable"] as const).map(id => {
-    const series = enabled.map(c => {
+    const series = enabled.map((c, i) => {
       const account = labelHash(c.auth_index);
       const samples = rows.filter(r => r.credential === account && r.meter === id)
         .map(r => ({ at: Number(r.at), left: 100 - Number(r.u) * 100, reset: toMs(r.reset) }));
-      const q = id === "weekly" ? source.quota(c.quota, "7d") : source.quota(c.model_quotas?.[source.model], "7d_oi");
-      if (q.utilization !== null && q.observed_at)
-        samples.push({ at: Date.parse(q.observed_at), left: 100 - q.utilization * 100, reset: toMs(q.reset) });
-      // PR 475's currentReadings will take over selection here. Keep the prior header for the reset step.
-      const recovery = state?.recovery?.[c.id];
-      const meter = recovery && recovery.index === c.auth_index ? recovery.meters?.[id] : undefined;
+      const own = readings[i]!, meter = own[id];
+      const header = (row: Observation) => id === "weekly" ? source.quota(row.quota, "7d") : source.quota(row.model_quotas?.[source.model], "7d_oi");
+      const raw = header(c), q = header(own.shown);
+      if (raw.utilization !== null && raw.observed_at)
+        samples.push({ at: Date.parse(raw.observed_at), left: 100 - raw.utilization * 100, reset: toMs(raw.reset) });
       const current = claudeReading({ utilization: q.utilization, status: q.status, reset: toMs(q.reset),
         observedAt: q.observed_at ? Date.parse(q.observed_at) : null }, meter, now);
-      // Record the measured level at its own time. The timeline inserts any later inferred refill.
-      if (meter && current.source !== "header")
-        samples.push({ at: meter.observedAt, left: 100 - meter.utilization * 100, reset: meter.reset });
+      // Stored history can fill a missing reading, never one withheld by the controller.
+      const all = id === "fable" ? weekly.get(account) : undefined;
+      // An unreadable week gates Fable only when the account is held or refused.
+      const selected = all?.selected === null && own.withheld.weekly === "blocked" ? null
+        : current.basis ? { at: current.observedAt!, left: 100 - current.utilization! * 100, reset: current.reset }
+        : own.withheld[id] || q.status === "rejected" ? null : undefined;
+      // Record measurements at their original time, before any inferred refill.
+      if (current.basis && (current.source !== "header" || q.observed_at !== raw.observed_at || q.utilization !== raw.utilization))
+        samples.push(current.source !== "header" && meter
+          ? { at: meter.observedAt, left: 100 - meter.utilization * 100, reset: meter.reset }
+          : { at: current.observedAt!, left: 100 - q.utilization! * 100, reset: toMs(q.reset) });
       const cool = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === "credential").map(x =>
         Math.max(Date.parse(x.retry_at ?? "") || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       const saved = events.filter(e => e.stage === "reset-used" && e.kind === id && e.account === (c.email ?? c.id))
         .map(e => Date.parse(e.at));
-      if (id === "weekly") weekly.set(account, { rows: samples, saved });
-      return { account, rows: samples, cool, saved, all: id === "fable" ? weekly.get(account) : undefined };
+      const series = { account, rows: samples, selected, cool, saved, all };
+      if (id === "weekly") weekly.set(account, series);
+      return series;
     });
     return limit(id, id === "weekly" ? "All models" : "Fable", series, now, state?.mode);
   });
   return { provider: "claude", name: "Claude", accounts: enabled.length, limits };
 }
 
-type Series = { codex: string; cursor: string };
-function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Series) {
+type Sources = { codex: string; cursor: string };
+function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Sources) {
   function samples(key: string): Sample[] {
     const matches = rows.filter(r => r.vendor === key).sort((a,b) => Number(a.at) - Number(b.at));
     return matches.filter(r => r.window === matches.at(-1)?.window)
@@ -154,14 +164,14 @@ function allowances(snapshot: Snapshot): Extra[] {
   });
 }
 
-type Snapshot = (Awaited<ReturnType<typeof readVendorSnapshot>> & { series?: Partial<Series> }) | null;
+type Snapshot = (Awaited<ReturnType<typeof readVendorSnapshot>> & { series?: Partial<Sources> }) | null;
 type Owner = { handle?: string | null; extra: Extra[] };
 /** Whose reading a card is made of. The store names no account, so a snapshot speaks only for its own reading: the handle
  * and the allowances go with the reading of that very time. After a change of account the two differ until both are
  * renewed; then nothing is said. Snapshots seen before count too, for the reading the store holds until the next one. */
 function owners() {
   const seen = new Map<string, Map<number, Owner>>();
-  return (id: keyof Series, key: string, rows: VendorRow[], snapshot: Snapshot, now: number) => {
+  return (id: keyof Sources, key: string, rows: VendorRow[], snapshot: Snapshot, now: number) => {
     const history = seen.get(key) ?? new Map<number, Owner>();
     seen.set(key, history);
     const reading = snapshot?.vendors?.[id], read = Date.parse(reading?.observed_at ?? "");
@@ -180,7 +190,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
   const other = reader<VendorRow>(store, vendorLiveSQL);
   const levels = reader<Level>(store, sessionsSQL);
   const owner = owners();
-  const series: Series = { codex: "codex", cursor: "cursor" };
+  const series: Sources = { codex: "codex", cursor: "cursor" };
   const requested = { ...series };
   let kept: Level[] = [];
   async function build(startup: boolean): Promise<Answer> {
@@ -202,7 +212,8 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
         Number(r.at) <= at && (toMs(r.reset) ?? Infinity) > Number(r.at))) series[id] = requested[id];
     }
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
-    const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], at);
+    // A header can arrive during the read. The database windows still end at build start.
+    const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now());
     // Names and handles are those of the reading a card is made of. A kept card keeps its own, also when the hub answers again.
     const details = (provider: string): Pick<Card, "who" | "extra"> => {
       if (provider === "claude") return { who: rows && accounts ? source.who?.(accounts) ?? {} : {}, extra: [] };

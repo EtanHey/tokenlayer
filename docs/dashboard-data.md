@@ -73,6 +73,9 @@ Its response contains:
   named, never counted as 0% or as full, and never shown as "not on this account" on the account's own view either.
   A genuine 100% used is 0% left and counts. Each account's row keeps its own reset beside its held or stale
   evidence; the tile names a reset "first" only when every account's next reset is known, else the "earliest known".
+  A header that a controller clear superseded is not a reading here ([the shared rule](usage-json.md#claude-capacity-after-a-reset)).
+  `/api/accounts` picks between the hub's and the controller's reading by the same `claudeReading`, so both routes agree.
+  On `/api/accounts`, `idle: true` marks an unused window. `/api/limits` counts 100 left with no reset time. It keeps the old measurement in history and leaves the pool unknown if a cleared account has no current reading.
 - `routing`: saved mode, spill setting and applied state. Effective catalogs in each account are the
   models actually available; a saved role alone does not establish successful routing. Roles are
   `fable`/`other` only in partition mode; drain/off report `all models (by priority)`. A role only names the Fable

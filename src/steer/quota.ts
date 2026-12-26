@@ -77,3 +77,13 @@ export function quotaFacts(c: Credential, now: number, check = true, checkWeekly
     : checkWeekly && d7.exhausted ? 5 : h5.exhausted ? 6 : unified.exhausted && !representsFable(s) ? 7 : 0;
   return { reset5hMs: h5.resetMs, reset7dMs: d7.resetMs, util5h: h5.util, util7d: d7.util, block };
 }
+
+export function weekRefused(q: Credential["quota"], now: number) {
+  const s = signalsOf(q), claim = s.get(PREFIX + "representative-claim");
+  return window(s, "7d", now).exhausted ||
+    (claim === "7d" || claim === "seven_day") && window(s, "", now).exhausted;
+}
+
+/** The usage writer runs these readers on the hub. */
+export const headerReaders = () =>
+  [`const PREFIX=${JSON.stringify(PREFIX)}`, signalsOf, representsFable, fableStatus, num, isFuture, window, quotaFacts, weekRefused].join("\n");

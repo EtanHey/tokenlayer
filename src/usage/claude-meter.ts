@@ -1,16 +1,19 @@
 /** Shared weekly Claude interpretation. Reading timestamps stay honest when a reset is inferred. */
 export type ClaudeReading = { utilization: number | null; reset: number | null; observedAt: number | null; status: string };
-export type RecoveryMeter = { utilization: number; reset: number; observedAt: number; source: string };
+/** `reset` is null for a week that has not begun: a usage read showed 0% and no reset time. */
+export type RecoveryMeter = { utilization: number; reset: number | null; observedAt: number; source: string };
 const WEEK = 7 * 86400000;
 export function recoveryMeter(raw: unknown, now: number): RecoveryMeter | null {
   const r = raw as RecoveryMeter | null;
   return r && (r.source === 'usage' || r.source === 'hub') && Number.isFinite(r.utilization) && r.utilization >= 0 && r.utilization <= 1
-    && Number.isSafeInteger(r.reset) && r.reset > 0 && r.reset <= 8.64e15
-    && Number.isSafeInteger(r.observedAt) && r.observedAt > 0 && r.observedAt <= now && r.reset > r.observedAt ? r : null;
+    && Number.isSafeInteger(r.observedAt) && r.observedAt > 0 && r.observedAt <= now
+    && (r.reset === null ? r.source === 'usage' && r.utilization === 0
+      : Number.isSafeInteger(r.reset) && r.reset <= 8.64e15 && r.reset > r.observedAt) ? r : null;
 }
 export function claudeReading(header: ClaudeReading, raw: unknown, now: number) {
   const r = recoveryMeter(raw, now);
-  const recovered = r && (!Number.isFinite(header.observedAt) || header.observedAt === null || r.observedAt > header.observedAt)
+  // A week not yet begun only fills a gap. A header the hub still lists speaks for itself.
+  const recovered = r && (!Number.isFinite(header.observedAt) || header.observedAt === null || r.reset && r.observedAt > header.observedAt)
     ? r : null;
   const selected = recovered
     ? { utilization:recovered.utilization, reset:recovered.reset, observedAt:recovered.observedAt, status:recovered.utilization >= 1 ? 'rejected' : 'allowed' } : header;

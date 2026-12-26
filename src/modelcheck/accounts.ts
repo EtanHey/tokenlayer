@@ -31,7 +31,7 @@ const date = (v: unknown) => typeof v === "string" ? Date.parse(v) : NaN;
 export function storedFull(state: unknown, now: number) {
   // The controller may save a new reading after this check started.
   const meters = Object.entries(recoveryEnvelope(state, now + 60_000));
-  return new Set(meters.filter(([, { weekly }]) => weekly && weekFull({ signals: {
+  return new Set(meters.filter(([, { weekly }]) => weekly && weekly.reset !== null && weekFull({ signals: {
     "anthropic-ratelimit-unified-7d-utilization": String(weekly.utilization),
     "anthropic-ratelimit-unified-7d-reset": String(weekly.reset / 1000),
   } }, now)).map(([label]) => label));
