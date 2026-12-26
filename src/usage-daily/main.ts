@@ -13,6 +13,7 @@ export type CliCommand =
       apply: boolean;
       replace: boolean;
       allowLower: boolean;
+      allowPartial: boolean;
       since?: string;
       machine?: string;
       offline: boolean;
@@ -31,7 +32,7 @@ export type CliCommand =
 
 export const USAGE_TEXT = [
   "Usage:",
-  "  bin/tokenlayer backfill-daily [--dry-run | --apply] [--replace [--allow-lower]] [--since YYYY-MM-DD] [--machine m1|m4] [--offline] [--json]",
+  "  bin/tokenlayer backfill-daily [--dry-run | --apply [--allow-partial]] [--replace [--allow-lower]] [--since YYYY-MM-DD] [--machine m1|m4] [--offline] [--json]",
   "  bin/tokenlayer rollup-daily [--days N | --all] [--dry-run] [--machine m1|m4] [--json]",
 ].join("\n");
 
@@ -39,7 +40,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   const args = [...argv];
   const sub = args.shift();
   if (sub === "--help" || sub === "-h" || !sub) {
-    return { command: "backfill", apply: false, replace: false, allowLower: false, offline: false, json: false, help: true };
+    return { command: "backfill", apply: false, replace: false, allowLower: false, allowPartial: false, offline: false, json: false, help: true };
   }
   if (sub !== "backfill" && sub !== "rollup") {
     throw new Error(`unknown subcommand: ${sub}\n${USAGE_TEXT}`);
@@ -49,6 +50,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   let apply = false;
   let replace = false;
   let allowLower = false;
+  let allowPartial = false;
   let since: string | undefined;
   let machine: string | undefined;
   let days = 7;
@@ -70,6 +72,8 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
       replace = true;
     } else if (arg === "--allow-lower" && sub === "backfill") {
       allowLower = true;
+    } else if (arg === "--allow-partial" && sub === "backfill") {
+      allowPartial = true;
     } else if (arg === "--json") {
       json = true;
     } else if (arg === "--offline" && sub === "backfill") {
@@ -102,7 +106,8 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
     if (apply && offline) throw new Error("cannot pass --offline with --apply");
     if (replace && offline) throw new Error("cannot pass --offline with --replace");
     if (allowLower && !replace) throw new Error("--allow-lower requires --replace");
-    return { command: "backfill", apply, replace, allowLower, since, machine, offline, json, help };
+    if (allowPartial && !apply) throw new Error("--allow-partial requires --apply");
+    return { command: "backfill", apply, replace, allowLower, allowPartial, since, machine, offline, json, help };
   }
   if (all && hasDays) throw new Error("cannot pass both --all and --days");
   return { command: "rollup", apply: !dryRun, days, all, machine, json, help };
@@ -161,6 +166,7 @@ if (import.meta.main) {
         apply: parsed.apply,
         replace: parsed.replace,
         allowLower: parsed.allowLower,
+        allowPartial: parsed.allowPartial,
         since: parsed.since,
         kiroT3StatePath: expandHome(env.TOKENLAYER_KIRO_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
         cursorT3StatePath: expandHome(env.TOKENLAYER_CURSOR_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
@@ -176,6 +182,7 @@ if (import.meta.main) {
         writeOut(
           `provenance: files_scanned=${res.filesScanned} files_skipped=${res.filesSkippedBySince} files_failed=${res.filesFailed} source_paths=${res.sourcePaths} first_day=${res.firstDay ?? "none"} last_day=${res.lastDay ?? "none"} planned_rows=${res.plannedRows} skipped_live_rows=${res.skippedLiveRows} skipped_existing_days=${res.skippedExistingDays.length} skipped_existing_rows=${res.skippedExistingRows} rows_written=${res.rowsWritten} tombstones=${res.tombstonesWritten}`,
         );
+        if (res.filesFailed) writeOut(`failed files by kind: ${JSON.stringify(res.failuresByKind)}`);
         if (res.skippedExistingDays.length > 0) {
           writeOut(`skipped existing machine-days (${res.machine}): ${res.skippedExistingDays.join(", ")}`);
         }

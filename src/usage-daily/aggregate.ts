@@ -42,6 +42,7 @@ export type AggregateResult = {
   filesScanned: number;
   filesSkippedBySince: number;
   filesFailed: number;
+  failuresByKind: Record<string, number>;
   contributingPaths: number;
   /** Exact file indices contributing to each row key (for exact provenance after date filtering). */
   fileIdsByRowKey: Map<string, Set<number>>;
@@ -326,6 +327,11 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
   let t3Kiro: Set<string> | undefined;
   let warnedMissingZstd = false;
   let filesSkippedBySince = 0;
+  const failuresByKind: Record<string, number> = {};
+  const fail = (kind: SourceKind, compressed: boolean) => {
+    const key = compressed ? kind + ".zst" : kind;
+    failuresByKind[key] = (failuresByKind[key] ?? 0) + 1;
+  };
 
   const discovered: DiscoveredFile[] = [];
   for (const root of opts.roots) {
@@ -351,23 +357,25 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
           : "";
       if ((agy || kiro) && !session) continue;
       const compressed = physical.endsWith(".zst");
-      if (compressed && !Bun.which("zstd")) {
-        if (!warnedMissingZstd) {
-          opts.onWarning?.("warning: zstd CLI missing from PATH; skipping compressed Codex rollouts");
-          warnedMissingZstd = true;
-        }
-        continue;
-      }
       let mtimeMs: number;
       try {
         const st = statSync(physical);
         if (st.size === 0) continue;
         mtimeMs = st.mtimeMs;
       } catch {
+        fail(root.kind, compressed);
         continue;
       }
       if (sinceCutoffMs !== undefined && mtimeMs < sinceCutoffMs) {
         filesSkippedBySince++;
+        continue;
+      }
+      if (compressed && !Bun.which("zstd")) {
+        fail(root.kind, compressed);
+        if (!warnedMissingZstd) {
+          opts.onWarning?.("warning: zstd CLI missing from PATH; skipping compressed Codex rollouts");
+          warnedMissingZstd = true;
+        }
         continue;
       }
       const kiroHarness: Harness | null = kiro
@@ -380,7 +388,6 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
   const globalBuckets = new Map<string, GlobalBucket>();
   const fileIdsByRowKey = new Map<string, Set<number>>();
   let filesScanned = 0;
-  let filesFailed = 0;
   let contributingPaths = 0;
 
   const mergeOutcome = (fileId: number, outcome: FileOutcome) => {
@@ -456,7 +463,7 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
           const outcome = await processFile(file, opts.zstdSpawn);
           mergeOutcome(idx, outcome);
         } catch (err) {
-          filesFailed++;
+          fail(file.kind, file.compressed);
           const msg = err instanceof Error ? err.message : String(err);
           opts.onWarning?.(`skipped unreadable file (${file.kind}): ${sanitizeOutput(msg)}`);
         }
@@ -484,7 +491,8 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
     }))
     .sort(compareDailyRows);
 
-  return { rows, filesScanned, filesSkippedBySince, filesFailed, contributingPaths, fileIdsByRowKey };
+  const filesFailed = Object.values(failuresByKind).reduce((sum, n) => sum + n, 0);
+  return { rows, filesScanned, filesSkippedBySince, filesFailed, failuresByKind, contributingPaths, fileIdsByRowKey };
 }
 
 export function summarizeByHarnessMonth(rows: readonly UsageDailyRow[]): HarnessMonthRow[] {
