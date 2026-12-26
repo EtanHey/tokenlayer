@@ -41,7 +41,9 @@ function fixture() {
 cd "$HOME"
 link=$(readlink .config/tokenlayer/app/current)
 case "$1" in
-  print) test ! -f uncertain || exit 1; test -f loaded || exit 113 ;;
+  print) test ! -f uncertain || exit 1
+    if test ! -f loaded && test -f missing; then echo 'Could not find service' >&2; exit 1; fi
+    test -f loaded || exit 113 ;;
   bootout)
     test -s custom.generations.log || exit 9
     echo "stop $link" >> events
@@ -63,6 +65,14 @@ for (const restart of [false, true]) test("use stops and folds before switching 
   const f = fixture();
   expect(await f.pin("use", old, ...(restart ? ["--restart", label] : []))).toMatchObject({ code: 0 });
   expect(f.events()).toEqual(["stop " + next, "start " + old + " new"]);
+});
+
+for (const loaded of [true, false]) test("rollback accepts missing service exit 1, loaded=" + loaded, async () => {
+  const f = fixture();
+  fs.writeFileSync(join(f.home, "missing"), "");
+  if (!loaded) fs.unlinkSync(join(f.home, "loaded"));
+  expect((await f.pin("use", old, "--restart", label)).code).toBe(0);
+  expect(f.events()).toEqual([...(loaded ? ["stop " + next] : []), "start " + old + " new"]);
 });
 
 test("rollback retries launchd error 5 after bootout", async () => {
