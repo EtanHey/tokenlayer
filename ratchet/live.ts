@@ -57,11 +57,9 @@ if (id === 'claude_burn_2h') {
   process.exit(0);
 } else if (id === 'hub_refuses_with_room' || id === 'hub_tells_the_truth') {
   if (!env.CLIPROXY_MGMT_KEY) throw Error('management credential unavailable');
-  // One JSON line, so the posted line names the models, or says what is wrong; 'skip' (reason on stderr) holds the state.
+  // One JSON line, so the posted line names the models, or says what is wrong; the value "skip" holds the state.
   const hub = new Hub(env.TOKENLAYER_HUB_URL ?? 'http://127.0.0.1:8317', env.CLIPROXY_MGMT_KEY);
-  const m = await (id === 'hub_refuses_with_room' ? readHubRefusals(hub) : readHubTruth(hub));
-  if ('skip' in m) console.error(`${id}: ${m.skip}`);
-  console.log('skip' in m ? 'skip' : JSON.stringify(m));
+  console.log(JSON.stringify(await (id === 'hub_refuses_with_room' ? readHubRefusals(hub) : readHubTruth(hub))));
   process.exit(0);
 } else if (id?.startsWith('hub_mgmt_latency_')) {
   if (!env.CLIPROXY_MGMT_KEY) throw Error('management credential unavailable');

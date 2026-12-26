@@ -31,7 +31,7 @@
   },
   {
     "path": "ratchet/live.ts",
-    "sha256": "0e4e891e846501583d6dd471b3df50fa098e20b918c0a18b8cc035b8d8b702ca",
+    "sha256": "07241623cf003017a57f468acc40fe82edbb2558194c2a2d3b9f82080e477147",
     "classification": "audited numeric/date candidate",
     "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },
@@ -367,7 +367,7 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "26fdcc2cf359b634c18b55952a87c43fb83e80c13730bc0045c22ee5d0cf5df0",
+    "sha256": "e5d0e61290a09a3005d89c14c6b00cfc7e3f230a726a5a4ab0a5923bd577d1ef",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },

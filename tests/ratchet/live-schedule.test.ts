@@ -263,7 +263,7 @@ function read(lines: string[], known: Record<string, string>) {
     const list = /^\d+ (?:more )?rows(?: could not be measured|, measured again and good)(?:, \d+ in all)?: ([^;]+)/.exec(rest!);
     if (list) for (const id of list[1]!.replace(" (override)", "").split(", ")) known[id] = word === "FAIL" ? "missing" : "good";
     else known[rest!.split(":")[0]!] = word === "cleared" ? "good" : rest!.includes(": value MISSING, ") ? "missing"
-      : overFor(CAUSES.filter((c) => new RegExp(`\\b${c}\\b`).test(rest!.split("because")[1] ?? "")));
+      : overFor(CAUSES.filter((c) => new RegExp(`\\b${c}\\b`).test(rest!.split(/because|still open/).slice(1).join())));
   }
 }
 const overFor = (causes: readonly Cause[]) => ["over its limit", ...causes].join(", ");
@@ -276,9 +276,10 @@ test("over many random runs of the job, whoever reads only the lines knows the s
   let seed = 20261226;
   const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647, one = <T,>(of: readonly T[]) => of[Math.floor(random() * of.length)]!;
   const BURN = "claude_burn_2h", TRUTH = "hub_tells_the_truth", REFUSES = "hub_refuses_with_room";
-  const real: Record<string, string> = {}, known: Record<string, string> = {}, seen = { turned: 0, damaged: 0, expired: 0, still: 0 };
-  // `remembered`: the M4's faults the job knows of while the M4 sleeps. `lost`: rows whose state was lost and not read since.
-  let remembered: Cause[] = [], lost = new Set<string>(), printed = 0, waits = false, left = 0, unreadable = 0;
+  const real: Record<string, string> = {}, known: Record<string, string> = {}, seen = { turned: 0, damaged: 0, expired: 0, still: 0, ended: 0 };
+  // `remembered`: the M4's faults the job knows of while the M4 sleeps; `here`: all others. `lost`: rows whose state was
+  // lost and not read since; `stale`: the live query's was, and no alarm or end of one has been told since.
+  let stale = false, remembered: Cause[] = [], here: Cause[] = [], lost = new Set<string>(), printed = 0, waits = false, left = 0, unreadable = 0;
   try {
     for (let run = 0; run < 800; run++) {
       // Calm, mixed and overloaded runs in turn, so rows change one by one and all at once.
@@ -288,7 +289,7 @@ test("over many random runs of the job, whoever reads only the lines knows the s
         const text = readFileSync(state, "utf8"), whole = JSON.parse(text);
         const wrong = { ...whole, rows: { ...whole.rows, [one(plain).id]: one([true, null, "fial", {}]) } };
         writeFileSync(state, one(["", "{", "null", text.slice(0, Math.floor(random() * (text.length - 3))), JSON.stringify(wrong)]));
-        remembered = []; unreadable = 0; lost = new Set(plain.map((r) => r.id)); seen.damaged++;
+        remembered = []; here = []; waits = false; stale = true; unreadable = 0; lost = new Set(plain.map((r) => r.id)); seen.damaged++;
       }
       for (const row of liveRows(rows)) {
         const what = random() < 0.1 ? "skip" : random() >= worse ? "good" : random() < ([BURN, TRUTH].includes(row.id) ? 0.2 : 0.75) ? "missing" : "over";
@@ -299,9 +300,15 @@ test("over many random runs of the job, whoever reads only the lines knows the s
           values[BURN] = { value: random(), threshold: 0.5, fail: true, cause: [cause], say: `ran ${random()} because ${cause}` };
           real[BURN] = overFor([cause]);
         }
-        if (row.id === TRUTH && what === "good") remembered = [];
+        if (row.id === TRUTH && what === "good" && random() < 0.5) {
+          // Nothing is wrong, and the M4 sleeps: what was wrong elsewhere has ended, and nothing more is known.
+          values[TRUTH] = { value: "skip", unread: ["M4"], say: "the M4 sleeps" };
+          real[TRUTH] = !here.length ? was[TRUTH] ?? "good" : remembered.length ? overFor(remembered) : "good";
+          if (here.length) seen.ended++;
+          here = [];
+        } else if (row.id === TRUTH && what === "good") remembered = here = [];
         if (row.id === TRUTH && what === "over") {
-          const asleep = random() < 0.5, here = one<Cause[]>([["M1 job"], ["M1 threads"], ["answer 401", "M1 job"]]);
+          const asleep = random() < 0.5; here = one<Cause[]>([["M1 job"], ["M1 threads"], ["answer 401", "M1 job"]]);
           const cause = [...here, ...(asleep ? [] : one<Cause[]>([[], ["M4 job"], ["M4 threads"]]))];
           values[TRUTH] = { value: cause.length, threshold: 0, cause, unread: asleep ? ["M4"] : [], say: `${random()} because ${cause.join(" and ")}` };
           if (!asleep) remembered = cause.filter((c) => c.startsWith("M4"));
@@ -327,15 +334,17 @@ test("over many random runs of the job, whoever reads only the lines knows the s
       expect({ run, told: plain.map((r) => `${r.id} ${told(r.id)}`) }).toEqual({ run, told: plain.map((r) => `${r.id} ${truth(r.id)}`) });
       // The live query may be one failing run behind, never two.
       const behind = told(slowRow.id) !== truth(slowRow.id);
-      if (behind) expect({ run, told: told(slowRow.id), again: waits && values[slowRow.id] !== "skip" }).toEqual({ run, told: "good", again: false });
+      if (behind) expect({ run, told: stale ? "good" : told(slowRow.id), again: waits && values[slowRow.id] !== "skip" }).toEqual({ run, told: "good", again: false });
       waits = behind;
+      if (!behind && values[slowRow.id] !== "skip") stale = false;
+      const held = (id: string) => values[id] === "skip" || (id === TRUTH && (values[id] as { value?: unknown } | null)?.value === "skip" && truth(id) === (was[id] ?? "good"));
       // A row over its limit has one line when it gets there or the reason changes, and none while both stay.
-      for (const { id } of plain) if (truth(id).startsWith("over") && values[id] !== "skip" && !(id === REFUSES && unreadable)) {
+      for (const { id } of plain) if (truth(id).startsWith("over") && !held(id) && !(id === REFUSES && unreadable)) {
         const news = truth(id) !== was[id];
         if (news && was[id]?.startsWith("over")) seen.turned++;
         expect({ run, id, lines: lines.filter((l) => l.includes(` FAIL ${id}: `)).length }).toEqual({ run, id, lines: news || lost.has(id) ? 1 : 0 });
       }
-      for (const { id } of plain) if (values[id] !== "skip" && !(id === REFUSES && unreadable && unreadable < 5)) lost.delete(id);
+      for (const { id } of plain) if (!held(id) && !(id === REFUSES && unreadable && unreadable < 5)) lost.delete(id);
       expect(lines.filter((l) => /MISSING|could not be measured/.test(l)).length).toBeLessThanOrEqual(2);
     }
   } finally { quiet.mockRestore(); }

@@ -95,7 +95,8 @@ The new state is saved together with its lines (`unsent`) before they are append
 after. A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the
 outbox does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of
 the append, or if the outbox was emptied before the next run. If the state cannot be saved, the lines are posted anyway
-and the job fails; they may then repeat too. A power cut is not covered (nothing is flushed to the disk by force).
+and the job fails; they may then repeat too, and `ch_live_query_p95_ms`, which cannot count two runs without a saved
+state, posts nothing. A power cut is not covered (nothing is flushed to the disk by force).
 
 Before rolling back `ratchet-live`, post any lines under `unsent` in `ratchet-live-state.json` by hand.
 The old job drops them. After rollback, compare the `fail` list in the job log with the open alarms.
@@ -112,18 +113,24 @@ Four things once kept it quiet without that being so. What the owner sees now:
   the state file. A new cause posts one more `FAIL`; the same cause with other numbers posts nothing. `claude_burn_2h` has
   `under`, `over` and `no target`. `hub_tells_the_truth` has a set: which answer the accounts call for, and for each Mac
   its wake job or its threads. Its line lists every fault, so the last one is the whole truth, also when one of two ends.
-  A Mac that cannot be looked at, like a sleeping M4, does not end its fault: a line posted meanwhile says `not looked at
-  now, still open: M4 threads`. An alarm that is open when this version is installed has no cause yet and is posted once more.
+  A fault ends when its own Mac was read and is well, also while the other one sleeps: `cleared hub_tells_the_truth: nothing
+  is wrong where the job could look (the M4 is not reachable)`. A Mac that cannot be looked at does not end its own fault: a
+  line posted meanwhile says `not looked at now, still open: M4 threads`. An alarm that is open when this version is installed has no cause yet and is posted once more.
 - **The state file is damaged:** not JSON, or a value in it of a kind this job never writes. The job measures and posts as
   always. One `NOTE the alarm job's saved state was damaged (kept as ratchet-live-state.json.damaged): …` says so, once; it
   opens no alarm, so nothing clears it. Every row is `unknown` then and is posted when it is next measured, good ones in one
   `cleared` line, because an alarm of theirs may have been open; an alarm that was open is posted a second time. The next
-  damaged file replaces the copy. Whole lines under `unsent` are found in the damaged text and posted; one that is cut off is lost.
+  damaged file replaces the copy. Whole lines in the list `unsent` that have the shape of a line this job writes are posted
+  from the damaged text; one that is cut off is lost, and nothing else in the file is ever posted. `ch_live_query_p95_ms`
+  still needs two failing runs: the first after the damage counts as the first of two.
+  A damaged file that also cannot be replaced (a full disk, say) is found again by every run. The `NOTE` then comes once a day,
+  read back from the outbox, and between two of them only rows that fail are posted, at every run. The job exits 1 each time.
 - **An answer cannot be read.** Not the same as `skip`, which means that there is nothing to measure (the M4 sleeps, T3 is
   closed) and holds the row for as long as that lasts. A probe that got an answer that says nothing prints
-  `{"value": "skip", "unreadable": "<why>"}`. The row is held, with the reason in the log, and when every run for 60 minutes
-  was like that it is missing: `FAIL <row>: value MISSING, threshold <limit>; <why>, for 60 min`. Five runs in a row: a provider that refuses or a
-  hub that restarts is over in minutes. A readable run, or a `skip`, starts the time again.
+  `{"value": "skip", "unreadable": "<why>"}`. The row is held, with the reason in the log, and when that has lasted 60 minutes
+  and at least five runs in a row it is missing: `FAIL <row>: value MISSING, threshold <limit>; <why>, for 60 min`. A provider
+  that refuses or a hub that restarts is over in minutes, and two readings with a sleeping Mac or a corrected clock between
+  them prove no hour. A readable run, or a `skip`, starts both again.
 - **ssh to the M4 is refused or cut off.** The grace after a wake is given only when the M4's own clock is in the answer.
   Without it, `usage_json_age_s` and `ship_heartbeat_age_s_m4` are `MISSING` at once and `hub_tells_the_truth` cannot be read
   (the case above). `ship_heartbeat_failing_m4` stays held: the age row asks the same way and has the alarm. An M4 that is
@@ -239,7 +246,7 @@ can also fall between an early reset and the daemon's clear: it then posts one F
   after T3 and the wake job run there again, if that was later. A delegated child that has its message but that T3 itself holds until the announced time does not count until then.
 - The wake job of a Mac leaves no status, an old one (over 5 minutes), or has had a problem for over 10 minutes.
 
-It prints `skip`, with the reason on stderr, while the M4 sleeps, is away or just woke, while T3 does not run on a Mac, while
+It is held (`{"value": "skip", …}` with the reason, and with the parts it could not look at under `unread`) while the M4 sleeps, is away or just woke, while T3 does not run on a Mac, while
 every account is switched off, and while a problem is younger than its limit, unless another part already proves a fault. A
 hub that lists no account, and an M4 that answers without its clock, are unreadable (missing after an hour, above). A hub that cannot be read is
 `MISSING`. The posted line says in words what is wrong and names no thread or account.

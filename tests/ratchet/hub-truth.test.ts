@@ -45,8 +45,11 @@ async function row(c: Case = {}) {
   const [exit, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
   expect(out + err).not.toContain(SECRET); expect(writes).toEqual([]);
   const last = out.trim().split("\n").pop()!;
-  return { exit, last, err, ...(last.startsWith("{") ? JSON.parse(last) as { value: number; say: string } : { value: undefined, say: "" }) };
+  return { exit, last, err, ...(last.startsWith("{") ? JSON.parse(last) as { value: number | "skip"; say: string; unread?: string[] } : { value: undefined, say: "" }) };
 }
+/** Held: the reason, and which open faults this reading says nothing about. */
+const held = async (c: Case) => JSON.parse((await row(c)).last) as unknown;
+const skip = (say: string, ...unread: string[]) => ({ value: "skip", say, unread });
 
 test("all is well: zero", async () => {
   expect((await row()).value).toBe(0);
@@ -58,8 +61,7 @@ test("a sign-in is missing for longer than 5 minutes and the hub still says 429:
   expect((await row({ code: 401, serving: serving(false, ago(7)) })).say).toContain("set to answer 401 (a sign-in is needed)");
 });
 test("it only just changed: held, neither a pass nor a fault", async () => {
-  const r = await row({ files: [signIn, account("b")], serving: serving(true, ago(2)) });
-  expect(r.last).toBe("skip"); expect(r.err).toContain("less than 5 minutes ago");
+  expect(await held({ files: [signIn, account("b")], serving: serving(true, ago(2)) })).toEqual(skip("the accounts changed less than 5 minutes ago", "answer"));
 });
 test("a dead or blind controller vouches for nothing: a mismatch is a fault at once", async () => {
   for (const s of [serving(true, ago(1), ago(30)), serving(false, ago(1)), "{"]) {
@@ -79,13 +81,14 @@ test("unreadable is never a pass", async () => {
   expect((await row({ m4: "" })).say).toBe("the wake job leaves no readable status on the M4");
   expect((await row({ m1: status({ at: ago(20) }) })).say).toContain("the wake job on the M1 last reported 20 min ago");
   expect((await row({ m1: status({ problem: "x", problemSince: ago(20) }) })).say).toContain("has had a problem for 20 min");
-  expect((await row({ m1: status({ problem: "x", problemSince: ago(2) }) })).last).toBe("skip");
-  expect((await row({ m4: status({ t3: false }) })).last).toBe("skip");
+  expect(await held({ m1: status({ problem: "x", problemSince: ago(2) }) })).toEqual(skip("the wake job on the M1 has had a problem for less than 10 minutes", "M1"));
+  // T3 closed: the wake job was read and works; only the threads were not looked at.
+  expect(await held({ m4: status({ t3: false }) })).toEqual(skip("T3 does not run on the M4", "M4 threads"));
   // The hub itself unreadable: the probe fails, which the schedule reads as MISSING.
-  for (const c of [{ code: "down" }, { files: null }]) { const r = await row(c); expect(r.exit).not.toBe(0); expect(r.last).not.toBe("skip"); }
+  for (const c of [{ code: "down" }, { files: null }]) { const r = await row(c); expect(r.exit).not.toBe(0); expect(r.last).not.toContain("skip"); }
   // A list without accounts is an answer that says nothing; accounts that are all switched off is one that does.
-  expect(JSON.parse((await row({ files: [] })).last)).toEqual({ value: "skip", unreadable: "the hub lists no account to judge by" });
-  expect((await row({ files: [account("a", { disabled: true })] })).last).toBe("skip");
+  expect(await held({ files: [] })).toEqual({ value: "skip", unread: ["answer"], unreadable: "the hub lists no account to judge by" });
+  expect(await held({ files: [account("a", { disabled: true })] })).toEqual(skip("every account is switched off", "answer"));
 });
 test("half a status, or one that contradicts itself, is unreadable too", async () => {
   const whole = JSON.parse(status()) as Record<string, unknown>, bad = "the wake job leaves no readable status on the M1";
@@ -95,12 +98,12 @@ test("half a status, or one that contradicts itself, is unreadable too", async (
   for (const o of [{ version: 2 }, { at: "now" }, { t3: "yes" }, { waiting: -1 }, { waiting: 1.5 }, { waiting: 1 }, { waitingSince: ago(1) }, { waiting: 1, waitingSince: "x" }, { problem: "x" },
     { problem: "", problemSince: ago(1) }, { problemSince: ago(1) }, { problem: 1, problemSince: ago(1) }, { upSince: null }, { unsure: "0" }, { held: null }, { heldUntil: ago(-5) }, { held: 1, heldUntil: "soon" }, { woke: -1 }, { byHand: null }])
     expect([o, said(o)]).toEqual([o, bad]);
-  expect(said({})).toBe("ok"); expect(said({ held: 1, heldUntil: null })).toBe("ok"); expect(said({ t3: false, upSince: null })).toEqual({ skip: "T3 does not run on the M1" });
+  expect(said({})).toBe("ok"); expect(said({ held: 1, heldUntil: null })).toBe("ok"); expect(said({ t3: false, upSince: null })).toEqual({ skip: "T3 does not run on the M1", unread: "M1 threads" });
 });
 test("an M4 that sleeps or just woke holds the state, but hides no fault elsewhere", async () => {
   const gone = "ssh: connect to host m port 22: Operation timed out\n";
-  expect((await row({ gone })).last).toBe("skip");
-  expect((await row({ awake: 60, m4: status({ at: ago(500) }) })).last).toBe("skip");
+  expect(await held({ gone })).toEqual(skip("the M4 is not reachable", "M4"));
+  expect(await held({ awake: 60, m4: status({ at: ago(500) }) })).toEqual(skip("the M4 just woke", "M4"));
   expect((await row({ gone, m1: status({ waiting: 1, waitingSince: ago(30) }) })).value).toBe(1);
 });
 test("the row is in the table and posts its own words", async () => {

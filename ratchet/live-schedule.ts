@@ -19,7 +19,8 @@ export type Cause = (typeof CAUSES)[number];
 /**
  * value: null = MISSING (fails); 'skip' = not measurable right now (the M4 asleep), state held, nothing posted.
  * 'skip' with `unreadable` (the reason): something answered, and the answer says nothing. Held too, but not for ever.
- * `unread`: first words of the causes this reading could not look at (the M4's, while it sleeps); those stay open.
+ * `unread`: causes, or their first words, that this reading could not look at (the M4's, while it sleeps); those stay
+ * open and all others have ended, also with 'skip' (then `say` is its reason). Without `unread`, 'skip' ends none.
  * A probe may judge against its own threshold: `threshold` replaces the row's ceiling, null = report only (never
  * fails), and `say` replaces the posted value/threshold with plain words. A probe that judges two sides
  * (claude_burn_2h: under-run on 2 h, over-run on 1 h) prints `fail`, which decides the row outright.
@@ -34,13 +35,14 @@ const STATES = ['fail', 'pass', 'missing', 'fail, missing', 'unknown'] as const;
  * the state was lost, so whatever is measured next is posted.
  */
 export type State = Record<string, (typeof STATES)[number]>;
-/** Beside the states: why a row fails, and since when (ISO) its answers could not be read. */
-export type Memory = { causes?: Record<string, Cause[]>; unreadable?: Record<string, string> };
+/** Beside the states: why a row fails, and since when (ISO) and for how many runs in a row its answers could not be read. */
+export type Memory = { causes?: Record<string, Cause[]>; unreadable?: Record<string, { since: string; runs: number }> };
 /**
- * Answers that cannot be read for this long are MISSING. A provider that refuses or a hub that restarts is over in
- * minutes, and an hour is five runs in a row; much longer, and a hub that refuses with room could do so for a working day.
+ * Answers that cannot be read for this long, and in this many runs in a row, are MISSING. A provider that refuses or a hub
+ * that restarts is over in minutes; much longer, and a hub that refuses with room could do so for a working day. The runs
+ * count too: two readings with a sleeping Mac or a corrected clock between them prove no hour.
  */
-const UNREADABLE_MS = 60 * 60_000;
+const UNREADABLE_MIN = 60, UNREADABLE_RUNS = 5;
 /**
  * From this many rows that cannot be measured, those that go missing (or come back) in one run share one line. One
  * broken probe takes two rows with it (both hub latencies, a Mac's two heartbeats), and two lines bury nothing; three
@@ -61,11 +63,15 @@ export const liveRows = (rows: Row[]) => rows.filter(r => r.runner === 'm1' && L
 
 /** NOTE: about the job itself. It opens no alarm, so nothing clears it. */
 const outboxLine = (now: Date, word: 'FAIL' | 'cleared' | 'NOTE', text: string) =>
-  `### tokenlayer-ratchet → @tokenlayer-lead @orc — ${now.toISOString().replace(/\.\d{3}Z$/, 'Z')} ${word} ${text}`;
+  `### tokenlayer-ratchet → @tokenlayer-lead @orc — ${now.toISOString().replace(/\.\d{3}Z$/, 'Z')} ${word} ${text.replace(/[\x00-\x1f\x7f]+/g, ' ')}`;
+const DAMAGED = "the alarm job's saved state was damaged";
+/** What `outboxLine` makes, whole: the sender, [1] the time, then [2] the word and a row or several, or the note. */
+const OWN = new RegExp(String.raw`^### tokenlayer-ratchet → @tokenlayer-lead @orc — (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (?:(FAIL|cleared) `
+  + String.raw`(?:[\w.-]+|\d+ (?:more )?rows(?: could not be measured(?:, \d+ in all)?|, measured again and good)): |NOTE ${DAMAGED} )[^\x00-\x1f\x7f]+$`);
 
 export function plan(results: Result[], previous: State, now: Date, before: Waiting = {}, memory: Memory = {}) {
   const state: State = {}, waiting: Waiting = {}, lines: string[] = [], reports: Record<string, string> = {};
-  const causes: Record<string, Cause[]> = {}, unreadable: Record<string, string> = {};
+  const causes: Record<string, Cause[]> = {}, unreadable: NonNullable<Memory['unreadable']> = {};
   const show = (v: number | null) => v === null ? 'MISSING' : String(Number(v.toFixed(3)));
   const post = (word: 'FAIL' | 'cleared', text: string, override?: boolean) => outboxLine(now, word, `${text}${override ? ' (override)' : ''}`);
   const missing = (s: State) => Object.keys(s).filter(id => s[id]!.endsWith('missing'));
@@ -73,23 +79,33 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
   type News = Result & { line: string };
   const gone: News[] = [], back: News[] = [], held: News[] = [];
   for (const result of results) {
-    const { row, override, threshold, fail, load } = result, known = memory.causes?.[row.id] ?? [];
-    let { value, say } = result;
+    const { row, override, threshold, load } = result, known = memory.causes?.[row.id] ?? [];
+    let { value, say, fail } = result;
+    // Open when last looked at, and not looked at now: still open, and the line says so.
+    const still = known.filter(c => result.unread?.some(part => c === part || c.startsWith(`${part} `)));
+    // Without `unread` the probe does not say what it looked at, so nothing has ended.
+    const open = result.unread ? still : known;
     if (value === 'skip' && result.unreadable && !row.reportOnly) {
-      // A run that could be read, or found the M4 asleep, in between starts the time again.
-      const since = Math.min(Date.parse(memory.unreadable?.[row.id] ?? '') || Infinity, now.getTime()), lasted = now.getTime() - since;
-      unreadable[row.id] = new Date(since).toISOString();
-      if (lasted >= UNREADABLE_MS) { value = null; say = `${result.unreadable}, for ${Math.floor(lasted / 60_000)} min`; }
-      else reports[row.id] = `${result.unreadable}; state held, MISSING once this has lasted ${UNREADABLE_MS / 60_000} min`;
+      // A run that could be read, or found the M4 asleep, in between starts the count again; a clock set back, the time.
+      const earlier = memory.unreadable?.[row.id], runs = (earlier?.runs ?? 0) + 1;
+      const since = Math.min(earlier ? Date.parse(earlier.since) : Infinity, now.getTime());
+      // Rounded: the job does not start to the second.
+      const lasted = Math.round((now.getTime() - since) / 60_000);
+      unreadable[row.id] = { since: new Date(since).toISOString(), runs };
+      if (lasted >= UNREADABLE_MIN && runs >= UNREADABLE_RUNS) { value = null; say = `${result.unreadable}, for ${lasted} min`; }
+      else say = `${result.unreadable}; MISSING after ${UNREADABLE_MIN} min and ${UNREADABLE_RUNS} runs like this`;
+    }
+    // A fault whose own part was read and is well has ended, whatever else could not be looked at.
+    if (value === 'skip' && open.length < known.length) {
+      value = open.length; fail = open.length > 0; say = `nothing is wrong where the job could look (${result.unreadable ?? say})`;
     }
     if (value === 'skip') {
+      if (say && !row.reportOnly) reports[row.id] = `state held: ${say}`;
       if (previous[row.id] && !row.reportOnly) state[row.id] = previous[row.id]!;
       if (row.id in before) waiting[row.id] = before[row.id]!;
       if (known.length) causes[row.id] = known;
       continue;
     }
-    // Open when last looked at, and not looked at now: still open, and the line says so.
-    const still = known.filter(c => result.unread?.some(part => c.startsWith(`${part} `)));
     const shown = show(value);
     const limit = `${row.direction === 'min' ? '≥' : '≤'} ${row.ceiling}${row.unit ? ` ${row.unit}` : ''}`;
     const text = (say && (threshold !== undefined || fail !== undefined) ? say : `value ${shown}, threshold ${limit}${say ? `; ${say}` : ''}`)
@@ -103,21 +119,22 @@ export function plan(results: Result[], previous: State, now: Date, before: Wait
     }
     const judged = threshold == null ? row : { ...row, ceiling: threshold };
     const was = previous[row.id] ?? 'pass';
-    const status = value === null ? (was.startsWith('fail') ? 'fail, missing' : 'missing')
+    const status = value === null ? (was.startsWith('fail') && !(known.length && !open.length) ? 'fail, missing' : 'missing')
       : typeof fail === 'boolean' ? (fail ? 'fail' : 'pass')
       : threshold === null || evaluate(judged, value) ? 'pass' : 'fail';
-    const twice = TWICE.has(row.id) && was === 'pass' && status !== 'pass';
+    const twice = TWICE.has(row.id) && (was === 'pass' || was === 'unknown') && status !== 'pass';
     if (twice && !(row.id in before)) {
-      // The row's state stays 'pass' until something is posted, so a good run after this one posts no "cleared".
-      state[row.id] = 'pass';
+      // The row's state stays until something is posted, so a good run after this one posts no "cleared" ('unknown': one).
+      state[row.id] = was;
       waiting[row.id] = value;
       reports[row.id] = `${text}; not posted: posts if the next run fails too`;
       if (value === null) held.push({ ...result, line: '' });
       continue;
     }
     state[row.id] = status;
-    const cause = status === 'fail' ? CAUSES.filter(c => result.cause?.includes(c) || still.includes(c)) : status === 'fail, missing' ? known : [];
+    const cause = status === 'fail' ? CAUSES.filter(c => result.cause?.includes(c) || still.includes(c)) : status === 'fail, missing' ? open : [];
     if (cause.length) causes[row.id] = cause;
+    if (value === null && was.endsWith('missing')) continue;
     // Still failing for the same reason is no news; failing for another one is (a state file without causes: once more).
     if (status === was && !(status === 'fail' && cause.join() !== known.join())) continue;
     const line = post(status === 'pass' ? 'cleared' : 'FAIL', `${row.id}: ${text}${twice ? `; the run before: ${show(before[row.id]!)}` : ''}`, override);
@@ -160,7 +177,8 @@ function measure(row: Row, repo: string): Measured {
     try { m = JSON.parse(last); } catch { console.error(`${row.id}: last line is not valid JSON`); return { value: null }; }
     if (typeof m.value === 'number' && Number.isFinite(m.value) && (m.threshold == null || typeof m.threshold === 'number') && typeof m.say === 'string'
       && (m.fail === undefined || typeof m.fail === 'boolean') && (m.cause === undefined || areCauses(m.cause)) && (m.unread === undefined || areTexts(m.unread))) return m;
-    if (m.value === 'skip' && m.unreadable && typeof m.unreadable === 'string') return { value: 'skip', unreadable: m.unreadable };
+    const { say, unreadable, unread } = m;
+    if (m.value === 'skip' && (say || unreadable) && [say, unreadable].every(t => t === undefined || typeof t === 'string') && (unread === undefined || areTexts(unread))) return { value: 'skip', say, unreadable, unread };
   }
   // Only the exit status is logged: probe errors may carry connection details.
   if (run.exitCode !== 0 || !/^\d+(\.\d+)?(e[+-]?\d+)?$/.test(last)) { console.error(`${row.id}: measurement failed (exit ${run.exitCode})`); return { value: null }; }
@@ -179,16 +197,49 @@ function readState(text: string): Saved | undefined {
   const optional = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || record(v, ok);
   return record(s, () => true) && (s.version === undefined ? optional : record)(s.rows, v => STATES.includes(v as State[string]))
     && (s.version === undefined || typeof s.version === 'number') && optional(s.waiting, v => v === null || typeof v === 'number')
-    && optional(s.causes, areCauses) && optional(s.unreadable, v => typeof v === 'string' && Number.isFinite(Date.parse(v)))
-    && (s.unsent === undefined || areTexts(s.unsent)) ? s as Saved : undefined;
+    && optional(s.causes, areCauses) && optional(s.unreadable, isCount)
+    && (s.unsent === undefined || (areTexts(s.unsent) && (s.unsent as string[]).every(line => OWN.test(line)))) ? s as Saved : undefined;
 }
-/** The whole lines in a damaged file: only those not sent yet are ever saved. Matches a JSON string, so parsing it never throws. */
-const linesIn = (text: string): string[] =>
-  (text.match(/"### tokenlayer-ratchet (?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/g) ?? []).map(line => JSON.parse(line));
+const isCount = (v: unknown) => {
+  const { since, runs } = (v ?? {}) as { since?: unknown; runs?: unknown };
+  return typeof since === 'string' && Number.isFinite(Date.parse(since)) && Number.isInteger(runs);
+};
+/**
+ * The lines not sent yet in a damaged text: whole strings directly in the list `unsent` of the outermost object, and only
+ * those of the shape this job writes. Read sign by sign: the text is no JSON, and a string in it may look like a list.
+ */
+function linesIn(text: string): string[] {
+  const lines: string[] = [], end = /\s*(?:[,\]]|$)/y;
+  let depth = 0, inUnsent = false, last = '';
+  for (let i = 0; i < text.length; i++) {
+    let sign = text[i]!;
+    if (/\s/.test(sign)) continue;
+    if (sign === '"') {
+      const start = i++;
+      while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+      sign = text.slice(start, i + 1);
+      end.lastIndex = i + 1;
+      if (inUnsent && depth === 2 && end.test(text)) try { lines.push(JSON.parse(sign)); } catch { /* Cut off, or not a JSON string. */ }
+    } else if (sign === '[' || sign === '{') {
+      if (++depth === 2) inUnsent = sign === '[' && last === '"unsent":';
+    } else if (sign === ']' || sign === '}') depth--;
+    last = sign === ':' ? `${last}:` : sign;
+  }
+  return lines.filter(line => OWN.test(line));
+}
 /** Beside the new one under one fixed name, so there is never more than the last. Moved when it cannot be copied. */
 function keepDamaged(path: string): boolean {
   for (const keep of [copyFileSync, renameSync]) try { keep(path, `${path}.damaged`); return true; } catch { /* The other one, or none. */ }
   return false;
+}
+/** An outbox that cannot be read has no note: twice is better than not at all. */
+function notedToday(outbox: string, now: Date): boolean {
+  try {
+    return readFileSync(outbox, 'utf8').split('\n').some(line => {
+      const own = OWN.exec(line);
+      return !!own && !own[2] && Math.abs(now.getTime() - Date.parse(own[1]!)) < 24 * 60 * 60_000;
+    });
+  } catch { return false; }
 }
 
 export function main(env = process.env, now = new Date()) {
@@ -204,7 +255,7 @@ export function main(env = process.env, now = new Date()) {
   // A state that says nothing must not stop the job: that would silence every row for as long as the file is there.
   let text = '', found: Saved | undefined;
   try { text = read(statePath, '{}'); found = readState(text); } catch { /* It is there and cannot be opened: as damaged. */ }
-  const note = found ? [] : [outboxLine(now, 'NOTE', `the alarm job's saved state was damaged (${keepDamaged(statePath) ? `kept as ${basename(statePath)}.damaged` : 'no copy could be kept'}): `
+  const note = found ? [] : [outboxLine(now, 'NOTE', `${DAMAGED} (${keepDamaged(statePath) ? `kept as ${basename(statePath)}.damaged` : 'no copy could be kept'}): `
     + 'every row is posted afresh when it is next measured, so an open alarm may be repeated')];
   // Every row unknown, not only those that cannot be read: a file that is wrong in one place vouches for no other.
   const { version, rows: saved = {}, waiting: before = {}, unsent = [], causes, unreadable } = found ?? { version: 3, rows: Object.fromEntries(rows.filter(r => !r.reportOnly).map(r => [r.id, 'unknown' as const])), unsent: linesIn(text) };
@@ -226,9 +277,14 @@ export function main(env = process.env, now = new Date()) {
   // The new state is saved with its lines before they are appended, and without them after. A run that finds lines there
   // was preceded by one that was killed or could not append: it posts those the outbox does not have yet.
   const sent = unsent.length ? read(outbox, '') : '';
-  const due = [...unsent.filter(line => !sent.includes(`\n${line}\n`)), ...note, ...lines];
+  let due = [...unsent.filter(line => !sent.includes(`\n${line}\n`)), ...note, ...lines];
   // A state that cannot be saved must not silence an alarm: it is posted, and the save below reports the error.
-  try { save(due); } catch (e) { if (!due.length) throw e; }
+  try { save(due); } catch (e) {
+    // A damaged file that cannot be replaced is found again by every run. Told once a day; between, only what fails is
+    // posted. The first run that can save says which rows are good.
+    if (note.length && notedToday(outbox, now)) due = due.filter(line => OWN.exec(line)?.[2] === 'FAIL');
+    if (!due.length) throw e;
+  }
   if (due.length) {
     appendFileSync(outbox, due.map(line => `\n${line}\n`).join(''));
     save([]);

@@ -118,6 +118,62 @@ describe("a damaged state file", () => {
     expect(said(join(dir, "outbox.md"))[0]).toMatch(/^NOTE .*damaged.*no copy/);
   });
 
+  test("the live query still needs two failing runs, after a damaged file and after none", async () => {
+    const Q = "ch_live_query_p95_ms", slow = (ms: number | null) => JSON.stringify({ ...skipAll, [Q]: ms });
+    for (const content of ["{", undefined]) for (const [second, line] of [[320, `FAIL ${Q}: value 320, threshold ≤ 250 ms; the run before: 300 (override)`], [90, `cleared ${Q}: value 90, threshold ≤ 250 ms (override)`]] as const) {
+      const dir = fresh();
+      if (content) writeFileSync(join(dir, "state.json"), content);
+      const alarms = () => said(join(dir, "outbox.md")).filter((l) => !l.startsWith("NOTE"));
+      await run(dir, slow(300));
+      expect(alarms()).toEqual([]);
+      await run(dir, slow(second));
+      // After the damage an alarm may have been open, so a good second run says so; a first run has none to end.
+      expect(alarms()).toEqual(content || second > 250 ? [line] : []);
+    }
+  }, 20_000);
+
+  test("only whole lines of this job's own shape, from the list of unsent ones, are posted out of a damaged file", async () => {
+    const mine = unsent.replace("value 9", "value 8"), quoted = `${unsent}; "a\\\\b"`, head = unsent.slice(0, unsent.indexOf("FAIL"));
+    const foreign = ["### tokenlayer-ratchet unrelated", `${head}hello`, `${head}FAIL nothing`, `${unsent}\n### another line`, ` ${unsent}`, "unsent"];
+    for (const [content, lines] of [
+      [`{"other":"### tokenlayer-ratchet unrelated","unsent":[${JSON.stringify(unsent)}`, [unsent]],
+      [JSON.stringify({ other: mine, list: [mine], deep: { unsent: [mine] }, rows: 1, unsent: [...foreign, quoted, [mine], unsent], after: mine }), [quoted, unsent]],
+      [`{"a":"\\"unsent\\":[","b":${JSON.stringify(mine)},"unsent":[${JSON.stringify(unsent)},${JSON.stringify(mine).slice(0, -1)}`, [unsent]],
+      [`{"unsent":[${JSON.stringify(unsent)},"${head}FAIL x: \\q"`, [unsent]],
+      // The file can be read, but holds a line this job never writes.
+      [JSON.stringify({ ...whole, unsent: foreign }), []],
+    ] as [string, string[]][]) {
+      const dir = fresh();
+      writeFileSync(join(dir, "state.json"), content);
+      await run(dir, JSON.stringify(skipAll));
+      const got = readFileSync(join(dir, "outbox.md"), "utf8").split("\n").filter(Boolean);
+      expect(got.slice(0, -1)).toEqual(lines);
+      expect(got.at(-1)).toContain(" NOTE the alarm job's saved state was damaged");
+    }
+  }, 20_000);
+
+  test("a very large damaged file is read quickly", async () => {
+    const dir = fresh();
+    writeFileSync(join(dir, "state.json"), `{"unsent":[${JSON.stringify(unsent)},"${'\\"'.repeat(1_000_000)}`);
+    const start = performance.now();
+    await run(dir, JSON.stringify(skipAll));
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(said(join(dir, "outbox.md"))).toHaveLength(2);
+  }, 20_000);
+
+  test("a damaged file that cannot be replaced is noted once a day, and its alarms are still posted", async () => {
+    const dir = fresh();
+    writeFileSync(join(dir, "state.json"), "{");
+    mkdirSync(join(dir, "state.json.tmp"));
+    const alarm = JSON.stringify({ ...skipAll, [B]: 1 }), notes = () => said(join(dir, "outbox.md")).filter((l) => l.startsWith("NOTE")).length;
+    for (let i = 0; i < 3; i++) expect((await run(dir, alarm)).exit).toBe(1);
+    expect(notes()).toBe(1);
+    expect(said(join(dir, "outbox.md"))).toHaveLength(4);
+    writeFileSync(join(dir, "outbox.md"), readFileSync(join(dir, "outbox.md"), "utf8").replace(/\S+Z NOTE/, `${ago(25 * 60)} NOTE`));
+    await run(dir, alarm);
+    expect(notes()).toBe(2);
+  }, 20_000);
+
   test("no state file is a first run, not a damaged one", async () => {
     const dir = fresh();
     await run(dir, values(0));
@@ -146,9 +202,11 @@ describe("the job, the real probe, a stand-in hub and a stand-in ssh", () => {
     const { [id]: _, ...others } = skipAll;
     return {
       state: () => JSON.parse(readFileSync(state, "utf8")),
-      later(min: number) {
-        const s = JSON.parse(readFileSync(state, "utf8")), since = s.unreadable?.[id];
-        writeFileSync(state, JSON.stringify({ ...s, ...(since ? { unreadable: { [id]: new Date(Date.parse(since) - min * minute).toISOString() } } : {}) }));
+      later(min: number, between = Math.floor(min / 15) - 1) {
+        const s = JSON.parse(readFileSync(state, "utf8")), was = s.unreadable?.[id];
+        // `between`: the runs in that time, at one every 15 minutes, that could not read it either.
+        if (was) s.unreadable[id] = { since: new Date(Date.parse(was.since) - min * minute).toISOString(), runs: was.runs + between };
+        writeFileSync(state, JSON.stringify(s));
       },
       async run(w: World = {}) {
         files = "files" in w ? w.files : [account()];
@@ -195,6 +253,14 @@ describe("the job, the real probe, a stand-in hub and a stand-in ssh", () => {
     expect(await w.run({ files: broken })).toEqual([]);
   }, 20_000);
 
+  test("an hour is not enough without the runs: two readings far apart (a Mac that slept, a clock that jumped) are not five in a row", async () => {
+    const w = world(REFUSES), broken = [account({ cooldowns: null })];
+    await w.run({ files: broken });
+    w.later(120, 0);
+    for (let i = 0; i < 3; i++) expect(await w.run({ files: broken })).toEqual([]);
+    expect(await w.run({ files: broken })).toEqual([expect.stringContaining("unreadable for 1 of 1 accounts, for 120 min")]);
+  }, 20_000);
+
   test("an M4 whose ssh refuses the key did not just wake: MISSING after an hour. One that sleeps never is", async () => {
     const refused = world(TRUTH);
     await refused.run();
@@ -220,5 +286,50 @@ describe("the job, the real probe, a stand-in hub and a stand-in ssh", () => {
     expect(await post({ m1: "{", ssh: TIMEOUT })).toEqual([open]);
     expect(await post({ m4: parked(2) })).toEqual([m4]);
     expect(await post({})).toEqual([`cleared ${TRUTH}`]);
+  }, 30_000);
+
+  const well = "nothing is wrong where the job could look", closed = status({ t3: false });
+  test("a fault ends when its own Mac was read and is well, also while the other Mac cannot be looked at", async () => {
+    // The M4 sleeps, or refuses ssh; the other way round, T3 is closed on the M1, so its threads say nothing.
+    for (const [bad, repaired, reason] of [
+      [{ m1: "{" }, { ssh: TIMEOUT }, "the M4 is not reachable"],
+      [{ m1: "{" }, { ssh: DENIED }, "the M4 answered without its clock (ssh refused, cut off or broken)"],
+      [{ m4: parked(2) }, { m1: closed }, "T3 does not run on the M1"],
+      // The same Mac: its wake job reports again, and T3 is closed there.
+      [{ m1: "{" }, { m1: closed }, "T3 does not run on the M1"],
+    ] as [World, World, string][]) {
+      const w = world(TRUTH);
+      expect(await w.run(bad)).toHaveLength(1);
+      expect(await w.run(repaired)).toEqual([`cleared ${TRUTH}: ${well} (${reason})`]);
+      expect(await w.run(repaired)).toEqual([]);
+      expect(await w.run()).toEqual([]);
+      expect(await w.run(bad)).toHaveLength(1);
+    }
+  }, 30_000);
+
+  test("of two faults, only the one that was not looked at stays open", async () => {
+    const w = world(TRUTH), open = `FAIL ${TRUTH}: ${well} (the M4 is not reachable); not looked at now, still open: M4 threads`;
+    await w.run({ m1: "{", m4: parked(2) });
+    expect(await w.run({ ssh: TIMEOUT })).toEqual([open]);
+    expect(await w.run({ ssh: TIMEOUT })).toEqual([]);
+    // The hub is away for a run: missing. Back, with the M4 still asleep: the row has nothing new to say.
+    expect(await w.run({ files: null })).toEqual([expect.stringContaining("value MISSING")]);
+    expect(await w.run({ ssh: TIMEOUT })).toEqual([]);
+    expect(await w.run()).toEqual([expect.stringMatching(/^cleared /)]);
+    // Threads that stood when T3 was closed there were not looked at.
+    expect(await w.run({ m1: parked(2) })).toHaveLength(1);
+    expect(await w.run({ m1: closed })).toEqual([]);
+  }, 30_000);
+
+  test("a fault that ends while the hour of an unreadable M4 runs is told, and the hour runs on", async () => {
+    const w = world(TRUTH), open = "not looked at now, still open: M4 threads";
+    await w.run({ m1: "{", m4: parked(2) });
+    // The first unreadable one: with a fault proven on the M1, the row was measured and no hour runs yet.
+    expect(await w.run({ m1: "{", ssh: DENIED })).toEqual([]);
+    expect(await w.run({ ssh: DENIED })).toEqual([expect.stringMatching(new RegExp(`^FAIL .*${open}$`))]);
+    w.later(60);
+    expect(await w.run({ ssh: DENIED })).toEqual([expect.stringMatching(new RegExp(`^FAIL .*: value MISSING.*, for 60 min; ${open}$`))]);
+    expect(await w.run({ ssh: DENIED })).toEqual([]);
+    expect(await w.run()).toEqual([expect.stringMatching(/^cleared /)]);
   }, 30_000);
 });

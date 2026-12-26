@@ -23,9 +23,10 @@ const NAME = { 401: 'a sign-in is needed', 429: 'used up, come back later' } as 
 /**
  * One part of the row: fine, wrong (in words, and as a cause), nothing to say yet, or an answer that cannot be read. The
  * three parts fail on their own and call for different actions, so a second fault must not hide behind the first. Within
- * a Mac there are two causes: its wake job does not work, or it works and threads still stand.
+ * a Mac there are two causes: its wake job does not work, or it works and threads still stand. `unread`: the one cause that
+ * a part with nothing to say could not look at; without it, none of the part's.
  */
-type Part = 'ok' | { wrong: string; cause: Cause } | { skip: string } | { unreadable: string };
+type Part = 'ok' | { wrong: string; cause: Cause } | { skip: string; unread?: Cause } | { unreadable: string };
 const minutes = (ms: number) => `${Math.floor(ms / minute)} min`;
 
 export async function answerPart(hub: Pick<Hub, 'observations' | 'request'>, serving: () => string, now: number): Promise<Part> {
@@ -58,7 +59,8 @@ export function wakePart(mac: 'M1' | 'M4', text: string | undefined, now: number
   // The problem is one of the job's own fixed texts, but it is not repeated here: the job's log on that Mac has it.
   if (s.problem) return troubled <= PARKED_MS ? { skip: `the wake job on the ${mac} has had a problem for less than 10 minutes` }
     : { cause, wrong: `the wake job on the ${mac} has had a problem for ${minutes(troubled)} (see its log)` };
-  return s.t3 ? 'ok' : { skip: `T3 does not run on the ${mac}` };
+  // The job itself works: it reported just now, and has no problem.
+  return s.t3 ? 'ok' : { skip: `T3 does not run on the ${mac}`, unread: `${mac} threads` };
 }
 export function wakePartM4(probe: Probe, now: number): Part {
   if (unreachable(probe)) return { skip: 'the M4 is not reachable' };
@@ -77,15 +79,16 @@ const live: Sources = {
   m4: () => sshM4(REMOTE, process.env.TOKENLAYER_USAGE_HOST || USAGE_HOST),
 };
 /** Throws when the hub cannot be read, which reads as MISSING and fails. */
-export async function readHubTruth(hub: Pick<Hub, 'observations' | 'request'>, from: Sources = live, clock = Date.now): Promise<Measured | { skip: string }> {
+export async function readHubTruth(hub: Pick<Hub, 'observations' | 'request'>, from: Sources = live, clock = Date.now): Promise<Measured> {
   let m1: string | undefined;
   try { m1 = from.m1(); } catch { /* wakePart says so. */ }
   const parts = [await answerPart(hub, from.serving, clock()), wakePart('M1', m1, clock()), wakePartM4(from.m4(), clock())];
   const wrong = parts.flatMap(p => p !== 'ok' && 'wrong' in p ? [p] : []), skip = parts.flatMap(p => p !== 'ok' && 'skip' in p ? [p.skip] : []);
   const unreadable = parts.flatMap(p => p !== 'ok' && 'unreadable' in p ? [p.unreadable] : []);
-  // A proven fault stands whatever else could not be read; without one, an unread part is not a pass.
-  if (!wrong.length && unreadable.length) return { value: 'skip', unreadable: unreadable.join('; ') };
-  if (!wrong.length && skip.length) return { skip: skip.join('; ') };
-  const unread = ['answer', 'M1', 'M4'].filter((_, i) => { const p = parts[i]!; return p !== 'ok' && !('wrong' in p); });
+  const unread = parts.flatMap((p, i) => p === 'ok' || 'wrong' in p ? [] : ('unread' in p && p.unread) || ['answer', 'M1', 'M4'][i]!);
+  // A proven fault stands whatever else could not be read; without one, an unread part is not a pass. `unread` tells the
+  // job which open faults this says nothing about: one whose own part was read and is well has ended.
+  if (!wrong.length && unreadable.length) return { value: 'skip', unread, unreadable: unreadable.join('; ') };
+  if (!wrong.length && skip.length) return { value: 'skip', unread, say: skip.join('; ') };
   return { value: wrong.length, threshold: 0, cause: wrong.map(p => p.cause), unread, say: wrong.map(p => p.wrong).join('; ') || 'the hub gives the right reason, and no agent thread is left standing by its refusals' };
 }
