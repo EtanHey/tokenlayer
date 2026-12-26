@@ -323,8 +323,10 @@ describe("authentication schemes after secret flags", () => {
       return process.cpuUsage(start).user;
     };
     measure(10000);
-    const small = Math.min(measure(100000), measure(100000));
-    expect(measure(400000)).toBeLessThan(small * 10);
+    const small = Math.min(measure(100000), measure(100000), measure(100000));
+    // The best of three on both sides: one busy moment of the machine is not growth (quadratic would be 16 times).
+    const large = Math.min(measure(400000), measure(400000), measure(400000));
+    expect(large).toBeLessThan(small * 10);
   }, 30000);
 });
 
