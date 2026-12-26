@@ -93,8 +93,18 @@ export class Spool {
     return sent;
   }
 
-  reject(entry: Record<string, unknown>): void {
-    this.appendLine(this.rejectsFile, JSON.stringify({ at: new Date().toISOString(), ...(redactDeep(entry) as Record<string, unknown>) }));
+  reject(entry: Record<string, unknown>, page?: { index: number; extraKeys: readonly string[] }): void {
+    const at = new Date().toISOString();
+    let line: string;
+    try {
+      const evidence = page ? redactDeep(entry, page) : entry;
+      line = JSON.stringify({ at, ...(redactDeep(evidence) as Record<string, unknown>) });
+    } catch (error) {
+      if (!page) throw error;
+      line = JSON.stringify({ at, reason: "could not prepare usage reject", index: page.index });
+    }
+    // A disk failure still belongs to keepPage's write error count.
+    this.appendLine(this.rejectsFile, line);
   }
 
   private rewrite(batches: SpoolBatch[]): void {
