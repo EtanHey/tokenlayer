@@ -35,7 +35,20 @@ test('a Fable-only cooldown leaves the ordinary winner allowed and active', () =
     ['allowed', true], ['allowed', false],
   ]);
 });
-for (const reason of ['unauthorized', 'payment_required', 'credential_quota', 'unknown', undefined]) {
+for (const reason of ['model_not_supported', 'not_found', 'transient_error', 'transient_rate_limit']) {
+  test(`only a model-scoped Fable ${reason} leaves ordinary requests allowed even at 99%`, () => {
+    const signals = {...fb21.quota.signals, 'anthropic-ratelimit-unified-7d-utilization':'0.99'};
+    const file = {...fb21, quota:{...fb21.quota, signals}};
+    const cd = {...fableCooldown, reason};
+    expect(snapshot({files:[{...file, cooldowns:[cd]}, dc7e]}, now).accounts[0])
+      .toMatchObject({status:'allowed', active:true});
+    for (const other of [{...cd, scope:'credential'}, {...cd, model_key:ordinary[0]}]) {
+      expect(snapshot({files:[{...file, cooldowns:[cd, other]}, dc7e]}, now).accounts[0])
+        .toMatchObject({status:'rejected', active:false});
+    }
+  });
+}
+for (const reason of ['invalid_grant', 'unauthorized', 'payment_required', 'credential_quota', 'unknown', undefined]) {
   test(`Fable cooldown with reason ${reason} rejects the account`, () => {
     const files = [{...fb21, cooldowns:[{...fableCooldown, reason}]}, dc7e];
     expect(snapshot({files}, now).accounts[0]).toMatchObject({status:'rejected', active:false});
@@ -47,6 +60,8 @@ for (const window of ['5h', '7d']) {
     const signals = {...fb21.quota.signals, [prefix+'-utilization']:'0.99', [prefix+'-reset']:String(now/1000+30)};
     const file = {...fb21, quota:{...fb21.quota, signals}};
     const files = [{...file, cooldowns:[fableCooldown]}, dc7e];
+    const below = {...file, quota:{...file.quota, signals:{...signals, [prefix+'-utilization']:'0.98'}}};
+    expect(active({...below, cooldowns:[fableCooldown]}, dc7e)).toEqual([true, false]);
     expect(active(file, dc7e)).toEqual([true, false]);
     expect(snapshot({files}, now).accounts[0]).toMatchObject({status:'rejected', active:false});
     expect(snapshot({files}, now+30_000).accounts[0]).toMatchObject({status:'allowed', active:true});
