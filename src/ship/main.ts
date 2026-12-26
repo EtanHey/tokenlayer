@@ -48,6 +48,7 @@ if (since && Number.isNaN(sinceMs)) {
 const rateMb = Number(flag("--rate-mb") ?? env.TOKENLAYER_SHIP_RATE_MB ?? 5);
 
 const opts: ShipOptions = {
+  cache: backfill ? undefined : {},
   fileFailureBackoff: !backfill,
   machine,
   cursorT3StatePath: expandHome(env.TOKENLAYER_CURSOR_T3_STATE ?? "~/.t3/userdata/statev2.sqlite"),
