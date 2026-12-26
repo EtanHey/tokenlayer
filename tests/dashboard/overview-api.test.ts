@@ -12,7 +12,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(dir + "/state.json", JSON.stringify(state()));
 const queries: string[] = [];
 let handlerSerial = 0;
-function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state>; seasonalRows?: any[]; requestRows?: {credential: string; weekly_requests: number; fable_requests: number}[] } = {}) {
+function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state>; seasonalRows?: any[]; beats?: any[]; requestRows?: {credential: string; weekly_requests: number; fable_requests: number}[] } = {}) {
   const statePath = dir + `/state-${++handlerSerial}.json`;
   writeFileSync(statePath, JSON.stringify(options.saved ?? state()));
   return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: hub as any,
@@ -23,7 +23,7 @@ function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnTyp
       if (sql.includes(" AS available")) return options.seasonalRows ?? [];
       if (sql.includes("AS weekly_requests")) return (options.requestRows ?? []) as any;
       if (sql.includes("ship_heartbeat"))
-        return [{ machine: "m1", last_beat: now - 20_000, result: "ok", error_class: "", now },
+        return options.beats ?? [{ machine: "m1", last_beat: now - 20_000, result: "ok", error_class: "", now },
           { machine: "m4", last_beat: now - 47 * 60_000, result: "ok", error_class: "", now }] as any;
       if (sql.includes("running_now")) return [{ machine: "m4", running_now: "2", last_hour: "5", last_event: now }] as any;
       if (sql.includes("AS now")) return [{ now }] as any;
@@ -42,11 +42,24 @@ test("GET /api/agents: BrainBar's JSON, both Macs, behind the same login", async
   expect(r.status).toBe(200);
   expect(r.headers.get("Cache-Control")).toBe("no-store");
   expect(await r.json()).toEqual({ as_of: new Date(now).toISOString(), macs: [
-    { mac: "m1", running_now: 0, last_hour: 0, heartbeat_age_s: 20 },
-    { mac: "m4", running_now: 2, last_hour: 5, heartbeat_age_s: 2820 },
+    { mac: "m1", running_now: 0, last_hour: 0, heartbeat_age_s: 20, heartbeat_result: "ok", stale: false },
+    { mac: "m4", running_now: 2, last_hour: 5, heartbeat_age_s: 2820, heartbeat_result: "ok", stale: true },
   ] });
   // BrainBar's poll stays cheap: no week-long hourly read.
   expect(queries.some(q => q.includes("AS hour"))).toBe(false);
+});
+
+test("GET /api/agents: a Mac whose last report failed a second ago says so, as /api/overview does", async () => {
+  // The M1 has sent no beat at all: no age, no result, and not healthy.
+  const h = handler(fakeHub(), { beats: [{ machine: "m4", last_beat: now - 1000, result: "error", error_class: "file_errors", now }] });
+  const { macs } = await (await get(h, "/api/agents")).json();
+  expect(macs).toEqual([
+    { mac: "m1", running_now: 0, last_hour: 0, heartbeat_age_s: null, heartbeat_result: null, stale: true },
+    { mac: "m4", running_now: 2, last_hour: 5, heartbeat_age_s: 1, heartbeat_result: "error", stale: true },
+  ]);
+  const page = (await (await get(h, "/api/overview")).json()).agents.macs;
+  const pick = (m: any) => [m.mac, m.heartbeat_age_s, m.heartbeat_result, m.stale];
+  expect(macs.map(pick)).toEqual(page.map(pick));
 });
 
 test("GET /api/agents is read-only: a POST without the CSRF token is refused", async () => {
