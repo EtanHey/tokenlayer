@@ -315,7 +315,7 @@ describe("authentication schemes after secret flags", () => {
   test.each([
     ["quoted headers", "", "--token Bearer password:\"\\''\n", ""],
     ["a malformed string", '"password=\\q ', ["--token", "Bearer", "a", ""].join(" "), '\\q"'],
-  ])("repeated flags in %s scale linearly from 100 to 400 kB", (_, prefix, line, suffix) => {
+  ])("repeated flags in %s scale linearly from 100 to 1600 kB", (_, prefix, line, suffix) => {
     const measure = (bytes: number) => {
       const input = prefix + line.repeat(Math.ceil(bytes / line.length)) + suffix;
       const start = process.cpuUsage();
@@ -324,9 +324,10 @@ describe("authentication schemes after secret flags", () => {
     };
     measure(10000);
     const small = Math.min(measure(100000), measure(100000), measure(100000));
-    // The best of three on both sides: one busy moment of the machine is not growth (quadratic would be 16 times).
-    const large = Math.min(measure(400000), measure(400000), measure(400000));
-    expect(large).toBeLessThan(small * 10);
+    // With 16 times the input, linear work grows 16-fold and quadratic work 256-fold.
+    // Use their geometric mean and the best of three to allow for GC and JIT work.
+    const large = Math.min(measure(1_600_000), measure(1_600_000), measure(1_600_000));
+    expect(large).toBeLessThan(small * 64);
   }, 30000);
 });
 
