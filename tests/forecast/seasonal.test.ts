@@ -62,8 +62,6 @@ const usual = (pct: number, start = origin, reset = origin + 2 * HOUR) => {
     row(weeksAgo(w) + i * HOUR, v, weeksAgo(w) + 8 * HOUR)));
   return (path([...rows, row(start, pct, reset)], start, 2) as SeasonalPath).points;
 };
-// The card scans future points with a 0.05-point tolerance.
-const cardTime = (pct: number) => usual(pct).find(p => p.t > origin && p.v >= 99.95)?.t;
 
 test("seasonal cap crossing preserves the later scoring ticks and the 90% control", () => {
   expect(usual(50).map(p => p.v)).toEqual([50, 70, 90]);
@@ -73,14 +71,14 @@ test("seasonal cap crossing preserves the later scoring ticks and the 90% contro
   expect(usual(99, origin + 30 * MIN, origin + 45 * MIN)[1]!.t).toBe(origin + 33 * MIN);
 });
 
-test("seasonal cap already reached reads as now to the future-only card", () => {
-  expect(usual(100)[0]).toEqual({ t: origin, v: 100 });
-  expect(cardTime(100)).toBe(origin + 1);
+test("seasonal cap already reached starts at 100 without an extra point", () => {
+  expect(usual(100)).toEqual([{ t: origin, v: 100 }, { t: origin + HOUR, v: 100 },
+    { t: origin + 2 * HOUR, v: 100 }]);
 });
 
-test("seasonal cap near misses cannot trigger the card before a real crossing", () => {
-  expect(cardTime(59.98)).toBeUndefined();
-  expect(cardTime(79.98)).toBe(origin + HOUR + 3600);
+test("seasonal cap near misses keep the model value until a real crossing", () => {
+  expect(usual(59.97).at(-1)!.v).toBeCloseTo(99.97, 10);
+  expect(usual(79.98).find(p => p.v === 100)?.t).toBe(origin + HOUR + 3600);
 });
 
 test("an intrahour drop in earlier weeks ends that pair's episode: no rate, no line (hourly bins used to hide it)", () => {

@@ -169,7 +169,8 @@ const nextFor = (c: Cause, freshMinutes: number, days: number) => ({
 /**
  * The dashboard's prediction for one meter at `now`: `forecastBasis` at origin `now`, over the weekly check's window,
  * carried by each coming hour's usual rate (`seasonalAt`, elapsed time only) until its reset, the first hour without
- * support, or `horizonHours`. The card reserves the last 0.05 points for a confirmed crossing. Scoring uses seasonalAt.
+ * support, or `horizonHours`. At an hour tick every point equals the backtest's prediction from the same readings.
+ * A crossing between ticks adds one point at the instant usage reaches 100%.
  */
 export function seasonalPath(rows: Observation[], now: number,
   o: { claude: boolean; freshMinutes: number; horizonHours: number; inferred?: InferredAnchor }): SeasonalResult {
@@ -203,7 +204,6 @@ export function seasonalPath(rows: Observation[], now: number,
   const support = seasonSupport(slots, o.horizonHours);
   const rates = support.map(s => s.rate);
   const out = [{ t: now, v: clamp(anchor.pct) }];
-  let used = out[0]!.v;
   let min = Infinity, max = 0;
   let stop: SeasonalPath["stop"] = { at: tick + o.horizonHours * HOUR, why: "horizon" };
   for (let k = 0; k < o.horizonHours; k++) {
@@ -213,15 +213,12 @@ export function seasonalPath(rows: Observation[], now: number,
     min = Math.min(min, weeks); max = Math.max(max, weeks);
     const t = Math.min(reset, end);
     const v = seasonalAt(rates, anchor.pct, now, t)!;
-    const start = Math.max(now, end - HOUR);
-    // Solve on the unclipped slope. The card only scans future points, even when already full.
-    if (v === 100 && (used < 100 || k === 0)) {
-      const crossing = used === 100 ? now + 1 : start + (100 - used) * HOUR / rate;
-      if (crossing > start && crossing < t) out.push({ t: crossing, v: 100 });
+    const prev = out.at(-1)!;
+    if (prev.v < 100 && v === 100) {
+      const crossing = prev.t + (100 - prev.v) * HOUR / rate;
+      if (crossing > prev.t && crossing < t) out.push({ t: crossing, v: 100 });
     }
-    // Keep near misses below usualStats' inclusive 99.95 threshold, without changing the next segment's slope.
-    out.push({ t, v: v === 100 ? v : Math.min(v, 99.949999) });
-    used = v;
+    out.push({ t, v });
     if (reset <= end) {
       stop = { at: reset, why: "reset" };
       break;
