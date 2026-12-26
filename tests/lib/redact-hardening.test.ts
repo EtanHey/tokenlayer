@@ -5,6 +5,47 @@ import { newFileState, parseLine } from "../../src/ship/parse";
 // Synthetic only. Each of these shapes leaked at the issue #5 baseline.
 const secret = "syntheticOpaqueCredential";
 
+describe("long redaction inputs", () => {
+  test("keep the original match boundaries after failed and adjacent addresses", () => {
+    const address = "someone@example.com";
+    expect(redactText("left@invalid " + address + "+" + address)).toBe("left@invalid " + REDACTED.repeat(2));
+    const url = "9.prefix+ssh://someone:" + secret.slice(0, 5) + ":extra@localhost";
+    expect(redactText(url)).toBe("9.prefix+ssh://" + REDACTED + "@localhost");
+  });
+
+  test("preserve every slash before an escaped boundary", () => {
+    const prefix = "\\".repeat(64);
+    const key = ["s", "k", "-", secret].join("");
+    expect(redactText(prefix + "n" + key)).toBe(prefix + "n" + REDACTED);
+    expect(redactText(prefix + "npassword=" + secret)).toBe(prefix + "npassword=" + REDACTED);
+    expect(redactText("--format" + prefix + "tpassword=" + secret)).toBe("--format" + prefix + "tpassword=" + REDACTED);
+  });
+
+  // User CPU excludes time waiting on a busy runner. The base takes hundreds
+  // of milliseconds per case, while a single pass needs only a few.
+  const base64 = "Ac7+FhS2".repeat(5000);
+  for (const [shape, value] of [
+    ["word", "word123_".repeat(5000)],
+    ["base64", base64],
+    ["padded base64", base64.slice(1) + "="],
+    ["hex", "0123456789abcdef".repeat(2500)],
+    ["letters", "x".repeat(40000)],
+    ["invalid address", "x".repeat(40000) + "@invalid"],
+    ["scheme and backslashes", "--token Bearer " + "\\".repeat(10000)],
+  ] as const) {
+    for (const json of [false, true]) {
+      test(shape + (json ? " in JSON" : " in text"), () => {
+        const input = json ? JSON.stringify({ message: value }) : value;
+        const start = process.cpuUsage();
+        const out = redactText(input);
+        expect(process.cpuUsage(start).user).toBeLessThan(75000);
+        const safe = shape === "scheme and backslashes" ? "--token " + REDACTED : value;
+        expect(out).toBe(json ? JSON.stringify({ message: safe }) : safe);
+      });
+    }
+  }
+});
+
 describe("review round 1 persistence regressions", () => {
   const probes = [
     `tool --password first\\ ${secret} --count 123`,
@@ -176,6 +217,115 @@ test("short opaque values in named fields, flags and authorization headers are r
   for (const input of ['--token=x', 'Authorization: Bearer abc', '{"id_token":"x"}', '{"client_secret":"x"}', 'Set-Cookie: a=x; b=y']) {
     expect(redactText(input)).toContain(REDACTED);
   }
+});
+
+describe("authentication schemes after secret flags", () => {
+  const word = secret.slice(0, 5);
+  for (const prefix of ["--token ", "--token=", "--client-secret\t"]) {
+    test(`${JSON.stringify(prefix)} hides the scheme and exactly one shell word`, () => {
+      for (const value of [
+        `Bearer ${word}`, `bAsIc\t '${word} two'`, `TOKEN "${word} two"`,
+        `Digest ${word}\\ two`, `Negotiate '${word}'"two"`, `"Bearer ${word}"`, `'Bearer' ${word}`,
+      ]) {
+        const input = `tool ${prefix}${value} next --count 3`;
+        const expected = `tool ${prefix}${REDACTED} next --count 3`;
+        expect(redactText(input)).toBe(expected);
+        expect(redactText(JSON.stringify({ cmd: input }))).toBe(JSON.stringify({ cmd: expected }));
+      }
+    });
+  }
+
+  test("a scheme alone stops at flags, command separators and line ends", () => {
+    for (const tail of ["", "  ", " --count 3", " -v", " ; echo next", "\t\r\nnext", "\nnext"]) {
+      expect(redactText(`--token Bearer${tail}`)).toBe(`--token ${REDACTED}${tail}`);
+    }
+    expect(redactText(`--token Bearer --password ${word} next`)).toBe(`--token ${REDACTED} --password ${REDACTED} next`);
+    expect(redactText("--token --verbose next")).toBe(`--token ${REDACTED} next`);
+    expect(redactText("--token Bearerish next")).toBe(`--token ${REDACTED} next`);
+    expect(redactText("--format Bearer next")).toBe("--format Bearer next");
+  });
+
+  test("a following sensitive field still owns its value", () => {
+    for (const field of ["Authorization: ", "password= "]) {
+      const input = `--token Bearer ${field}${word}\nnext`;
+      expect(redactText(input)).toBe(`--token ${REDACTED} ${field}${REDACTED}\nnext`);
+    }
+  });
+
+  const a = ["fake", "word", "A"].join("");
+  const b = ["fake", "B"].join("");
+  for (const [i, input] of [
+    `--token Bearer Bearer ${a} next`, `--auth token Bearer ${a} next`, `--auth basic Bearer ${a} next`,
+    `--auth basic {"password": "${b}"} next`, `--token Bearer "password": "${b}" next`,
+    `--token Bearer ${a},password: ${b} next`, `--token Bearer ${a},Authorization: Basic ${b} next`,
+    `--token Bearer [--password ${a}] next`, `sh -c 't --token Bearer ${a}' --password 'one ${b}' next`,
+    `--token Bearer [--password Basic ${b}] next`,
+    `--token Bearer \\\n  ${a} next`,
+  ].entries()) {
+    test(`overlapping redactions and continuations ${i + 1}`, () => {
+      const out = redactText(input);
+      expect(out).not.toContain(a);
+      expect(out).not.toContain(b);
+      // An unquoted header already owns the rest of its line on main.
+      if (!input.includes(",password:") && !input.includes(",Authorization:")) expect(out.endsWith(" next")).toBe(true);
+      expect(redactText(out)).toBe(out);
+    });
+  }
+
+  test("only secret flags consume scheme credentials", () => {
+    for (const name of ["Bearer", "Basic", "Token", "Digest", "Negotiate", "NTLM", "OAuth", "ApiKey", "DPoP"]) {
+      expect(redactText(`--auth ${name} ${word} next`)).toBe(`--auth ${REDACTED} next`);
+    }
+    expect(redactText(`tool token=Bearer ${word} next`)).toBe(`tool token=${REDACTED} ${word} next`);
+    expect(redactText(`--auth Basic public: ${word}`)).toBe(`--auth ${REDACTED} ${word}`);
+    expect(redactText(`--auth Basic ${word} password: ${b}`)).toBe(`--auth ${REDACTED} password: ${REDACTED}`);
+    expect(redactText(`--auth Basic Bearer Token ${word} next`)).toBe(`--auth ${REDACTED} next`);
+    for (const flag of ["--auth-scheme", "--token-type"]) {
+      expect(redactText(`${flag} bearer https://localhost/x`)).toBe(`${flag} ${REDACTED} https://localhost/x`);
+    }
+  });
+
+  test("seed 415 never restores a word hidden by main", () => {
+    // Frozen 13bcaabb outputs, projected onto the visible sentinel words.
+    const tails = [
+      [`Bearer ${a} next`, []], [`{"password": "${b}"} next`, []],
+      [`[--password ${a}] next`, []], [`${a},password: ${b} next`, [a]],
+      [`${a},Authorization: Basic ${b} next`, [a]], [`${a} --secret '${b}' next`, [a]],
+      [`${a} --format ${b} next`, [a, b]],
+    ] as const;
+    let seed = 415;
+    const pick = <T>(items: readonly T[]) => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return items[Math.floor((seed >>> 0) / 2 ** 32 * items.length)]!;
+    };
+    let restored = 0;
+    for (let i = 0; i < 4096; i++) {
+      const [tail, visible] = pick(tails);
+      const flag = pick(["--token", "--auth", "--client-secret"]);
+      const scheme = pick(["Bearer", "basic", "Token", "NTLM"]);
+      const cmd = flag + pick([" ", "=", "\t"]) + scheme + pick(["  ", "\t", " "]) + tail;
+      const out = redactText(pick([cmd, JSON.stringify({ cmd }), JSON.stringify(JSON.stringify(cmd))]));
+      for (const value of [a, b]) if (!visible.some(v => v === value) && out.includes(value)) restored++;
+    }
+    expect(restored).toBe(0);
+  });
+
+  test.each([
+    ["quoted headers", "", "--token Bearer password:\"\\''\n", ""],
+    ["a malformed string", '"password=\\q ', ["--token", "Bearer", "a", ""].join(" "), '\\q"'],
+  ])("repeated flags in %s scale linearly from 100 to 400 kB", (_, prefix, line, suffix) => {
+    const measure = (bytes: number) => {
+      const input = prefix + line.repeat(Math.ceil(bytes / line.length)) + suffix;
+      const start = process.cpuUsage();
+      redactText(input);
+      return process.cpuUsage(start).user;
+    };
+    measure(10000);
+    const small = Math.min(measure(100000), measure(100000));
+    expect(measure(400000)).toBeLessThan(small * 10);
+  }, 30000);
 });
 
 test("unquoted env-file values include punctuation and spaces", () => {

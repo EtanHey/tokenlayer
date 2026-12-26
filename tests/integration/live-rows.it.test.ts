@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { childEnv } from "../support/child-process";
@@ -113,13 +113,57 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
     const probe = () => JSON.parse(lastLine("ch_live_query_p95_ms")) as { value: number; say: string };
     const quiet = probe();
     expect(quiet.value).toBeGreaterThan(0);
-    expect(quiet.say).toMatch(/^load \d+\.\d; (no merges|at most \d+ merges? at once \(\d+ MB\)); no other queries$/);
+    // Both clocks on the real store: its own part of a trip is never longer than the longest trip.
+    const [, trips] = /^20 trips took up to (\d+) ms here; /.exec(quiet.say) ?? [];
+    expect(quiet.value).toBeLessThanOrEqual(Number(trips) + 1);
+    expect(quiet.say).toMatch(/; load \d+\.\d; (no merges|at most \d+ merges? at once \(\d+ MB\)); no other queries$/);
     const other = ch.client.exec("SELECT sleepEachRow(0.5) FROM numbers(60) SETTINGS max_block_size=1, function_sleep_max_microseconds_per_block=0", { queryId: "someone-else" }).catch(() => "");
     while ((await ch.client.exec("SELECT count() FROM system.processes WHERE query_id='someone-else'")).trim() !== "1") await Bun.sleep(20);
     expect(probe().say).toMatch(/; at most 1 other query at once, the longest (under 0\.1|\d+\.\d) s \(Select\)$/);
     await ch.client.exec("KILL QUERY WHERE query_id='someone-else' SYNC");
     await other;
   }, 40_000);
+
+  test("the store's own time covers the whole query, to its last block", async () => {
+    // Three blocks of a megabyte, 0.2 s each: a header sent with the first block (no wait_end_of_query) says 0.2 s.
+    let answer = new Headers();
+    await ch.client.exec("SELECT repeat('x', 1000000), sleepEachRow(0.2) FROM numbers(3) SETTINGS max_block_size=1", { headers: (h) => { answer = h; } });
+    expect(Number(JSON.parse(answer.get("x-clickhouse-summary")!).elapsed_ns) / 1e6).toBeGreaterThanOrEqual(600);
+  });
+
+  test("a query that is slow in the store itself turns the row red on its second run and posts; quick again, it clears", async () => {
+    await reset(live("m1", 40, 5));
+    // The probe's own query on a table whose session_id sleeps 10 ms a row, 30 rows: 0.3 s in the store, none in the probe.
+    await ch.client.exec("CREATE TABLE tokenlayer.slow_events (id UInt32, ts DateTime64(3), session_id String ALIAS concat('s', toString(sleepEachRow(0.01)))) ENGINE = ReplacingMergeTree ORDER BY id");
+    await ch.client.exec("INSERT INTO tokenlayer.slow_events (id, ts) SELECT number, now64(3) FROM numbers(30)");
+    const swap = () => ch.client.exec("EXCHANGE TABLES tokenlayer.session_events AND tokenlayer.slow_events");
+    const outbox = join(home, "outbox.md"), ID = "ch_live_query_p95_ms", TRIPS = "ch_live_query_trip_p95_ms";
+    writeFileSync(outbox, "");
+    const job = (measured: string[]) => {
+      const run = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], {
+        cwd: join(import.meta.dir, "../.."),
+        env: childEnv({ HOME: home, CLICKHOUSE_URL: ch.client.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", CLICKHOUSE_DB: "tokenlayer",
+          TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: join(home, "state.json"),
+          TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(Object.fromEntries(rows.filter((r) => !measured.includes(r.id)).map((r) => [r.id, "skip"]))) }),
+      });
+      expect({ exit: run.exitCode, stderr: run.stderr.toString().slice(-500) }).toEqual({ exit: 0, stderr: "" });
+      return { log: JSON.parse(run.stdout.toString()), posts: readFileSync(outbox, "utf8").split("\n").filter((l) => l.startsWith("### ")) };
+    };
+    await swap();
+    const first = job([ID]), second = job([ID]);
+    await swap();
+    const third = job([ID, TRIPS]);
+    await ch.client.exec("DROP TABLE tokenlayer.slow_events");
+    expect(first.posts).toEqual([]);
+    expect(first.log.say[ID]).toMatch(/^value (29\d|[3-9]\d\d)(\.\d+)?, .*; not posted: posts if the next run fails too$/);
+    expect(second.posts).toHaveLength(1);
+    expect(second.posts[0]).toMatch(/ FAIL ch_live_query_p95_ms: value (29\d|[3-9]\d\d)(\.\d+)?, threshold ≤ 250 ms; 20 trips took up to \d+ ms here; .+; the run before: \d+(\.\d+)?$/);
+    expect(second.log.fail).toEqual([ID]);
+    expect(third.posts).toHaveLength(2);
+    expect(third.posts[1]).toContain(" cleared ch_live_query_p95_ms: value ");
+    // The job's own time beside it: only in the log.
+    expect(third.log.say[TRIPS]).toMatch(/^value \d+(\.\d+)?, threshold ≤ 5000 ms; load \d+\.\d; report only$/);
+  }, 60_000);
 
   test("a reading that is cut off half-way through its server time limit is gone from the server when the probe goes on", async () => {
     const own = "cut-off-", running = async () => Number((await ch.client.exec(`SELECT count() FROM system.processes WHERE startsWith(query_id, '${own}')`)).trim());

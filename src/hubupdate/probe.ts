@@ -53,7 +53,10 @@ type ProbeResult = { subtype?: unknown; is_error?: unknown; result?: unknown; er
 export type ProbeAttempt =
   | { kind: "result"; subtype: string | null; is_error: boolean | null; error?: string }
   | { kind: "unparsable" | CommandError["kind"]; error: string };
-export type ProbeReport = { tries: number; attempts: ProbeAttempt[] };
+export type ProbeReport = {
+  tries: number; attempts: ProbeAttempt[];
+  verificationFailure?: "no_listener" | "unreadable" | "wrong_version" | "second_restart" | "deadline" | "confirmation_failed";
+};
 const PROBE_ERROR_CHARS = 300;
 
 function probeResult(text: string): ProbeResult | undefined {

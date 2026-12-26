@@ -10,7 +10,7 @@ import { writeErr, writeOut } from "../lib/egress";
 import { hubSSH } from "../usage/vendor-transfer";
 import { readServer } from "./relaunch";
 import { describe, NotStarted, pass } from "./run";
-import { cutThreads, stoppedThreads } from "./threads";
+import { cutThreads, outcome, stoppedThreads } from "./threads";
 
 const args = process.argv.slice(2), dryRun = args.includes("--dry-run"), env = process.env;
 if (args.some(a => a !== "--dry-run")) { writeErr("wake: only --dry-run"); process.exit(2); }
@@ -47,6 +47,7 @@ const result = await pass({
   serving: async () => machine === "m1" || env.TOKENLAYER_SERVING_FILE ? readFileSync(servingPath(), "utf8") : fromM1("cat hub-serving.json"),
   threads: (since, only) => stoppedThreads(state, since, only),
   cuts: (previous, startedAt, only) => cutThreads(state, previous, startedAt, only),
+  outcome: (id, run) => outcome(state, id, run),
   send: async (id, message) => { await run([env.TOKENLAYER_WAKE_T3 ?? join(base, "bin/t3"), "thread", "send", id, message, "--base-dir", base], 30_000); },
   // The M1's own outbox reaches the M4 once an hour, so the M4 reads the M1's files itself and posts for both Macs.
   ...(machine === "m4" ? { other: async () => env.TOKENLAYER_WAKE_M1_RECORD ? readFileSync(env.TOKENLAYER_WAKE_M1_RECORD, "utf8") : fromM1("cat wake-relaunch.json && { cat wake-back.json 2>/dev/null || true; }") } : {}),

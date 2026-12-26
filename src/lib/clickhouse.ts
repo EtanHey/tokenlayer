@@ -62,7 +62,7 @@ export class ClickHouse {
    * wait_end_of_query=1 (errors then get a real status) and still checks X-ClickHouse-Exception-Code.
    * Error text is redacted: ClickHouse echoes the rows it could not parse.
    */
-  protected async post(what: string, params: URLSearchParams, body: string | Buffer, bodyIsResult: boolean, signal?: AbortSignal, timeout?: false): Promise<string> {
+  protected async post(what: string, params: URLSearchParams, body: string | Buffer, bodyIsResult: boolean, signal?: AbortSignal, timeout?: false, headers?: (h: Headers) => void): Promise<string> {
     params.set("wait_end_of_query", "1");
     const res = await fetch(`${this.config.url}/?${params}`, { method: "POST", signal, ...(timeout === false ? { timeout } : {}), headers: { "X-ClickHouse-User": this.config.user, "X-ClickHouse-Key": this.config.password }, body: typeof body === "string" ? body : new Uint8Array(body) });
     const text = await res.text();
@@ -71,6 +71,7 @@ export class ClickHouse {
     if (!res.ok || code || (!bodyIsResult && /DB::Exception/.test(text))) {
       throw new Error(`clickhouse ${what} failed: HTTP ${res.status}${code ? ` exception ${code}` : ""} ${redactText(text).slice(0, 300)}`);
     }
+    headers?.(res.headers);
     return text;
   }
 
@@ -95,10 +96,11 @@ export class ClickHouse {
    * Run a statement; returns the response body as text. `queryId` names it on the server, so it can be killed.
    * ClickHouse sends nothing until the statement ends, and Bun's fetch gives up on a silent request after 5 to 6 minutes.
    * `timeout: false` turns that off, for a statement that may run longer and that the caller watches itself.
+   * `headers` is handed the headers of a good answer.
    */
-  async exec(sql: string, opts: { queryId?: string; signal?: AbortSignal; timeout?: false } | AbortSignal = {}): Promise<string> {
-    const { queryId, signal, timeout } = opts instanceof AbortSignal ? { signal: opts } : opts;
-    return this.post("query", new URLSearchParams(queryId ? { query_id: queryId } : {}), sql, true, signal, timeout);
+  async exec(sql: string, opts: { queryId?: string; signal?: AbortSignal; timeout?: false; headers?: (h: Headers) => void } | AbortSignal = {}): Promise<string> {
+    const { queryId, signal, timeout, headers } = opts instanceof AbortSignal ? { signal: opts } : opts;
+    return this.post("query", new URLSearchParams(queryId ? { query_id: queryId } : {}), sql, true, signal, timeout, headers);
   }
 
   async queryJSON<T = Record<string, unknown>>(sql: string, opts: { signal?: AbortSignal } | AbortSignal = {}): Promise<T[]> {
