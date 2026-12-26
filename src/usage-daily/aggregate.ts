@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import { toClickHouseTime } from "../lib/time";
 import { sanitizeOutput } from "../lib/egress";
+import { folderReader } from "../ship/discovery";
 import { antigravityCwd, antigravitySession, isAntigravity, parseAntigravity } from "../ship/antigravity";
 import { cursorIdentity, cursorWorkspaces, parseCursor } from "../ship/cursor";
 import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "../ship/kiro";
@@ -42,6 +43,7 @@ export type AggregateResult = {
   filesScanned: number;
   filesSkippedBySince: number;
   filesFailed: number;
+  failuresByKind: Record<string, number>;
   contributingPaths: number;
   /** Exact file indices contributing to each row key (for exact provenance after date filtering). */
   fileIdsByRowKey: Map<string, Set<number>>;
@@ -306,6 +308,10 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
   }
 
   const finalHarness = harnessDecided ?? detectHarness(file.kind, headLines) ?? defaultHarness;
+  // A Codex file only gets harness t3 from its T3 Code marker. The rollup still has that harness after the marker expires.
+  if (file.kind === "codex" && (finalHarness === "t3" || codexOriginator === "T3 Code")) {
+    return { harness: "codex", client: "t3-code", logical: file.logical, hasAnyCwd, buckets };
+  }
   // T3 Antigravity: who ran is Antigravity, where it ran is T3 (rollup SQL twin: file_meta, T3_ANTIGRAVITY_PATH_SQL).
   if (file.kind === "t3-antigravity" && T3_ANTIGRAVITY_PATH.test(file.logical)) {
     return { harness: "antigravity", client: "t3-code", logical: file.logical, hasAnyCwd, buckets };
@@ -324,15 +330,30 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
   const sinceCutoffMs = opts.since ? israelDayStartUtcMs(opts.since) - 86_400_000 : undefined;
   let cursorPaths: Map<string, string> | undefined;
   let t3Kiro: Set<string> | undefined;
-  let warnedMissingZstd = false;
   let filesSkippedBySince = 0;
+  const failuresByKind: Record<string, number> = {};
+  const fail = (kind: SourceKind, path: string, reason: string) => {
+    const key = reason === "folder" ? kind + ".folder" : path.endsWith(".zst") ? kind + ".zst" : kind;
+    failuresByKind[key] = (failuresByKind[key] ?? 0) + 1;
+    opts.onWarning?.(`skipped ${key} (${reason}): ${sanitizeOutput(JSON.stringify(path))}`);
+  };
 
+  const read = folderReader(undefined, Date.now);
   const discovered: DiscoveredFile[] = [];
   for (const root of opts.roots) {
     const agy = isAntigravity(root.kind);
     const kiro = root.kind === "kiro";
     const cursor = root.kind === "cursor";
-    for (const physical of listJsonl(root.dir, root.kind === "codex")) {
+    // listJsonl treats reader errors as empty folders. Record them before it does.
+    const files = listJsonl(root.dir, root.kind === "codex", dir => {
+      try {
+        return read(dir);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") fail(root.kind, dir, "folder");
+        throw err;
+      }
+    });
+    for (const physical of files) {
       const logical = logicalSessionPath(physical);
       if (cursor && !cursorPaths) {
         try {
@@ -351,23 +372,21 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
           : "";
       if ((agy || kiro) && !session) continue;
       const compressed = physical.endsWith(".zst");
-      if (compressed && !Bun.which("zstd")) {
-        if (!warnedMissingZstd) {
-          opts.onWarning?.("warning: zstd CLI missing from PATH; skipping compressed Codex rollouts");
-          warnedMissingZstd = true;
-        }
-        continue;
-      }
       let mtimeMs: number;
       try {
         const st = statSync(physical);
         if (st.size === 0) continue;
         mtimeMs = st.mtimeMs;
       } catch {
+        fail(root.kind, physical, "stat failed");
         continue;
       }
       if (sinceCutoffMs !== undefined && mtimeMs < sinceCutoffMs) {
         filesSkippedBySince++;
+        continue;
+      }
+      if (compressed && !Bun.which("zstd")) {
+        fail(root.kind, physical, "zstd missing from PATH");
         continue;
       }
       const kiroHarness: Harness | null = kiro
@@ -380,7 +399,6 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
   const globalBuckets = new Map<string, GlobalBucket>();
   const fileIdsByRowKey = new Map<string, Set<number>>();
   let filesScanned = 0;
-  let filesFailed = 0;
   let contributingPaths = 0;
 
   const mergeOutcome = (fileId: number, outcome: FileOutcome) => {
@@ -455,10 +473,8 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
         try {
           const outcome = await processFile(file, opts.zstdSpawn);
           mergeOutcome(idx, outcome);
-        } catch (err) {
-          filesFailed++;
-          const msg = err instanceof Error ? err.message : String(err);
-          opts.onWarning?.(`skipped unreadable file (${file.kind}): ${sanitizeOutput(msg)}`);
+        } catch {
+          fail(file.kind, file.physical, "read or parse failed");
         }
       }
     }),
@@ -484,7 +500,8 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
     }))
     .sort(compareDailyRows);
 
-  return { rows, filesScanned, filesSkippedBySince, filesFailed, contributingPaths, fileIdsByRowKey };
+  const filesFailed = Object.values(failuresByKind).reduce((sum, n) => sum + n, 0);
+  return { rows, filesScanned, filesSkippedBySince, filesFailed, failuresByKind, contributingPaths, fileIdsByRowKey };
 }
 
 export function summarizeByHarnessMonth(rows: readonly UsageDailyRow[]): HarnessMonthRow[] {
