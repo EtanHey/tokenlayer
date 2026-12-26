@@ -48,7 +48,16 @@ for (const reason of ['model_not_supported', 'not_found', 'transient_error', 'tr
     }
   });
 }
-for (const reason of ['invalid_grant', 'unauthorized', 'payment_required', 'credential_quota', 'unknown', undefined]) {
+test('only an unknown model-scoped Fable HTTP 529 leaves ordinary requests allowed', () => {
+  const overload = {...fableCooldown, reason:'unknown', http_status:529};
+  const account = (cd: typeof overload) => snapshot({files:[{...fb21, cooldowns:[cd]}, dc7e]}, now).accounts[0];
+  expect(account(overload)).toMatchObject({status:'allowed', active:true});
+  for (const cd of [
+    {...overload, scope:'credential'}, {...overload, model_key:ordinary[0]},
+    {...overload, http_status:530}, {...overload, reason:'cloudflare_challenge'},
+  ]) expect(account(cd)).toMatchObject({status:'rejected', active:false});
+});
+for (const reason of ['invalid_grant', 'unauthorized', 'payment_required', 'credential_quota', 'cloudflare_challenge', 'unknown', undefined]) {
   test(`Fable cooldown with reason ${reason} rejects the account`, () => {
     const files = [{...fb21, cooldowns:[{...fableCooldown, reason}]}, dc7e];
     expect(snapshot({files}, now).accounts[0]).toMatchObject({status:'rejected', active:false});
@@ -65,6 +74,11 @@ for (const window of ['5h', '7d']) {
     expect(active(file, dc7e)).toEqual([true, false]);
     expect(snapshot({files}, now).accounts[0]).toMatchObject({status:'rejected', active:false});
     expect(snapshot({files}, now+30_000).accounts[0]).toMatchObject({status:'allowed', active:true});
+    const transient = {...fableCooldown, reason:'transient_error'};
+    for (const cooldowns of [[fableCooldown, transient], [transient, fableCooldown]]) {
+      expect(snapshot({files:[{...file, cooldowns}, dc7e]}, now).accounts[0])
+        .toMatchObject({status:'rejected', active:false});
+    }
   });
 }
 for (const [name, block] of Object.entries({
