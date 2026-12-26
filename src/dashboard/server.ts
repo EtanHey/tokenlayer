@@ -1,4 +1,5 @@
 import { authBlocked } from "../lib/credential-serving";
+import { limitsAnswer } from "../limits/answer";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
@@ -152,6 +153,7 @@ export function createHandler(o: {
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
+  warmLimits?: boolean;
   identityKey?: Buffer | string | null;
   /** Explicit reveal only. */
   vendorIdentity?: (provider: IdentityProvider, handle: string) => Promise<string | null>;
@@ -174,6 +176,9 @@ export function createHandler(o: {
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
+  const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), state: load,
+    ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
+    events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
@@ -357,6 +362,10 @@ export function createHandler(o: {
         }
         if (u.pathname === "/api/state") return json(routingState(await status(load(), o.hub)));
         if (u.pathname === "/api/accounts") return json(await accounts(true));
+        if (u.pathname === "/api/limits") {
+          server?.timeout(r, 20);
+          return json(await limits(r.headers.get("X-Tokenlayer-Refresh") === "1"));
+        }
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
           if (!isSpan(Object.keys(TOKEN_SPANS) as TokenSpan[], window)) return json({ error: "Invalid window" }, 400);
@@ -798,6 +807,7 @@ export function start(page?: (token: string, view: View) => string) {
     maxRequestBodySize: 8192,
     port: Number(env.TOKENLAYER_DASHBOARD_PORT ?? 8448),
     fetch: createHandler({
+      warmLimits: true,
       logins: (env.TOKENLAYER_DASHBOARD_LOGINS ?? "")
         .split(",")
         .map(function callback13(x) {
