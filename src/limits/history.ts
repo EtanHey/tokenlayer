@@ -58,8 +58,13 @@ function timeline(rows: Sample[], now: number, saved: number[] = []) {
   const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
   const unused = new Set(saved);
+  const seenAtTime = new Set<string>();
   for (const row of [...rows].filter(r => r.at <= now && r.left >= 0 && r.left <= 100 &&
     (r.reset === null || r.reset >= r.at)).sort(byTime)) {
+    if (previous?.at !== row.at) seenAtTime.clear();
+    const key = `${row.left}:${row.reset}`;
+    if (seenAtTime.has(key)) continue;
+    seenAtTime.add(key);
     if (previous?.reset && previous.reset <= row.at) {
       events.push({ at: previous.reset, reset: null, left: 100, step: true,
         gap: previous.left === 0 ? "same" : row.at - previous.at > 2 * H ? "unknown" : "read" });
