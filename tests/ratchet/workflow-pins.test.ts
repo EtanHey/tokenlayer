@@ -26,6 +26,12 @@ test("ci and test pin the same Bun release", () => {
   expect(sameVersion(pins)).toMatch(/^\d+\.\d+\.\d+$/);
 });
 
+test("the test workflow runs once per push of a PR, and a newer push cancels the older run", () => {
+  const { on, concurrency } = Bun.YAML.parse(readFileSync(".github/workflows/test.yml", "utf8")) as Record<string, unknown>;
+  expect(on).toEqual({ pull_request: null, push: { branches: ["main"] } });
+  expect(concurrency).toEqual({ group: "test-${{ github.event.pull_request.number || github.run_id }}", "cancel-in-progress": true });
+});
+
 test("ci and test download, verify and cache the same ClickHouse release", () => {
   const versions = workflows.flatMap(({ file, steps }) => {
     const pins: string[] = [];
