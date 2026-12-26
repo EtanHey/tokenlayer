@@ -288,9 +288,13 @@ an exhausted meter. Its `7d` headers map to `weekly_all`, and `7d_oi` to every
 `weekly_scoped` entry, regardless of display name. Every exhausted meter must now
 report at most 50% usage, and no entry may report 95% or more. A snapshot without
 an exhausted meter cannot prove recovery, even when all provider meters are low.
-Every list entry needs a string kind, a finite numeric percent in [0, 100], and
-a valid ISO reset time in the future; one malformed or stale entry makes the
-whole list unusable and the check UNKNOWN, with no reset attempt.
+Every list entry needs a string kind and a finite numeric percent in [0, 100].
+Only 0% with a missing or null reset time counts as idle. It counts as a
+successful read and shows room, but supplies no dated meter for reset detection.
+An attempt while the week is idle carries the previous count forward. The first
+dated week inherits that count, even if all three attempts were used.
+All other entries need a valid future ISO reset time. One malformed or stale
+entry makes the whole list unusable and the check UNKNOWN, with no reset attempt.
 An empty list or a list without a needed meter refuses recovery.
 A cooled model with no saved quota snapshot blocks recovery for the credential.
 Only the `7d` and `7d_oi` headers select exhausted meters; representative-claim

@@ -35,13 +35,17 @@ function hubMeter(q: Observation["quota"], key: "7d" | "7d_oi", now: number): Re
 }
 /** `model`: the lowercase display name of the only model a limit applies to, when it names one. */
 type Meter = Window & { kind: string; fable: boolean; model?: string };
-function limits(v: unknown, now: number): Meter[] | null {
+// Zero is an undated attempt key only. Never publish it as a reset meter.
+const UNDATED = 0;
+const idleWindow = (percent: unknown, reset: unknown) => percent === 0 && reset == null;
+function limits(v: unknown, now: number, allowIdle: boolean): Meter[] | null {
   if (!Array.isArray(v)) return null;
   const meters: Meter[] = [];
   for (const entry of v) {
     if (!object(entry) || typeof entry.kind !== "string") return null;
-    const parsed = window({ utilization: entry.percent, resets_at: entry.resets_at });
-    if (!parsed || parsed.reset <= now) return null;
+    const idle = allowIdle && idleWindow(entry.percent, entry.resets_at);
+    const parsed = idle ? { utilization: 0, reset: UNDATED } : window({ utilization: entry.percent, resets_at: entry.resets_at });
+    if (!parsed || !idle && parsed.reset <= now) return null;
     const scoped = object(entry.scope) && entry.scope.model;
     const model = object(scoped) && typeof scoped.display_name === "string"
       ? scoped.display_name.trim().toLowerCase() : undefined;
@@ -127,7 +131,7 @@ function serves(s: State, c: Observation, model: string, now: number) {
 export function idleReading(body: Record<string, unknown>, now: number): RecoveryCheck["idle"] {
   let idle = false;
   const used = (percent: unknown, resets: unknown): number => {
-    if (percent === 0 && resets == null) { idle = true; return 0; }
+    if (idleWindow(percent, resets)) { idle = true; return 0; }
     const m = window({ utilization: percent, resets_at: resets });
     return m && m.reset > now ? m.utilization : NaN;
   };
@@ -175,7 +179,7 @@ function stranded(s: State, c: Observation, observations: Observation[], now: nu
   if (r && r.index === c.auth_index) {
     // No clear can come yet: this week's attempts are spent, or one already used this very refusal.
     const tried = r.directAttempts;
-    if (tried && tried.count >= MAX_ATTEMPTS && tried.reset === r.meters?.weekly?.reset) return false;
+    if (tried && tried.count >= MAX_ATTEMPTS && (tried.reset === r.meters?.weekly?.reset || !r.meters?.weekly && r.idle)) return false;
     if (c.cooldowns!.some(x => r.superseded?.includes(quotaKey(refusal(c, x))))) return false;
   }
   const models = c.cooldowns!.some(x => x.scope === "credential")
@@ -209,16 +213,19 @@ export async function requestUsage(hub: Pick<RecoveryHub, "request">, authIndex:
   if (!object(body)) throw Error("usage body unreadable");
   return body;
 }
-export function usageMeters(body: Record<string, unknown>, now: number) {
-  const meters = limits(body.limits, now);
+export function usageMeters(body: Record<string, unknown>, now: number, allowIdle = false) {
+  const meters = limits(body.limits, now, allowIdle);
   if (body.limits != null && !meters) throw Error("invalid usage limits");
   const shared = meters?.filter(m => m.kind === "weekly_all") ?? [];
   const scoped = meters?.filter(m => m.fable) ?? [];
-  const week = shared.length === 1 ? shared[0] : shared.length === 0 ? window(body.seven_day) : null;
+  const idleWeek = allowIdle && object(body.seven_day) && idleWindow(body.seven_day.utilization, body.seven_day.resets_at);
+  const legacy = window(body.seven_day);
+  const fallback = idleWeek ? { utilization: 0, reset: UNDATED } : legacy && legacy.reset > now ? legacy : null;
+  const week = shared.length === 1 ? shared[0] : shared.length === 0 ? fallback : null;
   const fable = scoped.length === 1 ? scoped[0] : null;
   return {
     meters,
-    week: week && week.reset > now ? week : null,
+    week,
     fable: fable && {
       ...fable,
       weeklyShareUsed: fableShare(body.weekly_scoped_shares, meters!.indexOf(fable), fable.utilization),
@@ -237,8 +244,8 @@ function resetMeters(c: Observation, usage: ReturnType<typeof usageMeters>, now:
   const sample = ({ utilization, reset }: Window): ResetMeter =>
     ({ utilization, reset, observedAt: now, source: "usage" });
   return {
-    weekly: usage.week ? sample(usage.week) : fresh(weeklySignal) ? weeklySignal : undefined,
-    fable: usage.fable ? { ...sample(usage.fable), weeklyShareUsed: usage.fable.weeklyShareUsed } :
+    weekly: usage.week?.reset === UNDATED ? undefined : usage.week ? sample(usage.week) : fresh(weeklySignal) ? weeklySignal : undefined,
+    fable: usage.fable?.reset === UNDATED ? undefined : usage.fable ? { ...sample(usage.fable), weeklyShareUsed: usage.fable.weeklyShareUsed } :
       !usage.hasScoped ? fableSignal : undefined,
   };
 }
@@ -276,10 +283,9 @@ export async function reconcile(
       body = await requestUsage(hub, c.auth_index!);
       checkedAt = clock();
       if (checkedAt - now > 60000) throw Error();
-      // Before the strict reading below, which refuses an answer with an idle window in it.
       r.idle = idleReading(body, checkedAt);
       if (r.idle) r.answeredAt = checkedAt;
-      usage = usageMeters(body, checkedAt);
+      usage = usageMeters(body, checkedAt, !!r.idle);
       if (!usage.week && !usage.fable) throw Error();
       r.failures = 0;
       r.answeredAt = checkedAt;
@@ -315,9 +321,13 @@ export async function reconcile(
     entry.checkedAt = new Date(checkedAt).toISOString();
     (s.resets ??= {})[account] = entry;
     r.meters = current;
-    r.five = body.five_hour == null ? undefined : usage.five;
-    r.session = usage.meters?.filter(m => m.kind === "session").sort((a, b) => b.utilization - a.utilization)
+    const idleFive = !!r.idle && object(body.five_hour) && idleWindow(body.five_hour.utilization, body.five_hour.resets_at);
+    r.five = body.five_hour == null || idleFive ? undefined : usage.five;
+    r.session = usage.meters?.filter(m => m.kind === "session" && m.reset !== UNDATED).sort((a, b) => b.utilization - a.utilization)
       .map(({ utilization, reset }) => ({ utilization, reset }))[0];
+    // Bind undated attempts on the first dated read, even if the cap prevents another POST.
+    if (r.directAttempts?.reset === UNDATED && usage.week && usage.week.reset !== UNDATED)
+      r.directAttempts.reset = usage.week.reset;
     r.result = "unchanged";
     persist();
     flushResetEvent(s, persist, emit);
@@ -326,12 +336,14 @@ export async function reconcile(
     try {
       const { week, five, meters } = usage;
       const before = hubMeter(c.quota, "7d", now);
-      if (!week || week.reset <= clock() ||
-          body.five_hour != null && (!five || five.reset <= clock() || five.utilization >= 1)) throw Error();
-      const directCount = r.directAttempts?.reset === week.reset ? r.directAttempts.count : 0;
+      if (!week || week.reset !== UNDATED && week.reset <= clock() ||
+          body.five_hour != null && !idleFive && (!five || five.reset <= clock() || five.utilization >= 1)) throw Error();
+      const directCount = r.directAttempts && (week.reset === UNDATED || r.directAttempts.reset === week.reset)
+        ? r.directAttempts.count : 0;
       let eligible: boolean;
-      if (meters) eligible = directCount < MAX_ATTEMPTS &&recovered(c, meters, r.superseded ?? []);
+      if (meters) eligible = directCount < MAX_ATTEMPTS && recovered(c, meters, r.superseded ?? []);
       else {
+        if (week.reset === UNDATED) continue; // No dates to compare on the legacy path.
         if (!before) throw Error();
         const dropped = week.reset === before.reset && before.utilization >= 0.9 && before.utilization - week.utilization >= 0.5;
         const advanced = week.reset > before.reset && before.reset <= clock();
