@@ -400,9 +400,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
 
           let shippedFromFile = false;
           let opened: Stats | undefined;
-          let fd: number, gone = false;
+          let fd: number, deletedSize = 0;
           async function* plainBatches(offset: number) {
-            while (!gone) {
+            while (!deletedSize) {
               fd = openSync(path, "r");
               try {
                 const chunk = readCompleteLines(fd, offset, batchBytes, maxRecordBytes);
@@ -468,15 +468,15 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
                 current = fstatSync(fd!);
-                gone = true;
+                deletedSize = current.size;
               }
               if ([opened, current].some(s => s.dev !== original.dev || s.ino !== original.ino ||
                 s.birthtimeMs !== original.birthtimeMs) || opened.size < original.size || current.size < opened.size)
                 throw Error("file replaced or shortened during read");
               // Growth can also be a longer rewrite. Only a concurrent change needs
               // another hash. Compare the actual parser bytes and any journal ahead.
-              if (gone || current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
-                const source = gone ? fd! : path;
+              if (deletedSize || current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
+                const source = deletedSize ? fd! : path;
                 const check = prefixHash(source, nextOffset);
                 // The lost insert can end inside this retry or beyond it.
                 const end = saved?.offset;
@@ -526,7 +526,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             }
             if (performance.now() - lastSave > saveEveryMs) save();
             // Finish any slices already read, then stop before reopening the missing path.
-            if (gone) continue;
+            if (deletedSize) continue;
             const after = (opts.stat ?? statSync)(physical);
             // Re-enter identity verification next pass if the source changed while insertion was pending.
             if (identity(after) !== identity(st) || after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs) break;
@@ -543,6 +543,12 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           }
           if (shippedFromFile) result.files++;
           clearFailure();
+          // Count the loss once after all buffered slices. There is no file to retry.
+          if (deletedSize > cp.offset) {
+            const loss = Error(`file deleted with ${deletedSize - cp.offset} unread bytes`);
+            failures.push(loss);
+            if (opts.fileFailureBackoff) opts.log?.(loss.message);
+          }
         } catch (err) {
           prefixes?.delete(path);
           const reason = err instanceof Error ? err.message : String(err);

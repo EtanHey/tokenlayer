@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, readSync, renameSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { loadState } from "../../src/ship/state";
+import { errorClass } from "../../src/ship/heartbeat";
 import { join } from "node:path";
 import { readCompleteLines } from "../../src/ship/tail";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
@@ -129,6 +130,42 @@ for (const rewrite of [false, true]) {
     expect(acknowledged[0].generation !== batches[0][0].generation).toBe(rewrite);
   });
 }
+
+test("unchanged journal ahead after deletion saves the retry and reports unread bytes once", async () => {
+  const path = join(dir, "retry.jsonl"), statePath = join(dir, "state");
+  const line = '{"type":"user"}\n';
+  const offsets: number[] = [], logs: string[] = [];
+  let fail = false;
+  const opts: ShipOptions = {
+    machine: "fixture", statePath, roots: [{ kind: "claude", dir }], rateBytesPerSec: 0,
+    clickhouse: { insert: async (_: string, rows: { byte_offset: number }[]) => {
+      if (fail) throw Error("insert failed");
+      offsets.push(...rows.map(r => r.byte_offset));
+    } } as ShipOptions["clickhouse"],
+  };
+  writeFileSync(path, line);
+  await shipOnce(opts);
+  appendFileSync(path, line.repeat(3));
+  fail = true;
+  await expect(shipOnce(opts)).rejects.toBeInstanceOf(AggregateError);
+  expect(loadState(statePath + ".generations").files[path].offset).toBe(4 * line.length);
+  fail = false;
+  let checks = 0;
+  const result = await shipOnce({ ...opts, batchBytes: 2 * line.length, batchLines: 1,
+    fileFailureBackoff: true, log: msg => logs.push(msg),
+    shouldStop() {
+      if (++checks === 3) unlinkSync(path);
+      return false;
+    },
+  }).catch(error => error);
+  expect(offsets).toEqual([0, line.length, 2 * line.length]);
+  expect(loadState(statePath).files[path].offset).toBe(3 * line.length);
+  expect(loadState(statePath).failures?.[path]).toBeUndefined();
+  expect(errorClass(result)).toBe("file_errors");
+  expect(result.errors).toHaveLength(1);
+  expect((await shipOnce(opts)).lines).toBe(0);
+  expect(logs).toEqual([`file deleted with ${line.length} unread bytes`]);
+});
 
 for (const mode of ["first", "equal", "inside", "longer", "ahead", "ahead-unlink"]) {
   test(`lost insert reply protects journal during rewrite: ${mode}`, async () => {
