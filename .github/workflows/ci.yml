@@ -1,5 +1,5 @@
 name: CI
-# Throwaway experiment, never merged: which of two checks with one name does GitHub take?
+# Throwaway experiment, never merged: can the last job replace a first one of the same name that never gets a machine?
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
@@ -9,44 +9,24 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
-  # N: a first job with the name of the last one, which never succeeds.
   early:
     name: ci
-    runs-on: ubuntu-latest
-    continue-on-error: true
+    # No runner has this label, so the job stays queued and uses no machine.
+    runs-on: nobody-has-this-label
+    concurrency: { group: 'last-${{ github.run_id }}', cancel-in-progress: true }
     steps:
       - run: exit 1
-  # P: a check run made through the API, with the name of the job `late`.
-  mark:
-    runs-on: ubuntu-latest
-    permissions: { checks: write }
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          BODY: ${{ github.event.pull_request.body }}
-        run: |
-          set -euo pipefail
-          if [[ "$BODY" == *"mark: cancelled"* ]]; then state=(-f status=completed -f conclusion=cancelled); else state=(-f status=in_progress); fi
-          gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name=probe -f "head_sha=$HEAD" "${state[@]}" --jq '[.id, .check_suite.id, .status, .conclusion, .app.id] | @tsv'
   work:
     runs-on: ubuntu-latest
     steps:
       - run: sleep 45
-  probe:
-    needs: [mark, work]
-    runs-on: ubuntu-latest
-    steps:
-      - run: 'true'
   final:
     name: ci
-    needs: [early, mark, work]
+    needs: work
     if: always()
+    concurrency: { group: 'last-${{ github.run_id }}', cancel-in-progress: true }
     runs-on: ubuntu-latest
     steps:
       - env:
           BODY: ${{ github.event.pull_request.body }}
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          echo "$NEEDS"
-          if [[ "$BODY" == *"final: red"* ]]; then exit 1; fi
+        run: if [[ "$BODY" == *"final: red"* ]]; then exit 1; fi
