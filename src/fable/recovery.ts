@@ -117,7 +117,8 @@ function serves(s: State, c: Observation, model: string, now: number) {
   const r = s.recovery?.[c.id], weekly = r?.index === c.auth_index ? r?.meters?.weekly : undefined;
   if (!weekly || now - weekly.observedAt > 2 * USAGE_CHECK_MS) return false;
   const full = (m: Window | undefined) => !!m && m.reset > now && m.utilization >= 1;
-  return r!.five !== null && !full(r!.five) && !full(weekly) && !(isFable(model) && full(r!.meters!.fable));
+  return r!.five !== null && !full(r!.five) && !full(r!.session) &&
+    !full(weekly) && !(isFable(model) && full(r!.meters!.fable));
 }
 /**
  * A window that reset and that nobody has used since: 0% and no reset time yet. After an outage every thread stands still,
