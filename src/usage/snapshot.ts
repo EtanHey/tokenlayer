@@ -82,9 +82,12 @@ export function snapshot(input: unknown, now = Date.now()) {
     // Like weekFull, a live shared window can stop at 99% just before the refusal.
     const sharedFull = (a.reset7dMs !== null && (a.util7d ?? 0) >= 0.99) ||
       (a.reset5hMs !== null && (a.util5h ?? 0) >= 0.99);
-    if (a.block && !sharedFull && c.cooldowns?.length) {
-      const cooldowns = c.cooldowns.filter(cd =>
-        cd.reason !== 'quota' || cd.scope !== 'model' || typeof cd.model_key !== 'string' || !isFable(cd.model_key));
+    if (a.block && c.cooldowns?.length) {
+      const cooldowns = c.cooldowns.filter(cd => {
+        if (cd.scope !== 'model' || typeof cd.model_key !== 'string' || !isFable(cd.model_key)) return true;
+        if (cd.reason === 'quota') return sharedFull;
+        return !['model_not_supported', 'not_found', 'transient_error', 'transient_rate_limit'].includes(cd.reason ?? '');
+      });
       if (cooldowns.length !== c.cooldowns.length) a = quotaFacts({...c, cooldowns}, now);
     }
     const fields = signals(c);
