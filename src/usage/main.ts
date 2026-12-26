@@ -8,7 +8,7 @@ import { enrich, parseHistory } from './projection';
 import { emptySnapshot, serialize, staleSnapshot } from './snapshot';
 import { readVendors } from './vendors';
 import { codexLimits } from './codex-limits';
-import { readUse } from './use';
+import { publishedUse } from './use';
 import { envelope, hubSSH, publish, sendSnapshot } from './vendor-transfer';
 import { writeAtomic } from '../lib/atomic-write';
 
@@ -31,13 +31,13 @@ try {
     value = staleSnapshot(await Bun.file(target).json());
   } catch {}
 }
-// Read fresh every run, hub or no hub; readVendors and readUse never throw.
+// Read quotas every run, hub or no hub. Counted use has its own observation time.
 async function writerVendors() {
   const vendors = await readVendors(join(homedir(), '.t3/caches'), Date.now(), dir);
   if (vendors.codex!.stale) vendors.codex = await codexLimits(homedir(), dir) ?? vendors.codex!;
   return vendors;
 }
-const [vendors, use] = await Promise.all([writerVendors(), readUse()]);
+const [vendors, use] = await Promise.all([writerVendors(), publishedUse(target)]);
 // Counted use joins only the providers that still have a quota slot (Kiro's session history stays in the store).
 for (const v in vendors) vendors[v]!.use = use[v];
 const snapshot = {...value, vendors};

@@ -67,19 +67,19 @@
   },
   {
     "path": "src/fable/recovery.ts",
-    "sha256": "fdb53afb166b558117dd3c0319d0dbd336f4b424ed251ea208553c109de453e1",
+    "sha256": "c95fe8b041e6bc73154931952252017f221b23934b1bf6e9e81120b052fbc049",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
   {
     "path": "src/hubupdate/README.md",
-    "sha256": "5ef895c22edebf620a121da131c4e2d87a4e141a6751e89bc78abfa98f03b4b9",
+    "sha256": "767f2ab872728ed3a1464f09a05d6caaf967e2126e8b7b5787aea2ae126d5e82",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
     "path": "src/hubupdate/probe.ts",
-    "sha256": "56a4e186317ca20f95aa77292b7c84d661535f800623ce805bb0a84f1db8b0fd",
+    "sha256": "c173b13d1eb57596d672d34c4858a969d19e5d267787631352ea1da2895cee0f",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
@@ -295,7 +295,7 @@
   },
   {
     "path": "tests/jev/drain.test.ts",
-    "sha256": "8fbe29860fb32deaca99641fd015191274154ea15e7f3c41188fe804b17f73fc",
+    "sha256": "8aca84e7233c5589549ebea03765f2aea9e919bafca4f57aaa71440a13727e09",
     "classification": "TTL-exempt fixture",
     "reason": "Jev accounting ledger and systemone_calls rows; neither is session_events and neither has its session TTL."
   },

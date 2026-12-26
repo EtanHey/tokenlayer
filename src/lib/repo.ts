@@ -53,7 +53,7 @@ export function repoHint(cwd: string): string {
 }
 
 // SQL is generated from the same patterns and canonical names, never hand-copied into a view.
-const sqlString = (s: string) => `'${s.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+export const sqlString = (s: string) => `'${s.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
 const slugSQL = (path: string) => `extract(${path}, ${sqlString(slugPattern.source)})`;
 /** The whole rule as one SQL expression over a cwd and a path (empty path: no slug fallback). */
 export function repoSQL(cwd: string, path: string): string {
