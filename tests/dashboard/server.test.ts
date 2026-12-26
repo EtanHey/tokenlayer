@@ -1,4 +1,4 @@
-import { mkdtempSync as createTemp, readFileSync, rmSync as removeTemp, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync as createTemp, readFileSync, rmSync as removeTemp, writeFileSync } from 'node:fs';
 import { tmpdir } from "node:os";
 import { afterEach, test, expect } from "bun:test";
 import { createHandler } from "../../src/dashboard/server";
@@ -122,6 +122,49 @@ test("Fable split POST reports failed readback and a later partition supersedes 
   expect(readFileSync(events, "utf8")).not.toContain('"status":"readback"');
   expect((await post({ mode: "partition" })).status).toBe(200);
   expect(await (await get("state")).json()).toMatchObject({ applied: "ON", requested: { mode: "partition" } });
+});
+
+test("routing history skips broken lines and non-objects without exposing them", async () => {
+  const { events, get } = splitFixture();
+  writeFileSync(events, [
+    '{"who":"proof","index":1,"auth_index":2,"baseline":{}}',
+    '{"private":1}{}', 'null', '7', '[]', '"private"', '{"n":2}', '{"private":',
+  ].join("\n"));
+  const response = await get("state");
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.events).toEqual([{ who: "proof", actor: "a proof run" }, { n: 2, actor: "the controller" }]);
+  expect(body.skippedEvents).toBe(6);
+  expect(JSON.stringify(body)).not.toContain("private");
+});
+
+test("routing history keeps clean responses unchanged and limits the window to 50", async () => {
+  const { events, get } = splitFixture();
+  for (const count of [0, 60]) {
+    const rows = Array.from({ length: count }, (_, n) => ({ n }));
+    writeFileSync(events, rows.map(row => JSON.stringify(row)).join("\n"));
+    const body = await (await get("state")).json();
+    expect(body.events).toEqual(rows.slice(-50).map(row => ({ ...row, actor: "the controller" })));
+    expect(body).not.toHaveProperty("skippedEvents");
+  }
+});
+
+test("routing history reports an unknown count when the log cannot be read", async () => {
+  const { events, get } = splitFixture();
+  mkdirSync(events);
+  const response = await get("state");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ events: [], skippedEvents: null, requested: { mode: "partition" } });
+});
+
+test("routing history cannot turn a confirmed split into a failed POST", async () => {
+  const { events, post, hub } = splitFixture();
+  delete hub.obs[1]!.priority;
+  writeFileSync(events, '{"private":1}{}\n');
+  const response = await post({ mode: "partition" });
+  expect(hub.calls).toHaveLength(1);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ applied: "ON", skippedEvents: 1 });
 });
 
 function splitFixture(ignoreWrites = false) {
