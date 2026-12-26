@@ -556,6 +556,22 @@ test.each<[string, object, object]>([
   expect(await quiet(f, await controllerState(now, [{ ago: 2, body: fresh(now) }], a), a, b)).toBe(1);
 });
 
+test.each<[string, boolean, string | number | undefined, number]>([
+  ["invalid on the quiet account", false, "invalid", 1],
+  ["invalid on the busy peer", true, "invalid", 1],
+  ["missing", false, undefined, 1],
+  ["in the past", false, 2, 0],
+  ["in the future", false, -2, 1],
+])("a cooldown with 120 seconds left and a retry date %s", async (_name, peer, retry, alarms) => {
+  using f = fixture();
+  const now = f.options.now;
+  const retry_at = typeof retry === "number" ? minutesAgo(now, retry) : retry;
+  const blocked = { cooldowns: [{ scope: "credential", remaining_seconds: 120, retry_at }] };
+  const a = peer ? {} : blocked;
+  const stored = await controllerState(now, [{ ago: 2, body: fresh(now) }], a);
+  expect(await quiet(f, stored, a, peer ? blocked : {})).toBe(alarms);
+});
+
 test("a preferred account that is not a Claude subscription, or not used right now, excuses nobody", async () => {
   using f = fixture();
   f.options.get = covered;

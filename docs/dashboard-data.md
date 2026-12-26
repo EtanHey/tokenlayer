@@ -1,8 +1,9 @@
 # Dashboard data API
 
 Both endpoints require the existing Tailscale login allowlist and return `Cache-Control: no-store`.
-They perform reads only. The page that reads them (`src/dashboard/page.ts`, `overview.js`, `app.css`) is
-described in its PR; it calls only these GETs plus `/api/vendors` (or `/api/tools` until that exists).
+They perform reads only. The overview page (`src/dashboard/page.ts`, `overview.js`, `app.css`) reads them and
+`/api/vendors` (or `/api/tools` where that is missing). On a click it also sends a POST: `/api/identity` to show an
+account's address, `/api/refresh` to ask for fresh numbers.
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each

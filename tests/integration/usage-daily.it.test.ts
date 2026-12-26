@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { test } from "../support/clickhouse-gate";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { applySchema } from "../../src/lib/schema";
+import { ClickHouse } from "../../src/lib/clickhouse";
 import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { SESSION_RETENTION_DAYS } from "../../src/lib/session-retention";
 import { shipOnce } from "../../src/ship/ship";
+import { spendAll, spendMetaSQL, spendRowsSQL, type SpendMeta, type SpendQueryRow } from "../../src/dashboard/spend";
 import { addDays, israelDay, israelDayStartUtcMs } from "../../src/usage-daily/types";
 import { aggregateLocalRoots } from "../../src/usage-daily/aggregate";
 import { rollupDaily } from "../../src/usage-daily/rollup";
@@ -29,6 +31,114 @@ const pickMetrics = (r: Record<string, unknown>) => ({
   reasoning_tokens: Number(r.reasoning_tokens),
   source_paths: Number(r.source_paths),
 });
+
+test("T3 Codex keeps counting after the marker partition expires", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/marker-expiry-"));
+  try {
+    const day = recentDay(2), next = recentDay(1), first = recentDay(25);
+    const marker = (id: string, date: string) => ({ type: "session_meta", timestamp: date + "T12:00:00Z", payload: { id, originator: "T3 Code" } });
+    const usage = (date: string, input_tokens: number) => ({
+      type: "event_msg", timestamp: date + "T12:00:00Z", payload: { type: "token_count",
+        info: { total_token_usage: { input_tokens }, last_token_usage: { input_tokens } } },
+    });
+    const append = (id: string, ...lines: object[]) => writeFileSync(join(dir, id + ".jsonl"),
+      lines.map(line => JSON.stringify(line)).join("\n") + "\n", { flag: "a" });
+    const ship = () => shipOnce({ machine: "m1", roots: [{ kind: "codex", dir }], clickhouse: ch.client,
+      statePath: join(dir, "ship.json"), rateBytesPerSec: 0 });
+    const run = (full = false) => rollupDaily(ch.client, { statePath: join(dir, "daily.json"), full });
+    const read = () => ch.client.queryJSON("SELECT day, harness, client, input_tokens FROM tokenlayer.usage_daily FINAL WHERE messages > 0 ORDER BY day");
+    const row = (day: string, input_tokens: number) => ({ day, harness: "codex", client: "t3-code", input_tokens });
+    append("old", marker("old", first), usage(day, 100));
+    await ship();
+    await run();
+    expect(await read()).toEqual([row(day, 100)]);
+    await ch.client.exec(`ALTER TABLE tokenlayer.session_events DROP PARTITION ID '${first.replaceAll("-", "")}'`);
+    append("old", usage(day, 400));
+    append("new", marker("new", day), usage(day, 40));
+    await ship();
+    for (const full of [false, true]) {
+      const result = await run(full);
+      expect({ held: result.heldGroups, stored: await read() }).toEqual({ held: [], stored: [row(day, 540)] });
+    }
+    append("old", usage(next, 50));
+    await ship();
+    expect((await run()).heldGroups).toEqual([]);
+    expect(await read()).toEqual([row(day, 540), row(next, 50)]);
+  } finally {
+    await ch.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 40_000);
+
+test("T3 Codex markers survive both daily writers and Spend without counting history twice", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/t3-codex-"));
+  try {
+    const day = recentDay(1), missing = recentDay(2), timestamp = `${day}T12:00:00Z`;
+    const cwd = `${FIXTURE_HOME}/Gits/tokenlayer`, model = "gpt-6.1-sol";
+    const roots = [{ kind: "codex", dir: join(dir, "codex") }, { kind: "claude", dir: join(dir, "claude") }] as const;
+    for (const root of roots) mkdirSync(root.dir);
+    const write = (path: string, lines: object[]) =>
+      writeFileSync(path, lines.map(line => JSON.stringify({ timestamp, ...line })).join("\n") + "\n");
+    for (const [id, input_tokens, origins] of [
+      ["plain", 11, ["T3 Code"]], ["unknown", 17, ["T3 Code"]], ["resume", 23, ["T3 Code", "codex-tui"]],
+    ] as const) {
+      const usage = { input_tokens, output_tokens: 0 };
+      write(join(roots[0].dir, id + ".jsonl"), [
+        ...origins.map(originator => ({ type: "session_meta", payload: { id, cwd, originator } })),
+        ...(id === "unknown" ? [] : [{ type: "turn_context", payload: { model } }]),
+        { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: usage, last_token_usage: usage } } },
+      ]);
+    }
+    // The head identifies T3, but no user or assistant line identifies a launcher. Even the same model proves nothing.
+    write(join(roots[1].dir, "legacy.jsonl"), [
+      { type: "queue-operation", entrypoint: "sdk-ts", timestamp: recentDay(3) + "T12:00:00Z" },
+      { type: "assistant", sessionId: "legacy", cwd, message: { role: "assistant", id: "m", model, usage: { input_tokens: 7 } } },
+    ]);
+    const opts = { machine: "m1", roots: [...roots] };
+    await shipOnce({ ...opts, clickhouse: ch.client, statePath: join(dir, "ship.json"), rateBytesPerSec: 0 });
+    const local = await aggregateLocalRoots(opts);
+    const old = (day: string, model: string, input_tokens: number, messages: number) => ({
+      day, machine: "m1", project: "tokenlayer", model, harness: "t3", client: "t3-code", input_tokens, messages,
+      sessions: messages, source_paths: messages, source: "rollup", updated_at: day + " 12:00:00.000",
+    });
+    await ch.client.insert("usage_daily", [old(day, model, 41, 3), old(day, "", 17, 1), old(missing, "", 5, 1)]);
+    const totals = () => ch.client.queryJSON("SELECT day, sum(input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens) AS n FROM tokenlayer.usage_daily FINAL GROUP BY day ORDER BY day");
+    const before = await totals();
+    const run = (client = ch.client) => rollupDaily(client, { statePath: join(dir, "daily.json") });
+    // Interrupt after the monthly INSERT but before the separate provenance write.
+    class Interrupted extends ClickHouse {
+      override async insert(table: string, rows: readonly unknown[], token?: string) {
+        if (table === "usage_daily_runs") throw new Error("interrupted before run log");
+        await super.insert(table, rows, token);
+      }
+    }
+    await expect(run(new Interrupted(ch.client.config))).rejects.toThrow("interrupted before run log");
+    const sql = await ch.client.queryJSON<SpendQueryRow>(spendRowsSQL(day, day, "day"));
+    const [meta] = await ch.client.queryJSON<SpendMeta>(spendMetaSQL);
+    const spend = spendAll(sql, meta!, "week");
+    const marked = [
+      ["codex", "t3-code", "", 17], ["codex", "t3-code", model, 34], ["t3", "t3-code", model, 7],
+    ];
+    expect({
+      local: local.rows.map(r => [r.harness, r.client, r.model, r.input_tokens]).sort(),
+      sql: sql.map(r => [r.harness, r.client, r.model, Number(r.input)]).sort(),
+      locations: spend.rows[0]?.locations,
+    }).toEqual({ local: marked, sql: marked, locations: { t3: 51, "t3-or-sdk": 7 } });
+    expect(spend.rows[0]?.agents.codex).toBe(58);
+    expect(before).toEqual([{ day: missing, n: 5 }, { day, n: 58 }]);
+    expect(await totals()).toEqual(before);
+    expect(await ch.client.queryJSON<SpendQueryRow>(spendRowsSQL(missing, missing, "day")))
+      .toMatchObject([{ harness: "t3", client: "t3-code", input: 5 }]);
+    expect(await run()).toMatchObject({ rowsWritten: 0, tombstonesWritten: 0 });
+  } finally {
+    await ch.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 40_000);
 
 test("usage_daily rollup matches session_events and local backfill across harnesses, replays, late harness, and reruns", async () => {
   const ch = await startLocalClickHouse({ prepare: applySchema });
@@ -238,7 +348,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
     expect(fromDaily).toEqual([
       { day: d1, machine: "m1", harness: "antigravity", client: "agy", msgs: 1, inp: 120, out: 30, cr: 80, cw: 0, reas: 0 },
       { day: d1, machine: "m1", harness: "claude", client: "claude-code", msgs: 1, inp: 15, out: 25, cr: 100, cw: 20, reas: 4 },
-      { day: d1, machine: "m1", harness: "t3", client: "t3-code", msgs: 1, inp: 100, out: 40, cr: 300, cw: 0, reas: 10 },
+      { day: d1, machine: "m1", harness: "codex", client: "t3-code", msgs: 1, inp: 100, out: 40, cr: 300, cw: 0, reas: 10 },
       { day: d2, machine: "m1", harness: "antigravity", client: "t3-code", msgs: 1, inp: 250, out: 60, cr: 140, cw: 0, reas: 0 },
       { day: d2, machine: "m1", harness: "claude", client: "claude-code", msgs: 2, inp: 15, out: 40, cr: 250, cw: 5, reas: 0 },
       { day: d2, machine: "m1", harness: "claude", client: "claude-code-scripted", msgs: 1, inp: 3, out: 7, cr: 20, cw: 2, reas: 0 },
@@ -248,7 +358,7 @@ test("usage_daily rollup matches session_events and local backfill across harnes
       { day: d2, machine: "m1", harness: "codex", client: "codex-scripted", msgs: 1, inp: 20, out: 13, cr: 0, cw: 0, reas: 0 },
       { day: d2, machine: "m1", harness: "codex", client: "other", msgs: 1, inp: 20, out: 19, cr: 0, cw: 0, reas: 0 },
       // Codex originator "T3 Code" keeps t3-code; the Claude file T3 stamped itself is t3-stamped (#307 R1-2).
-      { day: d2, machine: "m1", harness: "t3", client: "t3-code", msgs: 1, inp: 50, out: 50, cr: 250, cw: 0, reas: 10 },
+      { day: d2, machine: "m1", harness: "codex", client: "t3-code", msgs: 1, inp: 50, out: 50, cr: 250, cw: 0, reas: 10 },
       { day: d2, machine: "m1", harness: "t3", client: "t3-stamped", msgs: 1, inp: 4, out: 8, cr: 10, cw: 1, reas: 0 },
     ]);
 

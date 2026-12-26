@@ -8,7 +8,23 @@ test('an observed rejection starts a new policy tick after the first poll',async
 test('unchanged observations retain the 30 second fallback deadline',async()=>{
  let now=0,calls=0;
  await waitForPolicyChange('old',async()=>{calls++;now+=500;return 'old'},async(ms)=>{now+=ms},()=>now);
+ expect(now).toBeGreaterThanOrEqual(30_000);expect(now).toBeLessThanOrEqual(30_500);
  expect(now).toBeLessThanOrEqual(POLICY_TICK_MS+500);expect(calls).toBeLessThanOrEqual(30);
+});
+
+for(const change of ['reset','refusal']) test(`a new ${change} alone wakes policy at the first poll`,async()=>{
+ const {policyFingerprint}=await import('../../src/fable/schedule');
+ const {observed}=await import('./fixtures');
+ const c=observed('a'), signals=c.quota!.signals!, rejected:Record<string,number>={};
+ const reset='Anthropic-Ratelimit-Unified-7d-Reset';
+ const next=Math.floor(Date.now()/1000)+3600;
+ signals[reset]=String(next);
+ const before=policyFingerprint([c],rejected);
+ if(change==='reset') signals[reset]=String(next+3600);
+ else rejected.a=1;
+ let now=0;
+ await waitForPolicyChange(before,async()=>policyFingerprint([c],rejected),async(ms)=>{now+=ms},()=>now);
+ expect(now).toBe(1000);
 });
 
 test('traffic timestamps and cooldown countdowns do not wake; policy changes do',async()=>{
