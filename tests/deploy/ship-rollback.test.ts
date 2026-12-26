@@ -72,11 +72,20 @@ test("rollback retries launchd error 5 after bootout", async () => {
   expect(f.events()).toEqual(["stop " + next, "start " + old + " new"]);
 });
 
-test("use leaves an unloaded shipper stopped and prints the restart command last", async () => {
+for (const action of ["use", "install"]) test(action + " leaves an unloaded shipper stopped and prints the restart command last", async () => {
   const f = fixture();
   fs.unlinkSync(join(f.home, "loaded"));
-  const result = await f.pin("use", old);
+  // Resolve a short install revision to the already staged, pre-journal release.
+  fs.writeFileSync(join(f.home, "git"), `#!/bin/sh
+case "$3" in
+  rev-parse) echo ${old} ;;
+  merge-base) exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  const result = await f.pin(action, action === "install" ? old.slice(0, 9) : old);
   expect(result.code).toBe(0);
+  expect(f.current()).toBe(old);
   expect(result.out.trim().split("\n").at(-1)).toContain("ship remains stopped. Run scripts/deploy/setup.sh use " + old + " --restart " + label);
   expect((await f.pin("use", old, "--restart", label)).code).toBe(0);
   expect(f.events()).toEqual(["start " + old + " new"]);

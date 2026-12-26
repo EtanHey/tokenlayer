@@ -96,8 +96,8 @@ export async function installRelease(o: { repo: string; rev: string; root: strin
       throw err;
     }
   }
-  await activate(o, sha, false);
-  return sha;
+  const shipStatus = await activate(o, sha, false);
+  return { sha, shipStatus };
 }
 
 /** Roll back only after the shipper has stopped and its v3 snapshot is complete. */
@@ -140,14 +140,18 @@ if (import.meta.main) {
     return rest.slice(1);
   };
   const root = appRoot();
-  let shipStopped = false;
-  if (action === 'install' && target) console.log(`installed ${await installRelease({ repo: resolve(import.meta.dir, '../..'), rev: target, root, labels: labels(), allowUnmerged })}`);
-  else if (action === 'use' && target) shipStopped = (await useRelease({ root, sha: target, labels: labels() })) === 'stopped';
-  else if (action === 'restore-ship' && target && !rest.length) await (await import('./ship-rollback')).restoreShip(target);
+  let stoppedAt: string | undefined;
+  if (action === 'install' && target) {
+    const { sha, shipStatus } = await installRelease({ repo: resolve(import.meta.dir, '../..'), rev: target, root, labels: labels(), allowUnmerged });
+    console.log(`installed ${sha}`);
+    if (shipStatus === 'stopped') stoppedAt = sha;
+  } else if (action === 'use' && target) {
+    if (await useRelease({ root, sha: target, labels: labels() }) === 'stopped') stoppedAt = target;
+  } else if (action === 'restore-ship' && target && !rest.length) await (await import('./ship-rollback')).restoreShip(target);
   else if (action === 'repoint' && target && rest.length <= 1) {
     // The caller lints and reloads the rewritten plist.
     writeFileSync(target, repoint(readFileSync(target, 'utf8'), rest[0] ?? join(homedir(), 'Gits/tokenlayer'), appCurrent()));
   } else if (action !== 'status') throw Error(usage);
   status(root);
-  if (shipStopped) console.log(`com.tokenlayer.ship remains stopped. Run scripts/deploy/setup.sh use ${target} --restart com.tokenlayer.ship`);
+  if (stoppedAt) console.log(`com.tokenlayer.ship remains stopped. Run scripts/deploy/setup.sh use ${stoppedAt} --restart com.tokenlayer.ship`);
 }
