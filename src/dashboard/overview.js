@@ -17,6 +17,8 @@
   const pad = (n) => String(n).padStart(2, "0");
   const hm = (t) => { const p = il(t); return pad(p.h) + ":" + pad(p.mi); };
   const dayHm = (t) => il(t).wd + " " + hm(t);
+  /** dayHm, or "2 Jan 15:16" from six days ahead on, where a weekday alone reads as today. */
+  const byHm = (t, now) => { const p = il(t); return t - now < 6 * D ? dayHm(t) : `${p.d} ${p.mon} ${hm(t)}`; };
   const dayDate = (t) => { const p = il(t); return p.wd + " " + p.d + " " + p.mon; };
   const fullDay = (t) => { const p = il(t); return `${p.wd} ${p.d} ${p.mon}, ${hm(t)}`; };
   /** Israel midnight at or before t. */
@@ -1417,13 +1419,13 @@
       const full = ms(r.empty_at);
       return { outlook: Number.isFinite(full)
         ? { value: full <= now ? "Empty now" : "Runs out " + dayHm(full), sub: r.reason || "If recent demand holds" }
-        : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: r.reason || "If recent demand holds" },
+        : { value: `${r0(cap - end.v)}% left by ${byHm(end.t, now)}`, sub: r.reason || "If recent demand holds" },
         basis: { value: `Up to ${r.lookback_hours} h of readings`, sub: "Uses the last hour when it gives a pace" } };
     }
     const full = r.stop.why === "full" ? end : null;
     const outlook = full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, if the last ${r.lookback_hours} h pace holds` }
       : r.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(r.stop.at) + `, if the last ${r.lookback_hours} h pace holds` }
-      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: (r.stop.why === "first-full" ? "when the first account runs out, " : "") + `if the last ${r.lookback_hours} h pace holds` };
+      : { value: `${r0(cap - end.v)}% left by ${byHm(end.t, now)}`, sub: (r.stop.why === "first-full" ? "when the first account runs out, " : "") + `if the last ${r.lookback_hours} h pace holds` };
     const hours = r.span_hours >= 1 ? `${r0(r.span_hours)} h` : `${r0(r.span_hours * 60)} min`;
     if (r.parts) return { outlook, basis: { value: `${r1(r.rate_per_hour)}%/h together`,
       sub: r.parts.map((p) => `${p.label}: ${r1(p.rate_per_hour)}%/h over ${p.span_hours >= 1 ? r1(p.span_hours) + " h" : r0(p.span_hours * 60) + " min"} (${count(p.readings, "reading")})`).join("; ") +
@@ -1441,7 +1443,7 @@
     const full = f.points.find((p) => p.t > now && p.v >= cap - 0.05), end = f.points[f.points.length - 1];
     const outlook = full ? { value: "Runs out " + dayHm(full.t), sub: `in ${span(full.t - now)}, in a usual week` }
       : f.stop.why === "reset" ? { value: `${r0(cap - end.v)}% left at the reset`, sub: dayHm(f.stop.at) + ", in a usual week" }
-      : { value: `${r0(cap - end.v)}% left by ${dayHm(end.t)}`, sub: f.stop.why === "support" ? `not enough history past ${dayHm(end.t)}` : "as far as it predicts" };
+      : { value: `${r0(cap - end.v)}% left by ${byHm(end.t, now)}`, sub: f.stop.why === "support" ? `not enough history past ${byHm(end.t, now)}` : "as far as it predicts" };
     const weeks = f.weeks.min === f.weeks.max ? count(f.weeks.min, "earlier week") : `${f.weeks.min} to ${f.weeks.max} earlier weeks`;
     return { outlook, basis: { value: weeks, sub: `same hour of the week, ${r0(f.history_days)} days of readings${f.inferred_from ? "; full start inferred from reset" : ""}` } };
   }

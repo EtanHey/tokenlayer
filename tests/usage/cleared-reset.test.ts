@@ -318,6 +318,66 @@ test(`a dated reading ${clears ? "counts after a confirmed clear" : "alone never
   expect((await written(p)).a.active).toBe(clears);
 });
 
+test("of two headers from the same moment the planner's one counts: the account's own", async () => {
+  const p = await pass(idleBoth);
+  p.s.recovery!.b!.meters = {};
+  const other = { ...p.b, quota: header("7d", 0.1, p.reset + 48 * HOUR, p.now), model_quotas: {} };
+  ordinary(p, refusals(p)["with its level"]);
+  p.a.model_quotas = { [FABLE]: { ...header("7d_oi", 0.1, p.reset, 0), observed_at: p.a.quota!.observed_at! } };
+  expect(plan({ ...p.s, mode: "partition" }, [p.a, other], Date.now()).desired.a).toEqual({ priority: 100, excluded_models: [FABLE] });
+  expect(await outputs(p, "fable")).toEqual(all(100, Math.floor(p.reset / 1000)));
+});
+
+test("the controller's reading past its reset: every output says the new week is full, and when it ends", async () => {
+  const p = await pass(poll, { before: a => { a.cooldowns = []; } });
+  const passed = Math.floor((p.now - HOUR) / 1000), read = { utilization: 0.6, reset: passed * 1000, observedAt: p.now - 2 * HOUR, source: "usage" as const };
+  p.a.quota = undefined; p.a.model_quotas = {};
+  p.s.recovery!.a!.meters = { weekly: read, fable: read };
+  for (const window of ["weekly", "fable"] as const) expect(await outputs(p, window)).toEqual(all(0, passed + 7 * 24 * 3600));
+});
+
+// The hub has met no refusal yet: its header, if it lists one, still allows the week.
+const nearly = { before: (a: Observation, now: number) => { a.cooldowns = []; a.model_quotas = {};
+  a.quota = header("7d", 0.97, now + 24 * HOUR, now - 10 * 60_000); } };
+const unusedFable = { kind: "weekly_scoped", percent: 0, resets_at: null, scope: fableScope };
+for (const listed of [true, false])
+test(`an unused Fable window is not free when the same read says the week is used up, ${listed ? "beside an allowed header" : "with no header"}`, async () => {
+  const p = await pass(now => [{ kind: "weekly_all", percent: 100, resets_at: iso(now + 24 * HOUR) }, unusedFable], nearly);
+  if (!listed) p.a.quota = undefined;
+  expect(drainRank(p.s, p.a).rank).toBe(2);
+  expect(await outputs(p, "weekly")).toEqual(all(100, Math.floor(p.reset / 1000)));
+  expect(await outputs(p, "fable")).toEqual(all(null, null));
+});
+
+test("an unused Fable window is not free while the same read says the five-hour limit is full; the week keeps its number", async () => {
+  const p = await pass(now => [{ kind: "session", percent: 100, resets_at: iso(now + 2 * HOUR) },
+    { kind: "weekly_all", percent: 40, resets_at: iso(now + 24 * HOUR) }, unusedFable], nearly);
+  expect(await outputs(p, "weekly")).toEqual(all(40, Math.floor(p.reset / 1000)));
+  expect(await outputs(p, "fable")).toEqual(all(null, null));
+});
+
+test("an unused Fable window in a week that runs: nothing used yet, and no word of the week starting", async () => {
+  const p = await pass(now => [{ kind: "weekly_all", percent: 40, resets_at: iso(now + 24 * HOUR) }, unusedFable], nearly);
+  const seen = await page(p);
+  expect(seen.a.weekly.pct).toBe(40);
+  expect(seen.a.fable).toMatchObject({ pct: 0, idle: true, words: "Nothing used yet" });
+  expect((await written(p)).a).toMatchObject({ left_pct: 60, fable_left_pct: 100 });
+  p.s.recovery!.a!.idle!.at -= HOUR; // An old reading of it says that it is old.
+  expect((await page(p)).a.fable).toMatchObject({ state: "stale", words: "Last read 1 h ago. It may be out of date" });
+});
+
+for (const [name, week, used] of [["dated", { percent: 60, resets_at: "" }, 60], ["not begun", { percent: 0, resets_at: null }, 0]] as const)
+test(`a hold on Fable alone leaves the account's week as read: ${name}`, async () => {
+  const p = await pass(now => [{ kind: "weekly_all", ...week, resets_at: week.resets_at === null ? null : iso(now + 24 * HOUR) },
+    { kind: "weekly_scoped", percent: 5, resets_at: iso(now + 24 * HOUR), scope: fableScope }], { before: (a, now) => {
+    a.quota = undefined; a.model_quotas = {};
+    a.cooldowns = [{ scope: "model", model_key: FABLE, reason: "quota", retry_at: iso(now + 24 * HOUR) }] as Observation["cooldowns"]; } });
+  expect(p.posts).toBe(0);
+  expect(drainRank(p.s, p.a).rank).toBe(0);
+  expect(await outputs(p, "weekly")).toEqual(all(used, used ? Math.floor(p.reset / 1000) : null));
+  expect(await outputs(p, "fable")).toEqual(all(null, null));
+});
+
 test("while a five-hour limit holds the account, its week is still the newest reading", async () => {
   const p = await pass(poll, { before: (a, now) => {
     a.quota = header("7d", 0.03, now + 24 * HOUR, now - HOUR); a.quota.signals![PREFIX + "5h-Status"] = "rejected"; a.model_quotas = {}; } });

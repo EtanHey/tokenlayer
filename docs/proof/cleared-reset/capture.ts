@@ -2,7 +2,7 @@
 // hub list and the same controller state, written by the real `reconcile`; only the source that serves the page differs.
 // From the repo root, first unpack the base source into the git-ignored .local folder:
 //   mkdir -p .local/proof-base && git archive 3ad5e77b162d377f24c8cc1941196d81ec849ab3 src ratchet package.json | tar -x -C .local/proof-base
-// then: bun docs/proof/cleared-reset/capture.ts <path of an installed playwright module>
+// then: bun docs/proof/cleared-reset/capture.ts <path of an installed playwright module> [before|after, for one side only]
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -50,7 +50,7 @@ const ch = { queryJSON: async (sql: string) => sql.includes(" AS available") ? h
 
 const browser = await chromium.launch(); // Headless, its own.
 try {
-  for (const side of ["before", "after"]) {
+  for (const side of process.argv[3] ? [process.argv[3]] : ["before", "after"]) {
     const root = resolve(side === "before" ? ".local/proof-base" : ".", "src/dashboard");
     const { createHandler } = await import(root + "/server.ts");
     const { page } = await import(root + "/page.ts");

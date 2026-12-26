@@ -1878,7 +1878,7 @@ test.skipIf(!chrome)("U2 repair: pool basis, Fable, compact Antigravity, Codex a
       expect(v.cursor.dots.length).toBe(1);
       expect((v.cursor.dots[0].match(/[ML]/g) || []).length).toBe(2);
       expect(v.cursor.text).toContain("Rough estimate");
-      expect(v.cursor.text).toMatch(/16% left by \w{3} \d\d:\d\d/);
+      expect(v.cursor.text).toMatch(/16% left by \d{1,2} \w{3} \d\d:\d\d/);
       // Fable: account a's own rough Fable summary, not the weekly one.
       await b.evaluate(`${card("claude")}.querySelectorAll('.acct-switch .chip')[1].click(); true`);
       const a = await until(b, CLAUDE_VIEW, (m) => m.pressed?.[1] === "true");

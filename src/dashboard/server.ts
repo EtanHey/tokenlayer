@@ -89,11 +89,12 @@ export function quota(q: Observation["quota"], window: string) {
   };
 }
 /** The hub's reading, or the controller's in the same shape, by the choice every other output makes (`claudeReading`).
- * `idle`: the week has not begun. */
+ * A reading of the controller's whose reset has passed comes worked out (0%, the next reset): the Routing page shows the
+ * number as it is. `idle`: the week has not begun. */
 function orOwn(q: ReturnType<typeof quota>, m: ReturnType<typeof currentReadings>["weekly"]): ReturnType<typeof quota> & { idle?: true } {
   const now = Date.now();
   const r = claudeReading({ utilization: q.utilization, status: q.status, reset: toMs(q.reset), observedAt: toMs(q.observed_at) }, m, now);
-  if (r.source === "header" || r.basis !== "measured") return q;
+  if (r.source === "header" || !r.basis) return q;
   return { utilization: r.utilization, status: r.status, reset: r.reset === null ? null : String(r.reset / 1000),
     observed_at: new Date(r.observedAt!).toISOString(), stale: now - r.observedAt! > STALE_MS, ...(r.reset === null ? { idle: true } : {}) };
 }
@@ -638,6 +639,7 @@ export function createHandler(o: {
     const current = accountReads?.map(({c, label, models, ...own}) => {
       const weekly = meter(quota(c.quota, "7d"), now, { requests: proof(labelHash(c.auth_index), toMs(c.quota?.observed_at), "weekly"), model: "Claude" }, own.weekly);
       const fable = meter(quota(c.model_quotas?.[FABLE_MODEL], "7d_oi"), now, { requests: proof(labelHash(c.auth_index), toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at), "fable"), model: "Fable" }, own.fable);
+      if (fable.idle && fable.state === "fresh" && !weekly.idle) fable.words = "Nothing used yet"; // The week itself may already run.
       const cooldown = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === 'credential').map(x =>
         Math.max(Date.parse(x.retry_at ?? '') || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       return { label, credential: labelHash(c.auth_index), status: c.status,
