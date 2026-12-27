@@ -6276,7 +6276,8 @@ limitsTest("by keyboard the days are just there, by pointer they come from their
   expect([now.focus, now.later]).toEqual(["earlier", false]);
   await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   try {
-    await Bun.sleep(200);
+    // The ruler stays from draw to draw and may still have the two moves from before: only what this step starts counts.
+    await until(shared, moving, (n) => n === 0);
     expect(await shared.evaluate(pointer("earlier"))).toBe(0);
   } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
 });
