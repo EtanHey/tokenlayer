@@ -38,19 +38,22 @@ for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) te
   const busy = socket();
   let attempts = 0;
   let ownHttp: number;
-  const history: string[] = [];
+  const history: Array<() => string> = [];
   const spawn = Bun.spawn;
   const observed = spyOn(Bun, "spawn").mockImplementation(((argv: string[], options: Parameters<typeof spawn>[1]) => {
     const proc = spawn(argv, options);
     if (argv.includes(`--http_port=${ownHttp}`)) {
-      const index = history.push(`attempt ${attempts} exit=pending ready=unknown`) - 1;
+      const attempt = attempts;
       const log = argv.find(arg => arg.startsWith("--logger.log="))?.slice("--logger.log=".length);
-      // A retry deletes its predecessor's logs. Read the marker as soon as that child exits.
-      void proc.exited.then(code => {
+      const describe = (code: number | null) => {
         let ready = "unknown";
         try { if (log) ready = String(readFileSync(log, "utf8").includes("Application: Ready for connections.")); } catch {}
-        history[index] = `attempt ${index + 1} exit=${proc.signalCode ?? code} ready=${ready}`;
-      });
+        return `attempt ${attempt} exit=${proc.signalCode ?? code ?? "pending"} ready=${ready}`;
+      };
+      // Cache before retry cleanup. On timeout the exit callback can lag behind the failure.
+      let snapshot: string | undefined;
+      void proc.exited.then(code => { snapshot = describe(code); });
+      history.push(() => snapshot ?? describe(proc.exitCode));
     }
     return proc;
   }) as typeof spawn);
@@ -72,7 +75,7 @@ for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) te
       expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
     } finally { await ch.stop(); }
   } catch (error) {
-    throw new Error(`Occupied ${listener} port: ${history.join("; ")}\n${error}`, { cause: error });
+    throw new Error(`Occupied ${listener} port: ${history.map(describe => describe()).join("; ")}\n${error}`, { cause: error });
   } finally { observed.mockRestore(); busy.stop(true); }
 }, START_LIMIT_MS);
 

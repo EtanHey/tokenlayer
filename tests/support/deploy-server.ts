@@ -61,7 +61,10 @@ export async function deployServer(root: string, initial = (xml: string) => xml)
         if (attempt === 1 && !proc.signalCode && /Listen .*failed: .*Address already in use\b/.test(reason ?? '')) continue;
         throw Error(`ClickHouse attempt ${attempt} exited ${proc.signalCode ?? code}: ${reason || 'no error logged'}`);
       }
-      expect(ready).toBe(true);
+      // Close the pipe before awaiting stderr from a child that never became ready.
+      if (!ready) proc.kill('SIGKILL');
+      const tail = ready ? '' : (await stderr).trim().split('\n').slice(-5).join('\n');
+      expect(ready, ready ? undefined : `ClickHouse attempt ${attempt} timed out: ${tail || 'no stderr'}`).toBe(true);
       handedOff = true;
       return { proc, reader, http, tcp, final, xml };
     } finally {
