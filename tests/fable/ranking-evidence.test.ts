@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { drainRank, plan, type RecoveryCheck } from "../../src/fable/core";
-import { servedNow } from "../../src/fable/recovery";
+import { idleReading, servedNow } from "../../src/fable/recovery";
 import { models, observed, state } from "./fixtures";
 
 const hour = 3_600_000, p = "anthropic-ratelimit-unified-";
@@ -50,7 +50,7 @@ test("only later fresh matching usage covering both windows can clear a general 
   blocked(now + 12 * hour);
   read(now - 1); blocked();
   read(now); blocked();
-  read(t); blocked(t + 300_001);
+  read(t); blocked(t + 600_001);
   read(t).index = "other"; blocked();
   read(t).session = undefined; blocked();
   read(t).session!.reset = t; blocked();
@@ -65,6 +65,54 @@ test("only later fresh matching usage covering both windows can clear a general 
   a.cooldowns = [];
   a.quota!.signals![p+"reset"] = end(1); blocked();
   a.quota!.signals = { [p+"5h-status"]: "rejected", [p+"5h-reset"]: end(1) }; blocked();
+});
+
+test("the rank stays open between usage checks every five and a half minutes", () => {
+  const { now, s, a, read } = setup(), start = now + 1000;
+  read(start);
+  let blocked = 0;
+  for (let elapsed = 30_000; elapsed <= hour; elapsed += 30_000) {
+    const t = start + elapsed;
+    // The planner runs before the usage check on the same tick.
+    if (drainRank(s, a, t).rank !== 0) blocked++;
+    if (elapsed % 330_000 === 0) read(t);
+  }
+  expect(blocked).toBe(0);
+});
+
+for (const name of ["", "5h-", "7d-"]) test(`idle usage clears an undated ${name || "unified"} refusal`, () => {
+  const { now, s, a, read } = setup(), t = now + 1000;
+  a.quota!.signals = { [p+name+"status"]: "rejected" };
+  const r = read(t);
+  r.meters = {};
+  r.session = undefined;
+  const idle = idleReading({ five_hour: { utilization: 0, resets_at: null },
+    seven_day: { utilization: 0, resets_at: null } }, t)!;
+  for (const change of [{ five: 1 }, { weekly: 1 }, { at: now - 1 }]) {
+    r.idle = { ...idle, ...change };
+    expect(drainRank(s, a, t).rank).toBe(2);
+  }
+  r.idle = idle;
+  r.index = "other";
+  expect(drainRank(s, a, t).rank).toBe(2);
+  r.index = "a";
+  expect(drainRank(s, a, t + 600_001).rank).toBe(2);
+  expect(drainRank(s, a, t + 600_000).rank).toBe(0);
+});
+
+test("a zero weekly usage meter with no reset shows room", () => {
+  const { now, s, a, read } = setup(), t = now + 1000;
+  const weekly = read(t).meters!.weekly!;
+  Object.assign(weekly, { utilization: 0, reset: null });
+  expect(drainRank(s, a, t).rank).toBe(0);
+});
+
+test("drain still drops an undated weekly rejection after five minutes", () => {
+  const { now, s, a } = setup();
+  s.mode = "drain";
+  a.quota!.signals = { [p+"7d-status"]: "rejected" };
+  expect(drainRank(s, a, now + 300_000).rank).toBe(2);
+  expect(drainRank(s, a, now + 300_001).rank).toBe(0);
 });
 
 test("each named refusal needs evidence for its own window, even after aging", () => {

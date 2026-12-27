@@ -1,5 +1,6 @@
 import { recoveryMeter, type RecoveryMeter } from "../usage/claude-meter";
 import type { RecoveryCheck } from "../fable/core";
+import { USAGE_FRESH_MS } from "../fable/usage-check";
 import { quotaFacts } from "./quota";
 import type { Credential } from "./types";
 
@@ -10,14 +11,14 @@ type Account = Credential & {
   last_weekly?: { u: number; reset: number; status: string; observed_at: string };
 };
 
-const FRESH_MS = 300_000;
+const HEADER_FRESH_MS = 300_000;
 
 // Only edit the rank's private copy. A general refusal can cover either shared window.
 function reconcileRefusals(fields: Record<string, string>, refusedAt: number, now: number,
   reading: RecoveryCheck, recovery: RecoveryMeter | null) {
-  const later = (t: number) => t > refusedAt && t >= now - FRESH_MS && t <= now;
+  const later = (t: number) => t > refusedAt && t >= now - USAGE_FRESH_MS && t <= now;
   const usage = recovery?.source === "usage" ? recovery : undefined;
-  const weekOpen = usage && later(usage.observedAt) && usage.reset && usage.reset > now && usage.utilization < 1;
+  const weekOpen = usage && later(usage.observedAt) && (usage.reset === null || usage.reset > now) && usage.utilization < 1;
   const answered = reading.answeredAt ?? usage?.observedAt;
   const fiveOpen = answered && later(answered) && reading.five !== null && (reading.five || reading.session) &&
     [reading.five, reading.session].every(m => !m || (Number.isFinite(m.reset) && m.reset > now &&
@@ -27,6 +28,14 @@ function reconcileRefusals(fields: Record<string, string>, refusedAt: number, no
       delete fields[key + "status"];
       delete fields[key + "utilization"];
     }
+  }
+  // An idle answer already combines both session shapes. Never mix it with saved meters.
+  const idle = reading.idle;
+  if (idle) {
+    if (later(idle.at) && idle.five >= 0 && idle.five < 1 && idle.weekly >= 0 && idle.weekly < 1) {
+      for (const key of [prefix, prefix + "5h-", prefix + "7d-"]) clearUndated(key);
+    }
+    return;
   }
   if (fiveOpen) clearUndated(prefix + "5h-");
   if (weekOpen && fiveOpen && answered === usage.observedAt) clearUndated(prefix);
@@ -41,7 +50,7 @@ export function weeklyRank(c: Account, reading: RecoveryCheck | undefined, now: 
   const hubReset = Number(fields[week + "reset"]) * 1000;
   const history = Object.keys(fields).some(k => k.startsWith(week)) ? undefined : c.last_weekly;
   const at = Date.parse(history?.observed_at ?? c.quota?.observed_at ?? "");
-  const fresh = at >= now - FRESH_MS && at <= now + 60000;
+  const fresh = at >= now - HEADER_FRESH_MS && at <= now + 60000;
   const recovery = recoveryMeter(reading?.meters?.weekly, now);
   if (reading) reconcileRefusals(fields, Date.parse(c.quota?.observed_at ?? ""), now, reading, recovery);
   const headerReset = Number.isFinite(hubReset) && hubReset > 0 ? hubReset : history?.reset;
@@ -56,7 +65,7 @@ export function weeklyRank(c: Account, reading: RecoveryCheck | undefined, now: 
   const current = reset ? reset > now : fresh || !Number.isFinite(at);
   const rejected = !(headerReset && headerReset <= now) && status &&
     !["allowed", "allowed_warning", "unknown"].includes(status) &&
-    (fresh || !Number.isFinite(at) || (status === "rejected" && (!headerReset || (retainRejection && !useMeter))));
+    (fresh || !Number.isFinite(at) || (retainRejection && status === "rejected" && (!headerReset || !useMeter)));
   // A Fable-only cooldown must not sideline Opus or Sonnet.
   const credential = { ...c, quota: { signals: fields }, cooldowns: c.cooldowns?.filter(cd => cd.scope !== "model") };
   const facts = quotaFacts(credential, now, true, false); // Weekly evidence was reconciled above.
