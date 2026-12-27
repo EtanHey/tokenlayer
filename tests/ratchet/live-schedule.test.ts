@@ -442,19 +442,20 @@ function stubborn() {
       return posts(text().slice(was));
     },
     // A run with a folder in the outbox's place: it can be neither read nor written, and the job says so.
-    dark(step: Record<string, Reading>) {
+    dark(step: Record<string, Reading>, at = next()) {
       const there = existsSync(outbox);
       if (there) renameSync(outbox, `${outbox}.away`);
       mkdirSync(outbox);
-      try { expect(() => job(step, next())).toThrow(/EISDIR/); } finally {
+      try { expect(() => job(step, at)).toThrow(/EISDIR/); } finally {
         rmdirSync(outbox);
         if (there) renameSync(`${outbox}.away`, outbox);
       }
     },
-    // A run that may append to the outbox and not read it.
-    writeOnly(step: Record<string, Reading>) {
+    // A run that may append to the outbox and not read it. It fails only when lines are waiting.
+    writeOnly(step: Record<string, Reading>, waiting = true) {
+      const once = () => job(step, next());
       chmodSync(outbox, 0o200);
-      try { expect(() => job(step, next())).toThrow(/EACCES/); } finally { chmodSync(outbox, 0o600); }
+      try { if (waiting) expect(once).toThrow(/EACCES/); else once(); } finally { chmodSync(outbox, 0o600); }
     },
     // As if the last run had been killed around the append of these lines: the state has them as not sent.
     unsent(lines: string[], states: State = {}) {
@@ -584,6 +585,66 @@ test("an alarm of a run that could not save still ends, once, when the outbox ca
   expect(brief(w.run({ [A]: 1, [B]: 1 }, true))).toEqual([`FAIL ${B}`]);
   w.dark({ [A]: 61, [B]: 0 });
   expect(timed([...w.run({ [A]: 61, [B]: 0 }), ...w.run({ [A]: 61, [B]: 0 })])).toEqual([`03:30:00Z FAIL ${A}`, `03:45:00Z cleared ${B}`]);
+});
+
+test("a clock set back meanwhile does not leave an alarm open: what counts is the order in the outbox, not the times", () => {
+  const at = (minute: number) => Date.UTC(2026, 11, 26, 3, minute), w = stubborn();
+  w.run({ [B]: 0 }, false, at(15));
+  // Killed before the append of an alarm; then the outbox is away while the row is good again: both lines wait.
+  w.unsent([`${PREFIX}2026-12-26T03:15:00Z FAIL ${B}: value 1, threshold ≤ 0 calls`], { [B]: "fail" });
+  w.dark({ [B]: 0 }, at(45));
+  // The clock goes back, and this run cannot save: its alarm stands behind a line with a later time.
+  expect(timed(w.run({ [B]: 1 }, true, at(30)))).toEqual([`03:15:00Z FAIL ${B}`, `03:45:00Z cleared ${B}`, `03:30:00Z FAIL ${B}`]);
+  expect(timed(w.run({ [B]: 0 }, false, at(60)))).toEqual([`04:00:00Z cleared ${B}`]);
+  expect(w.run({ [B]: 0 }, false, at(75))).toEqual([]);
+});
+
+test("an alarm of a run that could not save ends also when the clock was set back while the outbox was away", () => {
+  const at = (minute: number) => Date.UTC(2026, 11, 26, 3, minute), w = stubborn();
+  w.run({ [A]: 1, [B]: 0 }, false, at(60));
+  // An hour back: the state's own time is now ahead of the clock.
+  w.dark({ [A]: 61, [B]: 0 }, at(0));
+  expect(timed(w.run({ [A]: 61, [B]: 1 }, true, at(15)))).toEqual([`03:00:00Z FAIL ${A}`, `03:15:00Z FAIL ${B}`]);
+  expect(timed(w.run({ [A]: 61, [B]: 0 }, false, at(30)))).toEqual([`03:30:00Z cleared ${B}`]);
+});
+
+test("a waiting line that looks like an old one, because the clock was set back, is posted all the same", () => {
+  const at = (minute: number) => Date.UTC(2026, 11, 26, 3, minute), w = stubborn();
+  w.run({ [B]: 1 }, false, at(0));
+  w.run({ [B]: 0 }, false, at(15));
+  w.unsent([`${PREFIX}2026-12-26T03:15:00Z FAIL ${A}: value 61, threshold ≤ 60 s`], { [A]: "fail" });
+  // The same row, the same value, the same second as at first.
+  w.dark({ [B]: 1 }, at(0));
+  expect(timed(w.run({ [B]: 1 }, false, at(30)))).toEqual([`03:15:00Z FAIL ${A}`, `03:00:00Z FAIL ${B}`]);
+});
+
+test("an alarm of a run that could not save ends also after a run that could write the outbox and not read it", () => {
+  const w = stubborn();
+  w.run({ [A]: 1, [B]: 0 });
+  expect(brief(w.run({ [A]: 1, [B]: 1 }, true))).toEqual([`FAIL ${B}`]);
+  w.writeOnly({ [A]: 61, [B]: 0 }, false);
+  // The row that failed meanwhile is told once more: nothing says that its line came from a run that did save.
+  expect(timed(w.run({ [A]: 61, [B]: 0 }))).toEqual([`03:45:00Z FAIL ${A}`, `03:45:00Z cleared ${B}`]);
+  expect(w.run({ [A]: 61, [B]: 0 })).toEqual([]);
+});
+
+test("an outbox that comes back while the rows are measured is used: a new alarm is posted although the state cannot be saved", () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/live-schedule-")), outbox = join(dir, "outbox.md"), state = join(dir, "state.json");
+  cpSync("ratchet", join(dir, "ratchet"), { recursive: true });
+  writeFileSync(join(dir, "ratchet/rows.json"), JSON.stringify({ schema: 1, rows: [A, B].map((id) => rows.find((r: { id: string }) => r.id === id)) }));
+  // The probe of A takes away the folder that was in the outbox's place. A is good again, B fails.
+  writeFileSync(join(dir, "ratchet/live.ts"), `if (process.argv[2] === "${A}") require("node:fs").rmdirSync(${JSON.stringify(outbox)}); console.log(1);`);
+  writeFileSync(state, JSON.stringify({ version: 3, updated_at: "2026-12-26T03:15:00Z", rows: { [A]: "fail", [B]: "pass" }, waiting: {},
+    unsent: [`${PREFIX}2026-12-26T03:15:00Z FAIL ${A}: value 61, threshold ≤ 60 s`] }));
+  mkdirSync(outbox);
+  mkdirSync(`${state}.tmp`);
+  const p = Bun.spawnSync([process.execPath, "ratchet/live-schedule.ts"], {
+    cwd: dir, env: { ...process.env, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: "" },
+  });
+  expect(p.exitCode).toBe(1);
+  expect(p.stderr.toString()).toContain("state.json.tmp");
+  expect(brief(existsSync(outbox) ? posts(readFileSync(outbox, "utf8")) : [])).toEqual([`FAIL ${A}`, `FAIL ${B}`]);
 });
 
 test("a damaged state and an outbox that cannot be read: the waiting line and the note are kept, and posted once", () => {

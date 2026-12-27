@@ -250,9 +250,6 @@ export function main(env = process.env, now = new Date()) {
   const read = (path: string, none: string) => {
     try { return readFileSync(path, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return none; }
   };
-  // An outbox that is there and cannot be read is not an empty one: only a run that can read it knows what it has.
-  let posted = '', blocked: { error: unknown } | undefined;
-  try { posted = read(outbox, ''); } catch (error) { blocked = { error }; }
   // A state that says nothing must not stop the job: that would silence every row for as long as the file is there.
   let text = '', found: Saved | undefined;
   try { text = read(statePath, '{}'); found = readState(text); } catch { /* It is there and cannot be opened: as damaged. */ }
@@ -263,38 +260,50 @@ export function main(env = process.env, now = new Date()) {
   // Without a version the job before this one wrote it, and its 'fail' also meant "could not be measured". Read as
   // missing, a row that is over its limit posts (at worst twice); read as over, it would stay silent.
   const previous: State = version ? { ...saved } : Object.fromEntries(Object.entries(saved).map(([id, s]) => [id, s === 'fail' ? 'missing' : s]));
-  // A FAIL newer than the state comes from a run that could not save. The state knows nothing of it, so whatever that row
-  // is now is told; else an alarm that was seen would never end. One dated after now proves nothing: the clock was set back.
-  // A waiting line of that time or later on the same row is the state's own: then the state does know.
-  const newer = told(posted).filter(l => l.word === 'FAIL' && l.at > Date.parse(String(updated_at)) && l.at <= now.getTime());
-  const names = (line: string, id: string) => line.split(/[^\w.-]+/).includes(id);
-  const known = (id: string, at: number) => unsent.some(line => names(line, id) && Date.parse(OWN.exec(line)![1]!) >= at);
-  for (const { id, reportOnly } of rows) if (!reportOnly && newer.some(l => names(l.line, id) && !known(id, l.at))) previous[id] = 'unknown';
   // Before version 3 the row in TWICE was timed by the probe's own clock, not by the store's. A slow run by that clock is
   // not the first of two; a run that could not measure is one by either.
   const failedBefore: Waiting = (version ?? 0) >= 3 ? before : Object.fromEntries(Object.entries(before).filter(([, v]) => v === null));
   // The load is read right after each row: a run can take minutes, and the load at its end may say nothing of the cause.
   const forced = (v: Measured['value'] | Measured): Measured => v !== null && typeof v === 'object' ? v : { value: v };
   const results = rows.map(row => ({ row, ...(row.id in overrides ? { ...forced(overrides[row.id]!), override: true } : measure(row, repo)), load: loadavg()[0]! }));
+  // Read after the rows, which can take minutes. An outbox that is there and cannot be read is not an empty one: only a run
+  // that can read it knows what it has.
+  let posted: ReturnType<typeof told> = [], blocked: { error: unknown } | undefined;
+  try { posted = told(read(outbox, '')); } catch (error) { blocked = { error }; }
+  // The waiting lines are appended in their order. So from the first that is not there, behind the one before it, none is:
+  // one that looks the same is older, from before the clock was set back.
+  const places = unsent.map(line => posted.map(l => l.line).lastIndexOf(line));
+  const gap = places.findIndex((place, i) => place <= (i ? places[i - 1]! : -1)), sent = gap < 0 ? unsent.length : gap;
+  // A FAIL newer than the state comes from a run that could not save. The state knows nothing of it, so whatever that row
+  // is now is told; else an alarm that was seen would never end. One dated after now proves nothing: the clock was set back.
+  // With a waiting line on that row in its place or behind it, or still to come, the state does know: that line is its own.
+  const names = (line: string, id: string) => line.split(/[^\w.-]+/).includes(id);
+  const known = (id: string, place: number) => unsent.some((line, i) => names(line, id) && (i >= sent || places[i]! >= place));
+  posted.forEach((l, place) => {
+    if (l.word !== 'FAIL' || !(l.at > Date.parse(String(updated_at))) || l.at > now.getTime()) return;
+    for (const { id, reportOnly } of rows) if (!reportOnly && names(l.line, id) && !known(id, place)) previous[id] = 'unknown';
+  });
   const { lines, state, waiting = {}, reports, ...memory } = plan(results, previous, now, failedBefore, { causes, unreadable });
-  const save = (unsent: string[], since: unknown = now.toISOString()) => {
+  const save = (unsent: string[], updated_at: unknown = now.toISOString()) => {
     mkdirSync(dirname(statePath), { recursive: true });
-    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 3, updated_at: since, rows: state, waiting, ...memory, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
+    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 3, updated_at, rows: state, waiting, ...memory, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
     renameSync(`${statePath}.tmp`, statePath);
   };
   // The new state is saved with its lines before they are appended, and without them after. A run that finds lines there
   // was preceded by one that was killed or could not append: it posts those the outbox does not have yet.
-  const pending = unsent.filter(line => !posted.includes(`\n${line}\n`));
+  const pending = unsent.slice(sent);
   let due = [...pending, ...note, ...lines], held: string[] = [];
   // The time stays while the outbox cannot be read: it may have an alarm of a run that could not save, still to be found.
-  try { save(due, blocked && updated_at); } catch (e) {
+  // Not a time after now, from before the clock was set back: the next such alarm would be older than that.
+  const since = blocked && Date.parse(String(updated_at)) < now.getTime() ? updated_at : undefined;
+  try { save(due, since); } catch (e) {
     // A state that cannot be saved must not silence an alarm: it is posted, and the save below reports the error. But a
     // "cleared" waits: the state still says 'fail', so after it the row's next failure would be no news. The pending lines
     // go out, because the state they belong to is saved.
     held = lines.filter(line => OWN.exec(line)?.[2] !== 'FAIL');
     // A damaged file that cannot be replaced is found again by every run, so the note is made once a day. One that was
     // moved aside goes back: without it the next run would be a first one, and no open alarm would ever end.
-    const noted = told(posted).some(l => !l.word && Math.abs(now.getTime() - l.at) < 24 * 60 * 60_000);
+    const noted = posted.some(l => !l.word && Math.abs(now.getTime() - l.at) < 24 * 60 * 60_000);
     due = [...pending, ...(noted ? [] : note), ...lines.filter(line => !held.includes(line))];
     if (note.length && !existsSync(statePath)) try { renameSync(`${statePath}.damaged`, statePath); } catch { /* None was kept. */ }
     if ((blocked && unsent.length) || !due.length) throw e;
@@ -303,7 +312,7 @@ export function main(env = process.env, now = new Date()) {
   if (blocked && unsent.length) throw blocked.error;
   if (due.length) {
     appendFileSync(outbox, due.map(line => `\n${line}\n`).join(''));
-    save(held);
+    save(held, since);
   }
   console.log(JSON.stringify({ at: now.toISOString(), posted: due.length, fail: Object.keys(state).filter(id => state[id] !== 'pass'), ...(reports ? { say: reports } : {}) }));
 }

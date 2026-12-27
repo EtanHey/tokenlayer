@@ -169,7 +169,9 @@ does not have yet, with their old time, and then its own. A line may be repeated
 append, or if the outbox was emptied before the next run. If lines are waiting and the outbox is there but cannot be read,
 the run cannot tell which of them it has already. It adds its own lines to `unsent`, saves, posts nothing and exits 1; the
 first run that can read the outbox posts all that is missing there, in order, with the old times. While it cannot be read,
-`updated_at` keeps the time of the last run that could, so an alarm of a run that could not save is still found later.
+`updated_at` keeps the time of the last run that could, so an alarm of a run that could not save is still found later
+(after the clock was set back: its own time, if that is earlier). With no line waiting, a run still appends to an outbox
+that it can write and not read; the first run that can read it may then tell a row that failed meanwhile once more.
 Nothing limits the list: it grows by the lines of each change of state, not by runs without news. If the state cannot be
 saved, the job fails, and of its new lines only `FAIL` is posted; that may repeat at every run. `cleared` waits for a run
 that can save: a row whose end was told but not saved would fail again unheard. The next run also reads the outbox for a
