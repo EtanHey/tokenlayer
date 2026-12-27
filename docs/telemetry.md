@@ -44,10 +44,16 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 - The usage queue is destructive on read and keeps items for `redis-usage-queue-retention-seconds` (300 on the hub),
   so the drain targets a poll every 15 s and pages with `?count=1000` until a short page.
   Before and after polling, it tries the oldest saved batch and stops starting new inserts
-  after 15 s per flush. Each insert has its own 15 s deadline, including the response body.
-  A send started just before the cutoff can take the flush to 30 s. If it times out before
-  the poll, the drain still polls and saves new rows, then skips the second flush. It retries
-  the same body and token next pass. Even `--once` can leave rows logged as `spooled`.
+  after 15 s per flush. Each insert gets 45 s, including the response body. With a 15 s
+  deadline, a store that takes 16 s every time could keep the oldest batch on disk forever.
+  Two normal flushes between polls budget 2 × (15 + 45) = 120 s for inserts. If a send times
+  out before the poll, the drain still polls and saves new rows, then skips the second flush.
+  It retries the same body and token next pass. Even `--once` can leave rows logged as `spooled`.
+- Removing confirmed batches requires space for a temporary copy of the remaining batches.
+  If that rewrite fails, the original stays on disk. Until a rewrite succeeds, the same
+  process skips the 15 s cutoff on subsequent flushes so it can send the whole backlog and
+  write an empty file. Each insert still gets 45 s. Recovery can delay polling beyond 300 s
+  and unread hub rows can expire. A restart restores the normal cutoff.
 - The polling drain and `--once` hold an exclusive lock on `drain.lock` beside the spool for the entire run.
   A second drain exits before reading the spool or popping a page. The kernel releases the lock on process death.
 - Every popped page is fsynced to `~/.local/state/tokenlayer/drain/spool.ndjson` before any insert. A batch leaves the

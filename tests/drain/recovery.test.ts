@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { drainOnce } from "../../src/drain/drain";
@@ -45,9 +45,8 @@ test("a silent insert is aborted before polling and retried intact next pass", a
   const token = options.spool.append([row]);
   const saved = readFileSync(options.spool.file, "utf8");
   const errors: unknown[] = [];
-  const first = drainOnce({ ...options, onInsertError: err => errors.push(err) });
-  // Release even on the old code so a missing deadline fails in seconds, not minutes.
-  const watchdog = setTimeout(() => { events.push("watchdog"); reply.resolve(); }, 19_000);
+  const first = drainOnce({ ...options, insertTimeoutMs: 300, onInsertError: err => errors.push(err) });
+  const watchdog = setTimeout(() => { events.push("watchdog"); reply.resolve(); }, 900);
   try {
     const result = await first;
     expect(events).toEqual(["stored", "poll"]);
@@ -61,7 +60,7 @@ test("a silent insert is aborted before polling and retried intact next pass", a
     expect(result.inserted).toBe(0);
     expect(readFileSync(options.spool.file, "utf8")).toBe(saved);
 
-    const retry = await drainOnce({ ...options, spool: new Spool(options.spool.dir) });
+    const retry = await drainOnce({ ...options, insertTimeoutMs: 300, spool: new Spool(options.spool.dir) });
     expect(retry).toMatchObject({ inserted: 1, spooled: 0 });
     const sent = { body: JSON.stringify(row) + "\n", token, dedup: "disable" };
     expect(attempts).toEqual([sent, sent]);
@@ -72,7 +71,33 @@ test("a silent insert is aborted before polling and retried intact next pass", a
     store.stop(true);
     close();
   }
-}, 24_000);
+});
+
+test("a late success after abort keeps the second batch and the newly polled row", async () => {
+  const { options, close } = recovery(() => [{ timestamp: new Date(0).toISOString(), execution_id: "new" }]);
+  const first = options.spool.append([{ id: 1 }]), second = options.spool.append([{ id: 2 }]);
+  const sent: string[] = [], errors: unknown[] = [];
+  const abort = new AbortController();
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementationOnce(() => new AbortController().signal)
+    .mockImplementationOnce(() => abort.signal);
+  try {
+    options.clickhouse.insert = async (_, rows, token, signal) => {
+      sent.push(token!);
+      if (token === second) {
+        expect(signal).toBe(abort.signal);
+        abort.abort(); // Simulate a client resolving despite cancellation.
+      }
+    };
+    const result = await drainOnce({ ...options, onInsertError: err => errors.push(err) });
+    expect(timeout.mock.calls).toEqual([[45_000], [45_000]]);
+    expect(errors).toEqual([abort.signal.reason]);
+    expect(sent).toEqual([first, second]);
+    expect(result).toEqual({ inserted: 1, drained: 1, spooled: 2, rejected: 0 });
+    const pending = new Spool(options.spool.dir).batches();
+    expect(pending[0]).toEqual({ token: second, rows: [{ id: 2 }] });
+    expect(pending[1].rows).toMatchObject([{ execution_id: "new" }]);
+  } finally { timeout.mockRestore(); close(); }
+});
 
 test("the insert signal still cancels a stalled HTTP 200 response body", async () => {
   let started = false;
