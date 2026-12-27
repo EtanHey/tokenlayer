@@ -2228,7 +2228,8 @@ for (const width of [390, 1440])
       // The hub source: Claude through the hub, split by model family, with request counts.
       await b.goto(`http://127.0.0.1:${server.port}/spend`);
       await b.evaluate(`document.querySelector('#spend-source button[data-value=hub]').click(); true`); // its address leads to Claude routing today
-      const s = await until(b, `document.querySelector('#spend-rows .row') ? ${SPEND} : "{}"`, (m) => !!m.rows);
+      // Until the hub's answer is there the rows of Daily history stand (.row.apps), and they have no legend.
+      const s = await until(b, `document.querySelector('#spend-rows .row:not(.apps)') ? ${SPEND} : "{}"`, (m) => !!m.rows);
       expect(s.current).toBe("/spend");
       expect(s.families).toEqual(["opus", "sonnet", "haiku"]);
       expect(s.legend).toContain("Sonnet");
