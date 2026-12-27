@@ -1,7 +1,7 @@
-// The Usage limits page as it was until PR w181 and the Agents page as it was until PR w243, so the browser tests of their
-// script (overview.js) keep running while that script is still here. The pages themselves are served from
-// src/dashboard/page.ts and draw GET /api/limits (limits.js) and GET /api/agents-page (agents.js); this file, those tests
-// and the old usage and agents code in overview.js go together in the clean-up PR.
+// The Usage limits page as it was until PR w181, the Agents page as it was until PR w243 and the Spend page as it was until
+// PR w247, so the browser tests of their script (overview.js) keep running while that script is still here. The pages
+// themselves are served from src/dashboard/page.ts and draw GET /api/limits (limits.js), GET /api/agents-page (agents.js)
+// and GET /api/spend-page (spend.js); this file, those tests and the old code in overview.js go together in the clean-up PR.
 import { assetURL } from "../../../src/dashboard/http-text";
 import type { View } from "../../../src/dashboard/page";
 import { page as current } from "./old-routing-page";
@@ -41,7 +41,29 @@ const AGENTS_BODY = `</header>
 <section id="agents" aria-label="Agents per Mac">${spanFeedback("agents")}<div id="macs"></div></section>
 </div>`;
 
+const SPEND_BODY = `<div class="controls">
+<div class="seg" role="group" aria-label="Source" id="spend-source"><button type="button" data-value="apps" aria-pressed="true">Daily history</button><button type="button" data-value="hub" aria-pressed="false">Live hub</button></div>
+<div class="seg" role="group" aria-label="Split bars by" id="spend-by"><button type="button" data-value="agent" aria-pressed="true">By agent</button><button type="button" data-value="location" aria-pressed="false">By where it ran</button><button type="button" data-value="model" aria-pressed="false">By model</button></div>
+</div>
+<section id="spend" class="card panel" aria-labelledby="spend-sub">
+<div class="panel-head"><p class="panel-sub" id="spend-sub"></p><span class="read" id="spend-read"></span>
+<div class="seg span-seg" role="group" aria-label="Span" id="spend-span">${[["week", "This week"], ["lastweek", "Last week"], ["30d", "30d"], ["90d", "90d"], ["all", "All"]].map(([value, text]) => `<button type="button" data-value="${value}" aria-pressed="${value === "week"}">${text}</button>`).join("")}</div></div>
+<p class="seg-help" id="spend-span-help" hidden>The live hub reaches back 30 days. Switch to Daily history for 90d and All.</p>
+${spanFeedback("spend")}
+<div id="spend-strip"></div>
+<div id="spend-rows"></div>
+</section>
+</div>`;
+/** Spend by project as it was until PR w247: today's title row over the body of before, drawn by overview.js. */
+function spend(token: string) {
+  const html = current(token, "spend"), body = html.indexOf('<section class="limits'), end = html.indexOf("\n</main>", body);
+  return html.slice(0, body).replace('id="projects-view"', 'id="spend-view"') + SPEND_BODY + html.slice(end)
+    .replace(`<script src="${assetURL("/months.js")}" defer></script>\n`, "")
+    .replace(`<script src="${assetURL("/spend.js")}" defer></script>`, (["/span-picker.js", "/model-families.js", "/overview.js"] as const).map((path) => `<script src="${assetURL(path)}" defer></script>`).join("\n"));
+}
+
 export function page(token: string, view: View = "usage") {
+  if (view === "spend") return spend(token);
   const html = current(token, view);
   if (view === "agents") {
     const body = html.indexOf("</header>"), end = html.indexOf("\n</main>", body);

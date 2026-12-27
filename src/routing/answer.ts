@@ -3,6 +3,8 @@
 // the hub, and who used them. Each part is read by itself, at its own pace: the last one read is handed out at once and
 // the next is worked out behind it. A part that fails keeps what it had and is named in `failed`. Unknown is null, never 0.
 import { bucketIndex, spanBuckets, spend, spendSpanSQL, SPEND_SPANS, TOKEN_SPANS, toMs, type SpendSpan, type TokenSpan } from "../dashboard/overview";
+import { mondayOf } from "../dashboard/spend";
+import { israelDay } from "../usage-daily/types";
 import { sessionsSQL } from "../dashboard/advice";
 import type { ThreadName } from "../dashboard/threads";
 import type { ClickHouse } from "../lib/clickhouse";
@@ -186,18 +188,20 @@ export function routingAnswer(store: Store, source: {
   }
   /** One part: one read at a time, its last good value kept. `every`: how long that value counts as new. Asked for anew
    * while it is being read, it is read once more after that. After a failure it is tried again with the next request, but
-   * not within five seconds. */
-  function part<T>(name: string, every: number, read: (was: T | undefined, force: boolean) => Promise<T>, still = false): Part<T> {
-    let tried = -Infinity, again = false;
+   * not within five seconds. `still`: nothing in it can be new, so Refresh leaves it alone. `days`: the days it is of, by
+   * name; once they are others, the value is not new any more, however young. That is judged ten seconds late, so a store
+   * whose clock is a little behind this one has turned the day too. */
+  function part<T>(name: string, every: number, read: (was: T | undefined, force: boolean) => Promise<T>, still = false, days: (now: number) => string = () => ""): Part<T> {
+    let tried = -Infinity, again = false, of = "";
     const self: Part<T> = { name, value: undefined, at: 0, failed: false, running: undefined, ask(force) {
-      const now = Date.now();
-      if (still) force = false; // a closed stretch: nothing in it can be new
+      const now = Date.now(), ofNow = days(now - 10_000);
+      if (still) force = false;
       if (self.running) { again ||= force; return; }
-      if (!force && (self.failed || self.value === undefined ? now - tried < 5_000 : now - self.at < every)) return;
+      if (!force && (self.failed || self.value === undefined ? now - tried < 5_000 : now - self.at < every && of === ofNow)) return;
       tried = now;
       again = false;
       // Nothing changes before the whole part is there.
-      self.running = read(self.value, force).then(value => { self.value = value; self.at = now; self.failed = false; }, () => { self.failed = true; })
+      self.running = read(self.value, force).then(value => { self.value = value; self.at = now; of = ofNow; self.failed = false; }, () => { self.failed = true; })
         .finally(() => { self.running = undefined; if (again) self.ask(true); });
     } };
     return self;
@@ -236,12 +240,16 @@ export function routingAnswer(store: Store, source: {
   const PROJECT: Record<string, string> = { "(other)": "Other folders", "(no folder recorded)": "No folder recorded", "(no session id)": "No session id" };
   const projects = SPEND_SPANS.map(span => part<Row[]>("projects " + span, { week: MIN, lastweek: H, "30d": 10 * MIN }[span], async () =>
     spend(await ask<any>(spendSpanSQL(span) + ", max_threads=2"), Date.now(), span).rows.map((r): Row => ({ title: PROJECT[r.project] ?? r.project, where: null, copy: null, tokens: r.tokens, requests: r.requests,
-      fam: famOf(r), from: null, to: null, on: [] })), span === "lastweek"));
+      fam: famOf(r), from: null, to: null, on: [] })), span !== "week", now => span === "30d" ? israelDay(now) : mondayOf(israelDay(now))));
   const numbers: Part[] = [plan, hub, served];
   // In the order they are wanted: the numbers, what the page opens with, then what a press away.
-  const parts: Part[] = [...numbers, first, bars[0]!, threads[0]!, projects[0]!, bars[1]!, bars[2]!, threads[1]!, projects[1]!, projects[2]!];
+  const always: Part[] = [...numbers, first, bars[0]!, threads[0]!, projects[0]!, bars[1]!, bars[2]!, threads[1]!, projects[1]!];
+  /** The projects of 30 days are the one large read (every session's folders), so they are read only while somebody looks at
+   * them (`long`), and then at most every ten minutes, Refresh or not. */
+  const partsOf = (long: boolean): Part[] => long ? [...always, projects[2]!] : always;
 
-  function compose(): RoutingAnswer {
+  function compose(long: boolean): RoutingAnswer {
+    const parts = partsOf(long);
     const now = Date.now(), h = hub.value, p = source.limits.plan(), known = first.value;
     const names = new Map((h?.accounts ?? []).flatMap(a => a.ids.map(id => [id, a.name] as const)));
     // Who serves is read off the hub itself, so it is known also when the hub does not do what the controller wants.
@@ -264,20 +272,20 @@ export function routingAnswer(store: Store, source: {
       off: h ? offStretches(h.events, off, now).filter(([, b]) => b > now - 30 * DAY) : [], log, lost: h ? h.lost : 0,
       bars: Object.fromEntries(Object.entries(list(bars, n => n)).map(([k, v]) => [k, { at: v.at, first: known ?? null, hours: v.value.hours, starts: v.value.starts,
         by: Object.fromEntries(Object.entries(v.value.by).filter(([key]) => !h || h.accounts.some(a => a.key === key))) }])),
-      threads: rows(threads), projects: rows(projects),
+      threads: rows(threads), projects: rows(projects.filter(x => parts.includes(x))),
     };
   }
 
   /** The answer: what is known, at once. Only the very first waits for the numbers, and not for long. */
-  async function answer(force = false): Promise<RoutingAnswer> {
-    for (const x of parts) x.ask(force);
+  async function answer(force = false, long = false): Promise<RoutingAnswer> {
+    for (const x of partsOf(long)) x.ask(force);
     // The plan is that of Usage limits: when that page has one, it is here too.
     if (numbers.some(x => x.running && (x === plan ? !source.limits.plan() : x.value === undefined))) {
       let timer: ReturnType<typeof setTimeout>;
       await Promise.race([Promise.all(numbers.map(x => x.running)), new Promise<void>(go => { timer = setTimeout(go, FIRST); })]).finally(() => clearTimeout(timer));
     }
-    return compose();
+    return compose(long);
   }
   /** `working`: a part is being read, so a newer answer follows. */
-  return Object.assign(answer, { working: () => parts.some(x => x.running) });
+  return Object.assign(answer, { working: (long = false) => partsOf(long).some(x => x.running) });
 }

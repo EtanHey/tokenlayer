@@ -25,7 +25,7 @@ const KEEP_DAYS = 120;
  * the latest after a weekend: for three days after its end a day is read again after ten minutes, the time a reading may
  * be late anyway. After that nothing is on its way; once a day is enough to let go of the vendors' rows, which expire. */
 const SETTLED = 3 * DAY, GOOD = { fresh: LATE, settled: DAY };
-const due = (day: number, read: number, now: number) => now - read >= (now - (day + DAY) < SETTLED ? GOOD.fresh : GOOD.settled);
+export const due = (day: number, read: number, now: number) => now - read >= (now - (day + DAY) < SETTLED ? GOOD.fresh : GOOD.settled);
 // For the average week a day read after it had settled is good for ever: the weeks that are over are read once.
 const unsettled = (day: number, read: number, now: number) => read - (day + DAY) < SETTLED && now - read >= GOOD.fresh;
 

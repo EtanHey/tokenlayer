@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { fakeHub, observed, state } from "../fable/fixtures";
 import { spendSQL } from "../../src/dashboard/overview";
+import { assetURL } from "../../src/dashboard/http-text";
 import { page } from "../../src/dashboard/page";
 import { createHandler } from "../../src/dashboard/server";
 
@@ -38,8 +39,8 @@ test("asset URL tracks the content and matching validators return a bodyless 304
   const get = dashboard();
   const html = await get("/spend");
   expect(html.headers.get("Cache-Control")).toBe("no-store");
-  const path = (await html.text()).match(/src="(\/overview\.js\?v=[a-f0-9]+)"/)?.[1];
-  expect(path).toBeDefined();
+  const text = await html.text(), path = assetURL("/overview.js"); // no page loads it any more; its address is made as theirs
+  expect(text).toContain(`src="${assetURL("/spend.js")}"`);
   const bytes = Buffer.from(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")));
   const hash = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
   expect(path).toBe("/overview.js?v=" + hash(bytes));

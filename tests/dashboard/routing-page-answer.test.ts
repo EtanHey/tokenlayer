@@ -10,7 +10,8 @@ import { EMAILS, FABLE, OPUS, routingDashboard, SONNET, type Options, type Scene
 const MIN = 60_000, H = 60 * MIN;
 const open: ReturnType<typeof routingDashboard>[] = [];
 const dashboard = (o: Options = {}) => { const d = routingDashboard(o); open.push(d); return d; };
-afterEach(() => { for (const d of open.splice(0)) d.close(); });
+const clock = Date.now;
+afterEach(() => { Date.now = clock; for (const d of open.splice(0)) d.close(); });
 const hours = (t: number | null | undefined) => t == null ? null : Math.round((t - Date.now()) / H * 10) / 10 + 0;
 const half = (n: number) => Math.round(n * 2) / 2 + 0, mine = (sql: string) => /^SELECT credential, intDiv|AS first, count|AS errors429|groupUniqArray\(credential\)|session_folder_days/.test(sql);
 const who = (a: any) => a.accounts.map((c: any) => [c.name, c.serves, c.out && [c.out.why, hours(c.out.until)], c.gone]);
@@ -135,7 +136,53 @@ test("threads have a title, a place and an id to copy; projects have plain names
   expect([long.on, ferry.copy.kind, last.title, last.copy]).toEqual([["north.example"], "session", "Requests with no session id", null]);
   expect(a.threads["24h"].rows[0].tokens).toBe(lead.tokens * 5);
   expect(a.projects.week.rows.map((r: any) => r.title)).toEqual(["harbour", "lighthouse", "ferry", "quay", "Other folders", "No folder recorded", "buoys"]);
-  expect(Object.keys(a.projects)).toEqual(["week", "lastweek", "30d"]);
+  expect(Object.keys(a.projects)).toEqual(["week", "lastweek"]);
+});
+
+test("the projects of 30 days are read only while somebody looks at them, then every ten minutes, Refresh or not", async () => {
+  let now = Date.now(), broken = false;
+  Date.now = () => now;
+  const d = dashboard({ before: (sql) => { if (broken && sql.includes("INTERVAL 30 DAY") && sql.includes("session_folder_days")) throw Error("Timeout exceeded"); } });
+  const reads = () => d.state.asked.filter((sql) => sql.includes("session_folder_days") && sql.includes("INTERVAL 30 DAY")).length;
+  await d.settled();
+  await d.settled(true);
+  expect(reads()).toBe(0);
+  const long = async (refresh = false) => [(await d.settled(refresh, "?projects=30d")).projects["30d"]?.rows[0].tokens, reads()];
+  expect(await long()).toEqual([840e6, 1]);
+  expect(await long(true)).toEqual([840e6, 1]);
+  expect(Object.keys((await d.settled()).projects)).toEqual(["week", "lastweek"]);
+  now += 11 * MIN;
+  await d.settled();
+  expect(reads()).toBe(1);
+  // It fails: named for as long as it does, however often it is asked, and what was read stays with its time.
+  broken = true;
+  for (const wait of [0, 6_000, MIN, 5 * MIN]) {
+    now += wait;
+    const a = await d.settled(false, "?projects=30d");
+    expect([a.failed, a.projects["30d"].rows[0].tokens, now - a.projects["30d"].at >= 11 * MIN]).toEqual([["projects 30d"], 840e6, true]);
+  }
+  broken = false;
+  now += 6_000;
+  expect((await d.settled(false, "?projects=30d")).failed).toEqual([]);
+  for (const bad of ["?projects=week", "?projects=30d&x=1", "?x"]) expect((await d.ask("/api/routing-page" + bad)).status).toBe(400);
+});
+
+test("this week and last week are read again as soon as Monday has begun, and 30 days with each day", async () => {
+  // The next Monday 00:00 in Israel, from the clock's own days.
+  const day = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", weekday: "short" }).format(t), start = Date.now();
+  let monday = Math.ceil(start / H) * H;
+  while (day(monday) !== "Mon" || day(monday - 1) !== "Sun") monday += H;
+  let now = monday - 5_000;
+  Date.now = () => now;
+  const d = dashboard();
+  const at = async () => { const a = await d.settled(false, "?projects=30d"); return ["week", "lastweek", "30d"].map((k) => a.projects[k].at - monday); };
+  expect(await at()).toEqual([-5_000, -5_000, -5_000]);
+  now = monday + 5_000; // a store whose clock is a little behind would still count the old week
+  expect(await at()).toEqual([-5_000, -5_000, -5_000]);
+  now = monday + 12_000;
+  expect(await at()).toEqual([12_000, 12_000, 12_000]);
+  now = monday + 30_000;
+  expect(await at()).toEqual([12_000, 12_000, 12_000]);
 });
 
 test("a part that fails is named, keeps what it had, and holds nothing back", async () => {
@@ -174,7 +221,7 @@ test("never more than two questions of the page at the store, and none asked twi
   await d.settled();
   expect(most).toBe(2);
   const own = d.state.asked.filter(mine);
-  expect(own.length).toBe(10);
+  expect(own.length).toBe(9);
   expect(new Set(own).size).toBe(own.length);
 });
 

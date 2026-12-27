@@ -22,6 +22,10 @@
   /** A time ahead as the page says it: exact when the hub named it (a card says "Paused until 20:37" then), else about. */
   const ahead = (a, t, now) => a.accounts.some((c) => c.out && c.out.until !== null && Math.abs(c.out.until - t) < MIN) ? t : about(t, now);
   const soonish = (a, t, now) => clock(ahead(a, t, now), now);
+  /** The Monday of a moment's week in Israel, as a name for that week. */
+  const monday = (t) => { const [d, m, y] = ymd(t).split("/").map(Number), day = Date.UTC(y, m - 1, d); return day - (new Date(day).getUTCDay() + 6) % 7 * DAY; };
+  /** Whether a list read at `at` still is what its button says: this week's list of before Monday is last week's. */
+  const holds = (win, at, now) => win !== "week" && win !== "lastweek" || monday(at) === monday(now);
   const pct = (n) => (n > 0 && n < 1 ? "<1" : Math.round(n)) + "%";
   const count = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
   function tok(n) {
@@ -260,7 +264,7 @@
   }
   /** Nothing known yet. */
   const blank = (at) => ({ at, blank: true, failed: [], accounts: null, plan_at: null, empty_at: null, since: null, served_at: null, order: null, off: [], log: [], lost: 0, bars: {}, threads: {}, projects: {} });
-  root.TLRoute = { status, facts, reason, said, valueAt, cut, servedAt, moments, nobody, noPlan, grid, bars, nice, range, orderWords, question, usable, filled, blank, clock, about, soonish, tok, pct };
+  root.TLRoute = { status, facts, reason, said, valueAt, cut, servedAt, moments, nobody, noPlan, grid, bars, nice, range, orderWords, question, usable, filled, blank, holds, clock, about, soonish, tok, pct };
   if (typeof document === "undefined" || !document.body || document.body.dataset.page !== "routing") return;
 
   // ---------- the page ----------
@@ -679,7 +683,12 @@
   const WIN = { threads: [["3h", "3h"], ["24h", "24h"]], projects: [["week", "This week"], ["lastweek", "Last week"], ["30d", "30d"]] };
   const NONE = { "3h": "No Claude request in the last 3 hours", "24h": "No Claude request in the last 24 hours", week: "No Claude request this week", lastweek: "No Claude request last week", "30d": "No Claude request in the last 30 days" };
   const use = { who: "threads", threads: "3h", projects: "week", open: false }, SHOWN = 5;
-  const used = () => answer[use.who][use[use.who]];
+  // The address says what is listed, so a link can: the live hub half of Spend leads here.
+  const linked = new URLSearchParams(location.search).get("uses");
+  for (const [who, wins] of Object.entries(WIN)) if (wins.some(([k]) => k === linked)) { use.who = who; use[who] = linked; }
+  const used = () => { const win = use[use.who], l = answer[use.who][win]; return l && holds(win, l.at, now) ? l : undefined; };
+  /** The projects of 30 days are a large read: the server is only asked for them while they are on the page. */
+  const long = () => use.who === "projects" && use.projects === "30d";
   function people() {
     const box = $("who"), l = used(), win = use[use.who], lost = missed || answer.failed.includes(`${use.who} ${win}`), rows = l ? l.rows : [], shown = use.open ? rows : rows.slice(0, SHOWN), max = rows.length ? Math.max(1, ...rows.map((r) => r.tokens)) : 1;
     for (const b of box.querySelectorAll("#kind button")) b.setAttribute("aria-pressed", String(b.dataset.value === use.who));
@@ -689,10 +698,10 @@
     let list_ = shown.map((r, i) => `<div class="row${r.where ? " two" : ""}" role="listitem" data-i="${i}"${r.copy ? "" : ' tabindex="0"'}><span class="name">${esc(r.title)}${r.where ? `<small>${esc(r.where)}</small>` : ""}</span>` +
       `<span class="track" aria-hidden="true">${[...FAMILIES].reverse().filter(([k]) => (r.fam[k] || 0) / max > 0.002).map(([k]) => `<i class="k-${k}" data-w="${((r.fam[k] || 0) / max * 100).toFixed(2)}"></i>`).join("")}</span><span class="n">${tok(r.tokens)}</span>` +
       `<span class="c">${r.copy ? `<button type="button" class="copy" data-copy="${esc(r.copy.value)}" aria-label="Copy the ${r.copy.kind} id" title="Copy the ${r.copy.kind} id">${ICON.copy}</button>` : ""}</span></div>`).join("");
-    if (!l) list_ = lost ? '<p class="empty">Could not be read</p>' : `<div class="row"><span class="blank"></span></div>`.repeat(3);
+    if (!l) list_ = lost ? '<p class="empty">Could not be read</p>' : `<div class="row"><span class="quiet">Reading…</span></div>` + `<div class="row"><span class="blank"></span></div>`.repeat(2);
     else if (!rows.length) list_ = `<p class="empty">${NONE[win]}</p>`;
     if (rows.length > SHOWN) list_ += `<button type="button" class="more" id="more" aria-expanded="${use.open}">${use.open ? "Show fewer" : `Show ${rows.length - SHOWN} more`}</button>`;
-    const names = some_.map(([k, name]) => `<li><i class="sw k-${k}"></i>${name}</li>`).join("") + (l && lost && win !== "lastweek" ? `<li class="quiet">Read ${clock(l.at, now)}</li>` : "");
+    const names = some_.map(([k, name]) => `<li><i class="sw k-${k}"></i>${name}</li>`).join("") + (l && (win === "30d" ? lost || now - l.at > 2 * MIN : lost && win !== "lastweek") ? `<li class="quiet">Read ${clock(l.at, now)}</li>` : "");
     if ($("names").dataset.html !== names) { $("names").innerHTML = names; $("names").dataset.html = names; }
     const node = $("list");
     if (node.dataset.html === list_) return;
@@ -705,9 +714,16 @@
     for (const i of node.querySelectorAll("[data-w]")) i.style.width = i.dataset.w + "%";
     if (was) (node.querySelector(was) || node.querySelector(".copy, .row[tabindex]") || node).focus({ preventScroll: true });
   }
-  const press = (id, then) => $(id).addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && b.getAttribute("aria-pressed") !== "true") { then(b.dataset.value); people(); } });
-  press("kind", (k) => { use.who = k; use.open = false; });
-  press("win", (k) => { use[use.who] = k; use.open = false; });
+  const press = (id, then) => $(id).addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && b.getAttribute("aria-pressed") !== "true") { then(b.dataset.value); use.open = false; turned(); } });
+  press("kind", (k) => { use.who = k; });
+  press("win", (k) => { use[use.who] = k; });
+  function turned() {
+    const url = new URL(location.href), win = use[use.who];
+    if (win === "3h") url.searchParams.delete("uses"); else url.searchParams.set("uses", win);
+    history.replaceState(null, "", url);
+    people();
+    if (long()) void ask(false);
+  }
   /** The readout of a row, under it, beside the pointer. */
   function unread() { const val = $("row-val"); val.hidden = true; for (const x of document.querySelectorAll("#who .row.on")) x.classList.remove("on"); }
   function readRow(el, px) {
@@ -827,11 +843,18 @@
     if (held) setHand(end ? mode === "plan" ? now : v.t[v.t.length - 2] : mode === "plan" ? Math.max(from(), held.t) : v.t[holding(held.t)], held.p);
     stamp();
   }
-  /** When the older of the two numbers on the cards was read: what is left, and who serves. */
-  const readAt = () => { const all = [answer.plan_at, answer.order && answer.order.at].filter((t) => t !== null); return all.length ? Math.min(...all) : null; };
+  /** What the cards show could not be read again: what is left, who serves, or the bars on the page. */
+  const failing = () => ["plan", "order", mode === "plan" ? "served" : mode].filter((x) => answer.failed.includes(x));
+  /** When the older of the two numbers on the cards was read: what is left, and who serves. Bars and past have a slower pace
+   * of their own, so their time counts only once they could not be read again. */
+  const readAt = () => {
+    const slow = !failing().includes(mode === "plan" ? "served" : mode) ? null : mode === "plan" ? answer.served_at : answer.bars[mode] ? answer.bars[mode].at : null;
+    const all = [answer.plan_at, answer.order && answer.order.at, slow].filter((t) => t !== null);
+    return all.length ? Math.min(...all) : null;
+  };
   /** "Updated 17:00", with the clock mark when the numbers on screen could not be renewed. */
   function stamp() {
-    const u = $("updated"), at = readAt(), late = missed || ["plan", "order"].some((x) => answer.failed.includes(x)) || (at !== null && now - at > LATE);
+    const u = $("updated"), at = readAt(), late = missed || failing().length > 0 || (at !== null && now - at > LATE);
     u.classList.toggle("stale", late);
     u.innerHTML = (late ? ICON.clock : "") + esc(at === null ? (late ? "No reading" : "Reading…") : "Updated " + clock(at, now));
   }
@@ -850,16 +873,16 @@
 
   /** Reads once. True while the server works on a newer answer than the one it gave. */
   async function get(force, mine) {
-    const r = await fetch("/api/routing-page", { cache: "no-store", signal: AbortSignal.timeout(20e3), headers: force ? { "X-Tokenlayer-Refresh": "1" } : {} });
+    const r = await fetch("/api/routing-page" + (long() ? "?projects=30d" : ""), { cache: "no-store", signal: AbortSignal.timeout(20e3), headers: force ? { "X-Tokenlayer-Refresh": "1" } : {} });
     if (!r.ok) throw Error("HTTP " + r.status);
     const got = usable(await r.json()) || bad();
     // A late answer changes nothing: not when something was asked after it, and not when it is from before what is drawn.
     if (mine !== turn) return false;
     const more = r.headers.get("X-Tokenlayer-Pending") === "1";
     if (!answer.blank && got.at < answer.at) return more;
-    const a = filled(got, answer);
+    const a = filled(got, answer), was = answer;
     missed = false;
-    show(a);
+    try { show(a); } catch (e) { show(was); throw e; } // one that cannot be drawn is a failed read: what stood there stays
     try {
       const other = kept(), { threads, projects, ...rest } = a; // another tab may have kept a newer one
       if (a.accounts && (!other || other.at <= a.at)) localStorage.setItem(KEPT, JSON.stringify(rest));
@@ -896,8 +919,8 @@
   /** The page's minute: its clock moves on, whether or not an answer comes. */
   const minute = () => {
     if (document.hidden) return;
+    if (!running && Date.now() - askedAt >= 25e3) void ask(false); // first: no fault in drawing may stop the question
     tell();
-    if (!running && Date.now() - askedAt >= 25e3) void ask(false);
   };
   /** Looked at again: the clock is put right, and an answer older than 15 seconds is asked for anew at once. */
   const back = () => {
@@ -917,7 +940,7 @@
   // A copy that cannot be drawn after all costs only itself: the page still asks.
   try { show(kept() || blank(Date.now())); } catch { try { localStorage.removeItem(KEPT); } catch { /* No store. */ } show(blank(Date.now())); }
   let refreshing = 0;
-  $("refresh-now").addEventListener("click", async () => { busy(++refreshing > 0); await ask(true); busy(--refreshing > 0); });
+  $("refresh-now").addEventListener("click", async () => { busy(++refreshing > 0); await ask(true); while (running) await asking; busy(--refreshing > 0); });
   let width = $("route").clientWidth;
   new ResizeObserver(() => {
     const w = $("route").clientWidth;

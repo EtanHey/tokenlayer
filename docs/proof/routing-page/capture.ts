@@ -1,7 +1,7 @@
 // Claude routing, before and after, over the same invented hub and store (tests/dashboard/fixtures/routing.ts), its states,
 // and a recording of pointing, 7d, and Turn off with its question and Cancel. Prints the weight of page and answer too.
 // From the repo root, first unpack main into the git-ignored .local folder:
-//   mkdir -p .local/proof-main && git archive d58bfb9f | tar -x -C .local/proof-main
+//   mkdir -p .local/proof-main && git archive 664b818a | tar -x -C .local/proof-main
 // then: bun docs/proof/routing-page/capture.ts <path of an installed playwright module> [path of a headless Chrome]
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, unlinkSync } from "node:fs";

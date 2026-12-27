@@ -200,9 +200,9 @@ export function routingDashboard(o: Options = {}) {
     return handler(new Request(new URL(at, o.origin ?? "https://dash.test"), { ...init, headers }));
   };
   /** The answer once no part of it is being read any more. */
-  async function settled(refresh = false) {
+  async function settled(refresh = false, query = "") {
     for (let i = 0; i < 400; i++) {
-      const r = await ask("/api/routing-page", { headers: refresh && !i ? { "X-Tokenlayer-Refresh": "1" } : {} });
+      const r = await ask("/api/routing-page" + query, { headers: refresh && !i ? { "X-Tokenlayer-Refresh": "1" } : {} });
       if (!r.headers.has("X-Tokenlayer-Pending")) return r.json() as Promise<any>;
       await r.arrayBuffer();
       await Bun.sleep(2);

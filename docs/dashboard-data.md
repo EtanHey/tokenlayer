@@ -197,20 +197,60 @@ under [Routing page](#routing-page-routing-srcdashboardroutingjs).
 - **Each part is read by itself**, two questions at a time beside the forecast's own (five together at most, measured), at
   its own pace while somebody asks: who serves every 10 seconds;
   the numbers, the 48 hours and who served every 20; the threads of 3 hours every 30; the week every minute; 24 hours every
-  2; 30 days every 5; projects of 30 days every 10; last week once an hour. The last answer is handed out at once and
+  2; 30 days every 5; last week once an hour. The last answer is handed out at once and
   `X-Tokenlayer-Pending: 1` tells the page to come back. `failed` names the parts that could not be read: they keep what they
-  had, and the page marks its "Updated" time. Unknown is `null`, never 0.
+  had and stay named until a read works, and the page marks its "Updated" time. When the bars or the past it shows could not be
+  read again, that time is theirs. Unknown is `null`, never 0.
+- **The projects of 30 days are read only on demand**, with `?projects=30d`, which the page adds while 30d is pressed. They
+  are then kept for ten minutes, also at Refresh, and the list says "Reading" until the first ones are there. No other query is
+  taken (400, before the store is asked).
+- Days and weeks end when they end: "This week" and "Last week" are read again once Monday has begun, the 30 days with each new
+  day (Israel). The page does not draw a week's list after its Monday, also not from an answer it already had.
+- `?uses=` in the page's address (`24h`, `week`, `lastweek`, `30d`; without it 3h) opens that list.
 - The page asks every 30 seconds in view, never while hidden. It checks an answer before anything changes (`usable`): one
   that is broken, or older than the one drawn, changes nothing. The last one is kept in the browser (`localStorage`,
   `tokenlayer.route.1`) without threads and projects, and drawn before anything is asked. After 5 minutes without a new
   reading nothing "serves now": the card says "Served at 17:37".
 - After a change the order card says "Changing" until the hub was read once more after it.
 - Cost on 11.3 M session rows and 1.0 M requests, invented (`docs/proof/routing-page/cost.ts`), under the login's limits:
-  the first answer after a start takes 337 to 365 ms and holds every part. No question uses more than 189 MB (the history
-  of Usage limits' forecast, once per start). The largest read is the folders of 30 days' projects: 12.1 M rows in 185 to
-  225 ms, every 10 minutes and at each Refresh. Not measured on the live store.
+  the first answer after a start takes 332 to 349 ms and reads 1.9 M rows; Refresh reads 1.4 M in about 50 ms. No question
+  uses more than 189 MB (the history of Usage limits' forecast, once per start). The projects of 30 days are 12.2 M rows in
+  184 to 229 ms, only while 30d is pressed. Not measured on the live store.
 
-## Spend and the older reads
+## Spend by project
+
+`GET /api/spend-page` (`src/spend/answer.ts`) is all the Spend page (`spend.js`) reads. It answers where the tokens went:
+the total, its price, one bar per day, week or month, and the projects.
+
+- `?span=` is `week` (from Monday, one bar a day; the default), `30d` (a bar a day), `90d` (a bar a week) or `all` (a bar a
+  month). Thirty days are thirty calendar days in Israel, today included, and ninety are ninety. `?week=` with the date of a Monday
+  is that week, once it is over. Anything else is a 400, before the store is asked.
+- Counting, splits and prices are `spendAll`'s (`src/dashboard/spend.ts`), so this answer and `/api/spend` below give the
+  same totals, projects and prices. A test holds both to that for every range.
+- `late` names the Macs whose numbers may be missing in these days: those with no good status word for 20 minutes, or, for a week
+  that is over, none since it ended. `unchanged` says since when nothing has moved, once that is 6 hours.
+- Bars say what they are: `in_progress` is the one of today, `future` is still to come, `before_records` lies before the
+  first recorded day, and `uncovered` names agents whose own records start later. None of these is a zero.
+- A range is good for 20 seconds, and never past midnight in Israel, when its last day is not today any more. A week that is over is kept and read again by the rule of Usage limits' closed days (`due` in
+  `src/limits/earlier.ts`): after 10 minutes in the three days after its end, when a Mac that slept may still send its
+  sessions, and once a day later on. `X-Tokenlayer-Refresh: 1` always reads again.
+- The questions for one range go one after the other, so an older answer never replaces a newer one. An answer is whole or
+  it is none. When a new read fails, the last good answer comes with `X-Tokenlayer-Old: 1` and the page marks its
+  "Updated" time; with no answer yet it is a 503. The failure is remembered for that range: every later question reads again,
+  and the mark stays until a read works.
+- The page takes an answer or a kept copy only when it is whole: each bar's and each project's agents, places and models must add up
+  to its tokens. A copy that cannot be drawn is dropped, and the page asks all the same.
+- Tokens without a project of their own ("Other folders", "No folder recorded", "No session id") stand below the projects and
+  are never behind "Show … smaller projects".
+- The browser keeps the four ranges (`localStorage`, `tokenlayer.spend.1.` and a name for the login, which the page
+  carries in a `copies` tag) and draws them before it asks. Copies of another login are removed. One older than four days, or a
+  week that is not this one any more, is not drawn. One from the day before is drawn with the mark until the new answer is there.
+- Cost on 85,000 invented rows (`docs/proof/spend-page/cost.ts`): under that login's limits a cold answer takes 16 to 72 ms with
+  three questions, and no question uses more than 13 MB. A kept week asks nothing. Not measured on the live store.
+- `/spend?source=hub`, the live hub half of the page before this one, now leads (302) to "Who uses it" on Claude routing,
+  with the projects of the same time.
+
+## The older Spend reads
 
 `GET /api/overview?agents=7d&section=agents` and `GET /api/overview?spend=week&section=spend` return only
 `as_of` and the requested part of the overview. They skip the hub, routing state and forecasts.
@@ -218,7 +258,7 @@ under [Routing page](#routing-page-routing-srcdashboardroutingjs).
 omitting unused fields such as app and family totals. Each section uses its own span parameter and cache entry.
 An unknown section or a conflicting span parameter returns 400. Without `section`, the full answers are unchanged.
 
-`GET /api/overview` serves live Spend (`overview.js`); its Agents part has no page any more. Its account, meter and forecast fields, and
+`GET /api/overview` and `overview.js` served the older Spend and Agents pages; no page loads them any more. Its account, meter and forecast fields, and
 `/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`. No page reads those two any more;
 they still answer. BrainBar reads `/api/usage`, which is worked out from the same readings and is unchanged.
 
@@ -311,7 +351,7 @@ Its response contains:
   Later folder changes never move earlier requests. Simultaneous context events use ingestion
   time, byte offset and content hash as a deterministic tie break.
 
-`GET /api/spend?span=week` is Spend by project across every app (the Spend page's default source, "Daily history"). It reads
+`GET /api/spend?span=week` is Spend by project across every app (the Spend page read it until `/api/spend-page`). It reads
 `tokenlayer.usage_daily` (durable daily totals, `docs/telemetry.md` § Durable daily usage) **with `FINAL`**: a
 `backfill-daily --replace` hides old rows behind newer all-zero rows, which a plain `sum()` would still count until
 ClickHouse merges (`tests/integration/dashboard-spend.it.test.ts` fails without it). `span` is `week` (Monday of the Israel
@@ -371,7 +411,7 @@ Routing draws its bar in progress, and the caption under the strip names it ("De
 span or more show (at least 8, at most 25), Other folders and No folder recorded come last, and the rest fold into one
 row that opens them. A row is starred when 1% or more of its tokens have no list price.
 
-The page keeps the hub view one switch away (`?source=hub`, "Live hub"): the overview's `spend` section below, with
+The page of before kept the hub view one switch away (`?source=hub`, "Live hub"): the overview's `spend` section below, with
 request counts and exact to the minute, for the spans it reaches (this week, last week, 30 days; the page greys out 90 days
 and All there, and a hub address asking for them shows 30 days). The live hub shows Claude traffic split by model family.
 Daily history defaults to By agent (`?by=agent`, also the destination for old `?by=app` links). By where it ran

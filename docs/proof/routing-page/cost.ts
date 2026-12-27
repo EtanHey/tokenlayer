@@ -73,6 +73,8 @@ try {
     await run("before, cold, 30d and 24h", a, ["/api/metrics?span=30d", "/api/sessions?window=24h"]);
     await run("after, a server just started", b, ["/api/routing-page"]);
     await run("after, Refresh", b, ["/api/routing-page"], { "X-Tokenlayer-Refresh": "1" });
+    await run("after, projects of 30d pressed", b, ["/api/routing-page?projects=30d"]);
+    await run("after, Refresh with them on the page", b, ["/api/routing-page?projects=30d"], { "X-Tokenlayer-Refresh": "1" });
     a.close(); b.close();
   }
   console.log("\nwhat the page loads");

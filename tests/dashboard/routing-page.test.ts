@@ -91,6 +91,15 @@ test("the moments ahead agree between the cards; nobody can serve only while bot
   expect(plain(R.nobody(await answer("usual"), NOW + 48 * H))).toEqual([]);
 });
 
+test("a list of this week or last week is that only until Monday 00:00; the others say when they were read", () => {
+  let monday = Math.ceil(NOW / H) * H;
+  while (R.clock(monday, NOW) !== "Mon 00:00") monday += H;
+  for (const win of ["week", "lastweek"]) {
+    expect([R.holds(win, monday - 1000, monday - 1), R.holds(win, monday - 1000, monday), R.holds(win, monday, monday + 6 * 24 * H), R.holds(win, monday - 8 * 24 * H, monday - 1000)]).toEqual([true, false, true, false]);
+  }
+  for (const win of ["3h", "24h", "30d"]) expect(R.holds(win, monday - 1000, monday)).toBe(true);
+});
+
 test("why there is no plan is said", async () => {
   for (const [scene, why] of [["usual", null], ["split", "No plan while both serve"], ["pending", "No plan: the order is not confirmed"], ["unread", "No plan: one account has no reading"]] as const)
     expect([scene, R.noPlan(await answer(scene))]).toEqual([scene, why]);
