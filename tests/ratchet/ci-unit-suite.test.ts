@@ -18,7 +18,7 @@ test("the slowest GitHub machine seen keeps a quarter of the phase limit, and th
   // The judge of an older base still runs main's suite, then the PR's, and about 150 s of other steps on its machine.
   expect(job).toBeGreaterThanOrEqual(2 * suite + 150);
   // A job with one phase: that phase, and the same allowance.
-  for (const name of ["suite-main-parallel", "suite-main-serial", "suite-pr-parallel", "suite-pr-serial"])
+  for (const name of ["suite-main-parallel", "suite-main-browser", "suite-main-serial", "suite-pr-parallel", "suite-pr-browser", "suite-pr-serial"])
     expect(jobs[name]!["timeout-minutes"] * 60).toBeGreaterThanOrEqual(phase + 150);
 });
 
@@ -245,5 +245,107 @@ test("the phases of two machines give the judge the same counts as one machine, 
     expect(failed.exitCode).toBe(1);
     expect(failed.stderr.toString()).toContain("serial fixture failure");
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ...about, phase: "serial", commit: red, failed: "unit serial failed: 1" });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test("the file with a machine of its own is one that must run alone", () => {
+  const own = readFileSync(runner, "utf8").match(/^const BROWSER_FILE = '([^']+)';$/m)?.[1];
+  expect(own).toBeDefined();
+  expect(Object.keys(JSON.parse(readFileSync("ratchet/ci-unit-serial-files.json", "utf8")))).toContain(own!);
+  expect(existsSync(own!)).toBe(true);
+});
+
+test("the browser file and the other serial files run on two machines, and only all three results together are a suite", () => {
+  const root = mkdtempSync(join(tmpdir(), "tokenlayer-split-test-"));
+  const cwd = join(root, "repo"), unitOutput = join(root, "unit.txt"), unitJunit = join(root, "unit.xml"), summary = join(root, "summary.md");
+  const node = (args: string[], env: Record<string, string> = {}) => Bun.spawnSync(["node", ...args], {
+    cwd, env: { ...process.env, TOKENLAYER_TEST_TIMING_FILE: "", GITHUB_STEP_SUMMARY: summary, RATCHET_UNIT_OUTPUT: unitOutput, RATCHET_UNIT_JUNIT: unitJunit, TOKENLAYER_CH_TIMING_LABEL: "candidate", ...env },
+  });
+  const git = (...args: string[]) => {
+    const run = Bun.spawnSync(["git", ...args], { cwd });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    return run.stdout.toString().trim();
+  };
+  const commit = (message: string) => {
+    git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  const browser = "tests/dashboard/tools-render.test.ts", rest = ["tests/integration/ttl-drop.it.test.ts", "tests/ship/stop-main.test.ts"];
+  const plain = ["one", "two", "three", "four"].map((name) => `tests/${name}.test.ts`);
+  const one = (files: string[]) => Object.fromEntries(files.map((file) => [file, [1, 0]]));
+  try {
+    for (const file of [browser, ...rest, ...plain]) {
+      mkdirSync(dirname(join(cwd, file)), { recursive: true });
+      writeFileSync(join(cwd, file), 'import { test } from "bun:test"; test("one", () => {});');
+    }
+    git("init", "-q", "--template=");
+    writeFileSync(join(cwd, "bunfig.toml"), '[test]\nroot = "./tests"\n');
+    writeFileSync(join(cwd, ".gitignore"), ".local/\n");
+    const main = commit("main");
+    writeFileSync(join(cwd, "README"), "the PR\n");
+    commit("the PR");
+
+    const made: Record<string, string> = {};
+    for (const phase of ["parallel", "browser", "serial-rest", "serial"]) {
+      const file = join(root, `${phase}.json`), run = node([runner, phase, file]);
+      expect(run.exitCode, `${phase}: ${run.stderr}`).toBe(0);
+      made[phase] = readFileSync(file, "utf8");
+    }
+    const files = (phase: string) => JSON.parse(made[phase]!).files;
+    expect(files("browser")).toEqual(one([browser]));
+    expect(files("serial-rest")).toEqual(one(rest));
+    expect(files("serial")).toEqual(one([browser, ...rest]));
+    expect(existsSync(summary), "a short phase needs no line in the summary").toBe(false);
+
+    const change = (phase: string, patch: object) => JSON.stringify({ ...JSON.parse(made[phase]!), ...patch });
+    const ofMain = (phase: string, patch: object = {}) => change(phase, { side: "base", commit: main, ...patch });
+    const split = {
+      RATCHET_SUITE_BASE_PARALLEL: ofMain("parallel"), RATCHET_SUITE_BASE_BROWSER: ofMain("browser"), RATCHET_SUITE_BASE_SERIAL_REST: ofMain("serial-rest"),
+      RATCHET_SUITE_CANDIDATE_PARALLEL: made.parallel!, RATCHET_SUITE_CANDIDATE_BROWSER: made.browser!, RATCHET_SUITE_CANDIDATE_SERIAL_REST: made["serial-rest"]!,
+    };
+    // What a workflow from before the split hands to this runner.
+    const whole = { RATCHET_SUITE_BASE_PARALLEL: split.RATCHET_SUITE_BASE_PARALLEL, RATCHET_SUITE_BASE_SERIAL: ofMain("serial"),
+      RATCHET_SUITE_CANDIDATE_PARALLEL: made.parallel!, RATCHET_SUITE_CANDIDATE_SERIAL: made.serial! };
+    // The exit codes of the check before the judge, and of the judge's own suite row for the PR's tree.
+    const verdict = (env: Record<string, string>) => {
+      const check = node([runner, "check"], { RATCHET_MEASURE_REF: main, ...env }).exitCode;
+      const suite = node([runner], env).exitCode;
+      if (suite === 0) expect(readFileSync(unitOutput, "utf8")).toBe("7 pass\n");
+      else expect(existsSync(unitJunit)).toBe(false);
+      return [check, suite];
+    };
+    expect(verdict(split)).toEqual([0, 0]);
+    expect(verdict(whole)).toEqual([0, 0]);
+
+    const { RATCHET_SUITE_CANDIDATE_BROWSER: _, ...unnamed } = split;
+    const cutOff = { pass: undefined, files: undefined, failed: "unit browser failed: SIGTERM" };
+    for (const [name, env, expected] of [
+      ["the PR's browser result is empty", { ...split, RATCHET_SUITE_CANDIDATE_BROWSER: "" }, [1, 1]],
+      ["the PR's browser result is not even named", unnamed, [1, 1]],
+      ["the PR's rest is empty", { ...split, RATCHET_SUITE_CANDIDATE_SERIAL_REST: "" }, [1, 1]],
+      ["the browser result is about another commit", { ...split, RATCHET_SUITE_CANDIDATE_BROWSER: change("browser", { commit: main }) }, [1, 1]],
+      ["the rest stands in for the browser result", { ...split, RATCHET_SUITE_CANDIDATE_BROWSER: made["serial-rest"]! }, [1, 1]],
+      ["the whole group stands in for the rest", { ...split, RATCHET_SUITE_CANDIDATE_SERIAL_REST: made.serial! }, [1, 1]],
+      ["both the whole group and its halves arrive", { ...split, ...whole }, [1, 1]],
+      // Each is a result of the right job. The PR's own tree says what is wrong with it, in the judge's row.
+      ["the browser file ran twice", { ...split, RATCHET_SUITE_CANDIDATE_SERIAL_REST: change("serial-rest", { pass: 3, files: one([browser, ...rest]) }) }, [0, 1]],
+      ["the browser file ran nowhere", { ...split, RATCHET_SUITE_CANDIDATE_BROWSER: change("browser", { pass: 0, files: {} }) }, [0, 1]],
+      ["the PR's browser phase was cut off", { ...split, RATCHET_SUITE_CANDIDATE_BROWSER: change("browser", cutOff) }, [0, 1]],
+      // Main's side: red does not block a repair, but whatever claims to be green must be whole.
+      ["main's browser phase was cut off", { ...split, RATCHET_SUITE_BASE_BROWSER: ofMain("browser", cutOff) }, [0, 0]],
+      ["main's browser result is empty", { ...split, RATCHET_SUITE_BASE_BROWSER: "" }, [1, 0]],
+      ["main's browser file ran nowhere", { ...split, RATCHET_SUITE_BASE_BROWSER: ofMain("browser", { pass: 0, files: {} }) }, [1, 0]],
+      ["main's rest lacks a file beside a red browser phase", { ...split, RATCHET_SUITE_BASE_BROWSER: ofMain("browser", cutOff),
+        RATCHET_SUITE_BASE_SERIAL_REST: ofMain("serial-rest", { pass: 1, files: one(rest.slice(1)) }) }, [1, 0]],
+    ] as [string, Record<string, string>, number[]][]) expect(verdict(env), name).toEqual(expected);
+
+    // Each reading of the clock is 257 s after the one before: just over 80% of the limit.
+    writeFileSync(join(root, "slow.mjs"), "const now = Date.now; let late = 0; Date.now = () => now() + (late += 257_000);\n");
+    const slow = { NODE_OPTIONS: `--import=${join(root, "slow.mjs")}` };
+    expect(node([runner, "browser", join(root, "slow.json")], slow).exitCode).toBe(0);
+    expect(node([runner, "serial-rest", join(root, "slow.json")], { ...slow, TOKENLAYER_CH_TIMING_LABEL: "base" }).exitCode).toBe(0);
+    expect(readFileSync(summary, "utf8").trim().split("\n")).toEqual(["browser on the PR", "serial-rest on main"].map((which) =>
+      expect.stringMatching(new RegExp(`^- Unit suite: ${which} took 25\\d\\.\\ds, 8\\d% of its 320s limit\\. At the limit it is cut off and the run is red\\.$`))));
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);

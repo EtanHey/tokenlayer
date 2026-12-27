@@ -135,11 +135,11 @@ console.log('1');
     put('hashlib.py', "raise RuntimeError('CANDIDATE_HASHLIB_EXECUTED')\n")
 
     def handed_over(measured, head, parallel=('a', 'b')):
-        # What the four suite jobs hand over. The real runner checks it before the judge starts.
-        files = {'parallel': {f'tests/{name}.test.ts': [1, 0] for name in parallel}, 'serial': {}}
-        return {f'RATCHET_SUITE_{side}_{phase}'.upper(): json.dumps(
+        # What the six suite jobs hand over. The real runner checks it before the judge starts.
+        files = {'parallel': {f'tests/{name}.test.ts': [1, 0] for name in parallel}, 'browser': {}, 'serial-rest': {}}
+        return {f'RATCHET_SUITE_{side}_{phase}'.upper().replace('-', '_'): json.dumps(
                     {'version': 1, 'side': side, 'phase': phase, 'commit': commit, 'pass': len(files[phase]), 'files': files[phase]})
-                for side, commit in (('base', measured), ('candidate', head)) for phase in ('parallel', 'serial')}
+                for side, commit in (('base', measured), ('candidate', head)) for phase in files}
 
     def measured_rows(label, env, expected=0, error=None):
         # What the job property hands over, made by the step's own shell.
@@ -193,8 +193,10 @@ console.log('1');
     run('steady state >32 MiB', new, new)
     run('unknown buffered judge refused', unknown, old, expected=1, error='unknown buffered judge')
     run('distinct policy/measured refs', policy, new)
-    run('main suite result missing', policy, new, expected=1, error='no serial result for base',
-        suites={'RATCHET_SUITE_BASE_SERIAL': ''})
+    run('main suite result missing', policy, new, expected=1, error='no serial-rest result for base',
+        suites={'RATCHET_SUITE_BASE_SERIAL_REST': ''})
+    run('main browser result missing', policy, new, expected=1, error='no browser result for base',
+        suites={'RATCHET_SUITE_BASE_BROWSER': ''})
     run('main suite result about another commit', policy, new, expected=1, error='the parallel result for base is about',
         suites={'RATCHET_SUITE_BASE_PARALLEL': handed_over(policy, policy)['RATCHET_SUITE_BASE_PARALLEL']})
     run('main suite result without one of its files', policy, new, expected=1, error='missing: tests/b.test.ts',
