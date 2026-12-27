@@ -60,8 +60,9 @@ Every other thread is named in the line below, never touched. Good to know:
 - **Near its own time, a thread stopped by a 429 is left to T3**, from two minutes before the announced time (or the end of the
   snooze) until one minute after it, so that it does not get two messages. What is left is the moment, under a second, between
   the job's last look and its message: T3 has no "send only if nobody else has", so then a thread can get a second turn.
-- **A message that is refused again waits for the next return**, and so do the others, because the return was not real. That
-  counts only for the turn the message started, and only if it was never served.
+- **If the job retries a hub refusal and that turn is refused again in under 15 minutes**, threads waiting on the same
+  return of that model wait for its next return. Threads on other returns of that model and turns cut by a restart
+  wait only until the model returns again or 15 minutes have passed since the repeat refusal, whichever comes first.
 
 The dry run says of every thread who started it. Of a parent on the other Mac only the title is known, so the exclude list finds it by title, not by project.
 

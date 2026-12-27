@@ -16,6 +16,7 @@ export type DrainOptions = {
   pageSize?: number;
   maxPages?: number;
   nowMs?: () => number;
+  insertTimeoutMs?: number;
   onInsertError?: (err: unknown) => void;
 };
 
@@ -72,26 +73,28 @@ function keepPage(spool: Spool, rows: unknown[], rejects: UsageReject[]): void {
 /** Flush the spool, pop the usage queue until it is empty, spool what was popped, flush again. */
 export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   fixed(opts.clickhouse);
-  const pageSize = opts.pageSize ?? 1000;
-  const maxPages = opts.maxPages ?? 100;
+  const { spool, pageSize = 1000, maxPages = 100, nowMs: now = () => performance.now() } = opts;
   const result: DrainResult = { drained: 0, inserted: 0, spooled: 0, rejected: 0 };
 
-  const now = opts.nowMs ?? (() => performance.now());
   const flush = async () => {
-    // One normal poll interval per flush. Even a post-flush followed by the next
-    // pre-flush spends only 30 of the hub's 300 seconds, plus sends in flight.
+    // A store taking just over 15 s must still be able to clear the oldest batch.
+    // Two normal flushes allow 2 × (15 + 45) = 120 s of the hub's 300 s for inserts.
     const deadline = now() + 15_000;
+    let signal: AbortSignal | undefined;
     try {
-      await opts.spool.flush(async (rows, token) => {
-        await opts.clickhouse.insert("proxy_usage", rows, token);
+      await spool.flush(async (rows, token) => {
+        signal = AbortSignal.timeout(opts.insertTimeoutMs ?? 45_000);
+        await opts.clickhouse.insert("proxy_usage", rows, token, signal);
+        signal.throwIfAborted();
         result.inserted += rows.length;
       }, () => now() >= deadline);
     } catch (err) {
       opts.onInsertError?.(err);
+      return signal?.aborted;
     }
   };
 
-  await flush();
+  const timedOut = await flush();
 
   for (let page = 0; page < maxPages; page++) {
     const items = await fetchPage(opts, pageSize);
@@ -106,11 +109,12 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
         rejects.push({ index, reason: (err as Error).message, item });
       }
     }
-    keepPage(opts.spool, rows, rejects);
+    keepPage(spool, rows, rejects);
     if (items.length < pageSize) break;
   }
 
-  await flush();
-  result.spooled = opts.spool.batches().reduce((n, b) => n + b.rows.length, 0);
+  // A timed-out insert may still commit. Don't send it twice in this pass.
+  if (!timedOut) await flush();
+  result.spooled = spool.batches().reduce((n, b) => n + b.rows.length, 0);
   return result;
 }

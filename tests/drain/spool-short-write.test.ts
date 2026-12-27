@@ -67,6 +67,30 @@ test("a rewrite that does not fit throws and keeps every waiting batch with its 
   expect(new Spool(dir).batches().map(b => b.token)).toEqual(tokens); // Sent again, "sent" has the token it had.
 });
 
+test("when only an empty rewrite fits, the next flush drains past its cutoff once", async () => {
+  const spool = new Spool(dir);
+  const tokens = [1, 2, 3].map(id => spool.append([{ id }]));
+  const sent: string[] = [];
+  const flush = () => spool.flush(async (_, token) => { sent.push(token); }, () => true);
+  const { writeFileSync } = { ...fs };
+  const full = spyOn(fs, "writeFileSync").mockImplementation((fd, data) => {
+    if (data !== "") throw Error("no space");
+    writeFileSync(fd, data);
+  });
+  try {
+    await expect(flush()).rejects.toThrow("no space");
+    expect(sent).toEqual(tokens.slice(0, 1));
+    expect(spool.batches().map(b => b.token)).toEqual(tokens);
+    expect(await flush()).toBe(3);
+    expect(sent).toEqual([tokens[0], ...tokens]);
+    expect(spool.pending()).toBe(0);
+  } finally { full.mockRestore(); }
+  spool.append([{ id: 4 }]);
+  spool.append([{ id: 5 }]);
+  expect(await flush()).toBe(1);
+  expect(spool.pending()).toBe(1);
+});
+
 test("a torn line is recorded once, however many passes the rewrite has no room for", async () => {
   const spool = new Spool(dir), half = "some words ".repeat(TOO_BIG / 22);
   spool.append([{ id: "waiting 1", half }]); spool.append([{ id: "waiting 2", half }]);

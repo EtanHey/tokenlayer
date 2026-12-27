@@ -650,7 +650,8 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .lane .bar { margin: 6px 0 0; width: 100%; max-width: 110px; }
 .lane .resets { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
 .lane .resets b { font-weight: 600; font-variant-numeric: tabular-nums; }
-.lane .resets small { color: var(--ink-3); font-size: 12.5px; }
+.lane .meter small { margin-top: 4px; }
+.lane .meter small, .lane .resets small { color: var(--ink-3); font-size: 12.5px; }
 .lane .cool { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; line-height: 28px; }
 
 /* Tokens per hour: stacked hourly columns per account on one y-scale and one Israel-time axis */

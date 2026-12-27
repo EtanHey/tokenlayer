@@ -9,6 +9,7 @@ import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 
 let ch: LocalClickHouse, dir: string, cli: string, t3: string, opts: ShipOptions;
+let firstLines: number;
 const line = (created_at?: string) => JSON.stringify({ step_index: 0, type: "user", source: "user", status: "done", ...(created_at ? { created_at } : {}), content: "synthetic fixture" }) + "\r\n";
 const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 beforeAll(async () => {
@@ -25,11 +26,12 @@ beforeAll(async () => {
   db.run("INSERT INTO conversation_summaries VALUES (?, ?, ?)", ["native-cli", JSON.stringify(["file:///Users/u/Gits/tokenlayer/.local/wt-synthetic"]), null]);
   db.close();
   opts = { machine: "fixture", roots: [{ kind: "antigravity-cli", dir: join(dir, "cli/brain") }, { kind: "t3-antigravity", dir: join(dir, "t3") }], clickhouse: ch.client, statePath: join(dir, "state.json"), rateBytesPerSec: 0, batchBytes: 1 };
+  firstLines = (await shipOnce(opts)).lines;
 }, 40000);
 afterAll(async () => { await ch?.stop(); });
 
 test("Antigravity native ids, UTC times, joined cwd, empty model and daily harness/repo", async () => {
-  expect((await shipOnce(opts)).lines).toBe(3);
+  expect(firstLines).toBe(3);
   const rows = await ch.client.queryJSON("SELECT session_id, harness, project, model, ts FROM tokenlayer.session_events FINAL ORDER BY path, byte_offset");
   expect(rows).toEqual([
     { session_id: "native-cli", harness: "antigravity", project: "tokenlayer", model: "", ts: `${recentDay(3)} 08:00:00.123` },

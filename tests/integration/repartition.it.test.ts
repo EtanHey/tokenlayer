@@ -37,8 +37,6 @@ const bulk = (ch: LocalClickHouse, n: number) => ch.client.exec(
      toStartOfDay(now64(3, 'UTC')) - INTERVAL 3 DAY + toIntervalSecond(number % 600),
      now64(3, 'UTC') - INTERVAL 1 HOUR, repeat('x', 200)
    FROM numbers(${n})`);
-/** Slows the copy's read to a few thousand rows a second, so a test can act while the INSERT runs on the server. */
-const SLOW_COPY = { max_threads: 1, max_block_size: 100, max_execution_speed: 4000, timeout_before_checking_execution_speed: 0 };
 const runningCopies = async (ch: LocalClickHouse) =>
   Number((await ch.client.exec("SELECT count() FROM system.processes WHERE startsWith(query_id, 'r12-')")).trim());
 async function untilCopyRuns(ch: LocalClickHouse, ms = 20_000) {
@@ -179,19 +177,29 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     expect(new Set(copies.map(c => c.query_id)).size).toBe(3);
   }, 60_000, true);
 
-  repartitionCase("M1: a watchdog kills the server-side copy when free disk falls under the floor; the archive part stays", async () => {
-    await bulk(ch, 20_000);
+  function bulkCopyCase(name: string, run: (client: ClickHouse) => Promise<void>) {
+    repartitionCase(name, async () => {
+      // The only part must be the one we check after the kill, even when smaller parts would copy first.
+      await freshMonthly(() => bulk(ch, 20_000));
+      try {
+        await run(endlessCopies(0));
+        expect(await runningCopies(ch)).toBe(0);
+        expect(await archiveCount("startsWith(path, 'bulk-')")).toBe(20_000);
+      } finally {
+        await ch.client.exec("KILL QUERY WHERE startsWith(query_id, 'r12-') SYNC").catch(() => {}); // 26.11 throws when none runs
+        expect(await runningCopies(ch)).toBe(0);
+      }
+    }, 60_000);
+  }
+
+  bulkCopyCase("M1: a watchdog kills the server-side copy when free disk falls under the floor; the archive part stays", async client => {
     const lowWhileCopying = async () => (await runningCopies(ch)) ? 0 : 2 ** 50;
-    const report = await repartitionSessionEvents(ch.client, {
-      floorBytes: 2 ** 40, freeBytes: lowWhileCopying, extraCopySettings: SLOW_COPY, watchMs: 100,
+    const report = await repartitionSessionEvents(client, {
+      floorBytes: 2 ** 40, freeBytes: lowWhileCopying, watchMs: 100,
     });
     expect(report.state).toBe("partial");
     expect(report.stopped).toMatch(/floor/);
-    expect(await runningCopies(ch)).toBe(0);
-    const bulkPart = await ch.client.exec(
-      "SELECT count() FROM tokenlayer.session_events_monthly WHERE startsWith(path, 'bulk-')");
-    expect(bulkPart.trim()).toBe("20000");
-  }, 60_000);
+  });
 
   repartitionCase("S1: the pre-exchange refusal tests the largest part with the disk multiplier", async () => {
     await bulk(ch, 20_000);
@@ -218,18 +226,14 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     }
   }, 60_000);
 
-  repartitionCase("S2: an abort (Ctrl-C) kills the server-side copy before returning; the archive part stays", async () => {
-    await bulk(ch, 20_000);
+  bulkCopyCase("S2: an abort (Ctrl-C) kills the server-side copy before returning; the archive part stays", async client => {
     const abort = new AbortController();
-    const run = repartitionSessionEvents(ch.client, { floorBytes: 0, extraCopySettings: SLOW_COPY, signal: abort.signal });
-    // On old code nothing is ever seen running; abort anyway so the test fails on the result, not a timeout.
-    await untilCopyRuns(ch, 10_000);
+    const run = repartitionSessionEvents(client, { floorBytes: 0, signal: abort.signal });
+    const running = await untilCopyRuns(ch);
     abort.abort();
     await expect(run).rejects.toThrow(/abort/);
-    expect(await runningCopies(ch)).toBe(0);
-    expect((await ch.client.exec(
-      "SELECT count() FROM tokenlayer.session_events_monthly WHERE startsWith(path, 'bulk-')")).trim()).toBe("20000");
-  }, 60_000);
+    expect(running).toBe(true);
+  });
 
   repartitionCase("S2: a rerun does not copy again a day whose rows already arrived", async () => {
     expect((await repartitionSessionEvents(ch.client, { floorBytes: 0, maxParts: 0 })).state).toBe("partial");
@@ -671,17 +675,14 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     expect(await engine()).toBe(clean);
   }, 60_000);
 
-  repartitionCase("S6: the watchdog kills at the floor plus a margin, before the floor itself breaks", async () => {
-    await freshMonthly(() => bulk(ch, 20_000)); // only the slow part, so a low read always lands during its copy
+  bulkCopyCase("S6: the watchdog kills at the floor plus a margin, before the floor itself breaks", async client => {
     const floorBytes = 2 ** 40;
-    const report = await repartitionSessionEvents(ch.client, {
-      floorBytes, freeBytes: lowWhileCopying(async () => floorBytes + 2 ** 30), extraCopySettings: SLOW_COPY, watchMs: 100,
+    const report = await repartitionSessionEvents(client, {
+      floorBytes, freeBytes: lowWhileCopying(async () => floorBytes + 2 ** 30), watchMs: 100,
     });
     expect(report.state).toBe("partial");
     expect(report.stopped).toMatch(/kill margin/);
-    expect(await runningCopies(ch)).toBe(0);
-    expect(await archiveCount("startsWith(path, 'bulk-')")).toBe(20000);
-  }, 60_000);
+  });
 
   // Hold every row until the watchdog kills the copy. A delayed first check cannot miss it.
   async function watchCopy(lose: number, low: () => Promise<number>, killConfirmMs?: number) {

@@ -15,6 +15,7 @@ describe.skipIf(!clickhouseBinary())("drain → real local ClickHouse", () => {
   beforeAll(async () => {
     ch = await startLocalClickHouse();
     dir = mkdtempSync(join(tmpdir(), "tokenlayer-it-"));
+    await applySchema(ch.client);
   }, 40_000);
   afterAll(async () => {
     await ch?.stop();
@@ -22,7 +23,6 @@ describe.skipIf(!clickhouseBinary())("drain → real local ClickHouse", () => {
   });
 
   test("schema applies twice (idempotent) and creates all tables", async () => {
-    await applySchema(ch.client);
     await applySchema(ch.client);
     const tables = await ch.client.queryJSON<{ name: string }>(
       "SELECT name FROM system.tables WHERE database = 'tokenlayer' ORDER BY name",
