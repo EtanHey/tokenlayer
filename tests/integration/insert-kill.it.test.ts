@@ -94,7 +94,7 @@ test("a batch stored twice changes no reader before a merge", async () => {
       event(5, { harness: "codex", type: "event_msg", role: "token_count", output_tokens: 11, raw: total(20) }),
       event(6, { harness: "kiro", type: "kiro:usage_summary", role: "", credits: 1.5, raw: "{}" }),
     ];
-    // sessionsSQL may pick any harness and nonempty folder for a session.
+    // One harness and folder per session here; which one sessionsSQL picks from several is checked at the end.
     for (const id of new Set(events.map(e => e.session_id))) {
       expect(new Set(events.filter(e => e.session_id === id).map(e => [e.harness, e.project, e.cwd].join("|"))).size).toBe(1);
     }
@@ -124,12 +124,12 @@ test("a batch stored twice changes no reader before a merge", async () => {
     await store();
     expect(await copies()).toEqual({ requests: 6, events: 12 });
     expect(await read()).toEqual(once);
-    expect(JSON.parse(once.sessions[0])).toMatchObject({ machine: "m1", harness: "kiro", project: "repo0", cwd: "/x/repo0" });
-    // Equal timestamps, with the latest populated project and cwd on different rows.
+    expect(JSON.parse(once.sessions[0])).toMatchObject({ machine: "m1", harness: "claude", project: "repo", cwd: "/x/repo" });
+    // One session on both Macs: equal timestamps, with the latest populated project and cwd on different rows.
     await ch.client.insert("session_events", [
       event(7, { project: "new", cwd: "" }),
-      event(8, { machine: "m4", harness: "codex", project: "", cwd: "/new" }),
-      event(8, { machine: "m1", harness: "kiro", project: "", cwd: "/other" }),
+      event(8, { machine: "m4", harness: "codex", session_id: "synthetic", project: "", cwd: "/new" }),
+      event(8, { machine: "m1", harness: "kiro", session_id: "synthetic", project: "", cwd: "/other" }),
     ]);
     // Force both partition orders, even when the scheduler happens to return the same part first.
     for (const order of ["ASC", "DESC"]) {
