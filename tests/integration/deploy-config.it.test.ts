@@ -1,7 +1,8 @@
 import { deployServer } from '../support/deploy-server';
 import { expect } from 'bun:test';
 import { test } from '../support/clickhouse-gate';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { temporaryHome } from '../support/temporary-home';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { configureClient } from '../../scripts/deploy/deploy';
@@ -12,8 +13,8 @@ import { applySchema } from '../../src/lib/schema';
 import { holdInsert } from '../support/held-insert';
 
 test('deploy config serves authenticated queries, refuses default, hides auth in preprocessed config', async () => {
-  mkdirSync('.local', { recursive: true });
-  const root = mkdtempSync(join(process.cwd(), '.local/config-'));
+  using home = temporaryHome();
+  const root = home.path;
   const config = join(root, '.config/tokenlayer');
   const data = join(root, 'Library/Application Support/tokenlayer/clickhouse');
   mkdirSync(data, { recursive: true }); mkdirSync(join(root, 'Library/Logs/tokenlayer'), { recursive: true });

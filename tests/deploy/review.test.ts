@@ -1,3 +1,4 @@
+import { temporaryHome } from '../support/temporary-home';
 import { recentDay } from "../support/recent-day";
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
@@ -280,7 +281,8 @@ for (const initial of [sidecars, sidecars.slice(0, 1), []]) test(`paused sidecar
   expect(fixture.calls.every(c => ['print', 'bootout', 'bootstrap'].includes(c[0]))).toBe(true);
 });
 test('credential transfer publishes only a successful nonempty private file and preserves existing credentials', () => {
-  const home = root(), bin = join(home, 'bin'); mkdirSync(bin);
+  using fixture = temporaryHome();
+  const home = fixture.path, bin = join(home, 'bin'); mkdirSync(bin);
   writeFileSync(join(bin, 'ssh'), '#!/bin/bash\nprintf "%s" "$TRANSFER_TEXT"\nexit "$TRANSFER_STATUS"\n', { mode: 0o700 });
   const run = (text: string, status: string) => spawnSync('bash', ['scripts/deploy/copy-password.sh', 'stub-host'], { env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, TRANSFER_TEXT: text, TRANSFER_STATUS: status }, stdio: 'pipe' });
   const path = join(home, '.config/tokenlayer/clickhouse.env');

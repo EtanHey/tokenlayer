@@ -2,7 +2,8 @@ import { deployServer } from '../support/deploy-server';
 import { expect } from 'bun:test';
 import { test } from '../support/clickhouse-gate';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { temporaryHome } from '../support/temporary-home';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyConfig, configureClient } from '../../scripts/deploy/deploy';
 import { parseEnv } from '../../src/lib/env';
@@ -15,8 +16,8 @@ const sharedHash = '<password_sha256_hex from_env="CLICKHOUSE_PASSWORD_SHA256" h
 // The live rollout: the writer user first (tokenlayer still uncapped), then the reader profile, each by a config
 // reload on the same server process; ClickHouse is never restarted.
 test('reader cap and writer user apply by config reload, without a restart', async () => {
-  mkdirSync('.local', { recursive: true });
-  const root = mkdtempSync(join(process.cwd(), '.local/memguard-'));
+  using home = temporaryHome();
+  const root = home.path;
   const config = join(root, '.config/tokenlayer');
   mkdirSync(join(root, 'Library/Application Support/tokenlayer/clickhouse'), { recursive: true });
   mkdirSync(join(root, 'Library/Logs/tokenlayer'), { recursive: true });
@@ -76,8 +77,8 @@ test('reader cap and writer user apply by config reload, without a restart', asy
 
 // R6: the uncapped writer gets its own password by a config reload. Before, the reader's password opened it.
 test('the writer password moves off the reader password by config reload, without a restart', async () => {
-  mkdirSync('.local', { recursive: true });
-  const root = mkdtempSync(join(process.cwd(), '.local/writerpw-'));
+  using home = temporaryHome();
+  const root = home.path;
   const config = join(root, '.config/tokenlayer');
   const data = join(root, 'Library/Application Support/tokenlayer/clickhouse');
   mkdirSync(data, { recursive: true });

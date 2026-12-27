@@ -145,7 +145,7 @@
   },
   {
     "path": "tests/deploy/kit.test.ts",
-    "sha256": "472f438eb752c9fe763b1854fd571eec56a6458ef1f17451b944569d468af5f0",
+    "sha256": "88cfa73aab878d84e0c38d575d46f728d03e97f18c87efd330fcefcfbfa20477",
     "classification": "docs/provenance",
     "reason": "CLI argument, backfill cutoff or documentation example; not a source event timestamp."
   },

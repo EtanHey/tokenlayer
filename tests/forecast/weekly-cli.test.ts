@@ -2,13 +2,13 @@
 // against a local HTTP server that answers like ClickHouse with synthetic rows. One success, then one failed run.
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOUR, MIN } from "../../src/forecast/seasonal";
 import { meter } from "./fixtures";
 
 const root = join(import.meta.dir, "../..");
-mkdirSync(join(root, "docs.local"), { recursive: true });
-const dir = mkdtempSync(join(root, "docs.local", "forecast-cli-"));
+const dir = mkdtempSync(join(tmpdir(), "forecast-cli-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const password = "synthetic-ch-password-7Qm2";
 const A = "a1b2c3d4e5f60718";

@@ -4,7 +4,8 @@
 // config/clickhouse.xml.template, rendered, and the questions go through the login the dashboard has there: what that
 // login may not have is refused here too.
 import { afterAll, expect } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { temporaryHome } from "../support/temporary-home";
 import { join } from "node:path";
 import { configureClient } from "../../scripts/deploy/deploy";
 import { agentsAnswer } from "../../src/agents/answer";
@@ -17,9 +18,10 @@ import { deployServer } from "../support/deploy-server";
 
 const MIN = 60_000, H = 60 * MIN, DAY = 24 * H;
 let server: Awaited<ReturnType<typeof deployServer>> | undefined, reader: ClickHouse, writer: ClickHouse;
+let home: ReturnType<typeof temporaryHome> | undefined;
 beforeAll(async () => {
-  mkdirSync(".local", { recursive: true });
-  const root = mkdtempSync(join(process.cwd(), ".local/agents-"));
+  home = temporaryHome();
+  const root = home.path;
   for (const dir of ["Library/Application Support/tokenlayer/clickhouse", "Library/Logs/tokenlayer"]) mkdirSync(join(root, dir), { recursive: true });
   configureClient("m1", "http://127.0.0.1:8123", root);
   server = await deployServer(root);
@@ -28,7 +30,10 @@ beforeAll(async () => {
   writer = new ClickHouse({ ...reader.config, user: login.CLICKHOUSE_USER!, password: login.CLICKHOUSE_PASSWORD! });
   await applySchema(writer);
 }, 40_000);
-afterAll(async () => { server?.proc.kill("SIGKILL"); await server?.proc.exited; });
+afterAll(async () => {
+  try { server?.proc.kill("SIGKILL"); await server?.proc.exited; }
+  finally { home?.[Symbol.dispose](); }
+});
 const sqlTime = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", "");
 /** The answer once every stretch of days was read. */
 async function whole(queryJSON: unknown) {
