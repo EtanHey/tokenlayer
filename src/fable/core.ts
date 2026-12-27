@@ -547,9 +547,9 @@ export function currentQuota(s: State, c: Observation, now: number): Observation
 
 export function drainRank(s: State, c: Observation, now = Date.now()) {
   c = currentQuota(s, c, now);
-  const r = s.recovery?.[c.id];
-  const meter = r && r.index === c.auth_index ? r.meters?.weekly : undefined;
-  const result = { ...weeklyRank(c, meter, now, s.thresholds.weeklyExhaustedAt, s.mode !== "drain"),
+  const saved = s.recovery?.[c.id];
+  const own = c.auth_index && saved?.index === c.auth_index ? saved : undefined;
+  const result = { ...weeklyRank(c, own, now, s.thresholds.weeklyExhaustedAt, s.mode !== "drain"),
     fable: c.id === s.fableAccount || c.email === s.fableAccount };
   // Ignore the low-balance tier when ordering by reset. Without a clock, keep the legacy order.
   if ((s.mode === "partition" || s.mode === "drain") && result.rank === 1 && usesResetOrder(s, [result]))

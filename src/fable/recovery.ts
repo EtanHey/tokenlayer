@@ -1,8 +1,8 @@
 import { allowed, currentQuota, isFable, quotaKey, type Observation, type State, type RecoveryCheck } from "./core";
 import { detectedReset, resetLeft, validResetDate, type ResetEntry, type ResetMeter, type ResetMeters } from "./reset-ledger";
 
-/** The ordinary time between usage reads of one account, and the freshness limit in `resetMeters`. */
-export const USAGE_CHECK_MS = 5 * 60_000;
+import { USAGE_CHECK_MS, USAGE_FRESH_MS } from "./usage-check";
+export { USAGE_CHECK_MS } from "./usage-check";
 /**
  * While no account can serve a cooled model. The daemon passes every 30 s or a little more, so a limit just under
  * a minute reads on every second pass; at a full minute, a pass a few milliseconds early would wait for a third.
@@ -124,7 +124,7 @@ function serves(s: State, c: Observation, model: string, now: number) {
   if (!open(s, c, model, now)) return false;
   // Full by its own last usage read, even if the hub has not met the refusal yet.
   const r = s.recovery?.[c.id], weekly = r?.index === c.auth_index ? r?.meters?.weekly : undefined;
-  if (!weekly || now - weekly.observedAt > 2 * USAGE_CHECK_MS) return false;
+  if (!weekly || now - weekly.observedAt > USAGE_FRESH_MS) return false;
   const full = (m: Window | undefined) => !!m && m.reset > now && m.utilization >= 1;
   return r!.five !== null && !full(r!.five) && !full(r!.session) &&
     !full(weekly) && !(isFable(model) && full(r!.meters!.fable));
@@ -171,7 +171,7 @@ export function servedNow(s: State, observations: Observation[], model: string, 
   return observations.some(c => {
     const r = s.recovery?.[c.id], idle = r?.index === c.auth_index ? r?.idle : undefined;
     const since = (read: number | undefined) => out === undefined || read !== undefined && read > Math.max(out, refusedAt(c, model));
-    if (idle && now - idle.at <= 2 * USAGE_CHECK_MS)
+    if (idle && now - idle.at <= USAGE_FRESH_MS)
       return open(s, c, model, now) && since(idle.at) && idle.five < 1 && idle.weekly < 1 && !(isFable(model) && idle.fable >= 1);
     return serves(s, c, model, now) && since(r?.meters?.weekly?.observedAt) && !spent(r?.five) && !spent(r?.session) &&
       !spent(r?.meters?.weekly) && !(isFable(model) && spent(r?.meters?.fable));
