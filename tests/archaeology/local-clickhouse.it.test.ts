@@ -37,14 +37,35 @@ test.skipIf(!clickhouseBinary())("local ClickHouse starts concurrent servers on 
 for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) test.skipIf(!clickhouseBinary())(`local ClickHouse retries an occupied ${listener} port (queryLog=${queryLog})`, async () => {
   const busy = socket();
   let attempts = 0;
+  let ownHttp: number;
+  const history: Array<() => string> = [];
+  const spawn = Bun.spawn;
+  const observed = spyOn(Bun, "spawn").mockImplementation(((argv: string[], options: Parameters<typeof spawn>[1]) => {
+    const proc = spawn(argv, options);
+    if (argv.includes(`--http_port=${ownHttp}`)) {
+      const attempt = attempts;
+      const log = argv.find(arg => arg.startsWith("--logger.log="))?.slice("--logger.log=".length);
+      const describe = (code: number | null) => {
+        let ready = "unknown";
+        try { if (log) ready = String(readFileSync(log, "utf8").includes("Application: Ready for connections.")); } catch {}
+        return `attempt ${attempt} exit=${proc.signalCode ?? code ?? "pending"} ready=${ready}`;
+      };
+      // Cache before retry cleanup. On timeout the exit callback can lag behind the failure.
+      let snapshot: string | undefined;
+      void proc.exited.then(code => { snapshot = describe(code); });
+      history.push(() => snapshot ?? describe(proc.exitCode));
+    }
+    return proc;
+  }) as typeof spawn);
   try {
     const ch = await startLocalClickHouse({ queryLog }, () => {
       const http = socket();
       const tcp = socket();
       try {
         attempts++;
+        ownHttp = attempts === 1 && listener === "http" ? busy.port : http.port;
         return {
-          http: attempts === 1 && listener === "http" ? busy.port : http.port,
+          http: ownHttp,
           tcp: attempts === 1 && listener === "tcp" ? busy.port : tcp.port,
         };
       } finally { http.stop(true); tcp.stop(true); }
@@ -53,7 +74,9 @@ for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) te
       expect(attempts).toBeGreaterThanOrEqual(2); // three if the second try exits early by chance
       expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
     } finally { await ch.stop(); }
-  } finally { busy.stop(true); }
+  } catch (error) {
+    throw new Error(`Occupied ${listener} port: ${history.map(describe => describe()).join("; ")}\n${error}`, { cause: error });
+  } finally { observed.mockRestore(); busy.stop(true); }
 }, START_LIMIT_MS);
 
 // A signal leaves `exitCode` null, so that alone does not show that a starting server is gone.
