@@ -113,9 +113,17 @@ function problems(yaml: string) {
     // Every stage of jobs waits for free machines once more.
     if (others.includes(name)) must(job.needs === undefined, `${name} waits for another job`);
   }
-  must(property.steps.some((step) => step.run === "bun run test:property"), "the property suite does not run");
+  const propertySuite = property.steps.findIndex((step) => step.run === "bun run test:property");
+  must(propertySuite >= 0, "the property suite does not run");
 
   const judge = ci.steps.find((step) => step.name === "Ratchet (trusted base versus this PR)")!;
+  // The rows that need nothing from the suites are measured beside them, once this machine has nothing else to do.
+  const measuring = property.steps.findIndex((step) => step.id === "measure"), measure = property.steps[measuring];
+  must(measuring > propertySuite && property.steps.slice(measuring + 1).every((step) => step.if === "always()"), "the rows are not measured last");
+  must(measure?.if === undefined, "measuring can be skipped");
+  must(measure?.env?.RATCHET_BASE_REF === judge.env!.RATCHET_BASE_REF, "the rows are measured against another main than the judge's");
+  must(Bun.deepEquals(property.outputs, { record: "${{ steps.measure.outputs.record }}" }), "property hands over something else");
+  must(judge.env!.RATCHET_ROWS_RECORD === "${{ needs.property.outputs.record }}", "the judge does not take the measured rows from property");
   const checkout = ci.steps.findIndex(s => String(s.uses).startsWith("actions/checkout@"));
   const guard = ci.steps[checkout + 1];
   must(checkout >= 0 && checkout + 1 < ci.steps.indexOf(judge) && guard?.id === "main-history"
@@ -228,7 +236,14 @@ test("ci is green only when every other job ended with success, and each suite r
 
 const historyStep = text.match(/^      - name: Check main history\n[\s\S]*?(?=^      - )/m)?.[0] ?? "";
 const throughJudge = text.slice(text.indexOf(historyStep) + historyStep.length, text.indexOf("      - *clickhouse-phases", text.indexOf(historyStep)));
+const measureStep = text.match(/^      - name: Measure the ratchet rows[\s\S]*?(?=^      - )/m)?.[0] ?? "";
+const beforeMeasure = text.slice(text.indexOf("      - name: Full shipper property suite"), text.indexOf(measureStep));
 for (const [name, before, broken, problem] of [
+  ["the rows are measured before the property suite", beforeMeasure + measureStep, measureStep + beforeMeasure, "the rows are not measured last"],
+  ["measuring is left out for some PRs", "        id: measure\n", "        id: measure\n        if: github.base_ref == 'main'\n", "measuring can be skipped"],
+  ["the rows are measured against the event's base", "RATCHET_BASE_REF: ${{ github.event_name ==", "RATCHET_BASE_REF: ${{ github.event.pull_request.base.sha || github.event_name ==", "the rows are measured against another main than the judge's"],
+  ["the measured rows are lost on the way", "record: '${{ steps.measure.outputs.record }}'", "record: ''", "property hands over something else"],
+  ["the judge takes the measured rows from a suite", "ROWS_RECORD: ${{ needs.property.", "ROWS_RECORD: ${{ needs.suite-pr-serial.", "the judge does not take the measured rows from property"],
   ["the history check is missing", historyStep, "", "main history is not checked before policy"],
   ["any ancestor counts as main", "git rev-list --first-parent", "git merge-base --is-ancestor \"$first\"", "main history is not checked before policy"],
   ["history is checked after policy", historyStep + throughJudge, throughJudge + historyStep, "main history is not checked before policy"],
