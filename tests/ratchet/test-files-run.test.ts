@@ -75,7 +75,7 @@ test("a stale serial test is reported by name", () => {
 test("CI runs every tracked test file", () => {
   const files = trackedTests(process.cwd());
   expect(files).toContain("tests/ratchet/test-files-run.test.ts");
-  expect(workflows.flatMap(workflowCommands)).toEqual(expect.arrayContaining(["bun scripts/test-temp-cleanup.ts parallel", "bun scripts/test-temp-cleanup.ts serial"]));
+  // The files inside the root: workflow-pins.test.ts checks that a PR runs all three phases of the unit suite.
   const serial = Object.keys(JSON.parse(readFileSync("ratchet/ci-unit-serial-files.json", "utf8")));
   expect(notRun(files, workflows, packageScripts, serial), "Check stale serial entries and tests missing from CI.").toEqual([]);
 });

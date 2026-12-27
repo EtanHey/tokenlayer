@@ -19,6 +19,31 @@ helper. `python3 scripts/test-ratchet-archive.py` exercises the actual CI shell
 with an oversized fixture in both states, fault cleanup, source parity and
 policy rejection; its dependency-free fixture stubs only `bun install`.
 
+### What a push starts
+
+| Workflow | Push of a PR | Push to `main` |
+|---|---|---|
+| `ci.yml` (`CI`) | 7 machines at once, then `ci` | the same, then `raise-floor` |
+| `test.yml` (`test`) | nothing | 2 machines: `test-parallel` and `test-serial` |
+
+A PR runs its unit suite once, in the three `suite-pr-*` jobs. Until 27 December 2026 `test.yml` ran it a second time.
+**These things no longer run on a PR, only on `main` after the merge:**
+
+- **The check for leftover folders.** `scripts/test-temp-cleanup.ts` gives the tests an empty temporary folder and is
+  red when anything is left in it. The runner in `ci.yml` does not look. A test that leaves a folder behind now shows as
+  a red `test` run on `main`, with the names after `leftover=`. The run belongs to one push, so it points at one merge.
+  To check a branch by hand, commit and run `bun scripts/test-temp-cleanup.ts parallel` or `serial`; this is a full
+  suite run.
+- **The suite with ClickHouse prewarming on.** `ci.yml` turns it off (`TOKENLAYER_CH_PREWARM=0`); the tests of the
+  prewarming itself run in both.
+- **The suite with its temporary folder outside the repository.** `ci.yml` uses `.local` inside the checkout.
+- **The suite with its checkouts in memory,** where the job stops at 4 GiB in use.
+- **The smallest pass counts.** `scripts/test-temp-cleanup.ts` is red under 1000 passes in the parallel group or under
+  100 in the serial group. The runner in `ci.yml` has no such minimum.
+- **A second try.** A test that fails only now and then had two chances to show up on each push, and has one now.
+
+`test-serial` keeps the whole serial group on one machine, because nobody waits for it on `main`.
+
 ### The jobs of a CI run
 
 `ci` is the only check that `main` requires. It runs always and is green only when every other job ended with

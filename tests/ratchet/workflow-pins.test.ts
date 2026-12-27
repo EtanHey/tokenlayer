@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 type Step = { uses?: string; with?: Record<string, string>; env?: Record<string, string>; run?: string };
 
@@ -25,10 +26,64 @@ test("ci and test pin the same Bun release", () => {
   expect(sameVersion(pins)).toMatch(/^\d+\.\d+\.\d+$/);
 });
 
-test("the test workflow runs once per push of a PR, and a newer push cancels the older run", () => {
-  const { on, concurrency } = Bun.YAML.parse(readFileSync(".github/workflows/test.yml", "utf8")) as Record<string, unknown>;
-  expect(on).toEqual({ pull_request: null, push: { branches: ["main"] } });
-  expect(concurrency).toEqual({ group: "test-${{ github.event.pull_request.number || github.run_id }}", "cancel-in-progress": true });
+const texts = Object.fromEntries(readdirSync(".github/workflows").filter((file) => /\.ya?ml$/.test(file))
+  .map((file) => [file, readFileSync(join(".github/workflows", file), "utf8")]));
+
+/** The jobs that run the unit suite of the pushed tree, with their phase; "+ leftovers" when the folder check is on. */
+function suiteRuns(files: Record<string, string>, event: "pull_request" | "push") {
+  type SuiteJob = { env?: Record<string, string>; steps?: Step[] };
+  return Object.entries(files).flatMap(([file, yaml]) => {
+    const { on, jobs } = Bun.YAML.parse(yaml) as { on: string | string[] | Record<string, unknown>; jobs: Record<string, SuiteJob> };
+    if (!(typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on)).includes(event)) return [];
+    return Object.entries(jobs).flatMap(([job, { env, steps = [] }]) => steps.flatMap(({ run = "" }) => {
+      const found: string[] = [];
+      const check = run.match(/test-temp-cleanup\.ts(?: (\w+))?/);
+      if (check) found.push(`${check[1] ?? "whole"} + leftovers`);
+      if (/^\s*(?:\w+=\S+ )*bun (?:run )?test\s*$/m.test(run)) found.push("whole");
+      // The jobs with SIDE base run main's suite, to compare with.
+      if (/ci-unit-suite\.mjs" "\$phase"/.test(run) && env?.SIDE !== "base") found.push(env?.PHASE ?? "whole");
+      return found.map((phase) => `${file} ${job}: ${phase}`);
+    }));
+  }).sort();
+}
+
+const once = ["ci.yml suite-pr-browser: browser", "ci.yml suite-pr-parallel: parallel", "ci.yml suite-pr-serial: serial-rest"];
+const withCheck = ["test.yml test-parallel: parallel + leftovers", "test.yml test-serial: serial + leftovers"];
+
+test("a push of a PR runs its unit suite once", () => {
+  expect(suiteRuns(texts, "pull_request")).toEqual(once);
+});
+
+/** The keys of a job or its last step that could skip, excuse, redirect or cancel it. */
+function looseKeys(yaml: string) {
+  const { jobs } = Bun.YAML.parse(yaml) as { jobs: Record<string, { steps: Step[] }> };
+  const parts = Object.values(jobs).flatMap((job) => [job, job.steps.at(-1)!]);
+  return ["if", "needs", "continue-on-error", "defaults", "shell", "working-directory", "concurrency"].filter((key) => parts.some((part) => key in part));
+}
+
+test("a push to main also runs the whole suite with the check for leftover folders, and nothing cancels it", () => {
+  expect(suiteRuns(texts, "push")).toEqual([...once, ...withCheck]);
+  const { on, concurrency, defaults, jobs } = Bun.YAML.parse(texts["test.yml"]!) as Record<string, unknown> & { jobs: Record<string, { steps: Step[] }> };
+  expect(on).toEqual({ push: { branches: ["main"] } });
+  expect(concurrency).toBeUndefined();
+  // Nothing may skip, excuse or redirect the check.
+  expect(defaults).toBeUndefined();
+  expect(looseKeys(texts["test.yml"]!)).toEqual([]);
+  const cancelled = texts["test.yml"]!.replace("  test-serial:\n", "  test-serial:\n    concurrency: { group: test, cancel-in-progress: true }\n");
+  expect(looseKeys(cancelled)).toEqual(["concurrency"]);
+  expect(Object.values(jobs).map((job) => job.steps.at(-1))).toEqual([
+    { run: "bun scripts/test-temp-cleanup.ts parallel" }, { run: "bun scripts/test-temp-cleanup.ts serial" }]);
+});
+
+test("a second run of the suite on a PR is seen, whichever way it comes back", () => {
+  const main = "on:\n  push:\n    branches: [main]\n";
+  expect(texts["test.yml"]!.split(main)).toHaveLength(2);
+  const both = { ...texts, "test.yml": texts["test.yml"]!.replace(main, "on:\n  pull_request:\n  push:\n    branches: [main]\n") };
+  expect(suiteRuns(both, "pull_request")).toEqual([...once, ...withCheck]);
+  for (const [run, phase] of [["bun test", "whole"], ["N=1 bun run test", "whole"], ["bun scripts/test-temp-cleanup.ts", "whole + leftovers"]] as const) {
+    const extra = Bun.YAML.stringify({ on: ["pull_request"], jobs: { again: { steps: [{ run }] } } });
+    expect(suiteRuns({ ...texts, "zz.yml": extra }, "pull_request"), run).toEqual([...once, `zz.yml again: ${phase}`]);
+  }
 });
 
 test("ci and test download, verify and cache the same ClickHouse release", () => {
