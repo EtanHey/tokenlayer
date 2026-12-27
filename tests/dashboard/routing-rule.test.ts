@@ -110,6 +110,15 @@ test("normal: everything is on the account whose week resets first, whichever ac
   }
 });
 
+test("when every model rests on the earlier account, the line puts everything on the other", async () => {
+  const r = await read({ set: (a, b) => {
+    a.week(24); b.week(48);
+    for (const model of three) a.cool(model, 2);
+  } });
+  expect(r.goes).toEqual(all("b"));
+  expect(r.now).toStartWith("Now: everything is on b.");
+});
+
 test("a high weekly or Fable meter moves nothing under the reset order, and the line does not call it out", async () => {
   const r = await read({ set: (a, b) => { a.week(24); a.used(0.97, "allowed_warning"); b.week(48);
     a.c.model_quotas![FABLE]!.signals![prefix + "7d_oi-Utilization"] = "1"; } });
