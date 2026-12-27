@@ -1014,15 +1014,27 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .agents .pool .note.warn svg { width: 13px; height: 13px; color: var(--warning); }
 .agents .tower.m1 { fill: var(--m1); }
 .agents .tower.m4 { fill: var(--m4); }
-/* Hours nothing is known of: a faint band, never an empty hour. */
-.agents .unread { fill: var(--ink); opacity: 0.035; }
+.limits .d.month { color: var(--ink-2); }
+/* Hours nothing is known of: a faint band, never an empty hour. It moves while they are on their way. */
+.agents .unread, .pool .wait { fill: var(--ink); opacity: 0.035; }
+.pool .wait { animation: wait 900ms ease-in-out infinite alternate; }
+.pool .wait.still { animation: none; }
+@keyframes wait { to { opacity: 0.085; } }
+/* The readout may stand anywhere over the bars: the words there make room for it. */
+.limits.agents.reading .plot :is(.peak, .soft) { visibility: hidden; }
 .agents .pool .plot .peak tspan { fill: var(--ink-2); font-weight: 400; }
 .agents .pool .plot .hand.band { top: 6px; bottom: auto; height: 144px; border-radius: 3px; background: rgba(255, 255, 255, 0.11); }
 @media (max-width: 1100px) {
-  /* No room beside the days: the spans stand above them on the left, the arrows on the right. */
-  .limits.agents .when { position: static; width: auto; height: auto; min-height: 32px; margin: 4px 0 2px; }
-  .limits.agents .when .weeks { margin-right: -6px; }
-  .limits.agents .ruler { height: 32px; }
+  /* No room beside the days: the spans stand above them on the left, the arrows on the right, and both stay there with the
+     days while the page scrolls. The page's own colour lies behind that row, so no card shows between them. */
+  .limits.agents { --row: 40px; }
+  .limits.agents .when { width: auto; height: var(--row); margin: 2px 0 0; background: var(--page); pointer-events: auto; }
+  .limits.agents .when .seg { margin: 0; }
+  .limits.agents .when .weeks { margin: 0 -6px 0 0; }
+  .limits.agents .ruler { top: var(--row); height: 32px; }
+  .agents .pool { scroll-margin-top: calc(var(--row) + 44px); }
+  /* Each Mac has its own scale, so its top is said here too. */
+  .agents .pool .plot text.y { display: inline; }
   .limits.agents .d { bottom: 8px; }
   .limits.agents .at { bottom: 4px; }
   .agents .pool .note { grid-column: 1 / -1; margin: 4px 0 0; }
@@ -1032,6 +1044,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .limits.agents.tight .d { bottom: 6px; }
 .limits.agents.tight .at { bottom: 9px; }
 @media (max-width: 760px), (pointer: coarse) {
+  .limits.agents { --row: 50px; }
   .limits.agents .when .seg { height: 48px; }
   .limits.agents .when .seg button { height: 44px; padding: 0 14px; }
   .limits.agents .weeks .icon-btn { width: 44px; height: 44px; }
@@ -1045,7 +1058,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .limits.agents .when .weeks { margin-right: 0; }
   .limits.agents .ruler { height: 54px; }
 }
-@media (prefers-reduced-motion: reduce) { .limits.agents .when button:active { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .limits.agents .when button:active { transform: none; } .pool .wait { animation: none; } }
 
 /* ---------- Usage limits (limits.js). Scoped under .limits, so no other page changes. ---------- */
 #usage-view > .top { margin-bottom: 6px; }

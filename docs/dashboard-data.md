@@ -57,25 +57,40 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
   other Mac alone, and the page says "M1 not counted".
 - `hours` is one count an hour from `from`; `six` is 120 six-hour bars that start at 00, 06, 12 and 18 Israel time, with
   each start in `t`, because a clock change makes one of them five or seven hours long. The last of each is still filling.
-  The oldest hour is 06:00 on the 30th day before today: the store keeps 30 days.
+  The oldest hour is the first that began after now minus 30 days: the store drops rows at that age, so an hour from before
+  it would count only what is left of it.
 - **Unknown is `null`, never 0**: before a Mac's first word, after a late Mac's last one, and all of it for a Mac that
-  never sent anything. In `both` an hour is `null` only when neither Mac is known.
-- A closed day is read once and kept in memory. It is read again, at most every 10 minutes, only while a Mac has not yet
-  given a good word 45 minutes after that day's end, and only once that Mac was heard again. Otherwise a read covers today.
+  never sent anything. In `both` an hour is `null` only when neither Mac is known; where one of them is missing, the page
+  lays the same faint band behind the other's bars.
+- **Closed days** are kept in memory and read again now and then, because rows can come long after their day: from a file
+  that could not be read, or that was found late. The last three closed days are read every 10 minutes at most, the older
+  ones once a day, and any day every 10 minutes at most when a Mac is heard again that had given no good word 45 minutes
+  after that day's end. All of it only while somebody asks, and behind the answer: only a Refresh reads yesterday
+  together with today, when it is due.
+- An open page asks the store 186 questions an hour: three a minute (the time and the Macs' words, the counts of now, the
+  open day) and six for the last three closed days. Once a day four or five more read the older days.
 - **After a start** the first answer holds today and yesterday. The days before them follow, eight at a time, newest first,
-  so the page's week is there after the first stretch. `since` is the midnight before which nothing was read yet, and
-  `null` once everything was: every count before it is `null`, and `usual` waits until all 14 days are there. The browser
-  draws those days from the answer it had. A stretch that fails takes nothing from today's numbers and is asked for
-  again after 5 minutes.
+  so the page's week is there after the first stretch. The browser draws days that are not there yet from the answer it had.
+- `unread` lists the closed days that have no count: from when to when, and whether reading them failed. Their counts are
+  `null`. The page draws a moving band and says "Reading…" for days on their way, a still one with "Could not be read" for
+  a failure, and says "No reading" only where nobody knows. `usual` waits for days on their way, and leaves failed ones out.
+- **A stretch that fails** takes nothing from today's numbers. It is tried again at half its size, down to one day, and at
+  the full eight after a success. A day that fails alone is a hole of its own: the days before it are read all the same, and
+  it is tried again, alone, after 5 minutes, then 10, and so on up to an hour. Two days failing in a row mean the store is
+  at fault: nothing but today is read for 5 minutes.
+- **At most two questions at a time** go to the store. The login may have eight, and the Usage page asks up to six. The
+  older days wait until today's answer is out, and then use one of the two places.
 - Each question asks for the two threads the `tokenlayer` login may have ([memory cap](telemetry.md)); ClickHouse refuses
   one that asks for more.
 - The last answer is handed out at once, however old. One older than 20 seconds starts the next read behind it, and
   `X-Tokenlayer-Pending: 1` tells the page to come back for it. The server reads once at its start, so the first visit finds one.
+- When the newest count failed, the last answer still comes with 200, and `X-Tokenlayer-Old: 1` says that it is the old
+  one: the page marks its "Updated" time at once.
 - The browser keeps the last answer (`localStorage`, `tokenlayer.agents.1`) and draws it before it asks. One older than
   four days is thrown away. A number older than 5 minutes is shown with its time, never as "working now".
 - Cost on 11.2 M invented rows (`docs/proof/agents-page/cost.ts`): under that login's limits, the first answer
-  after a start takes 24 to 28 ms and all 31 days 310 to 363 ms. No question reads more than 3.4 M rows or uses more than
-  74 MB. Each later read takes 16 to 24 ms. Not measured on the live store.
+  after a start takes 30 to 34 ms and all 31 days 344 to 378 ms. No question reads more than 3.4 M rows or uses more than
+  74 MB. Each later read takes 22 to 35 ms. Not measured on the live store.
 
 ## Spend and the older reads
 

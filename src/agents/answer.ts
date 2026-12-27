@@ -1,7 +1,7 @@
 // GET /api/agents-page: what the Agents page draws, and nothing else. How many conversations work now, in the last hour,
 // in a usual hour at this time of day, and in every hour and six hours the store still holds, per Mac and on both.
-// An unknown number is null, never 0. A closed day is read once and kept; only the open day is read again.
-// After a start the first answer holds today and yesterday; the days before them follow, a stretch at a time.
+// An unknown number is null, never 0. Only the open day is read for every answer; a closed one is kept, and read again now
+// and then behind the answer. After a start the first answer holds today and yesterday; the days before them follow.
 import type { ClickHouse } from "../lib/clickhouse";
 
 type Store = Pick<ClickHouse, "queryJSON">;
@@ -10,9 +10,9 @@ export type Mac = "m1" | "m4";
 export type View = { now: number | null; hour: number | null; usual: number | null; heard: number | null; late: boolean };
 type Counts = { m1: (number | null)[]; m4: (number | null)[]; both: (number | null)[] };
 export type AgentsAnswer = { at: number; m1: View; m4: View; both: Omit<View, "heard" | "late">;
-  /** The midnight before which nothing was read yet, so every count there is null; null once all the store holds was read. */
-  since: number | null;
-  /** Hour bars, one after the other from `from`; the last one is still filling. */
+  /** Closed days without a count, oldest first: from when to when, and whether reading them failed (else they are on their way). */
+  unread: [from: number, to: number, failed: boolean][];
+  /** Hour bars, one after the other from `from`, the oldest hour the store still holds whole; the last one is still filling. */
   hours: Counts & { from: number };
   /** Six-hour bars from 00, 06, 12 and 18 Israel time. Their starts are said: a clock change makes one five or seven hours long. */
   six: Counts & { t: number[] } };
@@ -25,15 +25,19 @@ const RUNNING = 5 * MIN;
 const LATE = 3 * MIN;
 /** "Usually": the middle of the same 60 minutes on the last 14 days, and at least 7 of them must be known. */
 const USUAL_DAYS = 14, USUAL_NEEDS = 7;
-/** session_events keeps 30 days (schema/011) and 120 six-hour bars reach no further back than 06:00 on the 30th day before. */
+/** session_events drops a row 30 days after it was written (schema/011). 120 six-hour bars never reach that far back. */
 const KEEP_DAYS = 30, BARS = 120;
-/** A day closes for good once every Mac gave a good word this long after its end: a file that could not be read is tried
- * again within 30 minutes, and then its rows are stored under the time they were written. */
-const CLOSES = 45 * MIN, REREAD = 10 * MIN;
+/** Rows can come long after their day: from a file that could not be read, or was found late. A good word does not rule that
+ * out (src/ship/heartbeat.ts). So a closed day is read again: for three days every REREAD, then once a day, and every REREAD
+ * when a Mac that had given no good word CLOSES after that day's end is heard again. */
+const CLOSES = 45 * MIN, REREAD = 10 * MIN, YOUNG_DAYS = 3;
 const FRESH = 20_000;
-/** Older days are read this many at a time: about the rows of the old page's week, which took the hub 2 to 3 s cold, where
- * a read may take 10. The first such stretch fills the page's week. After one that failed the next try waits for RETRY. */
+/** Closed days are read this many at a time: about the rows of the old page's week, which took the hub 2 to 3 s cold, where
+ * a read may take 10. A stretch that fails is tried at half its size, down to one day. A day that fails alone is left for
+ * RETRY, longer each time, and the others go on; two such in a row, and nothing but today is read for RETRY. */
 const STRETCH = 8, RETRY = 5 * MIN;
+/** The dashboard's login may ask eight questions at once (config/clickhouse.xml.template), and the Usage page has six. */
+const AT_ONCE = 2;
 
 // ---------- Israel time ----------
 const parts = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
@@ -78,137 +82,199 @@ const daysSQL = (from: number, to: number, marks: number) => `SELECT machine, x.
  GROUP BY GROUPING SETS ((machine, kind, k), (kind, k)) SETTINGS max_execution_time=10, max_threads=2`;
 
 type Row = { machine: string; kind: "h" | "q" | "w"; k: unknown; n: unknown; last: unknown };
+type Count = { machine: string; running: unknown; hour: unknown };
 type Word = { heard: number; settled: number; first: number; any: number };
 type Cell = Partial<Record<typeof ALL[number], number>>;
+/** What an answer is made from, beside the kept days: the store's time, each Mac's words, the counts, and a late Mac's count at its last word. */
+type Base = { now: number; words: Record<Mac, Word>; counts: Count[]; then: Partial<Record<Mac, { at: number; n: number }>> };
 const middle = (all: number[]) => {
   const s = all.sort((a, b) => a - b), i = s.length >> 1;
   return Math.round(s.length % 2 ? s[i]! : (s[i - 1]! + s[i]!) / 2);
 };
+const countOf = (rows: Count[], machine: string) => { const r = rows.find(x => x.machine === machine); return { now: Number(r?.running ?? 0), hour: Number(r?.hour ?? 0) }; };
 
 export function agentsAnswer(store: Store, warm = false) {
-  // Every count read so far, by its bar or mark. A day that is read again replaces its own.
-  const kept = { h: new Map<number, Cell>(), q: new Map<number, Cell>(), w: new Map<number, Cell>() };
-  const UNIT = { h: H, w: SLOT };
-  /** Closed days that were read: when, and the Macs whose late rows may still come, with their newest word at that time. */
-  const days = new Map<number, { at: number; waits: Partial<Record<Mac, number>> }>();
-  const newest = { m1: 0, m4: 0 }; // each Mac's newest event
-  let missedAt = -Infinity; // when a stretch of older days last failed
-
-  async function readDays(first: number, end: number, now: number, signal: AbortSignal) {
-    const from = midnight(first), to = Math.min(now, midnight(end));
-    const rows = await store.queryJSON<Row>(daysSQL(from, to, midnight(dayOf(now) - USUAL_DAYS - 1)), { signal });
-    return () => {
-      const inside = { h: (k: number) => k * H >= from && k * H < to, w: (k: number) => k * SLOT > from && k * SLOT <= to, q: (k: number) => k >= first * 4 && k < end * 4 };
-      for (const kind of ["h", "q", "w"] as const) for (const k of kept[kind].keys()) if (inside[kind](k)) kept[kind].delete(k);
-      for (const r of rows) {
-        const k = Number(r.k), mac = r.machine === "" ? "both" : r.machine as Mac;
-        if (mac !== "both") newest[mac] = Math.max(newest[mac], Number(r.last));
-        if (!inside[r.kind](k)) continue; // a window that reaches over the edge is not whole
-        const cell = kept[r.kind].get(k) ?? {};
-        cell[mac] = Number(r.n);
-        kept[r.kind].set(k, cell);
-      }
-    };
+  // Never more than AT_ONCE questions at the store; the next in line goes as soon as one is back.
+  let asking = 0;
+  const line: (() => void)[] = [];
+  async function ask<T>(sql: string, signal?: AbortSignal): Promise<T[]> {
+    if (asking >= AT_ONCE) await new Promise<void>(go => line.push(go)); else asking++;
+    try { return await store.queryJSON<T>(sql, { signal: signal ?? AbortSignal.timeout(10_000) }); }
+    finally { const next = line.shift(); if (next) next(); else asking--; }
   }
 
-  async function build(): Promise<AgentsAnswer> {
-    const signal = AbortSignal.timeout(10_000);
-    const [clock] = await store.queryJSON<Record<string, unknown>>(clockSQL, { signal });
-    const now = Number(clock?.now), today = dayOf(now);
-    if (!Number.isFinite(now)) throw Error("The store gave no time");
-    const words = Object.fromEntries(MACS.map(m => [m, Object.fromEntries(["heard", "settled", "first", "any"]
-      .map(k => [k, Number(clock![`${m}_${k}`] ?? 0)]))])) as Record<Mac, Word>;
+  // Every count read so far, by its bar or mark. A day that is read again replaces its own.
+  const kept = { h: new Map<number, Cell>(), q: new Map<number, Cell>(), w: new Map<number, Cell>() };
+  /** Closed days that were read: when, and the Macs that had given no good word long enough after it, with their newest word. */
+  const days = new Map<number, { at: number; waits: Partial<Record<Mac, number>> }>();
+  const newest = { m1: 0, m4: 0 }; // each Mac's newest event
 
-    // The open day, and each closed one that is not kept yet or can have got rows since. The clock's words were read
-    // before the rows, so what a word promises is already stored.
-    const due = (day: number) => {
-      const have = days.get(day);
-      return !have || now - have.at >= REREAD && MACS.some(m => have.waits[m] !== undefined && (words[m].any || newest[m]) > have.waits[m]!);
-    };
-    const recent = due(today - 1) ? today - 1 : today, wanted: number[] = [];
-    for (let day = today - 2; day >= today - KEEP_DAYS; day--) if (due(day)) wanted.push(day);
-    // The newest stretch of what is wanted goes beside today's own read. The first answer waits for none of it, and one
-    // that fails takes nothing from today's numbers.
-    const stretch = last && now - missedAt >= RETRY ? wanted.filter(day => day > wanted[0]! - STRETCH).reverse() : [];
-    const runs: [number, number][] = [];
-    for (const day of stretch) { const run = runs.at(-1); if (run?.[1] === day) run[1]++; else runs.push([day, day + 1]); }
-    const older = async () => {
-      const own = AbortSignal.timeout(10_000), puts: (() => void)[] = [];
-      try { for (const [a, b] of runs) puts.push(await readDays(a, b, now, own)); return puts; } catch { missedAt = now; return null; }
-    };
-    const [counts, put, puts] = await Promise.all([
-      store.queryJSON<{ machine: string; running: unknown; hour: unknown }>(countsSQL(now), { signal }), readDays(recent, today + 1, now, signal), older()]);
-    for (const p of [put, ...puts ?? []]) p();
-    again ||= wanted.length > stretch.length && now - missedAt >= RETRY; // the next stretch, right behind this answer
-    for (const day of [...recent < today ? [recent] : [], ...puts ? stretch : []]) {
+  /** Reads whole days, `first` to before `end`, and keeps them. */
+  async function readDays(first: number, end: number, { now, words }: Pick<Base, "now" | "words">, signal?: AbortSignal) {
+    const from = midnight(first), to = Math.min(now, midnight(end)), today = dayOf(now);
+    const rows = await ask<Row>(daysSQL(from, to, midnight(today - USUAL_DAYS - 1)), signal);
+    const inside = { h: (k: number) => k * H >= from && k * H < to, w: (k: number) => k * SLOT > from && k * SLOT <= to, q: (k: number) => k >= first * 4 && k < end * 4 };
+    for (const kind of ["h", "q", "w"] as const) for (const k of kept[kind].keys()) if (inside[kind](k)) kept[kind].delete(k);
+    for (const r of rows) {
+      const k = Number(r.k), mac = r.machine === "" ? "both" : r.machine as Mac;
+      if (mac !== "both") newest[mac] = Math.max(newest[mac], Number(r.last));
+      if (!inside[r.kind](k)) continue; // a window that reaches over the edge is not whole
+      const cell = kept[r.kind].get(k) ?? {};
+      cell[mac] = Number(r.n);
+      kept[r.kind].set(k, cell);
+    }
+    for (let day = first; day < Math.min(end, today); day++) {
       const waits: Partial<Record<Mac, number>> = {}, closed = midnight(day + 1) + CLOSES;
       for (const m of MACS) if ((words[m].heard || newest[m]) && (words[m].heard ? words[m].settled : newest[m]) < closed) waits[m] = words[m].any || newest[m];
       days.set(day, { at: now, waits });
+      failed.delete(day);
     }
-    const oldest = moment((today - KEEP_DAYS) * DAY + SIX)!;
-    for (const day of days.keys()) if (day < today - KEEP_DAYS) days.delete(day);
-    for (const k of kept.q.keys()) if (k < (today - KEEP_DAYS) * 4) kept.q.delete(k);
-    for (const kind of ["h", "w"] as const) for (const k of kept[kind].keys()) if (k * UNIT[kind] < oldest - DAY) kept[kind].delete(k);
+  }
+  /** Is a closed day not kept yet, or due to be read again? */
+  function due(day: number, { now, words }: Pick<Base, "now" | "words">) {
+    const have = days.get(day);
+    return !have || now - have.at >= (day >= dayOf(now) - YOUNG_DAYS ? REREAD : DAY)
+      || now - have.at >= REREAD && MACS.some(m => have.waits[m] !== undefined && (words[m].any || newest[m]) > have.waits[m]!);
+  }
 
-    let first = today;
-    while (first > today - KEEP_DAYS && days.has(first - 1)) first--;
-    const since = first > today - KEEP_DAYS ? midnight(first) : null;
+  // ---------- the closed days, behind the answer ----------
+  let size = STRETCH, misses = 0, rest = -Infinity; // days in the next try; days that failed alone, one after the other; and until when no closed day is read
+  /** Days that failed alone: when, and how often. */
+  const failed = new Map<number, { at: number; times: number }>();
+  const miss = (day: number, now: number) => { failed.set(day, { at: now, times: (failed.get(day)?.times ?? 0) + 1 }); };
+  /** The next days to read, as [first, end): the newest that are due, as many in a row as a try may have. */
+  function next(b: Base): [number, number] | null {
+    const today = dayOf(b.now);
+    if (b.now < rest) return null;
+    let end = 0, first = 0, alone = 0;
+    for (let day = today - 1; day >= today - KEEP_DAYS; day--) {
+      const lost = failed.get(day), wanted = !lost && due(day, b);
+      if (lost && b.now - lost.at >= RETRY * Math.min(lost.times, 12)) alone ||= day;
+      if (end && (!wanted || end - day > size)) break;
+      if (wanted) { end ||= day + 1; first = day; }
+    }
+    return end ? [first, end] : alone ? [alone, alone + 1] : null;
+  }
+  let older: Promise<void> | undefined;
+  /** Reads what is due, one stretch at a time, and gives the answer anew after each. Today's answer never waits for it. */
+  function catchUp() {
+    const base = latest, stretch = base && !older ? next(base) : null;
+    if (!base || !stretch) return;
+    const [first, end] = stretch;
+    older = readDays(first, end, base).then(() => { size = STRETCH; misses = 0; }, () => {
+      if (end - first > 1) { size = (end - first) >> 1; return; }
+      size = 1;
+      miss(first, base.now);
+      if (++misses > 1) rest = base.now + RETRY;
+    }).then(() => publish(latest!)).catch(() => {}).finally(() => { older = undefined; catchUp(); });
+  }
 
-    // From when to when each Mac is known. One without a single good word is known by its rows; one with neither is not known.
+  // ---------- the answer ----------
+  let latest: Base | undefined, last: AgentsAnswer | undefined;
+  /** From when to when each Mac is known. One without a single good word is known by its rows; one with neither is not known. */
+  function knownOf({ now, words }: Base) {
     const known = { m1: [Infinity, -Infinity], m4: [Infinity, -Infinity] } as Record<Mac, [number, number]>;
     for (const m of MACS) {
       let first = words[m].first || Infinity;
       for (const [k, cell] of kept.h) if (cell[m]) first = Math.min(first, k * H);
-      const last = words[m].heard || newest[m];
-      if (last) known[m] = [first, now - last > LATE ? last : now];
+      const end = words[m].heard || newest[m];
+      if (end) known[m] = [first, now - end > LATE ? end : now];
     }
+    return known;
+  }
+  /** Works the answer out from what is kept, and puts it in the place of the last one unless a newer count is there. */
+  async function publish(b: Base) {
+    // A late Mac's count at its last word. An older day can bring a Mac without words a later last event, so it is looked at again.
+    for (let missing: Mac[]; ;) {
+      const known = knownOf(b);
+      missing = MACS.filter(m => known[m][1] > 0 && known[m][1] < b.now && b.then[m]?.at !== known[m][1]);
+      if (!missing.length) break;
+      await Promise.all(missing.map(async m => { const at = known[m][1]; b.then[m] = { at, n: countOf(await ask<Count>(countsSQL(at)), m).now }; }));
+    }
+    if (b === latest) last = compose(b);
+  }
+  function compose(b: Base): AgentsAnswer {
+    const { now, counts } = b, today = dayOf(now), known = knownOf(b);
+    // The store drops an hour's rows one by one once they are 30 days old, so an hour is whole only when it began after that.
+    const from = Math.max(Math.ceil((now - KEEP_DAYS * DAY) / H), midnight(today - KEEP_DAYS) / H);
+    for (const map of [days, failed]) for (const day of map.keys()) if (day < today - KEEP_DAYS) map.delete(day);
+    for (const k of kept.q.keys()) if (k < (today - KEEP_DAYS) * 4) kept.q.delete(k);
+    for (const k of kept.h.keys()) if (k < from) kept.h.delete(k);
+    for (const k of kept.w.keys()) if (k * SLOT < from * H) kept.w.delete(k);
+
+    const unread: AgentsAnswer["unread"] = [];
+    for (let day = today - KEEP_DAYS; day < today; day++) {
+      if (days.has(day)) continue;
+      const start = midnight(day), end = midnight(day + 1), lost = failed.has(day) || now < rest, before = unread.at(-1);
+      if (before?.[1] === start && before[2] === lost) before[1] = end; else unread.push([start, end, lost]);
+    }
+    const missing = (t: number) => unread.some(([a, z]) => t >= a && t < z);
     const seen = MACS.filter(m => known[m][1] > 0), late = (m: Mac) => known[m][1] < now, live = seen.filter(m => !late(m));
     /** A bar's count: null outside what is known or read. Both together: null only where no Mac is known. */
-    const bar = (cell: Cell | undefined, who: typeof ALL[number], from: number, to: number) =>
-      from >= (since ?? 0) && (who === "both" ? MACS : [who]).some(m => to > known[m][0] && from <= known[m][1]) ? cell?.[who] ?? 0 : null;
+    const bar = (cell: Cell | undefined, who: typeof ALL[number], start: number, end: number) =>
+      !missing(start) && (who === "both" ? MACS : [who]).some(m => end > known[m][0] && start <= known[m][1]) ? cell?.[who] ?? 0 : null;
     const usual = (who: typeof ALL[number]) => {
       const macs = who === "both" ? seen : [who], all: number[] = [];
       if (!macs.length || macs.some(m => !live.includes(m))) return null; // the last hour is not known either
       for (let d = 1; d <= USUAL_DAYS; d++) {
         const t = moment(wall(now) - d * DAY), mark = t === null ? 0 : Math.floor(t / SLOT);
         if (t === null || macs.some(m => mark * SLOT - H < known[m][0])) continue;
-        if (mark * SLOT - H < (since ?? 0)) return null; // said once all fourteen days are there, never from some of them
+        if (missing(mark * SLOT - 1)) { // the day this window was read with
+          if (failed.has(dayOf(mark * SLOT - 1))) continue;
+          return null; // on its way: said once those days are there, not first from some of them
+        }
         all.push(kept.w.get(mark)?.[who] ?? 0);
       }
       return all.length >= USUAL_NEEDS ? middle(all) : null;
     };
-    const at = (rows: typeof counts, machine: string) => { const r = rows.find(x => x.machine === machine); return { now: Number(r?.running ?? 0), hour: Number(r?.hour ?? 0) }; };
-    const view = async (m: Mac): Promise<View> => {
-      if (!seen.includes(m)) return { now: null, hour: null, usual: null, heard: null, late: false };
-      if (!late(m)) return { ...at(counts, m), usual: usual(m), heard: now, late: false };
-      return { now: at(await store.queryJSON<typeof counts[number]>(countsSQL(known[m][1]), { signal }), m).now, hour: null, usual: null, heard: known[m][1], late: true };
-    };
-    const [m1, m4] = await Promise.all([view("m1"), view("m4")]);
+    const view = (m: Mac): View => !seen.includes(m) ? { now: null, hour: null, usual: null, heard: null, late: false }
+      : late(m) ? { now: b.then[m]!.n, hour: null, usual: null, heard: known[m][1], late: true }
+      : { ...countOf(counts, m), usual: usual(m), heard: now, late: false };
     // Both Macs: what is known now. With one Mac late or never seen it is the other's own number, and the page says so.
-    const both = live.length === 2 ? { ...at(counts, ""), usual: usual("both") }
-      : live.length ? { ...at(counts, live[0]!), usual: null } : { now: null, hour: null, usual: null };
-    const from = Math.floor(oldest / H), hours = Array.from({ length: Math.floor(now / H) - from + 1 }, (_, i) => from + i);
+    const both = live.length === 2 ? { ...countOf(counts, ""), usual: usual("both") }
+      : live.length ? { ...countOf(counts, live[0]!), usual: null } : { now: null, hour: null, usual: null };
+    const hours = Array.from({ length: Math.floor(now / H) - from + 1 }, (_, i) => from + i);
     const open = sixOf(now), six = Array.from({ length: BARS }, (_, i) => open - BARS + 1 + i), starts = [...six, open + 1].map(k => moment(k * SIX)!);
     const each = (read: (who: typeof ALL[number]) => (number | null)[]) => Object.fromEntries(ALL.map(who => [who, read(who)])) as Counts;
-    return { at: now, m1, m4, both, since,
+    return { at: now, m1: view("m1"), m4: view("m4"), both, unread,
       hours: { from: from * H, ...each(who => hours.map(k => bar(kept.h.get(k), who, k * H, (k + 1) * H))) },
       six: { t: starts.slice(0, BARS), ...each(who => six.map((k, i) => bar(kept.q.get(k), who, starts[i]!, starts[i + 1]!))) } };
   }
 
+  /** The counts of now and of the open day, with yesterday when it is not kept yet, or when a Refresh asks and it is due. */
+  async function build(force: boolean) {
+    const signal = AbortSignal.timeout(10_000), [clock] = await ask<Record<string, unknown>>(clockSQL, signal), now = Number(clock?.now);
+    if (!Number.isFinite(now)) throw Error("The store gave no time");
+    // The clock's words were read before the rows, so what a word promises is already stored.
+    const words = Object.fromEntries(MACS.map(m => [m, Object.fromEntries(["heard", "settled", "first", "any"]
+      .map(k => [k, Number(clock![`${m}_${k}`] ?? 0)]))])) as Record<Mac, Word>;
+    const today = dayOf(now), yesterday = !failed.has(today - 1) && (!days.has(today - 1) || force && due(today - 1, { now, words }));
+    const [counts] = await Promise.all([ask<Count>(countsSQL(now), signal), readDays(yesterday ? today - 1 : today, today + 1, { now, words }, signal)
+      .catch(e => { if (yesterday) miss(today - 1, now); throw e; })]); // the next count does without it
+    latest = { now, words, counts, then: {} };
+    await publish(latest);
+    return last!;
+  }
+
   // One build at a time. The last answer is handed out at once, however old, and the next one is worked out behind it.
-  let last: AgentsAnswer | undefined, built = 0, pending: Promise<AgentsAnswer> | undefined, again = false;
-  function rebuild(): Promise<AgentsAnswer> {
+  let tried = 0, old = false, pending: Promise<AgentsAnswer> | undefined, again = false;
+  function rebuild(force: boolean): Promise<AgentsAnswer> {
     again = false;
-    const run = build().then(answer => { built = Date.now(); return last = answer; }).finally(() => { pending = undefined; if (again) void rebuild(); });
+    const run = build(force).then(answer => { old = false; return answer; }, e => { old = true; throw e; })
+      .finally(() => { tried = Date.now(); pending = undefined; if (again) void rebuild(true); else catchUp(); });
     run.catch(() => {}); // it may have nobody waiting for it
     return pending = run;
   }
   async function read(force = false): Promise<AgentsAnswer> {
     if (pending) again ||= force;
-    else if (!last || force || Date.now() - built >= FRESH) void rebuild();
+    else if (!last || force || Date.now() - tried >= FRESH) void rebuild(force);
     return last ?? await pending!;
   }
   if (warm) void read().catch(() => {});
-  /** `working`: a newer answer than the last one given is being worked out. */
-  return Object.assign(read, { working: () => pending !== undefined });
+  return Object.assign(read, {
+    /** A newer answer than the last one given is being worked out. */
+    working: () => pending !== undefined || older !== undefined,
+    /** The newest count failed, so the answer is from the one before it. Not known while a count is under way. */
+    old: () => old && pending === undefined,
+  });
 }

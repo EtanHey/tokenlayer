@@ -4702,7 +4702,7 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
 const AGENTS_NOW = SATURDAY + 37 * 60_000;
 function serveAgents(scene: AgentScene = "usual") {
   let young = false; // a server that has just started
-  const state = { older: null as null | ReturnType<typeof Promise.withResolvers<void>>, asked: 0, paths: [] as string[], fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>> };
+  const state = { older: null as null | ReturnType<typeof Promise.withResolvers<void>>, asked: 0, paths: [] as string[], fail: false, down: false, bad: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>> };
   let at = AGENTS_NOW;
   const server = serve(async (r) => {
     const { pathname } = new URL(r.url);
@@ -4720,18 +4720,21 @@ function serveAgents(scene: AgentScene = "usual") {
   // Unless it is `young`, the server has been up for a while: it has read every day before the page asks.
   let ready = false;
   const early = (sql: string) => Number(/slot \* 300 >= (\d+)/.exec(sql)?.[1] ?? Infinity) * 1000 < at - 3 * 864e5;
-  const make = (name: AgentScene) => { ready = young; return agentsDashboard({ scene: name, origin: server.url.origin, now: () => at, before: (sql) => young && early(sql) ? state.older!.promise : undefined }); };
+  const make = (name: AgentScene) => { ready = young; return agentsDashboard({ scene: name, origin: server.url.origin, now: () => at, before: async (sql) => {
+    if (state.down || state.bad && early(sql)) throw Error("Store unavailable (render test)"); // the whole store, or its older days
+    if (young && early(sql)) await state.older!.promise;
+  } }); };
   let dashboard = make(scene);
   return { url: server.url.origin + "/agents", state, stop: () => { state.gate?.resolve(); state.older?.resolve(); server.stop(true); }, swap: (name: AgentScene, later = 0) => { at += later; dashboard = make(name); },
     restart() { young = true; state.older = Promise.withResolvers<void>(); dashboard = make("usual"); },
     hold() { state.gate = Promise.withResolvers<void>(); }, release() { state.gate?.resolve(); state.gate = null; } };
 }
-type AgentsView = Record<"both" | "m1" | "m4", { left: string; note: string; old: boolean; peak: string | null; scale: string[]; val: string | null; unread: number; said: string }> &
+type AgentsView = Record<"both" | "m1" | "m4", { left: string; note: string; old: boolean; peak: string | null; scale: string[]; val: string | null; unread: number; wait: number; still: number; soft: string | null; said: string }> &
   { updated: string; stale: boolean; at: string | null; ruler: string[]; days: string; wide: number; now: boolean; earlier: boolean; later: boolean; span: string; search: string; focus: string };
 const AGENTS_VIEW = `JSON.stringify({ ...Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => [c.dataset.p, {
     left: c.querySelector(".left").innerText.replace(/\\s+/g, " ").trim(), note: c.querySelector(".note").innerText.replace(/\\s+/g, " ").trim(), old: !!c.querySelector(".left .old"),
     peak: c.querySelector(".plot .peak")?.textContent ?? null, scale: [...c.querySelectorAll(".plot text.y")].map((t) => t.textContent), val: c.querySelector(".val")?.innerText ?? null,
-    unread: c.querySelectorAll(".unread").length, said: c.querySelector(".plot").getAttribute("aria-valuetext") }])),
+    unread: c.querySelectorAll(".unread").length, wait: c.querySelectorAll(".wait:not(.still)").length, still: c.querySelectorAll(".wait.still").length, soft: c.querySelector(".plot .soft")?.textContent ?? null, said: c.querySelector(".plot").getAttribute("aria-valuetext") }])),
   updated: document.getElementById("updated").innerText, stale: document.getElementById("updated").classList.contains("stale"), at: document.getElementById("at").hidden ? null : document.getElementById("at").textContent,
   ruler: [...document.querySelectorAll(".limits .d")].map((d) => d.innerText.replace(/\\s+/g, " ")), days: document.getElementById("shown").textContent, wide: document.documentElement.scrollWidth - innerWidth,
   now: !document.getElementById("to-now").hidden, earlier: document.getElementById("earlier").getAttribute("aria-disabled") === "false", later: document.getElementById("later").getAttribute("aria-disabled") === "false",
@@ -4764,8 +4767,7 @@ const AGENTS_TOUCH = `(() => {
   const name = (e) => (e.id || e.className.baseVal || e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 24), out = [];
   all.forEach(([a, p], i) => {
     if (p.left < -0.5 || p.right > innerWidth + 0.5) out.push(name(a) + " leaves the window");
-    // A readout lies over the bars and the peak on purpose.
-    for (const [b, q] of all.slice(i + 1)) if (!a.closest(".val") && !b.closest(".val") && p.left < q.right - 0.5 && q.left < p.right - 0.5 && p.top < q.bottom - 2.5 && q.top < p.bottom - 2.5) out.push(name(a) + " on " + name(b));
+    for (const [b, q] of all.slice(i + 1)) if (p.left < q.right - 0.5 && q.left < p.right - 0.5 && p.top < q.bottom - 2.5 && q.top < p.bottom - 2.5) out.push(name(a) + " on " + name(b));
   });
   return JSON.stringify(out);
 })()`;
@@ -4777,7 +4779,7 @@ agentsTest("three cards say how many work now, the last hour and a usual one, fr
   expect([m.m1.left, m.m4.left, m.updated, m.span, m.now, m.earlier, m.later]).toEqual(["3 working now", "6 working now", "Updated 17:37", "7d", false, true, false]);
   for (const c of [m.both, m.m1, m.m4]) expect(c.peak).toMatch(/^\d+ (Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d\d:00$/); // written on its own bar
   expect(m.ruler.at(-1)).toBe("Now");
-  expect(s.state.paths.filter((p) => p.startsWith("/api/") || p.endsWith(".js")).sort()).toEqual(["/agents.js", "/api/agents-page", "/shell.js"]);
+  expect(s.state.paths.filter((p) => p.startsWith("/api/") || p.endsWith(".js")).sort()).toEqual(["/agents.js", "/api/agents-page", "/months.js", "/shell.js"]);
 });
 
 agentsTest("the kept answer is drawn while the next one is on its way, which then lands in the same elements", async (s) => {
@@ -4797,30 +4799,56 @@ agentsTest("the kept answer is drawn while the next one is on its way, which the
   expect(await shared.evaluate(`window.first === document.querySelector("#card-m1 .plot")`)).toBe(true);
 });
 
-agentsTest("a server that has just started: today's numbers at once, its older days shaded until they are read, a kept week left standing", async (s) => {
+agentsTest("a server that has just started: today's numbers at once, its older days a moving band until they are read, a kept week left standing", async (s) => {
   s.restart();
   await shared.goto(s.url);
   const first = await agentsView((m) => m.both.left.startsWith("9"));
-  expect([first.both.left, first.both.unread, first.both.note, first.updated]).toEqual(["9 working now", 1, "17 in the last hour", "Updated 17:37"]);
+  expect([first.both.left, first.both.wait, first.both.still + first.both.unread, first.both.note, first.updated]).toEqual(["9 working now", 1, 0, "17 in the last hour", "Updated 17:37"]);
+  await shared.evaluate(`document.querySelector("#card-m1 .plot").focus(); document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); true`);
+  expect((await agentsView((m) => m.at !== null)).m1.val).toBe("Reading…");
+  await shared.evaluate(`document.activeElement.blur(); true`);
   s.state.older!.resolve();
-  const full = await agentsView((m) => m.both.note.includes("usually") && m.both.unread === 0);
+  const full = await agentsView((m) => m.both.note.includes("usually") && m.both.wait === 0);
   expect(full.earlier).toBe(true);
   s.restart(); // the browser holds the whole week now
   const asked = s.state.asked;
   await shared.goto(s.url);
   await until(shared, `"{}"`, () => s.state.asked > asked + 1); // it has the short answer, and has come back for more
-  expect(await agentsRead()).toMatchObject({ both: { left: "9 working now", unread: 0, peak: full.both.peak }, earlier: true });
+  expect(await agentsRead()).toMatchObject({ both: { left: "9 working now", unread: 0, wait: 0, peak: full.both.peak }, earlier: true });
+});
+
+agentsTest("days that could not be read say so, beside today's numbers", async (s) => {
+  s.state.bad = true;
+  s.restart();
+  await shared.goto(s.url);
+  const m = await agentsView((x) => x.both.still === 1);
+  expect(m).toMatchObject({ stale: false, both: { left: "9 working now", wait: 0, unread: 0, soft: "Could not be read" }, m1: { still: 1, soft: "Could not be read" } });
+  await shared.evaluate(`document.querySelector("#card-m1 .plot").focus(); document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); true`);
+  expect((await agentsView((x) => x.at !== null)).m1.val).toBe("Could not be read");
+  expect(await shared.evaluate(`getComputedStyle(document.querySelector("#card-m1 .wait.still")).animationName`)).toBe("none");
+});
+
+agentsTest("a Refresh whose new count fails says at once that the numbers are the old ones", async (s) => {
+  await shared.goto(s.url);
+  await agentsView((m) => m.both.left.startsWith("9") && !m.stale);
+  await until(shared, `JSON.stringify(document.getElementById("refresh-now").getAttribute("aria-busy"))`, (busy) => busy === "false");
+  s.state.down = true; // the server itself answers, with 200 and the answer it still has
+  await press("#refresh-now");
+  expect(await agentsView((m) => m.stale)).toMatchObject({ updated: "Updated 17:37", both: { left: "9 working now" } });
+  s.state.down = false;
+  await press("#refresh-now");
+  await agentsView((m) => !m.stale);
 });
 
 agentsTest("a first load that fails says No reading and no number; one that fails later keeps the numbers with their time", async (s) => {
   s.hold();
   await shared.goto(s.url);
   const wait = await agentsRead();
-  expect([wait.both.left, wait.updated, wait.both.scale, wait.both.unread]).toEqual(["", "Reading…", [], 0]);
+  expect([wait.both.left, wait.updated, wait.both.scale, wait.both.wait]).toEqual(["", "Reading…", [], 1]);
   s.state.fail = true;
   s.release();
   const none = await agentsView((m) => m.stale);
-  expect([none.updated, none.both.left, none.m1.left, none.m4.note, none.earlier]).toEqual(["No reading", "No reading", "No reading", "", false]);
+  expect([none.updated, none.both.left, none.m1.left, none.m4.note, none.earlier, none.m1.still, none.m1.soft]).toEqual(["No reading", "No reading", "No reading", "", false, 1, "Could not be read"]);
   s.state.fail = false;
   await press("#refresh-now");
   await agentsView((m) => m.both.left.startsWith("9") && !m.stale);
@@ -4831,12 +4859,12 @@ agentsTest("a first load that fails says No reading and no number; one that fail
   await shared.evaluate(`Date.now = () => ${AGENTS_NOW + 25 * 60_000}; window.minute(); true`);
   const old = await agentsView((m) => m.both.old);
   expect(old.both).toMatchObject({ left: "9 at 17:37", note: "" });
-  expect(old.both.unread).toBe(1); // the hour that began since then
+  expect([old.both.still, old.both.wait]).toEqual([1, 0]); // the hour that began since then
 });
 
 for (const [scene, want] of Object.entries({
-  late: { m1: { left: "1 at 13:17", note: "No word from this Mac since 13:17", old: true, unread: 1 }, both: { left: "6 working now", note: expect.stringMatching(/ M1 not counted$/) } },
-  never: { m1: { left: "No reading", note: "Nothing from this Mac in the last 30 days", scale: [], unread: 1 }, both: { left: "6 working now", note: expect.stringMatching(/ M1 not counted$/) } },
+  late: { m1: { left: "1 at 13:17", note: "No word from this Mac since 13:17", old: true, unread: 1 }, both: { left: "6 working now", note: expect.stringMatching(/ M1 not counted$/), unread: 1 }, m4: { unread: 0 } },
+  never: { m1: { left: "No reading", note: "Nothing from this Mac in the last 30 days", scale: [], unread: 1 }, both: { left: "6 working now", note: expect.stringMatching(/ M1 not counted$/), unread: 1 }, m4: { unread: 0 } },
   none: { m1: { left: "No reading" }, m4: { left: "No reading" }, both: { left: "No reading", note: "", peak: null } },
   zero: { m1: { left: "0 working now" }, both: { left: "0 working now", note: expect.stringMatching(/^0 in the last hour usually/) } },
   young: { m1: { left: "3 working now", note: "5 in the last hour" }, both: { note: "17 in the last hour", unread: 1 }, earlier: false },
@@ -4892,12 +4920,40 @@ agentsTest("earlier weeks: the arrows, the way back to now, the oldest week, and
   await press('#agents-span [data-value="30d"]');
   const month = await agentsView((m) => m.span === "30d");
   expect([month.now, month.earlier, month.later, month.search, month.ruler.at(-1)]).toEqual([false, false, false, "?span=30d", "Now"]);
-  expect(month.both.peak).toMatch(/^\d+ \w{3} \d+ \w{3}$/);
+  expect(month.both.peak).toMatch(/^\d+ \w{3} \d+ \w{3}, (00:00 to 06:00|06:00 to 12:00|12:00 to 18:00|18:00 to (00:00|now))$/); // a bar is six hours
   await shared.goto(s.url + "?span=30d"); // a saved link opens the same span
   expect((await agentsView((m) => m.both.left.startsWith("9"))).span).toBe("30d");
   await press('#agents-span [data-value="7d"]');
   expect((await agentsView((m) => m.span === "7d")).search).toBe("");
 });
+
+agentsTest("going back, the days say their month, and the arrows stay with them on every width", async (s) => {
+  await shared.goto(s.url);
+  expect((await agentsView((m) => m.both.left.startsWith("9"))).ruler.join()).not.toMatch(/[A-Z][a-z]{2} \d+ [A-Z][a-z]{2}|^\d/);
+  for (let i = 0; i < 4; i++) {
+    await press("#earlier");
+    const { ruler } = await agentsRead(), said = ruler.filter((d) => /^\d+ [A-Z][a-z]{2}$/.test(d));
+    expect([i, ruler[0]]).toEqual([i, said[0]!]); // the first day shown
+    expect(said.slice(1).every((d) => d.startsWith("1 "))).toBe(true);
+    expect(ruler.filter((d) => /^[A-Z][a-z]{2} 1$/.test(d))).toEqual([]); // no first of a month without its name
+  }
+  for (const width of [390, 900, 1440]) {
+    await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 400, deviceScaleFactor: 1, mobile: width < 600 });
+    const top = `JSON.stringify((() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); return { y: scrollY, arrow: r("#earlier").top, foot: r("#earlier").bottom, ruler: r(".ruler").top, days: r(".ruler").bottom, card: r("#card-m4").top }; })())`;
+    await shared.evaluate("scrollTo(0, 260); true");
+    const at = await until(shared, top, (m) => m.y > 200);
+    expect([width, at.arrow >= 0, at.foot <= at.days, at.ruler >= 0 && at.ruler < 60]).toEqual([width, true, true, true]);
+    await shared.evaluate("scrollTo(0, 0); true");
+  }
+});
+
+agentsTest("on a phone every chart says the top of its own scale", async (s) => {
+  await shared.goto(s.url);
+  const m = await agentsView((x) => x.both.left.startsWith("9"));
+  const seen = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".plot text.y")].map((t) => { const r = t.getBoundingClientRect(), p = t.closest(".plot").getBoundingClientRect(); return [t.textContent, r.width > 0 && r.left >= p.left - 1 && r.top >= p.top]; }))`));
+  expect(seen).toEqual([m.both, m.m1, m.m4].map((c) => [c.scale[0], true]));
+  expect(new Set(seen.map(([n]: [string]) => n)).size).toBeGreaterThan(1); // each Mac has its own
+}, { width: 390 });
 
 agentsTest("no words touch and nothing moves sideways, from 360 to 1920 px, in every state", async (s) => {
   const wrong: string[] = [];

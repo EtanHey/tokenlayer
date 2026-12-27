@@ -12,10 +12,12 @@ const dir = import.meta.dir, frames = resolve(".local/proof-frames"), at = SATUR
 Date.now = () => at; // one time for the server, the store and the page
 const browser = await chromium.launch({ executablePath: process.argv[3] }); // Headless, its own.
 type Side = "before" | "after";
-async function open(side: Side, width: number, height: number, scene: SceneName = "usual") {
+type Older = "held" | "failed"; // a server that has just started: its older days are on their way, or cannot be read
+async function open(side: Side, width: number, height: number, scene: SceneName = "usual", older?: Older) {
   const root = resolve(side === "before" ? ".local/proof-base" : ".", "src/dashboard");
   const { createHandler } = await import(root + "/server.ts"), { page } = await import(root + "/page.ts");
-  const d = agentsDashboard({ scene, now: () => at, createHandler, page }), phone = width < 600, net = { fail: false, weight: 0 };
+  const before = (sql: string) => Number(/slot \* 300 >= (\d+)/.exec(sql)?.[1] ?? Infinity) * 1000 > at - 3 * 864e5 || !older ? undefined : older === "held" ? new Promise<void>(() => {}) : Promise.reject(Error("Timeout exceeded"));
+  const d = agentsDashboard({ scene, now: () => at, createHandler, page, before }), phone = width < 600, net = { fail: false, weight: 0 };
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: "dark", hasTouch: phone, isMobile: phone }), tab = await context.newPage();
   tab.on("pageerror", (e: Error) => { throw e; });
   await tab.clock.setFixedTime(new Date(at));
@@ -27,19 +29,20 @@ async function open(side: Side, width: number, height: number, scene: SceneName 
     await route.fulfill({ status: r.status, headers: Object.fromEntries(r.headers), body: Buffer.from(await r.arrayBuffer()) }).catch(() => {});
   });
   await tab.goto("https://dash.test/agents");
-  await tab.locator("#refresh-now:not([aria-busy=true])").waitFor();
+  await tab.locator(older === "held" ? "#card-m4 .tower" : "#refresh-now:not([aria-busy=true])").first().waitFor({ state: "attached" });
   await tab.evaluate(() => document.fonts.ready);
   await tab.waitForTimeout(250);
   return { tab, context, net };
 }
-async function picture(name: string, side: Side, width: number, o: { scene?: SceneName; act?: (tab: any, net: { fail: boolean }) => Promise<unknown> } = {}) {
-  const { tab, context, net } = await open(side, width, width < 600 ? 1240 : 900, o.scene);
+async function picture(name: string, side: Side, width: number, o: { scene?: SceneName; older?: Older; height?: number; act?: (tab: any, net: { fail: boolean }) => Promise<unknown> } = {}) {
+  const { tab, context, net } = await open(side, width, o.height ?? (width < 600 ? 1240 : 900), o.scene, o.older);
   if (o.act) { await o.act(tab, net); await tab.waitForTimeout(300); }
   if (side === "after") assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, name);
   await tab.screenshot({ path: `${dir}/${name}.png`, animations: "disabled" });
   await context.close();
 }
 const back = async (tab: any) => { await tab.locator("#earlier").click(); await tab.mouse.move(2, 2); };
+const down = async (tab: any) => { await back(tab); await tab.evaluate(() => scrollTo(0, 330)); };
 const month = async (tab: any) => { await tab.locator('#agents-span [data-value="30d"]').click(); await tab.mouse.move(2, 2); };
 const point = async (tab: any) => { // the same bar on each: a third from the right
   const p = await tab.locator("#card-m4 .plot").boundingBox();
@@ -58,6 +61,7 @@ try {
     }
   }));
   await Promise.all([picture("1440-none", "after", 1440, { scene: "none" }), picture("1440-zero", "after", 1440, { scene: "zero" }), picture("1440-young", "after", 1440, { scene: "young" }),
+    picture("1440-starting", "after", 1440, { older: "held" }), picture("1440-unread", "after", 1440, { older: "failed" }), picture("390-scrolled", "after", 390, { act: down, height: 720 }),
     picture("1440-failed", "after", 1440, { act: async (tab, net) => { net.fail = true; await tab.locator("#refresh-now").click(); await tab.mouse.move(2, 2); } })]);
 
   // The recording: the hand over a card, back twice, the hand again, then Now. Frames are taken as fast as they come and

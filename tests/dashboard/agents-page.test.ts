@@ -1,7 +1,7 @@
 // The Agents page without a browser: how the server counts (src/agents/answer.ts), and the page's own reading of an
 // answer (src/dashboard/agents.js). The page in Chrome is tested in tools-render.test.ts, the SQL on a real ClickHouse in
 // tests/integration/agents-page.it.test.ts.
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import type { AgentsAnswer } from "../../src/agents/answer";
@@ -26,6 +26,15 @@ async function settled(d: ReturnType<typeof agentsDashboard>, init?: RequestInit
   return await r.json() as AgentsAnswer;
 }
 const answer = (o: Options) => settled(agentsDashboard(o));
+/** Which whole days a question for days asks for, as [the oldest, the newest] days before now's own; null for any other question. */
+function daysOf(sql: string, now: number) {
+  if (!sql.includes("arrayMap(i -> ('w'")) return null;
+  const from = Number(/slot \* 300 >= (\d+)/.exec(sql)![1]) * 1000, to = Number([...sql.matchAll(/Milli\((\d+)\)/g)][1]![1]), ago = (t: number) => Math.round((midnight(now) - midnight(t)) / DAY);
+  return [ago(from), ago(to - 1)] as [number, number];
+}
+/** The days asked for since the last look. */
+const asked = (d: ReturnType<typeof agentsDashboard>, now: number) => d.state.asked.splice(0).map((sql) => daysOf(sql, now)!);
+const hourAt = (a: AgentsAnswer, t: number, id: Mac | "both" = "m4") => a.hours[id][Math.floor((t - a.hours.from) / H)];
 
 // ---------- the server's part ----------
 test("a conversation seen on both Macs counts once for both, and only counts leave the server", async () => {
@@ -33,7 +42,7 @@ test("a conversation seen on both Macs counts once for both, and only counts lea
     write("m1", "shared", now - 2 * MIN), write("m4", "shared", now - MIN), write("m4", "solo", now - 30 * MIN), write("m1", "before", now - 61 * MIN)] });
   const r = await d.ask("/api/agents-page"), text = await r.text(), a = JSON.parse(text) as AgentsAnswer;
   expect([a.m1, a.m4, a.both].map((c) => [c.now, c.hour])).toEqual([[1, 1], [1, 2], [1, 2]]);
-  expect(Object.keys(a).sort()).toEqual(["at", "both", "hours", "m1", "m4", "since", "six"]);
+  expect(Object.keys(a).sort()).toEqual(["at", "both", "hours", "m1", "m4", "six", "unread"]);
   expect(text).not.toMatch(/shared|solo|before/);
   // The hour so far, and the one before it.
   expect([a.hours.m1.slice(-2), a.hours.m4.slice(-2), a.hours.both.slice(-2)]).toEqual([[1, 1], [0, 2], [1, 2]]);
@@ -109,44 +118,69 @@ test("unknown is never 0: a Mac that never sent, both of them, and a Mac that an
   expect([quiet.m1.now, quiet.m1.late, quiet.m4.now]).toEqual([1, false, null]);
 });
 
-test("closed days are read once; the open day every time; a day that closes is read again with its last rows", async () => {
-  let now = SATURDAY;
-  const writes = [write("m4", "old", now - 9 * DAY)], d = agentsDashboard({ now: () => now, writes, words: heardFrom(now) });
-  const today = midnight(now), tomorrow = today + DAY, from = () => d.state.asked.splice(0).map((sql) => Number(/slot \* 300 >= (\d+)/.exec(sql)![1]) * 1000);
-  await settled(d);
-  // First today and yesterday; then the days before them, eight at a time, each beside today's own read.
-  expect(from()).toEqual([1, 0, 9, 0, 17, 0, 25, 0, 30].map((n) => midnight(now, n)));
-  // What the kept days hold no longer depends on the store.
-  d.state.writes = [write("m4", "today", now - MIN)];
-  const a = await settled(d, again);
-  expect(from()).toEqual([today]);
-  expect(a.hours.m4.filter((n) => n).length).toBe(2);
-  // Ten minutes past midnight, then an hour past it: only then every Mac's last rows of that day are sure to be in.
-  for (const [later, read] of [[7 * H + 10 * MIN, [today, tomorrow]], [7 * H + 15 * MIN, [tomorrow]], [8 * H, [today]], [9 * H, [tomorrow]]] as const) {
-    now = SATURDAY + later;
-    d.state.words = heardFrom(now);
-    await settled(d, again);
-    const starts = from();
-    expect([later / MIN, Math.min(...starts)]).toEqual([later / MIN, Math.min(...read)]);
-  }
+test("a closed day is read again now and then: rows that come after every good word still reach its bar and the usual hour", async () => {
+  const start = SATURDAY + 37 * MIN;
+  let now = start;
+  // The hour before this time of day held 2, 1, 3, 4 ... 14 conversations on the last 14 days: one of them two days ago.
+  const rows = [2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].flatMap((n, i) => Array.from({ length: n }, (_, k) => write("m4", `d${i}-${k}`, start - (i + 1) * DAY - 20 * MIN)));
+  const late = (days: number) => Array.from({ length: 20 }, (_, k) => write("m4", `late${days}-${k}`, start - days * DAY - 20 * MIN));
+  const d = agentsDashboard({ now: () => now, words: heardFrom(now), writes: rows }), step = async (ms: number) => { now += ms; d.state.words = heardFrom(now); return await settled(d, again); };
+  const bar = (a: AgentsAnswer, days: number) => hourAt(a, start - days * DAY - 20 * MIN), first = await settled(d);
+  expect([first.m4.usual, bar(first, 2), bar(first, 9)]).toEqual([8, 1, 9]);
+  d.state.writes = [...rows, ...late(2), ...late(9)]; // both Macs gave good words long after those days
+  const soon = await step(11 * MIN);
+  expect([soon.m4.usual, bar(soon, 2), bar(soon, 9)]).toEqual([9, 21, 9]);
+  expect(bar(await step(23 * H), 9)).toBe(9);
+  expect(bar(await step(H), 9)).toBe(29);
+});
+
+test("what an open page asks for: today every minute, three closed days every ten, the older ones once a day", async () => {
+  let now = midnight(SATURDAY) + 9 * H;
+  const d = agentsDashboard({ now: () => now, writes: [], words: heardFrom(now) }), all: [number, number][] = [];
+  const later = async (ms: number, init?: RequestInit) => { setSystemTime(now += ms); d.state.words = heardFrom(now); await settled(d, init); return asked(d, now); };
+  try {
+    setSystemTime(now);
+    // After a start: today and yesterday, then the days before them, eight at a time and one stretch after the other.
+    expect(await later(0)).toEqual([[1, 0], [9, 2], [17, 10], [25, 18], [30, 26]]);
+    for (let i = 0; i < 60; i++) all.push(...await later(MIN));
+    expect(all.filter(([, to]) => to === 0)).toHaveLength(60);
+    expect(all.filter(([, to]) => to > 0)).toEqual(Array(6).fill([3, 1]));
+    // A Refresh reads yesterday with today when it is due; nothing else goes in front of the answer.
+    expect(await later(10 * MIN, again)).toEqual([[1, 0], [3, 2]]);
+    // The next morning: the day that has closed, the young ones, and those that were read a day ago. The fourth was read later than that.
+    expect(await later(23 * H)).toEqual([[1, 0], [3, 2], [12, 5], [20, 13], [28, 21], [30, 29]]);
+  } finally { setSystemTime(); }
 });
 
 test("a Mac that comes back brings the days it was away, and they are read again then", async () => {
   let now = SATURDAY;
-  const away = now - 60 * H, m4 = () => ({ first: now - 30 * DAY, last: now - 20_000 });
-  const d = agentsDashboard({ now: () => now, writes: [], words: { m1: { first: now - 30 * DAY, last: away }, m4: m4() } });
-  expect((await settled(d)).hours.m1.at(-30)).toBeNull();
-  d.state.asked.length = 0;
+  const kept = now - 5 * DAY, gone = { first: now - 30 * DAY, last: kept - 12 * H }, here = () => ({ first: now - 30 * DAY, last: now - 20_000 });
+  const d = agentsDashboard({ now: () => now, writes: [], words: { m1: gone, m4: here() } });
+  expect(hourAt(await settled(d), kept, "m1")).toBeNull();
+  asked(d, now);
   now += 15 * MIN;
-  d.state.words = { m1: { first: now - 30 * DAY, last: away }, m4: m4() };
+  d.state.words = { m1: gone, m4: here() };
   await settled(d, again);
-  expect(d.state.asked).toHaveLength(1); // still away: today only
+  expect(asked(d, now)).toEqual([[1, 0], [3, 2]]); // still away: only what is read again anyway
   now += 15 * MIN;
-  d.state.words = { m1: m4(), m4: m4() };
-  d.state.writes = [write("m1", "kept", now - 30 * H)];
+  d.state.words = { m1: here(), m4: here() };
+  d.state.writes = [write("m1", "kept", kept + MIN)];
   const a = await settled(d, again);
-  expect(a.hours.m1.at(-31)).toBe(1);
-  expect(a.hours.m1.at(-30)).toBe(0);
+  expect([hourAt(a, kept, "m1"), hourAt(a, kept + H, "m1")]).toEqual([1, 0]);
+});
+
+test("an hour the store has begun to drop is not known: after a start, and in what was kept", async () => {
+  let now = SATURDAY + 37 * MIN;
+  const start = now, all = Array.from({ length: 200 }, (_, i) => write("m4", "x" + i, start - 30 * DAY - 12 * H + i * 10 * MIN));
+  // What a server finds that has just started: the rows of the last 30 days.
+  const d = agentsDashboard({ now: () => now, words: heardFrom(now, 40), writes: all.filter((w) => w.t >= start - 30 * DAY) });
+  const edge = (a: AgentsAnswer) => { const v = TL.bars(a, "7d", 4, now), i = v.t.findIndex((t: number) => t >= now - 30 * DAY); return plain(v.m4.slice(i - 3, i + 2)); };
+  expect(edge(await settled(d))).toEqual([null, null, null, 6, 6]);
+  now += 3 * H;
+  d.state.words = heardFrom(now, 40);
+  const a = await settled(d, again);
+  expect(edge(a)).toEqual([null, null, null, 6, 6]);
+  expect(a.six.t[0]!).toBeGreaterThan(now - 30 * DAY); // the 30 days of six-hour bars never reach that far
 });
 
 test("the first answer waits for today and yesterday only; what is not read yet is unknown, never 0 and never a usual hour", async () => {
@@ -154,41 +188,105 @@ test("the first answer waits for today and yesterday only; what is not read yet 
   const now = SATURDAY + 37 * MIN, end = await answer({ now: () => now }), read = async () => await (await d.ask("/api/agents-page")).json() as AgentsAnswer;
   // Every stretch of older days is held until the answer before it was looked at.
   const d = agentsDashboard({ now: () => now, before: (sql) => Number(/slot \* 300 >= (\d+)/.exec(sql)?.[1] ?? Infinity) * 1000 < midnight(now, 1) ? gate.promise : undefined });
-  const seen = [await read()];
-  while (seen.at(-1)!.since !== null) {
+  const seen = [await read()], since = (a: AgentsAnswer) => a.unread.at(-1)?.[1] ?? 0;
+  while (seen.at(-1)!.unread.length && seen.length < 9) {
     const held = gate;
     gate = Promise.withResolvers();
     held.resolve();
     let a = await read();
-    for (let i = 0; a.since === seen.at(-1)!.since && i < 500; i++) { await Bun.sleep(1); a = await read(); }
+    for (let i = 0; since(a) === since(seen.at(-1)!) && i < 500; i++) { await Bun.sleep(1); a = await read(); }
     seen.push(a);
   }
-  expect(end.since).toBeNull();
-  expect(seen.map((a) => a.since)).toEqual([midnight(now, 1), midnight(now, 9), midnight(now, 17), midnight(now, 25), null]);
+  expect(end.unread).toEqual([]);
+  expect(seen.map((a) => a.unread)).toEqual([...[1, 9, 17, 25].map((n) => [[midnight(now, 30), midnight(now, n), false] as [number, number, boolean]]), []]); // on their way
   for (const a of seen) {
     expect([a.m1.now, a.m1.hour, a.both.now, a.both.hour]).toEqual([end.m1.now, end.m1.hour, end.both.now, end.both.hour]);
-    expect(a.both.usual).toBe((a.since ?? 0) > midnight(now, 14) ? null : end.both.usual);
+    expect(a.both.usual).toBe(since(a) > midnight(now, 14) ? null : end.both.usual);
     for (const id of ["m1", "m4", "both"] as const) {
-      expect(a.hours[id]).toEqual(end.hours[id].map((n, i) => end.hours.from + i * H < (a.since ?? 0) ? null : n));
-      expect(a.six[id]).toEqual(end.six[id].map((n, i) => end.six.t[i]! < (a.since ?? 0) ? null : n));
+      expect(a.hours[id]).toEqual(end.hours[id].map((n, i) => end.hours.from + i * H < since(a) ? null : n));
+      expect(a.six[id]).toEqual(end.six[id].map((n, i) => end.six.t[i]! < since(a) ? null : n));
     }
   }
   expect(end.both.usual).toBeGreaterThan(0);
 });
 
-test("a stretch of older days that fails takes nothing from today's numbers, and is asked for again five minutes later", async () => {
-  let now = SATURDAY + 37 * MIN, slow = true;
-  const old = () => midnight(now, 9), d = agentsDashboard({ now: () => now, before: (sql) => { if (slow && sql.includes(`slot * 300 >= ${old() / 1000}`)) throw Error("Timeout exceeded"); } });
-  const starts = () => d.state.asked.splice(0).length;
+test("a stretch that always times out is tried smaller, and full again once one went through", async () => {
+  const now = SATURDAY + 37 * MIN, tries: ([number, number] | null)[] = [];
+  const d = agentsDashboard({ now: () => now, before: (sql) => { const x = daysOf(sql, now); if (x) tries.push(x); if (x && x[0] - x[1] >= 4) throw Error("Timeout exceeded"); } }); // five days are too many
   const a = await settled(d);
-  expect([a.since, a.both.now! > 0, a.both.usual]).toEqual([midnight(now, 1), true, null]);
-  starts();
+  expect(a.unread).toEqual([]);
+  expect(tries.slice(0, 6)).toEqual([[1, 0], [9, 2], [5, 2], [13, 6], [9, 6], [17, 10]]);
+  expect(a.both.usual).toBeGreaterThan(0);
+});
+
+test("one day that always fails is a hole of its own: the days before it are read, and it is tried again later, alone", async () => {
+  let now = SATURDAY + 37 * MIN, bad = true;
+  const d = agentsDashboard({ now: () => now, before: (sql) => { const x = daysOf(sql, now); if (bad && x && x[0] >= 5 && x[1] <= 5) throw Error("Timeout exceeded"); } });
+  const end = await answer({ now: () => now }), a = await settled(d), hole = [midnight(now, 5), midnight(now, 4)] as const, inside = (t: number) => t >= hole[0] && t < hole[1];
+  expect(a.unread).toEqual([[...hole, true]]);
+  for (const id of ["m1", "m4", "both"] as const) {
+    expect(a.hours[id]).toEqual(end.hours[id].map((n, i) => inside(end.hours.from + i * H) ? null : n));
+    expect(a.six[id]).toEqual(end.six[id].map((n, i) => inside(end.six.t[i]!) ? null : n));
+  }
+  expect(a.both.usual).toBeGreaterThan(0); // from the thirteen other days
+  asked(d, now);
+  now += 4 * MIN;
+  await settled(d, again);
+  expect(asked(d, now)).toEqual([[0, 0]]);
+  bad = false;
   now += 2 * MIN;
-  const b = await settled(d, again);
-  expect([b.at, b.since, starts()]).toEqual([now, midnight(now, 1), 1]); // today alone: the store is left in peace
+  expect((await settled(d, again)).unread).toEqual([]);
+  expect(asked(d, now)).toEqual([[0, 0], [5, 5]]);
+});
+
+test("a yesterday that cannot be read does not keep today's numbers away", async () => {
+  let now = SATURDAY + 37 * MIN, bad = false;
+  const d = agentsDashboard({ now: () => now, before: (sql) => { const x = daysOf(sql, now); if (bad && x && x[0] >= 1 && x[1] <= 1) throw Error("Timeout exceeded"); } });
+  await settled(d);
+  bad = true;
+  for (const later of [11 * MIN, MIN]) { now += later; await settled(d, again); } // the first Refresh reads it with today, the next one does without
+  expect((await settled(d)).at).toBe(now);
+  const young = agentsDashboard({ now: () => now, before: (sql) => { const x = daysOf(sql, now); if (x && x[0] >= 1 && x[1] <= 1) throw Error("Timeout exceeded"); } });
+  expect((await young.ask("/api/agents-page")).status).toBeGreaterThanOrEqual(500);
+  const a = await settled(young);
+  expect([a.both.now! > 0, a.unread]).toEqual([true, [[midnight(now, 1), midnight(now), true]]]);
+});
+
+test("when every older read fails, today's numbers stand, the store is left in peace, and all of it comes once it can", async () => {
+  let now = SATURDAY + 37 * MIN, slow = true, tries = 0;
+  const d = agentsDashboard({ now: () => now, before: (sql) => { const x = daysOf(sql, now); if (x) tries++; if (slow && x && x[1] > 0) throw Error("Timeout exceeded"); } });
+  const a = await settled(d);
+  expect([a.unread, a.both.now! > 0, a.both.usual, tries]).toEqual([[[midnight(now, 30), midnight(now, 1), true]], true, null, 6]); // 8, 4, 2 and 1 days, and one other day
+  now += 2 * MIN;
+  expect([(await settled(d, again)).at, tries]).toEqual([now, 7]); // today alone
   slow = false;
   now += 4 * MIN;
-  expect((await settled(d, again)).since).toBeNull();
+  expect((await settled(d, again)).unread).toEqual([]);
+});
+
+test("never more than two questions at once, and today's answer waits for no older day", async () => {
+  let now = SATURDAY + 37 * MIN, running = 0, most = 0, gate: Promise<void> | undefined;
+  const d = agentsDashboard({ now: () => now, words: { m1: { first: 1, last: now - H }, m4: { first: 1, last: now - 2 * H } }, before: async (sql) => {
+    most = Math.max(most, ++running);
+    try { await Bun.sleep(1); if ((daysOf(sql, now)?.[1] ?? 0) > 0) await gate; } finally { running--; }
+  } });
+  await settled(d);
+  now += 11 * MIN;
+  await Promise.all([settled(d, again), settled(d, again), settled(d)]);
+  expect(most).toBe(2);
+  // The older days are held at the store: a Refresh still brings today's new numbers.
+  const held = Promise.withResolvers<void>();
+  gate = held.promise;
+  for (let i = 0; i < 3; i++) {
+    now += 11 * MIN;
+    const ask = async (init?: RequestInit) => await (await d.ask("/api/agents-page", init)).json() as AgentsAnswer;
+    let a = await ask(again);
+    for (let k = 0; a.at !== now && k < 300; k++) { await Bun.sleep(1); a = await ask(); }
+    expect(a.at).toBe(now);
+  }
+  expect([running, most]).toEqual([1, 2]);
+  held.resolve();
+  await settled(d);
 });
 
 test("the last answer is given at once while the next is worked out; a failed one keeps the numbers and their time", async () => {
@@ -203,7 +301,14 @@ test("the last answer is given at once while the next is worked out; a failed on
   down = true;
   gate.resolve(); gate = null;
   await Bun.sleep(5);
-  expect((await (await d.ask("/api/agents-page", again)).json() as AgentsAnswer).at).toBe(first.at);
+  // The count that was asked for failed: the old answer comes with 200, and says at once that it is the old one.
+  const failed = await d.ask("/api/agents-page");
+  expect([failed.status, failed.headers.get("X-Tokenlayer-Old"), failed.headers.get("X-Tokenlayer-Pending"), (await failed.json() as AgentsAnswer).at]).toEqual([200, "1", null, first.at]);
+  down = false;
+  const next = await d.ask("/api/agents-page", again);
+  expect([next.headers.get("X-Tokenlayer-Old"), next.headers.get("X-Tokenlayer-Pending")]).toEqual([null, "1"]); // not known yet
+  expect((await settled(d)).at).toBe(now);
+  expect((await d.ask("/api/agents-page")).headers.get("X-Tokenlayer-Old")).toBeNull();
   // Nothing was ever read: the page is told so, and gets no numbers.
   expect((await agentsDashboard({ before: () => { throw Error("offline"); } }).ask("/api/agents-page")).status).toBeGreaterThanOrEqual(500);
 });
@@ -215,13 +320,13 @@ test("a half answer never reaches the page", () => {
   expect(plain(TL.usable({ ...base, extra: 1 }))).toEqual(plain(base));
   const spoil = (change: (a: any) => void) => { const a = plain(base); change(a); return TL.usable(a); };
   for (const change of [(a: any) => { delete a.m1; }, (a: any) => { a.m1.now = "3"; }, (a: any) => { a.m4.now = -1; }, (a: any) => { a.m4.hour = null; }, (a: any) => { a.hours.m1.pop(); },
-    (a: any) => { a.six.both[3] = 1.5; }, (a: any) => { a.six.t[4] = a.six.t[3]; }, (a: any) => { a.at = null; }, (a: any) => { a.hours.from += 5; }, (a: any) => { a.m1.late = true; a.m1.heard = null; }])
+    (a: any) => { a.six.both[3] = 1.5; }, (a: any) => { a.six.t[4] = a.six.t[3]; }, (a: any) => { a.at = null; }, (a: any) => { delete a.unread; }, (a: any) => { a.unread = [[2, 1, true]]; }, (a: any) => { a.unread = [[1, 2]]; },(a: any) => { a.hours.from += 5; }, (a: any) => { a.m1.late = true; a.m1.heard = null; }])
     expect([String(change), spoil(change)]).toEqual([String(change), null]);
   expect(TL.usable(null)).toBeNull();
 });
 
 test("days the server has not read yet are drawn from the answer before; a day it did read is not", () => {
-  const since = midnight(at, 1), cut = (a: any) => { for (const id of ["m1", "m4", "both"]) { a.hours[id] = a.hours[id].map((n: any, i: number) => a.hours.from + i * H < since ? null : 7); a.six[id] = a.six[id].map((n: any, i: number) => a.six.t[i] < since ? null : 7); } return { ...a, since }; };
+  const since = midnight(at, 1), cut = (a: any) => { for (const id of ["m1", "m4", "both"]) { a.hours[id] = a.hours[id].map((n: any, i: number) => a.hours.from + i * H < since ? null : 7); a.six[id] = a.six[id].map((n: any, i: number) => a.six.t[i] < since ? null : 7); } return { ...a, unread: [[a.hours.from - H, since, false]] }; };
   const young = TL.usable(cut(plain(base))), a = plain(TL.filled(young, base)), before = (since - base.hours.from) / H;
   expect(a.hours.both).toEqual([...base.hours.both.slice(0, before), ...base.hours.both.slice(before).map(() => 7)]);
   expect(a.six.m4).toEqual(base.six.m4.map((n, i) => base.six.t[i]! < since ? n : 7));
@@ -258,6 +363,18 @@ test("the bars: a week of hours, the weeks before it, thirty days of six hours; 
   expect(plain(TL.bars(base, "30d", 0, at + 7 * H).both.slice(-3))).toEqual([base.six.both.at(-1), null, null]);
 });
 
+test("a bar without a count says why: on its way, could not be read, or not known", () => {
+  const start = (n: number) => midnight(at, n), cut = { ...base, unread: [[start(6), start(4), false], [start(3), start(2), true]] };
+  for (const span of ["7d", "30d"]) {
+    const why = (missed: boolean) => { const v = TL.bars(cut, span, 0, at, missed); return [6, 5, 4, 3, 2].map((n) => v.gap[v.t.findIndex((t: number) => t > start(n) + 7 * H) - 1]); };
+    expect(why(false)).toEqual(["wait", "wait", "", "lost", ""]);
+    expect(why(true)).toEqual(["lost", "lost", "", "lost", ""]); // the page's own question failed: nothing is on its way
+  }
+  // The time since a kept copy is on its way, and so is everything before the first answer.
+  expect(plain(TL.bars(base, "7d", 0, at + 2 * H).gap.slice(-3))).toEqual(["", "wait", "wait"]);
+  expect([TL.blank(at), TL.blank(at, null)].map((b) => [...new Set(TL.bars(b, "7d", 0, at).gap)])).toEqual([["wait"], ["lost"]]);
+});
+
 test("the days stand at Israel's midnights in the weeks the clock changes", () => {
   for (const [change, long] of [[SPRING, 23], [AUTUMN, 25]] as const) {
     const night = change - 2 * H;
@@ -281,9 +398,10 @@ test("a card's words: now, late, never seen, none, too little history, and a cop
 });
 
 test("the readout says what is counted once and what is not counted; the peak and the scale fit the bars", () => {
-  const v = { m1: [2, null, 1, null], m4: [3, 4, 0, null], both: [4, 4, 1, null], t: [0, 1, 2, 3, 4].map((i) => SATURDAY + i * H) };
+  const v = { m1: [2, null, 1, null], m4: [3, 4, 0, null], both: [4, 4, 1, null], t: [0, 1, 2, 3, 4].map((i) => SATURDAY + i * H), gap: ["", "", "", ""] };
   expect([0, 1, 2, 3].map((i) => plain(TL.said(v, "both", i)))).toEqual([["4 conversations", "1 on both Macs"], ["4 conversations", "M1 not counted"], ["1 conversation"], ["No reading"]]);
   expect([plain(TL.said(v, "m1", 0)), plain(TL.said(v, "m1", 1)), plain(TL.said(v, "m4", 2))]).toEqual([["2"], ["No reading"], ["0"]]);
+  expect(["", "wait", "lost"].map((why) => plain(TL.said({ ...v, gap: Array(4).fill(why) }, "m1", 1)))).toEqual([["No reading"], ["Reading…"], ["Could not be read"]]);
   expect([TL.range(v, 0, false, false), TL.range(v, 3, true, true)]).toEqual(["Sat 17:00 to 18:00", TL.range(v, 3, true, false).replace("21:00", "now")]);
   expect([TL.peak([1, 5, 5, null]), TL.peak([0, 0]), TL.peak([null])]).toEqual([1, -1, -1]);
   for (let n = 0; n < 2000; n++) { const top = TL.nice(n); expect(Number.isInteger(top) && top >= Math.max(4, n) && top <= Math.max(4, n * 1.5)).toBe(true); }

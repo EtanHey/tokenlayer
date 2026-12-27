@@ -405,6 +405,7 @@ export function createHandler(o: {
           server?.timeout(r, 20);
           const response = json(await agentsPage(r.headers.get("X-Tokenlayer-Refresh") === "1"));
           if (agentsPage.working()) response.headers.set("X-Tokenlayer-Pending", "1");
+          if (agentsPage.old()) response.headers.set("X-Tokenlayer-Old", "1");
           return response;
         }
         if (u.pathname === "/api/metrics") {

@@ -25,7 +25,7 @@ export function viewFor(pathname: string): View | null {
 const REFRESH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4"/><path d="M12.5 1.8v2.6H9.9"/></svg>';
 const chevron = (d: string) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 
-function shell(token: string, view: View, title: string, body: string, scripts: ("/limits.js" | "/agents.js" | "/routing.js" | "/overview.js" | "/model-families.js" | "/span-picker.js")[]) {
+function shell(token: string, view: View, title: string, body: string, scripts: ("/limits.js" | "/months.js" | "/agents.js" | "/routing.js" | "/overview.js" | "/model-families.js" | "/span-picker.js")[]) {
   const nav = PAGES.map((p) => `<a href="${p.path}" title="${p.title}"${p.view === view ? ' aria-current="page"' : ""}>` +
     `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">${p.icon}</svg>` +
     `<span class="label">${p.title}</span></a>`).join("\n");
@@ -196,6 +196,6 @@ export function page(token: string, view: View = "usage") {
   if (view === "routing") return shell(token, view, title, ROUTING, ["/span-picker.js", "/model-families.js", "/routing.js"]);
   if (view === "missing") return shell(token, view, title, MISSING, []);
   if (view === "spend") return shell(token, view, title, SPEND, ["/span-picker.js", "/model-families.js", "/overview.js"]);
-  if (view === "agents") return shell(token, view, title, AGENTS, ["/agents.js"]);
+  if (view === "agents") return shell(token, view, title, AGENTS, ["/months.js", "/agents.js"]);
   return shell(token, view, title, USAGE, ["/limits.js"]);
 }
