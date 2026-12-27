@@ -9,7 +9,8 @@ import { H, WEEK, type Span, type Usual } from "./project";
 
 export const WEEKS = 4;
 const FEWEST = 2;
-/** A week counts when the readings go back to its start, half of it is known, and somebody could serve for a day of it. */
+/** A week counts when the account was read before the week began, half of the week is known (its start may lie in a gap),
+ * and somebody could serve for a day of it. */
 const KNOWN = 84 * H, SERVED = 24;
 /** Readings further apart than this left a gap (as in `timeline`). */
 const GAP = 2 * H;
@@ -111,7 +112,10 @@ function shapeOf(weeks: Week[]) {
     shape = shape.map(x => Math.min(CAP, x / mean));
     if (Math.abs(sum(shape) / 168 - 1) < 1e-3) break;
   }
-  return shape;
+  // With use in few hours all of those stand at CAP and the average is still below 1. What the cap took away goes to the
+  // other hours, by the room each has left, so a whole week always takes the pace of a week.
+  const mean = sum(shape) / 168, share = (1 - mean) / (CAP - mean);
+  return shape.map(x => x + (CAP - x) * share);
 }
 
 /** The average week of a limit from its accounts' readings up to `end`, the start of a UTC day. Null: no two full weeks. */

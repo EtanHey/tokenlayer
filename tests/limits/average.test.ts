@@ -115,6 +115,26 @@ test("it is laid over his week: busy hours take more, and a whole week takes the
   expect(Math.max(...aWeek(u, now))).toBeLessThanOrEqual(3 * u.per_h + 1e-9);
 });
 
+test("use in few hours of the week: a whole week still takes the pace of a week, no hour above three times it", () => {
+  const now = CALM, slot = (t: number) => hourOfWeek(t);
+  const cases: [string, (t: number) => number][] = [["one hour a day", (t) => slot(t) % 24 === 13 ? 9 : 0], ["one day a week", (t) => slot(t) >= 48 && slot(t) < 72 ? 2.5 : 0], ["one hour a week", (t) => slot(t) === 60 ? 60 : 0]];
+  for (const [name, points] of cases) {
+    const u = usual(vendor(meter(now - 5 * WEEK, now, now, points)), now)!, week = aWeek(u, now);
+    expect([name, Math.abs(sum(week) / (168 * u.per_h) - 1) < 0.01]).toEqual([name, true]);
+    expect(Math.max(...week)).toBeLessThanOrEqual(3 * u.per_h + 1e-9);
+    expect(Math.max(...week)).toBeGreaterThan(2.9 * u.per_h); // his hours still take the most
+    // And so does the line: over seven days it goes down by what the card's own number says.
+    const l = forecast("weekly", "x", [{ account: "x", rows: [{ at: now - 60_000, left: 100, reset: now + WEEK }] }], now, undefined, undefined, undefined, u).average!;
+    expect([name, Math.abs((100 - l.future.at(-1)![1]) / (168 * u.per_h) - 1) < 0.01]).toEqual([name, true]);
+  }
+});
+
+test("a week that begins inside a gap counts when half of it is known", () => {
+  const now = CALM, rows = meter(now - 5 * WEEK, now, now - 3 * DAY, () => 0.3), start = now - 2 * WEEK;
+  // From two days before the week to two days into it nothing was read, across no reset (that is at three days before its end).
+  expect(usual(vendor(rows.filter((r) => r.at < start - 2 * DAY || r.at >= start + 2 * DAY)), now)).toMatchObject({ weeks: 4, per_h: expect.closeTo(0.3, 2) });
+});
+
 test("the week the clocks change: nine in the morning stays nine in the morning, before and after", () => {
   // Three days after the change, so that three of the four weeks lie before it.
   const now = CHANGED, nine = (t: number) => hour(t) === 9 ? 0.9 : 0.2, u = usual(vendor(meter(now - 5 * WEEK, now, now, nine)), now)!;
@@ -166,6 +186,29 @@ test("Fable's average line stops while All models is empty at its own average pa
   expect(f.empty_at).toBeNull();
   expect((f.average!.empty_at! - NOW) / H).toBeCloseTo(20, 1);
   expect(f.average!.future.at(-1)![1]).toBe(0);
+});
+
+test("Fable has no average line when All models has none, also when only All models' reset is not known", () => {
+  const at0 = NOW - 60_000, all = { account: "x", rows: [{ at: at0, left: 40, reset: null }] }, own = { account: "x", rows: [{ at: at0, left: 90, reset: NOW + 60 * H }] };
+  const weekly = forecast("weekly", "All models", [all], NOW, undefined, undefined, undefined, flat(1));
+  // Missing, not empty: an empty one says that All models never runs out on average.
+  expect([weekly.average, weekly.outagesUsual]).toEqual([null, undefined]);
+  expect(lineOf([at(60, 90)], flat(0.1)).outagesUsual).toEqual(new Map());
+});
+
+test("the line stands still through a five-hour hold and goes down from its end, also when that is on a full hour", () => {
+  const full = Math.ceil(NOW / H) * H;
+  for (const h of [0, 1, 2, 3, 4]) {
+    const until = full + h * H, a = lineOf([at(60, 90)], flat(1), { short: { left: 0, reset: until, share: 50 } }).average!;
+    expect([h, a.future.find(([t]) => t === until)]).toEqual([h, [until, 60]]);
+    expect(a.future.filter(([t]) => t <= until).every(([, v]) => v === 60)).toBe(true);
+  }
+});
+
+test("a reset further away than the drawn ten days: the line goes on to their end, or to where it runs out", () => {
+  const month = [at(60, 20 * 24)], lasts = lineOf(month, flat(0.1)), out = lineOf(month, flat(1));
+  expect([lasts.average!.empty_at, lasts.average!.future.at(-1)]).toEqual([null, [NOW + 240 * H, 36]]);
+  expect([(out.average!.empty_at! - NOW) / H, out.average!.future.at(-1)![1]]).toEqual([60, 0]);
 });
 
 // ---------- the answer ----------
@@ -264,13 +307,35 @@ test("another account at the hub: its own average, never that of the accounts be
   const next = await d.get("", { "X-Tokenlayer-Refresh": "1" });
   await settled();
   expect(next.body.cards[0].limits[0].average?.per_h ?? 0.3).toBe(0.3); // the kept answer, handed out while the new one is worked out
-  setSystemTime(T + 60_000);
+  setSystemTime(T + 6 * 60_000);
   await d.both();
   expect((await d.get()).of("claude").per_h).toBe(0.1);
   d.state.accounts = ["one", "two"];
-  setSystemTime(T + 120_000);
+  setSystemTime(T + 12 * 60_000);
   await d.both();
   expect((await d.get()).of("claude").per_h).toBe(0.4);
+});
+
+test("a hub that names other accounts at every read: the weeks are worked out once in five minutes, and at once on a new day", async () => {
+  const d = dashboard({ ...FULL, "two/weekly": steady(0.1), "two/fable": steady(0.1) }), weeks = () => d.asked.filter((q) => q.table === "vendor_usage").length;
+  let reads = 0;
+  const swap = async (at: number) => { setSystemTime(at); d.state.accounts = [["one"], ["two"]][++reads % 2]!; await d.get("", { "X-Tokenlayer-Refresh": "1" }); await settled(); };
+  await d.both();
+  // Each day's last read is not kept as settled, so every learning after the first asks the store at least once.
+  const pending: (string | null)[] = [];
+  for (let i = 1; i <= 8; i++) { await swap(T + i * 30_000); pending.push((await d.get()).pending); }
+  expect(pending).toEqual(Array(8).fill(null)); // nothing is being worked out
+  expect((await d.get()).of("claude")).toMatchObject({ per_h: 0.3 }); // the ninth is "one" again, and that is what was learned
+  await swap(T + 6 * 60_000);
+  await d.both();
+  expect((await d.get()).of("claude").per_h).toBe(0.1);
+  d.forget();
+  await swap(T + 7 * 60_000);
+  expect((await d.get()).of("claude")).toBeNull();
+  await swap(T + DAY);
+  await d.both();
+  expect(weeks()).toBeGreaterThan(0);
+  expect((await d.get()).of("claude")).not.toBeNull();
 });
 
 test("both accounts empty: no average line, and no forecast in the earlier weeks either", async () => {

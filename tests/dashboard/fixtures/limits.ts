@@ -11,7 +11,8 @@ import { fakeHub, observed } from "../../fable/fixtures";
 const H = 3_600_000, WEEK = 168 * H, MIN = 60_000;
 /** Left now, hours to the next reset (null: the vendor names none), what was left just before the last reset, and how
  * long ago an empty meter reached its end. Below 0, `before` says that those weeks were empty before their reset. */
-type Meter = { left: number; reset: number | null; before: number; dry?: number };
+type Meter = { left: number; reset: number | null; before: number; dry?: number;
+  /** How the running week goes: above 1 it gets busier, below 1 quieter. */ way?: number; /** Hours between resets, a week if not said. */ every?: number };
 type Scene = { a: Meter; b: Meter; fableA: Meter; fableB: Meter; codex: Meter; grok: Meter; gemini: Meter; other: Meter; short: Meter };
 const meter = (left: number, reset: number | null, before = 20, dry?: number): Meter => ({ left, reset, before, dry });
 const usual: Scene = { a: meter(14, 35.3, 4), b: meter(52, 107, 31), fableA: meter(48, 35.3, 27), fableB: meter(83, 107, 52),
@@ -29,6 +30,10 @@ export const SCENES = {
     codex: meter(62, 140, -40), gemini: meter(40, 100, 80), other: meter(50, 120, -30) },
   /** The last day was much like an average one: both lines end close together, in either order. */
   close: { ...usual, a: meter(30, 100, -60), b: meter(60, 130, -45), codex: meter(30, 70, -60), gemini: meter(22, 60, -20), grok: meter(16, 70, -30), other: meter(64, 100, -70) },
+  /** A quiet day after a busy week, as every weekend: what lasts at today's pace runs out at the average one. Grok counts by
+   * the month and has 20 days to go, further than the ruler. */
+  weekend: { ...usual, a: { ...meter(45, 90, -60), way: 0.2 }, b: { ...meter(50, 110, -45), way: 0.2 }, fableA: { ...meter(60, 90, 10), way: 0.2 }, fableB: { ...meter(70, 110, 20), way: 0.2 },
+    codex: { ...meter(35, 70, -60), way: 0.2 }, gemini: { ...meter(30, 60, -40), way: 0.2 }, other: { ...meter(45, 80, -50), way: 0.2 }, grok: { ...meter(85, 480, 60), every: 720 } },
   /** Claude b and Antigravity were never read, Grok names no reset. */
   unknown: { ...usual, grok: meter(74, null) },
 } satisfies Record<string, Scene>;
@@ -46,7 +51,7 @@ export const SATURDAY = (() => {
 export const EMAILS = { a: "north@harbor.example", b: "south@lantern.example", codex: "north@harbor.example", cursor: "west@quarry.example" };
 /** The week's use, heavier by day than by night, as a share of the use between two times. */
 const used = (from: number, at: number) => { const f = (t: number) => t + 3 * H * Math.sin((t % (24 * H)) / (24 * H) * 2 * Math.PI); return f(at) - f(from); };
-function readings(m: Meter, now: number, every = 20 * MIN, week = WEEK, depth = WEEK) {
+function readings(m: Meter, now: number, every = 20 * MIN, week = (m.every ?? 168) * H, depth = WEEK) {
   const last = m.reset === null ? now - WEEK : now + m.reset * H - week, stop = m.dry === undefined ? now : now - m.dry * H, rows = [];
   // An empty meter is not read again: the hub sends that account nothing until it is back.
   for (let at = now - 40_000; at > now - depth; at -= every) {
@@ -54,7 +59,7 @@ function readings(m: Meter, now: number, every = 20 * MIN, week = WEEK, depth = 
     // Whole weeks ago, each used up to another level; below 0 it was empty before its reset.
     const ago = Math.max(0, Math.ceil((last - at) / week)), end = last - (ago - 1) * week, before = m.before + ([0, 0, -45, 24, -12][ago] ?? 0);
     const left = ago ? before + (100 - before) * (1 - used(end - week, at) / used(end - week, end))
-      : 100 - (100 - m.left) * Math.min(1, used(last, at) / used(last, stop)) ** 1.7; // the week gets busier
+      : 100 - (100 - m.left) * Math.min(1, used(last, at) / used(last, stop)) ** (m.way ?? 1.7);
     rows.push({ at, left: Math.round(Math.max(0, Math.min(100, left))), reset: m.reset === null ? null : end });
   }
   return rows.reverse();

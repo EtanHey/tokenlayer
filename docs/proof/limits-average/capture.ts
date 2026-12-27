@@ -43,7 +43,7 @@ const at = async (tab: any, card: string, part: number) => { const b = await tab
 try {
   await Promise.all([1440, 390].map(async (width) => {
     const phone = width < 600, read = async (tab: any) => { const [x, y] = await at(tab, "#claude", phone ? 0.55 : 0.5); if (phone) await tab.touchscreen.tap(x, y); else await tab.mouse.move(x, y); };
-    await Promise.all([picture(`${width}-before`, "before", width), picture(`${width}-after`, "after", width), picture(`${width}-close`, "after", width, "close"),
+    await Promise.all([picture(`${width}-before`, "before", width), picture(`${width}-after`, "after", width), picture(`${width}-close`, "after", width, "close"), picture(`${width}-weekend`, "after", width, "weekend"),
       picture(`${width}-lasts`, "after", width, "never"), picture(`${width}-empty`, "after", width, "empty"), picture(`${width}-readout`, "after", width, "busy", read),
       picture(`${width}-accounts`, "after", width, "busy", (tab) => tab.locator("#claude .accts").click()),
       picture(`${width}-fable`, "after", width, "busy", (tab) => tab.locator("#claude .seg button").nth(1).click()),

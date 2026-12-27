@@ -216,7 +216,7 @@ export function limit(...args: Parameters<typeof forecast>) {
 }
 
 // A limit as the page gets it, plus `outages`: when its forecast has each account at 0, for the limit that depends on it
-// (`outagesUsual`: when its average week has). The average line is the same projection at another pace, so its rules are too.
+// (`outagesUsual`: when its average week has; missing when it has no average line). The average line is the same projection at another pace, so its rules are too.
 export function forecast(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short, windows?: Sample[],
   usual?: Usual | null) {
   const accounts = series.flatMap(s => {
@@ -232,8 +232,9 @@ export function forecast(id: string, label: string, series: Series[], now: numbe
   const { past, past_resets, burn } = history(series, now, windows);
   const projection = project(complete ? accounts : [], now, burn.per_h, mode, short);
   const week = usual && complete ? project(accounts.map(a => ({ ...a, closed: a.closedUsual })), now, usual.rate, mode, short) : null;
+  const average = week && dotted(usual!, week);
   const active = projection.each.filter(a => a.left > 0);
   const read_at = active.length ? Math.min(...active.map(a => a.read_at!)) : null;
   return { id, label, capacity: 100 * series.length, read_at, past, past_resets,
-    burn: complete ? burn : null, ...projection, average: week && dotted(usual!, week), outagesUsual: week?.outages };
+    burn: complete ? burn : null, ...projection, average, outagesUsual: average ? week!.outages : undefined };
 }

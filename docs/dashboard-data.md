@@ -51,18 +51,20 @@ level now and end by the same rules; only the pace differs. One definition holds
 - **The average pace** (`per_h`) is the middle one of the last four full weeks, counted back from the last closed UTC day. Of
   three weeks it is the middle one, of two the point halfway, of four the point halfway between the middle two. So one
   week with five times the use does not move it.
-- **A full week** is one whose start has been read, in which at least half the time is known, and in which somebody could
-  serve for at least a day. With fewer than two there is no average: `average` is null, and the page draws no line and
+- **A full week** counts when the account was read before the week began, half of the week is known, and somebody could
+  serve for at least a day of it. Its start may lie in a gap. With fewer than two there is no average: `average` is null, and the page draws no line and
   says no word of it. Fable has its own, from its own readings, and none when All models has none.
 - **Over the hours of the week**: an hour that is busy in his weeks takes more of the pace, a night less, by Israel's
   clock, also across a change of the clocks. Each hour is mixed with its neighbours and with the same hour of the other
   days, takes at most three times the average pace, and counts by its own week's pace, so a wild week does not shape it
-  either. A whole average week takes exactly the average pace.
+  either. A whole average week takes exactly the average pace: with use in few hours, what three times leaves over goes to
+  the other hours.
 - **A gap in the readings**: what was used across it is spread over it. Across a reset nobody knows what a vendor's meter
   used, so that time is left out, use and hours both. An account of the hub that is not asked is not used.
 
 `average` is `{weeks, per_h, empty_at, future}`. `future` starts at the forecast's first point and ends where the line runs
-out (`empty_at`), else at the reset that ends the running week, with two accounts the later one, at the level before it.
+out (`empty_at`), else at the reset that ends the running week, with two accounts the later one, at the level before it. A reset further away than the ten drawn days (a monthly meter)
+is not reached: then it ends with them.
 Like the forecast it knows resets, both accounts, the order they serve in, cooldowns and the five-hour limit; for Fable it
 stops where All models runs out at its own average. It is null too when the level is not known, nobody can serve now or the
 vendor names no reset. The rest of the answer does not depend on it. Earlier weeks have no forecast, so no `average`.
@@ -71,7 +73,8 @@ The first answer never waits for it: it goes out with `average: null` and `X-Tok
 weeks behind it, and the next answer has them. Those are the closed days of the last five weeks (four, and one before them
 for the level they start at), a week per question, kept with the days of "Earlier weeks" below. A day that was read once it
 was three days old is not read for the average again; so after the first time only the last days are asked for, once a UTC
-day, or when a card stands on other accounts. A failed read keeps the average there was and is tried again after five
+day, or when a card stands on other accounts (for that at most every five minutes, so until then such a card can be
+without its average). A failed read keeps the average there was and is tried again after five
 minutes. What it costs: `docs/proof/limits-average/cost.ts`.
 
 ### Earlier weeks: `GET /api/limits?before=<ms>`

@@ -5613,7 +5613,7 @@ for (const width of [430, 390, 360])
 const dotted = async () => JSON.parse(await shared.evaluate(`JSON.stringify(Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => {
   const p = c.querySelector(".line.usual"), n = c.querySelector(".line.next"), ring = c.querySelector("circle.usual"), end = p?.getPointAtLength(p.getTotalLength()), start = p?.getPointAtLength(0), dash = n?.getPointAtLength(0);
   return [c.id, { lines: c.querySelectorAll(".line.usual").length, under: !!p && !!(p.compareDocumentPosition(n) & 4), start: !!p && Math.hypot(start.x - dash.x, start.y - dash.y) < 0.2,
-    ends: p ? Math.round(c.querySelector(".edge").getBBox().y - end.y) : null, ring: !!p && Math.hypot(ring.cx.baseVal.value - end.x, ring.cy.baseVal.value - end.y) < 0.2,
+    ends: p ? Math.round(c.querySelector(".edge").getBBox().y - end.y) : null, ring: !!p && !!ring && Math.hypot(ring.cx.baseVal.value - end.x, ring.cy.baseVal.value - end.y) < 0.2,
     usual: [...c.querySelectorAll(".plot text.usual")].map((t) => t.textContent), note: c.querySelector(".note").innerText }]; })))`)) as
   Record<"claude" | "codex" | "antigravity" | "grok", { lines: number; under: boolean; start: boolean; ends: number | null; ring: boolean; usual: string[]; note: string }>;
 
@@ -5667,6 +5667,66 @@ limitsTest("both lines end close together: one sentence within six hours, else i
   expect([first.words, second.words]).toEqual([expect.stringMatching(/^On average \w{3}/), expect.stringMatching(/^Empty /)]);
   expect(second.left - first.right).toBeGreaterThan(6);
 }, { scene: "close" });
+
+for (const width of [1440, 390])
+  limitsTest(`a quiet day after a busy week: the dashed line lasts, the average runs out and says so, ${width} px`, async (s) => {
+    await shared.goto(s.url);
+    const m = await limitsView((v) => v.claude.left.startsWith("95%")), d = await dotted(), says = (day: string) => [expect.stringMatching(new RegExp(`^(On average|Average|Avg) empty ${day}$`))];
+    for (const [id, day] of [["claude", "Tue"], ["codex", "Mon"], ["antigravity", "Mon"]] as const) {
+      expect([id, d[id].lines, d[id].ring, d[id].ends, d[id].usual]).toEqual([id, 1, true, 0, says(day)]);
+      expect(m[id].words).toEqual(expect.arrayContaining([expect.stringMatching(/^Not empty by Tue \d+$/), expect.stringMatching(/^Resets /)]));
+      expect(m[id].amber).toEqual([]); // the average's end is not one
+    }
+    // Grok's month has 20 days to go, further than the ruler: dots to its end, where nothing ends, and no second sentence.
+    expect([d.grok.lines, d.grok.start, d.grok.usual, m.grok.words]).toEqual([1, true, [], [expect.stringMatching(/^Not empty by Tue \d+$/)]]);
+    expect(await shared.evaluate(`document.querySelectorAll("#grok .ring").length`)).toBe(0);
+    expect(await shared.evaluate(`document.querySelector("#grok .plot").getAttribute("aria-valuetext")`)).toMatch(/on average not empty by Tue \d+$/);
+  }, { scene: "weekend", width });
+
+limitsTest("a month's meter that runs out today but lasts on average: the second sentence says until when", async (s) => {
+  s.state.reply = (body) => { const l = body.cards.find((c: any) => c.provider === "grok").limits[0], t = body.at + 40 * 36e5; l.empty_at = t; l.future = [l.future[0], [t, 0], [l.future.at(-1)[0], 0]]; return Response.json(body); };
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.grok.words.some((w) => w.startsWith("Empty")));
+  expect(m.grok.words).toEqual(["Empty Mon 09:00", expect.stringMatching(/^On average not empty by Tue \d+$/)]);
+}, { scene: "weekend" });
+
+limitsTest("the readout has a ring on the dots for its second number, and none where both lines are at the same height", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((v) => v.claude.left.startsWith("144%"));
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#claude .plot").getBoundingClientRect())`));
+  // Per card: how far the ring is from the dotted line, and how far above or below the dot of the first number; null: no ring.
+  const rings = async (share: number) => {
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 48 + (box.width - 48) * share, y: box.y + 60 });
+    await limitsView((v) => v.claude.val !== null);
+    return JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".pool")].map((c) => { const mid = (e) => { const r = e.getBoundingClientRect(), svg = c.querySelector(".plot svg").getBoundingClientRect(); return [r.left + r.width / 2 - svg.left, r.top + r.height / 2 - svg.top]; };
+      const all = c.querySelectorAll(".meet-usual"), p = c.querySelector(".line.usual"); if (!all.length) return null;
+      const [x, y] = mid(all[0]); let best = Infinity; for (let q = 0, far = p.getTotalLength(); q <= far; q += 0.5) { const at = p.getPointAtLength(q); best = Math.min(best, Math.hypot(at.x - x, at.y - y)); }
+      return [all.length, best, Math.abs(y - mid(c.querySelector(".meet"))[1])]; }))`)) as ([number, number, number] | null)[];
+  };
+  const [claude, codex, antigravity] = await rings(0.36);
+  for (const r of [codex, antigravity]) { expect(r![0]).toBe(1); expect(r![1]).toBeLessThan(1.5); expect(r![2]).toBeGreaterThanOrEqual(3.9); }
+  expect(claude === null || claude[1] < 1.5).toBe(true);
+  expect(await rings(0.29)).toEqual([null, null, null, null]); // just after Now
+  expect(await rings(0.2)).toEqual([null, null, null, null]); // before it
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+  await limitsView((v) => v.claude.val === null);
+  expect(await shared.evaluate(`document.querySelectorAll(".meet-usual").length`)).toBe(0);
+}, { scene: "busy" });
+
+limitsTest("amber is for the dashed line only: 'on average too' is grey, as every other word of the average", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((v) => v.claude.left.startsWith("90%"));
+  const [whole, part, usual, amber] = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const t = document.querySelector("#grok .plot text.act"), p = t.querySelector("tspan.usual"), fill = (e) => e && getComputedStyle(e).fill;
+    return [t.firstChild.textContent, p?.textContent, fill(p) === fill(document.querySelector("#codex text.usual")), fill(t) !== fill(p)]; })())`));
+  expect([whole, part, usual, amber]).toEqual(["Empty Sun 05:00", ", on average too", true, true]);
+}, { scene: "close" });
+
+for (const [scene, card, words] of [["busy", "antigravity", /^(Avg|Average) \d+%( unused)?$/], ["close", "antigravity", /^(Avg|Average) Sun 23:00$/]] as const)
+  limitsTest(`on a phone the ring of the average has its words, ${scene}`, async (s) => {
+    await shared.goto(s.url);
+    await limitsView((v) => v.codex.left !== "");
+    expect((await dotted())[card].usual).toEqual([expect.stringMatching(words)]);
+  }, { scene, width: 390 });
 
 limitsTest("the first answer is drawn without the average, which joins it without a jump; the kept answer has it at once", async (s) => {
   await shared.goto(s.url);
@@ -5776,7 +5836,7 @@ for (const width of [390, 1024])
   }, { width });
 
 // "wide": CI's Linux Chrome, and any machine without SF Pro, falls back to a wider face. The words must hold their places in it too.
-for (const [scene, font, back] of [["usual", ""], ["empty", ""], ["never", ""], ["unknown", ""], ["busy", ""], ["close", ""], ["busy", "wide"], ["close", "wide"], ["usual", "wide"], ["empty", "wide"], ["never", "wide"], ["never", "", true], ["never", "wide", true]] as [SceneName, string, boolean?][])
+for (const [scene, font, back] of [["usual", ""], ["empty", ""], ["never", ""], ["unknown", ""], ["busy", ""], ["close", ""], ["weekend", ""], ["busy", "wide"], ["close", "wide"], ["weekend", "wide"], ["usual", "wide"], ["empty", "wide"], ["never", "wide"], ["never", "", true], ["never", "wide", true]] as [SceneName, string, boolean?][])
   limitsTest(`every width, ${scene}${font && ", in a wide fallback font"}${back ? ", one week back" : ""}: no words meet, leave their card or push the page sideways`, async (s) => {
     const bad: string[] = [];
     for (const width of [1920, 1440, 1280, 1101, 1100, 1024, 900, 768, 761, 760, 430, 390, 375, 360]) {

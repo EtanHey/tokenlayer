@@ -276,13 +276,14 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     }
   }
   const past = earlierReadings(store);
-  let learned = new Map<string, { of: string; usual: Usual | null }>(), learnedTo = 0, learning = false, learnAt = 0;
+  let learned = new Map<string, { of: string; usual: Usual | null }>(), learnedTo = 0, learning = false, retryAt = 0, changeAt = 0;
   function usualOf(limit: string, of: string) {
     const known = learned.get(limit);
     return known?.of === of ? known.usual : null;
   }
   /** The average weeks, worked out behind an answer that has gone out without them; one more answer then follows with them.
-   * Once a UTC day, and when a card stands on other accounts or another meter. After a failure again in five minutes. */
+   * Once a UTC day, and when a card stands on other accounts or another meter, but for that at most every five minutes: a hub
+   * that names others at every read would keep the store at work. After a failure again in five minutes. */
   function learn() {
     const now = Date.now(), end = closedUntil(now), accounts = (counted ?? []).map(a => a.account), of = accountsKey(accounts), shown = { ...series };
     const wanted: { limit: string; of: string; read: (rows: Rows) => Usual | null }[] = [];
@@ -298,8 +299,9 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     meter("codex/weekly", shown.codex, (own, rows) => codexSamples(own, rows.sessions, shown));
     meter("grok/weekly", shown.cursor);
     for (const id of ["gemini", "other"]) meter("antigravity/" + id, `antigravity-${id}-weekly`, undefined, `antigravity-${id}-5h`);
-    if (learning || now < learnAt || end === learnedTo && wanted.every(w => learned.get(w.limit)?.of === w.of)) return;
+    if (learning || now < retryAt || end === learnedTo && (now < changeAt || wanted.every(w => learned.get(w.limit)?.of === w.of))) return;
     learning = true;
+    changeAt = now + 5 * 60_000;
     void (async () => {
       const rows: Rows = { claude: [], vendors: [], sessions: [] };
       // Week by week, so that a step back in time on the page gets its turn in between.
@@ -312,7 +314,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
       learned = new Map(wanted.map(w => [w.limit, { of: w.of, usual: w.read(rows) }]));
       learnedTo = end;
     })().then(() => { learning = false; if (pending) again = true; else rebuild(false); },
-      () => { learning = false; learnAt = Date.now() + 5 * 60_000; });
+      () => { learning = false; retryAt = Date.now() + 5 * 60_000; });
   }
   /** The nine days up to `before` (a closed UTC day's start, see `isBefore`): what was read, with every reset, and no
    * forecast. The accounts and meters are those of the cards now; one without readings then has an empty line.
