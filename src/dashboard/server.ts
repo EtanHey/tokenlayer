@@ -169,6 +169,8 @@ export function createHandler(o: {
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
   warmLimits?: boolean;
+  // Off in tests that count what the limits ask the store for: the average weeks ask for five weeks more, once a day.
+  averageWeek?: boolean;
   /** Read the agents' closed days at start, so the first visitor does not wait for them. */
   warmAgents?: boolean;
   identityKey?: Buffer | string | null;
@@ -199,7 +201,7 @@ export function createHandler(o: {
   const overviewCache = readCache();
   const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), who: claudeWho, state: load,
     ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
-    events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits);
+    events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits, o.averageWeek);
   const agentsPage = agentsAnswer(o.ch, o.warmAgents);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read

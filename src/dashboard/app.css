@@ -1100,6 +1100,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .pool .left span { color: var(--ink-3); font-size: 15px; }
 .pool .note { margin: 5px 0 0; min-height: 20px; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 7px; }
 .pool .note svg { width: 11px; height: 11px; flex: none; }
+.pool .note i { font-style: normal; color: var(--ink-3); margin-left: 2px; }
 .pool .note.paused { color: var(--ink); }
 .pool .note.paused svg { color: var(--warning); }
 .pool .note svg.late { width: 13px; height: 13px; }
@@ -1115,6 +1116,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .pool .plot text.y { fill: var(--ink-3); font-weight: 400; font-size: 12px; stroke: none; }
 .pool .plot text.soft { fill: var(--ink-2); font-weight: 400; }
 .pool .plot text.quiet { fill: var(--ink-3); font-weight: 400; font-size: 12px; }
+.pool .plot :is(text, tspan).usual { fill: var(--ink-2); font-weight: 400; }
 .pool .plot .waste { fill: var(--ink-3); }
 /* Amber: something to act on within two days, and nothing else on this page. */
 .pool .plot .act { fill: var(--warning); }
@@ -1123,11 +1125,16 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .pool .plot .today { stroke: #474747; }
 .pool .plot .hand { position: absolute; top: -16px; bottom: -14px; left: 0; width: 1px; pointer-events: none; background: #8d8d8d; }
 .pool .plot .meet { position: absolute; top: -4px; left: -4px; width: 8px; height: 8px; border-radius: 50%; pointer-events: none; background: var(--ink); box-shadow: 0 0 0 2px var(--card); }
+/* The same on the dots of an average week: the ring that stands where they end. */
+.pool .plot .meet-usual { position: absolute; top: -4.5px; left: -4.5px; width: 9px; height: 9px; border-radius: 50%; pointer-events: none; background: var(--card); box-shadow: inset 0 0 0 1.6px var(--ink-2); }
 .limits.reading .plot text:not(.y) { opacity: 0.28; }
 .pool .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .pool .line.next { stroke-dasharray: 5 5; stroke-linecap: butt; stroke-width: 1.8; opacity: 0.85; }
 .pool .line.gap { stroke-width: 1.2; opacity: 0.45; }
+/* An average week, under the dashed line and quieter than it: round dots in the provider's colour, and a smaller ring where they end. */
+.pool .line.usual { stroke-dasharray: 0.1 4.4; stroke-width: 1.6; opacity: 0.62; }
 .pool .ring { fill: var(--card); stroke: var(--ink); stroke-width: 2.2; }
+.pool .ring.usual { stroke: var(--ink-2); stroke-width: 1.6; }
 .pool .dot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
 /* The value under the hand: one per card. */
 .pool .val { position: absolute; z-index: 3; pointer-events: none; width: max-content; padding: 3px 8px; border-radius: 7px; background: #242424; font-size: 13px;
@@ -1148,7 +1155,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .pool .pop .amount { font-weight: 600; text-align: right; }
 .pool .pop .sub { color: var(--ink-2); }
 .pool .pop .sub.end { text-align: right; }
-.pool .pop p { margin: 11px 0 0; padding-top: 9px; border-top: 1px solid var(--hair); color: var(--ink-2); }
+.pool .pop p { margin: 11px 0 0; padding-top: 9px; border-top: 1px solid var(--hair); color: var(--ink-2); white-space: pre-line; }
 /* The sign-in address: a quiet word until it is asked for, then the address in the same place. */
 .pool .mail { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .pool .mail span { min-width: 0; overflow-wrap: anywhere; }
@@ -1187,9 +1194,12 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (max-width: 560px) {
   .pool .seg { justify-self: stretch; }
   .pool .seg button { flex: 1; }
+  /* Both paces, one under the other, beside the big number. */
+  .pool .note:not(.wide) { display: block; text-align: right; line-height: 18px; }
+  .pool .note i { display: block; margin: 0; }
 }
 /* "193% left of 200%" and the burn beside it, on the narrowest phone. */
-@media (max-width: 374px) { .pool .left b { font-size: 44px; } }
+@media (max-width: 374px) { .pool .left b { font-size: 44px; } .pool .left span { font-size: 14px; } .pool .note i { font-size: 12px; } }
 @media (pointer: coarse) {
   .pool .seg { height: 48px; }
   .pool .seg button { height: 44px; }
