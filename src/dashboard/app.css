@@ -994,10 +994,6 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .limits.agents .when .seg { height: 32px; margin-bottom: 4px; }
 .limits.agents .when .seg button { height: 28px; padding: 0 10px; font-size: 13px; }
 .limits.agents .when .weeks { position: static; display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: auto; height: auto; min-height: 0; margin: 0 0 4px; }
-.limits.agents .weeks .btn { margin-right: 6px; height: 26px; font-size: 12.5px; }
-.limits.agents .weeks .icon-btn { width: 28px; height: 28px; transition: transform 140ms var(--ease-out), color 120ms ease; }
-.limits.agents .weeks .icon-btn[aria-disabled="true"] { opacity: 0.35; cursor: default; transform: none; }
-@media (hover: hover) and (pointer: fine) { .limits.agents .weeks .icon-btn:not([aria-disabled="true"]):hover { color: var(--ink); background: var(--raise); } }
 .limits.agents .ruler { height: 38px; }
 .limits.agents .d { bottom: 11px; }
 .limits.agents .d.is-now { transform: translateX(-100%); }
@@ -1014,25 +1010,20 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .agents .pool .note.warn svg { width: 13px; height: 13px; color: var(--warning); }
 .agents .tower.m1 { fill: var(--m1); }
 .agents .tower.m4 { fill: var(--m4); }
-.limits .d.month { color: var(--ink-2); }
-/* Hours nothing is known of: a faint band, never an empty hour. It moves while they are on their way. */
-.agents .unread, .pool .wait { fill: var(--ink); opacity: 0.035; }
-.pool .wait { animation: wait 900ms ease-in-out infinite alternate; }
-.pool .wait.still { animation: none; }
-@keyframes wait { to { opacity: 0.085; } }
+/* Hours nothing is known of: a faint band, never an empty hour. Those on their way have .wait, below. */
+.agents .unread { fill: var(--ink); opacity: 0.035; }
 /* The readout may stand anywhere over the bars: the words there make room for it. */
 .limits.agents.reading .plot :is(.peak, .soft) { visibility: hidden; }
 .agents .pool .plot .peak tspan { fill: var(--ink-2); font-weight: 400; }
 .agents .pool .plot .hand.band { top: 6px; bottom: auto; height: 144px; border-radius: 3px; background: rgba(255, 255, 255, 0.11); }
 @media (max-width: 1100px) {
   /* No room beside the days: the spans stand above them on the left, the arrows on the right, and both stay there with the
-     days while the page scrolls. The page's own colour lies behind that row, so no card shows between them. */
+     days while the page scrolls (.limits .ruler below). */
   .limits.agents { --row: 40px; }
-  .limits.agents .when { width: auto; height: var(--row); margin: 2px 0 0; background: var(--page); pointer-events: auto; }
+  .limits.agents .when { width: auto; height: var(--row); margin: 2px 0 0; pointer-events: auto; }
   .limits.agents .when .seg { margin: 0; }
   .limits.agents .when .weeks { margin: 0 -6px 0 0; }
-  .limits.agents .ruler { top: var(--row); height: 32px; }
-  .agents .pool { scroll-margin-top: calc(var(--row) + 44px); }
+  .limits.agents .ruler { height: 32px; }
   /* Each Mac has its own scale, so its top is said here too. */
   .agents .pool .plot text.y { display: inline; }
   .limits.agents .d { bottom: 8px; }
@@ -1047,8 +1038,6 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .limits.agents { --row: 50px; }
   .limits.agents .when .seg { height: 48px; }
   .limits.agents .when .seg button { height: 44px; padding: 0 14px; }
-  .limits.agents .weeks .icon-btn { width: 44px; height: 44px; }
-  .limits.agents .weeks .btn { height: 44px; padding: 0 14px; background: none; box-shadow: none; color: var(--ink); font-size: 13.5px; }
   .limits.agents .when .weeks { margin-right: -14px; }
 }
 @media (pointer: coarse) { [data-page="agents"] .btn.refresh { min-height: 44px; } }
@@ -1058,7 +1047,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .limits.agents .when .weeks { margin-right: 0; }
   .limits.agents .ruler { height: 54px; }
 }
-@media (prefers-reduced-motion: reduce) { .limits.agents .when button:active { transform: none; } .pool .wait { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .limits.agents .when button:active { transform: none; } }
 
 /* ---------- Usage limits (limits.js). Scoped under .limits, so no other page changes. ---------- */
 #usage-view > .top { margin-bottom: 6px; }
@@ -1072,9 +1061,22 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .limits .days { position: absolute; inset: 0 var(--pad) 0 calc(var(--pad) + var(--facts) + var(--gut)); }
 .limits .d { position: absolute; bottom: 8px; transform: translateX(-50%); color: var(--ink-3); white-space: nowrap; line-height: 16px; text-align: center; }
 .limits .d.is-now { color: var(--ink); font-weight: 600; }
+.limits .d.month { color: var(--ink-2); }
 .limits .d.under { visibility: hidden; }
 .limits .at { position: absolute; bottom: 4px; transform: translateX(-50%); padding: 0 9px; border-radius: 7px; line-height: 24px; white-space: nowrap;
   background: #2a2a2a; color: var(--ink); font-weight: 600; }
+/* Going back: the arrows lie on the ruler, just before its first day, and stay there; Now comes in beside them. */
+.limits .weeks { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: flex-end; gap: 2px;
+  width: calc(var(--pad) + var(--facts) + var(--gut) - 26px); height: 32px; margin-bottom: -32px; pointer-events: none; }
+.limits .weeks button { pointer-events: auto; }
+.limits .weeks .btn { margin-right: 6px; height: 26px; font-size: 12.5px; }
+.limits .weeks .icon-btn { width: 28px; height: 28px; transition: transform 140ms var(--ease-out), color 120ms ease; }
+.limits .weeks .icon-btn[aria-disabled="true"] { opacity: 0.35; cursor: default; transform: none; }
+@media (hover: hover) and (pointer: fine) { .limits .weeks .icon-btn:not([aria-disabled="true"]):hover { color: var(--ink); background: var(--raise); } }
+/* Days still on their way: a band where their line will be. One that could not be read stands still. */
+.pool .wait { fill: var(--ink); opacity: 0.035; animation: wait 900ms ease-in-out infinite alternate; }
+.pool .wait.still { animation: none; }
+@keyframes wait { to { opacity: 0.085; } }
 /* Now, and the hand that reads all cards at one time, run through the whole stack. This pair shows only between the
    cards; inside a card each chart draws its own piece, under its words. */
 .limits .through { position: absolute; top: 32px; bottom: 0; left: 0; width: 1px; pointer-events: none; background: #8d8d8d; }
@@ -1156,8 +1158,13 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (hover: hover) and (pointer: fine) { .pool .accts:hover, .pool .mail button:hover { color: var(--ink); } }
 
 @media (max-width: 1100px) {
-  .limits { --facts: 0px; --pad: 16px; --gut: 0px; }
-  .pool { grid-template-columns: minmax(0, 1fr); padding: 15px var(--pad) 12px; min-height: 0; }
+  .limits { --facts: 0px; --pad: 16px; --gut: 0px; --row: 34px; }
+  /* No room beside the days: the arrows stand above them, on the right, and stay there with them while the page scrolls.
+     The page's own colour lies behind that row, so no card passes beside the arrows. */
+  .limits .weeks { width: auto; height: var(--row); margin: 0 -6px 0 0; }
+  .limits .ruler { top: var(--row); }
+  .limits .ruler::before { content: ""; position: absolute; inset: auto 0 100%; height: var(--row); background: inherit; }
+  .pool { grid-template-columns: minmax(0, 1fr); padding: 15px var(--pad) 12px; min-height: 0; scroll-margin-top: calc(var(--row) + 44px); }
   .pool .facts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
   .pool .title { grid-column: 1 / -1; }
   .pool .left { min-height: 50px; }
@@ -1190,4 +1197,15 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .pool .mail button { min-height: 44px; }
   [data-page="usage"] .btn.refresh { min-height: 44px; }
 }
-@media (prefers-reduced-motion: reduce) { .pool .pop, .pool .accts:active { transform: none; } }
+@media (max-width: 760px) {
+  /* The phone has "Updated" alone on its line: the arrows share it, below Refresh and clear of it. */
+  .limits .weeks { margin: -28px -10px 0 0; }
+  #usage-view > .top { position: relative; z-index: 5; } /* before the colour behind the arrows */
+  [data-page="usage"] .updated { transform: translateY(11px); }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .limits { --row: 44px; }
+  .limits .weeks .icon-btn { width: 44px; height: 44px; }
+  .limits .weeks .btn { height: 44px; padding: 0 14px; background: none; box-shadow: none; color: var(--ink); font-size: 13.5px; }
+}
+@media (prefers-reduced-motion: reduce) { .pool .pop, .pool .accts:active, .limits .weeks button:active { transform: none; } .pool .wait { animation: none; } }

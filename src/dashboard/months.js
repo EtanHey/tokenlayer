@@ -1,10 +1,11 @@
-// The month on a ruler of days, for a page that has gone back: on the first day that is shown, and on every first of a month.
+// The month on a ruler of days, for a page that has gone back (limits.js, agents.js): "18" alone is not a day there. The
+// first day shown says its month, and so does the first of each new month.
 (function tokenlayerMonths(root) {
   "use strict";
   const fmt = (o) => { const f = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", ...o }); return (t) => f.format(t); };
   const dn = fmt({ day: "numeric" }), mon = fmt({ month: "short" });
-  /** `row`: the days in their order, each with its time in `at`. What lies from a to b belongs to "Now". A month keeps its
-   * place, and a day before it that it would touch gives way. */
+  /** `row`: the days in their order, each with its time in `at`. A day that touches a month gives way. Where a month would
+   * touch "Now", which lies between `a` and `b`, the next day says it. */
   root.TLMonths = function months(row, [a, b], small) {
     const kept = [];
     let said = "";
