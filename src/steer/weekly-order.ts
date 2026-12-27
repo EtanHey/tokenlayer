@@ -18,12 +18,6 @@ const WEEKLY_RESET_TOLERANCE_MS = 60_000;
 function reconcileRefusals(fields: Record<string, string>, refusedAt: number, now: number,
   reading: RecoveryCheck, recovery: RecoveryMeter | null) {
   const later = (t: number) => t > refusedAt && t >= now - USAGE_FRESH_MS && t <= now;
-  const usage = recovery?.source === "usage" ? recovery : undefined;
-  const weekOpen = usage && later(usage.observedAt) && (usage.reset === null || usage.reset > now) && usage.utilization < 1;
-  const answered = reading.answeredAt ?? usage?.observedAt;
-  const fiveOpen = answered && later(answered) && reading.five !== null && (reading.five || reading.session) &&
-    [reading.five, reading.session].every(m => !m || (Number.isFinite(m.reset) && m.reset > now &&
-      Number.isFinite(m.utilization) && m.utilization >= 0 && m.utilization < 1));
   function clearUndated(key: string) {
     if (!fields[key + "reset"] && fields[key + "status"] === "rejected") {
       delete fields[key + "status"];
@@ -38,8 +32,14 @@ function reconcileRefusals(fields: Record<string, string>, refusedAt: number, no
     }
     return;
   }
+  // A stale answer can leave all three saved windows from the previous read.
+  if (recovery?.source !== "usage" || !later(recovery.observedAt)) return;
+  const weekOpen = (recovery.reset === null || recovery.reset > now) && recovery.utilization < 1;
+  const fiveOpen = reading.five !== null && (reading.five || reading.session) &&
+    [reading.five, reading.session].every(m => !m || (Number.isFinite(m.reset) && m.reset > now &&
+      Number.isFinite(m.utilization) && m.utilization >= 0 && m.utilization < 1));
   if (fiveOpen) clearUndated(prefix + "5h-");
-  if (weekOpen && fiveOpen && answered === usage.observedAt) clearUndated(prefix);
+  if (weekOpen && fiveOpen) clearUndated(prefix);
   if (weekOpen) clearUndated(prefix + "7d-");
 }
 

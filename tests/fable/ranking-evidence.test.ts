@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { drainRank, plan, type RecoveryCheck } from "../../src/fable/core";
-import { idleReading, servedNow } from "../../src/fable/recovery";
+import { idleReading, reconcile, servedNow } from "../../src/fable/recovery";
 import { models, observed, state } from "./fixtures";
 
 const hour = 3_600_000, p = "anthropic-ratelimit-unified-";
@@ -125,8 +125,39 @@ test("each fresh named refusal needs evidence for its own window", () => {
   a.quota!.signals = { [p+"5h-status"]: "rejected" };
   expect(drainRank(s, a, t).rank).toBe(2);
   read(t).meters = {};
+  expect(drainRank(s, a, t).rank).toBe(2);
+  read(t);
   expect(drainRank(s, a, t).rank).toBe(0);
   expect(a.quota!.signals[p+"5h-status"]).toBe("rejected");
+});
+
+test("a stale answer cannot redate five-hour room from before a refusal", async () => {
+  const { now, s, a } = setup();
+  a.quota = null;
+  async function poll(t: number, stale = false) {
+    let lists = 0;
+    const body = {
+      five_hour: { utilization: 10, resets_at: iso(now + hour) },
+      seven_day: { utilization: 20, resets_at: iso(now + 12 * hour) },
+      limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Fable" } },
+        percent: t === now ? 80 : 1, resets_at: iso(now + 12 * hour) }],
+    };
+    await reconcile(s, {
+      observations: async () => stale && ++lists > 1 ? [] : [a],
+      request: async () => ({ status_code: 200, body: JSON.stringify(body) }),
+    }, () => {}, () => t);
+  }
+  await poll(now);
+  const refused = now + 1000, staleAt = now + 300_000, cleanAt = now + 600_000;
+  a.quota = { observed_at: iso(refused), signals: { [p+"5h-status"]: "rejected" } };
+  await poll(staleAt, true);
+  expect(s.recovery!.a).toMatchObject({ result: "stale", answeredAt: staleAt,
+    meters: { weekly: { observedAt: now } }, five: { utilization: 0.1 } });
+  expect(servedNow(s, [a], models[1], staleAt, refused)).toBe(false);
+  expect(drainRank(s, a, staleAt).rank).toBe(2);
+  await poll(cleanAt);
+  expect(servedNow(s, [a], models[1], cleanAt, refused)).toBe(true);
+  expect(drainRank(s, a, cleanAt).rank).toBe(0);
 });
 
 for (const present of [true, false]) {
