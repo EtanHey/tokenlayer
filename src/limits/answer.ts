@@ -7,9 +7,10 @@ import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } fr
 import type { ClickHouse } from "../lib/clickhouse";
 import { authBlocked } from "../lib/credential-serving";
 import { labelHash } from "../lib/hash";
-import { claudeSamples, earlierReadings, reach, sessionsSQL, SPAN, stretch, type Level } from "./earlier";
+import { usual, WEEKS } from "./average";
+import { claudeSamples, closedUntil, earlierReadings, reach, SEED, sessionsSQL, SPAN, stretch, type Level, type Rows } from "./earlier";
 import { codex, forecast, limit, type Sample, type Series } from "./history";
-import { H, WEEK, type Span } from "./project";
+import { H, WEEK, type Span, type Usual } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
 /** By account: the short name every view shows, and the opaque handle a deliberate reveal sends back. Never an address. */
@@ -89,7 +90,11 @@ function savedResets(source: Source) {
     .map(e => Date.parse(e.at));
 }
 
-function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: number) {
+/** The average week of a limit, for the accounts or the meter (`of`) it was worked out from; null while there is none. */
+type UsualOf = (limit: string, of: string) => Usual | null;
+const accountsKey = (accounts: string[]) => [...accounts].sort().join();
+
+function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: number, usualOf: UsualOf) {
   let state: ResetState | undefined;
   try { state = source.state(); } catch { /* Unknown mode uses the earliest reset. */ }
   const ranks = source.ranks(obs);
@@ -98,8 +103,9 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
   const savedBy = savedResets(source);
   const weekly = new Map<string, Series>();
   const readings = enabled.map(c => currentReadings(state?.recovery?.[c.id], c, now));
-  // Fable stops with All models: the first forecast hands its outages to the second.
-  let closed = new Map<string, Span[]>();
+  const of = accountsKey(enabled.map(c => labelHash(c.auth_index)));
+  // Fable stops with All models: the first forecast hands its outages to the second, and the average week its own.
+  let closed = new Map<string, Span[]>(), closedUsual: Map<string, Span[]> | undefined;
   const limits = (["weekly", "fable"] as const).map(id => {
     const series = enabled.map((c, i) => {
       const account = labelHash(c.auth_index);
@@ -130,9 +136,11 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       if (id === "weekly") weekly.set(account, series);
       return series;
     });
-    const { outages, ...shown } = forecast(id, id === "weekly" ? "All models" : "Fable",
-      series.map(s => ({ ...s, closed: closed.get(s.account) })), now, state?.mode);
+    const { outages, outagesUsual, ...shown } = forecast(id, id === "weekly" ? "All models" : "Fable",
+      series.map(s => ({ ...s, closed: closed.get(s.account), closedUsual: closedUsual?.get(s.account) })), now, state?.mode, undefined, undefined,
+      id === "weekly" || closedUsual ? usualOf("claude/" + id, of) : null);
     closed = outages;
+    closedUsual = outagesUsual;
     return shown;
   });
   return { counted: enabled.map(c => ({ account: labelHash(c.auth_index), name: nameOf(c) })),
@@ -143,24 +151,25 @@ type Sources = { codex: string; cursor: string };
 const byAt = (a: { at: unknown }, b: { at: unknown }) => Number(a.at) - Number(b.at);
 /** The window a series' last reading is for. */
 const windowOf = (rows: VendorRow[], key: string) => rows.filter(r => r.vendor === key).sort(byAt).at(-1)?.window;
+const meterKey = (rows: VendorRow[], key: string) => `${key} ${windowOf(rows, key)}`;
 const vendorSamples = (rows: VendorRow[], key: string, window = windowOf(rows, key)): Sample[] =>
   rows.filter(r => r.vendor === key && r.window === window).sort(byAt)
     .map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: toMs(r.reset) }));
 const codexSamples = (samples: Sample[], sessions: Level[], series: Sources) => codex(samples, series.codex === "codex"
   ? sessions.map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: null })) : []);
-function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Sources) {
+function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Sources, usualOf: UsualOf) {
   const samples = (key: string) => vendorSamples(rows, key);
   const joined = codexSamples(samples(series.codex), sessions, series);
-  const single = (provider: string, name: string, readings: Sample[]) => ({ provider, name, accounts: 1,
-    limits: [limit("weekly", name, [{ account: provider, rows: readings }], now)] });
+  const single = (provider: string, name: string, readings: Sample[], key: string) => ({ provider, name, accounts: 1,
+    limits: [limit("weekly", name, [{ account: provider, rows: readings }], now, undefined, undefined, undefined, usualOf(provider + "/weekly", meterKey(rows, key)))] });
   const limits = (["gemini", "other"] as const).map(id => {
     const key = "antigravity-" + id;
     const windows = samples(key + "-5h"), short = windows.at(-1);
     return limit(id, id === "gemini" ? "Gemini" : "Claude and GPT",
       [{ account: "antigravity", rows: samples(key + "-weekly") }], now, undefined,
-      short && { ...short, share: id === "gemini" ? 26 : 50 }, windows);
+      short && { ...short, share: id === "gemini" ? 26 : 50 }, windows, usualOf("antigravity/" + id, meterKey(rows, key + "-weekly")));
   });
-  return [single("codex", "Codex", joined), single("grok", "Grok Build", samples(series.cursor)),
+  return [single("codex", "Codex", joined, series.codex), single("grok", "Grok Build", samples(series.cursor), series.cursor),
     { provider: "antigravity", name: "Antigravity", accounts: 1, limits }];
 }
 
@@ -196,7 +205,7 @@ function owners() {
 
 type Card = ReturnType<typeof claude>["card"] & { extra: Extra[]; who: Who; stale_since: number | null };
 type Answer = { at: number; cards: Card[] };
-export function limitsAnswer(store: Store, source: Source, warm = false) {
+export function limitsAnswer(store: Store, source: Source, warm = false, averageWeek = true) {
   const weekly = reader<ClaudeRow>(store, claudeLiveSQL, row => row.credential + "/" + row.meter);
   const other = reader<VendorRow>(store, vendorLiveSQL);
   const levels = reader<Level>(store, sessionsSQL);
@@ -226,7 +235,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     }
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
     // A header can arrive during the read. The database windows still end at build start.
-    const { card, counted: accountsNow } = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now());
+    const { card, counted: accountsNow } = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now(), usualOf);
     if (rows && accounts) counted = accountsNow;
     if (vendor) recent = vendor;
     // Names and handles are those of the reading a card is made of. A kept card keeps its own, also when the hub answers again.
@@ -239,7 +248,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
       return { who: own ? { [provider]: { handle: own.handle } } : {}, extra: own?.extra ?? [] };
     };
     const failed = [!accounts || !rows, !vendor, !vendor, !vendor];
-    const cards = [card, ...vendors(vendor ?? [], vendor ? kept : [], at, series)].map((current,i) => {
+    const cards = [card, ...vendors(vendor ?? [], vendor ? kept : [], at, series, usualOf)].map((current,i) => {
       const prior = last?.cards[i];
       if (failed[i] && prior) return { ...prior, stale_since: prior.stale_since ?? at };
       const late = failed[i] || current.provider === "grok" && source.snapshot && !snapshot?.vendors;
@@ -252,7 +261,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
    * one more follows. Who waits for the first answer gets it when it is there, not when the next one is. */
   function rebuild(startup: boolean): Promise<Answer> {
     again = false;
-    const run = build(startup).catch(error => { if (last) return last; throw error; }).then(answer => last = answer)
+    const run = build(startup).catch(error => { if (last) return last; throw error; }).then(answer => { last = answer; if (averageWeek) learn(); return answer; })
       .finally(() => { pending = undefined; if (again) rebuild(false); });
     run.catch(() => {}); // the one that follows may have nobody waiting for it
     return pending = run;
@@ -267,6 +276,48 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     }
   }
   const past = earlierReadings(store);
+  let learned = new Map<string, { of: string; usual: Usual | null }>(), learnedTo = 0, learning = false, retryAt = 0, changeAt = 0;
+  function usualOf(limit: string, of: string) {
+    const known = learned.get(limit);
+    return known?.of === of ? known.usual : null;
+  }
+  /** The average weeks, worked out behind an answer that has gone out without them; one more answer then follows with them.
+   * Once a UTC day, and when a card stands on other accounts or another meter, but for that at most every five minutes: a hub
+   * that names others at every read would keep the store at work. After a failure again in five minutes. */
+  function learn() {
+    const now = Date.now(), end = closedUntil(now), accounts = (counted ?? []).map(a => a.account), of = accountsKey(accounts), shown = { ...series };
+    const wanted: { limit: string; of: string; read: (rows: Rows) => Usual | null }[] = [];
+    if (accounts.length) {
+      const own = (rows: Rows, meter: string): Series[] => accounts.map(account => ({ account, rows: claudeSamples(rows.claude, account, meter) }));
+      wanted.push({ limit: "claude/weekly", of, read: rows => usual(own(rows, "weekly"), end) },
+        { limit: "claude/fable", of, read: rows => { const all = own(rows, "weekly"); return usual(own(rows, "fable").map((s, i) => ({ ...s, all: all[i] })), end); } });
+    }
+    // A vendor's meter is one we only look at, as in the earlier weeks. Which one is settled here, for its name and its
+    // readings alike: a refresh during the reads can put another meter into `recent`.
+    const meters = recent;
+    const samples = (rows: Rows, key: string) => vendorSamples(rows.vendors, key, windowOf(meters, key));
+    const meter = (limit: string, key: string, read: (own: Sample[], rows: Rows) => Sample[] = own => own, short?: string) => wanted.push({ limit, of: meterKey(meters, key),
+      read: rows => usual([{ account: limit, rows: read(samples(rows, key), rows), refills: false }], end, short ? samples(rows, short) : []) });
+    meter("codex/weekly", shown.codex, (own, rows) => codexSamples(own, rows.sessions, shown));
+    meter("grok/weekly", shown.cursor);
+    for (const id of ["gemini", "other"]) meter("antigravity/" + id, `antigravity-${id}-weekly`, undefined, `antigravity-${id}-5h`);
+    if (learning || now < retryAt || end === learnedTo && (now < changeAt || wanted.every(w => learned.get(w.limit)?.of === w.of))) return;
+    learning = true;
+    changeAt = now + 5 * 60_000;
+    void (async () => {
+      const rows: Rows = { claude: [], vendors: [], sessions: [] };
+      // Week by week, so that a step back in time on the page gets its turn in between.
+      for (let from = end - WEEKS * WEEK - SEED; from < end; from += WEEK) {
+        const week = await past.days(from, from + WEEK, now, AbortSignal.timeout(30_000), "once");
+        rows.claude = rows.claude.concat(week.claude);
+        rows.vendors = rows.vendors.concat(week.vendors);
+        rows.sessions = rows.sessions.concat(week.sessions);
+      }
+      learned = new Map(wanted.map(w => [w.limit, { of: w.of, usual: w.read(rows) }]));
+      learnedTo = end;
+    })().then(() => { learning = false; if (pending) again = true; else rebuild(false); },
+      () => { learning = false; retryAt = Date.now() + 5 * 60_000; });
+  }
   /** The nine days up to `before` (a closed UTC day's start, see `isBefore`): what was read, with every reset, and no
    * forecast. The accounts and meters are those of the cards now; one without readings then has an empty line.
    * `again`: what is kept of those days is read again. */
@@ -279,7 +330,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     const first = await past.first(now, signal), from = before - SPAN;
     const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id) ?? []);
     const oldest = known.length ? Math.min(...known) : null, days = reach(before, oldest);
-    const rows = days ? await past.days(...days, now, signal, again) : { claude: [], vendors: [], sessions: [] };
+    const rows = days ? await past.days(...days, now, signal, again && "again") : { claude: [], vendors: [], sessions: [] };
     const savedBy = savedResets(source);
     // A vendor's meter is one we only look at: after a passed reset its level is not known until the next reading.
     const one = (id: string, account: string, samples: Sample[]) => ({ id, ...stretch([{ account, rows: samples, refills: false }], from, before) });
@@ -293,6 +344,6 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
   }
   let warming = warm;
   if (warm) void read(false, true).catch(() => {}).finally(() => { warming = false; });
-  /** `working`: a newer answer than the last one given is being worked out. */
-  return Object.assign(read, { working: () => pending !== undefined, earlier });
+  /** `working`: a newer answer than the last one given is being worked out, or the average weeks that one will have. */
+  return Object.assign(read, { working: () => pending !== undefined || learning, earlier });
 }

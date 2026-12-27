@@ -55,11 +55,19 @@
     if (back > now) out.push({ t: back, word: "Back", waste: 0 });
     return out.sort((a, b) => a.t - b.t);
   }
+  /** The dotted line: the same forecast at the pace of an average week. None at 0%, as with the burn. */
+  const averageOf = (l) => l.average && l.left > 0 && l.average.future.length > 1 ? l.average : null;
+  /** Whether the dots end at a reset. A reset further away than the ruler is not reached: then they go on to its end. */
+  const tillReset = (l) => { const end = l.average.future[l.average.future.length - 1][0]; return l.average.empty_at === null && l.resets.some((r) => Math.abs(r.t - end) < 1000); };
+  const notEmptyBy = (t, n = "n") => `${n}ot empty by ${wd(t)} ${dn(t)}`;
+  /** What an average week leaves at its last reset; in a pool of several accounts nobody can say how much of it is lost. */
+  const spare = (l, v) => `${pct(v)} ${l.each.length > 1 ? "left" : "unused"}`;
   const allResets = (l) => [...l.past_resets, ...l.resets];
-  /** The times the readout stops at: Now, every reset, when it runs out and when it is back. */
-  const stops = (l, now) => [...new Set([now, ...allResets(l).map((r) => r.t), ...[l.empty_at, backAt(l)].filter((t) => t !== null)])].sort((a, b) => a - b);
+  /** The times the readout stops at: Now, every reset, when it runs out (also on average) and when it is back. */
+  const stops = (l, now) => [...new Set([now, ...allResets(l).map((r) => r.t), ...[l.empty_at, backAt(l), averageOf(l) && l.average.empty_at].filter((t) => t !== null)])].sort((a, b) => a - b);
   /** No pace is said out of nothing: not at 0%. */
   const burnWords = (l) => l.burn && l.left > 0 ? `Burn ${l.burn.per_h.toFixed(1)}%/h` : "";
+  const usualWords = (l) => averageOf(l) && burnWords(l) ? `${l.average.per_h.toFixed(1)} on average` : "";
   const readWords = (l, now) => l.read_at ? `Read ${clock(l.read_at, now)}` : "No reading";
   /** Amber has one meaning: something to act on within two days. */
   const soon = (t, now) => t - now < 48 * H;
@@ -113,13 +121,13 @@
     const gone = stretches.filter((s) => !s.past).pop();
     const all = [...stretches, { ...l, from: stretches.length ? stretches[stretches.length - 1].until : -Infinity, until: Infinity }];
     return { ...l, lost: gone ? gone.until : null, past: all.flatMap((s) => cut(s.past || [], s.from, s.until)), past_resets: all.flatMap((s) => s.past_resets.filter((r) => r.t >= s.from && r.t < s.until)),
-      future: [], resets: [], burn: null, empty_at: null, unused_at_reset: null, hold: null };
+      future: [], resets: [], burn: null, empty_at: null, unused_at_reset: null, hold: null, average: null };
   }
 
   /** Four cards with nothing known yet. `left` is undefined while the first answer is awaited, null once it failed. */
   const blank = (at, left) => ({ at, blank: true, cards: CARDS.map(([provider, name, , limits]) => ({ provider, name, accounts: 0, extra: [], who: {}, stale_since: null,
     limits: limits.map(([id, label]) => ({ id, label, capacity: 100, left, read_at: null, burn: null, past: [], future: [], empty_at: null, resets: [], past_resets: [],
-      unused_at_reset: null, hold: null, each: [] })) })) });
+      unused_at_reset: null, hold: null, average: null, each: [] })) })) });
 
   // ---------- an answer, checked ----------
   const bad = () => { throw TypeError("unusable answer"); };
@@ -137,7 +145,9 @@
     burn: orNull(l.burn, (b) => ({ per_h: num(b.per_h) })), ...pastOf(l), future: line(l.future),
     resets: list(l.resets, (r) => ({ account: word(r.account), t: time(r.t), gain: num(r.gain) })), empty_at: orNull(l.empty_at, time),
     unused_at_reset: orNull(l.unused_at_reset, (u) => ({ t: time(u.t), left: num(u.left) })), hold: orNull(l.hold, (h) => ({ until: time(h.until) })),
-    each: list(l.each, (e) => ({ account: word(e.account), left: orNull(e.left, num), reset: orNull(e.reset, time), serving: flag(e.serving), blocked_by: blocker(e.blocked_by) })) });
+    each: list(l.each, (e) => ({ account: word(e.account), left: orNull(e.left, num), reset: orNull(e.reset, time), serving: flag(e.serving), blocked_by: blocker(e.blocked_by) })),
+    // An answer kept from before there was an average week has none.
+    average: orNull(l.average ?? null, (a) => ({ weeks: num(a.weeks), per_h: num(a.per_h), empty_at: orNull(a.empty_at, time), future: line(a.future) })) });
   /** A copy of the answer with only the fields this page draws, its cards in the page's order; null when any of them is
    * missing, of the wrong kind or not a value it can have, so a half answer never reaches the page. The ids of cards and limits are the page's own. */
   function usable(a) {
@@ -235,7 +245,8 @@
     put(unit, !known ? "" : (l.capacity === 100 ? "left" : `left of ${l.capacity}%`) + (weeks ? " now" : ""));
     line.classList.toggle("wide", !!note.words && (!!note.icon || l.left === null));
     line.classList.toggle("paused", note.icon === "pause");
-    line.innerHTML = (note.icon ? ICON[note.icon] : "") + esc(note.words);
+    const usual = note.words && note.words === burnWords(l) ? usualWords(l) : "";
+    line.innerHTML = (note.icon ? ICON[note.icon] : "") + esc(note.words) + (usual && ` <i>${usual}</i>`);
     for (const b of el.querySelectorAll(".seg button")) {
       const x = c.limits.find((q) => q.id === b.dataset.limit);
       b.setAttribute("aria-pressed", String(x === l));
@@ -274,7 +285,8 @@
       next.forEach((li, i) => { if (i < held) next[held].before(li); else if (i !== held) rows.append(li); });
     }
     // The burn stands here when the card's own line has something more pressing to say.
-    put(pop.querySelector("p"), [readWords(l, now), note.icon && burnWords(l).toLowerCase()].filter(Boolean).join(", "));
+    put(pop.querySelector("p"), [readWords(l, now), ...(note.icon ? [burnWords(l).toLowerCase(), usualWords(l)] : [])].filter(Boolean).join(", ") +
+      (averageOf(l) ? `\nAverage: last ${l.average.weeks} weeks` : ""));
   }
   /** The sign-in address, only after a deliberate press. It lives in this one element and goes when the panel closes. */
   function mail(provider, handle) {
@@ -319,6 +331,7 @@
     const path = (p) => p.map(([t, v], i) => (i ? "L" : "M") + X(t) + " " + Y(v)).join("");
     // The ruler moves on while the readings stay at their times: a line is cut where it leaves.
     const past = cut(l.past, from, to), all = past.flatMap((q) => q.pts), future = cut([{ pts: l.future }], from, Infinity).flatMap((q) => q.pts);
+    const usual = averageOf(l), dots = usual ? cut([{ pts: usual.future }], from, Infinity).flatMap((q) => q.pts) : [];
     const phone = !g.x0, nx = g.x(now), font = getComputedStyle(plot);
     let axis = `<defs><linearGradient id="g-${c.provider}" x1="0" x2="0" y1="${TOP}" y2="${g.base}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="var(--accent)" stop-opacity=".2"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".02"/></linearGradient></defs>`;
     for (const t of days) axis += `<path class="grid" d="M${X(t)} ${TOP}V${g.base}"/>`;
@@ -336,20 +349,22 @@
     }
     for (const p of runs) s += `<path d="${path(p)}L${X(p[p.length - 1][0])} ${g.base}L${X(p[0][0])} ${g.base}Z" fill="url(#g-${c.provider})"/>`;
     for (const q of past) s += `<path class="line${q.kind === "unknown" ? " gap" : ""}" d="${path(q.pts)}"/>`;
+    if (dots.length) s += `<path class="line usual" d="${path(dots)}"/>`;
     if (future.length) s += `<path class="line next" d="${path(future)}"/>`;
 
     // The words. Above the line: when it comes back. Below it: when it runs out. What is ahead stands right of the Now line.
     const taken = [], ahead = Math.max(g.x0, nx + 7);
-    const width = (words, quiet) => {
-      pen.font = `${quiet ? "400 12px" : "500 13px"} ${font.fontFamily}`;
+    const QUIET = "400 12px", USUAL = "400 13px", width = (words, face = "500 13px") => {
+      pen.font = `${face} ${font.fontFamily}`;
       return pen.measureText(words).width + words.length * (parseFloat(font.letterSpacing) || 0) + 3;
     };
     const near = (x, wide) => Math.max(ahead, Math.min(x - wide / 2, g.w - wide));
     const write = (x, y, words, wide, cls = "") => { taken.push([x, x + wide, y]); s += `<text class="${cls}" x="${x.toFixed(1)}" y="${y.toFixed(1)}">${words}</text>`; };
-    // Just above the highest point the line reaches under these words.
+    // Just above the highest point a line reaches under these words.
     const over = (x, wide) => {
-      const ends = [x - 6, x + wide + 6], v = ends.map((px) => valueAt(l, from + (px - g.x0) / (g.w - g.x0) * (to - from))).map((q) => q ? q.v : 0);
-      return g.y(Math.max(...v, ...[...all, ...future].filter((p) => g.x(p[0]) > ends[0] && g.x(p[0]) < ends[1]).map((p) => p[1])), cap) - 9;
+      const ends = [x - 6, x + wide + 6], at = (px) => from + (px - g.x0) / (g.w - g.x0) * (to - from);
+      const v = ends.flatMap((px) => [valueAt(l, at(px)), valueAt({ past: [], future: dots }, at(px))]).map((q) => q ? q.v : 0);
+      return g.y(Math.max(...v, ...[...all, ...future, ...dots].filter((p) => g.x(p[0]) > ends[0] && g.x(p[0]) < ends[1]).map((p) => p[1])), cap) - 9;
     };
     const named = moments(l, now).map((m) => ({ t: m.t, said: `${m.word} ${when(m.t, now)}`, rest: m.waste ? ` ${pct(m.waste)} unused` : "" }));
     const room = () => named.reduce((n, m) => n + (m.wide = width(m.said + m.rest)) + 12, -12) <= g.w - ahead;
@@ -363,14 +378,44 @@
     // Empty now: the answer says so, and its own line has not come back since.
     const at = valueAt(l, now), dry = l.empty_at !== null && l.empty_at <= since(l) && !(at && at.v > 0), last = future[future.length - 1];
     const empty = l.empty_at === null ? "" : dry ? "Empty now" : `Empty ${when(about(l.empty_at, now), now)}`, unnamed = l.each.some((a) => a.reset === null);
+    const gone = !dry && l.empty_at !== null && l.empty_at <= now, stop = dots[dots.length - 1];
+    const onward = !!stop && usual.empty_at === null && !tillReset(l); // the dots go on past the ruler: no ring, as nothing ends there
+    if (stop && stop[0] <= to && !onward) s += `<circle class="ring usual" cx="${X(stop[0])}" cy="${Y(stop[1])}" r="3.6"/>`;
+    // The words under the axis: when it runs out, and beside them when it does on average.
+    let main = null, second = null, unsaid = []; // the last: what found no room there
     if (empty && l.empty_at >= from) {
-      const x = g.x(l.empty_at), wide = width(empty), gone = !dry && l.empty_at <= now;
+      const x = g.x(l.empty_at), wide = width(empty);
       s += `<circle class="ring" cx="${x.toFixed(1)}" cy="${g.base}" r="4.6"/>`;
-      write(gone ? Math.max(g.x0, x - wide / 2) : near(x, wide), g.base + 19, empty, wide, !gone && soon(l.empty_at, now) ? "act" : "");
+      main = { t: l.empty_at, x: gone ? Math.max(g.x0, x - wide / 2) : near(x, wide), words: empty, wide, cls: !gone && soon(l.empty_at, now) ? "act" : "" };
     } else if (!empty && last && !unnamed && l.burn) {
-      const words = `Not empty by ${wd(last[0])} ${dn(last[0])}`, wide = width(words);
-      write(near(g.x(last[0]), wide), g.base + 19, words, wide);
+      const words = notEmptyBy(last[0], "N"), wide = width(words);
+      main = { t: last[0], x: near(g.x(last[0]), wide), words, wide, cls: "" };
     }
+    // Lasting past the ruler is said only where the dashed line does not.
+    if (usual && (usual.empty_at > now || onward && empty)) {
+      const t = onward ? stop[0] : usual.empty_at, own = about(t, now), wideToo = width(`${empty}, on average too`);
+      // The day is enough, unless it is today or the one the other line ends on.
+      const day = own - now > 6 * DAY ? `${wd(own)} ${dn(own)}` : [now, ...(empty ? [about(l.empty_at, now)] : [])].some((d) => ymd(d) === ymd(own)) ? when(own, now) : wd(own);
+      const said = onward ? notEmptyBy(t) : (empty ? "" : "empty ") + day;
+      if (!onward && !gone && empty && Math.abs(t - l.empty_at) < 6 * H) {
+        // Amber is for what today's pace says: the average's part stays grey.
+        if (wideToo <= g.w - ahead) main = { ...main, x: near(g.x(l.empty_at), wideToo), words: `${empty}<tspan class="usual">, on average too</tspan>`, wide: wideToo };
+      } else for (const words of unsaid = phone ? [`Average ${said}`, `Avg ${said}`] : [`On average ${said}`, `Average ${said}`]) {
+        // They stand in the order of their times. The first words keep their place as far as both find room.
+        const wide = width(words, USUAL), least = gone && main ? Math.max(ahead, main.x + main.wide + 12) : ahead;
+        let x = Math.max(least, near(g.x(t), wide)), moved = main && main.x;
+        if (main && !gone) {
+          if (t < main.t) { x = Math.max(least, Math.min(x, moved - 12 - wide)); moved = Math.max(moved, x + wide + 12); }
+          else { x = Math.min(g.w - wide, Math.max(x, moved + main.wide + 12)); moved = Math.min(moved, x - 12 - main.wide); }
+          if (moved < ahead || moved + main.wide > g.w + 0.5) continue;
+        }
+        if (x + wide > g.w + 0.5) continue;
+        second = { x, words, wide, cls: "usual" };
+        if (main) main.x = moved;
+        break;
+      }
+    }
+    for (const m of [main, second]) if (m) write(m.x, g.base + 19, m.words, m.wide, m.cls);
     // The vendor has not named a reset: the line ends there, and says why.
     if (last && unnamed) { const words = "Reset not known", wide = width(words); write(Math.min(g.x(last[0]) + 13, g.w - wide), g.y(last[1], cap) - 9, words, wide, "soft"); }
     // Every later reset that lifts the line, quieter and only where there is room for it.
@@ -378,7 +423,7 @@
       if (r.t <= now || r.gain < 1 || named.some((m) => m.t === r.t)) continue;
       // First with the size of its jump, then without: on a phone only the time may fit.
       for (const words of new Set([when(r.t, now) + (l.each.length > 1 ? ` +${pct(r.gain)}` : ""), when(r.t, now)])) {
-        const wide = width(words, true);
+        const wide = width(words, QUIET);
         let x = near(g.x(r.t), wide), y = over(x, wide);
         const beside = taken.find(([a, b, h]) => a < x && x < b + 10 && Math.abs(h - y) < 18);
         if (beside) { x = Math.min(beside[1] + 10, g.w - wide); y = over(x, wide); } // it moves aside, as far as its reset stays under it
@@ -386,6 +431,31 @@
         write(x, y, words, wide, "quiet");
         break;
       }
+    }
+    // On average it lasts: what is left at the reset, beside the end of the dots, or under the axis below it, where no line and
+    // no words are. Beside the end too: when it runs out, if there was no room under the axis.
+    const lasts = usual && usual.empty_at === null && !onward;
+    if (stop && !onward && (lasts || unsaid.length && !second) && stop[0] > now && stop[0] <= to) {
+      const lines = [...past.map((q) => q.pts), future, dots].map((p) => p.map(([t, v]) => [g.x(t), g.y(v, cap)]));
+      const free = (x, y, wide) => x >= ahead && x + wide <= g.w && y >= 12 && (y <= g.base - 6 || y === g.base + 19) &&
+        !taken.some(([a, b, h]) => a < x + wide + 10 && x < b + 10 && Math.abs(h - y) < 18) &&
+        !lines.some((p) => p.some(([bx, by], i) => {
+          if (!i || bx < x - 4 || p[i - 1][0] > x + wide + 4) return false;
+          const [ax, ay] = p[i - 1], at = (px) => ay + (by - ay) * (Math.min(bx, Math.max(ax, px)) - ax) / (bx - ax);
+          const ys = bx > ax ? [at(x - 4), at(x + wide + 4)] : [ay, by];
+          return Math.max(...ys) > y - 13 && Math.min(...ys) < y + 5;
+        }));
+      const x = g.x(stop[0]), y = g.y(stop[1], cap);
+      // Beside the end or under the axis, there also next to the dashed line's words, as long as it can say what the number is;
+      // the bare number only when none of these has room for that.
+      const said = [...(phone ? [] : [`On average ${spare(l, stop[1])}`]), `Average ${spare(l, stop[1])}`], short = phone ? [[`Avg ${spare(l, stop[1])}`]] : [], bare = [`Average ${pct(stop[1])}`];
+      const aside = (wide) => main ? [stop[0] < main.t ? main.x - 10 - wide : main.x + main.wide + 10] : [];
+      const spot = (lasts ? [said, ...short, bare] : unsaid.map((words) => [words])).flatMap((forms) => {
+        const all = forms.map((words) => [words, width(words, USUAL)]);
+        return [...all.flatMap(([words, wide]) => [4, -8, -6, 16, -20, 28].flatMap((dy) => [[x + 9, y + dy, words, wide], [x - 9 - wide, y + dy, words, wide]])),
+          ...all.flatMap(([words, wide]) => [near(x, wide), ...aside(wide)].map((left) => [left, g.base + 19, words, wide]))];
+      }).find(([a, b, , wide]) => free(a, b, wide));
+      if (spot) write(...spot, "usual");
     }
     const tip = future.length ? [since(l), l.left] : weeks && now <= to && all[all.length - 1];
     if (known && !dry && tip && tip[0] >= from) s += `<circle class="dot" cx="${X(tip[0])}" cy="${Y(tip[1])}" r="5"/>`;
@@ -395,7 +465,8 @@
     plot.setAttribute("aria-valuemax", cap);
     if (known) plot.setAttribute("aria-valuenow", Math.round(l.left)); else plot.removeAttribute("aria-valuenow");
     plot.setAttribute("aria-valuetext", weeks ? daysSaid() : [known ? `${pct(l.left)} left of ${cap}%` : "No reading", dry ? "empty now" : empty.replace("Empty", "empty about"),
-      ...moments(l, now).map((m) => `${m.word.toLowerCase()} ${when(m.t, now)}`)].filter(Boolean).join(", "));
+      ...moments(l, now).map((m) => `${m.word.toLowerCase()} ${when(m.t, now)}`),
+      usual && stop && stop[0] > now && `on average ${onward ? notEmptyBy(stop[0]) : usual.empty_at === null ? spare(l, stop[1]) : `empty about ${when(about(usual.empty_at, now), now)}`}`].filter(Boolean).join(", "));
   }
   function ruler() {
     const box = $("days"), w = box.clientWidth, x = (t) => (t - from) / (to - from) * w, small = w / 14 < 50, nx = x(now), today = now <= to, half = small ? 10 : 22;
@@ -412,7 +483,7 @@
     }
     box.replaceChildren(...row, $("at"));
     // A day that would touch "Now" gives way to it, but a day on which a card says "Empty", "Back" or "Resets" moves aside.
-    const said = new Set(answer.cards.map(shownOf).flatMap((l) => [...moments(l, now).map((m) => m.t), ...(l.empty_at > now ? [about(l.empty_at, now)] : [])]).map((t) => ymd(t)));
+    const said = new Set(answer.cards.map(shownOf).flatMap((l) => [...moments(l, now).map((m) => m.t), ...[l.empty_at, averageOf(l) && l.average.empty_at].filter((t) => t > now).map((t) => about(t, now))]).map((t) => ymd(t)));
     const reach = today ? row[0].offsetWidth / 2 + 3 : -Infinity;
     let edge = nx + reach;
     for (const d of row.slice(today ? 1 : 0)) {
@@ -431,14 +502,14 @@
   function setHand(t, p) {
     hand = t === null ? null : { t, p };
     const at = $("at"), line = $("hand-line");
-    for (const v of document.querySelectorAll(".val, .plot .hand, .plot .meet")) v.remove();
+    for (const v of document.querySelectorAll(".val, .plot .hand, .plot .meet, .plot .meet-usual")) v.remove();
     line.hidden = at.hidden = t === null;
     $("limits").classList.toggle("reading", t !== null);
     const ds = [...document.querySelectorAll(".limits .d")];
     if (t === null) return ds.forEach((d) => d.classList.remove("under"));
     const box = $("days"), w = box.clientWidth, x = (t - from) / (to - from) * w, own = answer.cards.find((c) => c.provider === p);
     line.style.transform = `translateX(${box.offsetLeft + Math.round(x)}px)`;
-    const said = own && t > now && t === shownOf(own).empty_at ? about(t, now) : t;
+    const its = own && shownOf(own), said = its && t > now && (t === its.empty_at || averageOf(its) && t === its.average.empty_at) ? about(t, now) : t;
     at.textContent = `${wd(said)} ${dn(said)} ${mon(said)}, ${hm(said)}`;
     const half = at.offsetWidth / 2, mid = Math.min(w - half, Math.max(half, x));
     at.style.left = mid + "px";
@@ -452,6 +523,9 @@
         more.push(`${words}, +${pct(r.gain)}`);
         if (t > now && wasted(l, t)) more.push(`${pct(wasted(l, t))} unused`);
       }
+      const usual = averageOf(l), then = usual && t > now ? valueAt({ past: [], future: usual.future }, t) : null;
+      // At the reset itself the big number is from after it, an average week's from before it.
+      if (then) more.push(tillReset(l) && t === usual.future[usual.future.length - 1][0] ? `On average ${spare(l, then.v)}` : `${pct(then.v)} on average`);
       if (l.hold && c.provider === p && t >= now && t <= l.hold.until) more.push("5-hour limit empty");
       const val = document.createElement("div"), tick = document.createElement("div");
       val.className = "val";
@@ -459,7 +533,11 @@
       tick.className = "hand";
       plot.append(tick, val);
       const px = g.x(t), y = v ? g.y(v.v, l.capacity) : g.base;
-      if (v && v.kind !== "unknown") { const meet = document.createElement("div"); meet.className = "meet"; meet.style.transform = `translate(${px}px, ${y}px)`; plot.append(meet); }
+      const mark = (cls, h) => { const m = document.createElement("div"); m.className = cls; m.style.transform = `translate(${px}px, ${h}px)`; plot.append(m); };
+      // The average's number has its own place, a small ring on the dots; none where the dot of the first one would cover it.
+      const yThen = then && g.y(then.v, l.capacity);
+      if (then && Math.abs(yThen - y) >= 4) mark("meet-usual", yThen);
+      if (v && v.kind !== "unknown") mark("meet", y);
       val.style.maxWidth = Math.max(px, g.w - px) - 10 + "px"; // on a phone the words wrap beside the hand, inside the card
       const bw = val.offsetWidth, bh = val.offsetHeight;
       tick.style.transform = `translateX(${Math.round(px)}px)`;

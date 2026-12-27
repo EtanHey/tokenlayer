@@ -3,7 +3,8 @@
 // (src/dashboard/spend.ts), so this page and /api/spend cannot disagree. A range is always whole Israel days.
 import { addDays, mondayOf, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendMeta, type SpendQueryRow, type SpendView } from "../dashboard/spend";
 import type { ClickHouse } from "../lib/clickhouse";
-import { DAY, due } from "../limits/earlier";
+import { due } from "../limits/earlier";
+import { DAY } from "../limits/project";
 import { israelDay, israelDayStartUtcMs } from "../usage-daily/types";
 
 type Store = Pick<ClickHouse, "queryJSON">;
