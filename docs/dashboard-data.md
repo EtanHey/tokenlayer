@@ -61,7 +61,8 @@ above is unchanged.
 - A vendor's line ends where nothing was read after a reset that has passed: what was used since is not known. A Claude
   account that was empty is full again at its reset, as in the first answer.
 - If the hub has not answered since the server's start, it is not known which accounts to count: Claude's limits then come
-  with `past: null`, and its card says "Could not be read". The other three do not need the hub.
+  with `past: null`, and its card says "Could not be read". The other three do not need the hub. The page asks for such
+  a stretch again with the next minute's answer, once a minute.
 - Closed days are kept (up to 120), so the same days cost the store nothing for a while, and a week further back costs only
   its own days. A row can come late, for example from a Mac that slept: a day that ended less than three days ago is read
   again after ten minutes, an older one after a day. With the header `X-Tokenlayer-Refresh: 1` all days asked for are read

@@ -18,7 +18,7 @@ afterEach(() => { setSystemTime(); });
 
 /** A dashboard over the readings given. It answers with the rows of the asked time only and notes every question. */
 function dashboard(rows: Read[], accounts = ["one"], held: string[] = []) {
-  const asked: { table: string; from: number; until: number }[] = [], state = { fail: "", silent: false };
+  const asked: { table: string; from: number; until: number }[] = [], state = { fail: "", silent: false, slow: null as null | Promise<void> };
   const handler = createHandler({ logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
     hub: { observations: async () => state.silent ? Promise.reject(Error("Hub unavailable")) : accounts.map((id) => ({ id, auth_index: id, ...held.includes(id) ? { quota_blocked: true } : {} })) } as any,
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
@@ -27,6 +27,7 @@ function dashboard(rows: Read[], accounts = ["one"], held: string[] = []) {
       const own = rows.filter((r) => table !== "session_events" && claude === accounts.includes(r.id)), name = (r: Read) => claude ? labelHash(r.id) : r.id;
       if (/min\((ts|observed_at)\)\) AS at/.test(sql)) {
         asked.push({ table, from: -Infinity, until: Infinity });
+        await state.slow;
         return [...new Set(own.map((r) => r.id))].map((id) => ({ id: name({ id } as Read), at: Math.min(...own.filter((r) => r.id === id).map((r) => r.at)) })) as T[];
       }
       const [from, until] = [...sql.matchAll(/fromUnixTimestamp64Milli\((\d+)\)/g)].map((m) => Number(m[1])) as [number, number];
@@ -237,4 +238,21 @@ test("a hub that has not answered since the start: the vendors have their line, 
   const both = await d.earlier(before);
   expect(at(d.card(both, "claude"), before - 2 * DAY)).toBe(at(d.card(both, "codex"), before - 2 * DAY));
   expect(d.card(both, "codex")).toEqual(d.card(alone, "codex"));
+});
+
+test("the hub comes back while an earlier read is under way: Claude's line is still missing, not empty", async () => {
+  const d = dashboard([...weeks("one", TODAY - 28 * DAY, NOW, TODAY + 2 * DAY), ...weeks("codex", TODAY - 28 * DAY, NOW, TODAY + 2 * DAY)]), before = TODAY - 7 * DAY;
+  const accounts = async () => (await (await d.get()).json() as any).cards[0].accounts, gate = Promise.withResolvers<void>();
+  d.state.silent = true;
+  expect(await accounts()).toBe(0);
+  d.state.slow = gate.promise;
+  const early = d.earlier(before);
+  for (let i = 0; i < 100 && !d.days("proxy_usage").includes("first"); i++) await Bun.sleep(1);
+  d.state.silent = false;
+  setSystemTime(NOW + 60_000);
+  for (let i = 0; i < 100 && !(await accounts()); i++) await Bun.sleep(1);
+  expect(await accounts()).toBe(1); // today's answer knows the account now, and the earlier read is still held back
+  gate.resolve();
+  expect(d.card(await early, "claude")).toEqual({ id: "weekly", past: null, past_resets: [] });
+  expect(at(d.card(await d.earlier(before), "claude"), before - 2 * DAY)).toBeGreaterThan(0); // the next one has it
 });

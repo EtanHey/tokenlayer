@@ -582,6 +582,7 @@
   // ---------- draw and ask ----------
   let pools = {}, onWay = null; // whose days `held` has; the question for earlier days that is on its way
   const again = new Set(); // the earlier stretches a Refresh wants anew, by where they end
+  const tried = new Set(); // those that failed in this round of reading: the others have their turn first
   function show(a) {
     answer = a;
     // Other accounts are other pools: all that was read for the old ones goes, also what is still on its way.
@@ -591,6 +592,7 @@
       oldest = -Infinity;
       failed = false;
       again.clear();
+      tried.clear();
       if (onWay) onWay.abort();
     }
     for (const p of Object.keys(next)) pools[p] = { size: next[p].size, who: next[p].who || (pools[p] ? pools[p].who : "") };
@@ -665,10 +667,12 @@
     stamp(failed || answer.blank || Date.now() - answer.at > LATE);
   }
   let fetching = false;
-  /** The next stretch to ask for, by where it ends: what the shown days still miss, else one of them that is wanted anew or too old. */
+  /** A stretch in which a limit could not be read, though a newer answer than the one it was asked under may know more. Once a minute. */
+  const lacks = (s) => answer.at > s.under && Date.now() - s.asked >= 55e3 && Object.values(s.cards).some((c) => Object.values(c).some((l) => !l.past));
+  /** The next stretch to ask for, by where it ends: what the shown days still miss, else one of them that is wanted anew, lacks a limit or is too old. */
   function nextEarlier() {
-    if (open !== null) return askUpTo(open);
-    const old = got.find(({ s }) => again.has(s.before) || Date.now() - s.read >= goodFor(s, Date.now()));
+    if (open !== null && !tried.has(askUpTo(open))) return askUpTo(open);
+    const old = got.find(({ s }) => !tried.has(s.before) && (again.has(s.before) || lacks(s) || Date.now() - s.read >= goodFor(s, Date.now())));
     return old ? old.s.before : null;
   }
   /** Reads what `nextEarlier` names, one stretch after the other. One that failed is asked for again with the next minute,
@@ -676,8 +680,11 @@
   async function readEarlier() {
     if (fetching || document.hidden) return;
     fetching = true;
+    tried.clear();
     for (let before = nextEarlier(); before !== null; before = nextEarlier()) {
-      const mine = onWay = new AbortController(), missing = open !== null, forced = again.delete(before);
+      const mine = onWay = new AbortController(), missing = open !== null && askUpTo(open) === before, forced = again.delete(before);
+      const mark = { asked: Date.now(), under: answer.at }, old = held.find((x) => x.before === before);
+      if (old) old.asked = mark.asked;
       let s = null;
       try {
         const r = await fetch("/api/limits?before=" + before, { cache: "no-store", signal: AbortSignal.any([mine.signal, AbortSignal.timeout(20e3)]),
@@ -686,12 +693,14 @@
       } catch { /* said below */ }
       if (mine.signal.aborted) continue; // it was for other accounts
       if (s) {
-        held = [...held.filter((x) => x.before !== before), { ...s, read: Date.now() }];
+        held = [...held.filter((x) => x.before !== before), { ...s, ...mark, read: Date.now() }];
         oldest = s.oldest ?? Infinity;
-      } else if (forced) again.add(before);
-      failed = !s && missing;
+      } else {
+        tried.add(before);
+        if (forced) again.add(before);
+      }
+      if (missing) failed = !s;
       tell();
-      if (!s) break;
     }
     onWay = null;
     fetching = false;
@@ -701,6 +710,7 @@
     const side = n > weeks ? -16 : 16;
     weeks = n;
     failed = false;
+    tried.clear();
     tell();
     if (e.detail && !calm()) for (const x of [$("days"), ...document.querySelectorAll(".plot .data")])
       x.animate([{ opacity: 0.25, transform: `translateX(${side}px)` }, { opacity: 1, transform: "none" }], { duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });

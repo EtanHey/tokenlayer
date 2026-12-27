@@ -4702,7 +4702,7 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
 function serveLimits(scene: SceneName = "usual") {
   const posted: string[] = [], state = { asked: 0, fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>>,
     reply: null as null | ((body: any) => Response | Promise<Response>), // gets the real answer and sends its own
-    earlier: [] as number[], anew: [] as number[], away: false, slow: null as null | Promise<void>, // the earlier days: asked up to, those a Refresh wants anew, failing, held back
+    earlier: [] as number[], anew: [] as number[], away: false as boolean | number, slow: null as null | Promise<void>, // the earlier days: asked up to, those a Refresh wants anew, failing (all, or the one up to this time), held back
     silent: false }; // the hub does not answer
   const server = serve(async (r) => {
     const { pathname, searchParams } = new URL(r.url), before = searchParams.get("before");
@@ -4711,7 +4711,7 @@ function serveLimits(scene: SceneName = "usual") {
       state.earlier.push(Number(before));
       if (r.headers.get("X-Tokenlayer-Refresh") === "1") state.anew.push(Number(before));
       await state.slow;
-      if (state.away) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
+      if (state.away === true || state.away === Number(before)) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
     } else if (pathname === "/api/limits") {
       state.asked++;
       if (state.gate) await state.gate.promise;
@@ -5732,6 +5732,61 @@ limitsTest("a hub silent since the server's start: only Claude's earlier weeks c
   await shared.evaluate(`document.getElementById("refresh-now").click(); true`); // the stand-in server's clock stands still: only this makes it ask the hub again
   const read = await backView((v) => readWith(v) && v.cards.claude!.left.startsWith("66%"));
   expect([read.cards.claude!.line![0] < 60, read.cards.claude!.words]).toEqual([true, []]);
+});
+
+limitsTest("the hub comes back with the same accounts: Claude's missing days are asked for with the next minute's answer, once a minute, without Refresh", async (s) => {
+  await open66(s);
+  const named = (await (await fetch(s.url + "api/limits")).json()).cards[0];
+  // The server starts anew while the hub is silent. The page goes on naming the same two accounts.
+  s.state.silent = true;
+  s.state.reply = (body) => { body.cards[0] = named; return Response.json(body); };
+  s.swap("usual");
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left.startsWith("66%"));
+  await step("earlier");
+  await backView((m) => m.bands === 1 && m.still === 1);
+  let clock = LIMITS_NOW;
+  const asked = s.state.earlier.length, later = async (ms: number) => {
+    setSystemTime(clock += ms);
+    // The server gives its last answer at once and works out the next: have that one ready before the page asks.
+    for (let i = 0; i < 100 && (await (await fetch(s.url + "api/limits")).json()).at < clock; i++) await Bun.sleep(5);
+    await pageClock(ms);
+    const before = s.state.asked;
+    await lookAway(false);
+    await asksFor(() => s.state.asked > before);
+    await Bun.sleep(60);
+    return s.state.earlier.length - asked;
+  };
+  expect(await later(20e3)).toBe(0); // a newer answer, but the minute is not over
+  expect(await later(40e3)).toBe(1); // asked again, and the hub is still silent
+  expect((await backView((m) => m.bands === 1)).cards.claude!.words).toEqual(["Could not be read"]);
+  s.state.silent = false;
+  expect(await later(60e3)).toBe(2);
+  const read = await backView(readWith);
+  expect([read.cards.claude!.line![0] < 60, read.cards.claude!.words]).toEqual([true, []]);
+  expect(await later(60e3)).toBe(2); // all there: nothing more to ask
+  expect([s.state.anew, s.posted]).toEqual([[], []]); // nobody pressed Refresh
+});
+
+limitsTest("a stretch that keeps failing does not keep Refresh from the other one", async (s) => {
+  await open66(s);
+  await step("earlier");
+  await backView(readWith);
+  await step("earlier");
+  const seen = await backView((m) => readWith(m) && !m.now), [newer, older] = s.state.earlier as [number, number];
+  expect([s.state.earlier.length, newer > older]).toEqual([2, true]);
+  s.state.away = older;
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+  await asksFor(() => s.state.anew.includes(newer));
+  await until(shared, `document.getElementById("refresh-now").getAttribute("aria-busy")`, (busy) => busy === false);
+  expect((await backView((m) => m.bands === 0)).cards).toEqual(seen.cards); // what was read stays
+  expect(s.state.anew.filter((b) => b === newer).length).toBe(1); // read once, and good again
+  // The other one is still wanted: it is read as soon as it can be.
+  s.state.away = false;
+  const before = s.state.anew.length;
+  await pageMinute();
+  await asksFor(() => s.state.anew.length > before);
+  expect(s.state.anew.slice(before)).toEqual([older]);
 });
 
 limitsTest("by keyboard the days are just there, by pointer they come from their side, with reduced motion they do not move", async (s) => {
