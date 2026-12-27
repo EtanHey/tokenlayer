@@ -11,8 +11,17 @@ from tempfile import TemporaryDirectory
 REPO = Path.cwd()
 BASE = 'b86639695423aefd8d500a94665080a717818133'
 workflow = (REPO / '.github/workflows/ci.yml').read_text()
-step = textwrap.dedent(workflow.split('      - name: Ratchet (trusted base versus this PR)\n', 1)[1]
-                       .split('        run: |\n', 1)[1].split('\n      - ', 1)[0] + '\n')
+
+
+def shell(name):
+    """The one step of that name, up to the next step."""
+    assert workflow.count(f'      - name: {name}\n') == 1, name
+    return textwrap.dedent(workflow.split(f'      - name: {name}\n', 1)[1]
+                           .split('        run: |\n', 1)[1].split('\n      - ', 1)[0] + '\n')
+
+
+step = shell('Ratchet (trusted base versus this PR)')
+measure_step = shell('Measure the ratchet rows (trusted base versus this PR)')
 old_table = subprocess.check_output(['git', 'show', f'{BASE}:ratchet/table.mjs'])
 new_table = (REPO / 'ratchet/table.mjs').read_bytes()
 real_git, real_tar, real_bun = shutil.which('git'), shutil.which('tar'), shutil.which('bun')
@@ -132,7 +141,22 @@ console.log('1');
                     {'version': 1, 'side': side, 'phase': phase, 'commit': commit, 'pass': len(files[phase]), 'files': files[phase]})
                 for side, commit in (('base', measured), ('candidate', head)) for phase in ('parallel', 'serial')}
 
-    def run(label, base, measured, fault='', weakened=False, expected=0, error=None, suites=None):
+    def measured_rows(label, env, expected=0, error=None):
+        # What the job property hands over, made by the step's own shell.
+        output = root / 'measured'
+        output.write_text('')
+        result = subprocess.run(['bash', '-c', measure_step], cwd=tree, env={**env, 'GITHUB_OUTPUT': str(output)},
+                                capture_output=True, text=True, timeout=30)
+        assert not list((tree / '.local').iterdir()), (label, 'scratch leaked', result.stderr)
+        assert (result.returncode == 0) == (expected == 0), (label, result.returncode, result.stdout, result.stderr)
+        assert 'CANDIDATE_' not in result.stderr, (label, result.stderr)
+        record = output.read_text()
+        assert not (expected and record), (label, record)
+        if error:
+            assert error in result.stderr, (label, result.stderr)
+        return record.removeprefix('record=').rstrip('\n')
+
+    def run(label, base, measured, fault='', weakened=False, expected=0, error=None, suites=None, measuring=False, record=None):
         # Capture the complete expected measured index directly from Git.
         index = git('ls-tree', '-r', measured).replace(' blob ', ' ').splitlines()
         index = '\n'.join(line.split('\t')[0] + ' 0\t' + line.split('\t')[1] for line in index)
@@ -145,6 +169,14 @@ console.log('1');
                'GITHUB_EVENT_PATH': str(event), 'GITHUB_OUTPUT': '', 'GITHUB_STEP_SUMMARY': '',
                'ARCHIVE_FAULT': fault}
         put('ratchet/rows.json', json.dumps(rows) if not weakened else json.dumps({**rows, 'rows': [{**rows['rows'][0], 'ceiling': 0}]}))
+        if measuring:
+            measured_rows(label, env, expected, error)
+            print(f'{label}: red, and nothing handed over; scratch=empty')
+            return
+        # A judge from before the measured rows gets none, and runs the row itself.
+        rows_record = measured_rows(label, {**env, 'ARCHIVE_FAULT': ''})
+        assert bool(rows_record) == ('RATCHET_ROWS_RECORD' in git('show', f'{base}:ratchet/table.mjs')), (label, rows_record)
+        env['RATCHET_ROWS_RECORD'] = rows_record if record is None else record
         result = subprocess.run(['bash', '-c', step], cwd=tree, env=env, capture_output=True, text=True, timeout=30)
         # All directories owned by the workflow/judge must be removed, even on error.
         leftovers = list((tree / '.local').iterdir())
@@ -167,6 +199,10 @@ console.log('1');
         suites={'RATCHET_SUITE_BASE_PARALLEL': handed_over(policy, policy)['RATCHET_SUITE_BASE_PARALLEL']})
     run('main suite result without one of its files', policy, new, expected=1, error='missing: tests/b.test.ts',
         suites={'RATCHET_SUITE_BASE_PARALLEL': handed_over(new, new, ('a',))['RATCHET_SUITE_BASE_PARALLEL']})
+    run('measured rows missing', policy, new, expected=1, error='The record of the measured rows is missing', record='')
+    run('measured rows cut short', policy, new, expected=1, error='The record of the measured rows is cut short', record='{"version":1')
+    for fault, error in (('git', 'git archive failed'), ('tar', 'extract base failed'), ('trusted-git', None), ('trusted-tar', None)):
+        run(f'measuring with a {fault} failure', new, new, fault=fault, expected=1, error=error, measuring=True)
     run('git partial archive failure', old, old, fault='git', expected=1, error='git archive failed')
     run('tar partial extraction failure', old, old, fault='tar', expected=1, error='extract base failed')
     run('trusted guard refuses weakened floor', old, old, weakened=True, expected=1, error='row removed or loosened')
