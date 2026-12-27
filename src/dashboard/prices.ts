@@ -11,7 +11,7 @@
 // - `cacheWrite: null`: the vendor lists no separate write price for that model; written tokens are billed as input.
 //
 // Where the figures come from: T3 Code prices its usage page from LiteLLM's model_prices_and_context_window.json, which
-// cites the vendors' pages; every figure below except the Claude 5.6 rows matches that file's first-party entry (read
+// cites the vendors' pages; every figure except Claude 5.6 and GPT-6.3 Astra matches that file's first-party entry (read
 // 2 Dec 2026), and all were checked against the vendor page named in `source` on the date in `checked`. No Gemini model appears in tokenlayer's history
 // (agy records no model id), so no Google prices are listed; agy tokens show as unpriced.
 
@@ -21,7 +21,7 @@ export type Price = Rates & { model: string; vendor: "anthropic" | "openai"; sou
 const ANTHROPIC = "https://platform.claude.com/docs/en/about-claude/pricing";
 const OPENAI = "https://developers.openai.com/api/docs/pricing";
 const ANTHROPIC_CHECKED = "2026-12-22";
-const OPENAI_CHECKED = "2026-12-02";
+const OPENAI_CHECKED = "2026-12-27";
 
 const a = (model: string, input: number, output: number, cacheRead: number, cacheWrite: number): Price =>
   ({ model, vendor: "anthropic", input, output, cacheRead, cacheWrite, source: ANTHROPIC, checked: ANTHROPIC_CHECKED });
@@ -48,6 +48,7 @@ export const PRICES: readonly Price[] = [
   a("claude-haiku-5-5", 0.1, 0.5, 0.01, 0.125),
   a("claude-haiku-4-5", 1, 5, 0.1, 1.25),
   // OpenAI: the pricing page's Standard table, short context (<= 272K input tokens), 30-minute write.
+  o("gpt-6.3-astra", 8, 40, 0.4, 10),
   o("gpt-6.2-sol", 2, 10, 0.1, 2.5),
   o("gpt-6.1-sol", 2, 10, 0.1, 2.5),
   o("gpt-6-sol", 2, 10, 0.2, 2.5),
