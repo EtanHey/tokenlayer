@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { temporaryHome } from '../support/temporary-home';
 import { join } from 'node:path';
 import { clickhouseConfig, configureClient, render } from '../../scripts/deploy/deploy';
 import { buildRollupSQL, readLimits } from '../../src/usage-daily/rollup';
@@ -9,11 +10,13 @@ import { recentDay } from '../support/recent-day';
 import { parseEnv } from '../../src/lib/env';
 
 const GiB = 1024 ** 3;
-mkdirSync('.local', { recursive: true });
-const home = mkdtempSync(join(process.cwd(), '.local/memguard-'));
-configureClient('m1', 'http://127.0.0.1:8123', home);
-const writerPassword = parseEnv(readFileSync(join(home, '.config/tokenlayer/clickhouse-writer.env'), 'utf8')).CLICKHOUSE_PASSWORD!;
-const xml = clickhouseConfig(home);
+function renderedConfig() {
+  using home = temporaryHome();
+  configureClient('m1', 'http://127.0.0.1:8123', home.path);
+  const writerPassword = parseEnv(readFileSync(join(home.path, '.config/tokenlayer/clickhouse-writer.env'), 'utf8')).CLICKHOUSE_PASSWORD!;
+  return { writerPassword, xml: clickhouseConfig(home.path) };
+}
+const { writerPassword, xml } = renderedConfig();
 const block = (tag: string, within = xml) => within.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))?.[1] ?? '';
 const profiles = block('profiles');
 const users = block('users');

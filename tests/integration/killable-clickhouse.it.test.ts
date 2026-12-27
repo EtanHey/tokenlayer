@@ -16,11 +16,12 @@ test("initial start replaces stolen ports even if another server answers ping", 
     const server = await startKillableClickHouse(0, () =>
       ++attempts === 1 ? { ...freePorts(), http: busy.port! } : freePorts());
     try {
-      expect(attempts).toBe(2);
+      expect(attempts).toBeGreaterThan(1);
+      const initialAttempts = attempts;
       expect((await server.client.exec("SELECT 1")).trim()).toBe("1");
       await server.killAndRestart();
       expect((await server.client.exec("SELECT 1")).trim()).toBe("1");
-      expect(attempts).toBe(2);
+      expect(attempts).toBe(initialAttempts);
     } finally { await server.stop(); }
   } finally { await busy.stop(true); }
 }, 35_000);

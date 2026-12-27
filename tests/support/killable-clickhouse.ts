@@ -37,6 +37,15 @@ export async function startKillableClickHouse(keepFreeSpaceBytes = 0, allocatePo
   const root = join(import.meta.dir, "../../.local");
   mkdirSync(root, { recursive: true });
   const dir = mkdtempSync(join(root, "ch-kill-"));
+  try {
+    return await launch(dir, keepFreeSpaceBytes, allocatePorts);
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    throw error;
+  }
+}
+
+async function launch(dir: string, keepFreeSpaceBytes: number, allocatePorts: typeof freePorts) {
   mkdirSync(join(dir, "data"));
   let { http, tcp } = allocatePorts();
   const url = () => `http://127.0.0.1:${http}`;
@@ -69,7 +78,10 @@ export async function startKillableClickHouse(keepFreeSpaceBytes = 0, allocatePo
       await Bun.sleep(Math.max(0, Math.min(50, deadline - Date.now())));
     }
     const timedOut = !ended();
-    if (timedOut) proc.kill("SIGKILL");
+    if (timedOut) {
+      proc.kill("SIGKILL");
+      await waitForChildExit(proc, dir, "kill");
+    }
     const exit = proc.exitCode ?? proc.signalCode ?? "pending";
     const errors = await Bun.file(log).slice(offset).text().catch(() => "");
     const lines = errors.split("\n").filter(line => /<(Error|Fatal)>/.test(line));
@@ -85,7 +97,7 @@ export async function startKillableClickHouse(keepFreeSpaceBytes = 0, allocatePo
       return start(deadline);
     }
     const detail = lines.length ? lines.slice(-3).join("\n") : timedOut ? "" : (await stderr).trim().slice(-1500);
-    throw Error(`clickhouse did not start (${timedOut ? "timeout, " : ""}exit=${exit}, logs in ${dir}): ${redactText(detail)}`);
+    throw Error(`clickhouse did not start (${timedOut ? "timeout, " : ""}exit=${exit}): ${redactText(detail)}`);
   };
   let proc = await start(Date.now() + 30_000, false, 2);
   const kill = async () => {

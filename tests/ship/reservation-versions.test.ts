@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
+import { redactText } from "../../src/lib/redact";
 import { join, relative } from "node:path";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { loadState, saveState } from "../../src/ship/state";
@@ -122,7 +123,8 @@ test("S4 diagnostics give the line, missing state or unsafe file and repair", as
   await expect(w.run()).rejects.toThrow(w.log + ":2");
   fs.chmodSync(w.log, 0o644);
   const error = (await w.fold()).err;
-  expect(error).toContain(w.log);
+  // The CLI redacts its diagnostics, including paths near a sensitive-looking random suffix.
+  expect(error).toContain(redactText(w.log));
   expect(error).toContain("chmod 600");
   expect((await w.fold(w.statePath + "-typo")).code).not.toBe(0);
 });

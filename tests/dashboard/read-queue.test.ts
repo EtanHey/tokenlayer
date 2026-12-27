@@ -1,6 +1,43 @@
-import { expect, test } from "bun:test";
-import { dashboardServer } from "../../src/dashboard/server";
+import { expect, spyOn, test } from "bun:test";
+import { dashboardServer, start } from "../../src/dashboard/server";
+import * as vendors from "../../src/dashboard/vendor-history";
+import * as sources from "../../src/dashboard/vendor-sources";
+import * as routing from "../../src/fable/routing";
+import * as storage from "../../src/fable/storage";
+import * as env from "../../src/lib/env";
+import * as handles from "../../src/lib/account-handle";
+import * as agents from "../../src/agents/answer";
+import * as limits from "../../src/limits/answer";
+import { ReadQueue } from "../../src/lib/read-queue";
 import { ClickHouse } from "../../src/lib/clickhouse";
+
+test("start passes the handler queue to routing history and vendor collection", async () => {
+  // Run start itself, with no installed files, warm-up reads or collection timer.
+  const agentAnswer = agents.agentsAnswer, limitsAnswer = limits.limitsAnswer;
+  const spies = [
+    spyOn(env, "loadEnvFiles").mockReturnValue({ TOKENLAYER_DASHBOARD_LOGINS: "a",
+      TOKENLAYER_DASHBOARD_ORIGIN: "https://dash.test", TOKENLAYER_DASHBOARD_PORT: "0" }),
+    spyOn(handles, "accountKey").mockReturnValue(null),
+    spyOn(storage, "statePath").mockReturnValue("/nonexistent-queue/state.json"),
+    spyOn(sources, "localVendorSource").mockReturnValue({} as ReturnType<typeof sources.localVendorSource>),
+    spyOn(limits, "limitsAnswer").mockImplementation((ch, source) => limitsAnswer(ch, source)),
+  ];
+  const handler = spyOn(agents, "agentsAnswer").mockImplementation(ch => agentAnswer(ch));
+  const hub = spyOn(routing, "routingHub");
+  const collector = spyOn(vendors, "startVendorCollection").mockReturnValue(
+    Object.assign(() => {}, { fresh: async () => { throw Error("unexpected collection"); } }));
+  let server: ReturnType<typeof start> | undefined;
+  try {
+    server = start();
+    const queue = handler.mock.calls[0]![0];
+    expect(queue).toBeInstanceOf(ReadQueue);
+    expect(queue).toBe(hub.mock.calls[0]![1]);
+    expect(queue).toBe(collector.mock.calls[0]![0]);
+  } finally {
+    for (const spy of [...spies, handler, hub, collector]) spy.mockRestore();
+    await server?.stop(true);
+  }
+});
 
 function fixture() {
   const client = ClickHouse.fromEnv({});
