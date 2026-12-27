@@ -9,7 +9,7 @@ import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-
 import { rollupDaily, type RollupOptions } from "../../src/usage-daily/rollup";
 import { batches, loadState, refreshShares, saveState, sharesSQL, type State } from "../../src/usage-daily/shares";
 import { readExistingDaily, writeDailyDiff } from "../../src/usage-daily/store";
-import type { UsageDailyRow } from "../../src/usage-daily/types";
+import { addDays, type UsageDailyRow } from "../../src/usage-daily/types";
 
 /**
  * The guard of shares.ts. Two rollups read the same session_events: one keeps shares between runs and publishes to
@@ -21,7 +21,7 @@ const REFERENCE = "usage_daily_reference";
 /** A client that can publish to the reference table, move the server's clock, and act before or fail a statement. */
 class Client extends ClickHouse {
   before: ((what: string) => Promise<void> | void) | null = null;
-  constructor(base: ClickHouse, readonly prefix: string, readonly clock = { days: 0 }, readonly reference = false) { super(base.config); }
+  constructor(base: ClickHouse, readonly prefix: string, readonly clock: { days: number; at?: number } = { days: 0 }, readonly reference = false) { super(base.config); }
   // Scope table names in queries (including system.parts and system.tables predicates)
   // and the INSERT statement in the URL. Leave the JSON body and insert settings intact.
   protected override post(...args: Parameters<ClickHouse["post"]>) {
@@ -33,6 +33,8 @@ class Client extends ClickHouse {
     return super.post(...args);
   }
   private name(sql: string) {
+    const { at } = this.clock;
+    if (at !== undefined) sql = sql.replaceAll("now64(3)", `fromUnixTimestamp64Milli(${at})`).replaceAll("now()", `toDateTime(${Math.floor(at / 1000)})`);
     const clocked = this.clock.days ? sql.replace(/\bnow(64)?\((3?)\)/g, (call) => `(${call} + INTERVAL ${this.clock.days} DAY)`) : sql;
     return this.reference ? clocked.replaceAll(/\busage_daily\b/g, REFERENCE).replaceAll(/\busage_daily_runs\b/g, `${REFERENCE}_runs`) : clocked;
   }
@@ -67,7 +69,7 @@ async function setUp(command = false) {
   const dir = mkdtempSync(join(process.cwd(), ".local/usage-daily-shares-"));
   const file = join(dir, "state", "usage-daily.json");
   /** Days added to the server's clock, for both rollups. */
-  const clock = { days: 0 };
+  const clock: Client["clock"] = { days: 0 };
   const kept = new Client(local.client, prefix, clock);
   const reference = new Client(local.client, prefix, clock, true);
   const warnings: string[] = [];
@@ -423,7 +425,10 @@ test("the daily comparison finds wrong shares also while lines arrive, says when
     const spoil = () => t.edit((s) => { for (const p of s.paths.values()) if (p.path.startsWith("/quiet")) for (const share of p.shares ?? []) share.input_tokens += 7; });
     await add("/quiet-a.jsonl", "tokenlayer");
     await add("/quiet-b.jsonl", "brainlayer");
-    await t.run();
+    // Stay on one Jerusalem day even if midnight falls between runs. UTC fixture dates can be a day behind.
+    t.clock.at = Date.now();
+    const { todayIl } = await t.run();
+    const yesterday = addDays(todayIl, -1);
     expect((await t.run()).read.check).toBe("same");
 
     // New files in both rows, before each of the first `rounds` full computations and again after it.
@@ -457,14 +462,14 @@ test("the daily comparison finds wrong shares also while lines arrive, says when
     await t.same();
 
     // It never gets quiet: three times, then not decided. The day stays unchecked, and the next hour is left alone.
-    t.edit((s) => { s.checkedDay = recentDay(1); s.triedAt = null; });
+    t.edit((s) => { s.checkedDay = yesterday; s.triedAt = null; });
     spoil();
     stop = disturb(9);
     expect((await t.run()).read).toMatchObject({ check: "undecided", fault: false });
     expect(stop()).toBe(3);
-    expect(t.state().checkedDay).toBe(recentDay(1));
+    expect(t.state().checkedDay).toBe(yesterday);
     expect((await t.run()).read.check).toBe("none");
-    t.edit((s) => { s.checkedDay = recentDay(2); s.triedAt = hoursAgo(1.1).toISOString(); });
+    t.edit((s) => { s.checkedDay = addDays(todayIl, -2); s.triedAt = hoursAgo(1.1).toISOString(); });
     stop = disturb(9);
     expect((await t.run()).read).toMatchObject({ check: "undecided", fault: true });
     stop();
@@ -474,7 +479,7 @@ test("the daily comparison finds wrong shares also while lines arrive, says when
     await t.same();
 
     // The refresh after the full computation fails: its rows go out, and this comparison waits an hour as well.
-    t.edit((s) => { s.checkedDay = recentDay(1); s.triedAt = null; });
+    t.edit((s) => { s.checkedDay = yesterday; s.triedAt = null; });
     let full = false;
     t.kept.before = async (sql) => {
       if (sql.includes(FULL)) { full = true; await add("/late.jsonl", "tokenlayer"); }
