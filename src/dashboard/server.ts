@@ -90,7 +90,7 @@ export function quota(q: Observation["quota"], window: string) {
 /** Whether Fable's own limit keeps Fable off this account now, by asking the controller's real plan(), so the dashboard
  * never decides for itself which refusal still counts. The account is asked about with its other limits taken away, so the
  * answer also holds while the whole account is out for a shorter time. The question depends on the rule in force.
- * Reset order: would a first account that can't serve Fable hand it to this one?
+ * Reset order: would the first account hand Fable to this one by exclusion or, for its last model, by priority?
  * Fixed split: does Fable leave this account? */
 export function fableLimited(s: State, raw: Observation, timed: boolean, now = Date.now()): boolean | null {
   const c = currentQuota(s, raw, now), signals = Object.fromEntries(Object.entries(c.quota?.signals ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
@@ -113,7 +113,7 @@ export function fableLimited(s: State, raw: Observation, timed: boolean, now = D
   if (timed && drainRank(asked, own, now).rank === 2) return null;
   const answer = plan(asked, [own, beside], now);
   if (answer.applied !== "ON") return null;
-  return timed ? !answer.desired[id]!.excluded_models?.includes(FABLE_MODEL) : answer.desired[c.id]!.priority === 50;
+  return timed ? !(answer.desired[id]!.excluded_models?.includes(FABLE_MODEL) || answer.desired[id]!.priority === 50) : answer.desired[c.id]!.priority === 50;
 }
 // Quota readings land in proxy_usage.ratelimit (the drain stores every response's headers).
 // No per-credential snapshot table exists; this is the only quota history.
