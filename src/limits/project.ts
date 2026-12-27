@@ -1,4 +1,8 @@
-export const H = 3_600_000, WEEK = 168 * H;
+export const H = 3_600_000, DAY = 24 * H, WEEK = 168 * H;
+// Points an hour at a time; the same all through a clock hour.
+export type Rate = (t: number) => number;
+// What a limit's own readings say of an average week (`usual` in average.ts).
+export type Usual = { weeks: number; per_h: number; rate: Rate };
 export type Point = [number, number];
 // From the first moment up to, not including, the second.
 export type Span = [from: number, until: number];
@@ -11,7 +15,7 @@ export const nextWeek = (reset: number, now: number) =>
   reset + Math.max(0, Math.floor((now - reset) / WEEK) + 1) * WEEK;
 
 // Inputs are in hub order. Stable sorting preserves that order for equal deadlines.
-export function project(input: Account[], now: number, demand: number, mode?: string, short?: Short) {
+export function project(input: Account[], now: number, demand: number | Rate, mode?: string, short?: Short) {
   const state = input.map(a => a.reset !== null && a.reset < now
     ? { ...a, left: 100, reset: nextWeek(a.reset, now) } : { ...a });
   const resets: { account: string; t: number; gain: number }[] = [];
@@ -22,7 +26,7 @@ export function project(input: Account[], now: number, demand: number, mode?: st
   const total = () => state.reduce((sum, a) => sum + (blocked(a) ? 0 : a.left), 0);
   const future: Point[] = state.length ? [[now, total()]] : [];
   const end = now + 240 * H;
-  const rate = short ? Math.min(demand, short.share / 5) : demand;
+  const most = short ? short.share / 5 : Infinity;
   // A rolling unused meter has no fixed start. Only a partly spent window has a remaining budget.
   let refresh = short && short.left < 100 && short.reset && short.reset > now ? short.reset : Infinity;
   let budget = short && refresh < Infinity ? short.share * short.left / 100 : Infinity;
@@ -49,10 +53,11 @@ export function project(input: Account[], now: number, demand: number, mode?: st
   const left = each.length ? total() : null;
   if (left === 0) empty_at = now;
   while (t < end && state.length && state.every(a => a.reset !== null && a.reset > t)) {
-    const serving = choose();
+    const serving = choose(), rate = Math.min(typeof demand === "number" ? demand : demand(t), most);
     const exhaust = serving && rate ? t + serving.left * H / rate : Infinity;
     const pause = serving && rate ? t + budget * H / rate : Infinity;
-    const next = Math.min(end, refresh, exhaust, pause, ...state.map(a => a.reset!),
+    const hour = typeof demand === "number" ? Infinity : (Math.floor(t / H) + 1) * H;
+    const next = Math.min(end, refresh, exhaust, pause, hour, ...state.map(a => a.reset!),
       ...state.map(a => a.cool && a.cool > t ? a.cool : Infinity),
       ...state.map(a => emptyNow(a) ? a.blockedUntil! : Infinity),
       ...state.flatMap(a => a.closed?.flat() ?? []).filter(edge => edge > t));
@@ -78,4 +83,19 @@ export function project(input: Account[], now: number, demand: number, mode?: st
   const unused_at_reset = state.length === 1 && next && spent < 100
     ? { t: next.t, left: 100 - spent } : null;
   return { left, each, future, resets, empty_at, unused_at_reset, hold, outages };
+}
+
+const round = (n: number) => Math.round(n * 100) / 100;
+/** The dotted line: a forecast at the average week's pace, up to where it runs out, else to the end of the running week
+ * (with two accounts the later of their next resets). Null where there is no such line: the level is not known, nobody
+ * can serve, or the vendor names no reset. A point every three hours is enough for the eye; steps keep their own. */
+export function dotted(u: Usual, p: ReturnType<typeof project>) {
+  if (!p.left || p.each.some(a => a.reset === null)) return null;
+  const next = new Map<string, number>();
+  for (const r of p.resets) if (!next.has(r.account)) next.set(r.account, r.t);
+  const until = p.empty_at ?? Math.max(...next.values()), stop = p.future.findIndex(([t, v]) => t >= until && (p.empty_at === null || v <= 0));
+  const pts = stop < 0 ? p.future : p.future.slice(0, stop + 1), last = pts.length - 1;
+  const future = pts.filter(([t], i) => !i || i === last || t % (3 * H) === 0 || t % H !== 0 || pts[i - 1]![0] === t || pts[i + 1]![0] === t)
+    .map(([t, v]): Point => [Math.round(t), round(v)]);
+  return { weeks: u.weeks, per_h: round(u.per_h), empty_at: p.empty_at === null ? null : Math.round(p.empty_at), future };
 }

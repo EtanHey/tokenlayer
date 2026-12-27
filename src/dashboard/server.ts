@@ -167,6 +167,8 @@ export function createHandler(o: {
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
   warmLimits?: boolean;
+  // Off in tests that count what the limits ask the store for: the average weeks ask for five weeks more, once a day.
+  averageWeek?: boolean;
   identityKey?: Buffer | string | null;
   /** Explicit reveal only. */
   vendorIdentity?: (provider: IdentityProvider, handle: string) => Promise<string | null>;
@@ -195,7 +197,7 @@ export function createHandler(o: {
   const overviewCache = readCache();
   const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), who: claudeWho, state: load,
     ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
-    events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits);
+    events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits, o.averageWeek);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */

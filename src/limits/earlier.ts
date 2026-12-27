@@ -1,7 +1,7 @@
 import { claudeLiveSQL, toMs, vendorLiveSQL, type ClaudeRow, type VendorRow } from "../forecast/history";
 import type { ClickHouse } from "../lib/clickhouse";
 import { history, type Sample, type Series } from "./history";
-import { H, type Point } from "./project";
+import { DAY, H, type Point } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
 export type Level = { at: unknown; pct: unknown };
@@ -11,33 +11,37 @@ export const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimes
  AND codex_primary_minutes = 10080 AND codex_primary_pct BETWEEN 0 AND 100
  GROUP BY toStartOfMinute(ts) ORDER BY at SETTINGS max_execution_time=10`;
 
-// UTC days: closed at the same moment for everybody, and all of one length, also when the clocks change.
-export const DAY = 24 * H;
+// Days here are UTC days: closed at the same moment for everybody, and all of one length, also when the clocks change.
 /** One earlier answer: a week for the page's step, and the up to two days its first question may reach into the shown past. */
 export const SPAN = 9 * DAY;
 /** Read before the stretch, so that its line starts at a known level. */
-const SEED = 7 * DAY;
+export const SEED = 7 * DAY;
 /** A reading made just before midnight is stored only after it. */
 const LATE = 10 * 60_000;
+/** Up to when every day is closed. */
+export const closedUntil = (now: number) => Math.floor((now - LATE) / DAY) * DAY;
 const KEEP_DAYS = 120;
 /** How long a day that was read is good for. A sleeping Mac ships its sessions when it wakes, mostly the next morning, at
  * the latest after a weekend: for three days after its end a day is read again after ten minutes, the time a reading may
  * be late anyway. After that nothing is on its way; once a day is enough to let go of the vendors' rows, which expire. */
 const SETTLED = 3 * DAY, GOOD = { fresh: LATE, settled: DAY };
 const due = (day: number, read: number, now: number) => now - read >= (now - (day + DAY) < SETTLED ? GOOD.fresh : GOOD.settled);
+// For the average week a day read after it had settled is good for ever: the weeks that are over are read once.
+const unsettled = (day: number, read: number, now: number) => read - (day + DAY) < SETTLED && now - read >= GOOD.fresh;
 
 /** Whether an earlier answer can end here: a day's start, with the day after it closed too (a line is read across its end). */
 export const isBefore = (t: number, now: number) => Number.isSafeInteger(t) && t >= 0 && t % DAY === 0 && t + DAY + LATE <= now;
 
-type Rows = { claude: ClaudeRow[]; vendors: VendorRow[]; sessions: Level[] };
+export type Rows = { claude: ClaudeRow[]; vendors: VendorRow[]; sessions: Level[] };
 /** The raw readings of closed days, each kept for a while (see `due`). Questions wait for each other, so none reads a day
- * the one before it has just read. `again` reads every day asked for, however new what is kept. */
+ * the one before it has just read. `again` reads every day asked for, however new what is kept; `once` none that was read after it had settled. */
 function closedDays(store: Store) {
   const kept = new Map<number, Rows & { read: number }>();
   let turn: Promise<unknown> = Promise.resolve();
-  async function read(from: number, until: number, now: number, signal: AbortSignal, again = false) {
+  async function read(from: number, until: number, now: number, signal: AbortSignal, how?: "again" | "once" | false) {
+    const stale = how === "once" ? unsettled : due;
     const missing: number[] = [];
-    for (let day = from; day < until; day += DAY) if (again || !kept.has(day) || due(day, kept.get(day)!.read, now)) missing.push(day);
+    for (let day = from; day < until; day += DAY) if (how === "again" || !kept.has(day) || stale(day, kept.get(day)!.read, now)) missing.push(day);
     for (let i = 0; i < missing.length;) {
       const start = missing[i]!;
       let end = start;

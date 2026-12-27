@@ -123,7 +123,7 @@ test("a store that hangs does not hold Refresh: it answers in time and says the 
 
 test("a forced read during another build is followed by one that starts after it, and the answer says a newer one is coming", async () => {
   let builds = 0, gate: ReturnType<typeof Promise.withResolvers<void>> | null = null;
-  const d = limitsDashboard({ before: async (sql) => { if (/ORDER BY vendor, window, at/.test(sql)) { builds++; await gate?.promise; } } });
+  const d = limitsDashboard({ averageWeek: false, before: async (sql) => { if (/ORDER BY vendor, window, at/.test(sql)) { builds++; await gate?.promise; } } });
   const read = async (init = {}) => (await d.ask("/api/limits", init)).headers.get("X-Tokenlayer-Pending");
   expect(await read()).toBeNull();
   gate = Promise.withResolvers<void>();
@@ -140,7 +140,7 @@ test("a forced read during another build is followed by one that starts after it
 test("a forced read during the very first build is followed by a second one, and the first answer does not wait for it", async () => {
   const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   let builds = 0;
-  const d = limitsDashboard({ before: async (sql) => { if (/ORDER BY vendor, window, at/.test(sql)) await gates[builds++]?.promise; } });
+  const d = limitsDashboard({ averageWeek: false, before: async (sql) => { if (/ORDER BY vendor, window, at/.test(sql)) await gates[builds++]?.promise; } });
   const first = d.ask("/api/limits");
   await settle();
   const forced = d.ask("/api/limits", again); // the first build has read the store by now
@@ -276,6 +276,25 @@ test("an answer with one value it cannot have is refused whole; its kept copy is
   };
   const let_in = Object.keys(damage).filter((name) => { const b = JSON.parse(text); damage[name]!(b); return TL.usable(b) !== null; });
   expect(let_in).toEqual([]);
+});
+
+test("an average week: read whole or the answer is refused, none in an answer from before it; the readout stops at its end, a view of earlier weeks has none", async () => {
+  const d = limitsDashboard({ scene: "busy", now: () => now });
+  let r = await d.ask("/api/limits");
+  for (let i = 0; i < 100 && r.headers.has("X-Tokenlayer-Pending"); i++) { await settle(); r = await d.ask("/api/limits"); }
+  const text = await r.text(), l = TL.usable(JSON.parse(text)).cards[0].limits[0], of = (b: any) => b.cards[0].limits[0];
+  expect(plain(l.average)).toEqual(of(JSON.parse(text)).average);
+  expect(Object.keys(l.average)).toEqual(["weeks", "per_h", "empty_at", "future"]);
+  const damage: ((b: any) => void)[] = [(b) => { of(b).average.per_h = "1.4"; }, (b) => { delete of(b).average.empty_at; }, (b) => { of(b).average.future[1] = [now, null]; }, (b) => { of(b).average = 3; }];
+  for (const harm of damage) { const b = JSON.parse(text); harm(b); expect(TL.usable(b)).toBeNull(); }
+  const old = JSON.parse(text);
+  delete of(old).average;
+  expect(TL.usable(old).cards[0].limits[0].average).toBeNull();
+  expect(TL.stops(l, now)).toContain(l.average.empty_at);
+  expect(TL.stops({ ...l, average: null }, now)).toHaveLength(TL.stops(l, now).length - 1);
+  expect(TL.stops({ ...l, left: 0 }, now)).not.toContain(l.average.empty_at);
+  expect(TL.pastOnly(l, []).average).toBeNull();
+  expect(TL.blank(now).cards[0].limits[0].average).toBeNull();
 });
 
 test("a kept answer from another version is refused; the first load is neither read nor unread", async () => {

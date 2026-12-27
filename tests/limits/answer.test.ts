@@ -6,7 +6,7 @@ import { H } from "../../src/limits/project";
 test("failed warmup retries on the first request, with Grok allowances and the All models block", async () => {
   let calls = 0;
   const read = Date.now()-H, reset = Date.now()+H, credential = labelHash("fixture-index");
-  const handler = createHandler({
+  const handler = createHandler({ averageWeek: false,
     logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state", warmLimits: true,
     hub: { observations: async () => [{ id: "fixture-id", auth_index: "fixture-index" }] } as any,
     vendorSnapshot: async () => ({ vendors: { cursor: { observed_at: new Date(read).toISOString(), windows: [
@@ -31,7 +31,7 @@ test("failed warmup retries on the first request, with Grok allowances and the A
 test("limits serves the kept answer during a hung refresh and after failure", async () => {
   let calls = 0, hang = false;
   const pending = Promise.withResolvers<void>();
-  const handler = createHandler({
+  const handler = createHandler({ averageWeek: false,
     logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
     hub: { observations: async () => [] } as any,
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
@@ -72,7 +72,7 @@ for (const failed of ["hub","proxy_usage","vendor_usage","session_events"]) {
   test("keeps just the affected cards on loss of " + failed, async () => {
     let down = false, calls = 0;
     const credential = labelHash("index");
-    const handler = createHandler({
+    const handler = createHandler({ averageWeek: false,
       logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
       warmLimits: true,
       hub: { observations: async () => {
@@ -111,7 +111,7 @@ test("closed hours survive refresh, Fable has its own reading, one failed source
   // An hour closes ten minutes after its end.
   const start = Math.floor((Date.now() - H / 6) / H) * H, queries: string[] = [];
   const credential = labelHash("fixture-index");
-  const handler = createHandler({
+  const handler = createHandler({ averageWeek: false,
     logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
     hub: { observations: async () => [{ id: "fixture-id", auth_index: "fixture-index" }] } as any,
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
@@ -354,7 +354,7 @@ for (const [tail, week] of [[6,12], [8,20], [8,2], [6,0], [0,3], [1,4]]) {
       return control.signal;
     });
     try {
-      const handler = createHandler({
+      const handler = createHandler({ averageWeek: false,
         logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
         hub: { observations: async () => [] } as any,
         ch: { async queryJSON<T>(sql: string, options?: AbortSignal | { signal?: AbortSignal }): Promise<T[]> {

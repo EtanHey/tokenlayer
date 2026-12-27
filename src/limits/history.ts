@@ -1,5 +1,5 @@
 import { RESET_TOLERANCE_MS } from "../forecast/rough";
-import { H, WEEK, nextWeek, project, type Point, type Short, type Span } from "./project";
+import { H, WEEK, dotted, nextWeek, project, type Point, type Short, type Span, type Usual } from "./project";
 
 export type Sample = { at: number; left: number; reset: number | null };
 export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[];
@@ -9,7 +9,9 @@ export type Series = { account: string; rows: Sample[]; cool?: number; saved?: n
   refills?: false;
   /** Undefined falls back to history. Null means history cannot stand for now. */
   selected?: Sample | null;
-  all?: Pick<Series, "rows" | "saved" | "selected">; closed?: Span[] };
+  all?: Pick<Series, "rows" | "saved" | "selected">; closed?: Span[];
+  // As `closed`, when All models is used at the pace of its average week.
+  closedUsual?: Span[] };
 type Segment = { kind: "read" | "same" | "unknown"; pts: Point[] };
 const byTime = (a: { at: number }, b: { at: number }) => a.at - b.at;
 
@@ -60,7 +62,7 @@ export function codex(vendor: Sample[], sessions: Sample[]) {
   return result;
 }
 
-function timeline({ rows, saved = [], selected, refills }: Pick<Series, "rows" | "saved" | "selected" | "refills">, now: number) {
+export function timeline({ rows, saved = [], selected, refills }: Pick<Series, "rows" | "saved" | "selected" | "refills">, now: number) {
   const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
   const unused = new Set(saved);
@@ -105,15 +107,21 @@ function timeline({ rows, saved = [], selected, refills }: Pick<Series, "rows" |
   return events;
 }
 
-export function history(series: Series[], now: number, short: Sample[] = [], shown = 96 * H) {
-  const shownFrom = now - shown;
-  const past_resets: { t: number; gain: number; account: string; used_saved: boolean }[] = [];
+// When a short (five-hour) limit was empty: nobody could serve until it refreshed.
+export function holdsOf(short: Sample[]) {
   const holds: Point[] = [];
   for (const r of [...short].sort(byTime)) {
     const last = holds.at(-1);
     if (last && last[1] > r.at) last[1] = r.at;
     if (!r.left && r.reset && r.reset > r.at) holds.push([r.at, r.reset]);
   }
+  return holds;
+}
+
+export function history(series: Series[], now: number, short: Sample[] = [], shown = 96 * H) {
+  const shownFrom = now - shown;
+  const past_resets: { t: number; gain: number; account: string; used_saved: boolean }[] = [];
+  const holds = holdsOf(short);
   const covered = (from: number, to: number) => {
     let ms = Math.max(0, to - from);
     for (const [a,b] of holds) ms -= Math.max(0, Math.min(to,b) - Math.max(from,a));
@@ -203,12 +211,14 @@ export function history(series: Series[], now: number, short: Sample[] = [], sho
 }
 
 export function limit(...args: Parameters<typeof forecast>) {
-  const { outages, ...shown } = forecast(...args);
+  const { outages, outagesUsual, ...shown } = forecast(...args);
   return shown;
 }
 
-// A limit as the page gets it, plus `outages`: when its forecast has each account at 0, for the limit that depends on it.
-export function forecast(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short, windows?: Sample[]) {
+// A limit as the page gets it, plus `outages`: when its forecast has each account at 0, for the limit that depends on it
+// (`outagesUsual`: when its average week has). The average line is the same projection at another pace, so its rules are too.
+export function forecast(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short, windows?: Sample[],
+  usual?: Usual | null) {
   const accounts = series.flatMap(s => {
     const latest = s.selected === undefined ? timeline(s, now).at(-1) : s.selected;
     const all = s.all && (s.all.selected === undefined ? timeline(s.all, now).at(-1) : s.all.selected);
@@ -216,13 +226,14 @@ export function forecast(id: string, label: string, series: Series[], now: numbe
     const read_at = s.selected?.at ?? s.rows.reduce((t,r) => r.at <= now && r.left >= 0 && r.left <= 100 &&
       (r.reset === null || r.reset >= r.at) ? Math.max(t,r.at) : t, 0);
     return latest ? [{ account: s.account, cool: s.cool, left: latest.left, reset: latest.reset,
-      blockedUntil, read_at, closed: s.closed }] : [];
+      blockedUntil, read_at, closed: s.closed, closedUsual: s.closedUsual }] : [];
   });
   const complete = accounts.length === series.length && accounts.length > 0;
   const { past, past_resets, burn } = history(series, now, windows);
   const projection = project(complete ? accounts : [], now, burn.per_h, mode, short);
+  const week = usual && complete ? project(accounts.map(a => ({ ...a, closed: a.closedUsual })), now, usual.rate, mode, short) : null;
   const active = projection.each.filter(a => a.left > 0);
   const read_at = active.length ? Math.min(...active.map(a => a.read_at!)) : null;
   return { id, label, capacity: 100 * series.length, read_at, past, past_resets,
-    burn: complete ? burn : null, ...projection };
+    burn: complete ? burn : null, ...projection, average: week && dotted(usual!, week), outagesUsual: week?.outages };
 }

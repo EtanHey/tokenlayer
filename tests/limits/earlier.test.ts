@@ -17,9 +17,9 @@ beforeEach(() => { setSystemTime(NOW); });
 afterEach(() => { setSystemTime(); });
 
 /** A dashboard over the readings given. It answers with the rows of the asked time only and notes every question. */
-function dashboard(rows: Read[], accounts = ["one"], held: string[] = []) {
+function dashboard(rows: Read[], accounts = ["one"], held: string[] = [], averageWeek = true) {
   const asked: { table: string; from: number; until: number }[] = [], state = { fail: "", silent: false, slow: null as null | Promise<void> };
-  const handler = createHandler({ logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+  const handler = createHandler({ logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state", averageWeek,
     hub: { observations: async () => state.silent ? Promise.reject(Error("Hub unavailable")) : accounts.map((id) => ({ id, auth_index: id, ...held.includes(id) ? { quota_blocked: true } : {} })) } as any,
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
       const table = ["proxy_usage", "vendor_usage", "session_events"].find((t) => sql.includes(t))!, claude = table === "proxy_usage";
@@ -66,7 +66,7 @@ test("the newest edge: a day can be asked for once the day after it is closed, t
 });
 
 test("closed days are kept: the same days again ask nothing, a week further back only the days not read yet", async () => {
-  const d = dashboard(weeks("codex", TODAY - 60 * DAY, NOW, TODAY + 2 * DAY)), before = TODAY - 2 * DAY;
+  const d = dashboard(weeks("codex", TODAY - 60 * DAY, NOW, TODAY + 2 * DAY), undefined, undefined, false), before = TODAY - 2 * DAY;
   await d.get();
   d.forget();
   const first = await d.earlier(before);
@@ -121,7 +121,7 @@ test("where an earlier stretch and today's answer both have the days, they say t
 });
 
 test("no line where nothing was read; the oldest day is the first one any provider has", async () => {
-  const start = TODAY - 30 * DAY + 5 * H, d = dashboard([...weeks("one", start, NOW, TODAY + DAY), ...weeks("codex", TODAY - 12 * DAY, NOW, TODAY + 2 * DAY)]);
+  const start = TODAY - 30 * DAY + 5 * H, d = dashboard([...weeks("one", start, NOW, TODAY + DAY), ...weeks("codex", TODAY - 12 * DAY, NOW, TODAY + 2 * DAY)], undefined, undefined, false);
   const near = await d.earlier(TODAY - 7 * DAY), far = await d.earlier(TODAY - 14 * DAY);
   expect([near.oldest, far.oldest]).toEqual([start, start]);
   expect(d.card(near, "codex").past[0].pts[0][0]).toBe(TODAY - 12 * DAY); // from its first reading, not before
@@ -129,7 +129,7 @@ test("no line where nothing was read; the oldest day is the first one any provid
   expect(d.card(far, "claude").past.length).toBeGreaterThan(0);
   for (const provider of ["grok", "antigravity"]) for (const body of [near, far]) expect(d.card(body, provider).past).toEqual([]);
   // The oldest edge: nothing can lie before it, so no day is asked for. The day it lies on is still read.
-  const fresh = dashboard([...weeks("one", start, NOW, TODAY + DAY)]), none = await fresh.earlier(TODAY - 30 * DAY);
+  const fresh = dashboard([...weeks("one", start, NOW, TODAY + DAY)], undefined, undefined, false), none = await fresh.earlier(TODAY - 30 * DAY);
   expect(none.cards.flatMap((c: any) => c.limits).every((l: any) => !l.past.length && !l.past_resets.length)).toBe(true);
   expect(fresh.asked.filter((q) => q.from !== -Infinity && q.until < TODAY)).toEqual([]);
   expect(d.card(await d.earlier(TODAY - 29 * DAY), "claude").past[0].pts[0][0]).toBe(start);

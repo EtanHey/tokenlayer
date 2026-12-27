@@ -4699,7 +4699,7 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
 
 // ---------- the Usage limits page of today (limits.js), over invented readings (fixtures/limits.ts) ----------
 /** One origin over a dashboard that can be swapped for another scene; `hold` keeps the next answers back until it is let go. */
-function serveLimits(scene: SceneName = "usual") {
+function serveLimits(scene: SceneName = "usual", warm = true) {
   const posted: string[] = [], state = { asked: 0, fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>>,
     reply: null as null | ((body: any) => Response | Promise<Response>), // gets the real answer and sends its own
     earlier: [] as number[], anew: [] as number[], away: false as boolean | number, slow: null as null | Promise<void>, // the earlier days: asked up to, those a Refresh wants anew, failing (all, or the one up to this time), held back
@@ -4720,10 +4720,16 @@ function serveLimits(scene: SceneName = "usual") {
     const headers = new Headers(r.headers);
     headers.set("Tailscale-User-Login", "fixture");
     if (state.reply) headers.delete("Accept-Encoding");
+    if (pathname === "/api/limits" && !state.silent) await dashboard.ready();
     const answer = await dashboard.handler(new Request(r, { headers }));
     return pathname === "/api/limits" && !before && state.reply ? state.reply(await answer.json()) : answer;
   });
-  const make = (name: SceneName) => limitsDashboard({ scene: name, origin: server.url.origin, silent: () => state.silent });
+  // The server has had its average weeks since long before the page comes, unless a test is about the moment they arrive.
+  const make = (name: SceneName) => {
+    const d = limitsDashboard({ scene: name, origin: server.url.origin, silent: () => state.silent });
+    let done: Promise<void> | undefined;
+    return { ...d, ready: () => done ??= (async () => { for (let i = 0; warm && i < 100 && (await d.ask("/api/limits")).headers.has("X-Tokenlayer-Pending"); i++) await Bun.sleep(5); })() };
+  };
   let dashboard = make(scene);
   return { url: server.url.origin + "/", posted, state, stop: () => { state.gate?.resolve(); server.stop(true); }, swap: (name: SceneName) => { dashboard = make(name); },
     hold() { state.gate = Promise.withResolvers<void>(); }, release() { state.gate?.resolve(); state.gate = null; } };
@@ -4748,9 +4754,9 @@ const lookAway = (away: boolean) => shared.evaluate(`${away ? `Object.defineProp
 const keptAnswer = async () => JSON.parse(await shared.evaluate(`localStorage.getItem("tokenlayer.limits.1") ?? "null"`));
 /** The page's words depend on the weekday and the hour, so both sides stand at one time (LIMITS_CLOCK picks another). */
 const LIMITS_NOW = Number(process.env.LIMITS_CLOCK) || SATURDAY;
-function limitsTest(name: string, body: (s: ReturnType<typeof serveLimits>) => Promise<void>, o: { scene?: SceneName; width?: number; ms?: number } = {}) {
+function limitsTest(name: string, body: (s: ReturnType<typeof serveLimits>) => Promise<void>, o: { scene?: SceneName; width?: number; ms?: number; warm?: boolean } = {}) {
   test.skipIf(!chrome)("Usage limits: " + name, async () => {
-    const s = serveLimits(o.scene), width = o.width ?? 1440;
+    const s = serveLimits(o.scene, o.warm), width = o.width ?? 1440;
     setSystemTime(LIMITS_NOW);
     const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${LIMITS_NOW};
       { const every = setInterval; window.setInterval = (f, ms) => { if (ms === 60e3) window.minute = f; return every(f, ms); }; }` });
@@ -4777,8 +4783,8 @@ limitsTest("the kept answer is drawn while the next one is still on its way, whi
   await shared.goto(s.url);
   // No waiting here: what the page holds at its load event, with the request still open.
   const kept = await limitsRead();
-  expect(kept.claude).toMatchObject({ left: "66% left of 200%", note: "Burn 2.3%/h", seg: ["All models 66%*", "Fable 131%"] });
-  expect(kept.claude.words).toEqual(["Back Mon 04:18", "Empty Sun 22:00"]);
+  expect(kept.claude).toMatchObject({ left: "66% left of 200%", note: "Burn 2.3%/h\n1.0 on average", seg: ["All models 66%*", "Fable 131%"] });
+  expect(kept.claude.words).toEqual(["Back Mon 04:18", "Empty Sun 22:00", expect.stringMatching(/^(On a|A)verage \d+%( left)?$/)]);
   expect(kept.updated).toBe("Updated 17:00");
   expect(kept.days).toBeGreaterThan(9);
   await until(shared, `"{}"`, () => s.state.asked > asked);
@@ -4841,7 +4847,7 @@ limitsTest("nothing runs out", async (s) => {
   await shared.goto(s.url);
   const m = await limitsView((v) => v.claude.left !== "");
   for (const id of ["claude", "codex", "antigravity", "grok"] as const) {
-    expect(m[id].words.at(-1)).toMatch(/^Not empty by \w{3} \d+$/);
+    expect(m[id].words.slice(-2)).toEqual([expect.stringMatching(/^Not empty by \w{3} \d+$/), expect.stringMatching(/^On average \d+% (left|unused)$/)]);
     expect(m[id].words.join()).not.toMatch(/Empty|Back/);
   }
   expect(m.codex.words[0]).toMatch(/^Resets .* 9\d% unused$/);
@@ -4937,11 +4943,11 @@ limitsTest("the keyboard: panel, switch and the line, moment to moment", async (
   const seen = [await said()];
   for (const [name, code] of [["PageDown", 34], ["PageDown", 34], ["PageUp", 33], ["PageUp", 33], ["ArrowRight", 39], ["Home", 36]] as const) { await key(name, code); seen.push(await said()); }
   expect(seen[0]).toMatch(/: 131%$/);
-  expect(seen[1]).toMatch(/^Sun \d+ \w+, 22:00: 0%$/); // All models is empty from here until harbor's week resets, so Fable too
-  expect(seen[2]).toMatch(/: 100%, harbor\.example resets, \+5\d%$/);
+  expect(seen[1]).toMatch(/^Sun \d+ \w+, 22:00: 0%, \d\d% on average$/); // All models is empty from here until harbor's week resets, so Fable too
+  expect(seen[2]).toMatch(/: 100%, harbor\.example resets, \+5\d%, \d+% on average$/);
   expect(seen[3]).toBe(seen[1]);
   expect(seen[4]).toBe(seen[0]);
-  expect(seen[5]).toMatch(/^Sat \d+ \w+, 18:00: 130%$/);
+  expect(seen[5]).toMatch(/^Sat \d+ \w+, 18:00: 130%, \d+% on average$/);
   expect(seen[6]).toBe(seen[0]);
   for (const id of ["codex", "grok"] as const) expect((await limitsRead())[id].val).toMatch(/^\d+%$/);
   await key("Escape", 27);
@@ -5291,6 +5297,95 @@ for (const width of [430, 390, 360])
     expect(m.ruler.some((d) => d.startsWith("Su") && d.endsWith(sunday))).toBe(true);
   }, { width });
 
+// ---------- the dotted line of an average week ----------
+/** Per card: the dotted lines, whether they lie under the dashed one and start where it does, how far above the axis they end, and their words. */
+const dotted = async () => JSON.parse(await shared.evaluate(`JSON.stringify(Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => {
+  const p = c.querySelector(".line.usual"), n = c.querySelector(".line.next"), ring = c.querySelector("circle.usual"), end = p?.getPointAtLength(p.getTotalLength()), start = p?.getPointAtLength(0), dash = n?.getPointAtLength(0);
+  return [c.id, { lines: c.querySelectorAll(".line.usual").length, under: !!p && !!(p.compareDocumentPosition(n) & 4), start: !!p && Math.hypot(start.x - dash.x, start.y - dash.y) < 0.2,
+    ends: p ? Math.round(c.querySelector(".edge").getBBox().y - end.y) : null, ring: !!p && Math.hypot(ring.cx.baseVal.value - end.x, ring.cy.baseVal.value - end.y) < 0.2,
+    usual: [...c.querySelectorAll(".plot text.usual")].map((t) => t.textContent), note: c.querySelector(".note").innerText }]; })))`)) as
+  Record<"claude" | "codex" | "antigravity" | "grok", { lines: number; under: boolean; start: boolean; ends: number | null; ring: boolean; usual: string[]; note: string }>;
+
+limitsTest("an average week is a dotted line from the same point, under the dashed one, that says itself where it ends", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.claude.left.startsWith("144%")), d = await dotted();
+  for (const id of ["claude", "codex", "antigravity", "grok"] as const) expect([id, d[id]]).toEqual([id, { lines: 1, under: true, start: true, ring: true, ends: expect.any(Number),
+    usual: [expect.any(String)], note: expect.stringMatching(/^Burn \d\.\d%\/h\s+\d\.\d on average$/) }]);
+  expect([d.claude.ends, d.claude.usual, d.codex.ends, d.codex.usual]).toEqual([0, ["On average Wed"], 0, ["On average Tue"]]);
+  expect(d.antigravity.ends).toBeGreaterThan(5);
+  expect(d.antigravity.usual[0]).toMatch(/^Average \d+%$/); // no room there for the long form
+  expect(d.grok.usual[0]).toMatch(/^On average \d+% unused$/);
+  expect(m.claude.words).toEqual(expect.arrayContaining(["Empty Tue 11:00", "On average Wed"]));
+  expect(m.claude.amber).toEqual([]);
+}, { scene: "busy" });
+
+limitsTest("the readout says both paces up to where the average ends, and stops there; the panel says of how many weeks", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((v) => v.claude.left.startsWith("144%"));
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#claude .plot").getBoundingClientRect())`));
+  const read = async (share: number, ok: (val: string) => boolean) => {
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 48 + (box.width - 48) * share, y: box.y + 60 });
+    return (await limitsView((v) => v.claude.val !== null && ok(v.claude.val))).claude.val;
+  };
+  expect(await read(0.45, (v) => v.includes("average"))).toMatch(/^\d+%\n\d+% on average$/);
+  expect(await read(0.2, (v) => !v.includes("average"))).toMatch(/^\d+%$/); // what was read has one number
+  expect(await read(0.62, (v) => v.startsWith("0%"))).toBe("0%"); // past the end of the dots
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+  await shared.evaluate(`document.querySelector("#claude .plot").focus(); true`);
+  const key = async (name: string, code: number) => { await shared.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code }); return limitsRead(); };
+  await key("Home", 36);
+  expect((await key("PageDown", 34)).at).toMatch(/^Tue \d+ \w+, 11:00$/);
+  const end = await key("PageDown", 34);
+  expect([end.at, end.claude.val]).toEqual([expect.stringMatching(/^Wed \d+ \w+, 0\d:00$/), "0%\n0% on average"]);
+  await key("Escape", 27);
+  await shared.evaluate(`document.querySelector("#claude .accts").click(); true`);
+  expect((await limitsView((v) => v.claude.panel !== null)).claude.panel).toContain("Average: last 4 weeks");
+  await pageMinute();
+  expect(await shared.evaluate(`document.querySelector("#claude .plot").getAttribute("aria-valuetext")`)).toMatch(/empty about Tue 11:00, back .*, on average empty about Wed 0\d:00$/);
+}, { scene: "busy" });
+
+limitsTest("both lines end close together: one sentence within six hours, else in the order of their times with a gap", async (s) => {
+  await shared.goto(s.url);
+  const m = await limitsView((v) => v.claude.left.startsWith("90%")), d = await dotted();
+  expect([m.grok.words.filter((w) => /average/i.test(w)), d.grok.usual, d.grok.ends]).toEqual([["Empty Sun 05:00, on average too"], [], 0]);
+  expect(d.antigravity.usual).toEqual(["On average Sun 23:00"]); // the same day: the hour tells them apart
+  expect(d.codex.usual).toEqual(["On average Mon"]);
+  await shared.evaluate(`document.querySelectorAll("#antigravity .seg button")[1].click(); true`); // here the average ends first
+  const [first, second] = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#antigravity .plot text")].filter((t) => /^(Empty|On average)/.test(t.textContent))
+    .map((t) => ({ words: t.textContent, ...t.getBoundingClientRect().toJSON() })).sort((a, b) => a.left - b.left))`));
+  expect([first.words, second.words]).toEqual([expect.stringMatching(/^On average \w{3}/), expect.stringMatching(/^Empty /)]);
+  expect(second.left - first.right).toBeGreaterThan(6);
+}, { scene: "close" });
+
+limitsTest("the first answer is drawn without the average, which joins it without a jump; the kept answer has it at once", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((v) => v.claude.left.startsWith("144%"));
+  const box = `JSON.stringify([...document.querySelectorAll(".pool, .pool .plot, .pool .left, .pool .seg")].map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); }))`;
+  expect(Object.values(await dotted()).map((c) => c.lines)).toEqual([0, 0, 0, 0]);
+  const first = await shared.evaluate(box);
+  await until(shared, `JSON.stringify({ n: document.querySelectorAll(".line.usual").length })`, (v) => v.n === 4);
+  expect(await shared.evaluate(box)).toBe(first);
+  expect((await keptAnswer()).cards[0].limits[0].average).toMatchObject({ weeks: 4 });
+  s.hold();
+  await shared.goto(s.url);
+  expect(Object.values(await dotted()).map((c) => c.lines)).toEqual([1, 1, 1, 1]);
+}, { scene: "busy", warm: false });
+
+limitsTest("no dots where nothing is forecast: both accounts empty, one week back; an answer kept from before still opens", async (s) => {
+  await shared.goto(s.url);
+  await limitsView((v) => v.claude.left.startsWith("0%"));
+  const d = await dotted();
+  expect([d.claude.lines, d.claude.usual, d.codex.lines, d.grok.lines]).toEqual([0, [], 0, 1]);
+  expect(d.claude.note).not.toContain("average");
+  await step("earlier");
+  await backView(readWith);
+  expect(Object.values(await dotted()).map((c) => [c.lines, c.usual])).toEqual([[0, []], [0, []], [0, []], [0, []]]);
+  await shared.evaluate(`{ const a = JSON.parse(localStorage.getItem("tokenlayer.limits.1")); for (const c of a.cards) for (const l of c.limits) delete l.average; localStorage.setItem("tokenlayer.limits.1", JSON.stringify(a)); } true`);
+  s.hold();
+  await shared.goto(s.url);
+  expect([(await limitsRead()).grok.left, (await dotted()).grok.lines]).toEqual(["74% left", 0]);
+}, { scene: "empty" });
+
 limitsTest("switching fades the line and its words, not the axis; a dot stands where the readout meets the line", async (s) => {
   await shared.goto(s.url);
   await limitsView((m) => m.claude.left.startsWith("66%"));
@@ -5370,7 +5465,7 @@ for (const width of [390, 1024])
   }, { width });
 
 // "wide": CI's Linux Chrome, and any machine without SF Pro, falls back to a wider face. The words must hold their places in it too.
-for (const [scene, font, back] of [["usual", ""], ["empty", ""], ["never", ""], ["unknown", ""], ["usual", "wide"], ["empty", "wide"], ["never", "wide"], ["never", "", true], ["never", "wide", true]] as [SceneName, string, boolean?][])
+for (const [scene, font, back] of [["usual", ""], ["empty", ""], ["never", ""], ["unknown", ""], ["busy", ""], ["close", ""], ["busy", "wide"], ["close", "wide"], ["usual", "wide"], ["empty", "wide"], ["never", "wide"], ["never", "", true], ["never", "wide", true]] as [SceneName, string, boolean?][])
   limitsTest(`every width, ${scene}${font && ", in a wide fallback font"}${back ? ", one week back" : ""}: no words meet, leave their card or push the page sideways`, async (s) => {
     const bad: string[] = [];
     for (const width of [1920, 1440, 1280, 1101, 1100, 1024, 900, 768, 761, 760, 430, 390, 375, 360]) {

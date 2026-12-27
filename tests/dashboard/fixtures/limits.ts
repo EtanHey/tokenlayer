@@ -10,7 +10,7 @@ import { fakeHub, observed } from "../../fable/fixtures";
 
 const H = 3_600_000, WEEK = 168 * H, MIN = 60_000;
 /** Left now, hours to the next reset (null: the vendor names none), what was left just before the last reset, and how
- * long ago an empty meter reached its end. */
+ * long ago an empty meter reached its end. Below 0, `before` says that those weeks were empty before their reset. */
 type Meter = { left: number; reset: number | null; before: number; dry?: number };
 type Scene = { a: Meter; b: Meter; fableA: Meter; fableB: Meter; codex: Meter; grok: Meter; gemini: Meter; other: Meter; short: Meter };
 const meter = (left: number, reset: number | null, before = 20, dry?: number): Meter => ({ left, reset, before, dry });
@@ -24,6 +24,11 @@ export const SCENES = {
   /** So little is used that nothing runs out before the ruler ends. */
   never: { ...usual, a: meter(96, 35.3, 93), b: meter(97, 107, 92), fableA: meter(99, 35.3, 98), fableB: meter(98, 107, 97),
     codex: meter(97, 58.7, 91), grok: meter(98, 81.2, 95), gemini: meter(97, 47, 94), other: meter(99, 26.5, 97) },
+  /** Of late he uses more than on average: the average lasts longer, or lasts. */
+  busy: { ...usual, a: meter(48, 133, -60), b: meter(96, 158, -45), fableA: meter(88, 133, 35), fableB: meter(99, 158, 40),
+    codex: meter(62, 140, -40), gemini: meter(40, 100, 80), other: meter(50, 120, -30) },
+  /** The last day was much like an average one: both lines end close together, in either order. */
+  close: { ...usual, a: meter(30, 100, -60), b: meter(60, 130, -45), codex: meter(30, 70, -60), gemini: meter(22, 60, -20), grok: meter(16, 70, -30), other: meter(64, 100, -70) },
   /** Claude b and Antigravity were never read, Grok names no reset. */
   unknown: { ...usual, grok: meter(74, null) },
 } satisfies Record<string, Scene>;
@@ -60,7 +65,7 @@ export const DEPTH = { claude: 33, vendor: 30, antigravity: 17 };
 export type Options = { scene?: SceneName; now?: () => number; origin?: string; page?: typeof page; createHandler?: typeof createHandler;
   /** Runs before each store read, so a test can hold it back or fail it. */
   before?: (sql: string) => void | Promise<void>; refresh?: () => Promise<AgyRefresh>;
-  collect?: () => Promise<Collected>; collectLimit?: number; silent?: () => boolean }; // `silent`: the hub does not answer
+  collect?: () => Promise<Collected>; collectLimit?: number; silent?: () => boolean; averageWeek?: boolean }; // `silent`: the hub does not answer
 /** The dashboard over one scene. `scene` can be changed between reads: the next build of the answer sees the new one. */
 export function limitsDashboard(o: Options = {}) {
   // The store's last reading is the one the snapshot shows, so what is asked for together is dated by one clock reading.
@@ -98,7 +103,7 @@ export function limitsDashboard(o: Options = {}) {
       antigravity: row(scene().gemini, "", "7d") } } as any;
   };
   const handler = (o.createHandler ?? createHandler)({
-    logins: ["fixture"], origin: o.origin ?? "https://dash.test", secret: "fixture", page: o.page ?? page, path: "/nonexistent-limits/state.json",
+    logins: ["fixture"], origin: o.origin ?? "https://dash.test", secret: "fixture", page: o.page ?? page, path: "/nonexistent-limits/state.json", averageWeek: o.averageWeek,
     hub: hub as any, vendorSnapshot: snapshot, t3Threads: () => null, handReading: async () => null, agyQuota: async () => null,
     vendorIdentity: async (provider) => EMAILS[provider as "codex" | "cursor"],
     m4: async () => ({ state: "missing", usage: null, fetched_at: null }), collectLimit: o.collectLimit,
@@ -108,9 +113,9 @@ export function limitsDashboard(o: Options = {}) {
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
       await o.before?.(sql);
       // The weekly readings only: every other question of the dashboard gets an empty table.
-      // A question that ends days ago is one for earlier weeks: it gets the rows of its own days, however far they go back.
+      // A question that ends with a day is one for earlier weeks: it gets the rows of its own days, however far they go back.
       const [since, until] = [...sql.matchAll(/fromUnixTimestamp64Milli\((\d+)\)/g)].map((m) => Number(m[1])) as [number, number];
-      const back = until < clock() - 24 * H, asked = (r: { at: number }) => !back || r.at >= since && r.at < until;
+      const back = until % (24 * H) === 0 && until <= clock(), asked = (r: { at: number }) => !back || r.at >= since && r.at < until;
       if (/ORDER BY credential, meter, at/.test(sql)) return claude(clock(), back ? DEPTH.claude : undefined).filter(asked) as T[];
       if (/ORDER BY vendor, window, at/.test(sql)) return vendors(clock(), back).filter(asked) as T[];
       if (/min\((ts|observed_at)\)\) AS at/.test(sql)) {
