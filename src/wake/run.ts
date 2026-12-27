@@ -185,7 +185,9 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   const reconcile = () => {
     let changed = false;
     for (const [id, attempt] of unresolved()) {
-      const result = d.outcome(id, attempt.run!);
+      let result: ReturnType<Deps["outcome"]>;
+      try { result = d.outcome(id, attempt.run!); }
+      catch (error) { trouble(error, "T3 state unreadable"); continue; }
       if (result === "unconfirmed") continue;
       // The previous clock belonged to this send. A different problem cannot inherit it.
       if (ongoingProblemSince === attempt.at) ongoingProblemSince = null;
@@ -231,7 +233,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     }
     for (const t of current) candidates.set(t.id, t);
     const active = [...candidates.values()].filter(t => d.now() - t.cutAt < RELAUNCH_MS);
-    return { open, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open, returns?.refused) };
+    return { open, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open, returns?.recent) };
   };
   try {
     const server = d.server();
