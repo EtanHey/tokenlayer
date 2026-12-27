@@ -1,6 +1,7 @@
 // GET /api/agents-page: what the Agents page draws, and nothing else. How many conversations work now, in the last hour,
 // in a usual hour at this time of day, and in every hour and six hours the store still holds, per Mac and on both.
 // An unknown number is null, never 0. A closed day is read once and kept; only the open day is read again.
+// After a start the first answer holds today and yesterday; the days before them follow, a stretch at a time.
 import type { ClickHouse } from "../lib/clickhouse";
 
 type Store = Pick<ClickHouse, "queryJSON">;
@@ -9,6 +10,8 @@ export type Mac = "m1" | "m4";
 export type View = { now: number | null; hour: number | null; usual: number | null; heard: number | null; late: boolean };
 type Counts = { m1: (number | null)[]; m4: (number | null)[]; both: (number | null)[] };
 export type AgentsAnswer = { at: number; m1: View; m4: View; both: Omit<View, "heard" | "late">;
+  /** The midnight before which nothing was read yet, so every count there is null; null once all the store holds was read. */
+  since: number | null;
   /** Hour bars, one after the other from `from`; the last one is still filling. */
   hours: Counts & { from: number };
   /** Six-hour bars from 00, 06, 12 and 18 Israel time. Their starts are said: a clock change makes one five or seven hours long. */
@@ -28,6 +31,9 @@ const KEEP_DAYS = 30, BARS = 120;
  * again within 30 minutes, and then its rows are stored under the time they were written. */
 const CLOSES = 45 * MIN, REREAD = 10 * MIN;
 const FRESH = 20_000;
+/** Older days are read this many at a time: about the rows of the old page's week, which took the hub 2 to 3 s cold, where
+ * a read may take 10. The first such stretch fills the page's week. After one that failed the next try waits for RETRY. */
+const STRETCH = 8, RETRY = 5 * MIN;
 
 // ---------- Israel time ----------
 const parts = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
@@ -69,7 +75,7 @@ const daysSQL = (from: number, to: number, marks: number) => `SELECT machine, x.
  ARRAY JOIN arrayConcat(
   if(slot * 300 >= ${from / 1000}, [('h', toUInt64(intDiv(slot, 12))), ('q', toUInt64(toUInt32(toDate(il)) * 4 + intDiv(toHour(il), 6)))], []),
   if(slot * 300 >= ${marks / 1000 - 3600}, arrayMap(i -> ('w', toUInt64(slot + i)), range(1, 13)), [])) AS x
- GROUP BY GROUPING SETS ((machine, kind, k), (kind, k)) SETTINGS max_execution_time=10, max_threads=4`;
+ GROUP BY GROUPING SETS ((machine, kind, k), (kind, k)) SETTINGS max_execution_time=10, max_threads=2`;
 
 type Row = { machine: string; kind: "h" | "q" | "w"; k: unknown; n: unknown; last: unknown };
 type Word = { heard: number; settled: number; first: number; any: number };
@@ -86,6 +92,7 @@ export function agentsAnswer(store: Store, warm = false) {
   /** Closed days that were read: when, and the Macs whose late rows may still come, with their newest word at that time. */
   const days = new Map<number, { at: number; waits: Partial<Record<Mac, number>> }>();
   const newest = { m1: 0, m4: 0 }; // each Mac's newest event
+  let missedAt = -Infinity; // when a stretch of older days last failed
 
   async function readDays(first: number, end: number, now: number, signal: AbortSignal) {
     const from = midnight(first), to = Math.min(now, midnight(end));
@@ -114,18 +121,26 @@ export function agentsAnswer(store: Store, warm = false) {
 
     // The open day, and each closed one that is not kept yet or can have got rows since. The clock's words were read
     // before the rows, so what a word promises is already stored.
-    const wanted: number[] = [];
-    for (let day = today - KEEP_DAYS; day < today; day++) {
+    const due = (day: number) => {
       const have = days.get(day);
-      if (!have || now - have.at >= REREAD && MACS.some(m => have.waits[m] !== undefined && (words[m].any || newest[m]) > have.waits[m]!)) wanted.push(day);
-    }
+      return !have || now - have.at >= REREAD && MACS.some(m => have.waits[m] !== undefined && (words[m].any || newest[m]) > have.waits[m]!);
+    };
+    const recent = due(today - 1) ? today - 1 : today, wanted: number[] = [];
+    for (let day = today - 2; day >= today - KEEP_DAYS; day--) if (due(day)) wanted.push(day);
+    // The newest stretch of what is wanted goes beside today's own read. The first answer waits for none of it, and one
+    // that fails takes nothing from today's numbers.
+    const stretch = last && now - missedAt >= RETRY ? wanted.filter(day => day > wanted[0]! - STRETCH).reverse() : [];
     const runs: [number, number][] = [];
-    for (const day of [...wanted, today]) { const run = runs.at(-1); if (run?.[1] === day) run[1]++; else runs.push([day, day + 1]); }
-    const [counts, ...reads] = await Promise.all([
-      store.queryJSON<{ machine: string; running: unknown; hour: unknown }>(countsSQL(now), { signal }),
-      ...runs.map(([a, b]) => readDays(a, b, now, signal))]);
-    for (const put of reads) put();
-    for (const day of wanted) {
+    for (const day of stretch) { const run = runs.at(-1); if (run?.[1] === day) run[1]++; else runs.push([day, day + 1]); }
+    const older = async () => {
+      const own = AbortSignal.timeout(10_000), puts: (() => void)[] = [];
+      try { for (const [a, b] of runs) puts.push(await readDays(a, b, now, own)); return puts; } catch { missedAt = now; return null; }
+    };
+    const [counts, put, puts] = await Promise.all([
+      store.queryJSON<{ machine: string; running: unknown; hour: unknown }>(countsSQL(now), { signal }), readDays(recent, today + 1, now, signal), older()]);
+    for (const p of [put, ...puts ?? []]) p();
+    again ||= wanted.length > stretch.length && now - missedAt >= RETRY; // the next stretch, right behind this answer
+    for (const day of [...recent < today ? [recent] : [], ...puts ? stretch : []]) {
       const waits: Partial<Record<Mac, number>> = {}, closed = midnight(day + 1) + CLOSES;
       for (const m of MACS) if ((words[m].heard || newest[m]) && (words[m].heard ? words[m].settled : newest[m]) < closed) waits[m] = words[m].any || newest[m];
       days.set(day, { at: now, waits });
@@ -134,6 +149,10 @@ export function agentsAnswer(store: Store, warm = false) {
     for (const day of days.keys()) if (day < today - KEEP_DAYS) days.delete(day);
     for (const k of kept.q.keys()) if (k < (today - KEEP_DAYS) * 4) kept.q.delete(k);
     for (const kind of ["h", "w"] as const) for (const k of kept[kind].keys()) if (k * UNIT[kind] < oldest - DAY) kept[kind].delete(k);
+
+    let first = today;
+    while (first > today - KEEP_DAYS && days.has(first - 1)) first--;
+    const since = first > today - KEEP_DAYS ? midnight(first) : null;
 
     // From when to when each Mac is known. One without a single good word is known by its rows; one with neither is not known.
     const known = { m1: [Infinity, -Infinity], m4: [Infinity, -Infinity] } as Record<Mac, [number, number]>;
@@ -144,15 +163,17 @@ export function agentsAnswer(store: Store, warm = false) {
       if (last) known[m] = [first, now - last > LATE ? last : now];
     }
     const seen = MACS.filter(m => known[m][1] > 0), late = (m: Mac) => known[m][1] < now, live = seen.filter(m => !late(m));
-    /** A bar's count: null outside what is known. Both together: null only where no Mac is known. */
+    /** A bar's count: null outside what is known or read. Both together: null only where no Mac is known. */
     const bar = (cell: Cell | undefined, who: typeof ALL[number], from: number, to: number) =>
-      (who === "both" ? MACS : [who]).some(m => to > known[m][0] && from <= known[m][1]) ? cell?.[who] ?? 0 : null;
+      from >= (since ?? 0) && (who === "both" ? MACS : [who]).some(m => to > known[m][0] && from <= known[m][1]) ? cell?.[who] ?? 0 : null;
     const usual = (who: typeof ALL[number]) => {
       const macs = who === "both" ? seen : [who], all: number[] = [];
       if (!macs.length || macs.some(m => !live.includes(m))) return null; // the last hour is not known either
       for (let d = 1; d <= USUAL_DAYS; d++) {
         const t = moment(wall(now) - d * DAY), mark = t === null ? 0 : Math.floor(t / SLOT);
-        if (t !== null && macs.every(m => mark * SLOT - H >= known[m][0])) all.push(kept.w.get(mark)?.[who] ?? 0);
+        if (t === null || macs.some(m => mark * SLOT - H < known[m][0])) continue;
+        if (mark * SLOT - H < (since ?? 0)) return null; // said once all fourteen days are there, never from some of them
+        all.push(kept.w.get(mark)?.[who] ?? 0);
       }
       return all.length >= USUAL_NEEDS ? middle(all) : null;
     };
@@ -167,9 +188,9 @@ export function agentsAnswer(store: Store, warm = false) {
     const both = live.length === 2 ? { ...at(counts, ""), usual: usual("both") }
       : live.length ? { ...at(counts, live[0]!), usual: null } : { now: null, hour: null, usual: null };
     const from = Math.floor(oldest / H), hours = Array.from({ length: Math.floor(now / H) - from + 1 }, (_, i) => from + i);
-    const last = sixOf(now), six = Array.from({ length: BARS }, (_, i) => last - BARS + 1 + i), starts = [...six, last + 1].map(k => moment(k * SIX)!);
+    const open = sixOf(now), six = Array.from({ length: BARS }, (_, i) => open - BARS + 1 + i), starts = [...six, open + 1].map(k => moment(k * SIX)!);
     const each = (read: (who: typeof ALL[number]) => (number | null)[]) => Object.fromEntries(ALL.map(who => [who, read(who)])) as Counts;
-    return { at: now, m1, m4, both,
+    return { at: now, m1, m4, both, since,
       hours: { from: from * H, ...each(who => hours.map(k => bar(kept.h.get(k), who, k * H, (k + 1) * H))) },
       six: { t: starts.slice(0, BARS), ...each(who => six.map((k, i) => bar(kept.q.get(k), who, starts[i]!, starts[i + 1]!))) } };
   }

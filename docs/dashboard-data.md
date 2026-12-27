@@ -62,12 +62,20 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
   never sent anything. In `both` an hour is `null` only when neither Mac is known.
 - A closed day is read once and kept in memory. It is read again, at most every 10 minutes, only while a Mac has not yet
   given a good word 45 minutes after that day's end, and only once that Mac was heard again. Otherwise a read covers today.
+- **After a start** the first answer holds today and yesterday. The days before them follow, eight at a time, newest first,
+  so the page's week is there after the first stretch. `since` is the midnight before which nothing was read yet, and
+  `null` once everything was: every count before it is `null`, and `usual` waits until all 14 days are there. The browser
+  draws those days from the answer it had. A stretch that fails takes nothing from today's numbers and is asked for
+  again after 5 minutes.
+- Each question asks for the two threads the `tokenlayer` login may have ([memory cap](telemetry.md)); ClickHouse refuses
+  one that asks for more.
 - The last answer is handed out at once, however old. One older than 20 seconds starts the next read behind it, and
   `X-Tokenlayer-Pending: 1` tells the page to come back for it. The server reads once at its start, so the first visit finds one.
 - The browser keeps the last answer (`localStorage`, `tokenlayer.agents.1`) and draws it before it asks. One older than
   four days is thrown away. A number older than 5 minutes is shown with its time, never as "working now".
-- Cost on 11.2 M invented rows (`docs/proof/agents-page/cost.ts`): the first read takes about 0.2 s for all 31 days, and
-  each later one 9 to 31 ms for today. Not measured on the live store.
+- Cost on 11.2 M invented rows (`docs/proof/agents-page/cost.ts`): under that login's limits, the first answer
+  after a start takes 24 to 28 ms and all 31 days 310 to 363 ms. No question reads more than 3.4 M rows or uses more than
+  74 MB. Each later read takes 16 to 24 ms. Not measured on the live store.
 
 ## Spend and the older reads
 

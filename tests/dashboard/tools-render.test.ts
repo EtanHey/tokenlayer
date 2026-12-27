@@ -4701,7 +4701,8 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
 // ---------- the Agents page of today (agents.js), over invented conversations (fixtures/agents.ts) ----------
 const AGENTS_NOW = SATURDAY + 37 * 60_000;
 function serveAgents(scene: AgentScene = "usual") {
-  const state = { asked: 0, paths: [] as string[], fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>> };
+  let young = false; // a server that has just started
+  const state = { older: null as null | ReturnType<typeof Promise.withResolvers<void>>, asked: 0, paths: [] as string[], fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>> };
   let at = AGENTS_NOW;
   const server = serve(async (r) => {
     const { pathname } = new URL(r.url);
@@ -4713,11 +4714,16 @@ function serveAgents(scene: AgentScene = "usual") {
     }
     const headers = new Headers(r.headers);
     headers.set("Tailscale-User-Login", "fixture");
+    if (pathname === "/api/agents-page") while (!ready) { ready = !(await dashboard.ask(pathname)).headers.get("X-Tokenlayer-Pending"); await Bun.sleep(1); }
     return dashboard.handler(new Request(r, { headers }));
   });
-  const make = (name: AgentScene) => agentsDashboard({ scene: name, origin: server.url.origin, now: () => at });
+  // Unless it is `young`, the server has been up for a while: it has read every day before the page asks.
+  let ready = false;
+  const early = (sql: string) => Number(/slot \* 300 >= (\d+)/.exec(sql)?.[1] ?? Infinity) * 1000 < at - 3 * 864e5;
+  const make = (name: AgentScene) => { ready = young; return agentsDashboard({ scene: name, origin: server.url.origin, now: () => at, before: (sql) => young && early(sql) ? state.older!.promise : undefined }); };
   let dashboard = make(scene);
-  return { url: server.url.origin + "/agents", state, stop: () => { state.gate?.resolve(); server.stop(true); }, swap: (name: AgentScene, later = 0) => { at += later; dashboard = make(name); },
+  return { url: server.url.origin + "/agents", state, stop: () => { state.gate?.resolve(); state.older?.resolve(); server.stop(true); }, swap: (name: AgentScene, later = 0) => { at += later; dashboard = make(name); },
+    restart() { young = true; state.older = Promise.withResolvers<void>(); dashboard = make("usual"); },
     hold() { state.gate = Promise.withResolvers<void>(); }, release() { state.gate?.resolve(); state.gate = null; } };
 }
 type AgentsView = Record<"both" | "m1" | "m4", { left: string; note: string; old: boolean; peak: string | null; scale: string[]; val: string | null; unread: number; said: string }> &
@@ -4789,6 +4795,21 @@ agentsTest("the kept answer is drawn while the next one is on its way, which the
   const m = await agentsView((x) => x.both.left.startsWith("0"));
   expect([m.both.left, m.m1.note.startsWith("0 in the last hour usually"), m.focus]).toEqual(["0 working now", true, "card-m1"]);
   expect(await shared.evaluate(`window.first === document.querySelector("#card-m1 .plot")`)).toBe(true);
+});
+
+agentsTest("a server that has just started: today's numbers at once, its older days shaded until they are read, a kept week left standing", async (s) => {
+  s.restart();
+  await shared.goto(s.url);
+  const first = await agentsView((m) => m.both.left.startsWith("9"));
+  expect([first.both.left, first.both.unread, first.both.note, first.updated]).toEqual(["9 working now", 1, "17 in the last hour", "Updated 17:37"]);
+  s.state.older!.resolve();
+  const full = await agentsView((m) => m.both.note.includes("usually") && m.both.unread === 0);
+  expect(full.earlier).toBe(true);
+  s.restart(); // the browser holds the whole week now
+  const asked = s.state.asked;
+  await shared.goto(s.url);
+  await until(shared, `"{}"`, () => s.state.asked > asked + 1); // it has the short answer, and has come back for more
+  expect(await agentsRead()).toMatchObject({ both: { left: "9 working now", unread: 0, peak: full.both.peak }, earlier: true });
 });
 
 agentsTest("a first load that fails says No reading and no number; one that fails later keeps the numbers with their time", async (s) => {

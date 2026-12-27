@@ -1,6 +1,8 @@
 // What the Agents page costs the store and the wire, before and after, on invented rows in a throwaway ClickHouse of the
-// size docs/telemetry.md names: 11 M session rows over 30 days, two Macs with a status word a minute. Unpack main first
+// size docs/telemetry.md names: 11 M session rows over 30 days, two Macs with a status word a minute. Every question runs
+// under the limits of the login the dashboard has on the hub (config/clickhouse.xml.template). Unpack main first
 // (see capture.ts), then from the repo root: bun docs/proof/agents-page/cost.ts
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { startLocalClickHouse } from "../../../src/lib/local-clickhouse";
 import { applySchema } from "../../../src/lib/schema";
@@ -18,9 +20,14 @@ try {
     SELECT m, now64(3) - toIntervalSecond(20 + number * 60) AS t, t, 'ok', '', 1, 1, 1, 1 FROM numbers(${30 * 1440 - 5}) ARRAY JOIN ['m1', 'm4'] AS m`);
   for (const table of ["session_events", "ship_heartbeat"]) console.log(table, Number((await ch.exec(`SELECT count() FROM tokenlayer.${table}`)).trim()).toLocaleString("en"), "rows");
 
+  const profile = /<reader>(.*?)<constraints>/s.exec(readFileSync("config/clickhouse.xml.template", "utf8"))![1]!;
+  const limits = ["max_threads", "max_memory_usage", "max_bytes_before_external_group_by"].map((k) => `${k}=${new RegExp(`<${k}>(\\d+)<`).exec(profile)![1]}`);
+  // A question as that login runs it: what it does not set itself comes from the profile.
+  const limited = (sql: string) => sql + (sql.includes("SETTINGS") ? ", " : " SETTINGS ") + limits.filter((l) => !sql.includes(l.split("=")[0]!)).join(", ");
+  console.log("every question under", limits.join(", "));
   let ids: string[] = [];
   const asked = { queryJSON: <T>(sql: string, o?: any) => { const queryId = "cost-" + crypto.randomUUID(); ids.push(queryId);
-    return ch.exec(sql + " FORMAT JSONEachRow", { queryId, signal: o?.signal }).then((text) => text.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as T)); } };
+    return ch.exec(limited(sql) + " FORMAT JSONEachRow", { queryId, signal: o?.signal }).then((text) => text.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as T)); } };
   const load = async (root: string) => {
     const { createHandler } = await import(resolve(root, "src/dashboard/server.ts")), { page } = await import(resolve(root, "src/dashboard/page.ts"));
     const handler = () => createHandler({ logins: ["fixture"], origin: "https://dash.test", secret: "fixture", path: "/nonexistent-agents/state.json", ch: asked, page,
@@ -31,20 +38,25 @@ try {
   const get = (h: ReturnType<typeof before>, path: string, headers = {}) => h(new Request("https://dash.test" + path, { headers: { "Tailscale-User-Login": "fixture", ...headers } }));
   const run = async (name: string, h: ReturnType<typeof before>, path: string, headers = {}) => {
     ids = [];
-    const start = performance.now(), r = await get(h, path, headers), body = Buffer.from(await r.arrayBuffer()), ms = performance.now() - start;
+    const start = performance.now();
+    let r = await get(h, path, headers), body = Buffer.from(await r.arrayBuffer());
+    const ms = performance.now() - start;
     if (r.status !== 200) throw Error(`${name}: ${r.status} ${body}`);
-    if (r.headers.get("X-Tokenlayer-Pending") === "1") for (let i = 0; i < 100; i++) { await Bun.sleep(20); if ((await get(h, path)).headers.get("X-Tokenlayer-Pending") !== "1") break; }
+    while (r.headers.get("X-Tokenlayer-Pending") === "1") { await Bun.sleep(5); r = await get(h, path); body = Buffer.from(await r.arrayBuffer()); }
+    const whole = performance.now() - start;
     await ch.exec("SYSTEM FLUSH LOGS");
-    const [q] = ids.length ? await ch.queryJSON<any>(`SELECT count() AS n, sum(read_rows) AS rows, sum(read_bytes) AS bytes, max(memory_usage) AS memory, sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000 AS cpu, arraySort(x -> -x, groupArray(query_duration_ms)) AS each
-      FROM system.query_log WHERE type = 'QueryFinish' AND query_id IN (${ids.map((x) => `'${x}'`).join()})`) : [{ n: 0, rows: 0, bytes: 0, memory: 0, cpu: 0, each: [] }];
-    console.log(`${name}: ${ms.toFixed(0)} ms; ${q.n} questions (${q.each.join(", ")} ms), ${Number(q.rows).toLocaleString("en")} rows, ${(q.bytes / 1e6).toFixed(0)} MB, ${Number(q.cpu).toFixed(0)} ms of CPU, largest ${(q.memory / 1e6).toFixed(0)} MB; answer ${body.length} B, ${Bun.gzipSync(body).length} B gzip`);
+    const each = await ch.queryJSON<any>(`SELECT query_duration_ms AS ms, read_rows AS rows, memory_usage AS memory, ProfileEvents['OSCPUVirtualTimeMicroseconds'] / 1000 AS cpu
+      FROM system.query_log WHERE type = 'QueryFinish' AND query_id IN (${ids.map((x) => `'${x}'`).join()}) ORDER BY rows DESC`);
+    const sum = (k: string) => each.reduce((n: number, q: any) => n + Number(q[k]), 0), most = (k: string) => Math.max(...each.map((q: any) => Number(q[k])));
+    console.log(`${name}: first answer ${ms.toFixed(0)} ms, all of it ${whole.toFixed(0)} ms; ${each.length} questions, longest ${most("ms")} ms, ${sum("rows").toLocaleString("en")} rows, ${sum("cpu").toFixed(0)} ms of CPU, largest ${(most("memory") / 1e6).toFixed(0)} MB; answer ${body.length} B, ${Bun.gzipSync(body).length} B gzip`);
+    console.log("   the largest: " + each.slice(0, 5).map((q: any) => `${q.ms} ms / ${Number(q.rows).toLocaleString("en")} rows / ${(q.memory / 1e6).toFixed(0)} MB`).join("; "));
   };
   for (const round of [1, 2, 3]) { // each round starts with nothing kept
     console.log("\nround " + round);
     const a = before(), b = after();
     await run("before, cold, 7d", a, "/api/overview?agents=7d&section=agents");
     await run("before, then 30d", a, "/api/overview?agents=30d&section=agents");
-    await run("after, cold, both spans", b, "/api/agents-page");
+    await run("after, a server just started", b, "/api/agents-page");
     await run("after, the next one", b, "/api/agents-page", { "X-Tokenlayer-Refresh": "1" });
   }
   console.log("\nwhat the page loads");

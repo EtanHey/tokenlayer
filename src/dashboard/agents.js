@@ -50,7 +50,7 @@
   /** What a card says beside its chart: the number, the words after it, and the line below, whose last part is quieter. */
   function facts(a, id, now) {
     const c = a[id], old = now - a.at > LATE, none = { big: c.now === undefined ? "" : "No reading", none: true, unit: "", quiet: "",
-      note: id === "both" || a.blank ? "" : "Nothing from this Mac in the last 30 days" };
+      note: id === "both" || a.blank || a.since ? "" : "Nothing from this Mac in the last 30 days" };
     if (typeof c.now !== "number") return none;
     if (c.late) return { big: String(c.now), old: true, unit: (ymd(c.heard) === ymd(now) ? "at " : "") + clock(c.heard, now), warn: true, note: `No word from this Mac since ${clock(c.heard, now)}`, quiet: "" };
     // Numbers from an answer that could not be renewed: they are said with their time, never as now.
@@ -95,11 +95,18 @@
       const { hours, six } = a, t = six.t.map(time);
       if (t.some((x, i) => i && x <= t[i - 1])) bad();
       const { now, hour, usual } = view(a.both);
-      return { at: time(a.at), both: { now, hour, usual }, m1: view(a.m1), m4: view(a.m4),
+      return { at: time(a.at), since: a.since === null ? null : time(a.since), both: { now, hour, usual }, m1: view(a.m1), m4: view(a.m4),
         hours: { from: time(hours.from) % H ? bad() : hours.from, ...counts(hours, hours.both.length) }, six: { t, ...counts(six, t.length) } };
     } catch { return null; }
   }
-  root.TLAgents = { bars, older, peak, nice, midnights, facts, said, range, blank, usable, clock };
+  /** A server that has just started has not read the older days yet: they are drawn from the answer before this one. */
+  function filled(a, was) {
+    if (a.since === null || was.blank) return a;
+    const fill = (key, start, place) => Object.fromEntries(IDS.map((id) => [id, a[key][id].map((n, i) => start(i) < a.since ? was[key][id][place(start(i))] ?? null : n)]));
+    return { ...a, hours: { from: a.hours.from, ...fill("hours", (i) => a.hours.from + i * H, (t) => (t - was.hours.from) / H) },
+      six: { t: a.six.t, ...fill("six", (i) => a.six.t[i], (t) => was.six.t.indexOf(t)) } };
+  }
+  root.TLAgents = { bars, older, peak, nice, midnights, facts, said, range, blank, usable, filled, clock };
   if (typeof document === "undefined" || !document.body || document.body.dataset.page !== "agents") return;
 
   // ---------- the page ----------
@@ -339,9 +346,10 @@
   async function get(force, mine) {
     const r = await fetch("/api/agents-page", { cache: "no-store", signal: AbortSignal.timeout(20e3), headers: force ? { "X-Tokenlayer-Refresh": "1" } : {} });
     if (!r.ok) throw Error("HTTP " + r.status);
-    const a = usable(await r.json()) || bad();
+    const got = usable(await r.json()) || bad();
     // A late answer changes nothing: not when something was asked after it, and not when it is from before what is drawn.
-    if (mine !== turn || (!answer.blank && a.at < answer.at)) return false;
+    if (mine !== turn || (!answer.blank && got.at < answer.at)) return false;
+    const a = filled(got, answer);
     show(a);
     stamp(Date.now() - a.at > LATE);
     try {
@@ -351,7 +359,7 @@
     return r.headers.get("X-Tokenlayer-Pending") === "1";
   }
   // The server hands out its last answer at once, however old, and works out the next one behind it: come back for that one.
-  const AGAIN = [250, 500, 1000, 2000, 4000];
+  const AGAIN = [250, 500, 1000, 2000, 4000, 8000];
   let turn = 0, asked = 0, running = false;
   /** A hidden page asks for nothing: not at its first load, and not between two tries. */
   async function ask(force) {
