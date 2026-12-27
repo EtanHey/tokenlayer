@@ -1,0 +1,119 @@
+import { claudeLiveSQL, toMs, vendorLiveSQL, type ClaudeRow, type VendorRow } from "../forecast/history";
+import type { ClickHouse } from "../lib/clickhouse";
+import { history, type Sample, type Series } from "./history";
+import { H, type Point } from "./project";
+
+type Store = Pick<ClickHouse, "queryJSON">;
+export type Level = { at: unknown; pct: unknown };
+export const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimestamp64Milli(max(ts)) AS at,
+ argMax(codex_primary_pct, ts) AS pct FROM tokenlayer.session_events
+ WHERE ts >= fromUnixTimestamp64Milli(${from}) AND ts < fromUnixTimestamp64Milli(${cutoff})
+ AND codex_primary_minutes = 10080 AND codex_primary_pct BETWEEN 0 AND 100
+ GROUP BY toStartOfMinute(ts) ORDER BY at SETTINGS max_execution_time=10`;
+
+// UTC days: closed at the same moment for everybody, and all of one length, also when the clocks change.
+export const DAY = 24 * H;
+/** One earlier answer: a week for the page's step, and the up to two days its first question may reach into the shown past. */
+export const SPAN = 9 * DAY;
+/** Read before the stretch, so that its line starts at a known level. */
+const SEED = 7 * DAY;
+/** A reading made just before midnight is stored only after it. */
+const LATE = 10 * 60_000;
+const KEEP_DAYS = 120;
+
+/** Whether an earlier answer can end here: a day's start, with the day after it closed too (a line is read across its end). */
+export const isBefore = (t: number, now: number) => Number.isSafeInteger(t) && t >= 0 && t % DAY === 0 && t + DAY + LATE <= now;
+
+type Rows = { claude: ClaudeRow[]; vendors: VendorRow[]; sessions: Level[] };
+/** The raw readings of closed days, each day read once and kept. Questions wait for each other, so none reads a day twice. */
+function closedDays(store: Store) {
+  const kept = new Map<number, Rows>();
+  let turn: Promise<unknown> = Promise.resolve();
+  async function read(from: number, until: number, now: number, signal: AbortSignal) {
+    const missing: number[] = [];
+    for (let day = from; day < until; day += DAY) if (!kept.has(day)) missing.push(day);
+    for (let i = 0; i < missing.length;) {
+      const start = missing[i]!;
+      let end = start;
+      while (missing[i] === end) { end += DAY; i++; }
+      const ask = <T>(sql: string) => store.queryJSON<T>(sql + ", max_threads=2", { signal });
+      const [claude, vendors, sessions] = await Promise.all([ask<ClaudeRow>(claudeLiveSQL(start, end, now)),
+        ask<VendorRow>(vendorLiveSQL(start, end)), ask<Level>(sessionsSQL(start, end))]);
+      for (let day = start; day < end; day += DAY) {
+        const of = <T extends { at: unknown }>(rows: T[]) => rows.filter(r => Number(r.at) >= day && Number(r.at) < day + DAY);
+        kept.set(day, { claude: of(claude), vendors: of(vendors), sessions: of(sessions) });
+      }
+    }
+    const all: Rows = { claude: [], vendors: [], sessions: [] };
+    for (let day = from; day < until; day += DAY) {
+      const rows = kept.get(day)!;
+      kept.delete(day);
+      kept.set(day, rows); // the days asked for last are the last to go
+      all.claude.push(...rows.claude);
+      all.vendors.push(...rows.vendors);
+      all.sessions.push(...rows.sessions);
+    }
+    for (const day of kept.keys()) if (kept.size > KEEP_DAYS) kept.delete(day);
+    return all;
+  }
+  return (...args: Parameters<typeof read>): Promise<Rows> => {
+    const mine = turn.then(() => read(...args));
+    turn = mine.catch(() => {});
+    return mine;
+  };
+}
+
+const firstSQL = [`SELECT credential AS id, toUnixTimestamp64Milli(min(ts)) AS at FROM tokenlayer.proxy_usage
+ WHERE provider = 'claude' AND mapContains(ratelimit, 'anthropic-ratelimit-unified-7d-utilization')
+ GROUP BY id SETTINGS max_execution_time=10, max_threads=2`,
+`SELECT vendor AS id, toUnixTimestamp64Milli(min(observed_at)) AS at FROM tokenlayer.vendor_usage
+ WHERE pct BETWEEN 0 AND 100 GROUP BY id SETTINGS max_execution_time=10, max_threads=2`];
+/** Since when each account and series has readings. The vendors' go after 30 days, so it is asked anew once a day. */
+function firstReadings(store: Store) {
+  let kept: { day: number; first: Promise<Map<string, number>> } | undefined;
+  return (now: number, signal: AbortSignal) => {
+    const day = Math.floor(now / DAY);
+    if (kept?.day === day) return kept.first;
+    const first = Promise.all(firstSQL.map(sql => store.queryJSON<{ id: string; at: unknown }>(sql, { signal })))
+      .then(rows => new Map(rows.flat().map(r => [r.id, Number(r.at)])));
+    const mine = kept = { day, first };
+    first.catch(() => { if (kept === mine) kept = undefined; });
+    return first;
+  };
+}
+export const earlierReadings = (store: Store) => ({ days: closedDays(store), first: firstReadings(store) });
+
+export const claudeSamples = (rows: ClaudeRow[], account: string, meter: string): Sample[] =>
+  rows.filter(r => r.credential === account && r.meter === meter)
+    .map(r => ({ at: Number(r.at), left: 100 - Number(r.u) * 100, reset: toMs(r.reset) }));
+
+type Past = ReturnType<typeof history>["past"];
+/** A line cut to [from, until]. Of a reset at `until` only the level before it belongs here: the later stretch has the step. */
+export function between(past: Past, from: number, until: number): Past {
+  const level = (a: Point, b: Point, t: number) => a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]);
+  return past.flatMap(({ kind, pts }) => {
+    const out: Point[] = [];
+    if (pts[0]![0] < until) pts.forEach((p, i) => {
+      const last = pts[i - 1];
+      if (last && last[0] < from && p[0] > from) out.push([from, level(last, p, from)]);
+      if (p[0] >= from && p[0] <= until && out.at(-1)?.[0] !== until) out.push(p);
+      if (last && last[0] < until && p[0] > until) out.push([until, level(last, p, until)]);
+    });
+    return out.length ? [{ kind, pts: out }] : [];
+  });
+}
+const round = (n: number) => Math.round(n * 100) / 100;
+/** The same line in fewer points: a level that stays needs only its first and its last one. */
+const thin = (pts: Point[]) => pts.map(([t, v]): Point => [t, round(v)])
+  .filter((p, i, all) => !(all[i - 1]?.[1] === p[1] && all[i + 1]?.[1] === p[1]));
+
+/** What a limit's line was from one past time to another, with its resets; no forecast. Worked out as the days shown
+ * beside it are (`history`), one day past its end, so a line that crosses the end is read, not guessed. */
+export function stretch(series: Series[], from: number, until: number) {
+  const { past, past_resets } = history(series, until + DAY, [], Infinity);
+  return { past: between(past, from, until).map(s => ({ ...s, pts: thin(s.pts) })),
+    past_resets: past_resets.filter(r => r.t >= from && r.t < until).map(r => ({ ...r, gain: round(r.gain) })) };
+}
+/** The days to read for the stretch that ends at `before`; none when nothing was ever read before it. */
+export const reach = (before: number, oldest: number | null) => oldest === null || oldest >= before ? null
+  : [Math.max(before - SPAN - SEED, Math.floor(oldest / DAY) * DAY), before + DAY] as const;

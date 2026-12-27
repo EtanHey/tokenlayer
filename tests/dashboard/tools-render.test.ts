@@ -4701,11 +4701,16 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
 /** One origin over a dashboard that can be swapped for another scene; `hold` keeps the next answers back until it is let go. */
 function serveLimits(scene: SceneName = "usual") {
   const posted: string[] = [], state = { asked: 0, fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>>,
-    reply: null as null | ((body: any) => Response | Promise<Response>) }; // gets the real answer and sends its own
+    reply: null as null | ((body: any) => Response | Promise<Response>), // gets the real answer and sends its own
+    earlier: [] as number[], away: false, slow: null as null | Promise<void> }; // the earlier days: asked up to, failing, held back
   const server = serve(async (r) => {
-    const { pathname } = new URL(r.url);
+    const { pathname, searchParams } = new URL(r.url), before = searchParams.get("before");
     if (r.method === "POST") posted.push(pathname);
-    if (pathname === "/api/limits") {
+    if (before) {
+      state.earlier.push(Number(before));
+      await state.slow;
+      if (state.away) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
+    } else if (pathname === "/api/limits") {
       state.asked++;
       if (state.gate) await state.gate.promise;
       if (state.fail) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
@@ -4714,7 +4719,7 @@ function serveLimits(scene: SceneName = "usual") {
     headers.set("Tailscale-User-Login", "fixture");
     if (state.reply) headers.delete("Accept-Encoding");
     const answer = await dashboard.handler(new Request(r, { headers }));
-    return pathname === "/api/limits" && state.reply ? state.reply(await answer.json()) : answer;
+    return pathname === "/api/limits" && !before && state.reply ? state.reply(await answer.json()) : answer;
   });
   const make = (name: SceneName) => limitsDashboard({ scene: name, origin: server.url.origin });
   let dashboard = make(scene);
@@ -4888,7 +4893,7 @@ limitsTest("one Refresh also asks agy; a hidden page asks for nothing", async (s
   await limitsView((m) => m.claude.left.startsWith("66%"));
   const idle = `JSON.stringify({ busy: document.getElementById("refresh-now").getAttribute("aria-busy") })`;
   await until(shared, idle, (m) => m.busy === "false");
-  expect(await shared.evaluate(`document.querySelectorAll("main button[id], main .refresh").length`)).toBe(1);
+  expect(await shared.evaluate(`document.querySelectorAll("main .refresh").length`)).toBe(1);
   await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
   await until(shared, idle, (m) => m.busy === "false");
   expect(s.posted).toEqual(["/api/refresh"]);
@@ -4911,6 +4916,7 @@ limitsTest("the keyboard: panel, switch and the line, moment to moment", async (
   await shared.goto(s.url);
   await limitsView((m) => m.claude.left.startsWith("66%"));
   await shared.evaluate(`document.getElementById("refresh-now").focus(); true`);
+  for (const id of ["earlier", "later"]) { await key("Tab", 9); expect(await shared.evaluate("document.activeElement.id")).toBe(id); }
   await key("Tab", 9);
   let m = await limitsRead();
   expect(m.focus).toBe("claude accts");
@@ -5414,3 +5420,169 @@ for (const [scene, font] of [["usual", ""], ["empty", ""], ["never", ""], ["unkn
     }
     expect(bad).toEqual([]);
   }, { scene });
+
+// ---------- going back in time ----------
+type Back = { days: string[]; now: boolean; line: boolean; shown: string; focus: string; toNow: boolean; earlier: boolean; later: boolean; bands: number; still: number;
+  cards: Record<string, { left: string; next: number; grid: string; line: [number, number] | null; dot: number; words: string[]; val: string | null }> };
+const BACK = `JSON.stringify({ days: [...document.querySelectorAll(".limits .d[data-day]")].map((d) => d.dataset.day.split("/").reverse().join("-")), now: !!document.querySelector(".limits .is-now.d"), line: !document.getElementById("now-line").hidden && !!document.querySelector(".today"),
+  shown: document.getElementById("shown").textContent, focus: document.activeElement?.id, toNow: !document.getElementById("to-now").hidden, bands: document.querySelectorAll(".pool .wait").length, still: document.querySelectorAll(".pool .wait.still").length,
+  earlier: document.getElementById("earlier").getAttribute("aria-disabled") !== "true", later: document.getElementById("later").getAttribute("aria-disabled") !== "true",
+  cards: Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => { const lines = [...c.querySelectorAll(".line:not(.next)")].map((p) => p.getBBox()), plot = c.querySelector(".plot svg").clientWidth;
+    return [c.id, { left: c.querySelector(".left").innerText.replace(/\\s+/g, " ").trim(), next: c.querySelectorAll(".line.next, .ring, .act").length, grid: [...c.querySelectorAll(".plot path.grid")].map((p) => p.getAttribute("d")).filter((d) => d.includes("V")).join(),
+      line: lines.length ? [Math.min(...lines.map((b) => b.x)), Math.max(...lines.map((b) => b.x + b.width))].map(Math.round) : null, dot: c.querySelectorAll(".dot").length,
+      words: [...c.querySelectorAll(".plot .data text")].map((t) => t.textContent), val: c.querySelector(".val")?.innerText ?? null }]; })) })`;
+const backView = (ok: (m: Back) => boolean) => until(shared, BACK, (m) => !!m.cards.claude && ok(m)) as Promise<Back>;
+const step = (id: "earlier" | "later" | "to-now") => shared.evaluate(`document.getElementById("${id}").click(); true`);
+const readWith = (m: Back) => m.bands === 0 && m.shown !== "";
+const dayOf = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(t), WEEK_MS = 7 * 864e5;
+const open66 = async (s: ReturnType<typeof serveLimits>) => { await shared.goto(s.url); await limitsView((m) => m.claude.left.startsWith("66%")); return backView((m) => m.days.length > 9); };
+
+limitsTest("going back moves the ruler and all four cards one week, shows only what was read, and Now brings today back", async (s) => {
+  const today = await open66(s), dated = (m: Back, weeks: number) => m.days.every((d) => { const t = Date.parse(d + "T12:00:00Z"); return t > LIMITS_NOW - 5 * 864e5 - weeks * WEEK_MS && t < LIMITS_NOW + 11 * 864e5 - weeks * WEEK_MS; });
+  expect([today.toNow, today.later, today.earlier, today.shown, today.line]).toEqual([false, false, true, "", true]);
+  expect(s.state.earlier).toEqual([]); // nothing earlier is asked for before he goes back
+  await step("earlier");
+  const one = await backView(readWith);
+  expect(dated(one, 1)).toBe(true);
+  expect([one.now, one.line, one.toNow, one.later]).toEqual([true, true, true, true]); // Now is still among these days
+  await step("earlier");
+  const two = await backView((m) => readWith(m) && !m.now);
+  expect(dated(two, 2)).toBe(true);
+  expect(two.days).toContain(dayOf(LIMITS_NOW - 2 * WEEK_MS + 864e5));
+  expect(two.line).toBe(false); // no Now line where Now is not
+  for (const m of [one, two]) for (const [id, c] of Object.entries(m.cards)) {
+    expect([id, c.next, c.words]).toEqual([id, 0, []]); // no forecast, and no word of one
+    expect(c.grid).toBe(m.cards.claude!.grid); // the same days at the same places in every card
+    expect(c.left).toBe(today.cards[id]!.left.replace(/ left.*/, " left now"));
+  }
+  for (const c of Object.values(one.cards)) expect(c.dot).toBe(1);
+  for (const id of ["claude", "codex", "grok"]) expect(two.cards[id]!.line![1] - two.cards[id]!.line![0]).toBeGreaterThan(740); // from edge to edge, resets and all
+  await step("to-now");
+  const again = await backView((m) => !m.toNow);
+  expect({ ...again, shown: "", focus: "" }).toEqual({ ...today, focus: "" });
+  expect(again.shown).toBe("Now");
+}, { ms: 30_000 });
+
+limitsTest("the first time something is seen to come at once and nothing jumps; the second time the days are just there", async (s) => {
+  const place = `JSON.stringify([...document.querySelectorAll(".pool, .ruler, #earlier, #later, .pool .left b, .plot")].map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }))`;
+  await open66(s);
+  const before = await shared.evaluate(place), gate = Promise.withResolvers<void>();
+  s.state.slow = gate.promise;
+  // In the very same turn: the new days, and a band in every card where their line will be.
+  const m: Back = JSON.parse(await shared.evaluate(`document.getElementById("earlier").click(); ${BACK}`));
+  expect([m.bands, m.still, m.toNow]).toEqual([4, 0, true]);
+  expect(await shared.evaluate(place)).toBe(before);
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.3, y: box.y + 40 });
+  expect((await backView((v) => v.cards.codex!.val !== null)).cards.codex!.val).toBe("Reading…");
+  gate.resolve();
+  const read = await backView(readWith);
+  expect(read.cards.codex!.val).toMatch(/^\d+%$/); // the readout stayed where it was and has its number
+  expect(await shared.evaluate(place)).toBe(before);
+  const asked = s.state.earlier.length;
+  await step("to-now");
+  s.state.away = true;
+  const second: Back = JSON.parse(await shared.evaluate(`document.getElementById("earlier").click(); ${BACK}`));
+  expect([second.bands, second.cards.codex!.line]).toEqual([0, read.cards.codex!.line]);
+  expect(s.state.earlier.length).toBe(asked);
+  expect(asked).toBe(1);
+});
+
+limitsTest("the minute's new answer does not throw him back to now", async (s) => {
+  await open66(s);
+  await step("earlier");
+  await step("earlier");
+  const back = await backView((m) => readWith(m) && !m.now), asked = s.state.asked;
+  s.swap("never");
+  await shared.evaluate(minuteLater);
+  await limitsView((m) => m.claude.left.startsWith("193%") || m.claude.left.startsWith("197%")); // the number is today's
+  expect(s.state.asked).toBeGreaterThan(asked);
+  const after = await backView((m) => readWith(m));
+  expect([after.days, after.now, after.toNow, after.cards.claude!.next]).toEqual([back.days, false, true, 0]);
+  expect(after.cards.claude!.left).toMatch(/left now$/);
+});
+
+limitsTest("earlier days that cannot be read say so in every card, keep today's numbers, and are asked for again", async (s) => {
+  await open66(s);
+  s.state.away = true;
+  await step("earlier");
+  const failed = await backView((m) => m.still === 4);
+  for (const [id, c] of Object.entries(failed.cards)) expect([id, c.words]).toEqual([id, ["Could not be read"]]);
+  expect(failed.cards.claude!.left).toBe("66% left now");
+  expect(failed.cards.claude!.line![0]).toBeGreaterThan(300); // the days that are known keep their line
+  s.state.away = false;
+  await pageMinute();
+  const read = await backView(readWith);
+  expect(read.cards.claude!.line![0]).toBeLessThan(60);
+  expect(read.cards.claude!.words).toEqual([]);
+});
+
+limitsTest("the arrow stops at the oldest day any provider has; one without readings there says No reading, never 0", async (s) => {
+  let m = await open66(s), steps = 0;
+  while (m.earlier && steps < 9) { await step("earlier"); steps++; m = await backView((v) => readWith(v) && v.shown !== m.shown); }
+  expect(steps).toBe(5); // Claude's readings begin 33 days ago, and the oldest view still holds that day
+  expect(m.days).toContain(dayOf(LIMITS_NOW - 32 * 864e5));
+  expect(m.cards.claude!.line).not.toBeNull();
+  expect([m.cards.antigravity!.line, m.cards.antigravity!.words]).toEqual([null, ["No reading"]]);
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#claude .plot").getBoundingClientRect())`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * 0.95, y: box.y + 40 });
+  const read = await backView((v) => v.cards.claude!.val !== null);
+  expect(read.cards.claude!.val).toMatch(/^\d+%$/);
+  expect(read.cards.antigravity!.val).toBe("No reading");
+  const asked = s.state.earlier.length;
+  expect(asked).toBeLessThanOrEqual(steps); // one question a step at most
+  await step("earlier"); // it does nothing more
+  await Bun.sleep(50);
+  expect((await backView(() => true)).days).toEqual(m.days);
+  expect(s.state.earlier.length).toBe(asked);
+});
+
+limitsTest("by keyboard the days are just there, by pointer they come from their side, with reduced motion they do not move", async (s) => {
+  const press = async (name: string, code: number, text?: string) => {
+    await shared.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, ...(text ? { text } : {}) });
+    await shared.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code });
+  };
+  const moving = `document.getAnimations().filter((a) => !a.transitionProperty && a.animationName !== "wait" && a.playState === "running").length`;
+  await open66(s);
+  await shared.evaluate(`document.getElementById("earlier").focus(); true`);
+  await press("Enter", 13, "\r");
+  await backView(readWith);
+  expect(await shared.evaluate(moving)).toBe(0);
+  const pointer = (id: string) => `document.getElementById("${id}").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); ${moving}`;
+  expect(await shared.evaluate(pointer("later"))).toBe(5); // the ruler and four lines, as one
+  await shared.evaluate(pointer("earlier"));
+  // Now goes with its use: the focus moves to the arrow beside it, not to nowhere.
+  await shared.evaluate(`document.getElementById("to-now").focus(); true`);
+  await press("Enter", 13, "\r");
+  const now = await backView((m) => !m.toNow);
+  expect([now.focus, now.later]).toEqual(["earlier", false]);
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try {
+    await Bun.sleep(200);
+    expect(await shared.evaluate(pointer("earlier"))).toBe(0);
+  } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+});
+
+for (const touch of [false, true])
+  limitsTest(`every width${touch ? ", to a finger" : ""}: the arrows meet no other control, day or card, and nothing pushes the page sideways`, async (s) => {
+    const bad: string[] = [];
+    if (touch) await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    try {
+      for (const width of [1920, 1440, 1280, 1101, 1100, 900, 761, 760, 390, 320]) {
+        await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+        await open66(s);
+        await step("earlier");
+        await backView(readWith);
+        bad.push(...JSON.parse(await shared.evaluate(`JSON.stringify((() => {
+          const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r; }, box = (e) => (e.id === "updated" ? words(e) : e).getBoundingClientRect(), meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5, out = [];
+          const mine = ["to-now", "earlier", "later"].map((id) => document.getElementById(id));
+          for (const e of [...document.querySelectorAll(".refresh, .updated, h1, .limits .d, .pool .accts, .pool .seg button, .plot")]) for (const b of mine) if (e.getClientRects().length && meet(box(e), box(b))) out.push(b.id + " on " + (e.id || e.className || e.tagName));
+          mine.forEach((a, i) => { for (const b of mine.slice(i + 1)) if (meet(box(a), box(b))) out.push(a.id + " on " + b.id); });
+          if (${touch}) for (const b of mine) if (box(b).width < 44 || box(b).height < 44) out.push(b.id + " is small");
+          if (document.documentElement.scrollWidth > innerWidth) out.push("sideways scroll");
+          return [...new Set(out)];
+        })())`)).map((x: string) => `${width}: ${x}`));
+      }
+    } finally { if (touch) await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+    expect(bad).toEqual([]);
+  });

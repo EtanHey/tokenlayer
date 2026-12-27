@@ -5,7 +5,7 @@
 // an open accounts panel and the focus stay where they are.
 (function tokenlayerLimits(root) {
   "use strict";
-  const H = 36e5, DAY = 24 * H;
+  const H = 36e5, DAY = 24 * H, WEEK = 7 * DAY;
   // The cards in their fixed order, as [provider, name, mark, its limits]: also what stands there before the first answer.
   const CARDS = [["claude", "Claude", "claude", [["weekly", "All models"], ["fable", "Fable"]]], ["codex", "Codex", "codex", [["weekly", "Codex"]]],
     ["antigravity", "Antigravity", "antigravity", [["gemini", "Gemini"], ["other", "Claude and GPT"]]], ["grok", "Grok Build", "cursor", [["weekly", "Grok Build"]]]];
@@ -80,6 +80,40 @@
   /** An account's name as the page shows it: the server's short name, else a stable tag of its id. */
   const nameOf = (c, id) => (c.who[id] && c.who[id].name) || (c.provider === "claude" && id ? "Account " + String(id).slice(0, 6).toUpperCase() : "Signed-in account");
 
+  // ---------- going back ----------
+  /** A line cut to the time from `a` to `b`. Of a reset at `b` only the level before it: the step belongs to what comes after. */
+  const cut = (line, a, b) => line.flatMap((q) => {
+    const out = [], at = (p, n, t) => p[1] + (n[1] - p[1]) * (t - p[0]) / (n[0] - p[0]);
+    if (q.pts.length && q.pts[0][0] < b) q.pts.forEach((n, i) => {
+      const p = q.pts[i - 1], end = out[out.length - 1];
+      if (p && p[0] < a && n[0] > a) out.push([a, at(p, n, a)]);
+      if (n[0] >= a && n[0] <= b && !(end && end[0] === b)) out.push(n);
+      if (p && p[0] < b && n[0] > b) out.push([b, at(p, n, b)]);
+    });
+    return out.length ? [{ kind: q.kind, pts: out }] : [];
+  });
+  /** Which of the earlier stretches read so far cover the days from `from` to `start`, where the answer's own line begins,
+   * and in `open` the time before which something is still to be read. */
+  function strip(held, start, from) {
+    const got = [];
+    let t = start;
+    while (t > from) {
+      const s = held.find((x) => x.from < t && x.before >= t);
+      if (!s) break;
+      got.unshift({ s, until: got.length ? t : s.before });
+      t = s.from;
+    }
+    return { got, open: t > from ? t : null };
+  }
+  /** The day an earlier stretch is asked up to. The first one overlaps the answer's line, which moves on with the clock. */
+  const askUpTo = (t) => t % DAY ? Math.floor(t / DAY) * DAY + 2 * DAY : t;
+  /** A limit as the earlier days show it: the stretches, then the answer's own line, every reset once, and no forecast. */
+  function pastOnly(l, stretches) {
+    const all = [...stretches, { ...l, from: stretches.length ? stretches[stretches.length - 1].until : -Infinity, until: Infinity }];
+    return { ...l, past: all.flatMap((s) => cut(s.past, s.from, s.until)), past_resets: all.flatMap((s) => s.past_resets.filter((r) => r.t >= s.from && r.t < s.until)),
+      future: [], resets: [], burn: null, empty_at: null, unused_at_reset: null, hold: null };
+  }
+
   /** Four cards with nothing known yet. `left` is undefined while the first answer is awaited, null once it failed. */
   const blank = (at, left) => ({ at, blank: true, cards: CARDS.map(([provider, name, , limits]) => ({ provider, name, accounts: 0, extra: [], who: {}, stale_since: null,
     limits: limits.map(([id, label]) => ({ id, label, capacity: 100, left, read_at: null, burn: null, past: [], future: [], empty_at: null, resets: [], past_resets: [],
@@ -95,9 +129,10 @@
   const word = (v) => str(v).includes("@") ? bad() : v, flag = (v) => typeof v === "boolean" ? v : bad();
   const oneOf = (all) => (v) => all.includes(v) ? v : bad(), kind = oneOf(["read", "same", "unknown"]), blocker = oneOf([undefined, "all"]);
   const account = ([id, w]) => [word(id), { name: w.name === undefined ? w.name : word(w.name), handle: w.handle === undefined ? w.handle : orNull(w.handle, word) }];
+  const pastOf = (l) => ({ past: list(l.past, (q) => ({ kind: kind(q.kind), pts: line(q.pts) })),
+    past_resets: list(l.past_resets, (r) => ({ account: word(r.account), t: time(r.t), gain: num(r.gain), used_saved: flag(r.used_saved) })) });
   const reading = (l, id, label) => ({ id, label, capacity: num(l.capacity) > 0 ? l.capacity : 100, left: orNull(l.left, num), read_at: orNull(l.read_at, time),
-    burn: orNull(l.burn, (b) => ({ per_h: num(b.per_h) })), past: list(l.past, (q) => ({ kind: kind(q.kind), pts: line(q.pts) })), future: line(l.future),
-    past_resets: list(l.past_resets, (r) => ({ account: word(r.account), t: time(r.t), gain: num(r.gain), used_saved: flag(r.used_saved) })),
+    burn: orNull(l.burn, (b) => ({ per_h: num(b.per_h) })), ...pastOf(l), future: line(l.future),
     resets: list(l.resets, (r) => ({ account: word(r.account), t: time(r.t), gain: num(r.gain) })), empty_at: orNull(l.empty_at, time),
     unused_at_reset: orNull(l.unused_at_reset, (u) => ({ t: time(u.t), left: num(u.left) })), hold: orNull(l.hold, (h) => ({ until: time(h.until) })),
     each: list(l.each, (e) => ({ account: word(e.account), left: orNull(e.left, num), reset: orNull(e.reset, time), serving: flag(e.serving), blocked_by: blocker(e.blocked_by) })) });
@@ -113,7 +148,23 @@
       }) };
     } catch { return null; }
   }
-  root.TLLimits = { valueAt, moments, stops, noteOf, nameOf, nextReset, resetWords, blank, usable, about, when, clock, pct };
+  /** The same for an earlier stretch: what was read up to `before`, by card and limit. It reaches back at least a week. */
+  function usableEarlier(a, before) {
+    try {
+      if (a.before !== before || time(a.from) > before - WEEK) bad();
+      return { before, from: a.from, oldest: orNull(a.oldest, time), cards: Object.fromEntries(CARDS.map(([provider, , , limits]) => {
+        const c = only(a.cards, "provider", provider);
+        return [provider, Object.fromEntries(limits.map(([id]) => [id, pastOf(only(c.limits, "id", id))]))];
+      })) };
+    } catch { return null; }
+  }
+  /** The two weeks on the ruler, `weeks` weeks before today's, and the midnights in them. */
+  function windowAt(now, weeks) {
+    const from = now - 4 * DAY - weeks * WEEK, to = from + 14 * DAY, days = [];
+    for (let t = Math.floor(from / H) * H; t < to; t += H) if (hm(t) === "00:00") days.push(t);
+    return { from, to, days };
+  }
+  root.TLLimits = { valueAt, moments, stops, noteOf, nameOf, nextReset, resetWords, blank, usable, usableEarlier, cut, strip, askUpTo, pastOnly, windowAt, about, when, clock, pct };
   if (typeof document === "undefined" || !document.body || document.body.dataset.page !== "usage") return;
 
   // ---------- the page ----------
@@ -127,8 +178,17 @@
   };
   // `now` is this clock's time, where the Now line stands. `answer.at` is when the numbers are from: there the read line ends and the forecast begins.
   let answer = null, now = 0, from = 0, to = 0, days = [];
+  // Going back: how many weeks, the stretches read so far, and what the shown days are made of. `end` is where the readout stops.
+  let weeks = 0, held = [], got = [], open = null, failed = false, oldest = -Infinity, end = 0, drawn = new Map();
   const chosen = {}; // provider -> limit id
   const limitOf = (c) => c.limits.find((l) => l.id === chosen[c.provider]) || c.limits[0];
+  /** The limit as the shown days have it. The facts beside the line always tell of now. */
+  const shownOf = (c) => {
+    const l = limitOf(c);
+    if (weeks && !drawn.has(l)) drawn.set(l, pastOnly(l, got.map(({ s, until }) => ({ ...s.cards[c.provider][l.id], from: s.from, until }))));
+    return weeks ? drawn.get(l) : l;
+  };
+  const daysSaid = () => `${dn(from)} ${mon(from)} to ${dn(end)} ${mon(end)}`;
   const cards = () => [...document.querySelectorAll(".pool")];
   const cardOf = (el) => answer.cards.find((c) => c.provider === el.dataset.p);
   const put = (node, words) => { if (node.textContent !== words) node.textContent = words; };
@@ -157,7 +217,7 @@
     put(accts.firstElementChild, `${c.accounts} account${c.accounts === 1 ? "" : "s"}`);
     big.classList.toggle("none", !known);
     put(big, known ? pct(l.left) : l.left === null ? "No reading" : "");
-    put(unit, !known ? "" : l.capacity === 100 ? "left" : `left of ${l.capacity}%`);
+    put(unit, !known ? "" : weeks ? "left now" : l.capacity === 100 ? "left" : `left of ${l.capacity}%`);
     line.classList.toggle("wide", !!note.words && (!!note.icon || l.left === null));
     line.classList.toggle("paused", note.icon === "pause");
     line.innerHTML = (note.icon ? ICON[note.icon] : "") + esc(note.words);
@@ -167,7 +227,7 @@
       put(b.lastElementChild, typeof x.left === "number" ? pct(x.left) : "–");
     }
     people(el, c, l, note);
-    draw(el, c, l);
+    draw(el, c, shownOf(c));
   }
 
   // ---------- accounts ----------
@@ -242,20 +302,23 @@
     const plot = el.querySelector(".plot"), g = geo(plot), cap = l.capacity, known = typeof l.left === "number";
     const X = (t) => g.x(t).toFixed(1), Y = (v) => g.y(v, cap).toFixed(1);
     const path = (p) => p.map(([t, v], i) => (i ? "L" : "M") + X(t) + " " + Y(v)).join("");
-    // The ruler moves on while the readings stay at their times: a line is cut where it leaves on the left.
-    const cut = (p) => {
-      const i = p.findIndex(([t]) => t >= from), a = p[i - 1], b = p[i];
-      return i < 0 ? [] : i === 0 ? p : [[from, a[1] + (b[1] - a[1]) * (from - a[0]) / (b[0] - a[0])], ...p.slice(i)];
-    };
-    const past = l.past.map((q) => ({ kind: q.kind, pts: cut(q.pts) })), all = past.flatMap((q) => q.pts), future = cut(l.future);
+    // The ruler moves on while the readings stay at their times: a line is cut where it leaves.
+    const past = cut(l.past, from, to), all = past.flatMap((q) => q.pts), future = cut([{ pts: l.future }], from, Infinity).flatMap((q) => q.pts);
     const phone = !g.x0, nx = g.x(now), font = getComputedStyle(plot);
     let axis = `<defs><linearGradient id="g-${c.provider}" x1="0" x2="0" y1="${TOP}" y2="${g.base}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="var(--accent)" stop-opacity=".2"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".02"/></linearGradient></defs>`;
     for (const t of days) axis += `<path class="grid" d="M${X(t)} ${TOP}V${g.base}"/>`;
     axis += `<path class="edge" d="M${g.x0} ${g.base}H${g.w}"/><path class="grid" d="M${g.x0} ${TOP}H${g.w}"/>`;
     if (c.accounts) axis += `<text class="y" x="${g.x0 - 9}" y="${TOP + 4}" text-anchor="end">${cap}%</text><text class="y" x="${g.x0 - 9}" y="${g.base + 4}" text-anchor="end">0%</text>`;
-    axis += `<path class="today" d="M${Math.round(nx) + 0.5} ${phone ? 6 : -16}V${phone ? g.base : g.h + 14}"/>`;
+    if (now <= to) axis += `<path class="today" d="M${Math.round(nx) + 0.5} ${phone ? 6 : -16}V${phone ? g.base : g.h + 14}"/>`;
     let s = "";
-    if (all.length) s += `<path d="${path(all)}L${X(all[all.length - 1][0])} ${g.base}L${X(all[0][0])} ${g.base}Z" fill="url(#g-${c.provider})"/>`;
+    // Days still to be read, or that could not be: a band where their line will be.
+    if (open !== null) s += `<rect class="wait${failed ? " still" : ""}" x="${g.x0}" y="${TOP}" width="${(g.x(open) - g.x0).toFixed(1)}" height="${g.base - TOP}"/>`;
+    const runs = []; // nothing is filled where no line is
+    for (const { pts } of past) {
+      const run = runs[runs.length - 1];
+      if (run && run[run.length - 1][0] >= pts[0][0]) run.push(...pts); else runs.push([...pts]);
+    }
+    for (const p of runs) s += `<path d="${path(p)}L${X(p[p.length - 1][0])} ${g.base}L${X(p[0][0])} ${g.base}Z" fill="url(#g-${c.provider})"/>`;
     for (const q of past) s += `<path class="line${q.kind === "unknown" ? " gap" : ""}" d="${path(q.pts)}"/>`;
     if (future.length) s += `<path class="line next" d="${path(future)}"/>`;
 
@@ -274,7 +337,7 @@
     };
     const named = moments(l, now).map((m) => ({ t: m.t, said: `${m.word} ${when(m.t, now)}`, rest: m.waste ? ` ${pct(m.waste)} unused` : "" }));
     const room = () => named.reduce((n, m) => n + (m.wide = width(m.said + m.rest)) + 12, -12) <= g.w - ahead;
-    if (!room()) { named[0].said = when(named[0].t, now); room(); } // a very narrow phone: the first loses its verb
+    if (named.length && !room()) { named[0].said = when(named[0].t, now); room(); } // a very narrow phone: the first loses its verb
     let edge = ahead;
     for (const m of named) { m.x = Math.max(edge, near(g.x(m.t), m.wide)); edge = m.x + m.wide + 12; }
     edge = g.w;
@@ -282,18 +345,18 @@
     for (const m of named) write(m.x, over(m.x, m.wide), m.said + (m.rest && ` <tspan class="waste${soon(m.t, now) ? " act" : ""}">${m.rest.trim()}</tspan>`), m.wide);
 
     // Empty now: the answer says so, and its own line has not come back since.
-    const at = valueAt(l, now), dry = l.empty_at !== null && l.empty_at <= since(l) && !(at && at.v > 0), end = future[future.length - 1];
+    const at = valueAt(l, now), dry = l.empty_at !== null && l.empty_at <= since(l) && !(at && at.v > 0), last = future[future.length - 1];
     const empty = l.empty_at === null ? "" : dry ? "Empty now" : `Empty ${when(about(l.empty_at, now), now)}`, unnamed = l.each.some((a) => a.reset === null);
     if (empty && l.empty_at >= from) {
       const x = g.x(l.empty_at), wide = width(empty), gone = !dry && l.empty_at <= now;
       s += `<circle class="ring" cx="${x.toFixed(1)}" cy="${g.base}" r="4.6"/>`;
       write(gone ? Math.max(g.x0, x - wide / 2) : near(x, wide), g.base + 19, empty, wide, !gone && soon(l.empty_at, now) ? "act" : "");
-    } else if (!empty && end && !unnamed && l.burn) {
-      const words = `Not empty by ${wd(end[0])} ${dn(end[0])}`, wide = width(words);
-      write(near(g.x(end[0]), wide), g.base + 19, words, wide);
+    } else if (!empty && last && !unnamed && l.burn) {
+      const words = `Not empty by ${wd(last[0])} ${dn(last[0])}`, wide = width(words);
+      write(near(g.x(last[0]), wide), g.base + 19, words, wide);
     }
     // The vendor has not named a reset: the line ends there, and says why.
-    if (end && unnamed) { const words = "Reset not known", wide = width(words); write(Math.min(g.x(end[0]) + 13, g.w - wide), g.y(end[1], cap) - 9, words, wide, "soft"); }
+    if (last && unnamed) { const words = "Reset not known", wide = width(words); write(Math.min(g.x(last[0]) + 13, g.w - wide), g.y(last[1], cap) - 9, words, wide, "soft"); }
     // Every later reset that lifts the line, quieter and only where there is room for it.
     for (const r of l.resets) {
       if (r.t <= now || r.gain < 1 || named.some((m) => m.t === r.t)) continue;
@@ -308,18 +371,21 @@
         break;
       }
     }
-    if (known && !dry && since(l) >= from) s += `<circle class="dot" cx="${X(since(l))}" cy="${Y(l.left)}" r="5"/>`;
+    const tip = future.length ? [since(l), l.left] : weeks && now <= to && all[all.length - 1];
+    if (known && !dry && tip && tip[0] >= from) s += `<circle class="dot" cx="${X(tip[0])}" cy="${Y(tip[1])}" r="5"/>`;
+    const none = open !== null ? failed && "Could not be read" : weeks && !all.length && "No reading";
+    if (none) { const wide = width(none); write(Math.max(g.x0, (g.x0 + g.x(open ?? end) - wide) / 2), (TOP + g.base) / 2 + 5, none, wide, "soft"); }
     plot.firstElementChild.innerHTML = `${axis}<g class="data">${s}</g>`;
     plot.setAttribute("aria-valuemax", cap);
     if (known) plot.setAttribute("aria-valuenow", Math.round(l.left)); else plot.removeAttribute("aria-valuenow");
-    plot.setAttribute("aria-valuetext", [known ? `${pct(l.left)} left of ${cap}%` : "No reading", dry ? "empty now" : empty.replace("Empty", "empty about"),
+    plot.setAttribute("aria-valuetext", weeks ? daysSaid() : [known ? `${pct(l.left)} left of ${cap}%` : "No reading", dry ? "empty now" : empty.replace("Empty", "empty about"),
       ...moments(l, now).map((m) => `${m.word.toLowerCase()} ${when(m.t, now)}`)].filter(Boolean).join(", "));
   }
   function ruler() {
-    const box = $("days"), w = box.clientWidth, x = (t) => (t - from) / (to - from) * w, small = w / 14 < 50, nx = x(now), half = small ? 10 : 22;
+    const box = $("days"), w = box.clientWidth, x = (t) => (t - from) / (to - from) * w, small = w / 14 < 50, nx = x(now), today = now <= to, half = small ? 10 : 22;
     $("limits").classList.toggle("tight", small);
     const day = (cls, px, html) => { const d = document.createElement("span"); d.className = cls; d.style.left = px + "px"; d.innerHTML = html; return d; };
-    const row = [day("d is-now", nx, "Now")];
+    const row = today ? [day("d is-now", nx, "Now")] : [];
     for (let i = -1; i < days.length; i++) {
       const mid = i < 0 ? days[0] - DAY / 2 : days[i] + DAY / 2, px = x(mid);
       if (px < half || px > w - half + (small ? 4 : 0)) continue;
@@ -329,14 +395,15 @@
     }
     box.replaceChildren(...row, $("at"));
     // A day that would touch "Now" gives way to it, but a day on which a card says "Empty", "Back" or "Resets" moves aside.
-    const said = new Set(answer.cards.map(limitOf).flatMap((l) => [...moments(l, now).map((m) => m.t), ...(l.empty_at > now ? [about(l.empty_at, now)] : [])]).map((t) => ymd(t)));
-    const reach = row[0].offsetWidth / 2 + 3;
+    const said = new Set(answer.cards.map(shownOf).flatMap((l) => [...moments(l, now).map((m) => m.t), ...(l.empty_at > now ? [about(l.empty_at, now)] : [])]).map((t) => ymd(t)));
+    const reach = today ? row[0].offsetWidth / 2 + 3 : -Infinity;
     let edge = nx + reach;
-    for (const d of row.slice(1)) {
+    for (const d of row.slice(today ? 1 : 0)) {
       const px = parseFloat(d.style.left), own = d.offsetWidth / 2;
       if (px <= nx ? px + own > nx - reach : px - own < edge && !said.has(d.dataset.day)) d.remove();
       else if (px > nx) { const x = Math.max(px, edge + own); d.style.left = x + "px"; edge = x + own + 2; }
     }
+    $("now-line").hidden = !today;
     $("now-line").style.transform = `translateX(${box.offsetLeft + Math.round(nx)}px)`;
   }
 
@@ -353,14 +420,15 @@
     if (t === null) return ds.forEach((d) => d.classList.remove("under"));
     const box = $("days"), w = box.clientWidth, x = (t - from) / (to - from) * w, own = answer.cards.find((c) => c.provider === p);
     line.style.transform = `translateX(${box.offsetLeft + Math.round(x)}px)`;
-    const said = own && t > now && t === limitOf(own).empty_at ? about(t, now) : t;
+    const said = own && t > now && t === shownOf(own).empty_at ? about(t, now) : t;
     at.textContent = `${wd(said)} ${dn(said)} ${mon(said)}, ${hm(said)}`;
     const half = at.offsetWidth / 2, mid = Math.min(w - half, Math.max(half, x));
     at.style.left = mid + "px";
     // A day half under the label would read as another word.
     ds.map((d) => Math.abs(parseFloat(d.style.left) - mid) < half + d.offsetWidth / 2 + 2).forEach((on, i) => ds[i].classList.toggle("under", on));
     for (const el of cards()) {
-      const c = cardOf(el), l = limitOf(c), plot = el.querySelector(".plot"), g = geo(plot), v = valueAt(l, t === now && l.future.length ? since(l) : t), more = []; // at Now: the number the card says
+      const c = cardOf(el), l = shownOf(c), plot = el.querySelector(".plot"), g = geo(plot), more = [];
+      const v = valueAt(l, t !== now ? t : l.future.length ? since(l) : (weeks && lastRead(l) || [t])[0]); // at Now: the number the card says
       for (const r of allResets(l).filter((q) => q.t === t)) {
         const verb = r.used_saved ? "saved reset used" : t > now ? "resets" : "reset", words = r.account && l.each.length > 1 ? `${nameOf(c, r.account)} ${verb}` : verb[0].toUpperCase() + verb.slice(1);
         more.push(`${words}, +${pct(r.gain)}`);
@@ -369,7 +437,7 @@
       if (l.hold && c.provider === p && t >= now && t <= l.hold.until) more.push("5-hour limit empty");
       const val = document.createElement("div"), tick = document.createElement("div");
       val.className = "val";
-      val.innerHTML = (v && v.kind !== "unknown" ? pct(v.v) : t <= now ? "No reading" : "Not known") + more.map((m) => `<small>${esc(m)}</small>`).join("");
+      val.innerHTML = (v && v.kind !== "unknown" ? pct(v.v) : open !== null && t < open ? (failed ? "Could not be read" : "Reading…") : t <= now ? "No reading" : "Not known") + more.map((m) => `<small>${esc(m)}</small>`).join("");
       tick.className = "hand";
       plot.append(tick, val);
       const px = g.x(t), y = v ? g.y(v.v, l.capacity) : g.base;
@@ -383,9 +451,10 @@
     }
   }
 
+  const clamp = (t) => Math.min(end, Math.max(from, t));
   function wire(el) {
     const plot = el.querySelector(".plot"), pop = el.querySelector(".pop"), btn = el.querySelector(".accts"), p = el.dataset.p;
-    const limit = () => limitOf(cardOf(el)), clamp = (t) => Math.min(to, Math.max(from, t));
+    const limit = () => shownOf(cardOf(el));
     const read = (e) => {
       const g = geo(plot), px = e.clientX - plot.getBoundingClientRect().left;
       const near = stops(limit(), now).map((s) => [Math.abs(g.x(s) - px), s]).sort((a, b) => a[0] - b[0])[0];
@@ -408,7 +477,7 @@
     plot.addEventListener("pointercancel", mine(() => { touch = null; setHand(null); }));
     plot.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") setHand(null); });
     plot.addEventListener("blur", () => setHand(null));
-    plot.addEventListener("focus", () => { if (plot.matches(":focus-visible") && hand === null) setHand(now, p); });
+    plot.addEventListener("focus", () => { if (plot.matches(":focus-visible") && hand === null) setHand(clamp(now), p); });
     // One hour a press, a day with Shift, Page Up and Page Down from moment to moment, Home back to now.
     plot.addEventListener("keydown", (e) => {
       const t = hand ? hand.t : now, s = stops(limit(), now), step = e.shiftKey ? DAY : H;
@@ -473,20 +542,33 @@
   });
 
   // ---------- draw and ask ----------
+  let pool = "";
   function show(a) {
     answer = a;
+    // Another number of accounts is another pool: the days read for the old one are read again.
+    const size = a.cards.map((c) => c.limits.map((l) => l.capacity)).join();
+    if (size !== pool) held = [];
+    pool = size;
     if (!cards().length) $("cards").replaceChildren(...a.cards.map(build)); // always the same four: they stay, and are filled anew
     tell();
+    void readEarlier();
   }
   /** Puts the page at this clock's time: for a new answer, and for a minute gone by without one. */
   function tell() {
     const wasNow = hand && hand.t === now;
-    now = Math.max(answer.at, Date.now()); from = now - 4 * DAY; to = now + 10 * DAY;
-    days = [];
-    for (let t = Math.floor(from / H) * H; t < to; t += H) if (hm(t) === "00:00") days.push(t);
+    now = Math.max(answer.at, Date.now());
+    ({ from, to, days } = windowAt(now, weeks));
+    end = weeks ? Math.min(to, now) : to;
+    ({ got, open } = strip(held, answer.at - 4 * DAY, weeks ? from : Infinity));
+    if (open !== null && open <= oldest) open = null; // nothing was ever read before it
+    drawn = new Map();
+    $("to-now").hidden = !weeks;
+    $("later").setAttribute("aria-disabled", String(!weeks));
+    $("earlier").setAttribute("aria-disabled", String(from <= oldest));
+    if (weeks || $("shown").textContent) put($("shown"), weeks ? daysSaid() : "Now");
     ruler();
     cards().forEach(fill);
-    if (hand) setHand(wasNow ? now : Math.min(to, Math.max(from, hand.t)), hand.p);
+    if (hand) setHand(clamp(wasNow ? now : hand.t), hand.p);
     if (!answer.blank) stamp($("updated").classList.contains("stale") || Date.now() - answer.at > LATE);
   }
   /** "Updated 17:00", with the clock mark when the numbers on screen could not be renewed. */
@@ -534,12 +616,49 @@
     if (failed && answer.blank) show(blank(Date.now(), null));
     stamp(failed || answer.blank || Date.now() - answer.at > LATE);
   }
+  let fetching = false;
+  /** Reads what the shown days still miss, one stretch after the other. One that failed is asked for again with the next
+   * minute, step or Refresh. What was read stays, so the same days are there at once the next time. */
+  async function readEarlier() {
+    if (fetching || document.hidden) return;
+    fetching = true;
+    while (open !== null) {
+      const before = askUpTo(open), size = pool;
+      let s = null;
+      try {
+        const r = await fetch("/api/limits?before=" + before, { cache: "no-store", signal: AbortSignal.timeout(20e3) });
+        if (r.ok) s = usableEarlier(await r.json(), before);
+      } catch { /* said below */ }
+      if (size !== pool) continue;
+      failed = !s;
+      if (s) { held.push(s); oldest = s.oldest ?? Infinity; }
+      tell();
+      if (failed) break;
+    }
+    fetching = false;
+  }
+  /** Shows the days `n` weeks before today's, on all cards at once. They come from the side they lie on; by keyboard they are just there. */
+  function go(n, e) {
+    const side = n > weeks ? -16 : 16, focused = document.activeElement === $("to-now");
+    weeks = n;
+    failed = false;
+    tell();
+    if (focused && !weeks) $("earlier").focus({ preventScroll: true }); // its own button has gone
+    if (e.detail && !calm()) for (const x of [$("days"), ...document.querySelectorAll(".plot .data")])
+      x.animate([{ opacity: 0.25, transform: `translateX(${side}px)` }, { opacity: 1, transform: "none" }], { duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
+    void readEarlier();
+  }
+  const steps = (id, to) => $(id).addEventListener("click", (e) => { if ($(id).getAttribute("aria-disabled") !== "true") go(to(), e); });
+  steps("earlier", () => weeks + 1);
+  steps("later", () => weeks - 1);
+  steps("to-now", () => 0);
   const busy = (on) => $("refresh-now").setAttribute("aria-busy", String(on));
   let refreshing = false;
   /** One Refresh for everything: agy is asked too, and the cards are read again once it has answered. */
   async function refresh() {
     if (refreshing) return;
     busy(refreshing = true);
+    void readEarlier();
     const agy = post("/api/refresh", { provider: "antigravity" }, AbortSignal.timeout(75e3)).then((r) => r.ok, () => false);
     await ask(true);
     if (await agy) await ask(true);
@@ -549,11 +668,13 @@
   const minute = () => {
     if (document.hidden) return;
     tell();
+    void readEarlier();
     if (!running && Date.now() - asked >= 55e3) void ask(false);
   };
   /** Looked at again: the clock is put right, and an answer older than 15 seconds is asked for anew at once. */
   const back = () => {
     tell();
+    void readEarlier();
     if (!running && (answer.blank || Date.now() - answer.at > 15e3)) void ask(false);
   };
   /** The answer of the last visit, unless it is older than the line is long or from a clock that was wrong. */
@@ -575,7 +696,7 @@
     if (w === width) return;
     width = w;
     ruler();
-    for (const el of cards()) draw(el, cardOf(el), limitOf(cardOf(el)));
+    for (const el of cards()) draw(el, cardOf(el), shownOf(cardOf(el)));
     if (hand) setHand(hand.t, hand.p);
   }).observe($("limits"));
   setInterval(minute, 60e3);

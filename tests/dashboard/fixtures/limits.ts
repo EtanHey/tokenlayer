@@ -41,17 +41,21 @@ export const SATURDAY = (() => {
 export const EMAILS = { a: "north@harbor.example", b: "south@lantern.example", codex: "north@harbor.example", cursor: "west@quarry.example" };
 /** The week's use, heavier by day than by night, as a share of the use between two times. */
 const used = (from: number, at: number) => { const f = (t: number) => t + 3 * H * Math.sin((t % (24 * H)) / (24 * H) * 2 * Math.PI); return f(at) - f(from); };
-function readings(m: Meter, now: number, every = 20 * MIN, week = WEEK) {
+function readings(m: Meter, now: number, every = 20 * MIN, week = WEEK, depth = WEEK) {
   const last = m.reset === null ? now - WEEK : now + m.reset * H - week, stop = m.dry === undefined ? now : now - m.dry * H, rows = [];
   // An empty meter is not read again: the hub sends that account nothing until it is back.
-  for (let at = now - 40_000; at > now - WEEK; at -= every) {
+  for (let at = now - 40_000; at > now - depth; at -= every) {
     if (at > stop + every) continue;
-    const old = at < last, left = old ? m.before + (100 - m.before) * (1 - used(last - week, at) / used(last - week, last))
+    // Whole weeks ago, each used up to another level; below 0 it was empty before its reset.
+    const ago = Math.max(0, Math.ceil((last - at) / week)), end = last - (ago - 1) * week, before = m.before + ([0, 0, -45, 24, -12][ago] ?? 0);
+    const left = ago ? before + (100 - before) * (1 - used(end - week, at) / used(end - week, end))
       : 100 - (100 - m.left) * Math.min(1, used(last, at) / used(last, stop)) ** 1.7; // the week gets busier
-    rows.push({ at, left: Math.round(Math.max(0, Math.min(100, left))), reset: m.reset === null ? null : old ? last : last + week });
+    rows.push({ at, left: Math.round(Math.max(0, Math.min(100, left))), reset: m.reset === null ? null : end });
   }
   return rows.reverse();
 }
+/** How many days back each source has readings: the store keeps Claude's, the vendors' go after 30 days, and agy came late. */
+export const DEPTH = { claude: 33, vendor: 30, antigravity: 17 };
 
 export type Options = { scene?: SceneName; now?: () => number; origin?: string; page?: typeof page; createHandler?: typeof createHandler;
   /** Runs before each store read, so a test can hold it back or fail it. */
@@ -67,12 +71,13 @@ export function limitsDashboard(o: Options = {}) {
   const iso = (t: number) => new Date(t).toISOString();
   const scene = () => SCENES[state.scene] as Scene;
   const missing = (id: string) => state.scene === "unknown" && (id === "b" || id.startsWith("antigravity"));
-  const claude = (now: number) => Object.entries({ a: ["a", "b"], fable: ["fableA", "fableB"] } as const).flatMap(([m, keys]) => keys.flatMap((key, i) =>
-    missing("ab"[i]!) ? [] : readings(scene()[key], now).map((r) => ({ credential: labelHash("ab"[i]!), meter: m === "fable" ? m : "weekly", at: r.at,
+  const claude = (now: number, days?: number) => Object.entries({ a: ["a", "b"], fable: ["fableA", "fableB"] } as const).flatMap(([m, keys]) => keys.flatMap((key, i) =>
+    missing("ab"[i]!) ? [] : readings(scene()[key], now, undefined, undefined, days && days * 24 * H).map((r) => ({ credential: labelHash("ab"[i]!), meter: m === "fable" ? m : "weekly", at: r.at,
       u: (100 - r.left) / 100, reset: r.reset, available: r.at }))));
-  const vendors = (now: number) => ([["codex", "codex", "7d"], ["cursor", "grok", "30d"], ["antigravity-gemini-weekly", "gemini", "7d"],
+  const vendors = (now: number, back = false) => ([["codex", "codex", "7d"], ["cursor", "grok", "30d"], ["antigravity-gemini-weekly", "gemini", "7d"],
     ["antigravity-other-weekly", "other", "7d"], ["antigravity-gemini-5h", "short", "5h"]] as const).flatMap(([vendor, key, window]) => missing(vendor) ? []
-    : readings(scene()[key], now, ...(window === "5h" ? [20 * MIN, 5 * H] as const : [])).filter((r) => window !== "5h" || r.at > now - 3 * H)
+    : readings(scene()[key], now, ...(window === "5h" ? [20 * MIN, 5 * H] as const
+      : [undefined, undefined, back ? DEPTH[vendor.startsWith("antigravity") ? "antigravity" : "vendor"] * 24 * H : undefined] as const)).filter((r) => window !== "5h" || r.at > now - 3 * H)
       .map((r) => ({ vendor, window, at: r.at, pct: 100 - r.left, reset: r.reset })));
   const hub = { ...fakeHub(), observations: async () => (["a", "b"] as const).map((id) => {
     const now = clock(), m = scene()[id], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
@@ -103,8 +108,17 @@ export function limitsDashboard(o: Options = {}) {
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
       await o.before?.(sql);
       // The weekly readings only: every other question of the dashboard gets an empty table.
-      if (/ORDER BY credential, meter, at/.test(sql)) return claude(clock()) as T[];
-      if (/ORDER BY vendor, window, at/.test(sql)) return vendors(clock()) as T[];
+      // A question that ends days ago is one for earlier weeks: it gets the rows of its own days, however far they go back.
+      const [since, until] = [...sql.matchAll(/fromUnixTimestamp64Milli\((\d+)\)/g)].map((m) => Number(m[1])) as [number, number];
+      const back = until < clock() - 24 * H, asked = (r: { at: number }) => !back || r.at >= since && r.at < until;
+      if (/ORDER BY credential, meter, at/.test(sql)) return claude(clock(), back ? DEPTH.claude : undefined).filter(asked) as T[];
+      if (/ORDER BY vendor, window, at/.test(sql)) return vendors(clock(), back).filter(asked) as T[];
+      if (/min\((ts|observed_at)\)\) AS at/.test(sql)) {
+        const first = new Map<string, number>();
+        for (const r of sql.includes("proxy_usage") ? claude(clock(), DEPTH.claude).map((x) => ({ id: x.credential, at: x.at })) : vendors(clock(), true).map((x) => ({ id: x.vendor, at: x.at })))
+          first.set(r.id, Math.min(first.get(r.id) ?? Infinity, r.at));
+        return [...first].map(([id, at]) => ({ id, at })) as T[];
+      }
       // Only the page of before asks these two: its history by the hour and its pace over the last hours (docs/proof/usage-limits-page).
       if (sql.includes("AS fu,")) {
         const rows = claude(clock()), hour = (r: { at: number }) => Math.floor(r.at / H) * H, fable = rows.filter((r) => r.meter === "fable");

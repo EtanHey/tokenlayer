@@ -38,8 +38,8 @@ const claudeInner = (from: number, cutoff: number, knownBy: number, since?: numb
 /** Every Claude reading in [from, cutoff), at its own clock, with its earliest receipt (when it was known). */
 export const claudeSQL = (from: number, cutoff: number) => `${claudeInner(from, cutoff, cutoff)}
  ORDER BY credential, meter, at SETTINGS max_execution_time=60`;
-/** The dashboard's Claude readings: the valid ones only, then `liveOnly`. */
-export const claudeLiveSQL = (from: number, cutoff: number) => `${liveOnly(`SELECT * FROM (${claudeInner(from, cutoff, cutoff - 1)})
+/** The dashboard's Claude readings: the valid ones only, then `liveOnly`. A past day is asked for with what is known now. */
+export const claudeLiveSQL = (from: number, cutoff: number, knownBy = cutoff - 1) => `${liveOnly(`SELECT * FROM (${claudeInner(from, cutoff, knownBy)})
  WHERE u IS NOT NULL AND isFinite(u) AND u >= 0 AND u * 100 <= 100 AND match(credential, '^[a-f0-9]{16}$')`,
  "credential, meter", "u", resetMs("reset"))}
  ORDER BY credential, meter, at SETTINGS max_execution_time=10`;

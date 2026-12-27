@@ -77,6 +77,7 @@ const spanFeedback = (id: string) => `<div class="span-feedback" id="${id}-feedb
 const USAGE = `<div id="usage-view" class="wrap">
 ${header("Usage limits", "")}
 <section class="limits" id="limits" aria-label="Usage limits per provider">
+<div class="weeks" role="group" aria-label="Days shown"><button class="btn small ghost" type="button" id="to-now" aria-label="Back to now" hidden>Now</button><button class="icon-btn" type="button" id="earlier" aria-label="One week earlier">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="icon-btn" type="button" id="later" aria-label="One week later" aria-disabled="true">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button><span class="sr-only" role="status" id="shown"></span></div>
 <div class="ruler" aria-hidden="true"><div class="days" id="days"><span class="at" id="at" hidden></span></div></div>
 <div class="through is-now" id="now-line"></div><div class="through" id="hand-line" hidden></div>
 <div id="cards"></div>

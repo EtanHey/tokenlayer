@@ -158,7 +158,8 @@ test("a forced read during the very first build is followed by a second one, and
 // ---------- the page's markup ----------
 test("the page has its title, one Refresh and empty frames: no sentence, no old control, nothing the CSP would drop", () => {
   const html = page("t"), main = html.slice(html.indexOf("<main>"), html.indexOf("</main>"));
-  expect(main.replace(/<svg[^]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").trim().split(/\s{2,}/)).toEqual(["Usage limits", "Reading…", "Refresh"]);
+  expect(main.replace(/<svg[^]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").trim().split(/\s{2,}/)).toEqual(["Usage limits", "Reading…", "Refresh", "Now"]);
+  expect(main).toMatch(/<button[^>]* id="to-now"[^>]* hidden>Now<\/button>/); // there only once he has gone back
   expect(main).not.toMatch(/ style="/);
   expect(html).toMatch(/<script src="\/limits\.js\?v=[a-f0-9]{64}" defer>/);
   expect(html).not.toMatch(/overview\.js|span-picker\.js/);
@@ -283,4 +284,73 @@ test("a kept answer from another version is refused; the first load is neither r
   expect(TL.usable({ ...answer, cards: [...answer.cards].reverse() }).cards.map((c: any) => c.provider)).toEqual(["claude", "codex", "antigravity", "grok"]);
   expect(TL.blank(now).cards[0].limits[0].left).toBeUndefined();
   expect(TL.blank(now, null).cards[0].limits[0].left).toBeNull();
+});
+
+// ---------- going back ----------
+const DAY = 24 * H, WEEK = 7 * DAY;
+test("each step back is one week: the same weekdays and hours stand at the same places, also when the clocks change in it", () => {
+  const local = (t: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", ...o }).format(t);
+  // Five days after each of the last two times Israel's clocks changed: one went forward, one back.
+  const changes: number[] = [], hour = (t: number) => Number(local(t, { hour: "2-digit" }));
+  for (let t = now; changes.length < 2; t -= DAY) if (hour(t) !== hour(t - DAY)) changes.push(t + 5 * DAY);
+  expect(changes.map((t) => hour(t) - hour(t - 10 * DAY)).sort()).toEqual([-1, 1]);
+  for (const at of [now, ...changes]) for (const weeks of [0, 1, 2, 5]) {
+    const { from, to, days } = plain(TL.windowAt(at, weeks));
+    expect([from, to]).toEqual([at - 4 * DAY - weeks * WEEK, at + 10 * DAY - weeks * WEEK]);
+    expect(days.length).toBe(14);
+    for (const t of days) expect(local(t, { hour: "2-digit", minute: "2-digit" })).toBe("00:00");
+    expect(new Set(days.map((t: number) => local(t, { day: "numeric", month: "short" }))).size).toBe(14);
+    expect(days.map((t: number) => local(t, { weekday: "short" }))).toEqual(plain(TL.windowAt(at, 0)).days.map((t: number) => local(t, { weekday: "short" })));
+  }
+});
+
+test("a line is cut at both ends; of a reset on the edge the earlier part keeps the level before it", () => {
+  const line = [{ kind: "read", pts: [[0, 80], [10, 40], [10, 100], [20, 60]] }];
+  expect(plain(TL.cut(line, 5, 15))).toEqual([{ kind: "read", pts: [[5, 60], [10, 40], [10, 100], [15, 80]] }]);
+  expect(plain(TL.cut(line, 0, 10))).toEqual([{ kind: "read", pts: [[0, 80], [10, 40]] }]);
+  expect(plain(TL.cut(line, 10, 20))[0].pts.slice(-2)).toEqual([[10, 100], [20, 60]]);
+  expect(plain(TL.cut(line, 30, 40))).toEqual([]);
+});
+
+test("the earlier stretches meet without a gap: what is still missing is asked for from a closed day on", () => {
+  const start = Math.floor(now / DAY) * DAY - 4 * DAY + 14 * H; // where the answer's own line begins
+  const first = TL.askUpTo(start), held = [{ before: first, from: first - 9 * DAY }];
+  expect(first % DAY).toBe(0);
+  expect(first).toBeGreaterThan(start);
+  expect(first + DAY).toBeLessThan(now); // closed, with the day after it
+  expect(plain(TL.strip([], start, start - WEEK))).toEqual({ got: [], open: start });
+  // One question holds the whole first step, and one more each further step.
+  expect(TL.strip(held, start, start - WEEK).open).toBeNull();
+  const two = TL.strip(held, start, start - 2 * WEEK).open;
+  expect(two).toBe(first - 9 * DAY);
+  expect(TL.askUpTo(two)).toBe(two);
+  held.push({ before: two, from: two - 9 * DAY });
+  const { got, open } = TL.strip(held, start, start - 2 * WEEK);
+  expect([open, got.map((g: any) => [g.s.from, g.until])]).toEqual([null, [[two - 9 * DAY, two], [two, first]]]);
+  // At a day's start the answer's own line begins on the very edge.
+  expect(TL.askUpTo(first)).toBe(first);
+});
+
+test("an earlier view says nothing of what is ahead, and shows every reset once", async () => {
+  const answer = await (await limitsDashboard({ now: () => now }).ask("/api/limits")).json() as any, l = answer.cards[0].limits[0], reset = l.past_resets[0].t;
+  const older = { from: reset - 2 * DAY, until: reset + H, past: [{ kind: "read", pts: [[reset - 2 * DAY, 90], [reset, 20], [reset, 70], [reset + H, 69]] }],
+    past_resets: [{ account: "x", t: reset, gain: 50, used_saved: false }] };
+  const seen = plain(TL.pastOnly(l, [older]));
+  expect([seen.future, seen.resets, seen.burn, seen.empty_at, seen.unused_at_reset, seen.hold]).toEqual([[], [], null, null, null, null]);
+  expect(seen.past_resets.filter((r: any) => r.t === reset).length).toBe(1);
+  expect(plain(TL.moments(seen, now))).toEqual([]);
+  expect(seen.left).toBe(l.left);
+});
+
+test("an earlier answer that is half there, for other days or carries an address is refused whole", () => {
+  const before = now - now % DAY - 2 * DAY, part = (id: string) => ({ id, past: [{ kind: "read", pts: [[before - DAY, 50]] }], past_resets: [{ account: "x", t: before - DAY, gain: 40, used_saved: false }] });
+  const good = () => ({ before, from: before - 9 * DAY, oldest: before - 20 * DAY as number | null, cards: [{ provider: "claude", limits: [part("weekly"), part("fable")] }, { provider: "codex", limits: [part("weekly")] },
+    { provider: "grok", limits: [part("weekly")] }, { provider: "antigravity", limits: [part("gemini"), part("other")] }] as any[] });
+  expect(plain(TL.usableEarlier(good(), before)).cards.antigravity.other.past[0].pts).toEqual([[before - DAY, 50]]);
+  expect(TL.usableEarlier({ ...good(), oldest: null }, before).oldest).toBeNull();
+  const damage: Record<string, (b: any) => void> = {
+    "other days": (b) => { b.before -= DAY; }, "too few days": (b) => { b.from = before - 6 * DAY; }, "no oldest day": (b) => { delete b.oldest; }, "a card missing": (b) => { b.cards.pop(); },
+    "a limit missing": (b) => { b.cards[0].limits.pop(); }, "a level as a word": (b) => { b.cards[1].limits[0].past[0].pts[0][1] = "50"; }, "an address": (b) => { b.cards[1].limits[0].past_resets[0].account = "someone@example.com"; } };
+  expect(Object.keys(damage).filter((name) => { const b = good(); damage[name]!(b); return TL.usableEarlier(b, before) !== null; })).toEqual([]);
+  for (const bad of [null, {}, { error: "Invalid before" }]) expect(TL.usableEarlier(bad, before)).toBeNull();
 });

@@ -5,7 +5,7 @@ The GETs perform reads only.
 
 ## Usage limits: `GET /api/limits`
 
-The Usage limits page (`/`: `src/dashboard/limits.js`, `src/limits/`) asks only this endpoint. One answer holds four
+The Usage limits page (`/`: `src/dashboard/limits.js`, `src/limits/`) asks only this endpoint. The first answer holds four
 cards (`claude`, `codex`, `antigravity`, `grok`), each with its limits: the level now, the last four days, the forecast
 for the next ten, the resets, and when it runs out. The page draws these numbers. From them it reads the level at a time
 on the line, and when the forecast is above 0 again ("Back"); it rounds what it says. It works out no use, pace or forecast.
@@ -39,6 +39,30 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
   collection into `vendor_usage` that started after it. `stored: true` says that collection stored agy's reading or found
   it there, so the read that follows has it; `stored: false` that it comes with the next minute's collection. In the
   browser, an answer older than the kept one (another tab asked since) does not replace it.
+
+### Earlier weeks: `GET /api/limits?before=<ms>`
+
+The arrows of the page go back one week at a time: limits reset weekly, so every weekday, hour and weekly reset keeps its
+place on the ruler. Only then does the page ask for this second, smaller answer (`src/limits/earlier.ts`); the answer
+above is unchanged.
+
+- `before` is the start of a UTC day, as one plain number. Anything else, also a second `before`, is a 400
+  (`{"error":"Invalid before"}`). The day after it must be closed too, ten minutes past its end, because a line is read
+  across the edge; so the newest `before` is yesterday's start.
+- The answer is `{before, from, oldest, cards:[{provider, limits:[{id, past, past_resets}]}]}`: the nine days up to
+  `before`, as the first answer says them (`history` works out both), with every reset and no forecast. Nine, so that one
+  request holds each step: a week, and the part of two days that the first one reaches into the days already shown.
+- A reset exactly at `before` belongs to the later stretch. Of it the earlier one has only the level before the step.
+- `oldest` is the first reading any card's source has, or null. The arrow stops when the shown days hold it. Claude's
+  readings (`proxy_usage`) are kept; `vendor_usage` and `session_events` go after 30 days. A provider without readings in
+  a stretch has an empty line there, and the page says "No reading". A `before` at or under `oldest` reads no day.
+- The accounts and meters are those the cards count now. A Claude account counts from its first reading ever: before it the
+  line is that of the others. One that was known but not read leaves the line unknown.
+- Closed days are read once and kept (up to 120), so the same days cost the store nothing again, and a week further back
+  costs only its own days. A read that fails keeps nothing. What it costs: `docs/proof/limits-earlier/cost.ts`.
+- The page keeps the stretches until it is closed, not in the browser's store. While one is on its way every card has a
+  band over the missing days; if it fails they say "Could not be read", and the next minute, step or Refresh asks again.
+  The minute's answer renews the numbers and leaves the shown week as it is. The big number is always today's ("left now").
 
 ## Agents, Spend and the older reads
 

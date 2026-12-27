@@ -6,6 +6,7 @@ import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } fr
 import type { ClickHouse } from "../lib/clickhouse";
 import { authBlocked } from "../lib/credential-serving";
 import { labelHash } from "../lib/hash";
+import { claudeSamples, earlierReadings, reach, sessionsSQL, SPAN, stretch, type Level } from "./earlier";
 import { codex, forecast, limit, type Sample } from "./history";
 import { H, WEEK, type Span } from "./project";
 
@@ -19,12 +20,6 @@ type Source = { observations(): Promise<Observation[]>; state(): ResetState;
   who?(rows: Observation[]): Who;
   model: string; snapshot?: typeof readVendorSnapshot;
   events?: () => { stage: string; kind: string; at: string; account: string }[] };
-type Level = { at: unknown; pct: unknown };
-const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimestamp64Milli(max(ts)) AS at,
- argMax(codex_primary_pct, ts) AS pct FROM tokenlayer.session_events
- WHERE ts >= fromUnixTimestamp64Milli(${from}) AND ts < fromUnixTimestamp64Milli(${cutoff})
- AND codex_primary_minutes = 10080 AND codex_primary_pct BETWEEN 0 AND 100
- GROUP BY toStartOfMinute(ts) ORDER BY at SETTINGS max_execution_time=10`;
 
 // Reread the open hour until it closes, including the tail between the last poll and the hour boundary. It closes ten
 // minutes late: a reading made just before the full hour is stored only after it.
@@ -84,22 +79,29 @@ function reader<T extends { at: unknown }>(store: Store, sql: (from: number, cut
   };
 }
 
+const nameOf = (c: Observation) => c.email ?? c.id;
+/** When an account used a saved reset, as far as the event log says. */
+function savedResets(source: Source) {
+  let events: ReturnType<NonNullable<Source["events"]>> = [];
+  try { events = source.events?.() ?? []; } catch { /* No proof of a saved reset. */ }
+  return (name: string, meter: string) => events.filter(e => e.stage === "reset-used" && e.kind === meter && e.account === name)
+    .map(e => Date.parse(e.at));
+}
+
 function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: number) {
   let state: ResetState | undefined;
   try { state = source.state(); } catch { /* Unknown mode uses the earliest reset. */ }
   const ranks = source.ranks(obs);
   const enabled = obs.filter(c => !c.disabled && c.status !== "disabled" && !authBlocked(c, now) && labelHash(c.auth_index))
     .sort((a,b) => ranks.get(a.id)! - ranks.get(b.id)!);
-  let events: ReturnType<NonNullable<Source["events"]>> = [];
-  try { events = source.events?.() ?? []; } catch { /* No proof of a saved reset. */ }
+  const savedBy = savedResets(source);
   const weekly = new Map<string, { rows: Sample[]; saved: number[] }>();
   // Fable stops with All models: the first forecast hands its outages to the second.
   let closed = new Map<string, Span[]>();
   const limits = (["weekly", "fable"] as const).map(id => {
     const series = enabled.map(c => {
       const account = labelHash(c.auth_index);
-      const samples = rows.filter(r => r.credential === account && r.meter === id)
-        .map(r => ({ at: Number(r.at), left: 100 - Number(r.u) * 100, reset: toMs(r.reset) }));
+      const samples = claudeSamples(rows, account, id);
       const q = id === "weekly" ? source.quota(c.quota, "7d") : source.quota(c.model_quotas?.[source.model], "7d_oi");
       if (q.utilization !== null && q.observed_at)
         samples.push({ at: Date.parse(q.observed_at), left: 100 - q.utilization * 100, reset: toMs(q.reset) });
@@ -113,8 +115,7 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
         samples.push({ at: meter.observedAt, left: 100 - meter.utilization * 100, reset: meter.reset });
       const cool = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === "credential").map(x =>
         Math.max(Date.parse(x.retry_at ?? "") || 0, now + (x.remaining_seconds ?? 0) * 1000)));
-      const saved = events.filter(e => e.stage === "reset-used" && e.kind === id && e.account === (c.email ?? c.id))
-        .map(e => Date.parse(e.at));
+      const saved = savedBy(nameOf(c), id);
       if (id === "weekly") weekly.set(account, { rows: samples, saved });
       return { account, rows: samples, cool, saved, all: id === "fable" ? weekly.get(account) : undefined };
     });
@@ -123,18 +124,22 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
     closed = outages;
     return shown;
   });
-  return { provider: "claude", name: "Claude", accounts: enabled.length, limits };
+  return { counted: enabled.map(c => ({ account: labelHash(c.auth_index), name: nameOf(c) })),
+    card: { provider: "claude", name: "Claude", accounts: enabled.length, limits } };
 }
 
 type Series = { codex: string; cursor: string };
+const byAt = (a: { at: unknown }, b: { at: unknown }) => Number(a.at) - Number(b.at);
+/** The window a series' last reading is for. */
+const windowOf = (rows: VendorRow[], key: string) => rows.filter(r => r.vendor === key).sort(byAt).at(-1)?.window;
+const vendorSamples = (rows: VendorRow[], key: string, window = windowOf(rows, key)): Sample[] =>
+  rows.filter(r => r.vendor === key && r.window === window).sort(byAt)
+    .map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: toMs(r.reset) }));
+const codexSamples = (samples: Sample[], sessions: Level[], series: Series) => codex(samples, series.codex === "codex"
+  ? sessions.map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: null })) : []);
 function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Series) {
-  function samples(key: string): Sample[] {
-    const matches = rows.filter(r => r.vendor === key).sort((a,b) => Number(a.at) - Number(b.at));
-    return matches.filter(r => r.window === matches.at(-1)?.window)
-      .map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: toMs(r.reset) }));
-  }
-  const joined = codex(samples(series.codex), series.codex === "codex"
-    ? sessions.map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: null })) : []);
+  const samples = (key: string) => vendorSamples(rows, key);
+  const joined = codexSamples(samples(series.codex), sessions, series);
   const single = (provider: string, name: string, readings: Sample[]) => ({ provider, name, accounts: 1,
     limits: [limit("weekly", name, [{ account: provider, rows: readings }], now)] });
   const limits = (["gemini", "other"] as const).map(id => {
@@ -178,7 +183,7 @@ function owners() {
   };
 }
 
-type Card = ReturnType<typeof claude> & { extra: Extra[]; who: Who; stale_since: number | null };
+type Card = ReturnType<typeof claude>["card"] & { extra: Extra[]; who: Who; stale_since: number | null };
 type Answer = { at: number; cards: Card[] };
 export function limitsAnswer(store: Store, source: Source, warm = false) {
   const weekly = reader<ClaudeRow>(store, claudeLiveSQL, row => row.credential + "/" + row.meter);
@@ -188,6 +193,8 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
   const series: Series = { codex: "codex", cursor: "cursor" };
   const requested = { ...series };
   let kept: Level[] = [];
+  // What the cards stand on now: the earlier stretches count the same accounts and the same meters.
+  let counted: ReturnType<typeof claude>["counted"] | undefined, recent: VendorRow[] = [];
   async function build(startup: boolean): Promise<Answer> {
     const at = Date.now(), signal = AbortSignal.timeout(10_000);
     const deadline = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
@@ -207,7 +214,9 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
         Number(r.at) <= at && (toMs(r.reset) ?? Infinity) > Number(r.at))) series[id] = requested[id];
     }
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
-    const card = claude(source, rows ? accounts ?? [] : [], rows ?? [], at);
+    const { card, counted: accountsNow } = claude(source, rows ? accounts ?? [] : [], rows ?? [], at);
+    if (rows && accounts) counted = accountsNow;
+    if (vendor) recent = vendor;
     // Names and handles are those of the reading a card is made of. A kept card keeps its own, also when the hub answers again.
     const details = (provider: string): Pick<Card, "who" | "extra"> => {
       if (provider === "claude") return { who: rows && accounts ? source.who?.(accounts) ?? {} : {}, extra: [] };
@@ -245,8 +254,30 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
       throw error;
     }
   }
+  const past = earlierReadings(store);
+  /** The nine days up to `before` (a closed UTC day's start, see `isBefore`): what was read, with every reset, and no
+   * forecast. The accounts and meters are those of the cards now; one without readings then has an empty line. */
+  async function earlier(before: number) {
+    const now = Date.now(), signal = AbortSignal.timeout(15_000);
+    if (!last) await read();
+    if (!counted) throw Error("Accounts unavailable");
+    const accounts = counted, shown = { ...series }, keys = [shown.codex, shown.cursor, "antigravity-gemini-weekly", "antigravity-other-weekly"];
+    const first = await past.first(now, signal), from = before - SPAN;
+    const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id) ?? []);
+    const oldest = known.length ? Math.min(...known) : null, days = reach(before, oldest);
+    const rows = days ? await past.days(...days, now, signal) : { claude: [], vendors: [], sessions: [] };
+    const savedBy = savedResets(source);
+    const one = (id: string, account: string, samples: Sample[]) => ({ id, ...stretch([{ account, rows: samples }], from, before) });
+    const meter = (key: string) => vendorSamples(rows.vendors, key, windowOf(recent, key));
+    return { before, from, oldest, cards: [
+      { provider: "claude", limits: ["weekly", "fable"].map(id => ({ id, ...stretch(accounts.map(({ account, name }) => ({ account,
+        first: first.get(account) ?? Infinity, saved: savedBy(name, id), rows: claudeSamples(rows.claude, account, id) })), from, before) })) },
+      { provider: "codex", limits: [one("weekly", "codex", codexSamples(meter(shown.codex), rows.sessions, shown))] },
+      { provider: "grok", limits: [one("weekly", "grok", meter(shown.cursor))] },
+      { provider: "antigravity", limits: ["gemini", "other"].map(id => one(id, "antigravity", meter(`antigravity-${id}-weekly`))) }] };
+  }
   let warming = warm;
   if (warm) void read(false, true).catch(() => {}).finally(() => { warming = false; });
   /** `working`: a newer answer than the last one given is being worked out. */
-  return Object.assign(read, { working: () => pending !== undefined });
+  return Object.assign(read, { working: () => pending !== undefined, earlier });
 }

@@ -997,6 +997,18 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .limits .d.under { visibility: hidden; }
 .limits .at { position: absolute; bottom: 4px; transform: translateX(-50%); padding: 0 9px; border-radius: 7px; line-height: 24px; white-space: nowrap;
   background: #2a2a2a; color: var(--ink); font-weight: 600; }
+/* Going back: the arrows lie on the ruler, just before its first day, and stay there; Now comes in beside them. */
+.limits .weeks { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: flex-end; gap: 2px;
+  width: calc(var(--pad) + var(--facts) + var(--gut) - 26px); height: 32px; margin-bottom: -32px; pointer-events: none; }
+.limits .weeks button { pointer-events: auto; }
+.limits .weeks .btn { margin-right: 6px; height: 26px; font-size: 12.5px; }
+.limits .weeks .icon-btn { width: 28px; height: 28px; transition: transform 140ms var(--ease-out), color 120ms ease; }
+.limits .weeks .icon-btn[aria-disabled="true"] { opacity: 0.35; cursor: default; transform: none; }
+@media (hover: hover) and (pointer: fine) { .limits .weeks .icon-btn:not([aria-disabled="true"]):hover { color: var(--ink); background: var(--raise); } }
+/* Days still on their way: a band where their line will be. One that could not be read stands still. */
+.pool .wait { fill: var(--ink); opacity: 0.035; animation: wait 900ms ease-in-out infinite alternate; }
+.pool .wait.still { animation: none; }
+@keyframes wait { to { opacity: 0.085; } }
 /* Now, and the hand that reads all cards at one time, run through the whole stack. This pair shows only between the
    cards; inside a card each chart draws its own piece, under its words. */
 .limits .through { position: absolute; top: 32px; bottom: 0; left: 0; width: 1px; pointer-events: none; background: #8d8d8d; }
@@ -1079,6 +1091,8 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 
 @media (max-width: 1100px) {
   .limits { --facts: 0px; --pad: 16px; --gut: 0px; }
+  /* No room beside the days: the arrows stand above them, on the right. */
+  .limits .weeks { position: static; width: auto; height: auto; min-height: 32px; margin: 0 -6px 2px 0; }
   .pool { grid-template-columns: minmax(0, 1fr); padding: 15px var(--pad) 12px; min-height: 0; }
   .pool .facts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
   .pool .title { grid-column: 1 / -1; }
@@ -1112,4 +1126,13 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .pool .mail button { min-height: 44px; }
   [data-page="usage"] .btn.refresh { min-height: 44px; }
 }
-@media (prefers-reduced-motion: reduce) { .pool .pop, .pool .accts:active { transform: none; } }
+@media (max-width: 760px) {
+  /* The phone has "Updated" alone on its line: the arrows share it, below Refresh and clear of it. */
+  .limits .weeks { margin: -28px -10px 0 0; }
+  [data-page="usage"] .updated { transform: translateY(11px); }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .limits .weeks .icon-btn { width: 44px; height: 44px; }
+  .limits .weeks .btn { height: 44px; padding: 0 14px; background: none; box-shadow: none; color: var(--ink); font-size: 13.5px; }
+}
+@media (prefers-reduced-motion: reduce) { .pool .pop, .pool .accts:active, .limits .weeks button:active { transform: none; } .pool .wait { animation: none; } }

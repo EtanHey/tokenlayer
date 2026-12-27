@@ -2,7 +2,8 @@ import { RESET_TOLERANCE_MS } from "../forecast/rough";
 import { H, WEEK, nextWeek, project, type Point, type Short, type Span } from "./project";
 
 export type Sample = { at: number; left: number; reset: number | null };
-export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[];
+/** `first`: when this account was first read at all, where that is known. Before it, it is no part of the pool. */
+export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[]; first?: number;
   all?: Pick<Series, "rows" | "saved">; closed?: Span[] };
 type Segment = { kind: "read" | "same" | "unknown"; pts: Point[] };
 const byTime = (a: { at: number }, b: { at: number }) => a.at - b.at;
@@ -93,7 +94,8 @@ function timeline(rows: Sample[], now: number, saved: number[] = []) {
   return events;
 }
 
-export function history(series: Series[], now: number, short: Sample[] = []) {
+export function history(series: Series[], now: number, short: Sample[] = [], shown = 96 * H) {
+  const shownFrom = now - shown;
   const past_resets: { t: number; gain: number; account: string; used_saved: boolean }[] = [];
   const holds: Point[] = [];
   for (const r of [...short].sort(byTime)) {
@@ -133,7 +135,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
   const append = (kind: Segment["kind"], p: Point) => {
     const segment = past.at(-1);
     if (segment?.kind === kind) segment.pts.push(p);
-    else past.push({ kind, pts: last && last[0] >= now - 96 * H ? [last, p] : [p] });
+    else past.push({ kind, pts: last && last[0] >= shownFrom ? [last, p] : [p] });
   };
   let poolStart: number | undefined;
   for (const e of events) {
@@ -147,10 +149,10 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
       day.hours += recent;
       week.hours += earlier + recent;
     }
-    if (e.step && e.at >= now - 96 * H && old !== undefined)
+    if (e.step && e.at >= shownFrom && old !== undefined)
       past_resets.push({ t: e.at, gain: 100 - old, account: e.account, used_saved: !!e.saved });
     levels.set(e.account, e.left);
-    if (levels.size !== series.length) continue;
+    if (levels.size !== series.filter(s => s.first === undefined || s.first <= e.at).length) continue;
     poolStart ??= e.at;
     const sum = [...levels.values()].reduce((a,b) => a + b, 0);
     const before = sum - e.left + (old ?? e.left);
@@ -164,11 +166,13 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
         }
       }
     }
-    if (e.at >= now - 96 * H) {
-      if (last && last[0] < now - 96 * H && (e.gap === "same" || e.step && old === 0)) {
-        last = [now - 96 * H, last[1]];
+    if (e.at >= shownFrom) {
+      if (last && last[0] < shownFrom && (e.gap === "same" || e.step && old === 0)) {
+        last = [shownFrom, last[1]];
         past.push({ kind: "same", pts: [last] });
       }
+      // An account that joins the pool lifts the line at once, as a reset does.
+      if (last && old === undefined) append("read", [e.at, sum - e.left]);
       if (e.step) {
         append(e.gap ?? "read", [e.at, before]);
         last = [e.at, before];
