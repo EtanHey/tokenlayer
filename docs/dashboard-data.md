@@ -114,7 +114,8 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
   the full eight after a success. A day that fails alone is a hole of its own: the days before it are read all the same, and
   it is tried again, alone, after 5 minutes, then 10, and so on up to an hour. Two days failing in a row mean the store is
   at fault: nothing but today is read for 5 minutes.
-- **At most two questions at a time** go to the store. The login may have eight, and the Usage page asks up to six. The
+- **At most two questions at a time** go to the store. The login may have eight, so the dashboard shares six places
+  across all pages in arrival order and leaves two for other programs. The
   older days wait until today's answer is out, and then use one of the two places, also for the counts of late Macs they find.
 - Each question asks for the two threads the `tokenlayer` login may have ([memory cap](telemetry.md)); ClickHouse refuses
   one that asks for more.
