@@ -167,6 +167,49 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
   after a start takes 30 to 34 ms and all 31 days 344 to 378 ms. No question reads more than 3.4 M rows or uses more than
   74 MB. Each later read takes 22 to 35 ms. Not measured on the live store.
 
+## Claude routing
+
+`GET /api/routing-page` (`src/routing/answer.ts`) is all the Claude routing page (`route.js`) reads: which account serves
+now, why, and what comes next. The switch is as it was: `POST /api/fable-split`, after a question. `/api/state`,
+`/api/accounts`, `/api/metrics` and `/api/sessions` answer as before; the page of before that read them is described
+under [Routing page](#routing-page-routing-srcdashboardroutingjs).
+
+- **Who serves** (`accounts[].serves`) is read off the hub itself: for each model, the first account in the hub's own order
+  that has it and is not out. So it is known also when the hub does not do what the controller wants. The page then says
+  "Next" without a time, because the plan and the hub disagree. `out` says why an account takes nothing (`empty`, `five`,
+  `paused`, or `out` when nobody says why), and until when.
+- **The plan** (`line`, `plan`) is the forecast of Usage limits (`project()` in `src/limits/project.ts`), kept per account.
+  At every moment the two lines add up to its total, and it runs out and comes back at the same times. `/api/limits` does
+  not hold it and is unchanged. There is no plan under the fixed split, while the order is not confirmed, and while an
+  account has no reading; the chart says which.
+- **The past** (`past`, `served`) is what was read, and who served as the hub's requests say: five-minute slots with a
+  request that did not fail. A pause ends a stretch only when it is long or another account served in it. A falling number
+  proves nothing: where no request says who served, the line is grey and the hand says "no requests recorded", or "not
+  known who served" before the first record.
+- **Times** are said to ten minutes within three hours and to the hour after that, but a time the hub itself named ("Paused
+  until 20:37") is said exactly, on the card, on the chart and beside the hand.
+- `order` has the rule that runs (`reset`, `split`, `no-clock`, `off`; `null` when not confirmed) and the one that would run
+  when it is on (`when`): the card wears that one's name. `off` are the stretches without the order, `log` the changes.
+  Everything the answer says about the log has gone through `withoutAddress`; an address comes only from
+  `POST /api/identity`, after Show email, and goes when the panel closes.
+- `bars` (48h, 7d, 30d), `threads` (3h, 24h) and `projects` (this week, last week, 30d) ask the same questions as the older
+  reads. Only what goes through the hub is in them.
+- **Each part is read by itself**, two questions at a time beside the forecast's own (five together at most, measured), at
+  its own pace while somebody asks: who serves every 10 seconds;
+  the numbers, the 48 hours and who served every 20; the threads of 3 hours every 30; the week every minute; 24 hours every
+  2; 30 days every 5; projects of 30 days every 10; last week once an hour. The last answer is handed out at once and
+  `X-Tokenlayer-Pending: 1` tells the page to come back. `failed` names the parts that could not be read: they keep what they
+  had, and the page marks its "Updated" time. Unknown is `null`, never 0.
+- The page asks every 30 seconds in view, never while hidden. It checks an answer before anything changes (`usable`): one
+  that is broken, or older than the one drawn, changes nothing. The last one is kept in the browser (`localStorage`,
+  `tokenlayer.route.1`) without threads and projects, and drawn before anything is asked. After 5 minutes without a new
+  reading nothing "serves now": the card says "Served at 17:37".
+- After a change the order card says "Changing" until the hub was read once more after it.
+- Cost on 11.3 M session rows and 1.0 M requests, invented (`docs/proof/routing-page/cost.ts`), under the login's limits:
+  the first answer after a start takes 337 to 365 ms and holds every part. No question uses more than 189 MB (the history
+  of Usage limits' forecast, once per start). The largest read is the folders of 30 days' projects: 12.1 M rows in 185 to
+  225 ms, every 10 minutes and at each Refresh. Not measured on the live store.
+
 ## Spend and the older reads
 
 `GET /api/overview?agents=7d&section=agents` and `GET /api/overview?spend=week&section=spend` return only
@@ -480,6 +523,9 @@ can still get it.
   All three new fields are additive; schema stays 1.
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
+
+The page of before, and what its script `routing.js` reads. The page of today is [Claude routing](#claude-routing); the script stays
+until the clean-up PR, and its tests draw it through `tests/dashboard/fixtures/old-routing-page.ts`.
 
 The page is titled "Claude routing" and says under its title that only Claude goes through the hub: Codex, Grok Build and
 Antigravity use their own accounts and are not routed here.

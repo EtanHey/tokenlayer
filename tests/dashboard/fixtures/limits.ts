@@ -11,7 +11,7 @@ import { fakeHub, observed } from "../../fable/fixtures";
 const H = 3_600_000, WEEK = 168 * H, MIN = 60_000;
 /** Left now, hours to the next reset (null: the vendor names none), what was left just before the last reset, and how
  * long ago an empty meter reached its end. Below 0, `before` says that those weeks were empty before their reset. */
-type Meter = { left: number; reset: number | null; before: number; dry?: number;
+export type Meter = { left: number; reset: number | null; before: number; dry?: number;
   /** How the running week goes: above 1 it gets busier, below 1 quieter. */ way?: number; /** Hours between resets, a week if not said. */ every?: number };
 type Scene = { a: Meter; b: Meter; fableA: Meter; fableB: Meter; codex: Meter; grok: Meter; gemini: Meter; other: Meter; short: Meter };
 const meter = (left: number, reset: number | null, before = 20, dry?: number): Meter => ({ left, reset, before, dry });
@@ -51,7 +51,7 @@ export const SATURDAY = (() => {
 export const EMAILS = { a: "north@harbor.example", b: "south@lantern.example", codex: "north@harbor.example", cursor: "west@quarry.example" };
 /** The week's use, heavier by day than by night, as a share of the use between two times. */
 const used = (from: number, at: number) => { const f = (t: number) => t + 3 * H * Math.sin((t % (24 * H)) / (24 * H) * 2 * Math.PI); return f(at) - f(from); };
-function readings(m: Meter, now: number, every = 20 * MIN, week = (m.every ?? 168) * H, depth = WEEK) {
+export function readings(m: Meter, now: number, every = 20 * MIN, week = (m.every ?? 168) * H, depth = WEEK) {
   const last = m.reset === null ? now - WEEK : now + m.reset * H - week, stop = m.dry === undefined ? now : now - m.dry * H, rows = [];
   // An empty meter is not read again: the hub sends that account nothing until it is back.
   for (let at = now - 40_000; at > now - depth; at -= every) {

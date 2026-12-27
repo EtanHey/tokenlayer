@@ -1,0 +1,56 @@
+// The Claude routing page's questions on a real throwaway ClickHouse, through the login the dashboard has on the hub (its
+// limits and rights are those of config/clickhouse.xml.template): every part is answered, and who served comes out as
+// stored, without the requests that failed.
+import { afterAll, expect } from "bun:test";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { configureClient } from "../../scripts/deploy/deploy";
+import { ClickHouse } from "../../src/lib/clickhouse";
+import { parseEnv } from "../../src/lib/env";
+import { labelHash } from "../../src/lib/hash";
+import { applySchema } from "../../src/lib/schema";
+import { metricsSQL } from "../../src/dashboard/server";
+import { routingAnswer } from "../../src/routing/answer";
+import { beforeAll, test } from "../support/clickhouse-gate";
+import { deployServer } from "../support/deploy-server";
+import { temporaryHome } from "../support/temporary-home";
+
+const MIN = 60_000, H = 60 * MIN;
+let server: Awaited<ReturnType<typeof deployServer>> | undefined, reader: ClickHouse, writer: ClickHouse;
+let home: ReturnType<typeof temporaryHome> | undefined;
+beforeAll(async () => {
+  home = temporaryHome();
+  const root = home.path;
+  for (const dir of ["Library/Application Support/tokenlayer/clickhouse", "Library/Logs/tokenlayer"]) mkdirSync(join(root, dir), { recursive: true });
+  configureClient("m1", "http://127.0.0.1:8123", root);
+  server = await deployServer(root);
+  reader = new ClickHouse({ ...server.reader.config, database: "tokenlayer" });
+  const login = parseEnv(readFileSync(join(root, ".config/tokenlayer/clickhouse-writer.env"), "utf8")); // made by configureClient just now
+  writer = new ClickHouse({ ...reader.config, user: login.CLICKHOUSE_USER!, password: login.CLICKHOUSE_PASSWORD! });
+  await applySchema(writer);
+}, 40_000);
+afterAll(async () => {
+  try { server?.proc.kill("SIGKILL"); await server?.proc.exited; }
+  finally { home?.[Symbol.dispose](); }
+});
+
+test("every part is answered through the hub's reader login, and who served is what the requests say", async () => {
+  const now = Date.now(), sql = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", "");
+  const rows = (["a", "b"] as const).flatMap((id) => Array.from({ length: 30 }, (_, i) => ({ t: now - (id === "a" ? 6 : 3) * H + i * 5 * MIN, id, failed: false, status: 0 })))
+    // b refused a request in the middle of a's stretch: it did not serve then.
+    .concat([{ t: now - 5 * H, id: "b", failed: true, status: 429 }]);
+  await writer.insert("proxy_usage", rows.map((r, i) => ({ execution_id: "e" + i, ts: sql(r.t), credential: labelHash(r.id), provider: "claude", model: "claude-opus-5-5", session_id: "s" + r.id, total_tokens: r.failed ? 0 : 100, failed: r.failed, status_code: r.status })));
+  const card = (id: string, rank: number) => ({ key: labelHash(id), name: id, handle: null, ids: [id], gone: null, models: ["claude-opus-5-5"], rank, out: false, fable: false, week: null, pauses: [], five: null, saved: { left: null, kind: null, until: null, used: null, checked: null } });
+  const read = routingAnswer(reader, { limits: { plan: () => undefined, fresh: async () => { throw Error("not here"); } }, tokensSQL: metricsSQL, nameThreads: (all) => all.map((r) => ({ title: r.session_id, where: "", t3: false, threadId: null, copy: null })),
+    hub: async () => ({ applied: "ON", reason: "", mode: "partition", rule: "reset", when: "reset", changing: false, fable: null, accounts: [card("a", 1), card("b", 0)], events: [], lost: 0 }) });
+  let a = await read();
+  while (read.working()) { await Bun.sleep(5); a = await read(); }
+  expect([a.failed, a.wait]).toEqual([["plan"], []]);
+  const span = (id: string) => a.accounts!.find((c) => c.name === id)!.served.map((s) => s.map((t) => Math.round((t - now) / H * 2) / 2));
+  expect([span("a"), span("b")]).toEqual([[[-6, -3.5]], [[-3, -0.5]]]);
+  expect(Math.abs(a.since! - rows[0]!.t)).toBeLessThan(2);
+  const day = a.bars["48h"]!.by[labelHash("b")]!;
+  expect([day.fam.opus!.reduce((x, y) => x + y, 0), day.limits!.reduce((x, y) => x + y, 0)]).toEqual([3000, 1]);
+  expect(a.threads["3h"]!.rows.map((r) => r.title)).toContain("sb");
+  expect(a.projects.week!.rows.reduce((n, r) => n + r.tokens, 0)).toBeGreaterThan(0);
+}, 40_000);

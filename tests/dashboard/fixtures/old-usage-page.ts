@@ -3,7 +3,8 @@
 // src/dashboard/page.ts and draw GET /api/limits (limits.js) and GET /api/agents-page (agents.js); this file, those tests
 // and the old usage and agents code in overview.js go together in the clean-up PR.
 import { assetURL } from "../../../src/dashboard/http-text";
-import { page as current, type View } from "../../../src/dashboard/page";
+import type { View } from "../../../src/dashboard/page";
+import { page as current } from "./old-routing-page";
 
 const chevron = (d: string) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 

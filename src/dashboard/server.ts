@@ -2,6 +2,7 @@ import { authBlocked } from "../lib/credential-serving";
 import { limitsAnswer, type Who } from "../limits/answer";
 import { isBefore } from "../limits/earlier";
 import { agentsAnswer } from "../agents/answer";
+import { routingAnswer, type HubAccount, type HubRead } from "../routing/answer";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
@@ -203,6 +204,10 @@ export function createHandler(o: {
     ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
     events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits, o.averageWeek);
   const agentsPage = agentsAnswer(o.ch, o.warmAgents);
+  const routingPage = routingAnswer(o.ch, { hub: routeRead, limits, tokensSQL: metricsSQL, nameThreads(rows) {
+    const threads = t3Threads(), m4 = rows.some(row => row.machine === "m4") ? m4Threads() : undefined;
+    return rows.map(row => threadName(row, threads, "m1", m4));
+  } });
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
@@ -417,6 +422,12 @@ export function createHandler(o: {
           if (agentsPage.old()) response.headers.set("X-Tokenlayer-Old", "1");
           return response;
         }
+        if (u.pathname === "/api/routing-page") {
+          server?.timeout(r, 20);
+          const response = json(await routingPage(r.headers.get("X-Tokenlayer-Refresh") === "1"));
+          if (routingPage.working()) response.headers.set("X-Tokenlayer-Pending", "1");
+          return response;
+        }
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
           if (!isSpan(Object.keys(TOKEN_SPANS) as TokenSpan[], window)) return json({ error: "Invalid window" }, 400);
@@ -622,6 +633,38 @@ export function createHandler(o: {
     const timed = usesResetOrder({ ...s, mode: "partition" }, read.map(r => r.rank));
     return read.map(({ c, rank }) => ({ out: rank.rank === 2, week: known(rank.reset), five: known(rank.five),
       fable: fableLimited(s, c, timed, now) }));
+  }
+  /** What GET /api/routing-page needs of the hub, from one state file and one look at the hub: what `/api/state` and
+   * `/api/accounts` read, without the latter's own notes on outside use (they are written to disk). Reads only. */
+  async function routeRead(): Promise<HubRead> {
+    const now = Date.now(), before = load(), s = await status(load(), o.hub), all = await o.hub.observations();
+    const [catalogs, orders] = await Promise.all([Promise.all(all.map(c => o.hub.catalog(c.id))), resetOrders(before, all)]);
+    const ranks = selectorRanks(all), who = claudeWho(all), ledger = readResets(before.resets, now), known = (v: unknown) => Number.isFinite(toMs(v)) ? toMs(v) : null;
+    const accounts = all.map((c, i): HubAccount => {
+      const key = labelHash(c.auth_index) || "account-" + i, order = orders[i]!, own = ledger?.[c.email ?? c.id], five = quota(currentQuota(before, c, now).quota, "5h"), end = toMs(five.reset);
+      const retry = toMs(c.next_retry_after), count = own?.confirmedByEtan === true || own?.left === null && own.confirmedZero === true;
+      const until = own?.expiresAt ? known(own.expiresAt) : null;
+      return { key, name: who[key]?.name ?? "unnamed account", handle: who[key]?.handle ?? null, ids: [c.id, c.name, c.email, c.auth_index].filter((x): x is string => !!x),
+        gone: c.disabled || c.status === "disabled" ? "disabled" : authBlocked(c, now) ? "signed-out" : null,
+        models: catalogs[i]!, rank: ranks.get(c.id)!, out: order.out, fable: order.fable, week: order.week,
+        pauses: [...(c.cooldowns ?? []).flatMap(x => {
+          const at = toMs(x.retry_at), left = Number(x.remaining_seconds) || 0, wide = x.scope === "credential" || !x.scope && !x.model_key;
+          return at > now || left > 0 ? [{ model: wide ? null : x.model_key ?? null, until: at > now ? at : now + left * 1000 }] : [];
+        }), ...(c.quota_blocked || retry > now ? [{ model: null, until: retry > now ? retry : null }] : [])],
+        five: end > now && (five.status === "rejected" || Number(five.utilization) >= 1) ? end : null,
+        saved: { left: !count ? null : own!.confirmedZero && own!.left === null ? 0 : own!.left, kind: own?.kind === "fable" || own?.kind === "weekly" ? own.kind : null,
+          until: until !== null && until > now ? until : null, used: known(own?.lastUsedAt), checked: known(own?.checkedAt) } };
+    });
+    // `status` has compared the two already; this look at the hub came later, and a change can lie between them.
+    const every = new Set(catalogs.flat()), desired = s.policy?.desired;
+    const agree = !desired || all.every((c, i) => {
+      const want = desired[c.id], has = new Set(catalogs[i]);
+      return !want || (want.priority == null || c.priority === want.priority) && (Array.isArray(want.excluded_models) ? !want.excluded_models.some(m => has.has(m)) : [...every].every(m => has.has(m)));
+    });
+    const when = before.fableSplit === "fable-on-a" ? "split" : intent(before).fableSplit !== "reset-first" ? null : orders.some(x => x.week !== null || x.five !== null) ? "reset" : "no-clock";
+    const home = all.findIndex(c => before.fableAccount && (c.email === before.fableAccount || c.id === before.fableAccount)), log = history();
+    return { applied: s.applied, reason: s.reason, mode: s.mode, when, rule: s.applied === "OFF" ? "off" : s.mode === "partition" || s.mode === "drain" ? when : null,
+      changing: !["OFF", "UNKNOWN"].includes(String(s.applied)) && !agree, fable: home < 0 ? null : accounts[home]!.key, accounts, events: log.events, lost: "skippedEvents" in log ? log.skippedEvents ?? null : 0 };
   }
   async function accounts(held = false) {
     const all = await o.hub.observations();

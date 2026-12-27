@@ -70,13 +70,13 @@ test('sampling persists, dedupes concurrent GETs, caps history and ignores proxi
 });
 
 test('the Routing page drops the stale changelog and All tools, and keeps one plain coverage line', () => {
-  const text = page('fixture', 'routing').replace(/\s+/g, ' ');
+  const text = page('fixture', 'routing').replace(/\s+/g, ' ').replaceAll('&#39;', "'");
   // "What changed" was a dated paragraph, not live state; All tools now lives in the lab cards on Usage limits.
   expect(text).not.toContain('What changed');
   expect(text).not.toContain('Before today, when one account used up its Fable allowance');
   expect(text).not.toContain('id="all-tools"');
-  expect(text).toContain('Not seen by the hub, so not counted here: M4 direct mode, Claude apps and claude.ai, and paid API-key traffic.');
-  expect(text).toMatch(/<script src="\/routing\.js\?v=[a-f0-9]{64}" defer><\/script>/);
+  expect(text).toContain("Only what goes through the hub: not the M4's direct mode, the Claude apps, claude.ai or paid API keys.");
+  expect(text.match(/<script src="[^"?]+/g)).toEqual(['<script src="/shell.js', '<script src="/route.js']);
 });
 
 test('a corrupt outside-use.json never stops the dashboard from starting', () => {

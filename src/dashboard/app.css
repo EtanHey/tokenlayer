@@ -1049,6 +1049,158 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 }
 @media (prefers-reduced-motion: reduce) { .limits.agents .when button:active { transform: none; } }
 
+/* ---------- Claude routing (route.js). It wears .limits and .agents too, for the ruler, the spans and the card; here is only
+   what an account that serves or waits, the order, the lists and the log need. Everything is scoped under .route. ---------- */
+#route-view > .top { margin-bottom: 6px; }
+[data-page="routing"] .updated.stale svg { color: inherit; }
+.route .k-opus { --c: var(--opus); }
+.route .k-sonnet { --c: var(--sonnet); }
+.route .k-haiku { --c: var(--haiku); }
+.route .k-fable { --c: var(--fable); }
+.route .k-other { --c: var(--other-model); }
+.route .sw { width: 9px; height: 9px; background: var(--c); }
+.route .quiet { color: var(--ink-3); }
+.limits.agents.route .d.is-now:not(.end) { transform: translateX(-50%); }
+.route .board { position: relative; }
+.limits.route .through { top: 0; }
+.route .pool { --accent: var(--claude); }
+/* One mark says who serves: full in Claude's colour, or an empty ring. */
+.route .turn { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--accent); }
+.route .waits .turn { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.route .pool .accts { padding: 6px; margin: -6px -4px; }
+.route .pool .accts svg { width: 12px; height: 12px; margin: 0; }
+.route .pool .note { display: block; }
+.route .pool .note b { color: var(--ink); font-weight: 500; }
+.route .pool .note b:not(:empty) + .quiet:not(:empty) { margin-left: 2px; }
+.route .pool .note .quiet { color: var(--ink-2); }
+.route .fable { display: flex; align-items: center; gap: 7px; margin: auto 0 0; padding-top: 8px; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+/* The bars and their numbers together are as high as the plan: another span moves nothing below. */
+.route .chartcol { min-width: 0; height: 158px; display: flex; flex-direction: column; }
+.route .chartcol .plot { flex: 1; min-height: 0; }
+.route .pool .chartcol .plot svg { height: 100%; }
+.route .key { display: flex; flex-wrap: wrap; gap: 2px 18px; min-height: 24px; margin: 0 0 0 var(--gut); padding: 0; list-style: none; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.route .key li { display: flex; align-items: center; gap: 7px; color: var(--ink-2); white-space: nowrap; }
+.route .key li.quiet { color: var(--ink-3); }
+.route .key b { font-weight: 500; color: var(--ink); }
+.route .key .tri { width: 8px; height: 7px; fill: var(--ink); }
+.route .sw.strip { height: 3px; border-radius: 0; background: rgba(255, 255, 255, 0.35); }
+/* The past: coloured where this account served, bright grey where another one did, dim where nobody is known to have. */
+.route .line.none { stroke: #565656; stroke-width: 1.5; }
+.route .line.gap { stroke: #565656; }
+.route .line.rest { stroke: #8f8f8f; stroke-width: 1.6; }
+.route .line.next.rest { stroke: #6d6d6d; opacity: 1; }
+.route .line.under { stroke: var(--card); stroke-width: 4; }
+.route .shade.ahead { opacity: 0.55; }
+.route .waits .dot { fill: #8f8f8f; }
+.route .plot .part { fill: var(--c); }
+.route .plot .limit { fill: var(--ink); }
+.route .plot :is(.off, .idle) { fill: rgba(255, 255, 255, 0.2); }
+.limits.agents.route .pool .plot .hand.band { top: 0; bottom: 4px; height: auto; }
+.limits.route.reading .plot .soft { visibility: visible; }
+.route .pool .val { max-width: 100%; }
+.route .val ul { list-style: none; margin: 1px 0 0; padding: 0; font-weight: 400; color: var(--ink-2); line-height: 20px; }
+.route .val li { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 7px; align-items: center; }
+.route .val li b { margin-left: 12px; font-weight: 500; color: var(--ink); text-align: right; }
+.route .pool .pop .sub.end { grid-column: 1 / -1; }
+.route .pool .pop .mail { margin-top: 10px; }
+.route .pool.gone { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.route .gone :is(.chartcol, .left, .fable) { display: none; }
+.route .blank_ .plot { min-height: 158px; }
+.route.bare .d { visibility: hidden; }
+.route .nothing { display: block; min-height: 0; margin: 0; }
+
+/* The sections under the cards: names stand in the cards' first column and bars start where their charts do. */
+.route :is(.order, .uses, .log_) { position: relative; margin-top: 10px; padding: 12px var(--pad); }
+.route :is(.order, .cap) h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.route .order { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 58px; }
+.route .order .since { color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.route .order .btn { height: 32px; margin-left: auto; }
+.route .order .btn[aria-busy="true"] { opacity: 0.65; cursor: progress; }
+.route .order .notice { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.route .cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 36px; margin-bottom: 6px; }
+.route .cap .seg { height: 32px; }
+.route .cap .seg button { height: 28px; padding: 0 10px; font-size: 13px; }
+.route .names { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 0 0 auto; padding: 0; list-style: none; color: var(--ink-2); font-size: 13px; }
+.route .names li { display: flex; align-items: center; gap: 7px; }
+.route .names li.quiet { color: var(--ink-3); }
+.route #list { position: relative; border-radius: 8px; }
+.route .uses .row { position: relative; display: grid; grid-template-columns: calc(var(--facts) + var(--gut)) minmax(0, 1fr) 64px 40px; align-items: center; height: auto; min-height: 38px; padding: 0; font-variant-numeric: tabular-nums; }
+.route .uses .row.two { min-height: 50px; }
+.route .uses .name { min-width: 0; padding-right: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route .uses .name small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }
+.route .uses .track { display: flex; gap: 2px; height: 12px; min-width: 0; background: none; border-radius: 0; overflow: visible; }
+.route .uses .track i { height: 100%; min-width: 2px; border-radius: 2px; background: var(--c); }
+.route .uses .track i:last-child { border-radius: 2px 4px 4px 2px; }
+.route .uses .n { text-align: right; font-weight: 600; white-space: nowrap; }
+.route .uses .c { display: flex; justify-content: flex-end; }
+.route .uses .row.on::before { content: ""; position: absolute; inset: 0 -10px; border-radius: 8px; background: rgba(255, 255, 255, 0.045); pointer-events: none; }
+.route .uses .blank { width: 120px; height: 10px; border-radius: 3px; background: var(--ink); opacity: 0.035; animation: wait 900ms ease-in-out infinite alternate; }
+.route .uses .by-hand { grid-column: 1 / -1; padding-bottom: 8px; color: var(--ink-2); overflow-wrap: anywhere; user-select: all; }
+.route .empty { margin: 9px 0; color: var(--ink-2); }
+.route .uses .val { position: absolute; z-index: 3; width: max-content; max-width: calc(100% - 16px); padding: 4px 10px 6px; border-radius: 7px; pointer-events: none; background: #242424; font-size: 13px; font-weight: 600; line-height: 20px;
+  font-variant-numeric: tabular-nums; box-shadow: 0 0 0 1px var(--hair-strong), 0 10px 28px rgba(0, 0, 0, 0.45); }
+.route .uses .val ul { max-width: 220px; }
+.route .uses .val small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-2); }
+.route .foot { margin: 6px 0 2px; color: var(--ink-3); font-size: 13px; }
+.route .copy { flex: none; padding: 7px; margin: -7px; border: 0; border-radius: 7px; background: none; color: var(--ink-3); line-height: 0; cursor: pointer; transition: color 120ms ease, transform 140ms var(--ease-out); }
+.route .copy svg { width: 16px; height: 16px; }
+.route .more { min-height: 34px; padding: 0 8px; margin: 2px -8px 0; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: color 120ms ease, transform 140ms var(--ease-out); }
+.route .cap .more { margin: 0 -8px 0 auto; }
+.route .change { display: grid; grid-template-columns: calc(var(--facts) + var(--gut)) minmax(0, 1fr); align-items: center; width: calc(100% + 16px); min-height: 38px; margin: 0 -8px; padding: 4px 8px; border: 0; border-radius: 8px; background: none;
+  text-align: left; font-variant-numeric: tabular-nums; cursor: pointer; }
+.route .change:disabled { cursor: default; }
+.route .change time { color: var(--ink-2); }
+.route .change.closed time { margin-left: 6px; font-size: 13.5px; }
+.route .change .when_ b { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.route .change .what { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.route .change .what > span { min-width: 0; overflow-wrap: anywhere; }
+.route .change em { flex: none; font-style: normal; font-size: 13.5px; color: var(--ink-2); }
+.route .change em.bad, .route .did .bad { color: var(--warning); }
+.route .change svg { flex: none; width: 11px; height: 11px; color: var(--ink-3); transition: transform 160ms var(--ease-out); }
+.route .change[aria-expanded="true"] svg { transform: rotate(180deg); }
+.route .did { display: grid; gap: 4px; margin: 2px 0 10px calc(var(--facts) + var(--gut)); padding: 0; list-style: none; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.route .did li { display: grid; grid-template-columns: 52px 84px minmax(0, 1fr); overflow-wrap: anywhere; }
+.route .did time { color: var(--ink-3); }
+.route .did .copy { margin: -7px 0 -7px -2px; vertical-align: middle; }
+.route .did .by-hand { grid-column: 1 / -1; user-select: all; }
+.route :is(.copy, .more):active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .route :is(.copy, .more):hover { color: var(--ink); }
+  .route .change:not(:disabled):hover { background: rgba(255, 255, 255, 0.035); }
+}
+@media (max-width: 1100px) {
+  .route .pool .note { grid-column: 1 / -1; }
+  .route .fable { grid-column: 1 / -1; margin: 0; padding-top: 2px; }
+  .route .chartcol { height: auto; margin-top: 12px; }
+  .route .chartcol .plot { flex: none; margin-top: 0; }
+  .route .counts .plot { margin-top: 4px; }
+  .route .pool .chartcol .plot svg { height: 142px; }
+  .agents.route .pool .plot text.y:not(.in) { display: none; }
+  .route .pool .pop { top: 46px; width: auto; max-width: 340px; }
+  .route .names { margin-left: 0; flex-basis: 100%; }
+  /* A thread takes two lines: its name and numbers, and its bar below them. */
+  .route .uses .row, .route .uses .row.two { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 14px; row-gap: 6px; padding: 8px 0; }
+  .route .uses .name { padding: 0; }
+  .route .uses .track { grid-column: 1 / -1; grid-row: 2; height: 8px; }
+  .route .change { grid-template-columns: minmax(0, 1fr); gap: 2px; padding-block: 8px; }
+  .route .did { margin-left: 0; }
+}
+@media (max-width: 760px) {
+  /* Its words and the button share the second line. */
+  .route .order .state { margin-right: auto; }
+  .route .order .since { flex: 1 1 60%; }
+  .route .order h2 { flex: none; }
+}
+@media (max-width: 420px) { .limits.agents.route .when .seg { flex: 1; } .limits.agents.route .when .seg button { flex: 1; padding: 0 9px; } }
+@media (pointer: coarse) {
+  [data-page="routing"] .btn.refresh, .route .order .btn, .route .more, .route .change { min-height: 44px; }
+  .route .copy { padding: 14px; margin: -14px; }
+  .route .did .copy { margin: -14px 0 -14px -9px; }
+  .route .cap .seg { height: 48px; }
+  .route .cap .seg button { height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .route :is(.copy, .more):active { transform: none; } .route .change svg { transition: none; } .route .uses .blank { animation: none; } }
+
 /* ---------- Usage limits (limits.js). Scoped under .limits, so no other page changes. ---------- */
 #usage-view > .top { margin-bottom: 6px; }
 .limits { --facts: 268px; --pad: 24px; --gut: 48px; position: relative; }
