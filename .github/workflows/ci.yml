@@ -12,7 +12,8 @@ concurrency:
   cancel-in-progress: true
 # Each job has its own machine:
 #
-#   property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial -> ci
+#   property, suite-main-parallel, suite-main-browser, suite-main-serial,
+#             suite-pr-parallel,   suite-pr-browser,   suite-pr-serial -> ci
 #
 # Only two jobs ever follow each other: under load, every job waits for a free machine once more.
 # A suite job hands its result over in its own job output. Only the job itself can set that; an artifact
@@ -126,7 +127,8 @@ jobs:
         if: always()
         # Nothing is checked out when `ci` is red at its first step.
         run: if test -f scripts/summarize-local-clickhouse.mjs; then node scripts/summarize-local-clickhouse.mjs "$TOKENLAYER_CH_TIMING_FILE"; fi
-  # One phase of one tree's suite. The files in ratchet/ci-unit-serial-files.json have their machine to themselves.
+  # One phase of one tree's suite. The files in ratchet/ci-unit-serial-files.json have their machine to themselves:
+  # the browser file one machine, all others (`serial-rest`) another.
   suite-main-parallel:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -186,13 +188,23 @@ jobs:
             echo "::notice title=Unit suite::This PR's base has the older suite runner; the job ci runs both suites."
             exit 0
           fi
+          # A base from before the second serial machine has one serial phase. The machine of `serial-rest` runs all of
+          # it, and its result goes to that base's judge as `serial`.
+          phase=$PHASE
+          if ! grep -qsF serial-rest "$trusted/ratchet/ci-unit-suite.mjs"; then
+            if test "$phase" = browser; then
+              echo "::notice title=Unit suite::This PR's base has one serial phase; the job suite-*-serial runs these tests."
+              exit 0
+            fi
+            if test "$phase" = serial-rest; then phase=serial; fi
+          fi
           status=0
-          node "$trusted/ratchet/ci-unit-suite.mjs" "$PHASE" "$trusted/record.json" || status=$?
+          node "$trusted/ratchet/ci-unit-suite.mjs" "$phase" "$trusted/record.json" || status=$?
           record=$(<"$trusted/record.json")
           echo "record=$record" >> "$GITHUB_OUTPUT"
           # A red suite on main does not block the PR that repairs it; the judge gets both results.
           if test "$status" != 0 && test "$SIDE" = base; then
-            echo "::warning title=Unit suite::Main's $PHASE suite is red."
+            echo "::warning title=Unit suite::Main's $phase suite is red."
             exit 0
           fi
           exit "$status"
@@ -203,14 +215,20 @@ jobs:
         run: |
           if test -f "$TOKENLAYER_TEST_TIMING_FILE"; then
             awk '/^(base|candidate) tests\/(integration\/(repartition|history-failure)\.it|lib\/local-clickhouse-prewarm)\.test\.ts [0-9]+ms$/ { print "test file timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
-            awk '/^(base|candidate) unit-(shard-[0-9]+|serial) [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit phase timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
+            awk '/^(base|candidate) unit-(shard-[0-9]+|serial|browser|serial-rest) [0-9]+ms (MISSING|[0-9]+)pass$/ { print "unit phase timing: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
             awk 'sub(/^candidate weights /, "") { print "unit file weights: " $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
             awk 'sub(/^candidate warning /, "") { print "::warning title=Unit suite::" $0 }' "$TOKENLAYER_TEST_TIMING_FILE"
           fi
+  suite-main-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { SIDE: base, PHASE: browser }
+    outputs: *suite-outputs
+    steps: *suite-steps
   suite-main-serial:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env: { SIDE: base, PHASE: serial }
+    env: { SIDE: base, PHASE: serial-rest }
     outputs: *suite-outputs
     steps: *suite-steps
   suite-pr-parallel:
@@ -219,10 +237,16 @@ jobs:
     env: { SIDE: candidate, PHASE: parallel }
     outputs: *suite-outputs
     steps: *suite-steps
+  suite-pr-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { SIDE: candidate, PHASE: browser }
+    outputs: *suite-outputs
+    steps: *suite-steps
   suite-pr-serial:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env: { SIDE: candidate, PHASE: serial }
+    env: { SIDE: candidate, PHASE: serial-rest }
     outputs: *suite-outputs
     steps: *suite-steps
   # The one check that main requires: every job above ended with success, and then the judge. It takes the suites from
@@ -231,7 +255,7 @@ jobs:
   # It runs always, because GitHub counts a skipped required check as passed.
   ci:
     permissions: { contents: read, pull-requests: read }
-    needs: [property, suite-main-parallel, suite-main-serial, suite-pr-parallel, suite-pr-serial]
+    needs: [property, suite-main-parallel, suite-main-browser, suite-main-serial, suite-pr-parallel, suite-pr-browser, suite-pr-serial]
     if: always()
     # GitHub shows this check only once the jobs above have ended.
     # A PR on another base is judged by that base, and must not bring that result along when it is moved to main.
@@ -245,7 +269,7 @@ jobs:
       - name: Every other job ended with success
         env:
           NEEDS: ${{ toJSON(needs) }}
-          EXPECTED: property suite-main-parallel suite-main-serial suite-pr-parallel suite-pr-serial
+          EXPECTED: property suite-main-parallel suite-main-browser suite-main-serial suite-pr-parallel suite-pr-browser suite-pr-serial
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
@@ -302,9 +326,11 @@ jobs:
           RATCHET_MEASURE_REF: &base-ref ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}
           RATCHET_BASE_REF: *base-ref
           RATCHET_SUITE_BASE_PARALLEL: ${{ needs.suite-main-parallel.outputs.record }}
-          RATCHET_SUITE_BASE_SERIAL: ${{ needs.suite-main-serial.outputs.record }}
+          RATCHET_SUITE_BASE_BROWSER: ${{ needs.suite-main-browser.outputs.record }}
+          RATCHET_SUITE_BASE_SERIAL_REST: ${{ needs.suite-main-serial.outputs.record }}
           RATCHET_SUITE_CANDIDATE_PARALLEL: ${{ needs.suite-pr-parallel.outputs.record }}
-          RATCHET_SUITE_CANDIDATE_SERIAL: ${{ needs.suite-pr-serial.outputs.record }}
+          RATCHET_SUITE_CANDIDATE_BROWSER: ${{ needs.suite-pr-browser.outputs.record }}
+          RATCHET_SUITE_CANDIDATE_SERIAL_REST: ${{ needs.suite-pr-serial.outputs.record }}
           RATCHET_ROWS_RECORD: ${{ needs.property.outputs.record }}
         run: |
           set -euo pipefail
@@ -348,10 +374,16 @@ jobs:
             # The judge takes a failed suite on main for "main is red". A result that is missing, or about
             # another commit, must stop here instead. A runner from before the phases runs the suites itself.
             if grep -qsF checkHandedOver "$trusted/ratchet/ci-unit-suite.mjs"; then
+              # A runner with one serial phase knows its result as `serial`. It came from the machine of `serial-rest`.
+              if ! grep -qsF serial-rest "$trusted/ratchet/ci-unit-suite.mjs"; then
+                export RATCHET_SUITE_BASE_SERIAL="$RATCHET_SUITE_BASE_SERIAL_REST" RATCHET_SUITE_CANDIDATE_SERIAL="$RATCHET_SUITE_CANDIDATE_SERIAL_REST"
+                unset RATCHET_SUITE_BASE_BROWSER RATCHET_SUITE_BASE_SERIAL_REST RATCHET_SUITE_CANDIDATE_BROWSER RATCHET_SUITE_CANDIDATE_SERIAL_REST
+              fi
               node "$trusted/ratchet/ci-unit-suite.mjs" check
             else
               # Nobody made these results, so the suites that start here must not see their empty variables.
-              unset RATCHET_SUITE_BASE_PARALLEL RATCHET_SUITE_BASE_SERIAL RATCHET_SUITE_CANDIDATE_PARALLEL RATCHET_SUITE_CANDIDATE_SERIAL
+              unset RATCHET_SUITE_BASE_PARALLEL RATCHET_SUITE_BASE_BROWSER RATCHET_SUITE_BASE_SERIAL_REST
+              unset RATCHET_SUITE_CANDIDATE_PARALLEL RATCHET_SUITE_CANDIDATE_BROWSER RATCHET_SUITE_CANDIDATE_SERIAL_REST
             fi
             if test "${RATCHET_EVENT:-}" = pull_request; then
               export GITHUB_EVENT_PATH="$RUNNER_TEMP/ratchet-pr.json"

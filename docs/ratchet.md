@@ -56,22 +56,28 @@ another workflow and stays pending until something ends it.
 | Job | What it runs |
 |---|---|
 | `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow, and last every row that needs nothing from the suites, on both trees, on this one machine |
-| `suite-main-parallel`, `suite-main-serial` | One phase each of the unit suite on `main`'s tree |
-| `suite-pr-parallel`, `suite-pr-serial` | The same on the PR's tree |
+| `suite-main-parallel`, `suite-main-browser`, `suite-main-serial` | One phase each of the unit suite on `main`'s tree |
+| `suite-pr-parallel`, `suite-pr-browser`, `suite-pr-serial` | The same on the PR's tree |
 | `ci`, after all of them | First that each job above succeeded, then the judge, with the suites' three rows and the values that `property` measured |
 
 There are only two stages, because every stage waits for a free machine again when many PRs run at once. "Main" is the
 commit that GitHub merged the PR into (the first parent of the merge commit), which is the same for every job of a run.
 
-The four suite jobs use the base's runner, `ci-unit-suite.mjs parallel` or `serial`. Each prints its result (commit,
+The files in `ratchet/ci-unit-serial-files.json` must have a machine to themselves, one after another. Two machines
+per tree share them: `browser` runs `tests/dashboard/tools-render.test.ts`, about half of the group's time, and
+`serial-rest` runs every other one. The runner makes the phases from the tree's own list of test files, so a new file
+is in exactly one: `parallel`, or `serial-rest` once it is in that JSON file. A phase is cut off after 320 s, and a
+cut-off phase is red. From 75% of that the run shows a warning for the PR's tree; from 80% its summary names the phase.
+
+The six suite jobs use the base's runner, `ci-unit-suite.mjs parallel`, `browser` or `serial-rest`. Each prints its result (commit,
 side, phase, passed count, and passed and skipped tests per file) into its own job output. In the job `ci` the
-same runner takes the two results of a tree instead of running it, lists the tree's test files itself, and accepts
+same runner takes the three results of a tree instead of running it, lists the tree's test files itself, and accepts
 only results that together hold exactly those files. A failed suite on `main` stays "main is red". A result that is
 missing, malformed or about another commit fails the job before the judge starts (`ci-unit-suite.mjs check`). After a
 red job the judge does not run: the red job's own log names the failed tests, and a warning says when `main`'s suite
 is red as well.
 
-**Who can write a result.** GitHub ties a job output to the job that set it. `main`'s two jobs check out `main` and run
+**Who can write a result.** GitHub ties a job output to the job that set it. `main`'s three jobs check out `main` and run
 the base's runner, so no code of the PR runs on the machine that makes `main`'s number. Artifacts and caches are not
 used for results: any job of a run can write those. As before, a PR can change `.github/workflows/ci.yml` itself, so
 workflow changes need review.
@@ -89,8 +95,18 @@ A stacked branch can become an ancestor through a merge without ever being main'
 merge main into the PR and push. Rerunning keeps the same merge commit.
 
 A stacked PR uses its target branch's judge. Its check is named `ci (base is not main)`, so moving it to main
-requires a fresh `ci` result. If that branch predates phases, the four suite jobs say so and leave both suites
+requires a fresh `ci` result. If that branch predates phases, the six suite jobs say so and leave both suites
 to run in sequence in `ci`.
+
+The judge is the base's and the workflow is the merge's, so the two can differ in age. Each pairing ends in a verdict
+about every test file:
+
+| Judge (base) | Workflow (merge) | The serial group | Verdict |
+|---|---|---|---|
+| two serial machines | two serial machines | `browser` and `serial-rest` | needs both results of both trees |
+| one serial phase | two serial machines | the job `suite-*-serial` runs all of it as `serial`; `suite-*-browser` says so and hands nothing over | the old judge gets that result as `serial` |
+| two serial machines | one serial machine | the runner still knows `serial` | takes the whole result; a whole one beside a half is refused |
+| before phases | either | `ci` runs both suites itself | nothing is handed over |
 
 **The other rows.** `property` ends with the base's judge, called as `table.mjs measure <record file>`. It measures
 `main`, then the PR, one command after another, and ingest alternates between them. So each timed row still
