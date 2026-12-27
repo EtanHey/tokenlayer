@@ -4978,11 +4978,15 @@ agentsTest("no words touch and nothing moves sideways, from 360 to 1920 px, in e
   expect(wrong).toEqual([]);
 }, { ms: 60_000 });
 
+/** How far the lines under a card's big number stand from its left edge, the furthest. Only Usage limits puts them at the right, on a phone. */
+const NOTE_ASIDE = `Math.round(Math.max(...[...document.querySelectorAll(".pool .note")].map((n) => [...n.children].find((e) => e.getClientRects().length)).filter(Boolean)
+  .map((e) => e.getBoundingClientRect().left - document.querySelector(".pool .left").getBoundingClientRect().left)))`;
 agentsTest("a finger: a tap reads, moving sideways reads on, scrolling reads nothing; every button is 44 px", async (s) => {
   await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
   try {
     await shared.goto(s.url);
     await agentsView((m) => m.both.left.startsWith("9"));
+    expect(await shared.evaluate(NOTE_ASIDE)).toBe(0);
     const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#card-both .plot").getBoundingClientRect())`)), x = box.x + box.width / 2, y = box.y + 70;
     const touch = (type: string, px?: number, py = y) => shared.send("Input.dispatchTouchEvent", { type, touchPoints: px === undefined ? [] : [{ x: px, y: py }] });
     await touch("touchStart", x); await touch("touchEnd");

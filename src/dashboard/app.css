@@ -1194,8 +1194,8 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (max-width: 560px) {
   .pool .seg { justify-self: stretch; }
   .pool .seg button { flex: 1; }
-  /* Both paces, one under the other, beside the big number. */
-  .pool .note:not(.wide) { display: block; text-align: right; line-height: 18px; }
+  /* Both paces, one under the other, beside the big number. On Usage limits only: Agents and Spend have their words under it. */
+  .limits:not(.agents) .pool .note:not(.wide) { display: block; text-align: right; line-height: 18px; }
   .pool .note i { display: block; margin: 0; }
 }
 /* "193% left of 200%" and the burn beside it, on the narrowest phone. */
