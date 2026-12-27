@@ -181,15 +181,20 @@ the total, its price, one bar per day, week or month, and the projects.
   that is over, none since it ended. `unchanged` says since when nothing has moved, once that is 6 hours.
 - Bars say what they are: `in_progress` is the one of today, `future` is still to come, `before_records` lies before the
   first recorded day, and `uncovered` names agents whose own records start later. None of these is a zero.
-- A range is good for 20 seconds. A week that is over is kept and read again by the rule of Usage limits' closed days (`due` in
+- A range is good for 20 seconds, and never past midnight in Israel, when its last day is not today any more. A week that is over is kept and read again by the rule of Usage limits' closed days (`due` in
   `src/limits/earlier.ts`): after 10 minutes in the three days after its end, when a Mac that slept may still send its
   sessions, and once a day later on. `X-Tokenlayer-Refresh: 1` always reads again.
 - The questions for one range go one after the other, so an older answer never replaces a newer one. An answer is whole or
   it is none. When a new read fails, the last good answer comes with `X-Tokenlayer-Old: 1` and the page marks its
-  "Updated" time; with no answer yet it is a 503.
+  "Updated" time; with no answer yet it is a 503. The failure is remembered for that range: every later question reads again,
+  and the mark stays until a read works.
+- The page takes an answer or a kept copy only when it is whole: each bar's and each project's agents, places and models must add up
+  to its tokens. A copy that cannot be drawn is dropped, and the page asks all the same.
+- Tokens without a project of their own ("Other folders", "No folder recorded", "No session id") stand below the projects and
+  are never behind "Show … smaller projects".
 - The browser keeps the four ranges (`localStorage`, `tokenlayer.spend.1.` and a name for the login, which the page
   carries in a `copies` tag) and draws them before it asks. Copies of another login are removed. One older than four days, or a
-  week that is not this one any more, is not drawn.
+  week that is not this one any more, is not drawn. One from the day before is drawn with the mark until the new answer is there.
 - Cost on 85,000 invented rows (`docs/proof/spend-page/cost.ts`): under that login's limits a cold answer takes 16 to 72 ms with
   three questions, and no question uses more than 13 MB. A kept week asks nothing. Not measured on the live store.
 - `/spend?source=hub` is the live hub half of the page before this one, still drawn by `overview.js`, until it moves to

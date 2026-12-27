@@ -65,13 +65,16 @@ async function readView(store: Store, what: { span: PageSpan } | { week: string 
 type Kept = { answer: SpendPage; read: number };
 /** One range's answers. Its reads go one after the other, so none can put an older answer over a newer one. */
 function line(store: Store, what: Parameters<typeof readView>[1]) {
-  let kept: Kept | undefined, running: Promise<SpendPage> | undefined, next: Promise<SpendPage> | undefined;
+  let kept: Kept | undefined, failed = false, running: Promise<SpendPage> | undefined, next: Promise<SpendPage> | undefined;
   function start() {
-    return running = readView(store, what).then(answer => { kept = { answer, read: Date.now() }; return answer; })
+    return running = readView(store, what)
+      .then(answer => { kept = { answer, read: Date.now() }; failed = false; return answer; }, error => { failed = true; throw error; })
       .finally(() => { running = undefined; });
   }
   return {
     kept: () => kept,
+    /** The last read got nothing: what is kept is the numbers from before it, for everyone who asks, until a read works. */
+    failed: () => failed,
     /** A read that begins now or later: `again` does not take the one under way, which may have begun before what is asked for. */
     read(again: boolean): Promise<SpendPage> {
       if (!running) return start();
@@ -86,9 +89,13 @@ export function spendAnswer(store: Store) {
   /** `old`: a newer count was wanted and failed, so these are the numbers from before it. */
   async function answer(from: ReturnType<typeof line>, good: (k: Kept) => boolean, again: boolean): Promise<{ answer: SpendPage; old: boolean }> {
     const kept = from.kept();
-    if (kept && !again && good(kept)) return { answer: kept.answer, old: false };
-    try { return { answer: await from.read(again), old: false }; }
-    catch (error) {
+    if (kept && !again && !from.failed() && good(kept)) return { answer: kept.answer, old: false };
+    try {
+      let answer = await from.read(again);
+      // It began before midnight and is of yesterday by now: once more. (A read of now is good by its age alone.)
+      if (!good({ answer, read: Date.now() })) answer = await from.read(false);
+      return { answer, old: false };
+    } catch (error) {
       const last = from.kept();
       if (last) return { answer: last.answer, old: true };
       throw error;
@@ -98,7 +105,8 @@ export function spendAnswer(store: Store) {
     span(span: PageSpan, again = false) {
       let from = spans.get(span);
       if (!from) spans.set(span, from = line(store, { span }));
-      return answer(from, k => Date.now() - k.read < FRESH, again);
+      // These ranges end today, so their life ends at midnight in Israel, however new they are.
+      return answer(from, k => Date.now() - k.read < FRESH && k.answer.to === israelDay(Date.now()), again);
     },
     /** `monday` has passed `closedWeek`. A closed week is kept, and read again by the rule Usage limits has for its closed days. */
     week(monday: string, again = false) {

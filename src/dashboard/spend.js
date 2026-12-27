@@ -20,10 +20,12 @@
 
   // ---------- days: plain dates, as the server says them. Noon in UTC is that same date in Israel, also when the clocks change. ----------
   const noon = (day) => Date.parse(day + "T12:00:00Z"), iso = (t) => new Date(t).toISOString().slice(0, 10), plus = (day, n) => iso(noon(day) + n * DAY);
-  const wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), mon = fmt({ month: "short" }), month = fmt({ month: "long" });
+  const wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), month = fmt({ month: "long" }), mon = (t) => month(t).slice(0, 3); // "Sep", where en-GB's own short form is "Sept"
   const mondayOf = (day) => plus(day, -((new Date(noon(day)).getUTCDay() + 6) % 7)), dm = (day) => `${dn(noon(day))} ${mon(noon(day))}`;
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit" });
   const today = (t) => parts.format(t);
+  /** When a day begins in Israel: 22:00 UTC the evening before, or 21:00 in summer. The clocks never change at midnight there. */
+  const midnight = (day) => { const t = Date.parse(day + "T00:00:00Z") - 3 * 36e5; return today(t) === day ? t : t + 36e5; };
   const hm = fmt({ hour: "2-digit", minute: "2-digit" }, "Asia/Jerusalem");
   /** "16:09" today, "Tue 16:09" this week; six days or more away the date comes with it. */
   const clock = (t, now) => today(t) === today(now) ? hm(t) : `${wd(noon(today(t)))} ${Math.abs(t - now) > 6 * DAY ? dm(today(t)) + ", " : ""}${hm(t)}`;
@@ -53,6 +55,8 @@
     for (const [k, n] of Object.entries(o)) { const key = known.includes(k) ? k : rest; out[key] = (out[key] ?? 0) + count(n); }
     return out;
   }
+  /** Every way to split one number adds up to that number, or the answer is a broken one. */
+  const whole = (x, ...ways) => { for (const way of ways) if (Math.abs(sum(Object.values(way), Number) - x.tokens) > 1) bad(); return x; };
   // Model ids are any words at all, "__proto__" too: no prototype.
   const ids = (o) => { const out = Object.create(null); for (const [k, n] of Object.entries(o)) out[k] = count(n); return out; };
   /** A copy of the answer with only what this page draws; null when any of it is missing or not a value it can have, so a
@@ -62,11 +66,13 @@
       const models = a.models.map((m) => ({ key: text(m.key), family: SPLITS.model.some(([k]) => k === m.family) ? m.family : "other", ...money(m) }));
       const periods = a.periods.map((p) => ({ start: day(p.start), end: day(p.end), from: day(p.from), in_progress: flag(p.in_progress), before_records: flag(p.before_records), future: flag(p.future),
         tokens: count(p.tokens), uncovered: p.uncovered.filter((k) => SPLITS.agent.some(([x]) => x === k)), agents: split(p.agents, "agent"), locations: split(p.locations, "location"), models: ids(p.models) }));
+      const rows = a.rows.map((r) => ({ project: text(r.project), ...money(r), agents: split(r.agents, "agent"), locations: split(r.locations, "location"), families: split(r.families, "model") }));
+      for (const p of periods) whole(p, p.agents, p.locations, p.models);
+      for (const r of rows) whole(r, r.agents, r.locations, r.families);
       if (!periods.length || periods.length > 1000 || periods.some((p, i) => i && p.start <= periods[i - 1].start) || !Object.values(BARS).includes(a.bucket)) bad();
       return { at: time(a.at), from: day(a.from), to: day(a.to), bucket: a.bucket, first_day: a.first_day === null ? null : day(a.first_day),
         late: a.late.map((l) => ({ mac: Object.hasOwn(MACS, l.mac) ? l.mac : bad(), heard: l.heard === null ? null : time(l.heard) })),
-        unchanged: a.unchanged === null ? null : time(a.unchanged), total: money(a.total), models, periods,
-        rows: a.rows.map((r) => ({ project: text(r.project), ...money(r), agents: split(r.agents, "agent"), locations: split(r.locations, "location"), families: split(r.families, "model") })),
+        unchanged: a.unchanged === null ? null : time(a.unchanged), total: money(a.total), models, periods, rows,
         prices: a.prices.map((p) => ({ vendor: text(p.vendor), url: /^https:\/\//.test(p.url) ? p.url : bad(), checked: day(p.checked) })) };
     } catch { return null; }
   }
@@ -113,13 +119,23 @@
   /** What the first card says of a range: its big number with the words after it, and the money line ("" for none). */
   function facts(a, failed) {
     if (!a) return { big: failed ? "No reading" : "", unit: "", none: true, cost: "" };
-    if (!a.first_day || a.to < a.first_day) return { big: "No record", unit: "", none: true, cost: "", note: a.first_day ? `The first one is of ${dm(a.first_day)} ${a.first_day.slice(0, 4)}` : "Nothing has been recorded yet" };
+    if (!a.first_day || a.to < a.first_day) return { big: "No record", unit: "", none: true, cost: "", note: a.first_day ? `The first one is of ${dm(a.first_day)} ${a.first_day.slice(0, 4)}` : "" };
     if (!a.total.tokens) return a.late.length || a.periods.some((p) => p.uncovered.length) ? { big: "None recorded", unit: "", none: true, cost: "" } : { big: "0", unit: "tokens", cost: "" };
     return { big: tok(a.total.tokens), unit: "tokens", cost: a.total.cost === null ? "No price yet" : `${usd(a.total.cost, a.total.unpriced_tokens)} at API prices` };
   }
-  /** How many projects stand on the page before "Show … smaller": those with a hundredth of the total, at least 8, at most 25. */
-  const shownRows = (a) => Math.min(25, Math.max(8, a.rows.filter((r) => r.tokens >= a.total.tokens / 100).length), a.rows.length);
-  root.TLSpend = { usable, empty, tok, usd, share, nice, today, mondayOf, plus, clock, title, said, without, doubt, facts, shownRows, split3 };
+  /** The list as it stands, and `rest`, the projects behind "Show … smaller". On the page from the start are those with a
+   * hundredth of the total, at least 8, at most 25. Tokens without a project of their own always stand, below the projects. */
+  function arrange(a, all) {
+    const none = (r) => Object.hasOwn(NAMES, r.project), real = a.rows.filter((r) => !none(r));
+    const n = Math.min(25, Math.max(8, real.filter((r) => r.tokens >= a.total.tokens / 100).length));
+    return { rows: [...all ? real : real.slice(0, n), ...a.rows.filter(none)], rest: real.slice(n) };
+  }
+  /** Whether the numbers are from before: a question for new ones failed, they are minutes old, or their "today" is yesterday. */
+  const stale = (a, week, failed, now) => !!failed || !!a && !week && (now - a.at > LATE || a.to !== today(now));
+  /** How long an answer is good for, from when it was asked for: a minute, or not at all once its last day is not today any
+   * more; a closed week as long as the server has it (src/limits/earlier.ts), whose days settle three days after its end. */
+  const goodFor = (e, week, now) => !week ? e.a && e.a.to !== today(now) ? 0 : 55e3 : e.failed || !e.a ? 55e3 : now - midnight(plus(week, 7)) < 3 * DAY ? 10 * 60e3 : DAY;
+  root.TLSpend = { usable, empty, tok, usd, share, nice, today, mondayOf, plus, clock, title, said, without, doubt, facts, arrange, stale, goodFor, split3 };
   if (typeof document === "undefined" || !document.getElementById?.("projects")) return;
 
   // ---------- the page ----------
@@ -161,6 +177,9 @@
   // ---------- the bars ----------
   const TOP = 24, FOOT = 8, pen = document.createElement("canvas").getContext("2d"); // the pen only measures words
   let bars = [], bucket = "day", family = () => "other";
+  /** The parts of the whole range, most tokens first: [key, name, tokens]. The legend's order, and that of every list of parts. */
+  let ranked = [];
+  const rank = (k) => ranked.findIndex(([x]) => x === k), inOrder = (list) => list.sort((x, y) => rank(x[0]) - rank(y[0]));
   function geo() {
     const w = plot.clientWidth, h = plot.firstElementChild.clientHeight, x0 = parseFloat(getComputedStyle(plot).getPropertyValue("--gut")) || 0;
     return { w, h, x0, step: (w - x0) / Math.max(1, bars.length), base: h - FOOT };
@@ -189,9 +208,10 @@
       data += `<rect class="wait${lost ? " still" : ""}" x="${g.x0}" y="${TOP}" width="${g.w - g.x0}" height="${g.base - TOP}"/>`;
       if (lost) middle("Could not be read", 0, Math.max(1, bars.length));
     } else {
-      const before = bars.filter((p) => p.before_records).length;
-      if (before) { data += band("unread", 0, before); middle("Before the first record", 0, before); }
-      if (!top && before < bars.length) middle("No tokens recorded", before, bars.length - before);
+      const before = bars.filter((p) => p.before_records).length, none = facts(a).big === "No record"; // the big number has said it
+      if (before) data += band("unread", 0, before);
+      if (before && !none) middle("Before the first record", 0, before);
+      if (!top && !none && before < bars.length) middle("No tokens recorded", before, bars.length - before);
     }
     const hi = top ? bars.findIndex((p) => p.tokens === top) : -1, wide = Math.min(72, g.step * 0.62);
     // Every bar says its number where all of them fit, or else only the highest one does.
@@ -203,7 +223,7 @@
       bars.forEach((p, i) => {
         if (!p.tokens) return;
         const mid = g.x0 + (i + 0.5) * g.step, y = g.base - p.tokens * k - 7;
-        data += `<g${p.in_progress ? ' class="open"' : ""}>${stack(mid - wide / 2, wide, g.base, k, split3(p, by, family))}</g>`;
+        data += `<g>${stack(mid - wide / 2, wide, g.base, k, split3(p, by, family))}</g>`;
         if (!each && i !== hi) return;
         const n = tok(p.tokens), half = long(n, 500) / 2 + 1, x = Math.max((y < TOP + 12 ? left : g.x0) + half, Math.min(g.w - half, mid));
         words += `<text class="${i === hi ? "peak" : "soft"}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle">${n}</text>`;
@@ -266,8 +286,8 @@
     // A day half under the label would read as another word.
     ds.map((d) => Math.abs(parseFloat(d.style.left) - mid) < half + d.offsetWidth / 2 + 2).forEach((on, n) => ds[n].classList.toggle("under", on));
     const why = without(p), miss = p.uncovered.map((k) => SPLITS.agent.find(([x]) => x === k)[1]);
-    const rows = why ? [] : by === "model" ? Object.entries(p.models).sort((x, y) => y[1] - x[1]).slice(0, 6).map(([id, n]) => [family(id), modelName(id), tok(n)])
-      : split3(p, by, family).reverse().map(([k, name, n]) => [k, name, tok(n)]); // as the bar stands, the top part first
+    const rows = why ? [] : inOrder(by === "model" ? Object.entries(p.models).sort((x, y) => y[1] - x[1]).slice(0, 6).map(([id, n]) => [family(id), modelName(id), tok(n)])
+      : split3(p, by, family).map(([k, name, n]) => [k, name, tok(n)]));
     const more = by === "model" && !why ? Object.keys(p.models).length - rows.length : 0, notes = [more > 0 && `and ${more} more`, miss.length && `Not recorded yet: ${miss.join(", ")}`].filter(Boolean);
     const val = document.createElement("div"), band = document.createElement("div");
     val.className = "val";
@@ -326,13 +346,11 @@
     cost.hidden = !f.cost;
     put(cost.firstElementChild, f.cost);
     put($("note"), f.note ?? "");
-    const say = a && !f.note ? doubt(a, now()) : "";
+    const say = a && f.note === undefined ? doubt(a, now()) : "";
     $("doubt").hidden = !say;
     put($("doubt").lastElementChild, say);
     for (const b of $("by").children) b.setAttribute("aria-pressed", String(b.dataset.by === by));
-    const T = a?.total.tokens ?? 0, totals = new Map();
-    for (const p of a ? a.rows : []) for (const [k, name, x] of split3(p, by, family)) totals.set(k, [k, name, (totals.get(k)?.[2] ?? 0) + x]);
-    const sorted = [...totals.values()].sort((x, y) => y[2] - x[2]), said = sorted.filter(([, , x], i) => i < 6 && (x / T > 0.001 || i === 0)), rest = sorted.slice(said.length);
+    const T = a?.total.tokens ?? 0, said = ranked.filter(([, , x], i) => i < 6 && (x / T > 0.001 || i === 0)), rest = ranked.slice(said.length);
     fill($("key"), said.map(([k, name, x]) => `<li><i class="sw k-${k}"></i>${name} <b>${tok(x)}</b>${x / T >= 0.01 ? ` ${share(x, T)}` : ""}</li>`).join("") +
       (rest.length ? `<li class="quiet">${rest.length === 1 ? rest[0][1] : `${rest.length} more ${MANY[by]}`} ${tok(sum(rest, (x) => x[2]))}</li>` : ""));
     if (!a) return;
@@ -377,12 +395,13 @@
   });
 
   // ---------- the projects ----------
-  let row = null; // the project being read
+  let row = null, lines = []; // the project being read; the rows of the list, as they stand
   function projects() {
-    const a = shown(), rows = a?.rows ?? [], n = a ? shownRows(a) : 0, most = rows[0]?.tokens ?? 0, rest = rows.slice(n);
+    const a = shown(), { rows, rest } = a ? arrange(a, all) : { rows: [], rest: [] }, most = Math.max(0, ...rows.map((r) => r.tokens));
+    lines = rows;
     const html = !a ? of(key()).failed ? '<p class="empty">The projects could not be read.</p>' : '<div class="project"><span class="blank"></span></div>'.repeat(6)
       : !rows.length ? `<p class="empty">${facts(a).big === "No record" ? "No project on record." : "No project with tokens in these days."}</p>`
-        : (all ? rows : rows.slice(0, n)).map((r, i) => `<div class="project" role="option" id="p-${i}" data-i="${i}" aria-selected="false"><span class="name">${esc(projectName(r.project))}</span><span class="track">` +
+        : rows.map((r, i) => `<div class="project" role="option" id="p-${i}" data-i="${i}" aria-selected="false"><span class="name">${esc(projectName(r.project))}</span><span class="track">` +
           split3(r, by, family).map(([k, , x]) => [k, x / most * 100]).filter(([, x], j, on) => x > 0.1 || on.length === 1).map(([k, x]) => `<i class="k-${k}" data-w="${x.toFixed(2)}"></i>`).join("") +
           `</span><span class="n">${tok(r.tokens)}</span><span class="c${r.cost === null ? " quiet" : ""}">${usd(r.cost, r.unpriced_tokens)}</span></div>`).join("");
     if (fill(list, html)) for (const x of list.querySelectorAll(".track i")) x.style.width = x.dataset.w + "%"; // the page allows no style in markup
@@ -393,7 +412,7 @@
     if (row) point(rows.findIndex((r) => r.project === row.project), row.px);
   }
   function point(i, px) {
-    const el = i < 0 ? null : $("p-" + i), r = shown()?.rows[i];
+    const el = i < 0 ? null : $("p-" + i), r = lines[i];
     list.querySelector(".on")?.setAttribute("aria-selected", "false");
     list.querySelector(".on")?.classList.remove("on");
     rowVal.hidden = !el || !r;
@@ -402,7 +421,7 @@
     el.classList.add("on");
     el.setAttribute("aria-selected", "true");
     list.setAttribute("aria-activedescendant", el.id);
-    fill(rowVal, esc(projectName(r.project)) + parted(split3(r, by, family).sort((x, y) => y[2] - x[2]).map(([k, name, n]) => [k, name, tok(n), share(n, r.tokens)])) + (r.unpriced_tokens ? `<small>${tok(r.unpriced_tokens)} have no price yet</small>` : ""));
+    fill(rowVal, esc(projectName(r.project)) + parted(inOrder(split3(r, by, family)).map(([k, name, n]) => [k, name, tok(n), share(n, r.tokens)])) + (r.unpriced_tokens ? `<small>${tok(r.unpriced_tokens)} have no price yet</small>` : ""));
     const home = $("rows"), y = list.offsetTop + el.offsetTop, down = y + el.offsetHeight + 4, tall = rowVal.offsetHeight;
     // Below its project; above it where the window ends too soon.
     const up = home.getBoundingClientRect().top + down + tall > innerHeight && y - tall - 4 > -home.offsetTop;
@@ -433,13 +452,26 @@
   });
 
   // ---------- draw and ask ----------
-  /** Draws what is known of the shown range at this clock's time. */
+  /** Draws what is known of the shown range at this clock's time. An answer that cannot be drawn is dropped, as one that could
+   * not be read; the caller goes on to its question either way. */
   function tell() {
+    try { paint(); } catch (fault) {
+      console.error(fault);
+      const e = of(key());
+      e.a = null;
+      e.failed = e.asked > 0 && !e.running;
+      try { paint(); } catch (again) { console.error(again); }
+    }
+  }
+  function paint() {
     const a = shown(), was = hand;
     bars = a ? a.periods : empty(span, week, today(now()));
     bucket = BARS[span];
     const families = new Map(a?.models.map((m) => [m.key, m.family]));
     family = (id) => families.get(id) ?? "other";
+    const totals = new Map();
+    for (const r of a ? a.rows : []) for (const [k, name, n] of split3(r, by, family)) totals.set(k, [k, name, (totals.get(k)?.[2] ?? 0) + n]);
+    ranked = [...totals.values()].sort((x, y) => y[2] - x[2]);
     for (const b of $("span").children) b.setAttribute("aria-pressed", String(b.dataset.value === span));
     const first = [...held.values()].map((e) => e.a?.first_day).find(Boolean), monday = week ?? thisMonday();
     $("to-now").hidden = !week;
@@ -456,7 +488,7 @@
   }
   /** "Updated 17:00", with the clock mark when the numbers on screen could not be renewed. A closed week is good for longer. */
   function stamp() {
-    const a = shown(), { failed } = of(key()), late = failed || !!a && !week && now() - a.at > LATE, u = $("updated");
+    const a = shown(), { failed } = of(key()), late = stale(a, week, failed, now()), u = $("updated");
     u.classList.toggle("stale", late);
     fill(u, (late ? ICON.clock : "") + esc(a ? "Updated " + clock(a.at, now()) : failed ? "No reading" : "Reading…"));
     $("refresh-now").setAttribute("aria-busy", String(of(key()).running && (busy || !a)));
@@ -485,8 +517,7 @@
     e.failed = failed;
     if (k === key()) { busy = false; tell(); }
   }
-  /** How long the shown answer is good for: a minute; a closed week as long as the server has it (src/limits/earlier.ts). */
-  const good = (e) => !week || e.failed || !e.a ? 55e3 : now() - noon(plus(week, 7)) < 3 * DAY ? 10 * 60e3 : DAY;
+  const good = (e) => goodFor(e, week, now());
   /** The page's minute: its clock moves on, whether or not an answer comes. */
   const minute = () => {
     if (document.hidden) return;

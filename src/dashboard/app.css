@@ -1058,8 +1058,8 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .spend .k-codex { --c: var(--codex); }
 .spend .k-antigravity { --c: var(--antigravity); }
 .spend .k-other { --c: var(--app-other); }
-.spend .k-t3 { --c: var(--spend-t3); }
-.spend .k-t3-or-sdk { --c: #878da0; }
+.spend .k-t3 { --c: #eba6e0; }
+.spend .k-t3-or-sdk { --c: #a0509a; }
 .spend .k-terminal { --c: var(--spend-terminal); }
 .spend .k-desktop { --c: var(--spend-desktop); }
 .spend .k-headless { --c: var(--spend-headless); }
@@ -1071,14 +1071,13 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .spend .k-haiku { --c: var(--haiku); }
 .spend .k-fable { --c: var(--fable); }
 .spend .part { fill: var(--c); }
-/* A day still running: its bar has not reached its height. */
-.spend .open { opacity: 0.72; }
 .spend .sw { width: 9px; height: 9px; background: var(--c); }
 .spend .quiet { color: var(--ink-3); }
 /* Each day stands under its own bar, today's too. */
 .limits.agents.spend .d.is-now { transform: translateX(-50%); }
 .spend .chartcol { min-width: 0; display: flex; flex-direction: column; }
-.spend .key { display: flex; flex-wrap: wrap; gap: 3px 18px; min-height: 24px; margin: 0 0 0 var(--gut); padding: 0; list-style: none; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
+/* Room for two lines, so the buttons beside it stay where they are when another split has more parts. */
+.spend .key { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 3px 18px; min-height: 43px; margin: 0 0 0 var(--gut); padding: 0; list-style: none; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
 .spend .key li { display: flex; align-items: center; gap: 7px; color: var(--ink-2); white-space: nowrap; }
 .spend .key b { font-weight: 500; color: var(--ink); }
 .spend .key li.quiet { color: var(--ink-3); }
@@ -1127,6 +1126,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (hover: hover) and (pointer: fine) { .spend .more:hover, .spend .elsewhere a:hover { color: var(--ink); } }
 @media (max-width: 1100px) {
   .spend .chartcol { margin-top: 16px; }
+  .spend .key { min-height: 24px; } /* the buttons stand above it */
   .spend .chartcol .plot { margin-top: 4px; }
   .spend .pool .pop { width: auto; }
   .spend .pool .facts .seg { margin-top: 12px; }
