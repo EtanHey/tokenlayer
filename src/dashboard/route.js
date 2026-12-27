@@ -15,8 +15,11 @@
   const fmt = (o) => { const f = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hourCycle: "h23", ...o }); return (t) => f.format(t); };
   const hm = fmt({ hour: "2-digit", minute: "2-digit" }), wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), mon = fmt({ month: "short" });
   const ymd = fmt({ year: "numeric", month: "numeric", day: "numeric" }), date = (t) => `${dn(t)} ${mon(t)}`;
-  /** "16:09" today, "Tue 16:09" this week; six days or more away the date comes with it. */
-  const clock = (t, now) => ymd(t) === ymd(now) ? hm(t) : Math.abs(t - now) > 6 * DAY ? `${wd(t)} ${date(t)}, ${hm(t)}` : `${wd(t)} ${hm(t)}`;
+  /** As Usage limits writes it: "Tue 16:09"; six days or more away "Tue 3, 16:09". Beyond twenty days the 3rd could be another
+   * month's, so that is said too. */
+  const when = (t, now) => { const far = Math.abs(t - now); return `${wd(t)} ${far > 20 * DAY ? date(t) + ", " : far > 6 * DAY ? dn(t) + ", " : ""}${hm(t)}`; };
+  /** "16:09" today, else as `when`. */
+  const clock = (t, now) => ymd(t) === ymd(now) ? hm(t) : when(t, now);
   /** What the forecast says is said to ten minutes within three hours, and to the hour after that. */
   const about = (t, now) => { const step = t - now < 3 * H ? 10 * MIN : H; return Math.max(t > now ? now : -Infinity, Math.round(t / step) * step); };
   /** A time ahead as the page says it: exact when the hub named it (a card says "Paused until 20:37" then), else about. */
@@ -41,30 +44,42 @@
   /** Why an account takes nothing, as long as that reason still holds. */
   const outOf = (c, now) => c.out && (c.out.until === null || c.out.until > now) ? c.out : null;
   const SHUT = { empty: "empty", five: "paused", paused: "paused", out: "out" };
-  /** Why the one that serves is the one. Nothing is said that the answer does not show. */
+  /** Why the one that serves is the one. Nothing is said that the answer does not show, and nothing while the order is not confirmed. */
   function reason(a, c, now) {
+    if (!a.order || a.order.rule === null) return "";
     const others = a.accounts.filter((x) => x !== c && !x.gone);
     if (!others.length) return "the only account";
     const shut = others.map((x) => outOf(x, now)).filter(Boolean);
     if (shut.length === others.length) return others.length === 1 ? `the other is ${SHUT[shut[0].why]}` : "the others are out";
-    if (!a.order) return "";
     if (a.order.rule === "off") return "the hub's own order";
     if (a.order.rule === "no-clock") return "no reset time is known";
     const free = others.filter((x) => !outOf(x, now));
     return a.order.rule === "reset" && c.week !== null && free.every((x) => x.week === null || x.week >= c.week) ? "its week ends first" : "";
   }
-  /** The card's line under its number: [what it does, the words after it]. `on`: it serves now. */
+  /** Whose requests went through in the last quarter of an hour before they were read: "own", "other" or "nobody". Null when
+   * that is not known: they were not read, or too long before `at`, or one of them names no account. */
+  const RECENT = 15 * MIN;
+  function lately(a, c, at) {
+    if (a.served_at === null || a.failed.includes("served") || at - a.served_at > LATE) return null;
+    const near = (t) => t !== null && t > a.served_at - RECENT;
+    return near(c.last) ? "own" : near(a.loose_last) ? null : a.accounts.some((x) => x !== c && near(x.last)) ? "other" : "nobody";
+  }
+  /** The card's line under its number: [what it does, the words after it]. `on`: it serves now. `serves` is where the hub sends
+   * new work; threads that began elsewhere stay there. So only an account with requests of its own is said to serve. */
   function status(a, c, now) {
     const say = (strong, rest = "", on = false) => ({ strong, rest, on });
     if (c.gone) return say(c.gone === "disabled" ? "Disabled" : "Signed out", "on the hub");
     if (!a.order || c.serves === null) return say("", a.order ? "not known who serves" : "");
     const on = c.serves !== "none", names = Array.isArray(c.serves) ? " " + c.serves.join(", ") : "";
-    if (old(a.order.at, now)) return on ? say(`Served${names} at ${clock(a.order.at, now)}`) : say("", `waited at ${clock(a.order.at, now)}`);
-    if (on) return say(`Serving${names} now`, names ? "" : reason(a, c, now), true);
+    const late = old(a.order.at, now), who = lately(a, c, late ? a.order.at : now), at = clock(a.order.at, now), first = "First in line" + (names && " for" + names);
+    if (late) return on ? say(who === "own" ? `Served${names} at ${at}` : `${first} at ${at}`) : who === "own" && !c.out ? say(`Still used at ${at}`) : say("", `waited at ${at}`);
+    // Refused requests are not in the record, so it is "served" and not "asked".
+    if (on) return who === "own" ? say(`Serving${names} now`, names ? "" : reason(a, c, now), true) : say(first, who === "other" ? "nothing served yet" : who === "nobody" ? "nothing served in 15 min" : "");
     const out = outOf(c, now), until = out && out.until;
     if (out && out.why === "empty") return say("Empty now", until ? `back ${clock(until, now)}` : "");
     if (out && out.why === "out") return say("Not used now", "the hub counts it out");
     if (out) return say(until ? `Paused until ${clock(until, now)}` : "Paused", out.why === "five" ? "5-hour limit" : "");
+    if (who === "own") return say("Still used", "by threads from before", true);
     const next = c.plan.find(([, end]) => end > now);
     // The plan says it should serve, and the hub says it does not: no time is said then.
     if (next) return next[0] > now ? say("Next", `about ${soonish(a, next[0], now)}`) : say("Next");
@@ -79,6 +94,7 @@
   function noPlan(a) {
     if (!a.order || a.plan_at === null || a.accounts.some((c) => c.line.length)) return null;
     const { rule } = a.order;
+    if (a.order.held) return "No plan until the hub is read again";
     return rule === "split" ? "No plan while both serve" : rule === "no-clock" ? "No plan: no reset time is known" : rule === null ? "No plan: the order is not confirmed"
       : a.accounts.some((c) => !c.gone && c.left === null) ? "No plan: one account has no reading" : "No plan";
   }
@@ -105,13 +121,15 @@
   }
   /** What was left at a time that has passed: from a reading, or null. */
   const leftAt = (c, t) => { for (const s of c.past) { const v = s.kind === "unknown" ? null : valueAt(s.pts, t); if (v !== null) return v; } return null; };
-  /** Who served then, as far as the hub's requests say. "unknown": there is no record, which is not the same as nobody. */
+  /** Who served then, as far as the hub's requests say. "unknown": there is no record, or it names no account the hub still
+   * has, which is not the same as nobody. */
   function servedAt(a, c, t) {
     if (inside(c.served, t)) return "own";
     if (a.accounts.some((x) => x !== c && inside(x.served, t))) return "other";
+    if (inside(a.loose, t)) return "unknown";
     return a.served_at === null || a.since === null || t < a.since || t > a.served_at ? "unknown" : "nobody";
   }
-  const PAST = { own: "served", other: "waited", nobody: "no requests recorded", unknown: "not known who served" };
+  const PAST = { own: "served", other: "waited", nobody: "no request went through", unknown: "not known who served" };
   /** The readout of a card at a time of the plan: the number, and what the account does then. */
   function said(a, c, t, now) {
     if (t === now) { const f = facts(a, c, now); return [f.none ? "No reading" : f.big, [f.strong, f.rest].filter(Boolean).join(", ")].filter(Boolean); }
@@ -195,9 +213,21 @@
   const STATES = { on: "On", off: "Off", partly: "Partly on", changing: "Changing", unknown: "Not confirmed" };
   /** The order's card. Its name is that of the rule that runs, or of the one that would. */
   function orderWords(o, now) {
-    const off = o.off, since = o.since === null ? "" : `since ${Math.abs(now - o.since) > 6 * DAY ? date(o.since) : clock(o.since, now)}`;
-    const what = off ? "both accounts serve every model" : o.rule === "split" && o.fable ? `Fable goes to ${o.fable}` : o.rule === "no-clock" ? "no reset time is known now" : "";
-    return { name: NAMES[o.when] || "Order of the accounts", state: STATES[o.state], tone: o.state === "off" ? "off" : o.state === "on" ? "" : "warn", since: [o.state === "on" || o.state === "off" ? since : "", what].filter(Boolean).join(", "), press: off ? "Turn on" : "Turn off" };
+    const off = o.off, since = o.since === null ? "" : `since ${clock(o.since, now)}`;
+    const what = off ? "every model may use either account" : o.rule === "split" && o.fable ? `Fable goes to ${o.fable}` : o.rule === "no-clock" ? "no reset time is known now" : "";
+    return { name: NAMES[o.when] || "Order of the accounts", state: STATES[o.state], tone: o.state === "off" ? "off" : o.state === "on" ? "" : "warn", since: [o.state === "on" || o.state === "off" ? since : "", what].filter(Boolean).join(", "),
+      // The change that was just made is not offered again before the hub was read after it.
+      press: o.held && (o.state === "unknown" || (o.held === "off") !== off) ? "" : off ? "Turn on" : "Turn off" };
+  }
+  const APPLIED = { ON: "on", ON_WAIT_AT_CAP: "on", DEGRADED: "partly", OFF: "off", APPLYING: "changing" };
+  /** The answer after a change made here, `to` "off" or "partition", over at `at` on the server's clock. What was read of the
+   * hub before that is the order of before: until a newer one is there the order is what the change's own answer confirmed
+   * (`applied`; null: it gave none), and who serves is not known. */
+  function after(a, change) {
+    if (!change || !a.order || a.order.at >= change.at) return a;
+    const { at, to, applied } = change, state = APPLIED[applied] || "unknown";
+    return { ...a, empty_at: null, accounts: a.accounts.map((c) => ({ ...c, serves: null, line: [], plan: [] })),
+      order: { ...a.order, at, state, off: applied === "OFF", rule: null, since: state === "unknown" ? null : at, notice: null, held: to } };
   }
   /** The question before the switch, in the words it had before. */
   function question(o) {
@@ -226,7 +256,7 @@
     serves: Array.isArray(c.serves) ? list(c.serves, word) : oneOf([null, "all", "none"])(c.serves), out: or((o) => ({ why: oneOf(Object.keys(SHUT))(o.why), until: or(time)(o.until) }))(c.out),
     left: or(part)(c.left), reset: or(time)(c.reset), read_at: or(time)(c.read_at), fable: or(part)(c.fable), fable_until: or(time)(c.fable_until),
     past: list(c.past, (s) => ({ kind: oneOf(["read", "same", "unknown"])(s.kind), pts: line(s.pts) })), back: list(c.back, (r) => ({ t: time(r.t), saved: flag(r.saved) })),
-    line: line(c.line), plan: list(c.plan, span), served: list(c.served, span), week: or(time)(c.week),
+    line: line(c.line), plan: list(c.plan, span), served: list(c.served, span), last: or(time)(c.last), week: or(time)(c.week),
     saved: { left: or(size)(c.saved.left), kind: oneOf([null, "fable", "weekly"])(c.saved.kind), until: or(time)(c.saved.until), used: or(time)(c.saved.used), checked: or(time)(c.saved.checked) } });
   const barsOf = (b) => { const starts = list(b.starts, time), row = (v) => { const r = list(v, size); return r.length === starts.length ? r : bad(); };
     return { at: time(b.at), first: or(time)(b.first), starts, by: Object.fromEntries(Object.entries(b.by).map(([k, v]) => [word(k), { fam: family(row)(v.fam), limits: or(row)(v.limits) }])) }; };
@@ -237,7 +267,7 @@
   function usable(a) {
     try {
       const rule = oneOf([null, "reset", "split", "no-clock", "off"]);
-      return { at: time(a.at), failed: list(a.failed, word), accounts: or((all) => list(all, cardOf))(a.accounts), plan_at: or(time)(a.plan_at), empty_at: or(time)(a.empty_at), since: or(time)(a.since), served_at: or(time)(a.served_at),
+      return { at: time(a.at), failed: list(a.failed, word), accounts: or((all) => list(all, cardOf))(a.accounts), plan_at: or(time)(a.plan_at), empty_at: or(time)(a.empty_at), since: or(time)(a.since), served_at: or(time)(a.served_at), loose: list(a.loose, span), loose_last: or(time)(a.loose_last),
         order: or((o) => ({ at: time(o.at), state: oneOf(Object.keys(STATES))(o.state), off: flag(o.off), rule: rule(o.rule), when: rule(o.when), fable: or(word)(o.fable), other: or(word)(o.other), since: or(time)(o.since), notice: or(word)(o.notice) }))(a.order),
         off: list(a.off, span), lost: or(size)(a.lost),
         log: list(a.log, (e) => ({ t: time(e.t), kind: oneOf(["Order", "Reset", "Other"])(e.kind), sum: word(e.sum), res: oneOf(["ok", "wait", "bad"])(e.res), actor: or(word)(e.actor), op: or(word)(e.op),
@@ -249,22 +279,23 @@
   function filled(a, was) {
     if (!was) return a;
     const out = { ...a, bars: { ...was.bars, ...a.bars }, threads: { ...was.threads, ...a.threads }, projects: { ...was.projects, ...a.projects } };
-    if (!a.accounts) for (const k of ["accounts", "order", "off", "log", "lost"]) out[k] = was[k];
+    // Without the hub no request has an account, so they stay as they were read too.
+    if (!a.accounts) for (const k of ["accounts", "order", "off", "log", "lost", "served_at", "loose", "loose_last"]) out[k] = was[k];
     if (a.plan_at === null && was.plan_at !== null && was.accounts) {
       out.plan_at = was.plan_at;
       out.empty_at = was.empty_at;
       out.accounts = out.accounts.map((c) => { const w = was.accounts.find((x) => x.key === c.key); return !w || c.gone ? c : { ...c, ...Object.fromEntries(["left", "reset", "read_at", "fable", "fable_until", "past", "back", "line", "plan"].map((k) => [k, w[k]])) }; });
     }
     if (a.served_at === null && was.served_at !== null && was.accounts) {
-      out.served_at = was.served_at;
-      out.accounts = out.accounts.map((c) => ({ ...c, served: (was.accounts.find((x) => x.key === c.key) || c).served }));
+      for (const k of ["served_at", "loose", "loose_last"]) out[k] = was[k];
+      out.accounts = out.accounts.map((c) => { const { served, last } = was.accounts.find((x) => x.key === c.key) || c; return { ...c, served, last }; });
     }
     if (a.since === null) out.since = was.since;
     return out;
   }
   /** Nothing known yet. */
-  const blank = (at) => ({ at, blank: true, failed: [], accounts: null, plan_at: null, empty_at: null, since: null, served_at: null, order: null, off: [], log: [], lost: 0, bars: {}, threads: {}, projects: {} });
-  root.TLRoute = { status, facts, reason, said, valueAt, cut, servedAt, moments, nobody, noPlan, grid, bars, nice, range, orderWords, question, usable, filled, blank, holds, clock, about, soonish, tok, pct };
+  const blank = (at) => ({ at, blank: true, failed: [], accounts: null, plan_at: null, empty_at: null, since: null, served_at: null, loose: [], loose_last: null, order: null, off: [], log: [], lost: 0, bars: {}, threads: {}, projects: {} });
+  root.TLRoute = { status, facts, reason, said, valueAt, cut, servedAt, moments, nobody, noPlan, grid, bars, nice, range, orderWords, after, question, usable, filled, blank, holds, clock, about, soonish, tok, pct };
   if (typeof document === "undefined" || !document.body || document.body.dataset.page !== "routing") return;
 
   // ---------- the page ----------
@@ -279,7 +310,8 @@
   const post = (path, body, signal) => fetch(path, { method: "POST", credentials: "same-origin", cache: "no-store", signal, headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf() }, body: JSON.stringify(body) });
   const asked = new URLSearchParams(location.search).get("span");
   // `now` is this clock's time. `mode` is "plan" or a span of bars, `v` those bars. `missed`: the last question got no new answer.
-  let answer = null, now = 0, mode = SPANS[asked] ? asked : "plan", v = null, missed = false;
+  // `raw` is the answer as it came, `answer` what is drawn of it (`after`).
+  let raw = null, answer = null, now = 0, mode = SPANS[asked] ? asked : "plan", v = null, missed = false;
   const cards = () => [...document.querySelectorAll("#cards .pool")], own = (el) => answer.accounts.find((c) => c.key === el.dataset.p);
   const from = () => mode === "plan" ? now - BACK : v.t[0], to = () => mode === "plan" ? now + AHEAD : v.t[v.t.length - 1];
   /** Bars are all of one width, also over a clock change: a time stands in its own bar. */
@@ -321,7 +353,7 @@
   }
   /** The panel behind the name: what stands on the card as a word stands here in full. */
   function about_(el, c) {
-    const s = c.saved, kind = s.kind === "fable" ? " for Fable" : "", rows = [["Serves", c.serves === null ? "Not known" : c.serves === "all" ? "Every model" : c.serves === "none" ? "Nothing now" : c.serves.join(", ")],
+    const s = c.saved, kind = s.kind === "fable" ? " for Fable" : "", rows = [["New work", c.serves === null ? "Not known" : c.serves === "all" ? "Every model" : c.serves === "none" ? "None now" : c.serves.join(", ")],
       ["Week ends", c.reset === null ? "Not known" : clock(c.reset, now)], ["Saved resets", s.left === null ? "Not known" : s.left + kind, [s.used !== null && `used ${clock(s.used, now)}`, s.until !== null && s.left > 0 && `use by ${date(s.until)}`].filter(Boolean).join(", ")],
       ["Last read", c.read_at === null ? "No reading" : clock(c.read_at, now)]];
     const html = rows.map(([k, val, more]) => `<li><span class="sub">${k}</span><span class="amount">${esc(val)}</span>${more ? `<span class="sub end">${esc(more)}</span>` : ""}</li>`).join(""), ul = el.querySelector(".pop ul");
@@ -421,7 +453,7 @@
       write(m, [`${m.words} ${soonish(answer, m.t, now)}`, soonish(answer, m.t, now)], m.quiet ? "soft" : "");
     }
     const [idle] = nobody(answer, end);
-    if (idle && idle[1] < end) write({ t: (idle[0] + idle[1]) / 2, up: false }, [`nobody until ${soonish(answer, idle[1], now)}`], "soft");
+    if (idle && idle[1] < end) write({ t: (idle[0] + idle[1]) / 2, up: false }, [`Nobody until ${soonish(answer, idle[1], now)}`], "act");
     const why = noPlan(answer), room = g.w - left;
     if (why) for (const words of [why, "No plan"]) if (wide(words, "400 13px") <= room) { s += `<text class="soft" x="${(left + (room - wide(words, "400 13px")) / 2).toFixed(1)}" y="${(g.top + g.base) / 2 + 5}">${esc(words)}</text>`; break; }
     if (answer.plan_at === null) s += `<rect class="wait${missed || answer.failed.includes("plan") ? " still" : ""}" x="${g.x0}" y="${g.top}" width="${g.w - g.x0}" height="${g.base - g.top}"/>`;
@@ -468,8 +500,15 @@
       : nights.slice(1).flatMap((t, i) => { const mid = (nights[i] + t) / 2; return mid <= from() || mid >= to() ? [] : [day("d", x(mid), `${name(mid)}${small ? "<br>" : " "}${dn(mid)}`, mid)]; });
     box.replaceChildren(today, ...row, $("at"));
     // A day that would reach over an end, or touch "Now", gives way.
-    const nx = x(now), half = today.offsetWidth / 2 + 4, [a, b] = plan ? [nx - half, nx + half] : [w - today.offsetWidth - 8, Infinity];
-    for (const d of row) { const px = parseFloat(d.style.left), o = d.offsetWidth / 2; if (px - o < -2 || px + o > w + 2 || (px + o > a && px - o < b)) d.remove(); }
+    // On the plan it stands in for its own day alone: where it would reach over the next one too, it moves aside for it.
+    const nx = x(now), half = today.offsetWidth / 2 + 4, mid = (d) => parseFloat(d.style.left);
+    if (plan) {
+      const own_ = row.findIndex((d) => ymd(d.at) === ymd(now)), [before, next] = [row[own_ - 1], row[own_ + 1]];
+      const least = before ? mid(before) + before.offsetWidth / 2 + half : 0, most = next ? mid(next) - next.offsetWidth / 2 - half : w;
+      if (own_ >= 0) row.splice(own_, 1)[0].remove();
+      today.style.left = (least < most ? Math.min(most, Math.max(least, nx)) : (least + most) / 2) + "px";
+    }
+    for (const d of row) { const px = mid(d), o = d.offsetWidth / 2; if (px - o < -2 || px + o > w + 2 || (!plan && px + o > w - 2 * half)) d.remove(); }
     $("now-line").hidden = !plan;
     $("now-line").style.transform = `translateX(${box.offsetLeft + Math.round(nx)}px)`;
   }
@@ -629,7 +668,7 @@
   });
 
   // ---------- the order ----------
-  let writing = false, wrong = "";
+  let writing = false, wrong = "", change = null; // the last change made here, until the hub was read after it (`after`)
   function order() {
     const o = answer.order, w = o && orderWords(o, now), state = $("state"), power = $("power");
     $("order").hidden = false;
@@ -637,7 +676,7 @@
     state.className = "state " + (writing ? "busy" : w ? w.tone : "off");
     put(state.lastElementChild, writing ? "Changing" : w ? w.state : missed || answer.failed.includes("order") ? "No reading" : "Reading…");
     put($("since"), writing ? "waiting for the hub to read it back" : !w ? "" : old(o.at, now) ? `read ${clock(o.at, now)}` : w.since);
-    power.hidden = !w;
+    power.hidden = !w || !w.press;
     put(power, w ? w.press : "");
     power.setAttribute("aria-disabled", String(writing));
     power.setAttribute("aria-busy", String(writing));
@@ -667,16 +706,22 @@
     writing = true;
     wrong = "";
     order();
+    let at = NaN, applied = null;
     try {
       const r = await post("/api/fable-split", { mode: mode_ });
+      at = Number(r.headers.get("X-Tokenlayer-At") ?? NaN);
       if (!r.ok) throw Error("HTTP " + r.status);
+      ({ applied } = await r.json());
     } catch { wrong = "Could not confirm the change. Check the order before trying again."; }
+    // Without the server's time it is over now, and in any case after what this page holds, also where this Mac's clock is behind.
+    change = { at: at > 0 ? at : Math.max(Date.now(), raw.order ? raw.order.at + 1 : 0), to: mode_, applied };
+    try { localStorage.removeItem(KEPT); } catch { /* No store: nothing of before is kept there. */ }
     // Until the hub was read once more after the change, the card does not say what it was before it. A hidden page waits.
     while (document.hidden) await new Promise((seen) => document.addEventListener("visibilitychange", seen, { once: true }));
     await ask(true);
     while (running) await asking;
     writing = false;
-    order();
+    show(raw);
   });
 
   // ---------- who uses it ----------
@@ -776,7 +821,7 @@
 
   // ---------- changes ----------
   const view = { open: false, kind: "All", step: null }, RES = { ok: "", wait: "Waiting for the hub", bad: "Not confirmed" }, MOST = 12;
-  const stampOf = (t) => `${wd(t)} ${date(t)}, ${hm(t)}`, idOf = (e) => `${e.t}|${e.op}|${e.sum}`;
+  const stampOf = (t) => when(t, now), idOf = (e) => `${e.t}|${e.op}|${e.sum}`;
   function changes() {
     const box = $("log"), all = answer.log.filter((e) => view.kind === "All" || e.kind === view.kind), first = answer.log[0], lost = answer.lost === null ? "The log could not be read." : answer.lost ? `${count(answer.lost, "line")} of the log could not be read.` : "";
     const res = (e) => RES[e.res] ? `<em class="${e.res}">${RES[e.res]}</em>` : "";
@@ -806,8 +851,11 @@
 
   // ---------- draw and ask ----------
   /** An account keeps its card, so an open panel, a revealed address and the focus outlive a new answer. */
-  function show(a) {
-    answer = a;
+  function show(got) {
+    raw = got;
+    if (change && got.order && got.order.at >= change.at) change = null;
+    if (change && writing) return; // the hub is being read after the change: the cards wait for that one answer
+    const a = answer = after(got, change);
     const box = $("cards"), old_ = new Map([...box.querySelectorAll(".pool[data-p]")].map((el) => [el.dataset.p, el]));
     const next = (a.accounts || []).map((c) => { const el = old_.get(c.key), same = el && el.querySelector("h2").textContent === c.name; if (same) old_.delete(c.key); return same ? el : build(c); });
     for (const el of old_.values()) el.dispatchEvent(new Event("closepanel"));
@@ -879,13 +927,13 @@
     // A late answer changes nothing: not when something was asked after it, and not when it is from before what is drawn.
     if (mine !== turn) return false;
     const more = r.headers.get("X-Tokenlayer-Pending") === "1";
-    if (!answer.blank && got.at < answer.at) return more;
-    const a = filled(got, answer), was = answer;
+    if (!raw.blank && got.at < raw.at) return more;
+    const a = filled(got, raw), was = raw;
     missed = false;
     try { show(a); } catch (e) { show(was); throw e; } // one that cannot be drawn is a failed read: what stood there stays
     try {
       const other = kept(), { threads, projects, ...rest } = a; // another tab may have kept a newer one
-      if (a.accounts && (!other || other.at <= a.at)) localStorage.setItem(KEPT, JSON.stringify(rest));
+      if (a.accounts && !change && (!other || other.at <= a.at)) localStorage.setItem(KEPT, JSON.stringify(rest));
     } catch { /* A full or blocked store only costs the next page its head start. */ }
     return more;
   }

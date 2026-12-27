@@ -61,9 +61,9 @@ test("a last sliver is not empty, and an unknown is not 0", () => {
 });
 
 test("there is a plan only where one account serves at a time, and a missing reading empties nothing else", async () => {
-  for (const [scene, has] of [["usual", true], ["off", true], ["split", false], ["pending", false], ["unread", false]] as const) {
+  for (const [scene, has] of [["usual", true], ["off", true], ["split", false], ["pending", false], ["unread", false], ["three", false], ["one", false]] as const) {
     const a = await dashboard({ scene }).settled();
-    expect([scene, a.accounts.map((c: any) => [c.line.length > 0, c.plan.length > 0])]).toEqual([scene, [[has, has], [has, has]]]);
+    expect([scene, a.accounts.map((c: any) => [c.line.length > 0, c.plan.length > 0])]).toEqual([scene, a.accounts.map(() => [has, has])]);
     expect(a.accounts[0].left).toBe(24);
   }
   const { accounts } = await dashboard({ scene: "unread" }).settled();
@@ -177,12 +177,47 @@ test("this week and last week are read again as soon as Monday has begun, and 30
   const d = dashboard();
   const at = async () => { const a = await d.settled(false, "?projects=30d"); return ["week", "lastweek", "30d"].map((k) => a.projects[k].at - monday); };
   expect(await at()).toEqual([-5_000, -5_000, -5_000]);
-  now = monday + 5_000; // a store whose clock is a little behind would still count the old week
-  expect(await at()).toEqual([-5_000, -5_000, -5_000]);
-  now = monday + 12_000;
-  expect(await at()).toEqual([12_000, 12_000, 12_000]);
+  now = monday + 1_000;
+  expect(await at()).toEqual([1_000, 1_000, 1_000]);
   now = monday + 30_000;
-  expect(await at()).toEqual([12_000, 12_000, 12_000]);
+  expect(await at()).toEqual([1_000, 1_000, 1_000]);
+});
+
+test("no hour, day or week is taken from the store's clock: every question holds the time of the one who asks", async () => {
+  const now = Date.now(), d = dashboard();
+  Date.now = () => now;
+  await d.settled(false, "?projects=30d");
+  const own = d.state.asked.filter((sql) => mine(sql) && !sql.includes("AS first, count()"));
+  expect(own.length).toBe(9);
+  // One use of the store's own clock is right: which of its rows may have expired.
+  for (const sql of own) { expect(sql.replace(/max\(last_ts\) >= now64\(3\)/, "")).not.toMatch(/now(64)?\(/); expect(sql).toContain("fromUnixTimestamp64Milli("); }
+  const last = own.find((sql) => sql.includes("- 7, 3, 'Asia/Jerusalem')"))!;
+  expect(last).toContain(`toStartOfWeek(fromUnixTimestamp64Milli(${now}), 1, 'Asia/Jerusalem')`);
+});
+
+test("requests that name no account of the hub are kept as their own list, and stay out of the accounts'", async () => {
+  const a = await dashboard({ scene: "loose" }).settled(), at = (all: number[][]) => all.map((s) => s.map(hours).map((h) => half(h!)));
+  expect([at(a.loose), hours(a.loose_last), a.accounts.map((c: any) => hours(c.last))]).toEqual([[[-52, -50], [-0.5, 0]], 0, [-1, -27]]);
+  expect(at(a.accounts[0].served).at(-1)).toEqual([-27, -1]);
+  const usual = await dashboard().settled();
+  expect([usual.loose, usual.loose_last]).toEqual([[], null]);
+});
+
+test("after a change what was read of the hub before it is not said any more, although the next look at the hub fails", async () => {
+  let deaf = false, now = Date.now();
+  Date.now = () => now;
+  const d = dashboard({ look: () => { if (deaf) throw Error("silent"); } });
+  await d.settled();
+  const token = /name="csrf-token" content="([^"]+)"/.exec(await (await d.ask("/routing")).text())![1]!;
+  now += 1_000;
+  const r = await d.ask("/api/fable-split", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": token, Origin: "https://dash.test" }, body: JSON.stringify({ mode: "off" }) });
+  expect([r.status, Number(r.headers.get("X-Tokenlayer-At")), ((await r.json()) as any).applied]).toEqual([200, now, "OFF"]);
+  deaf = true;
+  const a = await d.settled(true);
+  expect([a.failed, a.order.state, a.order.off, a.order.rule, a.accounts.map((c: any) => [c.serves, c.line.length, c.left])]).toEqual([["plan", "order"], "changing", true, null, [[null, 0, 24], [null, 0, 96]]]);
+  deaf = false;
+  now += 6_000;
+  expect((await d.settled(true)).order).toMatchObject({ state: "off", off: true, rule: "off" });
 });
 
 test("a part that fails is named, keeps what it had, and holds nothing back", async () => {
@@ -227,10 +262,13 @@ test("never more than two questions of the page at the store, and none asked twi
 
 test("Refresh reads every open part again, also one that was being read when it was pressed", async () => {
   const gate = Promise.withResolvers<void>();
-  let hold = false;
-  const d = dashboard({ look: () => hold ? gate.promise : undefined });
+  let hold = false, looks = 0;
+  const d = dashboard({ look: () => { looks++; return hold ? gate.promise : undefined; } });
   await d.settled();
-  const before = d.state.asked.length;
+  looks = 0;
+  await d.settled(true);
+  const once = looks, before = d.state.asked.length; // looks at the hub that one Refresh takes
+  looks = 0;
   hold = true;
   await d.ask("/api/routing-page", { headers: { "X-Tokenlayer-Refresh": "1" } });
   // The hub is still being looked at: it changes now, after that look began, and Refresh is pressed again.
@@ -240,6 +278,7 @@ test("Refresh reads every open part again, also one that was being read when it 
   gate.resolve();
   const a = await d.settled();
   expect(a.accounts.map((c: any) => c.serves)).toEqual(["none", "all"]);
+  expect([once > 0, looks]).toEqual([true, 2 * once]); // the one that was held saw the hub of before; this is of a second one
   const again = d.state.asked.slice(before);
   for (const part of ["AS slot", "AS errors429", "groupUniqArray(credential)", "session_folder_days"]) expect(again.some((sql) => sql.includes(part))).toBeTrue();
 });

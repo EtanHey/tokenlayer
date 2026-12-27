@@ -51,6 +51,8 @@ const point = (along: number) => async (tab: any) => {
   const p = await tab.locator(".pool .plot").first().boundingBox();
   if (await tab.evaluate(() => navigator.maxTouchPoints > 0)) await tab.touchscreen.tap(p.x + p.width * along, p.y + 60); else await tab.mouse.move(p.x + p.width * along, p.y + 60);
 };
+/** By keyboard, an hour at a time, into the two hours whose requests name no account. */
+const twoDaysAgo = async (tab: any) => { await tab.locator(".pool .plot").first().focus(); await tab.keyboard.press("Home"); for (let i = 0; i < 51; i++) await tab.keyboard.press("ArrowLeft"); };
 const ask = async (tab: any) => { await tab.locator("#power").click(); await tab.mouse.move(2, 2); };
 const about = async (tab: any) => { await tab.locator(".pool .accts").first().click(); };
 const projects = async (tab: any) => { await tab.locator('#kind [data-value="projects"]').click(); if (await tab.evaluate(() => innerWidth > 600)) await tab.locator('#list [data-i="1"]').hover(); else await tab.locator("#who").evaluate((e: Element) => scrollTo(0, e.getBoundingClientRect().top - 130)); };
@@ -77,6 +79,7 @@ try {
     [["both-empty", { scene: "empty" }], ["off", { scene: "off" }], ["split", { scene: "split" }], ["paused", { scene: "paused" }], ["fable", { scene: "fable" }]],
     [["one", { scene: "one" }], ["three", { scene: "three", height: width < 600 ? 1500 : 1300 }], ["signed-out", { scene: "signedOut" }], ["unread", { scene: "unread" }], ["silent", { scene: "silent" }]],
     [["first-load", { net: { fail: false, hold: true, got: new Map() } }], ["failed", { act: refused }], ["change-failed", { act: unchanged }], ["not-confirmed", { scene: "pending" }], ["notice", { scene: "affinity" }]],
+    [["from-before", { scene: "still" }], ["both-asked", { scene: "both" }], ["nobody-asks", { scene: "idle" }], ["no-account", { scene: "loose", act: twoDaysAgo }]],
   ] as [string, Shot][][]) await Promise.all(group.map(([name, o]) => picture(`${width}-${name}`, "after", width, o)));
 
   // The recording: the hand over a card, 7d, the hand over its bars, the plan again, then Turn off, its question, Cancel.

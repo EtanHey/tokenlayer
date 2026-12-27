@@ -19,7 +19,8 @@ type Id = "a" | "b" | "c";
 /** Hours from now, from when to when the account served. */
 type Turns = [from: number, until: number][];
 type Account = { left: number; reset: number; fable: number; before: number; serves: Turns; five?: number; unread?: boolean; off?: "disabled" | "signed-out"; pause?: number; opusPause?: number };
-type Scene = { accounts: Partial<Record<Id, Account>>; order?: "off" | "split"; silent?: boolean; changing?: boolean; pending?: boolean; affinity?: boolean; since?: number; quiet?: boolean };
+/** `loose`: requests that name no account of the hub, some without any name and some of one that is gone. */
+type Scene = { accounts: Partial<Record<Id, Account>>; loose?: Turns; order?: "off" | "split"; silent?: boolean; changing?: boolean; pending?: boolean; affinity?: boolean; since?: number; quiet?: boolean };
 const LONG: Turns = [[-960, -872], [-790, -704], [-622, -536], [-454, -368], [-286, -204]], OTHER: Turns = [[-872, -790], [-704, -622], [-536, -454], [-368, -286], [-204, -78]];
 const north: Account = { left: 24, reset: 31.3, fable: 41, before: 9, serves: [...LONG, [-78, -53], [-47.5, -30], [-27, 0]] };
 const south: Account = { left: 96, reset: 107, fable: 98, before: 0, serves: [...OTHER, [-30, -27]] };
@@ -32,16 +33,24 @@ export const SCENES = {
   one: { accounts: { a: north } },
   three: { accounts: { a: north, b: south, c: { left: 71, reset: 140, fable: 80, before: 40, serves: [] } } },
   off: { accounts: { a: north, b: south }, order: "off" },
-  split: { accounts: { a: north, b: south }, order: "split" },
+  split: { accounts: { a: north, b: { ...south, serves: [...OTHER, [-30, 0]] } }, order: "split" },
+  /** south's week ends first now, so new work goes there, and north's threads run on: south has not been asked yet. */
+  still: { accounts: { a: { ...north, reset: 120 }, b: south } },
+  /** The same a little later: both are asked. */
+  both: { accounts: { a: { ...north, reset: 120 }, b: { ...south, serves: [...OTHER, [-30, -27], [-0.5, 0]] } } },
+  /** Nobody has asked for an hour. */
+  idle: { accounts: { a: { ...north, serves: [...LONG, [-78, -53], [-47.5, -30], [-27, -1]] }, b: south } },
+  /** The last requests name no account, and neither do some of two days ago. */
+  loose: { accounts: { a: { ...north, serves: [...LONG, [-78, -53], [-47.5, -30], [-27, -1]] }, b: south }, loose: [[-52, -50], [-0.4, 0]] },
   silent: { accounts: { a: north, b: south }, silent: true },
   /** Nobody has read south's week yet. */
   unread: { accounts: { a: north, b: { ...south, unread: true } } },
   /** The hub pauses north for three hours; south serves. */
-  paused: { accounts: { a: { ...north, pause: 3 }, b: south } },
+  paused: { accounts: { a: { ...north, pause: 3 }, b: { ...south, serves: [...OTHER, [-30, -27], [-0.2, 0]] } } },
   /** The five-hour limit of north is used up. */
-  five: { accounts: { a: { ...north, five: 2.5 }, b: south } },
+  five: { accounts: { a: { ...north, five: 2.5 }, b: { ...south, serves: [...OTHER, [-30, -27], [-0.2, 0]] } } },
   /** north has no Fable left, so Fable goes to south and the rest stays. */
-  fable: { accounts: { a: { ...north, fable: 0 }, b: south } },
+  fable: { accounts: { a: { ...north, fable: 0 }, b: { ...south, serves: [...OTHER, [-30, -27], [-8, 0]] } } },
   signedOut: { accounts: { a: north, b: { ...south, off: "signed-out" } } },
   disabled: { accounts: { a: north, b: { ...south, off: "disabled" } } },
   /** The plan was written and the hub still reads back the order before it. */
@@ -146,7 +155,7 @@ export function routingDashboard(o: Options = {}) {
 
   const has = (id: string) => models.filter((m) => !(fields[id]?.excluded_models ?? []).includes(m));
   const hub = { registry: async () => [...models], reloadBindings: async () => {}, catalog: async (id: string) => has(id),
-    observations: async () => { await o.look?.(); if (scene().silent) throw Error("Hub unavailable"); return look(); },
+    observations: async () => { const seen = look(); await o.look?.(); if (scene().silent) throw Error("Hub unavailable"); return seen; }, // as it was when it was asked, however long it is held
     patch: async (id: string, wanted: Partial<Fields>) => { state.patched.push({ id, fields: wanted }); if (!state.stuck) fields[id] = { ...fields[id], ...wanted }; } };
 
   /** The accounts' requests, hour by hour. */
@@ -164,9 +173,11 @@ export function routingDashboard(o: Options = {}) {
     const now = clock(), times = [...text.matchAll(/fromUnixTimestamp64Milli\((\d+)\)/g)].map((m) => Number(m[1])), rows = (list: unknown[]) => list as T[];
     if (/ORDER BY credential, meter, at/.test(text)) return rows(weeks(now, WEEK).filter((r) => r.at >= times[0]!));
     if (text.includes("intDiv(toUnixTimestamp(ts), 300) AS slot")) {
-      const out: { credential: string; slot: number }[] = [];
-      if (!scene().quiet) for (const id of ids()) for (const [x, y] of scene().accounts[id]!.serves)
-        for (let slot = Math.floor(Math.max(times[0]!, now + Math.max(x, -(scene().since ?? 1e6)) * H) / 300_000); slot * 300_000 < now + y * H; slot++) out.push({ credential: labelHash(id), slot });
+      const out: { credential: string; slot: number; last: number }[] = [];
+      const turns = (name: string, all: Turns) => { for (const [x, y] of all)
+        for (let slot = Math.floor(Math.max(times[0]!, now + Math.max(x, -(scene().since ?? 1e6)) * H) / 300_000); slot * 300_000 < now + y * H; slot++) out.push({ credential: name, slot, last: Math.floor(Math.min((slot + 1) * 300_000, now + y * H)) - 1 }); };
+      if (!scene().quiet) for (const id of ids()) turns(labelHash(id), scene().accounts[id]!.serves);
+      (scene().loose ?? []).forEach((turn, i) => turns(i % 2 ? "" : "gone", [turn]));
       return rows(out);
     }
     if (text.includes("AS first, count() AS n")) return rows([scene().quiet ? { first: 0, n: 0 } : { first: now - (scene().since ?? 50 * 24) * H, n: 900 }]);

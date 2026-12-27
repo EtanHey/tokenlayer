@@ -23,7 +23,7 @@ import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
   paceSQL, paceRowsWithin, PACE_LOOKBACKS, lookbackKey, paceWindowWords, type PaceLookback, historySQL, history as quotaHistory, weeklyGaps, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
-  SESSION_KEEP_DAYS, isSpan, bucketSQL, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
+  SESSION_KEEP_DAYS, isSpan, bucketSQL, momentSQL, spanBuckets, spanStartSQL, type TokenSpan, type AgentSpan, type SpendSpan } from "./overview";
 import { SPEND_ALL_SPANS, SPEND_BUCKET, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendAllSpan, type SpendMeta,
   type SpendQueryRow } from "./spend";
 import { arrangement, cappedUntil, outsideDelta, sessionsSQL, meterCapped } from "./advice";
@@ -145,13 +145,15 @@ export const burnSQL = `SELECT credential, window, toStartOfFifteenMinutes(at) A
  SETTINGS max_execution_time=10`;
 /** Tokens per bar for the Routing chart. `hour` is the bar's start in UTC ("YYYY-MM-DD hh:mm:ss"): the hour itself on
  * 48 h, or the Israel-clock six hours / day on 7 d and 30 d. */
-export function metricsSQL(span: TokenSpan) {
+/** `at`: the bars are those of this moment on the asker's clock, up to it; without one, the store's own. */
+export function metricsSQL(span: TokenSpan, at?: number) {
   const spec = TOKEN_SPANS[span];
+  const when = at === undefined ? `ts >= ${spanStartSQL(spec)}` : `ts >= ${momentSQL(spanBuckets(spec, at)[0]!)} AND ts <= ${momentSQL(at)}`;
   const bar = spec.bucketHours === 1 ? "toStartOfHour(ts)" : `toTimeZone(${bucketSQL("ts", spec.bucketHours)}, 'UTC')`;
   return `SELECT credential, model, ${bar} AS hour, count() AS requests,
  sum(total_tokens) AS tokens, countIf(status_code=429) AS errors429
  FROM tokenlayer.proxy_usage FINAL
- WHERE ts >= ${spanStartSQL(spec)}
+ WHERE ${when}
  GROUP BY credential, model, hour ORDER BY hour
  SETTINGS max_execution_time=10`;
 }
@@ -374,16 +376,18 @@ export function createHandler(o: {
         const { mode } = body;
         if (mode !== "off" && mode !== "partition")
           return json({ error: "Choose whether to turn the Fable split on or off." }, 400);
+        // When it was over, on this clock: what was read of the hub before that is the order of before.
+        const over = (answer: Response) => { answer.headers.set("X-Tokenlayer-At", String(routingPage.switched(mode === "off"))); return answer; };
         try {
-          return await locked(async () => {
+          return over(await locked(async () => {
             const s = await applyRouting(load(), mode, o.hub, {
               account: o.fableAccount, path, events: o.events, who: "dashboard",
               ch: o.ch.insert ? { insert: o.ch.insert.bind(o.ch) } : undefined,
             });
             return json(routingState(s));
-          }, path);
+          }, path));
         } catch {
-          return json({ error: "The hub could not confirm the change." }, 503);
+          return over(json({ error: "The hub could not confirm the change." }, 503));
         }
       }
     }
@@ -687,7 +691,7 @@ export function createHandler(o: {
     });
     const when = before.fableSplit === "fable-on-a" ? "split" : intent(before).fableSplit !== "reset-first" ? null : orders.some(x => x.week !== null || x.five !== null) ? "reset" : "no-clock";
     const home = all.findIndex(c => before.fableAccount && (c.email === before.fableAccount || c.id === before.fableAccount)), log = history();
-    return { applied: s.applied, reason: s.reason, mode: s.mode, when, rule: s.applied === "OFF" ? "off" : s.mode === "partition" || s.mode === "drain" ? when : null,
+    return { applied: s.applied, reason: s.reason, mode: s.mode, when, rule: s.applied === "OFF" ? "off" : s.applied === "UNKNOWN" ? null : s.mode === "partition" || s.mode === "drain" ? when : null,
       changing: !["OFF", "UNKNOWN"].includes(String(s.applied)) && !agree, fable: home < 0 ? null : accounts[home]!.key, accounts, events: log.events, lost: "skippedEvents" in log ? log.skippedEvents ?? null : 0 };
   }
   async function accounts(held = false) {

@@ -1,7 +1,7 @@
 // GET /api/limits is byte for byte that of main, although project() now also keeps each account's own line. Two ways: the
 // whole answer over invented readings at many times, and the forecast itself on random limits (orders, cooldowns,
 // five-hour limits, outages, levels not known, average weeks). Needs main in the git-ignored .local folder:
-//   mkdir -p .local/proof-base && git archive 75155140 | tar -x -C .local/proof-base
+//   mkdir -p .local/proof-base && git archive 34885591 | tar -x -C .local/proof-base
 // then: bun docs/proof/routing-page/same.ts
 import assert from "node:assert/strict";
 import { resolve } from "node:path";

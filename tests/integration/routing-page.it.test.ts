@@ -9,6 +9,7 @@ import { ClickHouse } from "../../src/lib/clickhouse";
 import { parseEnv } from "../../src/lib/env";
 import { labelHash } from "../../src/lib/hash";
 import { applySchema } from "../../src/lib/schema";
+import { spanBuckets } from "../../src/dashboard/overview";
 import { metricsSQL } from "../../src/dashboard/server";
 import { routingAnswer } from "../../src/routing/answer";
 import { beforeAll, test } from "../support/clickhouse-gate";
@@ -53,4 +54,31 @@ test("every part is answered through the hub's reader login, and who served is w
   expect([day.fam.opus!.reduce((x, y) => x + y, 0), day.limits!.reduce((x, y) => x + y, 0)]).toEqual([3000, 1]);
   expect(a.threads["3h"]!.rows.map((r) => r.title)).toContain("sb");
   expect(a.projects.week!.rows.reduce((n, r) => n + r.tokens, 0)).toBeGreaterThan(0);
+  // The last request that went through, to the millisecond, and no request without an account.
+  const last = (id: string) => a.accounts!.find((c) => c.name === id)!.last! - rows.filter((r) => r.id === id && !r.failed).at(-1)!.t;
+  expect([last("a"), last("b"), a.loose, a.loose_last]).toEqual([0, 0, [], null]);
+}, 40_000);
+
+test("weeks, days and bars are those of the one who asks, although the store's clock is still in the week before", async () => {
+  await writer.exec("TRUNCATE TABLE tokenlayer.proxy_usage");
+  const weekday = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", weekday: "short" });
+  // The Monday 00:00 that comes next, in Israel: ahead of the store's clock.
+  const real = Date.now, week = spanBuckets({ hours: 10 * 24, bucketHours: 24 }, real() + 8 * 24 * H).find((t) => t > real() && weekday.format(t) === "Mon")!;
+  const sql = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", ""), id = labelHash("a");
+  expect(week).toBeGreaterThan(real());
+  // One request an hour before that Monday, one a second after it, and one of nobody the hub knows.
+  await writer.insert("proxy_usage", [[week - H, 100, id], [week + 1_000, 7, id], [week + 2_000, 3, ""]].map(([t, n, credential], i) => ({ execution_id: "w" + i, ts: sql(t as number), credential, provider: "claude", model: "claude-opus-5-5", session_id: "s", total_tokens: n, failed: false, status_code: 0 })));
+  const card = { key: id, name: "a", handle: null, ids: ["a"], gone: null, models: ["claude-opus-5-5"], rank: 1, out: false, fable: false, week: null, pauses: [], five: null, saved: { left: null, kind: null, until: null, used: null, checked: null } };
+  const read = routingAnswer(reader, { limits: { plan: () => undefined, fresh: async () => { throw Error("not here"); } }, tokensSQL: metricsSQL, nameThreads: (all) => all.map((r) => ({ title: r.session_id, where: "", t3: false, threadId: null, copy: null })),
+    hub: async () => ({ applied: "ON", reason: "", mode: "partition", rule: "reset", when: "reset", changing: false, fable: null, accounts: [card], events: [], lost: 0 }) });
+  try {
+    Date.now = () => week + 5_000;
+    let a = await read();
+    while (read.working()) { await Bun.sleep(5); a = await read(); }
+    const tokens = (w: "week" | "lastweek") => a.projects[w]!.rows.reduce((n, r) => n + r.tokens, 0);
+    expect([a.failed, tokens("week"), tokens("lastweek")]).toEqual([["plan"], 10, 100]);
+    // The newest bar of each span holds what came after midnight, and the hour before is in the one before it.
+    for (const span of ["48h", "7d", "30d"] as const) expect([span, a.bars[span]!.by[id]!.fam.opus!.slice(-2)]).toEqual([span, [100, 7]]);
+    expect([a.accounts![0]!.last! - week, a.loose.length, a.loose_last! - week]).toEqual([1_000, 1, 2_000]);
+  } finally { Date.now = real; }
 }, 40_000);

@@ -26,7 +26,14 @@ test("each card says in a few words what its account does, in every state", asyn
     usual: [["24% left", "Serving now, its week ends first", "Fable 41% left"], ["96% left", "Next, about Sun 16:00", "Fable 98% left"]],
     first: [["0% left", "Empty now, back Mon 00:55", "Fable 18% left"], ["88% left", "Serving now, the other is empty", "Fable 98% left"]],
     empty: [["0% left", "Empty now, back Sun 04:37", "Fable 41% left"], ["0% left", "Empty now, back Tue 04:37", "Fable 12% left"]],
-    one: [["24% left", "Serving now, the only account", "Fable 41% left"]],
+    // With one account or three the controller does not confirm the order: no reason, and no time for what comes next.
+    one: [["24% left", "Serving now", "Fable 41% left"]],
+    three: [["24% left", "Serving now", "Fable 41% left"], ["96% left", "Waiting", "Fable 98% left"], ["71% left", "Waiting", "Fable 80% left"]],
+    // Where new work goes and whose requests went through are two things.
+    still: [["24% left", "Still used, by threads from before", "Fable 41% left"], ["96% left", "First in line, nothing served yet", "Fable 98% left"]],
+    both: [["24% left", "Still used, by threads from before", "Fable 41% left"], ["96% left", "Serving now, its week ends first", "Fable 98% left"]],
+    idle: [["24% left", "First in line, nothing served in 15 min", "Fable 41% left"], ["96% left", "Next, about Sun 16:00", "Fable 98% left"]],
+    loose: [["24% left", "First in line", "Fable 41% left"], ["96% left", "Next, about Sun 16:00", "Fable 98% left"]],
     off: [["24% left", "Serving now, the hub's own order", "Fable 41% left"], ["96% left", "Next, about Sun 16:00", "Fable 98% left"]],
     split: [["24% left", "Serving Fable now", "Fable 41% left"], ["96% left", "Serving Opus, Sonnet now", "Fable 98% left"]],
     unread: [["24% left", "Serving now, its week ends first", "Fable 41% left"], ["No reading", "Waiting", ""]],
@@ -36,9 +43,40 @@ test("each card says in a few words what its account does, in every state", asyn
     signedOut: [["24% left", "Serving now, the only account", "Fable 41% left"], ["No reading", "Signed out, on the hub", ""]],
     disabled: [["24% left", "Serving now, the only account", "Fable 41% left"], ["No reading", "Disabled, on the hub", ""]],
     /** The plan and the hub disagree: no time is said. */
-    changing: [["24% left", "Next", "Fable 41% left"], ["96% left", "Serving now", "Fable 98% left"]],
+    changing: [["24% left", "Still used, by threads from before", "Fable 41% left"], ["96% left", "First in line, nothing served yet", "Fable 98% left"]],
   };
   for (const [scene, rows] of Object.entries(want)) expect([scene, cards(await answer(scene as SceneName))]).toEqual([scene, rows]);
+});
+
+test("requests that are missing, failed or old make no claim, and an account that is out keeps its word", async () => {
+  const a = await answer("usual"), says = (x: any, now = NOW) => { const s = R.status(x, x.accounts[0], now); return [s.strong, s.rest, s.on]; };
+  expect(says(a)).toEqual(["Serving now", "its week ends first", true]);
+  for (const x of [{ ...a, served_at: null }, { ...a, failed: ["served"] }, { ...a, served_at: NOW - 6 * MIN }]) expect(says(x)).toEqual(["First in line", "", false]);
+  // The quarter of an hour counts back from when the requests were read, for all accounts from the same moment.
+  const last = (north: number, south: number) => ({ ...a, accounts: a.accounts.map((c: any, i: number) => ({ ...c, last: NOW - (i ? south : north) * MIN })) });
+  expect(says(last(14, 90))).toEqual(["Serving now", "its week ends first", true]);
+  expect(says(last(16, 1))).toEqual(["First in line", "nothing served yet", false]);
+  expect(says(last(16, 16))).toEqual(["First in line", "nothing served in 15 min", false]);
+  const paused = await answer("paused");
+  expect(R.status({ ...paused, accounts: paused.accounts }, paused.accounts[0], NOW).strong).toBe("Paused until 20:37");
+  expect(paused.accounts[0].last).toBeGreaterThan(NOW - MIN); // although its requests of just now are on record
+});
+
+test("a change made here holds until the hub was read after it, and is not offered twice", async () => {
+  const a = await answer("usual"), at = NOW + 5_000, of = (applied: string | null, to: string) => { const x = R.after(a, { at, to, applied }), w = R.orderWords(x.order, NOW + MIN); return [w.state, w.since, w.press, R.status(x, x.accounts[0], NOW + MIN).rest, R.noPlan(x)]; };
+  const wait = ["not known who serves", "No plan until the hub is read again"];
+  expect(of("OFF", "off")).toEqual(["Off", "since 17:37, every model may use either account", "Turn on", ...wait]);
+  expect(of("ON", "partition")).toEqual(["On", "since 17:37", "Turn off", ...wait]);
+  for (const applied of [null, "UNKNOWN"]) for (const to of ["off", "partition"]) expect(of(applied, to)).toEqual(["Not confirmed", "", "", ...wait]);
+  expect(of("APPLYING", "off").slice(0, 3)).toEqual(["Changing", "", ""]);
+  // A read that began after the change is the order now.
+  expect(R.after({ ...a, order: { ...a.order, at } }, { at, to: "off", applied: "OFF" }).order.state).toBe("on");
+});
+
+test("one form for a date: the weekday and time, with the day from six days on, and the month where the day could be another's", () => {
+  const day = 24 * H;
+  expect([0, 1, 5, 8, -8, 30].map((n) => R.clock(NOW + n * day, NOW))).toEqual(["17:37", "Sun 17:37", "Thu 17:37", "Sun 3, 17:37", "Fri 18, 17:37", "Mon 25 Jan, 17:37"]);
+  expect(R.orderWords({ state: "on", off: false, since: NOW - 8 * day, rule: "reset", when: "reset" }, NOW).since).toBe("since Fri 18, 17:37");
 });
 
 test("what could not be read again is said with its time, and never as now", async () => {
@@ -66,6 +104,10 @@ test("the past: who served comes from the requests; nobody and not known are two
   expect(R.servedAt(quiet, quiet.accounts[0], at(-57))).toBe("unknown");
   const young = await answer("young");
   expect([-40, -10].map((h) => R.servedAt(young, young.accounts[0], at(h)))).toEqual(["unknown", "own"]);
+  // A request of an account that is gone, or of none, was a request all the same: somebody served it, and nobody knows who.
+  const loose = await answer("loose"), [first] = loose.accounts;
+  expect([-51, -49, -0.2].map((h) => [R.servedAt(loose, first, at(h)), plain(R.said(loose, first, at(h), NOW)).at(-1)]))
+    .toEqual([["unknown", "not known who served"], ["nobody", "no request went through"], ["unknown", "not known who served"]]);
   // Up to where the requests were read, and no further.
   const early = { ...a, served_at: at(-1), accounts: a.accounts.map((c: any) => ({ ...c, served: [] })) };
   expect([-0.5, -2].map((h) => R.servedAt(early, early.accounts[0], at(h)))).toEqual(["unknown", "nobody"]);
@@ -84,8 +126,11 @@ test("at Now the hand says what the card says, and a time without a reading has 
 test("the moments ahead agree between the cards; nobody can serve only while both are empty", async () => {
   const words = async (scene: SceneName) => { const a = await answer(scene); return plain(a.accounts.map((c: any) => R.moments(a, c, NOW).map((m: any) => `${m.words} ${R.soonish(a, m.t, NOW)}`))); };
   expect(await words("usual")).toEqual([["Hands over Sun 16:00", "Back Mon 01:00"], ["Takes over Sun 16:00", "Hands over Thu 05:00", "Back Thu 05:00"]]);
-  expect(await words("one")).toEqual([["Empty Sun 16:00", "Back Mon 01:00"]]);
+  const alone = await answer("usual"); // nobody takes over from the only one
+  alone.accounts.pop();
+  expect(plain(R.moments(alone, alone.accounts[0], NOW).map((m: any) => m.words))).toEqual(["Empty", "Back"]);
   for (const scene of ["split", "pending", "unread"] as const) expect(await words(scene)).toEqual([[], []]);
+  expect(await words("three")).toEqual([[], [], []]);
   const a = await answer("empty"), [first] = plain(R.nobody(a, NOW + 240 * H));
   expect(first.map((t: number) => R.clock(t, NOW))).toEqual(["17:37", "Sun 04:37"]);
   expect(plain(R.nobody(await answer("usual"), NOW + 48 * H))).toEqual([]);
@@ -101,7 +146,7 @@ test("a list of this week or last week is that only until Monday 00:00; the othe
 });
 
 test("why there is no plan is said", async () => {
-  for (const [scene, why] of [["usual", null], ["split", "No plan while both serve"], ["pending", "No plan: the order is not confirmed"], ["unread", "No plan: one account has no reading"]] as const)
+  for (const [scene, why] of [["usual", null], ["split", "No plan while both serve"], ["pending", "No plan: the order is not confirmed"], ["three", "No plan: the order is not confirmed"], ["one", "No plan: the order is not confirmed"], ["unread", "No plan: one account has no reading"]] as const)
     expect([scene, R.noPlan(await answer(scene))]).toEqual([scene, why]);
 });
 
@@ -109,7 +154,7 @@ test("the order wears the name of the rule that runs, and the question before th
   const of = async (scene: SceneName) => { const { order } = await answer(scene), w = R.orderWords(order, NOW); return [w.name, w.state, w.since, w.press, R.question(order)]; };
   const off = "Every model will use both accounts at normal priority. ", on = "Everything will go to the account whose week resets first. When it runs out, the other takes over.";
   expect(await of("usual")).toEqual(["Soonest reset goes first", "On", "since Thu 18:01", "Turn off", off + "The account whose week resets first will no longer go first."]);
-  expect(await of("off")).toEqual(["Soonest reset goes first", "Off", "since 14:37, both accounts serve every model", "Turn on", on]);
+  expect(await of("off")).toEqual(["Soonest reset goes first", "Off", "since 14:37, every model may use either account", "Turn on", on]);
   expect(await of("split")).toEqual(["Fable split", "On", "since Thu 18:01, Fable goes to north.example", "Turn off", off + "Fable can use the other account’s weekly allowance too."]);
   expect((await of("pending")).slice(0, 4)).toEqual(["Soonest reset goes first", "Not confirmed", "", "Turn off"]);
   // Word for word what the page before this one asked.

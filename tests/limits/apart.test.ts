@@ -16,16 +16,19 @@ function check(p: ReturnType<typeof project>, what: string) {
   for (const o of p.own) expect([what, o.line.map(([t]) => t)]).toEqual([what, p.future.map(([t]) => t)]);
   p.future.forEach(([, sum], i) => expect(p.own.reduce((n, o) => n + o.line[i]![1], 0)).toBe(sum));
   // Empty at the same moment, and full again at the same moment.
-  if (p.own.length) expect([what, p.future.find(([, v]) => v === 0)?.[0] ?? null]).toEqual([what, p.empty_at]);
+  const zero = p.future.find(([, v]) => v === 0)?.[0] ?? null, twice = p.own.length > 0 && zero !== p.empty_at;
+  // The one exception, by name: two resets at one moment. The line steps through 0 between them, and nothing is empty for any time.
+  if (twice) expect([what, p.future.filter(([t]) => t === zero).at(-1)![1] > 0]).toEqual([what, true]);
   for (const r of p.resets.filter((r) => r.gain)) expect(p.own.find((o) => o.account === r.account)!.line).toContainEqual([r.t, 100]);
   // One serves at a time, and only while it has something left.
   const spans = p.own.flatMap((o) => o.serves.map(([from, until]) => ({ from, until, line: o.line }))).sort((a, b) => a.from - b.from);
   spans.forEach((s, i) => { if (i) expect(s.from).toBeGreaterThanOrEqual(spans[i - 1]!.until); expect(s.until).toBeGreaterThan(s.from); });
   for (const s of spans) for (const [t, left] of s.line) if (t > s.from && t < s.until) expect(left).toBeGreaterThan(0);
+  return twice;
 }
 
 test("on random pools the accounts' own lines add up to the total line at every moment", () => {
-  let steps = 0;
+  let steps = 0, twice = 0;
   for (let n = 0; n < 2000; n++) {
     const pool = Array.from({ length: pick([1, 2, 2, 2, 3]) }, (_, i): Account => {
       const shut = NOW + random() * 90 * H;
@@ -34,10 +37,10 @@ test("on random pools the accounts' own lines add up to the total line at every 
     });
     const pace = random() * 4, short = random() < 0.2 ? { left: pick([0, 40, 100]), reset: NOW + random() * 5 * H, share: 26 } : undefined;
     const p = project(pool, NOW, random() < 0.3 ? (t) => pace * (1 + Math.sin(t / 12 / H)) : pace, pick([undefined, "off", "partition"]), short);
-    // A pool that is empty only for a refill of the same moment is not empty: `empty_at` says so, and the first 0 is that one's.
-    if (p.empty_at === null || p.future.find(([, v]) => v === 0)?.[0] === p.empty_at) check(p, "pool " + n);
+    if (check(p, "pool " + n)) twice++;
     steps += p.future.length;
   }
+  expect(twice).toBeLessThan(20);
   expect(steps).toBeGreaterThan(20_000);
 });
 

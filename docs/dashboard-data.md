@@ -178,14 +178,22 @@ under [Routing page](#routing-page-routing-srcdashboardroutingjs).
   that has it and is not out. So it is known also when the hub does not do what the controller wants. The page then says
   "Next" without a time, because the plan and the hub disagree. `out` says why an account takes nothing (`empty`, `five`,
   `paused`, or `out` when nobody says why), and until when.
+- **What the card says** joins that with the requests that went through in the last 15 minutes, counted back from
+  `served_at` (`accounts[].last` is the last one): new work and a request, "Serving now"; new work and none, "First in
+  line" with "nothing served yet" (others have some) or "nothing served in 15 min" (nobody has); no new work but a request,
+  "Still used, by threads from before". When the requests are missing, failed or old it says "First in line" and claims
+  nothing. An account that is empty, paused or signed out keeps that word. Refused requests are not counted, so the page says
+  "served" and not "asked".
 - **The plan** (`line`, `plan`) is the forecast of Usage limits (`project()` in `src/limits/project.ts`), kept per account.
   At every moment the two lines add up to its total, and it runs out and comes back at the same times. `/api/limits` does
-  not hold it and is unchanged. There is no plan under the fixed split, while the order is not confirmed, and while an
-  account has no reading; the chart says which.
+  not hold it and is unchanged. There is no plan under the fixed split, while the order is not confirmed (always so with one
+  account or three, where the controller answers `UNKNOWN`), and while an account has no reading; the chart says which. An
+  order that is not confirmed gives no reason either.
 - **The past** (`past`, `served`) is what was read, and who served as the hub's requests say: five-minute slots with a
   request that did not fail. A pause ends a stretch only when it is long or another account served in it. A falling number
-  proves nothing: where no request says who served, the line is grey and the hand says "no requests recorded", or "not
-  known who served" before the first record.
+  proves nothing: where no request went through, the line is grey and the hand says "no request went through". Requests that
+  name no account of the hub (none, or one that is gone) are a list of their own (`loose`, `loose_last`): there, and before
+  the first record, the hand says "not known who served".
 - **Times** are said to ten minutes within three hours and to the hour after that, but a time the hub itself named ("Paused
   until 20:37") is said exactly, on the card, on the chart and beside the hand.
 - `order` has the rule that runs (`reset`, `split`, `no-clock`, `off`; `null` when not confirmed) and the one that would run
@@ -205,13 +213,18 @@ under [Routing page](#routing-page-routing-srcdashboardroutingjs).
   are then kept for ten minutes, also at Refresh, and the list says "Reading" until the first ones are there. No other query is
   taken (400, before the store is asked).
 - Days and weeks end when they end: "This week" and "Last week" are read again once Monday has begun, the 30 days with each new
-  day (Israel). The page does not draw a week's list after its Monday, also not from an answer it already had.
+  day (Israel). Every question holds the server's time (`momentSQL`), never the store's clock, so a store whose clock is
+  behind cannot put last week under "This week", and the bars and their numbers are of one moment. The page does not draw a week's list after its Monday, also not from an answer it already had.
 - `?uses=` in the page's address (`24h`, `week`, `lastweek`, `30d`; without it 3h) opens that list.
 - The page asks every 30 seconds in view, never while hidden. It checks an answer before anything changes (`usable`): one
   that is broken, or older than the one drawn, changes nothing. The last one is kept in the browser (`localStorage`,
   `tokenlayer.route.1`) without threads and projects, and drawn before anything is asked. After 5 minutes without a new
   reading nothing "serves now": the card says "Served at 17:37".
-- After a change the order card says "Changing" until the hub was read once more after it.
+- After a change the order card says "Changing" until the page has asked once more. Then it says what the hub was read to
+  have, and only a read of the hub that began after the change counts (`order.at` against the header `X-Tokenlayer-At` of the
+  `POST`). Until there is one it says what the `POST` confirmed, or "Not confirmed" without a button when it confirmed
+  nothing; nobody "serves" and there is no plan meanwhile. The server holds the same line for a page opened anew
+  ("Changing").
 - Cost on 11.3 M session rows and 1.0 M requests, invented (`docs/proof/routing-page/cost.ts`), under the login's limits:
   the first answer after a start takes 332 to 349 ms and reads 1.9 M rows; Refresh reads 1.4 M in about 50 ms. No question
   uses more than 189 MB (the history of Usage limits' forecast, once per start). The projects of 30 days are 12.2 M rows in

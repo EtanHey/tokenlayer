@@ -6720,7 +6720,9 @@ const ROUTE_NOW = SATURDAY + 37 * 60_000;
 type Gate = ReturnType<typeof Promise.withResolvers<void>>;
 /** `hold` keeps back the answers that come next, each made at once and handed out when it is let go, so two can overtake. */
 function serveRoute(scene: RouteScene = "usual") {
-  const state = { paths: [] as string[], posted: [] as { path: string; body: any; token: string | null }[], asked: 0, long: 0, forced: 0, held: [] as Gate[], hold: false, fail: false, down: false, broken: "", deaf: false, refuse: false, post: null as Gate | null };
+  const state = { paths: [] as string[], posted: [] as { path: string; body: any; token: string | null }[], asked: 0, long: 0, forced: 0, held: [] as Gate[], hold: false, fail: false, down: false, broken: "", deaf: false, refuse: false, post: null as Gate | null,
+    /** The hub is silent as soon as the change that comes next is done. */
+    thenDeaf: false };
   const server = serve(async (r) => {
     const { pathname, search } = new URL(r.url), headers = new Headers(r.headers);
     state.paths.push(pathname);
@@ -6728,7 +6730,9 @@ function serveRoute(scene: RouteScene = "usual") {
     if (r.method === "POST") {
       state.posted.push({ path: pathname, body: await r.clone().json(), token: r.headers.get("X-CSRF-Token") });
       if (state.post) await state.post.promise;
-      if (state.refuse) return Response.json({ error: "Hub unavailable (render test)" }, { status: 502 });
+      const done = state.refuse ? Response.json({ error: "Hub unavailable (render test)" }, { status: 502 }) : await dashboard.handler(new Request(r, { headers }));
+      if (state.thenDeaf) state.deaf = true;
+      return done;
     }
     if (pathname !== "/api/routing-page") return dashboard.handler(new Request(r, { headers }));
     state.asked++;
@@ -6996,7 +7000,7 @@ routeTest("Turn off asks first; Cancel and Escape send nothing; the same request
   expect((await routeRead()).ask).toBeNull();
   s.state.post.resolve();
   const off = await routeView((m) => m.order.state === "Off");
-  expect(off.order).toMatchObject({ since: "since 17:37, both accounts serve every model", press: "Turn on", error: null });
+  expect(off.order).toMatchObject({ since: "since 17:37, every model may use either account", press: "Turn on", error: null });
   expect(s.state.posted).toEqual([{ path: "/api/fable-split", body: { mode: "off" }, token: expect.stringMatching(/.{20}/) }]);
   expect([s.patched.length > 0, s.state.forced > forced]).toEqual([true, true]);
   await press("#power");
@@ -7009,6 +7013,7 @@ routeTest("Turn off asks first; Cancel and Escape send nothing; the same request
 routeTest("a change that failed is said, and stays said, beside what the hub has", async (s) => {
   await shared.goto(s.url);
   await routeView(first24);
+  setSystemTime(ROUTE_NOW + 1_000); // the read after the change is later than the one before it
   s.state.refuse = true;
   await press("#power");
   await press("#go");
@@ -7031,15 +7036,84 @@ routeTest("a change that failed is said, and stays said, beside what the hub has
   expect((await routeRead()).order).toMatchObject({ state: "Off", error: null });
 });
 
+routeTest("a change that worked does not jump back: the hub's word holds until it was read after the change", async (s) => {
+  const later = async (ms: number) => { setSystemTime(Date.now() + ms); await shared.evaluate(`window.clock = ${Date.now()}; true`); };
+  await shared.goto(s.url);
+  await routeView(first24);
+  await later(5_000);
+  s.state.hold = true;
+  await press("#refresh-now");
+  await until(shared, `"{}"`, () => s.state.held.length === 1);
+  const old = s.state.held.splice(0)[0]!; // read before the change, and still on its way
+  s.state.hold = false;
+  await later(5_000);
+  s.state.thenDeaf = true;
+  await press("#power");
+  await press("#go");
+  const off = { state: "Off", since: "since 17:37, every model may use either account", press: "Turn on", error: null };
+  const m = await routeView((x) => x.order.state === "Off" && x.stale); // Refresh is still busy: its own answer is the one held
+  expect(m.order).toMatchObject(off);
+  // The numbers stay, and nobody serves or is planned by an order of before.
+  expect(m.cards.map((c) => [c.left, c.words])).toEqual([["24% left", []], ["96% left", []]]);
+  expect(m.cards[0]!.soft).toEqual(["No plan until the hub is read again"]);
+  old.resolve();
+  await Bun.sleep(60);
+  expect((await routeRead()).order).toMatchObject(off);
+  // The next look that fails, and a page opened anew, still do not say the old order.
+  await press("#refresh-now");
+  expect((await routeView((x) => !x.busy)).order).toMatchObject(off);
+  await shared.goto(s.url);
+  expect((await routeView((x) => !x.busy && x.updated !== "Reading…")).order).toMatchObject({ state: "Changing", press: "Turn on" }); // the server's own answer
+  await later(10_000);
+  s.state.deaf = false;
+  await press("#refresh-now");
+  expect((await routeView((x) => !x.stale && !x.busy)).order).toMatchObject(off);
+  // A change without an answer: nobody knows, and nothing is offered, until the hub is read.
+  await later(5_000);
+  s.state.refuse = true;
+  await press("#power");
+  await press("#go");
+  expect((await routeView((x) => x.order.error !== null && !x.order.busy && !x.busy)).order).toMatchObject({ state: "Not confirmed", since: "", press: null });
+  await later(10_000);
+  s.state.deaf = false;
+  await press("#refresh-now");
+  expect((await routeView((x) => !x.stale && !x.busy)).order).toMatchObject({ state: "Off", press: "Turn on" });
+});
+
+routeTest("the rows' bars start where the plot starts; Now takes the place of one day; the hub's note is a line, not a box", async (s) => {
+  const measure = `JSON.stringify((() => { const box = (q) => document.querySelector(q)?.getBoundingClientRect(), note = getComputedStyle(document.getElementById("notice"));
+    return { plot: document.getElementById("days").getBoundingClientRect().left, track: box("#list .track")?.left, wide: innerWidth, days: [...document.querySelectorAll("#days .d")].map((d) => ({ text: d.textContent.trim(), seen: getComputedStyle(d).visibility !== "hidden", left: d.getBoundingClientRect().left, right: d.getBoundingClientRect().right })),
+      note: { shown: !document.getElementById("notice").hidden, back: note.backgroundColor, shadow: note.boxShadow, pad: note.padding } }; })())`;
+  await shared.goto(s.url);
+  await routeView((m) => first24(m) && m.rows.length === 5);
+  const wide = await until(shared, measure, (m) => m.track > 0);
+  expect(Math.abs(wide.track - wide.plot)).toBeLessThanOrEqual(1);
+  await shared.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+  await shared.goto(s.url);
+  await routeView(first24);
+  const small = await until(shared, measure, (m) => m.wide === 390 && m.days.length > 10), seen = small.days.filter((d: any) => d.seen);
+  seen.sort((a: any, b: any) => a.left - b.left);
+  expect(seen.map((d: any) => d.text.replace(/\s/g, ""))).toEqual(["We23", "Th24", "Fr25", "Now", "Su27", "Mo28", "Tu29", "We30", "Th31", "Fr1", "Sa2", "Su3", "Mo4", "Tu5"]);
+  seen.forEach((d: any, i: number) => i && expect([d.text, d.left >= seen[i - 1].right]).toEqual([d.text, true]));
+  s.swap("affinity");
+  await shared.goto(s.url);
+  await routeView((m) => m.order.notice !== null);
+  expect((await until(shared, measure, (m) => m.note.shown)).note).toEqual({ shown: true, back: "rgba(0, 0, 0, 0)", shadow: "none", pad: "0px" });
+}, {});
+
 /** What the page says in each state; checked in the test of all states and widths below, which opens every one of them. */
 const ROUTE_STATES: Partial<Record<RouteScene, object>> = {
-  off: { order: { name: "Soonest reset goes first", state: "Off", since: "since 14:37, both accounts serve every model", press: "Turn on" } },
-  split: { order: { name: "Fable split", state: "On", since: "since Thu 18:01, Fable goes to north.example" }, cards: [{ note: "Serving Fable now", soft: ["No plan while both serve"] }, { note: "Serving Opus, Sonnet now", on: true }] },
+  still: { cards: [{ note: "Still used by threads from before", on: true }, { note: "First in line nothing served yet", on: false }] },
+  both: { cards: [{ note: "Still used by threads from before", on: true }, { note: "Serving now its week ends first", on: true }] },
+  idle: { cards: [{ note: "First in line nothing served in 15 min", on: false }, { note: "Next about Sun 16:00", on: false }] },
+  loose: { cards: [{ note: "First in line", on: false }, { note: "Next about Sun 16:00", on: false }] },
+  off: { order: { name: "Soonest reset goes first", state: "Off", since: "since 14:37, every model may use either account", press: "Turn on" } },
+  split: { order: { name: "Fable split", state: "On", since: "since Thu 18:01, Fable goes to north.example" }, cards: [{ note: "Serving Fable now",soft: ["No plan while both serve"] }, { note: "Serving Opus, Sonnet now", on: true }] },
   paused: { cards: [{ note: "Paused until 20:37", on: false, words: ["Takes over 20:37", "Hands over Sun 19:00"] }, { note: "Serving now the other is paused" }] },
-  empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", soft: ["Back Tue 04:37", "nobody until Sun 04:37"] }] },
+  empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00", "Nobody until Sun 04:37"], soft: ["Back Tue 04:37"] }] },
   unread: { cards: [{ left: "24% left", soft: ["No plan: one account has no reading"] }, { left: "No reading", now: null, fable: "" }] },
-  one: { cards: [{ note: "Serving now the only account" }], order: { state: "Not confirmed", notice: "The hub says: readback unavailable or inventory changed" } },
-  three: { cards: [{ name: "north.example" }, { name: "south.example" }, { name: "west.example", note: "Next about Thu 05:00" }] },
+  one: { cards: [{ note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }], order: { state: "Not confirmed", notice: "The hub says: readback unavailable or inventory changed" } },
+  three: { order: { state: "Not confirmed" }, cards: [{ name: "north.example", note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }, { name: "south.example", note: "Waiting", words: [] }, { name: "west.example", note: "Waiting", words: [] }] },
   signedOut: { cards: [{}, { note: "Signed out on the hub", now: null, words: [], fable: "" }] },
   affinity: { order: { state: "On", notice: "Sessions that are already open may stay on their old account for now." } },
   pending: { order: { state: "Not confirmed", notice: "The hub says: readback unavailable or inventory changed" }, cards: [{ soft: ["No plan: the order is not confirmed"] }, {}] },
@@ -7113,7 +7187,7 @@ routeTest("a thread's id is copied, or shown to copy by hand", async (s) => {
 
 routeTest("changes: one line, opened to the log with its kinds, steps and ids", async (s) => {
   await shared.goto(s.url);
-  expect((await routeView(first24)).log).toBe("Changes Sat 26 Dec, 11:37 north.example: saved resets set to 2");
+  expect((await routeView(first24)).log).toBe("Changes Sat 11:37 north.example: saved resets set to 2");
   await press("#log-open");
   const open = await routeView((m) => m.log.includes("Newest first"));
   expect([open.focus, open.log.includes("south.example goes first Not confirmed")]).toEqual(["log-shut", true]);
@@ -7137,7 +7211,7 @@ routeTest("an account's address comes only after Show email, and goes with its p
   const holds = `(document.documentElement.outerHTML + Object.values(localStorage).join()).includes("@")`;
   await mouseOn(".pool .accts");
   const open = await routeView((m) => m.cards[0]!.panel !== null);
-  expect(open.cards[0]!.panel).toBe("Serves Every model Week ends Mon 00:55 Saved resets 2 Last read 17:36 Show email");
+  expect(open.cards[0]!.panel).toBe("New work Every model Week ends Mon 00:55 Saved resets 2 Last read 17:36 Show email");
   expect([await shared.evaluate(holds), s.state.posted]).toEqual([false, []]);
   await press(".pool .mail button");
   expect((await routeView((m) => m.cards[0]!.panel!.includes("@"))).cards[0]!.panel).toContain("one@north.example Hide");

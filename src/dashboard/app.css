@@ -1116,7 +1116,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .route .order .since { color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .route .order .btn { height: 32px; margin-left: auto; }
 .route .order .btn[aria-busy="true"] { opacity: 0.65; cursor: progress; }
-.route .order .notice { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.route .order .notice { flex-basis: 100%; margin: -4px 0 2px; padding: 0; background: none; box-shadow: none; color: var(--warning); font-size: 13.5px; overflow-wrap: anywhere; }
 .route .cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 36px; margin-bottom: 6px; }
 .route .cap .seg { height: 32px; }
 .route .cap .seg button { height: 28px; padding: 0 10px; font-size: 13px; }
@@ -1124,7 +1124,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .route .names li { display: flex; align-items: center; gap: 7px; }
 .route .names li.quiet { color: var(--ink-3); }
 .route #list { position: relative; border-radius: 8px; }
-.route .uses .row { position: relative; display: grid; grid-template-columns: calc(var(--facts) + var(--gut)) minmax(0, 1fr) 64px 40px; align-items: center; height: auto; min-height: 38px; padding: 0; font-variant-numeric: tabular-nums; }
+.route .uses .row { position: relative; display: grid; grid-template-columns: calc(var(--facts) + var(--gut)) minmax(0, 1fr) 78px 54px; column-gap: 0; align-items: center; height: auto; min-height: 38px; padding: 0; font-variant-numeric: tabular-nums; }
 .route .uses .row.two { min-height: 50px; }
 .route .uses .name { min-width: 0; padding-right: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .route .uses .name small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }
