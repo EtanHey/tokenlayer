@@ -72,7 +72,7 @@ const used = (left: number) => Math.round((100 - left) * 1000) / 1000;
 type Window = { used_pct: number | null; resets_at: string | null; off?: "weekly" | "unknown" };
 /** The pool's own value is its tighter window that still applies. */
 const poolOf = (id: string, weekly: Window, five_hour: Window) => {
-  const tight = tightest([five_hour, weekly]); // on a tie the five-hour window speaks, as before
+  const tight = tightest([five_hour, weekly]);
   return { id, used_pct: tight?.used_pct ?? null, resets_at: tight?.resets_at ?? null, weekly, five_hour };
 };
 
@@ -122,7 +122,7 @@ function agyLab(agy: AgyFile | null | undefined, v: Vendor | undefined, now: num
     const p = agy.pools.find(x => x.id === id);
     if (!p && !t.windows.some(w => w.id === id)) return [];
     const weekly = pick(id, p, "weekly"), five_hour = pick(id, p, "five_hour");
-    const bind = tightest([five_hour, weekly]); // on a tie the five-hour window speaks, as before
+    const bind = tightest([five_hour, weekly]);
     const bare = ({ at: _, ...w }: Picked): Window => w;
     return [{ row: { id, used_pct: bind?.used_pct ?? null, resets_at: bind?.resets_at ?? null, weekly: bare(weekly), five_hour: bare(five_hour) },
       at: bind?.at ?? NaN }];
@@ -134,7 +134,10 @@ function agyLab(agy: AgyFile | null | undefined, v: Vendor | undefined, now: num
 
 /** The tightest pool that still holds a current value; null when none does. */
 function tightest<P extends { used_pct: number | null; resets_at: string | null }>(pools: P[]) {
-  return pools.filter(p => p.used_pct !== null).reduce<P | null>((a, b) => a === null || b.used_pct! > a.used_pct! ? b : a, null);
+  // Preserve pool and five-hour precedence on ties unless only the other reset is known.
+  return pools.filter(p => p.used_pct !== null).reduce<P | null>((a, b) =>
+    a === null || b.used_pct! > a.used_pct! ||
+    (b.used_pct === a.used_pct && a.resets_at === null && b.resets_at !== null) ? b : a, null);
 }
 
 /** Codex and Grok Build: every limit the provider reports, each with its own value (null once past its own reset, or
@@ -179,9 +182,11 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
     } else {
       // Codex and Grok Build: a binding window that reset after the snapshot was read gives way to the tightest window
       // still current at `now` (the page does the same). With none current the reading is stale.
-      const until = (w: { resets_at: string | null }) => iso(w.resets_at) === null ? Infinity : Date.parse(iso(w.resets_at)!);
+      // A missing reset stays current, but ranks below every known reset that passed the filter.
+      const until = (w: { resets_at: string | null }, missing = Infinity) =>
+        iso(w.resets_at) === null ? missing : Date.parse(w.resets_at!);
       const binding = !past(iso(v.resets_at)) ? { pct: num(v.pct), resets_at: iso(v.resets_at) }
-        : (v.windows ?? []).filter(w => num(w.pct) !== null && until(w) > now).sort((a, b) => b.pct - a.pct || until(b) - until(a))
+        : (v.windows ?? []).filter(w => num(w.pct) !== null && until(w) > now).sort((a, b) => b.pct - a.pct || until(b, now) - until(a, now))
           .map(w => ({ pct: num(w.pct), resets_at: iso(w.resets_at) }))[0];
       if (binding) return { id, used_pct: binding.pct, resets_at: binding.resets_at, read_at, stale: false, source: "live" as const,
         pools, ...limitWindows(id, v, true, now) };
