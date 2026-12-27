@@ -4,6 +4,7 @@ import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { startLocalClickHouse } from '../src/lib/local-clickhouse';
 import type { ClickHouse } from '../src/lib/clickhouse';
+import { readScalar } from './scalar';
 const root = resolve(import.meta.dir, '../.local');
 mkdirSync(root, { recursive: true });
 const receipt = join(root, `r1-${process.env.RATCHET_RUN_ID ?? 'manual'}.json`);
@@ -124,7 +125,7 @@ async function measure(ingestOnly = false) {
     const bytes = Number((await ch.exec("SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database='tokenlayer' AND table='session_events'")).trim());
     if (!(bytes > 0) || await count() !== 50000) throw Error('invalid storage measurement');
     out['session-disk-bytes-10k'] = bytes / 5;
-    out['session-active-parts'] = Number((await ch.exec("SELECT count() FROM system.parts WHERE active AND database='tokenlayer' AND table='session_events'")).trim());
+    out['session-active-parts'] = await readScalar(ch, "SELECT count() FROM system.parts WHERE active AND database='tokenlayer' AND table='session_events'");
     return out;
   } finally { await local.stop(); rmSync(dir, { recursive: true, force: true }); }
 }
