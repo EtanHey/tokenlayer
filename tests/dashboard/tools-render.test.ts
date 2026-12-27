@@ -4776,8 +4776,14 @@ const AGENTS_TOUCH = `(() => {
   return JSON.stringify(out);
 })()`;
 
+// A fixture can reuse a previous server's port, so Chrome may already have its versioned scripts.
+async function loadWithoutCachedScripts(url: string) {
+  await shared.send("Network.clearBrowserCache");
+  await shared.goto(url);
+}
+
 agentsTest("three cards say how many work now, the last hour and a usual one, from one small answer and without overview.js", async (s) => {
-  await shared.goto(s.url);
+  await loadWithoutCachedScripts(s.url);
   const m = await agentsView((x) => x.both.left.startsWith("9"));
   expect(m.both).toMatchObject({ left: "9 working now", note: expect.stringMatching(/^\d+ in the last hour usually \d+$/), scale: [expect.stringMatching(/^\d+$/), "0"], unread: 0 });
   expect([m.m1.left, m.m4.left, m.updated, m.span, m.now, m.earlier, m.later]).toEqual(["3 working now", "6 working now", "Updated 17:37", "7d", false, true, false]);
@@ -5106,7 +5112,7 @@ function spendTest(name: string, body: (s: ReturnType<typeof serveSpend>) => Pro
 }
 
 spendTest("the total, its price, a bar a day and the projects, from one small answer and without overview.js", async (s) => {
-  await shared.goto(s.url);
+  await loadWithoutCachedScripts(s.url);
   const m = await spendSees((x) => x.rows.length > 0);
   expect(m).toMatchObject({ title: "This week", big: expect.stringMatching(/^\d+\.\d B tokens$/), cost: expect.stringMatching(/^\$\d,\d{3}\+ at API prices$/), bars: 4, faint: 0, updated: "Updated 17:37", stale: false, span: "Week", by: "Agent", now: false, earlier: true, later: false, doubt: "" });
   expect(m.ruler).toEqual(Array.from({ length: 7 }, (_, i) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", timeZone: "UTC" }).format(Date.parse(spendDay(i))).replace(",", "").replace(/^(\d+) (\w+)$/, "$2 $1")));
@@ -6867,7 +6873,7 @@ function routeTest(name: string, body: (s: ReturnType<typeof serveRoute>) => Pro
 }
 
 routeTest("who serves, why, and what comes next, from one answer of its own", async (s) => {
-  await shared.goto(s.url);
+  await loadWithoutCachedScripts(s.url);
   const m = await routeView(first24);
   expect(m.cards.map((c) => [c.name, c.left, c.note, c.fable, c.on, c.words, c.soft])).toEqual([
     ["north.example", "24% left", "Serving now its week ends first", "Fable 41% left", true, ["Back Mon 01:00", "Hands over Sun 16:00"].reverse(), []],
