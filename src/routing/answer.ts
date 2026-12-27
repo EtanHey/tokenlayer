@@ -264,7 +264,8 @@ export function routingAnswer(store: Store, source: {
     // One account serves at a time in the forecast. Under the fixed split two do, so there is no plan to draw then.
     const drawn = rule === "reset" || rule === "off";
     // What names no account of the hub stands in the row as one more: the others' pause in which it was asked is no pause.
-    const known_ = new Set(h?.accounts.map(a => a.key)), asked = h && served.value ? served.value.map(r => known_.has(r.key) ? r : { ...r, key: "" }) : [], spans = stretches(asked);
+    // A request dated after now (another machine's clock) is left out of the stretches and of `last`, until its time comes.
+    const known_ = new Set(h?.accounts.map(a => a.key)), asked = h && served.value ? served.value.filter(r => r.slot * SLOT <= now).map(r => known_.has(r.key) ? r : { ...r, key: "" }) : [], spans = stretches(asked);
     const spansOf = (key: string) => (spans.get(key) ?? []).flatMap(([x, y]): Span[] => y > from ? [[Math.max(x, from), Math.min(y, now)]] : []);
     const lastOf = (key: string) => asked.reduce<number | null>((n, r) => r.key === key && r.last > (n ?? 0) ? r.last : n, null);
     const log = h ? changes(h.events, id => names.get(id), now) : [], turned = h ? since(log, !off) : null;

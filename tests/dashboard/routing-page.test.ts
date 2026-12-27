@@ -76,6 +76,7 @@ test("a change made here holds until the hub was read after it, and is not offer
 test("one form for a date: the weekday and time, with the day from six days on, and the month where the day could be another's", () => {
   const day = 24 * H;
   expect([0, 1, 5, 8, -8, 30].map((n) => R.clock(NOW + n * day, NOW))).toEqual(["17:37", "Sun 17:37", "Thu 17:37", "Sun 3, 17:37", "Fri 18, 17:37", "Mon 25 Jan, 17:37"]);
+  expect(R.clock(Date.UTC(2026, 8, 14, 9), NOW)).toBe("Mon 14 Sep, 12:00"); // not "Sept"
   expect(R.orderWords({ state: "on", off: false, since: NOW - 8 * day, rule: "reset", when: "reset" }, NOW).since).toBe("since Fri 18, 17:37");
 });
 
@@ -86,6 +87,17 @@ test("what could not be read again is said with its time, and never as now", asy
   const p = await answer("paused");
   p.order.at = NOW + 4 * H;
   expect(R.status(p, p.accounts[0], NOW + 4 * H).strong).not.toContain("Paused");
+});
+
+test("an old order is joined with the requests of its own quarter of an hour, never with later ones", async () => {
+  const a = await answer("usual"), at = NOW - 9 * MIN, later = NOW + MIN; // only the looks at the hub have failed since `at`
+  const says = (served: number[][], serves = "all", more = {}) => { const x = { ...a, ...more, order: { ...a.order, at }, accounts: a.accounts.map((c: any, i: number) => i ? c : { ...c, serves, served, last: NOW }) }, s = R.status(x, x.accounts[0], later); return [s.strong, s.rest].filter(Boolean).join(", "); };
+  const from = (x: number, y: number) => [[at + x * MIN, at + y * MIN]];
+  expect([says(from(4, 9)), says(from(4, 9), "none")]).toEqual(["First in line at 17:28", "waited at 17:28"]); // the one request came after it
+  expect(says(from(-2, 9))).toBe("First in line at 17:28"); // the slot of that moment: before or after it is not known
+  expect([says(from(-60, 9)), says(from(-60, 9), "none"), says(from(-60, -14))]).toEqual(["Served at 17:28", "Still used at 17:28", "Served at 17:28"]);
+  expect([says(from(-60, -16)), says([])]).toEqual(["First in line at 17:28", "First in line at 17:28"]);
+  for (const served_at of [null, at - 6 * MIN]) expect(says(from(-60, -7), "all", { served_at })).toBe("First in line at 17:28");
 });
 
 test("a time the hub named is the same on the card, over the chart and beside the hand", async () => {
@@ -207,4 +219,14 @@ test("a part the server could not read stays as it was; the others are the new o
   expect(plain(a.accounts.map((c: any) => [c.left, c.serves]))).toEqual([[24, "none"], [96, "all"]]); // the old numbers, today's order
   expect([a.plan_at, Object.keys(a.bars), Object.keys(a.threads)]).toEqual([was.plan_at, ["48h", "7d", "30d"], ["3h", "24h"]]);
   expect(R.filled(was, null)).toBe(was);
+});
+
+test("the plan of before comes back only under an order the server draws one for; what was read stays", async () => {
+  const was = await answer("usual"), next = plain(was);
+  Object.assign(next, { plan_at: null, empty_at: null, failed: ["plan"], accounts: next.accounts.map((c: any) => ({ ...c, left: null, past: [], line: [], plan: [] })) });
+  const before = { ...was, empty_at: NOW + H };
+  for (const [rule, has] of [["reset", true], ["off", true], ["split", false], ["no-clock", false], [null, false]] as const) {
+    const a = R.filled(R.usable({ ...next, order: { ...next.order, rule } }), before);
+    expect([rule, a.empty_at, ...plain(a.accounts.map((c: any) => [c.line.length > 0, c.plan.length > 0, c.left, c.past.length > 0]))]).toEqual([rule, has ? NOW + H : null, [has, has, 24, true], [has, has, 96, true]]);
+  }
 });

@@ -438,7 +438,8 @@ export function createHandler(o: {
           const asked = u.search.slice(1), long = asked === "projects=30d";
           if (asked && !long) return json({ error: "Invalid projects" }, 400);
           server?.timeout(r, 20);
-          const response = json(await routingPage(r.headers.get("X-Tokenlayer-Refresh") === "1", long));
+          const came = Date.now(), response = json(await routingPage(r.headers.get("X-Tokenlayer-Refresh") === "1", long));
+          response.headers.set("X-Tokenlayer-At", String(came)); // when it was asked, on this clock: the page's may be wrong
           if (routingPage.working(long)) response.headers.set("X-Tokenlayer-Pending", "1");
           return response;
         }

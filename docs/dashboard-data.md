@@ -224,7 +224,9 @@ under [Routing page](#routing-page-routing-srcdashboardroutingjs).
   have, and only a read of the hub that began after the change counts (`order.at` against the header `X-Tokenlayer-At` of the
   `POST`). Until there is one it says what the `POST` confirmed, or "Not confirmed" without a button when it confirmed
   nothing; nobody "serves" and there is no plan meanwhile. The server holds the same line for a page opened anew
-  ("Changing").
+  ("Changing"). When the `POST` brings no time, the page turns its own clock's into the server's with the next `GET`, whose
+  `X-Tokenlayer-At` says when it arrived there. The time of the last change is kept beside the kept answer
+  (`tokenlayer.route.changed`): one whose `order.at` is older is neither kept nor drawn, whichever tab it is from.
 - Cost on 11.3 M session rows and 1.0 M requests, invented (`docs/proof/routing-page/cost.ts`), under the login's limits:
   the first answer after a start takes 332 to 349 ms and reads 1.9 M rows; Refresh reads 1.4 M in about 50 ms. No question
   uses more than 189 MB (the history of Usage limits' forecast, once per start). The projects of 30 days are 12.2 M rows in

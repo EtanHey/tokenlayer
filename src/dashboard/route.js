@@ -13,7 +13,7 @@
   const SPANS = { "48h": { n: 48, starts: null }, "7d": { n: 28, starts: ["00:00", "06:00", "12:00", "18:00"] }, "30d": { n: 30, starts: ["00:00"] } };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const fmt = (o) => { const f = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hourCycle: "h23", ...o }); return (t) => f.format(t); };
-  const hm = fmt({ hour: "2-digit", minute: "2-digit" }), wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), mon = fmt({ month: "short" });
+  const hm = fmt({ hour: "2-digit", minute: "2-digit" }), wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), month = fmt({ month: "long" }), mon = (t) => month(t).slice(0, 3); // the short form is "Sept" in some browsers
   const ymd = fmt({ year: "numeric", month: "numeric", day: "numeric" }), date = (t) => `${dn(t)} ${mon(t)}`;
   /** As Usage limits writes it: "Tue 16:09"; six days or more away "Tue 3, 16:09". Beyond twenty days the 3rd could be another
    * month's, so that is said too. */
@@ -64,6 +64,9 @@
     const near = (t) => t !== null && t > a.served_at - RECENT;
     return near(c.last) ? "own" : near(a.loose_last) ? null : a.accounts.some((x) => x !== c && near(x.last)) ? "other" : "nobody";
   }
+  /** Whether an account served in the quarter of an hour that ended at `at`, by its stretches: `last` may be from after it. A
+   * stretch is of five-minute slots, so one that began in the slot of `at` may be from after it too, and is not counted. */
+  const servedBy = (a, c, at) => a.served_at !== null && at - a.served_at <= LATE && c.served.some(([x, y]) => x + 5 * MIN <= at && y > at - RECENT);
   /** The card's line under its number: [what it does, the words after it]. `on`: it serves now. `serves` is where the hub sends
    * new work; threads that began elsewhere stay there. So only an account with requests of its own is said to serve. */
   function status(a, c, now) {
@@ -71,7 +74,7 @@
     if (c.gone) return say(c.gone === "disabled" ? "Disabled" : "Signed out", "on the hub");
     if (!a.order || c.serves === null) return say("", a.order ? "not known who serves" : "");
     const on = c.serves !== "none", names = Array.isArray(c.serves) ? " " + c.serves.join(", ") : "";
-    const late = old(a.order.at, now), who = lately(a, c, late ? a.order.at : now), at = clock(a.order.at, now), first = "First in line" + (names && " for" + names);
+    const late = old(a.order.at, now), who = !late ? lately(a, c, now) : servedBy(a, c, a.order.at) ? "own" : null, at = clock(a.order.at, now), first = "First in line" + (names && " for" + names);
     if (late) return on ? say(who === "own" ? `Served${names} at ${at}` : `${first} at ${at}`) : who === "own" && !c.out ? say(`Still used at ${at}`) : say("", `waited at ${at}`);
     // Refused requests are not in the record, so it is "served" and not "asked".
     if (on) return who === "own" ? say(`Serving${names} now`, names ? "" : reason(a, c, now), true) : say(first, who === "other" ? "nothing served yet" : who === "nobody" ? "nothing served in 15 min" : "");
@@ -282,9 +285,11 @@
     // Without the hub no request has an account, so they stay as they were read too.
     if (!a.accounts) for (const k of ["accounts", "order", "off", "log", "lost", "served_at", "loose", "loose_last"]) out[k] = was[k];
     if (a.plan_at === null && was.plan_at !== null && was.accounts) {
+      // The plan of before only under an order the server draws one for (`drawn` in answer.ts); what was read stays in any case.
+      const drawn = !!out.order && ["reset", "off"].includes(out.order.rule), keys = ["left", "reset", "read_at", "fable", "fable_until", "past", "back", ...(drawn ? ["line", "plan"] : [])];
       out.plan_at = was.plan_at;
-      out.empty_at = was.empty_at;
-      out.accounts = out.accounts.map((c) => { const w = was.accounts.find((x) => x.key === c.key); return !w || c.gone ? c : { ...c, ...Object.fromEntries(["left", "reset", "read_at", "fable", "fable_until", "past", "back", "line", "plan"].map((k) => [k, w[k]])) }; });
+      out.empty_at = drawn ? was.empty_at : null;
+      out.accounts = out.accounts.map((c) => { const w = was.accounts.find((x) => x.key === c.key); return !w || c.gone ? c : { ...c, ...Object.fromEntries(keys.map((k) => [k, w[k]])) }; });
     }
     if (a.served_at === null && was.served_at !== null && was.accounts) {
       for (const k of ["served_at", "loose", "loose_last"]) out[k] = was[k];
@@ -301,7 +306,7 @@
   // ---------- the page ----------
   const $ = (id) => document.getElementById(id);
   const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const KEPT = "tokenlayer.route.1", EASE = "cubic-bezier(0.23, 1, 0.32, 1)";
+  const KEPT = "tokenlayer.route.1", CHANGED = "tokenlayer.route.changed", EASE = "cubic-bezier(0.23, 1, 0.32, 1)";
   const icon = (d, w = 1.6) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   const ICON = { open: icon('<path d="m3.5 6 4.5 4.5L12.500 6"/>'), clock: icon('<circle cx="8" cy="8" r="6"/><path d="M8 4.6V8l2.2 1.4"/>'), check: icon('<path d="m3.5 8.5 3 3 6-7"/>', 1.7),
     copy: icon('<rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.2V3c0-.8-.6-1.5-1.5-1.5H4C3.2 1.5 2.5 2.2 2.5 3v5c0 .9.7 1.5 1.5 1.5h.2"/>', 1.5) };
@@ -713,8 +718,10 @@
       if (!r.ok) throw Error("HTTP " + r.status);
       ({ applied } = await r.json());
     } catch { wrong = "Could not confirm the change. Check the order before trying again."; }
-    // Without the server's time it is over now, and in any case after what this page holds, also where this Mac's clock is behind.
-    change = { at: at > 0 ? at : Math.max(Date.now(), raw.order ? raw.order.at + 1 : 0), to: mode_, applied };
+    // Without the server's time it is over now by this Mac's clock (`mine`), until the next answer says how far that one is off (`get`).
+    const mine = Date.now();
+    change = { at: at > 0 ? at : Math.max(mine, raw.order ? raw.order.at + 1 : 0), mine: at > 0 ? null : mine, to: mode_, applied };
+    mark(change.at);
     try { localStorage.removeItem(KEPT); } catch { /* No store: nothing of before is kept there. */ }
     // Until the hub was read once more after the change, the card does not say what it was before it. A hidden page waits.
     while (document.hidden) await new Promise((seen) => document.addEventListener("visibilitychange", seen, { once: true }));
@@ -921,8 +928,16 @@
 
   /** Reads once. True while the server works on a newer answer than the one it gave. */
   async function get(force, mine) {
-    const r = await fetch("/api/routing-page" + (long() ? "?projects=30d" : ""), { cache: "no-store", signal: AbortSignal.timeout(20e3), headers: force ? { "X-Tokenlayer-Refresh": "1" } : {} });
+    const sent = Date.now(), r = await fetch("/api/routing-page" + (long() ? "?projects=30d" : ""), { cache: "no-store", signal: AbortSignal.timeout(20e3), headers: force ? { "X-Tokenlayer-Refresh": "1" } : {} });
     if (!r.ok) throw Error("HTTP " + r.status);
+    // The question reached the server at `came` on its clock, and left here at `sent`: a change of before that, on the server's
+    // clock. The way there counts as "before the change", so a read of before it is never taken for one after it.
+    const came = Number(r.headers.get("X-Tokenlayer-At") ?? NaN);
+    if (change && change.mine !== null && came > 0) {
+      const was = change.at;
+      change = { ...change, at: change.mine + came - sent, mine: null };
+      mark(change.at, was);
+    }
     const got = usable(await r.json()) || bad();
     // A late answer changes nothing: not when something was asked after it, and not when it is from before what is drawn.
     if (mine !== turn) return false;
@@ -933,7 +948,7 @@
     try { show(a); } catch (e) { show(was); throw e; } // one that cannot be drawn is a failed read: what stood there stays
     try {
       const other = kept(), { threads, projects, ...rest } = a; // another tab may have kept a newer one
-      if (a.accounts && !change && (!other || other.at <= a.at)) localStorage.setItem(KEPT, JSON.stringify(rest));
+      if (a.accounts && !change && a.order.at >= marked() && (!other || other.at <= a.at)) localStorage.setItem(KEPT, JSON.stringify(rest));
     } catch { /* A full or blocked store only costs the next page its head start. */ }
     return more;
   }
@@ -975,11 +990,15 @@
     tell();
     if (!running && (answer.blank || Date.now() - answer.at > 15e3)) void ask(false);
   };
-  /** The answer of the last visit, unless it is too old to help or from a clock that was wrong. */
+  /** The last change made in this browser, on the server's clock, beside the kept answer: another tab may still hold, and keep,
+   * an answer of before it. `was`: the time this page had put there for the same change. A later one of another tab stays. */
+  const marked = () => Number(localStorage.getItem(CHANGED)) || 0;
+  function mark(at, was) { try { const t = marked(); if (t === was || t < at) localStorage.setItem(CHANGED, String(at)); } catch { /* No store: nothing is kept there either. */ } }
+  /** The answer of the last visit, unless it is too old to help, from a clock that was wrong, or from before the last change. */
   function kept() {
     try {
       const a = usable(JSON.parse(localStorage.getItem(KEPT))), age = a && Date.now() - a.at;
-      if (a && age < BACK && age > -LATE) return a;
+      if (a && age < BACK && age > -LATE && (!a.order || a.order.at >= marked())) return a;
       localStorage.removeItem(KEPT);
     } catch { /* No store: the page starts without one. */ }
     return null;

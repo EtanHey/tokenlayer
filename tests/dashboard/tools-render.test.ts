@@ -7080,6 +7080,64 @@ routeTest("a change that worked does not jump back: the hub's word holds until i
   expect((await routeView((x) => !x.stale && !x.busy)).order).toMatchObject({ state: "Off", press: "Turn on" });
 });
 
+routeTest("a change without the server's time holds on the server's clock, with this Mac's ten minutes ahead or behind", async (s) => {
+  let at = ROUTE_NOW;
+  for (const off of [10, -10]) {
+    const later = async (ms: number) => { at += ms; setSystemTime(at); await shared.evaluate(`window.clock = ${at + off * 60_000}; true`); };
+    s.state.deaf = s.state.thenDeaf = s.state.refuse = false;
+    await shared.goto(s.url);
+    await routeView(first24);
+    // The server reads the hub once more, and that answer is still on its way when the change is made.
+    await later(11_000);
+    s.state.hold = true;
+    await press("#refresh-now");
+    await until(shared, `"{}"`, () => s.state.held.length === 1);
+    s.state.hold = false;
+    await later(5_000);
+    s.state.refuse = s.state.thenDeaf = true;
+    await press("#power");
+    await press("#go");
+    // The hub is silent now: the server's last look is from before the change, and later than what the page held.
+    expect([off, (await routeView((x) => x.order.error !== null && !x.order.busy)).order]).toMatchObject([off, { state: "Not confirmed", press: null }]);
+    s.letGo();
+    await later(11_000);
+    s.state.deaf = false;
+    await routeView((x) => !x.busy);
+    await press("#refresh-now");
+    expect([off, (await routeView((x) => !x.busy)).order]).toMatchObject([off, { state: "On", press: "Turn off" }]);
+  }
+});
+
+routeTest("an answer from before the last change is neither kept nor drawn, whichever tab it is from", async (s) => {
+  const later = async (ms: number) => { setSystemTime(Date.now() + ms); await shared.evaluate(`window.clock = ${Date.now()}; true`); };
+  const kept = `localStorage.getItem("tokenlayer.route.1")`;
+  await shared.goto(s.url);
+  await routeView((m) => first24(m) && m.kept.includes("north.example"));
+  const old = await shared.evaluate(kept) as string;
+  await later(11_000);
+  await press("#power");
+  await press("#go");
+  await routeView((m) => m.order.state === "Off" && !m.order.busy);
+  expect(JSON.parse(await shared.evaluate(kept)).order.off).toBe(true);
+  // Another tab puts its answer of before the change back, and the page is opened anew with nothing else to draw.
+  await shared.evaluate(`localStorage.setItem("tokenlayer.route.1", ${JSON.stringify(old)}); true`);
+  s.state.hold = true;
+  await shared.goto(s.url);
+  const m = await routeRead();
+  expect([m.cards, m.order.state]).toEqual([[], "Reading…"]);
+  s.letGo();
+  await routeView((x) => x.order.state === "Off" && !x.busy);
+  // This page is the other tab now: the change was made elsewhere, after what it reads.
+  await shared.evaluate(`localStorage.removeItem("tokenlayer.route.1"); localStorage.setItem("tokenlayer.route.changed", "${Date.now() + 15_000}"); true`);
+  await later(11_000);
+  await press("#refresh-now");
+  await routeView((x) => !x.busy);
+  expect(await shared.evaluate(kept)).toBeNull();
+  await later(11_000);
+  await press("#refresh-now");
+  await routeView((x) => !x.busy && x.kept.includes("north.example"));
+});
+
 routeTest("the rows' bars start where the plot starts; Now takes the place of one day; the hub's note is a line, not a box", async (s) => {
   const measure = `JSON.stringify((() => { const box = (q) => document.querySelector(q)?.getBoundingClientRect(), note = getComputedStyle(document.getElementById("notice"));
     return { plot: document.getElementById("days").getBoundingClientRect().left, track: box("#list .track")?.left, wide: innerWidth, days: [...document.querySelectorAll("#days .d")].map((d) => ({ text: d.textContent.trim(), seen: getComputedStyle(d).visibility !== "hidden", left: d.getBoundingClientRect().left, right: d.getBoundingClientRect().right })),
