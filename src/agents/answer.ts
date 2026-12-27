@@ -109,26 +109,30 @@ export function agentsAnswer(store: Store, warm = false) {
   const days = new Map<number, { at: number; waits: Partial<Record<Mac, number>> }>();
   const newest = { m1: 0, m4: 0 }; // each Mac's newest event
 
-  /** Reads whole days, `first` to before `end`, and keeps them. */
+  /** Reads whole days, `first` to before `end`. Nothing is kept before `put`: a count that fails must change nothing. */
   async function readDays(first: number, end: number, { now, words }: Pick<Base, "now" | "words">, signal?: AbortSignal) {
     const from = midnight(first), to = Math.min(now, midnight(end)), today = dayOf(now);
     const rows = await ask<Row>(daysSQL(from, to, midnight(today - USUAL_DAYS - 1)), signal);
     const inside = { h: (k: number) => k * H >= from && k * H < to, w: (k: number) => k * SLOT > from && k * SLOT <= to, q: (k: number) => k >= first * 4 && k < end * 4 };
-    for (const kind of ["h", "q", "w"] as const) for (const k of kept[kind].keys()) if (inside[kind](k)) kept[kind].delete(k);
-    for (const r of rows) {
-      const k = Number(r.k), mac = r.machine === "" ? "both" : r.machine as Mac;
-      if (mac !== "both") newest[mac] = Math.max(newest[mac], Number(r.last));
-      if (!inside[r.kind](k)) continue; // a window that reaches over the edge is not whole
-      const cell = kept[r.kind].get(k) ?? {};
-      cell[mac] = Number(r.n);
-      kept[r.kind].set(k, cell);
-    }
-    for (let day = first; day < Math.min(end, today); day++) {
-      const waits: Partial<Record<Mac, number>> = {}, closed = midnight(day + 1) + CLOSES;
-      for (const m of MACS) if ((words[m].heard || newest[m]) && (words[m].heard ? words[m].settled : newest[m]) < closed) waits[m] = words[m].any || newest[m];
-      days.set(day, { at: now, waits });
-      failed.delete(day);
-    }
+    const found = { m1: 0, m4: 0 }; // each Mac's newest event in these rows
+    for (const r of rows) if (r.machine !== "") found[r.machine as Mac] = Math.max(found[r.machine as Mac], Number(r.last));
+    return { found, put() {
+      for (const m of MACS) newest[m] = Math.max(newest[m], found[m]);
+      for (const kind of ["h", "q", "w"] as const) for (const k of kept[kind].keys()) if (inside[kind](k)) kept[kind].delete(k);
+      for (const r of rows) {
+        const k = Number(r.k), mac = r.machine === "" ? "both" : r.machine as Mac;
+        if (!inside[r.kind](k)) continue; // a window that reaches over the edge is not whole
+        const cell = kept[r.kind].get(k) ?? {};
+        cell[mac] = Number(r.n);
+        kept[r.kind].set(k, cell);
+      }
+      for (let day = first; day < Math.min(end, today); day++) {
+        const waits: Partial<Record<Mac, number>> = {}, closed = midnight(day + 1) + CLOSES;
+        for (const m of MACS) if ((words[m].heard || newest[m]) && (words[m].heard ? words[m].settled : newest[m]) < closed) waits[m] = words[m].any || newest[m];
+        days.set(day, { at: now, waits });
+        failed.delete(day);
+      }
+    } };
   }
   /** Is a closed day not kept yet, or due to be read again? */
   function due(day: number, { now, words }: Pick<Base, "now" | "words">) {
@@ -161,38 +165,39 @@ export function agentsAnswer(store: Store, warm = false) {
     const base = latest, stretch = base && !older ? next(base) : null;
     if (!base || !stretch) return;
     const [first, end] = stretch;
-    older = readDays(first, end, base).then(() => { size = STRETCH; misses = 0; }, () => {
+    older = readDays(first, end, base).then(read => { read.put(); size = STRETCH; misses = 0; }, () => {
       if (end - first > 1) { size = (end - first) >> 1; return; }
       size = 1;
       miss(first, base.now);
       if (++misses > 1) rest = base.now + RETRY;
-    }).then(() => publish(latest!)).catch(() => {}).finally(() => { older = undefined; catchUp(); });
+    }).then(async () => { const b = latest!; await lateCounts(b); if (b === latest) last = compose(b); }).catch(() => {}).finally(() => { older = undefined; catchUp(); });
   }
 
   // ---------- the answer ----------
   let latest: Base | undefined, last: AgentsAnswer | undefined;
+  /** A Mac's last sign: its last good word, or its newest event when it never gave one. */
+  const lastOf = (m: Mac, words: Base["words"], found?: Record<Mac, number>) => words[m].heard || Math.max(newest[m], found?.[m] ?? 0);
   /** From when to when each Mac is known. One without a single good word is known by its rows; one with neither is not known. */
   function knownOf({ now, words }: Base) {
     const known = { m1: [Infinity, -Infinity], m4: [Infinity, -Infinity] } as Record<Mac, [number, number]>;
     for (const m of MACS) {
       let first = words[m].first || Infinity;
       for (const [k, cell] of kept.h) if (cell[m]) first = Math.min(first, k * H);
-      const end = words[m].heard || newest[m];
+      const end = lastOf(m, words);
       if (end) known[m] = [first, now - end > LATE ? end : now];
     }
     return known;
   }
-  /** Works the answer out from what is kept, and puts it in the place of the last one unless a newer count is there. */
-  async function publish(b: Base) {
-    // A late Mac's count at its last word. An older day can bring a Mac without words a later last event, so it is looked at again.
-    for (let missing: Mac[]; ;) {
-      const known = knownOf(b);
-      missing = MACS.filter(m => known[m][1] > 0 && known[m][1] < b.now && b.then[m]?.at !== known[m][1]);
-      if (!missing.length) break;
-      await Promise.all(missing.map(async m => { const at = known[m][1]; b.then[m] = { at, n: countOf(await ask<Count>(countsSQL(at)), m).now }; }));
+  /** Each late Mac's count at its last sign, one after the other: behind an answer, one of the two places stays free for today.
+   * Rows can bring a Mac without words a later sign, also rows that are not put in place yet (`found`), so it looks again. */
+  async function lateCounts(b: Base, found?: Record<Mac, number>) {
+    const missing = (m: Mac) => { const at = lastOf(m, b.words, found); return at > 0 && b.now - at > LATE && b.then[m]?.at !== at; };
+    for (let m: Mac | undefined; (m = MACS.find(missing)); ) {
+      const at = lastOf(m, b.words, found);
+      b.then[m] = { at, n: countOf(await ask<Count>(countsSQL(at)), m).now };
     }
-    if (b === latest) last = compose(b);
   }
+  /** Works the answer out from what is kept. */
   function compose(b: Base): AgentsAnswer {
     const { now, counts } = b, today = dayOf(now), known = knownOf(b);
     // The store drops an hour's rows one by one once they are 30 days old, so an hour is whole only when it began after that.
@@ -249,11 +254,15 @@ export function agentsAnswer(store: Store, warm = false) {
     const words = Object.fromEntries(MACS.map(m => [m, Object.fromEntries(["heard", "settled", "first", "any"]
       .map(k => [k, Number(clock![`${m}_${k}`] ?? 0)]))])) as Record<Mac, Word>;
     const today = dayOf(now), yesterday = !failed.has(today - 1) && (!days.has(today - 1) || force && due(today - 1, { now, words }));
-    const [counts] = await Promise.all([ask<Count>(countsSQL(now), signal), readDays(yesterday ? today - 1 : today, today + 1, { now, words }, signal)
-      .catch(e => { if (yesterday) miss(today - 1, now); throw e; })]); // the next count does without it
-    latest = { now, words, counts, then: {} };
-    await publish(latest);
-    return last!;
+    let lost = false;
+    const [counts, read] = await Promise.all([ask<Count>(countsSQL(now), signal), readDays(yesterday ? today - 1 : today, today + 1, { now, words }, signal)
+      .catch(e => { lost = yesterday; throw e; })]).catch(e => { if (lost) miss(today - 1, now); throw e; }); // the next count does without it
+    const b: Base = { now, words, counts, then: {} };
+    await lateCounts(b, read.found);
+    // All of it is there. Only now does it take the place of the count before, in one go: a build that failed never gets here.
+    read.put();
+    latest = b;
+    return last = compose(b);
   }
 
   // One build at a time. The last answer is handed out at once, however old, and the next one is worked out behind it.

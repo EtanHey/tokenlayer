@@ -290,6 +290,104 @@ test("never more than two questions at once, and today's answer waits for no old
   await settled(d);
 });
 
+test("two late Macs an older stretch finds are counted one after the other: a Refresh's first question goes at once", async () => {
+  const now = SATURDAY + 37 * MIN, held = Promise.withResolvers<void>(), sent: string[] = [];
+  // Neither Mac ever gave a word, and both wrote last five days ago. The counts at those moments are held at the store.
+  const kind = (sql: string) => sql.includes("_settled") ? "clock" : sql.includes("AS running,") && !sql.includes(`Milli(${now})`) ? "late" : "";
+  const d = agentsDashboard({ now: () => now, words: { m1: null, m4: null }, writes: [write("m1", "a", now - 5 * DAY), write("m4", "b", now - 5 * DAY - H)],
+    before: async (sql) => { if (kind(sql)) sent.push(kind(sql)); if (kind(sql) === "late") await held.promise; } });
+  await d.ask("/api/agents-page");
+  for (let i = 0; !sent.includes("late") && i < 300; i++) await Bun.sleep(1);
+  await d.ask("/api/agents-page", again);
+  await Bun.sleep(5);
+  expect(sent.slice(0, 3)).toEqual(["clock", "late", "clock"]);
+  held.resolve();
+  const a = await settled(d);
+  expect([a.m1.now, a.m1.heard, a.m4.now, a.m4.heard]).toEqual([1, now - 5 * DAY, 1, now - 5 * DAY - H]);
+});
+
+for (const [what, late] of [["the counts of now", false], ["a late Mac's count", true]] as const)
+  test(`a failed count changes nothing: ${what} cannot be read, the days can, and an older stretch ends after it`, async () => {
+    let now = SATURDAY + 37 * MIN, gate: Promise<void> | undefined, fail = false;
+    const word = now - 2 * H, words = () => ({ m1: late ? { first: now - 30 * DAY, last: word } : heardFrom(now).m1, m4: heardFrom(now).m4 });
+    const rows = [write("m4", "a", now - MIN), write("m1", "b", word - MIN)];
+    const d = agentsDashboard({ now: () => now, words: words(), writes: rows, before: async (sql) => {
+      if ((daysOf(sql, now)?.[1] ?? 0) > 0) await gate;
+      if (fail && sql.includes("AS running,") && sql.includes(`Milli(${now})`) !== late) { fail = false; throw Error("offline"); }
+    } });
+    await settled(d);
+    const held = Promise.withResolvers<void>(), ask = async (init?: RequestInit) => await d.ask("/api/agents-page", init);
+    gate = held.promise; // the older days that are due wait at the store
+    now += 11 * MIN;
+    d.state.words = words();
+    await ask(again);
+    await Bun.sleep(5);
+    const before = await (await ask()).json() as AgentsAnswer;
+    expect([before.at, before.m4.hour, before.hours.m4.at(-1)]).toEqual([now, 1, 1]);
+    now += MIN;
+    d.state.words = words();
+    d.state.writes = [...rows, ...Array.from({ length: 5 }, (_, i) => write("m4", "new" + i, now - 30_000))];
+    fail = true;
+    await ask(again);
+    await Bun.sleep(5);
+    expect([fail, (await ask()).headers.get("X-Tokenlayer-Old")]).toEqual([false, "1"]);
+    held.resolve();
+    expect(await settled(d)).toEqual(before);
+    expect((await settled(d, again)).hours.m4.at(-1)).toBe(6);
+  });
+
+test("the day read of a build that failed ends after the next build: the newer rows stay", async () => {
+  let now = SATURDAY + 37 * MIN, fail = false, gate: Promise<void> | undefined, behind: Promise<void> | undefined;
+  const rows = [write("m4", "a", now - MIN)], first = Promise.withResolvers<void>(), stretch = Promise.withResolvers<void>();
+  const d = agentsDashboard({ now: () => now, words: heardFrom(now), writes: rows, before: async (sql) => {
+    if (fail && sql.includes("AS running,")) { fail = false; throw Error("offline"); }
+    const x = daysOf(sql, now);
+    if (x) await (x[1] > 0 ? behind : gate);
+  } });
+  await settled(d);
+  fail = true;
+  gate = first.promise;
+  now += MIN;
+  await d.ask("/api/agents-page", again); // its counts fail, its day read is held
+  await Bun.sleep(5);
+  expect([fail, (await d.ask("/api/agents-page")).headers.get("X-Tokenlayer-Old")]).toEqual([false, "1"]);
+  gate = undefined;
+  behind = stretch.promise; // the older days that are due again wait behind the next answer, and give it anew when they are there
+  now += 11 * MIN;
+  d.state.words = heardFrom(now);
+  d.state.writes = [...rows, write("m4", "b", now - MIN)];
+  await d.ask("/api/agents-page", again);
+  await Bun.sleep(5);
+  const next = await (await d.ask("/api/agents-page")).json() as AgentsAnswer;
+  expect([next.at, next.hours.m4.at(-1)]).toEqual([now, 2]);
+  first.resolve();
+  await Bun.sleep(5);
+  stretch.resolve();
+  expect(await settled(d)).toEqual(next);
+});
+
+test("a yesterday that fails for a build that is over does not count against the one read since", async () => {
+  let now = SATURDAY + 37 * MIN, step = 0;
+  const held = Promise.withResolvers<void>(), d = agentsDashboard({ now: () => now, before: async (sql) => {
+    if (step === 1 && sql.includes("AS running,")) throw Error("offline");
+    if (step === 1 && daysOf(sql, now)) { await held.promise; throw Error("Timeout exceeded"); }
+  } });
+  await settled(d);
+  step = 1;
+  now += 11 * MIN;
+  await d.ask("/api/agents-page", again);
+  await Bun.sleep(5);
+  step = 2;
+  now += MIN;
+  await settled(d, again); // reads yesterday
+  held.resolve();
+  await Bun.sleep(5);
+  asked(d, now);
+  now += 11 * MIN;
+  await settled(d, again);
+  expect(asked(d, now)[0]).toEqual([1, 0]);
+});
+
 test("the last answer is given at once while the next is worked out; a failed one keeps the numbers and their time", async () => {
   let now = SATURDAY, down = false, gate = null as null | ReturnType<typeof Promise.withResolvers<void>>;
   const d = agentsDashboard({ now: () => now, writes: [write("m1", "a", now - MIN)], words: heardFrom(now), before: async () => { if (gate) await gate.promise; if (down) throw Error("offline"); } });

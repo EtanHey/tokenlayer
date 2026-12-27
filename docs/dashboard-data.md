@@ -109,18 +109,20 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
 - `unread` lists the closed days that have no count: from when to when, and whether reading them failed. Their counts are
   `null`. The page draws a moving band and says "Reading…" for days on their way, a still one with "Could not be read" for
   a failure, and says "No reading" only where nobody knows. `usual` waits for days on their way, and leaves failed ones out.
+  A day that cannot be read now but that this browser has read before keeps its numbers: what was read stays, as on Usage limits.
 - **A stretch that fails** takes nothing from today's numbers. It is tried again at half its size, down to one day, and at
   the full eight after a success. A day that fails alone is a hole of its own: the days before it are read all the same, and
   it is tried again, alone, after 5 minutes, then 10, and so on up to an hour. Two days failing in a row mean the store is
   at fault: nothing but today is read for 5 minutes.
 - **At most two questions at a time** go to the store. The login may have eight, and the Usage page asks up to six. The
-  older days wait until today's answer is out, and then use one of the two places.
+  older days wait until today's answer is out, and then use one of the two places, also for the counts of late Macs they find.
 - Each question asks for the two threads the `tokenlayer` login may have ([memory cap](telemetry.md)); ClickHouse refuses
   one that asks for more.
 - The last answer is handed out at once, however old. One older than 20 seconds starts the next read behind it, and
   `X-Tokenlayer-Pending: 1` tells the page to come back for it. The server reads once at its start, so the first visit finds one.
 - When the newest count failed, the last answer still comes with 200, and `X-Tokenlayer-Old: 1` says that it is the old
-  one: the page marks its "Updated" time at once.
+  one: the page marks its "Updated" time at once. A count takes the last one's place only when all of it was read; one that
+  failed leaves every number and bar as it was.
 - The browser keeps the last answer (`localStorage`, `tokenlayer.agents.1`) and draws it before it asks. One older than
   four days is thrown away. A number older than 5 minutes is shown with its time, never as "working now".
 - Cost on 11.2 M invented rows (`docs/proof/agents-page/cost.ts`): under that login's limits, the first answer
