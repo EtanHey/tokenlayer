@@ -292,17 +292,21 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
   }, 60_000);
   repartitionCase("N1: an insert that started before the exchange keeps the archive until it ends", async () => {
     const { url } = ch.client.config;
-    // Resolved the monthly table before the run; still writing (slowly) when the copy finishes.
+    // ClickHouse buffers one block. Feed two blocks of 100 so the first lands in the monthly table.
+    // The next match at 2^60 keeps the INSERT open without adding parts for the copy to chase.
     const writer = fetch(`${url}/?query_id=old-ship-insert`, { method: "POST", body:
       `INSERT INTO tokenlayer.session_events (machine, harness, path, generation, byte_offset, content_hash, ts, raw)
-       SELECT 'm4', 'claude', 'late', 'g1', number, toString(number), now64(3, 'UTC') - INTERVAL 1 DAY, 'x' FROM numbers(${10 ** 9})
-       SETTINGS max_threads = 1, max_block_size = 100, max_execution_speed = 1000, timeout_before_checking_execution_speed = 0` })
+       SELECT 'm4', 'claude', 'late', 'g1', number, toString(number), now64(3, 'UTC') - INTERVAL 1 DAY, 'x'
+       FROM system.numbers WHERE number % bitShiftLeft(toUInt64(1), 60) < 200
+       SETTINGS max_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100` })
       .then(r => r.text()).catch(() => "");
     try {
       for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(50)) {
-        if ((await ch.client.exec("SELECT count() FROM system.processes WHERE query_id = 'old-ship-insert'")).trim() === "1") break;
+        if (await liveCount("path = 'late'")) break;
       }
-      await Bun.sleep(1100);
+      // Registration alone can precede opening the monthly table. Require a flushed block and the same active writer.
+      expect(await liveCount("path = 'late'")).toBeGreaterThan(0);
+      expect((await ch.client.exec("SELECT count() FROM system.processes WHERE query_id = 'old-ship-insert'")).trim()).toBe("1");
       const report = await repartitionSessionEvents(ch.client, { floorBytes: 0 });
       expect(report.state).toBe("partial");
       expect(report.stopped).toMatch(/old-ship-insert/);
@@ -679,61 +683,63 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     expect(await archiveCount("startsWith(path, 'bulk-')")).toBe(20000);
   }, 60_000);
 
-  repartitionCase("S7: free disk that cannot be read counts as unsafe and kills the copy", async () => {
-    await freshMonthly(() => bulk(ch, 20_000)); // only the slow part, so a low read always lands during its copy
-    const report = await repartitionSessionEvents(ch.client, {
-      floorBytes: 2 ** 40, freeBytes: lowWhileCopying(async () => { throw new Error("memory limit (total) exceeded"); }),
-      extraCopySettings: SLOW_COPY, watchMs: 100,
+  // Hold every row until the watchdog kills the copy. A delayed first check cannot miss it.
+  async function watchCopy(lose: number, low: () => Promise<number>, killConfirmMs?: number) {
+    await freshMonthly(() => bulk(ch, 20_000));
+    const kills = { intercepted: 0, forwarded: 0 };
+    const client = new Proxy(endlessCopies(0), {
+      get(target, prop, receiver) {
+        if (prop !== "exec") return Reflect.get(target, prop, receiver);
+        return (sql: string, options?: Parameters<ClickHouse["exec"]>[1]) => {
+          if (/^\s*KILL QUERY /.test(sql)) {
+            if (kills.intercepted < lose) {
+              kills.intercepted++;
+              return Promise.resolve("");
+            }
+            kills.forwarded++;
+          }
+          return target.exec(sql, options);
+        };
+      },
     });
+    try {
+      const outcome = await repartitionSessionEvents(client, {
+        floorBytes: 2 ** 40, freeBytes: lowWhileCopying(low), watchMs: 100, killConfirmMs,
+      }).then(report => ({ report }), error => ({ error: String(error) }));
+      // A failed INSERT can also trigger an unconfirmed kill. Losing every KILL must leave a live copy.
+      expect(await runningCopies(ch)).toBe(lose === Infinity ? 1 : 0);
+      return { outcome, kills };
+    } finally {
+      await ch.client.exec("KILL QUERY WHERE startsWith(query_id, 'r12-') SYNC").catch(() => {}); // 26.11 throws when none runs
+      expect(await runningCopies(ch)).toBe(0);
+    }
+  }
+
+  repartitionCase("S7: free disk that cannot be read counts as unsafe and kills the copy", async () => {
+    const { outcome, kills } = await watchCopy(0, async () => { throw new Error("memory limit (total) exceeded"); });
+    if ("error" in outcome) throw new Error(outcome.error);
+    const { report } = outcome;
     expect(report.state).toBe("partial");
     expect(report.stopped).toMatch(/could not be read 3 times/);
-    expect(await runningCopies(ch)).toBe(0);
+    expect(kills.forwarded).toBeGreaterThan(0);
     expect(await liveCount("startsWith(path, 'bulk-')")).toBeLessThan(20000);
   }, 60_000);
 
-  /**
-   * The client with its first `n` KILL statements answered but never sent, like a KILL that runs before the query is
-   * listed. Its copies sleep 0.3 ms a row (about 6 s for the bulk day; ClickHouse caps a sleep at 3 s per 8192-row
-   * granule): SLOW_COPY's speed limit let a CI copy end within 1.5 s.
-   */
-  const losingKills = (n: number) => {
-    let lost = 0;
-    return new Proxy(ch.client, {
-      get(target, prop, receiver) {
-        if (prop === "exec") {
-          return (sql: string, o?: { queryId?: string }) => {
-            if (/^\s*KILL /.test(sql) && lost++ < n) return Promise.resolve("");
-            const slowed = o?.queryId?.startsWith("r12-") ? sql.replace(/\n\s*SETTINGS /, " AND sleepEachRow(0.0003) = 0\n SETTINGS ") : sql;
-            if (o?.queryId?.startsWith("r12-") && slowed === sql) throw new Error("test proxy could not slow the copy");
-            return target.exec(slowed, o);
-          };
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
-  };
-
   repartitionCase("S7: a KILL that did nothing is re-issued until the copy is gone", async () => {
-    await freshMonthly(() => bulk(ch, 20_000)); // only the slow part, so a low read always lands during its copy
-    const report = await repartitionSessionEvents(losingKills(1), {
-      floorBytes: 2 ** 40, freeBytes: lowWhileCopying(async () => 0), extraCopySettings: SLOW_COPY, watchMs: 100,
-    });
+    const { outcome, kills } = await watchCopy(1, async () => 0);
+    if ("error" in outcome) throw new Error(outcome.error);
+    const { report } = outcome;
     expect(report.state).toBe("partial");
-    expect(await runningCopies(ch)).toBe(0);
-    // The old watchdog stopped watching after its one KILL, and the copy ran to the end.
+    expect(kills.intercepted).toBe(1);
+    expect(kills.forwarded).toBeGreaterThan(0);
     expect(await liveCount("startsWith(path, 'bulk-')")).toBeLessThan(20000);
   }, 60_000);
 
   repartitionCase("S7: a kill that cannot be confirmed stops the run loudly", async () => {
-    await freshMonthly(() => bulk(ch, 20_000)); // only the slow part, so a low read always lands during its copy
-    try {
-      const outcome = await repartitionSessionEvents(losingKills(Infinity), {
-        floorBytes: 2 ** 40, freeBytes: lowWhileCopying(async () => 0), extraCopySettings: SLOW_COPY, watchMs: 100, killConfirmMs: 1500,
-      }).then(report => ({ report }), error => ({ error: String(error) }));
-      expect(outcome).toEqual({ error: expect.stringMatching(/not confirmed.*may still be writing/) });
-    } finally {
-      await ch.client.exec("KILL QUERY WHERE startsWith(query_id, 'r12-') SYNC").catch(() => {}); // 26.11 throws when none runs
-    }
+    const { outcome, kills } = await watchCopy(Infinity, async () => 0, 1500);
+    expect(outcome).toEqual({ error: expect.stringMatching(/not confirmed.*may still be writing/) });
+    expect(kills.intercepted).toBeGreaterThan(0);
+    expect(kills.forwarded).toBe(0);
     expect(await archiveCount("startsWith(path, 'bulk-')")).toBe(20000);
   }, 60_000);
 
