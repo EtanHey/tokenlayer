@@ -184,7 +184,7 @@ describe('apply', () => {
   const applied = (calls: Call[]) => [...new Set(calls.filter(c => c.kind === 'apply' && c.id !== 'lock' && !c.script.includes('mkdir -m 700 -p "$MARK" && ')).map(c => c.id))];
 
   // Only the lock scripts run in Bash, against a disposable HOME. Record even failed mkdir/rmdir attempts.
-  async function lockRun(owner: string | undefined, held?: string, free = 40, fixture: {
+  async function lockRun(owner: string | undefined, held?: string, free = 29, fixture: {
     next?: string; marker?: string; fail?: boolean; killed?: boolean; replace?: string;
   } = {}) {
     const home = mkdtempSync(join(tmpdir(), 'installer-lock-'));
@@ -259,9 +259,9 @@ ${script}`], {
     expect(result.remains).toBe(true);
   });
 
-  test('adopted slot still refuses 39 GiB and leaves release to heavy-run', async () => {
-    const result = await lockRun(owner, pid, 39);
-    expect(result.log).toContain('df -g / reads 39, under 40');
+  test('adopted slot still refuses 28 GiB and leaves release to heavy-run', async () => {
+    const result = await lockRun(owner, pid, 28);
+    expect(result.log).toContain('df -g / reads 28, under 29');
     expect(result).toMatchObject({ ok: false, steps: 0, operations: [], marker: undefined, remains: true });
   });
 
@@ -345,16 +345,16 @@ ${script}`], {
 
   test('without heavy-run the installer takes and releases its own slot', async () => {
     expect(await lockRun(undefined)).toMatchObject({ ok: true, operations: ['mkdir', 'rmdir'], remains: false });
-    expect(await lockRun(undefined, undefined, 39)).toMatchObject({ ok: false, steps: 0, operations: ['mkdir', 'rmdir'], remains: false });
+    expect(await lockRun(undefined, undefined, 28)).toMatchObject({ ok: false, steps: 0, operations: ['mkdir', 'rmdir'], remains: false });
   });
 
-  test('the generated apply script gates free disk at 40 GiB, not 44', async () => {
+  test('the generated apply script gates free disk at 29 GiB, not 40', async () => {
     const { calls, exec } = mock();
     await run({ ...o, ...quiet, apply: true, exec });
     const script = calls.find(c => c.id === 'lock' && c.kind === 'apply')!.script;
-    expect(script).toContain('(( free >= 40 ))');
-    expect(script).toContain('under 40');
-    expect(script).not.toContain('44');
+    expect(script).toContain('(( free >= 29 ))');
+    expect(script).toContain('under 29');
+    expect(script).not.toContain('free >= 40');
   });
 
   test('stops at the first failed check: nothing after it runs, rollback for what changed, newest first, lock released', async () => {
