@@ -15,6 +15,7 @@ export type SpoolBatch = { token: string; rows: unknown[] };
 export class Spool {
   readonly file: string;
   readonly rejectsFile: string;
+  private stuck = false;
 
   constructor(readonly dir: string) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -51,8 +52,7 @@ export class Spool {
 
   /** Durably append a batch; returns its dedup token. */
   append(rows: unknown[]): string {
-    const payload = JSON.stringify(rows);
-    const token = sha256Hex(`${Date.now()}:${process.pid}:${Math.random()}:${payload}`);
+    const token = sha256Hex(`${Date.now()}:${process.pid}:${Math.random()}:${JSON.stringify(rows)}`);
     this.appendLine(this.file, JSON.stringify({ token, rows }));
     return token;
   }
@@ -86,10 +86,16 @@ export class Spool {
       for (const b of all) {
         await send(b.rows, b.token);
         sent++;
-        if (shouldYield?.()) break;
+        if (!this.stuck && shouldYield?.()) break;
       }
     } finally {
-      if (sent > 0) this.rewrite(all.slice(sent));
+      if (sent) {
+        // If the suffix won't fit beside the original, try to reach an empty
+        // rewrite next flush. Each send still has its own deadline.
+        this.stuck = true;
+        this.rewrite(all.slice(sent));
+        this.stuck = false;
+      }
     }
     return sent;
   }

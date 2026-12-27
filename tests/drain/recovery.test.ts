@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { drainOnce } from "../../src/drain/drain";
 import { Spool } from "../../src/drain/spool";
@@ -16,6 +16,114 @@ function recovery(poll: () => unknown[]) {
   };
   return { options, close() { hub.stop(true); rmSync(dir, { recursive: true }); } };
 }
+
+test("a silent insert is aborted before polling and retried intact next pass", async () => {
+  const reply = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
+  const replied = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const { options, close } = recovery(() => { events.push("poll"); return []; });
+  const attempts: { body: string; token: string | null; dedup: string | null }[] = [];
+  const byToken = new Map<string | null, string>();
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, async fetch(req) {
+    const params = new URL(req.url).searchParams;
+    const token = params.get("insert_deduplication_token"), body = await req.text();
+    attempts.push({ body, token, dedup: params.get("deduplicate_insert") });
+    byToken.set(token, body); // Only the double keys by token. Real replacement uses the row key.
+    events.push("stored");
+    if (attempts.length === 1) {
+      req.signal.addEventListener("abort", () => disconnected.resolve());
+      await reply.promise;
+      events.push("late reply");
+      replied.resolve();
+    } else {
+      await Bun.sleep(150);
+    }
+    return new Response("");
+  } });
+  options.clickhouse = new ClickHouse({ ...options.clickhouse.config, url: store.url.origin });
+  const row = { execution_id: "retry" };
+  const token = options.spool.append([row]);
+  const saved = readFileSync(options.spool.file, "utf8");
+  const errors: unknown[] = [];
+  const first = drainOnce({ ...options, insertTimeoutMs: 300, onInsertError: err => errors.push(err) });
+  const watchdog = setTimeout(() => { events.push("watchdog"); reply.resolve(); }, 900);
+  try {
+    const result = await first;
+    expect(events).toEqual(["stored", "poll"]);
+    expect(errors).toHaveLength(1);
+    expect(result).toMatchObject({ inserted: 0, spooled: 1 });
+    await disconnected.promise;
+    clearTimeout(watchdog);
+    reply.resolve();
+    await replied.promise;
+    expect(events.at(-1)).toBe("late reply");
+    expect(result.inserted).toBe(0);
+    expect(readFileSync(options.spool.file, "utf8")).toBe(saved);
+
+    const retry = await drainOnce({ ...options, insertTimeoutMs: 300, spool: new Spool(options.spool.dir) });
+    expect(retry).toMatchObject({ inserted: 1, spooled: 0 });
+    const sent = { body: JSON.stringify(row) + "\n", token, dedup: "disable" };
+    expect(attempts).toEqual([sent, sent]);
+    expect(byToken.size).toBe(1);
+  } finally {
+    clearTimeout(watchdog);
+    reply.resolve();
+    store.stop(true);
+    close();
+  }
+});
+
+test("a late success after abort keeps the second batch and the newly polled row", async () => {
+  const { options, close } = recovery(() => [{ timestamp: new Date(0).toISOString(), execution_id: "new" }]);
+  const first = options.spool.append([{ id: 1 }]), second = options.spool.append([{ id: 2 }]);
+  const sent: string[] = [], errors: unknown[] = [];
+  const abort = new AbortController();
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementationOnce(() => new AbortController().signal)
+    .mockImplementationOnce(() => abort.signal);
+  try {
+    options.clickhouse.insert = async (_, rows, token, signal) => {
+      sent.push(token!);
+      if (token === second) {
+        expect(signal).toBe(abort.signal);
+        abort.abort(); // Simulate a client resolving despite cancellation.
+      }
+    };
+    const result = await drainOnce({ ...options, onInsertError: err => errors.push(err) });
+    expect(timeout.mock.calls).toEqual([[45_000], [45_000]]);
+    expect(errors).toEqual([abort.signal.reason]);
+    expect(sent).toEqual([first, second]);
+    expect(result).toEqual({ inserted: 1, drained: 1, spooled: 2, rejected: 0 });
+    const pending = new Spool(options.spool.dir).batches();
+    expect(pending[0]).toEqual({ token: second, rows: [{ id: 2 }] });
+    expect(pending[1].rows).toMatchObject([{ execution_id: "new" }]);
+  } finally { timeout.mockRestore(); close(); }
+});
+
+test("the insert signal still cancels a stalled HTTP 200 response body", async () => {
+  let started = false;
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    await req.text();
+    return new Response(new ReadableStream({
+      start(controller) {
+        started = true;
+        controller.enqueue(new TextEncoder().encode(" "));
+        // No end of body, so this is not yet a confirmation.
+      },
+    }));
+  } });
+  const client = new ClickHouse({ database: "tokenlayer", url: store.url.origin, user: "", password: "" });
+  const signal = AbortSignal.timeout(500);
+  let expired = false;
+  const watchdog = setTimeout(() => { expired = true; store.stop(true); }, 2_000);
+  try {
+    await expect(client.insert("proxy_usage", [{}], "test", signal)).rejects.toThrow();
+    expect(started && signal.aborted).toBe(true);
+    expect(expired).toBe(false);
+  } finally {
+    clearTimeout(watchdog);
+    store.stop(true);
+  }
+});
 
 test("500 slow replays cannot expire the next queued request", async () => {
   let now = 0;
