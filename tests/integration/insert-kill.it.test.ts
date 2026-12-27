@@ -82,9 +82,9 @@ test("a batch stored twice changes no reader before a merge", async () => {
       "Anthropic-Ratelimit-Unified-7d-Reset": [String(Math.trunc(now / 1000) + 86_400)] };
     const requests = [1, 2, 3].map(i => ({ ...mapUsageRecord({ ...fixture[0], execution_id: `e${i}`, session_id: "synthetic",
       timestamp: new Date(now - i * 60_000).toISOString(), response_headers: headers }, { hub: "m1" }) }));
-    const event = (i: number, more: object) => ({ machine: "m1", harness: "claude", path: "/synthetic/.codex/sessions/s.jsonl", generation: "g", byte_offset: i,
+    const event = (i: number, more: { harness?: string; [key: string]: unknown }) => ({ machine: "m1", harness: "claude", path: "/synthetic/.codex/sessions/s.jsonl", generation: "g", byte_offset: i,
       content_hash: `h${i}`, line_bytes: 10, ts: new Date(now - (10 - i) * 60_000).toISOString().replace("T", " ").replace("Z", ""),
-      session_id: "synthetic", project: `repo${i % 2}`, cwd: `/x/repo${i % 2}`, model: "claude-opus-5-5", ...more });
+      session_id: more.harness ?? "synthetic", project: "repo", cwd: "/x/repo", model: "claude-opus-5-5", ...more });
     const total = (n: number) => JSON.stringify({ payload: { info: { total_token_usage: { output_tokens: n }, last_token_usage: { output_tokens: n } } } });
     const events = [
       event(1, { type: "user", role: "user", raw: '{"message":1}' }),
@@ -94,6 +94,10 @@ test("a batch stored twice changes no reader before a merge", async () => {
       event(5, { harness: "codex", type: "event_msg", role: "token_count", output_tokens: 11, raw: total(20) }),
       event(6, { harness: "kiro", type: "kiro:usage_summary", role: "", credits: 1.5, raw: "{}" }),
     ];
+    // sessionsSQL may pick any harness and nonempty folder for a session.
+    for (const id of new Set(events.map(e => e.session_id))) {
+      expect(new Set(events.filter(e => e.session_id === id).map(e => [e.harness, e.project, e.cwd].join("|"))).size).toBe(1);
+    }
     // Every view, and the queries that count, sum or take a level from the two tables. Those that add up need FINAL.
     const readers: Record<string, string> = {
       requests: "SELECT * EXCEPT ingested_at FROM tokenlayer.v_requests ORDER BY execution_id",
