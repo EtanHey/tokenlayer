@@ -455,12 +455,11 @@
   /** Draws what is known of the shown range at this clock's time. An answer that cannot be drawn is dropped, as one that could
    * not be read; the caller goes on to its question either way. */
   function tell() {
-    try { paint(); } catch (fault) {
-      console.error(fault);
+    try { paint(); } catch {
       const e = of(key());
       e.a = null;
       e.failed = e.asked > 0 && !e.running;
-      try { paint(); } catch (again) { console.error(again); }
+      try { paint(); } catch { /* The question still goes out, and its answer is drawn anew. */ }
     }
   }
   function paint() {
