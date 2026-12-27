@@ -983,6 +983,72 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (pointer: coarse) { .refresh-usage { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .refresh-usage[aria-busy="true"] svg { animation: none; opacity: 0.4; } }
 
+/* ---------- Agents per Mac (agents.js), on top of the .limits and .pool rules below: only what bars and three Macs need.
+   Everything is scoped under .agents, so Usage limits does not change. ---------- */
+#agents-view > .top { margin-bottom: 6px; }
+[data-page="agents"] .updated.stale svg { color: inherit; }
+/* The spans and the arrows lie on the ruler, beside its first day, and stay there with it. */
+.limits.agents .when { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; height: 38px; margin-bottom: -38px;
+  width: calc(var(--pad) + var(--facts) + var(--gut) - 26px); pointer-events: none; }
+.limits.agents .when button { pointer-events: auto; }
+.limits.agents .when .seg { height: 32px; margin-bottom: 4px; }
+.limits.agents .when .seg button { height: 28px; padding: 0 10px; font-size: 13px; }
+.limits.agents .when .weeks { position: static; display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: auto; height: auto; min-height: 0; margin: 0 0 4px; }
+.limits.agents .ruler { height: 38px; }
+.limits.agents .d { bottom: 11px; }
+.limits.agents .d.is-now { transform: translateX(-100%); }
+.limits.agents .at { bottom: 7px; }
+.agents .pool { --m1: #3f9f7a; --m4: #b57edc; }
+.agents .mac-mark { width: 9px; height: 9px; border-radius: 3px; }
+.agents .pool[data-p="m1"] .mac-mark { background: var(--m1); }
+.agents .pool[data-p="m4"] .mac-mark { background: var(--m4); }
+/* A number that is not from now: the Mac went quiet, or the page could not be renewed. */
+.agents .pool .left b.old { color: var(--ink-3); }
+.agents .pool .note .quiet { color: var(--ink-3); }
+.agents .pool .note span:empty { display: none; }
+.agents .pool .note.warn { color: var(--ink); }
+.agents .pool .note.warn svg { width: 13px; height: 13px; color: var(--warning); }
+.agents .tower.m1 { fill: var(--m1); }
+.agents .tower.m4 { fill: var(--m4); }
+/* Hours nothing is known of: a faint band, never an empty hour. Those on their way have .wait, below. */
+.agents .unread { fill: var(--ink); opacity: 0.035; }
+/* The readout may stand anywhere over the bars: the words there make room for it. */
+.limits.agents.reading .plot :is(.peak, .soft) { visibility: hidden; }
+.agents .pool .plot .peak tspan { fill: var(--ink-2); font-weight: 400; }
+.agents .pool .plot .hand.band { top: 6px; bottom: auto; height: 144px; border-radius: 3px; background: rgba(255, 255, 255, 0.11); }
+@media (max-width: 1100px) {
+  /* No room beside the days: the spans stand above them on the left, the arrows on the right, and both stay there with the
+     days while the page scrolls (.limits .ruler below). */
+  .limits.agents { --row: 40px; }
+  .limits.agents .when { width: auto; height: var(--row); margin: 2px 0 0; pointer-events: auto; }
+  .limits.agents .when .seg { margin: 0; }
+  .limits.agents .when .weeks { margin: 0 -6px 0 0; }
+  .limits.agents .ruler { height: 32px; }
+  /* Each Mac has its own scale, so its top is said here too. */
+  .agents .pool .plot text.y { display: inline; }
+  .limits.agents .d { bottom: 8px; }
+  .limits.agents .at { bottom: 4px; }
+  .agents .pool .note { grid-column: 1 / -1; margin: 4px 0 0; }
+  .agents .pool .plot .hand.band { height: 128px; }
+}
+.limits.agents.tight .ruler { height: 42px; }
+.limits.agents.tight .d { bottom: 6px; }
+.limits.agents.tight .at { bottom: 9px; }
+@media (max-width: 760px), (pointer: coarse) {
+  .limits.agents { --row: 50px; }
+  .limits.agents .when .seg { height: 48px; }
+  .limits.agents .when .seg button { height: 44px; padding: 0 14px; }
+  .limits.agents .when .weeks { margin-right: -14px; }
+}
+@media (pointer: coarse) { [data-page="agents"] .btn.refresh { min-height: 44px; } }
+/* A touch screen as wide as a desktop: the taller buttons need a taller ruler to lie on. */
+@media (pointer: coarse) and (min-width: 1101px) {
+  .limits.agents .when { height: 54px; margin-bottom: -54px; }
+  .limits.agents .when .weeks { margin-right: 0; }
+  .limits.agents .ruler { height: 54px; }
+}
+@media (prefers-reduced-motion: reduce) { .limits.agents .when button:active { transform: none; } }
+
 /* ---------- Usage limits (limits.js). Scoped under .limits, so no other page changes. ---------- */
 #usage-view > .top { margin-bottom: 6px; }
 .limits { --facts: 268px; --pad: 24px; --gut: 48px; position: relative; }

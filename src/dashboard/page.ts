@@ -25,7 +25,7 @@ export function viewFor(pathname: string): View | null {
 const REFRESH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4"/><path d="M12.5 1.8v2.6H9.9"/></svg>';
 const chevron = (d: string) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 
-function shell(token: string, view: View, title: string, body: string, scripts: ("/limits.js" | "/routing.js" | "/overview.js" | "/model-families.js" | "/span-picker.js")[]) {
+function shell(token: string, view: View, title: string, body: string, scripts: ("/limits.js" | "/months.js" | "/agents.js" | "/routing.js" | "/overview.js" | "/model-families.js" | "/span-picker.js")[]) {
   const nav = PAGES.map((p) => `<a href="${p.path}" title="${p.title}"${p.view === view ? ' aria-current="page"' : ""}>` +
     `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">${p.icon}</svg>` +
     `<span class="label">${p.title}</span></a>`).join("\n");
@@ -86,12 +86,12 @@ ${header("Usage limits", "")}
 
 const AGENTS = `<div id="agents-view" class="wrap">
 ${header("Agents per Mac", "")}
-<p class="page-sub">An agent is one Claude, Codex or T3 conversation.</p>
-<div class="controls">
-<div class="seg" role="group" aria-label="Macs" id="agents-macs"><button type="button" data-value="each" aria-pressed="true">Each Mac</button><button type="button" data-value="both" aria-pressed="false">Both Macs</button></div>
-${spanSeg("agents-span", "Span", "value", [["7d", "7d"], ["30d", "30d"]], "7d")}
-</div>
-<section id="agents" aria-label="Agents per Mac">${spanFeedback("agents")}<div id="macs"></div></section>
+<section class="limits agents" id="agents" aria-label="Agents per Mac">
+<div class="when">${spanSeg("agents-span", "Span", "value", [["7d", "7d"], ["30d", "30d"]], "7d")}
+<div class="weeks" role="group" aria-label="Days shown"><button class="btn small ghost" type="button" id="to-now" aria-label="Back to now" hidden>Now</button><button class="icon-btn" type="button" id="earlier" aria-label="One week earlier" aria-disabled="true">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="icon-btn" type="button" id="later" aria-label="One week later" aria-disabled="true">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button><span class="sr-only" role="status" id="shown"></span></div></div>
+<div class="ruler" aria-hidden="true"><div class="days" id="days"><span class="at" id="at" hidden></span></div></div>
+<div id="cards"></div>
+</section>
 </div>`;
 
 const SPEND = `<div id="spend-view" class="wrap">
@@ -197,6 +197,6 @@ export function page(token: string, view: View = "usage") {
   if (view === "routing") return shell(token, view, title, ROUTING, ["/span-picker.js", "/model-families.js", "/routing.js"]);
   if (view === "missing") return shell(token, view, title, MISSING, []);
   if (view === "spend") return shell(token, view, title, SPEND, ["/span-picker.js", "/model-families.js", "/overview.js"]);
-  if (view === "agents") return shell(token, view, title, AGENTS, ["/span-picker.js", "/overview.js"]);
-  return shell(token, view, title, USAGE, ["/limits.js"]);
+  if (view === "agents") return shell(token, view, title, AGENTS, ["/months.js", "/agents.js"]);
+  return shell(token, view, title, USAGE, ["/months.js", "/limits.js"]);
 }

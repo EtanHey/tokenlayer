@@ -1,6 +1,7 @@
 import { authBlocked } from "../lib/credential-serving";
 import { limitsAnswer, type Who } from "../limits/answer";
 import { isBefore } from "../limits/earlier";
+import { agentsAnswer } from "../agents/answer";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
@@ -169,6 +170,8 @@ export function createHandler(o: {
   warmLimits?: boolean;
   // Off in tests that count what the limits ask the store for: the average weeks ask for five weeks more, once a day.
   averageWeek?: boolean;
+  /** Read the agents' closed days at start, so the first visitor does not wait for them. */
+  warmAgents?: boolean;
   identityKey?: Buffer | string | null;
   /** Explicit reveal only. */
   vendorIdentity?: (provider: IdentityProvider, handle: string) => Promise<string | null>;
@@ -198,6 +201,7 @@ export function createHandler(o: {
   const limits = limitsAnswer(o.ch, { observations: () => o.hub.observations(), who: claudeWho, state: load,
     ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
     events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits, o.averageWeek);
+  const agentsPage = agentsAnswer(o.ch, o.warmAgents);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
@@ -403,6 +407,13 @@ export function createHandler(o: {
           }
           const response = json(await limits(again));
           if (limits.working()) response.headers.set("X-Tokenlayer-Pending", "1");
+          return response;
+        }
+        if (u.pathname === "/api/agents-page") {
+          server?.timeout(r, 20);
+          const response = json(await agentsPage(r.headers.get("X-Tokenlayer-Refresh") === "1"));
+          if (agentsPage.working()) response.headers.set("X-Tokenlayer-Pending", "1");
+          if (agentsPage.old()) response.headers.set("X-Tokenlayer-Old", "1");
           return response;
         }
         if (u.pathname === "/api/metrics") {
@@ -895,6 +906,7 @@ export function start(page?: (token: string, view: View) => string) {
     port: Number(env.TOKENLAYER_DASHBOARD_PORT ?? 8448),
     fetch: createHandler({
       warmLimits: true,
+      warmAgents: true,
       logins: (env.TOKENLAYER_DASHBOARD_LOGINS ?? "")
         .split(",")
         .map(function callback13(x) {

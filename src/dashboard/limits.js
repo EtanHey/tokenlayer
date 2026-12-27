@@ -438,9 +438,13 @@
           return Math.max(...ys) > y - 13 && Math.min(...ys) < y + 5;
         }));
       const x = g.x(stop[0]), y = g.y(stop[1], cap);
-      const said = [...(phone ? [] : [`On average ${spare(l, stop[1])}`]), `Average ${pct(stop[1])}`].map((words) => [words, width(words)]);
-      const spot = [...said.flatMap(([words, wide]) => [4, -8, 16, -20, 28].flatMap((dy) => [[x + 9, y + dy, words, wide], [x - 9 - wide, y + dy, words, wide]])),
-        ...said.map(([words, wide]) => [near(x, wide), g.base + 19, words, wide])].find(([a, b, , wide]) => free(a, b, wide));
+      // Beside the end or under the axis, as long as it can say what the number is; the bare number only when neither has room for that.
+      const said = [...(phone ? [] : [`On average ${spare(l, stop[1])}`]), `Average ${spare(l, stop[1])}`], bare = [`Average ${pct(stop[1])}`];
+      const spot = [said, bare].flatMap((forms) => {
+        const all = forms.map((words) => [words, width(words)]);
+        return [...all.flatMap(([words, wide]) => [4, -8, 16, -20, 28].flatMap((dy) => [[x + 9, y + dy, words, wide], [x - 9 - wide, y + dy, words, wide]])),
+          ...all.map(([words, wide]) => [near(x, wide), g.base + 19, words, wide])];
+      }).find(([a, b, , wide]) => free(a, b, wide));
       if (spot) write(...spot, "usual");
     }
     const tip = future.length ? [since(l), l.left] : weeks && now <= to && all[all.length - 1];
@@ -453,26 +457,6 @@
     plot.setAttribute("aria-valuetext", weeks ? daysSaid() : [known ? `${pct(l.left)} left of ${cap}%` : "No reading", dry ? "empty now" : empty.replace("Empty", "empty about"),
       ...moments(l, now).map((m) => `${m.word.toLowerCase()} ${when(m.t, now)}`),
       usual && stop && stop[0] > now && `on average ${usual.empty_at === null ? spare(l, stop[1]) : `empty about ${when(about(usual.empty_at, now), now)}`}`].filter(Boolean).join(", "));
-  }
-  /** Going back, "18" alone is not a day: the first one shown says its month, and so does the first of each new month. A day
-   * that touches it gives way. Where it would touch "Now", which lies between `a` and `b`, the next day says it. */
-  function months(row, [a, b], small) {
-    const kept = [];
-    let said = "";
-    for (const d of row.filter((x) => x.isConnected && x.at)) {
-      const px = parseFloat(d.style.left), plain = d.innerHTML, left = () => px - d.offsetWidth / 2, right = () => px + d.offsetWidth / 2;
-      const meets = () => kept.length > 0 && kept[kept.length - 1].right + 2 > left();
-      if (mon(d.at) !== said) {
-        d.innerHTML = small ? `${mon(d.at)}<br>${dn(d.at)}` : `${dn(d.at)} ${mon(d.at)}`;
-        if (px < a ? right() > a : left() < b) d.innerHTML = plain;
-        else {
-          said = mon(d.at);
-          d.classList.add("month");
-          while (meets()) kept.pop().d.remove();
-        }
-      }
-      if (meets()) d.remove(); else kept.push({ d, right: right() });
-    }
   }
   function ruler() {
     const box = $("days"), w = box.clientWidth, x = (t) => (t - from) / (to - from) * w, small = w / 14 < 50, nx = x(now), today = now <= to, half = small ? 10 : 22;
@@ -497,7 +481,7 @@
       if (px <= nx ? px + own > nx - reach : px - own < edge && !said.has(d.dataset.day)) d.remove();
       else if (px > nx) { const x = Math.max(px, edge + own); d.style.left = x + "px"; edge = x + own + 2; }
     }
-    if (weeks) months(row, today ? [nx - reach, nx + reach] : [Infinity, Infinity], small);
+    if (weeks) root.TLMonths(row, today ? [nx - reach, nx + reach] : [Infinity, Infinity], small);
     $("now-line").hidden = !today;
     $("now-line").style.transform = `translateX(${box.offsetLeft + Math.round(nx)}px)`;
   }
