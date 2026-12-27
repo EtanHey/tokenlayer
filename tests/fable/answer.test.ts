@@ -97,6 +97,8 @@ test("a write that is refused, or that the hub does not keep, is an error withou
 test("the running controller switches the real setting over HTTP, both ways, within a second or two", async () => {
   const h = hub([signIn("a"), account("b")]);
   const reset = new Date(Date.now() + 72 * hour).toISOString();
+  const file = join(dir, "hub-serving.json");
+  let polled = false;
   writeFileSync(join(dir, "state"), JSON.stringify(state()));
   const server = Bun.serve({ port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
@@ -105,19 +107,23 @@ test("the running controller switches the real setting over HTTP, both ways, wit
     if (path.endsWith("/credentials/models")) return Response.json({ models: models.map(id => ({ id })) });
     if (path.includes("model-definitions")) return Response.json({ models: models.map(id => ({ id })) });
     if (path.endsWith("/requests/api-call")) return Response.json({ status_code: 200, header: {}, body: JSON.stringify({ five_hour: null, seven_day: { utilization: 20, resets_at: reset }, limits: [{ kind: "weekly_all", percent: 20, resets_at: reset, scope: null }] }) });
-    if (path.startsWith("/v8/management/credentials") && req.method === "GET") return Response.json({ files: h.accounts });
+    if (path.startsWith("/v8/management/credentials") && req.method === "GET") {
+      const reply = Response.json({ files: h.accounts });
+      if (path.endsWith("/credentials") && existsSync(file)) polled = true;
+      return reply;
+    }
     return Response.json({ status: "ok" });
   } });
   const p = spawnFableCli(["run"], dir, server.url.origin), out = new Response(p.stdout).text(), err = new Response(p.stderr).text();
   const until = async (ok: () => boolean) => { for (const end = Date.now() + 8000; Date.now() < end && !ok();) await Bun.sleep(20); return ok(); };
   try {
     expect(await until(() => h.code === 401)).toBe(true);
-    const file = join(dir, "hub-serving.json");
     expect(await until(() => existsSync(file))).toBe(true);
     const said = parseServing(readFileSync(file, "utf8"));
     expect(said.signIn.missing).toBe(true); expect(said.models[opus]!.serves).toBe(true);
-    // The whole tick is over, so the next look is the one-second poll for a change.
-    await Bun.sleep(300); h.accounts = [account("a"), account("b")]; const asked = Date.now();
+    // The tick publishes the file after its last read. Let the first poll see no change.
+    expect(await until(() => polled)).toBe(true);
+    h.accounts = [account("a"), account("b")]; const asked = Date.now();
     expect(await until(() => h.code === 0)).toBe(true); expect(Date.now() - asked).toBeLessThan(5000);
     expect(h.writes).toEqual([401, 0]);
   } finally { p.kill(); await p.exited; server.stop(true); }
