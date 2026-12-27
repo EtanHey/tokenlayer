@@ -12,11 +12,11 @@ const NL = 0x0a;
  * A single line larger than the budget is read whole. Unset bounds preserve legacy uncapped reads.
  */
 export function readCompleteLines(
-  path: string, offset: number, budget: number, maxRecordBytes?: number,
+  path: string | number, offset: number, budget: number, maxRecordBytes?: number,
   read: (fd: number, buf: Buffer, start: number, length: number, position: number) => number = readSync,
 ): ReadResult & { opened: Stats } {
   if (maxRecordBytes !== undefined) recordLimit(maxRecordBytes);
-  const fd = openSync(path, "r");
+  const fd = typeof path === "number" ? path : openSync(path, "r");
   try {
     const opened = fstatSync(fd);
     const size = opened.size;
@@ -45,7 +45,7 @@ export function readCompleteLines(
     if (end < 0) return { opened, lines: [], nextOffset: offset, raw: Buffer.alloc(0) };
     return { opened, ...splitLines(buf.subarray(0, end + 1), offset) };
   } finally {
-    closeSync(fd);
+    if (typeof path === "string") closeSync(fd);
   }
 }
 

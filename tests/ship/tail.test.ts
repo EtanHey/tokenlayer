@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, readSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, readSync, renameSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { loadState } from "../../src/ship/state";
+import { errorClass } from "../../src/ship/heartbeat";
 import { join } from "node:path";
 import { readCompleteLines } from "../../src/ship/tail";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
@@ -21,6 +23,52 @@ async function duringRead(size: number, change: () => void, run: () => Promise<u
   };
   try { await run(); } finally { Buffer.allocUnsafe = alloc; }
   expect(hits).toBe(1);
+}
+
+for (const mode of ["gone", "resume", "split", "replace", "shorten", "rewrite", "rewrite-unlink", "EACCES", "packed"]) {
+  test.skipIf(mode === "packed" && !Bun.which("zstd") || mode === "EACCES" && process.getuid?.() === 0)(
+    `last batch before insert: ${mode}`, async () => {
+      const root = join(dir, "sessions"), statePath = join(dir, "state");
+      mkdirSync(root);
+      const path = join(root, "a.jsonl"), a = '{"x":1}\n', b = '{"x":2}\n';
+      const offsets: number[] = [];
+      const opts: ShipOptions = {
+        machine: "fixture", statePath, roots: [{ kind: "codex", dir: root }], rateBytesPerSec: 0,
+        clickhouse: { insert: async (_: string, rows: { byte_offset: number }[]) => {
+          offsets.push(...rows.map(r => r.byte_offset));
+        } } as ShipOptions["clickhouse"],
+      };
+      if (mode === "resume") {
+        writeFileSync(path, a);
+        await shipOnce(opts);
+        appendFileSync(path, b);
+      } else if (mode === "packed") writeFileSync(path + ".zst", Bun.zstdCompressSync(Buffer.from(a + b)));
+      else writeFileSync(path, a + b);
+      let checks = 0;
+      const result = await shipOnce({ ...opts, batchLines: mode === "split" ? 1 : undefined, shouldStop() {
+        // Admission, batch start, then immediately before the identity check.
+        if (++checks === 3) {
+          if (mode === "replace") renameSync(path, path + ".old");
+          if (mode === "replace" || mode.startsWith("rewrite")) writeFileSync(path, b + a);
+          if (mode === "shorten") truncateSync(path, a.length);
+          if (mode === "EACCES") chmodSync(root, 0);
+          if (["gone", "resume", "split", "rewrite-unlink"].includes(mode)) unlinkSync(path);
+        }
+        return false;
+      } }).catch(error => error).finally(() => chmodSync(root, 0o700));
+      expect(checks).toBeGreaterThanOrEqual(3);
+      if (!["gone", "resume", "split", "packed"].includes(mode)) {
+        expect(result).toBeInstanceOf(AggregateError);
+        expect(offsets).toEqual([]);
+        return;
+      }
+      const checkpoint = loadState(statePath).files[path];
+      expect((await shipOnce(opts)).lines).toBe(0);
+      expect(offsets).toEqual([0, a.length]);
+      expect(result.files).toBe(1);
+      expect(checkpoint.offset).toBe(a.length + b.length);
+      expect(loadState(statePath).files[path]).toEqual(checkpoint);
+    });
 }
 
 test("a lost offset fails instead of reporting EOF", () => {
@@ -83,7 +131,43 @@ for (const rewrite of [false, true]) {
   });
 }
 
-for (const mode of ["first", "equal", "inside", "longer", "ahead"]) {
+test("unchanged journal ahead after deletion saves the retry and reports unread bytes once", async () => {
+  const path = join(dir, "retry.jsonl"), statePath = join(dir, "state");
+  const line = '{"type":"user"}\n';
+  const offsets: number[] = [], logs: string[] = [];
+  let fail = false;
+  const opts: ShipOptions = {
+    machine: "fixture", statePath, roots: [{ kind: "claude", dir }], rateBytesPerSec: 0,
+    clickhouse: { insert: async (_: string, rows: { byte_offset: number }[]) => {
+      if (fail) throw Error("insert failed");
+      offsets.push(...rows.map(r => r.byte_offset));
+    } } as ShipOptions["clickhouse"],
+  };
+  writeFileSync(path, line);
+  await shipOnce(opts);
+  appendFileSync(path, line.repeat(3));
+  fail = true;
+  await expect(shipOnce(opts)).rejects.toBeInstanceOf(AggregateError);
+  expect(loadState(statePath + ".generations").files[path].offset).toBe(4 * line.length);
+  fail = false;
+  let checks = 0;
+  const result = await shipOnce({ ...opts, batchBytes: 2 * line.length, batchLines: 1,
+    fileFailureBackoff: true, log: msg => logs.push(msg),
+    shouldStop() {
+      if (++checks === 3) unlinkSync(path);
+      return false;
+    },
+  }).catch(error => error);
+  expect(offsets).toEqual([0, line.length, 2 * line.length]);
+  expect(loadState(statePath).files[path].offset).toBe(3 * line.length);
+  expect(loadState(statePath).failures?.[path]).toBeUndefined();
+  expect(errorClass(result)).toBe("file_errors");
+  expect(result.errors).toHaveLength(1);
+  expect((await shipOnce(opts)).lines).toBe(0);
+  expect(logs).toEqual([`file deleted with ${line.length} unread bytes`]);
+});
+
+for (const mode of ["first", "equal", "inside", "longer", "ahead", "ahead-unlink"]) {
   test(`lost insert reply protects journal during rewrite: ${mode}`, async () => {
     const path = join(dir, "retry.jsonl"), statePath = join(dir, "state");
     const line = (tag: string) => JSON.stringify({ type: "user", text: tag.repeat(53) }) + "\n";
@@ -109,13 +193,17 @@ for (const mode of ["first", "equal", "inside", "longer", "ahead"]) {
     // A later append puts the reserved end strictly inside the retry batch.
     const extra = mode === "inside" ? a : "";
     appendFileSync(path, extra);
-    const retry = mode === "first" ? a + b + c + d : mode === "ahead" ? b : b + c + d + extra;
+    const retry = mode === "first" ? a + b + c + d : mode.startsWith("ahead") ? b : b + c + d + extra;
     const rewritten = a + b + c + x + extra + (mode === "longer" ? b : "");
-    await duringRead(retry.length, () => writeFileSync(path, rewritten), async () => {
+    await duringRead(retry.length, () => {
+      writeFileSync(path, rewritten);
+      if (mode === "ahead-unlink") unlinkSync(path);
+    }, async () => {
       await expect(shipOnce({ ...opts, batchBytes: retry.length })).rejects.toBeInstanceOf(AggregateError);
     });
     expect(journal()).toBe(before);
     expect(stored).toHaveLength(4);
+    if (mode === "ahead-unlink") return;
     expect((await shipOnce(opts)).resets).toBe(1);
     expect(stored[4]).toBeDefined();
     expect(stored[4]).not.toBe(stored[0]);
