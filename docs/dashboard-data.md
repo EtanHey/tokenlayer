@@ -75,7 +75,61 @@ above is unchanged.
 - The minute's answer renews the numbers and leaves the shown week as it is. The big number is always today's ("left now",
   "left of 200% now"), and at Now the hand says the same. Going back, the first day shown and every 1st say their month.
 
-## Agents, Spend and the older reads
+## Agents per Mac
+
+`GET /api/agents-page` (`src/agents/answer.ts`) is all the Agents page (`agents.js`) reads. It answers how many
+conversations work now, on which Mac, and whether that is a lot. An agent is one conversation: one distinct `session_id`
+in `session_events`. `/api/agents` and `/api/overview` are unchanged.
+
+- `m1`, `m4` and `both` each hold `now` (wrote something in the last 5 minutes), `hour` (in the last 60 minutes) and
+  `usual`. A conversation that ran on both Macs counts once in `both`, so `both` can be less than the two together.
+- **Usually** is the median of the same 60 minutes on each of the last 14 days: the hour that ends at this Israel time of
+  day, to within 5 minutes. So it is set beside "in the last hour", never beside "working now". At least 7 of those 14
+  hours must be known, or it is `null` and the page says nothing. A known hour without an agent counts as 0. It is also
+  `null` for a late Mac, and for both Macs together while one is late or was never seen.
+- `heard` is the Mac's last good status word (`ship_heartbeat`). Older than 3 minutes makes it `late`: `now` is then the
+  count at that word, the page shows it grey with its time, and the hours since are not known. `both` then counts the
+  other Mac alone, and the page says "M1 not counted".
+- `hours` is one count an hour from `from`; `six` is 120 six-hour bars that start at 00, 06, 12 and 18 Israel time, with
+  each start in `t`, because a clock change makes one of them five or seven hours long. The last of each is still filling.
+  The oldest hour is the first that began after now minus 30 days: the store drops rows at that age, so an hour from before
+  it would count only what is left of it.
+- **Unknown is `null`, never 0**: before a Mac's first word, after a late Mac's last one, and all of it for a Mac that
+  never sent anything. In `both` an hour is `null` only when neither Mac is known; where one of them is missing, the page
+  lays the same faint band behind the other's bars.
+- **Closed days** are kept in memory and read again now and then, because rows can come long after their day: from a file
+  that could not be read, or that was found late. The last three closed days are read every 10 minutes at most, the older
+  ones once a day, and any day every 10 minutes at most when a Mac is heard again that had given no good word 45 minutes
+  after that day's end. All of it only while somebody asks, and behind the answer: only a Refresh reads yesterday
+  together with today, when it is due.
+- An open page asks the store 186 questions an hour: three a minute (the time and the Macs' words, the counts of now, the
+  open day) and six for the last three closed days. Once a day four or five more read the older days.
+- **After a start** the first answer holds today and yesterday. The days before them follow, eight at a time, newest first,
+  so the page's week is there after the first stretch. The browser draws days that are not there yet from the answer it had.
+- `unread` lists the closed days that have no count: from when to when, and whether reading them failed. Their counts are
+  `null`. The page draws a moving band and says "Reading…" for days on their way, a still one with "Could not be read" for
+  a failure, and says "No reading" only where nobody knows. `usual` waits for days on their way, and leaves failed ones out.
+  A day that cannot be read now but that this browser has read before keeps its numbers: what was read stays, as on Usage limits.
+- **A stretch that fails** takes nothing from today's numbers. It is tried again at half its size, down to one day, and at
+  the full eight after a success. A day that fails alone is a hole of its own: the days before it are read all the same, and
+  it is tried again, alone, after 5 minutes, then 10, and so on up to an hour. Two days failing in a row mean the store is
+  at fault: nothing but today is read for 5 minutes.
+- **At most two questions at a time** go to the store. The login may have eight, and the Usage page asks up to six. The
+  older days wait until today's answer is out, and then use one of the two places, also for the counts of late Macs they find.
+- Each question asks for the two threads the `tokenlayer` login may have ([memory cap](telemetry.md)); ClickHouse refuses
+  one that asks for more.
+- The last answer is handed out at once, however old. One older than 20 seconds starts the next read behind it, and
+  `X-Tokenlayer-Pending: 1` tells the page to come back for it. The server reads once at its start, so the first visit finds one.
+- When the newest count failed, the last answer still comes with 200, and `X-Tokenlayer-Old: 1` says that it is the old
+  one: the page marks its "Updated" time at once. A count takes the last one's place only when all of it was read; one that
+  failed leaves every number and bar as it was.
+- The browser keeps the last answer (`localStorage`, `tokenlayer.agents.1`) and draws it before it asks. One older than
+  four days is thrown away. A number older than 5 minutes is shown with its time, never as "working now".
+- Cost on 11.2 M invented rows (`docs/proof/agents-page/cost.ts`): under that login's limits, the first answer
+  after a start takes 30 to 34 ms and all 31 days 344 to 378 ms. No question reads more than 3.4 M rows or uses more than
+  74 MB. Each later read takes 22 to 35 ms. Not measured on the live store.
+
+## Spend and the older reads
 
 `GET /api/overview?agents=7d&section=agents` and `GET /api/overview?spend=week&section=spend` return only
 `as_of` and the requested part of the overview. They skip the hub, routing state and forecasts.
@@ -83,7 +137,7 @@ above is unchanged.
 omitting unused fields such as app and family totals. Each section uses its own span parameter and cache entry.
 An unknown section or a conflicting span parameter returns 400. Without `section`, the full answers are unchanged.
 
-`GET /api/overview` serves Agents and live Spend (`overview.js`). Its account, meter and forecast fields, and
+`GET /api/overview` serves live Spend (`overview.js`); its Agents part has no page any more. Its account, meter and forecast fields, and
 `/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`. No page reads those two any more;
 they still answer. BrainBar reads `/api/usage`, which is worked out from the same readings and is unchanged.
 
@@ -96,7 +150,7 @@ read waits for the hub's live readings and also splits runs at each live reading
 at that moment is always its own row: the live reading is added to the count only when nothing was stored at its
 timestamp, never judged from a run's ends. The read is bounded to 200,000 rows (`PACE_ROW_BOUND`) and 10 s; a week over either bound fails ("Burn source unavailable")
 instead of returning a shorter week.
-Two optional spans serve the Agents and Spend pages: `agents=7d|30d` (default `7d`) and `spend=week|lastweek|30d`
+Two optional spans serve Spend and the Agents page of before: `agents=7d|30d` (default `7d`) and `spend=week|lastweek|30d`
 (default `week`). An unknown span is a 400 (`{"error":"Invalid span"}`); the pages read `?span=` from their own address
 and fall back to the default before asking. Each window × agents × spend combination is its own cache entry, and every
 combination runs the same queries as the default overview (the span only moves their window and bars).

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeHub, state } from "../fable/fixtures";
 import { createHandler } from "../../src/dashboard/server";
-import { page } from "./fixtures/old-usage-page"; // "/" is drawn by overview.js here; the page of today: serveLimits, at the end
+import { page } from "./fixtures/old-usage-page"; // "/" and "/agents" are drawn by overview.js here; the pages of today: serveAgents and serveLimits, at the end
 import { readHandReading } from "../../src/dashboard/hand-reading";
 import { macNote, vendorCollector } from "../../src/dashboard/vendor-history";
 import { readVendorSnapshot } from "../../src/dashboard/vendors";
@@ -23,6 +23,7 @@ import { spendSegments, claudeFirstDay, LONG_GPT } from "./fixtures/spend-segmen
 import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
 import { limitsDashboard, SATURDAY, type SceneName } from "./fixtures/limits";
+import { agentsDashboard, type SceneName as AgentScene } from "./fixtures/agents";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 import { leavePage, serve, test, until } from "./fixtures/wait";
 import { replay as replayRecordedClaude } from "../forecast/recorded-claude";
@@ -4696,6 +4697,316 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
     await b.send("Emulation.setEmulatedMedia", { features: [] });
   }
 }, 30_000);
+
+// ---------- the Agents page of today (agents.js), over invented conversations (fixtures/agents.ts) ----------
+const AGENTS_NOW = SATURDAY + 37 * 60_000;
+function serveAgents(scene: AgentScene = "usual") {
+  let young = false; // a server that has just started
+  const state = { older: null as null | ReturnType<typeof Promise.withResolvers<void>>, asked: 0, paths: [] as string[], fail: false, down: false, bad: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>> };
+  let at = AGENTS_NOW;
+  const server = serve(async (r) => {
+    const { pathname } = new URL(r.url);
+    state.paths.push(pathname);
+    if (pathname === "/api/agents-page") {
+      state.asked++;
+      if (state.gate) await state.gate.promise;
+      if (state.fail) return Response.json({ error: "Store unavailable (render test)" }, { status: 503 });
+    }
+    const headers = new Headers(r.headers);
+    headers.set("Tailscale-User-Login", "fixture");
+    if (pathname === "/api/agents-page") while (!ready) { ready = !(await dashboard.ask(pathname)).headers.get("X-Tokenlayer-Pending"); await Bun.sleep(1); }
+    return dashboard.handler(new Request(r, { headers }));
+  });
+  // Unless it is `young`, the server has been up for a while: it has read every day before the page asks.
+  let ready = false;
+  const early = (sql: string) => Number(/slot \* 300 >= (\d+)/.exec(sql)?.[1] ?? Infinity) * 1000 < at - 3 * 864e5;
+  const make = (name: AgentScene) => { ready = young; return agentsDashboard({ scene: name, origin: server.url.origin, now: () => at, before: async (sql) => {
+    if (state.down || state.bad && early(sql)) throw Error("Store unavailable (render test)"); // the whole store, or its older days
+    if (young && early(sql)) await state.older!.promise;
+  } }); };
+  let dashboard = make(scene);
+  return { url: server.url.origin + "/agents", state, stop: () => { state.gate?.resolve(); state.older?.resolve(); server.stop(true); }, swap: (name: AgentScene, later = 0) => { at += later; dashboard = make(name); },
+    restart() { young = true; state.older = Promise.withResolvers<void>(); dashboard = make("usual"); },
+    hold() { state.gate = Promise.withResolvers<void>(); }, release() { state.gate?.resolve(); state.gate = null; } };
+}
+type AgentsView = Record<"both" | "m1" | "m4", { left: string; note: string; old: boolean; peak: string | null; scale: string[]; val: string | null; unread: number; wait: number; still: number; soft: string | null; said: string }> &
+  { updated: string; stale: boolean; at: string | null; ruler: string[]; days: string; wide: number; now: boolean; earlier: boolean; later: boolean; span: string; search: string; focus: string };
+const AGENTS_VIEW = `JSON.stringify({ ...Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => [c.dataset.p, {
+    left: c.querySelector(".left").innerText.replace(/\\s+/g, " ").trim(), note: c.querySelector(".note").innerText.replace(/\\s+/g, " ").trim(), old: !!c.querySelector(".left .old"),
+    peak: c.querySelector(".plot .peak")?.textContent ?? null, scale: [...c.querySelectorAll(".plot text.y")].map((t) => t.textContent), val: c.querySelector(".val")?.innerText ?? null,
+    unread: c.querySelectorAll(".unread").length, wait: c.querySelectorAll(".wait:not(.still)").length, still: c.querySelectorAll(".wait.still").length, soft: c.querySelector(".plot .soft")?.textContent ?? null, said: c.querySelector(".plot").getAttribute("aria-valuetext") }])),
+  updated: document.getElementById("updated").innerText, stale: document.getElementById("updated").classList.contains("stale"), at: document.getElementById("at").hidden ? null : document.getElementById("at").textContent,
+  ruler: [...document.querySelectorAll(".limits .d")].map((d) => d.innerText.replace(/\\s+/g, " ")), days: document.getElementById("shown").textContent, wide: document.documentElement.scrollWidth - innerWidth,
+  now: !document.getElementById("to-now").hidden, earlier: document.getElementById("earlier").getAttribute("aria-disabled") === "false", later: document.getElementById("later").getAttribute("aria-disabled") === "false",
+  span: document.querySelector("#agents-span [aria-pressed=true]").textContent, search: location.search, focus: document.activeElement?.id || document.activeElement?.closest(".pool")?.id || "" })`;
+const agentsView = (ok: (m: AgentsView) => boolean) => until(shared, AGENTS_VIEW, (m) => !!m.both && ok(m)) as Promise<AgentsView>;
+const agentsRead = async () => JSON.parse(await shared.evaluate(AGENTS_VIEW)) as AgentsView;
+const press = (id: string) => shared.evaluate(`document.querySelector(${JSON.stringify(id)}).click(); true`);
+function agentsTest(name: string, body: (s: ReturnType<typeof serveAgents>) => Promise<void>, o: { scene?: AgentScene; width?: number; ms?: number } = {}) {
+  test.skipIf(!chrome)("Agents per Mac: " + name, async () => {
+    const s = serveAgents(o.scene), width = o.width ?? 1440;
+    const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${AGENTS_NOW};
+      { const every = setInterval; window.setInterval = (f, ms) => { if (ms === 60e3) window.minute = f; return every(f, ms); }; }` });
+    try {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      await body(s);
+    } finally {
+      s.release();
+      await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await shared.send("Page.navigate", { url: "about:blank" });
+      s.stop();
+    }
+  }, o.ms ?? 30_000);
+}
+// Any two words on the page that touch, and any that leave their card or the window.
+const AGENTS_TOUCH = `(() => {
+  const seen = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none" ? r : null; };
+  const all = [...document.querySelectorAll(".top h1, .top .updated, .top .btn, #agents-span, .weeks button, .limits .d:not(.under), #at, .pool h2, .left b, .left span, .note > span, .plot text, .val")]
+    .filter((e) => e.textContent.trim() || e.matches("button")).map((e) => [e, seen(e)]).filter(([, r]) => r);
+  const name = (e) => (e.id || e.className.baseVal || e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 24), out = [];
+  all.forEach(([a, p], i) => {
+    if (p.left < -0.5 || p.right > innerWidth + 0.5) out.push(name(a) + " leaves the window");
+    for (const [b, q] of all.slice(i + 1)) if (p.left < q.right - 0.5 && q.left < p.right - 0.5 && p.top < q.bottom - 2.5 && q.top < p.bottom - 2.5) out.push(name(a) + " on " + name(b));
+  });
+  return JSON.stringify(out);
+})()`;
+
+agentsTest("three cards say how many work now, the last hour and a usual one, from one small answer and without overview.js", async (s) => {
+  await shared.goto(s.url);
+  const m = await agentsView((x) => x.both.left.startsWith("9"));
+  expect(m.both).toMatchObject({ left: "9 working now", note: expect.stringMatching(/^\d+ in the last hour usually \d+$/), scale: [expect.stringMatching(/^\d+$/), "0"], unread: 0 });
+  expect([m.m1.left, m.m4.left, m.updated, m.span, m.now, m.earlier, m.later]).toEqual(["3 working now", "6 working now", "Updated 17:37", "7d", false, true, false]);
+  for (const c of [m.both, m.m1, m.m4]) expect(c.peak).toMatch(/^\d+ (Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d\d:00$/); // written on its own bar
+  expect(m.ruler.at(-1)).toBe("Now");
+  expect(s.state.paths.filter((p) => p.startsWith("/api/") || p.endsWith(".js")).sort()).toEqual(["/agents.js", "/api/agents-page", "/months.js", "/shell.js"]);
+});
+
+agentsTest("the kept answer is drawn while the next one is on its way, which then lands in the same elements", async (s) => {
+  await shared.goto(s.url);
+  await agentsView((m) => m.both.left.startsWith("9"));
+  s.swap("zero");
+  s.hold();
+  const asked = s.state.asked;
+  await shared.goto(s.url);
+  const kept = await agentsRead(); // no waiting: what the page holds at its load event, with the request still open
+  expect([kept.both.left, kept.updated, kept.both.peak !== null]).toEqual(["9 working now", "Updated 17:37", true]);
+  await until(shared, `"{}"`, () => s.state.asked > asked);
+  await shared.evaluate(`window.first = document.querySelector("#card-m1 .plot"); window.first.focus(); true`);
+  s.release();
+  const m = await agentsView((x) => x.both.left.startsWith("0"));
+  expect([m.both.left, m.m1.note.startsWith("0 in the last hour usually"), m.focus]).toEqual(["0 working now", true, "card-m1"]);
+  expect(await shared.evaluate(`window.first === document.querySelector("#card-m1 .plot")`)).toBe(true);
+});
+
+agentsTest("a server that has just started: today's numbers at once, its older days a moving band until they are read, a kept week left standing", async (s) => {
+  s.restart();
+  await shared.goto(s.url);
+  const first = await agentsView((m) => m.both.left.startsWith("9"));
+  expect([first.both.left, first.both.wait, first.both.still + first.both.unread, first.both.note, first.updated]).toEqual(["9 working now", 1, 0, "17 in the last hour", "Updated 17:37"]);
+  await shared.evaluate(`document.querySelector("#card-m1 .plot").focus(); document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); true`);
+  expect((await agentsView((m) => m.at !== null)).m1.val).toBe("Reading…");
+  await shared.evaluate(`document.activeElement.blur(); true`);
+  s.state.older!.resolve();
+  const full = await agentsView((m) => m.both.note.includes("usually") && m.both.wait === 0);
+  expect(full.earlier).toBe(true);
+  s.restart(); // the browser holds the whole week now
+  const asked = s.state.asked;
+  await shared.goto(s.url);
+  await until(shared, `"{}"`, () => s.state.asked > asked + 1); // it has the short answer, and has come back for more
+  expect(await agentsRead()).toMatchObject({ both: { left: "9 working now", unread: 0, wait: 0, peak: full.both.peak }, earlier: true });
+});
+
+agentsTest("days that could not be read say so, beside today's numbers", async (s) => {
+  s.state.bad = true;
+  s.restart();
+  await shared.goto(s.url);
+  const m = await agentsView((x) => x.both.still === 1);
+  expect(m).toMatchObject({ stale: false, both: { left: "9 working now", wait: 0, unread: 0, soft: "Could not be read" }, m1: { still: 1, soft: "Could not be read" } });
+  await shared.evaluate(`document.querySelector("#card-m1 .plot").focus(); document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); true`);
+  expect((await agentsView((x) => x.at !== null)).m1.val).toBe("Could not be read");
+  expect(await shared.evaluate(`getComputedStyle(document.querySelector("#card-m1 .wait.still")).animationName`)).toBe("none");
+});
+
+agentsTest("a Refresh whose new count fails says at once that the numbers are the old ones", async (s) => {
+  await shared.goto(s.url);
+  await agentsView((m) => m.both.left.startsWith("9") && !m.stale);
+  await until(shared, `JSON.stringify(document.getElementById("refresh-now").getAttribute("aria-busy"))`, (busy) => busy === "false");
+  s.state.down = true; // the server itself answers, with 200 and the answer it still has
+  await press("#refresh-now");
+  expect(await agentsView((m) => m.stale)).toMatchObject({ updated: "Updated 17:37", both: { left: "9 working now" } });
+  s.state.down = false;
+  await press("#refresh-now");
+  await agentsView((m) => !m.stale);
+});
+
+agentsTest("a first load that fails says No reading and no number; one that fails later keeps the numbers with their time", async (s) => {
+  s.hold();
+  await shared.goto(s.url);
+  const wait = await agentsRead();
+  expect([wait.both.left, wait.updated, wait.both.scale, wait.both.wait]).toEqual(["", "Reading…", [], 1]);
+  s.state.fail = true;
+  s.release();
+  const none = await agentsView((m) => m.stale);
+  expect([none.updated, none.both.left, none.m1.left, none.m4.note, none.earlier, none.m1.still, none.m1.soft]).toEqual(["No reading", "No reading", "No reading", "", false, 1, "Could not be read"]);
+  s.state.fail = false;
+  await press("#refresh-now");
+  await agentsView((m) => m.both.left.startsWith("9") && !m.stale);
+  s.state.fail = true;
+  await press("#refresh-now");
+  expect(await agentsView((m) => m.stale)).toMatchObject({ updated: "Updated 17:37", both: { left: "9 working now" } });
+  // Twenty minutes on, with no newer answer: the number is from then, and nothing claims to be now.
+  await shared.evaluate(`Date.now = () => ${AGENTS_NOW + 25 * 60_000}; window.minute(); true`);
+  const old = await agentsView((m) => m.both.old);
+  expect(old.both).toMatchObject({ left: "9 at 17:37", note: "" });
+  expect([old.both.still, old.both.wait]).toEqual([1, 0]); // the hour that began since then
+});
+
+for (const [scene, want] of Object.entries({
+  late: { m1: { left: "1 at 13:17", note: "No word from this Mac since 13:17", old: true, unread: 1 }, both: { left: "6 working now", note: expect.stringMatching(/ M1 not counted$/), unread: 1 }, m4: { unread: 0 } },
+  never: { m1: { left: "No reading", note: "Nothing from this Mac in the last 30 days", scale: [], unread: 1 }, both: { left: "6 working now", note: expect.stringMatching(/ M1 not counted$/), unread: 1 }, m4: { unread: 0 } },
+  none: { m1: { left: "No reading" }, m4: { left: "No reading" }, both: { left: "No reading", note: "", peak: null } },
+  zero: { m1: { left: "0 working now" }, both: { left: "0 working now", note: expect.stringMatching(/^0 in the last hour usually/) } },
+  young: { m1: { left: "3 working now", note: "5 in the last hour" }, both: { note: "17 in the last hour", unread: 1 }, earlier: false },
+} as Record<AgentScene, object>))
+  agentsTest(`the state "${scene}" in words`, async (s) => {
+    await shared.goto(s.url);
+    expect(await agentsView((m) => m.updated === "Updated 17:37" && !m.stale)).toMatchObject(want);
+  }, { scene: scene as AgentScene });
+
+agentsTest("one hand reads all three cards: by pointer, by keyboard, and gone again", async (s) => {
+  await shared.goto(s.url);
+  await agentsView((m) => m.both.left.startsWith("9"));
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#card-m4 .plot").getBoundingClientRect())`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 48 + (box.width - 48) * (150.5 / 168), y: box.y + 60 });
+  const m = await agentsView((x) => x.at !== null);
+  expect(m.at).toMatch(/^Sat 00:00 to 01:00$/); // the 151st of 168 bars, the last one from 17:00
+  expect([m.both.val, m.m1.val, m.m4.val]).toEqual([expect.stringMatching(/^\d+ conversations?(\n\d+ on both Macs)?$/), expect.stringMatching(/^\d+$/), expect.stringMatching(/^\d+$/)]);
+  expect(m.m4.said).toBe(`Sat 00:00 to 01:00: ${m.m4.val}`);
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  expect((await agentsView((x) => x.at === null)).m1.val).toBeNull();
+  await shared.evaluate(`document.getElementById("later").focus(); true`);
+  await keyPress(shared, "Tab", 9);
+  expect(await agentsView((x) => x.at !== null)).toMatchObject({ at: "Sat 17:00 to now", focus: "card-both" });
+  for (const [key, code, at] of [["ArrowLeft", 37, "Sat 16:00 to 17:00"], ["PageUp", 33, "Fri 16:00 to 17:00"], ["Home", 36, "Sat 18:00 to 19:00"], ["End", 35, "Sat 17:00 to now"], ["ArrowRight", 39, "Sat 17:00 to now"]] as const) {
+    await keyPress(shared, key, code);
+    expect((await agentsView((x) => x.at === at)).at).toBe(at);
+  }
+  await keyPress(shared, "Escape", 27);
+  const gone = await agentsView((x) => x.at === null);
+  expect(gone.both.said).toMatch(/^9 working now, \d+ in the last hour, usually \d+, most \d+, /);
+});
+
+agentsTest("earlier weeks: the arrows, the way back to now, the oldest week, and 30 days", async (s) => {
+  await shared.goto(s.url);
+  const today = await agentsView((m) => m.both.left.startsWith("9"));
+  const asked = s.state.asked;
+  await press("#earlier");
+  const back = await agentsView((m) => m.now);
+  expect([back.later, back.earlier, back.both.left, back.ruler.includes("Now")]).toEqual([true, true, "9 working now", false]); // the number stays today's
+  expect(back.days).toMatch(/^\d+ \w{3} to \d+ \w{3}$/);
+  expect(back.both.peak).not.toBe(today.both.peak);
+  for (let i = 0; i < 3; i++) await press("#earlier");
+  const oldest = await agentsView((m) => !m.earlier);
+  expect(oldest.both.unread).toBe(1); // before what the store keeps
+  await press("#earlier"); // it stops there
+  expect((await agentsRead()).ruler).toEqual(oldest.ruler);
+  await shared.evaluate(`document.getElementById("to-now").focus(); true`);
+  await press("#to-now");
+  const now = await agentsView((m) => !m.now);
+  expect([now.ruler, now.both.peak, now.focus, now.days]).toEqual([today.ruler, today.both.peak, "earlier", "Now"]);
+  expect(s.state.asked).toBe(asked); // every week was already here
+  await press("#earlier");
+  await press('#agents-span [data-value="30d"]');
+  const month = await agentsView((m) => m.span === "30d");
+  expect([month.now, month.earlier, month.later, month.search, month.ruler.at(-1)]).toEqual([false, false, false, "?span=30d", "Now"]);
+  expect(month.both.peak).toMatch(/^\d+ \w{3} \d+ \w{3}, (00:00 to 06:00|06:00 to 12:00|12:00 to 18:00|18:00 to (00:00|now))$/); // a bar is six hours
+  await shared.goto(s.url + "?span=30d"); // a saved link opens the same span
+  expect((await agentsView((m) => m.both.left.startsWith("9"))).span).toBe("30d");
+  await press('#agents-span [data-value="7d"]');
+  expect((await agentsView((m) => m.span === "7d")).search).toBe("");
+});
+
+agentsTest("going back, the days say their month, and the arrows stay with them on every width", async (s) => {
+  await shared.goto(s.url);
+  expect((await agentsView((m) => m.both.left.startsWith("9"))).ruler.join()).not.toMatch(/[A-Z][a-z]{2} \d+ [A-Z][a-z]{2}|^\d/);
+  for (let i = 0; i < 4; i++) {
+    await press("#earlier");
+    const { ruler } = await agentsRead(), said = ruler.filter((d) => /^\d+ [A-Z][a-z]{2}$/.test(d));
+    expect([i, ruler[0]]).toEqual([i, said[0]!]); // the first day shown
+    expect(said.slice(1).every((d) => d.startsWith("1 "))).toBe(true);
+    expect(ruler.filter((d) => /^[A-Z][a-z]{2} 1$/.test(d))).toEqual([]); // no first of a month without its name
+  }
+  for (const width of [390, 900, 1440]) {
+    await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 400, deviceScaleFactor: 1, mobile: width < 600 });
+    const top = `JSON.stringify((() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); return { y: scrollY, arrow: r("#earlier").top, foot: r("#earlier").bottom, ruler: r(".ruler").top, days: r(".ruler").bottom, card: r("#card-m4").top }; })())`;
+    await shared.evaluate("scrollTo(0, 260); true");
+    const at = await until(shared, top, (m) => m.y > 200);
+    expect([width, at.arrow >= 0, at.foot <= at.days, at.ruler >= 0 && at.ruler < 60]).toEqual([width, true, true, true]);
+    await shared.evaluate("scrollTo(0, 0); true");
+  }
+});
+
+agentsTest("on a phone every chart says the top of its own scale", async (s) => {
+  await shared.goto(s.url);
+  const m = await agentsView((x) => x.both.left.startsWith("9"));
+  const seen = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".plot text.y")].map((t) => { const r = t.getBoundingClientRect(), p = t.closest(".plot").getBoundingClientRect(); return [t.textContent, r.width > 0 && r.left >= p.left - 1 && r.top >= p.top]; }))`));
+  expect(seen).toEqual([m.both, m.m1, m.m4].map((c) => [c.scale[0], true]));
+  expect(new Set(seen.map(([n]: [string]) => n)).size).toBeGreaterThan(1); // each Mac has its own
+}, { width: 390 });
+
+agentsTest("no words touch and nothing moves sideways, from 360 to 1920 px, in every state", async (s) => {
+  const wrong: string[] = [];
+  const check = async (what: string) => { for (const t of JSON.parse(await shared.evaluate(AGENTS_TOUCH))) wrong.push(`${what}: ${t}`); if ((await agentsRead()).wide > 0) wrong.push(what + ": sideways"); };
+  for (const scene of ["usual", "late", "young"] as const) {
+    s.swap(scene);
+    await shared.evaluate("localStorage.clear(); true").catch(() => {}); // about:blank has no store
+    await shared.goto(s.url);
+    await agentsView((m) => m.updated === "Updated 17:37" && !m.stale);
+    for (const width of [360, 375, 390, 412, 430, 560, 600, 768, 900, 1024, 1100, 1280, 1440, 1920]) {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.send("Runtime.evaluate", { expression: "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", awaitPromise: true });
+      const act = async (what: string, run: string) => { await shared.evaluate(run + "; true"); await check(`${scene} ${width} ${what}`); };
+      await act("now", "0");
+      for (const [i, key] of [["middle", "PageUp"], ["first bar", "Home"], ["last bar", "End"]] as const)
+        await act(i, `{ const p = document.querySelector("#card-both .plot"); p.dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true })); }`);
+      await act("30d", `document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); document.querySelector('#agents-span [data-value="30d"]').click()`);
+      await act("a week back", `document.querySelector('#agents-span [data-value="7d"]').click(); document.getElementById("earlier").click()`);
+      await shared.evaluate(`document.getElementById("to-now").click(); true`);
+    }
+  }
+  expect(wrong).toEqual([]);
+}, { ms: 60_000 });
+
+agentsTest("a finger: a tap reads, moving sideways reads on, scrolling reads nothing; every button is 44 px", async (s) => {
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
+  try {
+    await shared.goto(s.url);
+    await agentsView((m) => m.both.left.startsWith("9"));
+    const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#card-both .plot").getBoundingClientRect())`)), x = box.x + box.width / 2, y = box.y + 70;
+    const touch = (type: string, px?: number, py = y) => shared.send("Input.dispatchTouchEvent", { type, touchPoints: px === undefined ? [] : [{ x: px, y: py }] });
+    await touch("touchStart", x); await touch("touchEnd");
+    const first = (await agentsView((m) => m.at !== null)).at;
+    await touch("touchStart", x); await touch("touchMove", x + 20); await touch("touchMove", x + 60); await touch("touchEnd");
+    expect((await agentsView((m) => m.at !== null && m.at !== first)).both.val).toMatch(/conversation/);
+    await shared.evaluate(`document.querySelector("#agents-view h1").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); true`);
+    await agentsView((m) => m.at === null);
+    await touch("touchStart", x); await touch("touchMove", x, y - 30); await touch("touchMove", x, y - 80); await touch("touchEnd");
+    expect((await agentsRead()).at).toBeNull();
+    await press("#earlier");
+    expect(JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#agents-view button")].map((b) => [b.id || b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.height < 44 || r.width < 44).map(([n]) => n))`))).toEqual([]);
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
+
+agentsTest("other days slide in for a pointer, and are just there by keyboard and with less motion", async (s) => {
+  await shared.goto(s.url);
+  await agentsView((m) => m.both.left.startsWith("9"));
+  const moving = async (detail: number, id = "earlier") => JSON.parse(await shared.evaluate(`document.getElementById("${id}").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} })); JSON.stringify(document.querySelectorAll("#days, .plot .data").values().toArray().flatMap((e) => e.getAnimations()).length)`));
+  expect(await moving(1)).toBe(4);
+  expect(await moving(0, "to-now")).toBe(0);
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try { expect(await moving(1)).toBe(0); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+});
 
 // ---------- the Usage limits page of today (limits.js), over invented readings (fixtures/limits.ts) ----------
 /** One origin over a dashboard that can be swapped for another scene; `hold` keeps the next answers back until it is let go. */
