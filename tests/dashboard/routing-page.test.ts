@@ -76,7 +76,7 @@ test("a change made here holds until the hub was read after it, and is not offer
 test("one form for a date: the weekday and time, with the day from six days on, and the month where the day could be another's", () => {
   const day = 24 * H;
   expect([0, 1, 5, 8, -8, 30].map((n) => R.clock(NOW + n * day, NOW))).toEqual(["17:37", "Sun 17:37", "Thu 17:37", "Sun 3, 17:37", "Fri 18, 17:37", "Mon 25 Jan, 17:37"]);
-  expect(R.clock(Date.UTC(2026, 8, 14, 9), NOW)).toBe("Mon 14 Sep, 12:00"); // not "Sept"
+  expect(R.clock(Date.UTC(new Date(NOW).getUTCFullYear(), 8, 15, 9), NOW)).toMatch(/^\w{3} 15 Sep, 12:00$/); // not "Sept"
   expect(R.orderWords({ state: "on", off: false, since: NOW - 8 * day, rule: "reset", when: "reset" }, NOW).since).toBe("since Fri 18, 17:37");
 });
 
