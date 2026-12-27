@@ -12,6 +12,7 @@ type Account = Credential & {
 };
 
 const HEADER_FRESH_MS = 300_000;
+const WEEKLY_RESET_TOLERANCE_MS = 60_000;
 
 // Only edit the rank's private copy. A general refusal can cover either shared window.
 function reconcileRefusals(fields: Record<string, string>, refusedAt: number, now: number,
@@ -59,13 +60,15 @@ export function weeklyRank(c: Account, reading: RecoveryCheck | undefined, now: 
   const reset = useMeter ? recovery.reset : headerReset ?? recovery?.reset;
   const projected = reset && Number.isFinite(reset) && reset > 0
     ? reset + Math.max(0, Math.floor((now - reset) / WEEK) + 1) * WEEK : Infinity;
-  const used = recovery && (useMeter || (missing && recovery.reset === headerReset))
+  const sameWeek = recovery?.reset != null && headerReset != null &&
+    Math.abs(recovery.reset - headerReset) <= WEEKLY_RESET_TOLERANCE_MS;
+  const used = recovery && (useMeter || (missing && sameWeek))
     ? recovery.utilization : history?.u ?? Number(fields[week + "utilization"]);
   const status = history?.status ?? fields[week + "status"];
   const current = reset ? reset > now : fresh || !Number.isFinite(at);
   const rejected = !(headerReset && headerReset <= now) && status &&
     !["allowed", "allowed_warning", "unknown"].includes(status) &&
-    (fresh || !Number.isFinite(at) || (retainRejection && status === "rejected" && (!headerReset || !useMeter)));
+    (fresh || !Number.isFinite(at) || (retainRejection && !useMeter && headerReset && status === "rejected"));
   // A Fable-only cooldown must not sideline Opus or Sonnet.
   const credential = { ...c, quota: { signals: fields }, cooldowns: c.cooldowns?.filter(cd => cd.scope !== "model") };
   const facts = quotaFacts(credential, now, true, false); // Weekly evidence was reconciled above.

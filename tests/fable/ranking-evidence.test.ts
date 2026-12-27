@@ -96,7 +96,7 @@ for (const name of ["", "5h-", "7d-"]) test(`idle usage clears an undated ${name
   r.index = "other";
   expect(drainRank(s, a, t).rank).toBe(2);
   r.index = "a";
-  expect(drainRank(s, a, t + 600_001).rank).toBe(2);
+  expect(drainRank(s, a, t + 600_001).rank).toBe(name === "7d-" ? 0 : 2);
   expect(drainRank(s, a, t + 600_000).rank).toBe(0);
 });
 
@@ -107,16 +107,17 @@ test("a zero weekly usage meter with no reset shows room", () => {
   expect(drainRank(s, a, t).rank).toBe(0);
 });
 
-test("drain still drops an undated weekly rejection after five minutes", () => {
+for (const mode of ["partition", "drain", "manual", "auto", "off"] as const)
+test(`${mode} drops an undated weekly rejection after five minutes`, () => {
   const { now, s, a } = setup();
-  s.mode = "drain";
+  s.mode = mode;
   a.quota!.signals = { [p+"7d-status"]: "rejected" };
   expect(drainRank(s, a, now + 300_000).rank).toBe(2);
   expect(drainRank(s, a, now + 300_001).rank).toBe(0);
 });
 
-test("each named refusal needs evidence for its own window, even after aging", () => {
-  const { now, s, a, read } = setup(), t = now + hour;
+test("each fresh named refusal needs evidence for its own window", () => {
+  const { now, s, a, read } = setup(), t = now + 1000;
   a.quota!.signals = { [p+"7d-status"]: "rejected" };
   expect(drainRank(s, a, t).rank).toBe(2);
   read(t).session = undefined;
@@ -144,6 +145,19 @@ for (const present of [true, false]) {
     a.quota!.signals = { [p+"7d-status"]: "rejected", [p+"7d-reset"]: end(12) };
     if (present) a.quota!.signals[p+"7d-utilization"] = "1";
     expect([0,300,301].map(age => drainRank(s,a,now + age * 1000).rank)).toEqual([2,2,2]);
+  });
+}
+
+for (const seconds of [-1, 1, 60, 61, 3600]) {
+  test(`older full usage with a reset offset of ${seconds}s keeps the header clock`, () => {
+    const { now, s, a, read, end } = setup();
+    const weekly = read(now - 1000).meters!.weekly!;
+    weekly.utilization = 1;
+    weekly.reset += seconds * 1000;
+    a.quota!.signals = { [p+"7d-reset"]: end(12) };
+    expect(drainRank(s, a, now)).toMatchObject({
+      rank: Math.abs(seconds) <= 60 ? 2 : 0, reset: now + 12 * hour,
+    });
   });
 }
 
