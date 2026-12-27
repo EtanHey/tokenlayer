@@ -6,7 +6,10 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readT3Threads, t3ThreadSource, threadName, type T3Thread } from "../../src/dashboard/threads";
+import { readT3Threads, t3ThreadSource, threadName, type SessionRow, type T3Thread } from "../../src/dashboard/threads";
+import { test as clickHouseTest } from "../support/clickhouse-gate";
+import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
+import { applySchema } from "../../src/lib/schema";
 import { m4ThreadSource } from "../../src/dashboard/m4-threads";
 import { recentDay } from "../support/recent-day";
 import { sessionsSQL } from "../../src/dashboard/advice";
@@ -73,11 +76,21 @@ test("R-247-codex #2: a T3 binding with no title keeps its thread id to copy; on
   expect(name("no-binding")).toMatchObject({ where: "on the M1, not a T3 thread", t3: false, copy: { value: "no-binding", kind: "session" } });
 });
 
-test("a session with any row that names its folder is labelled by it ('M4 · <project>', not 'M4 session <id>')", () => {
-  // R-247-taste nit: any(project) could pick a row with an empty folder; prefer a row that has one.
-  expect(sessionsSQL(3)).toContain("anyIf(project, project != '') AS project");
-  expect(sessionsSQL(24)).toContain("anyIf(cwd, cwd != '') AS cwd");
-});
+clickHouseTest("a session with any row that names its folder is labelled by it ('M4 · <project>', not 'M4 session <id>')", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  try {
+    await ch.client.exec(`INSERT INTO tokenlayer.proxy_usage (ts, provider, session_id)
+      SELECT now(), 'claude', 'synthetic'`);
+    await ch.client.exec(`INSERT INTO tokenlayer.session_events (ts, session_id, machine, harness, byte_offset, project, cwd)
+      SELECT now() - INTERVAL 2 MINUTE, 'synthetic', 'm4', 'claude', 1, 'repo', '/x/repo'
+      UNION ALL SELECT now() - INTERVAL 1 MINUTE, 'synthetic', 'm4', 'claude', 2, '', ''`);
+    for (const hours of [3, 24]) {
+      const [row] = await ch.client.queryJSON<SessionRow & { cwd: string }>(sessionsSQL(hours));
+      expect(row).toMatchObject({ project: "repo", cwd: "/x/repo" });
+      expect(threadName(row, null).title).toBe("M4 · repo");
+    }
+  } finally { await ch.stop(); }
+}, 40_000);
 
 test("a session bound twice keeps its live, titled binding over a deleted or blank one", () => {
   const f = t3State();
