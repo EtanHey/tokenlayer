@@ -354,3 +354,25 @@ test("an earlier answer that is half there, for other days or carries an address
   expect(Object.keys(damage).filter((name) => { const b = good(); damage[name]!(b); return TL.usableEarlier(b, before) !== null; })).toEqual([]);
   for (const bad of [null, {}, { error: "Invalid before" }]) expect(TL.usableEarlier(bad, before)).toBeNull();
 });
+
+test("an earlier limit that could not be read says up to when; the others keep their line", () => {
+  const before = now - now % DAY - 2 * DAY, line = { past: [{ kind: "read", pts: [[before - DAY, 50], [before, 40]] }], past_resets: [] };
+  const own = { ...line, capacity: 100, left: 30, past: [{ kind: "read", pts: [[before, 40], [now, 30]] }] };
+  const lost = plain(TL.pastOnly(own, [{ past: null, past_resets: [], from: before - 9 * DAY, until: before }]));
+  expect([lost.lost, lost.past.flatMap((q: any) => q.pts)[0]]).toEqual([before, [before, 40]]);
+  expect(plain(TL.pastOnly(own, [{ ...line, from: before - 9 * DAY, until: before }])).lost).toBeNull();
+});
+
+test("the furthest step back holds the oldest reading; other accounts are told by who they are, not how many", () => {
+  for (const [days, steps] of [[3, 0], [5, 1], [11, 1], [11.1, 2], [33, 5]] as const) {
+    expect([days, TL.furthest(now, now - days * DAY)]).toEqual([days, steps]);
+    expect(TL.windowAt(now, steps).from).toBeLessThanOrEqual(now - days * DAY);
+  }
+  expect(TL.furthest(now, -Infinity)).toBe(Infinity); // not known yet
+  expect(TL.furthest(now, Infinity)).toBe(0); // no reading at all
+  const answer = (handle: string | undefined, accounts = 1) => ({ cards: [{ provider: "codex", accounts, limits: [{ capacity: 100 * accounts }], who: handle === undefined ? {} : { codex: { handle } } }] });
+  const same = (a: any, b: any) => TL.samePools(TL.poolsOf(a), TL.poolsOf(b));
+  expect([same(answer("c"), answer("c")), same(answer("c"), answer(undefined)), same(answer(undefined), answer("c"))]).toEqual([true, true, true]);
+  expect([same(answer("c"), answer("e")), same(answer("c"), answer("c", 2))]).toEqual([false, false]);
+  expect([2, 4].map((d) => TL.goodFor({ before: now - d * DAY }, now) / 60_000)).toEqual([10, 1440]);
+});

@@ -18,9 +18,9 @@ afterEach(() => { setSystemTime(); });
 
 /** A dashboard over the readings given. It answers with the rows of the asked time only and notes every question. */
 function dashboard(rows: Read[], accounts = ["one"], held: string[] = []) {
-  const asked: { table: string; from: number; until: number }[] = [], state = { fail: "" };
+  const asked: { table: string; from: number; until: number }[] = [], state = { fail: "", silent: false };
   const handler = createHandler({ logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
-    hub: { observations: async () => accounts.map((id) => ({ id, auth_index: id, ...held.includes(id) ? { quota_blocked: true } : {} })) } as any,
+    hub: { observations: async () => state.silent ? Promise.reject(Error("Hub unavailable")) : accounts.map((id) => ({ id, auth_index: id, ...held.includes(id) ? { quota_blocked: true } : {} })) } as any,
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
       const table = ["proxy_usage", "vendor_usage", "session_events"].find((t) => sql.includes(t))!, claude = table === "proxy_usage";
       if (state.fail && sql.includes(state.fail)) throw Error("offline");
@@ -221,4 +221,20 @@ test("the week the clocks change is as long as any other: its stretches meet wit
   expect([pts[0][0], pts.at(-1)[0]]).toEqual([body.from, body.before]);
   expect(pts.every((p: number[], i: number) => !i || p[0]! >= pts[i - 1][0])).toBe(true);
   expect(d.card(body, "codex").past_resets.map((r: any) => r.t)).toEqual([TODAY - 10 * DAY + 2 * H, TODAY - 3 * DAY + 2 * H]);
+});
+
+test("a hub that has not answered since the start: the vendors have their line, only Claude's is missing, until the hub is back", async () => {
+  const d = dashboard([...weeks("one", TODAY - 28 * DAY, NOW, TODAY + 2 * DAY), ...weeks("codex", TODAY - 28 * DAY, NOW, TODAY + 2 * DAY)]), before = TODAY - 7 * DAY;
+  d.state.silent = true;
+  const alone = await d.earlier(before);
+  expect(d.card(alone, "claude")).toEqual({ id: "weekly", past: null, past_resets: [] });
+  expect(at(d.card(alone, "codex"), before - 2 * DAY)).toBeGreaterThan(0);
+  expect(alone.oldest).toBe(TODAY - 28 * DAY);
+  d.state.silent = false;
+  setSystemTime(NOW + 60_000);
+  await d.get(); // the page asks for today's answer each minute
+  await Bun.sleep(5);
+  const both = await d.earlier(before);
+  expect(at(d.card(both, "claude"), before - 2 * DAY)).toBe(at(d.card(both, "codex"), before - 2 * DAY));
+  expect(d.card(both, "codex")).toEqual(d.card(alone, "codex"));
 });

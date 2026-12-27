@@ -273,8 +273,8 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
   async function earlier(before: number, again = false) {
     const now = Date.now(), signal = AbortSignal.timeout(15_000);
     if (!last) await read();
-    if (!counted) throw Error("Accounts unavailable");
-    const accounts = counted, shown = { ...series }, keys = [shown.codex, shown.cursor, "antigravity-gemini-weekly", "antigravity-other-weekly"];
+    // The hub has not answered since the start: whose Claude's readings are is not known, so its line alone is missing.
+    const accounts = counted ?? [], shown = { ...series }, keys = [shown.codex, shown.cursor, "antigravity-gemini-weekly", "antigravity-other-weekly"];
     const first = await past.first(now, signal), from = before - SPAN;
     const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id) ?? []);
     const oldest = known.length ? Math.min(...known) : null, days = reach(before, oldest);
@@ -284,7 +284,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     const one = (id: string, account: string, samples: Sample[]) => ({ id, ...stretch([{ account, rows: samples, refills: false }], from, before) });
     const meter = (key: string) => vendorSamples(rows.vendors, key, windowOf(recent, key));
     return { before, from, oldest, cards: [
-      { provider: "claude", limits: ["weekly", "fable"].map(id => ({ id, ...stretch(accounts.map(({ account, name }) => ({ account,
+      { provider: "claude", limits: ["weekly", "fable"].map(id => !counted ? { id, past: null, past_resets: [] } : ({ id, ...stretch(accounts.map(({ account, name }) => ({ account,
         first: first.get(account) ?? Infinity, saved: savedBy(name, id), rows: claudeSamples(rows.claude, account, id) })), from, before) })) },
       { provider: "codex", limits: [one("weekly", "codex", codexSamples(meter(shown.codex), rows.sessions, shown))] },
       { provider: "grok", limits: [one("weekly", "grok", meter(shown.cursor))] },

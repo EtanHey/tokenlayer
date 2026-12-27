@@ -107,10 +107,12 @@
   }
   /** The day an earlier stretch is asked up to. The first one overlaps the answer's line, which moves on with the clock. */
   const askUpTo = (t) => t % DAY ? Math.floor(t / DAY) * DAY + 2 * DAY : t;
-  /** A limit as the earlier days show it: the stretches, then the answer's own line, every reset once, and no forecast. */
+  /** A limit as the earlier days show it: the stretches, then the answer's own line, every reset once, and no forecast.
+   * `lost`: the time before which this limit could not be read, though the others could. */
   function pastOnly(l, stretches) {
+    const gone = stretches.filter((s) => !s.past).pop();
     const all = [...stretches, { ...l, from: stretches.length ? stretches[stretches.length - 1].until : -Infinity, until: Infinity }];
-    return { ...l, past: all.flatMap((s) => cut(s.past, s.from, s.until)), past_resets: all.flatMap((s) => s.past_resets.filter((r) => r.t >= s.from && r.t < s.until)),
+    return { ...l, lost: gone ? gone.until : null, past: all.flatMap((s) => cut(s.past || [], s.from, s.until)), past_resets: all.flatMap((s) => s.past_resets.filter((r) => r.t >= s.from && r.t < s.until)),
       future: [], resets: [], burn: null, empty_at: null, unused_at_reset: null, hold: null };
   }
 
@@ -148,13 +150,15 @@
       }) };
     } catch { return null; }
   }
-  /** The same for an earlier stretch: what was read up to `before`, by card and limit. It reaches back at least a week. */
+  const lineOf = (l) => l.past === null ? { past: null, past_resets: [] } : pastOf(l);
+  /** The same for an earlier stretch: what was read up to `before`, by card and limit (null: that one could not be read).
+   * It reaches back at least a week. */
   function usableEarlier(a, before) {
     try {
       if (a.before !== before || time(a.from) > before - WEEK) bad();
       return { before, from: a.from, oldest: orNull(a.oldest, time), cards: Object.fromEntries(CARDS.map(([provider, , , limits]) => {
         const c = only(a.cards, "provider", provider);
-        return [provider, Object.fromEntries(limits.map(([id]) => [id, pastOf(only(c.limits, "id", id))]))];
+        return [provider, Object.fromEntries(limits.map(([id]) => [id, lineOf(only(c.limits, "id", id))]))];
       })) };
     } catch { return null; }
   }
@@ -197,6 +201,8 @@
     if (weeks && !drawn.has(l)) drawn.set(l, pastOnly(l, got.map(({ s, until }) => ({ ...s.cards[c.provider][l.id], from: s.from, until }))));
     return weeks ? drawn.get(l) : l;
   };
+  /** Up to when a limit's shown days are missing (null: they are all there), and whether they could not be read. */
+  const missing = (l) => weeks && l.lost ? [l.lost, true] : [open, failed];
   const daysSaid = () => `${dn(from)} ${mon(from)} to ${dn(end)} ${mon(end)}`;
   const cards = () => [...document.querySelectorAll(".pool")];
   const cardOf = (el) => answer.cards.find((c) => c.provider === el.dataset.p);
@@ -226,7 +232,7 @@
     put(accts.firstElementChild, `${c.accounts} account${c.accounts === 1 ? "" : "s"}`);
     big.classList.toggle("none", !known);
     put(big, known ? pct(l.left) : l.left === null ? "No reading" : "");
-    put(unit, !known ? "" : weeks ? "left now" : l.capacity === 100 ? "left" : `left of ${l.capacity}%`);
+    put(unit, !known ? "" : (l.capacity === 100 ? "left" : `left of ${l.capacity}%`) + (weeks ? " now" : ""));
     line.classList.toggle("wide", !!note.words && (!!note.icon || l.left === null));
     line.classList.toggle("paused", note.icon === "pause");
     line.innerHTML = (note.icon ? ICON[note.icon] : "") + esc(note.words);
@@ -321,7 +327,8 @@
     if (now <= to) axis += `<path class="today" d="M${Math.round(nx) + 0.5} ${phone ? 6 : -16}V${phone ? g.base : g.h + 14}"/>`;
     let s = "";
     // Days still to be read, or that could not be: a band where their line will be.
-    if (open !== null) s += `<rect class="wait${failed ? " still" : ""}" x="${g.x0}" y="${TOP}" width="${(g.x(open) - g.x0).toFixed(1)}" height="${g.base - TOP}"/>`;
+    const [until, still] = missing(l), edgeOf = (t) => Math.min(g.x(t), g.w); // they may be all the shown days, and more
+    if (until !== null) s += `<rect class="wait${still ? " still" : ""}" x="${g.x0}" y="${TOP}" width="${(edgeOf(until) - g.x0).toFixed(1)}" height="${g.base - TOP}"/>`;
     const runs = []; // nothing is filled where no line is
     for (const { pts } of past) {
       const run = runs[runs.length - 1];
@@ -382,13 +389,33 @@
     }
     const tip = future.length ? [since(l), l.left] : weeks && now <= to && all[all.length - 1];
     if (known && !dry && tip && tip[0] >= from) s += `<circle class="dot" cx="${X(tip[0])}" cy="${Y(tip[1])}" r="5"/>`;
-    const none = open !== null ? failed && "Could not be read" : weeks && !all.length && "No reading";
-    if (none) { const wide = width(none); write(Math.max(g.x0, (g.x0 + g.x(open ?? end) - wide) / 2), (TOP + g.base) / 2 + 5, none, wide, "soft"); }
+    const none = until !== null ? still && "Could not be read" : weeks && !all.length && "No reading";
+    if (none) { const wide = width(none); write(Math.max(g.x0, (g.x0 + edgeOf(until ?? end) - wide) / 2), (TOP + g.base) / 2 + 5, none, wide, "soft"); }
     plot.firstElementChild.innerHTML = `${axis}<g class="data">${s}</g>`;
     plot.setAttribute("aria-valuemax", cap);
     if (known) plot.setAttribute("aria-valuenow", Math.round(l.left)); else plot.removeAttribute("aria-valuenow");
     plot.setAttribute("aria-valuetext", weeks ? daysSaid() : [known ? `${pct(l.left)} left of ${cap}%` : "No reading", dry ? "empty now" : empty.replace("Empty", "empty about"),
       ...moments(l, now).map((m) => `${m.word.toLowerCase()} ${when(m.t, now)}`)].filter(Boolean).join(", "));
+  }
+  /** Going back, "18" alone is not a day: the first one shown says its month, and so does the first of each new month. A day
+   * that touches it gives way. Where it would touch "Now", which lies between `a` and `b`, the next day says it. */
+  function months(row, [a, b], small) {
+    const kept = [];
+    let said = "";
+    for (const d of row.filter((x) => x.isConnected && x.at)) {
+      const px = parseFloat(d.style.left), plain = d.innerHTML, left = () => px - d.offsetWidth / 2, right = () => px + d.offsetWidth / 2;
+      const meets = () => kept.length > 0 && kept[kept.length - 1].right + 2 > left();
+      if (mon(d.at) !== said) {
+        d.innerHTML = small ? `${mon(d.at)}<br>${dn(d.at)}` : `${dn(d.at)} ${mon(d.at)}`;
+        if (px < a ? right() > a : left() < b) d.innerHTML = plain;
+        else {
+          said = mon(d.at);
+          d.classList.add("month");
+          while (meets()) kept.pop().d.remove();
+        }
+      }
+      if (meets()) d.remove(); else kept.push({ d, right: right() });
+    }
   }
   function ruler() {
     const box = $("days"), w = box.clientWidth, x = (t) => (t - from) / (to - from) * w, small = w / 14 < 50, nx = x(now), today = now <= to, half = small ? 10 : 22;
@@ -400,6 +427,7 @@
       if (px < half || px > w - half + (small ? 4 : 0)) continue;
       const d = day("d", px, `${w / 14 < 28 ? wd(mid).slice(0, 2) : wd(mid)}${small ? "<br>" : " "}${dn(mid)}`);
       d.dataset.day = ymd(mid);
+      d.at = mid;
       row.push(d);
     }
     box.replaceChildren(...row, $("at"));
@@ -412,6 +440,7 @@
       if (px <= nx ? px + own > nx - reach : px - own < edge && !said.has(d.dataset.day)) d.remove();
       else if (px > nx) { const x = Math.max(px, edge + own); d.style.left = x + "px"; edge = x + own + 2; }
     }
+    if (weeks) months(row, today ? [nx - reach, nx + reach] : [Infinity, Infinity], small);
     $("now-line").hidden = !today;
     $("now-line").style.transform = `translateX(${box.offsetLeft + Math.round(nx)}px)`;
   }
@@ -436,7 +465,7 @@
     // A day half under the label would read as another word.
     ds.map((d) => Math.abs(parseFloat(d.style.left) - mid) < half + d.offsetWidth / 2 + 2).forEach((on, i) => ds[i].classList.toggle("under", on));
     for (const el of cards()) {
-      const c = cardOf(el), l = shownOf(c), plot = el.querySelector(".plot"), g = geo(plot), more = [];
+      const c = cardOf(el), l = shownOf(c), plot = el.querySelector(".plot"), g = geo(plot), more = [], [until, still] = missing(l);
       const v = t !== now ? valueAt(l, t) : typeof l.left === "number" ? { v: l.left, kind: "read" } : null; // at Now: what the card says, also when that is nothing
       for (const r of allResets(l).filter((q) => q.t === t)) {
         const verb = r.used_saved ? "saved reset used" : t > now ? "resets" : "reset", words = r.account && l.each.length > 1 ? `${nameOf(c, r.account)} ${verb}` : verb[0].toUpperCase() + verb.slice(1);
@@ -446,7 +475,7 @@
       if (l.hold && c.provider === p && t >= now && t <= l.hold.until) more.push("5-hour limit empty");
       const val = document.createElement("div"), tick = document.createElement("div");
       val.className = "val";
-      val.innerHTML = (v && v.kind !== "unknown" ? pct(v.v) : open !== null && t < open ? (failed ? "Could not be read" : "Reading…") : t <= now ? "No reading" : "Not known") + more.map((m) => `<small>${esc(m)}</small>`).join("");
+      val.innerHTML = (v && v.kind !== "unknown" ? pct(v.v) : until !== null && t < until ? (still ? "Could not be read" : "Reading…") : t <= now ? "No reading" : "Not known") + more.map((m) => `<small>${esc(m)}</small>`).join("");
       tick.className = "hand";
       plot.append(tick, val);
       const px = g.x(t), y = v ? g.y(v.v, l.capacity) : g.base;

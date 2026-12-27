@@ -1,6 +1,6 @@
 // Usage limits, before and after the arrows, over the same invented readings (tests/dashboard/fixtures/limits.ts), and a
 // recording of going back and returning. From the repo root, first unpack main into the git-ignored .local folder:
-//   mkdir -p .local/proof-base && git archive e57eab9e | tar -x -C .local/proof-base
+//   mkdir -p .local/proof-base && git archive 26e5b732 | tar -x -C .local/proof-base
 // then: bun docs/proof/limits-earlier/capture.ts <path of an installed playwright module> [path of a headless Chrome]
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
@@ -51,6 +51,7 @@ try {
   await Promise.all([1440, 390].map(async (width) => {
     await Promise.all([picture(`${width}-before`, "before", width), picture(`${width}-after`, "after", width), picture(`${width}-one-week`, "after", width, back(1)),
       picture(`${width}-two-weeks`, "after", width, back(2)), picture(`${width}-oldest`, "after", width, back(5)),
+      picture(`${width}-scrolled`, "after", width, async (tab) => { await tab.setViewportSize({ width, height: 720 }); await back(1)(tab); await tab.evaluate(() => scrollTo(0, 230)); }),
       picture(`${width}-reading`, "after", width, async (tab, net) => { net.slow = 5000; await tab.locator("#earlier").click(); await tab.mouse.move(2, 2); }),
       picture(`${width}-failed`, "after", width, async (tab, net) => { net.fail = true; await tab.locator("#earlier").click(); await tab.mouse.move(2, 2); })]);
     for (const [name, a, b] of [["", "before", "after"], ["one-week-", "before", "one-week"]] as const) for (const fuzz of [0, 5]) {

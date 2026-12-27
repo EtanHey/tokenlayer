@@ -60,7 +60,7 @@ export const DEPTH = { claude: 33, vendor: 30, antigravity: 17 };
 export type Options = { scene?: SceneName; now?: () => number; origin?: string; page?: typeof page; createHandler?: typeof createHandler;
   /** Runs before each store read, so a test can hold it back or fail it. */
   before?: (sql: string) => void | Promise<void>; refresh?: () => Promise<AgyRefresh>;
-  collect?: () => Promise<Collected>; collectLimit?: number };
+  collect?: () => Promise<Collected>; collectLimit?: number; silent?: () => boolean }; // `silent`: the hub does not answer
 /** The dashboard over one scene. `scene` can be changed between reads: the next build of the answer sees the new one. */
 export function limitsDashboard(o: Options = {}) {
   // The store's last reading is the one the snapshot shows, so what is asked for together is dated by one clock reading.
@@ -79,7 +79,7 @@ export function limitsDashboard(o: Options = {}) {
     : readings(scene()[key], now, ...(window === "5h" ? [20 * MIN, 5 * H] as const
       : [undefined, undefined, back ? DEPTH[vendor.startsWith("antigravity") ? "antigravity" : "vendor"] * 24 * H : undefined] as const)).filter((r) => window !== "5h" || r.at > now - 3 * H)
       .map((r) => ({ vendor, window, at: r.at, pct: 100 - r.left, reset: r.reset })));
-  const hub = { ...fakeHub(), observations: async () => (["a", "b"] as const).map((id) => {
+  const hub = { ...fakeHub(), observations: async () => o.silent?.() ? Promise.reject(Error("Hub unavailable")) : (["a", "b"] as const).map((id) => {
     const now = clock(), m = scene()[id], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
     const quota = missing(id) ? undefined : { observed_at: iso(now - 40_000), signals: {
       "Anthropic-Ratelimit-Unified-7d-Utilization": String(1 - m.left / 100), "Anthropic-Ratelimit-Unified-7d-Status": m.left ? "allowed" : "rejected",

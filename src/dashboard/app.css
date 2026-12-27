@@ -995,6 +995,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .limits .days { position: absolute; inset: 0 var(--pad) 0 calc(var(--pad) + var(--facts) + var(--gut)); }
 .limits .d { position: absolute; bottom: 8px; transform: translateX(-50%); color: var(--ink-3); white-space: nowrap; line-height: 16px; text-align: center; }
 .limits .d.is-now { color: var(--ink); font-weight: 600; }
+.limits .d.month { color: var(--ink-2); }
 .limits .d.under { visibility: hidden; }
 .limits .at { position: absolute; bottom: 4px; transform: translateX(-50%); padding: 0 9px; border-radius: 7px; line-height: 24px; white-space: nowrap;
   background: #2a2a2a; color: var(--ink); font-weight: 600; }
@@ -1091,10 +1092,13 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (hover: hover) and (pointer: fine) { .pool .accts:hover, .pool .mail button:hover { color: var(--ink); } }
 
 @media (max-width: 1100px) {
-  .limits { --facts: 0px; --pad: 16px; --gut: 0px; }
-  /* No room beside the days: the arrows stand above them, on the right. */
-  .limits .weeks { position: static; width: auto; height: auto; min-height: 32px; margin: 0 -6px 2px 0; }
-  .pool { grid-template-columns: minmax(0, 1fr); padding: 15px var(--pad) 12px; min-height: 0; }
+  .limits { --facts: 0px; --pad: 16px; --gut: 0px; --row: 34px; }
+  /* No room beside the days: the arrows stand above them, on the right, and stay there with them while the page scrolls.
+     The page's own colour lies behind that row, so no card passes beside the arrows. */
+  .limits .weeks { width: auto; height: var(--row); margin: 0 -6px 0 0; }
+  .limits .ruler { top: var(--row); }
+  .limits .ruler::before { content: ""; position: absolute; inset: auto 0 100%; height: var(--row); background: inherit; }
+  .pool { grid-template-columns: minmax(0, 1fr); padding: 15px var(--pad) 12px; min-height: 0; scroll-margin-top: calc(var(--row) + 44px); }
   .pool .facts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
   .pool .title { grid-column: 1 / -1; }
   .pool .left { min-height: 50px; }
@@ -1130,9 +1134,11 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (max-width: 760px) {
   /* The phone has "Updated" alone on its line: the arrows share it, below Refresh and clear of it. */
   .limits .weeks { margin: -28px -10px 0 0; }
+  #usage-view > .top { position: relative; z-index: 5; } /* before the colour behind the arrows */
   [data-page="usage"] .updated { transform: translateY(11px); }
 }
 @media (max-width: 760px), (pointer: coarse) {
+  .limits { --row: 44px; }
   .limits .weeks .icon-btn { width: 44px; height: 44px; }
   .limits .weeks .btn { height: 44px; padding: 0 14px; background: none; box-shadow: none; color: var(--ink); font-size: 13.5px; }
 }

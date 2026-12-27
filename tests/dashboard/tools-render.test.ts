@@ -4702,7 +4702,8 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
 function serveLimits(scene: SceneName = "usual") {
   const posted: string[] = [], state = { asked: 0, fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>>,
     reply: null as null | ((body: any) => Response | Promise<Response>), // gets the real answer and sends its own
-    earlier: [] as number[], anew: [] as number[], away: false, slow: null as null | Promise<void> }; // the earlier days: asked up to, those a Refresh wants anew, failing, held back
+    earlier: [] as number[], anew: [] as number[], away: false, slow: null as null | Promise<void>, // the earlier days: asked up to, those a Refresh wants anew, failing, held back
+    silent: false }; // the hub does not answer
   const server = serve(async (r) => {
     const { pathname, searchParams } = new URL(r.url), before = searchParams.get("before");
     if (r.method === "POST") posted.push(pathname);
@@ -4722,7 +4723,7 @@ function serveLimits(scene: SceneName = "usual") {
     const answer = await dashboard.handler(new Request(r, { headers }));
     return pathname === "/api/limits" && !before && state.reply ? state.reply(await answer.json()) : answer;
   });
-  const make = (name: SceneName) => limitsDashboard({ scene: name, origin: server.url.origin });
+  const make = (name: SceneName) => limitsDashboard({ scene: name, origin: server.url.origin, silent: () => state.silent });
   let dashboard = make(scene);
   return { url: server.url.origin + "/", posted, state, stop: () => { state.gate?.resolve(); server.stop(true); }, swap: (name: SceneName) => { dashboard = make(name); },
     hold() { state.gate = Promise.withResolvers<void>(); }, release() { state.gate?.resolve(); state.gate = null; } };
@@ -5369,13 +5370,14 @@ for (const width of [390, 1024])
   }, { width });
 
 // "wide": CI's Linux Chrome, and any machine without SF Pro, falls back to a wider face. The words must hold their places in it too.
-for (const [scene, font] of [["usual", ""], ["empty", ""], ["never", ""], ["unknown", ""], ["usual", "wide"], ["empty", "wide"], ["never", "wide"]] as const)
-  limitsTest(`every width, ${scene}${font && ", in a wide fallback font"}: no words meet, leave their card or push the page sideways`, async (s) => {
+for (const [scene, font, back] of [["usual", ""], ["empty", ""], ["never", ""], ["unknown", ""], ["usual", "wide"], ["empty", "wide"], ["never", "wide"], ["never", "", true], ["never", "wide", true]] as [SceneName, string, boolean?][])
+  limitsTest(`every width, ${scene}${font && ", in a wide fallback font"}${back ? ", one week back" : ""}: no words meet, leave their card or push the page sideways`, async (s) => {
     const bad: string[] = [];
     for (const width of [1920, 1440, 1280, 1101, 1100, 1024, 900, 768, 761, 760, 430, 390, 375, 360]) {
       await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await shared.goto(s.url);
       await limitsView((m) => m.codex.left !== "");
+      if (back) { await step("earlier"); await backView(readWith); }
       if (font) {
         await shared.evaluate(`{ const sheet = new CSSStyleSheet(); sheet.replaceSync('* { font-family: "DejaVu Sans", "Verdana", sans-serif !important; letter-spacing: .02em !important; }');
           document.adoptedStyleSheets = [sheet]; window.dispatchEvent(new Event("resize")); } true`);
@@ -5423,6 +5425,7 @@ for (const [scene, font] of [["usual", ""], ["empty", ""], ["never", ""], ["unkn
   }, { scene });
 
 // ---------- going back in time ----------
+const MONTHS = /Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec/;
 type Back = { days: string[]; now: boolean; line: boolean; shown: string; focus: string; toNow: boolean; earlier: boolean; later: boolean; bands: number; still: number;
   cards: Record<string, { left: string; next: number; grid: string; line: [number, number] | null; dot: number; words: string[]; val: string | null }> };
 const BACK = `JSON.stringify({ days: [...document.querySelectorAll(".limits .d[data-day]")].map((d) => d.dataset.day.split("/").reverse().join("-")), now: !!document.querySelector(".limits .is-now.d"), line: !document.getElementById("now-line").hidden && !!document.querySelector(".today"),
@@ -5459,7 +5462,7 @@ limitsTest("going back moves the ruler and all four cards one week, shows only w
   for (const m of [one, two]) for (const [id, c] of Object.entries(m.cards)) {
     expect([id, c.next, c.words]).toEqual([id, 0, []]); // no forecast, and no word of one
     expect(c.grid).toBe(m.cards.claude!.grid); // the same days at the same places in every card
-    expect(c.left).toBe(today.cards[id]!.left.replace(/ left.*/, " left now"));
+    expect(c.left).toBe(today.cards[id]!.left + " now"); // "66% left of 200% now"
   }
   for (const c of Object.values(one.cards)) expect(c.dot).toBe(1);
   for (const id of ["claude", "codex", "grok"]) expect(two.cards[id]!.line![1] - two.cards[id]!.line![0]).toBeGreaterThan(740); // from edge to edge, resets and all
@@ -5602,7 +5605,7 @@ limitsTest("the minute's new answer does not throw him back to now", async (s) =
   expect(s.state.asked).toBeGreaterThan(asked);
   const after = await backView((m) => readWith(m));
   expect([after.days, after.now, after.toNow, after.cards.claude!.next]).toEqual([back.days, false, true, 0]);
-  expect(after.cards.claude!.left).toMatch(/left now$/);
+  expect(after.cards.claude!.left).toMatch(/left of 200% now$/);
 });
 
 limitsTest("earlier days that cannot be read say so in every card, keep today's numbers, and are asked for again", async (s) => {
@@ -5611,7 +5614,7 @@ limitsTest("earlier days that cannot be read say so in every card, keep today's 
   await step("earlier");
   const failed = await backView((m) => m.still === 4);
   for (const [id, c] of Object.entries(failed.cards)) expect([id, c.words]).toEqual([id, ["Could not be read"]]);
-  expect(failed.cards.claude!.left).toBe("66% left now");
+  expect(failed.cards.claude!.left).toBe("66% left of 200% now");
   expect(failed.cards.claude!.line![0]).toBeGreaterThan(300); // the days that are known keep their line
   s.state.away = false;
   await pageMinute();
@@ -5638,6 +5641,97 @@ limitsTest("the arrow stops at the oldest day any provider has; one without read
   await Bun.sleep(50);
   expect((await backView(() => true)).days).toEqual(m.days);
   expect(s.state.earlier.length).toBe(asked);
+});
+
+for (const width of [1440, 390])
+  limitsTest(`four steps back at once, ${width} px: the waiting band, then "Could not be read", stay inside the card`, async (s) => {
+    // Of every card: how far its band ends from the chart's two sides, and how far its words are from the middle.
+    const places = `JSON.stringify([...document.querySelectorAll(".pool")].map((c) => { const p = c.querySelector(".plot").getBoundingClientRect(), x0 = p.left + (parseFloat(getComputedStyle(c).getPropertyValue("--gut")) || 0), b = c.querySelector(".wait").getBoundingClientRect();
+      return { band: [Math.round(b.left - x0), Math.round(p.right - b.right)], words: [...c.querySelectorAll(".plot .data text")].map((t) => { const r = t.getBoundingClientRect(); return Math.round((r.left + r.right) / 2 - (x0 + p.right) / 2); }) }; }))`;
+    const gate = Promise.withResolvers<void>();
+    await open66(s);
+    s.state.slow = gate.promise;
+    s.state.away = true;
+    for (let i = 0; i < 4; i++) await step("earlier");
+    expect(JSON.parse(await shared.evaluate(places))).toEqual(Array(4).fill({ band: [0, 0], words: [] })); // from side to side, and no further
+    gate.resolve();
+    for (const c of Object.values((await backView((v) => v.still === 4)).cards)) expect(c.words).toEqual(["Could not be read"]);
+    for (const c of JSON.parse(await shared.evaluate(places))) {
+      expect(c.band).toEqual([0, 0]);
+      expect(Math.abs(c.words[0])).toBeLessThan(6);
+    }
+  }, { width });
+
+limitsTest("going back, the first day shown and every 1st say their month; no two days touch, at any width and in a wide font", async (s) => {
+  type Day = { day?: string; text: string; left: number; right: number };
+  const bad: string[] = [], read = async () => JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".limits .d")].map((d) => { const r = d.getBoundingClientRect(); return { day: d.dataset.day, text: d.innerText.split(/\\s+/).join(" "), left: r.left, right: r.right }; }).sort((a, b) => a.left - b.left))`)) as Day[];
+  let turns = 0;
+  for (const font of ["", "wide "]) for (const width of [1920, 1440, 1101, 1100, 900, 761, 390, 360, 320]) {
+    await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    await open66(s);
+    if (font) await shared.evaluate(`{ const sheet = new CSSStyleSheet(); sheet.replaceSync('* { font-family: "DejaVu Sans", "Verdana", sans-serif !important; letter-spacing: .02em !important; }'); document.adoptedStyleSheets = [sheet]; } true`);
+    await pageMinute();
+    if ((await read()).some((d) => MONTHS.test(d.text))) bad.push(`${font}${width}: a month today`);
+    for (let weeks = 1; weeks <= 5; weeks++) {
+      await step("earlier");
+      await backView(readWith);
+      const all = await read(), days = all.filter((d) => d.day), now = all.find((d) => !d.day), here = `${font}${width}, ${weeks} back: `;
+      all.forEach((d, i) => { if (i && all[i - 1]!.right > d.left) bad.push(`${here}${all[i - 1]!.text} touches ${d.text}`); });
+      if (all[0]!.left < 0 || all.at(-1)!.right > width) bad.push(here + "a day outside the page");
+      if (!MONTHS.test(days[0]!.text)) bad.push(`${here}the first day is ${days[0]!.text}`);
+      if (days.length < 7) bad.push(`${here}only ${days.length} days`);
+      let said = days[0]!.day!.split("/")[1];
+      days.forEach((d, i) => {
+        const [date, month] = d.day!.split("/") as [string, string], beside = now && Math.min(Math.abs(now.left - d.right), Math.abs(d.left - now.right)) < 40;
+        if (!d.text.split(" ").includes(String(Number(date)))) bad.push(`${here}${d.day} is called ${d.text}`);
+        if (i === 0) return;
+        if (MONTHS.test(d.text) !== (month !== said) && !beside) bad.push(`${here}${d.day} says ${d.text}`);
+        if (MONTHS.test(d.text)) { said = month; turns++; }
+      });
+    }
+  }
+  expect(turns).toBeGreaterThan(20); // the control: five weeks back always hold a 1st
+  expect(bad).toEqual([]);
+}, { ms: 60_000 });
+
+for (const touch of [false, true])
+  limitsTest(`scrolled down${touch ? ", to a finger" : ""}: the arrows stay with the days, no card passes beside them, and they still work`, async (s) => {
+    const read = `JSON.stringify((() => {
+      const box = (e) => e.getBoundingClientRect(), hit = (x, y) => document.elementFromPoint(x, y), a = box(document.getElementById("earlier")), r = box(document.querySelector(".ruler")), w = box(document.querySelector(".weeks"));
+      const u = document.getElementById("updated"), words = document.createRange();
+      words.selectNodeContents(u);
+      const b = box(words);
+      return { y: scrollY, arrow: hit(a.left + a.width / 2, a.top + a.height / 2)?.closest("button")?.id, inView: a.top + a.height / 2 > 0 && a.top < 44, beside: Math.round(w.top - r.top), under: Math.round(r.top - w.bottom),
+        card: [40, innerWidth / 2].some((x) => [2, w.height / 2, w.height - 2].some((y) => hit(x, w.top + y)?.closest(".pool"))), updated: u.contains(hit(b.left + b.width / 2, b.top + b.height / 2)) }; })())`;
+    if (touch) await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    try {
+      for (const width of [1440, 1100, 900, 760, 390]) {
+        await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 560, deviceScaleFactor: 1, mobile: width < 600 });
+        await open66(s);
+        const before = JSON.parse(await shared.evaluate(read));
+        expect([width, before.updated, before.arrow]).toEqual([width, true, "earlier"]); // at the top nothing lies over "Updated"
+        await shared.evaluate(`scrollTo(0, 400); true`);
+        const after = JSON.parse(await shared.evaluate(read));
+        expect([width, after.y, after.inView, after.arrow, after.card]).toEqual([width, 400, true, "earlier", false]);
+        expect([width, width > 1100 ? after.beside : after.under]).toEqual([width, 0]); // on the ruler, or right above it
+        await shared.evaluate(`{ const a = document.getElementById("earlier").getBoundingClientRect(); document.elementFromPoint(a.left + a.width / 2, a.top + a.height / 2).closest("button").click(); } true`);
+        expect((await backView(readWith)).toNow).toBe(true);
+      }
+    } finally { if (touch) await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+  }, { ms: 30_000 });
+
+limitsTest("a hub silent since the server's start: only Claude's earlier weeks could not be read, and they come with the hub", async (s) => {
+  s.state.silent = true;
+  await shared.goto(s.url);
+  await limitsView((m) => m.codex.left === "37% left");
+  await step("earlier");
+  const m = await backView((v) => v.shown !== "" && v.bands === 1);
+  expect([m.still, m.cards.claude!.words]).toEqual([1, ["Could not be read"]]);
+  for (const id of ["codex", "grok"]) expect([id, m.cards[id]!.line![0] < 60, m.cards[id]!.words]).toEqual([id, true, []]);
+  s.state.silent = false;
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`); // the stand-in server's clock stands still: only this makes it ask the hub again
+  const read = await backView((v) => readWith(v) && v.cards.claude!.left.startsWith("66%"));
+  expect([read.cards.claude!.line![0] < 60, read.cards.claude!.words]).toEqual([true, []]);
 });
 
 limitsTest("by keyboard the days are just there, by pointer they come from their side, with reduced motion they do not move", async (s) => {
