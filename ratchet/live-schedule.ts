@@ -234,15 +234,11 @@ function keepDamaged(path: string): boolean {
   for (const keep of [copyFileSync, renameSync]) try { keep(path, `${path}.damaged`); return true; } catch { /* The other one, or none. */ }
   return false;
 }
-/** This job's own lines in the outbox. One that cannot be read has none: a line told twice is better than one not told. */
-function told(outbox: string): { at: number; word?: string; line: string }[] {
-  try {
-    return readFileSync(outbox, 'utf8').split('\n').flatMap(line => {
-      const own = OWN.exec(line);
-      return own ? [{ at: Date.parse(own[1]!), word: own[2], line }] : [];
-    });
-  } catch { return []; }
-}
+/** This job's own lines in the text of the outbox. */
+const told = (text: string): { at: number; word?: string; line: string }[] => text.split('\n').flatMap(line => {
+  const own = OWN.exec(line);
+  return own ? [{ at: Date.parse(own[1]!), word: own[2], line }] : [];
+});
 
 export function main(env = process.env, now = new Date()) {
   const outbox = env.TOKENLAYER_RATCHET_OUTBOX;
@@ -254,6 +250,9 @@ export function main(env = process.env, now = new Date()) {
   const read = (path: string, none: string) => {
     try { return readFileSync(path, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return none; }
   };
+  // An outbox that is there and cannot be read is not an empty one: only a run that can read it knows what it has.
+  let posted = '', blocked: { error: unknown } | undefined;
+  try { posted = read(outbox, ''); } catch (error) { blocked = { error }; }
   // A state that says nothing must not stop the job: that would silence every row for as long as the file is there.
   let text = '', found: Saved | undefined;
   try { text = read(statePath, '{}'); found = readState(text); } catch { /* It is there and cannot be opened: as damaged. */ }
@@ -266,8 +265,11 @@ export function main(env = process.env, now = new Date()) {
   const previous: State = version ? { ...saved } : Object.fromEntries(Object.entries(saved).map(([id, s]) => [id, s === 'fail' ? 'missing' : s]));
   // A FAIL newer than the state comes from a run that could not save. The state knows nothing of it, so whatever that row
   // is now is told; else an alarm that was seen would never end. One dated after now proves nothing: the clock was set back.
-  const newer = told(outbox).filter(l => l.word === 'FAIL' && l.at > Date.parse(String(updated_at)) && l.at <= now.getTime()).map(l => l.line);
-  for (const { id, reportOnly } of rows) if (!reportOnly && newer.some(line => line.split(/[^\w.-]+/).includes(id))) previous[id] = 'unknown';
+  // A waiting line of that time or later on the same row is the state's own: then the state does know.
+  const newer = told(posted).filter(l => l.word === 'FAIL' && l.at > Date.parse(String(updated_at)) && l.at <= now.getTime());
+  const names = (line: string, id: string) => line.split(/[^\w.-]+/).includes(id);
+  const known = (id: string, at: number) => unsent.some(line => names(line, id) && Date.parse(OWN.exec(line)![1]!) >= at);
+  for (const { id, reportOnly } of rows) if (!reportOnly && newer.some(l => names(l.line, id) && !known(id, l.at))) previous[id] = 'unknown';
   // Before version 3 the row in TWICE was timed by the probe's own clock, not by the store's. A slow run by that clock is
   // not the first of two; a run that could not measure is one by either.
   const failedBefore: Waiting = (version ?? 0) >= 3 ? before : Object.fromEntries(Object.entries(before).filter(([, v]) => v === null));
@@ -275,28 +277,30 @@ export function main(env = process.env, now = new Date()) {
   const forced = (v: Measured['value'] | Measured): Measured => v !== null && typeof v === 'object' ? v : { value: v };
   const results = rows.map(row => ({ row, ...(row.id in overrides ? { ...forced(overrides[row.id]!), override: true } : measure(row, repo)), load: loadavg()[0]! }));
   const { lines, state, waiting = {}, reports, ...memory } = plan(results, previous, now, failedBefore, { causes, unreadable });
-  const save = (unsent: string[]) => {
+  const save = (unsent: string[], since: unknown = now.toISOString()) => {
     mkdirSync(dirname(statePath), { recursive: true });
-    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 3, updated_at: now.toISOString(), rows: state, waiting, ...memory, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
+    writeFileSync(`${statePath}.tmp`, JSON.stringify({ version: 3, updated_at: since, rows: state, waiting, ...memory, ...(unsent.length ? { unsent } : {}) }, null, 2) + '\n', { mode: 0o600 });
     renameSync(`${statePath}.tmp`, statePath);
   };
   // The new state is saved with its lines before they are appended, and without them after. A run that finds lines there
   // was preceded by one that was killed or could not append: it posts those the outbox does not have yet.
-  const sent = unsent.length ? read(outbox, '') : '';
-  const pending = unsent.filter(line => !sent.includes(`\n${line}\n`));
+  const pending = unsent.filter(line => !posted.includes(`\n${line}\n`));
   let due = [...pending, ...note, ...lines], held: string[] = [];
-  try { save(due); } catch (e) {
+  // The time stays while the outbox cannot be read: it may have an alarm of a run that could not save, still to be found.
+  try { save(due, blocked && updated_at); } catch (e) {
     // A state that cannot be saved must not silence an alarm: it is posted, and the save below reports the error. But a
     // "cleared" waits: the state still says 'fail', so after it the row's next failure would be no news. The pending lines
     // go out, because the state they belong to is saved.
     held = lines.filter(line => OWN.exec(line)?.[2] !== 'FAIL');
     // A damaged file that cannot be replaced is found again by every run, so the note is made once a day. One that was
     // moved aside goes back: without it the next run would be a first one, and no open alarm would ever end.
-    const noted = told(outbox).some(l => !l.word && Math.abs(now.getTime() - l.at) < 24 * 60 * 60_000);
+    const noted = told(posted).some(l => !l.word && Math.abs(now.getTime() - l.at) < 24 * 60 * 60_000);
     due = [...pending, ...(noted ? [] : note), ...lines.filter(line => !held.includes(line))];
     if (note.length && !existsSync(statePath)) try { renameSync(`${statePath}.damaged`, statePath); } catch { /* None was kept. */ }
-    if (!due.length) throw e;
+    if ((blocked && unsent.length) || !due.length) throw e;
   }
+  // Which of the waiting lines are there cannot be told, so they go on waiting, with this run's behind them.
+  if (blocked && unsent.length) throw blocked.error;
   if (due.length) {
     appendFileSync(outbox, due.map(line => `\n${line}\n`).join(''));
     save(held);
