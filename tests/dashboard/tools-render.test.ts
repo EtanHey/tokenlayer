@@ -6835,8 +6835,8 @@ routeTest("a kept copy that is broken, or cannot be drawn, costs only itself: th
       expect([change, m.cards.length, m.stale, s.state.asked > asked, await shared.evaluate(`window.faulted === true`)]).toEqual([change, 2, false, true, faulted]);
     }
     // An answer that cannot be drawn is a failed read: the numbers stay with their mark, and the next minute asks again.
-    await shared.evaluate(`{ const now = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML"); let first = true;
-      Object.defineProperty(Element.prototype, "innerHTML", { ...now, set(v) { if (first) { first = false; throw Error("cannot be drawn (render test)"); } now.set.call(this, v); } }); } true`);
+    await shared.evaluate(`{ const real = window.fetch; window.fetch = async (...q) => { window.fetch = real; const r = await real(...q);
+      return new Response((await r.text()).replace(/"title":"[^"]*"/g, '"title":"UNDRAWABLE"'), { status: r.status, headers: r.headers }); }; } true`);
     await press("#refresh-now");
     expect((await routeView((x) => x.stale && !x.busy)).cards.map((c) => c.left)).toEqual(["24% left", "96% left"]);
     await shared.evaluate(`window.clock += 30e3; window.minute(); true`);
