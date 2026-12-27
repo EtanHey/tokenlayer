@@ -31,7 +31,12 @@ function hubMeter(q: Observation["quota"], key: "7d" | "7d_oi", now: number): Re
   const u = numeric(raw), r = Math.floor(numeric(reset)) * 1000;
   if (!Number.isFinite(at) || at > now || !Number.isFinite(u) || u < 0 || u > 1 ||
       !Number.isFinite(r) || r <= at || !["allowed", "allowed_warning", "rejected"].includes(sig[p + "status"])) return null;
-  return { utilization: u, reset: r, observedAt: at, source: "hub" };
+  return { utilization: u, reset: r, observedAt: at, source: "hub", from: quotaKey(q) };
+}
+/** Note on each saved copy of a hub header that a clear superseded it. The hub's own copy goes with the next request. */
+function markSuperseded(r: RecoveryCheck, at: number) {
+  for (const m of [r.meters?.weekly, r.meters?.fable])
+    if (m?.from && r.superseded?.includes(m.from)) m.supersededAt ??= at;
 }
 /** `model`: the lowercase display name of the only model a limit applies to, when it names one. */
 type Meter = Window & { kind: string; fable: boolean; model?: string };
@@ -288,6 +293,7 @@ export async function reconcile(
       if (r.idle) r.answeredAt = checkedAt;
       usage = usageMeters(body, checkedAt, !!r.idle);
       if (!usage.week && !usage.fable) throw Error();
+      if (r.idle) r.idle.unused = (["weekly", "fable"] as const).filter(w => usage[w === "weekly" ? "week" : w]?.reset === UNDATED);
       r.failures = 0;
       r.answeredAt = checkedAt;
     } catch {
@@ -328,6 +334,7 @@ export async function reconcile(
     r.beforeIdleWeek = !kind && usage.week?.reset === UNDATED && baseline?.weekly && baseline.weekly.reset > checkedAt
       ? baseline : undefined;
     r.meters = current;
+    markSuperseded(r, checkedAt);
     const idleFive = !!r.idle && object(body.five_hour) && idleWindow(body.five_hour.utilization, body.five_hour.resets_at);
     r.five = body.five_hour == null || idleFive ? undefined : usage.five;
     r.session = usage.meters?.filter(m => m.kind === "session" && m.reset !== UNDATED).sort((a, b) => b.utilization - a.utilization)
@@ -374,6 +381,7 @@ export async function reconcile(
       r.attempted = { utilization: week.utilization, reset: week.reset, outcome: "attempted" };
       r.directAttempts = { reset: week.reset, count: directCount + 1 };
       r.superseded = [...new Set([...(r.superseded ?? []), ...[c.quota, ...Object.values(c.model_quotas ?? {})].filter(Boolean).map(quotaKey)])].slice(-100);
+      markSuperseded(r, checkedAt);
       r.result = "attempted";
       persist();
       try { await hub.request("POST", "/routing/cooldown/reset", { auth_index: c.auth_index }); } catch { /* Readback resolves response loss. */ }

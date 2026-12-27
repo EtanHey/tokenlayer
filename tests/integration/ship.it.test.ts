@@ -12,6 +12,7 @@ describe.skipIf(!clickhouseBinary())("ship → real local ClickHouse", () => {
   let ch: LocalClickHouse;
   let dir: string;
   let opts: ShipOptions;
+  let firstLines: number;
   const now = new Date();
   const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
   // R12: session_events has one partition per UTC day.
@@ -46,6 +47,7 @@ describe.skipIf(!clickhouseBinary())("ship → real local ClickHouse", () => {
       statePath: join(dir, "state.json"),
       rateBytesPerSec: 0,
     };
+    firstLines = (await shipOnce(opts)).lines;
   }, 40_000);
   afterAll(async () => {
     await ch?.stop();
@@ -58,8 +60,7 @@ describe.skipIf(!clickhouseBinary())("ship → real local ClickHouse", () => {
     );
 
   test("ships both harnesses; usage is credited once per message", async () => {
-    const r = await shipOnce(opts);
-    expect(r.lines).toBe(5);
+    expect(firstLines).toBe(5);
     expect(Number((await ch.client.queryJSON<{ output: string }>("SELECT sum(output_tokens) AS output FROM tokenlayer.session_events FINAL"))[0].output)).toBe(40);
     expect((await counts()).map((c) => [c.machine, c.harness, Number(c.n), Number(c.output)])).toEqual([
       ["m4", "codex", 1, 0],

@@ -5,7 +5,7 @@ import { ClickHouse } from "../../src/lib/clickhouse";
 import { waitForChildExit } from "../../src/lib/local-clickhouse";
 import { redactText } from "../../src/lib/redact";
 
-function freePorts() {
+export function freePorts() {
   const listen = () => Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const http = listen();
   try {
@@ -33,32 +33,38 @@ async function waitForStatus(path: string, deadline: number) {
 }
 
 /** A throwaway server that can be SIGKILLed and started again on the same data (startLocalClickHouse deletes its data). */
-export async function startKillableClickHouse(keepFreeSpaceBytes = 0) {
+export async function startKillableClickHouse(keepFreeSpaceBytes = 0, allocatePorts = freePorts) {
   const root = join(import.meta.dir, "../../.local");
   mkdirSync(root, { recursive: true });
   const dir = mkdtempSync(join(root, "ch-kill-"));
   mkdirSync(join(dir, "data"));
-  const { http, tcp } = freePorts(), url = `http://127.0.0.1:${http}`;
+  let { http, tcp } = allocatePorts();
+  const url = () => `http://127.0.0.1:${http}`;
   writeFileSync(join(dir, "config.xml"), `<clickhouse><profiles><default/></profiles><users><default><password/>
     <networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota></default></users><quotas><default/></quotas></clickhouse>`);
   const status = join(dir, "data/status");
-  const start = async (deadline: number, retry = false): Promise<Bun.Subprocess> => {
+  const start = async (deadline: number, retry = false, freshRetries = 0): Promise<Bun.Subprocess> => {
     if (Date.now() >= deadline) throw Error(`ClickHouse startup deadline expired in ${dir}`);
     const log = join(dir, "server.err.log");
     const offset = Bun.file(log).size;
+    const serverLog = join(dir, "server.log");
+    const logStart = Bun.file(serverLog).size;
     const proc = Bun.spawn([Bun.which("clickhouse")!, "server", `--config-file=${join(dir, "config.xml")}`, "--",
       `--http_port=${http}`, `--tcp_port=${tcp}`, "--listen_host=127.0.0.1", `--path=${join(dir, "data")}/`,
       `--storage_configuration.disks.default.keep_free_space_bytes=${keepFreeSpaceBytes}`,
-      `--logger.log=${join(dir, "server.log")}`, `--logger.errorlog=${join(dir, "server.err.log")}`, "--logger.console=0"],
+      `--logger.log=${serverLog}`, `--logger.errorlog=${log}`, "--logger.console=0", "--logger.async=0"],
     { cwd: dir, stdout: "ignore", stderr: "pipe", env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" } });
     // XML parsing can fail before the logger is configured.
     const stderr = new Response(proc.stderr).text().catch(() => "");
     const ended = () => proc.exitCode !== null || proc.signalCode != null;
     while (!ended() && Date.now() < deadline) {
       try {
-        const signal = AbortSignal.timeout(Math.max(1, Math.min(500, deadline - Date.now())));
-        const ping = await fetch(`${url}/ping`, { signal });
-        if (ping.ok && (await ping.text()).trim() === "Ok." && !ended()) return proc;
+        // A different server can answer ping on a stolen port.
+        if ((await Bun.file(serverLog).slice(logStart).text()).includes("Application: Ready for connections.")) {
+          const signal = AbortSignal.timeout(Math.max(1, Math.min(500, deadline - Date.now())));
+          const ping = await fetch(`${url()}/ping`, { signal });
+          if (ping.ok && (await ping.text()).trim() === "Ok." && !ended()) return proc;
+        }
       } catch { /* not up yet */ }
       await Bun.sleep(Math.max(0, Math.min(50, deadline - Date.now())));
     }
@@ -68,6 +74,10 @@ export async function startKillableClickHouse(keepFreeSpaceBytes = 0) {
     const errors = await Bun.file(log).slice(offset).text().catch(() => "");
     const lines = errors.split("\n").filter(line => /<(Error|Fatal)>/.test(line));
     const reason = lines.at(-1) ?? "";
+    if (freshRetries && !timedOut && Date.now() < deadline && /Listen .*Address already in use/.test(reason)) {
+      ({ http, tcp } = allocatePorts());
+      return start(deadline, false, freshRetries - 1);
+    }
     if (retry && !timedOut && Date.now() < deadline &&
         (reason.includes(`Cannot lock file ${status}. Another server instance in same directory is already running.`) ||
          /Listen .*Address already in use/.test(reason))) {
@@ -77,7 +87,7 @@ export async function startKillableClickHouse(keepFreeSpaceBytes = 0) {
     const detail = lines.length ? lines.slice(-3).join("\n") : timedOut ? "" : (await stderr).trim().slice(-1500);
     throw Error(`clickhouse did not start (${timedOut ? "timeout, " : ""}exit=${exit}, logs in ${dir}): ${redactText(detail)}`);
   };
-  let proc = await start(Date.now() + 30_000);
+  let proc = await start(Date.now() + 30_000, false, 2);
   const kill = async () => {
     if (proc.exitCode !== null || proc.signalCode != null) return;
     if (!proc.killed) proc.kill("SIGKILL");
@@ -89,7 +99,7 @@ export async function startKillableClickHouse(keepFreeSpaceBytes = 0) {
       await Bun.sleep(10);
     }
   };
-  const client = new ClickHouse({ url, user: "default", password: "", database: "tokenlayer" });
+  const client = new ClickHouse({ url: url(), user: "default", password: "", database: "tokenlayer" });
   let blocked: string[] = [];
   return {
     client,

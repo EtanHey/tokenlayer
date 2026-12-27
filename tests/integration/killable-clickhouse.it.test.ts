@@ -2,12 +2,40 @@ import { expect } from "bun:test";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "../support/clickhouse-gate";
-import { startKillableClickHouse } from "../support/killable-clickhouse";
+import { freePorts, startKillableClickHouse } from "../support/killable-clickhouse";
 
 type Server = Awaited<ReturnType<typeof startKillableClickHouse>>;
 async function dataPath(server: Server) {
   return (await server.client.exec("SELECT path FROM system.disks WHERE name = 'default'")).trim();
 }
+
+test("initial start replaces stolen ports even if another server answers ping", async () => {
+  const busy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("Ok.") });
+  let attempts = 0;
+  try {
+    const server = await startKillableClickHouse(0, () =>
+      ++attempts === 1 ? { ...freePorts(), http: busy.port! } : freePorts());
+    try {
+      expect(attempts).toBe(2);
+      expect((await server.client.exec("SELECT 1")).trim()).toBe("1");
+      await server.killAndRestart();
+      expect((await server.client.exec("SELECT 1")).trim()).toBe("1");
+      expect(attempts).toBe(2);
+    } finally { await server.stop(); }
+  } finally { await busy.stop(true); }
+}, 35_000);
+
+test("initial start reports a persistent port collision after three attempts", async () => {
+  const busy = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  let attempts = 0;
+  try {
+    await expect(startKillableClickHouse(0, () => {
+      attempts++;
+      return { ...freePorts(), tcp: busy.port };
+    })).rejects.toThrow(/exit=\d+[\s\S]*Address already in use/);
+    expect(attempts).toBe(3);
+  } finally { busy.stop(true); }
+}, 15_000);
 
 test("restart waits for the status lock before starting ClickHouse", async () => {
   const server = await startKillableClickHouse();

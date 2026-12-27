@@ -572,6 +572,150 @@ test("another vendor's cut thread does not wait for the hub; a Claude one does w
 });
 
 const parked = (id: string): Fixture => ({ id, runs: [{ status: "failed", at: now - hour, ...shown[401]() }] });
+const refused = (at: number, began = at) => ({ status: "failed", at, began, ...shown[503]() });
+function returns(...times: number[]) {
+  const since = iso(times.at(-1)!);
+  servingText = JSON.stringify({ ...serving(), models: { [opus]: { serves: true, since }, "claude-other": { serves: true, since } },
+    outages: times.map(t => ({ model: opus, from: iso(t - 3 * minute), since: iso(t) })) });
+}
+for (const fails of [true, false]) {
+  const result = fails ? "refused again" : "running";
+  test(`newest return with the first agent ${result}: a peer from an older outage`, async () => {
+    const a: Fixture = { id: "a", runs: [refused(start - 2 * minute)] }, b = { id: "b", runs: [refused(start - 2 * minute)] };
+    now = start + minute; returns(start);
+    t3State(state, [a]); await pass(deps());
+    a.runs.push(refused(now + 1000));
+    const second = start + 6 * minute;
+    now = second; returns(start, second);
+    t3State(state, [a, { ...b, snoozedUntil: second + 30_000 }]); await pass(deps());
+    expect(sent).toEqual(["a", "a"]);
+    a.runs.push(fails ? refused(now + 1000) : { status: "running", at: now });
+    now += minute; returns(start, second);
+    t3State(state, [a, b]);
+    const r = await pass(deps());
+    expect(sent.slice(2)).toEqual(fails ? [] : ["b"]);
+    expect(r.verdicts.find(v => v.thread.id === "b")?.since).toBe(iso(start));
+    expect(r.status.waiting).toBe(fails ? 2 : 1);
+    now += minute; returns(start, second, now); await pass(deps());
+    expect(sent.slice(2).sort()).toEqual(fails ? ["a", "b"] : ["b"]);
+  });
+  test(`newest return with the first agent ${result}: a restart cut and two other models`, async () => {
+    const a: Fixture = { id: "a", runs: [refused(start - 2 * minute)] };
+    await pass(deps());
+    now = start + minute; runs(202, start); alive = [202]; returns(start);
+    t3State(state, [a]); await pass(deps());
+    expect(sent).toEqual(["a"]);
+    a.runs.push(fails ? refused(now + 1000) : { status: "running", at: now });
+    t3State(state, [a, interrupted(), { ...interrupted(), id: "other", model: "claude-other" },
+      { ...interrupted(), id: "direct", model: "gpt-6" }]);
+    now += WAIT_MS; returns(start);
+    const r = await pass(deps());
+    expect(sent.slice(1).sort()).toEqual(fails ? ["direct", "other"] : ["direct", "other", "work"]);
+    expect(r.status.waiting).toBe(fails ? 2 : 0);
+    expect(r.cuts.find(v => v.thread.id === "work")).toMatchObject({ kind: "due", wake: !fails });
+    now += minute; returns(start, now); await pass(deps());
+    expect(sent.filter(id => id === "work")).toHaveLength(1);
+  });
+}
+async function failedWake(after = 1000) {
+  const a: Fixture = { id: "a", runs: [refused(start - 2 * minute)] };
+  now = start; returns(start);
+  now += after - 1000; // The local clock can lag the controller's.
+  t3State(state, [a]); await pass(deps());
+  expect(sent).toEqual(["a"]);
+  a.runs.push(refused(start + after));
+  return a;
+}
+test("failed wake: a cut three days later is continued before its 48 hours expire", async () => {
+  const a = await failedWake();
+  const boot = start + 72 * hour;
+  now = boot + WAIT_MS; runs(202, boot); alive = [202];
+  t3State(state, [a, { id: "work", runs: [cut(boot - 1000)] }]);
+  const steady = () => JSON.stringify({ ...serving(), models: { [opus]: { serves: true, since: iso(start) } } });
+  servingText = steady(); await pass(deps());
+  now = boot + 49 * hour; servingText = steady(); await pass(deps());
+  expect(sent).toEqual(["a", "work"]);
+});
+test("failed wake: a separate short refusal can wake after 90 hours without another outage", async () => {
+  const a = await failedWake();
+  now = start + 90 * hour;
+  servingText = JSON.stringify({ ...serving(), models: { [opus]: { serves: true, since: iso(start) } } });
+  t3State(state, [a, { id: "b", runs: [refused(start + minute)] }]);
+  await pass(deps());
+  expect(sent).toEqual(["a", "b"]);
+});
+test("failed wake: only peers on the same return stay held at 15 minutes on the controller clock", async () => {
+  const a = await failedWake();
+  runs(202, start); alive = [202];
+  t3State(state, [a, interrupted(), { id: "same", runs: [refused(start - minute)] }, { id: "later", runs: [refused(start + minute)] }]);
+  now = start + 15 * minute + 999; returns(start);
+  now += 5000; // Local time has already passed the deadline.
+  const held = await pass(deps());
+  expect(held.status.waiting).toBe(4);
+  expect(sent).toEqual(["a"]);
+  now = start + 15 * minute + 1000; returns(start); now += 5000;
+  await pass(deps());
+  expect(sent.slice(1).sort()).toEqual(["later", "work"]);
+  now += minute; returns(start, now); await pass(deps());
+  expect(sent.slice(3).sort()).toEqual(["a", "same"]);
+});
+test("failed wake: five seconds behind the hub still holds peers until a new return", async () => {
+  const a = await failedWake(-5000);
+  t3State(state, [a, { id: "b", runs: [refused(start - minute)] }]);
+  now += minute; returns(start);
+  const r = await pass(deps());
+  expect(sent).toEqual(["a"]);
+  expect(r.status).toMatchObject({ waiting: 2, unsure: 0 });
+  now += 5 * minute; returns(start, now); await pass(deps());
+  expect(sent.slice(1).sort()).toEqual(["a", "b"]);
+});
+test("failed wake: one unreadable outcome leaves only that attempt unconfirmed", async () => {
+  const a = parked("a");
+  t3State(state, [a]); await pass(deps({ send: async () => { throw Error("lost"); } }));
+  t3State(state, [a, parked("b")]);
+  const r = await pass(deps({ outcome: () => { throw Error("unreadable"); } }));
+  expect(sent).toEqual(["b"]);
+  expect(r.unconfirmed).toEqual(["a"]);
+  expect(r.status.problem).toBe("T3 state unreadable");
+});
+test("newest return: a full fifteen minutes of service does not hold a restart cut", async () => {
+  const a: Fixture = { id: "a", runs: [refused(start - 2 * minute)] };
+  await pass(deps());
+  now = start + minute; runs(202, start); alive = [202]; returns(start);
+  t3State(state, [a]); await pass(deps());
+  a.runs.push(refused(now + 15 * minute, now));
+  now += 16 * minute; returns(start);
+  t3State(state, [a, interrupted()]); await pass(deps());
+  expect(sent).toEqual(["a", "work"]);
+});
+test("newest return releases peers even when the previous return and refusal had the same timestamp", async () => {
+  const a: Fixture = { id: "a", runs: [refused(start - 2 * minute)] };
+  now = start; returns(start); t3State(state, [a]); await pass(deps());
+  a.runs.push(refused(start));
+  t3State(state, [a, { id: "b", runs: [refused(start - minute)] }]);
+  now += minute; returns(start); await pass(deps());
+  expect(sent).toEqual(["a"]);
+  now += minute; returns(start, now); await pass(deps());
+  expect(sent.slice(1).sort()).toEqual(["a", "b"]);
+});
+for (const fails of [true, false]) test(`newest return: the first wake is ${fails ? "refused" : "running"} before the next send`, async () => {
+  const peers = ["a", "b"].map((id): Fixture => ({ id, runs: [refused(start - 2 * minute)] }));
+  now = start + minute; returns(start); t3State(state, peers);
+  await pass(deps({ send: async id => {
+    sent.push(id);
+    peers.find(t => t.id === id)!.runs.push(fails ? refused(now) : { status: "running", at: now });
+    t3State(state, peers);
+  } }));
+  expect(sent).toHaveLength(fails ? 1 : 2);
+});
+test("newest return: unreadable refusals delay only cuts that need the hub", async () => {
+  await relaunched([interrupted(), { ...interrupted(), id: "direct", model: "gpt-6" }]);
+  now = start + WAIT_MS;
+  const r = await pass(deps({ threads: () => { throw Error("unreadable"); } }));
+  expect(r.status.problem).toBe("T3 state unreadable");
+  expect(sent).toEqual(["direct"]);
+  await pass(deps()); expect(sent).toEqual(["direct", "work"]);
+});
 
 for (const key of ["woken", "continued", "posted"]) test(`damaged wake memory: an array cannot guard ${key}`, async () => {
   t3State(state, [parked("waiting")]);
