@@ -12,6 +12,7 @@ import * as output from "../../src/metadata/output";
 import { buildMemberPin } from "../../src/metadata/build-member-pin";
 import { hash, RECORD_CAP } from "../../src/metadata/stream";
 import { project } from "../../src/metadata/run";
+import { pauseAtFirstWrite } from "./first-write";
 const raw = '{"type":"session_meta","payload":{"id":"synthetic"}}\n';
 function fixture(text = raw) {
   const dir = mkdtempSync(join(tmpdir(), "member-pin-")), path = join(dir, "synthetic.jsonl.zst");
@@ -152,16 +153,16 @@ test("nofollow, fresh output and repository ignore guards",async()=>{
 test("CLI source swap and SIGKILL leave no completion",async()=>{
   for(const mode of ["swap","kill"]) {
     const text=JSON.stringify({body:randomBytes(4*1024*1024).toString("hex")})+"\n", f=fixture(text);
-    const p=Bun.spawn([process.execPath,resolve("src/metadata/build-member-pin.ts"),f.manifest,f.out],{stdout:"pipe",stderr:"pipe"});
+    const pause=pauseAtFirstWrite(f.out,"decoded.ndjson");
+    const p=Bun.spawn([process.execPath,...pause.args,resolve("src/metadata/build-member-pin.ts"),f.manifest,f.out],{stdout:"pipe",stderr:"pipe"});
     try {
-      const deadline=Date.now()+5000;
-      while(!existsSync(join(f.out,"decoded.ndjson")) && p.exitCode===null && Date.now()<deadline) await Bun.sleep(1);
-      expect(p.exitCode).toBeNull(); p.kill("SIGSTOP");
+      expect(await pause.wait(p,5000)).toBeLessThan(f.m.coordinates.decodedBytes);
       if(mode==="kill") p.kill("SIGKILL");
-      else {renameSync(f.path,f.path+".saved");writeFileSync(f.path,"replacement");p.kill("SIGCONT");}
+      else {renameSync(f.path,f.path+".saved");writeFileSync(f.path,"replacement");pause.resume();}
       await p.exited; const err=await new Response(p.stderr).text();
       expect(err).not.toContain(f.path); expect(existsSync(join(f.out,"manifest.json"))).toBe(false);
       if(mode==="swap") {expect(p.exitCode).toBe(1);expect(err).toContain("MEMBER_SOURCE_UNSTABLE");}
+      else expect(p.signalCode).toBe("SIGKILL");
     } finally {if(p.exitCode===null){p.kill("SIGKILL");await p.exited;}}
   }
 },15000);
