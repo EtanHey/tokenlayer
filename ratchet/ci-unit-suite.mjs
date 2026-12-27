@@ -2,11 +2,13 @@ import { bunPath } from './bun-path.mjs';
 // Discover in an independent checkout, then run the parallel shards and the
 // serial phase in separate checkouts so each owns its .local files.
 //
-// No argument: run both phases here, one after the other. CI spreads them over four machines instead:
-//   parallel|serial <record file>   one phase of the tree in the current directory; its result goes to the file
-//   check                           the four results handed to this process are whole and about the right commits
-// With those results in RATCHET_SUITE_<BASE|CANDIDATE>_<PARALLEL|SERIAL>, no argument means: take this tree's
-// two results instead of running them. A result that is missing or does not fit is never a pass.
+// No argument: run both phases here, one after the other. CI spreads them over six machines instead, three per tree:
+//   parallel|browser|serial-rest <record file>   one phase of the tree in the current directory; its result goes to the file
+//   check                                        the results handed to this process are whole and about the right commits
+// `browser` and `serial-rest` are the two halves of the serial phase. `serial` still runs all of it, for a workflow
+// from before the halves.
+// With those results in RATCHET_SUITE_<BASE|CANDIDATE>_<PARALLEL|BROWSER|SERIAL_REST>, no argument means: take this
+// tree's results instead of running them. A result that is missing or does not fit is never a pass.
 import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -16,7 +18,11 @@ import { promisify } from 'node:util';
 const SHARDS = 4;
 const PHASE_TIMEOUT_MS = 320_000;
 const SIDES = ['base', 'candidate'];
-const PHASES = ['parallel', 'serial'];
+// Half of the serial group's time, and it grows with every page. It has a machine of its own; every other serial
+// file, a new one too, is in the rest.
+const BROWSER_FILE = 'tests/dashboard/tools-render.test.ts';
+const HALVES = ['browser', 'serial-rest'];
+const PHASES = ['parallel', 'serial', ...HALVES];
 // Linux takes at most 128 KiB in one environment variable.
 const RECORD_LIMIT = 120_000;
 const timings = fileURLToPath(new URL('../tests/fixtures/ci-unit-timings.json', import.meta.url));
@@ -120,6 +126,13 @@ function recordTiming(label, traceName, started, count) {
   console.error(`unit ${label}: ${(elapsed / 1000).toFixed(1)}s, ${count} pass`);
   recordTrace(`${traceName} ${elapsed}ms ${count}pass`);
   if (elapsed > 0.75 * PHASE_TIMEOUT_MS) recordTrace(`warning ${label} took ${(elapsed / 1000).toFixed(1)}s of its ${PHASE_TIMEOUT_MS / 1000}s limit`);
+  // On the page of the run as well, so that a growing phase is seen before it is cut off.
+  if (elapsed >= 0.8 * PHASE_TIMEOUT_MS && process.env.GITHUB_STEP_SUMMARY) {
+    try {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- Unit suite: ${label} on ${side === 'base' ? 'main' : 'the PR'} took ${(elapsed / 1000).toFixed(1)}s, `
+        + `${Math.floor(100 * elapsed / PHASE_TIMEOUT_MS)}% of its ${PHASE_TIMEOUT_MS / 1000}s limit. At the limit it is cut off and the run is red.\n`);
+    } catch { /* Timing diagnostics do not decide the test verdict. */ }
+  }
 }
 
 function recordTrace(line) {
@@ -149,7 +162,9 @@ async function discover(scratch, head, prepare = () => {}) {
   // Intersect with discovery because the base and candidate can have
   // different files. Explicit relative paths retain Bun's exact inventory.
   const serial = new Set([...discovered].filter(file => Object.hasOwn(serialReasons, file)));
-  return { parallel: new Set([...discovered].filter(file => !serial.has(file))), serial };
+  const pick = (files, wanted) => new Set([...files].filter(wanted));
+  return { parallel: pick(discovered, file => !serial.has(file)), serial,
+    browser: pick(serial, file => file === BROWSER_FILE), 'serial-rest': pick(serial, file => file !== BROWSER_FILE) };
 }
 
 // Every part of a phase finishes before one failure counts, so a red run names all of them.
@@ -158,7 +173,7 @@ async function runPhase(phase, scratch, head, files) {
   const parts = phase === 'parallel'
     ? Array.from({ length: SHARDS }, (_, index) => ({ name: String(index + 1), label: `shard ${index + 1}/${SHARDS}`,
       trace: `unit-shard-${index + 1}`, args: [`--shard=${index + 1}/${SHARDS}`, `--timings=${timings}`, ...paths] }))
-    : files.size ? [{ name: 'serial', label: 'serial', trace: 'unit-serial', args: paths }] : [];
+    : files.size ? [{ name: phase, label: phase, trace: `unit-${phase}`, args: paths }] : [];
   const trees = parts.map(part => ({ ...part, cwd: checkout(join(scratch, part.name), head) }));
   const settled = await Promise.allSettled(trees.map(({ cwd, name, label, trace, args }) =>
     runPart(cwd, label, trace, join(scratch, `${name}.xml`), args)));
@@ -172,8 +187,18 @@ async function runPhase(phase, scratch, head, files) {
   };
 }
 
-const variable = (tree, phase) => `RATCHET_SUITE_${tree}_${phase}`.toUpperCase();
-const sum = reports => reports.reduce((total, { pass }) => total + pass, 0);
+const variable = (tree, phase) => `RATCHET_SUITE_${tree}_${phase}`.toUpperCase().replaceAll('-', '_');
+// The phases that make up a suite in the results of this run, or none when nothing is handed over. One name of a
+// half, even an empty one, on either tree means that both trees owe both halves.
+function handedPhases() {
+  const named = phase => SIDES.some(tree => variable(tree, phase) in process.env);
+  if (HALVES.some(named)) {
+    if (named('serial')) throw Error('results of the whole serial phase and of its halves');
+    return ['parallel', ...HALVES];
+  }
+  return ['parallel', 'serial'].some(named) ? ['parallel', 'serial'] : [];
+}
+const sum =reports => reports.reduce((total, { pass }) => total + pass, 0);
 
 // One phase's result from the job that ran it. Throws unless it is whole and about this commit.
 function handedOver(tree, phase, commit) {
@@ -228,9 +253,10 @@ async function runSuite() {
   writeFileSync(unitOutput, 'sharded Bun suite did not complete\n');
   await inScratch(async (scratch, head) => {
     const files = await discover(scratch, head);
+    const handed = handedPhases();
     let reports;
-    if (SIDES.some(tree => PHASES.some(phase => variable(tree, phase) in process.env))) {
-      reports = PHASES.map(phase => {
+    if (handed.length) {
+      reports = handed.map(phase => {
         const record = handedOver(side, phase, head);
         if (record.failed) throw Error(`unit ${phase} failed on its own machine: ${record.failed}`);
         // Which files had to run is decided here, from the tree itself, not by the job that ran them.
@@ -261,8 +287,9 @@ function ownPackages(cwd, commit) {
 // before it starts the judge. A PR's own result with missing files fails later, in the judge's suite row.
 async function checkHandedOver() {
   const commits = { base: git('rev-parse', '--verify', `${process.env.RATCHET_MEASURE_REF}^{commit}`), candidate: git('rev-parse', 'HEAD') };
-  const green = [];
-  for (const tree of SIDES) for (const phase of PHASES) {
+  const phases = handedPhases(), green = [];
+  if (!phases.length) throw Error('no result was handed over');
+  for (const tree of SIDES) for (const phase of phases) {
     const record = handedOver(tree, phase, commits[tree]);
     if (tree === 'base' && !record.failed) green.push(record);
     console.error(`${tree} ${phase}: ${record.failed ? 'failed' : `${record.pass} pass`} at ${commits[tree]}`);

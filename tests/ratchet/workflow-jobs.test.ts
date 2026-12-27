@@ -57,7 +57,10 @@ for (const { name: file } of workflowFiles) test(`${file} hides sensors before e
   if (file === "ci.yml" || file === "test.yml") expect(checked.size).toBeGreaterThan(0);
 });
 const after = ["ci", "raise-floor"];
-const suites = { "suite-main-parallel": ["base", "parallel"], "suite-main-serial": ["base", "serial"], "suite-pr-parallel": ["candidate", "parallel"], "suite-pr-serial": ["candidate", "serial"] };
+const suites = {
+  "suite-main-parallel": ["base", "parallel"], "suite-main-browser": ["base", "browser"], "suite-main-serial": ["base", "serial-rest"],
+  "suite-pr-parallel": ["candidate", "parallel"], "suite-pr-browser": ["candidate", "browser"], "suite-pr-serial": ["candidate", "serial-rest"],
+};
 const needs = (job: Job) => [job.needs ?? []].flat().sort();
 
 /** Runs the script of the `ci` job for what GitHub would put into `needs`. */
@@ -133,11 +136,14 @@ function problems(yaml: string) {
   // Main is the first parent of GitHub's merge commit, for the judge and for the suite jobs.
   must(judge.env!.RATCHET_MEASURE_REF === "${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "the judge measures another main than the suite jobs");
   must(judge.env!.RATCHET_BASE_REF === judge.env!.RATCHET_MEASURE_REF, "the judge reads policy from another commit");
-  for (const [name, [side, phase]] of Object.entries(suites)) {
-    const job = jobs[name]!;
+  must(Bun.deepEquals(others, [...Object.keys(suites), "property"].sort()), "the suite jobs are not the known ones");
+  must(Object.keys(judge.env!).filter((name) => name.startsWith("RATCHET_SUITE_")).length === Object.keys(suites).length, "the judge gets too few or too many suite results");
+  for (const [name, [side, phase]] of Object.entries(suites) as [string, [string, string]][]) {
+    const job = jobs[name];
+    if (!job) { must(false, `${name} is missing`); continue; }
     must(Bun.deepEquals(job.env, { SIDE: side, PHASE: phase }), `${name} runs something else`);
     must(job.outputs?.record === "${{ steps.suite.outputs.record }}", `${name} hands over something else`);
-    must(judge.env![`RATCHET_SUITE_${side}_${phase}`.toUpperCase()] === `\${{ needs.${name}.outputs.record }}`, `the judge does not take ${side} ${phase} from ${name}`);
+    must(judge.env![`RATCHET_SUITE_${side}_${phase}`.toUpperCase().replace("-", "_")] === `\${{ needs.${name}.outputs.record }}`, `the judge does not take ${side} ${phase} from ${name}`);
     const checkouts = job.steps.filter((step) => String(step.uses).startsWith("actions/checkout@"));
     must(checkouts.length === 1 && checkouts[0]!.with?.ref === "${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}", `${name} checks out something else`);
     const main = job.steps.find((step) => step.id === "main");
@@ -259,8 +265,11 @@ for (const [name, before, broken, problem] of [
   ["ci accepts any end but a failure", '.result == "success"', '.result != "failure"', "ci is green with property: cancelled"],
   ["ci accepts a missing job", '(keys == ($expected | split(" ") | sort)) and ', "", "ci is green without property"],
   ["a red property suite is excused", "        timeout-minutes: 10\n", "        continue-on-error: true\n", "property may fail without anyone noticing"],
-  ["the PR's count stands in for main's", "BASE_SERIAL: ${{ needs.suite-main-serial.", "BASE_SERIAL: ${{ needs.suite-pr-serial.", "the judge does not take base serial from suite-main-serial"],
-  ["main's job runs the PR's tree", "env: { SIDE: base, PHASE: serial }", "env: { SIDE: candidate, PHASE: serial }", "suite-main-serial runs something else"],
+  ["the PR's count stands in for main's", "BASE_SERIAL_REST: ${{ needs.suite-main-serial.", "BASE_SERIAL_REST: ${{ needs.suite-pr-serial.", "the judge does not take base serial-rest from suite-main-serial"],
+  ["main's job runs the PR's tree", "env: { SIDE: base, PHASE: serial-rest }", "env: { SIDE: candidate, PHASE: serial-rest }", "suite-main-serial runs something else"],
+  ["two machines run the same half", "env: { SIDE: candidate, PHASE: browser }", "env: { SIDE: candidate, PHASE: serial-rest }", "suite-pr-browser runs something else"],
+  ["the judge never hears of the browser phase", "          RATCHET_SUITE_CANDIDATE_BROWSER: ${{ needs.suite-pr-browser.outputs.record }}\n", "", "the judge gets too few or too many suite results"],
+  ["ci does not wait for the browser phase", "suite-pr-browser, suite-pr-serial]", "suite-pr-serial]", "ci does not wait for every job"],
   ["main's jobs check out the PR", "          ref: ${{ env.SIDE == 'base' && steps.main.outputs.sha || '' }}\n", "", "suite-main-parallel checks out something else"],
   ["the judge reads main again", "RATCHET_MEASURE_REF: &base-ref ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}", "RATCHET_MEASURE_REF: &base-ref origin/main", "the judge measures another main than the suite jobs"],
   ["a body edit starts the suites again", "synchronize, reopened]", "synchronize, reopened, edited]", "unexpected PR triggers"],
