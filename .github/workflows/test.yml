@@ -1,15 +1,12 @@
 name: test
 permissions:
   contents: read
-# Once per push of a PR. A branch without a PR gets its first run when the PR opens.
+# The whole unit suite once more, with the check that no test leaves a folder behind. On main only: ci.yml already
+# runs the suite of every PR. Each push to main has its own run, and nothing cancels it. See docs/ratchet.md,
+# "What a push starts".
 on:
-  pull_request:
   push:
     branches: [main]
-# As in ci.yml: a newer push of a PR cancels the older run; a run on main is never cancelled.
-concurrency:
-  group: test-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
 jobs:
   test-parallel:
     runs-on: ubuntu-latest
