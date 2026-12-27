@@ -6,6 +6,7 @@ for (const reuse of [false, true]) test(`a dead spare that cannot be cleaned up 
   const module = join(import.meta.dir, '../../src/lib/local-clickhouse.ts');
   const child = Bun.spawn([process.execPath, '-e', `
     const fs = await import('node:fs');
+    const { serverLogs } = await import(${JSON.stringify(join(import.meta.dir, '../support/server-logs.ts'))});
     delete process.env.TOKENLAYER_SKIP_IT;
     Bun.which = () => 'synthetic-clickhouse';
     const servers = [], owners = new Map();
@@ -35,12 +36,29 @@ for (const reuse of [false, true]) test(`a dead spare that cannot be cleaned up 
       return server;
     };
     process.kill = () => true; // the OS still knows every process: no evidence that one is gone
+    Bun.spawnSync = () => ({ exitCode: 1 }); // synthetic pids have no real process state
     globalThis.fetch = async url => {
       if (!owners.get(new URL(url).port)?.answers) throw Error('ECONNREFUSED');
       return { ok: true };
     };
     const api = await import(${JSON.stringify(module)});
     const fail = why => { throw Error(why); };
+    const report = () => {
+      for (const s of servers) {
+        console.error('pid=' + s.pid + ' port=' + s.port + ' owner=' + (owners.get(s.port) === s)
+          + ' exit=' + s.exitCode + ' answers=' + s.answers + ' stuck=' + s.stuck + ' ' + serverLogs(s.dir));
+      }
+    };
+    const cleanup = () => { for (const s of servers) fs.rmSync(s.dir, { recursive: true, force: true }); };
+    const limit = setTimeout(() => {
+      console.error('handover still pending');
+      report();
+      // Release the synthetic fault only after recording it, so the exit hook cannot
+      // spend another two seconds inside the runner's remaining one second.
+      for (const s of servers) s.stuck = false;
+      cleanup();
+      process.exit(1);
+    }, 19_000);
     try {
       api.prewarmLocalClickHouse(1);
       const ready = Promise.withResolvers();
@@ -71,7 +89,10 @@ for (const reuse of [false, true]) test(`a dead spare that cannot be cleaned up 
       if (api.stopPrewarmedLocalClickHouse() !== 1) fail('not tried again');
       if (fs.existsSync(spare.dir)) fail('directory left');
       if (api.stopPrewarmedLocalClickHouse() !== 0) fail('still on the list');
-    } finally { for (const s of servers) fs.rmSync(s.dir, { recursive: true, force: true }); }
+    } catch (error) {
+      report();
+      throw error;
+    } finally { clearTimeout(limit); cleanup(); }
     process.exit(0);
   `], { stdout: 'pipe', stderr: 'pipe', env: process.env });
   const stderr = await new Response(child.stderr).text();

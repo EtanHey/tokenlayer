@@ -132,10 +132,12 @@ const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean, lib = lib
   const spares = () => servers.filter(s => s.role.startsWith('spare'));
   const settled = Promise.withResolvers();
   const settle = () => { if (prepared.size + failed.size === 2) settled.resolve(); };
+  const { serverLogs } = await import(${JSON.stringify(join(import.meta.dir, '../support/server-logs.ts'))});
   const leave = why => {
     const kept = spares().filter(s => failed.has(s.role)).map(s => s.dir);
     for (const { role, dir, proc } of servers) {
-      console.error(role + ' attempt=' + starts[role] + ' dir=' + dir + ' exit=' + proc.exitCode + ' signal=' + proc.signalCode);
+      console.error(role + ' attempt=' + starts[role] + ' dir=' + dir + ' exit=' + proc.exitCode + ' signal=' + proc.signalCode
+        + ' pid=' + proc.pid + ' prepared=' + prepared.has(role) + ' ' + serverLogs(dir));
     }
     console.error('only ' + prepared.size + ' of 2 spares prepared: ' + why + '; logs in ' + kept.join(', '));
     process.exit(1);
@@ -239,6 +241,34 @@ syntheticTest('a later losing bind cannot take credit for preparing spare2', asy
   expect(await child.exited).toBe(0);
   expect(output.trim().split('\n').sort()).toEqual(['spare:900004', 'spare:900006']);
 }, 60_000);
+
+syntheticTest('the outer deadline reports both spare logs while one preparation is still pending', async () => {
+  const child = Bun.spawn([process.execPath, '-e', forceStarts(false) + `
+    const timer = setTimeout, request = fetch;
+    let expire;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms === 50_000) { expire = fn; return; }
+      return timer(fn, ms, ...args);
+    };
+    globalThis.fetch = async (url, options) => {
+      const port = new URL(url).port;
+      if (options.body && port === '20202') {
+        fs.appendFileSync(owners.get(port) + '../server.log', 'discard-me' + 'x'.repeat(4096) + 'pending-tail');
+        return new Promise(() => {});
+      }
+      if (options.body && port === '20203') {
+        fs.writeFileSync(owners.get(port) + '../server.err.log', 'prepared-tail');
+        setImmediate(expire);
+      }
+      return request(url, options);
+    };` + askTwice({}, true)], { stdout: 'pipe', stderr: 'pipe' });
+  const errors = await new Response(child.stderr).text();
+  expect(await child.exited).toBe(1);
+  expect(errors).toContain('only 1 of 2 spares prepared: no answer within 50 s');
+  expect(errors).toMatch(/spare1 attempt=1 .*pid=900002.*pending-tail/);
+  expect(errors).toMatch(/spare2 attempt=1 .*pid=900003.*prepared-tail/);
+  expect(errors).not.toContain('discard-me');
+});
 
 syntheticTest('a first-attempt readiness timeout names the spare, directory and exit', async () => {
   const before = serverDirs();
