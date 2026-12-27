@@ -14,6 +14,7 @@ const fixtures = join(import.meta.dir, "../fixtures/jev");
 describe.skipIf(!clickhouseBinary())("Jev ledgers → real local ClickHouse systemone_calls", () => {
   let ch: LocalClickHouse;
   let dir: string;
+  let first: Awaited<ReturnType<typeof drainOnce>>;
   beforeAll(async () => {
     ch = await startLocalClickHouse({ prepare: applySchema });
     dir = mkdtempSync(join(tmpdir(), "jev-it-"));
@@ -21,6 +22,7 @@ describe.skipIf(!clickhouseBinary())("Jev ledgers → real local ClickHouse syst
       mkdirSync(join(dir, "roots", sub), { recursive: true });
       copyFileSync(join(fixtures, `${name}.usage.jsonl`), join(dir, "roots", sub, "usage.jsonl"));
     }
+    first = await drainOnce(opts());
   }, 40000);
   afterAll(async () => {
     await ch?.stop();
@@ -30,7 +32,6 @@ describe.skipIf(!clickhouseBinary())("Jev ledgers → real local ClickHouse syst
   const scalar = async (sql: string) => Number((await ch.client.exec(sql)).trim());
 
   test("every ledger line is accounted for and replay after state loss leaves one row per call with FINAL and after merging", async () => {
-    const first = await drainOnce(opts());
     expect(first).toMatchObject({ lines: 325, reservations: 163, reconciliations: 162, calls: 163, inserted: 163, unreconciled: 1 });
     expect(await scalar("SELECT count() FROM tokenlayer.systemone_calls FINAL")).toBe(163);
     expect(await scalar("SELECT countIf(isNotNull(reserved_at)) + countIf(isNotNull(reconciled_at)) FROM tokenlayer.systemone_calls FINAL")).toBe(325);
