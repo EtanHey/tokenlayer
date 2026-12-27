@@ -12,6 +12,7 @@ export const ctl: Launchctl = args => spawnSync('launchctl', args, {
 const uncertain = (status: number | null) => status === null || status === 36; // Darwin EINPROGRESS
 const domain = `gui/${process.getuid!()}`;
 const pause = (ms: number) => Bun.sleep(ms);
+export class ServiceInspectionError extends Error {}
 export async function inspectService(label: string, command = ctl, sleep = pause) {
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await sleep(250);
@@ -19,7 +20,7 @@ export async function inspectService(label: string, command = ctl, sleep = pause
     if (result.status === 0) return result;
     if (result.status === 113 || (result.status === 1 && /^Could not find service\b/m.test(result.stderr))) return null;
   }
-  throw Error(`Cannot inspect ${label}. Check launchd and retry the install.`);
+  throw new ServiceInspectionError(`Cannot inspect ${label}. Check launchd and retry the install.`);
 }
 async function stop(label: string, command: Launchctl, sleep: typeof pause, onStopped?: () => void) {
   if (!await inspectService(label, command, sleep)) return false;

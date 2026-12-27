@@ -4,26 +4,41 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { codexLimits } from '../../src/usage/codex-limits';
 
-for (const exit of [true,false]) test(`helper holds stdout after Codex ${exit ? 'exits' : 'hangs'}`, async () => {
-  const home = await mkdtemp(join(tmpdir(),'usage-helper-'));
-  const pidFile = join(home,'helper');
-  try {
-    await mkdir(join(home,'.local/bin'), {recursive:true});
-    await writeFile(join(home,'.local/bin/codex'), `#!/bin/sh
-/bin/sleep 6 &
+for (const exit of [true,false]) {
+  test(`helper holds stdout after Codex ${exit ? 'exits' : 'hangs'}`, async () => {
+    const home = await mkdtemp(join(tmpdir(),'usage-helper-'));
+    const pidFile = join(home,'helper');
+    const ready = join(home,'written');
+    try {
+      await mkdir(join(home,'.local/bin'), {recursive:true});
+      // $$ in a POSIX subshell still names the original shell. Only write after it exits.
+      // The hanging case stays silent so the deadline must start before the first byte.
+      await writeFile(join(home,'.local/bin/codex'), `#!/bin/sh
+(
+  ${exit ? 'while kill -0 "$$" 2>/dev/null; do /bin/sleep 0.01; done' : ''}
+  ${exit ? "printf '{' || exit 1" : ''}
+  if kill -0 "$$" 2>/dev/null; then echo alive; else echo gone; fi > "${ready}"
+  exec /bin/sleep 6
+) &
 echo $! > "${pidFile}"
 ${exit ? 'exit 0' : 'wait'}
 `, {mode:0o700});
-    const start = Date.now();
-    expect(await codexLimits(home,home,800)).toBeUndefined();
-    expect(Date.now()-start).toBeGreaterThanOrEqual(700);
-    expect(Date.now()-start).toBeLessThan(2500);
-  } finally {
-    const pid = Number(await readFile(pidFile,'utf8'));
-    if (pid > 1) try { process.kill(pid,'SIGKILL'); } catch {}
-    await rm(home,{recursive:true,force:true});
-  }
-}, 8000);
+      const start = Date.now();
+      const answer = await codexLimits(home,home,800);
+      const elapsed = Date.now() - start;
+      // ask kills and reaps even a hanging shell. Check its state at the helper's write.
+      expect(Bun.file(ready).size, "helper did not record shell state before timeout").toBeGreaterThan(0);
+      expect((await readFile(ready, 'utf8')).trim()).toBe(exit ? 'gone' : 'alive');
+      expect(answer).toBeUndefined();
+      expect(elapsed).toBeGreaterThanOrEqual(700);
+      expect(elapsed).toBeLessThan(2500);
+    } finally {
+      const pid = Number(await readFile(pidFile,'utf8'));
+      if (pid > 1) try { process.kill(pid,'SIGKILL'); } catch {}
+      await rm(home,{recursive:true,force:true});
+    }
+  }, 8000);
+}
 
 // Run a new writer each time. Only SSH is offline. The CLI is a real child on pipes.
 for (const mode of ['stale', 'fresh', 'reset', 'absent', 'over', 'flood', 'exit', 'error', 'junk']) {

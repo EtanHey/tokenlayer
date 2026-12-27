@@ -693,13 +693,13 @@ else
   [[ -z $next ]] || : > ~/.m1-heavy.next
 fi
 free=$(df -g / | awk 'NR==2{print $4}')
-(( free >= 40 )) || {
+(( free >= 29 )) || {
   if (( adopted )); then
     ${releaseMarker}
   else
     ${releaseSlot}
   fi
-  echo "df -g / reads $free, under 40"; exit 5
+  echo "df -g / reads $free, under 29"; exit 5
 }`, 'apply', 'lock');
     const adopted = /^adopted(?:\n|$)/.test(take.out);
     if (adopted) lockStatus = 'adopted from heavy-run (lane tokenlayer-install)';

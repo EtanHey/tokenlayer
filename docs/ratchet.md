@@ -34,7 +34,11 @@ if GitHub doesn't answer after three tries or returns a different head. Only `ci
 If the disclosure was wrong, fix the label or the exact line and choose **Re-run failed jobs** or run
 `gh run rerun <run> --failed` with the run ID. When only the judge failed, only `ci` runs again on the PR.
 [GitHub retains outputs from jobs it skips on rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
-The judge checks the four saved suite records against the same commits before using them.
+The judge checks the four saved suite records and the record of the measured rows against the same commits before using them.
+
+**A rerun of `ci` alone measures nothing again.** When a row was missing or a timed row looks like noise, run the job
+`property` again, from its page or with `gh run rerun --job <job ID>`. `ci` follows by itself. The red line of a
+missing row says which job measured it.
 
 The check covers the disclosure at read time. Previously, removing either part started another run. Now even
 removing it after green leaves the check green. A reviewer can notice the removal, and the next PR run reads
@@ -51,10 +55,10 @@ another workflow and stays pending until something ends it.
 
 | Job | What it runs |
 |---|---|
-| `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow |
+| `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow, and last every row that needs nothing from the suites, on both trees, on this one machine |
 | `suite-main-parallel`, `suite-main-serial` | One phase each of the unit suite on `main`'s tree |
 | `suite-pr-parallel`, `suite-pr-serial` | The same on the PR's tree |
-| `ci`, after all of them | First that each job above succeeded, then the judge and every other row, on both trees, on one machine |
+| `ci`, after all of them | First that each job above succeeded, then the judge, with the suites' three rows and the values that `property` measured |
 
 There are only two stages, because every stage waits for a free machine again when many PRs run at once. "Main" is the
 commit that GitHub merged the PR into (the first parent of the merge commit), which is the same for every job of a run.
@@ -88,8 +92,23 @@ A stacked PR uses its target branch's judge. Its check is named `ci (base is not
 requires a fresh `ci` result. If that branch predates phases, the four suite jobs say so and leave both suites
 to run in sequence in `ci`.
 
-The timed rows stay together in the job `ci`: redactor speed is measured on both trees on that machine, and ingest
-alternates between them.
+**The other rows.** `property` ends with the base's judge, called as `table.mjs measure <record file>`. It measures
+`main`, then the PR, one command after another, and ingest alternates between them. So each timed row still
+compares two trees on one machine, with no suite beside it. The values go to `ci` in the job output, together with the base commit, the
+measured commit, the PR's commit and the hash of the PR's `ratchet/rows.json`. A row that failed to measure is `null`
+there and is judged like any missing measurement. If the measuring itself stops, `property` is red.
+
+The judge gets that record in `RATCHET_ROWS_RECORD`. One that is missing, cut short, over 16,000 bytes, about another
+commit or rows file, or that has a row too few or too many or a value that the measuring cannot make (a negative
+number, a speed of 0), stops it with one sentence. It never counts as a red `main`, and
+nothing is measured again. Without the variable, as in a local run, `table.mjs` measures everything itself.
+
+A base from before this has a judge that measures every row in `ci`. `property` says so and hands nothing over. For
+such a base `ci` still installs the packages and ClickHouse.
+
+Unlike the suites of `main`, `main`'s numbers for these rows come from a machine on which the PR's code has already run.
+That was so in `ci` too: the package install came first there, and now the property suite does as well. The checks on
+the record find mistakes. They do not stop code that makes up a likely number.
 
 First-adoption boundary: base `e1cd4224f3d6adc84f46c899cf043f5702104667` predates this guard. Only that SHA runs its own trusted legacy measurements and then the new candidate judge; that reviewed bootstrap cannot prove the new guard's trust until merged. Every later base must supply the guard; there is no generic fallback. Workflow changes still require review; the lead must separately require this check in branch protection.
 
@@ -111,7 +130,7 @@ Numeric CI rows may set `reportOnly: true`: they still run, display main/PR valu
 
 Queries have two warmups plus 20 timed requests (nearest-rank p95). After OPTIMIZE and stopping background merges, the harness also runs each golden query with the query cache disabled, one thread and fixed block size. It flushes logs and identifies exactly one QueryFinish by a unique log comment, yielding `<query>-read_rows`, `-read_bytes`, `-result_rows`, `-result_bytes` and `-memory_usage`. Query row policy should use `growth: 0.02` (memory: `0.05`); memory allocation can vary slightly. The harness emits `session-active-parts`, `ship-insert-batches`, and `ship-insert-batch-<n>-rows` for deterministic ingest budgets. Storage remains active bytes_on_disk after OPTIMIZE scaled to 10k rows. CI has a six-minute hard timeout.
 
-M1 rows are report-only until deployment; `bun ratchet/live.ts <row-id>` reads local credentials without printing them. Cache ratio is read tokens divided by total creation tokens (W5m + W1h); w1h share uses the raw one-hour creation breakdown. Both read `FINAL` per partition, like `ch_live_query_p95_ms` below. Unknown/zero-denominator telemetry fails the probe. Live ship lag is, per machine, the p95 of first ingest minus event time over events written in the last hour, and the worst machine is reported; 1970-dated imports, history replays and generation replays do not count, and no live events reads 0 (a shipper that stops trips the row once its backlog lands). A shipper that stops and never restarts lands nothing, so `ship_heartbeat_age_s_m1` and `_m4` read the age of each Mac's newest `tokenlayer.ship_heartbeat` row by the server's clock (`ingested_at`); the ship daemon writes one row a minute, and at once when a pass's error class changes (`src/ship/heartbeat.ts`). Ceiling 900 s; no heartbeat at all is MISSING. The M4 row first asks the M4 over the same ssh probe as `usage_json_age_s`: asleep or off the tailnet prints `skip`, and so does a wake under 300 s ago with no heartbeat since, so a dead shipper on an awake M4 posts one FAIL and sleep never clears or re-posts it. A `--backfill` run never beats. `usage_json_age_s` reads the M4's `usage.json` over `ssh macbook-pro`; an asleep or offline M4, or one that woke under 180 s ago with no post-wake snapshot, prints `skip` and the scheduler holds the row's state. `ch_live_query_p95_ms` times a 1-day `FINAL` query with `do_not_merge_across_partitions_select_final=1`: without it `FINAL` cannot prune by `ts` and reads the whole table (see `ratchet/live-sql.ts`). `v_session_events_context` and the archaeology `existing.sql` export read `session_events FINAL` the same way. `jev_unreconciled_24h` counts Jev reservations with no reconciliation 15 min after reservation, over the last day (ceiling 0; see docs/jev.md). No M1 values are claimed by CI.
+M1 rows are report-only until deployment; `bun ratchet/live.ts <row-id>` reads local credentials without printing them. Cache ratio is read tokens divided by total creation tokens (W5m + W1h); w1h share uses the raw one-hour creation breakdown. Both read `FINAL` per partition, like `ch_live_query_p95_ms` below. Unknown/zero-denominator telemetry fails the probe, and so does an empty answer: it is MISSING, never 0. Live ship lag is, per machine, the p95 of first ingest minus event time over events written in the last hour, and the worst machine is reported; 1970-dated imports, history replays and generation replays do not count, and no live events reads 0 (a shipper that stops trips the row once its backlog lands). A shipper that stops and never restarts lands nothing, so `ship_heartbeat_age_s_m1` and `_m4` read the age of each Mac's newest `tokenlayer.ship_heartbeat` row by the server's clock (`ingested_at`); the ship daemon writes one row a minute, and at once when a pass's error class changes (`src/ship/heartbeat.ts`). Ceiling 900 s; no heartbeat at all is MISSING. The M4 row first asks the M4 over the same ssh probe as `usage_json_age_s`: asleep or off the tailnet prints `skip`, and so does a wake under 300 s ago with no heartbeat since, so a dead shipper on an awake M4 posts one FAIL and sleep never clears or re-posts it. A `--backfill` run never beats. `usage_json_age_s` reads the M4's `usage.json` over `ssh macbook-pro`; an asleep or offline M4, or one that woke under 180 s ago with no post-wake snapshot, prints `skip` and the scheduler holds the row's state. `ch_live_query_p95_ms` times a 1-day `FINAL` query with `do_not_merge_across_partitions_select_final=1`: without it `FINAL` cannot prune by `ts` and reads the whole table (see `ratchet/live-sql.ts`). `v_session_events_context` and the archaeology `existing.sql` export read `session_events FINAL` the same way. `jev_unreconciled_24h` counts Jev reservations with no reconciliation 15 min after reservation, over the last day (ceiling 0; see docs/jev.md). No M1 values are claimed by CI.
 
 ### Live rows on a schedule (M1)
 
@@ -163,14 +182,20 @@ failure. It is read as missing: still missing posts nothing (its `FAIL` is open 
 its limit posts an own `FAIL`, at worst a second time. `fail` in the job's log line has all rows that are not good,
 missing ones included.
 
-The new state is saved together with its lines (`unsent`) before they are appended to the outbox, and without them
-after. A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the
-outbox does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of
-the append, or if the outbox was emptied before the next run. If the state cannot be saved, the job fails, and of
-its new lines only `FAIL` is posted; that may repeat at every run. `cleared` waits for a run that can save: a row whose end
-was told but not saved would fail again unheard. The next run also reads the outbox for a `FAIL` newer than the state, and
-then tells how that row is. `ch_live_query_p95_ms`, which cannot count two runs without a saved state, posts nothing. A
-power cut is not covered (nothing is flushed to the disk by force).
+The new state is saved together with its lines (`unsent`) before they are appended to the outbox, and without them after.
+A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the outbox
+does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of the
+append, or if the outbox was emptied before the next run. If lines are waiting and the outbox is there but cannot be read,
+the run cannot tell which of them it has already. It adds its own lines to `unsent`, saves, posts nothing and exits 1; the
+first run that can read the outbox posts all that is missing there, in order, with the old times. While it cannot be read,
+`updated_at` keeps the time of the last run that could, so an alarm of a run that could not save is still found later
+(after the clock was set back: its own time, if that is earlier). With no line waiting, a run still appends to an outbox
+that it can write and not read; the first run that can read it may then tell a row that failed meanwhile once more.
+Nothing limits the list: it grows by the lines of each change of state, not by runs without news. If the state cannot be
+saved, the job fails, and of its new lines only `FAIL` is posted; that may repeat at every run. `cleared` waits for a run
+that can save: a row whose end was told but not saved would fail again unheard. The next run also reads the outbox for a
+`FAIL` newer than the state, and then tells how that row is. `ch_live_query_p95_ms`, which cannot count two runs without a
+saved state, posts nothing. A power cut is not covered (nothing is flushed to the disk by force).
 
 Before rolling `ratchet-live` back to a job whose state file has no `version`, post by hand those lines under `unsent` in
 `ratchet-live-state.json` that the outbox does not have yet: the old job drops them. It also posts a second `FAIL` for a

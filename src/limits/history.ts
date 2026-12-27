@@ -1,9 +1,9 @@
 import { RESET_TOLERANCE_MS } from "../forecast/rough";
-import { H, WEEK, nextWeek, project, type Point, type Short } from "./project";
+import { H, WEEK, nextWeek, project, type Point, type Short, type Span } from "./project";
 
 export type Sample = { at: number; left: number; reset: number | null };
 export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[];
-  all?: Pick<Series, "rows" | "saved"> };
+  all?: Pick<Series, "rows" | "saved">; closed?: Span[] };
 type Segment = { kind: "read" | "same" | "unknown"; pts: Point[] };
 const byTime = (a: { at: number }, b: { at: number }) => a.at - b.at;
 
@@ -58,12 +58,18 @@ function timeline(rows: Sample[], now: number, saved: number[] = []) {
   const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
   const unused = new Set(saved);
+  const seenAtTime = new Set<string>();
   for (const row of [...rows].filter(r => r.at <= now && r.left >= 0 && r.left <= 100 &&
     (r.reset === null || r.reset >= r.at)).sort(byTime)) {
-    if (previous?.reset && previous.reset <= row.at) {
+    if (previous?.at !== row.at) seenAtTime.clear();
+    const key = `${row.left}:${row.reset}`;
+    if (seenAtTime.has(key)) continue;
+    seenAtTime.add(key);
+    // A reading stamped with its own deadline still belongs to the ending week.
+    if (previous?.reset && previous.reset <= row.at && previous.reset !== row.reset) {
       events.push({ at: previous.reset, reset: null, left: 100, step: true,
         gap: previous.left === 0 ? "same" : row.at - previous.at > 2 * H ? "unknown" : "read" });
-    } else if (previous && earlyReset(previous, row)) {
+    } else if (previous && row.reset !== row.at && earlyReset(previous, row)) {
       // Like the ledger's minimum drop. Detection can lag the first refilled reading.
       const proof = [...unused].find(t => t > previous!.at && t <= Math.min(now, row.at + H));
       if (proof !== undefined) unused.delete(proof);
@@ -129,6 +135,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
     if (segment?.kind === kind) segment.pts.push(p);
     else past.push({ kind, pts: last && last[0] >= now - 96 * H ? [last, p] : [p] });
   };
+  let poolStart: number | undefined;
   for (const e of events) {
     const old = levels.get(e.account);
     const priorLow = low.get(e.account) ?? e.left;
@@ -144,13 +151,15 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
       past_resets.push({ t: e.at, gain: 100 - old, account: e.account, used_saved: !!e.saved });
     levels.set(e.account, e.left);
     if (levels.size !== series.length) continue;
+    poolStart ??= e.at;
     const sum = [...levels.values()].reduce((a,b) => a + b, 0);
     const before = sum - e.left + (old ?? e.left);
     if (last) {
       for (const [bucket, span] of [[day, 24 * H], [week, WEEK]] as const) {
         // Another account's intervening reads do not shorten this account's sample interval.
         if (!e.step && e.at > now - span) {
-          const fraction = e.since < now - span ? (e.at - now + span) / (e.at - e.since) : 1;
+          const start = Math.max(poolStart, now - span);
+          const fraction = e.since < start ? (e.at - start) / (e.at - e.since) : 1;
           bucket.used += Math.max(0, priorLow - e.left) * fraction;
         }
       }
@@ -172,7 +181,13 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
   return { past, past_resets, burn: { basis_h: basis.hours, per_h: basis.hours ? basis.used / basis.hours : 0 } };
 }
 
-export function limit(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short, windows?: Sample[]) {
+export function limit(...args: Parameters<typeof forecast>) {
+  const { outages, ...shown } = forecast(...args);
+  return shown;
+}
+
+// A limit as the page gets it, plus `outages`: when its forecast has each account at 0, for the limit that depends on it.
+export function forecast(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short, windows?: Sample[]) {
   const accounts = series.flatMap(s => {
     const latest = timeline(s.rows, now, s.saved).at(-1);
     const all = s.all && timeline(s.all.rows, now, s.all.saved).at(-1);
@@ -180,7 +195,7 @@ export function limit(id: string, label: string, series: Series[], now: number, 
     const read_at = s.rows.reduce((t,r) => r.at <= now && r.left >= 0 && r.left <= 100 &&
       (r.reset === null || r.reset >= r.at) ? Math.max(t,r.at) : t, 0);
     return latest ? [{ account: s.account, cool: s.cool, left: latest.left, reset: latest.reset,
-      blockedUntil, read_at }] : [];
+      blockedUntil, read_at, closed: s.closed }] : [];
   });
   const complete = accounts.length === series.length && accounts.length > 0;
   const { past, past_resets, burn } = history(series, now, windows);

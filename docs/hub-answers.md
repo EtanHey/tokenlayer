@@ -132,6 +132,12 @@ the thread clears the problem. Reporting also ends when the cut leaves the 48-ho
 the eight-day window. The attempt stays in local `wake-memory.json`. A dry run identifies an unanswered send
 by thread ID alone.
 
+If the job reports `relaunch record unreadable`, it has kept `wake-relaunch.json` in `~/.config/tokenlayer` as it is and
+continues no cut turn until the file is right again. Correct the text of that file; do not delete it. Without the file the
+job takes the next look for its first one, and the turns that were cut before stay cut. Do it before T3 starts anew a second time
+and within 48 hours of the cut. If the text cannot be corrected or it is too late, continue the cut threads by hand first
+and delete the file after that. While the record is damaged, no `T3 RELAUNCHED` line comes for that Mac.
+
 ### Install
 
 The controller first (it writes the file the job reads), then the M1, then the M4 with its `wake.json`:

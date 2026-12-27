@@ -191,7 +191,7 @@ function jobs(name: string, saved?: object, ids = [ID], extra = {}) {
     seen = [];
     const r = await spawn(["ratchet/live-schedule.ts"], { ...extra, TOKENLAYER_RATCHET_OUTBOX: outbox, TOKENLAYER_RATCHET_STATE: state, TOKENLAYER_RATCHET_OVERRIDE: JSON.stringify(others) });
     expect({ exit: r.exit, err: r.err }).toEqual({ exit: 0, err });
-    return { log: JSON.parse(r.last), posts: readFileSync(outbox, "utf8").split("\n").filter((l) => l.startsWith("### ")) };
+    return { err: r.err, log: JSON.parse(r.last), posts: readFileSync(outbox, "utf8").split("\n").filter((l) => l.startsWith("### ")) };
   };
 }
 
@@ -390,3 +390,22 @@ test("the 15-minute job: a red post carries the number, the limit and the line; 
   // A green run posts nothing more, but its number and moment stay in the job's log, to compare a red one with.
   expect(green.log.say[ID]).toMatch(/^value 45, threshold ≤ 250 ms; 20 trips took up to \d+ ms here; load /);
 }, 15_000);
+
+test("the 15-minute job: an empty answer from the store is MISSING and never ends an open alarm; a real 0 does", async () => {
+  // Two rows whose limit is a maximum, each read as one number: an empty text counted as 0 would be good in both.
+  const said = (line: string) => line.split(" ").slice(7, 11).join(" ");
+  const ids = ["shipper_live_lag_s", "jev_unreconciled_24h"];
+  for (const [i, blank] of ["", "\n"].entries()) for (const zero of ["0", "0\n"]) {
+    const job = jobs(`blank-${i}-${zero.length}`, undefined, ids);
+    processes = () => "61\n";
+    expect((await job()).posts.map(said)).toEqual(ids.map((id) => `FAIL ${id}: value 61,`));
+    processes = () => blank;
+    const { err, log, posts } = await job(expect.any(String)); // Compared below, beside what was posted.
+    expect({ blank, fail: log.fail, posts: posts.slice(2).map(said), err })
+      .toEqual({ blank, fail: ids, posts: ids.map((id) => `FAIL ${id}: value MISSING,`), err: ids.map((id) => `${id}: measurement failed (exit 1)\n`).join("") });
+    processes = () => zero;
+    const good = await job();
+    expect({ zero, fail: good.log.fail, posts: good.posts.slice(4).map(said) })
+      .toEqual({ zero, fail: [], posts: ids.map((id) => `cleared ${id}: value 0,`) });
+  }
+}, 30_000);

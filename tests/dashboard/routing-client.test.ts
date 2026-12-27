@@ -13,6 +13,8 @@ const H = 3600_000;
 const now = Date.now();
 // At UTC noon, the minutes-old readbacks below all share the view's Jerusalem day.
 const sameDayView = new Date(now).setUTCHours(12, 0, 0, 0);
+let midnight = Math.floor(now / 60_000) * 60_000;
+while (RT.hm(midnight) !== "00:00") midnight -= 60_000;
 const iso = (hAgo: number) => new Date(now - hAgo * H).toISOString();
 const labelOf = (e: string) => ({ "x@heyman.example": "heyman", "y@face.example": "face" } as Record<string, string>)[e] ?? e;
 const istHour = (t: number) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", hourCycle: "h23" }).format(t)) % 24;
@@ -76,8 +78,6 @@ test("'confirmed by the hub at' is the hub's readback time, not the time the cha
     { op: "o-restrict", id: "y", stage: "restrict", status: "readback", at: new Date(back + 60_000).toISOString() }];
   expect(RT.confirmedLine("ON", two, labelOf, sameDayView)).toBe("confirmed by the hub at " + RT.hm(back + 60_000));
   // Across midnight (Israel time): asked 23:59, read back 00:01, viewed 00:05 → today, at 00:01; the day before is not named.
-  let midnight = Math.floor(now / 60_000) * 60_000;
-  while (RT.hm(midnight) !== "00:00") midnight -= 60_000;
   const view = midnight + 5 * 60_000;
   expect(RT.confirmedLine("ON", op("restrict", midnight - 60_000, midnight + 60_000), labelOf, view)).toBe("confirmed by the hub at 00:01");
   // And read back before midnight, viewed after it: the readback's own day is named.
@@ -238,6 +238,7 @@ test("R-255 #1: OFF is said only when the hub confirms OFF; a requested OFF with
 });
 
 test("R-255 #4: a refresh confirms a route only when state and accounts both came back from that same refresh", () => {
+  const now = sameDayView;
   const first = RT.routingRead(null, { applied: "ON" }, scene.normal, now - 4 * 60_000);
   expect(first).toEqual({ state: { applied: "ON" }, accounts: scene.normal, at: now - 4 * 60_000, current: true });
   // The controller spills, /api/state says ON for the new plan, and /api/accounts fails: the old pair is kept, as last read.
@@ -254,6 +255,9 @@ test("R-255 #4: a refresh confirms a route only when state and accounts both cam
   expect(RT.nowLine({ applied: "ON", mode: "partition", accounts: [], fableAccount: HEY, labelOf, now,
     read: { current: false, failed: ["state", "accounts"], at: now, last: null } }))
     .toBe(`Now: not confirmed. Could not read the state and the accounts at ${RT.hm(now)}.`);
+  const last = midnight - 3 * 60_000, at = midnight + 60_000;
+  expect(RT.nowLine({ now: at, read: { ...read, at, last } }))
+    .toBe(`Now: not confirmed. Could not read the accounts at 00:01; the lanes below are as last read at ${RT.dayLong(last)} 23:57.`);
 });
 
 test("V10: the resets cell is a fact: kind, count and expiry, or Unknown when no count was ever confirmed", () => {
@@ -368,7 +372,10 @@ test("the threads table: account truncation, copy target and the active span", (
   expect(RT.copyTarget({ name: { copy: { value: "sid", kind: "session" } } })).toEqual({ value: "sid", label: "Copy the session id" });
   expect(RT.copyTarget({ name: { copy: null } })).toBe(null);
   const ch = (t: number) => new Date(t).toISOString().slice(0, 19).replace("T", " "); // ClickHouse's UTC text
+  const now = sameDayView;
   expect(RT.activeSpan(ch(now - 60_000), ch(now), now)).toMatch(/^\d\d:\d\d – \d\d:\d\d$/);
+  const before = midnight - 60_000;
+  expect(RT.activeSpan(ch(before), ch(midnight), midnight)).toBe(`${RT.dayLong(before).split(" ")[0]} 23:59 – 00:00`);
   expect(RT.activeSpan(ch(now - 30 * H), ch(now), now)).toMatch(/^\w{3} \d\d:\d\d – \d\d:\d\d$/);
   expect(RT.tokens(0)).toBe("0");
   expect(RT.tokens(640_000)).toBe("640 k");

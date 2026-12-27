@@ -38,11 +38,12 @@ function transitionFixture(first: string, mask: number) {
 }
 
 test('every partition plan pair keeps both models registered across each write and failure', async () => {
-  // Either timed leader can exclude any subset. Untimed A can exclude Opus even when B leads.
+  // A full handover changes priority: (a, all) equals (b, none), and (b, all) equals (a, none).
+  // Untimed A can exclude Opus even when B leads.
   const cases = ['a','b'].flatMap(first => [0,1,2,3].map(mask => ({first, mask})));
   cases.push({first:'untimed', mask:1});
   const plans = cases.map(({first,mask}) => transitionFixture(first,mask).desired);
-  expect(new Set(plans.map(p => JSON.stringify(p))).size).toBe(9);
+  expect(new Set(plans.map(p => JSON.stringify(p))).size).toBe(7);
   for (const before of plans) for (const {first,mask} of cases) {
     const {desired} = transitionFixture(first,mask);
     const writes = Object.keys(before).filter(id => JSON.stringify(before[id]) !== JSON.stringify(desired[id])).length;
@@ -75,11 +76,19 @@ test('every partition plan pair keeps both models registered across each write a
   }
 });
 
-test('a peer listing only Fable cannot cover removal of both models', async () => {
-  const {s,hub} = transitionFixture('b',3);
+test('a peer listing only Fable cannot cover removal of Opus from b', async () => {
+  const {s,hub} = transitionFixture('b',2);
   const api = {...hub, catalog: async (id:string) => id === 'a' ? [pair[0]] : hub.catalog(id)};
   await expect(executeDrain(s,api,()=>{})).rejects.toThrow('alternate catalog unconfirmed');
   expect(hub.calls.map(c=>c.id)).not.toContain('b');
+});
+
+test('a full handover to a peer listing only Fable fails and leaves both models on b', async () => {
+  const {s,hub} = transitionFixture('b',3);
+  const api = {...hub, catalog: async (id:string) => id === 'a' ? [pair[0]] : hub.catalog(id)};
+  await expect(executeDrain(s,api,()=>{})).rejects.toThrow('catalog or priority mismatch');
+  expect(s.applied).not.toBe('ON');
+  expect(await hub.catalog('b')).toEqual(pair);
 });
 
 for (const fault of ['stale catalog', 'changed identity']) test(`${fault} stops the shrink and retains the release journal`, async () => {

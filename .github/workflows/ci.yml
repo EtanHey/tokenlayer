@@ -21,6 +21,7 @@ jobs:
   property:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs: { record: '${{ steps.measure.outputs.record }}' }
     steps:
       # The runner context is not available in job-level env; export the path from a step instead.
       - &timing-files
@@ -96,6 +97,30 @@ jobs:
           bun test ./ratchet/baseline-context.test.ts
           python3 scripts/test-ratchet-trusted-workflow.py
           python3 scripts/test-ratchet-archive.py
+      # Last, so that nothing else runs beside it: the timed rows compare main and the PR on this one machine, and
+      # ingest alternates between them. A row that fails here is in the record as missing, and `ci` judges it.
+      - name: Measure the ratchet rows (trusted base versus this PR)
+        id: measure
+        env:
+          TOKENLAYER_CH_PREWARM: '0'
+          RATCHET_BASE_REF: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.sha }}
+        run: |
+          set -euo pipefail
+          : "${RATCHET_BASE_REF:?no commit of main to measure}"
+          mkdir -p .local
+          export TMPDIR="$PWD/.local"
+          trusted=$(mktemp -d "$PWD/.local/trusted-XXXXXX")
+          trap 'rm -rf -- "$trusted"' EXIT
+          trap 'exit 1' HUP INT TERM
+          git archive "$RATCHET_BASE_REF" ratchet scripts/bench-redact.ts src/lib/local-clickhouse.ts src/lib/egress.ts tests/fixtures src/lib/clickhouse.ts src/lib/redact.ts | tar -x -C "$trusted"
+          # A judge from before this step measures every row itself.
+          if ! grep -qsF RATCHET_ROWS_RECORD "$trusted/ratchet/table.mjs"; then
+            echo "::notice title=Ratchet::This PR's base has the older judge; the job ci measures every row."
+            exit 0
+          fi
+          node "$trusted/ratchet/table.mjs" measure "$trusted/record.json" ratchet/rows.json
+          record=$(<"$trusted/record.json")
+          echo "record=$record" >> "$GITHUB_OUTPUT"
       - &clickhouse-phases
         name: Summarize local ClickHouse phases (including timed-out suites)
         if: always()
@@ -200,8 +225,9 @@ jobs:
     env: { SIDE: candidate, PHASE: serial }
     outputs: *suite-outputs
     steps: *suite-steps
-  # The one check that main requires: every job above ended with success, and then the judge with every row that is
-  # not the suite, on both trees. The timed rows compare the trees on this one machine; ingest alternates between them.
+  # The one check that main requires: every job above ended with success, and then the judge. It takes the suites from
+  # the suite jobs and every other row from `property`. An older base's judge measures all of them here instead, and
+  # needs the packages, ClickHouse and the runner host for that.
   # It runs always, because GitHub counts a skipped required check as passed.
   ci:
     permissions: { contents: read, pull-requests: read }
@@ -279,6 +305,7 @@ jobs:
           RATCHET_SUITE_BASE_SERIAL: ${{ needs.suite-main-serial.outputs.record }}
           RATCHET_SUITE_CANDIDATE_PARALLEL: ${{ needs.suite-pr-parallel.outputs.record }}
           RATCHET_SUITE_CANDIDATE_SERIAL: ${{ needs.suite-pr-serial.outputs.record }}
+          RATCHET_ROWS_RECORD: ${{ needs.property.outputs.record }}
         run: |
           set -euo pipefail
           : "${RATCHET_MEASURE_REF:?no commit of main to measure}"
@@ -288,6 +315,8 @@ jobs:
           trap 'rm -rf -- "$trusted"' EXIT
           trap 'exit 1' HUP INT TERM
           git archive "$RATCHET_BASE_REF" ratchet scripts/bench-redact.ts src/lib/local-clickhouse.ts src/lib/egress.ts tests/fixtures src/lib/clickhouse.ts src/lib/redact.ts | tar -x -C "$trusted"
+          # For an older judge nobody measured. What it starts here must not see the empty variable.
+          grep -qsF RATCHET_ROWS_RECORD "$trusted/ratchet/table.mjs" || unset RATCHET_ROWS_RECORD
           if test -f "$trusted/ratchet/guard.mjs"; then
             # The old judge can run the new, disclosed row command. After
             # adoption, the test runner and its timing weights come from base.

@@ -20,9 +20,11 @@ const iso = (at: number) => new Date(Math.floor(at / 1000) * 1000).toISOString()
 export function signinHub(mode: Mode, port = 0) {
   const state = "trialstate" + crypto.randomUUID().slice(0, 8);
   const calls: string[] = [];
+  // Resolve only at the request the Control-C test intends to interrupt.
+  const interrupt = Promise.withResolvers<void>();
   let got = false, polls = 0, listed = 0;
   /** `late`: what became of the request in mode "old". */
-  const hub = { state, calls, port: 0, auth: undefined as unknown, late: undefined as "counted" | "dropped" | undefined, stop: () => web.stop(true) };
+  const hub = { state, calls, interruptAt: interrupt.promise, port: 0, auth: undefined as unknown, late: undefined as "counted" | "dropped" | undefined, stop: () => web.stop(true) };
   // The account's credential version, and when that version last answered a request (0: never).
   let version = 1, answered = Date.now() - 3600_000;
   /** An agent's request starts now; call the result when it ends. As in the hub (sdk/cliproxy/auth), an answer on an older
@@ -67,7 +69,7 @@ export function signinHub(mode: Mode, port = 0) {
     const reply = (body: unknown, status = 200) => Response.json(body, { status });
     calls.push(req.method + " " + path);
     if (req.headers.get("authorization") !== "Bearer trial") return reply({ error: "not the trial key" }, 401);
-    const silence = () => new Promise<Response>(() => {});
+    const silence = () => new Promise<Response>(() => interrupt.resolve());
     if (path === "/credentials") return mode === "gone" && got ? silence() : reply({ files: files() });
     if (path === "/oauth/auth-url") {
       hub.auth = await req.json();
@@ -90,6 +92,7 @@ export function signinHub(mode: Mode, port = 0) {
     if (path === "/oauth/status") {
       const done = { status: "ok", auth_id: "claude-one.json", saved: true, adopted: true };
       if (mode === "early") return reply(done);
+      if (got && (mode === "saving" || mode === "waiting")) interrupt.resolve();
       if (!got || ++polls < 2 || mode === "saving" || mode === "waiting") return reply({ status: "wait" });
       if (mode === "hung") return silence();
       if (mode === "fault") return reply(done, 500);

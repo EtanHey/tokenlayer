@@ -10,12 +10,13 @@ import { HEARTBEAT_MACHINES, readHeartbeatAge, readHeartbeatFailing, type Heartb
 import { burnSQL, burnVerdict, parsePoints, readReserve } from './burn';
 import { readHubRefusals } from './hub-refusals';
 import { readHubTruth } from './hub-truth';
+import { readScalar } from './scalar';
 import { LiveLoad, LiveMoment } from './live-moment';
 import { Hub } from '../src/fable/io';
 const env = loadEnvFiles(['~/.config/tokenlayer/hub.env', '~/.config/tokenlayer/clickhouse.env']);
 const ch = ClickHouse.fromEnv(env);
 const id = process.argv[2];
-const scalar = async (sql: string) => Number((await ch.exec(sql)).trim());
+const scalar = (sql: string) => readScalar(ch, sql);
 /**
  * How long the store took for one query, by its own clock: `elapsed_ns` in the answer's X-ClickHouse-Summary. It runs
  * from the request being there to the whole result being ready (the client sets wait_end_of_query). An answer without it

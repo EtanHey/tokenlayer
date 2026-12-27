@@ -19,6 +19,7 @@ def shell(name):
 
 
 ratchet = shell('Ratchet (trusted base versus this PR)')
+measure = shell('Measure the ratchet rows (trusted base versus this PR)')
 suite = shell("Run one phase of this tree's suite with the base's runner")
 
 JUDGE = """import assert from 'node:assert/strict';
@@ -36,8 +37,23 @@ assert.match(readFileSync(runner, 'utf8'), /^\\/\\/ base suite runner$/m);
 // tests start this PR's runner, which would then look for a result instead of running.
 const handed = Object.keys(process.env).filter(name => /^RATCHET_SUITE_(BASE|CANDIDATE)_/.test(name));
 assert.equal(handed.length, readFileSync(runner, 'utf8').includes('checkHandedOver') ? 4 : 0);
+// The same goes for the measured rows: only a judge that knows them sees their variable, even when it is empty.
+const mark = ['RATCHET', 'ROWS', 'RECORD'].join('_');
+assert.equal(mark in process.env, readFileSync(fileURLToPath(import.meta.url), 'utf8').includes(mark));
 console.log('ARCHIVED_BASE_REF_JUDGE');
 process.exit(23);
+"""
+MARK = '// takes RATCHET_ROWS_RECORD\n'
+# It stands in for the base's judge when it only measures, and answers as FAKE says.
+MEASURER = MARK + """import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+assert.match(fileURLToPath(import.meta.url), /\\/.local\\/trusted-[^/]+\\/ratchet\\/table.mjs$/);
+const [mode, target, rows] = process.argv.slice(2);
+assert.deepEqual([mode, rows], ['measure', 'ratchet/rows.json']);
+assert.ok(target.includes('/.local/trusted-'));
+if (process.env.FAKE !== 'no-record') writeFileSync(target, `{"by":"the base's judge"}`);
+if (process.env.FAKE === 'red') process.exit(9);
 """
 OLDER_RUNNER = """// base suite runner
 if (process.argv[2]) throw Error('an older runner knows no modes');
@@ -60,8 +76,8 @@ if (process.env.FAKE) process.exit(9);
 """
 
 
-def scenario(runner, script, **env):
-    """Run one workflow step in a repository whose base has `runner` and whose working tree is hostile."""
+def scenario(runner, script, table=JUDGE, **env):
+    """Run one workflow step in a repository whose base has `runner` and `table` and whose working tree is hostile."""
     with TemporaryDirectory(prefix='trusted-workflow-') as tmp:
         root = Path(tmp)
 
@@ -70,7 +86,7 @@ def scenario(runner, script, **env):
 
         git('init', '-q', '--template=')
         files = {
-            'ratchet/table.mjs': JUDGE,
+            'ratchet/table.mjs': table,
             'ratchet/guard.mjs': '// repaired supported base\n',
             'ratchet/ci-unit-suite.mjs': runner,
             'ratchet/rows.json': '{}\n',
@@ -89,7 +105,8 @@ def scenario(runner, script, **env):
         git('-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid',
             'commit', '-qm', 'trusted workflow fixture')
         base = git('rev-parse', 'HEAD')
-        (root / 'ratchet/table.mjs').write_text("throw Error('CANDIDATE_JUDGE_EXECUTED');\n")
+        # The word that marks a judge with measured rows must not be believed from the PR's copy.
+        (root / 'ratchet/table.mjs').write_text("throw Error('CANDIDATE_JUDGE_EXECUTED RATCHET_ROWS_RECORD');\n")
         (root / 'scripts/repair-ratchet-context.py').write_text("raise RuntimeError('CANDIDATE_BRIDGE_EXECUTED')\n")
         (root / 'hashlib.py').write_text("raise RuntimeError('CANDIDATE_HASHLIB_EXECUTED')\n")
         # The word that marks a runner with phases must not be believed from the PR's copy either.
@@ -104,8 +121,9 @@ def scenario(runner, script, **env):
 
 
 def judged(expected, code, runner, **env):
-    # GitHub sets all four always; they are empty when the suite jobs of an older base had nothing to do.
+    # GitHub sets all five always; they are empty when the jobs of an older base had nothing to do.
     results = {f'RATCHET_SUITE_{side}_{phase}': '' for side in ('BASE', 'CANDIDATE') for phase in ('PARALLEL', 'SERIAL')}
+    results['RATCHET_ROWS_RECORD'] = ''
     result, _ = scenario(runner, ratchet, **results, **env)
     assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
     assert result.stdout.split() == expected, result.stdout
@@ -116,6 +134,21 @@ judged(['ARCHIVED_BASE_REF_CHECK', 'ARCHIVED_BASE_REF_JUDGE'], 23, RUNNER)
 # A result that does not check out ends the job before the judge can take it for a red main.
 judged(['ARCHIVED_BASE_REF_CHECK'], 9, RUNNER, FAKE='refused')
 judged([], 1, RUNNER, RATCHET_MEASURE_REF='')
+# A judge that takes the measured rows gets the variable even when it is empty, and refuses that itself.
+judged(['ARCHIVED_BASE_REF_CHECK', 'ARCHIVED_BASE_REF_JUDGE'], 23, RUNNER, table=MARK + JUDGE)
+
+for table, base, fake, code, output in (
+    (MEASURER, {}, '', 0, """record={"by":"the base's judge"}\n"""),
+    # Measuring that ends early hands nothing over, and its job is red.
+    (MEASURER, {}, 'red', 9, ''),
+    (MEASURER, {}, 'no-record', 1, ''),
+    (MEASURER, {'RATCHET_BASE_REF': ''}, '', 1, ''),
+    # An older judge knows no `measure`; it must not be started here.
+    (JUDGE, {}, '', 0, ''),
+):
+    result, written = scenario(RUNNER, measure, table=table, FAKE=fake, **base)
+    assert (result.returncode, written) == (code, output), (fake, base, result.returncode, written, result.stderr)
+    assert ('older judge' in result.stdout) == (table == JUDGE), result.stdout
 
 RECORD = """record={"by":"the base's runner"}\n"""
 for side, phase, fake, code, output in (
@@ -133,4 +166,4 @@ result, written = scenario(OLDER_RUNNER, suite, SIDE='base', PHASE='parallel')
 assert (result.returncode, written) == (0, ''), (result.returncode, written, result.stderr)
 
 print('trusted workflow: archived judge and suite runner selected in every job; candidate judge/bridge/modules/runner ignored; '
-      'judge exit propagated; refused results stop before the judge; a phase without a result is red')
+      'judge exit propagated; refused results stop before the judge; a phase or a measuring without a result is red')

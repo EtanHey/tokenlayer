@@ -11,6 +11,7 @@ import { Budget, FLOOR_BYTES, PENDING_BYTES, physicalFree } from "../../src/meta
 import { project } from "../../src/metadata/run";
 import { hash } from "../../src/metadata/stream";
 import { Database } from "bun:sqlite";
+import { pauseAtFirstWrite } from "./first-write";
 function input(rows=1, limits: Record<string,unknown>={}) {
   const dir=mkdtempSync(join(tmpdir(),"metadata-output-")), path=join(dir,"input");
   tempDirs.add(dir);
@@ -96,11 +97,11 @@ test("unreadable input is a non-consumable error and CLI setup errors use safe r
 });
 test("a killed real CLI leaves no final manifest; rows alone never authorize consumption", async () => {
   const r=input(50000,{maxOutputRows:50000});
-  const child=Bun.spawn([process.execPath,resolve("src/metadata/main.ts"),r.manifest,r.out],{stdout:"pipe",stderr:"pipe"});
-  const deadline=Date.now()+3000;
+  const pause=pauseAtFirstWrite(r.out,"metadata.ndjson");
+  const child=Bun.spawn([process.execPath,...pause.args,resolve("src/metadata/main.ts"),r.manifest,r.out],{stdout:"pipe",stderr:"pipe"});
   try {
-    while (!existsSync(join(r.out,"metadata.ndjson")) && child.exitCode===null && Date.now()<deadline) await Bun.sleep(2);
-    expect(child.exitCode).toBeNull();
+    await pause.wait(child,3000);
+    expect(readFileSync(join(r.out,"metadata.ndjson"),"utf8").trimEnd().split("\n")).toHaveLength(1);
     child.kill("SIGKILL"); await child.exited;
     expect(child.signalCode).toBe("SIGKILL");
     expect(existsSync(join(r.out,"manifest.json"))).toBe(false);
