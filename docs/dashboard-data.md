@@ -40,7 +40,36 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
   it there, so the read that follows has it; `stored: false` that it comes with the next minute's collection. In the
   browser, an answer older than the kept one (another tab asked since) does not replace it.
 
-## Agents, Spend and the older reads
+## Agents per Mac
+
+`GET /api/agents-page` (`src/agents/answer.ts`) is all the Agents page (`agents.js`) reads. It answers how many
+conversations work now, on which Mac, and whether that is a lot. An agent is one conversation: one distinct `session_id`
+in `session_events`. `/api/agents` and `/api/overview` are unchanged.
+
+- `m1`, `m4` and `both` each hold `now` (wrote something in the last 5 minutes), `hour` (in the last 60 minutes) and
+  `usual`. A conversation that ran on both Macs counts once in `both`, so `both` can be less than the two together.
+- **Usually** is the median of the same 60 minutes on each of the last 14 days: the hour that ends at this Israel time of
+  day, to within 5 minutes. So it is set beside "in the last hour", never beside "working now". At least 7 of those 14
+  hours must be known, or it is `null` and the page says nothing. A known hour without an agent counts as 0. It is also
+  `null` for a late Mac, and for both Macs together while one is late or was never seen.
+- `heard` is the Mac's last good status word (`ship_heartbeat`). Older than 3 minutes makes it `late`: `now` is then the
+  count at that word, the page shows it grey with its time, and the hours since are not known. `both` then counts the
+  other Mac alone, and the page says "M1 not counted".
+- `hours` is one count an hour from `from`; `six` is 120 six-hour bars that start at 00, 06, 12 and 18 Israel time, with
+  each start in `t`, because a clock change makes one of them five or seven hours long. The last of each is still filling.
+  The oldest hour is 06:00 on the 30th day before today: the store keeps 30 days.
+- **Unknown is `null`, never 0**: before a Mac's first word, after a late Mac's last one, and all of it for a Mac that
+  never sent anything. In `both` an hour is `null` only when neither Mac is known.
+- A closed day is read once and kept in memory. It is read again, at most every 10 minutes, only while a Mac has not yet
+  given a good word 45 minutes after that day's end, and only once that Mac was heard again. Otherwise a read covers today.
+- The last answer is handed out at once, however old. One older than 20 seconds starts the next read behind it, and
+  `X-Tokenlayer-Pending: 1` tells the page to come back for it. The server reads once at its start, so the first visit finds one.
+- The browser keeps the last answer (`localStorage`, `tokenlayer.agents.1`) and draws it before it asks. One older than
+  four days is thrown away. A number older than 5 minutes is shown with its time, never as "working now".
+- Cost on 11.2 M invented rows (`docs/proof/agents-page/cost.ts`): the first read takes about 0.2 s for all 31 days, and
+  each later one 9 to 31 ms for today. Not measured on the live store.
+
+## Spend and the older reads
 
 `GET /api/overview?agents=7d&section=agents` and `GET /api/overview?spend=week&section=spend` return only
 `as_of` and the requested part of the overview. They skip the hub, routing state and forecasts.
@@ -48,7 +77,7 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
 omitting unused fields such as app and family totals. Each section uses its own span parameter and cache entry.
 An unknown section or a conflicting span parameter returns 400. Without `section`, the full answers are unchanged.
 
-`GET /api/overview` serves Agents and live Spend (`overview.js`). Its account, meter and forecast fields, and
+`GET /api/overview` serves live Spend (`overview.js`); its Agents part has no page any more. Its account, meter and forecast fields, and
 `/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`. No page reads those two any more;
 they still answer. BrainBar reads `/api/usage`, which is worked out from the same readings and is unchanged.
 
@@ -61,7 +90,7 @@ read waits for the hub's live readings and also splits runs at each live reading
 at that moment is always its own row: the live reading is added to the count only when nothing was stored at its
 timestamp, never judged from a run's ends. The read is bounded to 200,000 rows (`PACE_ROW_BOUND`) and 10 s; a week over either bound fails ("Burn source unavailable")
 instead of returning a shorter week.
-Two optional spans serve the Agents and Spend pages: `agents=7d|30d` (default `7d`) and `spend=week|lastweek|30d`
+Two optional spans serve Spend and the Agents page of before: `agents=7d|30d` (default `7d`) and `spend=week|lastweek|30d`
 (default `week`). An unknown span is a 400 (`{"error":"Invalid span"}`); the pages read `?span=` from their own address
 and fall back to the default before asking. Each window × agents × spend combination is its own cache entry, and every
 combination runs the same queries as the default overview (the span only moves their window and bars).

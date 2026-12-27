@@ -1,6 +1,7 @@
-// The Usage limits page as it was until PR w181, so the browser tests of its script (overview.js) keep running while that
-// script is still here. The page itself is served from src/dashboard/page.ts and draws GET /api/limits (limits.js); this
-// file, those tests and the old usage code in overview.js go together in the clean-up PR.
+// The Usage limits page as it was until PR w181 and the Agents page as it was until PR w243, so the browser tests of their
+// script (overview.js) keep running while that script is still here. The pages themselves are served from
+// src/dashboard/page.ts and draw GET /api/limits (limits.js) and GET /api/agents-page (agents.js); this file, those tests
+// and the old usage and agents code in overview.js go together in the clean-up PR.
 import { assetURL } from "../../../src/dashboard/http-text";
 import { page as current, type View } from "../../../src/dashboard/page";
 
@@ -29,8 +30,23 @@ ${spanFeedback("burn")}
 <p class="sr-only" id="cards-announce" aria-live="polite"></p>
 </div>`;
 
+const AGENTS_BODY = `</header>
+<p class="load-status" id="load-status" role="status" hidden></p>
+<p class="page-sub">An agent is one Claude, Codex or T3 conversation.</p>
+<div class="controls">
+<div class="seg" role="group" aria-label="Macs" id="agents-macs"><button type="button" data-value="each" aria-pressed="true">Each Mac</button><button type="button" data-value="both" aria-pressed="false">Both Macs</button></div>
+<div class="seg span-seg" role="group" aria-label="Span" id="agents-span"><button type="button" data-value="7d" aria-pressed="true">7d</button><button type="button" data-value="30d" aria-pressed="false">30d</button></div>
+</div>
+<section id="agents" aria-label="Agents per Mac">${spanFeedback("agents")}<div id="macs"></div></section>
+</div>`;
+
 export function page(token: string, view: View = "usage") {
   const html = current(token, view);
+  if (view === "agents") {
+    const body = html.indexOf("</header>"), end = html.indexOf("\n</main>", body);
+    return html.slice(0, body) + AGENTS_BODY + html.slice(end).replace(`<script src="${assetURL("/agents.js")}" defer></script>`,
+      (["/span-picker.js", "/overview.js"] as const).map((path) => `<script src="${assetURL(path)}" defer></script>`).join("\n"));
+  }
   if (view !== "usage") return html;
   const start = html.indexOf('<div id="usage-view"'), body = html.indexOf("</header>", start), end = html.indexOf("\n</main>", start);
   const script = (path: "/span-picker.js" | "/overview.js") => `<script src="${assetURL(path)}" defer></script>`;
