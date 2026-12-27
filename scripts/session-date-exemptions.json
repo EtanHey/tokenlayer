@@ -367,7 +367,7 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "bc1b177d5a146e2126b504ea00e7199ec924c3564b0b758c1f1c2716cfa92186",
+    "sha256": "a4c40e6991e3bfc34d65b43dd5250679e92c6dc9a4177afee16ba47aeaa38a26",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },

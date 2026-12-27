@@ -182,14 +182,20 @@ failure. It is read as missing: still missing posts nothing (its `FAIL` is open 
 its limit posts an own `FAIL`, at worst a second time. `fail` in the job's log line has all rows that are not good,
 missing ones included.
 
-The new state is saved together with its lines (`unsent`) before they are appended to the outbox, and without them
-after. A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the
-outbox does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of
-the append, or if the outbox was emptied before the next run. If the state cannot be saved, the job fails, and of
-its new lines only `FAIL` is posted; that may repeat at every run. `cleared` waits for a run that can save: a row whose end
-was told but not saved would fail again unheard. The next run also reads the outbox for a `FAIL` newer than the state, and
-then tells how that row is. `ch_live_query_p95_ms`, which cannot count two runs without a saved state, posts nothing. A
-power cut is not covered (nothing is flushed to the disk by force).
+The new state is saved together with its lines (`unsent`) before they are appended to the outbox, and without them after.
+A run that was killed in between, or could not write the outbox, leaves them there: the next run posts those the outbox
+does not have yet, with their old time, and then its own. A line may be repeated if the kill came in the middle of the
+append, or if the outbox was emptied before the next run. If lines are waiting and the outbox is there but cannot be read,
+the run cannot tell which of them it has already. It adds its own lines to `unsent`, saves, posts nothing and exits 1; the
+first run that can read the outbox posts all that is missing there, in order, with the old times. While it cannot be read,
+`updated_at` keeps the time of the last run that could, so an alarm of a run that could not save is still found later
+(after the clock was set back: its own time, if that is earlier). With no line waiting, a run still appends to an outbox
+that it can write and not read; the first run that can read it may then tell a row that failed meanwhile once more.
+Nothing limits the list: it grows by the lines of each change of state, not by runs without news. If the state cannot be
+saved, the job fails, and of its new lines only `FAIL` is posted; that may repeat at every run. `cleared` waits for a run
+that can save: a row whose end was told but not saved would fail again unheard. The next run also reads the outbox for a
+`FAIL` newer than the state, and then tells how that row is. `ch_live_query_p95_ms`, which cannot count two runs without a
+saved state, posts nothing. A power cut is not covered (nothing is flushed to the disk by force).
 
 Before rolling `ratchet-live` back to a job whose state file has no `version`, post by hand those lines under `unsent` in
 `ratchet-live-state.json` that the outbox does not have yet: the old job drops them. It also posts a second `FAIL` for a
