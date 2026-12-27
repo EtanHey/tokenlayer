@@ -137,6 +137,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
     if (segment?.kind === kind) segment.pts.push(p);
     else past.push({ kind, pts: last && last[0] >= now - 96 * H ? [last, p] : [p] });
   };
+  let poolStart: number | undefined;
   for (const e of events) {
     if (e.at > through) break;
     const old = levels.get(e.account);
@@ -153,13 +154,15 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
       past_resets.push({ t: e.at, gain: 100 - old, account: e.account, used_saved: !!e.saved });
     levels.set(e.account, e.left);
     if (levels.size !== series.length) continue;
+    poolStart ??= e.at;
     const sum = [...levels.values()].reduce((a,b) => a + b, 0);
     const before = sum - e.left + (old ?? e.left);
     if (last) {
       for (const [bucket, span] of [[day, 24 * H], [week, WEEK]] as const) {
         // Another account's intervening reads do not shorten this account's sample interval.
         if (!e.step && e.at > now - span) {
-          const fraction = e.since < now - span ? (e.at - now + span) / (e.at - e.since) : 1;
+          const start = Math.max(poolStart, now - span);
+          const fraction = e.since < start ? (e.at - start) / (e.at - e.since) : 1;
           bucket.used += Math.max(0, priorLow - e.left) * fraction;
         }
       }
