@@ -12,7 +12,7 @@
   const MARK = Object.fromEntries(CARDS.map(([id, , mark]) => [id, mark]));
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const fmt = (o) => { const f = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hourCycle: "h23", ...o }); return (t) => f.format(t); };
-  const hm = fmt({ hour: "2-digit", minute: "2-digit" }), wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), mon = fmt({ month: "short" });
+  const hm = fmt({ hour: "2-digit", minute: "2-digit" }), wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), month = fmt({ month: "long" }), mon = (t) => month(t).slice(0, 3); // "Sep", as months.js
   const ymd = fmt({ year: "numeric", month: "numeric", day: "numeric" });
   const pct = (n) => (n > 0 && n < 1 ? "<1" : Math.round(n)) + "%";
 
@@ -242,7 +242,8 @@
     put(accts.firstElementChild, `${c.accounts} account${c.accounts === 1 ? "" : "s"}`);
     big.classList.toggle("none", !known);
     put(big, known ? pct(l.left) : l.left === null ? "No reading" : "");
-    put(unit, !known ? "" : (l.capacity === 100 ? "left" : `left of ${l.capacity}%`) + (weeks ? " now" : ""));
+    // The same words on every week: one more would take a second line, and every card below would move.
+    put(unit, !known ? "" : l.capacity === 100 ? "left" : `left of ${l.capacity}%`);
     line.classList.toggle("wide", !!note.words && (!!note.icon || l.left === null));
     line.classList.toggle("paused", note.icon === "pause");
     const usual = note.words && note.words === burnWords(l) ? usualWords(l) : "";
@@ -763,13 +764,14 @@
     onWay = null;
     fetching = false;
   }
-  /** Shows the days `n` weeks before today's, on all cards at once. They come from the side they lie on; by keyboard they are just there. */
+  /** Shows the days `n` weeks before today's, on all cards at once. They come from the side they lie on; by keyboard they are just there, even in the middle of a slide. */
   function go(n, e) {
     const side = n > weeks ? -16 : 16;
     weeks = n;
     failed = false;
     tried.clear();
     tell();
+    for (const x of $("days").getAnimations()) x.cancel(); // the ruler stays from draw to draw; the lines are new each time
     if (e.detail && !calm()) for (const x of [$("days"), ...document.querySelectorAll(".plot .data")])
       x.animate([{ opacity: 0.25, transform: `translateX(${side}px)` }, { opacity: 1, transform: "none" }], { duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
     void readEarlier();

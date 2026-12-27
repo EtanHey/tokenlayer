@@ -4928,6 +4928,23 @@ agentsTest("earlier weeks: the arrows, the way back to now, the oldest week, and
   expect((await agentsView((m) => m.span === "7d")).search).toBe("");
 });
 
+agentsTest("September is Sep in every date, as each month has three letters", async (s) => {
+  // Every date is one of September to this page, in the words its Chrome has for that month: "Sept" for short.
+  const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `{ const Real = Intl.DateTimeFormat, september = Date.UTC(${new Date(AGENTS_NOW).getUTCFullYear()}, 8, 15);
+    Intl.DateTimeFormat = function (l, o = {}) { const f = new Real(l, o); return o.month === "short" || o.month === "long" ? { format: () => f.format(september) } : f; }; }` });
+  try {
+    await shared.goto(s.url);
+    await agentsView((m) => m.both.left.startsWith("9"));
+    await press("#earlier");
+    const week = await agentsView((m) => m.now);
+    expect([week.days, week.ruler[0]]).toEqual([expect.stringMatching(/^\d+ Sep to \d+ Sep$/), expect.stringMatching(/^\d+ Sep$/)]);
+    await press('#agents-span [data-value="30d"]');
+    const month = await agentsView((m) => m.span === "30d");
+    expect(month.ruler.slice(0, -1).filter((d) => !/^\d+ Sep$/.test(d))).toEqual([]);
+    expect(month.both.peak).toMatch(/ \d+ Sep, /);
+  } finally { await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+});
+
 agentsTest("going back, the days say their month, and the arrows stay with them on every width", async (s) => {
   await shared.goto(s.url);
   expect((await agentsView((m) => m.both.left.startsWith("9"))).ruler.join()).not.toMatch(/[A-Z][a-z]{2} \d+ [A-Z][a-z]{2}|^\d/);
@@ -5063,6 +5080,8 @@ function spendWeekName(monday: string) {
   const sunday = spendAddDays(monday, 6), word = (day: string) => `${Number(day.slice(8))} ${new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" }).format(Date.parse(day))}`;
   return `${monday.slice(0, 7) === sunday.slice(0, 7) ? Number(monday.slice(8)) : word(monday)} to ${word(sunday)}${sunday.slice(0, 4) === spendToday.slice(0, 4) ? "" : " " + sunday.slice(0, 4)}`;
 }
+/** A list that grows or folds away brings or takes the scrollbar: the page hears of its new width a frame later, and then closes what is being read. */
+const twoFrames = () => shared.send("Runtime.evaluate", { expression: "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", awaitPromise: true });
 function spendTest(name: string, body: (s: ReturnType<typeof serveSpend>) => Promise<void>, o: { scene?: SpendScene; width?: number; ms?: number } = {}) {
   test.skipIf(!chrome)("Spend by project: " + name, async () => {
     const s = serveSpend(o.scene), width = o.width ?? 1440;
@@ -5323,6 +5342,7 @@ for (const [scene, want] of [
 spendTest("by keyboard: the hand, the projects, and the prices, which Escape closes", async (s) => {
   await shared.goto(s.url);
   const m = await spendSees((x) => x.rows.length > 0);
+  await twoFrames();
   await spendKey("plot", "ArrowLeft"); // from today
   expect(await spendRead()).toMatchObject({ at: m.ruler[2], said: expect.stringMatching(/^\w+ \d+: [\d.]+ B tokens, .*Claude/) });
   await spendKey("plot", "Escape");
@@ -5373,7 +5393,8 @@ spendTest("no words touch and nothing moves sideways, from 360 to 1920 px, in ev
       await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await shared.send("Runtime.evaluate", { expression: "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", awaitPromise: true });
       for (const by of ["agent", "location", "model"]) for (const span of ["30d", "90d", "all", "week"]) {
-        await shared.evaluate(`document.querySelector('#by [data-by="${by}"]').click(); document.querySelector('#span [data-value="${span}"]').click(); true`);
+        // Two frames only where the width did change: 672 times would be 20 seconds.
+        if (await shared.evaluate(`(() => { const wide = () => document.documentElement.clientWidth, was = wide(); document.querySelector('#by [data-by="${by}"]').click(); document.querySelector('#span [data-value="${span}"]').click(); return wide() !== was; })()`)) await twoFrames();
         const { split } = await check(`${scene} ${width} ${span} by ${by}`), at = `${scene} ${width} ${span}`;
         if (split !== (stands.get(at) ?? split)) wrong.push(`${at} by ${by}: the buttons move by ${split - stands.get(at)!} px`);
         stands.set(at, stands.get(at) ?? split);
@@ -5383,7 +5404,7 @@ spendTest("no words touch and nothing moves sideways, from 360 to 1920 px, in ev
       for (const key of ["ArrowDown", "End"]) { await spendKey("list", key); await check(`${scene} ${width} project ${key}`, true); }
       await spendKey("list", "Escape");
       await shared.evaluate("scrollTo(0, 0); true"); // the last project was scrolled to; the ruler lies over what scrolls under it
-      if ((await spendRead()).earlier) { await press("#earlier"); await spendSees((m) => m.now && m.blank === 0); await check(`${scene} ${width} a week back`); await press("#to-now"); }
+      if ((await spendRead()).earlier) { await press("#earlier"); await spendSees((m) => m.now && m.blank === 0); await twoFrames(); await check(`${scene} ${width} a week back`); await press("#to-now"); }
     }
   }
   expect([...new Set(wrong)]).toEqual([]);
@@ -6345,7 +6366,7 @@ limitsTest("going back moves the ruler and all four cards one week, shows only w
   for (const m of [one, two]) for (const [id, c] of Object.entries(m.cards)) {
     expect([id, c.next, c.words]).toEqual([id, 0, []]); // no forecast, and no word of one
     expect(c.grid).toBe(m.cards.claude!.grid); // the same days at the same places in every card
-    expect(c.left).toBe(today.cards[id]!.left + " now"); // "66% left of 200% now"
+    expect(c.left).toBe(today.cards[id]!.left); // the big number stays today's, in the same words
   }
   for (const c of Object.values(one.cards)) expect(c.dot).toBe(1);
   for (const id of ["claude", "codex", "grok"]) expect(two.cards[id]!.line![1] - two.cards[id]!.line![0]).toBeGreaterThan(740); // from edge to edge, resets and all
@@ -6378,6 +6399,53 @@ limitsTest("the first time something is seen to come at once and nothing jumps; 
   expect([second.bands, second.cards.codex!.line]).toEqual([0, read.cards.codex!.line]);
   expect(s.state.earlier.length).toBe(asked);
   expect(asked).toBe(1);
+});
+
+limitsTest("stepping back and forth moves nothing on any card, with a number of three digits on each", async (s) => {
+  s.state.reply = (body) => { body.cards.forEach((c: any, i: number) => { c.limits[0].left = i ? 100 : 139; }); return Response.json(body); };
+  const where = `JSON.stringify(Object.fromEntries([...document.querySelectorAll(".pool")].flatMap((c) => ["", ".title", ".left", ".left b", ".left span", ".note", ".seg", ".plot"].flatMap((q) => {
+    const e = q ? c.querySelector(q) : c, r = e?.getBoundingClientRect(); return r ? [[(c.id + " " + q).trim(), [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 10) / 10)]] : []; }))))`;
+  const moved: string[] = [];
+  for (const width of [390, 768, 1181, 1440]) {
+    await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    await shared.goto(s.url);
+    await limitsView((m) => m.claude.left.startsWith("139%") && m.grok.left.startsWith("100%"));
+    const before = JSON.parse(await shared.evaluate(where)) as Record<string, number[]>;
+    expect(Object.keys(before)).toHaveLength(30); // four cards, two of them with a switch
+    for (const [id, what] of [["earlier", "one week back"], ["earlier", "two weeks back"], ["later", "one week back again"], ["to-now", "now"]] as const) {
+      await step(id);
+      await backView((m) => m.bands === 0 && m.shown !== "");
+      const after = JSON.parse(await shared.evaluate(where)) as Record<string, number[]>;
+      for (const [part, at] of Object.entries(before)) if (String(after[part]) !== String(at)) moved.push(`${width} px, ${what}, ${part}: ${at} to ${after[part]}`);
+    }
+  }
+  expect(moved).toEqual([]);
+});
+
+limitsTest("other days slide in for a pointer; a key in the middle of the slide ends it, and by keyboard they are just there", async (s) => {
+  await open66(s);
+  const moving = async (detail: number, id: string) => JSON.parse(await shared.evaluate(`document.getElementById("${id}").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} }));
+    JSON.stringify([document.getElementById("days"), ...document.querySelectorAll(".plot .data")].map((e) => e.getAnimations().length))`));
+  expect(await moving(1, "earlier")).toEqual([1, 1, 1, 1, 1]); // the ruler and four charts
+  // In one turn, so that the slide cannot have ended by itself.
+  expect(JSON.parse(await shared.evaluate(`JSON.stringify([1, 0].map((detail) => { document.getElementById("earlier").dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); return document.getElementById("days").getAnimations().length; }))`))).toEqual([1, 0]);
+  expect(await moving(0, "to-now")).toEqual([0, 0, 0, 0, 0]);
+});
+
+limitsTest("every month has three letters: on the ruler of an earlier week, in the days said and in the readout", async (s) => {
+  const year = new Date(LIMITS_NOW).getUTCFullYear(), all = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], mids = all.map((_, m) => Date.UTC(year, m, 15, 12));
+  await open66(s);
+  // The ruler's own helper, which Agents per Mac and Spend by project use as well.
+  const said = (small: boolean) => shared.evaluate(`JSON.stringify((() => { const box = document.getElementById("days"), row = ${JSON.stringify(mids)}.map((at, i) => { const d = document.createElement("span"); d.className = "d"; d.style.left = i * 80 + 40 + "px"; d.at = at; return d; });
+    box.append(...row); TLMonths(row, [Infinity, Infinity], ${small}); const out = row.map((d) => d.innerHTML); row.forEach((d) => d.remove()); return out; })())`).then(JSON.parse);
+  expect(await said(false)).toEqual(all.map((m) => "15 " + m));
+  expect(await said(true)).toEqual(all.map((m) => m + "<br>15"));
+  // And the page itself, with its clock in the middle of September.
+  await shared.evaluate(`Date.now = () => ${Date.UTC(year + 1, 8, 15, 12)}; window.minute(); true`);
+  await shared.evaluate(`document.querySelector("#claude .plot").dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); true`);
+  expect((await limitsRead()).at).toMatch(/^\w{3} \d+ Sep, /);
+  await step("earlier");
+  expect((await backView((m) => m.shown !== "")).shown).toMatch(/^\d+ Sep to \d+ Sep$/);
 });
 
 for (const weeks of [0, 1]) limitsTest(`at Now the hand says what the card says, also when that is nothing, ${weeks ? "one week back" : "today"}`, async (s) => {
@@ -6484,11 +6552,11 @@ limitsTest("the minute's new answer does not throw him back to now", async (s) =
   const back = await backView((m) => readWith(m) && !m.now), asked = s.state.asked;
   s.swap("never");
   await shared.evaluate(minuteLater);
-  await limitsView((m) => m.claude.left.startsWith("193%") || m.claude.left.startsWith("197%")); // the number is today's
+  await limitsView((m) => /^19[37]%/.test(m.claude.left)); // the number is today's
   expect(s.state.asked).toBeGreaterThan(asked);
   const after = await backView((m) => readWith(m));
   expect([after.days, after.now, after.toNow, after.cards.claude!.next]).toEqual([back.days, false, true, 0]);
-  expect(after.cards.claude!.left).toMatch(/left of 200% now$/);
+  expect(after.cards.claude!.left).toMatch(/^19[37]% left of 200%$/);
 });
 
 limitsTest("earlier days that cannot be read say so in every card, keep today's numbers, and are asked for again", async (s) => {
@@ -6497,7 +6565,7 @@ limitsTest("earlier days that cannot be read say so in every card, keep today's 
   await step("earlier");
   const failed = await backView((m) => m.still === 4);
   for (const [id, c] of Object.entries(failed.cards)) expect([id, c.words]).toEqual([id, ["Could not be read"]]);
-  expect(failed.cards.claude!.left).toBe("66% left of 200% now");
+  expect(failed.cards.claude!.left).toBe("66% left of 200%");
   expect(failed.cards.claude!.line![0]).toBeGreaterThan(300); // the days that are known keep their line
   s.state.away = false;
   await pageMinute();
