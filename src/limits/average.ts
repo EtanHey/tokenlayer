@@ -114,7 +114,8 @@ function shapeOf(weeks: Week[]) {
   }
   // With use in few hours all of those stand at CAP and the average is still below 1. What the cap took away goes to the
   // other hours, by the room each has left, so a whole week always takes the pace of a week.
-  const mean = sum(shape) / 168, share = (1 - mean) / (CAP - mean);
+  // Never below 0: an average a rounding error above 1 would give an unused hour a negative rate, which has no forecast.
+  const mean = sum(shape) / 168, share = Math.max(0, (1 - mean) / (CAP - mean));
   return shape.map(x => x + (CAP - x) * share);
 }
 

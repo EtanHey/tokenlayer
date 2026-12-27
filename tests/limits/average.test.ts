@@ -129,6 +129,16 @@ test("use in few hours of the week: a whole week still takes the pace of a week,
   }
 });
 
+test("no hour of the week has a rate below zero, also when the shape's average is a rounding error above 1", () => {
+  // Four equal weeks, never empty, one point an hour from eight in the morning to seven in the evening.
+  const now = CALM, rows = meter(now - 5 * WEEK, now, now, (t) => hour(t) >= 8 && hour(t) < 19 ? 1 : 0), u = usual(vendor(rows), now)!;
+  expect(u.weeks).toBe(4);
+  expect(Math.min(...aWeek(u, now))).toBeGreaterThanOrEqual(0);
+  // A short window that is full sets no limit; at a rate below zero its budget would end at minus infinity.
+  const l = forecast("weekly", "x", [{ account: "x", rows: [{ at: now - 60_000, left: 100, reset: now + WEEK }] }], now, undefined, { left: 100, reset: now + 3 * H, share: 26 }, undefined, u);
+  expect(l.average!.future.at(-1)![0]).toBe(now + WEEK);
+});
+
 test("a week that begins inside a gap counts when half of it is known", () => {
   const now = CALM, rows = meter(now - 5 * WEEK, now, now - 3 * DAY, () => 0.3), start = now - 2 * WEEK;
   // From two days before the week to two days into it nothing was read, across no reset (that is at three days before its end).
@@ -215,7 +225,7 @@ test("a reset further away than the drawn ten days: the line goes on to their en
 const T = CALM + 15 * H;
 beforeEach(() => { setSystemTime(T); });
 afterEach(() => { setSystemTime(); });
-type Rows = Record<string, Sample[]>;
+type Rows = Record<string, (Sample & { window?: string })[]>;
 /** A dashboard over the readings given, by meter: "one/weekly" and "one/fable" are Claude's. Each question is noted, and can be held back or failed. */
 function dashboard(rows: Rows, accounts = ["one"]) {
   const asked: { table: string; from: number; until: number }[] = [], state = { accounts, fail: false, held: null as null | Promise<void> };
@@ -228,7 +238,7 @@ function dashboard(rows: Rows, accounts = ["one"]) {
       if (closed) { asked.push({ table, from: (from - CALM) / DAY, until: (until - CALM) / DAY }); await state.held; if (state.fail) throw Error("offline"); }
       return Object.entries(rows).filter(([k]) => k.includes("/") === (table === "proxy_usage") && table !== "session_events").flatMap(([k, all]) => all.filter((r) => r.at >= from && r.at < until).map((r) => {
         const [id, meter] = k.split("/");
-        return meter ? { credential: labelHash(id!), meter, at: r.at, u: (100 - r.left) / 100, reset: r.reset, available: r.at } : { vendor: k, window: "7d", at: r.at, pct: 100 - r.left, reset: r.reset };
+        return meter ? { credential: labelHash(id!), meter, at: r.at, u: (100 - r.left) / 100, reset: r.reset, available: r.at } : { vendor: k, window: r.window ?? "7d", at: r.at, pct: 100 - r.left, reset: r.reset };
       })) as T[];
     } } });
   const get = async (query = "", headers = {}) => {
@@ -336,6 +346,25 @@ test("a hub that names other accounts at every read: the weeks are worked out on
   await d.both();
   expect(weeks()).toBeGreaterThan(0);
   expect((await d.get()).of("claude")).not.toBeNull();
+});
+
+test("a card that changes its meter while the weeks are read: the average of one meter is never kept under the name of the other", async () => {
+  const month = (r: Sample) => ({ ...r, window: "30d" }), reset = T + 2 * DAY;
+  // Both meters have readings in all the weeks; the card stands on the one read last.
+  const codex: Rows[string] = [...steady(0.4), ...meter(CALM - 6 * WEEK, CALM, reset, () => 0.1).map(month)];
+  const d = dashboard({ ...FULL, codex }), gate = Promise.withResolvers<void>(), refresh = async (at: number) => { setSystemTime(at); await d.get("", { "X-Tokenlayer-Refresh": "1" }); await settled(); };
+  d.state.held = gate.promise;
+  await d.get();
+  await settled();
+  codex.push(month({ at: T + 20_000, left: 80, reset }));
+  await refresh(T + 30_000);
+  expect(d.asked.length).toBeGreaterThan(0);
+  gate.resolve();
+  await settled();
+  expect((await d.get()).of("codex")).toBeNull(); // the other meter's own is not worked out yet
+  codex.push({ at: T + 50_000, left: 30, reset });
+  await refresh(T + 60_000);
+  expect((await d.get()).of("codex")).toMatchObject({ per_h: 0.4 });
 });
 
 test("both accounts empty: no average line, and no forecast in the earlier weeks either", async () => {

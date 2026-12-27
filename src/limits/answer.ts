@@ -292,9 +292,11 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
       wanted.push({ limit: "claude/weekly", of, read: rows => usual(own(rows, "weekly"), end) },
         { limit: "claude/fable", of, read: rows => { const all = own(rows, "weekly"); return usual(own(rows, "fable").map((s, i) => ({ ...s, all: all[i] })), end); } });
     }
-    // A vendor's meter is one we only look at, as in the earlier weeks.
-    const samples = (rows: Rows, key: string) => vendorSamples(rows.vendors, key, windowOf(recent, key));
-    const meter = (limit: string, key: string, read: (own: Sample[], rows: Rows) => Sample[] = own => own, short?: string) => wanted.push({ limit, of: meterKey(recent, key),
+    // A vendor's meter is one we only look at, as in the earlier weeks. Which one is settled here, for its name and its
+    // readings alike: a refresh during the reads can put another meter into `recent`.
+    const meters = recent;
+    const samples = (rows: Rows, key: string) => vendorSamples(rows.vendors, key, windowOf(meters, key));
+    const meter = (limit: string, key: string, read: (own: Sample[], rows: Rows) => Sample[] = own => own, short?: string) => wanted.push({ limit, of: meterKey(meters, key),
       read: rows => usual([{ account: limit, rows: read(samples(rows, key), rows), refills: false }], end, short ? samples(rows, short) : []) });
     meter("codex/weekly", shown.codex, (own, rows) => codexSamples(own, rows.sessions, shown));
     meter("grok/weekly", shown.cursor);
