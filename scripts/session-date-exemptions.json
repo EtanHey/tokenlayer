@@ -259,7 +259,7 @@
   },
   {
     "path": "tests/history-large-record.test.ts",
-    "sha256": "25ad2bb0b36bb6fc17748b4291ebfabc93ef14291da4d2b02bd43342a674812e",
+    "sha256": "0b3f353c8d00690e8e23e449a70b4b9ada63dff0a2a5b5b3384b9b81aa194ae9",
     "classification": "TTL-exempt fixture",
     "reason": "Acquisition evidence or metadata-projection fixture; fixed date is not a shipped session timestamp."
   },
