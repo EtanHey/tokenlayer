@@ -54,6 +54,13 @@ test("a push of a PR runs its unit suite once", () => {
   expect(suiteRuns(texts, "pull_request")).toEqual(once);
 });
 
+/** The keys of a job or its last step that could skip, excuse, redirect or cancel it. */
+function looseKeys(yaml: string) {
+  const { jobs } = Bun.YAML.parse(yaml) as { jobs: Record<string, { steps: Step[] }> };
+  const parts = Object.values(jobs).flatMap((job) => [job, job.steps.at(-1)!]);
+  return ["if", "needs", "continue-on-error", "defaults", "shell", "working-directory", "concurrency"].filter((key) => parts.some((part) => key in part));
+}
+
 test("a push to main also runs the whole suite with the check for leftover folders, and nothing cancels it", () => {
   expect(suiteRuns(texts, "push")).toEqual([...once, ...withCheck]);
   const { on, concurrency, defaults, jobs } = Bun.YAML.parse(texts["test.yml"]!) as Record<string, unknown> & { jobs: Record<string, { steps: Step[] }> };
@@ -61,9 +68,9 @@ test("a push to main also runs the whole suite with the check for leftover folde
   expect(concurrency).toBeUndefined();
   // Nothing may skip, excuse or redirect the check.
   expect(defaults).toBeUndefined();
-  const checks = Object.values(jobs).flatMap((job) => [job, job.steps.at(-1)!]);
-  for (const key of ["if", "needs", "continue-on-error", "defaults", "shell", "working-directory"])
-    expect(checks.filter((part) => key in part), key).toEqual([]);
+  expect(looseKeys(texts["test.yml"]!)).toEqual([]);
+  const cancelled = texts["test.yml"]!.replace("  test-serial:\n", "  test-serial:\n    concurrency: { group: test, cancel-in-progress: true }\n");
+  expect(looseKeys(cancelled)).toEqual(["concurrency"]);
   expect(Object.values(jobs).map((job) => job.steps.at(-1))).toEqual([
     { run: "bun scripts/test-temp-cleanup.ts parallel" }, { run: "bun scripts/test-temp-cleanup.ts serial" }]);
 });

@@ -38,6 +38,8 @@ A PR runs its unit suite once, in the three `suite-pr-*` jobs. Until 27 December
   prewarming itself run in both.
 - **The suite with its temporary folder outside the repository.** `ci.yml` uses `.local` inside the checkout.
 - **The suite with its checkouts in memory,** where the job stops at 4 GiB in use.
+- **The smallest pass counts.** `scripts/test-temp-cleanup.ts` is red under 1000 passes in the parallel group or under
+  100 in the serial group. The runner in `ci.yml` has no such minimum.
 - **A second try.** A test that fails only now and then had two chances to show up on each push, and has one now.
 
 `test-serial` keeps the whole serial group on one machine, because nobody waits for it on `main`.
