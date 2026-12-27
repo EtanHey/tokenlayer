@@ -5259,6 +5259,8 @@ spendTest("every handler is put on once: regrouping, a refresh and a step back a
   await press("#more");
   await press('#span [data-value="week"]');
   await shared.evaluate("window.minute(); true");
+  // The long list has gone and its scrollbar with it: the page hears of its new width a frame later, and then closes what is being read.
+  await shared.send("Runtime.evaluate", { expression: "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", awaitPromise: true });
   await spendKey("plot", "Home"); await spendKey("list", "ArrowDown");
   const now = await spendRead();
   expect([await handlers(), now.title, now.at !== null, now.row!.split("\n")[0]]).toEqual([before, m.title, true, m.rows[0]![0]!]);
