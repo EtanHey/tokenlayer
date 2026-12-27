@@ -2,7 +2,8 @@ import { assetURL } from "./http-text";
 
 // One HTML document per page. Each sidebar item is a real link to its own URL, rendered here on the server, so a deep
 // link, a reload and back/forward all work with no client-side router, and the CSP stays script-src 'self'.
-export type View = "usage" | "agents" | "spend" | "routing" | "missing";
+// "hub" is Spend by project's old page with only its live hub half, until that half moves to Claude routing.
+export type View = "usage" | "agents" | "spend" | "hub" | "routing" | "missing";
 
 /** The pages, in sidebar order. The path is the page's URL; the server maps it back to its view. */
 export const PAGES = [
@@ -16,16 +17,17 @@ export const PAGES = [
     icon: '<path d="M3 4.5h6M12 4.5h1M3 11.5h1M7 11.5h6"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/>' },
 ] as const satisfies readonly { view: View; path: string; title: string; icon: string }[];
 
-/** The view a GET path shows; null when no page lives there. One trailing slash is forgiven. */
-export function viewFor(pathname: string): View | null {
+/** The view a GET address shows; null when no page lives there. One trailing slash is forgiven. */
+export function viewFor(pathname: string, search?: URLSearchParams): View | null {
   const path = pathname.length > 1 ? pathname.replace(/\/$/, "") : pathname;
-  return PAGES.find((p) => p.path === path)?.view ?? null;
+  const view = PAGES.find((p) => p.path === path)?.view ?? null;
+  return view === "spend" && search?.get("source") === "hub" ? "hub" : view;
 }
 
 const REFRESH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4"/><path d="M12.5 1.8v2.6H9.9"/></svg>';
 const chevron = (d: string) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 
-function shell(token: string, view: View, title: string, body: string, scripts: ("/limits.js" | "/months.js" | "/agents.js" | "/routing.js" | "/overview.js" | "/model-families.js" | "/span-picker.js")[]) {
+function shell(token: string, view: View, title: string, body: string, scripts: ("/limits.js" | "/months.js" | "/agents.js" | "/spend.js" | "/routing.js" | "/overview.js" | "/model-families.js" | "/span-picker.js")[], copies = "") {
   const nav = PAGES.map((p) => `<a href="${p.path}" title="${p.title}"${p.view === view ? ' aria-current="page"' : ""}>` +
     `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">${p.icon}</svg>` +
     `<span class="label">${p.title}</span></a>`).join("\n");
@@ -34,7 +36,7 @@ function shell(token: string, view: View, title: string, body: string, scripts: 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="csrf-token" content="${token}">
+<meta name="csrf-token" content="${token}">${copies && `\n<meta name="copies" content="${copies}">`}
 <title>${title}</title>
 <link rel="stylesheet" href="${assetURL("/app.css")}">
 <script src="${assetURL("/shell.js")}"></script>
@@ -94,16 +96,30 @@ ${header("Agents per Mac", "")}
 </section>
 </div>`;
 
-const SPEND = `<div id="spend-view" class="wrap">
+// It wears the Agents page's classes too: the same ruler, spans and arrows (app.css).
+const SPEND = `<div id="projects-view" class="wrap">
+${header("Spend by project", "")}
+<section class="limits agents spend" id="projects" aria-label="Spend by project">
+<div class="when">${spanSeg("span", "Range", "value", [["week", "Week"], ["30d", "30d"], ["90d", "90d"], ["all", "All"]], "week")}
+<div class="weeks" role="group" aria-label="Week shown"><button class="btn small ghost" type="button" id="to-now" aria-label="Back to now" hidden>Now</button><button class="icon-btn" type="button" id="earlier" aria-label="One week earlier">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button><button class="icon-btn" type="button" id="later" aria-label="One week later" aria-disabled="true">${chevron("m6 3.5 4.5 4.5L6 12.5")}</button><span class="sr-only" role="status" id="shown"></span></div></div>
+<div class="ruler" aria-hidden="true"><div class="days" id="days"><span class="at" id="at" hidden></span></div></div>
+<div id="cards"></div>
+<p class="elsewhere"><a href="/spend?source=hub">Claude traffic through the live hub</a></p>
+</section>
+</div>`;
+
+// The live hub half of the page before this one, drawn by overview.js. Out in the next PR: this body, the "hub" view,
+// and the link above.
+const HUB = `<div id="spend-view" class="wrap">
 ${header("Spend by project", "")}
 <div class="controls">
-<div class="seg" role="group" aria-label="Source" id="spend-source"><button type="button" data-value="apps" aria-pressed="true">Daily history</button><button type="button" data-value="hub" aria-pressed="false">Live hub</button></div>
+<a class="btn ghost" href="/spend">Back to all spend</a>
 <div class="seg" role="group" aria-label="Split bars by" id="spend-by"><button type="button" data-value="agent" aria-pressed="true">By agent</button><button type="button" data-value="location" aria-pressed="false">By where it ran</button><button type="button" data-value="model" aria-pressed="false">By model</button></div>
 </div>
 <section id="spend" class="card panel" aria-labelledby="spend-sub">
 <div class="panel-head"><p class="panel-sub" id="spend-sub"></p><span class="read" id="spend-read"></span>
 ${spanSeg("spend-span", "Span", "value", [["week", "This week"], ["lastweek", "Last week"], ["30d", "30d"], ["90d", "90d"], ["all", "All"]], "week")}</div>
-<p class="seg-help" id="spend-span-help" hidden>The live hub reaches back 30 days. Switch to Daily history for 90d and All.</p>
+<p class="seg-help" id="spend-span-help" hidden>The live hub reaches back 30 days. All spend has 90d and All.</p>
 ${spanFeedback("spend")}
 <div id="spend-strip"></div>
 <div id="spend-rows"></div>
@@ -191,12 +207,14 @@ const MISSING = `<div class="wrap narrow missing">
 <p>There is no page at this address. <a href="/">Go to Usage limits</a></p>
 </div>`;
 
-export function page(token: string, view: View = "usage") {
+/** `copies`: what the page may call this login's copies in the browser's store. Only Spend by project asks for it. */
+export function page(token: string, view: View = "usage", copies = "") {
+  if (view === "hub") return shell(token, "spend", "Spend by project – Tokenlayer", HUB, ["/span-picker.js", "/model-families.js", "/overview.js"]);
   const name = PAGES.find((p) => p.view === view)?.title;
   const title = view === "usage" ? "Tokenlayer" : `${name ?? "Page not found"} – Tokenlayer`;
   if (view === "routing") return shell(token, view, title, ROUTING, ["/span-picker.js", "/model-families.js", "/routing.js"]);
   if (view === "missing") return shell(token, view, title, MISSING, []);
-  if (view === "spend") return shell(token, view, title, SPEND, ["/span-picker.js", "/model-families.js", "/overview.js"]);
+  if (view === "spend") return shell(token, view, title, SPEND, ["/months.js", "/spend.js"], copies);
   if (view === "agents") return shell(token, view, title, AGENTS, ["/months.js", "/agents.js"]);
   return shell(token, view, title, USAGE, ["/months.js", "/limits.js"]);
 }

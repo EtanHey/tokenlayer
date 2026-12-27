@@ -184,6 +184,8 @@ export function spendRowsSQL(from: string, to: string, bucket: "day" | "week" | 
 export type SpendQueryRow = { period: string; project: string; client: string; harness: string; model: string; input: unknown; output: unknown;
   cache_read: unknown; cache_write: unknown; reasoning: unknown; messages: unknown };
 export type SpendMeta = { today: string; now: unknown; first_day: string; updated: unknown; agent_first?: unknown };
+/** Days or bars other than a span's own: the Spend page has any week, and 30 days by day (src/spend/answer.ts). */
+export type SpendView = { from: string; to: string; bucket: "day" | "week" | "month" };
 type Split<K extends string> = Partial<Record<K, number>>;
 type Money = { tokens: number; cost: number; unpriced_tokens: number };
 /** `models` is keyed by the exact model id as recorded ("" when the row has none). */
@@ -220,11 +222,10 @@ const cents = (n: number) => Math.round(n * 100) / 100;
  * (both vendors), so it is reported on its own but never added again. Cost counts only priced tokens; `unpriced_tokens`
  * says how many have no list price, and groups with only unpriced tokens have cost null.
  */
-export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllSpan) {
+export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllSpan, view?: SpendView) {
   const today = isDay(meta.today) ? meta.today : dayStr(Date.now());
   const firstDay = isDay(meta.first_day) ? meta.first_day : null;
-  const { from, to } = spendDays(span, today, firstDay);
-  const bucket = SPEND_BUCKET[span];
+  const { from, to, bucket } = view ?? { ...spendDays(span, today, firstDay), bucket: SPEND_BUCKET[span] };
   const total = { ...money(), messages: 0, reasoning: 0 };
   const apps = new Map<AppKey, Money>(), families = new Map<FamilyKey, Money>();
   const agents = new Map<AgentKey, Money>(), locations = new Map<LocationKey, Money>(), models = new Map<string, Money>();
