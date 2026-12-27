@@ -15,6 +15,7 @@ export type DrainOptions = {
   spool: Spool;
   pageSize?: number;
   maxPages?: number;
+  nowMs?: () => number;
   onInsertError?: (err: unknown) => void;
 };
 
@@ -75,12 +76,16 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   const maxPages = opts.maxPages ?? 100;
   const result: DrainResult = { drained: 0, inserted: 0, spooled: 0, rejected: 0 };
 
+  const now = opts.nowMs ?? (() => performance.now());
   const flush = async () => {
+    // One normal poll interval per flush. Even a post-flush followed by the next
+    // pre-flush spends only 30 of the hub's 300 seconds, plus sends in flight.
+    const deadline = now() + 15_000;
     try {
       await opts.spool.flush(async (rows, token) => {
         await opts.clickhouse.insert("proxy_usage", rows, token);
         result.inserted += rows.length;
-      });
+      }, () => now() >= deadline);
     } catch (err) {
       opts.onInsertError?.(err);
     }
