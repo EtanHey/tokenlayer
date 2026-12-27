@@ -515,22 +515,25 @@ export function agentsBoth(o: {
  * time of that request.
  */
 // ISO week begins Monday at midnight in Asia/Jerusalem, including DST transitions.
-const WEEK_START = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem')";
+const weekStart = (now: string) => `toDateTime64(toStartOfWeek(${now}, 1, 'Asia/Jerusalem'), 3, 'Asia/Jerusalem')`;
 // Last week's Monday is the Date seven days before this week's: calendar days, so a clock change cannot move it.
-const LAST_WEEK_START = "toDateTime64(toStartOfWeek(now64(3), 1, 'Asia/Jerusalem') - 7, 3, 'Asia/Jerusalem')";
+const lastWeekStart = (now: string) => `toDateTime64(toStartOfWeek(${now}, 1, 'Asia/Jerusalem') - 7, 3, 'Asia/Jerusalem')`;
 /** Each spend span's request window and folder context (two days before the window, as for the week, up to the window's
  * end: a closed week reads no folder from later, so it never changes). session_events keeps 30 days, so on the 30-day
  * span the oldest requests can find no folder ("No folder recorded"). */
-const SPEND_WINDOWS: Record<SpendSpan, { requests: string; from: string; end: string }> = {
-  week: { requests: `ts >= ${WEEK_START} AND ts <= now64(3)`,
-    from: `${WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: "<= now64(3)" },
-  lastweek: { requests: `ts >= ${LAST_WEEK_START} AND ts < ${WEEK_START}`,
-    from: `${LAST_WEEK_START} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: `< ${WEEK_START}` },
-  "30d": { requests: "ts >= now64(3) - INTERVAL 30 DAY AND ts <= now64(3)",
-    from: `now64(3) - INTERVAL ${30 + LIMITS.spendContextLookbackDays} DAY`, end: "<= now64(3)" },
-};
-export function spendSpanSQL(span: SpendSpan) {
-  const w = SPEND_WINDOWS[span];
+const spendWindow = (span: SpendSpan, now: string): { requests: string; from: string; end: string } => ({
+  week: { requests: `ts >= ${weekStart(now)} AND ts <= ${now}`,
+    from: `${weekStart(now)} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: `<= ${now}` },
+  lastweek: { requests: `ts >= ${lastWeekStart(now)} AND ts < ${weekStart(now)}`,
+    from: `${lastWeekStart(now)} - INTERVAL ${LIMITS.spendContextLookbackDays} DAY`, end: `< ${weekStart(now)}` },
+  "30d": { requests: `ts >= ${now} - INTERVAL 30 DAY AND ts <= ${now}`,
+    from: `${now} - INTERVAL ${30 + LIMITS.spendContextLookbackDays} DAY`, end: `<= ${now}` },
+})[span];
+/** A moment of the asker's clock in SQL; without one, the store's own. */
+export const momentSQL = (at?: number) => at === undefined ? "now64(3)" : `fromUnixTimestamp64Milli(${Math.floor(at)})`;
+/** `at`: the window ends there, on the asker's clock, so the rows are of the week the asker says they are of. */
+export function spendSpanSQL(span: SpendSpan, at?: number) {
+  const w = spendWindow(span, momentSQL(at));
   // Most sessions stay in one folder for their whole context (36 of 10,220 moved over 30 days on 2 Dec).
   // session_folder_days (schema/016) knows every folder a session's events have, sometimes one more (a replaced row's), so
   // one folder there is the only one there can be. The other sessions read session_events, once, for where they moved:

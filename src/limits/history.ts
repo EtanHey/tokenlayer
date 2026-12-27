@@ -211,11 +211,22 @@ export function history(series: Series[], now: number, short: Sample[] = [], sho
 }
 
 export function limit(...args: Parameters<typeof forecast>) {
-  const { outages, outagesUsual, ...shown } = forecast(...args);
+  const { outages, outagesUsual, own, ...shown } = forecast(...args);
   return shown;
 }
 
-// A limit as the page gets it, plus `outages`: when its forecast has each account at 0, for the limit that depends on it
+/** One account of a limit by itself, for the Claude routing page: what was read, and its level now. Another account's
+ * missing reading changes nothing here. `left` null: no reading. */
+export function alone(s: Series, now: number) {
+  const latest = s.selected === undefined ? timeline(s, now).at(-1) : s.selected;
+  const passed = latest?.reset != null && latest.reset < now;
+  const { past, past_resets } = history([s], now);
+  return { left: latest ? passed ? 100 : latest.left : null, reset: latest ? passed ? nextWeek(latest.reset!, now) : latest.reset : null,
+    read_at: latest ? s.selected?.at ?? Math.max(...s.rows.filter(r => r.at <= now).map(r => r.at)) : null, past, past_resets };
+}
+
+// A limit as the page gets it, plus `own`, its forecast account by account (project.ts), and `outages`: when its forecast
+// has each account at 0, for the limit that depends on it
 // (`outagesUsual`: when its average week has; missing when it has no average line). The average line is the same projection at another pace, so its rules are too.
 export function forecast(id: string, label: string, series: Series[], now: number, mode?: string, short?: Short, windows?: Sample[],
   usual?: Usual | null) {

@@ -167,6 +167,71 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
   after a start takes 30 to 34 ms and all 31 days 344 to 378 ms. No question reads more than 3.4 M rows or uses more than
   74 MB. Each later read takes 22 to 35 ms. Not measured on the live store.
 
+## Claude routing
+
+`GET /api/routing-page` (`src/routing/answer.ts`) is all the Claude routing page (`route.js`) reads: which account serves
+now, why, and what comes next. The switch is as it was: `POST /api/fable-split`, after a question. `/api/state`,
+`/api/accounts`, `/api/metrics` and `/api/sessions` answer as before; the page of before that read them is described
+under [Routing page](#routing-page-routing-srcdashboardroutingjs).
+
+- **Who serves** (`accounts[].serves`) is read off the hub itself: for each model, the first account in the hub's own order
+  that has it and is not out. So it is known also when the hub does not do what the controller wants. The page then says
+  "Next" without a time, because the plan and the hub disagree. `out` says why an account takes nothing (`empty`, `five`,
+  `paused`, or `out` when nobody says why), and until when.
+- **What the card says** joins that with the requests that went through in the last 15 minutes, counted back from
+  `served_at` (`accounts[].last` is the last one): new work and a request, "Serving now"; new work and none, "First in
+  line" with "nothing served yet" (others have some) or "nothing served in 15 min" (nobody has); no new work but a request,
+  "Still used, by threads from before". When the requests are missing, failed or old it says "First in line" and claims
+  nothing. An account that is empty, paused or signed out keeps that word. Refused requests are not counted, so the page says
+  "served" and not "asked".
+- **The plan** (`line`, `plan`) is the forecast of Usage limits (`project()` in `src/limits/project.ts`), kept per account.
+  At every moment the two lines add up to its total, and it runs out and comes back at the same times. `/api/limits` does
+  not hold it and is unchanged. There is no plan under the fixed split, while the order is not confirmed (always so with one
+  account or three, where the controller answers `UNKNOWN`), and while an account has no reading; the chart says which. An
+  order that is not confirmed gives no reason either.
+- **The past** (`past`, `served`) is what was read, and who served as the hub's requests say: five-minute slots with a
+  request that did not fail. A pause ends a stretch only when it is long or another account served in it. A falling number
+  proves nothing: where no request went through, the line is grey and the hand says "no request went through". Requests that
+  name no account of the hub (none, or one that is gone) are a list of their own (`loose`, `loose_last`): there, and before
+  the first record, the hand says "not known who served".
+- **Times** are said to ten minutes within three hours and to the hour after that, but a time the hub itself named ("Paused
+  until 20:37") is said exactly, on the card, on the chart and beside the hand.
+- `order` has the rule that runs (`reset`, `split`, `no-clock`, `off`; `null` when not confirmed) and the one that would run
+  when it is on (`when`): the card wears that one's name. `off` are the stretches without the order, `log` the changes.
+  Everything the answer says about the log has gone through `withoutAddress`; an address comes only from
+  `POST /api/identity`, after Show email, and goes when the panel closes.
+- `bars` (48h, 7d, 30d), `threads` (3h, 24h) and `projects` (this week, last week, 30d) ask the same questions as the older
+  reads. Only what goes through the hub is in them.
+- **Each part is read by itself**, two questions at a time beside the forecast's own (five together at most, measured), at
+  its own pace while somebody asks: who serves every 10 seconds;
+  the numbers, the 48 hours and who served every 20; the threads of 3 hours every 30; the week every minute; 24 hours every
+  2; 30 days every 5; last week once an hour. The last answer is handed out at once and
+  `X-Tokenlayer-Pending: 1` tells the page to come back. `failed` names the parts that could not be read: they keep what they
+  had and stay named until a read works, and the page marks its "Updated" time. When the bars or the past it shows could not be
+  read again, that time is theirs. Unknown is `null`, never 0.
+- **The projects of 30 days are read only on demand**, with `?projects=30d`, which the page adds while 30d is pressed. They
+  are then kept for ten minutes, also at Refresh, and the list says "Reading" until the first ones are there. No other query is
+  taken (400, before the store is asked).
+- Days and weeks end when they end: "This week" and "Last week" are read again once Monday has begun, the 30 days with each new
+  day (Israel). Every question holds the server's time (`momentSQL`), never the store's clock, so a store whose clock is
+  behind cannot put last week under "This week", and the bars and their numbers are of one moment. The page does not draw a week's list after its Monday, also not from an answer it already had.
+- `?uses=` in the page's address (`24h`, `week`, `lastweek`, `30d`; without it 3h) opens that list.
+- The page asks every 30 seconds in view, never while hidden. It checks an answer before anything changes (`usable`): one
+  that is broken, or older than the one drawn, changes nothing. The last one is kept in the browser (`localStorage`,
+  `tokenlayer.route.1`) without threads and projects, and drawn before anything is asked. After 5 minutes without a new
+  reading nothing "serves now": the card says "Served at 17:37".
+- After a change the order card says "Changing" until the page has asked once more. Then it says what the hub was read to
+  have, and only a read of the hub that began after the change counts (`order.at` against the header `X-Tokenlayer-At` of the
+  `POST`). Until there is one it says what the `POST` confirmed, or "Not confirmed" without a button when it confirmed
+  nothing; nobody "serves" and there is no plan meanwhile. The server holds the same line for a page opened anew
+  ("Changing"). When the `POST` brings no time, the page turns its own clock's into the server's with the next `GET`, whose
+  `X-Tokenlayer-At` says when it arrived there. The time of the last change is kept beside the kept answer
+  (`tokenlayer.route.changed`): one whose `order.at` is older is neither kept nor drawn, whichever tab it is from.
+- Cost on 11.3 M session rows and 1.0 M requests, invented (`docs/proof/routing-page/cost.ts`), under the login's limits:
+  the first answer after a start takes 332 to 349 ms and reads 1.9 M rows; Refresh reads 1.4 M in about 50 ms. No question
+  uses more than 189 MB (the history of Usage limits' forecast, once per start). The projects of 30 days are 12.2 M rows in
+  184 to 229 ms, only while 30d is pressed. Not measured on the live store.
+
 ## Spend by project
 
 `GET /api/spend-page` (`src/spend/answer.ts`) is all the Spend page (`spend.js`) reads. It answers where the tokens went:
@@ -197,8 +262,8 @@ the total, its price, one bar per day, week or month, and the projects.
   week that is not this one any more, is not drawn. One from the day before is drawn with the mark until the new answer is there.
 - Cost on 85,000 invented rows (`docs/proof/spend-page/cost.ts`): under that login's limits a cold answer takes 16 to 72 ms with
   three questions, and no question uses more than 13 MB. A kept week asks nothing. Not measured on the live store.
-- `/spend?source=hub` is the live hub half of the page before this one, still drawn by `overview.js`, until it moves to
-  Claude routing.
+- `/spend?source=hub`, the live hub half of the page before this one, now leads (302) to "Who uses it" on Claude routing,
+  with the projects of the same time.
 
 ## The older Spend reads
 
@@ -208,7 +273,7 @@ the total, its price, one bar per day, week or month, and the projects.
 omitting unused fields such as app and family totals. Each section uses its own span parameter and cache entry.
 An unknown section or a conflicting span parameter returns 400. Without `section`, the full answers are unchanged.
 
-`GET /api/overview` serves live Spend (`overview.js`); its Agents part has no page any more. Its account, meter and forecast fields, and
+`GET /api/overview` and `overview.js` served the older Spend and Agents pages; no page loads them any more. Its account, meter and forecast fields, and
 `/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`. No page reads those two any more;
 they still answer. BrainBar reads `/api/usage`, which is worked out from the same readings and is unchanged.
 
@@ -361,7 +426,7 @@ Routing draws its bar in progress, and the caption under the strip names it ("De
 span or more show (at least 8, at most 25), Other folders and No folder recorded come last, and the rest fold into one
 row that opens them. A row is starred when 1% or more of its tokens have no list price.
 
-The page keeps the hub view one switch away (`?source=hub`, "Live hub"): the overview's `spend` section below, with
+The page of before kept the hub view one switch away (`?source=hub`, "Live hub"): the overview's `spend` section below, with
 request counts and exact to the minute, for the spans it reaches (this week, last week, 30 days; the page greys out 90 days
 and All there, and a hub address asking for them shows 30 days). The live hub shows Claude traffic split by model family.
 Daily history defaults to By agent (`?by=agent`, also the destination for old `?by=app` links). By where it ran
@@ -513,6 +578,9 @@ can still get it.
   All three new fields are additive; schema stays 1.
 
 ## Routing page (`/routing`, `src/dashboard/routing.js`)
+
+The page of before, and what its script `routing.js` reads. The page of today is [Claude routing](#claude-routing); the script stays
+until the clean-up PR, and its tests draw it through `tests/dashboard/fixtures/old-routing-page.ts`.
 
 The page is titled "Claude routing" and says under its title that only Claude goes through the hub: Codex, Grok Build and
 Antigravity use their own accounts and are not routed here.

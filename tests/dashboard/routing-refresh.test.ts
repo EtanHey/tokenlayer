@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, expect } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { page } from "../../src/dashboard/page";
+import { page } from "./fixtures/old-routing-page"; // routing.js draws the page of before; today's: tools-render.test.ts, at the end
 import { METRICS_TTL } from "../../src/dashboard/server";
 import { test } from "./fixtures/wait";
 

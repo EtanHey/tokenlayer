@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeHub, state } from "../fable/fixtures";
 import { createHandler } from "../../src/dashboard/server";
-import { page } from "./fixtures/old-usage-page"; // "/" and "/agents" are drawn by overview.js here; the pages of today: serveAgents and serveLimits, at the end
+import { page } from "./fixtures/old-usage-page"; // "/", "/agents" and "/routing" are drawn by their scripts of before here; the pages of today: serveAgents, serveLimits and serveRoute, at the end
 import { readHandReading } from "../../src/dashboard/hand-reading";
 import { macNote, vendorCollector } from "../../src/dashboard/vendor-history";
 import { readVendorSnapshot } from "../../src/dashboard/vendors";
@@ -24,6 +24,7 @@ import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
 import { limitsDashboard, SATURDAY, type SceneName } from "./fixtures/limits";
 import { agentsDashboard, type SceneName as AgentScene } from "./fixtures/agents";
+import { routingDashboard, SCENES as ROUTE_SCENES, type SceneName as RouteScene } from "./fixtures/routing";
 import { LONG_NAME, spendDashboard, type SceneName as SpendScene } from "./fixtures/spend";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 import { leavePage, serve, test, until } from "./fixtures/wait";
@@ -2225,8 +2226,10 @@ for (const width of [390, 1440])
       expect(a.bars).toBeGreaterThan(0);
       expect({ scroll: a.scroll, wide: a.wide }).toEqual({ scroll: Math.min(a.scroll, width), wide: [] });
       // The hub source: Claude through the hub, split by model family, with request counts.
-      await b.goto(`http://127.0.0.1:${server.port}/spend?source=hub`);
-      const s = await until(b, `document.querySelector('#spend-rows .row') ? ${SPEND} : "{}"`, (m) => !!m.rows);
+      await b.goto(`http://127.0.0.1:${server.port}/spend`);
+      await b.evaluate(`document.querySelector('#spend-source button[data-value=hub]').click(); true`); // its address leads to Claude routing today
+      // Until the hub's answer is there the rows of Daily history stand (.row.apps), and they have no legend.
+      const s = await until(b, `document.querySelector('#spend-rows .row:not(.apps)') ? ${SPEND} : "{}"`, (m) => !!m.rows);
       expect(s.current).toBe("/spend");
       expect(s.families).toEqual(["opus", "sonnet", "haiku"]);
       expect(s.legend).toContain("Sonnet");
@@ -5360,19 +5363,8 @@ spendTest("by keyboard: the hand, the projects, and the prices, which Escape clo
   expect(await spendSees((x) => x.panel === null)).toMatchObject({ focus: "money" });
 });
 
-spendTest("the live hub is one link away, drawn by the old page, with a way back", async (s) => {
-  await shared.goto(s.url);
-  await spendSees((m) => m.rows.length > 0);
-  await press(".elsewhere a");
-  await until(shared, `JSON.stringify({ sub: document.getElementById("spend-sub")?.textContent ?? "" })`, (x) => x.sub.startsWith("Claude through the hub"));
-  await press('#spend-span [data-value="30d"]');
-  await until(shared, `JSON.stringify({ q: location.search, back: document.querySelector('a[href="/spend"].btn')?.textContent })`, (x) => x.q === "?source=hub&span=30d" && x.back === "Back to all spend");
-  await press('a[href="/spend"].btn');
-  await spendSees((m) => m.rows.length > 0);
-});
-
 // Any two words on the page that touch, and any that leave their card or the window.
-const SPEND_TOUCH = AGENTS_TOUCH.replace("#agents-span", "#span").replace(".plot text, .val", ".seg, .accts, .key li, .plot text, .plot .val, #row-val, .project .name, .project .n, .project .c, .more, .elsewhere a, .empty");
+const SPEND_TOUCH = AGENTS_TOUCH.replace("#agents-span", "#span").replace(".plot text, .val", ".seg, .accts, .key li, .plot text, .plot .val, #row-val, .project .name, .project .n, .project .c, .more, .empty");
 spendTest("no words touch and nothing moves sideways, from 360 to 1920 px, in every state", async (s) => {
   expect(SPEND_TOUCH).toContain("#row-val");
   const wrong: string[] = [], stands = new Map<string, number>(); // where Agent, Where and Model are, which no split may change
@@ -5432,7 +5424,7 @@ spendTest("a finger: a tap reads, scrolling reads nothing; every button is 44 px
     expect((await spendRead()).at).toBeNull();
     await press("#earlier");
     await spendSees((v) => v.now);
-    expect(JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#projects-view :is(button, .elsewhere a)")].filter((b) => !b.closest("[hidden]")).map((b) => [b.id || b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.height < 44 || r.width < 44).map(([n]) => n))`))).toEqual([]);
+    expect(JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#projects-view button")].filter((b) => !b.closest("[hidden]")).map((b) => [b.id || b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.height < 44 || r.width < 44).map(([n]) => n))`))).toEqual([]);
   } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
 }, { width: 390 });
 
@@ -6790,3 +6782,652 @@ for (const touch of [false, true])
     } finally { if (touch) await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
     expect(bad).toEqual([]);
   });
+
+// ---------- the Claude routing page of today (route.js), over an invented hub (fixtures/routing.ts) ----------
+const ROUTE_NOW = SATURDAY + 37 * 60_000;
+type Gate = ReturnType<typeof Promise.withResolvers<void>>;
+/** `hold` keeps back the answers that come next, each made at once and handed out when it is let go, so two can overtake. */
+function serveRoute(scene: RouteScene = "usual") {
+  const state = { paths: [] as string[], posted: [] as { path: string; body: any; token: string | null }[], asked: 0, long: 0, forced: 0, held: [] as Gate[], hold: false, fail: false, down: false, broken: "", deaf: false, refuse: false, post: null as Gate | null,
+    /** The hub is silent as soon as the change that comes next is done. */
+    thenDeaf: false };
+  const server = serve(async (r) => {
+    const { pathname, search } = new URL(r.url), headers = new Headers(r.headers);
+    state.paths.push(pathname);
+    headers.set("Tailscale-User-Login", "fixture");
+    if (r.method === "POST") {
+      state.posted.push({ path: pathname, body: await r.clone().json(), token: r.headers.get("X-CSRF-Token") });
+      if (state.post) await state.post.promise;
+      const done = state.refuse ? Response.json({ error: "Hub unavailable (render test)" }, { status: 502 }) : await dashboard.handler(new Request(r, { headers }));
+      if (state.thenDeaf) state.deaf = true;
+      return done;
+    }
+    if (pathname !== "/api/routing-page") return dashboard.handler(new Request(r, { headers }));
+    state.asked++;
+    if (search === "?projects=30d") state.long++;
+    if (r.headers.get("X-Tokenlayer-Refresh")) state.forced++;
+    if (state.fail) return Response.json({ error: "Unavailable (render test)" }, { status: 503 });
+    await dashboard.ready();
+    const answer = await dashboard.handler(new Request(r, { headers }));
+    if (state.hold) { const gate = Promise.withResolvers<void>(); state.held.push(gate); await gate.promise; }
+    return answer;
+  });
+  const every: ReturnType<typeof routingDashboard>[] = [];
+  // The server has been up for a while: it has read every part before the page asks.
+  const make = (name: RouteScene) => {
+    const d = routingDashboard({ scene: name, origin: server.url.origin, before: (sql) => { if (state.down || state.broken && sql.includes(state.broken)) throw Error("Store unavailable (render test)"); }, look: () => { if (state.deaf) throw Error("Hub unavailable (render test)"); } });
+    let done: Promise<unknown> | undefined;
+    every.push(d);
+    return { ...d, ready: () => done ??= d.settled() };
+  };
+  let dashboard = make(scene);
+  return { url: server.url.origin + "/routing", state, swap: (name: RouteScene) => { dashboard = make(name); }, get patched() { return dashboard.state.patched; },
+    letGo() { state.hold = false; for (const g of state.held.splice(0)) g.resolve(); }, stop() { this.letGo(); state.post?.resolve(); server.stop(true); for (const d of every) d.close(); } };
+}
+type RouteCard = { name: string; left: string; note: string; fable: string; on: boolean; words: string[]; soft: string[]; key: string; val: string | null; said: string; now: string | null; panel: string | null; bars: number };
+type RouteView = { cards: RouteCard[]; updated: string; stale: boolean; busy: boolean; at: string | null; span: string; search: string; days: string[]; wide: number; focus: string; kept: string;
+  order: { name: string; state: string; since: string; press: string | null; busy: boolean; notice: string | null; error: string | null }; ask: string | null; rows: string[]; row: string | null; log: string };
+const ROUTE_VIEW = `JSON.stringify((() => {
+  const $ = (id) => document.getElementById(id), flat = (e) => e.innerText.replace(/\\s+/g, " ").trim(), shown = (id) => $(id).hidden ? null : flat($(id));
+  return { cards: [...document.querySelectorAll(".pool[data-p]")].map((c) => ({ name: c.querySelector("h2").textContent, left: flat(c.querySelector(".left")), note: flat(c.querySelector(".note")), fable: flat(c.querySelector(".fable")), on: !c.classList.contains("waits"),
+      words: [...c.querySelectorAll(".plot .data text:not(.soft)")].map((t) => t.textContent), soft: [...c.querySelectorAll(".plot .data .soft")].map((t) => t.textContent), key: flat(c.querySelector(".key")), val: c.querySelector(".val")?.innerText ?? null,
+      said: c.querySelector(".plot").getAttribute("aria-valuetext"), now: c.querySelector(".plot").getAttribute("aria-valuenow"), panel: getComputedStyle(c.querySelector(".pop")).visibility === "visible" ? flat(c.querySelector(".pop")) : null, bars: c.querySelectorAll(".plot .part").length })),
+    updated: flat($("updated")), stale: $("updated").classList.contains("stale"), busy: $("refresh-now").getAttribute("aria-busy") === "true", at: shown("at"), span: document.querySelector("#span [aria-pressed=true]").textContent, search: location.search,
+    days: [...document.querySelectorAll("#days .d")].filter((d) => getComputedStyle(d).visibility !== "hidden").map(flat), wide: document.documentElement.scrollWidth - innerWidth, focus: document.activeElement.id || document.activeElement.className || document.activeElement.tagName, kept: Object.keys(localStorage).map((k) => localStorage[k]).join(),
+    order: { name: flat($("order-h")), state: flat($("state")), since: flat($("since")), press: shown("power"), busy: $("power").getAttribute("aria-busy") === "true", notice: shown("notice"), error: shown("power-error") }, ask: $("ask").open ? flat($("ask")) : null,
+    rows: [...document.querySelectorAll("#list .row[data-i]")].map(flat), row: shown("row-val"), log: flat($("log")) };
+})())`;
+const routeView = (ok: (m: RouteView) => boolean) => until(shared, ROUTE_VIEW, (m) => !!m.cards && ok(m)) as Promise<RouteView>;
+const routeRead = async () => JSON.parse(await shared.evaluate(ROUTE_VIEW)) as RouteView;
+const first24 = (m: RouteView) => m.cards[0]?.left === "24% left" && !m.busy;
+/** A press of the mouse where the element is, as a person's. */
+async function mouseOn(selector: string, press = true, x = 0.5, y = 0.5) {
+  const p = JSON.parse(await shared.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return JSON.stringify({ x: r.left + r.width * ${x}, y: r.top + r.height * ${y} }); })()`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...p });
+  if (press) for (const type of ["mousePressed", "mouseReleased"]) await shared.send("Input.dispatchMouseEvent", { type, ...p, button: "left", clickCount: 1 });
+}
+function routeTest(name: string, body: (s: ReturnType<typeof serveRoute>) => Promise<void>, o: { scene?: RouteScene; width?: number; ms?: number } = {}) {
+  test.skipIf(!chrome)("Claude routing: " + name, async () => {
+    setSystemTime(ROUTE_NOW); // first: the scene's log is written at this time
+    const s = serveRoute(o.scene), width = o.width ?? 1440;
+    const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.clock = ${ROUTE_NOW}; Date.now = () => window.clock;
+      { const every = setInterval; window.setInterval = (f, ms) => { if (ms === 30e3) window.minute = f; return every(f, ms); }; }` });
+    try {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      await body(s);
+    } finally {
+      s.letGo();
+      setSystemTime();
+      await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await shared.send("Page.navigate", { url: "about:blank" });
+      s.stop();
+    }
+  }, o.ms ?? 30_000);
+}
+
+routeTest("who serves, why, and what comes next, from one answer of its own", async (s) => {
+  await shared.goto(s.url);
+  const m = await routeView(first24);
+  expect(m.cards.map((c) => [c.name, c.left, c.note, c.fable, c.on, c.words, c.soft])).toEqual([
+    ["north.example", "24% left", "Serving now its week ends first", "Fable 41% left", true, ["Back Mon 01:00", "Hands over Sun 16:00"].reverse(), []],
+    ["south.example", "96% left", "Next about Sun 16:00", "Fable 98% left", false, ["Takes over Sun 16:00", "Hands over Thu 05:00"], ["Back Thu 05:00"]]]);
+  expect(m.order).toEqual({ name: "Soonest reset goes first", state: "On", since: "since Thu 18:01", press: "Turn off", busy: false, notice: null, error: null });
+  expect([m.updated, m.stale, m.span, m.days.includes("Now"), m.rows.length, m.rows[0]]).toEqual(["Updated 17:37", false, "Plan", true, 5, "Harbour lead: tide tables harbour, on the M1 21M"]);
+  expect(s.state.paths.filter((p) => p.startsWith("/api/") || p.endsWith(".js")).sort()).toEqual(["/api/routing-page", "/route.js", "/shell.js"]);
+  expect(m.cards[0]!.said).toBe("24% left, Serving now its week ends first, hands over Sun 16:00, back Mon 01:00");
+});
+
+routeTest("the kept answer is drawn while the next one is on its way, which then lands in the same elements; no title is kept", async (s) => {
+  await shared.goto(s.url);
+  const before = await routeView((m) => first24(m) && m.kept.includes("north.example"));
+  for (const secret of ["Harbour", "tide", "lighthouse", "11111111", "@"]) expect(before.kept).not.toContain(secret);
+  s.swap("first");
+  s.state.hold = true;
+  await shared.goto(s.url);
+  const kept = await routeRead(); // no waiting: what the page holds at its load event, with the request still open
+  expect([kept.cards.map((c) => c.left), kept.cards[0]!.words.length, kept.order.state, kept.updated, kept.rows]).toEqual([["24% left", "96% left"], 2, "On", "Updated 17:37", []]);
+  await until(shared, `"{}"`, () => s.state.held.length === 1);
+  await shared.evaluate(`window.first = document.querySelector(".pool .plot"); window.first.focus(); true`);
+  s.letGo();
+  const m = await routeView((x) => x.cards[0]!.left === "0% left");
+  expect(m.cards.map((c) => c.note)).toEqual(["Empty now back Mon 00:55", "Serving now the other is empty"]);
+  expect(await shared.evaluate(`window.first === document.querySelector(".pool .plot") && document.activeElement === window.first`)).toBe(true);
+});
+
+routeTest("a kept copy that is broken, or cannot be drawn, costs only itself: the page still asks", async (s) => {
+  await shared.goto(s.url);
+  await routeView((m) => first24(m) && m.kept.includes("north.example"));
+  const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `{
+    const p = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    Object.defineProperty(Element.prototype, "innerHTML", { ...p, set(v) { if (String(v).includes("UNDRAWABLE")) { window.faulted = true; throw Error("cannot be drawn (render test)"); } p.set.call(this, v); } }); }` });
+  try {
+    for (const [change, faulted] of [[`a.accounts[0].name = "UNDRAWABLE"`, true], [`a.accounts[0].left = "many"`, false], [`delete a.bars`, false]] as const) {
+      await shared.evaluate(`{ const k = Object.keys(localStorage).find((x) => x.startsWith("tokenlayer.route")), a = JSON.parse(localStorage[k]); ${change}; localStorage[k] = JSON.stringify(a); } true`);
+      const asked = s.state.asked;
+      await shared.goto(s.url);
+      const m = await routeView((x) => first24(x) && x.kept.includes("north.example"));
+      expect([change, m.cards.length, m.stale, s.state.asked > asked, await shared.evaluate(`window.faulted === true`)]).toEqual([change, 2, false, true, faulted]);
+    }
+    // An answer that cannot be drawn is a failed read: the numbers stay with their mark, and the next minute asks again.
+    await shared.evaluate(`{ const real = window.fetch; window.fetch = async (...q) => { window.fetch = real; const r = await real(...q);
+      return new Response((await r.text()).replace(/"title":"[^"]*"/g, '"title":"UNDRAWABLE"'), { status: r.status, headers: r.headers }); }; } true`);
+    await press("#refresh-now");
+    expect((await routeView((x) => x.stale && !x.busy)).cards.map((c) => c.left)).toEqual(["24% left", "96% left"]);
+    await shared.evaluate(`window.clock += 30e3; window.minute(); true`);
+    await routeView((x) => !x.stale);
+  } finally { await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+});
+
+routeTest("two reads never overtake each other: the late answer of the first changes nothing", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  s.state.hold = true;
+  await shared.evaluate(`window.clock += 30e3; window.minute(); true`);
+  await until(shared, `"{}"`, () => s.state.held.length === 1); // the old state is on its way
+  const old = s.state.held.splice(0)[0]!;
+  s.state.hold = false;
+  s.swap("off");
+  await press("#refresh-now");
+  expect((await routeView((m) => m.order.state === "Off" && !m.busy)).cards[0]!.note).toBe("Serving now the hub's own order");
+  old.resolve();
+  await Bun.sleep(60);
+  expect((await routeView(() => true)).order.state).toBe("Off");
+});
+
+routeTest("a first load that fails says No reading and no number; a refresh that fails keeps the numbers and says so", async (s) => {
+  s.state.hold = true;
+  await shared.goto(s.url);
+  await until(shared, `"{}"`, () => s.state.held.length === 1);
+  const wait = await routeRead();
+  expect([wait.updated, wait.cards, wait.order.state, wait.order.press]).toEqual(["Reading…", [], "Reading…", null]);
+  expect(await shared.evaluate(`document.getElementById("cards").textContent`)).not.toMatch(/\d/);
+  s.state.fail = true;
+  await shared.goto(s.url);
+  const none = await routeView((m) => m.stale);
+  expect([none.updated, none.order.state, none.order.press, none.days, none.rows]).toEqual(["No reading", "No reading", null, [], []]);
+  expect(await shared.evaluate(`document.getElementById("cards").innerText.replace(/\\s+/g, " ").trim()`)).toBe("No reading The hub did not answer");
+  s.state.fail = false;
+  s.letGo();
+  await press("#refresh-now");
+  await routeView((m) => first24(m) && !m.stale);
+  s.state.fail = true;
+  await press("#refresh-now");
+  expect(await routeView((m) => m.stale && !m.busy)).toMatchObject({ updated: "Updated 17:37", order: { state: "On" }, rows: expect.arrayContaining([expect.stringContaining("21M")]) });
+  // Twenty minutes on, with no newer answer: the numbers are from then, and nobody "serves now".
+  await shared.evaluate(`window.clock += 20 * 60e3; window.minute(); true`);
+  const old = await routeView((m) => m.cards[0]!.left.includes("at"));
+  expect(old.cards.map((c) => [c.left, c.note, c.on])).toEqual([["24% left at 17:37", "Served at 17:37", false], ["96% left at 17:37", "waited at 17:37", false]]);
+  expect(old.order.since).toBe("read 17:37");
+});
+
+routeTest("a hub that stops answering, or a store that does, empties nothing that was read", async (s) => {
+  await shared.goto(s.url);
+  const good = await routeView(first24);
+  for (const part of ["deaf", "down"] as const) {
+    s.state[part] = true; // the server itself answers, with 200 and what it still has
+    await press("#refresh-now");
+    const m = await routeView((x) => x.stale && !x.busy);
+    expect([part, m.cards.map((c) => c.left), m.order.state, m.rows]).toEqual([part, good.cards.map((c) => c.left), "On", good.rows]);
+    s.state[part] = false;
+    await press("#refresh-now");
+    await routeView((x) => !x.stale && !x.busy);
+  }
+  // Only the bars cannot be read again: said where they stand, and not on the plan, whose numbers are new.
+  s.state.broken = "AS errors429";
+  await press("#refresh-now");
+  await routeView((x) => !x.stale && !x.busy);
+  await press('#span [data-value="7d"]');
+  expect((await routeRead()).stale).toBe(true);
+  s.state.broken = "";
+  await press("#refresh-now");
+  await routeView((x) => !x.stale && !x.busy);
+  await press('#span [data-value="plan"]');
+  // A dashboard that was started anew has nothing of its own yet: the page keeps what it had of the parts it cannot give.
+  for (const part of ["deaf", "down"] as const) {
+    s.state[part] = true;
+    s.swap("usual");
+    await press("#refresh-now");
+    const m = await routeView((x) => x.stale && !x.busy);
+    expect([part, "started anew", m.cards.map((c) => c.left), m.order.state, m.rows]).toEqual([part, "started anew", good.cards.map((c) => c.left), "On", good.rows]);
+    s.state[part] = false;
+    s.swap("usual");
+    await press("#refresh-now");
+    await routeView((x) => !x.stale && !x.busy);
+  }
+});
+
+routeTest("one hand reads every card: by pointer, by keyboard, at Now exactly as the card says it, and gone again", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  await mouseOn(".pool:nth-child(2) .plot", false, 0.7);
+  const m = await routeView((x) => x.at !== null);
+  expect(m.at).toMatch(/^Fri 1 Jan, \d\d:\d\d$/); // after Thursday 05:00, so north serves again
+  expect(m.cards.map((c) => c.val)).toEqual([expect.stringMatching(/^\d+%\nserves$/), expect.stringMatching(/^100%\nwaits$/)]);
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  expect((await routeView((x) => x.at === null)).cards.map((c) => c.val)).toEqual([null, null]);
+  await shared.evaluate(`document.querySelector(".pool .accts").focus(); true`);
+  await keyPress(shared, "Tab", 9);
+  expect(await shared.evaluate(`document.activeElement.textContent + document.activeElement.closest(".pop").className`)).toBe("Show emailpop at-once on"); // the open panel comes first
+  await keyPress(shared, "Tab", 9);
+  const now = await routeView((x) => x.focus === "plot" && x.at !== null);
+  expect([now.at, ...now.cards.map((c) => c.val)]).toEqual(["Sat 26 Dec, 17:37", "24%\nServing now, its week ends first", "96%\nNext, about Sun 16:00"]);
+  for (const [key, code, at, north, south] of [["PageDown", 34, "Sun 27 Dec, 16:00", "0%\nempty", "96%\nserves"], ["ArrowRight", 39, null, "0%\nempty", null], ["Home", 36, "Sat 26 Dec, 17:37", "24%\nServing now, its week ends first", null], ["End", 35, "Tue 5 Jan, 17:37", null, null], ["Home", 36, "Sat 26 Dec, 17:37", null, null], ["ArrowLeft", 37, "Sat 26 Dec, 16:37", expect.stringMatching(/^\d+%\nserved$/), "96%\nwaited"]] as const) {
+    await keyPress(shared, key, code);
+    const x = await routeView((v) => at === null ? v.at !== "Sun 27 Dec, 16:00" : v.at === at);
+    if (north) expect([key, x.cards[0]!.val]).toEqual([key, north as string]);
+    if (south) expect([key, x.cards[1]!.val]).toEqual([key, south]);
+  }
+  await keyPress(shared, "Escape", 27);
+  expect((await routeView((x) => x.at === null)).cards[0]!.said).toStartWith("24% left, Serving now its week ends first");
+});
+
+routeTest("48h, 7d and 30d: what went through each account, by model, on one scale; a saved link opens the same span", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  const asked = s.state.asked;
+  for (const [span, words] of [["48h", "tokens"], ["7d", "14 rate limits"], ["30d", "Order off"]] as const) {
+    await press(`#span [data-value="${span}"]`);
+    const m = await routeView((x) => x.span === span && x.cards[0]!.bars > 0);
+    expect([span, m.search, m.cards.map((c) => c.left)]).toEqual([span, "?span=" + span, ["24% left", "96% left"]]);
+    expect(m.cards[0]!.key).toContain(words);
+    expect(m.days.at(-1) === "Now" || m.days.includes("Now")).toBe(true);
+    // The numbers of a card's key are the sum of its bars, and both cards have the same top.
+    const tops = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".pool .plot text.y")].map((t) => t.textContent))`));
+    expect(tops[0]).toBe(tops[2]);
+  }
+  expect(s.state.asked).toBe(asked); // every span was in the one answer
+  await mouseOn(".pool .plot", false, 0.99);
+  const hand = await routeView((x) => x.at !== null);
+  expect([hand.at, hand.cards[0]!.val]).toEqual(["Sat 26 Dec so far", expect.stringMatching(/^\d+M tokens\nFable\n\d+M/)]);
+  await shared.goto(s.url + "?span=7d");
+  expect((await routeView((x) => x.cards[0]?.bars! > 0)).span).toBe("7d");
+  await press(`#span [data-value="plan"]`);
+  expect((await routeView((x) => x.span === "Plan")).search).toBe("");
+});
+
+routeTest("Turn off asks first; Cancel and Escape send nothing; the same request as ever; what the hub reads back is what is said", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  const question = "Turn this order off? Every model will use both accounts at normal priority. The account whose week resets first will no longer go first. Cancel Turn off";
+  for (const leave of [() => press("#stay"), () => keyPress(shared, "Escape", 27)]) {
+    await shared.evaluate(`document.getElementById("power").focus(); true`);
+    await press("#power");
+    expect([(await routeView((m) => m.ask !== null)).ask, await shared.evaluate("document.activeElement.id")]).toEqual([question, "stay"]); // Enter alone changes nothing
+    await leave();
+    expect((await routeView((m) => m.ask === null)).focus).toBe("power");
+  }
+  expect([s.state.posted, s.patched]).toEqual([[], []]);
+  const forced = s.state.forced;
+  s.state.post = Promise.withResolvers<void>();
+  await press("#power");
+  await press("#go");
+  const busy = await routeView((m) => m.order.state === "Changing");
+  expect([busy.order.since, busy.order.busy, busy.ask]).toEqual(["waiting for the hub to read it back", true, null]);
+  await press("#power"); // a second press asks nothing while the first is out
+  expect((await routeRead()).ask).toBeNull();
+  s.state.post.resolve();
+  const off = await routeView((m) => m.order.state === "Off");
+  expect(off.order).toMatchObject({ since: "since 17:37, every model may use either account", press: "Turn on", error: null });
+  expect(s.state.posted).toEqual([{ path: "/api/fable-split", body: { mode: "off" }, token: expect.stringMatching(/.{20}/) }]);
+  expect([s.patched.length > 0, s.state.forced > forced]).toEqual([true, true]);
+  await press("#power");
+  expect((await routeView((m) => m.ask !== null)).ask).toBe("Turn this order on? Everything will go to the account whose week resets first. When it runs out, the other takes over. Cancel Turn on");
+  await press("#go");
+  await routeView((m) => m.order.state === "On");
+  expect(s.state.posted[1]!.body).toEqual({ mode: "partition" });
+});
+
+routeTest("a change that failed is said, and stays said, beside what the hub has", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  setSystemTime(ROUTE_NOW + 1_000); // the read after the change is later than the one before it
+  s.state.refuse = true;
+  await press("#power");
+  await press("#go");
+  const m = await routeView((x) => x.order.error !== null && !x.order.busy);
+  expect([m.order.state, m.order.error, m.order.press]).toEqual(["On", "Could not confirm the change. Check the order before trying again.", "Turn off"]);
+  await press("#refresh-now");
+  expect((await routeView((x) => !x.busy)).order.error).not.toBeNull();
+  // The old state may still be on its way when the change is asked for: it is not shown as the state after it.
+  s.state.refuse = false;
+  s.state.hold = true;
+  await press("#refresh-now");
+  await until(shared, `"{}"`, () => s.state.held.length === 1);
+  const old = s.state.held.splice(0)[0]!;
+  s.state.hold = false;
+  await press("#power");
+  await press("#go");
+  await routeView((x) => x.order.state === "Off");
+  old.resolve();
+  await Bun.sleep(60);
+  expect((await routeRead()).order).toMatchObject({ state: "Off", error: null });
+});
+
+routeTest("a change that worked does not jump back: the hub's word holds until it was read after the change", async (s) => {
+  const later = async (ms: number) => { setSystemTime(Date.now() + ms); await shared.evaluate(`window.clock = ${Date.now()}; true`); };
+  await shared.goto(s.url);
+  await routeView(first24);
+  await later(5_000);
+  s.state.hold = true;
+  await press("#refresh-now");
+  await until(shared, `"{}"`, () => s.state.held.length === 1);
+  const old = s.state.held.splice(0)[0]!; // read before the change, and still on its way
+  s.state.hold = false;
+  await later(5_000);
+  s.state.thenDeaf = true;
+  await press("#power");
+  await press("#go");
+  const off = { state: "Off", since: "since 17:37, every model may use either account", press: "Turn on", error: null };
+  const m = await routeView((x) => x.order.state === "Off" && x.stale); // Refresh is still busy: its own answer is the one held
+  expect(m.order).toMatchObject(off);
+  // The numbers stay, and nobody serves or is planned by an order of before.
+  expect(m.cards.map((c) => [c.left, c.words])).toEqual([["24% left", []], ["96% left", []]]);
+  expect(m.cards[0]!.soft).toEqual(["No plan until the hub is read again"]);
+  old.resolve();
+  await Bun.sleep(60);
+  expect((await routeRead()).order).toMatchObject(off);
+  // The next look that fails, and a page opened anew, still do not say the old order.
+  await press("#refresh-now");
+  expect((await routeView((x) => !x.busy)).order).toMatchObject(off);
+  await shared.goto(s.url);
+  expect((await routeView((x) => !x.busy && x.updated !== "Reading…")).order).toMatchObject({ state: "Changing", press: "Turn on" }); // the server's own answer
+  await later(10_000);
+  s.state.deaf = false;
+  await press("#refresh-now");
+  expect((await routeView((x) => !x.stale && !x.busy)).order).toMatchObject(off);
+  // A change without an answer: nobody knows, and nothing is offered, until the hub is read.
+  await later(5_000);
+  s.state.refuse = true;
+  await press("#power");
+  await press("#go");
+  expect((await routeView((x) => x.order.error !== null && !x.order.busy && !x.busy)).order).toMatchObject({ state: "Not confirmed", since: "", press: null });
+  await later(10_000);
+  s.state.deaf = false;
+  await press("#refresh-now");
+  expect((await routeView((x) => !x.stale && !x.busy)).order).toMatchObject({ state: "Off", press: "Turn on" });
+});
+
+routeTest("a change without the server's time holds on the server's clock, with this Mac's ten minutes ahead or behind", async (s) => {
+  let at = ROUTE_NOW;
+  for (const off of [10, -10]) {
+    const later = async (ms: number) => { at += ms; setSystemTime(at); await shared.evaluate(`window.clock = ${at + off * 60_000}; true`); };
+    s.state.deaf = s.state.thenDeaf = s.state.refuse = false;
+    await shared.goto(s.url);
+    await routeView(first24);
+    // The server reads the hub once more, and that answer is still on its way when the change is made.
+    await later(11_000);
+    s.state.hold = true;
+    await press("#refresh-now");
+    await until(shared, `"{}"`, () => s.state.held.length === 1);
+    s.state.hold = false;
+    await later(5_000);
+    s.state.refuse = s.state.thenDeaf = true;
+    await press("#power");
+    await press("#go");
+    // The hub is silent now: the server's last look is from before the change, and later than what the page held.
+    expect([off, (await routeView((x) => x.order.error !== null && !x.order.busy)).order]).toMatchObject([off, { state: "Not confirmed", press: null }]);
+    s.letGo();
+    await later(11_000);
+    s.state.deaf = false;
+    await routeView((x) => !x.busy);
+    await press("#refresh-now");
+    expect([off, (await routeView((x) => !x.busy)).order]).toMatchObject([off, { state: "On", press: "Turn off" }]);
+  }
+});
+
+routeTest("an answer from before the last change is neither kept nor drawn, whichever tab it is from", async (s) => {
+  const later = async (ms: number) => { setSystemTime(Date.now() + ms); await shared.evaluate(`window.clock = ${Date.now()}; true`); };
+  const kept = `localStorage.getItem("tokenlayer.route.1")`;
+  await shared.goto(s.url);
+  await routeView((m) => first24(m) && m.kept.includes("north.example"));
+  const old = await shared.evaluate(kept) as string;
+  await later(11_000);
+  await press("#power");
+  await press("#go");
+  await routeView((m) => m.order.state === "Off" && !m.order.busy);
+  expect(JSON.parse(await shared.evaluate(kept)).order.off).toBe(true);
+  // Another tab puts its answer of before the change back, and the page is opened anew with nothing else to draw.
+  await shared.evaluate(`localStorage.setItem("tokenlayer.route.1", ${JSON.stringify(old)}); true`);
+  s.state.hold = true;
+  await shared.goto(s.url);
+  const m = await routeRead();
+  expect([m.cards, m.order.state]).toEqual([[], "Reading…"]);
+  s.letGo();
+  await routeView((x) => x.order.state === "Off" && !x.busy);
+  // This page is the other tab now: the change was made elsewhere, after what it reads.
+  await shared.evaluate(`localStorage.removeItem("tokenlayer.route.1"); localStorage.setItem("tokenlayer.route.changed", "${Date.now() + 15_000}"); true`);
+  await later(11_000);
+  await press("#refresh-now");
+  await routeView((x) => !x.busy);
+  expect(await shared.evaluate(kept)).toBeNull();
+  await later(11_000);
+  await press("#refresh-now");
+  await routeView((x) => !x.busy && x.kept.includes("north.example"));
+});
+
+routeTest("the rows' bars start where the plot starts; Now takes the place of one day; the hub's note is a line, not a box", async (s) => {
+  const measure = `JSON.stringify((() => { const box = (q) => document.querySelector(q)?.getBoundingClientRect(), note = getComputedStyle(document.getElementById("notice"));
+    return { plot: document.getElementById("days").getBoundingClientRect().left, track: box("#list .track")?.left, wide: innerWidth, days: [...document.querySelectorAll("#days .d")].map((d) => ({ text: d.textContent.trim(), seen: getComputedStyle(d).visibility !== "hidden", left: d.getBoundingClientRect().left, right: d.getBoundingClientRect().right })),
+      note: { shown: !document.getElementById("notice").hidden, back: note.backgroundColor, shadow: note.boxShadow, pad: note.padding } }; })())`;
+  await shared.goto(s.url);
+  await routeView((m) => first24(m) && m.rows.length === 5);
+  const wide = await until(shared, measure, (m) => m.track > 0);
+  expect(Math.abs(wide.track - wide.plot)).toBeLessThanOrEqual(1);
+  await shared.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+  await shared.goto(s.url);
+  await routeView(first24);
+  const small = await until(shared, measure, (m) => m.wide === 390 && m.days.length > 10), seen = small.days.filter((d: any) => d.seen);
+  seen.sort((a: any, b: any) => a.left - b.left);
+  expect(seen.map((d: any) => d.text.replace(/\s/g, ""))).toEqual(["We23", "Th24", "Fr25", "Now", "Su27", "Mo28", "Tu29", "We30", "Th31", "Fr1", "Sa2", "Su3", "Mo4", "Tu5"]);
+  seen.forEach((d: any, i: number) => i && expect([d.text, d.left >= seen[i - 1].right]).toEqual([d.text, true]));
+  s.swap("affinity");
+  await shared.goto(s.url);
+  await routeView((m) => m.order.notice !== null);
+  expect((await until(shared, measure, (m) => m.note.shown)).note).toEqual({ shown: true, back: "rgba(0, 0, 0, 0)", shadow: "none", pad: "0px" });
+}, {});
+
+/** What the page says in each state; checked in the test of all states and widths below, which opens every one of them. */
+const ROUTE_STATES: Partial<Record<RouteScene, object>> = {
+  still: { cards: [{ note: "Still used by threads from before", on: true }, { note: "First in line nothing served yet", on: false }] },
+  both: { cards: [{ note: "Still used by threads from before", on: true }, { note: "Serving now its week ends first", on: true }] },
+  idle: { cards: [{ note: "First in line nothing served in 15 min", on: false }, { note: "Next about Sun 16:00", on: false }] },
+  loose: { cards: [{ note: "First in line", on: false }, { note: "Next about Sun 16:00", on: false }] },
+  off: { order: { name: "Soonest reset goes first", state: "Off", since: "since 14:37, every model may use either account", press: "Turn on" } },
+  split: { order: { name: "Fable split", state: "On", since: "since Thu 18:01, Fable goes to north.example" }, cards: [{ note: "Serving Fable now",soft: ["No plan while both serve"] }, { note: "Serving Opus, Sonnet now", on: true }] },
+  paused: { cards: [{ note: "Paused until 20:37", on: false, words: ["Takes over 20:37", "Hands over Sun 19:00"] }, { note: "Serving now the other is paused" }] },
+  empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00", "Nobody until Sun 04:37"], soft: ["Back Tue 04:37"] }] },
+  unread: { cards: [{ left: "24% left", soft: ["No plan: one account has no reading"] }, { left: "No reading", now: null, fable: "" }] },
+  one: { cards: [{ note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }], order: { state: "Not confirmed", notice: "The hub says: readback unavailable or inventory changed" } },
+  three: { order: { state: "Not confirmed" }, cards: [{ name: "north.example", note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }, { name: "south.example", note: "Waiting", words: [] }, { name: "west.example", note: "Waiting", words: [] }] },
+  signedOut: { cards: [{}, { note: "Signed out on the hub", now: null, words: [], fable: "" }] },
+  affinity: { order: { state: "On", notice: "Sessions that are already open may stay on their old account for now." } },
+  pending: { order: { state: "Not confirmed", notice: "The hub says: readback unavailable or inventory changed" }, cards: [{ soft: ["No plan: the order is not confirmed"] }, {}] },
+  quiet: { rows: [], cards: [{ left: "24% left" }, { left: "96% left" }] },
+  silent: { cards: [], updated: "No reading", order: { state: "No reading", press: null } },
+};
+
+routeTest("who uses it: threads and projects, the readout of a row, and the focus when the list is drawn anew", async (s) => {
+  await shared.goto(s.url);
+  await routeView((m) => m.rows.length === 5);
+  await press("#more");
+  expect((await routeView((m) => m.rows.length === 7)).rows.at(-1)).toMatch(/400K$/);
+  await press('#win [data-value="24h"]');
+  expect((await routeView((m) => m.rows[0]!.endsWith("105M"))).rows.length).toBe(5);
+  await press('#kind [data-value="projects"]');
+  expect((await routeView((m) => m.rows[0] === "harbour 210M")).rows).toEqual(["harbour 210M", "lighthouse 122M", "ferry 64M", "quay 31M", "Other folders 9M"]);
+  // A row's colours stand in the order of the names above it.
+  expect(await shared.evaluate(`(() => { const names = [...document.querySelectorAll("#names .sw")].map((e) => e.className.replace("sw ", ""));
+    return names.length > 3 && [...document.querySelectorAll("#list .track")].every((t) => { const at = [...t.children].map((i) => names.indexOf(i.className)); return at.length > 0 && at.every((n, i) => n >= 0 && (!i || n > at[i - 1])); }); })()`)).toBe(true);
+  await mouseOn('#list [data-i="1"]', false);
+  expect((await routeView((m) => m.row !== null)).row).toMatch(/^122M tokens Fable 49M Haiku 6\.1M Sonnet 24M Opus 43M 1,220 requests, 40% Fable$/);
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  await routeView((m) => m.row === null);
+  // The projects of 30 days are asked for by their button alone; what comes after another press changes nothing.
+  expect(s.state.long).toBe(0);
+  const listed = `JSON.stringify({ list: document.getElementById("list").innerText.trim(), uses: new URLSearchParams(location.search).get("uses") })`;
+  s.state.hold = true;
+  await press('#win [data-value="30d"]');
+  await until(shared, listed, (x) => x.list === "Reading…" && x.uses === "30d" && s.state.held.length === 1);
+  await press('#win [data-value="lastweek"]');
+  s.letGo();
+  await Bun.sleep(60);
+  expect([(await routeRead()).rows[0], s.state.long > 0]).toEqual(["harbour 210M", true]);
+  await press('#win [data-value="30d"]');
+  expect((await routeView((m) => m.rows[0] === "harbour 840M")).rows.length).toBe(5);
+  // After Monday 00:00 the list of before is not this week's any more.
+  await press('#win [data-value="week"]');
+  await routeView((m) => m.rows[0] === "harbour 210M" && !m.busy);
+  s.state.hold = true;
+  await shared.evaluate(`window.clock += 31 * 3600e3; window.minute(); true`);
+  await until(shared, listed, (x) => x.list === "Reading…");
+  await shared.evaluate(`window.clock -= 31 * 3600e3; true`);
+  s.letGo();
+  await press("#refresh-now");
+  await routeView((m) => m.rows[0] === "harbour 210M" && !m.busy);
+  // The old address of the live hub leads to the same list.
+  await shared.goto("about:blank");
+  await shared.send("Page.navigate", { url: s.url.replace("/routing", "/spend?source=hub&span=30d") });
+  await until(shared, `JSON.stringify({ at: location.pathname + location.search + location.hash })`, (x) => x.at === "/routing?uses=30d#who");
+  await routeView((m) => m.rows[0] === "harbour 840M");
+  await press('#kind [data-value="threads"]');
+  await press('#win [data-value="3h"]');
+  await routeView((m) => m.rows[0]!.endsWith("21M"));
+  await shared.evaluate(`document.querySelector('#list [data-i="2"] .copy').focus(); true`);
+  s.swap("quiet");
+  await press("#refresh-now");
+  expect((await routeView((m) => m.rows.length === 0)).focus).toBe("list");
+  expect(await shared.evaluate(`document.getElementById("list").innerText`)).toBe("No Claude request in the last 3 hours");
+});
+
+routeTest("a thread's id is copied, or shown to copy by hand", async (s) => {
+  await shared.goto(s.url);
+  await routeView((m) => m.rows.length === 5);
+  const clipboard = (body: string) => `Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (x) => { ${body} } } }); document.querySelector("#list .copy").click(); true`;
+  await shared.evaluate(clipboard("window.copied = x; return Promise.resolve();"));
+  await until(shared, `JSON.stringify([window.copied, document.getElementById("copied").textContent])`, (m) => m[1] === "Copied");
+  expect(await shared.evaluate("window.copied")).toBe("thread:fixture-1111");
+  await shared.evaluate(clipboard("return Promise.reject(Error('no'));"));
+  expect(await until(shared, `JSON.stringify([document.querySelector(".by-hand")?.textContent, getSelection().toString()])`, (m) => !!m[0])).toEqual(["thread:fixture-1111", "thread:fixture-1111"]);
+});
+
+routeTest("changes: one line, opened to the log with its kinds, steps and ids", async (s) => {
+  await shared.goto(s.url);
+  expect((await routeView(first24)).log).toBe("Changes Sat 11:37 north.example: saved resets set to 2");
+  await press("#log-open");
+  const open = await routeView((m) => m.log.includes("Newest first"));
+  expect([open.focus, open.log.includes("south.example goes first Not confirmed")]).toEqual(["log-shut", true]);
+  await press('#log [data-kind="Reset"]');
+  const resets = await routeView((m) => !m.log.includes("goes first"));
+  expect(resets.log).toContain("south.example: reset recorded, 1 left");
+  await press('#log [data-kind="Order"]');
+  await press("#log .change[data-e]");
+  const steps = await routeView((m) => m.log.includes("op-late"));
+  expect(steps.log).toContain("No matching answer. The hub may still have the old order.");
+  expect(steps.log).not.toContain("@");
+  // The steps lie under each other, readable: no line is squeezed to one letter's width.
+  expect(JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".did li")].every((l, i, all) => l.lastElementChild.getBoundingClientRect().width > 200 && (!i || l.getBoundingClientRect().top >= all[i - 1].getBoundingClientRect().bottom)))`))).toBe(true);
+  await press("#log-shut");
+  expect((await routeView((m) => !m.log.includes("Newest first"))).focus).toBe("log-open");
+});
+
+routeTest("an account's address comes only after Show email, and goes with its panel", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  const holds = `(document.documentElement.outerHTML + Object.values(localStorage).join()).includes("@")`;
+  await mouseOn(".pool .accts");
+  const open = await routeView((m) => m.cards[0]!.panel !== null);
+  expect(open.cards[0]!.panel).toBe("New work Every model Week ends Mon 00:55 Saved resets 2 Last read 17:36 Show email");
+  expect([await shared.evaluate(holds), s.state.posted]).toEqual([false, []]);
+  await press(".pool .mail button");
+  expect((await routeView((m) => m.cards[0]!.panel!.includes("@"))).cards[0]!.panel).toContain("one@north.example Hide");
+  expect([s.state.posted.map((p) => p.path), await shared.evaluate(`Object.values(localStorage).join().includes("@")`)]).toEqual([["/api/identity"], false]);
+  await keyPress(shared, "Escape", 27);
+  await shared.evaluate(`document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); true`);
+  await until(shared, `JSON.stringify(${holds})`, (x) => x === false);
+});
+
+routeTest("a hidden page asks nothing; looked at again it asks at once", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  const asked = s.state.asked;
+  await lookAway(true);
+  await shared.evaluate(`window.clock += 5 * 60e3; window.minute(); true`);
+  await Bun.sleep(40);
+  expect(s.state.asked).toBe(asked);
+  await lookAway(false);
+  await until(shared, `"{}"`, () => s.state.asked > asked);
+});
+
+// Any two words on the page that touch, and any that leave their card or the window.
+const ROUTE_TOUCH = `() => {
+  const seen = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none" && e.checkVisibility() ? r : null; };
+  const all = [...document.querySelectorAll(".top h1, .top .updated, .top .btn, #span, #days .d:not(.under), #at, .pool h2, .left b, .left span, .note b, .note span, .fable > span, .key li, .plot text, .plot .val, #order-h, #state, #since, #power, #who-h, #kind, #win, .names li, #list .name, #list .n, #list .copy, #log .change time, #log .change .what > span, #log .change em, .did li > *")]
+    .filter((e) => e.textContent.trim() || e.matches("button")).map((e) => [e, seen(e)]).filter(([, r]) => r);
+  const name = (e) => (e.id || e.className.baseVal || e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 24), out = [], hand = (e) => e.matches(".val"), under = (e) => e.matches(".plot text, .key li");
+  for (const e of document.querySelectorAll(".plot .val")) { const r = e.getBoundingClientRect(), c = e.closest(".pool").getBoundingClientRect(); if (r.top < c.top || r.bottom > c.bottom || r.left < c.left || r.right > c.right) out.push("the readout leaves its card"); }
+  all.forEach(([a, p], i) => {
+    if (p.left < -0.5 || p.right > innerWidth + 0.5) out.push(name(a) + " leaves the window");
+    // The hand's readout may lie over the words of its own card's chart, over nothing else.
+    for (const [b, q] of all.slice(i + 1)) if (p.left < q.right - 0.5 && q.left < p.right - 0.5 && p.top < q.bottom - 2.5 && q.top < p.bottom - 2.5 && !(hand(a) && under(b) || hand(b) && under(a)) && getComputedStyle(a).position !== "sticky") out.push(name(a) + " on " + name(b));
+  });
+  if (document.documentElement.scrollWidth > innerWidth) out.push("sideways");
+  return out;
+}`;
+// The plan, the hand at three places on it, each other span, and the hand there: all at one width, in one call.
+const ROUTE_SWEEP = `(() => {
+  const touch = ${ROUTE_TOUCH}, out = [], act = (what, run) => { run(); scrollTo(0, 0); for (const t of touch()) out.push(what + ": " + t); };
+  const key = (k) => () => document.querySelector(".pool .plot")?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })), span = (s) => () => document.querySelector('#span [data-value="' + s + '"]').click();
+  act("plan", () => {});
+  for (const k of ["Home", "PageDown", "End"]) act("hand " + k, key(k));
+  for (const s of ["48h", "7d", "30d"]) { act(s, span(s)); act(s + " hand", key("PageUp")); } // a day (or a week) before now
+  span("plan")();
+  return JSON.stringify(out);
+})()`;
+routeTest("every state in words; no words touch and nothing moves sideways, from 360 to 1920 px, in every state and span", async (s) => {
+  const wrong: string[] = [];
+  for (const scene of Object.keys(ROUTE_SCENES) as RouteScene[]) {
+    s.swap(scene);
+    await shared.evaluate("localStorage.clear(); true").catch(() => {}); // about:blank has no store
+    await shared.goto(s.url);
+    const said = await routeView((m) => !m.busy && m.updated !== "Reading…");
+    expect({ scene, ...said }).toMatchObject({ scene, ...ROUTE_STATES[scene] });
+    expect(JSON.stringify(said.cards)).not.toMatch(/NaN|undefined|null%/);
+    await shared.evaluate(`document.getElementById("log-open").disabled || (document.getElementById("log-open").click(), document.querySelector("#log .change[data-e]")?.click()); true`);
+    for (const width of [360, 375, 390, 412, 430, 560, 600, 768, 900, 1024, 1100, 1280, 1440, 1920]) {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.send("Runtime.evaluate", { expression: "new Promise(r => requestAnimationFrame(() => setTimeout(r)))", awaitPromise: true }); // a whole frame: the page draws anew in it
+      for (const t of JSON.parse(await shared.evaluate(ROUTE_SWEEP))) wrong.push(`${scene} ${width} ${t}`);
+    }
+    await shared.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
+  expect(wrong).toEqual([]);
+}, { ms: 180_000 });
+
+routeTest("with a finger every control is large enough, a tap opens the hand, and a scroll closes it", async (s) => {
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  try {
+    await shared.goto(s.url);
+    await routeView(first24);
+    await press("#log-open");
+    const small = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#route-view button")].filter((b) => b.checkVisibility()).filter((b) => b.offsetHeight < 44).map((b) => (b.id || b.className || b.textContent) + " " + b.offsetHeight))`));
+    expect(small).toEqual([]);
+    const p = JSON.parse(await shared.evaluate(`(() => { scrollTo(0, 0); const r = document.querySelector(".pool .plot").getBoundingClientRect(); return JSON.stringify({ x: r.left + r.width * 0.8, y: r.top + 60 }); })()`));
+    await shared.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] });
+    await shared.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    expect((await routeView((m) => m.at !== null)).cards[0]!.val).toMatch(/^\d+%\n(serves|waits)$/);
+    await shared.evaluate(`document.querySelector("h1").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); true`);
+    await routeView((m) => m.at === null);
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
+
+routeTest("by keyboard nothing moves, by pointer the new span fades in, with reduced motion it does not", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  const moving = `document.getAnimations().filter((a) => !a.transitionProperty && a.animationName !== "wait" && a.playState === "running").length`;
+  const to = (span: string, detail: number) => shared.evaluate(`document.querySelector('#span [data-value="${span}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} })); ${moving}`);
+  expect([await to("7d", 0), await to("48h", 1)]).toEqual([0, 2]);
+  await until(shared, moving, (n) => n === 0);
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try { expect(await to("plan", 1)).toBe(0); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+});

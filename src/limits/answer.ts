@@ -9,7 +9,7 @@ import { authBlocked } from "../lib/credential-serving";
 import { labelHash } from "../lib/hash";
 import { usual, WEEKS } from "./average";
 import { claudeSamples, closedUntil, earlierReadings, reach, SEED, sessionsSQL, SPAN, stretch, type Level, type Rows } from "./earlier";
-import { codex, forecast, limit, type Sample, type Series } from "./history";
+import { alone, codex, forecast, limit, type Sample, type Series } from "./history";
 import { H, WEEK, type Span, type Usual } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
@@ -93,6 +93,10 @@ function savedResets(source: Source) {
 /** The average week of a limit, for the accounts or the meter (`of`) it was worked out from; null while there is none. */
 type UsualOf = (limit: string, of: string) => Usual | null;
 const accountsKey = (accounts: string[]) => [...accounts].sort().join();
+/** The Claude card account by account, for the Claude routing page: the same readings and the same forecast, before they are
+ * added up. `line` and `serves` are empty when the card itself has no forecast. */
+export type Plan = { at: number; empty_at: number | null; accounts: { account: string; weekly: Own; fable: Own }[] };
+type Own = ReturnType<typeof alone> & Omit<ReturnType<typeof forecast>["own"][number], "account">;
 
 function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: number, usualOf: UsualOf) {
   let state: ResetState | undefined;
@@ -106,7 +110,9 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
   const of = accountsKey(enabled.map(c => labelHash(c.auth_index)));
   // Fable stops with All models: the first forecast hands its outages to the second, and the average week its own.
   let closed = new Map<string, Span[]>(), closedUsual: Map<string, Span[]> | undefined;
-  const limits = (["weekly", "fable"] as const).map(id => {
+  const apart = {} as Record<"weekly" | "fable", Own[]>;
+  let empty_at: number | null = null;
+  const limits =(["weekly", "fable"] as const).map(id => {
     const series = enabled.map((c, i) => {
       const account = labelHash(c.auth_index);
       const own = readings[i]!, meter = own[id], measured = own.shown.measured[id];
@@ -136,14 +142,17 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       if (id === "weekly") weekly.set(account, series);
       return series;
     });
-    const { outages, outagesUsual, ...shown } = forecast(id, id === "weekly" ? "All models" : "Fable",
+    const { outages, outagesUsual, own, ...shown } = forecast(id, id === "weekly" ? "All models" : "Fable",
       series.map(s => ({ ...s, closed: closed.get(s.account), closedUsual: closedUsual?.get(s.account) })), now, state?.mode, undefined, undefined,
       id === "weekly" || closedUsual ? usualOf("claude/" + id, of) : null);
     closed = outages;
     closedUsual = outagesUsual;
+    apart[id] = series.map(s => { const o = own.find(x => x.account === s.account); return { ...alone(s, now), line: o?.line ?? [], serves: o?.serves ?? [] }; });
+    if (id === "weekly") empty_at = shown.empty_at;
     return shown;
   });
-  return { counted: enabled.map(c => ({ account: labelHash(c.auth_index), name: nameOf(c) })),
+  const plan: Plan = { at: now, empty_at, accounts: enabled.map((c, i) => ({ account: labelHash(c.auth_index), weekly: apart.weekly[i]!, fable: apart.fable[i]! })) };
+  return { plan, counted: enabled.map(c => ({ account: labelHash(c.auth_index), name: nameOf(c) })),
     card: { provider: "claude", name: "Claude", accounts: enabled.length, limits } };
 }
 
@@ -214,7 +223,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
   const requested = { ...series };
   let kept: Level[] = [];
   // What the cards stand on now: the earlier stretches count the same accounts and the same meters.
-  let counted: ReturnType<typeof claude>["counted"] | undefined, recent: VendorRow[] = [];
+  let counted: ReturnType<typeof claude>["counted"] | undefined, recent: VendorRow[] = [], plan: Plan | undefined;
   async function build(startup: boolean): Promise<Answer> {
     const at = Date.now(), signal = AbortSignal.timeout(10_000);
     const deadline = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
@@ -235,8 +244,8 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     }
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
     // A header can arrive during the read. The database windows still end at build start.
-    const { card, counted: accountsNow } = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now(), usualOf);
-    if (rows && accounts) counted = accountsNow;
+    const { card, counted: accountsNow, plan: planNow } = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now(), usualOf);
+    if (rows && accounts) { counted = accountsNow; plan = planNow; }
     if (vendor) recent = vendor;
     // Names and handles are those of the reading a card is made of. A kept card keeps its own, also when the hub answers again.
     const details = (provider: string): Pick<Card, "who" | "extra"> => {
@@ -345,5 +354,9 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
   let warming = warm;
   if (warm) void read(false, true).catch(() => {}).finally(() => { warming = false; });
   /** `working`: a newer answer than the last one given is being worked out, or the average weeks that one will have. */
-  return Object.assign(read, { working: () => pending !== undefined || learning, earlier });
+  /** Claude's accounts one by one, as in the last answer's card; `stale`: that card is an older one, kept. Undefined before the first. */
+  const planNow = () => plan && { ...plan, stale: !!last && last.cards[0]!.stale_since !== null };
+  return Object.assign(read, { working: () => pending !== undefined || learning, earlier, plan: planNow,
+    /** The same, once no newer answer is on its way: `read` hands out the last one at once, however old. */
+    fresh: async (force = false) => { await read(force); while (pending) await pending; return planNow(); } });
 }

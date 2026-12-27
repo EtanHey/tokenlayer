@@ -23,8 +23,16 @@ export function project(input: Account[], now: number, demand: number | Rate, mo
   let t = now, empty_at: number | null = null, spent = 0;
   const emptyNow = (a: Account) => (a.blockedUntil ?? 0) > t;
   const blocked = (a: Account) => emptyNow(a) || !!a.closed?.some(([from, until]) => from <= t && t < until);
-  const total = () => state.reduce((sum, a) => sum + (blocked(a) ? 0 : a.left), 0);
-  const future: Point[] = state.length ? [[now, total()]] : [];
+  const levels = () => state.map(a => blocked(a) ? 0 : a.left);
+  const sum = (each: number[]) => each.reduce((all, left) => all + left, 0), total = () => sum(levels());
+  const future: Point[] = [];
+  // The same forecast account by account: each point of `future` has one here, and together they are its number.
+  const own = state.map(a => ({ account: a.account, line: [] as Point[], serves: [] as Span[] }));
+  const mark = (each: number[]) => {
+    future.push([t, sum(each)]);
+    own.forEach((o, i) => o.line.push([t, each[i]!]));
+  };
+  if (state.length) mark(levels());
   const end = now + 240 * H;
   const most = short ? short.share / 5 : Infinity;
   // A rolling unused meter has no fixed start. Only a partly spent window has a remaining budget.
@@ -43,7 +51,7 @@ export function project(input: Account[], now: number, demand: number | Rate, mo
       resets.push({ t, account: a.account, gain: blocked(a) ? 0 : 100 - a.left });
       a.left = 100;
       a.reset += WEEK;
-      future.push([t, total()]);
+      mark(levels());
     }
   }
   refill();
@@ -67,22 +75,24 @@ export function project(input: Account[], now: number, demand: number | Rate, mo
       budget = next === pause ? 0 : Math.max(0, budget - used);
       if (!serving.left && serving.reset! > next)
         outages.set(serving.account, [...outages.get(serving.account) ?? [], [next, serving.reset!]]);
+      const { serves } = own[state.indexOf(serving)]!, last = serves.at(-1);
+      if (last?.[1] === t) last[1] = next; else serves.push([t, next]);
     }
-    const before = total();
+    const then = levels(), before = sum(then);
     t = next;
-    future.push([t, before]);
+    mark(then);
     if (before === 0) empty_at ??= t;
     // A drop to 0 waits for the refills of the same moment: with one, the pool is never empty.
-    if (total() && total() !== before) future.push([t, total()]);
+    if (total() && total() !== before) mark(levels());
     if (t === refresh) budget = refresh = Infinity;
     refill();
     if (!total()) empty_at ??= t;
-    if (total() !== future.at(-1)![1]) future.push([t, total()]);
+    if (total() !== future.at(-1)![1]) mark(levels());
   }
   const next = resets[0];
   const unused_at_reset = state.length === 1 && next && spent < 100
     ? { t: next.t, left: 100 - spent } : null;
-  return { left, each, future, resets, empty_at, unused_at_reset, hold, outages };
+  return { left, each, future, resets, empty_at, unused_at_reset, hold, outages, own };
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;

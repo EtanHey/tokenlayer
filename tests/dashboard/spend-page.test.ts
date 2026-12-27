@@ -226,20 +226,24 @@ test("a day still running, days to come, and days before the first record are th
   expect((await dashboard({ scene: "still" }).get("?week=" + week(1))).a.unchanged).toBeNull(); // a closed week does not change
 });
 
-test("the page is Spend's own, without overview.js; the live hub's old address keeps the old one", async () => {
+test("the page is Spend's own, without overview.js; the live hub's old address leads to Claude routing", async () => {
   const d = dashboard(), html = async (path: string, login?: string) => (await d.ask(path, {}, login)).text(), scripts = (h: string) => [...h.matchAll(/src="(\/[a-z-]+\.js)/g)].map((m) => m[1]);
-  const now = await html("/spend"), hub = await html("/spend?source=hub&span=30d");
+  const now = await html("/spend");
   expect(scripts(now)).toEqual(["/shell.js", "/months.js", "/spend.js"]);
-  expect(now).toContain('<a href="/spend?source=hub">');
-  expect(scripts(hub)).toEqual(["/shell.js", "/span-picker.js", "/model-families.js", "/overview.js"]);
-  for (const id of ["spend", "spend-by", "spend-span", "spend-strip", "spend-rows"]) expect(hub).toContain(`id="${id}"`);
-  for (const h of [now, hub]) expect(h).toMatch(/<a href="\/spend" title="Spend by project" aria-current="page">/);
+  expect(now).not.toContain("source=hub");
+  expect(now).toMatch(/<a href="\/spend" title="Spend by project" aria-current="page">/);
+  for (const [old, uses] of [["", "week"], ["&span=lastweek", "lastweek"], ["&span=30d", "30d"], ["&span=all", "30d"], ["&spend=lastweek", "lastweek"], ["&span=%0d%0aX:1", "30d"]]) {
+    const r = await d.ask("/spend?source=hub" + old);
+    expect([r.status, r.headers.get("Location")]).toEqual([302, `/routing?uses=${uses}#who`]);
+  }
+  expect((await d.ask("/spend?source=hub", {}, "stranger")).status).toBe(403);
+  expect((await d.ask("/spend?source=apps")).status).toBe(200);
   // What a login's copies are called: one name each, the same after a restart, and none of the login in it.
   const name = (h: string) => /<meta name="copies" content="([0-9a-f]+)">/.exec(h)?.[1];
   expect(name(now)).toMatch(/^[0-9a-f]{16}$/);
   expect(name(await html("/spend", "other"))).not.toBe(name(now));
   expect(name(await (await spendDashboard().ask("/spend")).text())).toBe(name(now));
-  expect([name(hub), name(await html("/")), name(await (await spendDashboard({ identityKey: null }).ask("/spend")).text())]).toEqual([undefined, undefined, undefined]);
+  expect([name(await html("/routing")), name(await html("/")), name(await (await spendDashboard({ identityKey: null }).ask("/spend")).text())]).toEqual([undefined, undefined, undefined]);
 });
 
 // ---------- the page's reading ----------
